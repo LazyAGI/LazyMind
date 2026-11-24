@@ -113,7 +113,7 @@ func TestSharedExecutionRejectsAlternativeBusinessProfiles(t *testing.T) {
 
 func TestAllBuiltinWorkflowsShareBusinessContracts(t *testing.T) {
 	paths, err := filepath.Glob("../../../../workflows/*/workflow.yaml")
-	if err != nil || len(paths) != 14 {
+	if err != nil || len(paths) != 15 {
 		t.Fatalf("discover packages: %d %v", len(paths), err)
 	}
 	steps := 0
@@ -185,7 +185,7 @@ func TestAllBuiltinWorkflowsShareBusinessContracts(t *testing.T) {
 			}
 		})
 	}
-	if steps != 104 {
-		t.Fatalf("expected all 104 shared steps, got %d", steps)
+	if steps != 108 {
+		t.Fatalf("expected all 108 shared steps, got %d", steps)
 	}
 }

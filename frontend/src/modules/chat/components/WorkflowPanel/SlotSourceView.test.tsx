@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
-import type { SlotRevision, SlotWidgetConfig } from '@/modules/chat/store/workflowPanel';
+import type { SlotRevision, SlotWidgetConfig, WorkflowSession } from '@/modules/chat/store/workflowPanel';
 import { SlotDownloadContext, SlotRenderer } from './SlotComponents';
 
 vi.mock('./FilePreviewDrawer', () => ({ FilePreviewDrawer: () => null }));
@@ -145,4 +145,18 @@ it.each([false, true])('shows reserved PPT notes as status without document acti
   expect(screen.queryByText(/文档格式暂时无法解析/)).not.toBeInTheDocument();
   expect(screen.queryByText(/lazymind-ppt-placeholder/)).not.toBeInTheDocument();
   expect(screen.queryAllByRole('button')).toHaveLength(0);
+});
+
+it.each([
+  ['technical-explainer', 'draft_html', true],
+  ['technical-explainer', 'explainer_html', true],
+  ['technical-explainer', 'other_html', false],
+  ['other-workflow', 'explainer_html', false],
+])('limits standalone explainer controls to its designated workflow and slot (%s, %s)', (workflowId, slotId, active) => {
+  const slot = { slot: slotId, content_type: 'file', artifact_value: { text: html }, revision: 1 } as SlotRevision;
+  const { container } = render(<SlotRenderer slot={slot} widget={{ widgetType: 'html-preview' }}
+    workflowSession={{ workflow_id: workflowId } as WorkflowSession} />);
+  const frame = container.querySelector('iframe');
+  expect(frame).toHaveAttribute('sandbox', active ? 'allow-scripts' : 'allow-same-origin');
+  if (active) expect(frame?.getAttribute('srcdoc')).toContain("default-src 'none'");
 });
