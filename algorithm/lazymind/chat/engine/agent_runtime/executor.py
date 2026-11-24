@@ -287,7 +287,7 @@ class AgentExecutor:
             'force_summarize_context': plan.force_summarize_context,
             'on_max_retries': (
                 tool_limit_decision_coordinator.on_max_retries
-                if plan.role == AgentRole.CHAT else None
+                if plan.role == AgentRole.CHAT and options.allow_round_extension else None
             ),
         }
         optional = {

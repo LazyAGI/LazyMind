@@ -593,3 +593,66 @@ it("keeps B's prepare busy until B settles after A's old request settles", async
   expect(getDocumentParseStatus).toHaveBeenCalledTimes(3);
   expect(ensureDocumentParsed).toHaveBeenNthCalledWith(2, "dataset-a", "document-b");
 });
+
+it("includes a paper reference only after the user explicitly selects it", async () => {
+  getDocumentParseStatus.mockResolvedValueOnce({ status: "parsed" });
+  render(<PdfTemporaryChat datasetId="data" documentId="paper" fileName="current.pdf" paperMode
+    selection={{ source: "pdf", text: "unrelated highlight", page: 8 }} onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Create technical explainer" }));
+  fireEvent.change(screen.getByLabelText("What would you like to explain?"), { target: { value: "Weight updates" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: "Use the current paper as a reference" }));
+  fireEvent.change(screen.getByLabelText("Audience"), { target: { value: "Inference engineers" } });
+  fireEvent.change(screen.getByLabelText("Focus"), { target: { value: "Walk through the worked example." } });
+  fireEvent.mouseDown(screen.getByLabelText("Generation approach"));
+  fireEvent.click(await screen.findByText("Draft the talk, then generate HTML", { selector: ".ant-select-item-option-content" }));
+  fireEvent.click(screen.getByRole("button", { name: "Generate HTML" }));
+  await waitFor(() => expect(chatActions.sendMessage).toHaveBeenCalledOnce());
+  const params = chatActions.sendMessage.mock.calls[0][0];
+  expect(params.text).toContain("Inference engineers");
+  expect(params.text).toContain("15 minutes");
+  expect(params.text).toContain("Walk through the worked example.");
+  expect(params.text).not.toContain("unrelated highlight");
+  expect(params.fileList).toEqual([]);
+  expect(params.citeMessages).toEqual([]);
+  chatActions.openSSE?.([], "query", {}, { document_context: params.document_context });
+  expect(JSON.parse(requests.options[0].payload).document_context).toEqual({
+    dataset_id: "data", document_id: "paper", file_name: "current.pdf", technical_explainer: "harness_draft", duration_minutes: 15, include_current_paper: true,
+  });
+});
+
+it("generates an independent topic with optional material from an unparsed reader without exposing the reader file, dataset or selection", async () => {
+  getDocumentParseStatus.mockResolvedValueOnce({ status: "not_requested" });
+  render(<PdfTemporaryChat datasetId="unrelated-dataset" documentId="unrelated-id" fileName="unrelated.pdf"
+    selection={{ source: "pdf", text: "unrelated highlight" }} paperMode onClose={() => {}} />);
+  await screen.findByText("knowledge.pdfChatNotParsed");
+  fireEvent.click(screen.getByRole("button", { name: "Create technical explainer" }));
+  expect(screen.getByRole("checkbox")).not.toBeChecked();
+  expect(screen.getByRole("checkbox")).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Generate HTML" }));
+  expect(await screen.findByText("Enter a topic")).toBeInTheDocument();
+  expect(chatActions.sendMessage).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("What would you like to explain?"), { target: { value: "Shortest job first" } });
+  fireEvent.click(screen.getByText("Preserve an approved script (optional)"));
+  fireEvent.change(screen.getByLabelText("Approved narration"), { target: { value: "## First" } });
+  fireEvent.click(screen.getByRole("button", { name: "Generate HTML" }));
+  expect(await screen.findByText("Provide a ## heading and narration for each section")).toBeInTheDocument();
+  const script = "## First\nVerbatim source words.\n\n## Next\nFinal source words.";
+  fireEvent.change(screen.getByLabelText("Approved narration"), { target: { value: script } });
+  fireEvent.change(screen.getByLabelText("Additional material (optional)"), { target: { value: "Three jobs take 8, 2 and 1 seconds." } });
+  fireEvent.click(screen.getByRole("button", { name: "Generate HTML" }));
+  await waitFor(() => expect(chatActions.sendMessage).toHaveBeenCalledOnce());
+  const params = chatActions.sendMessage.mock.calls[0][0];
+  expect(params.text).toContain("Shortest job first");
+  expect(params.text).not.toContain("Verbatim source words");
+  expect(params.text).toContain("Three jobs take 8, 2 and 1 seconds.");
+  expect(params.text).not.toMatch(/unrelated|current paper/i);
+  expect(chatActions.composer.canChat).toBe(false);
+  const permits = chatActions.composer.canSendWithoutChat as (context: unknown) => boolean;
+  expect(permits(params.document_context)).toBe(true);
+  expect(permits({ ...params.document_context, include_current_paper: true })).toBe(false);
+  chatActions.openSSE?.([], "query", {}, { document_context: params.document_context });
+  const body = JSON.parse(requests.options[0].payload);
+  expect(body.document_context).toEqual({ technical_explainer: "harness", duration_minutes: 15, include_current_paper: false, approved_script: script });
+  expect(body.conversation.search_config).toBeUndefined();
+  expect(ensureDocumentParsed).not.toHaveBeenCalled();
+});

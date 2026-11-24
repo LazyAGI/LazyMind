@@ -1028,6 +1028,20 @@ async def _run_chat_with_parse_status(
 
 
 async def handle_chat(request: ChatRequest) -> Union[Dict[str, Any], StreamingResponse]:
+    from lazymind.chat.service.technical_explainer import is_explainer_turn, preview_explainer, stream_explainer
+    if is_explainer_turn(request):
+        brief, _ = _normalize_cite_message_query_for_agent(request.message.user_query or request.message.query)
+        if request.runtime.context_usage_preview or request.runtime.context_prompt_export:
+            return await preview_explainer(request, brief)
+        approved = request.document_context.get('approved_script')
+        filter_text = brief + '\n\n' + approved if isinstance(approved, str) and approved else brief
+        if not request.runtime.skip_sensitive_filter and check_sensitive_content(filter_text) is not None:
+            return single_event_stream_response(response_payload(
+                200, 'success', {'text': SENSITIVE_FILTER_RESPONSE_TEXT, 'think': None, 'sources': []}, 0,
+            ), run_id=request.conversation.run_id or uuid4().hex, error_code='sensitive_content_blocked')
+        return stream_explainer(request, brief, rag_sem, _active_sessions, _active_turn_sessions,
+                                _unregister_active_session)
+
     if not _cfg['dynamic_prompt_modules']:
         return await _run_chat_with_parse_status(request)
 

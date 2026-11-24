@@ -187,6 +187,7 @@ export type ConversationHistoryRecord = Omit<
     tool_call_turns?: number | string;
     mentions?: ChatMention[] | null;
     mail_confirmation?: MailConfirmationMetadata;
+    document_context?: Record<string, unknown>;
     execution?: ExternalExecutionProjection;
     external_user_only?: boolean;
     run_id?: string;
@@ -362,6 +363,7 @@ export function buildChatMessageListFromHistory(
     list.push({
       role: RoleTypes.USER,
       mail_confirmation: mailConfirmationMetadata(record.mail_confirmation),
+      ...(record.document_context ? { document_context: record.document_context } : {}),
       history_id: record.id,
       seq: record.seq,
       delta: displayQuery,

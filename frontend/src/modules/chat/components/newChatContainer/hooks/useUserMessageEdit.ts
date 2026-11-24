@@ -260,7 +260,10 @@ export function useUserMessageEdit({
     openSSE(
       rebuiltInputs,
       ChatConversationsRequestActionEnum.ChatActionRegeneration,
-      citeHistoryIds?.length ? { cite_history_ids: citeHistoryIds } : undefined,
+      oldUserMessage.document_context ? {
+        document_context: oldUserMessage.document_context,
+        ...(citeHistoryIds?.length ? { cite_history_ids: citeHistoryIds } : {}),
+      } : citeHistoryIds?.length ? { cite_history_ids: citeHistoryIds } : undefined,
     );
 
     if (currentId && !currentId.startsWith("temp_")) {

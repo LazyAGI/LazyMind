@@ -9,11 +9,12 @@ import {
   PlayCircleOutlined,
 } from "@ant-design/icons";
 import { Tooltip, message } from "antd";
-import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import { downloadStream } from "@/modules/chat/utils/download";
+import { PaperExplainerPreviewContext } from "./PaperExplainerPreviewContext";
 import { highlightCode } from "./syntaxHighlight";
 
 type HtmlView = "preview" | "source";
@@ -253,12 +254,14 @@ const HtmlBlockComponent = ({
   isStreaming = false,
   allowDownload = true,
   filename: suppliedFilename,
+  technicalExplainerArtifact = false,
   format = "html",
 }: {
   code: string;
   isStreaming?: boolean;
   allowDownload?: boolean;
   filename?: string;
+  technicalExplainerArtifact?: boolean;
   format?: "html" | "svg";
 }) => {
   const { t } = useTranslation();
@@ -274,7 +277,17 @@ const HtmlBlockComponent = ({
   const canShowPreview = hasRenderableHtml(code);
   const canCopySource = Boolean(code.trim());
   const canDownload = canCopySource && !isStreaming && allowDownload;
-  const previewDocument = useMemo(() => buildPreviewDocument(code, format), [code, format]);
+  const paperReader = useContext(PaperExplainerPreviewContext);
+  const interactive = !isStreaming && format === "html" && (technicalExplainerArtifact || (paperReader &&
+    /^\s*(?:<!doctype html>\s*)?<html\s+[^>]*\bdata-lazymind-technical-explainer(?=[\s=>])/i.test(code)));
+  const previewDocument = useMemo(() => {
+    const html = buildPreviewDocument(code, format);
+    if (!interactive) return html;
+    // Install the policy before any author-controlled markup. The opaque iframe
+    // can run local diagrams without access to the reader or its credentials.
+    const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
+    return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${html.replace(/^<!doctype html>/i, "")}`;
+  }, [code, format, interactive]);
   const filename = useMemo(
     () => suppliedFilename || getHtmlFilename(isStreaming ? "" : code),
     [code, isStreaming, suppliedFilename],
@@ -423,6 +436,11 @@ const HtmlBlockComponent = ({
           </div>
         </div>
       );
+    }
+    if (interactive && canShowPreview) {
+      return <div className="md-html-preview"><iframe className="md-html-preview-iframe"
+        style={{ height: 420 }} sandbox="allow-scripts" referrerPolicy="no-referrer"
+        srcDoc={previewDocument} title={t("chat.markdownHtmlPreview")} /></div>;
     }
     if (canShowPreview) {
       return <HtmlPreview previewDocument={previewDocument} iframeRef={previewIframeRef} />;
@@ -626,7 +644,8 @@ const HtmlBlockComponent = ({
                 <div className="md-html-workspace-preview-shell">
                   <iframe
                     className="md-html-preview-iframe"
-                    sandbox="allow-same-origin"
+                    sandbox={interactive ? "allow-scripts" : "allow-same-origin"}
+                    referrerPolicy="no-referrer"
                     srcDoc={previewDocument}
                     title={t("chat.markdownHtmlFullscreenPreview")}
                   />

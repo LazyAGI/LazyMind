@@ -63,6 +63,7 @@ class AgentExecutionOptions:
     skills_dir: Optional[str] = None
     extra_stop_condition: Optional[Callable[..., Any]] = None
     stop_on_repeated_results: bool = False
+    allow_round_extension: bool = True
     max_retries: Optional[int] = None
     expanded_round_limit: Optional[int] = None
     tool_failure_limits: Optional[dict[str, int]] = None

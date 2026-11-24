@@ -924,6 +924,73 @@ func resolvePersistTarget(histories []orm.ChatHistory, raw map[string]any, nextS
 	return target
 }
 
+type readerExplainerContext struct {
+	Document       string `json:"document_id"`
+	Dataset        string `json:"dataset_id"`
+	Route          string `json:"technical_explainer"`
+	Minutes        int    `json:"duration_minutes"`
+	IncludePaper   bool   `json:"include_current_paper"`
+	ApprovedScript string `json:"approved_script"`
+}
+
+// Only restore the generation options. Source excerpts and incidental selection
+// metadata belong to the previous reader view.
+func (saved readerExplainerContext) options() map[string]any {
+	if saved.Route != "harness" && saved.Route != "harness_draft" {
+		return nil
+	}
+	scope := map[string]any{"technical_explainer": saved.Route, "include_current_paper": saved.IncludePaper}
+	if saved.Minutes > 0 {
+		scope["duration_minutes"] = saved.Minutes
+	}
+	return scope
+}
+
+func restoreReaderExplainerTurn(raw map[string]any, target chatPersistTarget, conversation *orm.Conversation) {
+	if !target.IsRegeneration || target.Existing == nil || raw["surface"] != "knowledge_document_preview" {
+		return
+	}
+	current, _ := raw["document_context"].(map[string]any)
+	if current == nil {
+		return
+	}
+	delete(current, "technical_explainer")
+	delete(current, "duration_minutes")
+	delete(current, "include_current_paper")
+	delete(current, "approved_script")
+	if conversation == nil || conversation.SourceType != "pdf_preview" {
+		return
+	}
+	if doc, present := current["document_id"]; present && doc != conversation.SourceDocumentID {
+		return
+	}
+	if dataset, present := current["dataset_id"]; present && dataset != conversation.SourceDatasetID {
+		return
+	}
+	var previous struct {
+		Context readerExplainerContext `json:"document_context"`
+	}
+	if json.Unmarshal(target.Existing.Ext, &previous) != nil {
+		return
+	}
+	saved := previous.Context
+	scope := saved.options()
+	if scope == nil {
+		return
+	}
+	if saved.ApprovedScript != "" {
+		scope["approved_script"] = saved.ApprovedScript
+	}
+	if saved.IncludePaper {
+		if saved.Document == "" || saved.Dataset == "" ||
+			saved.Document != conversation.SourceDocumentID || saved.Dataset != conversation.SourceDatasetID {
+			return
+		}
+		scope["document_id"], scope["dataset_id"] = saved.Document, saved.Dataset
+	}
+	raw["document_context"] = scope
+}
+
 func historiesForUpstream(histories []orm.ChatHistory, target chatPersistTarget) []orm.ChatHistory {
 	if !target.IsRegeneration || len(histories) == 0 {
 		return histories

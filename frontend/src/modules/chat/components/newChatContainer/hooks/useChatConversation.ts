@@ -109,6 +109,7 @@ function pendingMediaCapabilityStorageKey(conversationId: string): string {
 
 interface UseChatConversationOptions {
   canChat: boolean;
+  canSendWithoutChat?: ChatContainerProps["canSendWithoutChat"];
   disabledReason?: string;
   onOpenSSE: ChatContainerProps["onOpenSSE"];
   onOpenResumeSSE?: ChatContainerProps["onOpenResumeSSE"];
@@ -128,6 +129,7 @@ interface UseChatConversationOptions {
 
 export function useChatConversation({
   canChat,
+  canSendWithoutChat,
   disabledReason,
   onOpenSSE,
   onOpenResumeSSE,
@@ -1822,7 +1824,7 @@ export function useChatConversation({
       create_time,
     } = params;
     const normalizedText = text.trim();
-    if (!canChat) {
+    if (!canChat && !canSendWithoutChat?.(params.document_context)) {
       if (disabledReason) {
         message.warning(disabledReason);
       }
@@ -1901,6 +1903,7 @@ export function useChatConversation({
     const userMessage = {
       delta: normalizedText,
       display_delta: normalizedText,
+      ...(params.document_context ? { document_context: params.document_context } : {}),
       cite_message: normalizedCiteMessages.join("\n\n"),
       cite_messages: normalizedCiteMessages,
       cite_history_ids: paramsCiteHistoryIds?.filter(
@@ -2325,7 +2328,10 @@ export function useChatConversation({
   }
 
   async function regenerate() {
-    if (!canChat) {
+    const userMessage = messageListRef.current.findLast(
+      (item: any) => item.role === RoleTypes.USER,
+    );
+    if (!canChat && !canSendWithoutChat?.(userMessage?.document_context)) {
       if (disabledReason) {
         message.warning(disabledReason);
       }
@@ -2341,9 +2347,6 @@ export function useChatConversation({
     ) {
       return false;
     }
-    const userMessage = messageListRef.current.findLast(
-      (item: any) => item.role === RoleTypes.USER,
-    );
     const regenerationInputs = getRegenerationInputs(userMessage);
     if (regenerationInputs.length < 1) {
       message.error(t("chat.regenerateInputMissing"));
@@ -2437,13 +2440,14 @@ export function useChatConversation({
         hasPersistedTurn
           ? ChatConversationsRequestActionEnum.ChatActionRegeneration
           : ChatConversationsRequestActionEnum.ChatActionNext,
-        !hasPersistedTurn ? {
+        {
           ...mailReplay,
-          ...(userMessage.mentions?.length ? { mentions: userMessage.mentions } : {}),
-          ...(userMessage.cite_history_ids?.length
+          ...(userMessage?.document_context ? { document_context: userMessage.document_context } : {}),
+          ...(!hasPersistedTurn && userMessage.mentions?.length ? { mentions: userMessage.mentions } : {}),
+          ...(!hasPersistedTurn && userMessage.cite_history_ids?.length
             ? { cite_history_ids: userMessage.cite_history_ids }
             : {}),
-        } : mailReplay,
+        },
       );
       if (!opened) {
         messageListRef.current = previousMessageList;

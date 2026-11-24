@@ -239,8 +239,9 @@
   font-size: 12px;
   border-bottom: 1px solid #f1f1ef;
 
-  > span:first-child { width: 5px; height: 5px; border-radius: 50%; background: #738975; }
-  &__scope { margin-left: auto; }
+  justify-content: space-between;
+  flex-wrap: wrap;
+  [role="status"]::before { content: ""; display: inline-block; width: 5px; height: 5px; margin-right: 6px; border-radius: 50%; background: #738975; }
 }
 
 .paper-assistant-welcome {
