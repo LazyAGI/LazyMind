@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowLeftOutlined, ExportOutlined, HistoryOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, HistoryOutlined } from '@ant-design/icons';
 import { Alert, Empty, Modal, Spin, Switch, Tooltip, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { WorkflowConversationVersion, WorkflowConversationVersions } from './workflowVersionTypes';
@@ -110,7 +110,12 @@ export function WorkflowVersionDetails({ version, onReturnToArtifacts, onOpenEdi
       <div className='workflow-versions__detail-actions'>
         <button type='button' onClick={onReturnToArtifacts}><ArrowLeftOutlined aria-hidden />{t('chat.workflowReturnArtifacts')}</button>
         <button type='button' aria-label={t('chat.workflowVersionOpenEditor')}
-          title={t('chat.workflowVersionOpenEditor')} onClick={() => onOpenEditor(version.id)}><ExportOutlined aria-hidden /></button>
+          title={t('chat.workflowVersionOpenEditor')} onClick={() => onOpenEditor(version.id)}>
+          <svg width={14} height={14} viewBox='0 0 24 24' fill='none' stroke='currentColor'
+            strokeWidth={1.75} strokeLinecap='round' strokeLinejoin='round' aria-hidden='true' focusable='false'>
+            <path d='M15 3h6v6M10 14 21 3M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5' />
+          </svg>
+        </button>
       </div>
     </header>
     <div className='workflow-versions__content'>
