@@ -929,6 +929,31 @@ func OnSubAgentDone(
 		}
 	}
 
+	if pctx.HostedTaskID == "" {
+		settled, err := adaptiveBoundaryShouldStop(ctx, db, pctx.SessionID, sessionCompleted, stepFailed)
+		if err != nil {
+			onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
+			return
+		}
+		if settled {
+			var run orm.WorkflowAdaptiveRun
+			if err := db.First(&run, "session_id=?", pctx.SessionID).Error; err != nil {
+				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
+				return
+			}
+			if run.Result != "completed" {
+				if err := taskcenter.UpdateTaskStatusBySession(ctx, db, pctx.SessionID, "failed"); err != nil {
+					onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
+					return
+				}
+				NotifyWorkflowRuntimeUpdated(ctx, db, pctx.SessionID, taskID, "adaptive_finished")
+				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": "执行已结束，未通过完整验收；已保留最佳结果与验收记录。", "result": run.Result, "acceptance": run.Acceptance, "reason": run.StopReason})
+				go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
+				return
+			}
+		}
+	}
+
 	if sessionCompleted {
 		// Route freezing can complete the session without UpdateSessionStatus.
 		// Publish the committed terminal state so domain projections (including

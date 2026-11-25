@@ -1,0 +1,660 @@
+package workflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"lazymind/core/common"
+	"lazymind/core/common/orm"
+	"lazymind/core/store"
+	"lazymind/core/workflow/controlstore"
+	"lazymind/core/workflow/graphengine"
+)
+
+var errAdaptiveBudget = errors.New("自动调整已停止：达到执行边界，已保留验收记录和最佳结果")
+
+type adaptiveBudgetError struct{ Reason string }
+
+func (e adaptiveBudgetError) Error() string { return errAdaptiveBudget.Error() + " (" + e.Reason + ")" }
+func (e adaptiveBudgetError) Unwrap() error { return errAdaptiveBudget }
+func adaptiveBudgetReason(err error) string {
+	var e adaptiveBudgetError
+	if errors.As(err, &e) {
+		return e.Reason
+	}
+	return "execution_budget"
+}
+
+type adaptiveCriterion struct {
+	ID          string `json:"id"`
+	Requirement string `json:"requirement"`
+}
+type adaptiveCheck struct {
+	ID       string `json:"id"`
+	Status   string `json:"status"`
+	Evidence string `json:"evidence"`
+}
+type adaptiveVerdict struct {
+	Verdict string          `json:"verdict"`
+	Checks  []adaptiveCheck `json:"checks"`
+}
+type adaptiveArtifact struct {
+	ID        string          `json:"id"`
+	SlotID    string          `json:"slotId"`
+	StepID    string          `json:"stepId"`
+	Attempt   int             `json:"attempt"`
+	ListIndex *int            `json:"listIndex,omitempty"`
+	Value     json.RawMessage `json:"value"`
+}
+
+// All admission and settlement calls hold the session row lock. The allowance
+// belongs to the conversation run, not to a version or an individual retry.
+func ensureAdaptiveRun(tx *gorm.DB, s orm.WorkflowSession) (orm.WorkflowAdaptiveRun, error) {
+	var run orm.WorkflowAdaptiveRun
+	err := tx.First(&run, "session_id=?", s.ID).Error
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return run, err
+	}
+	var versions []orm.WorkflowConversationVersion
+	if err := tx.Where("session_id=?", s.ID).Order("ordinal").Find(&versions).Error; err != nil {
+		return run, err
+	}
+	if len(versions) == 0 {
+		return run, fmt.Errorf("adaptive baseline is missing")
+	}
+	var rev orm.WorkflowRevision
+	if err := tx.First(&rev, "id=?", versions[0].RevisionID).Error; err != nil {
+		return run, err
+	}
+	var graph graphengine.CompiledStateGraph
+	if err := json.Unmarshal(rev.CompiledGraph, &graph); err != nil {
+		return run, err
+	}
+	criteria := []adaptiveCriterion{{ID: "user_goal", Requirement: "满足原始用户目标与明确约束；所有要求的最终交付物齐全且可用。用户目标：" + sessionIntentText(s.IntentContext)}}
+	ids := make([]string, 0, len(graph.Nodes))
+	for id := range graph.Nodes {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		for i, text := range graph.Nodes[id].Acceptance {
+			criteria = append(criteria, adaptiveCriterion{ID: fmt.Sprintf("%s:%d", id, i), Requirement: text})
+		}
+	}
+	raw, err := json.Marshal(criteria)
+	if err != nil {
+		return run, err
+	}
+	now := time.Now().UTC()
+	run = orm.WorkflowAdaptiveRun{SessionID: s.ID, CriteriaJSON: string(raw), EvaluationLimit: 12, AdjustmentLimit: 3, ExecutionLimit: 12, AddedNodeLimit: 3, NoImprovementLimit: 2, Deadline: now.Add(15 * time.Minute), Result: "running", Acceptance: "unknown", CreatedAt: now, UpdatedAt: now}
+	// Existing conversation versions also consume the new allowance on upgrade.
+	for _, v := range versions[1:] {
+		run.Adjustments++
+		var ops []adaptiveOperation
+		if err := json.Unmarshal([]byte(v.ChangesJSON), &ops); err != nil {
+			return run, err
+		}
+		for _, op := range ops {
+			if op.Kind == "insert_step" {
+				run.AddedNodes++
+			}
+		}
+	}
+	var attempts []struct {
+		StepID string
+		Count  int
+	}
+	if err := tx.Model(&orm.WorkflowSessionStep{}).Select("step_id, COUNT(*) AS count").Where("session_id=?", s.ID).Group("step_id").Scan(&attempts).Error; err != nil {
+		return run, err
+	}
+	for _, a := range attempts {
+		if _, original := graph.Nodes[a.StepID]; original {
+			if a.Count > 1 {
+				run.ExtraExecutions += a.Count - 1
+			}
+		} else {
+			run.ExtraExecutions += a.Count
+		}
+	}
+	return run, tx.Create(&run).Error
+}
+
+func adaptiveSnapshot(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession) (string, error) {
+	rows, err := LoadSelectedSlots(ctx, tx, s.ID)
+	if err != nil {
+		return "", err
+	}
+	artifacts := []adaptiveArtifact{}
+	for _, row := range rows {
+		if row.Validity != "effective" {
+			continue
+		}
+		// Partial outputs from failed producers are not a usable best result.
+		if row.ProducerAttemptID != "" && row.ChangeSource != "human" {
+			var producer orm.WorkflowSessionStep
+			if err := tx.First(&producer, "id=?", row.ProducerAttemptID).Error; err != nil {
+				return "", err
+			}
+			if producer.Status != "succeeded" && producer.Status != "completed" {
+				continue
+			}
+		}
+		value, err := controlstore.ResolveValue(tx, row)
+		if err != nil {
+			return "", err
+		}
+		artifacts = append(artifacts, adaptiveArtifact{ID: row.ID, SlotID: row.SlotID, StepID: row.StepID, Attempt: row.Attempt, ListIndex: row.ListIndex, Value: append(json.RawMessage(nil), value...)})
+	}
+	raw, err := json.Marshal(artifacts)
+	return string(raw), err
+}
+
+func claimAdaptiveAssessment(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession, taskID, stepID string) (orm.WorkflowAdaptiveRun, orm.WorkflowAdaptiveAssessment, bool, error) {
+	run, err := ensureAdaptiveRun(tx, s)
+	if err != nil {
+		return run, orm.WorkflowAdaptiveAssessment{}, false, err
+	}
+	var count int64
+	if err := tx.Model(&orm.WorkflowAdaptiveAssessment{}).Where("session_id=? AND task_id=?", s.ID, taskID).Count(&count).Error; err != nil {
+		return run, orm.WorkflowAdaptiveAssessment{}, false, err
+	}
+	if count > 0 {
+		return run, orm.WorkflowAdaptiveAssessment{}, false, nil
+	}
+	if time.Now().After(run.Deadline) {
+		run.StopReason = "deadline"
+	}
+	if run.Evaluations >= run.EvaluationLimit && run.StopReason == "" {
+		run.StopReason = "evaluation_budget"
+	}
+	if run.Result != "running" {
+		return run, orm.WorkflowAdaptiveAssessment{}, false, nil
+	}
+	if run.StopReason != "" && !(s.Status == SessionStatusCompleted && run.StopReason != "deadline" && run.Evaluations < run.EvaluationLimit) {
+		return run, orm.WorkflowAdaptiveAssessment{}, false, tx.Save(&run).Error
+	}
+	snapshot, err := adaptiveSnapshot(ctx, tx, s)
+	if err != nil {
+		return run, orm.WorkflowAdaptiveAssessment{}, false, err
+	}
+	complete := s.Status == SessionStatusCompleted
+	scope := stepID
+	if complete {
+		scope = "__workflow__"
+	}
+	assessment := orm.WorkflowAdaptiveAssessment{ID: uuid.NewString(), SessionID: s.ID, TaskID: taskID, VersionID: s.AdaptiveVersionID, RevisionID: s.WorkflowRevisionID, Scope: scope, Phase: "evaluating", Verdict: "unknown", ChecksJSON: "[]", ArtifactsJSON: snapshot, Complete: complete, CreatedAt: time.Now().UTC()}
+	if err := tx.Create(&assessment).Error; err != nil {
+		return run, assessment, false, err
+	}
+	run.Evaluations++
+	run.LastAssessmentID = assessment.ID
+	if run.BestAssessmentID == "" && snapshot != "[]" {
+		run.BestAssessmentID = assessment.ID
+	}
+	run.Result = "running"
+	run.Acceptance = "unknown"
+	return run, assessment, true, tx.Save(&run).Error
+}
+
+func validateAdaptiveVerdict(criteriaJSON string, p adaptiveProposal) (int, int, error) {
+	var criteria []adaptiveCriterion
+	if err := json.Unmarshal([]byte(criteriaJSON), &criteria); err != nil {
+		return 0, 0, err
+	}
+	expected := map[string]bool{}
+	for _, c := range criteria {
+		expected[c.ID] = true
+	}
+	met, unmet, unknown := 0, 0, 0
+	for _, check := range p.Assessment.Checks {
+		if !expected[check.ID] || strings.TrimSpace(check.Evidence) == "" {
+			return 0, 0, fmt.Errorf("invalid or duplicate acceptance check: %s", check.ID)
+		}
+		delete(expected, check.ID)
+		switch check.Status {
+		case "met":
+			met++
+		case "unmet":
+			unmet++
+		case "unknown":
+			unknown++
+		default:
+			return 0, 0, fmt.Errorf("invalid check status")
+		}
+	}
+	if len(expected) != 0 {
+		return 0, 0, fmt.Errorf("optimizer omitted fixed acceptance checks")
+	}
+	switch p.Assessment.Verdict {
+	case "passed":
+		if unmet > 0 || unknown > 0 || len(p.Operations) > 0 {
+			return 0, 0, fmt.Errorf("pass contradicts checks or operations")
+		}
+	case "needs_improvement":
+		if unmet == 0 {
+			return 0, 0, fmt.Errorf("improvement requires an unmet criterion")
+		}
+	case "unknown":
+		if unknown == 0 {
+			return 0, 0, fmt.Errorf("unknown requires an unknown criterion")
+		}
+	case "blocked":
+		if unmet+unknown == 0 {
+			return 0, 0, fmt.Errorf("blocked contradicts passed checks")
+		}
+	default:
+		return 0, 0, fmt.Errorf("optimizer omitted an explicit acceptance verdict")
+	}
+	return met, len(criteria), nil
+}
+
+func recordAdaptiveAssessment(ctx context.Context, db *gorm.DB, s orm.WorkflowSession, a orm.WorkflowAdaptiveAssessment, p adaptiveProposal) (orm.WorkflowAdaptiveRun, error) {
+	var run orm.WorkflowAdaptiveRun
+	err := common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
+		var current orm.WorkflowSession
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id=?", s.ID).Error; err != nil {
+			return err
+		}
+		if current.StateVersion != s.StateVersion || !current.AdaptiveEnabled || current.Dismissed || current.Status == "stopped" || current.Status == "pausing" {
+			return errAdaptiveConflict
+		}
+		if err := tx.First(&run, "session_id=?", s.ID).Error; err != nil {
+			return err
+		}
+		met, total, err := validateAdaptiveVerdict(run.CriteriaJSON, p)
+		if err != nil {
+			return err
+		}
+		if time.Now().After(run.Deadline) {
+			run.StopReason = "deadline"
+			if err := tx.Model(&a).Updates(map[string]any{"phase": "expired", "verdict": "unknown", "summary": "评估超出本次运行时限，未计入验收。"}).Error; err != nil {
+				return err
+			}
+			return tx.Save(&run).Error
+		}
+		a.Met, a.Total, a.Verdict, a.Summary, a.Phase = met, total, p.Assessment.Verdict, p.Summary, "completed"
+		raw, err := json.Marshal(p.Assessment.Checks)
+		if err != nil {
+			return err
+		}
+		a.ChecksJSON = string(raw)
+		var previous orm.WorkflowAdaptiveAssessment
+		err = tx.Where("session_id=? AND scope=? AND phase='completed'", s.ID, a.Scope).Order("created_at DESC, id DESC").First(&previous).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if err == nil && previous.VersionID != a.VersionID {
+			// Only compare the same boundary across adjustments, never unrelated steps.
+			var bestMet int
+			if err := tx.Model(&orm.WorkflowAdaptiveAssessment{}).Select("COALESCE(MAX(met),0)").Where("session_id=? AND scope=? AND phase='completed'", s.ID, a.Scope).Scan(&bestMet).Error; err != nil {
+				return err
+			}
+			if met > bestMet {
+				run.NoImprovement = 0
+			} else {
+				run.NoImprovement++
+			}
+		} else if err == nil && previous.VersionID == a.VersionID { /* no adjustment: no penalty */
+		} else {
+			run.NoImprovement = 0
+		}
+		if run.NoImprovement >= run.NoImprovementLimit && run.StopReason == "" {
+			run.StopReason = "no_improvement"
+		}
+		if err := tx.Save(&a).Error; err != nil {
+			return err
+		}
+		if a.ArtifactsJSON != "[]" {
+			var best orm.WorkflowAdaptiveAssessment
+			replace := run.BestAssessmentID == ""
+			if !replace {
+				if err := tx.First(&best, "id=?", run.BestAssessmentID).Error; err != nil {
+					return err
+				}
+				replace = adaptiveCandidateBetter(a, best)
+			}
+			if replace {
+				run.BestAssessmentID = a.ID
+			}
+		}
+		run.Acceptance = a.Verdict
+		if !a.Complete && run.Acceptance == "passed" {
+			run.Acceptance = "unknown"
+		}
+		run.UpdatedAt = time.Now().UTC()
+		return tx.Save(&run).Error
+	})
+	return run, err
+}
+func adaptiveCandidateBetter(a, b orm.WorkflowAdaptiveAssessment) bool {
+	ap, bp := a.Complete && a.Verdict == "passed", b.Complete && b.Verdict == "passed"
+	if ap != bp {
+		return ap
+	}
+	// A better intermediate step must not displace an already complete delivery.
+	if a.Complete != b.Complete {
+		return a.Complete
+	}
+	if a.Met != b.Met {
+		return a.Met > b.Met
+	}
+	return false
+}
+
+func reserveAdaptiveAdjustment(tx *gorm.DB, s orm.WorkflowSession, p adaptiveProposal) error {
+	run, err := ensureAdaptiveRun(tx, s)
+	if err != nil {
+		return err
+	}
+	added := 0
+	for _, op := range p.Operations {
+		if op.Kind == "insert_step" {
+			added++
+		}
+	}
+	if time.Now().After(run.Deadline) {
+		return adaptiveBudgetError{"deadline"}
+	}
+	if run.StopReason != "" {
+		return adaptiveBudgetError{run.StopReason}
+	}
+	if run.Adjustments >= run.AdjustmentLimit {
+		return adaptiveBudgetError{"adjustment_budget"}
+	}
+	if run.AddedNodes+added > run.AddedNodeLimit {
+		return adaptiveBudgetError{"added_node_budget"}
+	}
+	run.Adjustments++
+	run.AddedNodes += added
+	run.Acceptance = "unknown"
+	run.Result = "running"
+	return tx.Save(&run).Error
+}
+
+// Called after transition readiness validation, before any dispatch. Counting is
+// in the same transaction as attempts/outbox, so batch failure and replay are free.
+func reserveAdaptiveExecutions(tx *gorm.DB, s orm.WorkflowSession, stepIDs []string) error {
+	if s.AdaptiveVersionID == "" {
+		return nil
+	}
+	if !s.AdaptiveEnabled {
+		var existing orm.WorkflowAdaptiveRun
+		err := tx.First(&existing, "session_id=?", s.ID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	run, err := ensureAdaptiveRun(tx, s)
+	if err != nil {
+		return err
+	}
+	if time.Now().After(run.Deadline) {
+		return adaptiveBudgetError{"deadline"}
+	}
+	if run.Result != "running" {
+		return adaptiveBudgetError{"finished"}
+	}
+	var baseline orm.WorkflowConversationVersion
+	if err := tx.Where("session_id=?", s.ID).Order("ordinal").First(&baseline).Error; err != nil {
+		return err
+	}
+	var rev orm.WorkflowRevision
+	if err := tx.First(&rev, "id=?", baseline.RevisionID).Error; err != nil {
+		return err
+	}
+	var graph graphengine.CompiledStateGraph
+	if err := json.Unmarshal(rev.CompiledGraph, &graph); err != nil {
+		return err
+	}
+	extra := 0
+	for _, id := range stepIDs {
+		var count int64
+		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND step_id=?", s.ID, id).Count(&count).Error; err != nil {
+			return err
+		}
+		_, original := graph.Nodes[id]
+		if count > 0 || !original {
+			extra++
+		}
+	}
+	if extra > 0 && run.StopReason != "" {
+		return adaptiveBudgetError{run.StopReason}
+	}
+	if run.ExtraExecutions+extra > run.ExecutionLimit {
+		return adaptiveBudgetError{"execution_budget"}
+	}
+	run.ExtraExecutions += extra
+	return tx.Save(&run).Error
+}
+
+func adaptiveAssessmentPayload(a orm.WorkflowAdaptiveAssessment, includeArtifacts bool) (map[string]any, error) {
+	raw, err := json.Marshal(a)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	var checks []adaptiveCheck
+	if err := json.Unmarshal([]byte(a.ChecksJSON), &checks); err != nil {
+		return nil, err
+	}
+	out["checks"] = checks
+	if includeArtifacts {
+		var artifacts []adaptiveArtifact
+		if err := json.Unmarshal([]byte(a.ArtifactsJSON), &artifacts); err != nil {
+			return nil, err
+		}
+		out["artifacts"] = artifacts
+	}
+	return out, nil
+}
+func adaptiveRunPayload(db *gorm.DB, s orm.WorkflowSession) (map[string]any, error) {
+	if s.AdaptiveVersionID == "" {
+		return nil, nil
+	}
+	var run orm.WorkflowAdaptiveRun
+	err := db.First(&run, "session_id=?", s.ID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(run)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	out["executionStatus"] = s.Status
+	if run.StopReason != "deadline" && (s.Status == "stopped" || s.Status == "pausing" || s.Dismissed || s.LastStoppedAt != nil) {
+		out["result"] = "stopped"
+	}
+	for key, id := range map[string]string{"latest": run.LastAssessmentID, "best": run.BestAssessmentID} {
+		if id != "" {
+			var a orm.WorkflowAdaptiveAssessment
+			if err := db.First(&a, "id=? AND session_id=?", id, s.ID).Error; err != nil {
+				return nil, err
+			}
+			payload, err := adaptiveAssessmentPayload(a, false)
+			if err != nil {
+				return nil, err
+			}
+			out[key] = payload
+		}
+	}
+	return out, nil
+}
+func GetAdaptiveBest(w http.ResponseWriter, r *http.Request) {
+	db := store.DB().WithContext(r.Context())
+	s, err := ownedAdaptiveSession(db, r)
+	if err != nil {
+		adaptiveReplyError(w, err)
+		return
+	}
+	var run orm.WorkflowAdaptiveRun
+	if err := db.First(&run, "session_id=?", s.ID).Error; err != nil {
+		adaptiveReplyError(w, err)
+		return
+	}
+	var a orm.WorkflowAdaptiveAssessment
+	if err := db.First(&a, "id=? AND session_id=?", run.BestAssessmentID, s.ID).Error; err != nil {
+		adaptiveReplyError(w, err)
+		return
+	}
+	out, err := adaptiveAssessmentPayload(a, true)
+	if err != nil {
+		adaptiveReplyError(w, err)
+		return
+	}
+	common.ReplyOK(w, out)
+}
+
+// terminal means no further automatic execution will be scheduled. A completed
+// graph is successful only with a matching, explicit final acceptance pass.
+func finishAdaptiveRun(ctx context.Context, db *gorm.DB, sessionID, reason string, terminal bool) (bool, error) {
+	settled := false
+	err := common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
+		settled = false
+		var s orm.WorkflowSession
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id=?", sessionID).Error; err != nil {
+			return err
+		}
+		if s.AdaptiveVersionID == "" {
+			return nil
+		}
+		var run orm.WorkflowAdaptiveRun
+		err := tx.First(&run, "session_id=?", s.ID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if s.Dismissed || (s.LastStoppedAt != nil && run.StopReason != "deadline") || s.Status == "stopped" {
+			return nil
+		}
+		if run.Result != "running" {
+			settled = true
+			return nil
+		}
+		if reason != "" {
+			run.StopReason = reason
+		}
+		if !terminal {
+			return tx.Save(&run).Error
+		}
+		if reason != "deadline" {
+			var live int64
+			if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND validity='effective' AND status IN ?", s.ID, []string{"pending", "queued", "claimed", "running"}).Count(&live).Error; err != nil {
+				return err
+			}
+			if live > 0 {
+				return tx.Save(&run).Error
+			}
+		}
+		snapshot, err := adaptiveSnapshot(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+		var a orm.WorkflowAdaptiveAssessment
+		if run.LastAssessmentID != "" {
+			if err := tx.First(&a, "id=?", run.LastAssessmentID).Error; err != nil {
+				return err
+			}
+		}
+		accepted := a.Phase == "completed" && a.Complete && a.Verdict == "passed" && a.RevisionID == s.WorkflowRevisionID && a.ArtifactsJSON == snapshot && s.Status == SessionStatusCompleted
+		if a.RevisionID != s.WorkflowRevisionID || a.ArtifactsJSON != snapshot || a.Phase != "completed" {
+			run.Acceptance = "unknown"
+		}
+		if run.BestAssessmentID == "" && snapshot != "[]" {
+			fallback := orm.WorkflowAdaptiveAssessment{ID: uuid.NewString(), SessionID: s.ID, TaskID: fmt.Sprintf("terminal:%d", s.StateVersion), VersionID: s.AdaptiveVersionID, RevisionID: s.WorkflowRevisionID, Scope: "__workflow__", Phase: "unassessed", Verdict: "unknown", Summary: "已保留现有产物，尚未通过完整验收", ChecksJSON: "[]", ArtifactsJSON: snapshot, Complete: s.Status == SessionStatusCompleted, CreatedAt: time.Now().UTC()}
+			if err := tx.Create(&fallback).Error; err != nil {
+				return err
+			}
+			run.BestAssessmentID = fallback.ID
+		}
+		run.Result = "failed"
+		if run.BestAssessmentID != "" {
+			run.Result = "partial"
+		}
+		if accepted {
+			run.Result = "completed"
+			run.Acceptance = "passed"
+			run.StopReason = ""
+		}
+		if !accepted && run.Acceptance == "passed" {
+			run.Acceptance = "unknown"
+		}
+		run.UpdatedAt = time.Now().UTC()
+		if err := tx.Save(&run).Error; err != nil {
+			return err
+		}
+		outcome := "failed"
+		if accepted {
+			outcome = "passed"
+		} else if run.Acceptance == "unknown" {
+			outcome = "unknown"
+		}
+		if err := tx.Model(&orm.WorkflowConversationVersion{}).Where("id=? AND session_id=?", s.AdaptiveVersionID, s.ID).Update("outcome", outcome).Error; err != nil {
+			return err
+		}
+		if !accepted && s.Status != "pausing" && !(reason == "deadline" && s.Status == SessionStatusActive) {
+			if err := tx.Model(&s).Update("status", SessionStatusFailed).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&s).Updates(map[string]any{"state_version": gorm.Expr("state_version + 1"), "adaptive_error": ""}).Error; err != nil {
+			return err
+		}
+		s.StateVersion++
+		settled = true
+		return appendSessionStateEvent(tx, s, "workflow.patch", json.RawMessage(`{}`))
+	})
+	return settled, err
+}
+
+func adaptiveBoundaryShouldStop(ctx context.Context, db *gorm.DB, sessionID string, completed, failed bool) (bool, error) {
+	var s orm.WorkflowSession
+	if err := db.First(&s, "id=?", sessionID).Error; err != nil {
+		return false, err
+	}
+	if s.AdaptiveVersionID == "" {
+		return false, nil
+	}
+	var run orm.WorkflowAdaptiveRun
+	err := db.First(&run, "session_id=?", s.ID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	reason := run.StopReason
+	if time.Now().After(run.Deadline) {
+		reason = "deadline"
+	}
+	if run.ExtraExecutions >= run.ExecutionLimit && failed && reason == "" {
+		reason = "execution_budget"
+	}
+	if completed || reason == "deadline" || (failed && reason != "") {
+		return finishAdaptiveRun(ctx, db, s.ID, reason, true)
+	}
+	return false, nil
+}

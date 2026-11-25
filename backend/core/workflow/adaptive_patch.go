@@ -21,6 +21,7 @@ type adaptiveOperation struct {
 	Question    string `json:"question,omitempty"`
 }
 type adaptiveProposal struct {
+	Assessment adaptiveVerdict     `json:"assessment"`
 	Summary    string              `json:"summary"`
 	Operations []adaptiveOperation `json:"operations"`
 }

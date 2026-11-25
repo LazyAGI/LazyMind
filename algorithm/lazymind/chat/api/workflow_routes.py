@@ -738,6 +738,7 @@ async def export_ppt_from_html(req: PptExportRequest):
 
 
 class WorkflowOptimizeRequest(BaseModel):
+    criteria: List[Dict[str, str]] = Field(default_factory=list)
     workflow_mode: str = 'dynamic'
     runtime: str = ''
     session_id: str

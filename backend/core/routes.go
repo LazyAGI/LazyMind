@@ -828,6 +828,7 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "POST", "/workflow-sessions/{session_id}:approval-preference", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.SetWorkflowApprovalPreference)))
 	// Compatibility alias: old clients receive the same authoritative projection;
 	// no independent BFS state calculation remains on an active route.
+	handleAPI(r, "GET", "/workflow-sessions/{session_id}/adaptive-best", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.GetAdaptiveBest)))
 	handleAPI(r, "GET", "/workflow-sessions/{session_id}/adaptive-versions", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.GetAdaptiveVersions)))
 	handleAPI(r, "PUT", "/workflow-sessions/{session_id}/adaptive", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.SetAdaptiveEnabled)))
 	handleAPI(r, "GET", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.GetAdaptiveVersion)))

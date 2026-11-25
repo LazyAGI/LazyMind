@@ -27,3 +27,52 @@ type WorkflowConversationVersion struct {
 }
 
 func (WorkflowConversationVersion) TableName() string { return "workflow_conversation_versions" }
+
+// WorkflowAdaptiveRun is a durable, session-wide allowance. Toggling adaptive
+// mode, editing a version or restarting Core never replenishes it.
+type WorkflowAdaptiveRun struct {
+	SessionID          string    `gorm:"primaryKey;type:varchar(36)" json:"-"`
+	CriteriaJSON       string    `gorm:"type:text;not null" json:"-"`
+	EvaluationLimit    int       `gorm:"not null" json:"evaluationLimit"`
+	AdjustmentLimit    int       `gorm:"not null" json:"adjustmentLimit"`
+	ExecutionLimit     int       `gorm:"not null" json:"executionLimit"`
+	AddedNodeLimit     int       `gorm:"not null" json:"addedNodeLimit"`
+	Evaluations        int       `gorm:"not null" json:"evaluations"`
+	Adjustments        int       `gorm:"not null" json:"adjustments"`
+	ExtraExecutions    int       `gorm:"not null" json:"extraExecutions"`
+	AddedNodes         int       `gorm:"not null" json:"addedNodes"`
+	NoImprovementLimit int       `gorm:"not null" json:"noImprovementLimit"`
+	NoImprovement      int       `gorm:"not null" json:"noImprovement"`
+	Deadline           time.Time `gorm:"not null;index" json:"deadline"`
+	StopReason         string    `gorm:"type:varchar(64);not null" json:"stopReason"`
+	Result             string    `gorm:"type:varchar(16);not null" json:"result"`
+	Acceptance         string    `gorm:"type:varchar(32);not null" json:"acceptance"`
+	BestAssessmentID   string    `gorm:"type:varchar(36);not null" json:"bestAssessmentId"`
+	LastAssessmentID   string    `gorm:"type:varchar(36);not null" json:"lastAssessmentId"`
+	CreatedAt          time.Time `gorm:"not null" json:"createdAt"`
+	UpdatedAt          time.Time `gorm:"not null" json:"updatedAt"`
+}
+
+func (WorkflowAdaptiveRun) TableName() string { return "workflow_adaptive_runs" }
+
+// An assessment owns a frozen, coherent material snapshot; it never reselects
+// historical revisions into the current execution graph.
+type WorkflowAdaptiveAssessment struct {
+	ID            string    `gorm:"primaryKey;type:varchar(36)" json:"id"`
+	SessionID     string    `gorm:"type:varchar(36);not null;uniqueIndex:uk_adaptive_assessment_task,priority:1" json:"-"`
+	TaskID        string    `gorm:"type:varchar(64);not null;uniqueIndex:uk_adaptive_assessment_task,priority:2" json:"-"`
+	VersionID     string    `gorm:"type:varchar(36);not null" json:"versionId"`
+	RevisionID    string    `gorm:"type:varchar(36);not null" json:"revisionId"`
+	Scope         string    `gorm:"type:varchar(64);not null" json:"scope"`
+	Phase         string    `gorm:"type:varchar(16);not null" json:"phase"`
+	Verdict       string    `gorm:"type:varchar(32);not null" json:"verdict"`
+	Summary       string    `gorm:"type:text;not null" json:"summary"`
+	ChecksJSON    string    `gorm:"type:text;not null" json:"-"`
+	ArtifactsJSON string    `gorm:"type:text;not null" json:"-"`
+	Met           int       `gorm:"not null" json:"met"`
+	Total         int       `gorm:"not null" json:"total"`
+	Complete      bool      `gorm:"not null" json:"complete"`
+	CreatedAt     time.Time `gorm:"not null" json:"createdAt"`
+}
+
+func (WorkflowAdaptiveAssessment) TableName() string { return "workflow_adaptive_assessments" }

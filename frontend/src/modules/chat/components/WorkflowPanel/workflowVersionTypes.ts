@@ -8,13 +8,14 @@ export interface WorkflowConversationVersion {
   question?: string;
   questionStepId?: string;
   answer?: string;
-  outcome: 'passed' | 'failed' | 'pending';
+  outcome: 'passed' | 'failed' | 'pending' | 'unknown';
   publishedVersion?: string;
   /** An editable draft may differ from the immutable snapshot used by an attempt. */
   hasUnvalidatedEdits: boolean;
 }
 
 export interface WorkflowConversationVersions {
+  run?: WorkflowAdaptiveRun | null;
   sessionId: string;
   enabled: boolean;
   stateVersion?: number;
@@ -24,4 +25,38 @@ export interface WorkflowConversationVersions {
   currentVersionId: string | null;
   /** Ordered by the service, newest first. */
   versions: WorkflowConversationVersion[];
+}
+
+export interface WorkflowAdaptiveAssessment {
+  id: string;
+  versionId: string;
+  revisionId: string;
+  phase: string;
+  verdict: 'passed' | 'needs_improvement' | 'unknown' | 'blocked';
+  summary: string;
+  met: number;
+  total: number;
+  complete: boolean;
+  createdAt: string;
+  checks: Array<{ id: string; status: 'met' | 'unmet' | 'unknown'; evidence: string }>;
+  artifacts?: Array<{ id: string; slotId: string; stepId: string; attempt: number; listIndex?: number; value: unknown }>;
+}
+export interface WorkflowAdaptiveRun {
+  result: 'running' | 'completed' | 'partial' | 'failed' | 'stopped';
+  executionStatus: string;
+  acceptance: WorkflowAdaptiveAssessment['verdict'];
+  stopReason: string;
+  evaluations: number;
+  evaluationLimit: number;
+  adjustments: number;
+  adjustmentLimit: number;
+  extraExecutions: number;
+  executionLimit: number;
+  addedNodes: number;
+  addedNodeLimit: number;
+  noImprovement: number;
+  noImprovementLimit: number;
+  deadline: string;
+  best?: WorkflowAdaptiveAssessment;
+  latest?: WorkflowAdaptiveAssessment;
 }

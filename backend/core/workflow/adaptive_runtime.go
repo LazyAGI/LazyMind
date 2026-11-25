@@ -20,20 +20,19 @@ import (
 	"lazymind/core/workflow/controlstore"
 )
 
-const adaptiveRoundLimit = 3
-
 type adaptiveEvaluation struct {
-	WorkflowMode string         `json:"workflow_mode"`
-	Runtime      string         `json:"runtime"`
-	SessionID    string         `json:"session_id"`
-	StepID       string         `json:"step_id"`
-	Result       string         `json:"result"`
-	Intent       string         `json:"intent"`
-	WorkflowYAML string         `json:"workflow_yaml"`
-	StateYAML    string         `json:"state_yaml"`
-	Artifacts    string         `json:"artifacts"`
-	LLMConfig    map[string]any `json:"llm_config"`
-	History      []string       `json:"history"`
+	Criteria     []adaptiveCriterion `json:"criteria"`
+	WorkflowMode string              `json:"workflow_mode"`
+	Runtime      string              `json:"runtime"`
+	SessionID    string              `json:"session_id"`
+	StepID       string              `json:"step_id"`
+	Result       string              `json:"result"`
+	Intent       string              `json:"intent"`
+	WorkflowYAML string              `json:"workflow_yaml"`
+	StateYAML    string              `json:"state_yaml"`
+	Artifacts    string              `json:"artifacts"`
+	LLMConfig    map[string]any      `json:"llm_config"`
+	History      []string            `json:"history"`
 }
 
 func evaluateAdaptive(ctx context.Context, request adaptiveEvaluation) (adaptiveProposal, error) {
@@ -80,7 +79,10 @@ func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskI
 	var current orm.WorkflowConversationVersion
 	var files map[string]string
 	claimed := false
+	var run orm.WorkflowAdaptiveRun
+	var assessment orm.WorkflowAdaptiveAssessment
 	err := common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
+		claimed = false
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id=?", sessionID).Error; err != nil {
 			return err
 		}
@@ -96,6 +98,11 @@ func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskI
 		}
 		if err := tx.First(&current, "id=? AND session_id=?", s.AdaptiveVersionID, s.ID).Error; err != nil {
 			return err
+		}
+		var claimErr error
+		run, assessment, claimed, claimErr = claimAdaptiveAssessment(ctx, tx, s, taskID, stepID)
+		if claimErr != nil || !claimed {
+			return claimErr
 		}
 		outcome := "pending"
 		if status == "failed" {
@@ -124,58 +131,69 @@ func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskI
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}
-	artifacts, err := buildWorkflowArtifactsSummary(ctx, db, s.ID, stepID)
-	if err != nil {
-		return false, recordAdaptiveError(db, s, err)
-	}
 	var versions []orm.WorkflowConversationVersion
 	if err := db.Where("session_id=?", s.ID).Order("ordinal").Find(&versions).Error; err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}
 	history := []string{}
-	answeredQuestions := 0
+
 	for _, v := range versions {
-		if v.Question != "" && v.Answer != "" {
-			answeredQuestions++
-		}
 		history = append(history, v.Summary+" ("+v.Outcome+")")
 	}
-	deadline, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	evalDeadline := time.Now().Add(2 * time.Minute)
+	if run.Deadline.Before(evalDeadline) {
+		evalDeadline = run.Deadline
+	}
+	deadline, cancel := context.WithDeadline(ctx, evalDeadline)
 	defer cancel()
 	runtime, err := adaptiveRuntimeEvidence(ctx, db, s)
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}
-	proposal, err := evaluate(deadline, adaptiveEvaluation{WorkflowMode: s.WorkflowMode, Runtime: runtime, SessionID: s.ID, StepID: stepID, Result: status + ": " + summary, Intent: s.IntentContext, WorkflowYAML: files["workflow.yaml"], StateYAML: files["scenario/state.yml"], Artifacts: artifacts, LLMConfig: config, History: history})
+	var criteria []adaptiveCriterion
+	if err := json.Unmarshal([]byte(run.CriteriaJSON), &criteria); err != nil {
+		return false, recordAdaptiveError(db, s, err)
+	}
+	proposal, err := evaluate(deadline, adaptiveEvaluation{Criteria: criteria, WorkflowMode: s.WorkflowMode, Runtime: runtime, SessionID: s.ID, StepID: stepID, Result: status + ": " + summary, Intent: s.IntentContext, WorkflowYAML: files["workflow.yaml"], StateYAML: files["scenario/state.yml"], Artifacts: assessment.ArtifactsJSON, LLMConfig: config, History: history})
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}
 	if proposal.Summary == "" {
 		return false, recordAdaptiveError(db, s, fmt.Errorf("optimizer returned an empty assessment"))
 	}
+	run, err = recordAdaptiveAssessment(ctx, db, s, assessment, proposal)
+	if err != nil {
+		return false, recordAdaptiveError(db, s, err)
+	}
+	if run.StopReason == "deadline" {
+		return false, finishAdaptiveAssessment(ctx, db, s, current.ID, "unknown", "")
+	}
 	if len(proposal.Operations) == 0 {
 		outcome := "pending"
-		if status == "failed" {
+		if proposal.Assessment.Verdict == "needs_improvement" || proposal.Assessment.Verdict == "blocked" {
 			outcome = "failed"
-		} else if s.Status == SessionStatusCompleted {
+		}
+		if s.Status == SessionStatusCompleted && proposal.Assessment.Verdict == "passed" {
 			outcome = "passed"
 		}
 		return false, finishAdaptiveAssessment(ctx, db, s, current.ID, outcome, "")
+	}
+	if run.StopReason != "" {
+		return false, finishAdaptiveAssessment(ctx, db, s, current.ID, "failed", "")
 	}
 	proposal = resolveAdaptiveMode(s.WorkflowMode, proposal)
 	changed, affected, err := applyAdaptivePatch(files, proposal)
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}
-	if current.Ordinal-answeredQuestions >= adaptiveRoundLimit {
-		cause := fmt.Errorf("已完成 %d 轮自动优化，仍未达到要求；已保留执行结果和调整记录", adaptiveRoundLimit)
-		if err := finishAdaptiveAssessment(ctx, db, s, current.ID, "failed", cause.Error()); err != nil {
-			return false, err
-		}
-		return false, cause
-	}
 	err = commitAdaptiveOptimization(ctx, db, s, current, changed, affected, proposal)
 	if errors.Is(err, errAdaptiveConflict) {
+		return false, err
+	}
+	if errors.Is(err, errAdaptiveBudget) {
+		if _, finishErr := finishAdaptiveRun(ctx, db, s.ID, adaptiveBudgetReason(err), s.Status == SessionStatusCompleted || status == "failed"); finishErr != nil {
+			return false, finishErr
+		}
 		return false, err
 	}
 	if err != nil {
@@ -212,6 +230,11 @@ func recordAdaptiveError(db *gorm.DB, s orm.WorkflowSession, cause error) error 
 	if result.RowsAffected == 0 {
 		return errAdaptiveConflict
 	}
+	if s.AdaptiveVersionID != "" {
+		if err := db.Model(&orm.WorkflowAdaptiveAssessment{}).Where("session_id=? AND task_id=? AND phase='evaluating'", s.ID, s.AdaptiveAttemptID).Updates(map[string]any{"phase": "error", "verdict": "unknown", "summary": message}).Error; err != nil {
+			return fmt.Errorf("%w; save assessment: %v", cause, err)
+		}
+	}
 	return cause
 }
 func commitAdaptiveOptimization(ctx context.Context, db *gorm.DB, expected orm.WorkflowSession, parent orm.WorkflowConversationVersion, files map[string]string, affected []string, proposal adaptiveProposal) error {
@@ -240,6 +263,11 @@ func commitAdaptiveOptimization(ctx context.Context, db *gorm.DB, expected orm.W
 			}
 			if count >= controlpolicy.MaxAutomaticStepAttempts && !(parent.Question != "" && parent.Answer != "") && !(len(proposal.Operations) == 1 && proposal.Operations[0].Kind == "request_help") {
 				return fmt.Errorf("步骤 %s 已达到自动执行次数上限，请手动重试", stepID)
+			}
+		}
+		if !(parent.Question != "" && parent.Answer != "") {
+			if err := reserveAdaptiveAdjustment(tx, s, proposal); err != nil {
+				return err
 			}
 		}
 		var resource orm.WorkflowResource
@@ -309,9 +337,6 @@ func commitAdaptiveOptimization(ctx context.Context, db *gorm.DB, expected orm.W
 		// A skip may reach the graph end without launching another attempt.
 		// Finalize under the same session lock so a concurrent stop cannot be overwritten.
 		if projected.Projection.Completed {
-			if err := tx.Model(&v).Update("outcome", "passed").Error; err != nil {
-				return err
-			}
 			if err := tx.Model(&s).Update("status", SessionStatusCompleted).Error; err != nil {
 				return err
 			}

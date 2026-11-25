@@ -164,7 +164,11 @@ func adaptiveState(db *gorm.DB, s orm.WorkflowSession) (map[string]any, error) {
 	for _, v := range versions {
 		items = append(items, versionPayload(v))
 	}
-	return map[string]any{"sessionId": s.ID, "stateVersion": s.StateVersion, "workflowMode": s.WorkflowMode, "enabled": s.AdaptiveEnabled, "currentVersionId": s.AdaptiveVersionID, "versions": items, "error": s.AdaptiveError, "supported": !controlstore.Controlled(s) && s.ControllerHost != "external-agent"}, nil
+	run, err := adaptiveRunPayload(db, s)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"run": run, "sessionId": s.ID, "stateVersion": s.StateVersion, "workflowMode": s.WorkflowMode, "enabled": s.AdaptiveEnabled, "currentVersionId": s.AdaptiveVersionID, "versions": items, "error": s.AdaptiveError, "supported": !controlstore.Controlled(s) && s.ControllerHost != "external-agent"}, nil
 }
 func GetAdaptiveVersions(w http.ResponseWriter, r *http.Request) {
 	s, err := ownedAdaptiveSession(store.DB().WithContext(r.Context()), r)

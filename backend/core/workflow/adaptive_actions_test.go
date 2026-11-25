@@ -267,7 +267,7 @@ func TestAdaptiveSkipLastStepFinalizesWithoutAnotherAttempt(t *testing.T) {
 	}
 	var version orm.WorkflowConversationVersion
 	db.First(&version, "id=?", s.AdaptiveVersionID)
-	if version.Outcome != "passed" {
+	if version.Outcome != "pending" {
 		t.Fatalf("final assessment missing: %s", version.Outcome)
 	}
 }

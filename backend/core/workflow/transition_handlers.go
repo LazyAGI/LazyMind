@@ -590,6 +590,16 @@ func transitionWorkflowSession(ctx context.Context, db *gorm.DB, sessionID strin
 		response, session, taskIDs, err = applyWorkflowTransition(ctx, tx, sessionID, req)
 		return err
 	})
+	if errors.Is(err, errAdaptiveBudget) {
+		if _, finishErr := finishAdaptiveRun(ctx, db, sessionID, adaptiveBudgetReason(err), true); finishErr != nil {
+			return transitionCommandResponse{CommandID: req.CommandID, Error: &transitionError{Code: "ADAPTIVE_SETTLEMENT_FAILED", Message: finishErr.Error()}}, http.StatusServiceUnavailable
+		}
+		response = transitionCommandResponse{Accepted: false, CommandID: req.CommandID, SessionID: sessionID, Error: &transitionError{Code: "ADAPTIVE_BUDGET_EXHAUSTED", Message: err.Error(), Retryable: false}}
+		if persistErr := persistTransitionCommand(db, req, response, "rejected"); persistErr != nil {
+			return transitionCommandResponse{CommandID: req.CommandID, Error: &transitionError{Code: "TRANSITION_PERSIST_FAILED", Message: persistErr.Error()}}, http.StatusServiceUnavailable
+		}
+		return response, http.StatusConflict
+	}
 	if err != nil {
 		if errors.As(err, &rejection) {
 			_ = persistTransitionCommand(db, req, rejection.response, "rejected")
@@ -841,6 +851,13 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			return rejectTransition(req.CommandID, &session, projection, http.StatusConflict,
 				"BATCH_TRANSITION_REJECTED", "one or more batch targets are not currently Ready; no target was started", false,
 				map[string]any{"targets": invalidTargets, "ready": projection.Ready, "blocked": projection.Blocked})
+		}
+		adaptiveTargets := make([]string, 0, len(targets))
+		for _, target := range targets {
+			adaptiveTargets = append(adaptiveTargets, target.TargetStepID)
+		}
+		if err := reserveAdaptiveExecutions(tx, session, adaptiveTargets); err != nil {
+			return err
 		}
 		if choiceErr := selectLLMChoiceRoutes(ctx, tx, session.ID, graph, targets); choiceErr != nil {
 			return rejectTransition(req.CommandID, &session, projection, http.StatusConflict,

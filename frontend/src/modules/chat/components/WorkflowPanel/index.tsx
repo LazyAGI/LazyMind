@@ -1,6 +1,6 @@
 import WorkflowInputRequestCard from './WorkflowInputRequest';
 import { answerAdaptiveQuestion } from '@/modules/workflow/workflowAdaptiveApi';
-import { WorkflowVersionsToolbar, WorkflowVersionDetails } from './WorkflowVersions';
+import { WorkflowAdaptiveReport, WorkflowVersionsToolbar, WorkflowVersionDetails } from './WorkflowVersions';
 import { useWorkflowVersions } from './useWorkflowVersions';
 import { DEVELOPER_ACTIVE_EVENT, isDeveloperModeActive } from '@/utils/developerMode';
 import { hiddenUserSlots, workflowTabsForAudience, workflowUIForAudience } from './workflowAudience';
@@ -2571,6 +2571,8 @@ export function WorkflowPanel({
           )}
         </div>
       </div>
+
+      {!collapsed && versions.state?.run && <WorkflowAdaptiveReport state={versions.state} />}
 
       {!collapsed && adaptiveQuestion && session && <WorkflowInputRequestCard
         request={{ artifact_id: adaptiveQuestion.id, revision: 1, slot: '', title: t('chat.workflowAdaptiveQuestionTitle'),

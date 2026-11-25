@@ -1,6 +1,6 @@
 import { axiosInstance, BASE_URL } from '@/components/request';
 import type { SavePayload } from './components/StateGraphEditor';
-import type { WorkflowConversationVersion, WorkflowConversationVersions } from '@/modules/chat/components/WorkflowPanel/workflowVersionTypes';
+import type { WorkflowAdaptiveAssessment, WorkflowConversationVersion, WorkflowConversationVersions } from '@/modules/chat/components/WorkflowPanel/workflowVersionTypes';
 
 export interface AdaptiveVersionContent extends WorkflowConversationVersion {
   editVersion: number;
@@ -37,4 +37,9 @@ export async function validateAdaptiveVersion(session: string, version: string) 
 
 export async function answerAdaptiveQuestion(session: string, version: string, stateVersion: number, answer: string) {
   await axiosInstance.post(`${versionPath(session, version)}/answer`, { expectedStateVersion: stateVersion, answer });
+}
+
+export async function getAdaptiveBest(session: string, signal?: AbortSignal) {
+  const response = await axiosInstance.get<Response<WorkflowAdaptiveAssessment>>(`${root(session)}/adaptive-best`, { signal });
+  return response.data.data;
 }

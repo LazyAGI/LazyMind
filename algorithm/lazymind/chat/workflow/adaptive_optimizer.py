@@ -27,8 +27,22 @@ class OptimizationOperation(BaseModel):
         return self
 
 
+class AcceptanceCheck(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str = Field(min_length=1)
+    status: Literal['met', 'unmet', 'unknown']
+    evidence: str = Field(min_length=1, max_length=1000)
+
+
+class AcceptanceAssessment(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    verdict: Literal['passed', 'needs_improvement', 'unknown', 'blocked']
+    checks: list[AcceptanceCheck] = Field(min_length=1)
+
+
 class OptimizationProposal(BaseModel):
     model_config = ConfigDict(extra='forbid')
+    assessment: AcceptanceAssessment
     summary: str = Field(min_length=1, max_length=600)
     operations: list[OptimizationOperation] = Field(max_length=3)
 
@@ -36,11 +50,31 @@ class OptimizationProposal(BaseModel):
     def standalone_execution_actions(self):
         if len(self.operations) > 1 and any(op.kind in ('skip_step', 'request_help') for op in self.operations):
             raise ValueError('skip_step and request_help must be standalone operations')
+        states = [check.status for check in self.assessment.checks]
+        if len({check.id for check in self.assessment.checks}) != len(states):
+            raise ValueError('duplicate acceptance check')
+        verdict = self.assessment.verdict
+        if verdict == 'passed' and (self.operations or any(s != 'met' for s in states)):
+            raise ValueError('pass contradicts checks or operations')
+        if verdict == 'needs_improvement' and 'unmet' not in states:
+            raise ValueError('improvement requires an unmet check')
+        if verdict == 'unknown' and 'unknown' not in states:
+            raise ValueError('unknown requires an unknown check')
+        if verdict == 'blocked' and all(s == 'met' for s in states):
+            raise ValueError('blocked contradicts checks')
         return self
 
 
 _POLICY = '''You evaluate a workflow against the user's intent and actual selected artifacts.
-Return ONLY a JSON object matching this schema:
+Return ONLY a JSON object matching this schema. Include mandatory assessment:
+"assessment": {"verdict":"passed|needs_improvement|unknown|blocked", "checks":
+[{"id":"EXACT id from criteria", "status":"met|unmet|unknown", "evidence":"brief verifiable evidence or gap"}]}.
+Evaluate EVERY supplied fixed criterion exactly once. Never invent, remove, weaken or
+rename a criterion. Future or unavailable evidence is unknown, not met. Use passed only
+when every criterion is met AND operations is empty. An empty operations array is NOT a
+pass: use blocked for a non-repairable dependency, unknown for insufficient evidence, or
+needs_improvement for known unmet criteria. Ground judgments in the frozen artifacts.
+The remaining fields follow this schema:
 {"summary":"brief explanation in the user's language", "operations": [
  {"kind":"update_step", "stepId":"existing_id", "stepLabel":"label",
   "description":"short change summary", "instruction":"specific additional requirement"}

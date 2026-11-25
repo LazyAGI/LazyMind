@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
-import { WorkflowVersionDetails, WorkflowVersionsToolbar } from './WorkflowVersions';
+import { WorkflowAdaptiveReport, WorkflowVersionDetails, WorkflowVersionsToolbar } from './WorkflowVersions';
 import type { WorkflowConversationVersions } from './workflowVersionTypes';
 
 const state: WorkflowConversationVersions = {
@@ -93,5 +93,56 @@ describe('conversation workflow versions', () => {
     expect(screen.queryByText('已重新执行受影响步骤，验收通过。')).not.toBeInTheDocument();
     rerender(<WorkflowVersionDetails version={state.versions[1]} onReturnToArtifacts={vi.fn()} onOpenEditor={vi.fn()} />);
     expect(screen.getByText('本轮验收未通过，调整与执行记录已保存。')).toBeInTheDocument();
+  });
+});
+
+const bestApi = vi.hoisted(() => ({ getAdaptiveBest: vi.fn() }));
+vi.mock('@/modules/workflow/workflowAdaptiveApi', () => bestApi);
+
+const runState = (): WorkflowConversationVersions => ({ ...state, run: {
+  result: 'partial', executionStatus: 'completed', acceptance: 'needs_improvement', stopReason: 'no_improvement',
+  evaluations: 3, evaluationLimit: 12, adjustments: 2, adjustmentLimit: 3, extraExecutions: 4, executionLimit: 12,
+  addedNodes: 1, addedNodeLimit: 3, noImprovement: 2, noImprovementLimit: 2, deadline: '2026-11-25T10:15:00Z',
+  latest: { id: 'assessment', versionId: 'newer', revisionId: 'revision', phase: 'completed', verdict: 'needs_improvement',
+    summary: '文字溢出问题仍未解决', met: 1, total: 2, complete: true, createdAt: '2026-11-25T10:00:00Z',
+    checks: [{ id: 'layout', status: 'unmet', evidence: '第二页文字仍超出边界' }] },
+  best: { id: 'best', versionId: 'older', revisionId: 'old-revision', phase: 'completed', verdict: 'needs_improvement',
+    summary: '上一轮内容更完整', met: 1, total: 2, complete: true, createdAt: '2026-11-25T09:59:00Z', checks: [] },
+} });
+
+describe('adaptive execution report', () => {
+  it('distinguishes partial completion and unmet acceptance, showing budget and stopping reason', () => {
+    render(<WorkflowAdaptiveReport state={runState()} />);
+    expect(screen.getByText('部分完成 · 已保留结果')).toBeInTheDocument();
+    expect(screen.getByText('验收：未达标')).toBeInTheDocument();
+    expect(screen.getByText(/评估 3\/12 · 调整 2\/3/)).toBeInTheDocument();
+    expect(screen.getByText(/连续两轮未增加达标项/)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('验收说明'));
+    expect(screen.getByText('未达标 · 第二页文字仍超出边界')).toBeInTheDocument();
+    expect(screen.queryByText('已完成 · 验收通过')).not.toBeInTheDocument();
+  });
+
+  it('opens the immutable best snapshot with retry on read failure', async () => {
+    bestApi.getAdaptiveBest.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce({ ...runState().run!.best,
+      artifacts: [{ id: 'frozen', slotId: '需求分析', value: '历史最佳产物内容', stepId: 'a', attempt: 1 }] });
+    render(<WorkflowAdaptiveReport state={runState()} />);
+    fireEvent.click(screen.getByRole('button', { name: '查看最佳结果' }));
+    expect(await screen.findByText('最佳结果读取失败，请重试。')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(await screen.findByText('历史最佳产物内容')).toBeInTheDocument();
+    expect(screen.getByText(/只读历史快照/)).toBeInTheDocument();
+    expect(bestApi.getAdaptiveBest).toHaveBeenLastCalledWith('session-1', expect.any(AbortSignal));
+  });
+
+  it('cancels snapshot requests when changing conversations', async () => {
+    let resolve!: (value: unknown) => void;
+    bestApi.getAdaptiveBest.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    const { rerender } = render(<WorkflowAdaptiveReport state={runState()} />);
+    fireEvent.click(screen.getByRole('button', { name: '查看最佳结果' }));
+    const signal = bestApi.getAdaptiveBest.mock.calls[bestApi.getAdaptiveBest.mock.calls.length - 1][1] as AbortSignal;
+    rerender(<WorkflowAdaptiveReport state={{ ...runState(), sessionId: 'another-session' }} />);
+    expect(signal.aborted).toBe(true);
+    await act(async () => { resolve({ ...runState().run!.best, summary: '不应泄漏的旧会话结果', artifacts: [] }); });
+    expect(screen.queryByText('不应泄漏的旧会话结果')).not.toBeInTheDocument();
   });
 });

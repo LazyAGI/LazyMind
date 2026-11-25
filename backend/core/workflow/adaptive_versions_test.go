@@ -21,7 +21,7 @@ import (
 
 func adaptiveFixture(t *testing.T) (*gorm.DB, orm.WorkflowSession, orm.WorkflowConversationVersion, map[string]string) {
 	t.Helper()
-	db := orm.MigrateTestDB(t, &orm.WorkflowResource{}, &orm.WorkflowRevision{}, &orm.WorkflowRevisionEntry{}, &orm.WorkflowBlob{}, &orm.WorkflowSession{}, &orm.WorkflowConversationVersion{}, &orm.WorkflowSessionStep{}, &orm.WorkflowSlotRevision{}, &orm.WorkflowRouteDecision{}, &orm.WorkflowAttemptInputBinding{}, &orm.WorkflowOutbox{}, &orm.WorkflowEvent{}, &orm.WorkflowSlotOrder{}, &orm.WorkflowApprovalPreference{}, &orm.UserWorkflowSetting{}, &orm.UserChatSettings{}, &orm.SubAgentTask{}, &orm.WorkflowInputBinding{}, &orm.WorkflowReviewCheckpoint{}, &orm.ChatHistory{}, &orm.TaskExecutionTiming{}, &orm.TaskAttemptTiming{}, &orm.WorkflowStepIntent{}, &orm.SubAgentArtifact{}).DB
+	db := orm.MigrateTestDB(t, &orm.WorkflowResource{}, &orm.WorkflowRevision{}, &orm.WorkflowRevisionEntry{}, &orm.WorkflowBlob{}, &orm.WorkflowSession{}, &orm.WorkflowConversationVersion{}, &orm.WorkflowAdaptiveRun{}, &orm.WorkflowAdaptiveAssessment{}, &orm.WorkflowSessionStep{}, &orm.WorkflowSlotRevision{}, &orm.WorkflowRouteDecision{}, &orm.WorkflowAttemptInputBinding{}, &orm.WorkflowOutbox{}, &orm.WorkflowEvent{}, &orm.WorkflowSlotOrder{}, &orm.WorkflowApprovalPreference{}, &orm.UserWorkflowSetting{}, &orm.UserChatSettings{}, &orm.SubAgentTask{}, &orm.WorkflowInputBinding{}, &orm.WorkflowReviewCheckpoint{}, &orm.ChatHistory{}, &orm.TaskExecutionTiming{}, &orm.TaskAttemptTiming{}, &orm.WorkflowStepIntent{}, &orm.SubAgentArtifact{}, &orm.WorkflowTransitionCommand{}, &orm.TaskCenterTask{}).DB
 	store.Init(db, nil, nil)
 	t.Cleanup(func() { store.Init(nil, nil, nil) })
 	files := map[string]string{"workflow.yaml": `id: adaptive-test
@@ -77,7 +77,7 @@ func adaptiveRequest(t *testing.T, handler http.HandlerFunc, method, session, ve
 	return rec
 }
 func updateProposal() adaptiveProposal {
-	return adaptiveProposal{Summary: "收紧内容要求", Operations: []adaptiveOperation{{Kind: "update_step", StepID: "a", StepLabel: "A", Description: "补充事实校验", Instruction: "Check the source evidence."}}}
+	return adaptiveProposal{Assessment: testAdaptiveVerdict("needs_improvement", 0), Summary: "收紧内容要求", Operations: []adaptiveOperation{{Kind: "update_step", StepID: "a", StepLabel: "A", Description: "补充事实校验", Instruction: "Check the source evidence."}}}
 }
 func insertProposal() adaptiveProposal {
 	return adaptiveProposal{Summary: "在生成前新增检查", Operations: []adaptiveOperation{{Kind: "insert_step", StepID: "check", StepLabel: "检查", Description: "保存检查报告供下一步使用", Instruction: "Verify facts against the source.", After: "a", Before: "b"}}}
@@ -299,7 +299,11 @@ func TestAdaptiveAssessmentNoChangeErrorAndRoundLimit(t *testing.T) {
 				t.Fatal(err)
 			}
 			if scenario == "limit" {
-				if err := db.Model(&parent).Update("ordinal", adaptiveRoundLimit).Error; err != nil {
+				run, err := ensureAdaptiveRun(db, s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Model(&run).Update("adjustments", run.AdjustmentLimit).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -310,7 +314,7 @@ func TestAdaptiveAssessmentNoChangeErrorAndRoundLimit(t *testing.T) {
 				if scenario == "limit" {
 					return updateProposal(), nil
 				}
-				return adaptiveProposal{Summary: "输出满足要求", Operations: []adaptiveOperation{}}, nil
+				return adaptiveProposal{Assessment: testAdaptiveVerdict("passed", 2), Summary: "输出满足要求", Operations: []adaptiveOperation{}}, nil
 			})
 			if changed {
 				t.Fatal("unexpected graph mutation")
@@ -324,8 +328,11 @@ func TestAdaptiveAssessmentNoChangeErrorAndRoundLimit(t *testing.T) {
 			if parent.Outcome != want {
 				t.Fatalf("false assessment: %s want %s", parent.Outcome, want)
 			}
-			if scenario != "pass" && s.AdaptiveError == "" {
+			if scenario == "unavailable" && s.AdaptiveError == "" {
 				t.Fatal("error not surfaced to panel")
+			}
+			if scenario == "limit" && adaptiveResult(t, db, s).StopReason != "adjustment_budget" {
+				t.Fatal("budget stop not surfaced")
 			}
 			var count int64
 			db.Model(&orm.WorkflowConversationVersion{}).Where("session_id=?", s.ID).Count(&count)
@@ -385,4 +392,18 @@ func TestAdaptiveConcurrentFirstPublicationAllocatesDistinctPatchVersions(t *tes
 	if len(rows) != 2 || rows[0].PublishedVersion != "v0.5.1" || rows[1].PublishedVersion != "v0.5.2" {
 		t.Fatalf("incorrect concurrent labels: %+v", rows)
 	}
+}
+
+func testAdaptiveVerdict(verdict string, met int) adaptiveVerdict {
+	checks := []adaptiveCheck{{ID: "user_goal", Status: "unmet", Evidence: "Final output incomplete"}, {ID: "a:0", Status: "unmet", Evidence: "Source needs verification"}}
+	for i := 0; i < met; i++ {
+		checks[i].Status = "met"
+		checks[i].Evidence = "Verified against supplied artifacts"
+	}
+	if verdict == "unknown" {
+		for i := met; i < len(checks); i++ {
+			checks[i].Status = "unknown"
+		}
+	}
+	return adaptiveVerdict{Verdict: verdict, Checks: checks}
 }

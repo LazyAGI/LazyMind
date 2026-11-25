@@ -64,6 +64,8 @@ func AllModelsForDDL() []interface{} {
 		&WorkflowSession{},
 		&WorkflowApprovalPreference{},
 		&WorkflowConversationVersion{},
+		&WorkflowAdaptiveRun{},
+		&WorkflowAdaptiveAssessment{},
 		&WorkflowSessionStep{},
 		&WorkflowSlotRevision{},
 		&WorkflowAttemptInputBinding{},

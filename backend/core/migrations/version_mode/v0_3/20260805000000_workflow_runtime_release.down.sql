@@ -1,3 +1,6 @@
+DROP TABLE workflow_adaptive_assessments;
+DROP TABLE workflow_adaptive_runs;
+
 -- Preserve historical snapshots, but restore the published baseline for older runtimes.
 UPDATE plugin_session_steps SET validity='stale' WHERE session_id IN (
  SELECT session_id FROM workflow_conversation_versions WHERE ordinal > 0

@@ -86,3 +86,11 @@
 @media (pointer: coarse) {
   .workflow-versions__trigger, .workflow-versions__toggle, .workflow-versions__detail-actions button { min-height: 44px; }
 }
+
+.workflow-versions__report { padding: 12px 20px; margin: 0 16px 12px; border: 1px solid #e5eaf2; border-radius: 10px; background: #fafcff; color: #5f708b; font-size: 12px;
+  button { background: transparent; border: 0; color: #1677ff; cursor: pointer; padding: 0; }
+  p { margin: 6px 0 0; } details { margin-top: 6px; } summary { cursor: pointer; }
+}
+.workflow-versions__report-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; strong { color: #344258; } button { margin-left: auto; } }
+.workflow-versions__budget { margin-top: 6px; color: #7b879a; }
+.workflow-versions__snapshot { max-height: 55vh; overflow: auto; article { margin-top: 16px; } pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: #f7f8fa; border-radius: 8px; } }

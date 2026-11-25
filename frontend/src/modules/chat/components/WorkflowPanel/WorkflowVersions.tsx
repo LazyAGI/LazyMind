@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeftOutlined, HistoryOutlined } from '@ant-design/icons';
 import { Alert, Empty, Modal, Spin, Switch, Tooltip, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { WorkflowConversationVersion, WorkflowConversationVersions } from './workflowVersionTypes';
 import './WorkflowVersions.scss';
+import { getAdaptiveBest } from '@/modules/workflow/workflowAdaptiveApi';
+import type { WorkflowAdaptiveAssessment } from './workflowVersionTypes';
 
 interface ToolbarProps {
   state: WorkflowConversationVersions;
@@ -103,7 +105,7 @@ export function WorkflowVersionDetails({ version, onReturnToArtifacts, onOpenEdi
   const { t } = useTranslation();
   const outcome = version.hasUnvalidatedEdits ? 'chat.workflowVersionEdited'
     : version.outcome === 'passed' ? 'chat.workflowVersionPassed'
-      : version.outcome === 'failed' ? 'chat.workflowVersionFailed' : 'chat.workflowVersionPending';
+      : version.outcome === 'failed' ? 'chat.workflowVersionFailed' : version.outcome === 'unknown' ? 'chat.workflowVersionUnknown' : 'chat.workflowVersionPending';
   return <section className='workflow-versions__details' aria-label={t('chat.workflowVersionDetails')}>
     <header>
       <span>{t('chat.workflowVersionDetails')} · {version.displayVersion}</span>
@@ -133,5 +135,62 @@ export function WorkflowVersionDetails({ version, onReturnToArtifacts, onOpenEdi
       </ul>
       <div className='workflow-versions__outcome'>{t(outcome)}</div>
     </div>
+  </section>;
+}
+
+/** A best snapshot is read-only and is never selected into the running graph. */
+export function WorkflowAdaptiveReport({ state }: { state: WorkflowConversationVersions }) {
+  return <SessionAdaptiveReport key={state.sessionId} state={state} />;
+}
+function SessionAdaptiveReport({ state }: { state: WorkflowConversationVersions }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [snapshot, setSnapshot] = useState<WorkflowAdaptiveAssessment>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const request = useRef<AbortController>();
+  useEffect(() => () => request.current?.abort(), []);
+  const run = state.run;
+  if (!run) return null;
+  const label = (category: string, value: string) => t(`chat.workflowAdaptive${category}_${value}`);
+  const loadBest = async () => {
+    request.current?.abort();
+    const controller = new AbortController(); request.current = controller;
+    setOpen(true); setLoading(true); setError(false); setSnapshot(undefined);
+    try { const value = await getAdaptiveBest(state.sessionId, controller.signal); if (!controller.signal.aborted) setSnapshot(value); }
+    catch { if (!controller.signal.aborted) setError(true); }
+    finally { if (!controller.signal.aborted) setLoading(false); }
+  };
+  const close = () => { request.current?.abort(); setOpen(false); };
+  return <section className='workflow-versions__report' aria-label={t('chat.workflowAdaptiveReport')}>
+    <div className='workflow-versions__report-line'>
+      <strong>{label('Result', run.result)}</strong>
+      <span>{t('chat.workflowAdaptiveAcceptance')}：{label('Acceptance', run.acceptance)}</span>
+      {run.latest?.phase === 'completed' && <span>{t('chat.workflowAdaptiveChecks', { met: run.latest.met, total: run.latest.total })}</span>}
+      {run.best && <button type='button' onClick={() => void loadBest()}>{t('chat.workflowAdaptiveBest')}</button>}
+    </div>
+    <div className='workflow-versions__budget'>
+      {t('chat.workflowAdaptiveBudget', { evaluations: run.evaluations, evaluationLimit: run.evaluationLimit,
+        adjustments: run.adjustments, adjustmentLimit: run.adjustmentLimit, executions: run.extraExecutions,
+        executionLimit: run.executionLimit, added: run.addedNodes, addedLimit: run.addedNodeLimit })}
+      {run.result === 'running' && <span> · {t('chat.workflowAdaptiveDeadline', { time: new Date(run.deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })}</span>}
+    </div>
+    {run.stopReason && <p>{label('Stop', run.stopReason)}</p>}
+    {run.latest && <details><summary>{t('chat.workflowAdaptiveAssessmentDetails')}</summary>
+      <p>{run.latest.summary}</p>
+      <ul>{run.latest.checks.map(check => <li key={check.id}>{label('Check', check.status)} · {check.evidence}</li>)}</ul>
+    </details>}
+    <Modal centered open={open} onCancel={close} footer={null} width={760} title={t('chat.workflowAdaptiveBest')}>
+      <p>{t('chat.workflowAdaptiveBestReadonly')}</p>
+      {loading ? <Spin /> : error ? <Alert type='error' showIcon message={t('chat.workflowAdaptiveBestError')}
+        action={<button type='button' onClick={() => void loadBest()}>{t('chat.workflowVersionsRetry')}</button>} /> : snapshot && <>
+        <p>{state.versions.find(v => v.id === snapshot.versionId)?.displayVersion} · {label('Acceptance', snapshot.verdict)} · {snapshot.met}/{snapshot.total}</p>
+        <p>{snapshot.summary}</p>
+        <div className='workflow-versions__snapshot'>{snapshot.artifacts?.map(artifact => <article key={artifact.id}>
+          <strong>{artifact.slotId}{artifact.listIndex !== undefined ? ` · ${artifact.listIndex + 1}` : ''}</strong>
+          <pre>{typeof artifact.value === 'string' ? artifact.value : JSON.stringify(artifact.value, null, 2)}</pre>
+        </article>)}</div>
+      </>}
+    </Modal>
   </section>;
 }
