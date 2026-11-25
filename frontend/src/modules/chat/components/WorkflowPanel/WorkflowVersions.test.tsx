@@ -33,7 +33,7 @@ describe('conversation workflow versions', () => {
     let resolve!: () => void;
     const p = { ...props(), onEnabledChange: vi.fn(() => new Promise<void>(done => { resolve = done; })) };
     const { rerender } = render(<WorkflowVersionsToolbar {...p} />);
-    fireEvent.click(screen.getByRole('switch', { name: '动态工作流' }));
+    fireEvent.click(screen.getByRole('switch', { name: '动态' }));
     expect(p.onEnabledChange).toHaveBeenCalledWith(true);
     expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'false');
     expect(screen.getByRole('switch')).toBeDisabled();

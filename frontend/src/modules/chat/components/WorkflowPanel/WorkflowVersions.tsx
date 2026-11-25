@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ArrowLeftOutlined, ExportOutlined, HistoryOutlined } from '@ant-design/icons';
-import { Alert, Empty, Popover, Spin, Switch } from 'antd';
+import { Alert, Empty, Modal, Spin, Switch, Tooltip, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { WorkflowConversationVersion, WorkflowConversationVersions } from './workflowVersionTypes';
 import './WorkflowVersions.scss';
@@ -21,6 +21,7 @@ export function WorkflowVersionsToolbar(props: ToolbarProps) {
 
 function SessionVersionsToolbar({ state, loading = false, error, onRetry, onEnabledChange, onSelect }: ToolbarProps) {
   const { t } = useTranslation();
+  const [messageApi, messageContextHolder] = message.useMessage();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(false);
@@ -32,6 +33,11 @@ function SessionVersionsToolbar({ state, loading = false, error, onRetry, onEnab
     try {
       // The owner refreshes authoritative state after persistence succeeds.
       await onEnabledChange(enabled);
+      void messageApi.info({
+        key: 'workflow-adaptive-mode',
+        content: t(enabled ? 'chat.workflowAdaptiveEnabled' : 'chat.workflowAdaptiveDisabled'),
+        duration: 3,
+      });
     } catch {
       setSaveError(true);
     } finally {
@@ -40,17 +46,24 @@ function SessionVersionsToolbar({ state, loading = false, error, onRetry, onEnab
   };
 
   return <div className='workflow-versions__toolbar'>
-    <label className='workflow-versions__toggle' title={state.supported === false ? t('chat.workflowAdaptiveNativeOnly') : t('chat.workflowAdaptiveAutomatic')}>
-      <Switch checked={state.enabled} loading={saving} disabled={loading || state.supported === false}
-        aria-label={t('chat.workflowAdaptiveMode')} onChange={changeEnabled} size='small' />
-      <span>{t('chat.workflowAdaptiveMode')}</span>
-    </label>
-    <Popover trigger='click' placement='bottomRight' open={open} onOpenChange={setOpen}
-      content={<div className='workflow-versions__list'>
-        <div className='workflow-versions__list-heading'>
-          <strong>{t('chat.workflowDefinitionVersions')}</strong>
-          <span>{t('chat.workflowConversationOnly')}</span>
-        </div>
+    {messageContextHolder}
+    <Tooltip title={state.supported === false ? t('chat.workflowAdaptiveNativeOnly') : t('chat.workflowAdaptiveAutomatic')}>
+      <label className='workflow-versions__toggle'>
+        <Switch checked={state.enabled} loading={saving} disabled={loading || state.supported === false}
+          aria-label={t('chat.workflowAdaptiveMode')} onChange={changeEnabled} size='small' />
+        <span>{t('chat.workflowAdaptiveMode')}</span>
+      </label>
+    </Tooltip>
+    <button type='button' className='workflow-versions__trigger' aria-expanded={open}
+      aria-haspopup='dialog' aria-label={t('chat.workflowDefinitionVersions')} onClick={() => setOpen(true)}>
+      <HistoryOutlined aria-hidden />{t('chat.workflowVersionsButton')}
+    </button>
+    <Modal centered open={open} onCancel={() => setOpen(false)} footer={null} width={520}
+      title={<div className='workflow-versions__list-heading'>
+        <strong>{t('chat.workflowDefinitionVersions')}</strong>
+        <span>{t('chat.workflowConversationOnly')}</span>
+      </div>}>
+      <div className='workflow-versions__list'>
         {error ? <Alert type='error' showIcon message={error} action={
           <button type='button' onClick={onRetry}>{t('chat.workflowVersionsRetry')}</button>
         } /> : loading ? <div role='status' aria-label={t('chat.workflowVersionsLoading')}><Spin size='small' /></div>
@@ -74,12 +87,8 @@ function SessionVersionsToolbar({ state, loading = false, error, onRetry, onEnab
                 </button>
               </li>)}
             </ul>}
-      </div>}>
-      <button type='button' className='workflow-versions__trigger' aria-expanded={open}
-        aria-label={t('chat.workflowDefinitionVersions')}>
-        <HistoryOutlined aria-hidden />{t('chat.workflowVersionsButton')}
-      </button>
-    </Popover>
+      </div>
+    </Modal>
     {state.error && <span role='alert' className='workflow-versions__error'>{state.error}</span>}
     {saveError && <span role='alert' className='workflow-versions__error'>{t('chat.workflowAdaptiveSaveFailed')}</span>}
   </div>;
