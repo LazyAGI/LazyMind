@@ -31,6 +31,7 @@ func (WorkflowConversationVersion) TableName() string { return "workflow_convers
 // WorkflowAdaptiveRun is a durable, session-wide allowance. Toggling adaptive
 // mode, editing a version or restarting Core never replenishes it.
 type WorkflowAdaptiveRun struct {
+	ReservedStepsJSON  string    `gorm:"type:text;not null;default:'{}'" json:"-"`
 	SessionID          string    `gorm:"primaryKey;type:varchar(36)" json:"-"`
 	CriteriaJSON       string    `gorm:"type:text;not null" json:"-"`
 	EvaluationLimit    int       `gorm:"not null" json:"evaluationLimit"`
@@ -43,7 +44,6 @@ type WorkflowAdaptiveRun struct {
 	AddedNodes         int       `gorm:"not null" json:"addedNodes"`
 	NoImprovementLimit int       `gorm:"not null" json:"noImprovementLimit"`
 	NoImprovement      int       `gorm:"not null" json:"noImprovement"`
-	Deadline           time.Time `gorm:"not null;index" json:"deadline"`
 	StopReason         string    `gorm:"type:varchar(64);not null" json:"stopReason"`
 	Result             string    `gorm:"type:varchar(16);not null" json:"result"`
 	Acceptance         string    `gorm:"type:varchar(32);not null" json:"acceptance"`

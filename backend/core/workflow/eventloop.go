@@ -1501,6 +1501,9 @@ func resolveSlotBinding(workflowID, slot string) (slotID, cardinality string) {
 	return "", ""
 }
 
+// Existing DriverAgent request timeout, shared by adaptive quality evaluations.
+const workflowEvaluationTimeout = 2 * time.Minute
+
 func callWorkflowDriverAgent(
 	workflowID, stepID, stepResult, acceptance, driverPrompt, sessionID string,
 	historyFilesPerTurn map[string][]string,
@@ -1508,7 +1511,7 @@ func callWorkflowDriverAgent(
 	artifactsSummary string,
 ) (string, bool) {
 	doCall := func() (string, bool) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), workflowEvaluationTimeout)
 		defer cancel()
 		body, _ := json.Marshal(map[string]any{
 			"workflow_id": workflowID, "step_id": stepID, "step_result": stepResult,

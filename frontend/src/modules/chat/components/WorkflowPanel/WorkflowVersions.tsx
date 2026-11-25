@@ -173,7 +173,7 @@ function SessionAdaptiveReport({ state }: { state: WorkflowConversationVersions 
       {t('chat.workflowAdaptiveBudget', { evaluations: run.evaluations, evaluationLimit: run.evaluationLimit,
         adjustments: run.adjustments, adjustmentLimit: run.adjustmentLimit, executions: run.extraExecutions,
         executionLimit: run.executionLimit, added: run.addedNodes, addedLimit: run.addedNodeLimit })}
-      {run.result === 'running' && <span> · {t('chat.workflowAdaptiveDeadline', { time: new Date(run.deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) })}</span>}
+      {!!run.reservedExecutions && <span> · {t('chat.workflowAdaptiveReserved', { count: run.reservedExecutions })}</span>}
     </div>
     {run.stopReason && <p>{label('Stop', run.stopReason)}</p>}
     {run.latest && <details><summary>{t('chat.workflowAdaptiveAssessmentDetails')}</summary>

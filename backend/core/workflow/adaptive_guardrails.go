@@ -95,7 +95,7 @@ func ensureAdaptiveRun(tx *gorm.DB, s orm.WorkflowSession) (orm.WorkflowAdaptive
 		return run, err
 	}
 	now := time.Now().UTC()
-	run = orm.WorkflowAdaptiveRun{SessionID: s.ID, CriteriaJSON: string(raw), EvaluationLimit: 12, AdjustmentLimit: 3, ExecutionLimit: 12, AddedNodeLimit: 3, NoImprovementLimit: 2, Deadline: now.Add(15 * time.Minute), Result: "running", Acceptance: "unknown", CreatedAt: now, UpdatedAt: now}
+	run = orm.WorkflowAdaptiveRun{SessionID: s.ID, CriteriaJSON: string(raw), EvaluationLimit: 12, AdjustmentLimit: 3, ExecutionLimit: 12, AddedNodeLimit: 3, NoImprovementLimit: 2, ReservedStepsJSON: "{}", Result: "running", Acceptance: "unknown", CreatedAt: now, UpdatedAt: now}
 	// Existing conversation versions also consume the new allowance on upgrade.
 	for _, v := range versions[1:] {
 		run.Adjustments++
@@ -170,16 +170,13 @@ func claimAdaptiveAssessment(ctx context.Context, tx *gorm.DB, s orm.WorkflowSes
 	if count > 0 {
 		return run, orm.WorkflowAdaptiveAssessment{}, false, nil
 	}
-	if time.Now().After(run.Deadline) {
-		run.StopReason = "deadline"
-	}
 	if run.Evaluations >= run.EvaluationLimit && run.StopReason == "" {
 		run.StopReason = "evaluation_budget"
 	}
 	if run.Result != "running" {
 		return run, orm.WorkflowAdaptiveAssessment{}, false, nil
 	}
-	if run.StopReason != "" && !(s.Status == SessionStatusCompleted && run.StopReason != "deadline" && run.Evaluations < run.EvaluationLimit) {
+	if run.StopReason != "" && !(s.Status == SessionStatusCompleted && run.Evaluations < run.EvaluationLimit) {
 		return run, orm.WorkflowAdaptiveAssessment{}, false, tx.Save(&run).Error
 	}
 	snapshot, err := adaptiveSnapshot(ctx, tx, s)
@@ -274,13 +271,7 @@ func recordAdaptiveAssessment(ctx context.Context, db *gorm.DB, s orm.WorkflowSe
 		if err != nil {
 			return err
 		}
-		if time.Now().After(run.Deadline) {
-			run.StopReason = "deadline"
-			if err := tx.Model(&a).Updates(map[string]any{"phase": "expired", "verdict": "unknown", "summary": "评估超出本次运行时限，未计入验收。"}).Error; err != nil {
-				return err
-			}
-			return tx.Save(&run).Error
-		}
+
 		a.Met, a.Total, a.Verdict, a.Summary, a.Phase = met, total, p.Assessment.Verdict, p.Summary, "completed"
 		raw, err := json.Marshal(p.Assessment.Checks)
 		if err != nil {
@@ -361,9 +352,6 @@ func reserveAdaptiveAdjustment(tx *gorm.DB, s orm.WorkflowSession, p adaptivePro
 			added++
 		}
 	}
-	if time.Now().After(run.Deadline) {
-		return adaptiveBudgetError{"deadline"}
-	}
 	if run.StopReason != "" {
 		return adaptiveBudgetError{run.StopReason}
 	}
@@ -400,9 +388,6 @@ func reserveAdaptiveExecutions(tx *gorm.DB, s orm.WorkflowSession, stepIDs []str
 	if err != nil {
 		return err
 	}
-	if time.Now().After(run.Deadline) {
-		return adaptiveBudgetError{"deadline"}
-	}
 	if run.Result != "running" {
 		return adaptiveBudgetError{"finished"}
 	}
@@ -418,7 +403,11 @@ func reserveAdaptiveExecutions(tx *gorm.DB, s orm.WorkflowSession, stepIDs []str
 	if err := json.Unmarshal(rev.CompiledGraph, &graph); err != nil {
 		return err
 	}
-	extra := 0
+	reserved, err := adaptiveReservedSteps(run)
+	if err != nil {
+		return err
+	}
+	extra, unreserved := 0, 0
 	for _, id := range stepIDs {
 		var count int64
 		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND step_id=?", s.ID, id).Count(&count).Error; err != nil {
@@ -427,14 +416,24 @@ func reserveAdaptiveExecutions(tx *gorm.DB, s orm.WorkflowSession, stepIDs []str
 		_, original := graph.Nodes[id]
 		if count > 0 || !original {
 			extra++
+			if reserved[id] {
+				delete(reserved, id)
+			} else {
+				unreserved++
+			}
 		}
 	}
-	if extra > 0 && run.StopReason != "" {
+	if unreserved > 0 && run.StopReason != "" {
 		return adaptiveBudgetError{run.StopReason}
 	}
-	if run.ExtraExecutions+extra > run.ExecutionLimit {
+	if run.ExtraExecutions+extra+len(reserved) > run.ExecutionLimit {
 		return adaptiveBudgetError{"execution_budget"}
 	}
+	raw, err := json.Marshal(reserved)
+	if err != nil {
+		return err
+	}
+	run.ReservedStepsJSON = string(raw)
 	run.ExtraExecutions += extra
 	return tx.Save(&run).Error
 }
@@ -482,8 +481,13 @@ func adaptiveRunPayload(db *gorm.DB, s orm.WorkflowSession) (map[string]any, err
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err
 	}
+	reserved, err := adaptiveReservedSteps(run)
+	if err != nil {
+		return nil, err
+	}
+	out["reservedExecutions"] = len(reserved)
 	out["executionStatus"] = s.Status
-	if run.StopReason != "deadline" && (s.Status == "stopped" || s.Status == "pausing" || s.Dismissed || s.LastStoppedAt != nil) {
+	if s.Status == "stopped" || s.Status == "pausing" || s.Dismissed || s.LastStoppedAt != nil {
 		out["result"] = "stopped"
 	}
 	for key, id := range map[string]string{"latest": run.LastAssessmentID, "best": run.BestAssessmentID} {
@@ -529,6 +533,12 @@ func GetAdaptiveBest(w http.ResponseWriter, r *http.Request) {
 // terminal means no further automatic execution will be scheduled. A completed
 // graph is successful only with a matching, explicit final acceptance pass.
 func finishAdaptiveRun(ctx context.Context, db *gorm.DB, sessionID, reason string, terminal bool) (bool, error) {
+	return settleAdaptiveRun(ctx, db, sessionID, reason, terminal, false)
+}
+func finishAdaptiveRejectedExecution(ctx context.Context, db *gorm.DB, sessionID, reason string) (bool, error) {
+	return settleAdaptiveRun(ctx, db, sessionID, reason, true, true)
+}
+func settleAdaptiveRun(ctx context.Context, db *gorm.DB, sessionID, reason string, terminal, preserveContinuation bool) (bool, error) {
 	settled := false
 	err := common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
 		settled = false
@@ -547,7 +557,7 @@ func finishAdaptiveRun(ctx context.Context, db *gorm.DB, sessionID, reason strin
 		if err != nil {
 			return err
 		}
-		if s.Dismissed || (s.LastStoppedAt != nil && run.StopReason != "deadline") || s.Status == "stopped" {
+		if s.Dismissed || s.LastStoppedAt != nil || s.Status == "stopped" {
 			return nil
 		}
 		if run.Result != "running" {
@@ -557,17 +567,24 @@ func finishAdaptiveRun(ctx context.Context, db *gorm.DB, sessionID, reason strin
 		if reason != "" {
 			run.StopReason = reason
 		}
+		if preserveContinuation {
+			canContinue, err := adaptiveCanContinue(ctx, tx, s, run)
+			if err != nil {
+				return err
+			}
+			if canContinue {
+				return tx.Save(&run).Error
+			}
+		}
 		if !terminal {
 			return tx.Save(&run).Error
 		}
-		if reason != "deadline" {
-			var live int64
-			if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND validity='effective' AND status IN ?", s.ID, []string{"pending", "queued", "claimed", "running"}).Count(&live).Error; err != nil {
-				return err
-			}
-			if live > 0 {
-				return tx.Save(&run).Error
-			}
+		var live int64
+		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND validity='effective' AND status IN ?", s.ID, []string{"pending", "queued", "claimed", "running"}).Count(&live).Error; err != nil {
+			return err
+		}
+		if live > 0 {
+			return tx.Save(&run).Error
 		}
 		snapshot, err := adaptiveSnapshot(ctx, tx, s)
 		if err != nil {
@@ -590,6 +607,7 @@ func finishAdaptiveRun(ctx context.Context, db *gorm.DB, sessionID, reason strin
 			}
 			run.BestAssessmentID = fallback.ID
 		}
+		run.ReservedStepsJSON = "{}"
 		run.Result = "failed"
 		if run.BestAssessmentID != "" {
 			run.Result = "partial"
@@ -615,7 +633,7 @@ func finishAdaptiveRun(ctx context.Context, db *gorm.DB, sessionID, reason strin
 		if err := tx.Model(&orm.WorkflowConversationVersion{}).Where("id=? AND session_id=?", s.AdaptiveVersionID, s.ID).Update("outcome", outcome).Error; err != nil {
 			return err
 		}
-		if !accepted && s.Status != "pausing" && !(reason == "deadline" && s.Status == SessionStatusActive) {
+		if !accepted && s.Status != "pausing" {
 			if err := tx.Model(&s).Update("status", SessionStatusFailed).Error; err != nil {
 				return err
 			}
@@ -647,13 +665,10 @@ func adaptiveBoundaryShouldStop(ctx context.Context, db *gorm.DB, sessionID stri
 		return false, err
 	}
 	reason := run.StopReason
-	if time.Now().After(run.Deadline) {
-		reason = "deadline"
-	}
 	if run.ExtraExecutions >= run.ExecutionLimit && failed && reason == "" {
 		reason = "execution_budget"
 	}
-	if completed || reason == "deadline" || (failed && reason != "") {
+	if completed || (failed && reason != "") {
 		return finishAdaptiveRun(ctx, db, s.ID, reason, true)
 	}
 	return false, nil

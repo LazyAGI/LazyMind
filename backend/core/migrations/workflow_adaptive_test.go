@@ -30,6 +30,11 @@ func TestWorkflowAdaptiveMigration(t *testing.T) {
 					sort.Strings(paths)
 					for _, path := range paths {
 						applySQL(t, db, path, dialect)
+						if strings.HasSuffix(path, "_workflow_adaptive_budget.up.sql") {
+							if _, err := db.Exec("INSERT INTO workflow_adaptive_runs(session_id,criteria_json,evaluation_limit,adjustment_limit,execution_limit,added_node_limit,evaluations,adjustments,extra_executions,added_nodes,no_improvement_limit,no_improvement,deadline,stop_reason,result,acceptance,best_assessment_id,last_assessment_id,created_at,updated_at) VALUES ('existing','[]',12,3,12,3,1,0,0,0,2,0,CURRENT_TIMESTAMP,'deadline','partial','unknown','','',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"); err != nil {
+								t.Fatal(err)
+							}
+						}
 					}
 				}
 				var enabled bool
@@ -51,9 +56,20 @@ func TestWorkflowAdaptiveMigration(t *testing.T) {
 				if _, err := db.Exec("INSERT INTO workflow_conversation_versions(id,session_id,ordinal,display_version,base_resource_id,revision_id,files_json,summary,changes_json,outcome,created_at,updated_at) SELECT 'duplicate',session_id,ordinal,display_version,base_resource_id,revision_id,files_json,summary,changes_json,outcome,created_at,updated_at FROM workflow_conversation_versions WHERE id='v'"); err == nil {
 					t.Fatal("missing unique session/version constraint")
 				}
-				if _, err := db.Exec("INSERT INTO workflow_adaptive_runs(session_id,criteria_json,evaluation_limit,adjustment_limit,execution_limit,added_node_limit,evaluations,adjustments,extra_executions,added_nodes,no_improvement_limit,no_improvement,deadline,stop_reason,result,acceptance,best_assessment_id,last_assessment_id,created_at,updated_at) VALUES ('existing','[]',12,3,12,3,1,0,0,0,2,0,CURRENT_TIMESTAMP,'','running','unknown','','',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"); err != nil {
-					t.Fatal(err)
+				if aggregate {
+					if _, err := db.Exec("INSERT INTO workflow_adaptive_runs(session_id,criteria_json,evaluation_limit,adjustment_limit,execution_limit,added_node_limit,evaluations,adjustments,extra_executions,added_nodes,no_improvement_limit,no_improvement,stop_reason,result,acceptance,best_assessment_id,last_assessment_id,created_at,updated_at) VALUES ('existing','[]',12,3,12,3,1,0,0,0,2,0,'previous_time_limit','partial','unknown','','',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"); err != nil {
+						t.Fatal(err)
+					}
 				}
+				var reserved, stop, result string
+				var used int
+				if err := db.QueryRow("SELECT reserved_steps_json,stop_reason,result,evaluations FROM workflow_adaptive_runs WHERE session_id='existing'").Scan(&reserved, &stop, &result, &used); err != nil || reserved != "{}" || stop != "previous_time_limit" || result != "partial" || used != 1 {
+					t.Fatalf("untimed upgrade lost state: %s %s %s %d %v", reserved, stop, result, used, err)
+				}
+				if _, err := db.Exec("SELECT deadline FROM workflow_adaptive_runs"); err == nil {
+					t.Fatal("total deadline column remains")
+				}
+
 				if _, err := db.Exec("INSERT INTO workflow_adaptive_assessments(id,session_id,task_id,version_id,revision_id,scope,phase,verdict,summary,checks_json,artifacts_json,met,total,complete,created_at) VALUES ('a','existing','task','v','rev','a','completed','unknown','saved','[]','[]',0,1,FALSE,CURRENT_TIMESTAMP)"); err != nil {
 					t.Fatal(err)
 				}
@@ -61,6 +77,10 @@ func TestWorkflowAdaptiveMigration(t *testing.T) {
 					t.Fatal("missing assessment deduplication constraint")
 				}
 				if !aggregate {
+					applySQL(t, db, migrationPath(t, "dev_mode/v0_3/*_workflow_adaptive_untimed.down.sql"), dialect)
+					if err := db.QueryRow("SELECT stop_reason FROM workflow_adaptive_runs WHERE session_id='existing'").Scan(&stop); err != nil || stop != "deadline" {
+						t.Fatalf("untimed rollback: %s %v", stop, err)
+					}
 					applySQL(t, db, migrationPath(t, "dev_mode/v0_3/*_workflow_adaptive_budget.down.sql"), dialect)
 					if _, err := db.Exec("UPDATE workflow_conversation_versions SET question='Which source?', question_step_id='draft' WHERE id='v'"); err != nil {
 						t.Fatal(err)

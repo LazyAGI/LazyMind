@@ -56,7 +56,7 @@ export interface WorkflowAdaptiveRun {
   addedNodeLimit: number;
   noImprovement: number;
   noImprovementLimit: number;
-  deadline: string;
+  reservedExecutions: number;
   best?: WorkflowAdaptiveAssessment;
   latest?: WorkflowAdaptiveAssessment;
 }

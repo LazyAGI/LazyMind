@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"gorm.io/gorm"
@@ -11,7 +10,6 @@ import (
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/store"
-	"lazymind/core/taskcenter"
 	"lazymind/core/workflow/controlstore"
 	"lazymind/core/workflow/runstate"
 )
@@ -46,10 +44,8 @@ func PauseNativeWorkflowHTTP(w http.ResponseWriter, r *http.Request) {
 // The old lease token identifies that exact execution even after it was fenced.
 func ConfirmNativeStop(ctx context.Context, db *gorm.DB, attemptID, token string) error {
 	var stoppedSessionID string
-	budgetStopped := false
 	err := common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
 		stoppedSessionID = ""
-		budgetStopped = false
 		var step orm.WorkflowSessionStep
 		if err := tx.Where("id = ?", attemptID).First(&step).Error; err != nil {
 			return err
@@ -78,22 +74,11 @@ func ConfirmNativeStop(ctx context.Context, db *gorm.DB, attemptID, token string
 		if pending > 0 || session.Status != "pausing" {
 			return nil
 		}
-		status := SessionStatusWaiting
-		if session.AdaptiveVersionID != "" {
-			var run orm.WorkflowAdaptiveRun
-			if err := tx.First(&run, "session_id=?", session.ID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
-			} else if err == nil && run.StopReason == "deadline" {
-				status = SessionStatusFailed
-				budgetStopped = true
-			}
-		}
-		if err := runstate.Write(tx, &session, status, map[string]any{"state_version": session.StateVersion + 1}); err != nil {
+		if err := runstate.Write(tx, &session, SessionStatusWaiting, map[string]any{"state_version": session.StateVersion + 1}); err != nil {
 			return err
 		}
 		session.StateVersion++
-		payload, _ := json.Marshal(map[string]any{"status": status})
-		if err := appendSessionStateEvent(tx, session, "workflow.patch", payload); err != nil {
+		if err := appendSessionStateEvent(tx, session, "workflow.patch", json.RawMessage(`{"status":"waiting"}`)); err != nil {
 			return err
 		}
 		stoppedSessionID = session.ID
@@ -101,9 +86,6 @@ func ConfirmNativeStop(ctx context.Context, db *gorm.DB, attemptID, token string
 	})
 	if err == nil && stoppedSessionID != "" {
 		NotifyWorkflowRuntimeUpdated(ctx, db, stoppedSessionID, attemptID, "paused")
-		if budgetStopped {
-			return taskcenter.UpdateTaskStatusBySession(ctx, db, stoppedSessionID, "failed")
-		}
 	}
 	return err
 }

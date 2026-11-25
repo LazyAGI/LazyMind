@@ -89,6 +89,20 @@ func applyAdaptivePatch(files map[string]string, proposal adaptiveProposal) (map
 			if !fromOK || !toOK {
 				return nil, nil, fmt.Errorf("insert requires two existing steps")
 			}
+			// The inserted report becomes a required input of the successor. An
+			// alternate entry could reach that successor without ever producing it.
+			for source, raw := range edges {
+				list, _ := raw.([]any)
+				for _, item := range list {
+					edge, ok := item.(map[string]any)
+					if ok && edge["to"] == op.Before && source != op.After {
+						return nil, nil, fmt.Errorf("insert requires a successor reached only through the selected predecessor")
+					}
+				}
+			}
+			if _, skippable := from["skip_if"]; skippable {
+				return nil, nil, fmt.Errorf("insert cannot depend on a skippable predecessor")
+			}
 			outgoing, _ := edges[op.After].([]any)
 			found := false
 			for _, raw := range outgoing {

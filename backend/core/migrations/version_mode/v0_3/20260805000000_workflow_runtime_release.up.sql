@@ -3962,7 +3962,7 @@ CREATE TABLE workflow_adaptive_runs (
  added_nodes INTEGER NOT NULL,
  no_improvement_limit INTEGER NOT NULL,
  no_improvement INTEGER NOT NULL,
- deadline TIMESTAMP NOT NULL,
+ reserved_steps_json TEXT NOT NULL DEFAULT '{}',
  stop_reason VARCHAR(64) NOT NULL,
  result VARCHAR(16) NOT NULL,
  acceptance VARCHAR(32) NOT NULL,
@@ -3971,7 +3971,6 @@ CREATE TABLE workflow_adaptive_runs (
  created_at TIMESTAMP NOT NULL,
  updated_at TIMESTAMP NOT NULL
 );
-CREATE INDEX idx_workflow_adaptive_runs_deadline ON workflow_adaptive_runs(deadline);
 CREATE TABLE workflow_adaptive_assessments (
  id VARCHAR(36) PRIMARY KEY,
  session_id VARCHAR(36) NOT NULL,

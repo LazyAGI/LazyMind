@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"lazymind/core/subagent"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +59,7 @@ func TestAdaptiveBudgetIsDurableDeduplicatedAndCheckedBeforeInference(t *testing
 		}
 	}
 	reloaded := adaptiveResult(t, db, s)
-	if reloaded.Evaluations != 2 || !reloaded.Deadline.Equal(run.Deadline) {
+	if reloaded.Evaluations != 2 || !reloaded.CreatedAt.Equal(run.CreatedAt) {
 		t.Fatal("toggle reset allowance")
 	}
 	if err := db.Model(&run).Update("evaluations", run.EvaluationLimit).Error; err != nil {
@@ -198,30 +196,28 @@ func TestAdaptiveAcceptanceSeparatesCompletionFromSuccess(t *testing.T) {
 	}
 }
 
-func TestAdaptiveDeadlineAndLateAssessmentAreFenced(t *testing.T) {
+func TestAdaptiveLongRunUsesExistingEvaluationTimeout(t *testing.T) {
 	db, s := adaptiveEvaluatorFixture(t)
-	_, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "late", "a", "succeeded", "done", func(ctx context.Context, e adaptiveEvaluation) (adaptiveProposal, error) {
-		deadline, ok := ctx.Deadline()
-		if !ok || time.Until(deadline) > 2*time.Minute {
-			t.Fatal("evaluation has no bounded timeout")
-		}
-		if err := db.Model(&orm.WorkflowAdaptiveRun{}).Where("session_id=?", s.ID).Update("deadline", time.Now().UTC().Add(-time.Second)).Error; err != nil {
-			t.Fatal(err)
-		}
-		return updateProposal(), nil
-	})
+	run, err := ensureAdaptiveRun(db, s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := adaptiveResult(t, db, s)
-	if run.StopReason != "deadline" || run.Adjustments != 0 {
-		t.Fatal("late inference changed workflow")
-	}
-	if _, err := adaptiveBoundaryShouldStop(t.Context(), db, s.ID, false, false); err != nil {
+	if err := db.Model(&run).Update("created_at", time.Now().UTC().Add(-24*time.Hour)).Error; err != nil {
 		t.Fatal(err)
 	}
-	if adaptiveResult(t, db, s).Result != "failed" {
-		t.Fatal("deadline did not settle")
+	changed, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "late", "a", "succeeded", "done", func(ctx context.Context, e adaptiveEvaluation) (adaptiveProposal, error) {
+		deadline, ok := ctx.Deadline()
+		remaining := time.Until(deadline)
+		if !ok || remaining > workflowEvaluationTimeout || remaining < workflowEvaluationTimeout-time.Second {
+			t.Fatal("optimizer diverged from existing DriverAgent timeout")
+		}
+		return updateProposal(), nil
+	})
+	if err != nil || !changed {
+		t.Fatalf("long run blocked: %v", err)
+	}
+	if run := adaptiveResult(t, db, s); run.Result != "running" || run.StopReason != "" {
+		t.Fatalf("long run terminated: %+v", run)
 	}
 }
 
@@ -280,60 +276,28 @@ func TestAdaptiveBudgetRejectionSettlesAndReplaysThroughTransitionAPI(t *testing
 	}
 }
 
-func TestAdaptiveDeadlineRecoveryCancelsAndConfirmsWithoutUserPause(t *testing.T) {
+func TestAdaptiveNormalStepsContinueAfterOptimizationBudgetsAreSpent(t *testing.T) {
 	db, s, _, _ := adaptiveFixture(t)
-	adaptiveMaterial(t, db, s, "preserved output")
 	run, err := ensureAdaptiveRun(db, s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&run).Update("deadline", time.Now().UTC().Add(-time.Second)).Error; err != nil {
+	if err := db.Model(&run).Updates(map[string]any{"created_at": time.Now().UTC().Add(-24 * time.Hour), "evaluations": run.EvaluationLimit, "adjustments": run.AdjustmentLimit, "extra_executions": run.ExecutionLimit, "stop_reason": "execution_budget"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Model(&s).Updates(map[string]any{"status": "active", "controller_host": "lazymind"}).Error; err != nil {
-		t.Fatal(err)
+	if err := reserveAdaptiveExecutions(db, s, []string{"a", "b"}); err != nil {
+		t.Fatalf("normal flow blocked by optimization budget: %v", err)
 	}
-	if _, err := subagent.CreateTask(t.Context(), db, subagent.CreateTaskInput{TaskID: "live", ConversationID: s.ConversationID, AgentType: "workflow_step", CreateUserID: s.CreateUserID}); err != nil {
-		t.Fatal(err)
+	stopped, err := adaptiveBoundaryShouldStop(t.Context(), db, s.ID, false, false)
+	if err != nil || stopped {
+		t.Fatalf("normal run stopped: %v", err)
 	}
-	step := orm.WorkflowSessionStep{ID: "live-attempt", TaskID: "live", SessionID: s.ID, StepID: "a", Attempt: 1, Status: "running", Validity: "effective", LeaseToken: "lease"}
-	if err := db.Create(&step).Error; err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true,"executor_stopped":false}`))
-	}))
-	defer server.Close()
-	t.Setenv("LAZYMIND_CHAT_SERVICE_URL", server.URL)
-	if err := recoverAdaptiveBudgets(t.Context(), db, nil); err != nil {
-		t.Fatal(err)
-	}
-	db.First(&s, "id=?", s.ID)
-	if s.Status != "pausing" || s.LastStoppedAt != nil || calls != 1 {
-		t.Fatalf("budget cancellation mislabeled: status=%s userStop=%v calls=%d", s.Status, s.LastStoppedAt, calls)
-	}
-	if run := adaptiveResult(t, db, s); run.Result != "partial" || run.StopReason != "deadline" {
-		t.Fatalf("result not retained: %+v", run)
-	}
-	if err := ConfirmNativeStop(t.Context(), db, step.ID, step.LeaseToken); err != nil {
-		t.Fatal(err)
-	}
-	db.First(&s, "id=?", s.ID)
-	if s.Status != SessionStatusFailed {
-		t.Fatalf("deadline became user input wait: %s", s.Status)
-	}
-	if err := recoverAdaptiveBudgets(t.Context(), db, nil); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 1 {
-		t.Fatal("confirmed deadline was cancelled again")
+	if adaptiveResult(t, db, s).Result != "running" {
+		t.Fatal("normal flow was finalized")
 	}
 }
 
-func TestAdaptiveDisablingBeforeFirstUseDoesNotStartATimer(t *testing.T) {
+func TestAdaptiveDisablingBeforeFirstUseDoesNotStartBudget(t *testing.T) {
 	db, s, _, _ := adaptiveFixture(t)
 	if rec := adaptiveRequest(t, SetAdaptiveEnabled, http.MethodPut, s.ID, "", "user-a", `{"enabled":false}`); rec.Code != 200 {
 		t.Fatal(rec.Body.String())
@@ -347,7 +311,7 @@ func TestAdaptiveDisablingBeforeFirstUseDoesNotStartATimer(t *testing.T) {
 	var count int64
 	db.Model(&orm.WorkflowAdaptiveRun{}).Where("session_id=?", s.ID).Count(&count)
 	if count != 0 {
-		t.Fatal("disabled, unused adaptive mode started a deadline")
+		t.Fatal("disabled, unused adaptive mode started a budget")
 	}
 }
 

@@ -591,7 +591,7 @@ func transitionWorkflowSession(ctx context.Context, db *gorm.DB, sessionID strin
 		return err
 	})
 	if errors.Is(err, errAdaptiveBudget) {
-		if _, finishErr := finishAdaptiveRun(ctx, db, sessionID, adaptiveBudgetReason(err), true); finishErr != nil {
+		if _, finishErr := finishAdaptiveRejectedExecution(ctx, db, sessionID, adaptiveBudgetReason(err)); finishErr != nil {
 			return transitionCommandResponse{CommandID: req.CommandID, Error: &transitionError{Code: "ADAPTIVE_SETTLEMENT_FAILED", Message: finishErr.Error()}}, http.StatusServiceUnavailable
 		}
 		response = transitionCommandResponse{Accepted: false, CommandID: req.CommandID, SessionID: sessionID, Error: &transitionError{Code: "ADAPTIVE_BUDGET_EXHAUSTED", Message: err.Error(), Retryable: false}}

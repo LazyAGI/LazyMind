@@ -102,7 +102,7 @@ vi.mock('@/modules/workflow/workflowAdaptiveApi', () => bestApi);
 const runState = (): WorkflowConversationVersions => ({ ...state, run: {
   result: 'partial', executionStatus: 'completed', acceptance: 'needs_improvement', stopReason: 'no_improvement',
   evaluations: 3, evaluationLimit: 12, adjustments: 2, adjustmentLimit: 3, extraExecutions: 4, executionLimit: 12,
-  addedNodes: 1, addedNodeLimit: 3, noImprovement: 2, noImprovementLimit: 2, deadline: '2026-11-25T10:15:00Z',
+  addedNodes: 1, addedNodeLimit: 3, noImprovement: 2, noImprovementLimit: 2, reservedExecutions: 2,
   latest: { id: 'assessment', versionId: 'newer', revisionId: 'revision', phase: 'completed', verdict: 'needs_improvement',
     summary: '文字溢出问题仍未解决', met: 1, total: 2, complete: true, createdAt: '2026-11-25T10:00:00Z',
     checks: [{ id: 'layout', status: 'unmet', evidence: '第二页文字仍超出边界' }] },
@@ -116,6 +116,8 @@ describe('adaptive execution report', () => {
     expect(screen.getByText('部分完成 · 已保留结果')).toBeInTheDocument();
     expect(screen.getByText('验收：未达标')).toBeInTheDocument();
     expect(screen.getByText(/评估 3\/12 · 调整 2\/3/)).toBeInTheDocument();
+    expect(screen.getByText(/已为获准调整预留 2 次执行/)).toBeInTheDocument();
+    expect(screen.queryByText(/预算截止/)).not.toBeInTheDocument();
     expect(screen.getByText(/连续两轮未增加达标项/)).toBeInTheDocument();
     fireEvent.click(screen.getByText('验收说明'));
     expect(screen.getByText('未达标 · 第二页文字仍超出边界')).toBeInTheDocument();

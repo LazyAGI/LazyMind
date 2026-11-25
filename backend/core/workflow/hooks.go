@@ -249,9 +249,6 @@ func stopWorkflowSession(
 	session *orm.WorkflowSession,
 	turnHistoryID string,
 ) error {
-	return stopWorkflowSessionWithReason(ctx, db, stateStore, session, turnHistoryID, "user_stopped")
-}
-func stopWorkflowSessionWithReason(ctx context.Context, db *gorm.DB, stateStore state.Store, session *orm.WorkflowSession, turnHistoryID, reason string) error {
 	if session == nil {
 		return nil
 	}
@@ -279,9 +276,6 @@ func stopWorkflowSessionWithReason(ctx context.Context, db *gorm.DB, stateStore 
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", session.ID).First(&current).Error; err != nil {
 			return err
 		}
-		if reason == "adaptive_deadline" && current.Status == SessionStatusCompleted {
-			return nil
-		}
 		if turnHistoryID != "" {
 			bound, err := displaystate.ChatHistoryID(current)
 			if err != nil {
@@ -289,14 +283,6 @@ func stopWorkflowSessionWithReason(ctx context.Context, db *gorm.DB, stateStore 
 			}
 			if bound != turnHistoryID {
 				return nil
-			}
-		}
-		if current.AdaptiveVersionID != "" && current.Status == "pausing" {
-			var run orm.WorkflowAdaptiveRun
-			if err := tx.First(&run, "session_id=?", current.ID).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
-			} else if err == nil && run.StopReason == "deadline" {
-				reason = "adaptive_deadline"
 			}
 		}
 		if current.Status == "pausing" {
@@ -323,12 +309,8 @@ func stopWorkflowSessionWithReason(ctx context.Context, db *gorm.DB, stateStore 
 			live = true
 			// Mark the task first. If a terminal completion won the race, preserve it
 			// and do not create a contradictory interrupted workflow-step projection.
-			stopMessage := "stopped by user"
-			if reason != "user_stopped" {
-				stopMessage = reason
-			}
 			accepted, err := subagent.AcceptFinalStatus(
-				ctx, tx, step.TaskID, subagent.StatusInterrupted, stopMessage,
+				ctx, tx, step.TaskID, subagent.StatusInterrupted, "stopped by user",
 			)
 			if err != nil {
 				return err
@@ -366,17 +348,10 @@ func stopWorkflowSessionWithReason(ctx context.Context, db *gorm.DB, stateStore 
 			return err
 		}
 		status := SessionStatusWaiting
-		if reason == "adaptive_deadline" {
-			status = SessionStatusFailed
-		}
 		if pending > 0 {
 			status = "pausing"
 		}
-		updates := map[string]any{"state_version": current.StateVersion + 1}
-		if reason == "user_stopped" {
-			updates["last_stopped_at"] = now
-		}
-		if err := runstate.Write(tx, &current, status, updates); err != nil {
+		if err := runstate.Write(tx, &current, status, map[string]any{"last_stopped_at": now, "state_version": current.StateVersion + 1}); err != nil {
 			return err
 		}
 		var updated orm.WorkflowSession
@@ -392,7 +367,7 @@ func stopWorkflowSessionWithReason(ctx context.Context, db *gorm.DB, stateStore 
 		for _, step := range interrupted {
 			nodes[step.StepID] = map[string]any{"execution": StepStatusInterrupted}
 		}
-		payload, _ := json.Marshal(map[string]any{"status": status, "user_stopped": reason == "user_stopped", "nodes": nodes})
+		payload, _ := json.Marshal(map[string]any{"status": status, "user_stopped": true, "nodes": nodes})
 		if err := appendSessionStateEvent(tx, updated, "workflow.patch", payload); err != nil {
 			return err
 		}
@@ -420,8 +395,8 @@ func stopWorkflowSessionWithReason(ctx context.Context, db *gorm.DB, stateStore 
 			"session_id":   session.ID,
 			"step_id":      session.CurrentStepID,
 			"interrupted":  true,
-			"user_stopped": reason == "user_stopped",
-			"reason":       reason,
+			"user_stopped": true,
+			"reason":       "user_stopped",
 		})
 	}
 	return errors.Join(cancelErrors...)

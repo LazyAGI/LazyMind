@@ -140,11 +140,7 @@ func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskI
 	for _, v := range versions {
 		history = append(history, v.Summary+" ("+v.Outcome+")")
 	}
-	evalDeadline := time.Now().Add(2 * time.Minute)
-	if run.Deadline.Before(evalDeadline) {
-		evalDeadline = run.Deadline
-	}
-	deadline, cancel := context.WithDeadline(ctx, evalDeadline)
+	deadline, cancel := context.WithTimeout(ctx, workflowEvaluationTimeout)
 	defer cancel()
 	runtime, err := adaptiveRuntimeEvidence(ctx, db, s)
 	if err != nil {
@@ -164,9 +160,6 @@ func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskI
 	run, err = recordAdaptiveAssessment(ctx, db, s, assessment, proposal)
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
-	}
-	if run.StopReason == "deadline" {
-		return false, finishAdaptiveAssessment(ctx, db, s, current.ID, "unknown", "")
 	}
 	if len(proposal.Operations) == 0 {
 		outcome := "pending"
@@ -191,10 +184,10 @@ func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskI
 		return false, err
 	}
 	if errors.Is(err, errAdaptiveBudget) {
-		if _, finishErr := finishAdaptiveRun(ctx, db, s.ID, adaptiveBudgetReason(err), s.Status == SessionStatusCompleted || status == "failed"); finishErr != nil {
+		if _, finishErr := finishAdaptiveRun(ctx, db, s.ID, adaptiveBudgetReason(err), false); finishErr != nil {
 			return false, finishErr
 		}
-		return false, err
+		return false, finishAdaptiveAssessment(ctx, db, s, current.ID, "failed", "")
 	}
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
@@ -332,6 +325,18 @@ func commitAdaptiveOptimization(ctx context.Context, db *gorm.DB, expected orm.W
 		}
 		projected, err := projectSession(ctx, tx, &s)
 		if err != nil {
+			return err
+		}
+		humanAnswerStep := ""
+		if parent.Question != "" && parent.Answer != "" {
+			humanAnswerStep = parent.QuestionStepID
+		}
+		for _, op := range proposal.Operations {
+			if op.Kind == "request_help" {
+				humanAnswerStep = op.StepID
+			}
+		}
+		if err := reserveAdaptivePlan(ctx, tx, s, humanAnswerStep); err != nil {
 			return err
 		}
 		// A skip may reach the graph end without launching another attempt.

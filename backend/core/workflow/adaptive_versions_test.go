@@ -319,7 +319,7 @@ func TestAdaptiveAssessmentNoChangeErrorAndRoundLimit(t *testing.T) {
 			if changed {
 				t.Fatal("unexpected graph mutation")
 			}
-			if (scenario == "pass") != (err == nil) {
+			if (scenario != "unavailable") != (err == nil) {
 				t.Fatalf("unexpected result: %v", err)
 			}
 			db.First(&parent, "id=?", parent.ID)
