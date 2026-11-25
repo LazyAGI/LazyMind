@@ -735,3 +735,26 @@ async def export_ppt_from_html(req: PptExportRequest):
         filename=filename,
         background=BackgroundTask(cleanup, str(temp_path)),
     )
+
+
+class WorkflowOptimizeRequest(BaseModel):
+    session_id: str
+    step_id: str
+    result: str
+    intent: str
+    workflow_yaml: str
+    state_yaml: str
+    artifacts: str
+    history: List[str] = Field(default_factory=list)
+    llm_config: Optional[Dict[str, Any]] = None
+
+
+@router.post('/api/workflow/optimize', summary='Evaluate a conversation workflow amendment')
+async def workflow_optimize(req: WorkflowOptimizeRequest):
+    import asyncio
+    from lazymind.chat.workflow.adaptive_optimizer import optimize_workflow
+    try:
+        return await asyncio.to_thread(optimize_workflow, req.model_dump())
+    except Exception as exc:
+        logger.exception('Workflow optimization failed for %s', req.session_id)
+        raise HTTPException(status_code=503, detail='Workflow optimization failed') from exc

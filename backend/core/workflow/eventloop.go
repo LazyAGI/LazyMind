@@ -886,6 +886,23 @@ func OnSubAgentDone(
 		}
 	}
 
+	adaptiveChanged := false
+	if pctx.HostedTaskID == "" && (status == subagent.StatusSucceeded || stepFailed) {
+		var adaptiveErr error
+		adaptiveChanged, adaptiveErr = optimizeAdaptiveBoundary(ctx, db, pctx.SessionID, taskID, pctx.StepID, feedbackStatus, summary, evaluateAdaptive)
+		if adaptiveErr != nil {
+			if onSSE != nil {
+				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": adaptiveErr.Error()})
+			}
+			return
+		}
+		if adaptiveChanged {
+			sessionCompleted = false
+			stepFailed = false
+			summary = "工作流已自动优化并保存为此对话的新版本。读取最新工作流状态，执行就绪步骤；旧步骤产物已按依赖关系失效。"
+		}
+	}
+
 	if sessionCompleted {
 		// Route freezing can complete the session without UpdateSessionStatus.
 		// Publish the committed terminal state so domain projections (including
@@ -943,6 +960,9 @@ func OnSubAgentDone(
 	// Determine mode: use context-level WorkflowMode (set from request body during HandleWorkflowStepCreated).
 	// Falls back to "dynamic" if not set. Env-var defaultMode() is no longer used.
 	mode := pctx.WorkflowMode
+	if adaptiveChanged {
+		mode = "auto"
+	}
 	if mode != "auto" && mode != "dynamic" {
 		mode = "dynamic"
 	}

@@ -1,0 +1,122 @@
+import { useState } from 'react';
+import { ArrowLeftOutlined, ExportOutlined, HistoryOutlined } from '@ant-design/icons';
+import { Alert, Empty, Popover, Spin, Switch } from 'antd';
+import { useTranslation } from 'react-i18next';
+import type { WorkflowConversationVersion, WorkflowConversationVersions } from './workflowVersionTypes';
+import './WorkflowVersions.scss';
+
+interface ToolbarProps {
+  state: WorkflowConversationVersions;
+  loading?: boolean;
+  error?: string;
+  onRetry(): void;
+  onEnabledChange(enabled: boolean): Promise<void>;
+  onSelect(version: WorkflowConversationVersion): void;
+}
+
+/** Key by session so a pending mutation cannot update controls belonging to a different run. */
+export function WorkflowVersionsToolbar(props: ToolbarProps) {
+  return <SessionVersionsToolbar key={props.state.sessionId} {...props} />;
+}
+
+function SessionVersionsToolbar({ state, loading = false, error, onRetry, onEnabledChange, onSelect }: ToolbarProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+
+  const changeEnabled = async (enabled: boolean) => {
+    if (saving || loading) return;
+    setSaving(true);
+    setSaveError(false);
+    try {
+      // The owner refreshes authoritative state after persistence succeeds.
+      await onEnabledChange(enabled);
+    } catch {
+      setSaveError(true);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return <div className='workflow-versions__toolbar'>
+    <label className='workflow-versions__toggle' title={state.supported === false ? t('chat.workflowAdaptiveNativeOnly') : t('chat.workflowAdaptiveAutomatic')}>
+      <Switch checked={state.enabled} loading={saving} disabled={loading || state.supported === false}
+        aria-label={t('chat.workflowAdaptiveMode')} onChange={changeEnabled} size='small' />
+      <span>{t('chat.workflowAdaptiveMode')}</span>
+    </label>
+    <Popover trigger='click' placement='bottomRight' open={open} onOpenChange={setOpen}
+      content={<div className='workflow-versions__list'>
+        <div className='workflow-versions__list-heading'>
+          <strong>{t('chat.workflowDefinitionVersions')}</strong>
+          <span>{t('chat.workflowConversationOnly')}</span>
+        </div>
+        {error ? <Alert type='error' showIcon message={error} action={
+          <button type='button' onClick={onRetry}>{t('chat.workflowVersionsRetry')}</button>
+        } /> : loading ? <div role='status' aria-label={t('chat.workflowVersionsLoading')}><Spin size='small' /></div>
+          : state.versions.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={t('chat.workflowVersionsEmpty')} />
+            : <ul aria-label={t('chat.workflowDefinitionVersions')}>
+              {state.versions.map(version => <li key={version.id}>
+                <button type='button' className='workflow-versions__item'
+                  aria-label={`${version.displayVersion}${version.id === state.currentVersionId ? ` ${t('chat.workflowCurrentRunVersion')}` : ''}`} onClick={() => {
+                  setOpen(false);
+                  onSelect(version);
+                }}>
+                  <span className='workflow-versions__item-title'>
+                    <strong>{version.displayVersion}</strong>
+                    {version.id === state.currentVersionId && <span>{t('chat.workflowCurrentRunVersion')}</span>}
+                  </span>
+                  <span className='workflow-versions__summary'>{version.summary}</span>
+                  <span className='workflow-versions__saved'>{version.publishedVersion
+                    ? t('chat.workflowVersionPublished', { version: version.publishedVersion })
+                    : t('chat.workflowVersionSaved')}</span>
+                </button>
+              </li>)}
+            </ul>}
+      </div>}>
+      <button type='button' className='workflow-versions__trigger' aria-expanded={open}
+        aria-label={t('chat.workflowDefinitionVersions')}>
+        <HistoryOutlined aria-hidden />{t('chat.workflowVersionsButton')}
+      </button>
+    </Popover>
+    {state.error && <span role='alert' className='workflow-versions__error'>{state.error}</span>}
+    {saveError && <span role='alert' className='workflow-versions__error'>{t('chat.workflowAdaptiveSaveFailed')}</span>}
+  </div>;
+}
+
+/** Replaces the artifact area; the parent retains the selected artifact tab and scroll state. */
+export function WorkflowVersionDetails({ version, onReturnToArtifacts, onOpenEditor }: {
+  version: WorkflowConversationVersion;
+  onReturnToArtifacts(): void;
+  onOpenEditor(versionId: string): void;
+}) {
+  const { t } = useTranslation();
+  const outcome = version.hasUnvalidatedEdits ? 'chat.workflowVersionEdited'
+    : version.outcome === 'passed' ? 'chat.workflowVersionPassed'
+      : version.outcome === 'failed' ? 'chat.workflowVersionFailed' : 'chat.workflowVersionPending';
+  return <section className='workflow-versions__details' aria-label={t('chat.workflowVersionDetails')}>
+    <header>
+      <span>{t('chat.workflowVersionDetails')} · {version.displayVersion}</span>
+      <div className='workflow-versions__detail-actions'>
+        <button type='button' onClick={onReturnToArtifacts}><ArrowLeftOutlined aria-hidden />{t('chat.workflowReturnArtifacts')}</button>
+        <button type='button' aria-label={t('chat.workflowVersionOpenEditor')}
+          title={t('chat.workflowVersionOpenEditor')} onClick={() => onOpenEditor(version.id)}><ExportOutlined aria-hidden /></button>
+      </div>
+    </header>
+    <div className='workflow-versions__content'>
+      <div className='workflow-versions__version-heading'>
+        <h3>{version.displayVersion}</h3><span>{t('chat.workflowConversationOnly')}</span>
+      </div>
+      <p>{version.summary}</p>
+      <ul className='workflow-versions__changes'>
+        {version.changes.map((change, index) => <li key={`${change.stepId}:${index}`}>
+          <span className='workflow-versions__change-kind'>{t(change.kind === 'insert_step'
+            ? 'chat.workflowVersionInserted' : 'chat.workflowVersionUpdated')}</span>
+          <span><strong>{change.stepLabel}</strong>：{change.description}</span>
+        </li>)}
+      </ul>
+      <div className='workflow-versions__outcome'>{t(outcome)}</div>
+    </div>
+  </section>;
+}

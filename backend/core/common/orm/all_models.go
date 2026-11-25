@@ -63,6 +63,7 @@ func AllModelsForDDL() []interface{} {
 		&ArtifactEventOutbox{},
 		&WorkflowSession{},
 		&WorkflowApprovalPreference{},
+		&WorkflowConversationVersion{},
 		&WorkflowSessionStep{},
 		&WorkflowSlotRevision{},
 		&WorkflowAttemptInputBinding{},

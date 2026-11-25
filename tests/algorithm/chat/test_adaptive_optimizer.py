@@ -1,0 +1,69 @@
+import json
+from unittest.mock import MagicMock, patch
+
+import pytest
+from pydantic import ValidationError
+
+from lazymind.chat.workflow.adaptive_optimizer import parse_proposal, optimize_workflow
+
+
+def test_no_change_is_explicit():
+    assert parse_proposal('{"summary":"符合要求", "operations":[]}')['operations'] == []
+
+
+@pytest.mark.parametrize('payload', [
+    '', '{}', '```json\n{}\n```',
+    '{"summary":"ok", "operations":[], "command":"delete"}',
+    json.dumps({'summary': 'x', 'operations': [{'kind': 'delete_step', 'stepId': 'a'}]}),
+    json.dumps({'summary': 'x', 'operations': [{'kind': 'insert_step', 'stepId': 'check',
+               'stepLabel': 'check', 'description': 'x', 'instruction': 'verify'}]}),
+])
+def test_invalid_model_response_is_an_error(payload):
+    with pytest.raises(ValidationError):
+        parse_proposal(payload)
+
+
+def test_optimizer_uses_existing_model_and_supplies_real_evidence():
+    model = MagicMock()
+    model.share.return_value.return_value = json.dumps({'summary': '补充检查', 'operations': [
+        {'kind': 'update_step', 'stepId': 'draft', 'stepLabel': '草稿',
+         'description': '要求引用来源', 'instruction': 'Use grounded citations.'}]})
+    with patch('lazyllm.AutoModel', return_value=model), patch('lazymind.model_config.inject_model_config') as config:
+        result = optimize_workflow({'session_id': 's', 'step_id': 'draft', 'intent': 'facts only',
+                                    'artifacts': 'selected output has no citations', 'history': ['previous change failed'],
+                                    'llm_config': {'model': 'configured-model'}})
+    config.assert_called_once_with({'model': 'configured-model'})
+    prompt = model.share.return_value.call_args.args[0]
+    assert 'facts only' in prompt and 'selected output has no citations' in prompt
+    assert 'previous change failed' in prompt and 'configured-model' not in prompt
+    assert result['operations'][0]['kind'] == 'update_step'
+
+
+def test_optimizer_route_uses_the_same_validated_model_contract():
+    import asyncio
+    from lazymind.chat.api.workflow_routes import workflow_optimize, WorkflowOptimizeRequest
+
+    model = MagicMock()
+    model.share.return_value.return_value = '{"summary":"No required change", "operations":[]}'
+    request = WorkflowOptimizeRequest(session_id='s', step_id='draft', result='succeeded',
+                                      intent='facts only', workflow_yaml='id: demo',
+                                      state_yaml='steps: {}', artifacts='saved output')
+    with patch('lazyllm.AutoModel', return_value=model), patch('lazymind.model_config.inject_model_config'):
+        result = asyncio.run(workflow_optimize(request))
+    assert result['operations'] == []
+
+
+def test_optimizer_route_exposes_model_failure():
+    import asyncio
+    from fastapi import HTTPException
+    from lazymind.chat.api.workflow_routes import workflow_optimize, WorkflowOptimizeRequest
+
+    model = MagicMock()
+    model.share.return_value.side_effect = RuntimeError('model unavailable')
+    request = WorkflowOptimizeRequest(session_id='s', step_id='draft', result='failed',
+                                      intent='facts only', workflow_yaml='id: demo',
+                                      state_yaml='steps: {}', artifacts='')
+    with patch('lazyllm.AutoModel', return_value=model), patch('lazymind.model_config.inject_model_config'):
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(workflow_optimize(request))
+    assert error.value.status_code == 503

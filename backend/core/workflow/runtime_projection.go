@@ -88,6 +88,9 @@ func loadSessionGraph(ctx context.Context, db *gorm.DB, session *orm.WorkflowSes
 }
 
 func decodeSessionRevisionGraph(session *orm.WorkflowSession, revision *orm.WorkflowRevision) (*graphengine.CompiledStateGraph, error) {
+	if revision.ConversationSessionID != "" && revision.ConversationSessionID != session.ID {
+		return nil, fmt.Errorf("conversation workflow revision belongs to another session")
+	}
 	if len(revision.CompiledGraph) == 0 {
 		return nil, fmt.Errorf("plugin revision %s has no compiled graph", revision.ID)
 	}

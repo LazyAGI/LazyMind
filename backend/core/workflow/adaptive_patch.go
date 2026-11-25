@@ -1,0 +1,187 @@
+package workflow
+
+import (
+	"fmt"
+	"gopkg.in/yaml.v3"
+	"lazymind/core/workflow/graphengine"
+	"regexp"
+	"strings"
+)
+
+// Only declarative prompt amendments and an intermediate evidence-producing step
+// are accepted. A model cannot remove criteria, grant tools, or change approvals.
+type adaptiveOperation struct {
+	Kind        string `json:"kind"`
+	StepID      string `json:"stepId"`
+	StepLabel   string `json:"stepLabel"`
+	Description string `json:"description"`
+	Instruction string `json:"instruction"`
+	After       string `json:"after,omitempty"`
+	Before      string `json:"before,omitempty"`
+}
+type adaptiveProposal struct {
+	Summary    string              `json:"summary"`
+	Operations []adaptiveOperation `json:"operations"`
+}
+
+var adaptiveIdentifier = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,47}$`)
+
+func applyAdaptivePatch(files map[string]string, proposal adaptiveProposal) (map[string]string, []string, error) {
+	if len(proposal.Operations) == 0 || len(proposal.Operations) > 3 || strings.TrimSpace(proposal.Summary) == "" {
+		return nil, nil, fmt.Errorf("optimization requires a summary and 1–3 operations")
+	}
+	var workflow, state map[string]any
+	if err := yaml.Unmarshal([]byte(files["workflow.yaml"]), &workflow); err != nil {
+		return nil, nil, err
+	}
+	if err := yaml.Unmarshal([]byte(files["scenario/state.yml"]), &state); err != nil {
+		return nil, nil, err
+	}
+	steps, ok := state["steps"].(map[string]any)
+	if !ok {
+		return nil, nil, fmt.Errorf("adaptive steps must be a mapping")
+	}
+	edges, ok := state["transitions"].(map[string]any)
+	if !ok {
+		return nil, nil, fmt.Errorf("adaptive transitions must be a mapping")
+	}
+	affected := []string{}
+	for _, op := range proposal.Operations {
+		if !adaptiveIdentifier.MatchString(op.StepID) || strings.TrimSpace(op.Instruction) == "" || len(op.Instruction) > 8000 || strings.TrimSpace(op.Description) == "" {
+			return nil, nil, fmt.Errorf("invalid optimization operation")
+		}
+		switch op.Kind {
+		case "update_step":
+			step, ok := steps[op.StepID].(map[string]any)
+			if !ok {
+				return nil, nil, fmt.Errorf("unknown step %s", op.StepID)
+			}
+			// Append instead of replacing: original intent, constraints and acceptance remain.
+			original, _ := step["prompt"].(string)
+			step["prompt"] = original + "\n\nAdditional requirement for this conversation:\n" + op.Instruction
+			affected = append(affected, op.StepID)
+		case "insert_step":
+			if _, exists := steps[op.StepID]; exists {
+				return nil, nil, fmt.Errorf("step already exists: %s", op.StepID)
+			}
+			from, fromOK := steps[op.After].(map[string]any)
+			to, toOK := steps[op.Before].(map[string]any)
+			if !fromOK || !toOK {
+				return nil, nil, fmt.Errorf("insert requires two existing steps")
+			}
+			outgoing, _ := edges[op.After].([]any)
+			found := false
+			for _, raw := range outgoing {
+				edge, ok := raw.(map[string]any)
+				if ok && edge["to"] == op.Before {
+					edge["to"] = op.StepID
+					found = true
+				}
+			}
+			if !found {
+				return nil, nil, fmt.Errorf("insert requires an existing edge")
+			}
+			slot := op.StepID + "_report"
+			slots, _ := workflow["slots"].([]any)
+			for _, raw := range slots {
+				if m, ok := raw.(map[string]any); ok && m["id"] == slot {
+					return nil, nil, fmt.Errorf("material already exists: %s", slot)
+				}
+			}
+			inputs := []any{}
+			if outputs, ok := from["outputs"].([]any); ok {
+				for _, output := range outputs {
+					switch value := output.(type) {
+					case string:
+						inputs = append(inputs, map[string]any{"material": value, "required": true})
+					case map[string]any:
+						if required, ok := value["required"].(bool); ok && !required {
+							continue
+						}
+						if id, ok := value["material"].(string); ok {
+							inputs = append(inputs, map[string]any{"material": id, "required": true})
+						}
+					}
+				}
+			}
+			if len(inputs) == 0 {
+				return nil, nil, fmt.Errorf("insert requires material outputs from predecessor")
+			}
+			label := strings.TrimSpace(op.StepLabel)
+			if label == "" {
+				label = op.StepID
+			}
+			steps[op.StepID] = map[string]any{"label": label, "mode": "auto", "inputs": inputs, "outputs": []any{map[string]any{"material": slot, "required": true}}, "prompt": op.Instruction + "\nSave concrete findings and corrections as " + slot + " (text). Do not invent evidence.", "acceptance_criteria": []any{"The report is saved and grounded in the provided materials."}}
+			edges[op.StepID] = []any{map[string]any{"to": op.Before}}
+			// Preserve all existing input expressions while requiring the new report.
+			required := map[string]any{"material": slot, "required": true}
+			if old, exists := to["inputs"]; exists {
+				list, ok := old.([]any)
+				if !ok {
+					return nil, nil, fmt.Errorf("successor inputs must be a list")
+				}
+				to["inputs"] = append(list, required)
+			} else if expr, exists := to["input_expression"]; exists {
+				to["input_expression"] = map[string]any{"all": []any{expr, map[string]any{"material": slot}}}
+			} else if _, legacy := to["optional_inputs"]; legacy {
+				to["input_expression"] = map[string]any{"material": slot}
+			} else {
+				to["inputs"] = []any{required}
+			}
+			original, _ := to["prompt"].(string)
+			to["prompt"] = original + "\nUse the findings in {{" + slot + "}} to address the identified issues."
+			workflow["slots"] = append(slots, map[string]any{"id": slot, "label": label, "type": "text", "cardinality": "single", "user_visible": true})
+			declared, _ := workflow["steps"].([]any)
+			workflow["steps"] = append(declared, map[string]any{"id": op.StepID, "label": label})
+			if ui, ok := workflow["ui"].(map[string]any); ok {
+				tabs, _ := ui["tabs"].([]any)
+				tab := map[string]any{"id": op.StepID, "step_id": op.StepID, "label": label, "layout": "list", "slots": []any{map[string]any{"id": slot}}}
+				idx := len(tabs)
+				for i, t := range tabs {
+					if m, ok := t.(map[string]any); ok && (m["step_id"] == op.Before || m["id"] == op.Before) {
+						idx = i
+						break
+					}
+				}
+				tabs = append(tabs, nil)
+				copy(tabs[idx+1:], tabs[idx:])
+				tabs[idx] = tab
+				ui["tabs"] = tabs
+			}
+			if runtime, ok := workflow["runtime"].(map[string]any); ok {
+				if execution, ok := runtime["execution"].(map[string]any); ok {
+					policies, ok := execution["steps"].(map[string]any)
+					if !ok {
+						policies = map[string]any{}
+						execution["steps"] = policies
+					}
+					policies[op.StepID] = map[string]any{}
+				}
+			}
+			// Re-execute the predecessor so its frozen routing decision is regenerated
+			// against the new graph; recursively invalidate only dependent attempts.
+			affected = append(affected, op.After, op.Before)
+		default:
+			return nil, nil, fmt.Errorf("unsupported optimization kind %q", op.Kind)
+		}
+	}
+	w, err := yaml.Marshal(workflow)
+	if err != nil {
+		return nil, nil, err
+	}
+	s, err := yaml.Marshal(state)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := map[string]string{}
+	for path, body := range files {
+		out[path] = body
+	}
+	out["workflow.yaml"] = string(w)
+	out["scenario/state.yml"] = string(s)
+	compiled := graphengine.Compile(string(w), string(s), out["scenario/scenario.md"], graphengine.ProfilePublish)
+	if !compiled.Valid {
+		return nil, nil, fmt.Errorf("invalid optimized graph: %v", compiled.Diagnostics)
+	}
+	return out, affected, nil
+}

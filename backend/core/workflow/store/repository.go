@@ -119,6 +119,10 @@ func (r *Repository) ListWorkflowPackages(ctx context.Context, owner string) ([]
 func (r *Repository) GetWorkflowPackage(ctx context.Context, owner, refOrID, revisionID string) (WorkflowPackage, error) {
 	var resource orm.WorkflowResource
 	query := r.db.WithContext(ctx).Where("status = 'active' AND (owner_user_id = ? OR owner_user_id = '')", owner)
+	if revisionID != "" {
+		query = r.db.WithContext(ctx).Where("((status = 'active' AND (owner_user_id = ? OR owner_user_id = '')) OR (status = 'conversation' AND owner_user_id = ?))", owner, owner).
+			Where("id IN (SELECT plugin_resource_id FROM plugin_revisions WHERE id = ?)", revisionID)
+	}
 	if _, err := uuid.Parse(refOrID); err == nil {
 		query = query.Where("plugin_ref = ? OR plugin_id = ? OR id = ?", refOrID, refOrID, refOrID)
 	} else {
@@ -167,7 +171,7 @@ func (r *Repository) GetWorkflowPackage(ctx context.Context, owner, refOrID, rev
 	for _, key := range keys {
 		ordered[key] = files[key]
 	}
-	return WorkflowPackage{ResourceID: resource.ID, WorkflowRef: resource.WorkflowRef, WorkflowID: resource.WorkflowID,
+	return WorkflowPackage{ConversationSessionID: revision.ConversationSessionID, ResourceID: resource.ID, WorkflowRef: resource.WorkflowRef, WorkflowID: resource.WorkflowID,
 		Name: resource.Name, Description: resource.Description, WhenToUse: resource.WhenToUse,
 		SourceType: resource.SourceType, RevisionID: revision.ID, RevisionNo: revision.RevisionNo,
 		TreeHash: revision.TreeHash, GraphHash: revision.GraphHash, GraphVersion: revision.GraphSchemaVersion,
@@ -698,6 +702,9 @@ var InitializeHostSession func(context.Context, *gorm.DB, orm.WorkflowSession, W
 func (r *Repository) createHostSession(ctx context.Context, owner, sessionID, conversationID, originHost,
 	originRef, controllerHost string, workflow WorkflowPackage, workflowMode, triggerHistoryID, intentContext string,
 	bindings []InputBinding, control ControlSettings) (orm.WorkflowSession, bool, error) {
+	if workflow.ConversationSessionID != "" && workflow.ConversationSessionID != sessionID {
+		return orm.WorkflowSession{}, false, ErrPermissionDenied
+	}
 	if control.Protocol != "" {
 		if control.Protocol != controlpolicy.Protocol || controllerHost != "external-agent" {
 			return orm.WorkflowSession{}, false, repositoryError("CONTROL_PROTOCOL_UNSUPPORTED")

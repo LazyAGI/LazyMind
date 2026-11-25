@@ -1,0 +1,87 @@
+.workflow-versions {
+  &__toolbar, &__toggle, &__detail-actions, &__item-title, &__version-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  &__toolbar { color: #64748b; font-size: 12px; }
+  &__toggle { cursor: pointer; }
+  &__trigger, &__detail-actions button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    border-radius: 4px;
+    padding: 6px 8px;
+    background: transparent;
+    color: #64748b;
+    cursor: pointer;
+    font: inherit;
+    &:hover { color: #2563eb; background: #eff6ff; }
+  }
+  &__error { color: #b91c1c; flex-basis: 100%; }
+  &__list {
+    width: min(360px, calc(100vw - 48px));
+    ul { list-style: none; padding: 0; margin: 0; }
+    li + li { border-top: 1px solid #e5e7eb; }
+  }
+  &__list-heading {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 4px 8px 12px;
+    span { font-size: 12px; color: #64748b; }
+  }
+  &__item {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    padding: 12px 8px;
+    color: #334155;
+    background: transparent;
+    cursor: pointer;
+    font: inherit;
+    &:hover { background: #eff6ff; }
+  }
+  &__item-title span, &__summary, &__saved { font-size: 12px; color: #64748b; }
+  &__summary { overflow-wrap: anywhere; }
+  &__saved { color: #15803d; }
+  &__details {
+    > header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 14px 20px;
+      border-bottom: 1px solid #e5e7eb;
+      color: #64748b;
+    }
+  }
+  &__content {
+    padding: 22px 24px;
+    p { margin: 12px 0; color: #475569; overflow-wrap: anywhere; }
+  }
+  &__version-heading {
+    h3 { margin: 0; font-size: 18px; font-weight: 500; }
+    > span { color: #2563eb; background: #eff6ff; border-radius: 4px; padding: 2px 6px; font-size: 12px; }
+  }
+  &__changes {
+    list-style: none;
+    padding: 0;
+    margin: 18px 0;
+    li { display: flex; align-items: baseline; gap: 10px; margin: 8px 0; overflow-wrap: anywhere; }
+  }
+  &__change-kind { flex-shrink: 0; color: #2563eb; font-size: 12px; }
+  &__outcome { font-size: 12px; color: #64748b; padding-top: 14px; border-top: 1px solid #e5e7eb; }
+}
+
+@media (pointer: coarse) {
+  .workflow-versions__trigger, .workflow-versions__toggle, .workflow-versions__detail-actions button { min-height: 44px; }
+}

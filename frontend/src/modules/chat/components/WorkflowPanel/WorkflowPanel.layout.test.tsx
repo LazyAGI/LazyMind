@@ -32,6 +32,8 @@ vi.mock('../ArtifactPreview', () => ({ PreviewContent: ({ target, close }: any) 
 import { useTaskCenterStore, type TaskArtifactStream } from '@/modules/chat/store/taskCenter';
 
 const fixture = vi.hoisted(() => ({
+  versions: vi.fn(),
+  setAdaptive: vi.fn(),
   session: {} as WorkflowSession,
   ui: {} as WorkflowUI,
   fetchWorkflowUI: vi.fn<(...args: [string, string?]) => Promise<WorkflowUI>>(),
@@ -80,7 +82,8 @@ vi.mock('@/modules/user/uiPreferencesApi', () => ({
   fetchUserUiPreferences: async () => ({ workflow_trust_notice_dismissed: false }),
   USER_UI_PREFERENCES_CHANGED_EVENT: 'test:preferences-changed',
 }));
-vi.mock('@/components/StateGraphModal', () => ({ default: () => null }));
+vi.mock('@/components/StateGraphModal', () => ({ default: () => null, WORKFLOW_GRAPH_REFRESH_EVENT: 'workflow:graph:refresh' }));
+vi.mock('@/modules/workflow/workflowAdaptiveApi', () => ({ getAdaptiveVersions: fixture.versions, setAdaptiveEnabled: fixture.setAdaptive }));
 vi.mock('./actions/WorkflowTabActions', () => ({ WorkflowTabActions: () => null }));
 vi.mock('./ppt/SlideThumb', () => ({ SlideThumb: () => null }));
 vi.mock('./SlotComponents', () => ({
@@ -122,6 +125,8 @@ beforeEach(async () => {
   useTaskCenterStore.setState({ tasksByConversation: {} });
   await i18n.changeLanguage('zh-CN');
   vi.clearAllMocks();
+  fixture.versions.mockReset().mockImplementation(async () => ({ sessionId: fixture.session.session_id, enabled: false, versions: [], currentVersionId: null }));
+  fixture.setAdaptive.mockReset();
   fixture.fetchWorkflowUI.mockReset().mockImplementation(async () => fixture.ui);
   fixture.flush.mockReset().mockResolvedValue(true);
   fixture.pause.mockReset().mockResolvedValue(undefined);
@@ -2368,4 +2373,26 @@ it('places the analysis empty state outside the narrow timeline marker column', 
   const empty = await screen.findByText('当前任务尚无可展示的执行记录。');
   expect(empty.tagName).toBe('P');
   expect(empty.closest('li')).toBeNull();
+});
+
+
+it('opens workflow versions in the artifact area, retains artifacts and opens the editable version', async () => {
+  fixture.versions.mockResolvedValue({ sessionId: 'layout-test', enabled: true, currentVersionId: 'current', versions: [
+    { id: 'current', displayVersion: 'v0.5.2', summary: '增加版式检查', changes: [], outcome: 'passed', hasUnvalidatedEdits: false },
+    { id: 'older', displayVersion: 'v0.5.1', summary: '优化每页提示词', changes: [], outcome: 'failed', hasUnvalidatedEdits: false },
+  ] });
+  const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  render(<WorkflowPanel conversationId='layout-test' />);
+  const artifact = await screen.findByText('正文 document');
+  fireEvent.click(screen.getByRole('button', { name: '工作流版本' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'v0.5.1' }));
+  const details = screen.getByRole('region', { name: '版本变更说明' });
+  expect(within(details).getByText('优化每页提示词')).toBeVisible();
+  expect(artifact).not.toBeVisible();
+  expect(screen.queryByRole('group', { name: '工作流会话操作' })).not.toBeInTheDocument();
+  fireEvent.click(within(details).getByRole('button', { name: '在独立窗口编辑此版本' }));
+  expect(open).toHaveBeenCalledWith('/memory-management/workflows/conversations/layout-test/versions/older', '_blank', 'noopener,noreferrer');
+  fireEvent.click(within(details).getByRole('button', { name: '返回产物' }));
+  expect(artifact).toBeVisible();
+  open.mockRestore();
 });

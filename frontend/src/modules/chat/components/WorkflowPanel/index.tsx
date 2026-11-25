@@ -1,3 +1,5 @@
+import { WorkflowVersionsToolbar, WorkflowVersionDetails } from './WorkflowVersions';
+import { useWorkflowVersions } from './useWorkflowVersions';
 import { DEVELOPER_ACTIVE_EVENT, isDeveloperModeActive } from '@/utils/developerMode';
 import { hiddenUserSlots, workflowTabsForAudience, workflowUIForAudience } from './workflowAudience';
 import { WorkflowExtensions } from '../../extensions/WorkflowExtensions';
@@ -1846,6 +1848,10 @@ export function WorkflowPanel({
   const { t, i18n } = useTranslation();
   const appVersion = useAppVersion();
   const { session, loading, refresh: refreshConversation } = useWorkflowSession(conversationId, Boolean(onRefresh));
+  const versions = useWorkflowVersions(session?.session_id, session?.state_version);
+  const [selectedVersion, selectVersion] = useState<{ session: string; id: string } | null>(null);
+  const versionDetails = selectedVersion?.session === session?.session_id
+    ? versions.state?.versions.find(version => version.id === selectedVersion?.id) : undefined;
   const artifactPreview = useArtifactPreview();
   const previewTarget = artifactPreview?.target?.workflow && artifactPreview.target.workflow.sessionId === session?.session_id
     ? artifactPreview?.target : null;
@@ -2448,6 +2454,9 @@ export function WorkflowPanel({
           </button>
         </div>
         <div className='workflow-panel__header-right'>
+          <WorkflowVersionsToolbar state={versions.state ?? { sessionId: session.session_id, enabled: false, currentVersionId: null, versions: [] }}
+            loading={versions.loading} error={versions.error} onRetry={() => void versions.refresh()}
+            onEnabledChange={versions.setEnabled} onSelect={version => selectVersion({ session: session.session_id, id: version.id })} />
           <div className='workflow-panel__intent-btn-wrap'>
             <Dropdown trigger={['click']} menu={{
               items: [
@@ -2654,6 +2663,9 @@ export function WorkflowPanel({
             const target = event.target as HTMLElement;
             if (target.closest('[contenteditable="true"], textarea:not([readonly]), input[type="text"]:not([readonly])')) enterBrowse();
           }}>
+          {versionDetails && <WorkflowVersionDetails version={versionDetails} onReturnToArtifacts={() => selectVersion(null)}
+            onOpenEditor={id => window.open(`/memory-management/workflows/conversations/${encodeURIComponent(session.session_id)}/versions/${encodeURIComponent(id)}`, '_blank', 'noopener,noreferrer')} />}
+          <div hidden={Boolean(versionDetails)}>
           <PageGroupContext.Provider value={{ tabs: ui.tabs ?? [], pages: groupPages, select: selectGroupPage }}>
           {previewTarget && <div className="workflow-panel__artifact-preview" ref={previewFocusRef} tabIndex={-1}
             onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); artifactPreview?.close(); } }}>
@@ -2707,11 +2719,12 @@ export function WorkflowPanel({
             />
           )}
           </PageGroupContext.Provider>
+          </div>
         </div>
       )}
 
       {/* Footer */}
-      {!collapsed && showActions && (documentFooter.actionItems.length > 0 || documentFooter.statusMessages.length > 0
+      {!collapsed && !versionDetails && showActions && (documentFooter.actionItems.length > 0 || documentFooter.statusMessages.length > 0
         || showPptRerun || rollbackSteps.length > 0 || sessionBusy || (showContinue && !approvalStepId) || showSessionRetry || displayStatus === 'stopped') && (
         <div className='workflow-panel__footer' role='group' aria-label={t('chat.workflowSessionControls')}>
           {!previewTarget && (documentFooter.actionItems.length > 0 || documentFooter.statusMessages.length > 0) ? (

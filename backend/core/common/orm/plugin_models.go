@@ -8,6 +8,10 @@ import (
 // WorkflowSession represents one plugin workflow execution for a conversation.
 // A conversation may have at most one active session at a time.
 type WorkflowSession struct {
+	AdaptiveEnabled    bool   `gorm:"column:adaptive_enabled;not null;default:false"`
+	AdaptiveError      string `gorm:"column:adaptive_error;type:text;not null;default:''"`
+	AdaptiveAttemptID  string `gorm:"column:adaptive_attempt_id;type:varchar(36);not null;default:''"`
+	AdaptiveVersionID  string `gorm:"column:adaptive_version_id;type:varchar(36);not null;default:''"`
 	ID                 string `gorm:"column:id;type:varchar(36);primaryKey"`
 	ConversationID     string `gorm:"column:conversation_id;type:varchar(36);not null"`
 	OriginHost         string `gorm:"column:origin_host;type:varchar(32);not null;default:'lazymind'"`
@@ -398,17 +402,18 @@ type WorkflowBlob struct {
 func (WorkflowBlob) TableName() string { return "plugin_blobs" }
 
 type WorkflowRevision struct {
-	ID                 string          `gorm:"column:id;type:varchar(36);primaryKey"`
-	WorkflowResourceID string          `gorm:"column:plugin_resource_id;type:varchar(36);not null;uniqueIndex:uk_plugin_revisions_resource_no,priority:1;index:idx_plugin_revisions_resource"`
-	ParentRevisionID   string          `gorm:"column:parent_revision_id;type:varchar(36)"`
-	RevisionNo         int64           `gorm:"column:revision_no;not null;uniqueIndex:uk_plugin_revisions_resource_no,priority:2"`
-	TreeHash           string          `gorm:"column:tree_hash;type:varchar(64);not null"`
-	CompiledGraph      json.RawMessage `gorm:"column:compiled_graph;type:jsonb"`
-	GraphHash          string          `gorm:"column:graph_hash;type:varchar(64);not null;default:''"`
-	GraphSchemaVersion string          `gorm:"column:graph_schema_version;type:varchar(16);not null;default:''"`
-	Message            string          `gorm:"column:message;type:text;not null;default:''"`
-	CreatedBy          string          `gorm:"column:created_by;type:varchar(255)"`
-	CreatedAt          time.Time       `gorm:"column:created_at;not null"`
+	ConversationSessionID string          `gorm:"column:conversation_session_id;type:varchar(36);not null;default:''"`
+	ID                    string          `gorm:"column:id;type:varchar(36);primaryKey"`
+	WorkflowResourceID    string          `gorm:"column:plugin_resource_id;type:varchar(36);not null;uniqueIndex:uk_plugin_revisions_resource_no,priority:1;index:idx_plugin_revisions_resource"`
+	ParentRevisionID      string          `gorm:"column:parent_revision_id;type:varchar(36)"`
+	RevisionNo            int64           `gorm:"column:revision_no;not null;uniqueIndex:uk_plugin_revisions_resource_no,priority:2"`
+	TreeHash              string          `gorm:"column:tree_hash;type:varchar(64);not null"`
+	CompiledGraph         json.RawMessage `gorm:"column:compiled_graph;type:jsonb"`
+	GraphHash             string          `gorm:"column:graph_hash;type:varchar(64);not null;default:''"`
+	GraphSchemaVersion    string          `gorm:"column:graph_schema_version;type:varchar(16);not null;default:''"`
+	Message               string          `gorm:"column:message;type:text;not null;default:''"`
+	CreatedBy             string          `gorm:"column:created_by;type:varchar(255)"`
+	CreatedAt             time.Time       `gorm:"column:created_at;not null"`
 }
 
 func (WorkflowRevision) TableName() string { return "plugin_revisions" }
