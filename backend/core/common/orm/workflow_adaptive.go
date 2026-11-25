@@ -14,6 +14,9 @@ type WorkflowConversationVersion struct {
 	FilesJSON           string    `gorm:"type:text;not null" json:"-"`
 	Summary             string    `gorm:"type:text;not null" json:"summary"`
 	ChangesJSON         string    `gorm:"type:text;not null" json:"-"`
+	Question            string    `gorm:"type:text;not null;default:''" json:"question,omitempty"`
+	QuestionStepID      string    `gorm:"type:varchar(64);not null;default:''" json:"questionStepId,omitempty"`
+	Answer              string    `gorm:"type:text;not null;default:''" json:"answer,omitempty"`
 	Outcome             string    `gorm:"type:varchar(16);not null" json:"outcome"`
 	EditVersion         int64     `gorm:"not null;default:1" json:"editVersion"`
 	HasUnvalidatedEdits bool      `gorm:"not null;default:false" json:"hasUnvalidatedEdits"`

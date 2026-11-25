@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -894,12 +895,37 @@ func OnSubAgentDone(
 			if onSSE != nil {
 				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": adaptiveErr.Error()})
 			}
-			return
+			// Automatic mode continues native recovery after an optimizer failure.
+			// A fenced result must never restart a changed or stopped run.
+			current, readErr := GetSession(ctx, db, pctx.SessionID)
+			if readErr != nil || current.WorkflowMode != "auto" || errors.Is(adaptiveErr, errAdaptiveConflict) || current.Status == "stopped" || current.Status == "pausing" || current.Dismissed {
+				return
+			}
 		}
 		if adaptiveChanged {
 			sessionCompleted = false
 			stepFailed = false
-			summary = "工作流已自动优化并保存为此对话的新版本。读取最新工作流状态，执行就绪步骤；旧步骤产物已按依赖关系失效。"
+			summary = "工作流已自动调整并保存。读取最新状态，执行就绪步骤；旧产物已按依赖关系失效。"
+			current, err := GetSession(ctx, db, pctx.SessionID)
+			if err != nil {
+				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
+				return
+			}
+			pending, err := displaystate.PendingInput(db, *current)
+			if err != nil {
+				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
+				return
+			}
+			if pending != nil {
+				onSSE("step_waiting", map[string]any{"session_id": pctx.SessionID, "step_id": pending.StepID, "reason": "input_required"})
+				return
+			}
+			projected, err := projectSession(ctx, db, current)
+			if err != nil {
+				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
+				return
+			}
+			sessionCompleted = projected.Projection.Completed
 		}
 	}
 

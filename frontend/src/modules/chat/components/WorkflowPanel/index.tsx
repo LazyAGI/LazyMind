@@ -1,3 +1,5 @@
+import WorkflowInputRequestCard from './WorkflowInputRequest';
+import { answerAdaptiveQuestion } from '@/modules/workflow/workflowAdaptiveApi';
 import { WorkflowVersionsToolbar, WorkflowVersionDetails } from './WorkflowVersions';
 import { useWorkflowVersions } from './useWorkflowVersions';
 import { DEVELOPER_ACTIVE_EVENT, isDeveloperModeActive } from '@/utils/developerMode';
@@ -1849,6 +1851,8 @@ export function WorkflowPanel({
   const appVersion = useAppVersion();
   const { session, loading, refresh: refreshConversation } = useWorkflowSession(conversationId, Boolean(onRefresh));
   const versions = useWorkflowVersions(session?.session_id, session?.state_version);
+  const adaptiveQuestion = versions.state?.workflowMode !== 'auto'
+    ? versions.state?.versions.find(version => version.id === versions.state?.currentVersionId && version.question && !version.answer) : undefined;
   const [selectedVersion, selectVersion] = useState<{ session: string; id: string } | null>(null);
   const versionDetails = selectedVersion?.session === session?.session_id
     ? versions.state?.versions.find(version => version.id === selectedVersion?.id) : undefined;
@@ -2567,6 +2571,20 @@ export function WorkflowPanel({
           )}
         </div>
       </div>
+
+      {!collapsed && adaptiveQuestion && session && <WorkflowInputRequestCard
+        request={{ artifact_id: adaptiveQuestion.id, revision: 1, slot: '', title: t('chat.workflowAdaptiveQuestionTitle'),
+          questions: [{ id: 'adaptive-help', text: adaptiveQuestion.question!, type: 'text' }] }}
+        onAnswer={async answer => {
+          try {
+            await answerAdaptiveQuestion(session.session_id, adaptiveQuestion.id, versions.state?.stateVersion ?? session.state_version ?? 0, answer);
+          } catch (error) { antdMessage.error(getLocalizedErrorMessage(error)); return false; }
+          await versions.refresh();
+          // The answer is already durable. A failed chat dispatch must not resubmit it.
+          try { await onSendMessage?.(t('chat.workflowAdaptiveAnswerContinue')); }
+          catch (error) { antdMessage.error(getLocalizedErrorMessage(error)); }
+          return true;
+        }} />}
 
       {/* Compact step navigation; long workflows scroll horizontally. */}
       {!collapsed && hasTabs && (

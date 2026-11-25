@@ -21,6 +21,7 @@ import (
 	"lazymind/core/common/orm"
 	"lazymind/core/store"
 	"lazymind/core/workflow/controlstore"
+	"lazymind/core/workflow/displaystate"
 	"lazymind/core/workflow/graphengine"
 )
 
@@ -163,7 +164,7 @@ func adaptiveState(db *gorm.DB, s orm.WorkflowSession) (map[string]any, error) {
 	for _, v := range versions {
 		items = append(items, versionPayload(v))
 	}
-	return map[string]any{"sessionId": s.ID, "enabled": s.AdaptiveEnabled, "currentVersionId": s.AdaptiveVersionID, "versions": items, "error": s.AdaptiveError, "supported": !controlstore.Controlled(s) && s.ControllerHost != "external-agent"}, nil
+	return map[string]any{"sessionId": s.ID, "stateVersion": s.StateVersion, "workflowMode": s.WorkflowMode, "enabled": s.AdaptiveEnabled, "currentVersionId": s.AdaptiveVersionID, "versions": items, "error": s.AdaptiveError, "supported": !controlstore.Controlled(s) && s.ControllerHost != "external-agent"}, nil
 }
 func GetAdaptiveVersions(w http.ResponseWriter, r *http.Request) {
 	s, err := ownedAdaptiveSession(store.DB().WithContext(r.Context()), r)
@@ -476,4 +477,62 @@ func ValidateAdaptiveVersion(w http.ResponseWriter, r *http.Request) {
 	}
 	compiled := graphengine.Compile(files["workflow.yaml"], files["scenario/state.yml"], files["scenario/scenario.md"], graphengine.ProfileEditor)
 	common.ReplyOK(w, compiled)
+}
+
+// Answers are idempotent by immutable question version and exact answer text.
+func AnswerAdaptiveQuestion(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		ExpectedStateVersion int64  `json:"expectedStateVersion"`
+		Answer               string `json:"answer"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&input); err != nil {
+		adaptiveReplyError(w, err)
+		return
+	}
+	input.Answer = strings.TrimSpace(input.Answer)
+	if input.Answer == "" || len(input.Answer) > 16000 {
+		adaptiveReplyError(w, fmt.Errorf("answer must contain 1–16000 bytes"))
+		return
+	}
+	var out map[string]any
+	err := common.TransactionWithSQLiteBusyRetry(r.Context(), store.DB(), func(tx *gorm.DB) error {
+		s, err := ownedAdaptiveSession(tx.Clauses(clause.Locking{Strength: "UPDATE"}), r)
+		if err != nil {
+			return err
+		}
+		var version orm.WorkflowConversationVersion
+		if err := tx.First(&version, "id=? AND session_id=?", common.PathVar(r, "version_id"), s.ID).Error; err != nil {
+			return err
+		}
+		if version.Question == "" || s.WorkflowMode == "auto" || s.Dismissed {
+			return errAdaptiveConflict
+		}
+		if version.Answer != "" {
+			if version.Answer != input.Answer {
+				return errAdaptiveConflict
+			}
+			out, err = adaptiveState(tx, s)
+			return err
+		}
+		if s.StateVersion != input.ExpectedStateVersion || s.AdaptiveVersionID != version.ID {
+			return errAdaptiveConflict
+		}
+		request, err := displaystate.PendingInput(tx, s)
+		if err != nil {
+			return err
+		}
+		if request == nil || !request.Adaptive {
+			return errAdaptiveConflict
+		}
+		if err := answerAdaptiveInput(r.Context(), tx, &s, request, input.Answer); err != nil {
+			return err
+		}
+		out, err = adaptiveState(tx, s)
+		return err
+	})
+	if err != nil {
+		adaptiveReplyError(w, err)
+		return
+	}
+	common.ReplyOK(w, out)
 }

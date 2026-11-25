@@ -3927,6 +3927,9 @@ ALTER TABLE plugin_sessions ADD COLUMN adaptive_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE plugin_sessions ADD COLUMN adaptive_attempt_id VARCHAR(36) NOT NULL DEFAULT '';
 ALTER TABLE plugin_sessions ADD COLUMN adaptive_version_id VARCHAR(36) NOT NULL DEFAULT '';
 CREATE TABLE workflow_conversation_versions (
+ question TEXT NOT NULL DEFAULT '',
+ question_step_id VARCHAR(64) NOT NULL DEFAULT '',
+ answer TEXT NOT NULL DEFAULT '',
  id VARCHAR(36) PRIMARY KEY,
  session_id VARCHAR(36) NOT NULL,
  ordinal INTEGER NOT NULL,

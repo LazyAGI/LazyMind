@@ -34,3 +34,7 @@ export async function validateAdaptiveVersion(session: string, version: string) 
   const response = await axiosInstance.get<Response<{ diagnostics: Array<{ code: string; message: string; severity: string; path?: string; node_id?: string; edge_id?: string; material_id?: string }> }>>(`${versionPath(session, version)}/validation`);
   return response.data.data.diagnostics.map(item => ({ ...item, nodeId: item.node_id, edgeKey: item.edge_id, materialId: item.material_id }));
 }
+
+export async function answerAdaptiveQuestion(session: string, version: string, stateVersion: number, answer: string) {
+  await axiosInstance.post(`${versionPath(session, version)}/answer`, { expectedStateVersion: stateVersion, answer });
+}

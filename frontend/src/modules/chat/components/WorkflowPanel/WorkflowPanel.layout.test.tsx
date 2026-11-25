@@ -34,6 +34,7 @@ import { useTaskCenterStore, type TaskArtifactStream } from '@/modules/chat/stor
 const fixture = vi.hoisted(() => ({
   versions: vi.fn(),
   setAdaptive: vi.fn(),
+  answerAdaptive: vi.fn(),
   session: {} as WorkflowSession,
   ui: {} as WorkflowUI,
   fetchWorkflowUI: vi.fn<(...args: [string, string?]) => Promise<WorkflowUI>>(),
@@ -83,7 +84,7 @@ vi.mock('@/modules/user/uiPreferencesApi', () => ({
   USER_UI_PREFERENCES_CHANGED_EVENT: 'test:preferences-changed',
 }));
 vi.mock('@/components/StateGraphModal', () => ({ default: () => null, WORKFLOW_GRAPH_REFRESH_EVENT: 'workflow:graph:refresh' }));
-vi.mock('@/modules/workflow/workflowAdaptiveApi', () => ({ getAdaptiveVersions: fixture.versions, setAdaptiveEnabled: fixture.setAdaptive }));
+vi.mock('@/modules/workflow/workflowAdaptiveApi', () => ({ getAdaptiveVersions: fixture.versions, setAdaptiveEnabled: fixture.setAdaptive, answerAdaptiveQuestion: fixture.answerAdaptive }));
 vi.mock('./actions/WorkflowTabActions', () => ({ WorkflowTabActions: () => null }));
 vi.mock('./ppt/SlideThumb', () => ({ SlideThumb: () => null }));
 vi.mock('./SlotComponents', () => ({
@@ -127,6 +128,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   fixture.versions.mockReset().mockImplementation(async () => ({ sessionId: fixture.session.session_id, enabled: false, versions: [], currentVersionId: null }));
   fixture.setAdaptive.mockReset();
+  fixture.answerAdaptive.mockReset();
   fixture.fetchWorkflowUI.mockReset().mockImplementation(async () => fixture.ui);
   fixture.flush.mockReset().mockResolvedValue(true);
   fixture.pause.mockReset().mockResolvedValue(undefined);
@@ -2395,4 +2397,30 @@ it('opens workflow versions in the artifact area, retains artifacts and opens th
   fireEvent.click(within(details).getByRole('button', { name: '返回产物' }));
   expect(artifact).toBeVisible();
   open.mockRestore();
+});
+
+
+it.each(['dynamic', 'auto'])('handles adaptive clarification according to execution mode (%s)', async mode => {
+  const version = { id: 'help-v', displayVersion: 'v0.5.1', summary: '需要确认来源', question: '应采用哪份数据？', questionStepId: 'write_document', changes: [], outcome: 'pending' };
+  fixture.versions.mockResolvedValue({ sessionId: fixture.session.session_id, stateVersion: 8, workflowMode: mode,
+    enabled: true, currentVersionId: version.id, versions: [version] });
+  fixture.answerAdaptive.mockImplementation(async () => {
+    fixture.versions.mockResolvedValue({ sessionId: fixture.session.session_id, stateVersion: 9, workflowMode: mode,
+      enabled: true, currentVersionId: 'answered', versions: [{ ...version, id: 'answered', question: '', answer: '第二份' }] });
+  });
+  const send = vi.fn(async () => {});
+  render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
+  await waitFor(() => expect(fixture.versions).toHaveBeenCalled());
+  if (mode === 'auto') {
+    await screen.findByRole('switch', { name: '动态' });
+    expect(screen.queryByText('应采用哪份数据？')).not.toBeInTheDocument();
+    expect(fixture.answerAdaptive).not.toHaveBeenCalled();
+    return;
+  }
+  await screen.findByText('应采用哪份数据？');
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '第二份' } });
+  fireEvent.click(screen.getByRole('button', { name: /提\s*交/ }));
+  await waitFor(() => expect(fixture.answerAdaptive).toHaveBeenCalledWith(fixture.session.session_id, 'help-v', 8, expect.stringContaining('第二份')));
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(screen.queryByText('应采用哪份数据？')).not.toBeInTheDocument();
 });

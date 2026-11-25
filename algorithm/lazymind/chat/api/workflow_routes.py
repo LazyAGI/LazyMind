@@ -738,6 +738,8 @@ async def export_ppt_from_html(req: PptExportRequest):
 
 
 class WorkflowOptimizeRequest(BaseModel):
+    workflow_mode: str = 'dynamic'
+    runtime: str = ''
     session_id: str
     step_id: str
     result: str

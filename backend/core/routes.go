@@ -833,6 +833,7 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "GET", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.GetAdaptiveVersion)))
 	handleAPI(r, "PUT", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.SaveAdaptiveVersion)))
 	handleAPI(r, "GET", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}/validation", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.ValidateAdaptiveVersion)))
+	handleAPI(r, "POST", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}/answer", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.AnswerAdaptiveQuestion)))
 	handleAPI(r, "POST", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}/publish", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.PublishAdaptiveVersion)))
 	handleAPI(r, "GET", "/workflow-sessions/{session_id}/state-graph", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.GetSessionProjection)))
 	handleAPI(r, "GET", "/workflow-sessions/{session_id}/projection", []string{"qa.read"}, workflowFacade.GetProjection)

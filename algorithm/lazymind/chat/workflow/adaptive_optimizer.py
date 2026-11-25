@@ -9,18 +9,21 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 class OptimizationOperation(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    kind: Literal['update_step', 'insert_step']
+    kind: Literal['update_step', 'insert_step', 'replace_step', 'skip_step', 'rerun_step', 'request_help']
     stepId: str = Field(pattern=r'^[a-zA-Z][a-zA-Z0-9_]{0,47}$')
     stepLabel: str = Field(min_length=1, max_length=120)
     description: str = Field(min_length=1, max_length=500)
     instruction: str = Field(min_length=1, max_length=8000)
     after: str = ''
     before: str = ''
+    question: str = Field(default='', max_length=2000)
 
     @model_validator(mode='after')
     def insertion_has_endpoints(self):
         if self.kind == 'insert_step' and (not self.after or not self.before):
             raise ValueError('insert_step requires after and before')
+        if self.kind == 'request_help' and not self.question.strip():
+            raise ValueError('request_help requires question and an autonomous alternative instruction')
         return self
 
 
@@ -28,6 +31,12 @@ class OptimizationProposal(BaseModel):
     model_config = ConfigDict(extra='forbid')
     summary: str = Field(min_length=1, max_length=600)
     operations: list[OptimizationOperation] = Field(max_length=3)
+
+    @model_validator(mode='after')
+    def standalone_execution_actions(self):
+        if len(self.operations) > 1 and any(op.kind in ('skip_step', 'request_help') for op in self.operations):
+            raise ValueError('skip_step and request_help must be standalone operations')
+        return self
 
 
 _POLICY = '''You evaluate a workflow against the user's intent and actual selected artifacts.
@@ -41,7 +50,7 @@ Return ONLY a JSON object matching this schema:
   "after":"existing_predecessor", "before":"existing_successor"}
 ]}
 Choose automatically. Use an empty operations array when current outputs meet required
-criteria, when there is insufficient evidence to justify a change, or when an execution
+criteria, when there is no actionable defect, or when an execution
 infrastructure/authentication error cannot be fixed by a workflow amendment.
 Do not optimize subjective polish or optional output. Do not repeat prior failed changes.
 Never weaken existing criteria, change user intent, request new tools/permissions, scripts,
@@ -50,7 +59,25 @@ update_step APPENDS your instruction to the original prompt; it does not replace
 insert_step inserts on an existing edge between two steps. It reads the predecessor's
 outputs and produces a text report consumed by the successor. Core reruns the predecessor
 and affected downstream steps. Use insertion only when that report addresses a concrete gap.
-A round may contain 1–3 operations. No markdown, code fences or extra JSON keys.
+Additional operations use the same stepId, stepLabel, description and instruction fields:
+- replace_step: replace the execution prompt with a different method using existing tools.
+  Include ALL original task requirements and constraints in the replacement instruction;
+  inputs, outputs, acceptance criteria, permissions and approval policies remain unchanged.
+- rerun_step: repair an already executed upstream step and rerun it plus dependent attempts.
+  The instruction explains the root cause and correction. Independent branches are retained.
+- skip_step: skip ONE frontier step only when all its required outputs already exist and
+  satisfy the original requirements. Never skip approvals or mandatory checks. No graph
+  node is removed; this is a recorded execution decision, not a reusable package edit.
+- request_help: ONE standalone operation, with an additional question string. stepId is
+  the step to resume with the answer. instruction MUST describe a viable autonomous
+  alternative (research, supported assumptions or an explicitly incomplete best effort).
+Use workflow_mode from trusted execution context. In auto mode NEVER pause, ask the user,
+request_help, or instruct a step to wait. Choose a permitted alternative method, gather
+missing evidence, or proceed with explicitly stated assumptions, preserving required facts
+and criteria. Never fabricate a user answer, completion, external authority or missing data.
+In dynamic mode request_help is allowed for missing critical information or conflicting goals.
+The runtime projection identifies the frontier, previous attempts and reusable materials.
+A round may contain 1–3 operations; skip_step and request_help must be standalone. No markdown, code fences or extra JSON keys.
 '''
 
 

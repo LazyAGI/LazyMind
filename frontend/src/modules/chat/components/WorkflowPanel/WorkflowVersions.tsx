@@ -125,8 +125,9 @@ export function WorkflowVersionDetails({ version, onReturnToArtifacts, onOpenEdi
       <p>{version.summary}</p>
       <ul className='workflow-versions__changes'>
         {version.changes.map((change, index) => <li key={`${change.stepId}:${index}`}>
-          <span className='workflow-versions__change-kind'>{t(change.kind === 'insert_step'
-            ? 'chat.workflowVersionInserted' : 'chat.workflowVersionUpdated')}</span>
+          <span className='workflow-versions__change-kind'>{t(({ insert_step: 'chat.workflowVersionInserted', update_step: 'chat.workflowVersionUpdated',
+            replace_step: 'chat.workflowVersionReplaced', skip_step: 'chat.workflowVersionSkipped',
+            rerun_step: 'chat.workflowVersionRerun', request_help: 'chat.workflowVersionHelp' })[change.kind])}</span>
           <span><strong>{change.stepLabel}</strong>：{change.description}</span>
         </li>)}
       </ul>

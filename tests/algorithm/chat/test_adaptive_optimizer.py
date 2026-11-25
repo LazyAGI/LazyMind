@@ -67,3 +67,34 @@ def test_optimizer_route_exposes_model_failure():
         with pytest.raises(HTTPException) as error:
             asyncio.run(workflow_optimize(request))
     assert error.value.status_code == 503
+
+
+@pytest.mark.parametrize('kind', ['replace_step', 'skip_step', 'rerun_step', 'request_help'])
+def test_extended_operations_preserve_typed_contract(kind):
+    operation = {'kind': kind, 'stepId': 'draft', 'stepLabel': '草稿',
+                 'description': '调整方法', 'instruction': 'Use verified inputs and supported tools.'}
+    if kind == 'request_help':
+        with pytest.raises(ValidationError):
+            parse_proposal(json.dumps({'summary': '缺少信息', 'operations': [operation]}))
+        operation['question'] = '采用哪份材料？'
+    result = parse_proposal(json.dumps({'summary': '调整', 'operations': [operation]}))
+    assert result['operations'][0]['kind'] == kind
+    if kind in ('request_help', 'skip_step'):
+        with pytest.raises(ValidationError):
+            parse_proposal(json.dumps({'summary': '调整', 'operations': [operation, operation]}))
+
+
+def test_automatic_mode_reaches_optimizer_through_http_contract():
+    import asyncio
+    from lazymind.chat.api.workflow_routes import workflow_optimize, WorkflowOptimizeRequest
+    request = WorkflowOptimizeRequest(session_id='s', step_id='draft', result='succeeded',
+                                      intent='facts', workflow_yaml='id: demo', state_yaml='steps: {}',
+                                      artifacts='source', workflow_mode='auto', runtime='frontier=draft')
+    model = MagicMock()
+    model.share.return_value.return_value = '{"summary":"No change", "operations":[]}'
+    with patch('lazyllm.AutoModel', return_value=model), patch('lazymind.model_config.inject_model_config'):
+        asyncio.run(workflow_optimize(request))
+    prompt = model.share.return_value.call_args.args[0]
+    assert '"workflow_mode": "auto"' in prompt
+    assert 'frontier=draft' in prompt
+    assert 'In auto mode NEVER pause' in prompt

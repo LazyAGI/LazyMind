@@ -40,12 +40,32 @@ func TestWorkflowAdaptiveMigration(t *testing.T) {
 				if _, err := db.Exec("INSERT INTO workflow_conversation_versions(id,session_id,ordinal,display_version,base_resource_id,revision_id,files_json,summary,changes_json,outcome,created_at,updated_at) VALUES ('v','existing',0,'v0.5','base','rev','{}','baseline','[]','pending',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"); err != nil {
 					t.Fatal(err)
 				}
+				var question, answer, questionStep string
+				if err := db.QueryRow("SELECT question, answer, question_step_id FROM workflow_conversation_versions WHERE id='v'").Scan(&question, &answer, &questionStep); err != nil || question != "" || answer != "" || questionStep != "" {
+					t.Fatalf("help defaults: %v", err)
+				}
 				var edit int64
 				if err := db.QueryRow("SELECT edit_version FROM workflow_conversation_versions WHERE id='v'").Scan(&edit); err != nil || edit != 1 {
 					t.Fatalf("invalid default: %v", err)
 				}
 				if _, err := db.Exec("INSERT INTO workflow_conversation_versions(id,session_id,ordinal,display_version,base_resource_id,revision_id,files_json,summary,changes_json,outcome,created_at,updated_at) SELECT 'duplicate',session_id,ordinal,display_version,base_resource_id,revision_id,files_json,summary,changes_json,outcome,created_at,updated_at FROM workflow_conversation_versions WHERE id='v'"); err == nil {
 					t.Fatal("missing unique session/version constraint")
+				}
+				if !aggregate {
+					if _, err := db.Exec("UPDATE workflow_conversation_versions SET question='Which source?', question_step_id='draft' WHERE id='v'"); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := db.Exec("UPDATE plugin_sessions SET adaptive_version_id='v',status='active' WHERE id='existing'"); err != nil {
+						t.Fatal(err)
+					}
+					applySQL(t, db, migrationPath(t, "dev_mode/v0_3/*_workflow_adaptive_help.down.sql"), dialect)
+					var status, summary string
+					if err := db.QueryRow("SELECT status FROM plugin_sessions WHERE id='existing'").Scan(&status); err != nil || status != "stopped" {
+						t.Fatalf("rollback did not stop pending help: %s %v", status, err)
+					}
+					if err := db.QueryRow("SELECT summary FROM workflow_conversation_versions WHERE id='v'").Scan(&summary); err != nil || summary != "baseline" {
+						t.Fatalf("rollback lost history: %v", err)
+					}
 				}
 				applySQL(t, db, strings.Replace(up, ".up.sql", ".down.sql", 1), dialect)
 				if err := db.QueryRow("SELECT plugin_id FROM plugin_sessions WHERE id='existing'").Scan(&identity); err != nil || identity != "workflow" {

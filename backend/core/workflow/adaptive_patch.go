@@ -8,8 +8,8 @@ import (
 	"strings"
 )
 
-// Only declarative prompt amendments and an intermediate evidence-producing step
-// are accepted. A model cannot remove criteria, grant tools, or change approvals.
+// Declarative changes retain material contracts, acceptance criteria and permissions.
+// Execution-only operations are validated and applied against locked runtime facts.
 type adaptiveOperation struct {
 	Kind        string `json:"kind"`
 	StepID      string `json:"stepId"`
@@ -18,6 +18,7 @@ type adaptiveOperation struct {
 	Instruction string `json:"instruction"`
 	After       string `json:"after,omitempty"`
 	Before      string `json:"before,omitempty"`
+	Question    string `json:"question,omitempty"`
 }
 type adaptiveProposal struct {
 	Summary    string              `json:"summary"`
@@ -51,7 +52,25 @@ func applyAdaptivePatch(files map[string]string, proposal adaptiveProposal) (map
 			return nil, nil, fmt.Errorf("invalid optimization operation")
 		}
 		switch op.Kind {
-		case "update_step":
+		case "skip_step", "request_help":
+			if _, ok := steps[op.StepID].(map[string]any); !ok {
+				return nil, nil, fmt.Errorf("unknown step %s", op.StepID)
+			}
+			if op.Kind == "request_help" {
+				if len(proposal.Operations) != 1 || strings.TrimSpace(op.Question) == "" || len(op.Question) > 2000 {
+					return nil, nil, fmt.Errorf("request_help must be a standalone operation with a question")
+				}
+				affected = append(affected, op.StepID)
+			}
+		case "replace_step":
+			step, ok := steps[op.StepID].(map[string]any)
+			if !ok {
+				return nil, nil, fmt.Errorf("unknown step %s", op.StepID)
+			}
+			step["prompt"] = op.Instruction
+			// Identity, outputs, inputs, acceptance, tool access and approvals remain unchanged.
+			affected = append(affected, op.StepID)
+		case "update_step", "rerun_step":
 			step, ok := steps[op.StepID].(map[string]any)
 			if !ok {
 				return nil, nil, fmt.Errorf("unknown step %s", op.StepID)

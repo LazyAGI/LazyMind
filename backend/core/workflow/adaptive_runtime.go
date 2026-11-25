@@ -23,6 +23,8 @@ import (
 const adaptiveRoundLimit = 3
 
 type adaptiveEvaluation struct {
+	WorkflowMode string         `json:"workflow_mode"`
+	Runtime      string         `json:"runtime"`
 	SessionID    string         `json:"session_id"`
 	StepID       string         `json:"step_id"`
 	Result       string         `json:"result"`
@@ -131,12 +133,20 @@ func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskI
 		return false, recordAdaptiveError(db, s, err)
 	}
 	history := []string{}
+	answeredQuestions := 0
 	for _, v := range versions {
+		if v.Question != "" && v.Answer != "" {
+			answeredQuestions++
+		}
 		history = append(history, v.Summary+" ("+v.Outcome+")")
 	}
 	deadline, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	proposal, err := evaluate(deadline, adaptiveEvaluation{SessionID: s.ID, StepID: stepID, Result: status + ": " + summary, Intent: s.IntentContext, WorkflowYAML: files["workflow.yaml"], StateYAML: files["scenario/state.yml"], Artifacts: artifacts, LLMConfig: config, History: history})
+	runtime, err := adaptiveRuntimeEvidence(ctx, db, s)
+	if err != nil {
+		return false, recordAdaptiveError(db, s, err)
+	}
+	proposal, err := evaluate(deadline, adaptiveEvaluation{WorkflowMode: s.WorkflowMode, Runtime: runtime, SessionID: s.ID, StepID: stepID, Result: status + ": " + summary, Intent: s.IntentContext, WorkflowYAML: files["workflow.yaml"], StateYAML: files["scenario/state.yml"], Artifacts: artifacts, LLMConfig: config, History: history})
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}
@@ -152,12 +162,13 @@ func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskI
 		}
 		return false, finishAdaptiveAssessment(ctx, db, s, current.ID, outcome, "")
 	}
+	proposal = resolveAdaptiveMode(s.WorkflowMode, proposal)
 	changed, affected, err := applyAdaptivePatch(files, proposal)
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}
-	if current.Ordinal >= adaptiveRoundLimit {
-		cause := fmt.Errorf("已完成 %d 轮自动优化，仍未达到要求；请查看版本说明后手动调整", adaptiveRoundLimit)
+	if current.Ordinal-answeredQuestions >= adaptiveRoundLimit {
+		cause := fmt.Errorf("已完成 %d 轮自动优化，仍未达到要求；已保留执行结果和调整记录", adaptiveRoundLimit)
 		if err := finishAdaptiveAssessment(ctx, db, s, current.ID, "failed", cause.Error()); err != nil {
 			return false, err
 		}
@@ -198,6 +209,9 @@ func recordAdaptiveError(db *gorm.DB, s orm.WorkflowSession, cause error) error 
 	if result.Error != nil {
 		return fmt.Errorf("%w; save optimization error: %v", cause, result.Error)
 	}
+	if result.RowsAffected == 0 {
+		return errAdaptiveConflict
+	}
 	return cause
 }
 func commitAdaptiveOptimization(ctx context.Context, db *gorm.DB, expected orm.WorkflowSession, parent orm.WorkflowConversationVersion, files map[string]string, affected []string, proposal adaptiveProposal) error {
@@ -206,7 +220,7 @@ func commitAdaptiveOptimization(ctx context.Context, db *gorm.DB, expected orm.W
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id=?", expected.ID).Error; err != nil {
 			return err
 		}
-		if !s.AdaptiveEnabled || s.StateVersion != expected.StateVersion || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" || s.AdaptiveVersionID != parent.ID {
+		if (!s.AdaptiveEnabled && !(parent.Question != "" && parent.Answer != "")) || s.StateVersion != expected.StateVersion || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" || s.AdaptiveVersionID != parent.ID {
 			return errAdaptiveConflict
 		}
 		var running int64
@@ -216,12 +230,15 @@ func commitAdaptiveOptimization(ctx context.Context, db *gorm.DB, expected orm.W
 		if running != 0 {
 			return errAdaptiveConflict
 		}
+		if err := validateAdaptiveRuntime(ctx, tx, s, proposal); err != nil {
+			return err
+		}
 		for _, stepID := range affected {
 			var count int64
 			if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND step_id=?", s.ID, stepID).Count(&count).Error; err != nil {
 				return err
 			}
-			if count >= controlpolicy.MaxAutomaticStepAttempts {
+			if count >= controlpolicy.MaxAutomaticStepAttempts && !(parent.Question != "" && parent.Answer != "") && !(len(proposal.Operations) == 1 && proposal.Operations[0].Kind == "request_help") {
 				return fmt.Errorf("步骤 %s 已达到自动执行次数上限，请手动重试", stepID)
 			}
 		}
@@ -261,12 +278,22 @@ func commitAdaptiveOptimization(ctx context.Context, db *gorm.DB, expected orm.W
 		if err := controlstore.InvalidateAttempts(tx, &s, attempts); err != nil {
 			return err
 		}
+		if err := applyAdaptiveSkips(ctx, tx, &s, proposal); err != nil {
+			return err
+		}
 		raw, _ := json.Marshal(adaptiveEditableFiles(files))
 		changes, _ := json.Marshal(proposal.Operations)
 		now := time.Now().UTC()
 		v := orm.WorkflowConversationVersion{ID: uuid.NewString(), SessionID: s.ID, Ordinal: parent.Ordinal + 1, DisplayVersion: nextAdaptiveLabel(parent.DisplayVersion), BaseResourceID: parent.BaseResourceID, RevisionID: rev.ID, FilesJSON: string(raw), Summary: proposal.Summary, ChangesJSON: string(changes), Outcome: "pending", EditVersion: 1, CreatedAt: now, UpdatedAt: now}
-		if err := tx.Model(&orm.WorkflowConversationVersion{}).Where("id=? AND session_id=?", parent.ID, s.ID).Update("outcome", "failed").Error; err != nil {
-			return err
+		for _, op := range proposal.Operations {
+			if op.Kind == "request_help" {
+				v.Question, v.QuestionStepID = op.Question, op.StepID
+			}
+		}
+		if parent.Question == "" {
+			if err := tx.Model(&orm.WorkflowConversationVersion{}).Where("id=? AND session_id=?", parent.ID, s.ID).Update("outcome", "failed").Error; err != nil {
+				return err
+			}
 		}
 		if err := tx.Create(&v).Error; err != nil {
 			return err
@@ -278,6 +305,20 @@ func commitAdaptiveOptimization(ctx context.Context, db *gorm.DB, expected orm.W
 		projected, err := projectSession(ctx, tx, &s)
 		if err != nil {
 			return err
+		}
+		// A skip may reach the graph end without launching another attempt.
+		// Finalize under the same session lock so a concurrent stop cannot be overwritten.
+		if projected.Projection.Completed {
+			if err := tx.Model(&v).Update("outcome", "passed").Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&s).Update("status", SessionStatusCompleted).Error; err != nil {
+				return err
+			}
+			projected, err = projectSession(ctx, tx, &s)
+			if err != nil {
+				return err
+			}
 		}
 		payload, err := json.Marshal(projected)
 		if err != nil {
