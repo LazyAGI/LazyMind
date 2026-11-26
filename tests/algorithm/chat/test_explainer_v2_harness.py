@@ -76,6 +76,21 @@ def generate(store, script, context, *, status='passed', calls=None):
 BRIEF = {'explainer_brief': {'topic': 'A topic', 'duration_minutes': 1}}
 
 
+def test_repair_rechecks_adjacent_narration_without_rewriting_neighbors(tmp_path):
+    class BrokenLastPage(Script):
+        async def __call__(self, stage, task, schema):
+            result = await super().__call__(stage, task, schema)
+            if stage == 'slide-s3':
+                result.visual = {'items': []}
+            return result
+    script = BrokenLastPage()
+    generate(RunStore(tmp_path), script, BRIEF)
+    assert script.calls.count('review-s2') == 2
+    assert script.calls.count('review-s1') == 1
+    assert 'repair-s3' in script.calls
+    assert 'repair-s2' not in script.calls
+
+
 def test_author_review_and_repairs_receive_page_sequence_and_adjacent_narration(tmp_path):
     class NarrativeCheck(Script):
         async def __call__(self, stage, task, schema):
@@ -227,10 +242,10 @@ def test_single_page_revision_rechecks_dependents_and_resume_keeps_parent_immuta
     revision = {'explainer_revision': {'run_id': initial.run_id, 'slide_id': 's1', 'instruction': 'Clarify'}}
     with pytest.raises(ValueError, match='浏览器'):
         generate(store, script, revision, status='unavailable')
-    assert script.calls == ['revision-s1', 'review-s1', 'review-s2']
+    assert script.calls == ['revision-s1', 'review-s1', 'review-s2', 'review-s3']
     retry = Script()
     result = generate(store, retry, {'explainer_resume_run_id': script.run_id})
-    assert retry.calls == ['review-s1', 'review-s2']
+    assert retry.calls == ['review-s1', 'review-s2', 'review-s3']
     assert result['status'] == 'completed'
     after = store.read('alice', retry.run_id, 'deck')
     assert after['slides'][0]['message'] == 'Requested revised message'

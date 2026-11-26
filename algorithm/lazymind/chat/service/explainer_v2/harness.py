@@ -430,9 +430,15 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
             store.save(owner, run_id, f'deck-v{round_no}', dump(deck))
             await notify({'think': '正在检查解释、证据和页面呈现。\n', 'text': None, 'sources': []})
             issues = [dump(i) for i in validate_deck(deck, brief=brief, sources=sources, evidence=evidence)]
+            # Narrative transitions can change even without a concept dependency.
+            # Expand review only; keep the user's revision mutation scope intact.
+            review_scope = set(affected)
+            for index, page in enumerate(deck.slides):
+                if page.id in affected:
+                    review_scope.update(s.id for s in deck.slides[max(0, index - 1):index + 2])
             # Review pages separately to keep responses bounded and localize fixes.
             for slide in deck.slides:
-                if not full_revision_review and slide.id not in affected:
+                if not full_revision_review and slide.id not in review_scope:
                     continue
                 review_slide_id = slide.id
                 await notify({'think': f'正在核对：{slide.title}。\n', 'text': None, 'sources': []})
