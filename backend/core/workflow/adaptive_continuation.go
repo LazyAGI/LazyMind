@@ -13,7 +13,17 @@ import (
 // continuation controller consumes that recorded decision rather than running a
 // second evaluator. Read only this callback's assessment, never an earlier task's.
 func adaptiveContinuationMessage(ctx context.Context, db *gorm.DB, s orm.WorkflowSession, taskID string) (string, bool, error) {
-	if !s.AdaptiveEnabled || s.AdaptiveVersionID == "" {
+	if s.AdaptiveVersionID == "" {
+		return "", false, nil
+	}
+	var assessment orm.WorkflowAdaptiveAssessment
+	err := db.WithContext(ctx).Where("session_id=? AND task_id=?", s.ID, taskID).First(&assessment).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", true, err
+	}
+	// A toggle can disable future evaluation while this boundary is in flight.
+	// Reuse its admitted assessment; unassessed disabled boundaries use the driver.
+	if errors.Is(err, gorm.ErrRecordNotFound) && !s.AdaptiveEnabled {
 		return "", false, nil
 	}
 	var run orm.WorkflowAdaptiveRun
@@ -21,19 +31,17 @@ func adaptiveContinuationMessage(ctx context.Context, db *gorm.DB, s orm.Workflo
 		return "", true, err
 	}
 	guidance := "读取最新工作流状态，继续就绪步骤或已获准的重跑；不要重复质量评估，不要把中间步骤评估当成最终验收。"
+	if !s.AdaptiveEnabled {
+		guidance += " 动态优化已关闭；不要追加工作流调整，按现有流程继续。"
+	}
 	if run.StopReason != "" {
 		guidance += " 自动优化已停止（" + run.StopReason + "）；不要追加调整或未获准的重跑，保留结果并继续其余可执行步骤。"
 	}
 	if s.AdaptiveAttemptID == taskID && s.AdaptiveError != "" {
 		return s.AdaptiveError + "\n" + guidance, true, nil
 	}
-	var assessment orm.WorkflowAdaptiveAssessment
-	err := db.WithContext(ctx).Where("session_id=? AND task_id=?", s.ID, taskID).First(&assessment).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "本次边界未发起质量评估。\n" + guidance, true, nil
-	}
-	if err != nil {
-		return "", true, err
 	}
 	if s.AdaptiveAttemptID != taskID {
 		return "", true, errAdaptiveConflict

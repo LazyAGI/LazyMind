@@ -17,6 +17,7 @@ import (
 	"lazymind/core/common/orm"
 	"lazymind/core/store"
 	"lazymind/core/workflow/controlstore"
+	"lazymind/core/workflow/displaystate"
 	"lazymind/core/workflow/graphengine"
 )
 
@@ -294,7 +295,7 @@ func recordAdaptiveAssessment(ctx context.Context, db *gorm.DB, s orm.WorkflowSe
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id=?", s.ID).Error; err != nil {
 			return err
 		}
-		if current.StateVersion != s.StateVersion || !adaptiveAssessmentEnabled(current) || current.Dismissed || current.Status == "stopped" || current.Status == "pausing" {
+		if current.StateVersion != s.StateVersion || current.AdaptiveVersionID != s.AdaptiveVersionID || current.Dismissed || current.Status == "stopped" || current.Status == "pausing" {
 			return errAdaptiveConflict
 		}
 		if err := tx.First(&run, "session_id=?", s.ID).Error; err != nil {
@@ -543,7 +544,11 @@ func adaptiveRunPayload(db *gorm.DB, s orm.WorkflowSession) (map[string]any, err
 	}
 	out["reservedExecutions"] = len(reserved)
 	out["executionStatus"] = s.Status
-	if s.Status == "stopped" || s.Status == "pausing" || s.Dismissed || s.LastStoppedAt != nil {
+	stopped, err := adaptiveRunStopped(db, s)
+	if err != nil {
+		return nil, err
+	}
+	if stopped {
 		out["result"] = "stopped"
 	}
 	for key, id := range map[string]string{"latest": run.LastAssessmentID, "best": run.BestAssessmentID} {
@@ -561,6 +566,20 @@ func adaptiveRunPayload(db *gorm.DB, s orm.WorkflowSession) (map[string]any, err
 	}
 	return out, nil
 }
+
+// LastStoppedAt is history, not a permanent stop flag. Use the same durable
+// projection as the workflow panel so a resumed attempt supersedes an old stop.
+func adaptiveRunStopped(db *gorm.DB, s orm.WorkflowSession) (bool, error) {
+	if s.Dismissed || s.Status == "stopped" || s.Status == "pausing" {
+		return true, nil
+	}
+	if s.LastStoppedAt == nil || s.Status != SessionStatusWaiting {
+		return false, nil
+	}
+	view, err := displaystate.Read(db, s)
+	return view.Status == "paused", err
+}
+
 func GetAdaptiveBest(w http.ResponseWriter, r *http.Request) {
 	db := store.DB().WithContext(r.Context())
 	s, err := ownedAdaptiveSession(db, r)
@@ -613,7 +632,11 @@ func settleAdaptiveRun(ctx context.Context, db *gorm.DB, sessionID, reason strin
 		if err != nil {
 			return err
 		}
-		if s.Dismissed || s.LastStoppedAt != nil || s.Status == "stopped" {
+		stopped, err := adaptiveRunStopped(tx, s)
+		if err != nil {
+			return err
+		}
+		if stopped {
 			return nil
 		}
 		if run.Result != "running" {

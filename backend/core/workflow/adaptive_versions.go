@@ -200,6 +200,10 @@ func SetAdaptiveEnabled(w http.ResponseWriter, r *http.Request) {
 		if req.Enabled && (controlstore.Controlled(s) || s.ControllerHost == "external-agent") {
 			return fmt.Errorf("automatic optimization is available for native conversation workflows")
 		}
+		if req.Enabled == s.AdaptiveEnabled {
+			return nil
+		}
+		initialVersionID := s.AdaptiveVersionID
 		if req.Enabled && s.AdaptiveVersionID == "" {
 			if _, err := loadSessionGraph(r.Context(), tx, &s); err != nil {
 				return err
@@ -220,7 +224,21 @@ func SetAdaptiveEnabled(w http.ResponseWriter, r *http.Request) {
 			}
 			s.AdaptiveVersionID = v.ID
 		}
-		return tx.Model(&s).Updates(map[string]any{"adaptive_enabled": req.Enabled, "adaptive_version_id": s.AdaptiveVersionID, "adaptive_error": "", "state_version": gorm.Expr("state_version + 1")}).Error
+		if req.Enabled {
+			// A first opt-in may happen after dispatch. Protect those live attempts
+			// too; historical terminal attempts must never acquire a pending barrier.
+			if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND validity='effective' AND status IN ?", s.ID, []string{"pending", "queued", "claimed", "running"}).Update("adaptive_boundary_pending", true).Error; err != nil {
+				return err
+			}
+		}
+		// A toggle controls future amendments, not the validity of an assessment
+		// already reading the same execution snapshot. Commit checks this flag
+		// under the session lock. Only creating the baseline changes graph state.
+		updates := map[string]any{"adaptive_enabled": req.Enabled, "adaptive_version_id": s.AdaptiveVersionID, "adaptive_error": ""}
+		if s.AdaptiveVersionID != initialVersionID {
+			updates["state_version"] = gorm.Expr("state_version + 1")
+		}
+		return tx.Model(&s).Updates(updates).Error
 	})
 	if err != nil {
 		adaptiveReplyError(w, err)

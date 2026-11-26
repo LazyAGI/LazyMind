@@ -911,7 +911,12 @@ func OnSubAgentDone(
 			// Automatic mode continues native recovery after an optimizer failure.
 			// A fenced result must never restart a changed or stopped run.
 			current, readErr := GetSession(ctx, db, pctx.SessionID)
-			if readErr != nil || current.WorkflowMode != "auto" || errors.Is(adaptiveErr, errAdaptiveConflict) || current.Status == "stopped" || current.Status == "pausing" || current.Dismissed {
+			if readErr != nil || errors.Is(adaptiveErr, errAdaptiveConflict) || current.Status == "stopped" || current.Status == "pausing" || current.Dismissed {
+				return
+			}
+			// A completed graph still needs a truthful terminal acceptance result,
+			// including when a nonautomatic run cannot reach the evaluator.
+			if current.WorkflowMode != "auto" && current.Status != SessionStatusCompleted {
 				return
 			}
 		}

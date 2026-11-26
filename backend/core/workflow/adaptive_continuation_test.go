@@ -74,7 +74,7 @@ func TestAdaptiveFailedBoundaryPreservesReadySibling(t *testing.T) {
 }
 
 func TestAdaptiveAutoContinuationDoesNotEvaluateTwice(t *testing.T) {
-	for _, mode := range []string{"assessed", "amended", "assessment_error", "budget_stopped", "disabled"} {
+	for _, mode := range []string{"assessed", "amended", "assessment_error", "budget_stopped", "disabled", "disabled_during_assessment"} {
 		t.Run(mode, func(t *testing.T) {
 			db, s := adaptiveEvaluatorFixture(t)
 			run, err := ensureAdaptiveRun(db, s)
@@ -94,6 +94,11 @@ func TestAdaptiveAutoContinuationDoesNotEvaluateTwice(t *testing.T) {
 			evaluations := 0
 			_, evaluationErr := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "terminal-task", "a", "succeeded", "done", func(context.Context, adaptiveEvaluation) (adaptiveProposal, error) {
 				evaluations++
+				if mode == "disabled_during_assessment" {
+					if response := adaptiveRequest(t, SetAdaptiveEnabled, http.MethodPut, s.ID, "", s.CreateUserID, `{"enabled":false}`); response.Code != http.StatusOK {
+						t.Fatal(response.Body.String())
+					}
+				}
 				if mode == "assessment_error" {
 					return adaptiveProposal{}, fmt.Errorf("assessment provider unavailable")
 				}
@@ -151,7 +156,7 @@ func TestAdaptiveAutoContinuationDoesNotEvaluateTwice(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("continuation not acknowledged")
 			}
-			want := map[string]string{"assessed": "Persisted boundary assessment", "amended": "当前版本尚需执行与验收", "assessment_error": "assessment provider unavailable", "budget_stopped": "no_improvement", "disabled": "Legacy quality assessment"}[mode]
+			want := map[string]string{"assessed": "Persisted boundary assessment", "amended": "当前版本尚需执行与验收", "assessment_error": "assessment provider unavailable", "budget_stopped": "no_improvement", "disabled": "Legacy quality assessment", "disabled_during_assessment": "动态优化已关闭"}[mode]
 			if !strings.Contains(message, want) {
 				t.Fatalf("wrong continuation: %s", message)
 			}

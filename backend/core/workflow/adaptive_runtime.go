@@ -34,6 +34,8 @@ type adaptiveEvaluation struct {
 	History      []string            `json:"history"`
 }
 
+var errAdaptiveDisabled = errors.New("automatic amendments were disabled during assessment")
+
 func evaluateAdaptive(ctx context.Context, request adaptiveEvaluation) (adaptiveProposal, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -63,7 +65,8 @@ func evaluateAdaptive(ctx context.Context, request adaptiveEvaluation) (adaptive
 
 // The optimizer runs at a quiescent terminal boundary, before native advancement.
 // Network inference is outside the transaction; applying the result fences every
-// user stop, edit, toggle and transition through StateVersion.
+// user stop, edit and transition through StateVersion. The enable flag separately
+// gates amendments without cancelling an already admitted quality assessment.
 func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskID, stepID, status, summary string, evaluate func(context.Context, adaptiveEvaluation) (adaptiveProposal, error)) (bool, error) {
 	changed := false
 	for {
@@ -191,14 +194,14 @@ func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, s
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}
+	outcome := "pending"
+	if proposal.Assessment.Verdict == "needs_improvement" || proposal.Assessment.Verdict == "blocked" {
+		outcome = "failed"
+	}
+	if s.Status == SessionStatusCompleted && proposal.Assessment.Verdict == "passed" {
+		outcome = "passed"
+	}
 	if len(proposal.Operations) == 0 || !s.AdaptiveEnabled {
-		outcome := "pending"
-		if proposal.Assessment.Verdict == "needs_improvement" || proposal.Assessment.Verdict == "blocked" {
-			outcome = "failed"
-		}
-		if s.Status == SessionStatusCompleted && proposal.Assessment.Verdict == "passed" {
-			outcome = "passed"
-		}
 		return false, finishAdaptiveAssessment(ctx, db, s, current.ID, outcome, "")
 	}
 	if run.StopReason != "" {
@@ -210,6 +213,9 @@ func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, s
 		return false, recordAdaptiveError(db, s, err)
 	}
 	err = commitAdaptiveOptimization(ctx, db, s, current, changed, affected, proposal)
+	if errors.Is(err, errAdaptiveDisabled) {
+		return false, finishAdaptiveAssessment(ctx, db, s, current.ID, outcome, "")
+	}
 	if errors.Is(err, errAdaptiveConflict) {
 		return false, err
 	}
@@ -231,7 +237,7 @@ func finishAdaptiveAssessment(ctx context.Context, db *gorm.DB, expected orm.Wor
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id=?", expected.ID).Error; err != nil {
 			return err
 		}
-		if s.StateVersion != expected.StateVersion || !adaptiveAssessmentEnabled(s) || s.Dismissed {
+		if s.StateVersion != expected.StateVersion || s.AdaptiveVersionID != expected.AdaptiveVersionID || s.Dismissed {
 			return errAdaptiveConflict
 		}
 		if err := tx.Model(&orm.WorkflowConversationVersion{}).Where("session_id=? AND id=?", s.ID, versionID).Update("outcome", outcome).Error; err != nil {
@@ -246,7 +252,7 @@ func finishAdaptiveAssessment(ctx context.Context, db *gorm.DB, expected orm.Wor
 
 func recordAdaptiveError(db *gorm.DB, s orm.WorkflowSession, cause error) error {
 	message := "自动优化未完成：" + cause.Error()
-	result := db.Model(&orm.WorkflowSession{}).Where("id=? AND state_version=? AND adaptive_enabled=?", s.ID, s.StateVersion, s.AdaptiveEnabled).Update("adaptive_error", message)
+	result := db.Model(&orm.WorkflowSession{}).Where("id=? AND state_version=?", s.ID, s.StateVersion).Update("adaptive_error", message)
 	if result.Error != nil {
 		return fmt.Errorf("%w; save optimization error: %v", cause, result.Error)
 	}
@@ -266,8 +272,11 @@ func commitAdaptiveOptimization(ctx context.Context, db *gorm.DB, expected orm.W
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id=?", expected.ID).Error; err != nil {
 			return err
 		}
-		if (!s.AdaptiveEnabled && !(parent.Question != "" && parent.Answer != "")) || s.StateVersion != expected.StateVersion || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" || s.AdaptiveVersionID != parent.ID {
+		if s.StateVersion != expected.StateVersion || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" || s.AdaptiveVersionID != parent.ID {
 			return errAdaptiveConflict
+		}
+		if !s.AdaptiveEnabled && !(parent.Question != "" && parent.Answer != "") {
+			return errAdaptiveDisabled
 		}
 		var running int64
 		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND validity='effective' AND status IN ?", s.ID, []string{"pending", "queued", "claimed", "running"}).Count(&running).Error; err != nil {
