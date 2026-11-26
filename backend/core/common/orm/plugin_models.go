@@ -68,11 +68,12 @@ func (WorkflowApprovalPreference) TableName() string { return "workflow_approval
 // Native LazyMind execution may use TaskID to reference a sub_agent_tasks adapter
 // record. Hosted execution uses the attempt ID directly and creates no SubAgent task.
 type WorkflowSessionStep struct {
-	ID        string `gorm:"column:id;type:varchar(36);primaryKey"`
-	SessionID string `gorm:"column:session_id;type:varchar(36);not null"`
-	StepID    string `gorm:"column:step_id;type:varchar(64);not null"`
-	Attempt   int    `gorm:"column:attempt;not null;default:1"`
-	TaskID    string `gorm:"column:task_id;type:varchar(36);not null"`
+	AdaptiveBoundaryPending bool   `gorm:"not null;default:false"`
+	ID                      string `gorm:"column:id;type:varchar(36);primaryKey"`
+	SessionID               string `gorm:"column:session_id;type:varchar(36);not null"`
+	StepID                  string `gorm:"column:step_id;type:varchar(64);not null"`
+	Attempt                 int    `gorm:"column:attempt;not null;default:1"`
+	TaskID                  string `gorm:"column:task_id;type:varchar(36);not null"`
 	// Empty preserves the session's executor routing for existing attempts.
 	ExecutorHost string `gorm:"column:executor_host;type:varchar(32);not null;default:''"`
 	// Status is owned by Workflow Runtime. Native execution mirrors accepted task events.

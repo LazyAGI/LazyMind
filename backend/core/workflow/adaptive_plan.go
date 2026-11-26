@@ -61,7 +61,11 @@ func reserveAdaptivePlan(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession
 		if err != nil {
 			return err
 		}
-		if count >= int64(limit) && id != humanAnswerStep {
+		automaticCount, err := workflowstore.New(tx).AutomaticAttemptCount(ctx, s.ID, id)
+		if err != nil {
+			return err
+		}
+		if automaticCount >= int64(limit) && id != humanAnswerStep {
 			return fmt.Errorf("调整未应用：步骤 %s 已达到原有执行次数上限，无法完成本轮调整", id)
 		}
 		if _, exists := original.Nodes[id]; count > 0 || !exists {
@@ -80,6 +84,8 @@ func reserveAdaptivePlan(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession
 		return err
 	}
 	run.ReservedStepsJSON = string(raw)
+	// An accepted automatic amendment owns its own execution reservation.
+	run.UserRecoveryStepsJSON = "{}"
 	if err := refreshAdaptiveEvaluationLimits(tx, s, &run); err != nil {
 		return err
 	}
@@ -158,8 +164,12 @@ func adaptiveCanContinue(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession
 	if err != nil {
 		return false, err
 	}
+	userSteps, err := adaptiveUserRecoverySteps(run)
+	if err != nil {
+		return false, err
+	}
 	for _, id := range projected.Retryable {
-		if reserved[id] && graphengine.Evaluate(graph.Nodes[id].Input, snapshot.Materials).Satisfied {
+		if (reserved[id] || userSteps[id]) && graphengine.Evaluate(graph.Nodes[id].Input, snapshot.Materials).Satisfied {
 			return true, nil
 		}
 	}
@@ -176,7 +186,7 @@ func adaptiveCanContinue(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession
 		return false, err
 	}
 	for _, id := range projected.Ready {
-		if reserved[id] {
+		if reserved[id] || userSteps[id] {
 			return true, nil
 		}
 		if _, exists := original.Nodes[id]; !exists {

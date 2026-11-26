@@ -21,7 +21,7 @@ import (
 
 func adaptiveFixture(t *testing.T) (*gorm.DB, orm.WorkflowSession, orm.WorkflowConversationVersion, map[string]string) {
 	t.Helper()
-	db := orm.MigrateTestDB(t, &orm.WorkflowResource{}, &orm.WorkflowRevision{}, &orm.WorkflowRevisionEntry{}, &orm.WorkflowBlob{}, &orm.WorkflowSession{}, &orm.WorkflowConversationVersion{}, &orm.WorkflowAdaptiveRun{}, &orm.WorkflowAdaptiveAssessment{}, &orm.WorkflowSessionStep{}, &orm.WorkflowSlotRevision{}, &orm.WorkflowRouteDecision{}, &orm.WorkflowAttemptInputBinding{}, &orm.WorkflowOutbox{}, &orm.WorkflowEvent{}, &orm.WorkflowSlotOrder{}, &orm.WorkflowApprovalPreference{}, &orm.UserWorkflowSetting{}, &orm.UserChatSettings{}, &orm.SubAgentTask{}, &orm.WorkflowInputBinding{}, &orm.WorkflowReviewCheckpoint{}, &orm.ChatHistory{}, &orm.TaskExecutionTiming{}, &orm.TaskAttemptTiming{}, &orm.WorkflowStepIntent{}, &orm.SubAgentArtifact{}, &orm.WorkflowTransitionCommand{}, &orm.TaskCenterTask{}).DB
+	db := orm.MigrateTestDB(t, &orm.WorkflowResource{}, &orm.WorkflowRevision{}, &orm.WorkflowRevisionEntry{}, &orm.WorkflowBlob{}, &orm.WorkflowSession{}, &orm.WorkflowConversationVersion{}, &orm.WorkflowAdaptiveRun{}, &orm.WorkflowAdaptiveAssessment{}, &orm.WorkflowSessionStep{}, &orm.WorkflowSlotRevision{}, &orm.WorkflowRouteDecision{}, &orm.WorkflowAttemptInputBinding{}, &orm.WorkflowOutbox{}, &orm.WorkflowEvent{}, &orm.WorkflowSlotOrder{}, &orm.WorkflowApprovalPreference{}, &orm.UserWorkflowSetting{}, &orm.UserChatSettings{}, &orm.SubAgentTask{}, &orm.WorkflowInputBinding{}, &orm.WorkflowReviewCheckpoint{}, &orm.ChatHistory{}, &orm.TaskExecutionTiming{}, &orm.TaskAttemptTiming{}, &orm.WorkflowStepIntent{}, &orm.SubAgentArtifact{}, &orm.WorkflowTransitionCommand{}, &orm.TaskCenterTask{}, &orm.Conversation{}).DB
 	store.Init(db, nil, nil)
 	t.Cleanup(func() { store.Init(nil, nil, nil) })
 	files := map[string]string{"workflow.yaml": `id: adaptive-test
@@ -406,4 +406,33 @@ func testAdaptiveVerdict(verdict string, met int) adaptiveVerdict {
 		}
 	}
 	return adaptiveVerdict{Verdict: verdict, Checks: checks}
+}
+
+func TestAdaptiveInvalidDraftCannotPublishOrCreateFormalResource(t *testing.T) {
+	db, s, parent, files := adaptiveFixture(t)
+	req := adaptiveEditRequest{ExpectedVersion: 1, WorkflowYAML: files["workflow.yaml"], StateYAML: "steps: [", Scenario: files["scenario/scenario.md"], Scripts: "{}", Layout: "{}"}
+	raw, _ := json.Marshal(req)
+	if rec := adaptiveRequest(t, SaveAdaptiveVersion, "PUT", s.ID, parent.ID, s.CreateUserID, string(raw)); rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	if rec := adaptiveRequest(t, PublishAdaptiveVersion, "POST", s.ID, parent.ID, s.CreateUserID, `{"expectedVersion":1}`); rec.Code != 409 {
+		t.Fatal("stale publication was not fenced")
+	}
+	if rec := adaptiveRequest(t, PublishAdaptiveVersion, "POST", s.ID, parent.ID, s.CreateUserID, `{"expectedVersion":2}`); rec.Code == 200 {
+		t.Fatal("invalid draft published")
+	}
+	var current orm.WorkflowConversationVersion
+	if err := db.First(&current, "id=?", parent.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if current.EditVersion != 2 || current.PublishedRevisionID != "" {
+		t.Fatalf("rejected publish corrupted draft: %+v", current)
+	}
+	var count int64
+	if err := db.Model(&orm.WorkflowResource{}).Where("plugin_ref=?", "user:user-a:adaptive-test").Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("invalid publication allocated formal resource: %d %v", count, err)
+	}
+	if rec := adaptiveRequest(t, PublishAdaptiveVersion, "POST", s.ID, parent.ID, "user-b", `{"expectedVersion":2}`); rec.Code != 404 {
+		t.Fatal("cross-owner publication was admitted")
+	}
 }

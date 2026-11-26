@@ -95,7 +95,7 @@ func ensureAdaptiveRun(tx *gorm.DB, s orm.WorkflowSession) (orm.WorkflowAdaptive
 		return run, err
 	}
 	now := time.Now().UTC()
-	run = orm.WorkflowAdaptiveRun{SessionID: s.ID, CriteriaJSON: string(raw), AdjustmentLimit: 3, ExecutionLimit: 12, AddedNodeLimit: 3, NoImprovementLimit: 2, ReservedStepsJSON: "{}", Result: "running", Acceptance: "unknown", CreatedAt: now, UpdatedAt: now}
+	run = orm.WorkflowAdaptiveRun{SessionID: s.ID, CriteriaJSON: string(raw), AdjustmentLimit: 3, ExecutionLimit: 12, AddedNodeLimit: 3, NoImprovementLimit: 2, ReservedStepsJSON: "{}", UserRecoveryStepsJSON: "{}", Result: "running", Acceptance: "unknown", CreatedAt: now, UpdatedAt: now}
 	// Existing conversation versions also consume the new allowance on upgrade.
 	for _, v := range versions[1:] {
 		run.Adjustments++
@@ -294,7 +294,7 @@ func recordAdaptiveAssessment(ctx context.Context, db *gorm.DB, s orm.WorkflowSe
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id=?", s.ID).Error; err != nil {
 			return err
 		}
-		if current.StateVersion != s.StateVersion || !current.AdaptiveEnabled || current.Dismissed || current.Status == "stopped" || current.Status == "pausing" {
+		if current.StateVersion != s.StateVersion || !adaptiveAssessmentEnabled(current) || current.Dismissed || current.Status == "stopped" || current.Status == "pausing" {
 			return errAdaptiveConflict
 		}
 		if err := tx.First(&run, "session_id=?", s.ID).Error; err != nil {
@@ -446,8 +446,17 @@ func reserveAdaptiveExecutions(tx *gorm.DB, s orm.WorkflowSession, stepIDs []str
 	if err != nil {
 		return err
 	}
+	userSteps, err := adaptiveUserRecoverySteps(run)
+	if err != nil {
+		return err
+	}
 	extra, unreserved := 0, 0
 	for _, id := range stepIDs {
+		if userSteps[id] {
+			delete(userSteps, id)
+			delete(reserved, id)
+			continue
+		}
 		var count int64
 		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND step_id=?", s.ID, id).Count(&count).Error; err != nil {
 			return err
@@ -465,7 +474,7 @@ func reserveAdaptiveExecutions(tx *gorm.DB, s orm.WorkflowSession, stepIDs []str
 	if unreserved > 0 && run.StopReason != "" {
 		return adaptiveBudgetError{run.StopReason}
 	}
-	if run.ExtraExecutions+extra+len(reserved) > run.ExecutionLimit {
+	if extra > 0 && run.ExtraExecutions+extra+len(reserved) > run.ExecutionLimit {
 		return adaptiveBudgetError{"execution_budget"}
 	}
 	raw, err := json.Marshal(reserved)
@@ -474,6 +483,11 @@ func reserveAdaptiveExecutions(tx *gorm.DB, s orm.WorkflowSession, stepIDs []str
 	}
 	run.ReservedStepsJSON = string(raw)
 	run.ExtraExecutions += extra
+	userRaw, err := json.Marshal(userSteps)
+	if err != nil {
+		return err
+	}
+	run.UserRecoveryStepsJSON = string(userRaw)
 	return tx.Save(&run).Error
 }
 
@@ -650,6 +664,7 @@ func settleAdaptiveRun(ctx context.Context, db *gorm.DB, sessionID, reason strin
 			run.BestAssessmentID = fallback.ID
 		}
 		run.ReservedStepsJSON = "{}"
+		run.UserRecoveryStepsJSON = "{}"
 		run.Result = "failed"
 		if run.BestAssessmentID != "" {
 			run.Result = "partial"

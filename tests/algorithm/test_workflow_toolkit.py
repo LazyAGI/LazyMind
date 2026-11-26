@@ -367,3 +367,32 @@ def test_ppt_preparation_starts_background_libraries_only_for_ppt(monkeypatch):
     prefetch.assert_not_called()
     assert toolkit.prepare_workflow('ppt-workflow') == {'status': 'missing_inputs'}
     prefetch.assert_called_once_with()
+
+
+@pytest.mark.parametrize('run', [
+    {'result': 'partial', 'acceptance': 'needs_improvement'},
+    {'result': 'failed', 'acceptance': 'unknown'},
+    {'result': 'running', 'acceptance': 'unknown'},
+])
+def test_graph_end_cannot_override_final_acceptance(run):
+    result = HostWorkflowToolkit.execution_result({
+        'attempt_statuses': {'last': 'succeeded'},
+        'projection': {'completed': True},
+        'workflow_state': {'adaptive_run': run},
+    })
+    assert result['status'] == 'failed'
+    assert result['outcome'] == 'workflow_acceptance_failed'
+    assert result['next_action']['tool'] is None
+
+
+def test_adaptive_replacement_continues_past_superseded_failure():
+    result = HostWorkflowToolkit.execution_result({
+        'attempt_statuses': {'old': 'failed'},
+        'attempt_results': [{'task_id': 'old', 'status': 'failed', 'validity': 'stale'}],
+        'projection': {'completed': False, 'ready': ['replacement']},
+        'workflow_state': {'adaptive_run': {'result': 'running', 'acceptance': 'unknown'}},
+    })
+    assert result['status'] == 'active'
+    assert result['outcome'] == 'workflow_adjusted'
+    assert result['ready_steps'] == ['replacement']
+    assert result['superseded_attempts'] == ['old']

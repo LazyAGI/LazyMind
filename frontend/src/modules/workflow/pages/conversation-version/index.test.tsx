@@ -26,7 +26,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('conversation version editor', () => {
   it('flushes pending node edits before publishing the exact saved version, then freezes editing', async () => {
-    const saved = { ...content, editVersion: 4, hasUnvalidatedEdits: true };
+    const saved = { ...content, editVersion: 4, hasUnvalidatedEdits: true, files: { ...content.files, 'scenario/state.yml': payload.stateYaml } };
     mocks.save.mockResolvedValue(saved);
     mocks.flush.mockImplementation(async () => { await mocks.props.onSave?.(payload); return true; });
     mocks.publish.mockResolvedValue({ ...saved, publishedVersion: 'v0.5.1' });
@@ -37,6 +37,19 @@ describe('conversation version editor', () => {
     expect(mocks.save).toHaveBeenCalledWith('session', 'version', 3, payload, content.summary);
     expect(mocks.save.mock.invocationCallOrder[0]).toBeLessThan(mocks.publish.mock.invocationCallOrder[0]);
     await waitFor(() => expect(screen.getByRole('region', { name: 'Node editor' })).toHaveAttribute('data-readonly', 'true'));
+    await waitFor(() => expect(mocks.props.initialStateYaml).toBe(payload.stateYaml));
+  });
+  it('freezes node editing while publication is in flight and restores it after a failure', async () => {
+    let reject!: (cause: Error) => void;
+    mocks.publish.mockImplementation(() => new Promise((_resolve, fail) => { reject = fail; }));
+    render(<WorkflowConversationVersionPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'chat.workflowPublishVersion' }));
+    await waitFor(() => expect(mocks.publish).toHaveBeenCalled());
+    expect(screen.getByRole('region', { name: 'Node editor' })).toHaveAttribute('data-readonly', 'true');
+    expect(screen.getByRole('textbox', { name: 'chat.workflowVersionDetails' })).toBeDisabled();
+    await act(async () => reject(new Error('Publication failed')));
+    await screen.findByText('Publication failed');
+    expect(screen.getByRole('region', { name: 'Node editor' })).toHaveAttribute('data-readonly', 'false');
   });
   it('blocks publication when pending edits cannot be saved', async () => {
     mocks.flush.mockResolvedValue(false);

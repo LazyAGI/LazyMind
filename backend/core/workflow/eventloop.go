@@ -764,6 +764,18 @@ func OnSubAgentDone(
 	onSSE func(eventType string, payload map[string]any),
 	pctx *WorkflowChatContext,
 ) {
+	// The synchronous Chat tool must not observe the terminal attempt before its
+	// optimization/acceptance callback finishes. Set atomically at dispatch.
+	if status == "succeeded" || status == "failed" || status == "interrupted" || status == "cancelled" || status == "canceled" {
+		defer func() {
+			if err := db.WithContext(context.WithoutCancel(ctx)).Model(&orm.WorkflowSessionStep{}).Where("task_id=? AND adaptive_boundary_pending=?", taskID, true).Update("adaptive_boundary_pending", false).Error; err != nil {
+				fmt.Printf("[workflow] release adaptive boundary task=%s: %v\n", taskID, err)
+				if onSSE != nil && pctx != nil {
+					onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
+				}
+			}
+		}()
+	}
 	if observed, err := observeControlledTaskCompletion(ctx, db, taskID, status, summary, onSSE, pctx); err != nil {
 		// A failed notification read is not a failed execution. Recovery can
 		// replay it; never publish an unfenced workflow failure as a fallback.

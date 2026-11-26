@@ -308,6 +308,15 @@ func TestAdaptiveDisablingBeforeFirstUseDoesNotStartBudget(t *testing.T) {
 	if err := reserveAdaptiveExecutions(db, s, []string{"a"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Model(&s).Update("status", SessionStatusCompleted).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "last", "b", "succeeded", "done", func(context.Context, adaptiveEvaluation) (adaptiveProposal, error) {
+		t.Fatal("unused disabled mode evaluated completion")
+		return adaptiveProposal{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	var count int64
 	db.Model(&orm.WorkflowAdaptiveRun{}).Where("session_id=?", s.ID).Count(&count)
 	if count != 0 {

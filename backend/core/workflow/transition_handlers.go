@@ -856,6 +856,11 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 		for _, target := range targets {
 			adaptiveTargets = append(adaptiveTargets, target.TargetStepID)
 		}
+		if req.RetryOrigin == "user" && (req.Operation == "retry" || req.Operation == "rewind") {
+			if err := beginAdaptiveUserRecovery(ctx, tx, session); err != nil {
+				return err
+			}
+		}
 		if err := reserveAdaptiveExecutions(tx, session, adaptiveTargets); err != nil {
 			return err
 		}
@@ -933,6 +938,11 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			var attempt orm.WorkflowSessionStep
 			if err := tx.Where("task_id = ?", taskID).First(&attempt).Error; err != nil {
 				return err
+			}
+			if session.AdaptiveVersionID != "" && !controlstore.Controlled(session) {
+				if err := tx.Model(&attempt).Update("adaptive_boundary_pending", true).Error; err != nil {
+					return err
+				}
 			}
 			if postStepCheckpoint != nil {
 				var outbox orm.WorkflowOutbox

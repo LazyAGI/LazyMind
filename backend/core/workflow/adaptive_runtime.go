@@ -16,8 +16,8 @@ import (
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/modelconfig"
-	"lazymind/core/workflow/controlpolicy"
 	"lazymind/core/workflow/controlstore"
+	workflowstore "lazymind/core/workflow/store"
 )
 
 type adaptiveEvaluation struct {
@@ -92,7 +92,7 @@ func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, s
 	if err := db.WithContext(ctx).First(&s, "id=?", sessionID).Error; err != nil {
 		return false, err
 	}
-	if !s.AdaptiveEnabled || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" || status == "interrupted" || status == "cancelled" {
+	if !adaptiveAssessmentEnabled(s) || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" || status == "interrupted" || status == "cancelled" {
 		return false, nil
 	}
 	if controlstore.Controlled(s) {
@@ -108,8 +108,17 @@ func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, s
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id=?", sessionID).Error; err != nil {
 			return err
 		}
-		if !s.AdaptiveEnabled || s.AdaptiveAttemptID == taskID || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" {
+		if !adaptiveAssessmentEnabled(s) || s.AdaptiveAttemptID == taskID || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" {
 			return nil
+		}
+		if !s.AdaptiveEnabled {
+			var existing int64
+			if err := tx.Model(&orm.WorkflowAdaptiveRun{}).Where("session_id=?", s.ID).Count(&existing).Error; err != nil {
+				return err
+			}
+			if existing == 0 {
+				return nil
+			}
 		}
 		var running int64
 		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND validity='effective' AND status IN ?", sessionID, []string{"pending", "queued", "claimed", "running"}).Count(&running).Error; err != nil {
@@ -183,7 +192,7 @@ func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, s
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}
-	if len(proposal.Operations) == 0 {
+	if len(proposal.Operations) == 0 || !s.AdaptiveEnabled {
 		outcome := "pending"
 		if proposal.Assessment.Verdict == "needs_improvement" || proposal.Assessment.Verdict == "blocked" {
 			outcome = "failed"
@@ -223,7 +232,7 @@ func finishAdaptiveAssessment(ctx context.Context, db *gorm.DB, expected orm.Wor
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id=?", expected.ID).Error; err != nil {
 			return err
 		}
-		if s.StateVersion != expected.StateVersion || !s.AdaptiveEnabled || s.Dismissed {
+		if s.StateVersion != expected.StateVersion || !adaptiveAssessmentEnabled(s) || s.Dismissed {
 			return errAdaptiveConflict
 		}
 		if err := tx.Model(&orm.WorkflowConversationVersion{}).Where("session_id=? AND id=?", s.ID, versionID).Update("outcome", outcome).Error; err != nil {
@@ -238,7 +247,7 @@ func finishAdaptiveAssessment(ctx context.Context, db *gorm.DB, expected orm.Wor
 
 func recordAdaptiveError(db *gorm.DB, s orm.WorkflowSession, cause error) error {
 	message := "自动优化未完成：" + cause.Error()
-	result := db.Model(&orm.WorkflowSession{}).Where("id=? AND state_version=? AND adaptive_enabled=?", s.ID, s.StateVersion, true).Update("adaptive_error", message)
+	result := db.Model(&orm.WorkflowSession{}).Where("id=? AND state_version=? AND adaptive_enabled=?", s.ID, s.StateVersion, s.AdaptiveEnabled).Update("adaptive_error", message)
 	if result.Error != nil {
 		return fmt.Errorf("%w; save optimization error: %v", cause, result.Error)
 	}
@@ -272,11 +281,15 @@ func commitAdaptiveOptimization(ctx context.Context, db *gorm.DB, expected orm.W
 			return err
 		}
 		for _, stepID := range affected {
-			var count int64
-			if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND step_id=?", s.ID, stepID).Count(&count).Error; err != nil {
+			count, err := workflowstore.New(tx).AutomaticAttemptCount(ctx, s.ID, stepID)
+			if err != nil {
 				return err
 			}
-			if count >= controlpolicy.MaxAutomaticStepAttempts && !(parent.Question != "" && parent.Answer != "") && !(len(proposal.Operations) == 1 && proposal.Operations[0].Kind == "request_help") {
+			limit, err := workflowstore.AutomaticWorkflowStepAttemptLimit(ctx, tx, s.ID, stepID)
+			if err != nil {
+				return err
+			}
+			if count >= int64(limit) && !(parent.Question != "" && parent.Answer != "") && !(len(proposal.Operations) == 1 && proposal.Operations[0].Kind == "request_help") {
 				return fmt.Errorf("步骤 %s 已达到自动执行次数上限，请手动重试", stepID)
 			}
 		}

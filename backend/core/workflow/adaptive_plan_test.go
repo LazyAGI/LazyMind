@@ -132,6 +132,11 @@ func TestAdaptiveCommittedPlanKeepsItsAllowanceAfterOptimizationStops(t *testing
 
 func TestAdaptivePlanChecksDownstreamAttemptLimitBeforeRewinding(t *testing.T) {
 	db, s, parent, files := adaptiveCompletedChain(t)
+	for _, id := range []string{"b1", "b2", "b3"} {
+		if err := db.Create(&orm.WorkflowTransitionCommand{CommandID: id, SessionID: s.ID, TargetStepID: "b", Operation: "execute", RetryOrigin: "automatic", Status: "accepted", ResponseJSON: json.RawMessage(`{}`)}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, id := range []string{"b2", "b3"} {
 		if err := db.Create(&orm.WorkflowSessionStep{ID: id, TaskID: id, SessionID: s.ID, StepID: "b", Attempt: int(id[1] - '0'), Status: "succeeded", Validity: "stale"}).Error; err != nil {
 			t.Fatal(err)
@@ -266,5 +271,25 @@ func TestAdaptivePlanPreservesExplicitHumanAnswerAttemptAuthorization(t *testing
 	response := adaptiveRequest(t, AnswerAdaptiveQuestion, "POST", s.ID, s.AdaptiveVersionID, s.CreateUserID, string(body))
 	if response.Code != 200 {
 		t.Fatal("human-authorized answer was blocked: " + response.Body.String())
+	}
+}
+
+func TestAdaptivePlanDoesNotCountUserAttemptsAsAutomaticRetries(t *testing.T) {
+	db, s, parent, files := adaptiveCompletedChain(t)
+	for _, id := range []string{"b2", "b3", "b4"} {
+		if err := db.Create(&orm.WorkflowSessionStep{ID: id, TaskID: id, SessionID: s.ID, StepID: "b", Attempt: int(id[1] - '0'), Status: "failed", Validity: "stale"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&orm.WorkflowTransitionCommand{CommandID: id, SessionID: s.ID, TargetStepID: "b", Operation: "retry", RetryOrigin: "user", Status: "accepted", ResponseJSON: json.RawMessage(`{}`)}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	proposal := updateProposal()
+	changed, affected, err := applyAdaptivePatch(files, proposal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := commitAdaptiveOptimization(t.Context(), db, s, parent, changed, affected, proposal); err != nil {
+		t.Fatalf("user attempts exhausted automatic retry cap: %v", err)
 	}
 }

@@ -3970,6 +3970,8 @@ CREATE TABLE workflow_adaptive_runs (
  no_improvement_limit INTEGER NOT NULL,
  no_improvement INTEGER NOT NULL,
  reserved_steps_json TEXT NOT NULL DEFAULT '{}',
+ user_recoveries INTEGER NOT NULL DEFAULT 0,
+ user_recovery_steps_json TEXT NOT NULL DEFAULT '{}',
  stop_reason VARCHAR(64) NOT NULL,
  result VARCHAR(16) NOT NULL,
  acceptance VARCHAR(32) NOT NULL,
@@ -3996,3 +3998,6 @@ CREATE TABLE workflow_adaptive_assessments (
  created_at TIMESTAMP NOT NULL
 );
 CREATE UNIQUE INDEX uk_adaptive_assessment_task ON workflow_adaptive_assessments(session_id,task_id);
+
+-- Native synchronous callers wait until adaptive terminal processing finishes.
+ALTER TABLE plugin_session_steps ADD COLUMN adaptive_boundary_pending BOOLEAN NOT NULL DEFAULT FALSE;

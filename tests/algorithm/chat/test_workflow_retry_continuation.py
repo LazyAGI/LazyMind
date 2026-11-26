@@ -125,3 +125,25 @@ def test_paused_frontier_blocks_retry_and_can_resume(retry_tool, tmp_path):
     ]
     run_agent(tool, ['generate_backgrounds', 'build_outline'], tmp_path)
     assert [call.kwargs['retry_origin'] for call in toolkit.advance_step.call_args_list] == ['user', 'automatic']
+
+
+def test_retry_continues_after_adaptive_replacement(retry_tool, tmp_path):
+    toolkit, cfg, create = retry_tool
+    toolkit.advance_step.side_effect = [
+        {'status': 'active', 'outcome': 'workflow_adjusted', 'ready_steps': ['build_outline']},
+        {'status': 'completed', 'outcome': 'workflow_completed'},
+    ]
+    run_agent(create(), ['generate_backgrounds', 'build_outline'], tmp_path)
+    assert [call.kwargs['retry_origin'] for call in toolkit.advance_step.call_args_list] == ['user', 'automatic']
+
+
+def test_final_acceptance_failure_stops_without_claiming_completion(retry_tool, tmp_path):
+    from lazymind.chat.service.component.history import _compact_workflow_history_payload
+    toolkit, cfg, create = retry_tool
+    receipt = {'status': 'failed', 'outcome': 'workflow_acceptance_failed', 'projection': {'completed': True}}
+    toolkit.advance_step.return_value = receipt
+    run_agent(create(), ['generate_backgrounds'], tmp_path)
+    controlled = manager._with_terminal_agent_control(receipt, 'ppt-workflow', user_retry=True)
+    assert controlled['_agent_control']['reason'] == 'workflow_acceptance_failed'
+    assert manager._compact_transition_result(controlled)['status'] == 'failed'
+    assert _compact_workflow_history_payload(controlled)['status'] == 'failed'

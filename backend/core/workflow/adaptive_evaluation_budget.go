@@ -69,7 +69,7 @@ func refreshAdaptiveEvaluationLimits(db *gorm.DB, s orm.WorkflowSession, run *or
 	}
 	run.StepEvaluationLimit = max(len(steps), run.StepEvaluations)
 	run.ReassessmentLimit = max(min(len(steps), 6), run.Reassessments)
-	run.FinalEvaluationLimit = max(run.AdjustmentLimit+1, run.FinalEvaluations)
+	run.FinalEvaluationLimit = max(run.AdjustmentLimit+1+run.UserRecoveries, run.FinalEvaluations)
 	run.EvaluationLimit = run.StepEvaluationLimit + run.ReassessmentLimit + run.FinalEvaluationLimit
 	return nil
 }

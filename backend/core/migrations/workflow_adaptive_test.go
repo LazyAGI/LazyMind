@@ -61,6 +61,14 @@ func TestWorkflowAdaptiveMigration(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				if _, err := db.Exec("SELECT adaptive_boundary_pending FROM plugin_session_steps"); err != nil {
+					t.Fatal(err)
+				}
+				var recoveries int
+				var recoverySteps string
+				if err := db.QueryRow("SELECT user_recoveries,user_recovery_steps_json FROM workflow_adaptive_runs WHERE session_id='existing'").Scan(&recoveries, &recoverySteps); err != nil || recoveries != 0 || recoverySteps != "{}" {
+					t.Fatalf("recovery defaults: %d %s %v", recoveries, recoverySteps, err)
+				}
 				var poolColumns int
 				if err := db.QueryRow("SELECT step_evaluation_limit+reassessment_limit+final_evaluation_limit+step_evaluations+reassessments+final_evaluations FROM workflow_adaptive_runs WHERE session_id='existing'").Scan(&poolColumns); err != nil {
 					t.Fatal(err)
@@ -81,6 +89,8 @@ func TestWorkflowAdaptiveMigration(t *testing.T) {
 					t.Fatal("missing assessment deduplication constraint")
 				}
 				if !aggregate {
+					applySQL(t, db, migrationPath(t, "dev_mode/v0_3/*_workflow_adaptive_boundary.down.sql"), dialect)
+					applySQL(t, db, migrationPath(t, "dev_mode/v0_3/*_workflow_adaptive_user_recovery.down.sql"), dialect)
 					applySQL(t, db, migrationPath(t, "dev_mode/v0_3/*_workflow_adaptive_evaluation_pools.down.sql"), dialect)
 					applySQL(t, db, migrationPath(t, "dev_mode/v0_3/*_workflow_adaptive_untimed.down.sql"), dialect)
 					if err := db.QueryRow("SELECT stop_reason FROM workflow_adaptive_runs WHERE session_id='existing'").Scan(&stop); err != nil || stop != "deadline" {

@@ -65,7 +65,7 @@ function Editor({ sessionId, versionId }: { sessionId: string; versionId: string
     try {
       if (!await saveSummary()) return;
       const value = await publishAdaptiveVersion(sessionId, versionId, current.current.editVersion);
-      current.current = value; setRecord(value); notify(sessionId);
+      current.current = value; setInitial(value); setRecord(value); notify(sessionId);
     } catch (cause) { setError(getLocalizedErrorMessage(cause)); }
     finally { setPublishing(false); }
   };
@@ -87,7 +87,7 @@ function Editor({ sessionId, versionId }: { sessionId: string; versionId: string
     </div>}
     <StateGraphEditor editorRef={editor} initialWorkflowYaml={files['workflow.yaml']} initialStateYaml={state}
       initialScenarioContent={files['scenario/scenario.md']} initialScriptsContent={JSON.stringify(Object.fromEntries(Object.entries(files).filter(([path]) => path.startsWith('scripts/'))))}
-      workflowName={record.displayVersion} onSave={save} onValidate={() => validateAdaptiveVersion(sessionId, versionId)} onClose={() => void close()} readonly={Boolean(record.publishedVersion)}
+      workflowName={record.displayVersion} onSave={save} onValidate={() => validateAdaptiveVersion(sessionId, versionId)} onClose={() => void close()} readonly={Boolean(record.publishedVersion) || publishing}
       topbarExtra={<Tag>{t(record.publishedVersion ? 'chat.workflowVersionPublished' : 'chat.workflowConversationOnly', { version: record.publishedVersion })}</Tag>}
       topbarActions={<Button type='primary' loading={publishing} disabled={Boolean(record.publishedVersion)} onClick={() => void publish()}>
         {t('chat.workflowPublishVersion')}

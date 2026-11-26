@@ -447,7 +447,7 @@ def _compact_transition_result(result: Dict[str, Any]) -> Dict[str, Any]:
         or workflow_state.get('status') == 'completed'
         or compact.get('status') == 'completed'
     )
-    if completed:
+    if completed and compact.get('status') != 'failed':
         compact['status'] = 'completed'
         compact.setdefault('outcome', 'workflow_completed')
     elif not compact.get('status') and workflow_state.get('status'):
@@ -556,6 +556,11 @@ def _with_terminal_agent_control(result: Dict[str, Any], workflow_id: str = '', 
             'stop': True, 'reason': 'workflow_material_check_failed',
             'final_text': '本步骤的材料检查未通过，已停止自动推进并保留原输入。请在工作流查看失败原因；检查材料或修复后可重试。',
         }}
+    if result.get('outcome') == 'workflow_acceptance_failed':
+        return {**result, '_agent_control': {
+            'stop': True, 'reason': 'workflow_acceptance_failed',
+            'final_text': '本次执行未通过最终验收，已保留产物和验收记录。你可以查看原因后再次手动重试。',
+        }}
     workflow_state = result.get('workflow_state')
     workflow_state = workflow_state if isinstance(workflow_state, dict) else {}
     if (workflow_id == 'paper-writing'
@@ -581,7 +586,7 @@ def _with_terminal_agent_control(result: Dict[str, Any], workflow_id: str = '', 
     if not completed:
         # Paper retries intentionally end the turn; other workflows continue
         # after success, but a failed retry must not trigger another attempt.
-        if user_retry and (workflow_id == 'paper-writing' or result.get('outcome') != 'step_succeeded'):
+        if user_retry and (workflow_id == 'paper-writing' or result.get('outcome') not in {'step_succeeded', 'workflow_adjusted'}):
             return {**result, '_agent_control': result.get('_agent_control') or {
                 'stop': True, 'reason': 'workflow_retry_completed',
                 'final_text': '本次重试已执行，请在工作流中查看结果。',
