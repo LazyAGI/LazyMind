@@ -92,7 +92,7 @@ const BARE_URL_PATTERN = /(?<!\(|\[)(https?:\/\/[^\s<>[\]"'`（）。，、；�
 // Fullwidth and CJK punctuation that should never be treated as part of a URL.
 const TRAILING_FULLWIDTH_PUNCT = /[（）。，、；：！？…—\u3000-\u303F\uFF00-\uFFEF]+$/;
 const SAFE_INLINE_IMAGE_DATA = /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,/i;
-const EDITABLE_FENCE_PATTERN = /```editable[ \t]*\r?\n[\s\S]*?\r?\n```/g;
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/gm;
 
 const markdownRehypeWorkflows = [
   rehypeRaw,
@@ -248,15 +248,25 @@ function normalizeMarkdownForDisplay(content: string) {
     );
   let result = "";
   let cursor = 0;
-
-  for (const match of content.matchAll(EDITABLE_FENCE_PATTERN)) {
-    const index = match.index ?? 0;
-    result += normalizeFragment(content.slice(cursor, index));
-    result += match[0];
-    cursor = index + match[0].length;
+  let openFence = "";
+  // Preserve code verbatim, including partial fences while a reply streams.
+  // Rewriting a URL in a script also invalidates its content-security hash.
+  for (const match of content.matchAll(FENCE_LINE)) {
+    const [line, marker, info] = match;
+    const index = match.index!;
+    if (!openFence) {
+      if (marker[0] === "`" && info.includes("`")) continue;
+      result += normalizeFragment(content.slice(cursor, index));
+      cursor = index;
+      openFence = marker;
+    } else if (marker.startsWith(openFence) && !info.trim()) {
+      result += content.slice(cursor, index + line.length);
+      cursor = index + line.length;
+      openFence = "";
+    }
   }
-
-  return result + normalizeFragment(content.slice(cursor));
+  const tail = content.slice(cursor);
+  return result + (openFence ? tail : normalizeFragment(tail));
 }
 
 const ImageComponent = (props: any) => {
