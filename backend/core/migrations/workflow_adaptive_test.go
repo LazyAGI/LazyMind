@@ -61,6 +61,10 @@ func TestWorkflowAdaptiveMigration(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				var poolColumns int
+				if err := db.QueryRow("SELECT step_evaluation_limit+reassessment_limit+final_evaluation_limit+step_evaluations+reassessments+final_evaluations FROM workflow_adaptive_runs WHERE session_id='existing'").Scan(&poolColumns); err != nil {
+					t.Fatal(err)
+				}
 				var reserved, stop, result string
 				var used int
 				if err := db.QueryRow("SELECT reserved_steps_json,stop_reason,result,evaluations FROM workflow_adaptive_runs WHERE session_id='existing'").Scan(&reserved, &stop, &result, &used); err != nil || reserved != "{}" || stop != "previous_time_limit" || result != "partial" || used != 1 {
@@ -77,6 +81,7 @@ func TestWorkflowAdaptiveMigration(t *testing.T) {
 					t.Fatal("missing assessment deduplication constraint")
 				}
 				if !aggregate {
+					applySQL(t, db, migrationPath(t, "dev_mode/v0_3/*_workflow_adaptive_evaluation_pools.down.sql"), dialect)
 					applySQL(t, db, migrationPath(t, "dev_mode/v0_3/*_workflow_adaptive_untimed.down.sql"), dialect)
 					if err := db.QueryRow("SELECT stop_reason FROM workflow_adaptive_runs WHERE session_id='existing'").Scan(&stop); err != nil || stop != "deadline" {
 						t.Fatalf("untimed rollback: %s %v", stop, err)

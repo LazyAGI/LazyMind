@@ -95,7 +95,7 @@ func ensureAdaptiveRun(tx *gorm.DB, s orm.WorkflowSession) (orm.WorkflowAdaptive
 		return run, err
 	}
 	now := time.Now().UTC()
-	run = orm.WorkflowAdaptiveRun{SessionID: s.ID, CriteriaJSON: string(raw), EvaluationLimit: 12, AdjustmentLimit: 3, ExecutionLimit: 12, AddedNodeLimit: 3, NoImprovementLimit: 2, ReservedStepsJSON: "{}", Result: "running", Acceptance: "unknown", CreatedAt: now, UpdatedAt: now}
+	run = orm.WorkflowAdaptiveRun{SessionID: s.ID, CriteriaJSON: string(raw), AdjustmentLimit: 3, ExecutionLimit: 12, AddedNodeLimit: 3, NoImprovementLimit: 2, ReservedStepsJSON: "{}", Result: "running", Acceptance: "unknown", CreatedAt: now, UpdatedAt: now}
 	// Existing conversation versions also consume the new allowance on upgrade.
 	for _, v := range versions[1:] {
 		run.Adjustments++
@@ -124,6 +124,9 @@ func ensureAdaptiveRun(tx *gorm.DB, s orm.WorkflowSession) (orm.WorkflowAdaptive
 		} else {
 			run.ExtraExecutions += a.Count
 		}
+	}
+	if err := refreshAdaptiveEvaluationLimits(tx, s, &run); err != nil {
+		return run, err
 	}
 	return run, tx.Create(&run).Error
 }
@@ -170,20 +173,43 @@ func claimAdaptiveAssessment(ctx context.Context, tx *gorm.DB, s orm.WorkflowSes
 	if count > 0 {
 		return run, orm.WorkflowAdaptiveAssessment{}, false, nil
 	}
-	if run.Evaluations >= run.EvaluationLimit && run.StopReason == "" {
-		run.StopReason = "evaluation_budget"
-	}
 	if run.Result != "running" {
 		return run, orm.WorkflowAdaptiveAssessment{}, false, nil
 	}
-	if run.StopReason != "" && !(s.Status == SessionStatusCompleted && run.Evaluations < run.EvaluationLimit) {
-		return run, orm.WorkflowAdaptiveAssessment{}, false, tx.Save(&run).Error
+	if err := refreshAdaptiveEvaluationLimits(tx, s, &run); err != nil {
+		return run, orm.WorkflowAdaptiveAssessment{}, false, err
+	}
+	complete := s.Status == SessionStatusCompleted
+	var previous int64
+	if !complete {
+		if err := tx.Model(&orm.WorkflowAdaptiveAssessment{}).Where("session_id=? AND scope=? AND complete=? AND phase <> 'unassessed'", s.ID, stepID, false).Count(&previous).Error; err != nil {
+			return run, orm.WorkflowAdaptiveAssessment{}, false, err
+		}
+	}
+	if complete {
+		// No intermediate stop reason may consume or block this reserved pool.
+		if run.FinalEvaluations >= run.FinalEvaluationLimit {
+			run.StopReason = "final_evaluation_budget"
+			return run, orm.WorkflowAdaptiveAssessment{}, false, tx.Save(&run).Error
+		}
+	} else {
+		// Exhausting rechecks stops amendments, but each new step retains its first assessment.
+		if run.StopReason != "" && run.StopReason != "evaluation_budget" {
+			return run, orm.WorkflowAdaptiveAssessment{}, false, tx.Save(&run).Error
+		}
+		exhausted := previous > 0 && run.Reassessments >= run.ReassessmentLimit
+		exhausted = exhausted || previous == 0 && run.StepEvaluations >= run.StepEvaluationLimit
+		if exhausted {
+			if run.StopReason == "" {
+				run.StopReason = "evaluation_budget"
+			}
+			return run, orm.WorkflowAdaptiveAssessment{}, false, tx.Save(&run).Error
+		}
 	}
 	snapshot, err := adaptiveSnapshot(ctx, tx, s)
 	if err != nil {
 		return run, orm.WorkflowAdaptiveAssessment{}, false, err
 	}
-	complete := s.Status == SessionStatusCompleted
 	scope := stepID
 	if complete {
 		scope = "__workflow__"
@@ -191,6 +217,13 @@ func claimAdaptiveAssessment(ctx context.Context, tx *gorm.DB, s orm.WorkflowSes
 	assessment := orm.WorkflowAdaptiveAssessment{ID: uuid.NewString(), SessionID: s.ID, TaskID: taskID, VersionID: s.AdaptiveVersionID, RevisionID: s.WorkflowRevisionID, Scope: scope, Phase: "evaluating", Verdict: "unknown", ChecksJSON: "[]", ArtifactsJSON: snapshot, Complete: complete, CreatedAt: time.Now().UTC()}
 	if err := tx.Create(&assessment).Error; err != nil {
 		return run, assessment, false, err
+	}
+	if complete {
+		run.FinalEvaluations++
+	} else if previous == 0 {
+		run.StepEvaluations++
+	} else {
+		run.Reassessments++
 	}
 	run.Evaluations++
 	run.LastAssessmentID = assessment.ID
@@ -355,6 +388,12 @@ func reserveAdaptiveAdjustment(tx *gorm.DB, s orm.WorkflowSession, p adaptivePro
 	if run.StopReason != "" {
 		return adaptiveBudgetError{run.StopReason}
 	}
+	if err := refreshAdaptiveEvaluationLimits(tx, s, &run); err != nil {
+		return err
+	}
+	if run.FinalEvaluations >= run.FinalEvaluationLimit {
+		return adaptiveBudgetError{"final_evaluation_budget"}
+	}
 	if run.Adjustments >= run.AdjustmentLimit {
 		return adaptiveBudgetError{"adjustment_budget"}
 	}
@@ -471,6 +510,9 @@ func adaptiveRunPayload(db *gorm.DB, s orm.WorkflowSession) (map[string]any, err
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := refreshAdaptiveEvaluationLimits(db, s, &run); err != nil {
 		return nil, err
 	}
 	raw, err := json.Marshal(run)

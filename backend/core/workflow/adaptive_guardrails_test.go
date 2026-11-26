@@ -62,7 +62,7 @@ func TestAdaptiveBudgetIsDurableDeduplicatedAndCheckedBeforeInference(t *testing
 	if reloaded.Evaluations != 2 || !reloaded.CreatedAt.Equal(run.CreatedAt) {
 		t.Fatal("toggle reset allowance")
 	}
-	if err := db.Model(&run).Update("evaluations", run.EvaluationLimit).Error; err != nil {
+	if err := db.Model(&run).Update("reassessments", run.ReassessmentLimit).Error; err != nil {
 		t.Fatal(err)
 	}
 	changed, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "c", "a", "succeeded", "done", func(context.Context, adaptiveEvaluation) (adaptiveProposal, error) {

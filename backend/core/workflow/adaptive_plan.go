@@ -79,7 +79,11 @@ func reserveAdaptivePlan(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession
 	if err != nil {
 		return err
 	}
-	return tx.Model(&run).Update("reserved_steps_json", string(raw)).Error
+	run.ReservedStepsJSON = string(raw)
+	if err := refreshAdaptiveEvaluationLimits(tx, s, &run); err != nil {
+		return err
+	}
+	return tx.Save(&run).Error
 }
 
 // Check dependency liveness to graph end assuming each step produces its declared

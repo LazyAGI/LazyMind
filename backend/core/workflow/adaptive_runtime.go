@@ -66,6 +66,28 @@ func evaluateAdaptive(ctx context.Context, request adaptiveEvaluation) (adaptive
 // Network inference is outside the transaction; applying the result fences every
 // user stop, edit, toggle and transition through StateVersion.
 func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskID, stepID, status, summary string, evaluate func(context.Context, adaptiveEvaluation) (adaptiveProposal, error)) (bool, error) {
+	changed := false
+	for {
+		applied, err := optimizeAdaptiveOnce(ctx, db, sessionID, taskID, stepID, status, summary, evaluate)
+		changed = changed || applied
+		if err != nil || !applied {
+			return changed, err
+		}
+		var current orm.WorkflowSession
+		if err := db.First(&current, "id=?", sessionID).Error; err != nil {
+			return changed, err
+		}
+		if current.Status != SessionStatusCompleted {
+			return changed, nil
+		}
+		// A skip can finish the new revision without another task callback.
+		// Assess that exact revision before settlement; each amendment is bounded
+		// by both the adjustment limit and the independent final-assessment pool.
+		taskID, stepID, status, summary = uuid.NewSHA1(uuid.NameSpaceOID, []byte("adaptive-final:"+current.ID+":"+current.WorkflowRevisionID)).String(), "__workflow__", "succeeded", "工作流调整后已到达终点，请进行完整最终验收。"
+	}
+}
+
+func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, stepID, status, summary string, evaluate func(context.Context, adaptiveEvaluation) (adaptiveProposal, error)) (bool, error) {
 	var s orm.WorkflowSession
 	if err := db.WithContext(ctx).First(&s, "id=?", sessionID).Error; err != nil {
 		return false, err

@@ -170,7 +170,9 @@ function SessionAdaptiveReport({ state }: { state: WorkflowConversationVersions 
       {run.best && <button type='button' onClick={() => void loadBest()}>{t('chat.workflowAdaptiveBest')}</button>}
     </div>
     <div className='workflow-versions__budget'>
-      {t('chat.workflowAdaptiveBudget', { evaluations: run.evaluations, evaluationLimit: run.evaluationLimit,
+      {t('chat.workflowAdaptiveBudget', { evaluations: run.stepEvaluations, evaluationLimit: run.stepEvaluationLimit,
+        reassessments: run.reassessments, reassessmentLimit: run.reassessmentLimit,
+        finals: run.finalEvaluations, finalLimit: run.finalEvaluationLimit,
         adjustments: run.adjustments, adjustmentLimit: run.adjustmentLimit, executions: run.extraExecutions,
         executionLimit: run.executionLimit, added: run.addedNodes, addedLimit: run.addedNodeLimit })}
       {!!run.reservedExecutions && <span> · {t('chat.workflowAdaptiveReserved', { count: run.reservedExecutions })}</span>}

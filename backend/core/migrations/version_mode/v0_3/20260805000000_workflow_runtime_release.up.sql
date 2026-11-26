@@ -3950,6 +3950,13 @@ CREATE TABLE workflow_conversation_versions (
 CREATE UNIQUE INDEX uk_workflow_conversation_version ON workflow_conversation_versions(session_id, ordinal);
 
 CREATE TABLE workflow_adaptive_runs (
+ step_evaluation_limit INTEGER NOT NULL DEFAULT 0,
+ reassessment_limit INTEGER NOT NULL DEFAULT 0,
+ final_evaluation_limit INTEGER NOT NULL DEFAULT 0,
+ step_evaluations INTEGER NOT NULL DEFAULT 0,
+ reassessments INTEGER NOT NULL DEFAULT 0,
+ final_evaluations INTEGER NOT NULL DEFAULT 0,
+
  session_id VARCHAR(36) PRIMARY KEY,
  criteria_json TEXT NOT NULL,
  evaluation_limit INTEGER NOT NULL,

@@ -101,7 +101,7 @@ vi.mock('@/modules/workflow/workflowAdaptiveApi', () => bestApi);
 
 const runState = (): WorkflowConversationVersions => ({ ...state, run: {
   result: 'partial', executionStatus: 'completed', acceptance: 'needs_improvement', stopReason: 'no_improvement',
-  evaluations: 3, evaluationLimit: 12, adjustments: 2, adjustmentLimit: 3, extraExecutions: 4, executionLimit: 12,
+  evaluations: 3, evaluationLimit: 8, stepEvaluations: 1, stepEvaluationLimit: 2, reassessments: 1, reassessmentLimit: 2, finalEvaluations: 1, finalEvaluationLimit: 4, adjustments: 2, adjustmentLimit: 3, extraExecutions: 4, executionLimit: 12,
   addedNodes: 1, addedNodeLimit: 3, noImprovement: 2, noImprovementLimit: 2, reservedExecutions: 2,
   latest: { id: 'assessment', versionId: 'newer', revisionId: 'revision', phase: 'completed', verdict: 'needs_improvement',
     summary: '文字溢出问题仍未解决', met: 1, total: 2, complete: true, createdAt: '2026-11-25T10:00:00Z',
@@ -115,7 +115,7 @@ describe('adaptive execution report', () => {
     render(<WorkflowAdaptiveReport state={runState()} />);
     expect(screen.getByText('部分完成 · 已保留结果')).toBeInTheDocument();
     expect(screen.getByText('验收：未达标')).toBeInTheDocument();
-    expect(screen.getByText(/评估 3\/12 · 调整 2\/3/)).toBeInTheDocument();
+    expect(screen.getByText(/步骤评估 1\/2 · 复评 1\/2 · 最终验收 1\/4 · 调整 2\/3/)).toBeInTheDocument();
     expect(screen.getByText(/已为获准调整预留 2 次执行/)).toBeInTheDocument();
     expect(screen.queryByText(/预算截止/)).not.toBeInTheDocument();
     expect(screen.getByText(/连续两轮未增加达标项/)).toBeInTheDocument();

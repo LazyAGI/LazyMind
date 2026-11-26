@@ -48,6 +48,12 @@ export interface WorkflowAdaptiveRun {
   stopReason: string;
   evaluations: number;
   evaluationLimit: number;
+  stepEvaluations: number;
+  stepEvaluationLimit: number;
+  reassessments: number;
+  reassessmentLimit: number;
+  finalEvaluations: number;
+  finalEvaluationLimit: number;
   adjustments: number;
   adjustmentLimit: number;
   extraExecutions: number;
