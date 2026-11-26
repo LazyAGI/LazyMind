@@ -656,3 +656,86 @@ it("generates an independent topic with optional material from an unparsed reade
   expect(body.conversation.search_config).toBeUndefined();
   expect(ensureDocumentParsed).not.toHaveBeenCalled();
 });
+
+it("submits a normalized v2 brief with multiple sources and no implicit reader reference", async () => {
+  getDocumentParseStatus.mockResolvedValueOnce({ status: "not_requested" });
+  render(<PdfTemporaryChat datasetId="reader-ds" documentId="reader-doc" fileName="unrelated.pdf"
+    selection={{ source: "pdf", text: "other selection" }} paperMode onClose={() => {}} />);
+  expect(await screen.findByRole("button", { name: "Create technical explainer" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Create technical explainer-v2" }));
+  expect(screen.getByLabelText("Audience knowledge level")).toHaveValue("该专业大学本科已毕业水平");
+  fireEvent.change(screen.getByLabelText("Audience knowledge level"), { target: { value: "　 " } });
+  fireEvent.change(screen.getByLabelText("Topic"), { target: { value: "KV cache" } });
+  fireEvent.change(screen.getByLabelText("Takeaways (one per line)"), { target: { value: "Reuse keys\n\nCount bytes" } });
+  fireEvent.click(screen.getByText("Add audience background"));
+  fireEvent.change(screen.getByLabelText("Known concepts (one per line)"), { target: { value: "Matrix multiplication" } });
+  for (const name of ["Paper", "Trace"]) {
+    fireEvent.click(screen.getByRole("button", { name: "Add a source" }));
+    const titles = screen.getAllByLabelText(/Source \d+ title/);
+    fireEvent.change(titles[titles.length - 1], { target: { value: name } });
+    const texts = screen.getAllByLabelText("Source text");
+    fireEvent.change(texts[texts.length - 1], { target: { value: name + " excerpt" } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Generate HTML" }));
+  await waitFor(() => expect(chatActions.sendMessage).toHaveBeenCalledOnce());
+  const params = chatActions.sendMessage.mock.calls[0][0];
+  expect(params.text).toContain("KV cache");
+  expect(params.text).not.toContain("excerpt");
+  chatActions.openSSE?.([], "query", {}, { document_context: params.document_context });
+  const body = JSON.parse(requests.options[0].payload);
+  expect(body.document_context).toEqual({
+    technical_explainer: "harness_v2", include_current_paper: false, duration_minutes: 15,
+    explainer_brief: {
+      topic: "KV cache", purpose: "", duration_minutes: 15, takeaways: ["Reuse keys", "Count bytes"], style: "auto",
+      audience: { role: "", background: "", knowledge_level: "该专业大学本科已毕业水平", known: ["Matrix multiplication"], unknown: [] },
+      sources: [{ id: "source-1", title: "Paper", text: "Paper excerpt" }, { id: "source-2", title: "Trace", text: "Trace excerpt" }],
+      delivery: { offline: true, notes: true, appendix: true },
+    },
+  });
+  expect(body.conversation.search_config).toBeUndefined();
+});
+
+it("sends a v2 revision without a new topic or unrelated paper context", async () => {
+  render(<PdfTemporaryChat datasetId="ds" documentId="doc" fileName="file.pdf" paperMode onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Create technical explainer-v2" }));
+  fireEvent.click(screen.getByRole("radio", { name: "Revise one slide" }));
+  fireEvent.change(screen.getByLabelText("Original run ID"), { target: { value: "run-1" } });
+  fireEvent.change(screen.getByLabelText("Slide ID"), { target: { value: "s03" } });
+  fireEvent.change(screen.getByLabelText("What should change on this slide?"), { target: { value: "Add the missing unit" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply targeted revision" }));
+  await waitFor(() => expect(chatActions.sendMessage).toHaveBeenCalledOnce());
+  const params = chatActions.sendMessage.mock.calls[0][0];
+  chatActions.openSSE?.([], "query", {}, { document_context: params.document_context });
+  expect(JSON.parse(requests.options[0].payload).document_context).toEqual({
+    technical_explainer: "harness_v2", include_current_paper: false,
+    explainer_revision: { run_id: "run-1", slide_id: "s03", instruction: "Add the missing unit" },
+  });
+});
+
+it("resumes an interrupted run without resending a new brief or revision", async () => {
+  render(<PdfTemporaryChat datasetId="ds" documentId="doc" fileName="file.pdf" paperMode onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Create technical explainer-v2" }));
+  fireEvent.click(screen.getByRole("radio", { name: "Resume an interrupted run" }));
+  const id = "0d5c2bda221f4907b957dab920449832";
+  fireEvent.change(screen.getByLabelText("Original run ID"), { target: { value: id } });
+  fireEvent.click(screen.getByRole("button", { name: "Resume generation" }));
+  await waitFor(() => expect(chatActions.sendMessage).toHaveBeenCalledOnce());
+  const params = chatActions.sendMessage.mock.calls[0][0];
+  chatActions.openSSE?.([], "query", {}, { document_context: params.document_context });
+  expect(JSON.parse(requests.options[0].payload).document_context).toEqual({
+    technical_explainer: "harness_v2", include_current_paper: false, explainer_resume_run_id: id,
+  });
+});
+
+it("keeps oversized v2 topics in the form and counts Unicode characters", async () => {
+  render(<PdfTemporaryChat datasetId="ds" documentId="doc" fileName="file.pdf" paperMode onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Create technical explainer-v2" }));
+  const topic = screen.getByLabelText("Topic");
+  fireEvent.change(topic, { target: { value: "🛰".repeat(4001) } });
+  fireEvent.click(screen.getByRole("button", { name: "Generate HTML" }));
+  expect(await screen.findByText("Use at most 4,000 characters")).toBeInTheDocument();
+  expect(chatActions.sendMessage).not.toHaveBeenCalled();
+  fireEvent.change(topic, { target: { value: "🛰".repeat(4000) } });
+  fireEvent.click(screen.getByRole("button", { name: "Generate HTML" }));
+  await waitFor(() => expect(chatActions.sendMessage).toHaveBeenCalledOnce());
+});

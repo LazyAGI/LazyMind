@@ -18,6 +18,7 @@ import { emitConversationActivity } from "@/modules/chat/utils/conversationActiv
 import { buildChatMessageListFromHistory } from "@/modules/chat/utils/message";
 import "./index.scss";
 import { PaperExplainerPreviewContext } from "@/modules/chat/components/MarkdownViewer/PaperExplainerPreviewContext";
+import ExplainerV2Brief, { type V2DocumentOptions } from "./ExplainerV2Brief";
 import ExplainerBrief, { type ExplainerRoute } from "./ExplainerBrief";
 import type { DocumentChatSelection } from "./types";
 import type { ChatConfig } from "@/modules/chat/components/ChatConfigs";
@@ -75,9 +76,12 @@ function documentContextForSelection(
   };
 }
 
+function isExplainerRoute(route: unknown) {
+  return route === "harness" || route === "harness_draft" || route === "harness_v2";
+}
+
 function isIndependentExplainer(context?: Record<string, unknown>) {
-  return (context?.technical_explainer === "harness" || context?.technical_explainer === "harness_draft")
-    && context.include_current_paper === false;
+  return isExplainerRoute(context?.technical_explainer) && context?.include_current_paper === false;
 }
 
 function scopedDocumentContext(
@@ -90,15 +94,20 @@ function scopedDocumentContext(
   if (snapshot && typeof snapshot === "object") {
     const context = snapshot as Record<string, unknown>;
     const { technical_explainer, duration_minutes, include_current_paper } = context;
-    const script = typeof context.approved_script === "string" ? { approved_script: context.approved_script } : {};
+    const options = {
+      ...(typeof context.approved_script === "string" && { approved_script: context.approved_script }),
+      ...(technical_explainer === "harness_v2" && context.explainer_brief ? { explainer_brief: context.explainer_brief } : {}),
+      ...(technical_explainer === "harness_v2" && context.explainer_revision ? { explainer_revision: context.explainer_revision } : {}),
+      ...(technical_explainer === "harness_v2" && context.explainer_resume_run_id ? { explainer_resume_run_id: context.explainer_resume_run_id } : {}),
+    };
     if (isIndependentExplainer(context)) {
-      return { technical_explainer, duration_minutes, include_current_paper: false, ...script };
+      return { technical_explainer, duration_minutes, include_current_paper: false, ...options };
     }
     // Restored history contains the choice to reference the paper, but no file
     // identifiers. Re-bind it to the current reader before replaying the turn.
     if (include_current_paper === true && !context.dataset_id && !context.document_id &&
-      (technical_explainer === "harness" || technical_explainer === "harness_draft")) {
-      return { technical_explainer, duration_minutes, include_current_paper, ...script, dataset_id: datasetId, document_id: documentId, file_name: fileName };
+      isExplainerRoute(technical_explainer)) {
+      return { technical_explainer, duration_minutes, include_current_paper, ...options, dataset_id: datasetId, document_id: documentId, file_name: fileName };
     }
   }
   if (
@@ -337,7 +346,9 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     return () => window.clearTimeout(timer);
   }, [activeSelection, parseState, restartKey, datasetId, documentId, fileName, onClearSelection, t]);
 
-  const generateExplainer = async (route: ExplainerRoute, text: string, minutes: number, includePaper: boolean, approvedScript?: string) => {
+  const sendExplainer = async (text: string, includePaper: boolean, options: V2DocumentOptions | {
+    technical_explainer: ExplainerRoute; duration_minutes: number; approved_script?: string;
+  }) => {
     const chat = chatRef.current;
     if (!chat) return false;
     return chat.sendMessage({
@@ -351,12 +362,13 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       document_context: {
         ...(includePaper ? { dataset_id: datasetId, document_id: documentId, file_name: fileName } : {}),
         include_current_paper: includePaper,
-        ...(approvedScript ? { approved_script: approvedScript } : {}),
-        technical_explainer: route,
-        duration_minutes: minutes,
+        ...options,
       },
     });
   };
+
+  const generateExplainer = (route: ExplainerRoute, text: string, minutes: number, includePaper: boolean, approvedScript?: string) =>
+    sendExplainer(text, includePaper, { technical_explainer: route, duration_minutes: minutes, approved_script: approvedScript });
 
   const openSSE = (
     input: Query[],
@@ -502,7 +514,10 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       </header>
       {isPaper && <div className="paper-assistant-ready">
         {parseState === "parsed" && <span role="status" title={copy.scope}>{copy.ready}</span>}
-        <ExplainerBrief key={conversationId} zh={zh} paperReady={parseState === "parsed"} disabled={streaming} onGenerate={generateExplainer} />
+        <div className="paper-assistant-explainers">
+          <ExplainerBrief key={`v1-${conversationId}`} zh={zh} paperReady={parseState === "parsed"} disabled={streaming} onGenerate={generateExplainer} />
+          <ExplainerV2Brief key={`v2-${conversationId}`} zh={zh} paperReady={parseState === "parsed"} disabled={streaming} onGenerate={sendExplainer} />
+        </div>
       </div>}
       {!isPaper && <div className="pdf-temporary-chat__actions">
         {!newConversationInToolbar && <Button size="small" icon={<PlusOutlined />} onClick={() => void startNewConversation()}>

@@ -244,6 +244,12 @@
   [role="status"]::before { content: ""; display: inline-block; width: 5px; height: 5px; margin-right: 6px; border-radius: 50%; background: #738975; }
 }
 
+.paper-assistant-explainers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
 .paper-assistant-welcome {
   padding: 16px 10px 12px;
   width: 100%;

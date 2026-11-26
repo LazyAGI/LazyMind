@@ -466,6 +466,7 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 	}
 	target := resolvePersistTarget(histories, raw, seq)
 	restoreReaderExplainerTurn(raw, target, conversationRecord)
+	normalizeReaderExplainerBrief(raw)
 	upstreamHistories := historiesForUpstream(histories, target)
 	sessionID := upstreamSessionID(convID)
 	skillSelectionHandled := false

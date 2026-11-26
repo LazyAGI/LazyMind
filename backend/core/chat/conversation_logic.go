@@ -925,18 +925,21 @@ func resolvePersistTarget(histories []orm.ChatHistory, raw map[string]any, nextS
 }
 
 type readerExplainerContext struct {
-	Document       string `json:"document_id"`
-	Dataset        string `json:"dataset_id"`
-	Route          string `json:"technical_explainer"`
-	Minutes        int    `json:"duration_minutes"`
-	IncludePaper   bool   `json:"include_current_paper"`
-	ApprovedScript string `json:"approved_script"`
+	Document       string         `json:"document_id"`
+	Dataset        string         `json:"dataset_id"`
+	Route          string         `json:"technical_explainer"`
+	Minutes        int            `json:"duration_minutes"`
+	IncludePaper   bool           `json:"include_current_paper"`
+	ApprovedScript string         `json:"approved_script"`
+	Brief          map[string]any `json:"explainer_brief"`
+	Revision       map[string]any `json:"explainer_revision"`
+	ResumeRun      string         `json:"explainer_resume_run_id"`
 }
 
 // Only restore the generation options. Source excerpts and incidental selection
 // metadata belong to the previous reader view.
 func (saved readerExplainerContext) options() map[string]any {
-	if saved.Route != "harness" && saved.Route != "harness_draft" {
+	if saved.Route != "harness" && saved.Route != "harness_draft" && saved.Route != "harness_v2" {
 		return nil
 	}
 	scope := map[string]any{"technical_explainer": saved.Route, "include_current_paper": saved.IncludePaper}
@@ -958,6 +961,9 @@ func restoreReaderExplainerTurn(raw map[string]any, target chatPersistTarget, co
 	delete(current, "duration_minutes")
 	delete(current, "include_current_paper")
 	delete(current, "approved_script")
+	delete(current, "explainer_brief")
+	delete(current, "explainer_revision")
+	delete(current, "explainer_resume_run_id")
 	if conversation == nil || conversation.SourceType != "pdf_preview" {
 		return
 	}
@@ -978,6 +984,17 @@ func restoreReaderExplainerTurn(raw map[string]any, target chatPersistTarget, co
 	if scope == nil {
 		return
 	}
+	if saved.Route == "harness_v2" {
+		if saved.ResumeRun != "" {
+			scope["explainer_resume_run_id"] = saved.ResumeRun
+		}
+		if saved.Brief != nil {
+			scope["explainer_brief"] = saved.Brief
+		}
+		if saved.Revision != nil {
+			scope["explainer_revision"] = saved.Revision
+		}
+	}
 	if saved.ApprovedScript != "" {
 		scope["approved_script"] = saved.ApprovedScript
 	}
@@ -989,6 +1006,30 @@ func restoreReaderExplainerTurn(raw map[string]any, target chatPersistTarget, co
 		scope["document_id"], scope["dataset_id"] = saved.Document, saved.Dataset
 	}
 	raw["document_context"] = scope
+}
+
+// Apply the same audience default to live and replayed requests before model
+// dispatch and before saving the turn. Revision-only calls use the original run.
+func normalizeReaderExplainerBrief(raw map[string]any) {
+	scope, _ := raw["document_context"].(map[string]any)
+	if raw["surface"] != "knowledge_document_preview" || scope["technical_explainer"] != "harness_v2" {
+		return
+	}
+	brief, _ := scope["explainer_brief"].(map[string]any)
+	if brief == nil {
+		return
+	}
+	audience, _ := brief["audience"].(map[string]any)
+	if brief["audience"] == nil {
+		audience = map[string]any{}
+		brief["audience"] = audience
+	}
+	if audience == nil {
+		return
+	}
+	if text, ok := audience["knowledge_level"].(string); audience["knowledge_level"] == nil || (ok && strings.TrimSpace(text) == "") {
+		audience["knowledge_level"] = "该专业大学本科已毕业水平"
+	}
 }
 
 func historiesForUpstream(histories []orm.ChatHistory, target chatPersistTarget) []orm.ChatHistory {
