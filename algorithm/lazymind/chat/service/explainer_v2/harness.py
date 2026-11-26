@@ -359,7 +359,7 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
                 slide.estimated_seconds = page.estimated_seconds
             for page in outline.slides[len(slides):]:
                 await notify({'think': f'正在编写 {page.title}。\n', 'text': None, 'sources': []})
-                slide = await model('slide-' + page.id, _slide_task(brief, page, evidence, evidence_context),
+                slide = await model('slide-' + page.id, _slide_task(brief, page, evidence, evidence_context, outline.slides, slides),
                                     _timed_slide_schema(page.estimated_seconds))
                 if slide.id != page.id:
                     raise ValueError('生成页的标识与大纲不一致。')
@@ -381,7 +381,7 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
             index = next(i for i, s in enumerate(deck.slides) if s.id == revision['slide_id'])
             original = deck.slides[index]
             revised = await model('revision-' + original.id,
-                                  _slide_task(brief, original, evidence, evidence_context)
+                                  _slide_task(brief, original, evidence, evidence_context, deck.slides, deck.slides)
                                   + '\nRevise this page only: ' + str(revision['instruction']),
                                   _timed_slide_schema(original.estimated_seconds))
             if revised.id != original.id:
@@ -439,7 +439,10 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
                 review = await model('review-' + slide.id,
                                      'Review this page as a presentation for the stated audience. '
                                      'Check missing premises, inference links, examples, claim boundaries, '
-                                     'duration and consistency with neighboring pages. Return at most three located issues, '
+                                     'duration and consistency with neighboring pages. Compare adjacent speaker_notes: '
+                                     'flag repeated worked examples, a page doing the next page task, and incorrect previous/next-page transitions. '
+                                     'Check that every input needed to reconstruct a state appears as an incoming dependency in a process visual. '
+                                     'Return at most three located issues, '
                                      'each field under 100 characters. Do not quote the whole slide. Return an empty issues list if valid. '
                                      'Use the supplied narration_estimate for length checks; do not invent character counts. '
                                      'It is an approximate speaking-time estimate, not an observed rehearsal. '
@@ -458,6 +461,7 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
                                                                        'basis': '250 Chinese characters or 150 English words per minute'},
                                                 'revision_instruction': revision.get('instruction', ''),
                                                 'revision_target_id': revision.get('slide_id', ''),
+                                                'narrative_context': _narrative_context(deck.slides, slide.id, deck.slides),
                                                 'neighbors': [{'id': s.id, 'message': s.message,
                                                                'introduces': s.introduces} for s in deck.slides if s.id != slide.id],
                                                 'evidence': [dump(e) for e in evidence],
@@ -555,7 +559,7 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
                 repairs = [i for i in remaining if i.get('slide_id') == slide.id]
                 await notify({'think': f'正在修订：{slide.title}。\n', 'text': None, 'sources': []})
                 replacement = await model('repair-' + slide.id,
-                                          _slide_task(brief, slide, evidence, evidence_context)
+                                          _slide_task(brief, slide, evidence, evidence_context, deck.slides, deck.slides)
                                           + '\nCorrect the listed issues by revising only this slide. Preserve its id and explanation goal.\n'
                                           + compact({'issues': repairs, 'revision_instruction': revision.get('instruction', '')}),
                                           _timed_slide_schema(slide.estimated_seconds))
@@ -577,15 +581,43 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
         raise ValueError(f'{exc} 运行编号 {run_id}') from exc
 
 
-def _slide_task(brief, page, evidence, sources):
+def _narrative_context(plan, page_id, written):
+    """Supply relevant talk structure without importing chat history or other tasks."""
+    pages = [dump(page) for page in plan]
+    index = next(i for i, page in enumerate(pages) if page['id'] == page_id)
+    actual = {page.id: dump(page) for page in written}
+    keys = ('id', 'title', 'message', 'requires', 'introduces', 'claim_ids', 'estimated_seconds')
+    summary = [{key: page.get(key) for key in keys} for page in pages]
+
+    def adjacent(offset):
+        target = index + offset
+        if not 0 <= target < len(pages):
+            return None
+        item = dict(summary[target])
+        authored = actual.get(item['id'])
+        if authored:
+            notes = authored['speaker_notes']
+            item.update(speaker_notes=notes[:2400], notes_truncated=len(notes) > 2400,
+                        steps=[step['text'] for step in authored.get('steps', [])])
+        return item
+
+    return {'position': index + 1, 'total_pages': len(pages), 'plan': summary,
+            'previous': adjacent(-1), 'next': adjacent(1)}
+
+
+def _slide_task(brief, page, evidence, sources, plan, written):
     return (
         'Author exactly one slide. Preserve its id and timing. Put a readable core message on screen. '
         'Notes contain the actual spoken explanation, sized to estimated_seconds, approximately 250 Chinese '
         'characters or 150 English words per minute. Keep visuals concise; put details in speaker_notes. '
+        'Use narrative_context to keep this page distinct: reserve the next page worked example and explanation task for that page. '
+        'A brief bridge is fine; do not repeat adjacent narration to fill time. Previous/next-page references must match the sequence. '
+        'Do not put internal evidence_type labels such as teaching_example on screen or in narration; use natural audience-facing language. '
         'Keep internal source/claim IDs and locators out of visible text; references belong in the appendix. '
         'Use only the visual contract below; identifiers in steps.highlight_ids refer to visual ids.\n'
         + Path(__file__).with_name('visual-contract.md').read_text()
         + '\n' + compact({'brief': brief.model_dump(mode='json', exclude={'sources'}), 'page': dump(page),
+                           'narrative_context': _narrative_context(plan, page.id, written),
                            'narration_budget': {'seconds': page.estimated_seconds,
                                                 'chinese_characters': round(page.estimated_seconds * 250 / 60),
                                                 'english_words': round(page.estimated_seconds * 150 / 60)},

@@ -76,6 +76,31 @@ def generate(store, script, context, *, status='passed', calls=None):
 BRIEF = {'explainer_brief': {'topic': 'A topic', 'duration_minutes': 1}}
 
 
+def test_author_review_and_repairs_receive_page_sequence_and_adjacent_narration(tmp_path):
+    class NarrativeCheck(Script):
+        async def __call__(self, stage, task, schema):
+            if stage in ('slide-s2', 'review-s2', 'repair-s1', 'revision-s1'):
+                payload, _ = json.JSONDecoder().raw_decode(task[task.index('{"brief":'):])
+                context = payload['narrative_context']
+                assert [p['id'] for p in context['plan']] == ['s1', 's2', 's3']
+                if stage in ('slide-s2', 'review-s2'):
+                    assert context['position'] == 2
+                    assert context['previous']['id'] == 's1'
+                    assert context['previous']['speaker_notes'].startswith('speech')
+                    assert context['next']['id'] == 's3'
+                else:
+                    assert context['previous'] is None
+                    assert context['next']['speaker_notes'].startswith('speech')
+            result = await super().__call__(stage, task, schema)
+            if stage == 'slide-s1':
+                result.visual = {'items': []}
+            return result
+    store, script = RunStore(tmp_path), NarrativeCheck()
+    generate(store, script, BRIEF)
+    assert 'repair-s1' in script.calls
+    generate(store, NarrativeCheck(), {'explainer_revision': {'run_id': script.run_id, 'slide_id': 's1', 'instruction': 'Clarify'}})
+
+
 def test_author_repair_and_revision_reject_oversized_notes_at_submission(tmp_path):
     class BudgetCheck(Script):
         async def __call__(self, stage, task, schema):
