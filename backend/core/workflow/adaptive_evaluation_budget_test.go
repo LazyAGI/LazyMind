@@ -261,4 +261,10 @@ func TestAdaptiveSkipToEndReceivesFinalAssessmentForNewRevision(t *testing.T) {
 	if adaptiveResult(t, db, s).Result != "completed" {
 		t.Fatal("new revision's final pass was not settled")
 	}
+	if _, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "task-a", "a", "succeeded", "done", func(context.Context, adaptiveEvaluation) (adaptiveProposal, error) {
+		t.Fatal("replayed callback repeated final acceptance")
+		return adaptiveProposal{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }

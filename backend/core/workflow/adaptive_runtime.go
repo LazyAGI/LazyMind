@@ -17,7 +17,6 @@ import (
 	"lazymind/core/common/orm"
 	"lazymind/core/modelconfig"
 	"lazymind/core/workflow/controlstore"
-	workflowstore "lazymind/core/workflow/store"
 )
 
 type adaptiveEvaluation struct {
@@ -279,19 +278,6 @@ func commitAdaptiveOptimization(ctx context.Context, db *gorm.DB, expected orm.W
 		}
 		if err := validateAdaptiveRuntime(ctx, tx, s, proposal); err != nil {
 			return err
-		}
-		for _, stepID := range affected {
-			count, err := workflowstore.New(tx).AutomaticAttemptCount(ctx, s.ID, stepID)
-			if err != nil {
-				return err
-			}
-			limit, err := workflowstore.AutomaticWorkflowStepAttemptLimit(ctx, tx, s.ID, stepID)
-			if err != nil {
-				return err
-			}
-			if count >= int64(limit) && !(parent.Question != "" && parent.Answer != "") && !(len(proposal.Operations) == 1 && proposal.Operations[0].Kind == "request_help") {
-				return fmt.Errorf("步骤 %s 已达到自动执行次数上限，请手动重试", stepID)
-			}
 		}
 		if !(parent.Question != "" && parent.Answer != "") {
 			if err := reserveAdaptiveAdjustment(tx, s, proposal); err != nil {

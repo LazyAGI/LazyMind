@@ -900,6 +900,7 @@ func OnSubAgentDone(
 	}
 
 	adaptiveChanged := false
+	assessmentTaskID := taskID
 	if pctx.HostedTaskID == "" && (status == subagent.StatusSucceeded || stepFailed) {
 		var adaptiveErr error
 		adaptiveChanged, adaptiveErr = optimizeAdaptiveBoundary(ctx, db, pctx.SessionID, taskID, pctx.StepID, feedbackStatus, summary, evaluateAdaptive)
@@ -923,6 +924,9 @@ func OnSubAgentDone(
 				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
 				return
 			}
+			// A skip-to-end can trigger final acceptance and another amendment in
+			// this same callback. Forward the last assessment, not the pre-skip one.
+			assessmentTaskID = current.AdaptiveAttemptID
 			pending, err := displaystate.PendingInput(db, *current)
 			if err != nil {
 				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
@@ -1039,7 +1043,7 @@ func OnSubAgentDone(
 	}
 	if stepFailed {
 		if mode == "auto" {
-			go advanceAutoMode(context.Background(), db, stateStore, status, summary, onSSE, pctx)
+			go advanceAutoMode(context.Background(), db, stateStore, assessmentTaskID, status, summary, onSSE, pctx)
 		}
 		return
 	}
@@ -1099,7 +1103,7 @@ func OnSubAgentDone(
 		if !admitted {
 			return
 		}
-		go advanceAutoMode(context.Background(), db, stateStore, status, summary, onSSE, pctx)
+		go advanceAutoMode(context.Background(), db, stateStore, assessmentTaskID, status, summary, onSSE, pctx)
 	} else {
 		if status == subagent.StatusInterrupted {
 			_ = UpdateSessionStatus(ctx, db, pctx.SessionID, SessionStatusWaiting)
@@ -1116,14 +1120,15 @@ func OnSubAgentDone(
 	go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
 }
 
-// advanceAutoMode calls DriverAgent and forwards its natural-language assessment to ChatAgent.
+// advanceAutoMode reuses the adaptive boundary assessment when enabled; otherwise
+// it calls DriverAgent. ChatAgent receives one assessment per boundary.
 // ChatAgent then decides autonomously whether to advance, retry, or rewind.
 // Go's graph projector determines session completion.
 func advanceAutoMode(
 	ctx context.Context,
 	db *gorm.DB,
 	stateStore state.Store,
-	terminalStatus string,
+	taskID, terminalStatus string,
 	summary string,
 	onSSE func(string, map[string]any),
 	pctx *WorkflowChatContext,
@@ -1138,34 +1143,42 @@ func advanceAutoMode(
 	if sessionErr != nil || sessionBefore == nil {
 		return
 	}
-	step, _ := GetLatestStep(ctx, db, pctx.SessionID, pctx.StepID)
-	attempt := 0
-	if step != nil {
-		attempt = step.Attempt
-	}
-
-	llmConfig, configErr := modelconfig.LoadConversationLLMConfig(ctx, db, pctx.UserID, pctx.ConvID)
-	if configErr != nil {
-		fmt.Printf("[Workflow] load DriverAgent LLM config failed user=%s err=%v\n", pctx.UserID, configErr)
-		_ = UpdateSessionStatus(ctx, db, pctx.SessionID, SessionStatusWaiting)
-		onSSE("step_waiting", map[string]any{
-			"session_id": pctx.SessionID, "step_id": pctx.StepID,
-			"reason": "model_config_unavailable",
-		})
+	driverMsg, reused, err := adaptiveContinuationMessage(ctx, db, *sessionBefore, taskID)
+	if err != nil {
+		onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
 		return
 	}
-	acceptance, driverPrompt := loadWorkflowDriverPolicy(ctx, db, pctx.SessionID, pctx.StepID)
-	artifactsSummary, artifactsErr := buildWorkflowArtifactsSummary(ctx, db, pctx.SessionID, pctx.StepID)
-	if artifactsErr != nil {
-		// An unreadable assessment context must never manufacture a content failure.
-		artifactsSummary = "Current artifacts could not be read. Do not infer missing evidence or rewind upstream from this unavailable context."
-		fmt.Printf("[Workflow] Driver artifact context unavailable session=%s err=%v\n", pctx.SessionID, artifactsErr)
+	fallback := false
+	if !reused {
+		step, _ := GetLatestStep(ctx, db, pctx.SessionID, pctx.StepID)
+		attempt := 0
+		if step != nil {
+			attempt = step.Attempt
+		}
+
+		llmConfig, configErr := modelconfig.LoadConversationLLMConfig(ctx, db, pctx.UserID, pctx.ConvID)
+		if configErr != nil {
+			fmt.Printf("[Workflow] load DriverAgent LLM config failed user=%s err=%v\n", pctx.UserID, configErr)
+			_ = UpdateSessionStatus(ctx, db, pctx.SessionID, SessionStatusWaiting)
+			onSSE("step_waiting", map[string]any{
+				"session_id": pctx.SessionID, "step_id": pctx.StepID,
+				"reason": "model_config_unavailable",
+			})
+			return
+		}
+		acceptance, driverPrompt := loadWorkflowDriverPolicy(ctx, db, pctx.SessionID, pctx.StepID)
+		artifactsSummary, artifactsErr := buildWorkflowArtifactsSummary(ctx, db, pctx.SessionID, pctx.StepID)
+		if artifactsErr != nil {
+			// An unreadable assessment context must never manufacture a content failure.
+			artifactsSummary = "Current artifacts could not be read. Do not infer missing evidence or rewind upstream from this unavailable context."
+			fmt.Printf("[Workflow] Driver artifact context unavailable session=%s err=%v\n", pctx.SessionID, artifactsErr)
+		}
+		driverInput := fmt.Sprintf("Terminal status: %s\nAttempt: %d\n%s", terminalStatus, attempt, summary)
+		driverMsg, fallback = callWorkflowDriverAgent(
+			pctx.WorkflowID, pctx.StepID, driverInput, acceptance, driverPrompt, pctx.SessionID,
+			pctx.HistoryFilesPerTurn, llmConfig, artifactsSummary,
+		)
 	}
-	driverInput := fmt.Sprintf("Terminal status: %s\nAttempt: %d\n%s", terminalStatus, attempt, summary)
-	driverMsg, fallback := callWorkflowDriverAgent(
-		pctx.WorkflowID, pctx.StepID, driverInput, acceptance, driverPrompt, pctx.SessionID,
-		pctx.HistoryFilesPerTurn, llmConfig, artifactsSummary,
-	)
 	// Model assessment can outlive a retry, downstream advance, or user stop.
 	// Never inject its stale recovery instructions into the newer session state.
 	sessionAfter, stateErr := GetSession(ctx, db, pctx.SessionID)

@@ -591,7 +591,7 @@ func GetAdaptiveBest(w http.ResponseWriter, r *http.Request) {
 func finishAdaptiveRun(ctx context.Context, db *gorm.DB, sessionID, reason string, terminal bool) (bool, error) {
 	return settleAdaptiveRun(ctx, db, sessionID, reason, terminal, false)
 }
-func finishAdaptiveRejectedExecution(ctx context.Context, db *gorm.DB, sessionID, reason string) (bool, error) {
+func finishAdaptiveRunIfBlocked(ctx context.Context, db *gorm.DB, sessionID, reason string) (bool, error) {
 	return settleAdaptiveRun(ctx, db, sessionID, reason, true, true)
 }
 func settleAdaptiveRun(ctx context.Context, db *gorm.DB, sessionID, reason string, terminal, preserveContinuation bool) (bool, error) {
@@ -725,8 +725,11 @@ func adaptiveBoundaryShouldStop(ctx context.Context, db *gorm.DB, sessionID stri
 	if run.ExtraExecutions >= run.ExecutionLimit && failed && reason == "" {
 		reason = "execution_budget"
 	}
-	if completed || (failed && reason != "") {
+	if completed {
 		return finishAdaptiveRun(ctx, db, s.ID, reason, true)
+	}
+	if failed && reason != "" {
+		return finishAdaptiveRunIfBlocked(ctx, db, s.ID, reason)
 	}
 	return false, nil
 }
