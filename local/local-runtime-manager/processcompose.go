@@ -28,11 +28,12 @@ func NewProcessComposeManager(r CommandRunner, execPath string) *ProcessComposeM
 }
 
 type processComposeConfig struct {
-	Version         string                           `yaml:"version"`
-	IsStrict        bool                             `yaml:"is_strict"`
-	OrderedShutdown bool                             `yaml:"ordered_shutdown"`
-	Shell           *processComposeShell             `yaml:"shell,omitempty"`
-	Processes       map[string]processComposeProcess `yaml:"processes"`
+	Version             string                           `yaml:"version"`
+	IsStrict            bool                             `yaml:"is_strict"`
+	OrderedShutdown     bool                             `yaml:"ordered_shutdown"`
+	DisableEnvExpansion bool                             `yaml:"disable_env_expansion"`
+	Shell               *processComposeShell             `yaml:"shell,omitempty"`
+	Processes           map[string]processComposeProcess `yaml:"processes"`
 }
 
 type processComposeShell struct {
@@ -88,6 +89,9 @@ func (m *ProcessComposeManager) WriteGeneratedConfig(w io.Writer, repoRoot strin
 		Version:         "0.5",
 		IsStrict:        true,
 		OrderedShutdown: true,
+		// The runtime has already resolved these values. Expansion collapses
+		// the Windows path escapes in the bootstrap storage JSON.
+		DisableEnvExpansion: true,
 		Processes: map[string]processComposeProcess{
 			sqliteServerProcessName: {
 				WorkingDir: repoRoot,

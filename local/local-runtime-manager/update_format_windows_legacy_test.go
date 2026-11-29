@@ -1,0 +1,115 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"os"
+	"testing"
+
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
+)
+
+func TestUpdateFormatV2LegacyWindowsCoreLineEndings(t *testing.T) {
+	const (
+		published = "format-v2-e5f1ba46c439f67bda43648758f5e860cb9df417a634f789da7f7176c71fa5fc"
+		lf        = "3f24e3ad1e3258323a09adb7e9b203cfa3dbbc7b09f15828b7f88d2e628a3d90"
+		legacy    = "eef3021fd7ff247d8831eba7c8b8141114db089771908a252911873f4f90e92d"
+	)
+	for _, test := range []struct {
+		name   string
+		change func(*testing.T, *sql.DB)
+	}{
+		{name: "known Windows migration layout"},
+		{name: "CRLF inside a quoted default", change: func(t *testing.T, db *sql.DB) {
+			writeLegacyCoreFixtureSchema(t, db,
+				"UPDATE sqlite_schema SET sql=replace(sql, ?, ?) WHERE type='table' AND name='conversation_followups' AND instr(sql, ?) > 0",
+				"DEFAULT 'pending'", "DEFAULT 'pen\r\nding'", "DEFAULT 'pending'")
+		}},
+		{name: "real DDL change", change: func(t *testing.T, db *sql.DB) {
+			if _, err := db.Exec("ALTER TABLE reading_usage ADD COLUMN other TEXT"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "migration history change", change: func(t *testing.T, db *sql.DB) {
+			if _, err := db.Exec("UPDATE schema_migration_history SET name='changed' WHERE version=(SELECT MIN(version) FROM schema_migration_history)"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := actualUpdateFormatFixture(t, 2)
+			filename := f.paths.CoreDBPath
+			readShape := func() updateDatabaseShape {
+				t.Helper()
+				shape, dirty, err := inspectUpdateSQLite(t.Context(), filename, true)
+				if err != nil || dirty || len(shape.Schema) != 640 {
+					t.Fatalf("read 640 genuine Core schema objects: count=%d dirty=%t err=%v", len(shape.Schema), dirty, err)
+				}
+				return shape
+			}
+			if got := shapeDigest(readShape(), true); got != lf {
+				t.Fatalf("fresh Core digest = %s, want %s", got, lf)
+			}
+			if got := f.measure(t).DataProfile; got != published {
+				t.Fatalf("fresh Core profile = %s, want %s", got, published)
+			}
+
+			// The migrated Windows layout has CRLF SQL in 169 objects.
+			// The Go-created schema and reading_usage still use LF.
+			db := f.databases["core"]
+			updated := writeLegacyCoreFixtureSchema(t, db, `
+				UPDATE sqlite_schema SET sql=replace(sql,char(10),char(13)||char(10))
+				WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*' AND instr(sql,char(10)) > 0
+				  AND name NOT IN ('episode_memories_fts','episode_memories_fts_ad','episode_memories_fts_ai',
+					'episode_memories_fts_au','schema_migration_history','schema_migration_lock','reading_usage')
+			`)
+			if updated != 169 {
+				t.Fatalf("recreate 169 Windows CRLF schema objects, updated %d", updated)
+			}
+			if got := shapeDigest(readShape(), true); got != legacy {
+				t.Fatalf("legacy Windows Core raw digest = %s, want %s", got, legacy)
+			}
+			if test.change != nil {
+				test.change(t, db)
+			}
+			before, err := os.ReadFile(filename)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := measureDesktopUpdateState(context.Background(), f.cfg, f.paths)
+			after, readErr := os.ReadFile(filename)
+			if readErr != nil || !bytes.Equal(before, after) {
+				t.Fatalf("update preflight changed the Core database: %v", readErr)
+			}
+			if test.change != nil {
+				if desktopupdate.ErrorCode(err) != "data_unknown" || got.DataProfile != "" {
+					t.Fatalf("modified Windows schema or history accepted: profile=%q err=%v", got.DataProfile, err)
+				}
+				return
+			}
+			if err != nil || got.Dirty || got.DataProfile != published {
+				t.Fatalf("recognized Windows Core profile = %q, dirty=%t, err=%v, want %q", got.DataProfile, got.Dirty, err, published)
+			}
+		})
+	}
+}
+
+func writeLegacyCoreFixtureSchema(t *testing.T, db *sql.DB, query string, args ...any) int64 {
+	t.Helper()
+	if _, err := db.Exec("PRAGMA writable_schema=ON"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := db.Exec(query, args...)
+	if _, offErr := db.Exec("PRAGMA writable_schema=OFF"); offErr != nil {
+		t.Fatal(offErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil || count == 0 {
+		t.Fatalf("change only the fixture schema: rows=%d err=%v", count, err)
+	}
+	return count
+}
