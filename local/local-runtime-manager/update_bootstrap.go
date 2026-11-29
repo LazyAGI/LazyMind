@@ -69,6 +69,7 @@ func readInstalledUpdateConfiguration(ctx context.Context, paths RuntimePaths, a
 	bounded, cancel := context.WithTimeout(ctx, nativeIdentityTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(bounded, filepath.Join(paths.ResourcesRoot, "bin", executableName("lazymind-update-helper")), action)
+	configureRunnerProcess(cmd)
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	err = desktopupdate.StartInstalledIdentityHelper(bounded, root, paths.ResourcesRoot, func() error {
