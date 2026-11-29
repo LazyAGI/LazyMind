@@ -38,3 +38,21 @@ it('does not inject a late lookup after disable', async () => {
   expect(evaluate).toHaveBeenCalledTimes(2) // discovery + final cleanup, no mount
   expect(evaluate.mock.calls[1][0]).toContain('dispose()')
 })
+
+it('reports the home page as waiting for a session and cleans up on shutdown', async () => {
+  const lifetime = new AbortController()
+  const evaluate = vi.fn(async (expression: string) => {
+    if (expression.includes('function readPresentationSession')) return { session_id: null, epoch: 'home' }
+    if (expression.includes('?.wait(')) await new Promise(resolve => lifetime.signal.addEventListener('abort', resolve, { once: true }))
+    return { status: 'unbound' }
+  })
+  const lookup = vi.fn()
+  const states: string[] = []
+  await presentationLoop({ evaluate } as unknown as Cdp, lookup, 'http://127.0.0.1:19091', lifetime.signal, value => {
+    states.push(value.status)
+    if (value.status === 'waiting-session') lifetime.abort()
+  })
+  expect(lookup).not.toHaveBeenCalled()
+  expect(states).toEqual(['waiting-session', 'disabled'])
+  expect(evaluate.mock.calls.at(-1)?.[0]).toContain('__lazymindWorkflowPresentationSession?.dispose()')
+})

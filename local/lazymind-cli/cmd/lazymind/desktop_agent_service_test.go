@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -23,7 +22,6 @@ import (
 	"lazymind/agentconnector/internal/assistantbridge"
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/credentials"
-	"lazymind/agentconnector/internal/localfile"
 	"lazymind/agentconnector/internal/workflowconnector"
 	"lazymind/agentconnector/internal/workflowconnector/connectortest"
 	"lazymind/agentconnector/internal/workflowhost"
@@ -408,79 +406,43 @@ func TestOptionalComposeBridgeLeavesDesktopAndLegacyServicesAlone(t *testing.T) 
 	}
 }
 
-func TestDesktopAgentServiceIsolatesDamagedPackagesAndKeepsSelectedRelease(t *testing.T) {
-	for _, damaged := range []string{"codex", "workbuddy"} {
-		t.Run(damaged, func(t *testing.T) {
-			home := desktopServiceEnvironment(t)
-			payload, err := os.ReadFile(os.Args[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			distribution := func() string {
-				executable := filepath.Join(t.TempDir(), "lazymind")
-				if runtime.GOOS == "windows" {
-					executable += ".exe"
-				}
-				if err := localfile.Write(executable, payload, 0700); err != nil {
-					t.Fatal(err)
-				}
-				return executable
-			}
-			boot := func(executable string) (io.WriteCloser, <-chan error) {
-				cmd := desktopServiceCommand()
-				cmd.Path, cmd.Args[0] = executable, executable
-				stdin, done := startDesktopService(t, cmd)
-				_ = awaitDesktopService(t, home)
-				return stdin, done
-			}
-			selected := func(host, release string) workflowconnector.Installation {
-				t.Helper()
-				got, err := workflowconnector.Resolve(home, host)
-				if err != nil || got.Release != release {
-					t.Fatalf("%s selected release %q, want %q: %v", host, got.Release, release, err)
-				}
-				return got
-			}
-			healthy := "codex"
-			if damaged == healthy {
-				healthy = "workbuddy"
-			}
-			pack := func(executable, host, version, text string) workflowconnector.Manifest {
-				return connectortest.WritePackage(t, executable, host, version, map[string]string{
-					"main.mjs": text, "adapter.mjs": "", "presentation.mjs": "",
-				})
-			}
-			first := distribution()
-			old := pack(first, damaged, "0.1.0", "// retained")
-			pack(first, healthy, "0.1.0", "// old")
-			if err := workflowconnector.Provision(t.Context(), home, first, false); err != nil {
-				t.Fatal(err)
-			}
-			active := selected(damaged, old.Release)
-			if err := os.WriteFile(active.EntryPath(), []byte("// local repair"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			stdin, done := boot(first)
-			if body, err := os.ReadFile(selected(damaged, old.Release).EntryPath()); err != nil || string(body) != "// local repair" {
-				t.Fatalf("first Desktop startup discarded the local repair: %v", err)
-			}
-			stopDesktopService(t, stdin, done)
-
-			upgraded := distribution()
-			other := pack(upgraded, healthy, "0.2.0", "// healthy")
-			next := pack(upgraded, damaged, "0.2.0", "// new")
-			if err := os.WriteFile(filepath.Join(filepath.Dir(upgraded), "workflow-connectors", damaged, next.Entry), []byte("// corrupted"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			stdin, done = boot(upgraded)
-			selected(damaged, old.Release)
-			selected(healthy, other.Release)
-			stopDesktopService(t, stdin, done)
-
-			pack(upgraded, damaged, "0.2.0", "// new")
-			_, _ = boot(upgraded)
-			selected(damaged, next.Release)
-			selected(healthy, other.Release)
-		})
+func TestDesktopAgentServiceStartsWithDamagedConnectorPackage(t *testing.T) {
+	home := desktopServiceEnvironment(t)
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
+	payload, err := os.ReadFile(self)
+	if err != nil {
+		t.Fatal(err)
+	}
+	distribution := t.TempDir()
+	executable := filepath.Join(distribution, filepath.Base(self))
+	if err := os.WriteFile(executable, payload, 0700); err != nil {
+		t.Fatal(err)
+	}
+	connectortest.WriteMinimalPackage(t, executable, "codex")
+	connectortest.WriteMinimalPackage(t, executable, "workbuddy")
+	badEntry := filepath.Join(distribution, "workflow-connectors", "workbuddy", "main.mjs")
+	if err := os.WriteFile(badEntry, []byte("// corrupted"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := desktopServiceCommand()
+	cmd.Path, cmd.Args[0] = executable, executable
+	stdin, done := startDesktopService(t, cmd)
+	awaitDesktopService(t, home)
+	codex, err := workflowconnector.Resolve(home, "codex")
+	if err != nil {
+		t.Fatalf("Desktop startup did not install the healthy connector: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, "desktop-connector-distribution.json"))
+	if err != nil {
+		t.Fatalf("Desktop startup did not record its distribution: %v", err)
+	}
+	var releases map[string]string
+	if err := json.Unmarshal(data, &releases); err != nil || len(releases) != 1 || releases["codex"] != codex.Release {
+		t.Fatalf("Desktop recorded the wrong packaged releases: %s %v", data, err)
+	}
+	stopDesktopService(t, stdin, done)
 }

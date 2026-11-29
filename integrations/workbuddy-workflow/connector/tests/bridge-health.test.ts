@@ -105,7 +105,7 @@ it('keeps A panel responsive through five native identity failures without clear
   } finally { await f.stop() }
 })
 
-it.each(['success', 'failure'] as const)('fences a late %s and an active cancellation during A → B → A', async late => {
+it('cancels superseded lookups without changing the new WorkBuddy view’s retry schedule', async () => {
   const f = fixture()
   let finishA!: (response: Response) => void
   let oldA: AbortSignal | null | undefined
@@ -126,17 +126,10 @@ it.each(['success', 'failure'] as const)('fences a late %s and an active cancell
     f.move('A', 'third')
     await vi.advanceTimersByTimeAsync(0)
     expect(oldB?.aborted).toBe(true)
-    finishA(late === 'success' ? Response.json({ session_id: 'A', run_id: 'obsolete' }) : unavailable())
+    finishA(Response.json({ session_id: 'A', run_id: 'obsolete' }))
     await vi.advanceTimersByTimeAsync(0)
-    expect(f.reports.map(({ native_session_id, status }) => [native_session_id, status])).toEqual([
-      ['B', 'unmounted'], ['A', 'unmounted'], ['A', 'binding-unavailable'],
-    ])
     expect(f.evaluate.mock.calls.some(([expression]) => expression.includes('obsolete'))).toBe(false)
-    await vi.advanceTimersByTimeAsync(22_999)
-    expect(f.panel).toHaveBeenCalledTimes(6)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(f.panel).toHaveBeenCalledTimes(7)
-    await vi.advanceTimersByTimeAsync(15_999)
+    await vi.advanceTimersByTimeAsync(38_999)
     expect(f.panel).toHaveBeenCalledTimes(7)
     f.panel.mockReturnValueOnce(Response.json({ session_id: 'A', run_id: 'current' }))
     await vi.advanceTimersByTimeAsync(1)

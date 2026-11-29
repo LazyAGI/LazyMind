@@ -54,15 +54,6 @@ func runDSHNativeInstallFixture(args []string) error {
 }
 
 func TestDSHStandaloneCLIReconnectsWithSelectedRelease(t *testing.T) {
-	testDSHStandaloneCLIReconnect(t, false)
-}
-
-func TestDSHStandaloneCLIRecoversRetainedReleaseWithoutReinstalling(t *testing.T) {
-	testDSHStandaloneCLIReconnect(t, true)
-}
-
-func testDSHStandaloneCLIReconnect(t *testing.T, recoverLegacy bool) {
-	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		if os.Getenv("CI") == "true" {
@@ -272,24 +263,23 @@ console.log(JSON.stringify({ build: connectorBuild, client_build: browser.connec
 	}
 
 	v2 := connectortest.WriteDSHPackage(t, self, "0.2.0+0000000000000002")
-	stage := "ordinary reconnect with v2 supplied"
-	if recoverLegacy {
-		// Older CLIs retained the native archive without recording a home selection.
-		if err := os.Remove(workflowconnector.RecordPath(home, workflowconnector.DSHHost)); err != nil {
-			t.Fatal(err)
+	reconnectV1 := func(stage string) {
+		t.Helper()
+		status := call("connect")
+		requireInstalls(stage, v1)
+		checkSelection(stage, v1)
+		if status.Connection.RuntimeState != "connected" || !status.Connection.ControlReady || status.Connection.PresentationStatus != "available" {
+			t.Fatalf("%s lost v1 readiness: %+v", stage, status.Connection)
 		}
-		stage = "legacy reconnect with v2 supplied"
+		requirePairing(stage)
 	}
-	status := call("connect")
-	requireInstalls(stage, v1)
-	checkSelection(stage, v1)
-	if status.Connection.RuntimeState != "connected" || !status.Connection.ControlReady {
-		t.Fatalf("%s lost v1 readiness: %+v", stage, status.Connection)
+	reconnectV1("ordinary reconnect with v2 supplied")
+
+	// Older CLIs retained the native archive without recording a home selection.
+	if err := os.Remove(workflowconnector.RecordPath(home, workflowconnector.DSHHost)); err != nil {
+		t.Fatal(err)
 	}
-	requirePairing(stage)
-	if recoverLegacy {
-		return
-	}
+	reconnectV1("legacy reconnect with v2 supplied")
 
 	if err := workflowconnector.Provision(t.Context(), home, self, true); err != nil {
 		t.Fatalf("explicit deployment did not accept v2: %v", err)
@@ -303,7 +293,7 @@ console.log(JSON.stringify({ build: connectorBuild, client_build: browser.connec
 	requireInstalls("reconnect after explicit deployment", v1, v2)
 	requirePairing("reconnect after explicit deployment")
 
-	if status := call("connect"); status.Connection.RuntimeState != "connected" || !status.Connection.ControlReady {
+	if status := call("connect"); status.Connection.RuntimeState != "connected" || !status.Connection.ControlReady || status.Connection.PresentationStatus != "available" {
 		t.Fatalf("same-release reconnect lost verified readiness: %+v", status.Connection)
 	}
 	requireInstalls("final reconnect", v1, v2)
