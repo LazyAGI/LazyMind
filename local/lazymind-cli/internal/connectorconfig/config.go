@@ -313,3 +313,25 @@ func BridgeAddress() (string, error) {
 	u, _ := url.Parse(value)
 	return u.Host, nil
 }
+
+// DeveloperBridgeAddress reads only the legacy/explicit Bridge registration.
+// The Desktop endpoint belongs to its Electron parent even when its receipt is offline.
+func DeveloperBridgeAddress() (string, error) {
+	const name = "LAZYMIND_ASSISTANT_BRIDGE_URL"
+	home, err := Home()
+	if err != nil {
+		return "", err
+	}
+	value := Value(name)
+	if value == "" {
+		value, err = developerBridgeURL(home, DefaultBridgeURL)
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := ValidateURL(name, value); err != nil {
+		return "", err
+	}
+	u, _ := url.Parse(value)
+	return u.Host, nil
+}

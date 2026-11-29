@@ -30,7 +30,7 @@ $clientArguments = @('--client-id', "$deployment`:$SourcePath`:$bridgePort")
 if ($deployment -eq 'local') {
     $env:LAZYMIND_RUNTIME_PROFILE = 'desktop'
 } else {
-    Remove-Item Env:LAZYMIND_RUNTIME_PROFILE -ErrorAction SilentlyContinue
+    $env:LAZYMIND_RUNTIME_PROFILE = 'compose-bridge'
     $clientArguments += @('--server-url', "http://localhost:$bridgePort")
 }
 
@@ -75,7 +75,7 @@ if (-not (Test-Path -LiteralPath $SourcePath -PathType Leaf)) {
 }
 
 # Never replace an in-use executable or stop another deployment's bridge.
-# The CLI negotiates reuse and stages the daemon independently of this launcher.
+# The CLI stages the developer daemon independently of this launcher.
 $digest = (Get-FileHash -LiteralPath $SourcePath -Algorithm SHA256).Hash.ToLowerInvariant()
 $sidecar = Join-Path (Split-Path -Parent $SourcePath) 'workflow-connectors'
 $hasSidecar = Test-Path -LiteralPath $sidecar -PathType Container

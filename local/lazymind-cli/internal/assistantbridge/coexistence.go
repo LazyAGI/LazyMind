@@ -30,7 +30,6 @@ import (
 	"lazymind/agentconnector/internal/workflowconnector"
 )
 
-// Older brokers still route some requests by their saved Desktop session.
 const bridgeProtocol = "v12"
 const bridgeProduct = "lazymind-assistant-bridge"
 const managementHeader = "X-LazyMind-Bridge-Control"
@@ -173,18 +172,31 @@ func stageBridgeExecutable(root string) (string, error) {
 	return path, nil
 }
 
+func developerScope() string {
+	switch os.Getenv("LAZYMIND_RUNTIME_PROFILE") {
+	case connectorconfig.ComposeBridgeProfile:
+		return "compose"
+	case "bridge":
+		if os.Getenv("LAZYMIND_BRIDGE_SCOPE") == "compose" {
+			return "compose"
+		}
+	}
+	return "local"
+}
+
 func bridgeEnvironment(home string, isolated bool) []string {
 	env := []string{}
 	for _, item := range os.Environ() {
 		key, _, _ := strings.Cut(item, "=")
 		if key == connectorconfig.EnvironmentKey || key == "LAZYMIND_HOME" || key == "LAZYMIND_RUNTIME_PROFILE" || key == "LAZYMIND_RUNTIME_ROOT" || key == "LAZYMIND_RUNTIME_OWNER_TOKEN" ||
-			key == "LAZYMIND_BRIDGE_ISOLATED" || strings.EqualFold(key, foregroundLauncherJobEnv) || strings.HasPrefix(key, "LAZYMIND_AGENT_") ||
+			key == "LAZYMIND_BRIDGE_ISOLATED" || key == "LAZYMIND_BRIDGE_SCOPE" || strings.EqualFold(key, foregroundLauncherJobEnv) || strings.HasPrefix(key, "LAZYMIND_AGENT_") ||
 			strings.HasPrefix(key, "LAZYMIND_WORKFLOW_") || strings.HasPrefix(key, "LAZYMIND_DESKTOP_OWNER_") {
 			continue
 		}
 		env = append(env, item)
 	}
-	return append(env, "LAZYMIND_HOME="+home, "LAZYMIND_RUNTIME_PROFILE=bridge", "LAZYMIND_BRIDGE_ISOLATED="+strconv.FormatBool(isolated))
+	return append(env, "LAZYMIND_HOME="+home, "LAZYMIND_RUNTIME_PROFILE=bridge",
+		"LAZYMIND_BRIDGE_ISOLATED="+strconv.FormatBool(isolated), "LAZYMIND_BRIDGE_SCOPE="+developerScope())
 }
 
 func bridgeMatchesScope(status map[string]any, home string, isolated bool) bool {
@@ -193,7 +205,7 @@ func bridgeMatchesScope(status map[string]any, home string, isolated bool) bool 
 }
 
 func compatibleBridge(status map[string]any, home string, isolated bool) bool {
-	return status["version"] == bridgeProtocol && bridgeMatchesScope(status, home, isolated)
+	return status["version"] == bridgeProtocol && status["scope"] == developerScope() && bridgeMatchesScope(status, home, isolated)
 }
 
 func releasableBridge(status map[string]any, home string) bool {
@@ -247,6 +259,11 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 	if err != nil {
 		return nil, err
 	}
+	if desktop, err := connectorconfig.DesktopBridgeRecorded(client.Home); err != nil {
+		return nil, err
+	} else if desktop {
+		return nil, errors.New("LazyMind Desktop owns this connector home; use a separate LAZYMIND_HOME for the developer Bridge")
+	}
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
@@ -260,11 +277,9 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 		return nil, err
 	}
 	candidates := []string{}
-	var recordedAddress string
 	if record, err := connectorconfig.ReadBridgeEndpoint(root); err == nil {
 		u, _ := url.Parse(record.Broker)
-		recordedAddress = u.Host
-		candidates = append(candidates, recordedAddress)
+		candidates = append(candidates, u.Host)
 	}
 	// A context endpoint is never used as the shared broker's listening address.
 	if record, err := connectorconfig.ReadBridgeEndpoint(client.Home); err == nil && record.URL == "http://"+address {
@@ -297,17 +312,10 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 			available = append(available, candidate)
 			continue
 		}
-		version := reportedBrokerProtocol(current, root)
-		if version == "" || (current["service"] != bridgeProduct && candidate != address && candidate != recordedAddress) {
-			continue
+		if compatibleBridge(current, root, false) {
+			selected, status = candidate, current
+			break
 		}
-		selected = candidate
-		if version == bridgeProtocol {
-			status = current
-		} else if err := replaceBridge(ctx, candidate, current, token, client, root); err != nil {
-			return nil, err
-		}
-		break
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -362,17 +370,13 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 }
 
 func manageBridge(ctx context.Context, address, token, action string, client ClientOptions, output any) error {
-	return manageBridgeHTTP(ctx, &bridgeHTTPClient, address, token, action, client, output)
-}
-
-func manageBridgeHTTP(ctx context.Context, httpClient *http.Client, address, token, action string, client ClientOptions, output any) error {
 	body, _ := json.Marshal(client)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/v1/clients/"+action, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	request.Header.Set(managementHeader, token)
-	response, err := httpClient.Do(request)
+	response, err := bridgeHTTPClient.Do(request)
 	if err != nil {
 		return err
 	}
@@ -721,6 +725,9 @@ func (b *sharedBridge) browserHome(identity string) (string, error) {
 	if home, err := registeredBrowserHome(b.clients, identity); home != "" || err != nil {
 		return home, err
 	}
+	if b.server.scope == "compose" {
+		return "", errors.New("this browser origin has no Compose Assistant Bridge registration")
+	}
 	return connectorconfig.EnvironmentHome(b.root, identity)
 }
 
@@ -814,6 +821,10 @@ func listenerAbsent(address string) bool {
 }
 
 func (s *Server) originMatchesEnvironment(origin string) bool {
+	if s.scope == "desktop" {
+		expected, err := connectorconfig.OriginIdentity(origin)
+		return err == nil && s.desktopOrigin == expected
+	}
 	identity, err := connectorconfig.EnvironmentIdentity(s.store.Directory())
 	if err != nil {
 		return false

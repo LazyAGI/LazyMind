@@ -657,20 +657,11 @@ tests/test_cli.py
 
 ## 16. 让外部 Agent 使用 LazyMind
 
-外部 Agent 统一通过宿主机 `lazymind mcp proxy` 使用 LazyMind。Desktop 和标准 Docker 启动命令都会自动托管这个 connector：
+外部 Agent 通过宿主机上的 `lazymind mcp proxy` 使用 LazyMind。LazyMind Desktop 启动本机 Agent 服务，负责 Workflow 控制、原生确认和外部 Chat 执行。在“设置 → 外部 Agent 集成”中，按对应产品的安装、登录和接入步骤操作。关闭窗口后服务继续在后台运行。Electron 退出后服务结束，重新打开 Desktop 即可恢复连接。
 
-- LazyMind Desktop 继续使用内置进程托管和 IPC。
-- `make up` / `make up-build` 会在 Docker 服务启动后自动构建并启动回环地址上的「助理桥接器」，`make down` 会释放该部署对桥接器的使用。
-- 用户打开“设置 → 外部 Agent 集成”，按每个产品显示的安装、登录和配置要求启用对应能力；不需要手工复制 MCP JSON 或单独启动 Agent Host。
-- Docker 用户没有安装 Go 时，`make up` 会用 Docker 中的 Go 工具链交叉编译当前宿主机的 connector，不新增宿主机开发依赖。
+Desktop 通过 Electron IPC 和标准输入同步会话，令牌保存在权限为 `0600` 的本机凭证文件中。外部 Agent 的配置只记录启动命令和连接配置引用。Host 遇到被拒绝的 access token 时会刷新令牌。本地 refresh token 失效时会尝试从当前本地 Runtime 重建会话，恢复失败时助理设置会显示具体的登录或连接状态。
 
-桥接器只监听 `127.0.0.1`，只接受本机 LazyMind 页面来源。Desktop 通过 Electron IPC 和 connector 标准输入同步当前会话，令牌不会进入命令行参数；标准 Docker 网页通过同源回环接口同步。两种入口都会把会话写入 `0600` 凭证文件，并在退出时清除。同步接口拒绝与页面 Origin 不一致的服务地址。Host 遇到被拒绝的 access token 时会刷新令牌，本地 refresh token 失效时会尝试从当前本地 Runtime 重建会话；仍无法恢复时，“助理”页会明确显示 LazyMind 登录失效或本机连接失败，不再无限显示“正在连接”。写入外部 Agent 配置的内容始终只有 connector 绝对路径、`mcp proxy` 参数以及可选的 `LAZYMIND_HOME`，不会把 access token 或 refresh token 写入任何 Agent 配置。
-
-`lazymind assistant start` 会复用协议相同的助理桥接器。本机桥接器报告的协议版本不同时，启动命令会通过其生命周期接口请求退出，等待原监听关闭，再启动当前版本随附的桥接器。
-
-直接执行裸 `docker compose up` 无法启动宿主机进程，因此标准用户入口是 `make up`。Windows 可从 Git Bash 或启用了 Windows 可执行文件互操作的 WSL 执行该入口；两种方式都会生成并启动原生 `lazymind.exe`，不会把 Linux Bridge 路径写入 Windows Agent。已经用裸 compose 启动服务时，可在同一环境补充运行 `make assistant-bridge-start`。
-
-Windows 浏览器必须连接 Windows 原生 Assistant Bridge。WSL 启动流程会识别宿主平台并通过 WSL 互操作运行 `lazymind.exe`；若互操作不可用则启动命令会直接失败并给出提示。网页与 Bridge 平台仍不一致时，所有助理配置和凭证同步接口都会拒绝请求，集成页会显示平台错配，而不会误报桥接器未运行。
+Docker 服务可通过 `make up` 或 `docker compose up` 启动。需要开发用本机集成时，在同一仓库和前端端口配置下显式运行 `make assistant-bridge-start`，完成后运行 `make assistant-bridge-stop`。开发桥接器使用独立的连接目录和回环地址，现有回环进程会继续运行。Windows 可从 Git Bash 或支持 Windows 可执行文件互操作的 WSL 运行该命令，两种方式都启动原生 `lazymind.exe`。
 
 助理页的接入开关依据外部 Agent 中实际保存的 LazyMind 配置显示。开启时写入或覆盖对应条目，关闭时清除该条目。切换桌面版与 local 版后，若提示已有其他环境的接入配置，可关闭再重新开启。操作后会重新检测，读取失败时显示状态未知，连接暂不可用时保留已写入的配置状态。
 

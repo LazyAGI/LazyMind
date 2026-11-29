@@ -6,7 +6,7 @@ on:
       component:
         description: Select platform, runtime, or installed Agent checks
         type: choice
-        options: [tests, runtime, agents, workbuddy-desktop, all]
+        options: [tests, runtime, agents, workbuddy-desktop, developer-bridge, all]
         default: tests
       platform:
         description: Operating system for runtime and Agent installation checks
@@ -125,3 +125,38 @@ jobs:
           cache-dependency-path: local/lazymind-cli/go.sum
       - name: Install official WorkBuddy and verify native desktop discovery
         run: python scripts/agent_e2e_hosted.py verify-workbuddy-desktop
+
+  developer-bridge:
+    if: ${{ inputs.component == 'developer-bridge' || inputs.component == 'all' }}
+    name: Assistant Bridge developer launcher (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Test WSL path and result handling
+        if: runner.os == 'Linux'
+        run: node --test desktop/scripts/assistant-bridge-wsl.test.mjs
+      - uses: actions/setup-go@v5
+        if: runner.os == 'Windows'
+        with:
+          go-version: '1.25.11'
+          cache-dependency-path: local/lazymind-cli/go.sum
+      - name: Build and test the native Windows developer Bridge
+        if: runner.os == 'Windows'
+        working-directory: local/lazymind-cli
+        shell: pwsh
+        run: |
+          $env:LAZYMIND_TEST_BRIDGE_EXE = Join-Path $env:RUNNER_TEMP 'lazymind.exe'
+          go build -o "$env:LAZYMIND_TEST_BRIDGE_EXE" ./cmd/lazymind
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location ../..
+          node --test --test-concurrency=1 desktop/scripts/assistant-bridge-win.test.mjs

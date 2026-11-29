@@ -236,7 +236,14 @@ jobs:
 
       - name: Run Desktop tests
         run: |
-          node --test desktop/scripts/*.test.mjs
+          specs=()
+          for spec in desktop/scripts/*.test.mjs; do
+            case "$spec" in
+              */agent-connection.test.mjs|*/assistant-bridge-*.test.mjs) ;;
+              *) specs+=("$spec") ;;
+            esac
+          done
+          node --test "${specs[@]}"
 
       - name: Build app ZIP
         id: build

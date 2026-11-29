@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +13,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/credentials"
@@ -272,7 +270,7 @@ func TestIsolatedDesktopAcceptsOnlyItsRegisteredOrigin(t *testing.T) {
 }
 
 func TestBridgeIdentityRequiresProductProtocolPlatformAndEnvironment(t *testing.T) {
-	good := map[string]any{"service": bridgeProduct, "version": bridgeProtocol, "platform": runtime.GOOS, "home": "/expected", "isolated": false}
+	good := map[string]any{"service": bridgeProduct, "version": bridgeProtocol, "platform": runtime.GOOS, "home": "/expected", "isolated": false, "scope": "local"}
 	if !compatibleBridge(good, "/expected", false) {
 		t.Fatal("compatible service rejected")
 	}
@@ -345,54 +343,5 @@ func TestReleaseDrainsPreviousScopedBridgeWithoutStoppingOtherClient(t *testing.
 	defer b.mu.Unlock()
 	if _, ok := b.clients["desktop"]; !ok || len(b.clients) != 1 || b.stopping {
 		t.Fatalf("releasing Compose must keep the Desktop client active: %+v", b.clients)
-	}
-}
-
-func TestUpgradeReleasesPreviousBrokerRegistrations(t *testing.T) {
-	for name, clients := range map[string][]string{"empty": nil, "previous-clients": {"manual:previous", "desktop:previous"}} {
-		t.Run(name, func(t *testing.T) {
-			s, b := sharedTestServer(t)
-			for _, id := range clients {
-				w := lifecycleRequest(s, b, "acquire", ClientOptions{ID: id, Home: b.root})
-				if w.Code != http.StatusOK {
-					t.Fatal(w.Body.String())
-				}
-			}
-			status := map[string]any{"ok": true, "service": bridgeProduct, "version": "v123", "home": b.root, "isolated": false}
-			routes := s.routes()
-			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/v1/health" {
-					writeJSON(w, http.StatusOK, status)
-					return
-				}
-				routes.ServeHTTP(w, r)
-			}))
-			t.Cleanup(broker.Close)
-			s.stop = func() { _ = broker.Listener.Close() }
-			address := strings.TrimPrefix(broker.URL, "http://")
-			client := ClientOptions{ID: "local:current", Home: b.root}
-			if err := replaceBridge(t.Context(), address, status, b.token, client, b.root); err != nil {
-				t.Fatal(err)
-			}
-			b.mu.Lock()
-			defer b.mu.Unlock()
-			if len(b.clients) != 0 || !b.stopping {
-				t.Fatalf("previous broker still has clients: %v", b.clients)
-			}
-		})
-	}
-}
-
-func TestUpgradeRequiresListenerExit(t *testing.T) {
-	status := map[string]any{"ok": true, "version": "v8", "platform": "darwin", "executable": "/old/lazymind"}
-	legacy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, status)
-	}))
-	defer legacy.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	address := strings.TrimPrefix(legacy.URL, "http://")
-	if err := replaceBridge(ctx, address, status, "", ClientOptions{}, ""); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("expected timeout for listener that did not exit, got %v", err)
 	}
 }

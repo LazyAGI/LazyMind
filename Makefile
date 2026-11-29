@@ -65,7 +65,7 @@ DESKTOP_WIN_SCRIPT := $(CURDIR)/desktop/scripts/build-windows-x64.ps1
 LAZYMIND_LOCAL_DOWN_TIMEOUT ?= 150s
 LAZYMIND_ASSISTANT_DEPLOYMENT ?= compose
 _ASSISTANT_CLIENT_ARGS = --client-id "$(LAZYMIND_ASSISTANT_DEPLOYMENT):$(CURDIR):$(LAZYMIND_FRONTEND_PORT)" $(if $(filter compose,$(LAZYMIND_ASSISTANT_DEPLOYMENT)),--server-url "http://localhost:$(LAZYMIND_FRONTEND_PORT)")
-_ASSISTANT_PROFILE = $(if $(filter local,$(LAZYMIND_ASSISTANT_DEPLOYMENT)),desktop)
+_ASSISTANT_PROFILE = $(if $(filter local,$(LAZYMIND_ASSISTANT_DEPLOYMENT)),desktop,compose-bridge)
 comma := ,
 
 # ---------------------------------------------------------------------------
@@ -517,10 +517,8 @@ up: skills-materialize
 	else \
 		echo "✅ file-watcher container enabled"; \
 	fi
-	@$(MAKE) --no-print-directory assistant-bridge-start
 
 down:
-	@$(MAKE) --no-print-directory assistant-bridge-stop
 	@echo "🛑 Stopping default Cloud/Kong compose stack, if present..."
 	@COMPOSE_PROFILES="$(_CLEANUP_COMPOSE_PROFILE_NAMES)" $(_COMPOSE_DEFAULT) $(_COMPOSE_DOWN_ACTION) \
 		$(_COMPOSE_DOWN_SERVICES) || true
@@ -542,7 +540,6 @@ up-build: skills-materialize
 	else \
 		echo "✅ file-watcher container enabled"; \
 	fi
-	@$(MAKE) --no-print-directory assistant-bridge-start
 
 # rbac-auth keepalives the auth-service IP. Recreating auth/core/chat reuses
 # that IP for another container; Kong then POSTs /auth/authorize there, gets
@@ -603,7 +600,7 @@ lazymind-cli-build: workflow-connectors-build
 # The desktop connect action and this development entry point share the installed Connector.
 .PHONY: codex-workflow-install
 codex-workflow-install: assistant-bridge-start
-	@"$(LAZYMIND_CLI_BIN)" internal agent codex connect
+	@LAZYMIND_RUNTIME_PROFILE="$(_ASSISTANT_PROFILE)" "$(LAZYMIND_CLI_BIN)" internal agent codex connect
 
 assistant-bridge-start: lazymind-cli-build
 ifeq ($(HOST_IS_WSL),1)
@@ -712,14 +709,17 @@ localup: local-up
 
 local-up: skills-materialize local-pandoc local-runtime-manager-build lazymind-cli-build
 	@$(LOCAL_PANDOC_ENV) "$(LOCAL_RUNTIME_MANAGER_BIN)" up
-	@$(MAKE) --no-print-directory assistant-bridge-start LAZYMIND_ASSISTANT_DEPLOYMENT=local
+	@$(MAKE) --no-print-directory assistant-bridge-start LAZYMIND_ASSISTANT_DEPLOYMENT=local || \
+		echo "Local Runtime is running. The optional developer Assistant Bridge could not start."
 
 local-up-lan: skills-materialize local-pandoc local-runtime-manager-build lazymind-cli-build
 	@$(LOCAL_PANDOC_ENV) LAZYMIND_LOCAL_NETWORK_PROFILE=lan LAZYMIND_LOCAL_AUTO_LOGIN_ALLOW_LAN=true "$(LOCAL_RUNTIME_MANAGER_BIN)" up
-	@$(MAKE) --no-print-directory assistant-bridge-start LAZYMIND_ASSISTANT_DEPLOYMENT=local
+	@$(MAKE) --no-print-directory assistant-bridge-start LAZYMIND_ASSISTANT_DEPLOYMENT=local || \
+		echo "Local Runtime is running. The optional developer Assistant Bridge could not start."
 
 local-down:
-	@$(MAKE) --no-print-directory assistant-bridge-stop LAZYMIND_ASSISTANT_DEPLOYMENT=local
+	@$(MAKE) --no-print-directory assistant-bridge-stop LAZYMIND_ASSISTANT_DEPLOYMENT=local || \
+		echo "Could not stop the optional developer Assistant Bridge."
 	@if [ -x "$(LOCAL_RUNTIME_MANAGER_BIN)" ]; then \
 		"$(LOCAL_RUNTIME_MANAGER_BIN)" down; \
 	else \

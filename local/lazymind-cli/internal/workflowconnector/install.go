@@ -344,16 +344,23 @@ func Provision(ctx context.Context, home, executable string, upgrade bool) error
 	}
 	var result error
 	for _, host := range distributionHosts(executable) {
-		source, err := packaged(executable, host)
-		if err == nil && host == DSHHost {
-			err = source.verifyRelease("")
-		}
-		if err == nil {
-			_, err = selectRelease(ctx, home, host, &source, upgrade)
-		}
-		result = errors.Join(result, err)
+		result = errors.Join(result, provisionHost(ctx, home, executable, host, upgrade))
 	}
 	return result
+}
+
+func provisionHost(ctx context.Context, home, executable, host string, upgrade bool) error {
+	source, err := packaged(executable, host)
+	if err != nil {
+		return err
+	}
+	if host == DSHHost {
+		if err := source.verifyRelease(""); err != nil {
+			return err
+		}
+	}
+	_, err = selectRelease(ctx, home, host, &source, upgrade)
+	return err
 }
 
 // Ensure installs a host sidecar on first connection, for CLI callers that use
