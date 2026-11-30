@@ -165,6 +165,26 @@ describe("ChatModelSelector combined thinking depth controls", () => {
     expect(updateSelectionMock).not.toHaveBeenCalled();
   });
 
+  it("commits once on release outside the slider and discards an outside cancellation", async () => {
+    const onDepthChange = vi.fn();
+    render(<ChatModelSelector thinkingDepth="medium" onThinkingDepthChange={onDepthChange} />);
+    await openControls("中");
+    const slider = screen.getByRole("slider");
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: "2.8" } });
+    fireEvent.pointerUp(document.body);
+    expect(onDepthChange).toHaveBeenCalledTimes(1);
+    fireEvent.blur(slider);
+    expect(onDepthChange.mock.calls).toEqual([["max"]]);
+
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: "0.2" } });
+    fireEvent.pointerCancel(document.body);
+    expect(slider).toHaveValue("1");
+    fireEvent.pointerUp(document.body);
+    expect(onDepthChange).toHaveBeenCalledTimes(1);
+  });
+
   it("discards a cancelled drag and moves by full stops with the keyboard", async () => {
     const onDepthChange = vi.fn();
     render(<ChatModelSelector thinkingDepth="medium" onThinkingDepthChange={onDepthChange} />);

@@ -32,10 +32,16 @@ export function useMemoryCapabilities(active: boolean) {
   const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState<CapabilityID | null>(null);
   const writeInFlight = useRef(false);
+  const reloadAfterSave = useRef(false);
   const [rowError, setRowError] = useState<CapabilityID | null>(null);
 
   useEffect(() => {
-    if (!active || writeInFlight.current) return;
+    if (!active) return;
+    if (writeInFlight.current) {
+      reloadAfterSave.current = true;
+      setLoading(true);
+      return;
+    }
     let current = true;
     setLoading(true);
     setLoadError(false);
@@ -109,6 +115,10 @@ export function useMemoryCapabilities(active: boolean) {
     } finally {
       writeInFlight.current = false;
       setSaving(null);
+      if (reloadAfterSave.current) {
+        reloadAfterSave.current = false;
+        setAttempt((value) => value + 1);
+      }
     }
   };
 

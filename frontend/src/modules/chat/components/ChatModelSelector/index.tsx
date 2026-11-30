@@ -184,7 +184,7 @@ const ChatModelSelector = ({
   const setOpen = (next: boolean) => { setInternalOpen(next); onOpenChange?.(next); };
   const [modelsExpanded, setModelsExpanded] = useState(false);
   const [dragDepthPosition, setDragDepthPosition] = useState<number | null>(null);
-  const draggingDepth = useRef(false);
+  const draggingDepth = useRef<{ pointerId: number; input: HTMLInputElement } | null>(null);
   const [saving, setSaving] = useState(false);
   const [switchError, setSwitchError] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
@@ -343,7 +343,7 @@ const ChatModelSelector = ({
   const triggerDisabled = interactionDisabled && (!combined || depthDisabled);
 
   useEffect(() => {
-    draggingDepth.current = false;
+    draggingDepth.current = null;
     setDragDepthPosition(null);
   }, [thinkingDepth, depthDisabled, open]);
 
@@ -474,14 +474,34 @@ const ChatModelSelector = ({
   const depthIndex = Math.round(depthPosition);
   const previewDepth = THINKING_DEPTH_VALUES[depthIndex];
 
-  const commitDepth = (position: number) => {
-    draggingDepth.current = false;
+  const commitDepth = useCallback((position: number) => {
+    draggingDepth.current = null;
     setDragDepthPosition(null);
     const next = THINKING_DEPTH_VALUES[Math.round(position)];
     if (!depthDisabled && next !== thinkingDepth) {
       onThinkingDepthChange?.(next);
     }
-  };
+  }, [depthDisabled, thinkingDepth, onThinkingDepthChange]);
+
+  useEffect(() => {
+    if (!open || !combined) return;
+    const finishDrag = (event: PointerEvent) => {
+      const drag = draggingDepth.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      if (event.type === "pointerup") {
+        commitDepth(drag.input.valueAsNumber);
+      } else {
+        draggingDepth.current = null;
+        setDragDepthPosition(null);
+      }
+    };
+    window.addEventListener("pointerup", finishDrag, true);
+    window.addEventListener("pointercancel", finishDrag, true);
+    return () => {
+      window.removeEventListener("pointerup", finishDrag, true);
+      window.removeEventListener("pointercancel", finishDrag, true);
+    };
+  }, [open, combined, commitDepth]);
 
   const applySelection = useCallback(
     async (
@@ -669,18 +689,13 @@ const ChatModelSelector = ({
               aria-label={t("chat.thinkingDepth")}
               aria-valuetext={depthLabels[previewDepth]}
               disabled={depthDisabled}
-              onPointerDown={() => { draggingDepth.current = true; }}
+              onPointerDown={(event) => {
+                if (!draggingDepth.current) draggingDepth.current = { pointerId: event.pointerId, input: event.currentTarget };
+              }}
               onChange={(event) => {
                 const position = event.currentTarget.valueAsNumber;
                 if (draggingDepth.current) setDragDepthPosition(position);
                 else commitDepth(position);
-              }}
-              onPointerUp={(event) => {
-                if (draggingDepth.current) commitDepth(event.currentTarget.valueAsNumber);
-              }}
-              onPointerCancel={() => {
-                draggingDepth.current = false;
-                setDragDepthPosition(null);
               }}
               onKeyDown={(event) => {
                 const positions: Record<string, number> = {

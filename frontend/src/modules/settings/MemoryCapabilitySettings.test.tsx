@@ -23,8 +23,9 @@ const toolAssets = [
   { id: "memory", isEnabled: true, isAvailable: true, readonly: false },
 ];
 
-function View({ detail = false }: { detail?: boolean }) {
-  const memory = useMemoryCapabilities(true);
+function View({ detail = false, active = true }: { detail?: boolean; active?: boolean }) {
+  const memory = useMemoryCapabilities(active);
+  if (!active) return null;
   return detail ? <MemoryCapabilitySettings memory={memory} /> : <MemoryCapabilityOverview memory={memory} />;
 }
 
@@ -116,6 +117,25 @@ describe("personal memory capability settings", () => {
     expect(switchFor("edit")).toBeChecked();
     expect(screen.getByRole("alert")).toHaveTextContent("settingsPage.memory.saveFailed");
     expect(switchFor("read")).toBeEnabled();
+  });
+
+  it.each(["success", "failure"])("refreshes server state after returning during a pending save (%s)", async (outcome) => {
+    let finish!: () => void;
+    mocks.enable.mockReturnValue(new Promise<void>((resolve, reject) => {
+      finish = () => outcome === "success" ? resolve() : reject(new Error("offline"));
+    }));
+    const view = render(<View />);
+    await findReadSwitch();
+    fireEvent.click(switchFor("vocabulary"));
+    view.rerender(<View active={false} />);
+    view.rerender(<View detail />);
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+    mocks.get.mockResolvedValue({ data: { enabled: false } });
+    await act(async () => { finish(); });
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+    expect(await findReadSwitch()).not.toBeChecked();
+    expect(switchFor("edit")).toBeDisabled();
+    expect(mocks.list).toHaveBeenCalledTimes(2);
   });
 
   it("rolls back a failed tool change and lets the user retry without modifying other capabilities", async () => {
