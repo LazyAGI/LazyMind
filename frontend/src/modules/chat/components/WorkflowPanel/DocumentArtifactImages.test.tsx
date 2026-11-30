@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import i18n from '@/i18n';
 import { useWorkflowStore, type SlotRevision, type WorkflowSession } from '@/modules/chat/store/workflowPanel';
+import { DocumentActionScope } from './DocumentActions';
 import { DocumentArtifactEditor } from './DocumentArtifactEditor';
 import { SlotEditingContext, type SlotFooterAction } from './slotEditingContext';
 
@@ -147,6 +149,45 @@ describe('document artifact image previews', () => {
     await waitFor(() => expect(api.createDocumentImageExport).toHaveBeenCalledWith('source-artifact',
       expect.objectContaining({ base_revision: 1, document: edited }), expect.anything()));
     expect(api.saveDocumentArtifact).not.toHaveBeenCalled();
+  });
+
+  it.each(['write_document_document', 'revise_document_document', 'redrawn_manuscript_document'])(
+    'offers a package for the selected %s even without images',
+    async slotId => {
+      api.createDocumentImageExport.mockResolvedValue({ data: { data: { id: 'export', status: 'failed', items: [] } } });
+      const edited = '# Paper\n\nCurrent editor text';
+      const context = { getSnapshot: () => edited, setEditing: vi.fn(), registerFlush: () => () => {}, registerFooterAction: () => () => {} };
+      const paper = { ...slot, slot_id: slotId, revision: 2, draft_version: 3, artifact_value: { text: '# Saved paper' },
+        document: { ...slot.document!, capabilities: ['save', 'convert_document'] } };
+      render(<SlotEditingContext.Provider value={context}>
+        <DocumentActionScope inline label='Paper'><DocumentArtifactEditor slot={paper} sessionId='session' paperDocument /></DocumentActionScope>
+      </SlotEditingContext.Provider>);
+
+      fireEvent.click(await screen.findByRole('button', { name: i18n.t('chat.writerLocal.chooseDownload') }));
+      expect(await screen.findByRole('menuitem', { name: i18n.t('chat.writerCopy.markdown') })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('menuitem', { name: i18n.t('chat.paperPackage.download') }));
+      await waitFor(() => expect(api.createDocumentImageExport).toHaveBeenCalledWith('source-artifact',
+        expect.objectContaining({ paper_package: true, base_revision: 2, base_draft_version: 3, document: edited }), expect.anything()));
+      expect(api.saveDocumentArtifact).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { slotId: 'write_outline_document', paperDocument: true, selected: true },
+    { slotId: 'write_document_document', paperDocument: false, selected: true },
+    { slotId: 'revise_document_document', paperDocument: true, selected: false },
+  ])('keeps package downloads off ineligible artifacts ($slotId)', async ({ slotId, paperDocument, selected }) => {
+    let downloadAction: SlotFooterAction | undefined;
+    const context = { setEditing: vi.fn(), registerFlush: () => () => {},
+      registerFooterAction: (_key: string, action: SlotFooterAction | null) => {
+        if (action?.icon === 'download') downloadAction = action;
+        return () => {};
+      },
+    };
+    const artifact = { ...slot, slot_id: slotId, selected };
+    render(<SlotEditingContext.Provider value={context}><DocumentArtifactEditor slot={artifact} sessionId='session' paperDocument={paperDocument} /></SlotEditingContext.Provider>);
+
+    await waitFor(() => expect(downloadAction?.menu?.map(item => item.key)).toEqual(['images']));
   });
 
   it('resolves downloaded media for a read-only source while retaining canonical Markdown', async () => {

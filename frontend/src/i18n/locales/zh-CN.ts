@@ -3689,6 +3689,17 @@ const zhCN = {
       downloadReady: '下载已准备的 {{count}} 张', downloadAgain: '再次下载', downloadCurrent: '重新下载当前文章',
       errors: { IMAGE_UNAVAILABLE: '图片缺失或无权访问', IMAGE_TOO_LARGE: '图片超过大小限制', IMAGE_FORMAT_UNSUPPORTED: '不是支持的图片格式', IMAGE_CHANGED: '原图片已发生变化', IMAGE_EXPORT_TOO_LARGE: '图片总大小超过限制' },
     },
+    paperPackage: {
+      title: '论文整包下载',
+      download: '下载论文整包（ZIP）',
+      preparing: '正在准备论文整包…',
+      incomplete: '以下图片无法导出，论文整包未生成。',
+      failed: '暂时无法完成论文整包下载，请重试。',
+      conflict: '论文已更新，请重新下载当前版本的整包。',
+      expired: '本次下载已过期，请重新下载论文整包。',
+      busy: '其他下载任务正在处理，请稍后重试。',
+      downloadCurrent: '下载当前论文整包',
+    },
     writerLocal: {
       "toggleMath": "展开或收起公式编辑",
       "publishingPendingSave": "发布中，新修改待保存",

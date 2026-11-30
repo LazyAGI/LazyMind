@@ -108,6 +108,9 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
   const sourceUrl = carrier && typeof carrier === 'object' ? carrier.url || carrier.path : undefined;
   const [value, setValue] = useState<unknown>(initial.value);
   const representation = typeof value === 'string' ? 'markdown' : isWriterDocument(value) ? 'ir' : descriptor.representation;
+  const canDownloadPaperPackage = paperDocument && slot.selected && representation === 'markdown'
+    && (slot.list_index ?? -1) === -1
+    && ['write_document_document', 'revise_document_document', 'redrawn_manuscript_document'].includes(slot.slot_id);
   const [version, setVersion] = useState(initial.revision);
   const [loaded, setLoaded] = useState(false);
   const [hasImages, setHasImages] = useState(false);
@@ -383,16 +386,24 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
   const downloadRef = useRef(beginDownload); downloadRef.current = beginDownload;
   useEffect(() => {
     const convertible = descriptor.capabilities.includes('convert_document');
-    if (!active || !loaded || (!convertible && !hasImages)) return;
+    if (!active || !loaded || (!convertible && !hasImages && !canDownloadPaperPackage)) return;
+    const paperPackage = canDownloadPaperPackage ? imageDownloadsRef.current.paperPackageAction : undefined;
     return registerFooterAction(`${editingKey}:download`, {
-      label: String(i18n.t(downloading || imageDownloads.busy ? 'chat.writerLocal.preparing' : 'chat.slots.download')), icon: 'download', order: 25,
+      label: downloading || imageDownloads.busy ? String(i18n.t('chat.writerLocal.preparing'))
+        : !convertible && !hasImages && paperPackage ? String(paperPackage.label) : String(i18n.t('chat.slots.download')),
+      icon: 'download', order: 25,
       menuLabel: String(i18n.t('chat.writerLocal.chooseDownload')),
-      disabled: downloading || imageDownloads.busy, onClick: () => convertible ? void downloadRef.current('markdown') : imageDownloadsRef.current.showGallery(),
+      disabled: downloading || imageDownloads.busy,
+      onClick: () => {
+        if (convertible) void downloadRef.current('markdown');
+        else if (hasImages) imageDownloadsRef.current.showGallery();
+        else paperPackage?.onClick();
+      },
       menu: [...(convertible ? (['markdown', 'text', 'latex', 'lmd'] as const).map(format => ({ key: format,
         label: String(i18n.t(format === 'lmd' ? 'chat.writerLocal.structure' : `chat.writerCopy.${format}`)), onClick: () => void downloadRef.current(format) })) : []),
-        ...(hasImages ? imageDownloadsRef.current.menu : [])],
+        ...(hasImages ? imageDownloadsRef.current.menu : []), ...(paperPackage ? [paperPackage] : [])],
     });
-  }, [active, loaded, descriptor.capabilities, registerFooterAction, editingKey, downloading, hasImages, imageDownloads.busy]);
+  }, [active, loaded, descriptor.capabilities, registerFooterAction, editingKey, downloading, hasImages, canDownloadPaperPackage, imageDownloads.busy]);
   const applyPreview = async () => {
     if (!preview?.value.commit?.token) return undefined;
     const baseline=previewSource.current;
