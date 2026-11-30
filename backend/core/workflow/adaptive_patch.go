@@ -12,15 +12,16 @@ import (
 // Declarative changes retain material contracts, acceptance criteria and permissions.
 // Execution-only operations are validated and applied against locked runtime facts.
 type adaptiveOperation struct {
-	GapID       string `json:"gapId,omitempty"`
-	Kind        string `json:"kind"`
-	StepID      string `json:"stepId"`
-	StepLabel   string `json:"stepLabel"`
-	Description string `json:"description"`
-	Instruction string `json:"instruction"`
-	After       string `json:"after,omitempty"`
-	Before      string `json:"before,omitempty"`
-	Question    string `json:"question,omitempty"`
+	GapID                string `json:"gapId,omitempty"`
+	Kind                 string `json:"kind"`
+	StepID               string `json:"stepId"`
+	StepLabel            string `json:"stepLabel"`
+	Description          string `json:"description"`
+	Instruction          string `json:"instruction"`
+	ExecutionInstruction string `json:"executionInstruction,omitempty"`
+	After                string `json:"after,omitempty"`
+	Before               string `json:"before,omitempty"`
+	Question             string `json:"question,omitempty"`
 }
 type adaptiveProposal struct {
 	Experiment *adaptiveExperiment   `json:"experiment,omitempty"`
@@ -57,6 +58,12 @@ func applyAdaptivePatch(files map[string]string, proposal adaptiveProposal) (map
 	for _, op := range proposal.Operations {
 		if !adaptiveIdentifier.MatchString(op.StepID) || strings.TrimSpace(op.Instruction) == "" || len(op.Instruction) > 8000 || strings.TrimSpace(op.Description) == "" {
 			return nil, nil, fmt.Errorf("invalid optimization operation")
+		}
+		if err := validateAdaptivePortableInstruction(op.Instruction); err != nil {
+			return nil, nil, err
+		}
+		if len(op.ExecutionInstruction) > 16000 {
+			return nil, nil, fmt.Errorf("adaptive execution instruction is too long")
 		}
 		switch op.Kind {
 		case "skip_step", "request_help":

@@ -7,6 +7,7 @@ import './WorkflowVersions.scss';
 import WorkflowIcon from '@/modules/workflow/components/WorkflowIcon';
 import { getAdaptiveBest } from '@/modules/workflow/workflowAdaptiveApi';
 import type { WorkflowAdaptiveAssessment } from './workflowVersionTypes';
+import { workflowToolbarTooltipProps } from './workflowToolbarTooltip';
 
 interface ToolbarProps {
   state: WorkflowConversationVersions;
@@ -28,6 +29,7 @@ function SessionVersionsToolbar({ state, loading = false, error, onRetry, onEnab
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(false);
+  const showVersions = state.enabled || state.versions.some(version => !version.isBaseline);
 
   const changeEnabled = async (enabled: boolean) => {
     if (saving || loading) return;
@@ -50,18 +52,21 @@ function SessionVersionsToolbar({ state, loading = false, error, onRetry, onEnab
 
   return <div className='workflow-versions__toolbar'>
     {messageContextHolder}
-    <Tooltip title={state.supported === false ? t('chat.workflowAdaptiveNativeOnly') : t('chat.workflowAdaptiveAutomatic')}>
+    <Tooltip {...workflowToolbarTooltipProps} title={state.supported === false ? t('chat.workflowAdaptiveNativeOnly') : t('chat.workflowAdaptiveAutomatic')}>
       <label className='workflow-versions__toggle'>
         <Switch checked={state.enabled} loading={saving} disabled={loading || state.supported === false}
           aria-label={t('chat.workflowAdaptiveMode')} onChange={changeEnabled} size='small' />
         <span>{t('chat.workflowAdaptiveMode')}</span>
       </label>
     </Tooltip>
-    <button type='button' className='workflow-versions__trigger' aria-expanded={open}
-      aria-haspopup='dialog' aria-label={t('chat.workflowDefinitionVersions')} onClick={() => setOpen(true)}>
-      <HistoryOutlined aria-hidden />{t('chat.workflowVersionsButton')}
-    </button>
-    {state.error && <Tooltip title={t('chat.workflowAdaptiveErrorDetails')}>
+    {showVersions && <Tooltip {...workflowToolbarTooltipProps}
+      title={t(state.enabled ? 'chat.workflowVersionsHint' : 'chat.workflowVersionsHistoryHint')}>
+      <button type='button' className='workflow-versions__trigger' aria-expanded={open}
+        aria-haspopup='dialog' aria-label={t('chat.workflowDefinitionVersions')} onClick={() => setOpen(true)}>
+        <HistoryOutlined aria-hidden />{t('chat.workflowVersionsButton')}
+      </button>
+    </Tooltip>}
+    {state.error && <Tooltip {...workflowToolbarTooltipProps} title={t('chat.workflowAdaptiveErrorDetails')}>
       <button type='button' className='workflow-versions__error-trigger'
         aria-label={t('chat.workflowAdaptiveErrorDetails')} onClick={() => setOpen(true)}>
         <ExclamationCircleOutlined aria-hidden />

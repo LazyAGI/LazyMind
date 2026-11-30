@@ -28,6 +28,7 @@ async def test_native_executor_consumes_pinned_shared_skills_and_constraints(
     runtime = AsyncMock()
     runtime.context.return_value = {
         'metadata': {'task_id': 'shared-task'}, 'inputs': {},
+        'instruction': 'User confirmed East. Use this answer once; do not ask again.',
         'execution': {
             'version': '1', 'constraints': ['Keep the exact requested page count.'],
             'skill_files': [{'path': 'scenario/execution.md', 'content': 'Inspect the actual output.'}],
@@ -61,6 +62,7 @@ async def test_native_executor_consumes_pinned_shared_skills_and_constraints(
         if compact_objective:
             assert 'Runtime objective:\nPreserve the supplied source facts.' in task['objective']
         assert 'Keep the exact requested page count.' in task['objective']
+        assert task['objective'].count('User confirmed East. Use this answer once; do not ask again.') == 1
         assert 'Pinned workflow Skill (scenario/execution.md):\nInspect the actual output.' in task['objective']
         assert task['params']['tools_only'] is True
         if prior_outputs:

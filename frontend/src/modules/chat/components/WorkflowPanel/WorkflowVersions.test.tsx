@@ -20,6 +20,41 @@ beforeEach(async () => { await i18n.changeLanguage('zh-CN'); });
 afterEach(cleanup);
 
 describe('conversation workflow versions', () => {
+  it('shows versions only while dynamic mode is enabled or adjustment history exists', () => {
+    const baseline = { ...state.versions[0], id: 'baseline', isBaseline: true, changes: [] };
+    const p = props();
+    const view = render(<WorkflowVersionsToolbar {...p} state={{ ...state, versions: [] }} />);
+    expect(screen.queryByRole('button', { name: '工作流版本' })).not.toBeInTheDocument();
+    view.rerender(<WorkflowVersionsToolbar {...p} state={{ ...state, versions: [baseline] }} />);
+    expect(screen.queryByRole('button', { name: '工作流版本' })).not.toBeInTheDocument();
+    view.rerender(<WorkflowVersionsToolbar {...p} state={{ ...state, enabled: true, versions: [baseline] }} />);
+    expect(screen.getByRole('button', { name: '工作流版本' })).toBeInTheDocument();
+    view.rerender(<WorkflowVersionsToolbar {...p} state={{ ...state, enabled: false, versions: [state.versions[0]] }} />);
+    expect(screen.getByRole('button', { name: '工作流版本' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '工作流版本' }));
+    expect(screen.getByRole('button', { name: 'v0.5.2' })).toBeInTheDocument();
+  });
+
+  it('uses concise shared toolbar tooltips for dynamic mode and version history', async () => {
+    const p = props();
+    const toolbar = (enabled: boolean) => <ConfigProvider theme={{ token: { motion: false } }}>
+      <WorkflowVersionsToolbar {...p} state={{ ...state, enabled }} />
+    </ConfigProvider>;
+    const view = render(toolbar(true));
+    const toggle = screen.getByRole('switch').closest('label')!;
+    fireEvent.mouseEnter(toggle);
+    const dynamicTip = await screen.findByRole('tooltip');
+    expect(dynamicTip).toHaveTextContent('自动调整流程，并保存优化记录。');
+    expect(dynamicTip.closest('.ant-tooltip')).toHaveClass('workflow-panel-tooltip');
+    expect(dynamicTip.closest('.ant-tooltip')?.querySelector('.ant-tooltip-arrow')).toBeNull();
+    fireEvent.mouseLeave(toggle);
+    const versions = screen.getByRole('button', { name: '工作流版本' });
+    fireEvent.mouseEnter(versions);
+    await waitFor(() => expect(screen.getByText('开启动态后，自动保存调整版本。')).toBeVisible());
+    view.rerender(toolbar(false));
+    await waitFor(() => expect(screen.getByText('动态已关闭，可查看历史版本。')).toBeVisible());
+  });
+
   it('shows a colored manual-adjustment badge without claiming the new publication is running', async () => {
     const manual = { ...state.versions[0], id: 'manual', sourceVersionId: 'previous', displayVersion: 'v0.5.3', publishedVersion: 'v0.5.3', publishedRevisionNo: 6, selection: 'unverified' as const };
     render(<WorkflowVersionsToolbar {...props()} state={{ ...state, versions: [manual, ...state.versions] }} />);

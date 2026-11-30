@@ -190,8 +190,16 @@ func TestAdaptiveHelpUsesDurableAnswerControlAndAutoNeverWaits(t *testing.T) {
 				t.Fatalf("question remained after answer: %v", err)
 			}
 			graph, err := loadSessionGraph(t.Context(), db, &s)
-			if err != nil || !strings.Contains(graph.Nodes["a"].Prompt, answer) || !strings.Contains(graph.Nodes["a"].Prompt, proposal.Operations[0].Instruction) {
-				t.Fatalf("answer not in execution snapshot: %v", err)
+			if err != nil || strings.Contains(graph.Nodes["a"].Prompt, answer) || !strings.Contains(graph.Nodes["a"].Prompt, proposal.Operations[0].Instruction) {
+				t.Fatalf("conversation answer leaked into reusable workflow: %v", err)
+			}
+			var resumed orm.WorkflowConversationVersion
+			if err := db.First(&resumed, "id=?", s.AdaptiveVersionID).Error; err != nil {
+				t.Fatal(err)
+			}
+			var changes []adaptiveOperation
+			if err := json.Unmarshal([]byte(resumed.ChangesJSON), &changes); err != nil || len(changes) < 2 || !strings.Contains(changes[len(changes)-1].ExecutionInstruction, answer) {
+				t.Fatalf("answer missing from durable execution context: %v", err)
 			}
 			var count int64
 			db.Model(&orm.WorkflowConversationVersion{}).Where("session_id=?", s.ID).Count(&count)

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"gorm.io/gorm"
 	"lazymind/core/common/orm"
@@ -35,6 +36,17 @@ func bindAdaptiveTrialSources(ctx context.Context, db *gorm.DB, step orm.Workflo
 	}
 	if !containsString(t.Targets, step.StepID) {
 		return nil
+	}
+	// Session evidence is dispatched only for this trial. It never becomes part
+	// of the workflow package that an editor can publish for a different run.
+	var operations []adaptiveOperation
+	if err := json.Unmarshal([]byte(v.ChangesJSON), &operations); err != nil {
+		return err
+	}
+	for _, op := range operations {
+		if op.StepID == step.StepID && strings.TrimSpace(op.ExecutionInstruction) != "" {
+			value.Instruction += "\n\nCurrent adjustment execution context:\n" + op.ExecutionInstruction
+		}
 	}
 	var baseline orm.WorkflowAdaptiveAssessment
 	if err := db.WithContext(ctx).First(&baseline, "id=? AND session_id=?", t.BaselineID, s.ID).Error; err != nil {

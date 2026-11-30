@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from uuid import uuid4
 from typing import Any, Literal
 
@@ -16,12 +17,15 @@ class OptimizationOperation(BaseModel):
     stepLabel: str = Field(min_length=1, max_length=120)
     description: str = Field(min_length=1, max_length=500)
     instruction: str = Field(min_length=1, max_length=8000)
+    executionInstruction: str = Field(default='', max_length=16000)
     after: str = ''
     before: str = ''
     question: str = Field(default='', max_length=2000)
 
     @model_validator(mode='after')
     def insertion_has_endpoints(self):
+        if re.search(r'adaptive_source__|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', self.instruction, re.I):
+            raise ValueError('Move run-specific aliases and IDs from instruction to executionInstruction')
         if self.kind == 'insert_step' and (not self.after or not self.before):
             raise ValueError('insert_step requires after and before')
         if self.kind == 'request_help' and not self.question.strip():
@@ -261,10 +265,21 @@ judge observable differences against the original user requirements, not generic
 _POLICY = _CONTENT_POLICY + '''When mechanism_version=1, any amendment (except request_help) MUST include experiment:
 {hypothesis, checks}. Explain the causal failure and how the chosen method fixes it.
 When a repair transforms a previous output, Core binds that step's baseline outputs
-as read-only input aliases adaptive_source__<slotId> for the new attempt. Instruct the
+as read-only input aliases adaptive_source__<slotId> for the new attempt. In executionInstruction, instruct the
 step to read the alias using get_artifact; the original output slot is invalidated and
 cannot locate the old source. Publish the new result to the original declared output.
 This works for images, text and files; it does not grant access to unrelated history.
+Separate reusable workflow logic from current-run evidence:
+- instruction is the reusable method saved in the workflow package. It must work in a
+  fresh conversation with different user facts. Use current declared inputs and tools;
+  do not embed artifact/attempt/session UUIDs, adaptive_source__ aliases, local artifact
+  paths, quoted historical evidence, or hard-coded answers from this particular run.
+  Preserve how to obtain and validate facts, not yesterday's answer. For example, refresh
+  a stale policy via an already permitted authoritative tool rather than hard-coding its rate.
+- executionInstruction contains the current trial's concrete evidence, source aliases,
+  correction details and original artifact IDs when needed. Core supplies it only to
+  the targeted trial attempt; it is NOT published or available in a fresh conversation.
+  It may specialize the reusable method but may not change permissions or acceptance.
 Each operation must have an execution check for its exact stepId, and EVERY check.stepId
 must occur in operations[].stepId. Use workflow step IDs, not tool names or display labels.
 When editing an upstream producer, check its own changed output with material_changed;
@@ -412,7 +427,9 @@ Additional operations use the same stepId, stepLabel, description and instructio
   satisfy the original requirements, or its declared outputs are all optional and
   skipping loses no user-required work or downstream required input. An output-less
   action is not implicitly optional. Never skip approvals or mandatory checks. No graph
-  node is removed; this is a recorded execution decision, not a reusable package edit.
+  node is removed during this run; its history is preserved. Publication can bypass an
+  optional node with a single unconditional successor. Skips relying on existing required
+  outputs cannot be published without an explicit reusable workflow edit.
 - request_help: ONE standalone operation, with an additional question string. stepId is
   the step to resume with the answer. instruction MUST describe a viable autonomous
   alternative (research, supported assumptions or an explicitly incomplete best effort).

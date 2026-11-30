@@ -219,6 +219,14 @@ class RemoteWorkflowExecutor:
                     }
 
                 shared_instructions = [str(value) for value in execution.get('constraints', [])]
+                # Core's immutable attempt context owns runtime-only instructions
+                # (including answered clarification and adaptive trial evidence).
+                # execution_spec.params predates dispatch and does not contain
+                # these refinements. Deliver them to the model without editing
+                # the reusable workflow prompt or inheriting stale parent goals.
+                if context.get('instruction'):
+                    shared_instructions.append(
+                        'Instructions for this execution attempt only:\n' + str(context['instruction']))
                 prior_outputs = context.get('prior_outputs') or {}
                 if prior_outputs:
                     task['input_slots'] = sorted(set(task.get('input_slots') or []) | set(prior_outputs))

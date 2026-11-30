@@ -554,6 +554,10 @@ func PublishAdaptiveVersion(w http.ResponseWriter, r *http.Request) {
 			snapshot[path] = body
 		}
 		files = snapshot
+		files, err = adaptivePortableFiles(tx, v, files)
+		if err != nil {
+			return err
+		}
 		diagnostics := authoringDiagnosticsForDraftWithOptions(r.Context(), tx, adaptiveDraft(files, base), authoringDiagnosticsOptions{
 			AllowUnauditedScripts: common.RequestUserIsAdmin(r), PublishedScriptsUnchanged: inheritedScripts,
 		})

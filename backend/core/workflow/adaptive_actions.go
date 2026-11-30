@@ -245,7 +245,7 @@ func answerAdaptiveInput(ctx context.Context, tx *gorm.DB, s *orm.WorkflowSessio
 	if continuation == "" {
 		return fmt.Errorf("adaptive question is missing its continuation instruction")
 	}
-	proposal := adaptiveProposal{Summary: "已保存用户补充信息，按补充信息继续执行。", Operations: []adaptiveOperation{{Kind: "update_step", StepID: parent.QuestionStepID, StepLabel: parent.QuestionStepID, Description: "根据用户答复继续执行。", Instruction: continuation + "\n\nThe clarification below has now been received; do not ask it again. Resume the requested work using this answer.\nUser clarification for this conversation:\nQuestion: " + parent.Question + "\nAnswer: " + strings.TrimSpace(answer)}}}
+	proposal := adaptiveProposal{Summary: "已保存用户补充信息，按补充信息继续执行。", Operations: []adaptiveOperation{{Kind: "update_step", StepID: parent.QuestionStepID, StepLabel: parent.QuestionStepID, Description: "根据用户答复继续执行。", Instruction: continuation + "\nUse the current user's confirmed information to complete this step; do not ask again for information already supplied.", ExecutionInstruction: "The clarification below has now been received; do not ask it again. Resume the requested work using this answer.\nUser clarification for this conversation:\nQuestion: " + parent.Question + "\nAnswer: " + strings.TrimSpace(answer)}}}
 	changed, affected, err := applyAdaptivePatch(files, proposal)
 	if err != nil {
 		return err

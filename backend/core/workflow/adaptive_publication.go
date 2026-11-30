@@ -55,6 +55,17 @@ func adaptiveCanPublish(db *gorm.DB, v orm.WorkflowConversationVersion, files ma
 		return false, nil
 	}
 	reference := v.PublishedRevisionID
+	if reference != "" {
+		// Publication may project execution-only skips into reusable routing.
+		// An unchanged conversation snapshot still refers to that same release.
+		snapshot, err := adaptiveFiles(db, v.RevisionID)
+		if err != nil {
+			return false, err
+		}
+		if sameAdaptivePublication(files, snapshot) {
+			return false, nil
+		}
+	}
 	if reference == "" {
 		if v.SourceVersionID == "" {
 			return true, nil

@@ -1,4 +1,5 @@
 import WorkflowInputRequestCard from './WorkflowInputRequest';
+import { workflowToolbarTooltipProps } from './workflowToolbarTooltip';
 import { answerAdaptiveQuestion, getAdaptiveVersions } from '@/modules/workflow/workflowAdaptiveApi';
 import { WorkflowVersionsToolbar } from './WorkflowVersions';
 import { useWorkflowVersions } from './useWorkflowVersions';
@@ -128,14 +129,6 @@ function parseSelectedSlotText(session: WorkflowSession, slotKey: string, includ
   }
   return String(raw);
 }
-
-const workflowToolbarTooltipProps = {
-  mouseEnterDelay: 0.1,
-  mouseLeaveDelay: 0,
-  arrow: false,
-  placement: 'top' as const,
-  rootClassName: 'workflow-panel-tooltip',
-};
 
 /** IntentPopover shows global intent + per-step intent inside a floating popover. */
 function IntentPopover({

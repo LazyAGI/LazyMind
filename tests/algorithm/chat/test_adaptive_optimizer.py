@@ -29,6 +29,22 @@ def test_no_change_is_explicit():
     assert result['assessment']['verdict'] == 'passed'
 
 
+@pytest.mark.parametrize('reference', ['adaptive_source__draft', '11111111-2222-3333-4444-555555555555'])
+def test_trial_evidence_must_be_separate_from_reusable_instruction(reference):
+    payload = {'feedback': feedback(), 'assessment': assessment(), 'summary': 'Verify sources',
+               'operations': [{'gapId': 'g1', 'kind': 'rerun_step', 'stepId': 'draft',
+                               'stepLabel': 'Draft', 'description': 'Refresh stale evidence',
+                               'instruction': f'Read {reference}.'}]}
+    with pytest.raises(ValidationError, match='executionInstruction'):
+        parse_proposal(json.dumps(payload))
+    operation = payload['operations'][0]
+    operation['executionInstruction'] = operation['instruction']
+    operation['instruction'] = 'Verify current facts with the available authoritative source.'
+    result = parse_proposal(json.dumps(payload))
+    assert result['operations'][0]['executionInstruction'] == f'Read {reference}.'
+    assert reference not in result['operations'][0]['instruction']
+
+
 @pytest.mark.parametrize('payload', [
     '', '{}', '```json\n{}\n```',
     '{"summary":"ok", "operations":[], "command":"delete"}',
