@@ -31,7 +31,7 @@ export class HostBridge {
     this.base = parsed.href.replace(/\/$/, '') + '/v1/workflow-host'
   }
 
-  private async request<T>(path: string, signal: AbortSignal, body?: unknown, headers?: Record<string, string>): Promise<T> {
+  protected async request<T>(path: string, signal: AbortSignal, body?: unknown, headers?: Record<string, string>): Promise<T> {
     return this.requestURL<T>(this.base + path, signal, body, headers)
   }
 
@@ -55,6 +55,10 @@ export class HostBridge {
 
   async reportHeartbeat(headers: Record<string, string>, signal: AbortSignal): Promise<void> {
     await this.request('/heartbeat', signal, {}, headers)
+  }
+
+  async syncConversation(snapshot: unknown, signal: AbortSignal): Promise<void> {
+    await this.request('/conversation', signal, snapshot)
   }
 
   async bind(runId: string, driver: string, signal: AbortSignal): Promise<WorkflowControl> {

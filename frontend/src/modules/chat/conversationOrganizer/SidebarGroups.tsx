@@ -4,8 +4,8 @@ import { readConversationSelection } from "../components/RecordList/conversation
 import { ChatServiceApi } from "@/modules/chat/utils/request";
 import ConversationPreview from "../components/ConversationPreview";
 import { useConversationMenuDismissal } from "../components/useConversationMenuDismissal";
-import { MessageOutlined, FolderOpenOutlined, PlusOutlined, EllipsisOutlined, PushpinOutlined, LoadingOutlined } from "@ant-design/icons";
-import { Button, Checkbox, Dropdown, message } from "antd";
+import { MessageOutlined, FolderOpenOutlined, PlusOutlined, EllipsisOutlined, EditOutlined, DeleteOutlined, PushpinFilled, PushpinOutlined, LoadingOutlined } from "@ant-design/icons";
+import { Button, Checkbox, Dropdown, Tooltip, message } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -233,6 +233,7 @@ export default function SidebarGroups({ assistants, groups, searchText = "", cur
     const canSelectGroup = completeIds === undefined ? Boolean(members[g.id]) && (all.length > 0 || Boolean(tokens[g.id])) : selectableIds.length > 0;
     const open = Boolean(keyword) || !collapsed.has(g.id);
     const visible = batchSelection || keyword || expanded.has(g.id) ? all : all.slice(0, 5);
+    const moreLabel = t(!batchSelection && !keyword && expanded.has(g.id) && !tokens[g.id] ? "conversationOrganizer.showLess" : "conversationOrganizer.showMore");
     const selected = location.pathname.endsWith(`/groups/${g.id}`);
     const renderMember = (c: ConversationGroupMember) => <ConversationPreview key={c.conversation_id} conversationId={c.conversation_id} title={c.display_name || c.conversation_id} summary={c.summary} updateTime={c.updated_at} isTask={Boolean(c.is_task_conv)} groupName={g.name} disabled={Boolean(batchSelection) || renamingId === c.conversation_id || openMenuId === c.conversation_id}><div className={`conversation-group-member ${c.conversation_id === currentConversationId ? "active" : ""} ${memberDropTarget?.id === c.conversation_id ? `member-drop-${memberDropTarget.position}` : ''}`} draggable={g.kind !== "project" && renamingId !== c.conversation_id && !batchSelection && !searchText && !busy}
           data-conversation-actions={c.conversation_id}
@@ -255,7 +256,7 @@ export default function SidebarGroups({ assistants, groups, searchText = "", cur
             const row = e.currentTarget.getBoundingClientRect();
             void moveMember(g.id, source.id, { target_conversation_id: c.conversation_id, position: e.clientY > row.top + row.height / 2 ? 'after' : 'before' }, source.groupId === g.id);
           }}>
-          {batchSelection ? <Checkbox className="conversation-group-batch-checkbox" disabled={refreshing} checked={checkedIds.has(c.conversation_id)} onChange={event => batchSelection.onToggle(c.conversation_id, event.target.checked)}><span title={c.display_name}>{c.display_name || c.conversation_id}</span></Checkbox> : <button data-conversation-title onClick={() => navigate(getChatConversationPath(c.conversation_id))}>{c.display_name || c.conversation_id}</button>}
+          {batchSelection ? <Checkbox className="conversation-group-batch-checkbox" disabled={refreshing} checked={checkedIds.has(c.conversation_id)} onChange={event => batchSelection.onToggle(c.conversation_id, event.target.checked)}><Tooltip title={c.display_name}><span>{c.display_name || c.conversation_id}</span></Tooltip></Checkbox> : <button data-conversation-title onClick={() => navigate(getChatConversationPath(c.conversation_id))}>{c.display_name || c.conversation_id}</button>}
           {c.updated_at && dayjs(c.updated_at).isValid() && <time className="conversation-group-member-time" dateTime={c.updated_at}>{dayjs(c.updated_at).format("MM/DD")}</time>}
           {!batchSelection && <ConversationMembership onRename={() => setRenamingId(c.conversation_id)} pinned={Boolean(c.pinned_at)} isTaskConv={Boolean(c.is_task_conv)} conversationId={c.conversation_id} groupId={g.id} groupKind={g.kind} title={c.display_name}
             menuOpen={!renamingId && openMenuId === c.conversation_id} onMenuOpenChange={open => setOpenMenuId(current => open && !renamingId ? c.conversation_id : current === c.conversation_id ? null : current)} />}
@@ -278,16 +279,16 @@ export default function SidebarGroups({ assistants, groups, searchText = "", cur
       } catch { /* The shared request interceptor displays the API error. */ }
     }}>
       <div className={`conversation-group-row ${selected ? "is-selected" : ""}`} draggable={!batchSelection && !searchText && !busy} onDragStart={e => { e.dataTransfer.setData(GROUP_DRAG, g.id); e.dataTransfer.effectAllowed = "move"; }} onDragEnd={() => { setDropTarget(''); setMemberDropTarget(null); }}>
-        {batchSelection && <Checkbox aria-label={t('conversationOrganizer.selectAllInGroup', { name: g.name })} title={t('conversationOrganizer.selectAllInGroup', { name: g.name })} checked={allSelected} indeterminate={selectedCount > 0 && !allSelected} disabled={refreshing || Boolean(pageRequest) || !canSelectGroup} onChange={event => void selectGroup(g, event.target.checked)} />}
-        <button className="conversation-group-name" title={g.path || g.name} aria-expanded={open} disabled={busy} onClick={() => void toggleCollapsed(g.id)}>{g.kind === "project" ? <FolderOpenOutlined /> : <MessageOutlined />}<span>{g.name}</span></button>
+        {batchSelection && <Tooltip title={t('conversationOrganizer.selectAllInGroup', { name: g.name })}><Checkbox aria-label={t('conversationOrganizer.selectAllInGroup', { name: g.name })} checked={allSelected} indeterminate={selectedCount > 0 && !allSelected} disabled={refreshing || Boolean(pageRequest) || !canSelectGroup} onChange={event => void selectGroup(g, event.target.checked)} /></Tooltip>}
+        <Tooltip title={g.path || t(open ? "conversationOrganizer.collapseGroup" : "conversationOrganizer.expandGroup", { name: g.name })}><button className="conversation-group-name" aria-label={g.name} aria-expanded={open} disabled={busy} onClick={() => void toggleCollapsed(g.id)}>{g.kind === "project" ? <FolderOpenOutlined /> : <MessageOutlined />}<span>{g.name}</span></button></Tooltip>
         {pageRequest?.groupId === g.id && pageRequest.kind === "select" && <LoadingOutlined aria-label={t('common.loading')} />}
-        {!batchSelection && <><Button type="text" size="small" icon={<PlusOutlined />} aria-label={t("conversationOrganizer.newChatInNamedGroup", { name: g.name })} onClick={() => onNew?.(g.id)} />
+        {!batchSelection && <><Tooltip title={t("conversationOrganizer.newChatInNamedGroup", { name: g.name })}><Button type="text" size="small" icon={<PlusOutlined />} aria-label={t("conversationOrganizer.newChatInNamedGroup", { name: g.name })} onClick={() => onNew?.(g.id)} /></Tooltip>
         <Dropdown trigger={["click"]} menu={{ items: [
-          { key: "open", label: t(g.kind === "project" ? "conversationProject.open" : "conversationOrganizer.openGroup"), onClick: () => navigate(`/agent/chat/groups/${g.id}`) },
-          { key: "pin", icon: <PushpinOutlined />, label: t(g.kind === "project" ? (g.pinned ? "conversationProject.unpin" : "conversationProject.pin") : (g.pinned ? "conversationOrganizer.unpinGroup" : "conversationOrganizer.pinGroup")), onClick: () => void placement(g.id, { pinned: !g.pinned }) },
-          { key: "edit", label: t(g.kind === "project" ? "conversationProject.edit" : "conversationOrganizer.editGroup"), onClick: () => onEdit(g) },
-          { key: "remove", danger: true, label: t(g.kind === "project" ? "conversationProject.remove" : "conversationOrganizer.removeGroup"), onClick: () => onRemove(g) },
-        ] }}><Button type="text" size="small" icon={<EllipsisOutlined />} aria-label={t("conversationOrganizer.groupMore", { name: g.name })} /></Dropdown></>}
+          ...(g.kind === "project" ? [{ key: "open", icon: <FolderOpenOutlined aria-hidden />, label: t("conversationProject.open"), onClick: () => navigate(`/agent/chat/groups/${g.id}`) }] : []),
+          { key: "pin", icon: g.pinned ? <PushpinFilled aria-hidden /> : <PushpinOutlined aria-hidden />, label: t(g.kind === "project" ? (g.pinned ? "conversationProject.unpin" : "conversationProject.pin") : (g.pinned ? "conversationOrganizer.unpinGroup" : "conversationOrganizer.pinGroup")), onClick: () => void placement(g.id, { pinned: !g.pinned }) },
+          { key: "edit", icon: <EditOutlined aria-hidden />, label: t(g.kind === "project" ? "conversationProject.edit" : "conversationOrganizer.editGroup"), onClick: () => onEdit(g) },
+          { key: "remove", icon: <DeleteOutlined aria-hidden />, danger: true, label: t(g.kind === "project" ? "conversationProject.remove" : "conversationOrganizer.removeGroup"), onClick: () => onRemove(g) },
+        ] }}><Tooltip title={t("conversationOrganizer.groupMore", { name: g.name })}><Button type="text" size="small" icon={<EllipsisOutlined />} aria-label={t("conversationOrganizer.groupMore", { name: g.name })} /></Tooltip></Dropdown></>}
       </div>
       {open && <div className="conversation-group-members">
         {batchSelection ? visible.map(renderMember) : <ScopedConversationList items={visible} scope={`${g.id}:${isTaskConv}:${assistants || ""}:${searchText}`}
@@ -296,7 +297,7 @@ export default function SidebarGroups({ assistants, groups, searchText = "", cur
           onCommitted={move => setMembers(previous => ({ ...previous, [g.id]: moveConversationItems(previous[g.id] || [], move) }))}
           onRefresh={refresh}>{renderMember}</ScopedConversationList>}
 
-        {(batchSelection || keyword ? Boolean(tokens[g.id]) : all.length > 5 || tokens[g.id]) && <Button type="link" size="small" className="conversation-group-more" disabled={refreshing || Boolean(pageRequest)} loading={pageRequest?.groupId === g.id && pageRequest.kind === "more"} onClick={() => void more(g)}>{t(!batchSelection && !keyword && expanded.has(g.id) && !tokens[g.id] ? "conversationOrganizer.showLess" : "conversationOrganizer.showMore")}</Button>}
+        {(batchSelection || keyword ? Boolean(tokens[g.id]) : all.length > 5 || tokens[g.id]) && <Tooltip title={moreLabel}><Button type="link" size="small" className="conversation-group-more" disabled={refreshing || Boolean(pageRequest)} loading={pageRequest?.groupId === g.id && pageRequest.kind === "more"} onClick={() => void more(g)}>{moreLabel}</Button></Tooltip>}
       </div>}
     </ConversationGroupDropZone>;
   };
@@ -310,7 +311,7 @@ export default function SidebarGroups({ assistants, groups, searchText = "", cur
     <div className="conversation-groups-heading"><span>{t("conversationOrganizer.groups")}</span>{!batchSelection && <Dropdown trigger={["click"]} menu={{ items: [
       ...(!projectsOnly ? [{ key: "group", label: t("conversationOrganizer.newGroup"), disabled: namesLocked, onClick: () => onEdit("new") }] : []),
       ...(includeProjects ? [{ key: "project", label: t("conversationProject.new"), onClick: () => onEdit("new-project") }] : []),
-    ] }}><Button type="text" size="small" icon={<PlusOutlined />} aria-label={t("conversationOrganizer.newGroup")} /></Dropdown>}</div>
+    ] }}><Tooltip title={t("conversationOrganizer.newGroup")}><Button type="text" size="small" icon={<PlusOutlined />} aria-label={t("conversationOrganizer.newGroup")} /></Tooltip></Dropdown>}</div>
     {visibleGroups.filter(g => !isGroupPinned(g)).map(block)}
     {!visibleGroups.length && <div className="conversation-group-empty" title={t(searchText ? "conversationOrganizer.noSearchResults" : "conversationOrganizer.emptyGroups")}>{t(searchText ? "conversationOrganizer.noSearchResults" : "conversationOrganizer.emptyGroups")}</div>}
   </>;

@@ -1964,6 +1964,7 @@ export interface Artifact {
     'producer_attempt_id'?: string;
     'revision': number;
     'selected': boolean;
+    'selection_version'?: number;
     'session_id': string;
     'slot': string;
     'slot_id': string;
@@ -2183,7 +2184,8 @@ export const ChatConversationDefaultsOpenAPIChatExecutorEnum = {
     Lazymind: 'lazymind',
     Codex: 'codex',
     Cursor: 'cursor',
-    Workbuddy: 'workbuddy'
+    Workbuddy: 'workbuddy',
+    DeepseekHarness: 'deepseek-harness'
 } as const;
 
 export type ChatConversationDefaultsOpenAPIChatExecutorEnum = typeof ChatConversationDefaultsOpenAPIChatExecutorEnum[keyof typeof ChatConversationDefaultsOpenAPIChatExecutorEnum];
@@ -2205,7 +2207,8 @@ export const ChatConversationDefaultsPatchOpenAPIRequestChatExecutorEnum = {
     Lazymind: 'lazymind',
     Codex: 'codex',
     Cursor: 'cursor',
-    Workbuddy: 'workbuddy'
+    Workbuddy: 'workbuddy',
+    DeepseekHarness: 'deepseek-harness'
 } as const;
 
 export type ChatConversationDefaultsPatchOpenAPIRequestChatExecutorEnum = typeof ChatConversationDefaultsPatchOpenAPIRequestChatExecutorEnum[keyof typeof ChatConversationDefaultsPatchOpenAPIRequestChatExecutorEnum];
@@ -2926,6 +2929,12 @@ export interface CompletionResult {
     'execution_id': string;
     'receipt'?: CompletionReceipt;
 }
+export interface ConfiguredModelSupplier {
+    'brand_key'?: string;
+    'id': string;
+    'is_custom'?: boolean;
+    'name': string;
+}
 export interface Control {
     'next_step'?: string;
 }
@@ -3042,7 +3051,8 @@ export const ConversationDetailItemAssistantEnum = {
     Lazymind: 'lazymind',
     Codex: 'codex',
     Cursor: 'cursor',
-    Workbuddy: 'workbuddy'
+    Workbuddy: 'workbuddy',
+    DeepseekHarness: 'deepseek-harness'
 } as const;
 
 export type ConversationDetailItemAssistantEnum = typeof ConversationDetailItemAssistantEnum[keyof typeof ConversationDetailItemAssistantEnum];
@@ -3050,7 +3060,8 @@ export const ConversationDetailItemChatExecutorEnum = {
     Lazymind: 'lazymind',
     Codex: 'codex',
     Cursor: 'cursor',
-    Workbuddy: 'workbuddy'
+    Workbuddy: 'workbuddy',
+    DeepseekHarness: 'deepseek-harness'
 } as const;
 
 export type ConversationDetailItemChatExecutorEnum = typeof ConversationDetailItemChatExecutorEnum[keyof typeof ConversationDetailItemChatExecutorEnum];
@@ -3406,7 +3417,8 @@ export const ConversationItemAssistantEnum = {
     Lazymind: 'lazymind',
     Codex: 'codex',
     Cursor: 'cursor',
-    Workbuddy: 'workbuddy'
+    Workbuddy: 'workbuddy',
+    DeepseekHarness: 'deepseek-harness'
 } as const;
 
 export type ConversationItemAssistantEnum = typeof ConversationItemAssistantEnum[keyof typeof ConversationItemAssistantEnum];
@@ -3414,7 +3426,8 @@ export const ConversationItemChatExecutorEnum = {
     Lazymind: 'lazymind',
     Codex: 'codex',
     Cursor: 'cursor',
-    Workbuddy: 'workbuddy'
+    Workbuddy: 'workbuddy',
+    DeepseekHarness: 'deepseek-harness'
 } as const;
 
 export type ConversationItemChatExecutorEnum = typeof ConversationItemChatExecutorEnum[keyof typeof ConversationItemChatExecutorEnum];
@@ -4940,6 +4953,7 @@ export interface DocumentImageExportRequest {
     'base_revision': number;
     'document': DocumentConvertPreviewInputDocument;
     'image_reference'?: string;
+    'paper_package'?: boolean;
 }
 export interface DocumentImageExportResponse {
     'code': number;
@@ -8781,6 +8795,8 @@ export interface SettingsFeatureControlsOpenAPIResponse {
 export interface SettingsOverviewCountsOpenAPIResponse {
     'configured': number;
     'enabled': number;
+    'external_services': number;
+    'model_providers': number;
     'runnable': number;
     'total': number;
     'verified': number;
@@ -8802,6 +8818,7 @@ export interface SettingsOverviewSectionOpenAPIResponse {
     'detail': string;
     'effective_enabled'?: boolean;
     'id': string;
+    'model_supplier_preview'?: Array<ConfiguredModelSupplier>;
     'raw_enabled'?: boolean;
     'route': string;
     'status': string;
@@ -9542,6 +9559,7 @@ export interface SlotDTO {
     'revision': number;
     'revision_count'?: number;
     'selected': boolean;
+    'selection_version'?: number;
     'slot': string;
     'slot_id': string;
     'sort_order'?: number;
@@ -10279,6 +10297,7 @@ export interface UserUIPreferencesOpenAPIResponse {
     'task_center_enabled': boolean;
     'updated_at': string;
     'user_preference_configured': boolean;
+    'user_profile_configured': boolean;
     'workflow_trust_notice_dismissed': boolean;
     'workflows_enabled': boolean;
 }
@@ -54035,7 +54054,8 @@ export const ApiCoreConversationsGetAssistantEnum = {
     Lazymind: 'lazymind',
     Codex: 'codex',
     Cursor: 'cursor',
-    Workbuddy: 'workbuddy'
+    Workbuddy: 'workbuddy',
+    DeepseekHarness: 'deepseek-harness'
 } as const;
 export type ApiCoreConversationsGetAssistantEnum = typeof ApiCoreConversationsGetAssistantEnum[keyof typeof ApiCoreConversationsGetAssistantEnum];
 export const ApiCoreConversationsTrashDeleteKindEnum = {

@@ -2200,6 +2200,9 @@ components:
                     type: integer
                 selected:
                     type: boolean
+                selection_version:
+                    format: int64
+                    type: integer
                 session_id:
                     type: string
                 slot:
@@ -3670,6 +3673,20 @@ components:
                 - attempt_status
                 - execution_id
             type: object
+        ConfiguredModelSupplier:
+            properties:
+                brand_key:
+                    type: string
+                id:
+                    type: string
+                is_custom:
+                    type: boolean
+                name:
+                    type: string
+            required:
+                - id
+                - name
+            type: object
         Control:
             properties:
                 next_step:
@@ -3854,6 +3871,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 chat_executor:
                     enum:
@@ -3861,6 +3879,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 chat_times:
                     format: int64
@@ -4523,6 +4542,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 chat_executor:
                     enum:
@@ -4530,6 +4550,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 chat_times:
                     format: int64
@@ -7389,6 +7410,8 @@ components:
                           type: object
                 image_reference:
                     type: string
+                paper_package:
+                    type: boolean
             required:
                 - base_revision
                 - document
@@ -15396,6 +15419,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 enable_subagent:
                     type: boolean
@@ -15420,6 +15444,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 enable_subagent:
                     type: boolean
@@ -17841,6 +17866,12 @@ components:
                 enabled:
                     format: int64
                     type: integer
+                external_services:
+                    format: int64
+                    type: integer
+                model_providers:
+                    format: int64
+                    type: integer
                 runnable:
                     format: int64
                     type: integer
@@ -17853,6 +17884,8 @@ components:
             required:
                 - configured
                 - enabled
+                - external_services
+                - model_providers
                 - runnable
                 - total
                 - verified
@@ -17901,6 +17934,10 @@ components:
                     type: boolean
                 id:
                     type: string
+                model_supplier_preview:
+                    items:
+                        $ref: '#/components/schemas/ConfiguredModelSupplier'
+                    type: array
                 raw_enabled:
                     type: boolean
                 route:
@@ -19261,6 +19298,9 @@ components:
                     type: integer
                 selected:
                     type: boolean
+                selection_version:
+                    format: int64
+                    type: integer
                 slot:
                     type: string
                 slot_id:
@@ -19691,6 +19731,8 @@ components:
                     type: string
                 user_preference_configured:
                     type: boolean
+                user_profile_configured:
+                    type: boolean
                 workflow_trust_notice_dismissed:
                     type: boolean
                 workflows_enabled:
@@ -19709,6 +19751,7 @@ components:
                 - task_center_enabled
                 - updated_at
                 - user_preference_configured
+                - user_profile_configured
                 - workflow_trust_notice_dismissed
                 - workflows_enabled
             type: object
@@ -25774,6 +25817,7 @@ paths:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 - in: query
                   name: page_size

@@ -1,11 +1,12 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
-import { HostBridge, loadPairing, reportRuntime } from './bridge'
+import { DshBridge, loadPairing, reportRuntime } from './bridge'
 import { installHost } from './host'
 import { dispatcherLock } from './runtime-lock'
 import { installPresentationConfig, type PresentationConfig } from './presentation-config'
 import { resolveConnection, watchConnection, type ConnectionConfig } from './connection'
 import { mcpReadiness } from './mcp-readiness'
+import { observeChatReviews, pollChat } from './outbound-chat'
 import { connectorBuild } from './connector-build'
 import { installBindingRPC } from './binding-rpc'
 import type { BindingResult, LookupBinding } from '../../workflow-agent-core/src/adapter'
@@ -52,18 +53,24 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         'X-LazyMind-DSH-Panel': panel && Date.now() - panel.at < 20_000 ? panel.status : 'waiting-session',
         ...(clientBuild ? { 'X-LazyMind-DSH-Client-Build': clientBuild } : {}),
       })
-      const host = new HostBridge(current.bridgeUrl, pairing, async () => identity)
-      const dispose = installHost(ctx, host, current, instance)
+      const host = new DshBridge(current.bridgeUrl, pairing, async () => identity)
+      const dispose = installHost(ctx, host, current, instance, { pairing, sync: (snapshot, signal) => host.syncConversation(snapshot, signal) })
+      const stopReviewObserver = observeChatReviews(ctx, pairing, current.serverName)
       const runtimeLifetime = new AbortController()
       const heartbeat = current.configRevision && pairing.runtime_revision
         ? reportRuntime(host, runtimeHeaders, runtimeLifetime.signal)
         : Promise.resolve()
+      const polling = pollChat(ctx, host, pairing, runtimeLifetime.signal)
       presentation = { serverName: current.serverName, webUrl: current.webUrl }
       binding = { lookup: host.lookupBinding('deepseek-harness'), config: presentation }
       lastError = ""
       return async () => {
         runtimeLifetime.abort()
-        try { await Promise.all([heartbeat, dispose()]) } finally { await release() }
+        stopReviewObserver()
+        try {
+          const failure = (await Promise.allSettled([heartbeat, polling, dispose()])).find(result => result.status === 'rejected')
+          if (failure) throw failure.reason
+        } finally { await release() }
       }
     } catch (error) { await release(); throw error }
   }, error => {

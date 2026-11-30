@@ -26,6 +26,7 @@ const { createRecordingHelper } = require("./recording-helper");
 const { resolveWindowsDesktopPaths } = require("./desktop-paths");
 const { resolveRuntimeLocalFile } = require("./runtime-local-file");
 const { localFileAction, openChatExternal } = require("./chat-link-actions");
+const { collectMarkdownImages } = require('./markdown-images');
 const { revealDirectoryFile } = require("./directory-file");
 const {
   desktopRuntimeReady,
@@ -900,6 +901,7 @@ async function runExecutorConnector(provider, action) {
     codex: new Set(["status", "enable", "disable"]),
     cursor: new Set(["status", "enable", "disable"]),
     workbuddy: new Set(["status", "enable", "disable"]),
+    "deepseek-harness": new Set(["status", "enable", "disable"]),
   };
   if (!allowedActions[provider]?.has(action)) {
     throw new Error(`Unsupported external executor action: ${provider}/${action}`);
@@ -908,7 +910,7 @@ async function runExecutorConnector(provider, action) {
     ["internal", "executor", provider, action],
     agentConnectorActionTimeoutMs,
   );
-  if (action !== "status") {
+  if (action !== "status" && provider !== "deepseek-harness") {
     restartAgentHost();
   }
   return result;
@@ -2578,6 +2580,19 @@ ipcMain.on("lazymind:renderer-ready", (event) => {
   }
   startupMetricsRecorder.mark("rendererReady");
   rendererReadyWait.notify();
+});
+
+ipcMain.handle('lazymind:collectMarkdownImages', async (event, payload) => {
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  if (isQuitting || !isTrustedNotificationSender(event, owner, notificationFrontendOrigin())
+    || typeof payload?.filename !== 'string' || payload.filename.length > 4096
+    || !Array.isArray(payload.references) || payload.references.length > 32) {
+    return { images: [], warnings: ['无法读取引用图片。'] };
+  }
+  try {
+    const access = loadAccessState(localFolderAccessStatePath);
+    return await collectMarkdownImages(payload.filename, payload.references, access.allowedRoots);
+  } catch { return { images: [], warnings: ['引用图片读取失败，正文仍可使用。'] }; }
 });
 
 ipcMain.handle("lazymind:runtimeStatus", () => readStatus());
