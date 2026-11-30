@@ -68,5 +68,5 @@ export interface NativeWorkflowControl {
   expected_state_version: number;
   question_version_id?: string;
   step_id?: string;
-  preference_scope?: 'step' | 'following';
+  preference_scope?: 'step' | 'session' | 'following';
 }

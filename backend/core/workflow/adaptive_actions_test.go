@@ -423,7 +423,8 @@ func TestAdaptiveErrorCannotResumeAChangedRun(t *testing.T) {
 
 func TestAdaptiveSkipLastStepFinalizesWithoutAnotherAttempt(t *testing.T) {
 	db, s, parent, files := adaptiveFixture(t)
-	if err := db.Create(&orm.WorkflowApprovalPreference{UserID: s.CreateUserID, WorkflowID: s.WorkflowID, StepID: "b", ApprovalRequired: false}).Error; err != nil {
+	s.ApprovalPreferences = orm.WorkflowApprovalSnapshot{"b": false}
+	if err := db.Model(&s).Update("approval_preferences", s.ApprovalPreferences).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&orm.WorkflowSessionStep{ID: "a1", SessionID: s.ID, StepID: "a", Attempt: 1, Status: "succeeded", Validity: "effective"}).Error; err != nil {

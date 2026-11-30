@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 	"lazymind/core/common/orm"
 	"lazymind/core/modelconfig"
+	"lazymind/core/workflow/graphengine"
 )
 
 func TestAdaptiveFailedBoundaryPreservesReadySibling(t *testing.T) {
@@ -57,7 +58,8 @@ func TestAdaptiveFailedBoundaryPreservesReadySibling(t *testing.T) {
 	if settled {
 		t.Fatalf("failed boundary terminated workflow with an executable sibling: %+v", adaptiveResult(t, db, s))
 	}
-	if err := db.Create(&orm.WorkflowApprovalPreference{UserID: s.CreateUserID, WorkflowID: s.WorkflowID, StepID: "b", ApprovalRequired: false}).Error; err != nil {
+	s.ApprovalPreferences = orm.WorkflowApprovalSnapshot{"b": false}
+	if err := db.Model(&s).Update("approval_preferences", s.ApprovalPreferences).Error; err != nil {
 		t.Fatal(err)
 	}
 	response, status := transitionWorkflowSession(t.Context(), db, s.ID, transitionCommandRequest{CommandID: "continue-sibling", TaskID: "task-b", Operation: "execute", TargetStepID: "b", ExpectedStateVersion: s.StateVersion})
@@ -110,11 +112,39 @@ func TestAdaptiveAutoContinuationDoesNotEvaluateTwice(t *testing.T) {
 			if (evaluationErr != nil) != (mode == "assessment_error") {
 				t.Fatalf("assessment setup: %v", evaluationErr)
 			}
+			// A reused adaptive assessment must retain the package's deterministic
+			// check evidence just as the ordinary driver path does.
+			withChecks := mode == "assessed" || mode == "disabled"
+			if withChecks {
+				graph, err := loadSessionGraph(t.Context(), db, &s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				graph.Runtime.PostStepChecks = []graphengine.PostStepCheck{{StepID: "a", Tool: "check_ready"}}
+				if err := db.Model(&orm.WorkflowRevision{}).Where("id=?", s.WorkflowRevisionID).Update("compiled_graph", graph.JSON()).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Create(&orm.WorkflowSessionStep{ID: "checked-attempt", SessionID: s.ID, StepID: "a", TaskID: "terminal-task", Attempt: 1, Status: "succeeded", Validity: "effective"}).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Create(&orm.SubAgentStep{ID: "check-result", TaskID: "terminal-task", Role: "tool", Seq: 1, Content: json.RawMessage(`{"tool_results":[{"tool_call_id":"post-step-check-1","name":"check_ready","result":{"ok":true,"value":"deterministic-ready"}}]}`)}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
 			var driverCalls atomic.Int32
+			driverRequests := make(chan string, 1)
 			requests := make(chan string, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/api/workflow/driver" {
 					driverCalls.Add(1)
+					var body struct {
+						StepResult string `json:"step_result"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						http.Error(w, err.Error(), 400)
+						return
+					}
+					driverRequests <- body.StepResult
 					_ = json.NewEncoder(w).Encode(map[string]string{"message": "Legacy quality assessment"})
 					return
 				}
@@ -167,6 +197,19 @@ func TestAdaptiveAutoContinuationDoesNotEvaluateTwice(t *testing.T) {
 			if mode == "budget_stopped" {
 				expectedEvaluation = 0
 			}
+			if withChecks {
+				evidence := message
+				if mode == "disabled" {
+					select {
+					case evidence = <-driverRequests:
+					default:
+						t.Fatal("driver did not receive check evidence")
+					}
+				}
+				if !strings.Contains(evidence, "check_ready") || !strings.Contains(evidence, "deterministic-ready") {
+					t.Fatalf("lost deterministic checks: %s", evidence)
+				}
+			}
 			if driverCalls.Load() != expectedDriver || evaluations != expectedEvaluation {
 				t.Fatalf("duplicate or unexpected evaluator: driver=%d adaptive=%d", driverCalls.Load(), evaluations)
 			}
@@ -204,7 +247,8 @@ func TestAdaptiveSkipFinalComparisonCanRestoreAndContinue(t *testing.T) {
 	if err := db.Delete(&orm.WorkflowAttemptInputBinding{}, "attempt_id=?", "b1").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&orm.WorkflowApprovalPreference{UserID: s.CreateUserID, WorkflowID: s.WorkflowID, StepID: "b", ApprovalRequired: false}).Error; err != nil {
+	s.ApprovalPreferences = orm.WorkflowApprovalSnapshot{"b": false}
+	if err := db.Model(&s).Update("approval_preferences", s.ApprovalPreferences).Error; err != nil {
 		t.Fatal(err)
 	}
 	adaptiveMaterial(t, db, s, "supplied final delivery")

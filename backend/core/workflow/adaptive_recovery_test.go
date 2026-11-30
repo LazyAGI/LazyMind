@@ -95,7 +95,8 @@ func TestAdaptiveUserRecoveryContinuesDownstreamAndGetsFreshFinalAcceptance(t *t
 	for _, enabled := range []bool{true, false} {
 		t.Run(fmt.Sprint(enabled), func(t *testing.T) {
 			db, s, _, _ := adaptiveCompletedChain(t)
-			if err := db.Create(&orm.WorkflowApprovalPreference{UserID: s.CreateUserID, WorkflowID: s.WorkflowID, StepID: "b", ApprovalRequired: false}).Error; err != nil {
+			s.ApprovalPreferences = orm.WorkflowApprovalSnapshot{"b": false}
+			if err := db.Model(&s).Update("approval_preferences", s.ApprovalPreferences).Error; err != nil {
 				t.Fatal(err)
 			}
 			modelconfig.SetConversationResolver(func(context.Context, *gorm.DB, string, string) (map[string]any, error) { return map[string]any{}, nil })
