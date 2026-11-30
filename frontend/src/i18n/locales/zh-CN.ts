@@ -4153,6 +4153,8 @@ const zhCN = {
     conversationConfig: "对话配置",
     conversationConfigTitle: "对话配置",
     conversationConfigWorkflowExecution: "工作流执行方式",
+    executorInstalled: "已安装",
+    executorUnavailable: "未安装 / 暂不可用",
     conversationConfigExecutor: "对话执行者",
     executorGuide: {
       title: "对话执行者配置指南",

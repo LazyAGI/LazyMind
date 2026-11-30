@@ -69,6 +69,26 @@
     &:hover, &:focus-visible { color: #195dcd; background: #eef4ff; }
   }
 
+  .chat-config-executor-group + .chat-config-executor-group,
+  .chat-config-executor-description {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid #e4e8ef;
+  }
+
+  .chat-config-executor-group-label {
+    margin-bottom: 6px;
+    color: #596579;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .chat-config-executor-description {
+    display: flex;
+    gap: 6px;
+    align-items: baseline;
+  }
+
   .chat-config-executor-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -90,6 +110,10 @@
     &:has(:focus-visible) { outline: 2px solid #4380ed; outline-offset: 1px; }
 
     [role="radio"] {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
       flex: 1;
       min-width: 0;
       align-self: stretch;

@@ -4227,6 +4227,8 @@ const enUS = {
     conversationConfig: "Chat Settings",
     conversationConfigTitle: "Chat Settings",
     conversationConfigWorkflowExecution: "Workflow execution",
+    executorInstalled: "Installed",
+    executorUnavailable: "Not installed / unavailable",
     conversationConfigExecutor: "Chat executor",
     executorGuide: {
       title: "Chat executor setup guide",
