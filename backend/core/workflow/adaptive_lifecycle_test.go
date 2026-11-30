@@ -22,7 +22,9 @@ func TestAdaptiveHistoricalStopDoesNotOverrideRecovery(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			db, s := adaptiveEvaluatorFixture(t)
-			stopped := time.Now().UTC().Add(-time.Hour)
+			// PostgreSQL stores timestamps at microsecond precision. Keep the
+			// fixture exactly representable in both supported databases.
+			stopped := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 			if err := db.Model(&s).Updates(map[string]any{"last_stopped_at": stopped, "status": SessionStatusWaiting}).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -58,8 +60,11 @@ func TestAdaptiveHistoricalStopDoesNotOverrideRecovery(t *testing.T) {
 			if recovered {
 				want = "completed"
 			}
-			if err != nil || payload["result"] != want || s.LastStoppedAt == nil || !s.LastStoppedAt.Equal(stopped) {
-				t.Fatalf("wrong report or lost stop history: %+v err=%v", payload, err)
+			if err != nil || payload["result"] != want {
+				t.Fatalf("wrong report: %+v err=%v", payload, err)
+			}
+			if s.LastStoppedAt == nil || !s.LastStoppedAt.Equal(stopped) {
+				t.Fatalf("stop history changed: got=%v want=%v", s.LastStoppedAt, stopped)
 			}
 		})
 	}
