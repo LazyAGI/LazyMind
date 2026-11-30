@@ -418,9 +418,10 @@ describe("Settings overview", () => {
     const failureMessage = await screen.findByText(t("settingsPage.change.saveFailed"));
     const dialog = failureMessage.closest<HTMLElement>('[role="dialog"]')!;
     expect(toggle).toHaveAttribute("aria-checked", "true");
-    expect(within(dialog).getByRole("button", { name: t("settingsPage.retry") })).toBeEnabled();
+    const retry = await within(dialog).findByRole("button", { name: t("settingsPage.retry") });
+    expect(retry).toBeEnabled();
     mocks.fetchSettingsOverview.mockResolvedValue({ controls: { document_parsing_enabled: false }, sections: [], issues: [] });
-    fireEvent.click(within(dialog).getByRole("button", { name: t("settingsPage.retry") }));
+    fireEvent.click(retry);
     await waitFor(() => expect(toggle).toHaveAttribute("aria-checked", "false"));
     expect(mocks.applySettingsChange).toHaveBeenCalledTimes(2);
     expect(routeParams().get("section")).toBe("model_defaults");
