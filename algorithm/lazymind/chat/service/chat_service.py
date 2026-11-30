@@ -1555,6 +1555,10 @@ async def _handle_chat_impl(
         conversation_id=conversation_id,
         current_query=query,
         current_intent=conversation.intent_context,
+        query_is_user_input=not (
+            isinstance(effective_workflow_context, dict)
+            and effective_workflow_context.get('synthetic_source') == 'driver'
+        ),
     )
     intentwriter = update_intentwriter(intentwriter, workflow.workflow_context)
 

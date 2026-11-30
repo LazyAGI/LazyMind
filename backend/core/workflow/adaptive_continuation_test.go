@@ -156,7 +156,7 @@ func TestAdaptiveAutoContinuationDoesNotEvaluateTwice(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("continuation not acknowledged")
 			}
-			want := map[string]string{"assessed": "Persisted boundary assessment", "amended": "当前版本尚需执行与验收", "assessment_error": "assessment provider unavailable", "budget_stopped": "no_improvement", "disabled": "Legacy quality assessment", "disabled_during_assessment": "动态优化已关闭"}[mode]
+			want := map[string]string{"assessed": "Persisted boundary assessment", "amended": "本轮工作流版本已变更", "assessment_error": "assessment provider unavailable", "budget_stopped": "no_improvement", "disabled": "Legacy quality assessment", "disabled_during_assessment": "动态优化已关闭"}[mode]
 			if !strings.Contains(message, want) {
 				t.Fatalf("wrong continuation: %s", message)
 			}
@@ -196,7 +196,7 @@ func TestAdaptiveContinuationDoesNotReuseAnotherTaskAssessment(t *testing.T) {
 	}
 }
 
-func TestAdaptiveSkipFinalReassessmentCanAmendAndContinue(t *testing.T) {
+func TestAdaptiveSkipFinalComparisonCanRestoreAndContinue(t *testing.T) {
 	db, s, _, _ := adaptiveCompletedChain(t)
 	if err := db.Delete(&orm.WorkflowSessionStep{}, "id=?", "b1").Error; err != nil {
 		t.Fatal(err)
@@ -221,12 +221,18 @@ func TestAdaptiveSkipFinalReassessmentCanAmendAndContinue(t *testing.T) {
 				return
 			}
 			p := actionProposal("skip_step", "b")
+			p.Experiment = &adaptiveExperiment{Hypothesis: "Existing output makes this step unnecessary", Checks: []adaptiveExecutionCheck{{Kind: "step_skipped", StepID: "b"}}}
 			p.Assessment = testAdaptiveVerdict("needs_improvement", 0)
+			p.Feedback = groundedFeedback()
+			p.Feedback.Requirements[0] = adaptiveRequirement{ID: "r1", Kind: "constraint", Source: "a:0", Quote: "Source must be grounded.", Meaning: "Keep sourced outputs"}
+			p.Feedback.Gaps[0].StepID = "b"
+			p.Feedback.Gaps[0].ArtifactIDs = nil
+			p.Operations[0].GapID = "g1"
 			if count == 2 {
-				if request.StepID != "__workflow__" {
-					failures <- "missing final acceptance after skip"
+				if request.Comparison == nil {
+					failures <- "missing independent comparison after skip"
 				}
-				p = updateProposal()
+				p = adaptiveProposal{Comparison: &adaptiveComparison{Preferred: "tie", Reason: "Skipping adds no improvement to the delivery", A: testAdaptiveVerdict("needs_improvement", 0), B: testAdaptiveVerdict("needs_improvement", 0)}}
 			}
 			if count > 2 {
 				failures <- "unexpected extra optimization"
@@ -266,7 +272,7 @@ func TestAdaptiveSkipFinalReassessmentCanAmendAndContinue(t *testing.T) {
 	}, &WorkflowChatContext{SessionID: s.ID, WorkflowID: s.WorkflowID, StepID: "a", ConvID: s.ConversationID, UserID: s.CreateUserID, WorkflowMode: "auto"})
 	select {
 	case message := <-continued:
-		if !strings.Contains(message, "当前版本尚需执行与验收") {
+		if !strings.Contains(message, "本轮工作流版本已变更") {
 			t.Fatalf("wrong assessment forwarded: %s", message)
 		}
 	case failure := <-failures:

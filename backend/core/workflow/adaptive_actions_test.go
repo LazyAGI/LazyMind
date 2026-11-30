@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -189,17 +190,157 @@ func TestAdaptiveHelpUsesDurableAnswerControlAndAutoNeverWaits(t *testing.T) {
 				t.Fatalf("question remained after answer: %v", err)
 			}
 			graph, err := loadSessionGraph(t.Context(), db, &s)
-			if err != nil || !strings.Contains(graph.Nodes["a"].Prompt, answer) {
+			if err != nil || !strings.Contains(graph.Nodes["a"].Prompt, answer) || !strings.Contains(graph.Nodes["a"].Prompt, proposal.Operations[0].Instruction) {
 				t.Fatalf("answer not in execution snapshot: %v", err)
 			}
 			var count int64
 			db.Model(&orm.WorkflowConversationVersion{}).Where("session_id=?", s.ID).Count(&count)
-			if count != 3 {
+			if count != 2 {
 				t.Fatalf("answer retry created duplicate versions: %d", count)
 			}
 		})
 	}
 }
+func TestAdaptiveHelpKeepsOneTrialAcrossAnswer(t *testing.T) {
+	for _, kind := range []string{"update_step", "request_help"} {
+		t.Run(kind, func(t *testing.T) {
+
+			db, s := adaptiveEvaluatorFixture(t)
+			if err := db.Model(&s).Update("workflow_mode", "dynamic").Error; err != nil {
+				t.Fatal(err)
+			}
+			changed, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "help-source", "a", "failed", "missing decision", func(context.Context, adaptiveEvaluation) (adaptiveProposal, error) {
+				p := actionProposal("request_help", "a")
+				p.Assessment = testAdaptiveVerdict("needs_improvement", 0)
+				p.Feedback = groundedFeedback()
+				return p, nil
+			})
+			if err != nil || !changed {
+				t.Fatalf("question not committed: %v", err)
+			}
+			db.First(&s, "id=?", s.ID)
+			var version orm.WorkflowConversationVersion
+			db.First(&version, "id=?", s.AdaptiveVersionID)
+			before, err := decodeAdaptiveTrial(version)
+			if err != nil || version.Selection != "trial" {
+				t.Fatalf("missing pre-question checkpoint: %v", err)
+			}
+			if ready, err := adaptiveTrialReady(db, s, before); err != nil || ready {
+				t.Fatal("question compared before answer/execution", err)
+			}
+			body := fmt.Sprintf(`{"expectedStateVersion":%d,"answer":"采用第二份材料"}`, s.StateVersion)
+			for range 2 {
+				if r := adaptiveRequest(t, AnswerAdaptiveQuestion, http.MethodPost, s.ID, version.ID, s.CreateUserID, body); r.Code != 200 {
+					t.Fatal(r.Body.String())
+				}
+			}
+			db.First(&s, "id=?", s.ID)
+			var resumed orm.WorkflowConversationVersion
+			db.First(&resumed, "id=?", s.AdaptiveVersionID)
+			after, err := decodeAdaptiveTrial(resumed)
+			if err != nil || resumed.ID != version.ID || resumed.DisplayVersion != version.DisplayVersion || after.BaselineID != before.BaselineID || after.Parent.AdaptiveVersionID != before.Parent.AdaptiveVersionID {
+				t.Fatal("answer split version or lost baseline", err)
+			}
+			var count int64
+			db.Model(&orm.WorkflowConversationVersion{}).Where("session_id=?", s.ID).Count(&count)
+			if count != 2 || adaptiveResult(t, db, s).Adjustments != 1 {
+				t.Fatal("answer counted as another adjustment")
+			}
+			completeAdaptiveTrialStep(t, db, s)
+			if ready, err := adaptiveTrialReady(db, s, after); err != nil || !ready {
+				t.Fatal("resumed execution did not become comparable", err)
+			}
+			e, err := captureAdaptiveExecutionEvidence(db, s)
+			if err != nil || len(e.Clarifications) != 1 || e.Clarifications[0].Answer != "采用第二份材料" {
+				t.Fatal("answer missing from evaluation evidence", err)
+			}
+
+			// Once the clarification trial has been adopted, later adjustments must
+			// have independent versions, budgets and rollback checkpoints.
+			_, err = optimizeAdaptiveBoundary(t.Context(), db, s.ID, "candidate-task", "a", "succeeded", "done", func(_ context.Context, r adaptiveEvaluation) (adaptiveProposal, error) {
+				c := &adaptiveComparison{Preferred: "b", Reason: "The answer resolved the missing decision", A: testAdaptiveVerdict("needs_improvement", 0), B: testAdaptiveVerdict("needs_improvement", 0), ImprovedGapIDs: []string{"g1"}}
+				if strings.Contains(string(r.Comparison.A), "concise facts") {
+					c.Preferred = "a"
+				}
+				return adaptiveProposal{Comparison: c}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.First(&s, "id=?", s.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.First(&resumed, "id=?", s.AdaptiveVersionID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if resumed.Selection != "adopted" {
+				t.Fatalf("help trial not adopted: %s", resumed.ComparisonJSON)
+			}
+			files, err := adaptiveFiles(db, s.WorkflowRevisionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := actionProposal(kind, "a")
+			p.Feedback = groundedFeedback()
+			p.Operations[0].Instruction = "Present the verified facts in a concise table."
+			p.Operations[0].Question = "下一步应采用表格还是列表？"
+			out, affected, err := applyAdaptivePatch(files, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&s).Update("adaptive_enabled", false).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := commitAdaptiveOptimization(t.Context(), db, s, resumed, out, affected, p); !errors.Is(err, errAdaptiveDisabled) {
+				t.Fatalf("historical answer bypassed disabled optimization: %v", err)
+			}
+			if err := db.Model(&s).Update("adaptive_enabled", true).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := commitAdaptiveOptimization(t.Context(), db, s, resumed, out, affected, p); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.First(&s, "id=?", s.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			var newest orm.WorkflowConversationVersion
+			if err := db.First(&newest, "id=?", s.AdaptiveVersionID).Error; err != nil {
+				t.Fatal(err)
+			}
+			db.Model(&orm.WorkflowConversationVersion{}).Where("session_id=?", s.ID).Count(&count)
+			if count != 3 || newest.ID == resumed.ID || newest.DisplayVersion != "v0.5.2" {
+				t.Fatalf("new adjustment overwrote answered-help version: count=%d version=%+v", count, newest)
+			}
+			if got := adaptiveResult(t, db, s).Adjustments; got != 2 {
+				t.Fatalf("new adjustment not charged: adjustments=%d", got)
+			}
+			trial, err := decodeAdaptiveTrial(newest)
+			if err != nil || trial.Parent.AdaptiveVersionID != resumed.ID || len(trial.Targets) == 0 {
+				t.Fatalf("new trial lost its independent checkpoint: %+v %v", trial, err)
+			}
+			var savedHelp orm.WorkflowConversationVersion
+			if err := db.First(&savedHelp, "id=?", resumed.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if savedHelp != resumed {
+				t.Fatal("later optimization changed historical help version")
+			}
+			pending, err := displaystate.PendingInput(db, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "request_help" {
+				if pending == nil || pending.ArtifactID != newest.ID || newest.Answer != "" || newest.Question != p.Operations[0].Question {
+					t.Fatal("new clarification inherited the old answer")
+				}
+			} else if pending != nil || newest.Question != "" || newest.Answer != "" {
+				t.Fatal("ordinary optimization retained an obsolete clarification")
+			}
+
+		})
+	}
+}
+
 func TestAdaptiveHelpCannotRestartStoppedSession(t *testing.T) {
 	db, s, parent, files := adaptiveFixture(t)
 	s.WorkflowMode = "dynamic"

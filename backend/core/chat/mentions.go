@@ -505,6 +505,19 @@ func resolveConversationWorkflowBinding(
 		}
 		if latest.WorkflowRef != "" {
 			boundRef = latest.WorkflowRef
+			if boundRef == "conversation:"+latest.ID {
+				// The private revision stays pinned to this session. Catalog selection
+				// and user enable/disable policy still belong to its original workflow.
+				var baseline orm.WorkflowConversationVersion
+				if err := db.WithContext(ctx).Where("session_id=? AND ordinal=0", latest.ID).First(&baseline).Error; err != nil {
+					return nil, err
+				}
+				var base orm.WorkflowResource
+				if err := db.WithContext(ctx).First(&base, "id=?", baseline.BaseResourceID).Error; err != nil {
+					return nil, err
+				}
+				boundRef = base.WorkflowRef
+			}
 			if persist {
 				if err := writeConversationWorkflowBinding(ctx, db, conversationID, boundRef); err != nil {
 					return nil, err

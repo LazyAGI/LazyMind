@@ -5,6 +5,12 @@ import "time"
 // WorkflowConversationVersion separates the editable package from the immutable
 // revision pinned by execution. Publishing never changes that execution snapshot.
 type WorkflowConversationVersion struct {
+	// A manually published snapshot records the exact editor save that produced it.
+	SourceVersionID     string    `gorm:"type:varchar(36);not null;default:''" json:"sourceVersionId,omitempty"`
+	SourceEditVersion   int64     `gorm:"not null;default:0" json:"-"`
+	Selection           string    `gorm:"type:varchar(16);not null;default:'adopted'" json:"selection"`
+	TrialJSON           string    `gorm:"type:text;not null;default:'{}'" json:"-"`
+	ComparisonJSON      string    `gorm:"type:text;not null;default:'{}'" json:"-"`
 	ID                  string    `gorm:"primaryKey;type:varchar(36)" json:"id"`
 	SessionID           string    `gorm:"type:varchar(36);not null;uniqueIndex:uk_workflow_conversation_version,priority:1" json:"-"`
 	Ordinal             int       `gorm:"not null;uniqueIndex:uk_workflow_conversation_version,priority:2" json:"-"`
@@ -32,6 +38,8 @@ func (WorkflowConversationVersion) TableName() string { return "workflow_convers
 // mode, editing a version or restarting Core never replenishes it. Explicit user
 // recovery adds separate one-shot execution grants and a final assessment.
 type WorkflowAdaptiveRun struct {
+	RequirementsJSON      string    `gorm:"type:text;not null;default:'[]'" json:"-"`
+	Comparisons           int       `gorm:"not null;default:0" json:"comparisons"`
 	UserRecoveries        int       `gorm:"not null;default:0" json:"userRecoveries"`
 	UserRecoveryStepsJSON string    `gorm:"type:text;not null;default:'{}'" json:"-"`
 	StepEvaluationLimit   int       `gorm:"not null;default:0" json:"stepEvaluationLimit"`
@@ -67,6 +75,7 @@ func (WorkflowAdaptiveRun) TableName() string { return "workflow_adaptive_runs" 
 // An assessment owns a frozen, coherent material snapshot; it never reselects
 // historical revisions into the current execution graph.
 type WorkflowAdaptiveAssessment struct {
+	FeedbackJSON  string    `gorm:"type:text;not null;default:'{}'" json:"-"`
 	ID            string    `gorm:"primaryKey;type:varchar(36)" json:"id"`
 	SessionID     string    `gorm:"type:varchar(36);not null;uniqueIndex:uk_adaptive_assessment_task,priority:1" json:"-"`
 	TaskID        string    `gorm:"type:varchar(64);not null;uniqueIndex:uk_adaptive_assessment_task,priority:2" json:"-"`

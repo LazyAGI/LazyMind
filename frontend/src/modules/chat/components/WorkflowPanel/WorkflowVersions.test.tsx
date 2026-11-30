@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ConfigProvider } from 'antd';
 import i18n from '@/i18n';
-import { WorkflowAdaptiveReport, WorkflowVersionDetails, WorkflowVersionsToolbar } from './WorkflowVersions';
+import { WorkflowAdaptiveReport, WorkflowVersionsToolbar } from './WorkflowVersions';
 import type { WorkflowConversationVersions } from './workflowVersionTypes';
 
 const state: WorkflowConversationVersions = {
@@ -19,6 +20,61 @@ beforeEach(async () => { await i18n.changeLanguage('zh-CN'); });
 afterEach(cleanup);
 
 describe('conversation workflow versions', () => {
+  it('shows a colored manual-adjustment badge without claiming the new publication is running', async () => {
+    const manual = { ...state.versions[0], id: 'manual', sourceVersionId: 'previous', displayVersion: 'v0.5.3', publishedVersion: 'v0.5.3', publishedRevisionNo: 6, selection: 'unverified' as const };
+    render(<WorkflowVersionsToolbar {...props()} state={{ ...state, versions: [manual, ...state.versions] }} />);
+    fireEvent.click(screen.getByRole('button', { name: '工作流版本' }));
+    expect(await screen.findByText('手动调整')).toHaveClass('workflow-versions__selection', 'workflow-versions__selection--manual');
+    const item = screen.getByRole('button', { name: 'v0.5.3' });
+    expect(within(item).getByText('已发布')).toBeInTheDocument();
+    expect(within(item).getByText('v6')).toHaveClass('workflow-versions__revision');
+    expect(item).not.toHaveTextContent('已发布 v0.5.3');
+    expect(item).not.toHaveTextContent('当前运行版本');
+  });
+  it('highlights only the running version with a plain caption, without an adopted badge', async () => {
+    // jsdom does not run the modal entrance animation.
+    render(<ConfigProvider theme={{ token: { motion: false } }}>
+      <WorkflowVersionsToolbar {...props()} state={{ ...state, versions: state.versions.map(v => ({ ...v, selection: 'adopted' })) }} />
+    </ConfigProvider>);
+    fireEvent.click(screen.getByRole('button', { name: '工作流版本' }));
+    await waitFor(() => expect(screen.getByText('当前运行版本')).toBeVisible());
+    expect(screen.queryByText('已采用')).not.toBeInTheDocument();
+    expect(screen.getByText('v0.5.1')).toHaveClass('workflow-versions__number--current');
+    expect(screen.getByText('v0.5.2')).not.toHaveClass('workflow-versions__number--current');
+    const current = screen.getByRole('button', { name: 'v0.5.1 当前运行版本' });
+    expect(within(current).getByText('未发布')).toBeInTheDocument();
+    expect(current.querySelector('[data-workflow-icon="circle-check"]')).toBeNull();
+    expect(screen.getByText('当前运行版本')).toHaveClass('workflow-versions__current');
+    expect(screen.queryByText('已自动保存')).not.toBeInTheDocument();
+  });
+
+  it('shows the pinned initial revision separately from published and unpublished states', async () => {
+    const baseline = { ...state.versions[0], id: 'baseline', isBaseline: true, baselineRevisionNo: 3, displayVersion: 'v0.5', summary: '本次运行初始版本' };
+    render(<WorkflowVersionsToolbar {...props()} state={{ ...state, versions: [...state.versions, baseline] }} />);
+    fireEvent.click(screen.getByRole('button', { name: '工作流版本' }));
+    const row = await screen.findByRole('button', { name: 'v0.5' });
+    expect(within(row).getByText('初始版本')).toBeInTheDocument();
+    expect(within(row).getByText('v3')).toHaveClass('workflow-versions__revision');
+    expect(row.querySelector('[data-workflow-icon="flag"]')).toHaveAttribute('fill', 'none');
+    expect(within(row).queryByText('未发布')).not.toBeInTheDocument();
+    const unpublished = screen.getByRole('button', { name: 'v0.5.2' });
+    expect(within(unpublished).getByText('未发布')).toBeInTheDocument();
+    expect(unpublished.querySelector('.workflow-versions__revision')).toBeNull();
+  });
+
+  it('keeps optimization diagnostics out of the toolbar layout and opens them in versions', async () => {
+    const error = '自动优化未完成：workflow optimizer returned HTTP 503';
+    // jsdom does not run the modal's CSS entrance animation.
+    const { container } = render(<ConfigProvider theme={{ token: { motion: false } }}>
+      <WorkflowVersionsToolbar {...props()} state={{ ...state, error }} />
+    </ConfigProvider>);
+    expect(container).not.toHaveTextContent(error);
+    fireEvent.click(screen.getByRole('button', { name: '查看动态优化异常' }));
+    await waitFor(() => expect(screen.getByText(error)).toBeVisible());
+    expect(container).not.toHaveTextContent(error);
+    expect(screen.getByRole('button', { name: /v0.5.1 当前运行版本/ })).toBeVisible();
+  });
+
   it('uses server version names and current identity, rather than assuming the newest version is running', async () => {
     const p = props(); render(<WorkflowVersionsToolbar {...p} />);
     fireEvent.click(screen.getByRole('button', { name: '工作流版本' }));
@@ -74,26 +130,7 @@ describe('conversation workflow versions', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it('shows concise changes and routes editor navigation to the exact selected version', () => {
-    const back = vi.fn(), open = vi.fn();
-    render(<WorkflowVersionDetails version={state.versions[0]} onReturnToArtifacts={back} onOpenEditor={open} />);
-    expect(screen.getByRole('heading', { name: 'v0.5.2' })).toBeInTheDocument();
-    expect(screen.getByText('版式检查')).toBeInTheDocument();
-    expect(screen.getByText('核对文字溢出。', { exact: false })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '在独立窗口编辑此版本' }));
-    expect(open).toHaveBeenCalledWith('newer');
-    fireEvent.click(screen.getByRole('button', { name: '返回产物' }));
-    expect(back).toHaveBeenCalledOnce();
-  });
 
-  it('does not reuse a previous passed verdict after manual edits', () => {
-    const { rerender } = render(<WorkflowVersionDetails version={{ ...state.versions[0], hasUnvalidatedEdits: true }}
-      onReturnToArtifacts={vi.fn()} onOpenEditor={vi.fn()} />);
-    expect(screen.getByText('修改已保存，当前配置待重新验证。')).toBeInTheDocument();
-    expect(screen.queryByText('已重新执行受影响步骤，验收通过。')).not.toBeInTheDocument();
-    rerender(<WorkflowVersionDetails version={state.versions[1]} onReturnToArtifacts={vi.fn()} onOpenEditor={vi.fn()} />);
-    expect(screen.getByText('本轮验收未通过，调整与执行记录已保存。')).toBeInTheDocument();
-  });
 });
 
 const bestApi = vi.hoisted(() => ({ getAdaptiveBest: vi.fn() }));
@@ -147,4 +184,19 @@ describe('adaptive execution report', () => {
     await act(async () => { resolve({ ...runState().run!.best, summary: '不应泄漏的旧会话结果', artifacts: [] }); });
     expect(screen.queryByText('不应泄漏的旧会话结果')).not.toBeInTheDocument();
   });
+});
+
+it('distinguishes a saved rejected candidate from the currently adopted version', async () => {
+  const p = props();
+  const candidate = { ...state.versions[0], selection: 'rejected' as const,
+    comparison: { selection: 'rejected', reason: '文字更短，但遗漏了用户要求的出处。' } };
+  render(<WorkflowVersionsToolbar {...p} state={{ ...state, versions: [candidate, state.versions[1]] }} />);
+  fireEvent.click(screen.getByRole('button', { name: '工作流版本' }));
+  const row = await screen.findByRole('button', { name: /v0.5.2/ });
+  expect(row).toHaveTextContent('未采用 · 已保留原结果');
+  expect(row).not.toHaveTextContent('当前运行版本');
+  fireEvent.click(row);
+  expect(p.onSelect).toHaveBeenCalledWith(candidate);
+  cleanup();
+
 });

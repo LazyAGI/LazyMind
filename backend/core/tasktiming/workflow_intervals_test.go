@@ -134,9 +134,9 @@ func TestWorkflowPauseAndApprovalIntervalsExcludeWaitAndPreserveCumulativeTime(t
 	check(300, 50, 35, 0, true)
 	must(RecordAttempt(ctx, db.DB, "first", "a", at(5), ptr(at(350))))
 	check(400, 50, 35, 0, true)
-	// A genuinely new execution after completion must not inherit old duration.
+	// A partial rerun retains prior session work but excludes the idle gap.
 	setState("active", 500)
-	check(505, 5, 0, 0, false)
+	check(505, 55, 35, 0, false)
 }
 
 func TestWorkflowTimingKeepsRunningWhileAFailedSiblingHasLiveWork(t *testing.T) {
@@ -184,8 +184,8 @@ func TestFinalApprovalCompletesFrozenTimingWithoutCountingReviewWait(t *testing.
 		t.Fatal(err)
 	}
 	run, err = Snapshot(t.Context(), db.DB, "owner", "conv", session.ID, start.Add(2*time.Hour+5*time.Second))
-	if err != nil || *run.Timing.ElapsedMS != 5000 {
-		t.Fatalf("rerun inherited review clock: %+v %v", run, err)
+	if err != nil || *run.Timing.ElapsedMS != 15000 {
+		t.Fatalf("rerun lost prior active interval or included review wait: %+v %v", run, err)
 	}
 }
 
@@ -261,9 +261,9 @@ func TestWorkflowRetryPreservesIntervalsBeforePauseAndFailure(t *testing.T) {
 	setState("completed", 320)
 	must(RecordAttempt(ctx, db.DB, lastID, "draft-success", at(201), ptr(at(209))))
 	check(400, 95, 81, 0, true)
-	// Completion, unlike a failed step, ends this execution's accumulation.
+	// Completion freezes an interval; a later partial rerun retains the session total.
 	setState("active", 500)
-	check(505, 5, 0, 0, false)
+	check(505, 100, 81, 0, false)
 }
 
 func TestOrdinaryChatFailureDoesNotAccumulateIntoRetry(t *testing.T) {
@@ -283,5 +283,54 @@ func TestOrdinaryChatFailureDoesNotAccumulateIntoRetry(t *testing.T) {
 	run, err := Snapshot(ctx, db.DB, "owner", "conv", "history", start.Add(25*time.Second))
 	if err != nil || run == nil || run.ExecutionID != "retry" || *run.Timing.ElapsedMS != 5000 || *run.Timing.CumulativeExecutionMS != 0 {
 		t.Fatalf("ordinary Chat inherited failed round: %+v %v", run, err)
+	}
+}
+
+func TestCompletedWorkflowPartialRerunKeepsAllAttemptCosts(t *testing.T) {
+	db := orm.MigrateTestDB(t, &orm.TaskExecutionTiming{}, &orm.TaskAttemptTiming{})
+	ctx := t.Context()
+	start := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
+	at := func(seconds int) time.Time { return start.Add(time.Duration(seconds) * time.Second) }
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	session := orm.WorkflowSession{ID: "image-session", ConversationID: "conv", CreateUserID: "owner", Status: "active"}
+	must(Begin(ctx, db.DB, "initial", "history", "conv", "owner", at(0)))
+	must(BindWorkflow(ctx, db.DB, session, at(0)))
+	must(RecordAttempt(ctx, db.DB, "initial", "analysis", at(0), ptr(at(10))))
+	must(RecordAttempt(ctx, db.DB, "initial", "prompt", at(10), ptr(at(27))))
+	must(RecordAttempt(ctx, db.DB, "initial", "image", at(27), ptr(at(58))))
+	session.Status = "completed"
+	must(BindWorkflow(ctx, db.DB, session, at(60)))
+	// Only the closing step runs again. The completed image and upstream steps remain.
+	must(Begin(ctx, db.DB, "closing", "new-history", "conv", "owner", at(600)))
+	session.Status = "active"
+	must(BindWorkflow(ctx, db.DB, session, at(600)))
+	must(RecordAttempt(ctx, db.DB, "closing", "enhance", at(605), ptr(at(622))))
+	session.Status = "completed"
+	must(BindWorkflow(ctx, db.DB, session, at(622)))
+	// Duplicate and late events must not extend the frozen facts.
+	must(BindWorkflow(ctx, db.DB, session, at(800)))
+	must(RecordAttempt(ctx, db.DB, "closing", "enhance", at(605), ptr(at(900))))
+	run, err := Snapshot(ctx, db.DB, "owner", "conv", session.ID, at(1000))
+	must(err)
+	if run.ExecutionID != "closing" || *run.Timing.ElapsedMS != 82000 || *run.Timing.CumulativeExecutionMS != 75000 || run.Timing.RunningAttemptCount != 0 {
+		t.Fatalf("partial rerun reset totals or included idle time: %+v", run)
+	}
+	listed, err := List(ctx, db.DB, "owner", "conv", at(1000))
+	must(err)
+	if len(listed) != 1 || !reflect.DeepEqual(listed[0], *run) {
+		t.Fatalf("list/detail timing differs: %+v / %+v", listed, run)
+	}
+	// A new workflow in the same conversation has its own clock.
+	other := orm.WorkflowSession{ID: "new-image-session", ConversationID: "conv", CreateUserID: "owner", Status: "active"}
+	must(BindWorkflow(ctx, db.DB, other, at(1000)))
+	fresh, err := Snapshot(ctx, db.DB, "owner", "conv", other.ID, at(1005))
+	must(err)
+	if *fresh.Timing.ElapsedMS != 5000 || *fresh.Timing.CumulativeExecutionMS != 0 {
+		t.Fatalf("new workflow inherited timings: %+v", fresh)
 	}
 }

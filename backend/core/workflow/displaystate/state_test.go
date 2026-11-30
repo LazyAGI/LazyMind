@@ -201,6 +201,41 @@ func TestParallelReviewUsesEffectiveAttemptAndUnstartedSuccessor(t *testing.T) {
 	}
 }
 
+func TestAdaptiveHelpDisplayOwnsPendingQuestion(t *testing.T) {
+	db := orm.MigrateTestDB(t, &orm.WorkflowSessionStep{}, &orm.WorkflowConversationVersion{}, &orm.WorkflowApprovalPreference{})
+	session := orm.WorkflowSession{ID: "session", Status: "active", WorkflowMode: "dynamic", AdaptiveVersionID: "version"}
+	version := orm.WorkflowConversationVersion{ID: "version", SessionID: session.ID, QuestionStepID: "write", Question: "东馆还是西馆？"}
+	if err := db.Create(&version).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"dynamic", "auto", "dynamic"} {
+		session.WorkflowMode = mode
+		view, err := Read(db.DB, session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode == "auto" {
+			if view.InputRequest != nil || view.Status == "waiting_input" {
+				t.Fatalf("automatic mode must not request input: %+v", view)
+			}
+			continue
+		}
+		if view.Status != "waiting_input" || view.InputStepID != "write" || view.InputRequest == nil || !view.InputRequest.Adaptive || view.InputRequest.ArtifactID != version.ID {
+			t.Fatalf("missing durable question identity: %+v", view)
+		}
+		if view.InputRequest.Questions[0]["text"] != version.Question {
+			t.Fatalf("wrong question: %+v", view.InputRequest)
+		}
+	}
+	if err := db.Model(&version).Update("answer", "东馆").Error; err != nil {
+		t.Fatal(err)
+	}
+	view, err := Read(db.DB, session)
+	if err != nil || view.InputRequest != nil || view.Status == "waiting_input" {
+		t.Fatalf("answered question must clear on reload: %+v err=%v", view, err)
+	}
+}
+
 func TestInputCheckpointDisplayLifecycle(t *testing.T) {
 	for _, sample := range []struct {
 		name, status, payload, want string
@@ -250,6 +285,9 @@ func TestInputCheckpointDisplayLifecycle(t *testing.T) {
 				}
 				if (view.InputStepID == "collect") != (sample.want == "waiting_input") {
 					t.Fatalf("wrong input checkpoint owner: %+v", view)
+				}
+				if sample.want == "waiting_input" && (view.InputRequest == nil || view.InputRequest.Adaptive) {
+					t.Fatalf("ordinary checkpoint must retain its ownership: %+v", view)
 				}
 			}
 		})

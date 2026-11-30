@@ -3,6 +3,17 @@ import type { SavePayload } from './components/StateGraphEditor';
 import type { WorkflowAdaptiveAssessment, WorkflowConversationVersion, WorkflowConversationVersions } from '@/modules/chat/components/WorkflowPanel/workflowVersionTypes';
 
 export interface AdaptiveVersionContent extends WorkflowConversationVersion {
+  canPublish: boolean;
+  publishedWorkflowRef?: string;
+  currentRevisionId?: string;
+  currentRevisionNo?: number;
+  baselineRevisionId?: string;
+  conversationId: string;
+  workflowName: string;
+  baselineVersion: string;
+  baselineChanges: Array<{ kind: string; target: string; stepId?: string; fields?: string[] }>;
+  baselineFiles?: Record<string, string>;
+  adjustmentFeedback?: WorkflowAdaptiveAssessment['feedback'];
   editVersion: number;
   files: Record<string, string>;
 }
@@ -41,5 +52,18 @@ export async function answerAdaptiveQuestion(session: string, version: string, s
 
 export async function getAdaptiveBest(session: string, signal?: AbortSignal) {
   const response = await axiosInstance.get<Response<WorkflowAdaptiveAssessment>>(`${root(session)}/adaptive-best`, { signal });
+  return response.data.data;
+}
+
+export async function editAdaptiveHistory(session: string, version: string, expectedVersion: number, revisionId: string) {
+  const response = await axiosInstance.post<Response<AdaptiveVersionContent>>(`${versionPath(session, version)}/edit-history`, { expectedVersion, revisionId });
+  return response.data.data;
+}
+export async function repairAdaptiveVersion(session: string, version: string, request: {
+  expectedVersion: number; target: string; hint: string;
+  editContext?: import('./workflowDraftApi').WorkflowRepairEditContext;
+}, signal: AbortSignal) {
+  const response = await axiosInstance.post<Response<{ expectedVersion: number; valid: boolean; payload: SavePayload;
+    diagnostics: Array<{ code: string; message: string; severity: string }> }>>(`${versionPath(session, version)}/repair`, request, { signal, timeout: 0 });
   return response.data.data;
 }

@@ -29,7 +29,24 @@ func TestWorkflowAdaptiveMigration(t *testing.T) {
 					}
 					sort.Strings(paths)
 					for _, path := range paths {
+						if strings.HasSuffix(path, "_workflow_manual_publication.up.sql") {
+							if _, err := db.Exec("INSERT INTO workflow_conversation_versions(id,session_id,ordinal,display_version,base_resource_id,revision_id,files_json,summary,changes_json,outcome,created_at,updated_at) VALUES ('before-manual','existing',9,'v0.5.9','base','rev','{}','keep history','[]','passed',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"); err != nil {
+								t.Fatal(err)
+							}
+						}
 						applySQL(t, db, path, dialect)
+						if strings.HasSuffix(path, "_workflow_manual_publication.up.sql") {
+							var summary, source string
+							var edit int64
+							if err := db.QueryRow("SELECT summary,source_version_id,source_edit_version FROM workflow_conversation_versions WHERE id='before-manual'").Scan(&summary, &source, &edit); err != nil || summary != "keep history" || source != "" || edit != 0 {
+								t.Fatalf("manual publication migration lost existing history: %v", err)
+							}
+							// This column-migration fixture has no executable package;
+							// remove it before the older runtime rollback restores sessions.
+							if _, err := db.Exec("DELETE FROM workflow_conversation_versions WHERE id='before-manual'"); err != nil {
+								t.Fatal(err)
+							}
+						}
 						if strings.HasSuffix(path, "_workflow_adaptive_budget.up.sql") {
 							if _, err := db.Exec("INSERT INTO workflow_adaptive_runs(session_id,criteria_json,evaluation_limit,adjustment_limit,execution_limit,added_node_limit,evaluations,adjustments,extra_executions,added_nodes,no_improvement_limit,no_improvement,deadline,stop_reason,result,acceptance,best_assessment_id,last_assessment_id,created_at,updated_at) VALUES ('existing','[]',12,3,12,3,1,0,0,0,2,0,CURRENT_TIMESTAMP,'deadline','partial','unknown','','',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)"); err != nil {
 								t.Fatal(err)
@@ -50,6 +67,11 @@ func TestWorkflowAdaptiveMigration(t *testing.T) {
 					t.Fatalf("help defaults: %v", err)
 				}
 				var edit int64
+				var sourceVersion string
+				var sourceEdit int64
+				if err := db.QueryRow("SELECT source_version_id,source_edit_version FROM workflow_conversation_versions WHERE id='v'").Scan(&sourceVersion, &sourceEdit); err != nil || sourceVersion != "" || sourceEdit != 0 {
+					t.Fatalf("manual publication defaults: %v", err)
+				}
 				if err := db.QueryRow("SELECT edit_version FROM workflow_conversation_versions WHERE id='v'").Scan(&edit); err != nil || edit != 1 {
 					t.Fatalf("invalid default: %v", err)
 				}
@@ -85,10 +107,18 @@ func TestWorkflowAdaptiveMigration(t *testing.T) {
 				if _, err := db.Exec("INSERT INTO workflow_adaptive_assessments(id,session_id,task_id,version_id,revision_id,scope,phase,verdict,summary,checks_json,artifacts_json,met,total,complete,created_at) VALUES ('a','existing','task','v','rev','a','completed','unknown','saved','[]','[]',0,1,FALSE,CURRENT_TIMESTAMP)"); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := db.Exec("INSERT INTO workflow_adaptive_assessments SELECT 'duplicate',session_id,task_id,version_id,revision_id,scope,phase,verdict,summary,checks_json,artifacts_json,met,total,complete,created_at FROM workflow_adaptive_assessments WHERE id='a'"); err == nil {
+				if _, err := db.Exec("INSERT INTO workflow_adaptive_assessments(id,session_id,task_id,version_id,revision_id,scope,phase,verdict,summary,checks_json,artifacts_json,met,total,complete,created_at) SELECT 'duplicate',session_id,task_id,version_id,revision_id,scope,phase,verdict,summary,checks_json,artifacts_json,met,total,complete,created_at FROM workflow_adaptive_assessments WHERE id='a'"); err == nil {
 					t.Fatal("missing assessment deduplication constraint")
 				}
 				if !aggregate {
+					if _, err := db.Exec("UPDATE workflow_conversation_versions SET source_version_id='parent',source_edit_version=7 WHERE id='v'"); err != nil {
+						t.Fatal(err)
+					}
+					applySQL(t, db, migrationPath(t, "dev_mode/v0_3/*_workflow_manual_publication.down.sql"), dialect)
+					if err := db.QueryRow("SELECT edit_version FROM workflow_conversation_versions WHERE id='v'").Scan(&edit); err != nil || edit != 1 {
+						t.Fatalf("manual publication rollback lost existing data: %v", err)
+					}
+					applySQL(t, db, migrationPath(t, "dev_mode/v0_3/*_workflow_adaptive_feedback.down.sql"), dialect)
 					applySQL(t, db, migrationPath(t, "dev_mode/v0_3/*_workflow_adaptive_boundary.down.sql"), dialect)
 					applySQL(t, db, migrationPath(t, "dev_mode/v0_3/*_workflow_adaptive_user_recovery.down.sql"), dialect)
 					applySQL(t, db, migrationPath(t, "dev_mode/v0_3/*_workflow_adaptive_evaluation_pools.down.sql"), dialect)

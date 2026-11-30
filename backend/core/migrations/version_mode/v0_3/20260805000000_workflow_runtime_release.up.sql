@@ -3927,6 +3927,11 @@ ALTER TABLE plugin_sessions ADD COLUMN adaptive_error TEXT NOT NULL DEFAULT '';
 ALTER TABLE plugin_sessions ADD COLUMN adaptive_attempt_id VARCHAR(36) NOT NULL DEFAULT '';
 ALTER TABLE plugin_sessions ADD COLUMN adaptive_version_id VARCHAR(36) NOT NULL DEFAULT '';
 CREATE TABLE workflow_conversation_versions (
+ source_version_id VARCHAR(36) NOT NULL DEFAULT '',
+ source_edit_version BIGINT NOT NULL DEFAULT 0,
+ selection VARCHAR(16) NOT NULL DEFAULT 'adopted',
+ trial_json TEXT NOT NULL DEFAULT '{}',
+ comparison_json TEXT NOT NULL DEFAULT '{}',
  question TEXT NOT NULL DEFAULT '',
  question_step_id VARCHAR(64) NOT NULL DEFAULT '',
  answer TEXT NOT NULL DEFAULT '',
@@ -3950,6 +3955,8 @@ CREATE TABLE workflow_conversation_versions (
 CREATE UNIQUE INDEX uk_workflow_conversation_version ON workflow_conversation_versions(session_id, ordinal);
 
 CREATE TABLE workflow_adaptive_runs (
+ requirements_json TEXT NOT NULL DEFAULT '[]',
+ comparisons INTEGER NOT NULL DEFAULT 0,
  step_evaluation_limit INTEGER NOT NULL DEFAULT 0,
  reassessment_limit INTEGER NOT NULL DEFAULT 0,
  final_evaluation_limit INTEGER NOT NULL DEFAULT 0,
@@ -3981,6 +3988,7 @@ CREATE TABLE workflow_adaptive_runs (
  updated_at TIMESTAMP NOT NULL
 );
 CREATE TABLE workflow_adaptive_assessments (
+ feedback_json TEXT NOT NULL DEFAULT '{}',
  id VARCHAR(36) PRIMARY KEY,
  session_id VARCHAR(36) NOT NULL,
  task_id VARCHAR(64) NOT NULL,

@@ -14,6 +14,9 @@ import { controlActions, externalPanelAction, externalContinuationStep, type Wor
 import { loadWorkflowRunSnapshot } from '@/modules/chat/utils/loadWorkflowRun';
 import { ArtifactPreviewContext, useArtifactPreviewController } from '../ArtifactPreview/context';
 
+const versionNavigation = vi.hoisted(() => vi.fn());
+vi.mock('react-router-dom', () => ({ useNavigate: () => versionNavigation }));
+
 setupAntdStaticCleanup();
 
 // Use the same transport boundary as WorkflowRunPage; the panel never receives
@@ -2378,25 +2381,20 @@ it('places the analysis empty state outside the narrow timeline marker column', 
 });
 
 
-it('opens workflow versions in the artifact area, retains artifacts and opens the editable version', async () => {
+it('opens the selected workflow definition directly without replacing the artifact area', async () => {
   fixture.versions.mockResolvedValue({ sessionId: 'layout-test', enabled: true, currentVersionId: 'current', versions: [
-    { id: 'current', displayVersion: 'v0.5.2', summary: '增加版式检查', changes: [], outcome: 'passed', hasUnvalidatedEdits: false },
-    { id: 'older', displayVersion: 'v0.5.1', summary: '优化每页提示词', changes: [], outcome: 'failed', hasUnvalidatedEdits: false },
+    { id: 'current', displayVersion: 'v0.9.1', summary: '增加版式检查', changes: [], outcome: 'passed', hasUnvalidatedEdits: false },
+    { id: 'initial', displayVersion: 'v0.9', isBaseline: true, summary: '初始工作流版本', changes: [], outcome: 'passed', hasUnvalidatedEdits: false },
   ] });
-  const open = vi.spyOn(window, 'open').mockReturnValue(null);
+  versionNavigation.mockClear();
   render(<WorkflowPanel conversationId='layout-test' />);
   const artifact = await screen.findByText('正文 document');
   fireEvent.click(screen.getByRole('button', { name: '工作流版本' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'v0.5.1' }));
-  const details = screen.getByRole('region', { name: '版本变更说明' });
-  expect(within(details).getByText('优化每页提示词')).toBeVisible();
-  expect(artifact).not.toBeVisible();
-  expect(screen.queryByRole('group', { name: '工作流会话操作' })).not.toBeInTheDocument();
-  fireEvent.click(within(details).getByRole('button', { name: '在独立窗口编辑此版本' }));
-  expect(open).toHaveBeenCalledWith('/memory-management/workflows/conversations/layout-test/versions/older', '_blank', 'noopener,noreferrer');
-  fireEvent.click(within(details).getByRole('button', { name: '返回产物' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'v0.9' }));
+  expect(versionNavigation).toHaveBeenCalledWith('/memory-management/workflows/conversations/layout-test/versions/initial');
+  expect(screen.queryByRole('region', { name: '版本变更说明' })).not.toBeInTheDocument();
   expect(artifact).toBeVisible();
-  open.mockRestore();
+  expect(screen.getByLabelText('当前运行版本 v0.9.1')).toBeInTheDocument();
 });
 
 
@@ -2417,7 +2415,10 @@ it.each(['dynamic', 'auto'])('handles adaptive clarification according to execut
     expect(fixture.answerAdaptive).not.toHaveBeenCalled();
     return;
   }
-  await screen.findByText('应采用哪份数据？');
+  const question = await screen.findByText('应采用哪份数据？');
+  expect(question.closest('.workflow-panel__topbar')).toBeNull();
+  expect(question.closest('.workflow-panel__input-request')?.parentElement)
+    .toBe(screen.getByLabelText('工作流面板'));
   fireEvent.change(screen.getByRole('textbox'), { target: { value: '第二份' } });
   fireEvent.click(screen.getByRole('button', { name: /提\s*交/ }));
   await waitFor(() => expect(fixture.answerAdaptive).toHaveBeenCalledWith(fixture.session.session_id, 'help-v', 8, expect.stringContaining('第二份')));

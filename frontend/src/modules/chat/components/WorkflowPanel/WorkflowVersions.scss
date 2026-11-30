@@ -1,5 +1,5 @@
 .workflow-versions {
-  &__toolbar, &__toggle, &__detail-actions, &__item-title, &__version-heading {
+  &__toolbar, &__toggle, &__item-title {
     display: flex;
     align-items: center;
     gap: 8px;
@@ -8,7 +8,7 @@
 
   &__toolbar { color: #64748b; font-size: 12px; }
   &__toggle { cursor: pointer; }
-  &__trigger, &__detail-actions button {
+  &__trigger {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -22,6 +22,19 @@
     &:hover { color: #2563eb; background: #eff6ff; }
   }
   &__error { color: #b91c1c; flex-basis: 100%; }
+  &__error-trigger {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    padding: 6px;
+    background: transparent;
+    color: #b45309;
+    cursor: pointer;
+    font-size: 14px;
+  }
+  &__run-error { margin-bottom: 12px; overflow-wrap: anywhere; }
   &__list {
     max-height: 60vh;
     overflow-y: auto;
@@ -36,55 +49,81 @@
     padding: 0 28px 8px 0;
     span { font-size: 12px; color: #64748b; }
   }
+  &__run-details {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid #e5e7eb;
+    > summary { cursor: pointer; color: #64748b; font-size: 12px; }
+    > .workflow-versions__report { margin: 10px 0 0; padding: 12px; }
+  }
   &__item {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 12px;
     width: 100%;
     text-align: left;
     border: 0;
-    padding: 12px 8px;
+    padding: 20px 8px;
     color: #334155;
     background: transparent;
     cursor: pointer;
     font: inherit;
     &:hover { background: #eff6ff; }
   }
-  &__item-title span, &__summary, &__saved { font-size: 12px; color: #64748b; }
-  &__summary { overflow-wrap: anywhere; }
-  &__saved { color: #15803d; }
-  &__details {
-    > header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 12px;
-      padding: 14px 20px;
-      border-bottom: 1px solid #e5e7eb;
-      color: #64748b;
+  &__item-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  &__identity { min-width: 0; }
+  &__item-title { min-height: 26px; strong { font-size: 16px; } }
+  &__number--current { color: #246bfe; }
+  &__item-title &__selection {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border-radius: 6px;
+    padding: 3px 8px;
+    background: #f1f5f9;
+    color: #64748b;
+    font-size: 12px;
+    line-height: 20px;
+    &--trial { color: #1d4ed8; background: #eff6ff; }
+    &--manual { color: #4e709f; background: #eaf2ff; }
+  }
+  &__current { display: flex; align-items: center; gap: 5px; margin-top: 6px; color: #246bfe; font-size: 12px; line-height: 20px; }
+  &__status {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 20px;
+    white-space: nowrap;
+    &--published { color: #258649; background: #edf8f0; }
+    &--unpublished { color: #697586; background: #f0f2f5; }
+    &--baseline { color: #946d2c; background: #fbf3e4; }
+  }
+  &__revision {
+    position: relative;
+    padding-left: 7px;
+    margin-left: 1px;
+    &::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 50%;
+      width: 1px;
+      height: 12px;
+      background: currentColor;
+      transform: translateY(-50%);
     }
   }
-  &__content {
-    padding: 22px 24px;
-    p { margin: 12px 0; color: #475569; overflow-wrap: anywhere; }
-  }
-  &__version-heading {
-    h3 { margin: 0; font-size: 18px; font-weight: 500; }
-    > span { color: #2563eb; background: #eff6ff; border-radius: 4px; padding: 2px 6px; font-size: 12px; }
-  }
-  &__changes {
-    list-style: none;
-    padding: 0;
-    margin: 18px 0;
-    li { display: flex; align-items: baseline; gap: 10px; margin: 8px 0; overflow-wrap: anywhere; }
-  }
-  &__change-kind { flex-shrink: 0; color: #2563eb; font-size: 12px; }
-  &__outcome { font-size: 12px; color: #64748b; padding-top: 14px; border-top: 1px solid #e5e7eb; }
+  &__summary { font-size: 13px; line-height: 1.7; color: #7183a0; overflow-wrap: anywhere; }
+
+
 }
 
 @media (pointer: coarse) {
-  .workflow-versions__trigger, .workflow-versions__toggle, .workflow-versions__detail-actions button { min-height: 44px; }
+  .workflow-versions__trigger, .workflow-versions__toggle { min-height: 44px; }
 }
 
 .workflow-versions__report { padding: 12px 20px; margin: 0 16px 12px; border: 1px solid #e5eaf2; border-radius: 10px; background: #fafcff; color: #5f708b; font-size: 12px;

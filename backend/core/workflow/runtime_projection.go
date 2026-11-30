@@ -435,6 +435,10 @@ func freezeRouteDecision(ctx context.Context, db *gorm.DB, sessionID, from, task
 		}
 		if result.Control != nil && strings.TrimSpace(result.Control.NextStep) != "" {
 			target := strings.TrimSpace(result.Control.NextStep)
+			target, err = graphengine.ResolveRouteTarget(graph, from, target)
+			if err != nil {
+				return err
+			}
 			selected := graphengine.SelectRouteTarget(graph, from, target, decision)
 			if len(selected.Activated) != 1 || selected.Activated[0] != target {
 				return fmt.Errorf("control.next_step %q is not a reachable choice from %q", target, from)

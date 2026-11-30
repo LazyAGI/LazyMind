@@ -98,6 +98,14 @@ func TestAdaptiveFinalAssessmentFailureSettlesInEveryMode(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			db, s, _, _ := adaptiveCompletedChain(t)
 			adaptiveMaterial(t, db, s, "retained delivery")
+			if err := db.AutoMigrate(&orm.UserNotificationPreferences{}, &orm.TaskNotification{}); err != nil {
+				t.Fatal(err)
+			}
+			task := orm.TaskCenterTask{ID: "tracked", UserID: s.CreateUserID, ConversationID: s.ConversationID,
+				WorkflowSessionID: &s.ID, TaskType: "workflow_run", Status: "running", CreatedAt: time.Now(), UpdatedAt: time.Now()}
+			if err := db.Create(&task).Error; err != nil {
+				t.Fatal(err)
+			}
 			if err := db.Create(&orm.WorkflowApprovalPreference{UserID: s.CreateUserID, WorkflowID: s.WorkflowID, StepID: "b", ApprovalRequired: false}).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -112,17 +120,32 @@ func TestAdaptiveFinalAssessmentFailureSettlesInEveryMode(t *testing.T) {
 			modelconfig.SetConversationResolver(func(context.Context, *gorm.DB, string, string) (map[string]any, error) { return map[string]any{}, nil })
 			t.Cleanup(func() { modelconfig.SetConversationResolver(nil) })
 			completed := false
-			OnSubAgentDone(t.Context(), db, nil, "task-b", "succeeded", "done", func(kind string, _ map[string]any) {
+			acceptance := ""
+			OnSubAgentDone(t.Context(), db, nil, "task-b", "succeeded", "done", func(kind string, payload map[string]any) {
 				if kind == "workflow_completed" {
 					completed = true
+					acceptance, _ = payload["acceptance"].(string)
 				}
 			}, &WorkflowChatContext{SessionID: s.ID, WorkflowID: s.WorkflowID, StepID: "b", ConvID: s.ConversationID, UserID: s.CreateUserID, WorkflowMode: mode})
 			run := adaptiveResult(t, db, s)
 			if err := db.First(&s, "id=?", s.ID).Error; err != nil {
 				t.Fatal(err)
 			}
-			if completed || run.Result != "partial" || run.Acceptance != "unknown" || s.Status != SessionStatusFailed || run.BestAssessmentID == "" {
+			if !completed || acceptance != "unknown" || run.Result != "partial" || run.Acceptance != "unknown" || s.Status != SessionStatusCompleted || run.BestAssessmentID == "" || s.AdaptiveError == "" {
 				t.Fatalf("assessment failure was not settled: session=%s completed=%v run=%+v", s.Status, completed, run)
+			}
+			if err := db.First(&task, "id=?", task.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if task.Status != "succeeded" || task.FinishedAt == nil {
+				t.Fatalf("assessment failure changed task execution result: %+v", task)
+			}
+			var notice orm.TaskNotification
+			if err := db.First(&notice, "task_id=?", task.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if notice.Event != "succeeded" {
+				t.Fatalf("assessment failure emitted a failed task notification: %+v", notice)
 			}
 		})
 	}

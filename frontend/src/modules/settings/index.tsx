@@ -17,13 +17,11 @@ import {
   InfoCircleOutlined,
   KeyOutlined,
   LinkOutlined,
-  RobotOutlined,
   RightOutlined,
   SearchOutlined,
   SettingOutlined,
   TeamOutlined,
   ToolOutlined,
-  UnorderedListOutlined,
   WarningFilled,
 } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
@@ -63,6 +61,8 @@ import QuickModelSettings from "./QuickModelSettings";
 import RecoverySettings from "./RecoverySettings";
 import VocabularySettings from "@/modules/vocabulary/VocabularySettings";
 import UserSkillWorkflowSettings, { type ResourceTab } from "./UserSkillWorkflowSettings";
+import SkillsPluginsIcon from "./SkillsPluginsIcon";
+import WorkflowIcon from "@/modules/workflow/components/WorkflowIcon";
 import UserEnvironmentVariablesSettings from "./UserEnvironmentVariablesSettings";
 import { resolveMcpReadinessStatus } from "./mcpReadinessStatus";
 import { resolveModelNavigationStatus } from "./modelNavigationStatus";
@@ -164,14 +164,14 @@ function baseNavigation(isAdmin: boolean, t: Translate, cloudRuntimeAvailable = 
       title: t("settingsPage.navGroups.gettingStarted"),
       items: [
         { id: "models", label: t("settingsPage.sections.models"), keywords: t("settingsPage.sectionKeywords.models"), icon: <ApiOutlined /> },
-        { id: "model_defaults", label: t("settingsPage.sections.defaultModels"), keywords: t("settingsPage.sectionKeywords.defaultModels"), icon: <RobotOutlined /> },
+        { id: "model_defaults", label: t("settingsPage.sections.defaultModels"), keywords: t("settingsPage.sectionKeywords.defaultModels"), icon: <WorkflowIcon name="sliders-horizontal" size="1em" /> },
         { id: "overview", label: t("settingsPage.sections.overview"), keywords: t("settingsPage.sectionKeywords.overview"), icon: <SettingOutlined />, status: t("settingsPage.sectionStatus.synced") },
       ],
     },
     {
       title: t("settingsPage.navGroups.chatKnowledge"),
       items: [
-        { id: "tasks", label: t("settingsPage.sections.tasks"), keywords: t("settingsPage.sectionKeywords.tasks"), icon: <RobotOutlined /> },
+        { id: "tasks", label: t("settingsPage.sections.tasks"), keywords: t("settingsPage.sectionKeywords.tasks"), icon: <WorkflowIcon name="messages-square" size="1em" /> },
         { id: "knowledge", label: t("settingsPage.sections.knowledge"), keywords: t("settingsPage.sectionKeywords.knowledge"), icon: <DatabaseOutlined /> },
         { id: "memory", label: t("settingsPage.sections.memory"), keywords: t("settingsPage.sectionKeywords.memory"), icon: <ExperimentOutlined /> },
       ],
@@ -179,12 +179,12 @@ function baseNavigation(isAdmin: boolean, t: Translate, cloudRuntimeAvailable = 
     {
       title: t("settingsPage.navGroups.capabilities"),
       items: [
-        { id: "skills", label: t("settingsPage.sections.skills"), keywords: t("settingsPage.sectionKeywords.skills"), icon: <RobotOutlined /> },
+        { id: "skills", label: t("settingsPage.sections.skills"), keywords: t("settingsPage.sectionKeywords.skills"), icon: <SkillsPluginsIcon /> },
         { id: "system_tools", label: t("settingsPage.sections.systemTools"), keywords: t("settingsPage.sectionKeywords.systemTools"), icon: <ToolOutlined /> },
         { id: "mcp", label: t("settingsPage.sections.mcp"), keywords: t("settingsPage.sectionKeywords.mcp"), icon: <ApartmentOutlined /> },
         { id: "env_vars", label: t("settingsPage.sections.envVars"), keywords: t("settingsPage.sectionKeywords.envVars"), icon: <KeyOutlined /> },
-        { id: "assistants", label: t("settingsPage.sections.assistants"), keywords: t("settingsPage.sectionKeywords.assistants"), icon: <RobotOutlined /> },
-        ...(isVocabularyEnabled() ? [{ id: "external_apps" as const, label: t("ankiSettings.externalApps"), keywords: "Anki AnkiConnect Eudic MaiMemo 欧路 墨墨 外部应用 词汇表", icon: <UnorderedListOutlined /> }] : []),
+        { id: "assistants", label: t("settingsPage.sections.assistants"), keywords: t("settingsPage.sectionKeywords.assistants"), icon: <WorkflowIcon name="bot" size="1em" /> },
+        ...(isVocabularyEnabled() ? [{ id: "external_apps" as const, label: t("ankiSettings.externalApps"), keywords: "Anki AnkiConnect Eudic MaiMemo 欧路 墨墨 外部应用 词汇表", icon: <WorkflowIcon name="blocks" size="1em" /> }] : []),
         { id: "channels", label: t("settingsPage.sections.channels"), keywords: t("settingsPage.sectionKeywords.channels"), icon: <LinkOutlined /> },
         { id: "notifications", label: t("notifications.title"), keywords: "通知 notification", icon: <BellOutlined /> },
       ],
@@ -521,7 +521,7 @@ function SettingsPageContent() {
             ? t("settingsPage.counts.providerBreakdown", { models: models.counts.model_providers, services: models.counts.external_services })
             : t("modelProvider.workspace.suppliers"), formatCount(models, t), <Button className="settings-dashboard-quick-action" size="small" onClick={() => selectSection("models")}>{t("settingsPage.quickConfig")}</Button>),
         ])}
-        {dashboardCard("model_defaults", <RobotOutlined />, t("settingsPage.sections.defaultModels"), t("settingsPage.overview.modelsDesc"), [
+        {dashboardCard("model_defaults", <WorkflowIcon name="sliders-horizontal" size="1em" />, t("settingsPage.sections.defaultModels"), t("settingsPage.overview.modelsDesc"), [
           <QuickModelSettings canConfigureEmbedding={isAdmin} key="quick-models" onSaved={syncOverview} />,
           dashboardRow(t("settingsPage.sections.defaultModels"), t("settingsPage.controls.documentParsing.title"), t("settingsPage.overview.documentParsingDesc"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => setSearchParams(settingsRouteParams(searchParams, { section: "model_defaults", service: "parsing" }))}>{t("settingsPage.quickConfig")}</Button>),
         ])}
@@ -544,16 +544,16 @@ function SettingsPageContent() {
           dashboardRow(t("settingsPage.sections.mcp"), t("settingsPage.overview.mcpMaster"), t("settingsPage.overview.mcpMasterDesc"), switchControl("mcp_enabled")),
           dashboardRow(t("settingsPage.sections.mcp"), t("settingsPage.overview.verifiedServices"), t("settingsPage.overview.verifiedServicesDesc", { verified: mcp.counts.verified, runnable: mcp.counts.runnable }), <Tag className="settings-status-tag">{formatCount(mcp, t)}</Tag>),
         ])}
-        {dashboardCard("assistants", <RobotOutlined />, t("settingsPage.sections.assistants"), t("settingsPage.overview.assistantsDesc"), [
+        {dashboardCard("assistants", <WorkflowIcon name="bot" size="1em" />, t("settingsPage.sections.assistants"), t("settingsPage.overview.assistantsDesc"), [
           dashboardRow(t("settingsPage.sections.assistants"), t("settingsPage.overview.assistantMcp"), t("settingsPage.overview.assistantMcpDesc"), <Tag className="settings-status-tag">MCP</Tag>),
           dashboardRow(t("settingsPage.sections.assistants"), t("settingsPage.overview.assistantExecutors"), t("settingsPage.overview.assistantExecutorsDesc"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => selectSection("assistants")}>{t("settingsPage.manageAssistants")}</Button>),
         ])}
-        {dashboardCard("skills", <RobotOutlined />, t("settingsPage.sections.skills"), t("settingsPage.overview.skillsDesc"), [
+        {dashboardCard("skills", <SkillsPluginsIcon />, t("settingsPage.sections.skills"), t("settingsPage.overview.skillsDesc"), [
           dashboardRow(t("settingsPage.sections.skills"), t("settingsPage.controls.skills.title"), t("settingsPage.overview.mySkillsDesc"), switchControl("skills_enabled")),
           dashboardRow(t("settingsPage.sections.skills"), t("settingsPage.controls.workflows.title"), t("settingsPage.overview.myWorkflowsDesc"), switchControl("workflows_enabled")),
           dashboardRow(t("settingsPage.sections.skills"), t("settingsPage.overview.enabledResources"), t("settingsPage.overview.enabledResourcesDesc", { count: skills.counts.enabled }), <Tag className="settings-status-tag">{t("settingsPage.separatelyControlled")}</Tag>),
         ])}
-        {dashboardCard("tasks", <UnorderedListOutlined />, t("settingsPage.sections.tasks"), t("settingsPage.overview.tasksDesc"), [
+        {dashboardCard("tasks", <WorkflowIcon name="messages-square" size="1em" />, t("settingsPage.sections.tasks"), t("settingsPage.overview.tasksDesc"), [
           dashboardRow(t("settingsPage.sections.tasks"), t("settingsPage.tasks.enableSubtasks"), t("settingsPage.tasks.enableSubtasksDesc"), switchControl("task_center_enabled", t("settingsPage.tasks.enableSubtasks"))),
           dashboardRow(t("settingsPage.sections.tasks"), t("settingsPage.tasks.enableWorkflows"), t("settingsPage.tasks.enableWorkflowsDesc"), switchControl("workflows_enabled", t("settingsPage.tasks.enableWorkflows"))),
           dashboardRow(t("settingsPage.sections.tasks"), t("settingsPage.tasks.enableSchedules"), t("settingsPage.tasks.enableSchedulesDesc", { count: tasks.counts.enabled }), switchControl("schedules_enabled", t("settingsPage.tasks.enableSchedules"))),

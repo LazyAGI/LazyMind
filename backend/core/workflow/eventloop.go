@@ -923,7 +923,7 @@ func OnSubAgentDone(
 		if adaptiveChanged {
 			sessionCompleted = false
 			stepFailed = false
-			summary = "工作流已自动调整并保存。读取最新状态，执行就绪步骤；旧产物已按依赖关系失效。"
+			summary = "工作流版本及选中产物已更新。读取最新状态，继续就绪步骤；以当前采用版本为准。"
 			current, err := GetSession(ctx, db, pctx.SessionID)
 			if err != nil {
 				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
@@ -950,6 +950,7 @@ func OnSubAgentDone(
 		}
 	}
 
+	terminalAcceptance := ""
 	if pctx.HostedTaskID == "" {
 		settled, err := adaptiveBoundaryShouldStop(ctx, db, pctx.SessionID, sessionCompleted, stepFailed)
 		if err != nil {
@@ -962,7 +963,8 @@ func OnSubAgentDone(
 				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
 				return
 			}
-			if run.Result != "completed" {
+			terminalAcceptance = run.Acceptance
+			if run.Result != "completed" && !sessionCompleted {
 				if err := taskcenter.UpdateTaskStatusBySession(ctx, db, pctx.SessionID, "failed"); err != nil {
 					onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
 					return
@@ -986,6 +988,7 @@ func OnSubAgentDone(
 		onSSE("workflow_completed", map[string]any{
 			"session_id": pctx.SessionID,
 			"step_id":    pctx.StepID,
+			"acceptance": terminalAcceptance,
 		})
 		go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
 		return

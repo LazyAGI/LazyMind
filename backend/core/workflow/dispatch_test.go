@@ -23,11 +23,14 @@ func dispatchDB(t *testing.T, expanded bool) *gorm.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	models := []any{&orm.WorkflowSessionStep{}, &orm.SubAgentTask{}}
+	models := []any{&orm.WorkflowSession{}, &orm.WorkflowSessionStep{}, &orm.SubAgentTask{}}
 	if expanded {
 		models = append(models, &orm.WorkflowOutbox{}, &orm.WorkflowEvent{})
 	}
 	if err := db.AutoMigrate(models...); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.WorkflowSession{ID: "session", ConversationID: "conversation", CreateUserID: "owner", Status: "active"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	return db

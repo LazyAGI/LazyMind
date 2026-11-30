@@ -998,12 +998,34 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 
 func sessionIntentText(value string) string {
 	var intent struct {
-		Text string `json:"text"`
+		Version          int      `json:"version"`
+		Text             string   `json:"text"`
+		Goal             string   `json:"goal"`
+		Deliverable      string   `json:"deliverable"`
+		ExecutionMode    string   `json:"execution_mode"`
+		Constraints      []string `json:"constraints"`
+		Corrections      []string `json:"corrections"`
+		EmphasizedPoints []string `json:"emphasized_points"`
 	}
-	if json.Unmarshal([]byte(value), &intent) == nil {
+	if json.Unmarshal([]byte(value), &intent) != nil {
+		return ""
+	}
+	if intent.Version != 2 {
 		return strings.TrimSpace(intent.Text)
 	}
-	return ""
+	// intentwrite migrates the launch text into active constraints. Preserve
+	// those exact quotes, but never revive the superseded history as a demand.
+	parts := []string{intent.Goal, intent.Deliverable, intent.ExecutionMode}
+	parts = append(parts, intent.Constraints...)
+	parts = append(parts, intent.Corrections...)
+	parts = append(parts, intent.EmphasizedPoints...)
+	active := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			active = append(active, part)
+		}
+	}
+	return strings.Join(active, "\n")
 }
 
 // inheritAutomaticRetryIntent retains the failed native attempt's user amendment.

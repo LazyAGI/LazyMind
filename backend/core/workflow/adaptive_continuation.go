@@ -9,6 +9,36 @@ import (
 	"lazymind/core/common/orm"
 )
 
+// Invalidated downstream attempts in an admitted trial are planned execution,
+// not an unacknowledged user edit. The checkpoint's user-state fence ensures a
+// later real edit still requires explicit continuation.
+func adaptiveContinuationAuthorized(tx *gorm.DB, s orm.WorkflowSession) (bool, error) {
+	if s.AdaptiveVersionID == "" {
+		return false, nil
+	}
+	var version orm.WorkflowConversationVersion
+	if err := tx.First(&version, "id=? AND session_id=?", s.AdaptiveVersionID, s.ID).Error; err != nil {
+		return false, err
+	}
+	if version.Selection != "trial" {
+		return false, nil
+	}
+	var run orm.WorkflowAdaptiveRun
+	if err := tx.First(&run, "session_id=?", s.ID).Error; err != nil {
+		return false, err
+	}
+	reserved, err := adaptiveReservedSteps(run)
+	if err != nil || run.Result != "running" || len(reserved) == 0 {
+		return false, err
+	}
+	trial, err := decodeAdaptiveTrial(version)
+	if err != nil {
+		return false, err
+	}
+	state, err := adaptiveUserState(tx, s)
+	return err == nil && state == trial.UserState && run.UserRecoveries == trial.UserRecoveries, err
+}
+
 // Adaptive mode owns quality assessment, including its budget and errors. The
 // continuation controller consumes that recorded decision rather than running a
 // second evaluator. Read only this callback's assessment, never an earlier task's.
@@ -49,7 +79,7 @@ func adaptiveContinuationMessage(ctx context.Context, db *gorm.DB, s orm.Workflo
 	if assessment.RevisionID != s.WorkflowRevisionID {
 		// The assessment justified an amendment. Its verdict belongs to the old
 		// revision; the current revision must execute and receive its own verdict.
-		return "本轮已应用工作流调整；当前版本尚需执行与验收。\n" + guidance, true, nil
+		return "本轮工作流版本已变更（试运行或恢复）；读取当前版本与版本比较记录后继续。\n" + guidance, true, nil
 	}
 	if assessment.Phase != "completed" {
 		return "本轮质量评估未完成，不据此推断内容失败。\n" + guidance, true, nil

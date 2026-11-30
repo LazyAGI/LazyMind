@@ -84,3 +84,16 @@ func containsAll(text string, needles ...string) bool {
 	}
 	return true
 }
+
+func TestSessionIntentTextRetainsStructuredActiveDemands(t *testing.T) {
+	got := sessionIntentText(`{"version":2,"revision":3,"goal":"画一只白猫","deliverable":"正方形图片","execution_mode":"auto","constraints":["蓝色背景","三颗黄色星星"],"corrections":["不要文字"],"emphasized_points":["只要一只猫"],"superseded":["黑猫绿底"],"unrelated":"not a demand"}`)
+	want := "画一只白猫\n正方形图片\nauto\n蓝色背景\n三颗黄色星星\n不要文字\n只要一只猫"
+	if got != want {
+		t.Fatalf("lost active intent or revived old constraints: %q", got)
+	}
+	for _, raw := range []string{`{"version":2,"superseded":["obsolete"]}`, `{"version":2,"constraints":"wrong type"}`, `invalid`} {
+		if got := sessionIntentText(raw); got != "" {
+			t.Fatalf("invented demand from %s: %q", raw, got)
+		}
+	}
+}

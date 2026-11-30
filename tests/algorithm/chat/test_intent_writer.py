@@ -207,3 +207,23 @@ def test_selected_library_import_filter_preserves_editing_and_durable_changes(qu
     from lazymind.chat.engine.tools.intent_writer import intent_tools_for_query
     tool = object()
     assert intent_tools_for_query(tool, query, has_selected_library=True) == ([] if omitted else [tool])
+
+
+def test_workflow_driver_cannot_turn_control_feedback_into_user_intent():
+    control = '继续就绪步骤或已获准的重跑'
+    tool = build_intentwrite_tool(conversation_id='c', current_query=control,
+                                  query_is_user_input=False)
+    enable_workflow_intent_scopes(tool, session_id='s', workflow_id='image', valid_step_ids=['generate'])
+    with patch('lazymind.chat.engine.tools.intent_writer._write_agent_data') as write:
+        for scope in ['conversation', 'workflow_session', 'workflow_step']:
+            with pytest.raises(ToolExecutionError, match='current user request'):
+                tool(scope, [_operation(op='add', field='constraints', value=control, evidence=control)],
+                     step_id='generate' if scope == 'workflow_step' else None)
+        write.assert_not_called()
+        # A real user steering the same ongoing run retains authority to edit.
+        append_intentwrite_guidance(tool, ['背景改为绿色'])
+        tool('workflow_session', [_operation(op='add', field='constraints',
+                                            value='背景改为绿色', evidence='背景改为绿色')])
+        write.assert_called_once()
+        with pytest.raises(ToolExecutionError, match='current user request'):
+            tool('workflow_session', [_operation(evidence=control)])

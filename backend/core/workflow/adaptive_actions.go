@@ -29,7 +29,7 @@ func resolveAdaptiveMode(mode string, proposal adaptiveProposal) adaptiveProposa
 	return proposal
 }
 
-func adaptiveRuntimeEvidence(ctx context.Context, db *gorm.DB, s orm.WorkflowSession) (string, error) {
+func adaptiveRuntimeEvidence(ctx context.Context, db *gorm.DB, s orm.WorkflowSession, files map[string]string) (string, error) {
 	graph, err := loadSessionGraph(ctx, db, &s)
 	if err != nil {
 		return "", err
@@ -38,7 +38,11 @@ func adaptiveRuntimeEvidence(ctx context.Context, db *gorm.DB, s orm.WorkflowSes
 	if err != nil {
 		return "", err
 	}
-	raw, err := json.Marshal(map[string]any{"projection": graphengine.Project(graph, snapshot), "materials": snapshot.Materials})
+	options, err := adaptiveInsertionOptions(files)
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(map[string]any{"projection": graphengine.Project(graph, snapshot), "materials": snapshot.Materials, "insertionOptions": options})
 	return string(raw), err
 }
 
@@ -89,9 +93,10 @@ func validateAdaptiveRuntime(ctx context.Context, tx *gorm.DB, s orm.WorkflowSes
 					return fmt.Errorf("cannot skip a required validation step")
 				}
 			}
-			// Skipping is justified by reusable outputs, never by silently dropping work.
-			if len(node.RequiredOutputs) == 0 {
-				return fmt.Errorf("skip requires reusable required outputs")
+			// A step with explicitly optional outputs can be bypassed without
+			// inventing materials. An output-less action is not implicitly optional.
+			if len(node.Outputs) == 0 {
+				return fmt.Errorf("skip requires declared optional or reusable required outputs")
 			}
 			for _, output := range node.RequiredOutputs {
 				evaluation := graphengine.Evaluate(&graphengine.Expression{Material: output}, snapshot.Materials)
@@ -227,14 +232,27 @@ func answerAdaptiveInput(ctx context.Context, tx *gorm.DB, s *orm.WorkflowSessio
 	if err != nil {
 		return err
 	}
-	proposal := adaptiveProposal{Summary: "已保存用户补充信息，按补充信息继续执行。", Operations: []adaptiveOperation{{Kind: "update_step", StepID: parent.QuestionStepID, StepLabel: parent.QuestionStepID, Description: "根据用户答复继续执行。", Instruction: "User clarification for this conversation:\nQuestion: " + parent.Question + "\nAnswer: " + strings.TrimSpace(answer)}}}
+	var operations []adaptiveOperation
+	if err := json.Unmarshal([]byte(parent.ChangesJSON), &operations); err != nil {
+		return err
+	}
+	continuation := ""
+	for _, op := range operations {
+		if op.Kind == "request_help" && op.StepID == parent.QuestionStepID {
+			continuation = op.Instruction
+		}
+	}
+	if continuation == "" {
+		return fmt.Errorf("adaptive question is missing its continuation instruction")
+	}
+	proposal := adaptiveProposal{Summary: "已保存用户补充信息，按补充信息继续执行。", Operations: []adaptiveOperation{{Kind: "update_step", StepID: parent.QuestionStepID, StepLabel: parent.QuestionStepID, Description: "根据用户答复继续执行。", Instruction: continuation + "\n\nThe clarification below has now been received; do not ask it again. Resume the requested work using this answer.\nUser clarification for this conversation:\nQuestion: " + parent.Question + "\nAnswer: " + strings.TrimSpace(answer)}}}
 	changed, affected, err := applyAdaptivePatch(files, proposal)
 	if err != nil {
 		return err
 	}
 	// An explicit answer remains valid if the user disabled future optimization.
 	parent.Answer = answer
-	if err := commitAdaptiveOptimization(ctx, tx, *s, parent, changed, affected, proposal); err != nil {
+	if err := commitAdaptiveChange(ctx, tx, *s, parent, changed, affected, proposal, true); err != nil {
 		return err
 	}
 	return tx.First(s, "id=?", s.ID).Error

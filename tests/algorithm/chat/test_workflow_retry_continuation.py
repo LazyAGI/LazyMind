@@ -29,7 +29,9 @@ def run_agent(tool, steps, tmp_path):
             self.calls += 1
             return {'content': '', 'tool_calls': [{
                 'id': f'advance-{self.calls}', 'type': 'function',
-                'function': {'name': 'advance_step', 'arguments': json.dumps({'step_ids': [step]})},
+                'function': {'name': tool.__name__, 'arguments': json.dumps(
+                    {'step_ids': [step]} if tool.__name__ == 'advance_step' else {},
+                )},
             }]}
 
     with lazyllm.locals._scope():
@@ -94,6 +96,72 @@ def test_retry_respects_failure_pause_approval_and_question(retry_tool, tmp_path
     run_agent(create(), ['generate_backgrounds'], tmp_path)
     toolkit.advance_step.assert_called_once()
     assert not cfg.get('user_authorized_workflow_retry')
+
+
+def adaptive_question_state():
+    return {'status': 'active', 'display': {
+        'status': 'waiting_input', 'input_step_id': 'generate_backgrounds',
+        'input_request': {'adaptive': True, 'artifact_id': 'version-1',
+                          'questions': [{'id': 'adaptive-help', 'text': '请选择地点'}]},
+    }}
+
+
+def test_adaptive_help_stops_agent_after_step_without_another_model_turn(retry_tool, tmp_path):
+    toolkit, cfg, create = retry_tool
+    toolkit.advance_step.return_value = {
+        'outcome': 'workflow_adjusted', 'workflow_state': adaptive_question_state(),
+        'ready_steps': ['generate_backgrounds'],
+    }
+    result = run_agent(create(), ['generate_backgrounds'], tmp_path)
+    assert '工作流面板' in result
+    toolkit.advance_step.assert_called_once()
+
+
+@pytest.mark.parametrize('tool_name', ['get_workflow_state', 'get_ready_steps', 'advance_step'])
+def test_pending_adaptive_help_blocks_queries_and_execution_until_panel_answer(retry_tool, tmp_path, tool_name):
+    toolkit, cfg, _ = retry_tool
+    toolkit.get_workflow_state.return_value = adaptive_question_state()
+    frontier = toolkit.get_ready_steps.return_value
+    toolkit.get_ready_steps.return_value = {**frontier, 'projection': adaptive_question_state()}
+    checkpoint = MagicMock()
+    checkpoint.guard.return_value = None
+    tool = next(tool for tool in manager._safe_session_tools(
+        toolkit, 'session', '东馆', checkpoint=checkpoint,
+    ) if tool.__name__ == tool_name)
+    # A different Chat message does not acknowledge the panel-owned question.
+    run_agent(tool, ['generate_backgrounds'], tmp_path)
+    toolkit.advance_step.assert_not_called()
+    checkpoint.guard.assert_not_called()
+    # The authoritative display clears the question after the panel answer.
+    toolkit.get_workflow_state.return_value = {'status': 'active', 'display': {'status': 'running'}}
+    toolkit.get_ready_steps.return_value = frontier
+    toolkit.advance_step.return_value = {'status': 'completed', 'outcome': 'workflow_completed'}
+    result = tool(['generate_backgrounds']) if tool_name == 'advance_step' else tool()
+    if tool_name == 'advance_step':
+        toolkit.advance_step.assert_called_once()
+    else:
+        assert '_agent_control' not in result
+
+
+@pytest.mark.parametrize('display', [
+    {'status': 'waiting_input', 'input_request': {'questions': [{'text': '普通澄清'}]}},
+    {'status': 'waiting_input'},
+    {'status': 'running', 'input_request': {'adaptive': True}},
+])
+def test_nonadaptive_questions_keep_existing_chat_ownership(display):
+    state = {'status': 'active', 'display': display}
+    assert manager._adaptive_input_required_result(state) is None
+    assert manager._with_terminal_agent_control({'workflow_state': state}) == {'workflow_state': state}
+
+
+def test_handoff_cannot_duplicate_pending_adaptive_question(monkeypatch):
+    client, checkpoint = MagicMock(), MagicMock()
+    client.get_ready_steps.return_value = {'projection': adaptive_question_state(), 'ready_steps': ['write']}
+    monkeypatch.setattr(manager, '_client', lambda: client)
+    result = manager._handoff_tool('session', checkpoint=checkpoint)('write')
+    assert result['_agent_control']['reason'] == 'workflow_input_required'
+    client.advance.assert_not_called()
+    checkpoint.guard.assert_not_called()
 
 
 def test_post_retry_checkpoint_consumes_authorization(retry_tool, tmp_path):

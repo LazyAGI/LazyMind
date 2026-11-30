@@ -49,12 +49,13 @@ type adaptiveVerdict struct {
 	Checks  []adaptiveCheck `json:"checks"`
 }
 type adaptiveArtifact struct {
-	ID        string          `json:"id"`
-	SlotID    string          `json:"slotId"`
-	StepID    string          `json:"stepId"`
-	Attempt   int             `json:"attempt"`
-	ListIndex *int            `json:"listIndex,omitempty"`
-	Value     json.RawMessage `json:"value"`
+	Content   *adaptiveContent `json:"content,omitempty"`
+	ID        string           `json:"id"`
+	SlotID    string           `json:"slotId"`
+	StepID    string           `json:"stepId"`
+	Attempt   int              `json:"attempt"`
+	ListIndex *int             `json:"listIndex,omitempty"`
+	Value     json.RawMessage  `json:"value"`
 }
 
 // All admission and settlement calls hold the session row lock. The allowance
@@ -138,6 +139,8 @@ func adaptiveSnapshot(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession) (
 		return "", err
 	}
 	artifacts := []adaptiveArtifact{}
+	remaining := int64(64 << 20)
+	contents := map[string]*adaptiveContent{}
 	for _, row := range rows {
 		if row.Validity != "effective" {
 			continue
@@ -156,7 +159,13 @@ func adaptiveSnapshot(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession) (
 		if err != nil {
 			return "", err
 		}
-		artifacts = append(artifacts, adaptiveArtifact{ID: row.ID, SlotID: row.SlotID, StepID: row.StepID, Attempt: row.Attempt, ListIndex: row.ListIndex, Value: append(json.RawMessage(nil), value...)})
+		locator := adaptiveFileLocator(value)
+		content, seen := contents[locator]
+		if !seen {
+			content = snapshotAdaptiveContent(value, &remaining)
+			contents[locator] = content
+		}
+		artifacts = append(artifacts, adaptiveArtifact{Content: content, ID: row.ID, SlotID: row.SlotID, StepID: row.StepID, Attempt: row.Attempt, ListIndex: row.ListIndex, Value: append(json.RawMessage(nil), value...)})
 	}
 	raw, err := json.Marshal(artifacts)
 	return string(raw), err
@@ -267,7 +276,7 @@ func validateAdaptiveVerdict(criteriaJSON string, p adaptiveProposal) (int, int,
 	}
 	switch p.Assessment.Verdict {
 	case "passed":
-		if unmet > 0 || unknown > 0 || len(p.Operations) > 0 {
+		if unmet > 0 || unknown > 0 || (len(p.Operations) > 0 && (p.Feedback == nil || len(p.Feedback.Gaps) == 0)) {
 			return 0, 0, fmt.Errorf("pass contradicts checks or operations")
 		}
 	case "needs_improvement":
@@ -301,6 +310,9 @@ func recordAdaptiveAssessment(ctx context.Context, db *gorm.DB, s orm.WorkflowSe
 		if err := tx.First(&run, "session_id=?", s.ID).Error; err != nil {
 			return err
 		}
+		if err := verifyAdaptiveContentSnapshot(a.ArtifactsJSON); err != nil {
+			return err
+		}
 		met, total, err := validateAdaptiveVerdict(run.CriteriaJSON, p)
 		if err != nil {
 			return err
@@ -312,28 +324,21 @@ func recordAdaptiveAssessment(ctx context.Context, db *gorm.DB, s orm.WorkflowSe
 			return err
 		}
 		a.ChecksJSON = string(raw)
-		var previous orm.WorkflowAdaptiveAssessment
-		err = tx.Where("session_id=? AND scope=? AND phase='completed'", s.ID, a.Scope).Order("created_at DESC, id DESC").First(&previous).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-		if err == nil && previous.VersionID != a.VersionID {
-			// Only compare the same boundary across adjustments, never unrelated steps.
-			var bestMet int
-			if err := tx.Model(&orm.WorkflowAdaptiveAssessment{}).Select("COALESCE(MAX(met),0)").Where("session_id=? AND scope=? AND phase='completed'", s.ID, a.Scope).Scan(&bestMet).Error; err != nil {
+		if p.Feedback != nil {
+			feedback, err := json.Marshal(p.Feedback)
+			if err != nil {
 				return err
 			}
-			if met > bestMet {
-				run.NoImprovement = 0
-			} else {
-				run.NoImprovement++
+			a.FeedbackJSON = string(feedback)
+			requirements, err := json.Marshal(p.Feedback.Requirements)
+			if err != nil {
+				return err
 			}
-		} else if err == nil && previous.VersionID == a.VersionID { /* no adjustment: no penalty */
-		} else {
-			run.NoImprovement = 0
-		}
-		if run.NoImprovement >= run.NoImprovementLimit && run.StopReason == "" {
-			run.StopReason = "no_improvement"
+			if run.RequirementsJSON == "[]" || run.RequirementsJSON == "" {
+				run.RequirementsJSON = string(requirements)
+			} else if run.RequirementsJSON != string(requirements) {
+				return fmt.Errorf("frozen requirements cannot change")
+			}
 		}
 		if err := tx.Save(&a).Error; err != nil {
 			return err
@@ -506,6 +511,11 @@ func adaptiveAssessmentPayload(a orm.WorkflowAdaptiveAssessment, includeArtifact
 		return nil, err
 	}
 	out["checks"] = checks
+	var feedback adaptiveFeedback
+	if err := json.Unmarshal([]byte(a.FeedbackJSON), &feedback); err != nil {
+		return nil, err
+	}
+	out["feedback"] = feedback
 	if includeArtifacts {
 		var artifacts []adaptiveArtifact
 		if err := json.Unmarshal([]byte(a.ArtifactsJSON), &artifacts); err != nil {
@@ -542,6 +552,11 @@ func adaptiveRunPayload(db *gorm.DB, s orm.WorkflowSession) (map[string]any, err
 	if err != nil {
 		return nil, err
 	}
+	var requirements []adaptiveRequirement
+	if err := json.Unmarshal([]byte(run.RequirementsJSON), &requirements); err != nil {
+		return nil, err
+	}
+	out["requirements"] = requirements
 	out["reservedExecutions"] = len(reserved)
 	out["executionStatus"] = s.Status
 	stopped, err := adaptiveRunStopped(db, s)
@@ -616,116 +631,123 @@ func finishAdaptiveRunIfBlocked(ctx context.Context, db *gorm.DB, sessionID, rea
 func settleAdaptiveRun(ctx context.Context, db *gorm.DB, sessionID, reason string, terminal, preserveContinuation bool) (bool, error) {
 	settled := false
 	err := common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
-		settled = false
-		var s orm.WorkflowSession
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id=?", sessionID).Error; err != nil {
-			return err
-		}
-		if s.AdaptiveVersionID == "" {
-			return nil
-		}
-		var run orm.WorkflowAdaptiveRun
-		err := tx.First(&run, "session_id=?", s.ID).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		stopped, err := adaptiveRunStopped(tx, s)
-		if err != nil {
-			return err
-		}
-		if stopped {
-			return nil
-		}
-		if run.Result != "running" {
-			settled = true
-			return nil
-		}
-		if reason != "" {
-			run.StopReason = reason
-		}
-		if preserveContinuation {
-			canContinue, err := adaptiveCanContinue(ctx, tx, s, run)
-			if err != nil {
-				return err
-			}
-			if canContinue {
-				return tx.Save(&run).Error
-			}
-		}
-		if !terminal {
-			return tx.Save(&run).Error
-		}
-		var live int64
-		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND validity='effective' AND status IN ?", s.ID, []string{"pending", "queued", "claimed", "running"}).Count(&live).Error; err != nil {
-			return err
-		}
-		if live > 0 {
-			return tx.Save(&run).Error
-		}
-		snapshot, err := adaptiveSnapshot(ctx, tx, s)
-		if err != nil {
-			return err
-		}
-		var a orm.WorkflowAdaptiveAssessment
-		if run.LastAssessmentID != "" {
-			if err := tx.First(&a, "id=?", run.LastAssessmentID).Error; err != nil {
-				return err
-			}
-		}
-		accepted := a.Phase == "completed" && a.Complete && a.Verdict == "passed" && a.RevisionID == s.WorkflowRevisionID && a.ArtifactsJSON == snapshot && s.Status == SessionStatusCompleted
-		if a.RevisionID != s.WorkflowRevisionID || a.ArtifactsJSON != snapshot || a.Phase != "completed" {
-			run.Acceptance = "unknown"
-		}
-		if run.BestAssessmentID == "" && snapshot != "[]" {
-			fallback := orm.WorkflowAdaptiveAssessment{ID: uuid.NewString(), SessionID: s.ID, TaskID: fmt.Sprintf("terminal:%d", s.StateVersion), VersionID: s.AdaptiveVersionID, RevisionID: s.WorkflowRevisionID, Scope: "__workflow__", Phase: "unassessed", Verdict: "unknown", Summary: "已保留现有产物，尚未通过完整验收", ChecksJSON: "[]", ArtifactsJSON: snapshot, Complete: s.Status == SessionStatusCompleted, CreatedAt: time.Now().UTC()}
-			if err := tx.Create(&fallback).Error; err != nil {
-				return err
-			}
-			run.BestAssessmentID = fallback.ID
-		}
-		run.ReservedStepsJSON = "{}"
-		run.UserRecoveryStepsJSON = "{}"
-		run.Result = "failed"
-		if run.BestAssessmentID != "" {
-			run.Result = "partial"
-		}
-		if accepted {
-			run.Result = "completed"
-			run.Acceptance = "passed"
-			run.StopReason = ""
-		}
-		if !accepted && run.Acceptance == "passed" {
-			run.Acceptance = "unknown"
-		}
-		run.UpdatedAt = time.Now().UTC()
-		if err := tx.Save(&run).Error; err != nil {
-			return err
-		}
-		outcome := "failed"
-		if accepted {
-			outcome = "passed"
-		} else if run.Acceptance == "unknown" {
-			outcome = "unknown"
-		}
-		if err := tx.Model(&orm.WorkflowConversationVersion{}).Where("id=? AND session_id=?", s.AdaptiveVersionID, s.ID).Update("outcome", outcome).Error; err != nil {
-			return err
-		}
-		if !accepted && s.Status != "pausing" {
-			if err := tx.Model(&s).Update("status", SessionStatusFailed).Error; err != nil {
-				return err
-			}
-		}
-		if err := tx.Model(&s).Updates(map[string]any{"state_version": gorm.Expr("state_version + 1"), "adaptive_error": ""}).Error; err != nil {
-			return err
-		}
-		s.StateVersion++
-		settled = true
-		return appendSessionStateEvent(tx, s, "workflow.patch", json.RawMessage(`{}`))
+		var err error
+		settled, err = settleAdaptiveRunInTransaction(ctx, tx, sessionID, reason, terminal, preserveContinuation)
+		return err
 	})
 	return settled, err
+}
+
+// Also used by trial rollback, so restored records and their terminal outcome
+// commit together even if the host exits before processing another callback.
+func settleAdaptiveRunInTransaction(ctx context.Context, tx *gorm.DB, sessionID, reason string, terminal, preserveContinuation bool) (bool, error) {
+	var s orm.WorkflowSession
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id=?", sessionID).Error; err != nil {
+		return false, err
+	}
+	if s.AdaptiveVersionID == "" {
+		return false, nil
+	}
+	var run orm.WorkflowAdaptiveRun
+	err := tx.First(&run, "session_id=?", s.ID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	stopped, err := adaptiveRunStopped(tx, s)
+	if err != nil {
+		return false, err
+	}
+	if stopped {
+		return false, nil
+	}
+	if run.Result != "running" {
+		return true, nil
+	}
+	if reason != "" {
+		run.StopReason = reason
+	}
+	if preserveContinuation {
+		canContinue, err := adaptiveCanContinue(ctx, tx, s, run)
+		if err != nil {
+			return false, err
+		}
+		if canContinue {
+			return false, tx.Save(&run).Error
+		}
+	}
+	if !terminal {
+		return false, tx.Save(&run).Error
+	}
+	var live int64
+	if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND validity='effective' AND status IN ?", s.ID, []string{"pending", "queued", "claimed", "running"}).Count(&live).Error; err != nil {
+		return false, err
+	}
+	if live > 0 {
+		return false, tx.Save(&run).Error
+	}
+	snapshot, err := adaptiveSnapshot(ctx, tx, s)
+	if err != nil {
+		return false, err
+	}
+	var a orm.WorkflowAdaptiveAssessment
+	if run.LastAssessmentID != "" {
+		if err := tx.First(&a, "id=?", run.LastAssessmentID).Error; err != nil {
+			return false, err
+		}
+	}
+	accepted := a.Phase == "completed" && a.Complete && a.Verdict == "passed" && a.RevisionID == s.WorkflowRevisionID && a.ArtifactsJSON == snapshot && s.Status == SessionStatusCompleted
+	if a.RevisionID != s.WorkflowRevisionID || a.ArtifactsJSON != snapshot || a.Phase != "completed" {
+		run.Acceptance = "unknown"
+	}
+	if run.BestAssessmentID == "" && snapshot != "[]" {
+		fallback := orm.WorkflowAdaptiveAssessment{ID: uuid.NewString(), SessionID: s.ID, TaskID: fmt.Sprintf("terminal:%d", s.StateVersion), VersionID: s.AdaptiveVersionID, RevisionID: s.WorkflowRevisionID, Scope: "__workflow__", Phase: "unassessed", Verdict: "unknown", Summary: "已保留现有产物，尚未通过完整验收", ChecksJSON: "[]", ArtifactsJSON: snapshot, Complete: s.Status == SessionStatusCompleted, CreatedAt: time.Now().UTC()}
+		if err := tx.Create(&fallback).Error; err != nil {
+			return false, err
+		}
+		run.BestAssessmentID = fallback.ID
+	}
+	run.ReservedStepsJSON = "{}"
+	run.UserRecoveryStepsJSON = "{}"
+	run.Result = "failed"
+	if run.BestAssessmentID != "" {
+		run.Result = "partial"
+	}
+	if accepted {
+		run.Result = "completed"
+		run.Acceptance = "passed"
+		run.StopReason = ""
+	}
+	if !accepted && run.Acceptance == "passed" {
+		run.Acceptance = "unknown"
+	}
+	run.UpdatedAt = time.Now().UTC()
+	if err := tx.Save(&run).Error; err != nil {
+		return false, err
+	}
+	outcome := "failed"
+	if accepted {
+		outcome = "passed"
+	} else if run.Acceptance == "unknown" {
+		outcome = "unknown"
+	}
+	if err := tx.Model(&orm.WorkflowConversationVersion{}).Where("id=? AND session_id=?", s.AdaptiveVersionID, s.ID).Update("outcome", outcome).Error; err != nil {
+		return false, err
+	}
+	// Acceptance belongs to the adaptive run; a failed evaluator cannot undo
+	// successful graph execution or relabel completed producer attempts.
+	if !accepted && s.Status != SessionStatusCompleted && s.Status != "pausing" {
+		if err := tx.Model(&s).Update("status", SessionStatusFailed).Error; err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Model(&s).Updates(map[string]any{"state_version": gorm.Expr("state_version + 1")}).Error; err != nil {
+		return false, err
+	}
+	s.StateVersion++
+	return true, appendSessionStateEvent(tx, s, "workflow.patch", json.RawMessage(`{}`))
 }
 
 func adaptiveBoundaryShouldStop(ctx context.Context, db *gorm.DB, sessionID string, completed, failed bool) (bool, error) {
@@ -744,6 +766,9 @@ func adaptiveBoundaryShouldStop(ctx context.Context, db *gorm.DB, sessionID stri
 	if err != nil {
 		return false, err
 	}
+	if run.Result != "running" {
+		return true, nil
+	}
 	reason := run.StopReason
 	if run.ExtraExecutions >= run.ExecutionLimit && failed && reason == "" {
 		reason = "execution_budget"
@@ -751,7 +776,7 @@ func adaptiveBoundaryShouldStop(ctx context.Context, db *gorm.DB, sessionID stri
 	if completed {
 		return finishAdaptiveRun(ctx, db, s.ID, reason, true)
 	}
-	if failed && reason != "" {
+	if failed {
 		return finishAdaptiveRunIfBlocked(ctx, db, s.ID, reason)
 	}
 	return false, nil

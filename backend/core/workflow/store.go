@@ -318,6 +318,13 @@ func prepareContinuation(ctx context.Context, db *gorm.DB, sessionID string) (bo
 		}
 		// Dynamic hand-off can continue, but edited inputs still require an explicit user command.
 		inputsChanged := view.Status == "waiting" && view.Reason == "inputs_changed"
+		if inputsChanged {
+			authorized, err := adaptiveContinuationAuthorized(tx, session)
+			if err != nil {
+				return err
+			}
+			inputsChanged = !authorized
+		}
 		if view.Status == "paused" || view.ApprovalRequired() || inputsChanged || session.Status == "pausing" || session.Status == SessionStatusCompleted {
 			return nil
 		}

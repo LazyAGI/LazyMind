@@ -44,6 +44,10 @@ func expandAdaptiveEvaluationGraph(t *testing.T, db *gorm.DB, s *orm.WorkflowSes
 	if err := db.Model(s).Updates(map[string]any{"plugin_revision_id": revision.ID, "graph_hash": revision.GraphHash}).Error; err != nil {
 		t.Fatal(err)
 	}
+	raw, _ := json.Marshal(adaptiveEditableFiles(files))
+	if err := db.Model(&orm.WorkflowConversationVersion{}).Where("id=?", s.AdaptiveVersionID).Updates(map[string]any{"revision_id": revision.ID, "files_json": string(raw)}).Error; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestAdaptiveLongWorkflowRetainsFinalAcceptanceAfterStepRechecksExhausted(t *testing.T) {
@@ -52,7 +56,7 @@ func TestAdaptiveLongWorkflowRetainsFinalAcceptanceAfterStepRechecksExhausted(t 
 	calls := 0
 	evaluate := func(context.Context, adaptiveEvaluation) (adaptiveProposal, error) {
 		calls++
-		return adaptiveProposal{Summary: "checked", Assessment: testAdaptiveVerdict("unknown", 0)}, nil
+		return adaptiveProposal{Summary: "checked", Assessment: adaptiveVerdict{Verdict: "unknown", Checks: []adaptiveCheck{{ID: "user_goal", Status: "unknown", Evidence: "await final output"}}}}, nil
 	}
 	for i := 0; i < 15; i++ {
 		if _, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, fmt.Sprintf("task%d", i), fmt.Sprintf("step%d", i), "succeeded", "done", evaluate); err != nil {
@@ -80,7 +84,7 @@ func TestAdaptiveLongWorkflowRetainsFinalAcceptanceAfterStepRechecksExhausted(t 
 	finalCalls := 0
 	final := func(context.Context, adaptiveEvaluation) (adaptiveProposal, error) {
 		finalCalls++
-		return adaptiveProposal{Summary: "final pass", Assessment: testAdaptiveVerdict("passed", 2)}, nil
+		return adaptiveProposal{Summary: "final pass", Assessment: adaptiveVerdict{Verdict: "passed", Checks: []adaptiveCheck{{ID: "user_goal", Status: "met", Evidence: "final output checked"}}}}, nil
 	}
 	for range 2 {
 		if _, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "final-task", "step15", "succeeded", "done", final); err != nil {
@@ -221,6 +225,10 @@ func TestAdaptiveSkipToEndReceivesFinalAssessmentForNewRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.Model(&s).Updates(map[string]any{"plugin_revision_id": rev.ID, "graph_hash": rev.GraphHash}).Error; err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(adaptiveEditableFiles(files))
+	if err := db.Model(&orm.WorkflowConversationVersion{}).Where("id=?", s.AdaptiveVersionID).Updates(map[string]any{"revision_id": rev.ID, "files_json": string(raw)}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&orm.WorkflowSessionStep{ID: "a1", TaskID: "task-a", SessionID: s.ID, StepID: "a", Status: "succeeded", Validity: "effective"}).Error; err != nil {

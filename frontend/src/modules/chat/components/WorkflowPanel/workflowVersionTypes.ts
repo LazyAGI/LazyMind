@@ -1,15 +1,23 @@
 /** Conversation-local workflow definitions, distinct from artifact history and app versions. */
 export interface WorkflowConversationVersion {
   id: string;
+  sourceVersionId?: string;
   /** Authoritative workflow version label, e.g. v0.5.2. Never derive this from list position. */
   displayVersion: string;
+  isBaseline?: boolean;
+  /** Pinned revision used when this run started, never the latest workflow head. */
+  baselineRevisionNo?: number;
   summary: string;
   changes: Array<{ stepId: string; stepLabel: string; description: string; kind: 'update_step' | 'insert_step' | 'replace_step' | 'skip_step' | 'rerun_step' | 'request_help' }>;
   question?: string;
   questionStepId?: string;
   answer?: string;
   outcome: 'passed' | 'failed' | 'pending' | 'unknown';
+  selection?: 'trial' | 'adopted' | 'rejected' | 'unverified';
+  comparison?: { selection: string; reason: string };
   publishedVersion?: string;
+  /** Immutable formal revision number shown at the workflow entry. */
+  publishedRevisionNo?: number;
   /** An editable draft may differ from the immutable snapshot used by an attempt. */
   hasUnvalidatedEdits: boolean;
 }
@@ -27,6 +35,13 @@ export interface WorkflowConversationVersions {
   versions: WorkflowConversationVersion[];
 }
 
+export interface WorkflowRequirement {
+  id: string;
+  kind: 'constraint' | 'preference' | 'reference' | 'inference';
+  source: string;
+  quote: string;
+  meaning: string;
+}
 export interface WorkflowAdaptiveAssessment {
   id: string;
   versionId: string;
@@ -38,6 +53,9 @@ export interface WorkflowAdaptiveAssessment {
   total: number;
   complete: boolean;
   createdAt: string;
+  feedback?: { requirements: WorkflowRequirement[]; gaps: Array<{
+    id: string; requirementId: string; stepId: string; evidence: string; expectedImprovement: string;
+  }> };
   checks: Array<{ id: string; status: 'met' | 'unmet' | 'unknown'; evidence: string }>;
   artifacts?: Array<{ id: string; slotId: string; stepId: string; attempt: number; listIndex?: number; value: unknown }>;
 }
@@ -46,6 +64,8 @@ export interface WorkflowAdaptiveRun {
   executionStatus: string;
   acceptance: WorkflowAdaptiveAssessment['verdict'];
   stopReason: string;
+  requirements?: WorkflowRequirement[];
+  comparisons?: number;
   evaluations: number;
   evaluationLimit: number;
   stepEvaluations: number;

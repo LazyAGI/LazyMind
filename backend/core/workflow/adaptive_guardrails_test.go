@@ -77,54 +77,6 @@ func TestAdaptiveBudgetIsDurableDeduplicatedAndCheckedBeforeInference(t *testing
 	}
 }
 
-func TestAdaptiveNoImprovementStopsAndKeepsBestSnapshot(t *testing.T) {
-	db, s := adaptiveEvaluatorFixture(t)
-	adaptiveMaterial(t, db, s, "best original output")
-	for i, met := range []int{1, 0, 0} {
-		if i > 0 {
-			adaptiveMaterial(t, db, s, "regressed output")
-		}
-		changed, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, fmt.Sprint(i), "a", "succeeded", "done", func(context.Context, adaptiveEvaluation) (adaptiveProposal, error) {
-			p := updateProposal()
-			p.Assessment = testAdaptiveVerdict("needs_improvement", met)
-			return p, nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if changed != (i < 2) {
-			t.Fatalf("unexpected adjustment at round %d", i)
-		}
-	}
-	run := adaptiveResult(t, db, s)
-	if run.Adjustments != 2 || run.NoImprovement != 2 || run.StopReason != "no_improvement" {
-		t.Fatalf("no improvement policy: %+v", run)
-	}
-	rec := adaptiveRequest(t, GetAdaptiveBest, http.MethodGet, s.ID, "", "user-a", "")
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "best original output") || strings.Contains(rec.Body.String(), "regressed output") {
-		t.Fatal(rec.Body.String())
-	}
-	if denied := adaptiveRequest(t, GetAdaptiveBest, http.MethodGet, s.ID, "", "another-user", ""); denied.Code != 404 {
-		t.Fatal("best snapshot leaked across owners")
-	}
-	var current orm.WorkflowSlotRevision
-	db.First(&current, "id=?", "material")
-	if !strings.Contains(string(current.ContentSnapshot), "regressed output") {
-		t.Fatal("best view overwrote current output")
-	}
-	// A normal new step can still run; retries cannot defeat early stopping.
-	attempt := orm.WorkflowSessionStep{ID: "old", TaskID: "old", SessionID: s.ID, StepID: "a", Attempt: 1, Status: "succeeded", Validity: "stale"}
-	if err := db.Create(&attempt).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := reserveAdaptiveExecutions(db, s, []string{"b"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := reserveAdaptiveExecutions(db, s, []string{"a"}); !errors.Is(err, errAdaptiveBudget) {
-		t.Fatalf("retry bypassed stop: %v", err)
-	}
-}
-
 func TestAdaptiveUnifiedExecutionBudgetCountsAddedAndDependentAttempts(t *testing.T) {
 	db, s, _, _ := adaptiveFixture(t)
 	run, err := ensureAdaptiveRun(db, s)
@@ -183,6 +135,12 @@ func TestAdaptiveAcceptanceSeparatesCompletionFromSuccess(t *testing.T) {
 				t.Fatal(err)
 			}
 			run := adaptiveResult(t, db, s)
+			if err := db.First(&s, "id=?", s.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if s.Status != SessionStatusCompleted {
+				t.Fatalf("acceptance changed successful graph execution: %s", s.Status)
+			}
 			if verdict == "passed" {
 				if run.Result != "completed" || run.Acceptance != "passed" {
 					t.Fatalf("valid pass lost: %+v", run)

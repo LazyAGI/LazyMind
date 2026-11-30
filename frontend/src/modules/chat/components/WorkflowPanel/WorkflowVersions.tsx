@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeftOutlined, HistoryOutlined } from '@ant-design/icons';
+import { ExclamationCircleOutlined, HistoryOutlined } from '@ant-design/icons';
 import { Alert, Empty, Modal, Spin, Switch, Tooltip, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { WorkflowConversationVersion, WorkflowConversationVersions } from './workflowVersionTypes';
 import './WorkflowVersions.scss';
+import WorkflowIcon from '@/modules/workflow/components/WorkflowIcon';
 import { getAdaptiveBest } from '@/modules/workflow/workflowAdaptiveApi';
 import type { WorkflowAdaptiveAssessment } from './workflowVersionTypes';
 
@@ -60,12 +61,19 @@ function SessionVersionsToolbar({ state, loading = false, error, onRetry, onEnab
       aria-haspopup='dialog' aria-label={t('chat.workflowDefinitionVersions')} onClick={() => setOpen(true)}>
       <HistoryOutlined aria-hidden />{t('chat.workflowVersionsButton')}
     </button>
+    {state.error && <Tooltip title={t('chat.workflowAdaptiveErrorDetails')}>
+      <button type='button' className='workflow-versions__error-trigger'
+        aria-label={t('chat.workflowAdaptiveErrorDetails')} onClick={() => setOpen(true)}>
+        <ExclamationCircleOutlined aria-hidden />
+      </button>
+    </Tooltip>}
     <Modal centered open={open} onCancel={() => setOpen(false)} footer={null} width={520}
       title={<div className='workflow-versions__list-heading'>
         <strong>{t('chat.workflowDefinitionVersions')}</strong>
         <span>{t('chat.workflowConversationOnly')}</span>
       </div>}>
       <div className='workflow-versions__list'>
+        {state.error && <Alert className='workflow-versions__run-error' type='warning' showIcon message={state.error} />}
         {error ? <Alert type='error' showIcon message={error} action={
           <button type='button' onClick={onRetry}>{t('chat.workflowVersionsRetry')}</button>
         } /> : loading ? <div role='status' aria-label={t('chat.workflowVersionsLoading')}><Spin size='small' /></div>
@@ -78,64 +86,39 @@ function SessionVersionsToolbar({ state, loading = false, error, onRetry, onEnab
                   setOpen(false);
                   onSelect(version);
                 }}>
-                  <span className='workflow-versions__item-title'>
-                    <strong>{version.displayVersion}</strong>
-                    {version.id === state.currentVersionId && <span>{t('chat.workflowCurrentRunVersion')}</span>}
+                  <span className='workflow-versions__item-heading'>
+                    <span className='workflow-versions__identity'>
+                      <span className='workflow-versions__item-title'>
+                        <strong className={version.id === state.currentVersionId ? 'workflow-versions__number--current' : undefined}>{version.displayVersion}</strong>
+                        {version.sourceVersionId && <span className='workflow-versions__selection workflow-versions__selection--manual'>{t('chat.workflowManualAdjustment')}</span>}
+                        {!version.sourceVersionId && version.selection && version.selection !== 'adopted' && <span className={`workflow-versions__selection workflow-versions__selection--${version.selection}`}>
+                          {t(`chat.workflowSelection_${version.selection}`)}
+                        </span>}
+                      </span>
+                      {version.id === state.currentVersionId && <span className='workflow-versions__current'>
+                        <WorkflowIcon name='corner-up-right' size={13} />{t('chat.workflowCurrentRunVersion')}
+                      </span>}
+                    </span>
+                    <span className={`workflow-versions__status workflow-versions__status--${version.isBaseline ? 'baseline' : version.publishedRevisionNo !== undefined ? 'published' : 'unpublished'}`}>
+                      <WorkflowIcon name={version.isBaseline ? 'flag' : version.publishedRevisionNo !== undefined ? 'circle-check' : 'circle-dashed'} size={14} />
+                      <span>{t(version.isBaseline ? 'chat.workflowVersionInitial' : version.publishedRevisionNo !== undefined ? 'chat.workflowVersionPublishedStatus' : 'chat.workflowVersionUnpublished')}</span>
+                      {(version.isBaseline ? version.baselineRevisionNo : version.publishedRevisionNo) !== undefined && <span className='workflow-versions__revision'>
+                        v{version.isBaseline ? version.baselineRevisionNo : version.publishedRevisionNo}
+                      </span>}
+                    </span>
                   </span>
                   <span className='workflow-versions__summary'>{version.summary}</span>
-                  <span className='workflow-versions__saved'>{version.publishedVersion
-                    ? t('chat.workflowVersionPublished', { version: version.publishedVersion })
-                    : t('chat.workflowVersionSaved')}</span>
                 </button>
               </li>)}
             </ul>}
+        {open && !error && !loading && state.run && <details className='workflow-versions__run-details'>
+          <summary>{t('chat.workflowAdaptiveReport')}</summary>
+          <WorkflowAdaptiveReport state={state} />
+        </details>}
       </div>
     </Modal>
-    {state.error && <span role='alert' className='workflow-versions__error'>{state.error}</span>}
     {saveError && <span role='alert' className='workflow-versions__error'>{t('chat.workflowAdaptiveSaveFailed')}</span>}
   </div>;
-}
-
-/** Replaces the artifact area; the parent retains the selected artifact tab and scroll state. */
-export function WorkflowVersionDetails({ version, onReturnToArtifacts, onOpenEditor }: {
-  version: WorkflowConversationVersion;
-  onReturnToArtifacts(): void;
-  onOpenEditor(versionId: string): void;
-}) {
-  const { t } = useTranslation();
-  const outcome = version.hasUnvalidatedEdits ? 'chat.workflowVersionEdited'
-    : version.outcome === 'passed' ? 'chat.workflowVersionPassed'
-      : version.outcome === 'failed' ? 'chat.workflowVersionFailed' : version.outcome === 'unknown' ? 'chat.workflowVersionUnknown' : 'chat.workflowVersionPending';
-  return <section className='workflow-versions__details' aria-label={t('chat.workflowVersionDetails')}>
-    <header>
-      <span>{t('chat.workflowVersionDetails')} · {version.displayVersion}</span>
-      <div className='workflow-versions__detail-actions'>
-        <button type='button' onClick={onReturnToArtifacts}><ArrowLeftOutlined aria-hidden />{t('chat.workflowReturnArtifacts')}</button>
-        <button type='button' aria-label={t('chat.workflowVersionOpenEditor')}
-          title={t('chat.workflowVersionOpenEditor')} onClick={() => onOpenEditor(version.id)}>
-          <svg width={14} height={14} viewBox='0 0 24 24' fill='none' stroke='currentColor'
-            strokeWidth={1.75} strokeLinecap='round' strokeLinejoin='round' aria-hidden='true' focusable='false'>
-            <path d='M15 3h6v6M10 14 21 3M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5' />
-          </svg>
-        </button>
-      </div>
-    </header>
-    <div className='workflow-versions__content'>
-      <div className='workflow-versions__version-heading'>
-        <h3>{version.displayVersion}</h3><span>{t('chat.workflowConversationOnly')}</span>
-      </div>
-      <p>{version.summary}</p>
-      <ul className='workflow-versions__changes'>
-        {version.changes.map((change, index) => <li key={`${change.stepId}:${index}`}>
-          <span className='workflow-versions__change-kind'>{t(({ insert_step: 'chat.workflowVersionInserted', update_step: 'chat.workflowVersionUpdated',
-            replace_step: 'chat.workflowVersionReplaced', skip_step: 'chat.workflowVersionSkipped',
-            rerun_step: 'chat.workflowVersionRerun', request_help: 'chat.workflowVersionHelp' })[change.kind])}</span>
-          <span><strong>{change.stepLabel}</strong>：{change.description}</span>
-        </li>)}
-      </ul>
-      <div className='workflow-versions__outcome'>{t(outcome)}</div>
-    </div>
-  </section>;
 }
 
 /** A best snapshot is read-only and is never selected into the running graph. */
@@ -177,9 +160,16 @@ function SessionAdaptiveReport({ state }: { state: WorkflowConversationVersions 
         executionLimit: run.executionLimit, added: run.addedNodes, addedLimit: run.addedNodeLimit })}
       {!!run.reservedExecutions && <span> · {t('chat.workflowAdaptiveReserved', { count: run.reservedExecutions })}</span>}
     </div>
+    {!!run.requirements?.length && <details><summary>{t('chat.workflowDemandBasis')}</summary>
+      <ul>{run.requirements.map(requirement => <li key={requirement.id}>
+        {t(`chat.workflowRequirement_${requirement.kind}`)} · {requirement.meaning}
+        <blockquote>{requirement.quote}</blockquote>
+      </li>)}</ul>
+    </details>}
     {run.stopReason && <p>{label('Stop', run.stopReason)}</p>}
     {run.latest && <details><summary>{t('chat.workflowAdaptiveAssessmentDetails')}</summary>
       <p>{run.latest.summary}</p>
+      {run.latest.feedback?.gaps?.map(gap => <p key={gap.id}>{gap.evidence} → {gap.expectedImprovement}</p>)}
       <ul>{run.latest.checks.map(check => <li key={check.id}>{label('Check', check.status)} · {check.evidence}</li>)}</ul>
     </details>}
     <Modal centered open={open} onCancel={close} footer={null} width={760} title={t('chat.workflowAdaptiveBest')}>
