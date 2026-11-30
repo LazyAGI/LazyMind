@@ -11363,7 +11363,7 @@ const zhCN = {
     cancelConfirm: "确定取消本次整理？", cancelConfirmHint: "取消后不会应用本次整理结果，会话将保持原来的归属。", confirmCancel: "确认取消", continueOrganizing: "继续整理",
     groups: "对话组", newGroup: "新建对话组", editGroup: "编辑对话组", groupName: "组名",
     scope: "收录范围（选填）", save: "保存", removeGroup: "移除组", moveToGroup: "移入对话组",
-    removeFromGroup: "移出组", newAndMove: "新建组并归入", organize: "整理会话",
+    removeFromGroup: "移出当前组", newAndMove: "新建组并归入", organize: "整理会话",
     recentResult: "最近一次整理", more: "整理选项", title: "历史会话整理", noResult: "还没有整理结果",
     assigned: "已归组", free: "暂未归组", keepFree: "保持未归组", done: "整理完成",
     undoPartial: "本次撤销有 {{count}} 条变更未恢复，对应会话保持当前归属，请检查整理结果。",

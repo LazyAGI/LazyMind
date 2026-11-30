@@ -11627,7 +11627,7 @@ const enUS = {
     cancelConfirm: "Cancel this organization?", cancelConfirmHint: "The results will not be applied. Conversations will keep their existing groups.", confirmCancel: "Confirm cancellation", continueOrganizing: "Continue organizing",
     groups: "Conversation groups", newGroup: "New conversation group", editGroup: "Edit conversation group", groupName: "Group name",
     scope: "Scope (optional)", save: "Save", removeGroup: "Remove group", moveToGroup: "Move to group",
-    removeFromGroup: "Remove from group", newAndMove: "Create group and move", organize: "Organize free conversations",
+    removeFromGroup: "Remove from current group", newAndMove: "Create group and move", organize: "Organize free conversations",
     recentResult: "Most recent organization", more: "Organization options", title: "Conversation organization", noResult: "No organization result yet",
     assigned: "Grouped", free: "Not grouped", keepFree: "Keep ungrouped", done: "Organization complete",
     undoPartial: "{{count}} changes could not be undone. Those conversations kept their current groups; review the result.",
