@@ -7389,6 +7389,8 @@ components:
                           type: object
                 image_reference:
                     type: string
+                paper_package:
+                    type: boolean
             required:
                 - base_revision
                 - document

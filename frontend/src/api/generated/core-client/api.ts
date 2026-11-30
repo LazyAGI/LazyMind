@@ -4940,6 +4940,7 @@ export interface DocumentImageExportRequest {
     'base_revision': number;
     'document': DocumentConvertPreviewInputDocument;
     'image_reference'?: string;
+    'paper_package'?: boolean;
 }
 export interface DocumentImageExportResponse {
     'code': number;
