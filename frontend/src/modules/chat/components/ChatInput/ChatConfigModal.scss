@@ -1,11 +1,4 @@
 .chat-config-popover-overlay {
-  .ant-popover-inner {
-    padding: 0;
-    border-radius: 12px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.08);
-    width: min(390px, calc(100vw - 32px));
-  }
-
   .ant-popover-inner-content {
     padding: 0;
     overflow-x: hidden;
@@ -32,8 +25,6 @@
 }
 
 .chat-config-popover-content {
-  padding: 18px 20px;
-
   .chat-config-master-notice {
     margin: 0 0 14px;
     padding: 9px 10px;
@@ -54,7 +45,7 @@
   }
 
   .chat-config-label {
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 600;
     color: #374151;
   }
@@ -122,7 +113,7 @@
     overflow-wrap: anywhere;
   }
   .chat-config-executor-name { font-size: 13px; line-height: 18px; }
-  .chat-config-executor-reason { color: #6b7483; font-size: 11px; line-height: 16px; font-weight: 400; }
+  .chat-config-executor-reason { color: #6b7483; font-size: 12px; line-height: 16px; font-weight: 400; }
 
   .chat-config-executor-error {
     margin-top: 6px;

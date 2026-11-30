@@ -2906,6 +2906,7 @@ type userUIPreferencesOpenAPIResponse struct {
 	DocumentDirectoriesEnabled    bool   `json:"document_directories_enabled"`
 	PerformanceStatsEnabled       bool   `json:"performance_stats_enabled"`
 	UserPreferenceConfigured      bool   `json:"user_preference_configured"`
+	UserProfileConfigured         bool   `json:"user_profile_configured"`
 	UpdatedAt                     string `json:"updated_at"`
 }
 

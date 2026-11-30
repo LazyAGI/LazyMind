@@ -146,10 +146,14 @@ export async function patchSoulMemory(
   };
 }
 
-export async function getProfileMemory(): Promise<
+export const USER_PROFILE_CHANGED_EVENT = "lazymind:user-profile-changed";
+
+export async function getProfileMemory(
+  options?: Parameters<typeof currentMemoryApi.apiCoreMemoryProfileGet>[0] & { silentError?: boolean },
+): Promise<
   CurrentMemorySnapshot<ProfileDocument>
 > {
-  const { data } = (await currentMemoryApi.apiCoreMemoryProfileGet()).data;
+  const { data } = (await currentMemoryApi.apiCoreMemoryProfileGet(options)).data;
   return {
     document: data.document as ProfileDocument,
     templateVersion: data.template_version,
@@ -166,6 +170,7 @@ export async function patchProfileMemory(
       currentMemoryOperationsRequest: patch,
     })
   ).data;
+  window.dispatchEvent(new Event(USER_PROFILE_CHANGED_EVENT));
   return {
     document: data.document as ProfileDocument,
     templateVersion: data.template_version,

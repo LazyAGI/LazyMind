@@ -10296,6 +10296,7 @@ export interface UserUIPreferencesOpenAPIResponse {
     'task_center_enabled': boolean;
     'updated_at': string;
     'user_preference_configured': boolean;
+    'user_profile_configured': boolean;
     'workflow_trust_notice_dismissed': boolean;
     'workflows_enabled': boolean;
 }

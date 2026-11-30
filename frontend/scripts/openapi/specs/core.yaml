@@ -19729,6 +19729,8 @@ components:
                     type: string
                 user_preference_configured:
                     type: boolean
+                user_profile_configured:
+                    type: boolean
                 workflow_trust_notice_dismissed:
                     type: boolean
                 workflows_enabled:
@@ -19747,6 +19749,7 @@ components:
                 - task_center_enabled
                 - updated_at
                 - user_preference_configured
+                - user_profile_configured
                 - workflow_trust_notice_dismissed
                 - workflows_enabled
             type: object

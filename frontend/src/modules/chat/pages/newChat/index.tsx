@@ -545,18 +545,6 @@ const NewChatPage = () => {
       const modeDraft = detail?.runInBackground !== undefined ? useChatInputStore.getState().modeDraft : undefined;
       const manualModeSwitch = !conversationId && detail?.source === 'sidebar'
         && detail.runInBackground !== undefined && detail.runInBackground !== entryModeRef.current;
-      if (manualModeSwitch) {
-        preservingModeDraft.current = false;
-        useChatInputStore.getState().setModeDraft();
-        useChatInputStore.getState().clearInputContent(NEW_CHAT_INPUT_DRAFT_KEY);
-        useFeaturedSelectionStore.getState().setSelection('new');
-        setTransferredDraft(undefined);
-        setInputValue('');
-        newChatInputRef.current?.clearFiles();
-        persistRunInBackgroundMode(detail.runInBackground);
-        handleSetIsChatContent(false);
-        return;
-      }
       const hasModeDraftContent = Boolean(
         modeDraft
         && (
@@ -565,7 +553,9 @@ const NewChatPage = () => {
           || modeDraft.files.length > 0
         ),
       );
-      if (!conversationId && modeDraft && hasModeDraftContent) {
+      if (!conversationId && modeDraft && (manualModeSwitch || hasModeDraftContent)) {
+        freshEntryRef.current = true;
+        if (!routeConversationId) useChatInputStore.getState().setModeDraft();
         preservingModeDraft.current = true;
         setTransferredDraft({ mentions: modeDraft.mentions, files: modeDraft.files, featuredSelection: modeDraft.featuredSelection });
         useFeaturedSelectionStore.getState().setSelection("new", modeDraft.featuredSelection);
@@ -578,7 +568,7 @@ const NewChatPage = () => {
         setSearchParams({}, { replace: true });
         return;
       }
-      if (!conversationId && !routeConversationId && detail?.runInBackground !== undefined && detail.runInBackground !== entryModeRef.current) {
+      if (!conversationId && !manualModeSwitch && !routeConversationId && detail?.runInBackground !== undefined && detail.runInBackground !== entryModeRef.current) {
         setRunInBackground(detail.runInBackground);
         persistRunInBackgroundMode(detail.runInBackground);
         setWelcomeKnowledgeRefreshKey(key => key + 1);

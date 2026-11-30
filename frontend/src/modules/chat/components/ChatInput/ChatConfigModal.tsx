@@ -1,3 +1,4 @@
+import { composerMenuPlacement } from "./composerMenuLayout";
 import { useState, useEffect, useRef } from 'react';
 import { Popover, Segmented, Switch, Tooltip, message } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -429,8 +430,7 @@ export default function ChatConfigPopover({
       open={disabled ? false : open}
       onOpenChange={handleOpenChange}
       trigger="click"
-      placement="topLeft"
-      arrow={false}
+      {...composerMenuPlacement}
       overlayClassName="chat-composer-menu chat-config-popover-overlay"
       destroyTooltipOnHide
     >

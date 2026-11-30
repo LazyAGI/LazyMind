@@ -145,10 +145,17 @@ describe("ChatModelSelector combined thinking depth controls", () => {
     expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     const slider = screen.getByRole("slider", { name: "思考深度" });
-    fireEvent.change(slider, { target: { value: "3" } });
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: "2.34" } });
+    expect(slider).toHaveValue("2.34");
+    expect(slider).toHaveAttribute("aria-valuetext", "高");
+    fireEvent.change(slider, { target: { value: "2.81" } });
+    expect(slider).toHaveAttribute("aria-valuetext", "最高");
     expect(onDepthChange).not.toHaveBeenCalled();
     fireEvent.pointerUp(slider);
 
+    expect(slider).toHaveValue("3");
+    expect(onDepthChange).toHaveBeenCalledTimes(1);
     expect(onDepthChange).toHaveBeenLastCalledWith("max");
     expect(
       screen.getByRole("button", {
@@ -156,6 +163,25 @@ describe("ChatModelSelector combined thinking depth controls", () => {
       }),
     ).toBeInTheDocument();
     expect(updateSelectionMock).not.toHaveBeenCalled();
+  });
+
+  it("discards a cancelled drag and moves by full stops with the keyboard", async () => {
+    const onDepthChange = vi.fn();
+    render(<ChatModelSelector thinkingDepth="medium" onThinkingDepthChange={onDepthChange} />);
+    await openControls("中");
+    const slider = screen.getByRole("slider");
+    fireEvent.pointerDown(slider);
+    fireEvent.change(slider, { target: { value: "0.32" } });
+    expect(slider).toHaveAttribute("aria-valuetext", "低");
+    fireEvent.pointerCancel(slider);
+    expect(slider).toHaveValue("1");
+    expect(onDepthChange).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(slider, { key: "ArrowRight" });
+    fireEvent.keyDown(slider, { key: "Home" });
+    fireEvent.keyDown(slider, { key: "End" });
+    fireEvent.blur(slider);
+    expect(onDepthChange.mock.calls).toEqual([["high"], ["low"], ["max"]]);
   });
 
   it.each([

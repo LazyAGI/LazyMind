@@ -377,26 +377,30 @@ describe("NewChatPage featured templates", () => {
     expect(mocks.clearFiles).toHaveBeenCalledTimes(cleared);
   });
 
-  it.each([
-    [false, 'Keep my draft'], [true, 'Keep my draft'], [false, ''], [true, ''],
-  ])('clears the composer when manually switching task mode %s with draft %j', async (runInBackground, text) => {
+  it.each([false, true])('preserves references and attachments across sidebar mode switches from task mode %s', async runInBackground => {
     window.sessionStorage.setItem('chat_new_run_in_background', runInBackground ? '1' : '0');
     await act(async () => render(<MemoryRouter initialEntries={['/agent/chat/home']}><NewChatPage /></MemoryRouter>));
-    useFeaturedSelectionStore.getState().setSelection('new', { caseId: 'previous', taskId: 'task' });
-    useChatInputStore.getState().saveInputContent(NEW_CHAT_INPUT_DRAFT_KEY, text);
-    useChatInputStore.getState().setModeDraft({ text, mentions: [], files: [{ id: 'upload:file', name: 'file.txt' }], featuredSelection: { caseId: 'previous', taskId: 'task' } });
+    const store = useChatInputStore.getState();
+    const text = '参考 旧对话';
+    const mention = { mention_id: 'conversation:old', type: 'conversation' as const, resource_id: 'old', display_name: '旧对话', start: 3, end: 6 };
+    const file = { id: 'upload:file', name: 'file.txt', input: { input_type: 'file' as const, uri: '/uploads/file.txt', filename: 'file.txt' } };
+    act(() => mocks.latestChatInputProps.onChange(text));
     const clearedFiles = mocks.clearFiles.mock.calls.length;
-    act(() => window.dispatchEvent(new CustomEvent('lazymind:chat-select-conversation', {
-      detail: { conversationId: '', runInBackground: !runInBackground, source: 'sidebar' },
-    })));
-    await waitFor(() => expect(mocks.latestChatInputProps.runInBackground).toBe(!runInBackground));
-    expect(useFeaturedSelectionStore.getState().selections.new).toBeUndefined();
-    expect(useChatInputStore.getState().modeDraft).toBeUndefined();
-    expect(useChatInputStore.getState().getInputContent(NEW_CHAT_INPUT_DRAFT_KEY)).toBe('');
-    expect(mocks.latestChatInputProps.transferredDraft).toBeUndefined();
-    expect(mocks.latestChatInputProps.value).toBe('');
-    expect(mocks.clearFiles.mock.calls.length).toBeGreaterThan(clearedFiles);
-    expect(mocks.latestChatInputProps.showcaseSelection?.skill.value).toBeFalsy();
+    for (const mode of [!runInBackground, runInBackground]) {
+      store.saveInputContent(NEW_CHAT_INPUT_DRAFT_KEY, text, [mention]);
+      store.saveInputFiles(NEW_CHAT_INPUT_DRAFT_KEY, [file]);
+      store.setModeDraft({ text, mentions: [mention], files: [file] });
+      act(() => window.dispatchEvent(new CustomEvent('lazymind:chat-select-conversation', {
+        detail: { conversationId: '', runInBackground: mode, source: 'sidebar' },
+      })));
+      await waitFor(() => expect(mocks.latestChatInputProps.runInBackground).toBe(mode));
+      expect(mocks.latestChatInputProps.value).toBe(text);
+      expect(mocks.latestChatInputProps.transferredDraft).toMatchObject({ mentions: [mention], files: [file] });
+      expect(store.getInputMentions(NEW_CHAT_INPUT_DRAFT_KEY)).toEqual([mention]);
+      expect(useChatInputStore.getState().inputFiles[NEW_CHAT_INPUT_DRAFT_KEY]).toEqual([file]);
+      expect(useChatInputStore.getState().modeDraft).toBeUndefined();
+    }
+    expect(mocks.clearFiles).toHaveBeenCalledTimes(clearedFiles);
   });
 
   it('clears the showcase URL and selection when manually leaving a loaded template', async () => {

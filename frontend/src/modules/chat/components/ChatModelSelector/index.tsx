@@ -1,3 +1,4 @@
+import { composerMenuPlacement } from "../ChatInput/composerMenuLayout";
 import {
   useCallback,
   useEffect,
@@ -42,6 +43,8 @@ import {
 import "./index.scss";
 
 type LoadStatus = "loading" | "ready" | "error";
+
+const lastDepthIndex = THINKING_DEPTH_VALUES.length - 1;
 
 function AutoModelIcon({ size = 20 }: { size?: number }) {
   return (
@@ -180,7 +183,8 @@ const ChatModelSelector = ({
   const open = controlledOpen ?? internalOpen;
   const setOpen = (next: boolean) => { setInternalOpen(next); onOpenChange?.(next); };
   const [modelsExpanded, setModelsExpanded] = useState(false);
-  const [previewDepth, setPreviewDepth] = useState(thinkingDepth ?? "medium");
+  const [dragDepthPosition, setDragDepthPosition] = useState<number | null>(null);
+  const draggingDepth = useRef(false);
   const [saving, setSaving] = useState(false);
   const [switchError, setSwitchError] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
@@ -339,8 +343,9 @@ const ChatModelSelector = ({
   const triggerDisabled = interactionDisabled && (!combined || depthDisabled);
 
   useEffect(() => {
-    setPreviewDepth(thinkingDepth ?? "medium");
-  }, [thinkingDepth, open]);
+    draggingDepth.current = false;
+    setDragDepthPosition(null);
+  }, [thinkingDepth, depthDisabled, open]);
 
   useEffect(() => {
     if (disabled && (!combined || thinkingDepthDisabled)) {
@@ -464,11 +469,16 @@ const ChatModelSelector = ({
     currentSelection?.mode === "auto"
       ? "Auto"
       : currentSelection?.model_name || currentModel?.name || triggerLabel;
-  const depthIndex = THINKING_DEPTH_VALUES.indexOf(previewDepth);
+  const depthPosition =
+    dragDepthPosition ?? THINKING_DEPTH_VALUES.indexOf(thinkingDepth ?? "medium");
+  const depthIndex = Math.round(depthPosition);
+  const previewDepth = THINKING_DEPTH_VALUES[depthIndex];
 
-  const commitDepth = (index: number) => {
-    const next = THINKING_DEPTH_VALUES[index];
-    if (!depthDisabled && next && next !== thinkingDepth) {
+  const commitDepth = (position: number) => {
+    draggingDepth.current = false;
+    setDragDepthPosition(null);
+    const next = THINKING_DEPTH_VALUES[Math.round(position)];
+    if (!depthDisabled && next !== thinkingDepth) {
       onThinkingDepthChange?.(next);
     }
   };
@@ -637,10 +647,7 @@ const ChatModelSelector = ({
               aria-label={t("chat.thinkingDepthReset")}
               title={t("chat.thinkingDepthReset")}
               disabled={depthDisabled || previewDepth === "medium"}
-              onClick={() => {
-                setPreviewDepth("medium");
-                commitDepth(1);
-              }}
+              onClick={() => commitDepth(THINKING_DEPTH_VALUES.indexOf("medium"))}
             >
               <ReloadOutlined aria-hidden="true" />
             </button>
@@ -649,37 +656,51 @@ const ChatModelSelector = ({
             className="chat-thinking-depth-control"
             data-disabled={depthDisabled}
             style={{
-              "--depth-progress": `${depthIndex / (THINKING_DEPTH_VALUES.length - 1) * 100}%`,
-              "--depth-thumb-position": `calc(${depthIndex / (THINKING_DEPTH_VALUES.length - 1) * 100}% + ${10 - 20 * depthIndex / (THINKING_DEPTH_VALUES.length - 1)}px)`,
+              "--depth-progress": `${depthPosition / lastDepthIndex * 100}%`,
             } as CSSProperties}
           >
-            <span className="chat-thinking-depth-track" aria-hidden="true" />
-            <span className="chat-thinking-depth-thumb" aria-hidden="true" />
             <input
               className="chat-thinking-depth-slider"
               type="range"
               min={0}
-              max={THINKING_DEPTH_VALUES.length - 1}
-              step={1}
-              value={depthIndex}
+              max={lastDepthIndex}
+              step="any"
+              value={depthPosition}
               aria-label={t("chat.thinkingDepth")}
               aria-valuetext={depthLabels[previewDepth]}
               disabled={depthDisabled}
-              onChange={(event) =>
-                setPreviewDepth(THINKING_DEPTH_VALUES[Number(event.target.value)])
-              }
-              onPointerDown={(event) =>
-                event.currentTarget.setPointerCapture(event.pointerId)
-              }
-              onPointerUp={(event) => commitDepth(Number(event.currentTarget.value))}
-              onPointerCancel={() => setPreviewDepth(thinkingDepth)}
-              onKeyUp={(event) => {
-                if (event.key.startsWith("Arrow") ||
-                  ["Home", "End", "PageUp", "PageDown"].includes(event.key)) {
-                  commitDepth(Number(event.currentTarget.value));
-                }
+              onPointerDown={() => { draggingDepth.current = true; }}
+              onChange={(event) => {
+                const position = event.currentTarget.valueAsNumber;
+                if (draggingDepth.current) setDragDepthPosition(position);
+                else commitDepth(position);
               }}
-              onBlur={(event) => commitDepth(Number(event.currentTarget.value))}
+              onPointerUp={(event) => {
+                if (draggingDepth.current) commitDepth(event.currentTarget.valueAsNumber);
+              }}
+              onPointerCancel={() => {
+                draggingDepth.current = false;
+                setDragDepthPosition(null);
+              }}
+              onKeyDown={(event) => {
+                const positions: Record<string, number> = {
+                  ArrowLeft: depthIndex - 1,
+                  ArrowDown: depthIndex - 1,
+                  PageDown: depthIndex - 1,
+                  ArrowRight: depthIndex + 1,
+                  ArrowUp: depthIndex + 1,
+                  PageUp: depthIndex + 1,
+                  Home: 0,
+                  End: lastDepthIndex,
+                };
+                const position = positions[event.key];
+                if (typeof position !== "number") return;
+                event.preventDefault();
+                commitDepth(Math.max(0, Math.min(lastDepthIndex, position)));
+              }}
+              onBlur={(event) => {
+                if (draggingDepth.current) commitDepth(event.currentTarget.valueAsNumber);
+              }}
             />
           </div>
           <div className="chat-thinking-depth-stops" aria-hidden="true">
@@ -921,13 +942,12 @@ const ChatModelSelector = ({
   return (
     <div className="chat-model-selector">
       <Popover
-        styles={{ body: { height: combined && !modelsExpanded ? "auto" : menuHeight } }}
-        arrow={false}
+        styles={{ body: { height: combined && !modelsExpanded ? "auto" : menuHeight, maxHeight: menuHeight } }}
         content={content}
         destroyOnHidden
         open={open}
         overlayClassName={`chat-composer-menu chat-model-selector-popover${combined && !modelsExpanded ? " is-compact" : ""}`}
-        placement="topLeft"
+        {...composerMenuPlacement}
         trigger="click"
         onOpenChange={(nextOpen: boolean) => {
           if (nextOpen && triggerDisabled) return;
