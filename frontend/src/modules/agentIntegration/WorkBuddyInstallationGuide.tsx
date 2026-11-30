@@ -236,7 +236,7 @@ export default function WorkBuddyInstallationGuide({ status, startWithConnect, o
         description={t("agentIntegration.quitRequired.description", { agent: status?.display_name || (agent === "codex" ? "Codex" : "WorkBuddy") })} />}
       {(installing || checking) && <Space direction="vertical" align="center" className="agent-integration-installation-progress"><Spin /><Typography.Text>{text(installing ? "installingDescription" : "checkingDescription")}</Typography.Text></Space>}
       {stage === "installFailed" && <Alert type="error" showIcon message={text("installFailedTitle")} description={error} />}
-      {["installFailed", "quitRequired", "notReady"].includes(stage) && diagnostic && <Typography.Text type="secondary" copyable>{t("agentIntegration.setupFeedback.diagnosticID")}: {diagnostic}</Typography.Text>}
+      {["installFailed", "quitRequired", "notReady"].includes(stage) && diagnostic && <Typography.Text type="secondary">{t("agentIntegration.setupFeedback.diagnosticID")}: {diagnostic}</Typography.Text>}
       {["nodeRequired", "installFailed", "quitRequired", "notReady"].includes(stage) &&
         <RepairRequestCopy agent={agent} status={diagnostics} stage={stage}
           error={error || (stage === "nodeRequired" ? t("nodeDependency.required")

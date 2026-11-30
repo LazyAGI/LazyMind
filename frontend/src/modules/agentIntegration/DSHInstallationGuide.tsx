@@ -140,7 +140,7 @@ export default function DSHInstallationGuide({ status, startWithConnect, onConne
           description={t("agentIntegration.quitRequired.description", { agent: "DeepSeek Harness" })} />}
         {stage === "installFailed" && <Alert type="error" showIcon
           message={text("installFailedTitle")} description={error || text("installFailedDescription")} />}
-        {["quitRequired", "installFailed", "notReady"].includes(stage) && diagnostic && <Typography.Text type="secondary" copyable>
+        {["quitRequired", "installFailed", "notReady"].includes(stage) && diagnostic && <Typography.Text type="secondary">
           {t("agentIntegration.setupFeedback.diagnosticID")}: {diagnostic}
         </Typography.Text>}
         {["quitRequired", "installFailed", "notReady", "disconnectRequired"].includes(stage) &&
