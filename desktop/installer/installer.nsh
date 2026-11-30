@@ -421,7 +421,8 @@
 
 !macro customUnInstall
   ${If} $UninstallDataChoice == "purge"
-    nsExec::ExecToStack '"$InstallerHelper" purge-local-data --install-dir "$INSTDIR"'
+  ${AndIfNot} ${isUpdated}
+    nsExec::ExecToStack '"$InstallerHelper" purge-uninstall-data --install-dir "$INSTDIR"'
     Pop $0
     Pop $1
     ${If} $0 != 0

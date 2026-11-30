@@ -1,50 +1,22 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
-	"golang.org/x/sys/windows"
 )
 
 // The installed launcher needs its own trusted configuration because an
 // interrupted update cannot execute the new installation's identity helper.
 var embeddedConfig string
 
-var readLauncherWindowsBootID = func(ctx context.Context) (string, error) {
-	system, err := windows.GetSystemDirectory()
-	if err != nil {
-		return "", err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	path := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
-	command := exec.CommandContext(ctx, path, "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToFileTimeUtc()")
-	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	raw, err := command.Output()
-	if err != nil || len(raw) > 4096 {
-		return "", &desktopupdate.Failure{Code: "handoff_state_unknown", Cause: err}
-	}
-	raw = bytes.TrimSpace(raw)
-	stamp, err := strconv.ParseUint(string(raw), 10, 64)
-	if err != nil || stamp == 0 || strconv.FormatUint(stamp, 10) != string(raw) {
-		return "", &desktopupdate.Failure{Code: "handoff_state_unknown", Cause: err}
-	}
-	hash := sha256.Sum256(raw)
-	return hex.EncodeToString(hash[:]), nil
-}
+var readLauncherWindowsBootID = desktopupdate.WindowsBootID
 
 func checkWindowsDesktopStartup(launcher string) error {
 	err := checkPendingDesktopUpdate(launcher)

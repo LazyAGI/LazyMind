@@ -31,3 +31,15 @@ func replaceFile(from, to string) error {
 	}
 	return syncDirectory(filepath.Dir(to))
 }
+
+// The uninstall operation is Windows-only. Host tests use the same state
+// lock and no-overwrite check to exercise the transaction contract.
+func moveUninstallRecord(from, to string) error {
+	if _, err := os.Lstat(to); !os.IsNotExist(err) {
+		if err == nil {
+			return os.ErrExist
+		}
+		return err
+	}
+	return os.Rename(from, to)
+}

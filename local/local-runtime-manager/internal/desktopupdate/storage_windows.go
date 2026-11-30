@@ -26,6 +26,14 @@ func unlock(f *os.File) {
 // directory handles do not support the Unix directory-fsync contract.
 func syncDirectory(string) error { return nil }
 func replaceFile(from, to string) error {
+	return moveWindowsFile(from, to, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+}
+
+func moveUninstallRecord(from, to string) error {
+	return moveWindowsFile(from, to, windows.MOVEFILE_WRITE_THROUGH)
+}
+
+func moveWindowsFile(from, to string, flags uint32) error {
 	src, err := windows.UTF16PtrFromString(from)
 	if err != nil {
 		return err
@@ -34,5 +42,5 @@ func replaceFile(from, to string) error {
 	if err != nil {
 		return err
 	}
-	return windows.MoveFileEx(src, dst, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+	return windows.MoveFileEx(src, dst, flags)
 }

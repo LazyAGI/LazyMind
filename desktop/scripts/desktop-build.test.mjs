@@ -313,8 +313,6 @@ test("Windows installer accepts development and release package versions", () =>
 test("Windows installer force-stops LazyMind before invoking an old uninstaller", () => {
   const source = readFileSync(installerScript, "utf8");
   const check = nsisMacro(source, "customCheckAppRunning");
-  const install = nsisMacro(source, "customInstall");
-  const uninstall = nsisMacro(source, "customUnInstall");
 
   assert.match(
     check,
@@ -324,8 +322,29 @@ test("Windows installer force-stops LazyMind before invoking an old uninstaller"
   assert.match(check, /\$0 == 10[\s\S]*force-stop --install-dir "\$INSTDIR"[\s\S]*Goto LMCheckStopped/);
   assert.doesNotMatch(check, /MB_RETRYCANCEL|LMCloseApp/);
   assert.match(source, /LangString LMProcessScanFailed[\s\S]*LangString LMForceStopFailed/);
+});
+
+test("Windows uninstall data purge requires an explicit choice and never runs for an update", () => {
+  const source = readFileSync(installerScript, "utf8");
+  const install = nsisMacro(source, "customInstall");
+  const uninstallInit = nsisMacro(source, "customUnInit");
+  const uninstall = nsisMacro(source, "customUnInstall");
+
   assert.match(install, /purge-local-data --install-dir "\$INSTDIR"/);
-  assert.match(uninstall, /purge-local-data --install-dir "\$INSTDIR"/);
+  assert.match(uninstallInit, /StrCpy \$UninstallDataChoice "keep"/, "ordinary silent uninstall must default to keeping data");
+  assert.match(
+    uninstallInit,
+    /\$\{GetOptions\} \$0 "--purge-lazymind-local-data" \$1\s+\$\{IfNot\} \$\{Errors\}\s+\$\{IfNot\} \$\{isUpdated\}\s+StrCpy \$UninstallDataChoice "purge"/,
+    "an explicit silent purge flag must not become a purge when /S --updated is also present",
+  );
+  assert.match(source, /\$\{NSD_Check\} \$UninstallKeepRadio/, "interactive uninstall must default to keeping data");
+  assert.match(
+    uninstall,
+    /\$\{If\} \$UninstallDataChoice == "purge"\s+\$\{(?:And)?IfNot\} \$\{isUpdated\}\s+nsExec::ExecToStack '"\$InstallerHelper" purge-uninstall-data --install-dir "\$INSTDIR"'/,
+    "only explicit non-update uninstall may invoke the new purge command",
+  );
+  assert.doesNotMatch(uninstall, /purge-local-data --install-dir/);
+  assert.equal([...source.matchAll(/\bpurge-uninstall-data\b/g)].length, 1, "the uninstall purge must have exactly one call site");
 });
 
 test("Windows installer replaces legacy uninstallers with the fixed embedded uninstaller", () => {

@@ -15,6 +15,7 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/releaseversion"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/winfile"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/winprocess"
@@ -124,6 +125,18 @@ func main() {
 		if err := purgeLocalData(context.Background(), root); err != nil {
 			fatalf("purge %s: %v", root, err)
 		}
+	case "purge-uninstall-data":
+		installDir, err := trustedInstallDir(root, opts.InstallDir)
+		if err != nil {
+			fatalf("validate uninstall directory: %v", err)
+		}
+		ctx := context.Background()
+		installationRoot := filepath.Join(installDir, "resources", "runtime")
+		if err := desktopupdate.WithWindowsUninstallPurge(ctx, installationRoot, root, func() error {
+			return purgeLocalData(ctx, root)
+		}); err != nil {
+			fatalf("purge %s: %v", root, err)
+		}
 	default:
 		fatalf("unsupported command %q", opts.Command)
 	}
@@ -131,7 +144,7 @@ func main() {
 
 func parseCommandOptions(args []string) (commandOptions, error) {
 	if len(args) == 0 {
-		return commandOptions{}, errors.New("usage: lazymind-installer-maintenance preflight|check-stopped|force-stop|purge-local-data|compare-versions [options]")
+		return commandOptions{}, errors.New("usage: lazymind-installer-maintenance preflight|check-stopped|force-stop|purge-local-data|purge-uninstall-data|compare-versions [options]")
 	}
 	opts := commandOptions{Command: args[0]}
 	for index := 1; index < len(args); index++ {
@@ -190,6 +203,9 @@ func parseCommandOptions(args []string) (commandOptions, error) {
 	}
 	if opts.Command == "compare-versions" && (opts.InstalledVersion == "" || opts.CandidateVersion == "") {
 		return commandOptions{}, errors.New("compare-versions requires --installed and --candidate")
+	}
+	if opts.Command == "purge-uninstall-data" && opts.InstallDir == "" {
+		return commandOptions{}, errors.New("purge-uninstall-data requires --install-dir")
 	}
 	return opts, nil
 }
