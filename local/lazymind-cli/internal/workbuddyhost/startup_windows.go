@@ -103,3 +103,11 @@ func configureDesktopStartup(ctx context.Context, home string, port int, enabled
 		keyPath: `Environment`, name: desktopDebugPortEnv, notify: broadcastEnvironmentChange,
 	})
 }
+
+func prepareDesktopStartup(ctx context.Context, home, previousHome string, port int) (func(context.Context) error, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	env := windowsStartupEnvironment{keyPath: `Environment`, name: desktopDebugPortEnv, notify: broadcastEnvironmentChange}
+	return prepareStartupEnvironment(home, previousHome, port, env, func(context.Context) startupEnvironment { return env })
+}

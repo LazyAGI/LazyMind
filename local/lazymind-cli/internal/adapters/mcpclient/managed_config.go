@@ -18,6 +18,7 @@ import (
 
 type managedConfigState struct {
 	configured         bool
+	managedHome        string
 	owned              bool
 	current            bool
 	command            string
@@ -28,23 +29,6 @@ type managedConfigState struct {
 }
 
 type rawMCPFile map[string]json.RawMessage
-
-var errWorkBuddyRegistrationOccupied = errors.New("WorkBuddy is linked to another LazyMind deployment")
-
-func checkWorkBuddyRegistration(servers map[string]json.RawMessage, home, hostID string) error {
-	raw, exists := servers[serverName]
-	if !exists {
-		return nil
-	}
-	var entry stdioMCPDefinition
-	if err := json.Unmarshal(raw, &entry); err != nil {
-		return fmt.Errorf("decode WorkBuddy registration: %w", err)
-	}
-	if !ownedManagedStdio(entry, home, hostID, WorkBuddy, "") {
-		return errWorkBuddyRegistrationOccupied
-	}
-	return nil
-}
 
 func readManagedConfig(kind Kind, path, self, home, hostID string) (managedConfigState, error) {
 	if kind == DeepSeekHarness {
@@ -82,11 +66,6 @@ func writeManagedConfig(kind Kind, path, self, home, hostID string, controlled b
 	if err != nil {
 		return err
 	}
-	if kind == WorkBuddy {
-		if err := checkWorkBuddyRegistration(servers, home, hostID); err != nil {
-			return err
-		}
-	}
 
 	if _, err := connectorconfig.Save(connectorconfig.Config{Home: home, Provider: string(kind), HostID: hostID, Controlled: kind == WorkBuddy}); err != nil {
 		return err
@@ -96,6 +75,10 @@ func writeManagedConfig(kind Kind, path, self, home, hostID string, controlled b
 		return err
 	}
 	servers[serverName] = entry
+	return writeJSONConfig(path, root, servers)
+}
+
+func writeJSONConfig(path string, root rawMCPFile, servers map[string]json.RawMessage) error {
 	encodedServers, err := json.Marshal(servers)
 	if err != nil {
 		return err
@@ -127,25 +110,22 @@ func removeManagedConfig(kind Kind, path, home, hostID string) error {
 	if err != nil {
 		return err
 	}
-	if kind == WorkBuddy {
-		if err := checkWorkBuddyRegistration(servers, home, hostID); err != nil {
-			return err
-		}
-	}
-	if _, exists := servers[serverName]; !exists {
+	raw, exists := servers[serverName]
+	if !exists {
 		return nil
 	}
+	if kind == WorkBuddy {
+		var entry stdioMCPDefinition
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			return err
+		}
+		if !ownedManagedStdio(entry, home, hostID, WorkBuddy, "") {
+			return errWorkBuddyRegistrationOccupied
+		}
+	}
+
 	delete(servers, serverName)
-	encodedServers, err := json.Marshal(servers)
-	if err != nil {
-		return err
-	}
-	root["mcpServers"] = encodedServers
-	body, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeConfigFile(path, append(body, '\n'))
+	return writeJSONConfig(path, root, servers)
 }
 
 func readJSONConfig(path string) (rawMCPFile, map[string]json.RawMessage, error) {
@@ -193,18 +173,21 @@ func stateForProfileStdio(entry stdioMCPDefinition, self, home, hostID string, k
 		c, err := connectorconfig.Load(reference)
 		current = err == nil && c.Controlled
 	}
-	return managedConfigState{
+	state := managedConfigState{
 		configured: true, owned: owned,
 		current: current,
 		command: entry.Command, arguments: append([]string(nil), entry.Args...), reference: entry.Env[connectorconfig.EnvironmentKey],
 	}
+	if kind == WorkBuddy && !owned {
+		state.managedHome = workBuddyManagedHome(entry)
+	}
+	return state
 }
 
 // Identity is independent of an executable's lifetime: an upgrade may have
 // removed that executable already. Never infer ownership from its name alone.
 func ownedManagedStdio(entry stdioMCPDefinition, home, hostID string, kind Kind, profile string) bool {
-	if (entry.Type != "" && entry.Type != "stdio") || !filepath.IsAbs(entry.Command) ||
-		len(entry.Args) != 2 || entry.Args[0] != "mcp" || entry.Args[1] != "proxy" {
+	if !isManagedProxy(entry) {
 		return false
 	}
 	if reference := entry.Env[connectorconfig.EnvironmentKey]; reference != "" {
@@ -233,6 +216,11 @@ func ownedManagedStdio(entry stdioMCPDefinition, home, hostID string, kind Kind,
 		return false
 	}
 	return pair.Provider == string(kind) || (pair.Provider == "" && kind == DeepSeekHarness && strings.HasPrefix(pair.ConnectorID, "dsh-"))
+}
+
+func isManagedProxy(entry stdioMCPDefinition) bool {
+	return (entry.Type == "" || entry.Type == "stdio") && filepath.IsAbs(entry.Command) &&
+		len(entry.Args) == 2 && entry.Args[0] == "mcp" && entry.Args[1] == "proxy"
 }
 
 func ownedConnectionReference(reference, home, hostID string, kind Kind, profile string) bool {
@@ -288,10 +276,7 @@ func writeConfigFile(path string, body []byte) error {
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	if err := localfile.Replace(temporaryPath, path); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o600)
+	return localfile.Replace(temporaryPath, path)
 }
 
 func readDSHConfig(path, self, home, hostID string) (managedConfigState, error) {

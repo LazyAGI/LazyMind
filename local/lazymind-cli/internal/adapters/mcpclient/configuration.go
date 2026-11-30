@@ -18,7 +18,7 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 		}
 	}
 	configured, unreadable, mismatch := false, false, false
-	foreignWorkBuddy := false
+	foreignWorkBuddy, replaceableWorkBuddy := false, false
 	details := make([]agentintegration.Inspection, 0, len(paths))
 	for _, path := range paths {
 		state, err := readManagedConfig(a.kind, path, a.self, a.home, a.hostID)
@@ -38,6 +38,7 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 				if !state.owned {
 					item.Reason = "installation_mismatch"
 					foreignWorkBuddy = a.kind == WorkBuddy
+					replaceableWorkBuddy = state.managedHome != ""
 				}
 			}
 		}
@@ -53,12 +54,20 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 	} else {
 		status.CanConnect = !unreadable && !agentintegration.MissingRequirement(status.Requirements)
 	}
+	if foreignWorkBuddy {
+		disabled := false
+		status.Enabled = &disabled
+		status.CanDisconnect = false
+		status.CanConnect = status.CanConnect && replaceableWorkBuddy && len(status.Requirements) > 0
+		status.Connection = nil
+	}
+	if a.kind == WorkBuddy && status.Issue != nil && (status.State == agentintegration.Failed || status.State == agentintegration.ActionRequired) {
+		return details
+	}
 	if unreadable {
 		status.State = agentintegration.Failed
 		status.Issue = &agentintegration.Issue{Code: "configuration_unreadable"}
 		status.Message = "Unable to read integration configuration."
-	} else if foreignWorkBuddy {
-		markWorkBuddyRegistrationConflict(status)
 	} else if mismatch && (status.State != agentintegration.Failed || status.RetryAction == "") && status.State != agentintegration.ActionRequired {
 		status.State = agentintegration.Conflict
 		status.Issue = &agentintegration.Issue{Code: "environment_mismatch"}

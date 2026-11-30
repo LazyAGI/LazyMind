@@ -1684,7 +1684,7 @@ describe("AgentIntegrationPage", () => {
     expect(mocks.action).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["codex", "cursor", "workbuddy", "raccoon", "traework", "deepseek-harness"])("lets %s clear another environment's configuration", async (agent) => {
+  it.each(["codex", "cursor", "raccoon", "traework", "deepseek-harness"])("lets %s clear another environment's configuration", async (agent) => {
     const configured = { agent, display_name: agent, state: "conflict", enabled: true,
       can_disconnect: true, message: "An MCP server named lazymind already exists",
       diagnostic_id: "configuration-test", diagnostic_log: "~/logs/agent-setup.log",
@@ -1702,6 +1702,36 @@ describe("AgentIntegrationPage", () => {
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).not.toBeChecked());
     expect(mocks.action).toHaveBeenCalledWith(agent, "disconnect");
+  });
+
+  it.each([true, false])("switches WorkBuddy to the current deployment with one request (expanded: %s)", async (expanded) => {
+    const installed = connectedInboundStatus("workbuddy");
+    const occupied = { ...installed, state: "conflict", enabled: false, can_connect: true, can_disconnect: false,
+      issue: { code: "environment_mismatch" }, connection: undefined };
+    mocks.statuses.mockResolvedValue({ ok: true, data: { workbuddy: occupied } });
+    mocks.executors.mockResolvedValue({ data: { data: { executors: [{ id: "workbuddy", installed: true, host_online: true, available: true }] } } });
+    mocks.executorPolicies.mockResolvedValue({ ok: true, data: { workbuddy: { provider: "workbuddy", enabled: false, installed: true, ready: true } } });
+    mocks.action.mockResolvedValue({ ok: true, data: { ...installed, issue: { code: "mcp_trust_required" },
+      connection: { ...installed.connection, mcp_trusted: false } } });
+    render(<ConfigProvider theme={{ token: { motion: false } }}><AgentIntegrationPage /></ConfigProvider>);
+    const card = expanded ? expandAgent("workbuddy") : screen.getByTestId("agent-panel-workbuddy");
+    const toggle = await within(card).findByRole("switch", { name: "WorkBuddy 使用 LazyMind" });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(toggle).not.toBeChecked();
+    if (expanded) {
+      await within(card).findByText(zhCN.agentIntegration.setupFeedback.environmentMismatch);
+      expect(within(card).queryByText(zhCN.agentIntegration.setupFeedback.workbuddyRegistrationOccupied)).not.toBeInTheDocument();
+      expect(within(card).queryByRole("button", { name: zhCN.agentIntegration.workbuddyInstallGuide.reconnect })).not.toBeInTheDocument();
+    }
+    fireEvent.click(toggle);
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText(zhCN.agentIntegration.workbuddyInstallGuide.installedTitle)).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent(zhCN.agentIntegration.workbuddyInstallGuide.saveDescription);
+    expect(mocks.action).toHaveBeenCalledTimes(1);
+    expect(mocks.action).toHaveBeenCalledWith("workbuddy", "connect");
+    expect(toggle).toBeChecked();
+    fireEvent.click(within(dialog).getByRole("button", { name: zhCN.agentIntegration.workbuddyInstallGuide.next }));
+    expect(within(dialog).getByRole("img", { name: zhCN.agentIntegration.workbuddyInstallGuide.trustImageAlt })).toBeInTheDocument();
   });
 
   it("retries failed cleanup after the Agent entry has already been removed", async () => {

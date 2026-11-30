@@ -57,28 +57,26 @@ func Load(home, account string) (Config, workflowhost.Pairing, error) {
 	pair, err = workflowhost.Verify(home, pair.ConnectorID, pair.Token, account)
 	return config, pair, err
 }
-func Install(ctx context.Context, home, profile, account string) error {
+func InstalledControlPort(home string) int {
+	config, err := readConfig(home)
+	if err != nil {
+		return 0
+	}
+	return config.CDPPort
+}
+
+func Prepare(ctx context.Context, home, profile, account string) (Config, error) {
 	node, err := findNode(ctx, profile)
 	if err != nil {
-		return setupError("runtime_unavailable", err)
+		return Config{}, setupError("runtime_unavailable", err)
 	}
 	pair, err := workflowhost.EnsureForProvider(home, "workbuddy", profile, account)
 	if err != nil {
-		return err
+		return Config{}, err
 	}
-	port := configuredControlPort(home)
-	config := Config{ConnectionFile: connectorconfig.Path(home, "workbuddy", ""), PairingFile: filepath.Join(home, "workflow-hosts", pair.ConnectorID+".json"), Node: node, CDPPort: port}
+	config := Config{ConnectionFile: connectorconfig.Path(home, "workbuddy", ""), PairingFile: filepath.Join(home, "workflow-hosts", pair.ConnectorID+".json"), Node: node, CDPPort: configuredControlPort(home)}
 	body, _ := json.Marshal(config)
-	if err := retireLegacyPlugins(profile); err != nil {
-		return err
-	}
-	if err := writeAtomic(ConfigPath(home), body); err != nil {
-		return err
-	}
-	if err := configureDesktopStartup(ctx, home, port, true); err != nil {
-		return setupError("startup_unavailable", err)
-	}
-	return nil
+	return config, writeAtomic(ConfigPath(home), body)
 }
 
 // Preserve the endpoint independently of pairing authorization. A disabled
@@ -94,25 +92,25 @@ func configuredControlPort(home string) int {
 
 // The Connector now owns presentation; the old plugins also install resume
 // hooks that must not run alongside CDP control. Keep their files for recovery.
-func retireLegacyPlugins(profile string) error {
+func retireLegacyPlugins(profile string) (func() error, error) {
 	path := filepath.Join(profile, "settings.json")
 	body, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var settings map[string]json.RawMessage
 	if err := json.Unmarshal(body, &settings); err != nil {
-		return fmt.Errorf("read WorkBuddy settings: %w", err)
+		return nil, fmt.Errorf("read WorkBuddy settings: %w", err)
 	}
 	if settings["enabledPlugins"] == nil {
-		return nil
+		return nil, nil
 	}
 	var plugins map[string]json.RawMessage
 	if err := json.Unmarshal(settings["enabledPlugins"], &plugins); err != nil {
-		return fmt.Errorf("read WorkBuddy enabled plugins: %w", err)
+		return nil, fmt.Errorf("read WorkBuddy enabled plugins: %w", err)
 	}
 	changed := false
 	for _, key := range []string{"lazymind-workflow-panel@lazymind-workflow-panel-local", "lazymind-workflow-resume@lazymind-workflow-resume-local"} {
@@ -122,7 +120,7 @@ func retireLegacyPlugins(profile string) error {
 		}
 		var enabled bool
 		if err := json.Unmarshal(value, &enabled); err != nil {
-			return fmt.Errorf("read legacy LazyMind plugin setting: %w", err)
+			return nil, fmt.Errorf("read legacy LazyMind plugin setting: %w", err)
 		}
 		if enabled {
 			plugins[key] = json.RawMessage("false")
@@ -130,25 +128,29 @@ func retireLegacyPlugins(profile string) error {
 		}
 	}
 	if !changed {
-		return nil
+		return nil, nil
 	}
 	settings["enabledPlugins"], _ = json.Marshal(plugins)
 	updated, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
+	}
+	restore, err := snapshotStartupFile(path)
+	if err != nil {
+		return nil, err
 	}
 	backup, err := os.CreateTemp(profile, "settings.json.before-lazymind-cdp-*")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := backup.Write(body); err != nil {
 		backup.Close()
-		return err
+		return nil, err
 	}
 	if err := backup.Close(); err != nil {
-		return err
+		return nil, err
 	}
-	return writeAtomic(path, append(updated, '\n'))
+	return restore, writeAtomic(path, append(updated, '\n'))
 }
 func Disable(home, account string) error {
 	config, pair, err := Load(home, account)

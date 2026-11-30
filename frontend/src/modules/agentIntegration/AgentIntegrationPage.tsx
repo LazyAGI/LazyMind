@@ -157,13 +157,13 @@ export default function AgentIntegrationPage() {
   const [bridgePlatformMismatch, setBridgePlatformMismatch] = useState(false);
   const [manualBindingTarget, setManualBindingTarget] = useState<DesktopAgentBindingTarget | null>(null);
   const [manualBindingPath, setManualBindingPath] = useState("");
-  const [workBuddyGuideOpen, setWorkBuddyGuideOpen] = useState(false);
+  const [workBuddyGuide, setWorkBuddyGuide] = useState<"check" | "connect" | null>(null);
   const [codexGuideOpen, setCodexGuideOpen] = useState(false);
   const [dshGuide, setDSHGuide] = useState<"check" | "connect" | null>(null);
   const openInstallationGuide = (agent: DesktopAgent, reconnect = false) => {
     if (agent === "deepseek-harness") setDSHGuide(reconnect ? "connect" : "check");
     else if (agent === "codex") setCodexGuideOpen(true);
-    else if (agent === "workbuddy") setWorkBuddyGuideOpen(true);
+    else if (agent === "workbuddy") setWorkBuddyGuide("check");
   };
   const confirmBindingClose = useSettingsDraft({
     dirty: manualBindingTarget !== null && manualBindingPath !== "",
@@ -353,7 +353,8 @@ export default function AgentIntegrationPage() {
 
   const runAction = async (agent: DesktopAgent, nextAction: DesktopAgentIntegrationAction, restartConfirmed = false) => {
     if (["workbuddy", "codex", "deepseek-harness"].includes(agent) && nextAction === "connect" && !restartConfirmed) {
-      openInstallationGuide(agent, true);
+      if (agent === "workbuddy" && canSwitchWorkBuddy(statuses.workbuddy)) setWorkBuddyGuide("connect");
+      else openInstallationGuide(agent, true);
       return;
     }
     if (pendingAgentActions.current.has(agent)) return;
@@ -552,12 +553,13 @@ export default function AgentIntegrationPage() {
         onStatus={(status) => setStatuses(current => ({ ...current, codex: status }))}
         onClose={() => setCodexGuideOpen(false)}
       />}
-      {workBuddyGuideOpen && <WorkBuddyInstallationGuide
+      {workBuddyGuide && <WorkBuddyInstallationGuide
         status={statuses.workbuddy}
+        startWithConnect={workBuddyGuide === "connect"}
         onConnect={() => runAction("workbuddy", "connect", true)}
         onLogin={() => runAction("workbuddy", "login")}
         onStatus={(status) => setStatuses(current => ({ ...current, workbuddy: status }))}
-        onClose={() => setWorkBuddyGuideOpen(false)}
+        onClose={() => setWorkBuddyGuide(null)}
       />}
       <Modal
         open={manualBindingTarget !== null}
@@ -608,14 +610,15 @@ function executablePathPlaceholderKey(target: DesktopAgentBindingTarget | null):
     : "agentIntegration.executablePathPlaceholderWindowsDesktop";
 }
 
+function canSwitchWorkBuddy(status?: DesktopAgentIntegrationStatus): boolean {
+  return status?.enabled === false && status.can_connect === true && status.issue?.code === "environment_mismatch";
+}
+
 function integrationErrorMessage(agent: DesktopAgent, status: DesktopAgentIntegrationStatus, t: TFunction): string {
   if (requiresAgentQuit(status)) return t("agentIntegration.quitRequired.description", { agent: status.display_name });
   if (isDisconnectPending(status)) return t("agentIntegration.quitRequired.exitedDescription", { agent: status.display_name });
   if (status.inspection_unavailable && !status.issue) return t("agentIntegration.repairRequest.inspectionUnavailable");
   if (status.issue?.code === "configuration_unreadable") return t("agentIntegration.setupFeedback.readFailed");
-  if (agent === "workbuddy" && status.issue?.code === "environment_mismatch" && status.enabled === false) {
-    return t("agentIntegration.setupFeedback.workbuddyRegistrationOccupied");
-  }
   if (status.state === "conflict" || status.issue?.code === "environment_mismatch") return t("agentIntegration.setupFeedback.environmentMismatch");
   if (status.retry_action === "disconnect") return t("agentIntegration.setupFeedback.disableFailed");
   if (status.state === "error" && !status.issue) return t("agentIntegration.setupFeedback.enableFailed");
@@ -668,7 +671,7 @@ function AgentCard({
   const mcpClientName = t(`agentIntegration.mcpClients.${agent.id}`);
   const mcpState = mcpStatus?.state || "requirements_missing";
   const mcpPrepared = requirements.length > 0 && requirements.every((item) => item.satisfied) &&
-    !["action_required", "conflict", "error"].includes(mcpState);
+    (!["action_required", "conflict", "error"].includes(mcpState) || agent.id === "workbuddy" && canSwitchWorkBuddy(mcpStatus));
   const executorSupported = Boolean(agent.executorName);
   const executorRuntime = executorRuntimeState(executorStatus, executorPolicy);
   const executorEnabled = executorRuntime.enabled;
@@ -1042,6 +1045,7 @@ function AgentConfigurationFlow({
   const mcpActions = (
     <Space wrap size={8}>
       {["workbuddy", "codex", "deepseek-harness"].includes(agent.id) && !retryDisconnect && !waitingForAction
+        && !(agent.id === "workbuddy" && canSwitchWorkBuddy(mcpStatus))
         && (mcpStatus?.issue || mcpStatus?.connection?.runtime_state === "connection_required" || (agent.id === "deepseek-harness" && mcpChecked))
         && mcpStatus?.can_connect && (
         <Button size="small" disabled={busyAction !== ""} onClick={() => onOpenInstallationGuide(true)}>

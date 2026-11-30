@@ -1,6 +1,7 @@
 package workbuddyhost
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -154,5 +155,35 @@ func TestStartupEnvironmentRetriesFailedConfiguration(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "workbuddy-workflow", "startup-environment.json")); !os.IsNotExist(err) {
 		t.Fatal("ownership was not removed", err)
+	}
+}
+
+func TestStartupEnvironmentHandoffPreservesOriginalValue(t *testing.T) {
+	for _, nextPort := range []int{9333, 9555} {
+		env := &fakeStartupEnvironment{value: "9444"}
+		oldHome, currentHome := t.TempDir(), t.TempDir()
+		if err := updateStartupEnvironment(oldHome, 9333, true, env); err != nil {
+			t.Fatal(err)
+		}
+		restoreEnv := func(context.Context) startupEnvironment { return env }
+		restore, err := prepareStartupEnvironment(currentHome, oldHome, nextPort, env, restoreEnv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := restore(t.Context()); err != nil || env.value != "9333" {
+			t.Fatalf("rollback did not restore predecessor: %v, port=%s", err, env.value)
+		}
+		if _, err := os.Stat(startupOwnershipPath(currentHome)); !os.IsNotExist(err) {
+			t.Fatalf("rollback left startup ownership: %v", err)
+		}
+		if _, err := prepareStartupEnvironment(currentHome, oldHome, nextPort, env, restoreEnv); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(startupOwnershipPath(oldHome)); !os.IsNotExist(err) {
+			t.Fatalf("predecessor retained shared startup ownership: %v", err)
+		}
+		if err := updateStartupEnvironment(currentHome, 0, false, env); err != nil || env.value != "9444" {
+			t.Fatalf("disconnect did not restore the original setting: %v, port=%s", err, env.value)
+		}
 	}
 }

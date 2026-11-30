@@ -157,39 +157,10 @@ func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) 
 		}
 		operation.Finish(&result)
 	}()
-	defer func() {
-		if a.kind == WorkBuddy && result.State == agentintegration.Failed {
-			if result.Issue == nil {
-				code := map[string]string{"inspect": "configuration_failed", "probe": "lazymind_unavailable", "pairing": "pairing_required", "configuration": "configuration_failed", "restart": "launch_failed", "control": "host_unavailable"}[operation.Stage]
-				if code == "" {
-					code = "operation_failed"
-				}
-				result.Issue = &agentintegration.Issue{Code: code}
-			}
-			sanitizeWorkBuddyFailure(&result)
-			// Installation may have written the owned entry before startup failed.
-			if state, err := readManagedConfig(a.kind, configPath(a.kind), a.self, a.home, a.hostID); err == nil {
-				result.CanDisconnect = state.owned
-			}
-		}
-	}()
-	// Bound the complete setup, including Core probe and runtime discovery.
-	var workBuddyRegistered bool
 	if a.kind == WorkBuddy {
-		bounded, cancel := context.WithTimeout(ctx, 90*time.Second)
-		defer cancel()
-		ctx = bounded
-		unlock, err := lockWorkBuddyOperation(ctx)
-		if err != nil {
-			return workBuddyFailure(agentintegration.Status{Agent: "workbuddy", DisplayName: "WorkBuddy"}, workBuddyLockError(err))
-		}
-		defer unlock()
-		workBuddyRegistered, err = a.verifyWorkBuddyRegistration()
-		if err != nil {
-			return workBuddyRegistrationFailure(err)
-		}
+		return a.connectWorkBuddy(ctx, operation)
 	}
-	if a.actualSelf != "" && !workBuddyRegistered {
+	if a.actualSelf != "" {
 		if _, err := connectorlauncher.Publish(ctx, a.home, a.actualSelf); err != nil {
 			return agentintegration.FailError(agentintegration.Status{Agent: string(a.kind)}, err)
 		}
@@ -199,14 +170,7 @@ func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) 
 		operation.Before = a.inspectConfiguration(&snapshot)
 		return a.connectDSHDesktop(ctx)
 	}
-	var status agentintegration.Status
-	if workBuddyRegistered {
-		// Status can relocate an existing launcher. Reconnect keeps it intact
-		// until the new WorkBuddy installation has succeeded.
-		status = a.status(ctx)
-	} else {
-		status = a.Status(ctx)
-	}
+	status := a.Status(ctx)
 	operation.Before = a.inspectConfiguration(&status)
 	if status.Enabled == nil || agentintegration.MissingRequirement(status.Requirements) {
 		return status
@@ -215,9 +179,6 @@ func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) 
 	status.State = agentintegration.Ready
 	operation.Enter("probe")
 	if _, err := a.bridge.Probe(ctx); err != nil {
-		if a.kind == WorkBuddy {
-			return workBuddyFailure(status, err)
-		}
 		return agentintegration.Fail(status, "LazyMind MCP is unavailable: "+err.Error())
 	}
 	if a.kind == Cursor {
@@ -232,59 +193,6 @@ func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) 
 		status.Message = "Approve the LazyMind MCP installation in Cursor, then check again."
 		return status
 	}
-	if a.kind == WorkBuddy {
-		operation.Enter("compatibility")
-		if err := workbuddyhost.Preflight(); err != nil {
-			return workBuddyFailure(status, err)
-		}
-		operation.Enter("login")
-		auth := workBuddyAuthentication()
-		if auth.LoginRequired {
-			status.State = agentintegration.ActionRequired
-			status.Action = &agentintegration.Action{Kind: "login"}
-			status.Issue = &agentintegration.Issue{Code: "workbuddy_login_required"}
-			status.Message = "Sign in to WorkBuddy to continue the connection."
-			return status
-		}
-		if !auth.Ready {
-			return workBuddyFailure(status, &workbuddyhost.SetupError{Code: "workbuddy_auth_unreadable", Err: errors.New(auth.Message)})
-		}
-		operation.Enter("pairing")
-		store, err := credentials.NewStore(a.home, "")
-		if err != nil {
-			return workBuddyFailure(status, err)
-		}
-		account, err := store.AccountScope()
-		if err != nil {
-			return workBuddyFailure(status, &workbuddyhost.SetupError{Code: "lazymind_auth_required", Err: err})
-		}
-		if !workBuddyRegistered {
-			// Reserve a free registration before setup touches shared WorkBuddy
-			// state so this deployment can clean up a partial installation.
-			operation.Enter("configuration")
-			if err := writeManagedConfig(a.kind, configPath(a.kind), a.self, a.home, a.hostID, false); err != nil {
-				return workBuddyRegistrationFailure(err)
-			}
-		}
-		operation.Enter("pairing")
-		if err := workflowconnector.Ensure(ctx, a.home, a.diagnosticExecutable(), "workbuddy"); err != nil {
-			return workBuddyFailure(status, &workbuddyhost.SetupError{Code: "runtime_unavailable", Err: err})
-		}
-		if err := workbuddyhost.Install(ctx, a.home, userPath(".workbuddy"), account); err != nil {
-			return workBuddyFailure(status, err)
-		}
-		if workBuddyRegistered {
-			operation.Enter("configuration")
-			if a.actualSelf != "" {
-				if _, err := connectorlauncher.Publish(ctx, a.home, a.actualSelf); err != nil {
-					return workBuddyFailure(status, err)
-				}
-			}
-			if err := a.Reconcile(ctx); err != nil {
-				return workBuddyFailure(status, err)
-			}
-		}
-	}
 	if a.kind == DeepSeekHarness {
 		source, err := workflowconnector.DSHRelease(ctx, a.home, a.diagnosticExecutable())
 		if err != nil {
@@ -295,39 +203,9 @@ func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) 
 		}
 		return a.status(ctx)
 	}
-	if a.kind != WorkBuddy || workBuddyRegistered {
-		operation.Enter("configuration")
-		if err := writeManagedConfig(a.kind, configPath(a.kind), a.self, a.home, a.hostID, false); err != nil {
-			if a.kind == WorkBuddy {
-				return workBuddyRegistrationFailure(err)
-			}
-			return agentintegration.FailError(status, err)
-		}
-	}
-	if a.kind == WorkBuddy {
-		setup, cancel := context.WithTimeout(ctx, 60*time.Second)
-		defer cancel()
-		store, err := credentials.NewStore(a.home, "")
-		if err != nil {
-			return workBuddyFailure(status, err)
-		}
-		account, err := store.AccountScope()
-		if err != nil {
-			return workBuddyFailure(status, err)
-		}
-		config, _, err := workbuddyhost.Load(a.home, account)
-		if err != nil {
-			return workBuddyFailure(status, err)
-		}
-		// Reconnect also reloads the newly written MCP configuration.
-		operation.Enter("restart")
-		if err := workbuddyhost.PrepareDesktop(setup, config.CDPPort, true); err != nil {
-			return workBuddyFailure(status, err)
-		}
-		operation.Enter("control")
-		if err := workbuddyhost.WaitReady(setup, a.home, account, time.Now()); err != nil {
-			return workBuddyFailure(status, err)
-		}
+	operation.Enter("configuration")
+	if err := writeManagedConfig(a.kind, configPath(a.kind), a.self, a.home, a.hostID, false); err != nil {
+		return agentintegration.FailError(status, err)
 	}
 	operation.Enter("verify")
 	return a.status(ctx)
@@ -355,8 +233,11 @@ func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Statu
 			return workBuddyFailure(agentintegration.Status{Agent: "workbuddy", DisplayName: "WorkBuddy"}, workBuddyLockError(err))
 		}
 		defer unlock()
-		if _, err := a.verifyWorkBuddyRegistration(); err != nil {
-			return workBuddyRegistrationFailure(err)
+		state, err := readManagedConfig(WorkBuddy, configPath(WorkBuddy), a.self, a.home, a.hostID)
+		if err != nil || !state.owned {
+			status := a.status(ctx)
+			a.inspectConfiguration(&status)
+			return status
 		}
 	}
 	if a.desktopDSHMode() {
@@ -366,7 +247,7 @@ func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Statu
 	}
 	status := a.Status(ctx)
 	operation.Before = a.inspectConfiguration(&status)
-	if status.Enabled == nil {
+	if status.Enabled == nil || a.kind == WorkBuddy && !status.CanDisconnect {
 		return status
 	}
 	status.Issue = nil
@@ -384,9 +265,6 @@ func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Statu
 		}
 	}
 	if err := removeManagedConfig(a.kind, configPath(a.kind), a.home, a.hostID); err != nil {
-		if a.kind == WorkBuddy {
-			return workBuddyRegistrationFailure(err)
-		}
 		return agentintegration.FailError(status, err)
 	}
 	return a.status(ctx)
@@ -462,7 +340,7 @@ func (a *Adapter) status(ctx context.Context) agentintegration.Status {
 		return agentintegration.FailError(status, err)
 	}
 	if a.kind == WorkBuddy {
-		status.CanDisconnect = state.configured
+		status.CanDisconnect = state.owned
 	}
 	if a.kind == DeepSeekHarness && state.configured && state.owned && state.current {
 		if !a.dshWorkflowInstalled() {

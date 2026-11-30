@@ -1,13 +1,16 @@
 package workbuddyhost
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +21,7 @@ import (
 type launchEnvironment struct{ ctx context.Context }
 
 func (e launchEnvironment) Get() (string, error) {
-	output, err := exec.CommandContext(e.ctx, "/bin/launchctl", "getenv", desktopDebugPortEnv).CombinedOutput()
+	output, err := startupLoginRun(e.ctx, "getenv", desktopDebugPortEnv)
 	// launchctl returns 1 with no output for an unset variable.
 	if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 1 && len(output) == 0 {
 		return "", nil
@@ -33,7 +36,7 @@ func (e launchEnvironment) Set(value string) error {
 }
 func (e launchEnvironment) Unset() error { return e.run("unsetenv", desktopDebugPortEnv) }
 func (e launchEnvironment) run(args ...string) error {
-	output, err := exec.CommandContext(e.ctx, "/bin/launchctl", args...).CombinedOutput()
+	output, err := startupLoginRun(e.ctx, args...)
 	if err != nil {
 		return fmt.Errorf("configure WorkBuddy launch environment: %s: %w", output, err)
 	}
@@ -51,6 +54,107 @@ func configureDesktopStartup(ctx context.Context, home string, port int, enabled
 		return err
 	}
 	return updateStartupEnvironment(home, port, enabled, launchEnvironment{bounded})
+}
+
+func prepareDesktopStartup(ctx context.Context, home, previousHome string, port int) (func(context.Context) error, error) {
+	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	path, _, err := loginEnvironmentPaths(home)
+	if err != nil {
+		return nil, err
+	}
+	restoreFile, err := snapshotStartupFile(path)
+	if err != nil {
+		return nil, err
+	}
+	restoreJournal, err := snapshotStartupFile(loginEnvironmentJournal(home))
+	if err != nil {
+		return nil, err
+	}
+	var restorePrevious, restoreEnvironment func(context.Context) error
+	restore := func(ctx context.Context) error {
+		err := errors.Join(restoreFile(), restoreJournal())
+		if restorePrevious != nil {
+			err = errors.Join(err, restorePrevious(ctx))
+		}
+		if restoreEnvironment != nil {
+			err = errors.Join(err, restoreEnvironment(ctx))
+		}
+		return err
+	}
+	if err := configureLoginEnvironment(bounded, home, port, true); err != nil {
+		return restore, err
+	}
+	if previousHome != "" {
+		restorePrevious, err = retireLoginEnvironment(bounded, previousHome)
+		if err != nil {
+			return restore, err
+		}
+	}
+	restoreEnvironment, err = prepareStartupEnvironment(home, previousHome, port, launchEnvironment{bounded}, func(ctx context.Context) startupEnvironment {
+		return launchEnvironment{ctx}
+	})
+	return restore, err
+}
+
+var startupPortPattern = regexp.MustCompile(desktopDebugPortEnv + ` ([0-9]{1,5})</string>`)
+
+// A retired deployment may have lost its journal. The exact generated plist
+// for its label is sufficient to identify this one LazyMind-owned login task.
+func retireLoginEnvironment(ctx context.Context, home string) (func(context.Context) error, error) {
+	path, label, err := loginEnvironmentPaths(home)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	match := startupPortPattern.FindSubmatch(body)
+	if len(match) == 0 {
+		return nil, nil
+	}
+	port, _ := strconv.Atoi(string(match[1]))
+	if port < 1 || port > 65535 || !bytes.Equal(body, loginEnvironmentPlist(label, port)) {
+		return nil, nil
+	}
+	restoreFile, err := snapshotStartupFile(path)
+	if err != nil {
+		return nil, err
+	}
+	domain := "gui/" + strconv.Itoa(os.Getuid())
+	_, printErr := startupLoginRun(ctx, "print", domain+"/"+label)
+	if printErr == nil {
+		if output, err := startupLoginRun(ctx, "bootout", domain+"/"+label); err != nil {
+			return nil, fmt.Errorf("remove WorkBuddy login configuration: %s: %w", output, err)
+		}
+	}
+	restore := func(ctx context.Context) error {
+		if err := restoreFile(); err != nil {
+			return err
+		}
+		if printErr == nil {
+			if output, err := startupLoginRun(ctx, "bootstrap", domain, path); err != nil {
+				return fmt.Errorf("restore WorkBuddy login configuration: %s: %w", output, err)
+			}
+		}
+		return nil
+	}
+	return restore, os.Remove(path)
+}
+
+func loginEnvironmentJournal(home string) string {
+	return filepath.Join(home, "workbuddy-workflow", "login-files.json")
 }
 
 var startupUserHome = os.UserHomeDir
@@ -72,7 +176,7 @@ func configureLoginEnvironment(ctx context.Context, home string, port int, enabl
 	if err != nil {
 		return err
 	}
-	files, err := desktopsetup.Load(filepath.Join(home, "workbuddy-workflow", "login-files.json"))
+	files, err := desktopsetup.Load(loginEnvironmentJournal(home))
 	if err != nil {
 		return err
 	}
@@ -94,16 +198,19 @@ func configureLoginEnvironment(ctx context.Context, home string, port int, enabl
 	if _, err := os.Stat(path); err == nil && len(files.Entries) == 0 {
 		return fmt.Errorf("WorkBuddy login configuration already exists outside this installation")
 	}
-	// The login job is installed and removed with the actual integration settings.
+	return files.Put(path, loginEnvironmentPlist(label, port), 0600)
+}
+
+func loginEnvironmentPlist(label string, port int) []byte {
 	script := "exec /bin/launchctl setenv " + desktopDebugPortEnv + " " + strconv.Itoa(port)
 	var escaped strings.Builder
 	_ = xml.EscapeText(&escaped, []byte(script))
 	body := `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Label</key><string>` + label + `</string><key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string><string>` + escaped.String() + `</string></array><key>RunAtLoad</key><true/></dict></plist>`
-	return files.Put(path, []byte(body), 0600)
+	return []byte(body)
 }
 
 func checkDesktopStartup(ctx context.Context, home string, port int) error {
-	files, err := desktopsetup.Load(filepath.Join(home, "workbuddy-workflow", "login-files.json"))
+	files, err := desktopsetup.Load(loginEnvironmentJournal(home))
 	if err != nil {
 		return err
 	}

@@ -38,9 +38,10 @@ function NodePrerequisite() {
   </div>;
 }
 
-export default function WorkBuddyInstallationGuide({ status, onConnect, onLogin, onStatus, onClose, agent = "workbuddy" }: {
+export default function WorkBuddyInstallationGuide({ status, startWithConnect, onConnect, onLogin, onStatus, onClose, agent = "workbuddy" }: {
   agent?: "workbuddy" | "codex";
   status?: DesktopAgentIntegrationStatus;
+  startWithConnect?: boolean;
   onConnect: () => Promise<DesktopAgentIntegrationStatus | undefined>;
   onLogin?: () => Promise<DesktopAgentIntegrationStatus | undefined>;
   onStatus: (status: DesktopAgentIntegrationStatus) => void;
@@ -56,7 +57,8 @@ export default function WorkBuddyInstallationGuide({ status, onConnect, onLogin,
   const issue = status?.issue?.code;
   const configured = status?.state === "enabled" && connection?.mcp_configured;
   let initialStage: Stage = "prepare";
-  if (requiresAgentQuit(status)) initialStage = "quitRequired";
+  if (startWithConnect) initialStage = "installing";
+  else if (requiresAgentQuit(status)) initialStage = "quitRequired";
   else if (configured && (!issue || ["mcp_trust_required", "mcp_enable_required"].includes(issue))) {
     if (agent === "workbuddy" || connection.control_ready) initialStage = confirmationStage;
   } else if (configured && connection.control_ready && ["pending", "authorization_required", "unavailable"].includes(connection.lazymind_state ?? "")) {
@@ -111,6 +113,9 @@ export default function WorkBuddyInstallationGuide({ status, onConnect, onLogin,
       }
     } finally { busy.current = false; }
   };
+  useEffect(() => {
+    if (startWithConnect) void install();
+  }, [startWithConnect]);
   useEffect(() => {
     if (stage !== "login") return;
     let stopped = false, inFlight = false;

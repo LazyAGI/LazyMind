@@ -4,13 +4,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"testing"
+	"time"
 
+	workbuddyadapter "lazymind/agentconnector/internal/adapters/workbuddy"
 	"lazymind/agentconnector/internal/agentexec"
 	"lazymind/agentconnector/internal/agentintegration"
+	"lazymind/agentconnector/internal/connectorconfig"
+	"lazymind/agentconnector/internal/credentials"
+	"lazymind/agentconnector/internal/localfile"
 	"lazymind/agentconnector/internal/workbuddyhost"
+	"lazymind/agentconnector/internal/workflowconnector"
 )
 
 func TestProductEntryCanBeReplacedAcrossLazyMindEnvironments(t *testing.T) {
@@ -73,50 +83,227 @@ func TestProductEntryCanBeReplacedAcrossLazyMindEnvironments(t *testing.T) {
 	}
 }
 
-func TestWorkBuddyBindingIsExclusiveToItsDeployment(t *testing.T) {
-	for _, action := range []string{"connect", "disconnect", "write"} {
-		t.Run(action, func(t *testing.T) {
+func TestWorkBuddySwitchesDeploymentsThroughConnect(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		missing        bool
+		restartIssue   string
+		controlIssue   string
+		expectedReload []int
+	}{
+		{name: "previous deployment exists", expectedReload: []int{9333}},
+		{name: "previous deployment and reference are missing", missing: true, expectedReload: []int{9333}},
+		{name: "WorkBuddy must exit first", restartIssue: "quit_required", expectedReload: []int{9333}},
+		{name: "new control check fails", controlIssue: "pairing_account_mismatch", expectedReload: []int{9333, 9433}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			setTestHome(t, root)
-			ownerHome := filepath.Join(root, "desktop")
+			owner := testAdapter(WorkBuddy)
+			owner.home, owner.hostID = filepath.Join(root, "desktop"), "desktop-host"
+			owner.self = installWorkBuddyTestConnector(t, root)
 			other := testAdapter(WorkBuddy)
 			other.home = filepath.Join(root, "compose")
-			other.self, _ = os.Executable()
+			other.self = owner.self
+			other.bridge = workBuddyTestProbe{}
+			t.Setenv("LAZYMIND_HOME", other.home)
+			t.Setenv("LAZYMIND_CONNECTOR_CONFIG", "")
+			t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
+			installWorkBuddyAuthTestDesktop(t, root)
+			node := filepath.Join(root, "node")
+			if runtime.GOOS == "windows" {
+				var err error
+				node, err = exec.LookPath("node.exe")
+				if err != nil {
+					t.Skip("Node is required for the WorkBuddy desktop fixture")
+				}
+			} else {
+				writeTestFile(t, node, "#!/bin/sh\nprintf 'v24.0.0\n'\n")
+				if err := os.Chmod(node, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("LAZYMIND_NODE_BIN", node)
+
 			path := configPath(WorkBuddy)
-			if err := writeManagedConfig(WorkBuddy, path, other.self, ownerHome, "desktop-host", false); err != nil {
+			writeTestFile(t, path, `{"mcpServers":{"unrelated":{"command":"keep"}}}`)
+			if err := writeManagedConfig(WorkBuddy, path, owner.self, owner.home, owner.hostID, false); err != nil {
 				t.Fatal(err)
 			}
-			read := func() []byte {
-				t.Helper()
-				body, err := os.ReadFile(path)
+			_, oldServers, err := readJSONConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile := filepath.Dir(path)
+			writeTestFile(t, workbuddyhost.ConfigPath(owner.home), `{"cdp_port":9433}`)
+			ownerConfig, err := workbuddyhost.Prepare(t.Context(), owner.home, profile, "original-account")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.missing {
+				if err := os.RemoveAll(owner.home); err != nil {
+					t.Fatal(err)
+				}
+			}
+			store, err := credentials.NewStore(other.home, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Save(credentials.Credentials{
+				ServerURL: "http://localhost:8091", Username: "tester", AccessToken: "access", RefreshToken: "refresh",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			account, err := store.AccountScope()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			oldAuth, oldStartup, oldPrepare, oldHealth := workBuddyAuthentication, workBuddyConfigureStartup, workBuddyPrepareDesktop, workBuddyStartupHealth
+			t.Cleanup(func() {
+				workBuddyAuthentication, workBuddyConfigureStartup, workBuddyPrepareDesktop, workBuddyStartupHealth = oldAuth, oldStartup, oldPrepare, oldHealth
+			})
+			workBuddyAuthentication = func() workbuddyadapter.AuthenticationResult {
+				return workbuddyadapter.AuthenticationResult{Ready: true}
+			}
+			workBuddyStartupHealth = func(context.Context, string, int) string { return "" }
+			startupOwner := owner.home
+			workBuddyConfigureStartup = func(_ context.Context, home, previous, _ string, _ int, publish func() error) (func(context.Context) error, error) {
+				if home != other.home || previous != owner.home {
+					t.Fatalf("startup handoff selected %q and %q", home, previous)
+				}
+				if err := publish(); err != nil {
+					return nil, err
+				}
+				startupOwner = home
+				return func(context.Context) error { startupOwner = previous; return nil }, nil
+			}
+			var ports []int
+			workBuddyPrepareDesktop = func(_ context.Context, port int, reload bool) error {
+				ports = append(ports, port)
+				if !reload {
+					t.Fatal("WorkBuddy MCP was not reloaded")
+				}
+				if len(ports) > 1 {
+					return nil
+				}
+				if tc.restartIssue != "" {
+					return &workbuddyhost.SetupError{Code: tc.restartIssue, Err: errors.New("WorkBuddy fixture restart")}
+				}
+				config, pair, err := workbuddyhost.Load(other.home, account)
 				if err != nil {
 					t.Fatal(err)
 				}
-				return body
+				done := make(chan struct{})
+				t.Cleanup(func() { <-done })
+				go func() {
+					defer close(done)
+					ticker := time.NewTicker(20 * time.Millisecond)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-t.Context().Done():
+							return
+						case <-ticker.C:
+						}
+						now := time.Now().UnixMilli()
+						heartbeat := workbuddyhost.Status{ConnectorID: pair.ConnectorID, CheckedAt: now, Ready: true, Version: "5.9.3",
+							Cancellation: "session", BridgeURL: "http://127.0.0.1:19091",
+							ConnectionEvidence: workflowconnector.ConnectionEvidence{PairingRevision: pair.RuntimeRevision,
+								Connection: &workflowconnector.ConnectionObservation{CheckedAt: now, Issue: tc.controlIssue}}}
+						body, _ := json.Marshal(heartbeat)
+						if err := localfile.Write(config.PairingFile+".workbuddy-status.json", body, 0600); err != nil {
+							t.Error(err)
+							return
+						}
+					}
+				}()
+				return nil
 			}
-			before := read()
-			if action == "write" {
-				err := writeManagedConfig(WorkBuddy, path, other.self, other.home, other.hostID, false)
-				if err == nil {
-					t.Fatal("WorkBuddy registration was writable by a second deployment")
-				}
-			} else {
-				var status agentintegration.Status
-				if action == "connect" {
-					status = other.Connect(t.Context())
-				} else {
-					status = other.Disconnect(t.Context())
-				}
-				if status.State != agentintegration.Conflict || status.Issue == nil ||
-					status.Issue.Code != "environment_mismatch" || status.CanConnect || status.CanDisconnect {
-					t.Fatalf("expected an ownership conflict, got %+v", status)
-				}
-				if status.Enabled == nil || *status.Enabled {
-					t.Fatal("WorkBuddy appears enabled in the wrong deployment")
+
+			assertSwitchable := func(status agentintegration.Status) {
+				t.Helper()
+				if status.State != agentintegration.Conflict || status.Issue == nil || status.Issue.Code != "environment_mismatch" ||
+					status.Enabled == nil || *status.Enabled || !status.CanConnect || status.CanDisconnect {
+					t.Fatalf("expected a switchable registration owned by another deployment, got %+v", status)
 				}
 			}
-			if !bytes.Equal(before, read()) {
-				t.Fatal("second deployment changed the owner's WorkBuddy configuration")
+			assertSwitchable(other.Status(t.Context()))
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			result := other.Connect(ctx)
+			if !slices.Equal(ports, tc.expectedReload) {
+				t.Fatalf("WorkBuddy reloads: %v, want %v (result %+v)", ports, tc.expectedReload, result)
+			}
+			_, currentServers, err := readJSONConfig(path)
+			if err != nil || len(currentServers) != 2 || !bytes.Equal(currentServers["unrelated"], oldServers["unrelated"]) {
+				t.Fatalf("another MCP server changed: %+v, %v", currentServers, err)
+			}
+			if tc.restartIssue != "" || tc.controlIssue != "" {
+				want, stage, state := tc.restartIssue, "restart", agentintegration.ActionRequired
+				if want == "" {
+					want, stage, state = tc.controlIssue, "control", agentintegration.Failed
+				}
+				if result.State != state || result.Issue == nil || result.Issue.Code != want || result.Issue.Stage != stage ||
+					result.CanDisconnect || result.RetryAction != "connect" || result.DiagnosticReason == "rollback_failed" {
+					t.Fatalf("lost original failure or retry action: %+v (issue %+v)", result, result.Issue)
+				}
+				if startupOwner != owner.home || !bytes.Equal(currentServers[serverName], oldServers[serverName]) {
+					t.Fatal("failed connection did not restore the previous startup and registration")
+				}
+				return
+			}
+			if result.State != agentintegration.Enabled || result.Connection == nil || !result.Connection.ControlReady ||
+				!result.Connection.MCPConfigured || result.Issue == nil || result.Issue.Code != "mcp_trust_required" || startupOwner != other.home {
+				t.Fatalf("new connection did not reach the existing trust step: %+v", result)
+			}
+			state, err := readManagedConfig(WorkBuddy, path, other.self, other.home, other.hostID)
+			if err != nil || !state.current || state.reference != connectorconfig.Path(other.home, string(WorkBuddy), "") {
+				t.Fatalf("new registration does not target the current deployment: %+v, %v", state, err)
+			}
+			assertSwitchable(owner.Status(t.Context()))
+			assertSwitchable(owner.Disconnect(t.Context()))
+			if checked := other.Status(t.Context()); checked.Enabled == nil || !*checked.Enabled || !checked.CanDisconnect {
+				t.Fatalf("recheck lost actual WorkBuddy ownership after stale disconnect: %+v", checked)
+			}
+			read, err := readManagedConfig(WorkBuddy, path, other.self, other.home, other.hostID)
+			if err != nil || !read.owned {
+				t.Fatalf("late disconnect changed the new registration: %+v, %v", read, err)
+			}
+			if !tc.missing {
+				if _, _, err := workbuddyhost.Load(owner.home, "original-account"); err != nil {
+					t.Fatalf("late disconnect disabled the old deployment's local pairing: %v", err)
+				}
+			} else if _, err := os.Stat(ownerConfig.PairingFile); !os.IsNotExist(err) {
+				t.Fatalf("late disconnect recreated an old local pairing: %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkBuddyKeepsUnknownRegistration(t *testing.T) {
+	for _, tc := range []struct{ body, issue string }{
+		{`{"mcpServers":{"lazymind":{"command":"/other-tool","args":["mcp","proxy"]}}}`, "environment_mismatch"},
+		{`{"mcpServers":{"lazymind":42}}`, "configuration_unreadable"},
+		{`{malformed`, "configuration_unreadable"},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			root := t.TempDir()
+			setTestHome(t, root)
+			a := testAdapter(WorkBuddy)
+			a.home = filepath.Join(root, "deployment")
+			t.Setenv("LAZYMIND_HOME", a.home)
+			installWorkBuddyAuthTestDesktop(t, root)
+			path := configPath(WorkBuddy)
+			writeTestFile(t, path, tc.body)
+			for _, status := range []agentintegration.Status{a.Status(t.Context()), a.Connect(t.Context()), a.Disconnect(t.Context())} {
+				if status.Issue == nil || status.Issue.Code != tc.issue || status.CanConnect || status.CanDisconnect {
+					t.Fatalf("unprotected WorkBuddy configuration: %+v", status)
+				}
+			}
+			body, err := os.ReadFile(path)
+			if err != nil || string(body) != tc.body {
+				t.Fatalf("WorkBuddy configuration was modified: %s, %v", body, err)
 			}
 		})
 	}
