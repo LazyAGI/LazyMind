@@ -134,8 +134,10 @@ describe('ChatConfigPopover feature control independence', () => {
 
     mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [{ ...statuses[1], available: true }] } } });
     act(() => { window.dispatchEvent(new Event('focus')); });
-    const cursor = within(group).getByRole('radio', { name: 'Cursor' });
-    await waitFor(() => expect(cursor).toBeEnabled());
+    const installed = within(group).getByRole('group', { name: 'chat.executorInstalled' });
+    const cursor = await within(installed).findByRole('radio', { name: 'Cursor' });
+    expect(cursor).toBeEnabled();
+    expect(within(group).getAllByRole('radio').slice(0, 2).map(option => option.textContent)).toEqual(['LazyMind', 'Cursor']);
     fireEvent.click(cursor);
     await waitFor(() => expect(mocks.patchConversationSettings).toHaveBeenCalledWith('test-chat', { chat_executor: 'cursor' }));
   });

@@ -1,11 +1,4 @@
 .chat-config-popover-overlay {
-  .ant-popover-inner {
-    padding: 0;
-    border-radius: 12px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.08);
-    width: min(390px, calc(100vw - 32px));
-  }
-
   .ant-popover-inner-content {
     padding: 0;
     overflow-x: hidden;
@@ -32,8 +25,6 @@
 }
 
 .chat-config-popover-content {
-  padding: 18px 20px;
-
   .chat-config-master-notice {
     margin: 0 0 14px;
     padding: 9px 10px;
@@ -54,7 +45,7 @@
   }
 
   .chat-config-label {
-    font-size: 15px;
+    font-size: 14px;
     font-weight: 600;
     color: #374151;
   }
@@ -78,6 +69,26 @@
     &:hover, &:focus-visible { color: #195dcd; background: #eef4ff; }
   }
 
+  .chat-config-executor-group + .chat-config-executor-group,
+  .chat-config-executor-description {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid #e4e8ef;
+  }
+
+  .chat-config-executor-group-label {
+    margin-bottom: 6px;
+    color: #596579;
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .chat-config-executor-description {
+    display: flex;
+    gap: 6px;
+    align-items: baseline;
+  }
+
   .chat-config-executor-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -92,16 +103,22 @@
     border-radius: 8px;
     background: #fff;
 
-    &:has(.is-selected) { border-color: #4380ed; background: #f2f7ff; }
+    &:has([role="radio"]:disabled) { background: #f5f6f8; }
+    &:has(.is-selected) { border-color: #4380ed; }
+    &:has(.is-selected:enabled) { background: #f2f7ff; }
     &:has([role="radio"]:hover:not(:disabled)) { border-color: #8bb3f4; }
     &:has(:focus-visible) { outline: 2px solid #4380ed; outline-offset: 1px; }
 
     [role="radio"] {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
       flex: 1;
       min-width: 0;
       align-self: stretch;
-      min-height: 38px;
-      padding: 6px 8px;
+      height: 34px;
+      padding: 0 8px;
       border: 0;
       border-radius: inherit;
       background: transparent;
@@ -117,12 +134,14 @@
     .chat-config-guide-trigger { flex-shrink: 0; margin-right: 2px; }
   }
 
-  .chat-config-executor-name, .chat-config-executor-reason {
+  .chat-config-executor-name {
     display: block;
-    overflow-wrap: anywhere;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    line-height: 18px;
   }
-  .chat-config-executor-name { font-size: 13px; line-height: 18px; }
-  .chat-config-executor-reason { color: #6b7483; font-size: 11px; line-height: 16px; font-weight: 400; }
 
   .chat-config-executor-error {
     margin-top: 6px;

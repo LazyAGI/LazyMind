@@ -17,6 +17,7 @@ import { readConversationSelection } from "./conversationSelection";
 import {
   CloudDownloadOutlined,
   DeleteOutlined,
+  EditOutlined,
   DownOutlined,
   FilterOutlined,
   FolderOutlined,
@@ -1068,18 +1069,19 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
       const ownershipActionItems: MenuProps["items"] = relation
         ? []
         : [
-            {
+            ...(!item.group_id || item.group_kind === "project" ? [{
               key: pinned ? "unpin" : "pin",
-              icon: pinned ? <PushpinFilled /> : <PushpinOutlined />,
+              icon: pinned ? <PushpinFilled aria-hidden /> : <PushpinOutlined aria-hidden />,
               label: t(
                 pinned ? "chat.unpinConversation" : "chat.pinConversation",
               ),
               disabled: Boolean(pinningConversationId || reorderingConversationId),
               onClick: () => setConversationPinned(item, !pinned),
-            },
+            }] : []),
             ...(item.group_kind === "project" ? [] : [{
               key: "move-to-group",
-              label: t("conversationOrganizer.moveToGroup"),
+              icon: <FolderOutlined aria-hidden />,
+              label: t("conversationOrganizer.groups"),
               disabled: Boolean(item.organizing_run_id),
               children: conversationGroupSubmenu({ conversationId, groupId: item.group_id, title: item.display_name, isTaskConv: Boolean(item.is_task_conv) }, () => setMovingConversation(item)),
             }]),
@@ -1190,18 +1192,18 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
                 rootClassName: conversationMenuClassName(conversationId),
                 onClick: ({ domEvent }) => { domEvent.stopPropagation(); setOpenMenuId(null); },
                 items: [
-                  { key: "rename", label: t("conversationOrganizer.renameConversation"), onClick: () => setRenamingId(conversationId) },
+                  { key: "rename", icon: <EditOutlined aria-hidden />, label: t("conversationOrganizer.renameConversation"), onClick: () => setRenamingId(conversationId) },
                   ...ownershipActionItems,
                   ...(!isChildConversation(item) ? [{
                     key: "archive",
-                    icon: <FolderOutlined />,
+                    icon: <InboxOutlined aria-hidden />,
                     label: t("settingsPage.recovery.archiveAction"),
                     disabled: Boolean(item.organizing_run_id),
                     onClick: () => setArchiveItem(item),
                   }] : []),
                   {
                     key: "trash",
-                    icon: <DeleteOutlined />,
+                    icon: <DeleteOutlined aria-hidden />,
                     danger: true,
                     label: t("common.delete"),
                     disabled: Boolean(item.organizing_run_id),
@@ -1336,14 +1338,14 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
               trigger={["click"]}
               placement="bottomRight"
             >
-              <Button size="small" type="link" className="record-batch-actions-trigger">
+              <Tooltip title={t("common.actions")}><Button size="small" type="link" className="record-batch-actions-trigger">
                 {t("common.actions")}
                 <DownOutlined className="record-batch-actions-caret" />
-              </Button>
+              </Button></Tooltip>
             </Dropdown>
-            <Button size="small" type="text" onClick={exitBatchMode}>
+            <Tooltip title={t("common.cancel")}><Button size="small" type="text" onClick={exitBatchMode}>
               {t("common.cancel")}
-            </Button>
+            </Button></Tooltip>
           </>
         ) : (
           <>
@@ -1377,28 +1379,31 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
                 </div>
               }
             >
-              <Button
-                size="small"
-                type="text"
-                icon={<FilterOutlined />}
-                title={t("chat.filterConversationType")}
-                aria-label={t("chat.filterConversationType")}
-                style={{ padding: '0 4px' }}
-              />
+              <Tooltip title={!filterPopoverOpen && t("chat.filterConversationType")}>
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<FilterOutlined />}
+                  aria-label={t("chat.filterConversationType")}
+                  style={{ padding: '0 4px' }}
+                />
+              </Tooltip>
             </Popover>
             <Tooltip title={t("settingsPage.recovery.viewArchived")}>
               <Button size="small" type="text" icon={<InboxOutlined />}
                 aria-label={t("settingsPage.recovery.viewArchived")}
                 onClick={() => navigate(getRecoveryArchivePath(conversationFilters.filter === "task" ? "task" : "dialog"))} />
             </Tooltip>
-            <Button
-              size="small"
-              type="link"
-              style={{ padding: 0 }}
-              onClick={() => setShowBatchExport(true)}
-            >
-              {t("chat.batch")}
-            </Button>
+            <Tooltip title={t("chat.batch")}>
+              <Button
+                size="small"
+                type="link"
+                style={{ padding: 0 }}
+                onClick={() => setShowBatchExport(true)}
+              >
+                {t("chat.batch")}
+              </Button>
+            </Tooltip>
           </>
         )}
       </div>

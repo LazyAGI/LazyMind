@@ -1028,26 +1028,30 @@ export default function MainLayout() {
               </Dropdown>
             ) : (
               <>
-                <Button
-                  type="text"
-                  className={`sider-new-chat-button${!isTaskMode ? " is-active" : ""}`}
-                  icon={<PlusOutlined />}
-                  onClick={() => handleNewChat(false)}
-                  aria-pressed={!isTaskMode}
-                  aria-label={t("layout.newChat")}
-                >
-                  {t("layout.newChat")}
-                </Button>
-                <Button
-                  type="text"
-                  className={`sider-new-chat-button${isTaskMode ? " is-active" : ""}`}
-                  icon={<PlusOutlined />}
-                  onClick={() => handleNewChat(true)}
-                  aria-pressed={isTaskMode}
-                  aria-label={t("layout.newTask")}
-                >
-                  {t("layout.newTask")}
-                </Button>
+                <Tooltip title={t("layout.newChat")} mouseEnterDelay={SIDEBAR_HOVER_DELAY}>
+                  <Button
+                    type="text"
+                    className={`sider-new-chat-button${!isTaskMode ? " is-active" : ""}`}
+                    icon={<PlusOutlined />}
+                    onClick={() => handleNewChat(false)}
+                    aria-pressed={!isTaskMode}
+                    aria-label={t("layout.newChat")}
+                  >
+                    {t("layout.newChat")}
+                  </Button>
+                </Tooltip>
+                <Tooltip title={t("layout.newTask")} mouseEnterDelay={SIDEBAR_HOVER_DELAY}>
+                  <Button
+                    type="text"
+                    className={`sider-new-chat-button${isTaskMode ? " is-active" : ""}`}
+                    icon={<PlusOutlined />}
+                    onClick={() => handleNewChat(true)}
+                    aria-pressed={isTaskMode}
+                    aria-label={t("layout.newTask")}
+                  >
+                    {t("layout.newTask")}
+                  </Button>
+                </Tooltip>
               </>
             )}
           </div>

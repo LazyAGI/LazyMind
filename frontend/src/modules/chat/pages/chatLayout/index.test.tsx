@@ -118,6 +118,8 @@ vi.mock("@ant-design/icons", () => ({
   FileTextOutlined: () => null,
   MoreOutlined: () => null,
   DownOutlined: () => null,
+  LeftOutlined: () => null,
+  LoadingOutlined: () => null,
   RightOutlined: () => null,
   AppstoreOutlined: () => null,
 }));
@@ -1229,8 +1231,21 @@ describe("ChatLayout conversation loading", () => {
       detail: { conversationId: "source", expanded: true },
     })));
     expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.getByRole("tab", { name: "chat.workflowRailConversation" })).toHaveAttribute("aria-selected", "true");
     fireEvent.click(screen.getByRole("tab", { name: "taskCenter.panelTitle" }));
     expect(screen.getByTestId("task-center")).toBeInTheDocument();
+    const taskCenter = screen.getByTestId("task-center");
+    const toggle = screen.getByRole("button", { name: "chat.workflowRailHide" });
+    fireEvent.click(toggle);
+    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+    const chatShortcut = screen.getByRole("button", { name: "chat.workflowRailShow" });
+    expect(screen.getByRole("button", { name: "chat.workflowRailShowTasks" })).toHaveFocus();
+    fireEvent.click(chatShortcut);
+    expect(screen.getByRole("tab", { name: "chat.workflowRailConversation" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("button", { name: "chat.workflowRailHide" }));
+    fireEvent.click(screen.getByRole("button", { name: "chat.workflowRailShowTasks" }));
+    expect(screen.getByRole("tab", { name: "taskCenter.panelTitle" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("task-center")).toBe(taskCenter);
     expect(screen.queryByTestId("artifact-panel")).not.toBeInTheDocument();
   });
 

@@ -331,6 +331,12 @@ describe("RecordList conversation pinning", () => {
     fireEvent.contextMenu(title.closest(".record")!);
     const menu = await screen.findByRole("menu");
     await waitFor(() => expect(menu).toBeVisible());
+    const actions = within(menu).getAllByRole("menuitem");
+    expect(actions.map(action => action.textContent)).toEqual([
+      "conversationOrganizer.renameConversation", "置顶", "conversationOrganizer.groups",
+      "归档", "common.delete",
+    ]);
+    expect(actions.every(action => action.querySelector(".anticon"))).toBe(true);
     vi.useFakeTimers();
     fireEvent.pointerMove(document.body);
     await act(async () => vi.advanceTimersByTimeAsync(50));
@@ -338,10 +344,10 @@ describe("RecordList conversation pinning", () => {
     await act(async () => vi.advanceTimersByTimeAsync(200));
     expect(menu).toBeVisible();
     vi.useRealTimers();
-    fireEvent.mouseEnter(within(menu).getByRole("menuitem", { name: /conversationOrganizer.moveToGroup/ }));
+    fireEvent.mouseEnter(within(menu).getByRole("menuitem", { name: /conversationOrganizer.groups/ }));
     const search = await screen.findByPlaceholderText("conversationOrganizer.searchGroups");
     await waitFor(() => expect(search).toBeVisible());
-    fireEvent.click(within(menu).getByRole("menuitem", { name: /conversationOrganizer.moveToGroup/ }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /conversationOrganizer.groups/ }));
     expect(onSelected).not.toHaveBeenCalled();
     vi.useFakeTimers();
     fireEvent.pointerMove(document.body);
@@ -660,7 +666,7 @@ describe("RecordList conversation pinning", () => {
     fireEvent.click(screen.getByText("批量"));
     const groupedRow = await screen.findByRole("checkbox", { name: member.display_name });
     expect(screen.getAllByText(pinned.display_name)).toHaveLength(1);
-    expect(within(screen.getByTitle(group.name).closest('.conversation-group') as HTMLElement).getByRole('checkbox', { name: member.display_name })).toBe(groupedRow);
+    expect(within(screen.getByRole("button", { name: group.name }).closest('.conversation-group') as HTMLElement).getByRole('checkbox', { name: member.display_name })).toBe(groupedRow);
     fireEvent.click(groupedRow);
     fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(newerConversation.display_name) }));
     expect(groupedRow).toBeChecked();
@@ -1352,7 +1358,7 @@ describe("RecordList conversation pinning", () => {
     render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter><RecordList compact showBatchActions onSelected={vi.fn()}
       groupSection={(batchSelection) => <SidebarGroups groups={groups} batchSelection={batchSelection} onEdit={vi.fn()} onRemove={vi.fn()} />} /></MemoryRouter></ConfigProvider>);
     await screen.findByText(newerConversation.display_name);
-    await screen.findByTitle('目标组');
+    await screen.findByRole("button", { name: '目标组' });
     const event = { active: { id: 'newer' }, over: { id: 'group:destination', data: { current: { kind: 'conversation-group', groupId: 'destination', isTaskConv: mode === 'task' } } } } as unknown as DragEndEvent;
     await act(async () => drag.end(event));
     expect(assignConversation).toHaveBeenCalledWith('destination', 'newer');
