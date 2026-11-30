@@ -239,7 +239,8 @@ export default function ChatConfigPopover({
     executors,
     chatExecutor,
     t('chat.conversationConfigExecutorUnavailable'),
-  );
+  ).sort((a, b) => Number(b.available) - Number(a.available)
+    || Number(!!b.installed) - Number(!!a.installed));
   const displayedExecutor = executorCatalog.find(item => item.id === chatExecutor);
   const selectedAgent = AGENTS.find(agent => agent.id === chatExecutor);
   const defaultGuide = selectedAgent ?? AGENTS.find(agent => agent.executorName);
@@ -347,13 +348,12 @@ export default function ChatConfigPopover({
             const agent = AGENTS.find(agent => agent.id === item.id);
             const reason = item.available ? '' : executorUnavailableReason(item, t);
             return (
-              <div className="chat-config-executor-option" key={item.id}>
+              <div className="chat-config-executor-option" key={item.id} title={reason || item.display_name}>
                 <button type="button" role="radio" aria-label={item.display_name}
                   aria-description={reason || undefined} aria-checked={chatExecutor === item.id}
                   className={chatExecutor === item.id ? 'is-selected' : ''}
                   disabled={!item.available} onClick={() => void handleChange({ chat_executor: item.id })}>
                   <span className="chat-config-executor-name">{item.display_name}</span>
-                  {reason && <span className="chat-config-executor-reason">{reason}</span>}
                 </button>
                 {agent && reason && <button type="button" className="chat-config-guide-trigger" aria-label={t('chat.executorGuide.helpFor', { name: agent.name })}
                   onClick={() => setGuideAgent(agent)}><QuestionCircleOutlined /></button>}
