@@ -287,7 +287,9 @@ func TestAdaptiveSavePublishAndOwnership(t *testing.T) {
 		t.Fatal("publish retry changed identity")
 	}
 	var resource orm.WorkflowResource
-	db.First(&resource, "plugin_ref=?", "user:user-a:adaptive-test")
+	if err := db.Where(&orm.WorkflowResource{WorkflowRef: "user:user-a:adaptive-test"}).First(&resource).Error; err != nil {
+		t.Fatal(err)
+	}
 	if resource.Version != 2 {
 		t.Fatal("duplicate published revision", resource.Version)
 	}
@@ -339,7 +341,9 @@ func TestAdaptivePublishedNoOpAndRevertedEditsStayUnpublishable(t *testing.T) {
 		t.Fatal(rec.Body.String())
 	}
 	var resource orm.WorkflowResource
-	db.First(&resource, "plugin_ref=?", "user:user-a:adaptive-test")
+	if err := db.Where(&orm.WorkflowResource{WorkflowRef: "user:user-a:adaptive-test"}).First(&resource).Error; err != nil {
+		t.Fatal(err)
+	}
 	if resource.Version != 1 {
 		t.Fatal("no-op created a release")
 	}

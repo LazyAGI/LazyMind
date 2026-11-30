@@ -589,7 +589,9 @@ def _with_terminal_agent_control(result: Dict[str, Any], workflow_id: str = '', 
     if not completed:
         # Paper retries intentionally end the turn; other workflows continue
         # after success, but a failed retry must not trigger another attempt.
-        if user_retry and (workflow_id == 'paper-writing' or result.get('outcome') not in {'step_succeeded', 'workflow_adjusted'}):
+        if user_retry and (
+            workflow_id == 'paper-writing' or result.get('outcome') not in {'step_succeeded', 'workflow_adjusted'}
+        ):
             return {**result, '_agent_control': result.get('_agent_control') or {
                 'stop': True, 'reason': 'workflow_retry_completed',
                 'final_text': '本次重试已执行，请在工作流中查看结果。',

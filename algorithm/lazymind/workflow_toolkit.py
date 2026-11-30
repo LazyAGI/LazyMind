@@ -427,9 +427,13 @@ class HostWorkflowToolkit:
             return {
                 **result, 'status': 'failed', 'outcome': 'workflow_acceptance_failed',
                 'adaptive_run': adaptive,
-                'next_action': {'tool': None, 'instruction':
-                    'Final acceptance did not pass. Report the saved results and acceptance status honestly; '
-                    'do not claim completion or retry autonomously. The user may retry explicitly.'},
+                'next_action': {
+                    'tool': None,
+                    'instruction': (
+                        'Final acceptance did not pass. Report the saved results and acceptance status honestly; '
+                        'do not claim completion or retry autonomously. The user may retry explicitly.'
+                    ),
+                },
                 'command_id': resolved_command_id,
             }
         statuses = result.get('attempt_statuses') if isinstance(result, dict) else None

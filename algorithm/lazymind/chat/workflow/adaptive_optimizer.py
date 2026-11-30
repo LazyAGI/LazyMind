@@ -24,7 +24,10 @@ class OptimizationOperation(BaseModel):
 
     @model_validator(mode='after')
     def insertion_has_endpoints(self):
-        if re.search(r'adaptive_source__|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', self.instruction, re.I):
+        if re.search(
+            r'adaptive_source__|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+            self.instruction, re.I,
+        ):
             raise ValueError('Move run-specific aliases and IDs from instruction to executionInstruction')
         if self.kind == 'insert_step' and (not self.after or not self.before):
             raise ValueError('insert_step requires after and before')
@@ -499,10 +502,10 @@ def optimize_workflow(context: dict[str, Any]) -> dict[str, Any]:
     if observed:
         response_model = (ObservedComparison if comparison else ObservedRefinementProposal
                           if frozen_requirements else ObservedOptimizationProposal)
-        policy += ("\nFor this schema, assessments contain ONLY checks. Do NOT emit verdict. "
-                   "Core-facing verdicts are computed from checks: unmet -> needs_improvement; "
-                   "otherwise unknown -> unknown; otherwise passed. "
-                   "Infrastructure/strategy stopping is separate from content acceptance.\n")
+        policy += ('\nFor this schema, assessments contain ONLY checks. Do NOT emit verdict. '
+                   'Core-facing verdicts are computed from checks: unmet -> needs_improvement; '
+                   'otherwise unknown -> unknown; otherwise passed. '
+                   'Infrastructure/strategy stopping is separate from content acceptance.\n')
     schema = json.dumps(response_model.model_json_schema(), ensure_ascii=False)
     sid = f"{'judge' if comparison else 'optimizer'}_{context['session_id']}_{uuid4().hex}"
     lazyllm.globals._init_sid(sid=sid)

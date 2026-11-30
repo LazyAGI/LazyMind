@@ -48,7 +48,7 @@ func TestAdaptiveManualPublicationThenOptimizationSharesSequence(t *testing.T) {
 		t.Fatalf("automatic version did not follow manual publication: %+v", newest)
 	}
 	var formal orm.WorkflowResource
-	if err := db.First(&formal, "plugin_ref=?", "user:user-a:adaptive-test").Error; err != nil {
+	if err := db.Where(&orm.WorkflowResource{WorkflowRef: "user:user-a:adaptive-test"}).First(&formal).Error; err != nil {
 		t.Fatal(err)
 	}
 	if formal.HeadRevisionID != manual.PublishedRevisionID {
