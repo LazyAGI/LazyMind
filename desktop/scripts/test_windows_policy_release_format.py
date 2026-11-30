@@ -4,6 +4,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -218,6 +221,29 @@ class WindowsPolicyFormatEvidenceTest(unittest.TestCase):
             smoke.run(args)
         self.assertEqual(real_install.call_args.args[0], source / 'package.exe')
 
+
+    def test_windows_a_has_no_predecessor_and_b_selects_installed_windows_a(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            def save(name, obj):
+                dest = work / name
+                dest.parent.mkdir(exist_ok=True, parents=True)
+                dest.write_text(json.dumps(obj))
+            def lanes():
+                output = work / 'output'
+                output.write_text('')
+                subprocess.run([sys.executable, str(Path(__file__).with_name('run-published-upgrade-smoke.py')), 'matrix', str(work), 'windows'],
+                               env={**os.environ, 'GITHUB_OUTPUT': str(output)}, check=True, capture_output=True)
+                return json.loads(output.read_text().split('=', 1)[1])
+            source = {'releaseId': 'windows-A'}
+            save('windows-target.json', {'config': {'platform': 'windows'}, 'release': source})
+            save('windows-baseline.json', [])
+            self.assertEqual(lanes(), [])
+            save('windows-target.json', {'config': {'platform': 'windows'}, 'release': {'releaseId': 'windows-B'}})
+            save('windows-baseline.json', [{'baseline': True, 'sourceReleaseId': 'windows-A', 'targetReleaseId': 'windows-B', 'sourceRelease': source}])
+            save('records/windows/windows-A/release.json', {'release': source})
+            save('evidence/windows/windows-A.json', {'passed': True, 'sourceReleaseId': 'windows-A', 'targetReleaseId': 'windows-B'})
+            self.assertEqual(lanes(), [{'platform': 'windows'}])
 
 if __name__ == '__main__':
     unittest.main()

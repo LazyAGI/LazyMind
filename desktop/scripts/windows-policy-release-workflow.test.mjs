@@ -41,7 +41,7 @@ function enabled(step, context) {
 function signerContext(runnerOS) {
   return {
     github: { event_name: "push", ref: "refs/tags/v1.2.3", ref_name: "v1.2.3", ref_type: "tag", ref_protected: true, repository: "LazyAGI/LazyMind" },
-    inputs: { enable_updates: true, enable_test_signed_updates: false, test_signed_updates: false, unsigned_update_test: false, use_current_run: true, platform: "windows" },
+    inputs: { enable_updates: true, unsigned_update_test: false, use_current_run: true, platform: "windows" },
     runner: { os: runnerOS, arch: "X64" },
     matrix: { platform: "windows" },
     vars: {
@@ -51,7 +51,6 @@ function signerContext(runnerOS) {
     env: { LAZYMIND_UPDATE_BUILD_CONFIG_JSON: policyConfiguration },
     secrets: {
       [privateKeyName]: releaseKeyFixture, LAZYMIND_UPDATE_POLICY_PRIVATE_KEY: "legacy-official-key",
-      WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY: "qa-key",
     },
     needs: { verify: { result: "success" } },
     cancelled: () => false, failure: () => false, success: () => true,
@@ -67,12 +66,11 @@ function assertProtectedSigner(job, step, runnerOS) {
     return Object.values(step.env ?? {}).some(value => envValue(value, context) === releaseKeyFixture);
   };
   assert.equal(receivesKey(positive), true, "protected Windows release tag must reach its dedicated signer");
-  // Offer the sentinel key in all four contexts: the signer must reject the
+  // Offer the sentinel key in each rejected context: the signer must reject the
   // workflow input itself, without relying on a missing Actions secret.
   for (const [label, context] of [
     ["unprotected tag", { ...positive, github: { ...positive.github, ref_protected: false } }],
     ["dispatch from the protected tag", { ...positive, github: { ...positive.github, event_name: "workflow_dispatch" } }],
-    ["QA signing selection", { ...positive, inputs: { ...positive.inputs, enable_test_signed_updates: true, test_signed_updates: true } }],
     ["macOS", { ...positive, inputs: { ...positive.inputs, platform: "macos" }, runner: { ...positive.runner, os: "macOS" }, matrix: { platform: "macos" } }],
   ]) {
     assert.equal(receivesKey(context), false, label);
@@ -115,7 +113,7 @@ test("the protected Windows tag still requests the configured Windows policy and
   const updates = evaluate(build.with.enable_updates, { vars, github });
   assert.equal(updates, true);
   assert.equal(evaluate(windowsWorkflow.env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON, {
-    inputs: { enable_updates: updates, enable_test_signed_updates: false }, vars, github,
+    inputs: { enable_updates: updates }, vars, github,
   }), vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON);
 
   const publish = releaseWorkflow.jobs.publish_windows_update;
@@ -133,7 +131,7 @@ test("the final staged Windows tree is signed between app packaging and NSIS pac
   const sign = signers[0].step;
   assertProtectedSigner(windowsWorkflow.jobs[signers[0].job], sign, "Windows");
   assert.match(sign.run, /windows-policy-release\.mjs/);
-  assert.doesNotMatch(JSON.stringify(sign.env), /WINDOWS_TEST_CSC_LINK|\bWIN_CSC_LINK\b|MAC_CSC_LINK/);
+  assert.doesNotMatch(JSON.stringify(sign.env), /\bWIN_CSC_LINK\b|MAC_CSC_LINK/);
   const signIndex = steps.indexOf(sign);
   const stageIndex = steps.findIndex((step, index) => index > signIndex && step.run?.includes("prepare-update-release.mjs"));
   assert.ok(signIndex > 0 && stageIndex > signIndex, "the signed tree precedes immutable release staging");
@@ -184,7 +182,7 @@ test("formal Windows policy signing uses its own key and precedes policy publica
 test("a Windows policy release still runs native format verification and the installed A-to-B smoke", () => {
   const configuration = JSON.stringify({ mode: "windows-policy" });
   const context = {
-    inputs: { use_current_run: true, platform: "windows", unsigned_update_test: false, test_signed_updates: false },
+    inputs: { use_current_run: true, platform: "windows", unsigned_update_test: false },
     matrix: { platform: "windows" },
     vars: { LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON: configuration },
   };
@@ -215,7 +213,4 @@ test("a Windows policy release still runs native format verification and the ins
   assert.ok(smoke && enabled(smoke, follow));
   assert.notEqual(smoke["continue-on-error"], true);
   assert.equal(evaluate(smoke.env.SMOKE_PUBLIC_CONFIG, follow), configuration);
-  for (const job of [verify, upgrade]) {
-    assert.equal(job.steps.some(step => step.run?.includes("windows-test-certificate.ps1") && enabled(step, follow)), false);
-  }
 });

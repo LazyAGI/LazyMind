@@ -13,10 +13,11 @@ const { jobs } = yaml.load(fs.readFileSync(new URL("../../.github/workflows/desk
 
 // These publication gates use boolean/string comparisons and Actions status
 // functions. Evaluate those exact expressions with the caller's actual inputs.
-function enabled(condition, sourceRun, verification = "success") {
+function enabled(condition, sourceRun, verification = "success", platform = "macos") {
   if (condition === undefined) return true;
   return vm.runInNewContext(condition.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
-    inputs: { use_current_run: true, unsigned_update_test: false, test_signed_updates: false, source_build_run_id: sourceRun },
+    inputs: { use_current_run: true, unsigned_update_test: false, source_build_run_id: sourceRun },
+    matrix: { platform }, vars: {}, fromJSON: JSON.parse,
     needs: { verify: { result: verification } }, cancelled: () => false, failure: () => verification === "failure",
   });
 }
@@ -85,7 +86,7 @@ for (const scenario of ["signed public baseline", "new channel (404)", "stale ma
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lm-baseline-flow-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const state = scenario.includes("404") ? "absent" : "1".repeat(64);
-    const ctx = { inputs: { use_current_run: true, unsigned_update_test: false, test_signed_updates: false, source_build_run_id: "" },
+    const ctx = { inputs: { use_current_run: true, unsigned_update_test: false, source_build_run_id: "" },
       github: { run_id: "45142962799" }, vars: { LAZYMIND_UPDATE_MODELSCOPE_REPO: "fixture/updates" } };
     const archives = new Map();
     for (const platform of ["macos", "windows"]) {
@@ -93,7 +94,7 @@ for (const scenario of ["signed public baseline", "new channel (404)", "stale ma
       fs.mkdirSync(path.join(worker, "local/local-runtime-manager"), { recursive: true });
       const context = { ...ctx, runner: { temp: worker }, matrix: { platform } };
       for (const step of jobs.verify.steps) {
-        if (!enabled(step.if, "")) continue;
+        if (!enabled(step.if, "", "success", platform)) continue;
         if (step.run?.includes("prepare-update-ci-plan.py")) {
           const r = runShell(step, context, worker, scenario === `stale ${platform} evidence` ? "2".repeat(64) : state);
           assert.equal(r.status, 0, r.stderr);

@@ -224,20 +224,21 @@ class PublicBaselineTests(unittest.TestCase):
             condition = re.search(r'^        if: (.+)$', step, re.M)
             if condition:
                 gate = condition[1].strip("'")
-                self.assertIn(gate, ('inputs.use_current_run', '!inputs.use_current_run', 'inputs.test_signed_updates'), 'unknown manual step gate')
-                if gate in ('inputs.use_current_run', 'inputs.test_signed_updates'):
+                self.assertIn(gate, ('inputs.use_current_run', '!inputs.use_current_run'), 'unknown manual step gate')
+                if gate == 'inputs.use_current_run':
                     continue
             if step.startswith('name: Build the offline update publisher'):
                 continue
             self.assertIn('        run: |\n', step, 'unexpected manual publication step')
             header, shell = step.split('        run: |\n', 1)
-            # Manual publication uses the ordinary credentials. Resolve the same key
-            # selection as Actions when the call-only test signing input is absent.
-            header = re.sub(r"(vars|secrets)\[inputs\.test_signed_updates && '[A-Za-z0-9_]+' \|\| '([A-Za-z0-9_]+)'\]",
-                            r'\1.\2', header)
-            header = re.sub(r"\(inputs\.test_signed_updates && secrets\.\w+\) \|\| \(!inputs\.test_signed_updates && (secrets\.\w+)\) \|\| ''",
-                            r'\1', header)
             bindings = re.findall(r'^          (\w+): \$\{\{\s*([\w.]+)\s*\}\}$', header, re.M)
+            if step.startswith('name: Assemble and sign explicit update policy'):
+                # A manual renewal does not pass the reusable workflow's platform input.
+                self.assertIn("inputs.platform != 'windows'", header)
+                self.assertIn('secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY', header)
+                self.assertIn("|| 'LAZYMIND_UPDATE_POLICY_KEY_ID'", header)
+                bindings.extend([('UPDATE_PRIVATE_KEY', 'secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY'),
+                                 ('UPDATE_KEY_ID', 'vars.LAZYMIND_UPDATE_POLICY_KEY_ID')])
             scripts.append((bindings, '\n'.join(line.removeprefix('          ') for line in shell.splitlines())))
 
         source_run, target_run = '45142962628', '45142962629'

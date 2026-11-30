@@ -105,11 +105,16 @@ macOS `signing_mode` accepts `auto`, `developer-id`, or `adhoc`. `auto` signs/no
 requested tags and uses ad-hoc signing for branches, irrespective of repository name.
 A fork tag therefore needs the same signing secrets or an explicit manual `adhoc` build;
 missing credentials never silently downgrade a requested signed build. Existing `mac_dev`
-environment protections still apply. Windows uses `WIN_CSC_LINK` and
-`WIN_CSC_KEY_PASSWORD`; enabled update builds require a valid Authenticode installer.
-Official automatic updates require these native signatures. The manual macOS
-Installer also offers `enable_unsigned_update_test` for an in-place v2 ad-hoc
-test. See [the fork test setup](#in-place-macos-ad-hoc-update-test).
+environment protections still apply. The manual macOS Installer also offers
+`enable_unsigned_update_test` for an in-place v2 ad-hoc test. See [the fork test setup](#in-place-macos-ad-hoc-update-test).
+
+For Windows Ed25519 releases, set `LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON` to
+`mode: "windows-policy"`, `updaterProtocol: 2`, `audience: "official"`, and
+`channel: "stable"`. Use a Windows-specific production policy URL and trust domain.
+Set `WINDOWS_POLICY_UPDATE_PRIVATE_KEY` and `LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID`
+for the Windows manifest and policy signer. The key ID and its public key must
+match the embedded configuration. The build derives the artifact base URL from
+`policyURL`. Legacy `official` Windows configurations use Authenticode.
 
 Enabled builds export `desktop-update-macos-<run-id>` or
 `desktop-update-windows-<run-id>` containing one directory per release: the actual ZIP/EXE,
@@ -118,18 +123,14 @@ sizes and the runtime manifest digest. macOS ZIP metadata must match the built a
 The build artifact is also the input to the ModelScope publication job. Publish the
 release-specific Python assets through the corresponding platform's RAG workflow.
 
-To test Windows A → B, enable automatic publication and use **Windows Desktop
-Installer** with `enable_updates` checked. Publish A and install its signed EXE.
-Then run the same workflow for a higher version B. For v2, CI verifies the native
-upgrade and publishes B's package, component catalog and signed policy to ModelScope.
-A checks that policy through its normal **Check for updates** action. A publication
-with a verified predecessor also starts a read-only job on a fresh native runner.
-It installs A, creates a knowledge base, uses the installed app to download and
-install B, and checks that B can reopen that same knowledge base. The run
-attaches the result as `desktop-installed-upgrade-<platform>-<run-id>`. The Windows
-workflow takes its baseline from the configured source run or from the signed public
-history for Windows. The macOS installer can publish its own signed releases in
-the same way. For a Mac without Developer ID, use the ad-hoc test round below.
+For ordinary Windows installation and uninstall checks, run **Windows Desktop
+Installer** on the development branch with `enable_updates` unchecked. Use the
+installer in that run's Artifacts. For an Ed25519 Windows release, push a protected
+stable `vX.Y.Z` tag to run **Desktop Release**. Each run builds the tagged version
+and retrieves its predecessor from the signed Windows policy and published assets.
+Following publication, CI exercises the installed app's update flow and verifies
+that the original knowledge base is readable. The result is attached as
+`desktop-installed-upgrade-windows-<run-id>`.
 
 Each platform can publish its first A independently. When its previous release is
 already on ModelScope, CI verifies the public policy, downloads that release's
@@ -207,54 +208,6 @@ go test ./internal/desktopupdate ./cmd/update-publisher -run 'TestPublication|Te
 
 Real signing/notarization, ModelScope download redirects and A→B installation are release
 acceptance checks, not established by these unit tests.
-
-### Windows A → B with a dedicated test certificate
-
-Use **Windows Desktop Installer** on the fork. Both packages install and appear as **LazyMind**. Run this on a dedicated Windows test account or VM with a clean installation. The test build uses the normal Authenticode and signed-policy checks. It has its own publisher certificate, Ed25519 public keys, trust domain and ModelScope prefix.
-
-Create one self-signed RSA code-signing certificate for the test channel on a Windows signing workstation. Retain that same key pair for A and B. For example, use PowerShell in a private directory:
-
-```powershell
-$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Desktop QA Publisher" -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -KeyExportPolicy Exportable -CertStoreLocation Cert:\CurrentUser\My
-Export-Certificate -Cert $cert -FilePath windows-qa.cer | Out-Null
-Export-PfxCertificate -Cert $cert -FilePath windows-qa.pfx -Password (Read-Host -AsSecureString 'Choose PFX password') | Out-Null
-```
-
-Configure the fork under **Settings → Secrets and variables → Actions**:
-
-| Repository setting | Value |
-| --- | --- |
-| Secret `WINDOWS_TEST_CSC_LINK` | Single-line Base64 of the PFX containing the test private key |
-| Secret `WINDOWS_TEST_CSC_KEY_PASSWORD` | PFX password |
-| Variable `LAZYMIND_WINDOWS_TEST_CERT_DER_BASE64` | Single-line Base64 of the **public DER .cer** |
-| Variable `LAZYMIND_WINDOWS_TEST_UPDATE_REPO` | Writable ModelScope dataset in `OWNER/REPO` form |
-| Variable `LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON` | Public v2 configuration below |
-| Variable `LAZYMIND_WINDOWS_UPDATE_MINIMUM_SYSTEM_VERSION` | Lowest supported Windows version, e.g. `10.0.19045` |
-
-In the **desktop_updates_test** environment store secrets `WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY` (PKCS#8 Ed25519 PEM) and `MODELSCOPE_UPDATE_TOKEN` (dataset write access), and variable `LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID` matching the public key ID. Windows and macOS test publications reuse the upload token from this environment. Windows keeps its own certificate, policy signing key and publication prefix. Only the signing job receives the PFX.
-
-Example public JSON for a fresh round; replace the dataset, public key and signer before use:
-
-```json
-{
-  "trustDomain": "windows-test-trial-1",
-  "audience": "official",
-  "channel": "canary",
-  "mode": "official",
-  "signingIdentity": "Desktop QA Publisher",
-  "updaterProtocol": 2,
-  "policyURL": "https://modelscope.cn/datasets/OWNER/REPO/resolve/master/updates/windows-test/trial-1/policy.json",
-  "allowedOrigins": ["https://modelscope.cn"],
-  "publicKeys": {"qa-1": "BASE64_RAW_32_BYTE_ED25519_TEST_PUBLIC_KEY"}
-}
-```
-
-Use the same configuration for A and B. Include the exact HTTPS CDN origins used by the dataset for redirects. The policy, EXE, feed, component catalog and RAG bundles use the test round's prefix. Choose a fresh round by changing the folder and trust domain together. Ordinary and official builds keep their existing release settings.
-
-1. On the designated test machine, compare the public certificate fingerprint with the signing workstation's copy. Once per certificate, import the public `.cer` into the test user's trusted roots: `Import-Certificate -FilePath .\windows-qa.cer -CertStoreLocation Cert:\CurrentUser\Root`. The disposable GitHub-hosted runners use their machine root store to avoid an interactive trust prompt. Never distribute the PFX to installation or verification machines.
-2. In **Run workflow**, select the desired branch, leave `git_ref` empty, select `enable_test_signed_updates` only and enter the A version (e.g. `0.5.301`) in `test_version`. Wait for test publication. Install the resulting LazyMind EXE in the test account.
-3. Run Windows Desktop Installer again with the same settings and a higher version (e.g. `0.5.302`). Open **Check for updates** in A. For the first publication CI records that no predecessor exists. For B the installed-upgrade job installs the verified A on a fresh Windows runner, creates a knowledge base, uses A's own updater to install B, then opens the same knowledge base. Its evidence is the `desktop-installed-upgrade-windows-<run-id>` artifact.
-4. To run a normal signed publication, use `enable_updates` with the production settings instead. Neither Windows mode needs a macOS build.
 
 ### In-place macOS ad-hoc update test
 
