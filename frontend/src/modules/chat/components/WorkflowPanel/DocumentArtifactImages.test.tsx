@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import i18n from '@/i18n';
 import { useWorkflowStore, type SlotRevision, type WorkflowSession } from '@/modules/chat/store/workflowPanel';
+import { DocumentActionScope } from './DocumentActions';
 import { DocumentArtifactEditor } from './DocumentArtifactEditor';
 import { SlotEditingContext, type SlotFooterAction } from './slotEditingContext';
 
@@ -72,6 +74,40 @@ beforeEach(() => {
 afterEach(() => { cleanup(); useWorkflowStore.setState({ sessionByConversation: {} }); vi.unstubAllGlobals(); });
 
 describe('document artifact image previews', () => {
+  it('renders an uploaded Markdown list item with its own scoped image map', async () => {
+    api.renderWriterDocument.mockResolvedValue(response('https://example.test/material-2.png'));
+    const material = { ...slot, slot_id: 'source_materials', list_index: 1, artifact_id: 'material-2' } as SlotRevision;
+    render(<DocumentArtifactEditor sessionId='session' slot={material} readOnly />);
+    await waitFor(() => expect(screen.getByAltText('Document illustration')).toHaveAttribute('src', 'https://example.test/material-2.png'));
+    expect(api.renderWriterDocument).toHaveBeenCalledWith('session', 'source_materials', expect.any(Object), 1);
+    expect(screen.getByRole('article').textContent).toBe(markdown);
+  });
+
+  it('keeps the uploaded Markdown body and shows a placeholder when its image map fails', async () => {
+    api.renderWriterDocument.mockRejectedValue(new Error('offline'));
+    render(<DocumentArtifactEditor sessionId='session' slot={{ ...slot, slot_id: 'source_materials', list_index: 0 } as SlotRevision} readOnly />);
+    await waitFor(() => expect(screen.getByAltText('Document illustration').getAttribute('src')).toContain('data:image/svg+xml,'));
+    expect(screen.getByRole('article').textContent).toBe(markdown);
+  });
+
+  it('keeps source images after a failed refresh without reusing them for another snapshot', async () => {
+    const url = 'https://example.test/material.png';
+    api.renderWriterDocument.mockResolvedValueOnce(response(url)).mockRejectedValue(new Error('offline'));
+    const material = { ...slot, slot_id: 'source_materials', list_index: 0 } as SlotRevision;
+    const view = render(<DocumentArtifactEditor sessionId='session' slot={material} readOnly />);
+    const image = await screen.findByAltText('Document illustration');
+    await waitFor(() => expect(image).toHaveAttribute('src', url));
+    await act(async () => useWorkflowStore.setState({ sessionByConversation: { conversation: session('session', 2) } }));
+    expect(api.renderWriterDocument).toHaveBeenCalledTimes(2);
+    expect(image).toHaveAttribute('src', url);
+
+    view.rerender(<DocumentArtifactEditor sessionId='session'
+      slot={{ ...material, artifact_id: 'replacement-source', revision: 2 }} readOnly />);
+    await waitFor(() => expect(api.renderWriterDocument).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(image.getAttribute('src')).toContain('data:image/svg+xml,'));
+    expect(screen.getByRole('article').textContent).toBe(markdown);
+  });
+
   it('opens the clicked image directly without starting an export', async () => {
     const url = 'https://example.test/illustration.png';
     api.renderWriterDocument.mockResolvedValue(response(url));
@@ -113,6 +149,45 @@ describe('document artifact image previews', () => {
     await waitFor(() => expect(api.createDocumentImageExport).toHaveBeenCalledWith('source-artifact',
       expect.objectContaining({ base_revision: 1, document: edited }), expect.anything()));
     expect(api.saveDocumentArtifact).not.toHaveBeenCalled();
+  });
+
+  it.each(['write_document_document', 'revise_document_document', 'redrawn_manuscript_document'])(
+    'offers a package for the selected %s even without images',
+    async slotId => {
+      api.createDocumentImageExport.mockResolvedValue({ data: { data: { id: 'export', status: 'failed', items: [] } } });
+      const edited = '# Paper\n\nCurrent editor text';
+      const context = { getSnapshot: () => edited, setEditing: vi.fn(), registerFlush: () => () => {}, registerFooterAction: () => () => {} };
+      const paper = { ...slot, slot_id: slotId, revision: 2, draft_version: 3, artifact_value: { text: '# Saved paper' },
+        document: { ...slot.document!, capabilities: ['save', 'convert_document'] } };
+      render(<SlotEditingContext.Provider value={context}>
+        <DocumentActionScope inline label='Paper'><DocumentArtifactEditor slot={paper} sessionId='session' paperDocument /></DocumentActionScope>
+      </SlotEditingContext.Provider>);
+
+      fireEvent.click(await screen.findByRole('button', { name: i18n.t('chat.writerLocal.chooseDownload') }));
+      expect(await screen.findByRole('menuitem', { name: i18n.t('chat.writerCopy.markdown') })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('menuitem', { name: i18n.t('chat.paperPackage.download') }));
+      await waitFor(() => expect(api.createDocumentImageExport).toHaveBeenCalledWith('source-artifact',
+        expect.objectContaining({ paper_package: true, base_revision: 2, base_draft_version: 3, document: edited }), expect.anything()));
+      expect(api.saveDocumentArtifact).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { slotId: 'write_outline_document', paperDocument: true, selected: true },
+    { slotId: 'write_document_document', paperDocument: false, selected: true },
+    { slotId: 'revise_document_document', paperDocument: true, selected: false },
+  ])('keeps package downloads off ineligible artifacts ($slotId)', async ({ slotId, paperDocument, selected }) => {
+    let downloadAction: SlotFooterAction | undefined;
+    const context = { setEditing: vi.fn(), registerFlush: () => () => {},
+      registerFooterAction: (_key: string, action: SlotFooterAction | null) => {
+        if (action?.icon === 'download') downloadAction = action;
+        return () => {};
+      },
+    };
+    const artifact = { ...slot, slot_id: slotId, selected };
+    render(<SlotEditingContext.Provider value={context}><DocumentArtifactEditor slot={artifact} sessionId='session' paperDocument={paperDocument} /></SlotEditingContext.Provider>);
+
+    await waitFor(() => expect(downloadAction?.menu?.map(item => item.key)).toEqual(['images']));
   });
 
   it('resolves downloaded media for a read-only source while retaining canonical Markdown', async () => {
@@ -219,4 +294,18 @@ describe('document artifact image previews', () => {
     await screen.findByRole('article');
     expect(api.renderWriterDocument).not.toHaveBeenCalled();
   });
+});
+
+
+it('retains the original resource document and uses its matching uploaded snapshot image scope', async () => {
+  api.renderWriterDocument.mockResolvedValue(response('https://example.test/original-material.png'));
+  const sourceSlot = { ...slot, step_id: 'prepare' };
+  const original = session();
+  original.slots!.push(sourceSlot, { ...sourceSlot, slot_id: 'source_materials', artifact_id: 'material-copy', list_index: 2 });
+  useWorkflowStore.setState({ sessionByConversation: { conversation: original } });
+  render(<DocumentArtifactEditor slot={sourceSlot} sessionId='session' readOnly />);
+  await waitFor(() => expect(screen.getByAltText('Document illustration')).toHaveAttribute('src', 'https://example.test/original-material.png'));
+  expect(api.renderWriterDocument).toHaveBeenCalledWith('session', 'source_materials', expect.any(Object), 2);
+  expect(screen.getByRole('article').textContent).toBe(markdown);
+  expect(api.saveDocumentArtifact).not.toHaveBeenCalled();
 });

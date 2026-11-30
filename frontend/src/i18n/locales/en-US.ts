@@ -3748,6 +3748,17 @@ const enUS = {
       downloadReady: 'Download {{count}} ready images', downloadAgain: 'Download again', downloadCurrent: 'Download current article images',
       errors: { IMAGE_UNAVAILABLE: 'Image missing or access denied', IMAGE_TOO_LARGE: 'Image exceeds the size limit', IMAGE_FORMAT_UNSUPPORTED: 'Unsupported image format', IMAGE_CHANGED: 'The original image has changed', IMAGE_EXPORT_TOO_LARGE: 'Images exceed the total size limit' },
     },
+    paperPackage: {
+      title: 'Paper package download',
+      download: 'Download paper package (ZIP)',
+      preparing: 'Preparing the paper package…',
+      incomplete: 'The paper package could not be created because these images could not be exported.',
+      failed: 'Unable to download the paper package. Try again.',
+      conflict: 'The paper has changed. Download the package for the current version.',
+      expired: 'This download has expired. Start a new paper package download.',
+      busy: 'Other downloads are in progress. Try again shortly.',
+      downloadCurrent: 'Download current paper package',
+    },
     writerLocal: {
       "toggleMath": "Toggle formula editor",
       "publishingPendingSave": "Publishing; new edits are waiting to save",
