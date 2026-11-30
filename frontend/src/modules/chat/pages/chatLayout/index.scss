@@ -151,6 +151,8 @@
   }
 
   &--workflow-expanded {
+    --workflow-rail-pane-width: min(48%, clamp(320px, 27vw, 440px));
+    --workflow-expanded-rail-width: var(--workflow-rail-pane-width);
     padding-top: 42px;
 
     .chat-conversation-pane,
@@ -159,8 +161,8 @@
       top: 42px;
       right: 0;
       bottom: 0;
-      width: clamp(320px, 27vw, 440px);
-      min-width: 320px;
+      width: var(--workflow-rail-pane-width);
+      min-width: 0;
       z-index: 30;
       border-left: 1px solid #dfe6ef;
       background: #fff;
@@ -214,7 +216,7 @@
       }
     }
 
-    .chat-conversation-pane--hidden { display: none; }
+    .chat-conversation-pane--hidden { visibility: hidden; }
 
     .right-box--expanded-tab {
       height: auto;
@@ -228,18 +230,43 @@
     }
   }
 
+  .workflow-rail-toggle {
+    position: absolute;
+    z-index: 41;
+    top: 6px;
+    right: 4px;
+    width: 32px;
+    min-height: 30px;
+    border: 1px solid #dfe6ef;
+    border-radius: 6px;
+    background: #fff;
+    color: #475467;
+    cursor: pointer;
+
+    &:hover { background: #eff5ff; color: #2563eb; }
+    &:focus-visible { outline: 2px solid #74a0ff; }
+  }
+
+  &--rail-collapsed {
+    --workflow-expanded-rail-width: 0px;
+
+    .workflow-panel--expanded :is(.workflow-panel__approval-bar, .workflow-panel__footer) {
+      padding-inline-end: 80px;
+    }
+  }
+
   .expanded-rail-tabs {
     position: absolute;
     top: 0;
     right: 0;
-    width: clamp(320px, 27vw, 440px);
+    width: var(--workflow-rail-pane-width);
     height: 42px;
     box-sizing: border-box;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: stretch;
     gap: 2px;
-    padding: 4px 8px;
+    padding: 4px 40px 4px 8px;
     border-left: 1px solid #dfe6ef;
     border-bottom: 1px solid #e5e7eb;
     background: #fff;
@@ -512,8 +539,8 @@
     top: 42px;
     right: 0;
     bottom: 0;
-    width: clamp(320px, 27vw, 440px);
-    min-width: 320px;
+    width: var(--workflow-rail-pane-width);
+    min-width: 0;
     height: auto;
     padding: 16px;
     display: flex;
@@ -535,7 +562,7 @@
   }
 
   &--workflow-expanded > .right-box.right-box--expanded-tab.right-box--tab-hidden {
-    display: none;
+    visibility: hidden;
   }
 
   .task-panel-restore-btn {

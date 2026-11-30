@@ -5362,3 +5362,26 @@
 @container (max-width: 480px) {
   .writer-history-diff__pages { grid-template-columns: minmax(0, 1fr); }
 }
+
+.workflow-panel__execution-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 0 16px 6px;
+  color: var(--ant-color-text-secondary, #536789);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+
+  &:empty { display: none; }
+}
+
+.workflow-panel__running-indicator {
+  display: flex;
+  flex: none;
+  padding: 8px 16px;
+  font-size: 13px;
+  background: var(--ant-color-primary-bg, #eff6ff);
+  align-items: center;
+  gap: 6px;
+  color: var(--ant-color-primary, #2563eb);
+}

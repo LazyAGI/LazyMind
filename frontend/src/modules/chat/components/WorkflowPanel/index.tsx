@@ -24,6 +24,7 @@ import {
   ApartmentOutlined,
   ArrowLeftOutlined,
   MoreOutlined,
+  LoadingOutlined,
   InfoCircleOutlined,
   FullscreenOutlined,
   FullscreenExitOutlined,
@@ -35,7 +36,7 @@ import {
   workflowStageLabels,
   useWorkflowStore,
 } from '@/modules/chat/store/workflowPanel';
-import { workflowDisplayLabel, type NativeWorkflowControl } from '@/modules/chat/store/workflowStatus';
+import { workflowCheckpoint, workflowDisplayLabel, type NativeWorkflowControl } from '@/modules/chat/store/workflowStatus';
 import { workflowTaskDisplayStatus } from '@/modules/chat/utils/workflowTaskStatus';
 import { useTaskCenterStore, type SubAgentTask, type TaskArtifactStream } from '@/modules/chat/store/taskCenter';
 import { uploadFileInChunks } from '@/modules/chat/utils/chunkUpload';
@@ -2246,6 +2247,10 @@ export function WorkflowPanel({
     return tabs.find(tab => getTabStepId(tab) === stepId)?.label
       ?? tabs.find(tab => tab.status_step_ids?.includes(stepId))?.label ?? stepId;
   };
+  const checkpoint = workflowCheckpoint(session.projection);
+  const currentIds = session.projection?.current;
+  const currentStep = currentIds?.length ? currentIds.map(stepLabel).join(i18n.language.startsWith("en") ? ", " : "、")
+    : stepLabel(display?.input_step_id || approvalStepId || session.current_step_id || "");
   const continueDisabled = (continueAction?.kind === 'advance' ? chatBusy || actionPending : buttonsDisabled) || currentStepStatus === 'failed';
 
   const showSessionRetry = (displayStatus === 'failed' && !(isPpt && (controlAdapter || onSendMessage)
@@ -2597,6 +2602,15 @@ export function WorkflowPanel({
         </div>
       </div>
 
+      {(expanded || externalPresentation) && !collapsed && (
+        <div className="workflow-panel__execution-summary" role="status">
+          {currentStep && <span>{t('chat.workflowExecutingStep', { step: currentStep })}</span>}
+          {display?.status !== 'completed' && display?.status !== 'failed' && display?.status !== 'paused' && (
+            <span>{checkpoint ? t('chat.workflowNextCheckpoint', { step: stepLabel(checkpoint) }) : t('chat.workflowUnknownCheckpoint')}</span>
+          )}
+        </div>
+      )}
+
       {/* Compact step navigation; long workflows scroll horizontally. */}
       {!collapsed && hasTabs && (
         <div className='workflow-panel__tabs' role='tablist'
@@ -2671,6 +2685,11 @@ export function WorkflowPanel({
             ? 'chat.workflowStartFailedHint' : 'chat.workflowDriverFailedHint')} />
       )}
 
+      {!collapsed && !previewTarget && display?.status === 'running' && runningTasks.length === 0 && (
+        <div className="workflow-panel__running-indicator" role="status">
+          <LoadingOutlined aria-hidden />{t(displayStatusKey)}
+        </div>
+      )}
       {!collapsed && externalPresentation && runningTasks.length > 0 && <div className='workflow-external-activity'>
         <div className='workflow-external-activity__text' role='status'>
           {latestActivity?.kind ? t(`chat.workflowActivity_${latestActivity.kind}`, { tool: latestActivity.tool }) : t('chat.workflowActivity_working')}

@@ -269,6 +269,18 @@ describe("ChatContainerComponent wheel forwarding", () => {
     expect(mocks.latestChatInputProps.skillDepositStats).toEqual({ userTurns: 1, toolCallTurns: 0 });
   });
 
+  it('restores the reading position when a hidden workflow conversation advanced', () => {
+    const props = { sessionId: 'paper', setIsChatContent: vi.fn(), onOpenSSE: vi.fn(),
+      parseErrorData: vi.fn(), setChatConfigFn: vi.fn() };
+    const view = render(<ChatContainerComponent {...props} />);
+    const list = screen.getByTestId('message-container');
+    list.scrollTop = 160;
+    view.rerender(<ChatContainerComponent {...props} paneHidden />);
+    list.scrollTop = 390;
+    view.rerender(<ChatContainerComponent {...props} />);
+    expect(list.scrollTop).toBe(160);
+  });
+
   it('passes workflow hand-off stop availability without pretending Chat is streaming', () => {
     mocks.canStopGeneration = true;
     render(<ChatContainerComponent sessionId="chat" setIsChatContent={vi.fn()} onOpenSSE={vi.fn()}

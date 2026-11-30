@@ -1,3 +1,5 @@
+import type { WorkflowRuntimeProjection } from "./workflowPanel";
+
 export type WorkflowSessionStatus = 'active' | 'pausing' | 'completed' | 'failed' | 'waiting' | 'stopped';
 
 export interface WorkflowDisplayState {
@@ -16,7 +18,8 @@ const displayLabels: Record<WorkflowDisplayState['status'], string> = {
   waiting_input: 'chat.workflowStatusWaitingInput',
 };
 export const workflowDisplayLabel = (status?: WorkflowDisplayState['status'], reason?: string): string =>
-  status === 'waiting' && reason === 'inputs_changed' ? 'chat.workflowStatusInputsChanged'
+  status === 'running' && reason === 'pausing' ? 'chat.workflowStopping'
+    : status === 'waiting' && reason === 'inputs_changed' ? 'chat.workflowStatusInputsChanged'
     : status === 'waiting' && reason === 'next_step_required' ? 'chat.workflowStatusNextStep'
     : status === 'failed' && reason === 'execution_not_started' ? 'chat.workflowStatusStartFailed'
     : status ? displayLabels[status] : 'common.loading';
@@ -68,4 +71,17 @@ export interface NativeWorkflowControl {
   expected_state_version: number;
   step_id?: string;
   preference_scope?: 'step' | 'session' | 'following';
+}
+
+export function workflowCheckpoint(projection?: WorkflowRuntimeProjection): string | undefined {
+  const display = projection?.display;
+  if (display?.status === 'waiting_input') return display.input_step_id || undefined;
+  if (display?.status === 'waiting') return display.reason === 'approval_required' ? display.approval_step_id || undefined : undefined;
+  if (display?.status !== 'running' || !projection || display.reason === 'pausing') return;
+  const candidates = projection.current?.length ? projection.current : projection.ready;
+  if (candidates?.length !== 1) return;
+  const step = candidates[0];
+  const node = projection.nodes?.[step];
+  if (node?.requires_approval && node.validity !== 'stale'
+    && !projection.pruned?.includes(step) && !projection.bypassed?.includes(step)) return step;
 }

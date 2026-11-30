@@ -370,6 +370,23 @@ describe('shared workflow compact layout', () => {
     expect(screen.getByRole('tab', { name: 'Result' })).toBeVisible();
   });
 
+  it('shows execution feedback and the next checkpoint on an external workbench before output arrives', async () => {
+    fixture.session = { ...fixture.session, status: 'active', slots: [], current_step_id: 'prepare',
+      projection: { ...fixture.session.projection, current: ['prepare'],
+        nodes: { prepare: { requires_approval: true, execution: 'running', validity: 'effective', reachability: '', readiness: '', branch: '' } },
+        display: { status: 'running', reason: '', approval_step_id: '' } } };
+    const panel = <WorkflowPanel conversationId='layout-test' embedded resultsOnly externalPresentation={{ activities: {} }} />;
+    const view = render(panel);
+    await screen.findByRole('tab', { name: '写作准备' });
+    expect(view.container.querySelector('.workflow-panel__running-indicator')).toHaveTextContent('执行中');
+    expect(view.container.querySelector('.workflow-panel__execution-summary')).toHaveTextContent('下一停点');
+    fixture.session = { ...fixture.session, projection: { ...fixture.session.projection,
+      display: { status: 'failed', reason: '', approval_step_id: '' } } };
+    view.rerender(React.cloneElement(panel));
+    expect(view.container.querySelector('.workflow-panel__running-indicator')).toBeNull();
+    expect(view.container.querySelector('.workflow-panel__execution-summary')).not.toHaveTextContent('下一停点');
+  });
+
   it.each(['native', 'codex'] as const)('opens the actual completed result instead of the last tab on %s', async surface => {
     fixture.ui.tabs!.reverse();
     fixture.session.current_step_id = '';

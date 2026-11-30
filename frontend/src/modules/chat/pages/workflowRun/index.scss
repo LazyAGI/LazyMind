@@ -152,6 +152,7 @@ html.workflow-run-embed #app {
 }
 
 .workflow-run__workspace {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(280px, 28%, 380px);
   flex: 1 1 0;
@@ -196,4 +197,10 @@ html.workflow-run-embed #app {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(260px, 1fr) minmax(160px, 35%);
   }
+}
+
+.workflow-run__workspace.workflow-run__workspace--collapsed {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+
+  :is(.workflow-panel__approval-bar, .workflow-panel__footer) { padding-inline-end: 90px; }
 }
