@@ -1,5 +1,5 @@
 import WorkflowInputRequestCard from './WorkflowInputRequest';
-import { answerAdaptiveQuestion } from '@/modules/workflow/workflowAdaptiveApi';
+import { answerAdaptiveQuestion, getAdaptiveVersions } from '@/modules/workflow/workflowAdaptiveApi';
 import { WorkflowVersionsToolbar } from './WorkflowVersions';
 import { useWorkflowVersions } from './useWorkflowVersions';
 import { DEVELOPER_ACTIVE_EVENT, isDeveloperModeActive } from '@/utils/developerMode';
@@ -2199,7 +2199,8 @@ export function WorkflowPanel({
     tabs[visibleActiveTabIdx],
   );
   const continueAction = resolveWorkflowContinueAction(session, displayStatus, tabs[visibleActiveTabIdx], controlAdapter?.continuationStep?.());
-  const showContinue = Boolean(continueAction);
+  const answerContinuation = versions.state?.answerContinuation;
+  const showContinue = Boolean(continueAction || answerContinuation);
   const isPpt = session.workflow_id === 'ppt-workflow';
   const selectedStage = tabs[visibleActiveTabIdx];
   const selectedStepId = selectedStage?.step_id ?? selectedStage?.id;
@@ -2233,7 +2234,7 @@ export function WorkflowPanel({
     return tabs.find(tab => getTabStepId(tab) === stepId)?.label
       ?? tabs.find(tab => tab.status_step_ids?.includes(stepId))?.label ?? stepId;
   };
-  const continueDisabled = (continueAction?.kind === 'advance' ? chatBusy || actionPending : buttonsDisabled) || currentStepStatus === 'failed';
+  const continueDisabled = (answerContinuation || continueAction?.kind === 'advance' ? chatBusy || actionPending : buttonsDisabled) || currentStepStatus === 'failed';
 
   const showSessionRetry = (displayStatus === 'failed' && !(isPpt && (controlAdapter || onSendMessage)
     && tabs.some(tab => pptStageRetryKind(session, tab.step_id ?? tab.id) === 'retry')))
@@ -2277,6 +2278,10 @@ export function WorkflowPanel({
   }
 
   function handleContinue() {
+    if (answerContinuation) {
+      if (!chatBusy && !actionPending) void continueAdaptiveAnswer(answerContinuation.session_id);
+      return;
+    }
     if (!session || !isContinuationCurrent()) return;
     const sessionId = session.session_id;
     const message = completedContinueStepId
@@ -2305,6 +2310,20 @@ export function WorkflowPanel({
               ? { session_id: sessionId, kind: 'continue', expected_state_version: latest?.state_version ?? 0 } : undefined);
       } catch (error) { antdMessage.error(getLocalizedErrorMessage(error)); }
     }, undefined, true, continueAction?.kind === 'advance');
+  }
+
+  async function continueAdaptiveAnswer(sessionId: string) {
+    setActionPending(true);
+    try {
+      // Read the durable pending command, not the version from the original answer.
+      // Another tab may already have admitted it; CAS rejects any remaining race.
+      const current = await getAdaptiveVersions(sessionId);
+      if (!current.answerContinuation) return;
+      if (chatBusy || !onSendMessage || await onSendMessage(t('chat.workflowAdaptiveAnswerContinue'), current.answerContinuation) === false) {
+        antdMessage.warning(t('chat.workflowAdaptiveAnswerUnsent'));
+      }
+    } catch (error) { antdMessage.error(getLocalizedErrorMessage(error)); }
+    finally { await versions.refresh(); setActionPending(false); }
   }
 
   // Saving edits is asynchronous: execution may have advanced since the click.
@@ -2646,17 +2665,12 @@ export function WorkflowPanel({
           request={{ artifact_id: adaptiveQuestion.id, revision: 1, slot: '', title: t('chat.workflowAdaptiveQuestionTitle'),
             questions: [{ id: 'adaptive-help', text: adaptiveQuestion.question!, type: 'text' }] }}
           onAnswer={async answer => {
-            let answered;
             try {
-              answered = await answerAdaptiveQuestion(session.session_id, adaptiveQuestion.id, versions.state?.stateVersion ?? session.state_version ?? 0, answer);
+              await answerAdaptiveQuestion(session.session_id, adaptiveQuestion.id, versions.state?.stateVersion ?? session.state_version ?? 0, answer);
             } catch (error) { antdMessage.error(getLocalizedErrorMessage(error)); return false; }
             await versions.refresh();
-            // The answer is already durable. A failed chat dispatch must not resubmit it.
-            try { await onSendMessage?.(t('chat.workflowAdaptiveAnswerContinue'), {
-              session_id: session.session_id, kind: 'adaptive_answer',
-              question_version_id: adaptiveQuestion.id, expected_state_version: answered.stateVersion,
-            }); }
-            catch (error) { antdMessage.error(getLocalizedErrorMessage(error)); }
+            // The answer is durable; the existing Continue control retries only dispatch.
+            await continueAdaptiveAnswer(session.session_id);
             return true;
           }} />
       </div>}

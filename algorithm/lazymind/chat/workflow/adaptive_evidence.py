@@ -187,6 +187,14 @@ class _Bundle:
                 item['value'] = {'metadataOnly': True}
             elif isinstance(value, str):
                 item['value'] = self.text(value)
+            elif value is not None:
+                # Text artifacts normally arrive as {text: ...}; JSON artifacts
+                # may contain nested strings/lists. Charge the same per-side
+                # allowance for all of them, preserving small structured values.
+                rendered = json.dumps(value, ensure_ascii=False)
+                bounded = self.text(rendered)
+                if bounded['truncated']:
+                    item['value'] = {**bounded, 'representation': 'truncated JSON text; structure is incomplete'}
             result.append(item)
         return result
 

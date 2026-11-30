@@ -43,6 +43,7 @@ type NativeControlCommand struct {
 type nativeTurnBinding struct {
 	HistoryID          string `json:"chat_history_id"`
 	RecoveredAttemptID string `json:"recovered_attempt_id,omitempty"`
+	AnswerVersionID    string `json:"adaptive_answer_version_id,omitempty"`
 }
 
 // BeginNativeControlTurn is called only after Chat has accepted a streaming run.
@@ -65,6 +66,15 @@ func BeginNativeControlTurn(ctx context.Context, db *gorm.DB, owner, conversatio
 			return controlstore.Reject("STATE_VERSION_CONFLICT", "workflow changed; reload before approving")
 		}
 		if req.Kind == "adaptive_answer" {
+			var binding nativeTurnBinding
+			if session.ControlBindingJSON != "" {
+				if err := json.Unmarshal([]byte(session.ControlBindingJSON), &binding); err != nil {
+					return err
+				}
+			}
+			if binding.AnswerVersionID == req.QuestionVersionID && req.QuestionVersionID != "" {
+				return controlstore.Reject("INVALID_COMMAND", "adaptive answer continuation already admitted")
+			}
 			if session.Status != SessionStatusActive || req.QuestionVersionID == "" || req.QuestionVersionID != session.AdaptiveVersionID || req.StepID != "" || req.PreferenceScope != "" {
 				return controlstore.Reject("INVALID_COMMAND", "no answered adaptive question awaiting continuation")
 			}
@@ -123,7 +133,11 @@ func BeginNativeControlTurn(ctx context.Context, db *gorm.DB, owner, conversatio
 				return err
 			}
 		}
-		binding, err := json.Marshal(nativeTurnBinding{HistoryID: req.HistoryID})
+		turn := nativeTurnBinding{HistoryID: req.HistoryID}
+		if req.Kind == "adaptive_answer" {
+			turn.AnswerVersionID = req.QuestionVersionID
+		}
+		binding, err := json.Marshal(turn)
 		if err != nil {
 			return err
 		}

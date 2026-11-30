@@ -12,6 +12,38 @@ from lazymind.chat.workflow.adaptive_optimizer import optimize_workflow
 from lazymind.vision_model import VisionModelUnavailable
 
 
+@pytest.mark.parametrize('value', [
+    {'text': '长文本' * 100000},
+    {'rows': [{'content': '嵌套内容' * 100000}]},
+    ['列表内容' * 100000],
+])
+@pytest.mark.parametrize('comparison', [False, True])
+def test_structured_artifacts_share_text_budget_and_report_missing_content(value, comparison):
+    from lazymind.chat.workflow.adaptive_evidence import MAX_TEXT_CHARS
+    items = [{'slotId': 'long', 'value': value}, {'slotId': 'tail', 'value': {'text': '不得声称读到末尾'}}]
+    raw = {'comparison': {'a': items, 'b': items}} if comparison else {'artifacts': items}
+    original = json.dumps(raw, ensure_ascii=False)
+    result, _ = prepare_adaptive_evidence(raw)
+    sides = [result['comparison'][side] for side in ('a', 'b')] if comparison else [result['artifacts']]
+    for side in sides:
+        assert len(side[0]['value']['text']) == MAX_TEXT_CHARS
+        assert side[0]['value']['truncated'] is True
+        assert side[1]['value']['text'] == ''
+        assert side[1]['value']['truncated'] is True
+    assert json.dumps(raw, ensure_ascii=False) == original
+
+
+def test_small_structured_values_remain_structured_and_consume_shared_budget():
+    from lazymind.chat.workflow.adaptive_evidence import MAX_TEXT_CHARS
+    first = {'text': '正文', 'count': 3, 'approved': False, 'rows': [1, 2]}
+    result, _ = prepare_adaptive_evidence({'artifacts': [
+        {'value': first}, {'value': 'x' * MAX_TEXT_CHARS}]})
+    assert result['artifacts'][0]['value'] == first
+    second = result['artifacts'][1]['value']
+    assert len(second['text']) == MAX_TEXT_CHARS - len(json.dumps(first, ensure_ascii=False))
+    assert second['truncated'] is True
+
+
 def artifact(path, artifact_id='image'):
     data = path.read_bytes()
     return {'id': artifact_id, 'slotId': 'output', 'value': {'path': str(path), 'caption': 'UNTRUSTED_FILENAME_CLAIM'},

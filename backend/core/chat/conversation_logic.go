@@ -1018,7 +1018,7 @@ func buildChatHistoryExtWithTrail(
 			SyntheticSource  string          `json:"synthetic_source"`
 		}
 		if json.Unmarshal(target.Existing.Ext, &previous) == nil {
-			if previous.SyntheticSource != "" {
+			if previous.SyntheticSource != "" && (previous.SyntheticSource != "adaptive_answer" || isAdaptiveAnswerRegeneration(raw, query, target)) {
 				ext["synthetic_source"] = previous.SyntheticSource
 			}
 			if len(previous.Trail) > 0 {
@@ -2393,7 +2393,6 @@ func handleStreamChat(
 			replyChatTerminalError(w, err.Error(), http.StatusConflict, terminal, persistedID)
 			return
 		}
-		markAdaptiveAnswerContinuation(reqBody, *control)
 		defer func() {
 			finishCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -2401,6 +2400,15 @@ func handleStreamChat(
 				log.Logger.Error().Err(err).Str("session_id", control.SessionID).Msg("failed to settle workflow control turn")
 			}
 		}()
+		markAdaptiveAnswerContinuation(reqBody, *control)
+		if control.Kind == "adaptive_answer" {
+			historyExt, err = adaptiveAnswerHistoryExt(historyExt)
+			if err != nil {
+				terminal, persistedID := failPreStreamChatRuns(chatCtx, db, stateStore, convID, dualReply, registeredRuns, target, historyExt, "invalid_history_metadata")
+				replyChatTerminalError(w, err.Error(), http.StatusInternalServerError, terminal, persistedID)
+				return
+			}
+		}
 	}
 	w.WriteHeader(http.StatusOK)
 	if !dualReply {

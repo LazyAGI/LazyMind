@@ -221,7 +221,24 @@ func adaptiveState(db *gorm.DB, s orm.WorkflowSession) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"run": run, "sessionId": s.ID, "stateVersion": s.StateVersion, "workflowMode": s.WorkflowMode, "enabled": s.AdaptiveEnabled, "currentVersionId": s.AdaptiveVersionID, "versions": items, "error": s.AdaptiveError, "supported": !controlstore.Controlled(s) && s.ControllerHost != "external-agent"}, nil
+	out := map[string]any{"run": run, "sessionId": s.ID, "stateVersion": s.StateVersion, "workflowMode": s.WorkflowMode, "enabled": s.AdaptiveEnabled, "currentVersionId": s.AdaptiveVersionID, "versions": items, "error": s.AdaptiveError, "supported": !controlstore.Controlled(s) && s.ControllerHost != "external-agent"}
+	// Saving an answer and admitting its Chat turn are separate transactions.
+	// Expose the unsent continuation durably, including after a page reload.
+	if s.Status == SessionStatusActive && !s.Dismissed && s.WorkflowMode != "auto" && !controlstore.Controlled(s) && s.ControllerHost != "external-agent" {
+		var binding nativeTurnBinding
+		if s.ControlBindingJSON != "" {
+			if err := json.Unmarshal([]byte(s.ControlBindingJSON), &binding); err != nil {
+				return nil, err
+			}
+		}
+		for _, v := range versions {
+			if v.ID == s.AdaptiveVersionID && v.Question != "" && v.Answer != "" && v.Selection == "trial" && binding.AnswerVersionID != v.ID {
+				out["answerContinuation"] = NativeControlCommand{SessionID: s.ID, Kind: "adaptive_answer", QuestionVersionID: v.ID, ExpectedStateVersion: s.StateVersion}
+				break
+			}
+		}
+	}
+	return out, nil
 }
 func GetAdaptiveVersions(w http.ResponseWriter, r *http.Request) {
 	s, err := ownedAdaptiveSession(store.DB().WithContext(r.Context()), r)

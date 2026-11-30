@@ -4971,6 +4971,7 @@ const enUS = {
     workflowManualAdjustment: 'Manual adjustment',
     workflowAdaptiveQuestionTitle: "Provide information to continue",
     workflowAdaptiveAnswerContinue: "Workflow clarification saved. Read the latest state and continue execution.",
+    workflowAdaptiveAnswerUnsent: "Your answer is saved, but continuation has not been sent. Click Continue when ready; you do not need to answer again.",
     workflowAdaptiveNativeOnly: 'Adaptive optimization is available for native conversation workflows',
     workflowAdaptiveAutomatic: "Automatically adapt steps and execution paths with saved history. Automatic mode makes decisions without waiting for replies.",
     workflowAdaptiveReport: "Adaptive execution and acceptance",

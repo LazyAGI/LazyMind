@@ -250,6 +250,14 @@ func TestAdaptiveHelpKeepsOneTrialAcrossAnswer(t *testing.T) {
 			if count != 2 || adaptiveResult(t, db, s).Adjustments != 1 {
 				t.Fatal("answer counted as another adjustment")
 			}
+			pendingState, err := adaptiveState(db, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			command, ok := pendingState["answerContinuation"].(NativeControlCommand)
+			if !ok || command.QuestionVersionID != version.ID || command.ExpectedStateVersion != s.StateVersion {
+				t.Fatal("saved answer lost its durable continuation", pendingState)
+			}
 			control.ExpectedStateVersion = s.StateVersion
 			bad := control
 			bad.QuestionVersionID = version.ID + "-stale"
@@ -269,6 +277,17 @@ func TestAdaptiveHelpKeepsOneTrialAcrossAnswer(t *testing.T) {
 			db.First(&s, "id=?", s.ID)
 			if s.IntentContext != intentBefore || adaptiveResult(t, db, s).Adjustments != 1 {
 				t.Fatal("control continuation changed intent or adjustment budget")
+			}
+			admitted, err := adaptiveState(db, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if admitted["answerContinuation"] != nil {
+				t.Fatal("admitted continuation still offered", admitted)
+			}
+			control.ExpectedStateVersion = s.StateVersion
+			if _, err := BeginNativeControlTurn(t.Context(), db, s.CreateUserID, s.ConversationID, control); err == nil {
+				t.Fatal("fresh state version replayed an admitted answer")
 			}
 			completeAdaptiveTrialStep(t, db, s)
 			if ready, err := adaptiveTrialReady(db, s, after); err != nil || !ready {

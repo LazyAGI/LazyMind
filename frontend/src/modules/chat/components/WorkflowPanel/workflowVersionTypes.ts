@@ -23,6 +23,7 @@ export interface WorkflowConversationVersion {
 }
 
 export interface WorkflowConversationVersions {
+  answerContinuation?: import('@/modules/chat/store/workflowStatus').NativeWorkflowControl;
   run?: WorkflowAdaptiveRun | null;
   sessionId: string;
   enabled: boolean;

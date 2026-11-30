@@ -2404,7 +2404,8 @@ it.each(['dynamic', 'auto'])('handles adaptive clarification according to execut
     enabled: true, currentVersionId: version.id, versions: [version] });
   fixture.answerAdaptive.mockImplementation(async () => {
     const answered = { sessionId: fixture.session.session_id, stateVersion: 9, workflowMode: mode,
-      enabled: true, currentVersionId: version.id, versions: [{ ...version, answer: '第二份' }] };
+      enabled: true, currentVersionId: version.id, versions: [{ ...version, answer: '第二份' }],
+      answerContinuation: { session_id: fixture.session.session_id, kind: 'adaptive_answer', question_version_id: version.id, expected_state_version: 9 } };
     fixture.versions.mockResolvedValue(answered);
     return answered;
   });
@@ -2430,4 +2431,33 @@ it.each(['dynamic', 'auto'])('handles adaptive clarification according to execut
     question_version_id: 'help-v', expected_state_version: 9,
   });
   expect(screen.queryByText('应采用哪份数据？')).not.toBeInTheDocument();
+});
+
+
+it.each(['refused', 'throws', 'busy'])('retries saved adaptive answers without asking again after %s', async failure => {
+  const version = { id: 'help-v', displayVersion: 'v0.5.1', summary: '确认来源', question: '应采用哪份数据？', changes: [], outcome: 'pending' };
+  const command = { session_id: fixture.session.session_id, kind: 'adaptive_answer', question_version_id: version.id, expected_state_version: 9 };
+  const answered = { sessionId: fixture.session.session_id, stateVersion: 9, workflowMode: 'dynamic',
+    enabled: true, currentVersionId: version.id, versions: [{ ...version, answer: '第二份' }], answerContinuation: command };
+  fixture.versions.mockResolvedValue({ ...answered, answerContinuation: undefined, stateVersion: 8, versions: [version] });
+  fixture.answerAdaptive.mockImplementation(async () => { fixture.versions.mockResolvedValue(answered); return answered; });
+  const send = vi.fn(async () => { if (failure === 'throws') throw new Error('Connection lost'); return false; });
+  const view = render(<WorkflowPanel conversationId='layout-test' chatBusy={failure === 'busy'} onSendMessage={send} />);
+  await screen.findByText('应采用哪份数据？');
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '第二份' } });
+  fireEvent.click(screen.getByRole('button', { name: /提\s*交/ }));
+  await waitFor(() => expect(fixture.answerAdaptive).toHaveBeenCalledOnce());
+  await waitFor(() => expect(screen.queryByText('应采用哪份数据？')).not.toBeInTheDocument());
+  if (failure !== 'busy') await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  else expect(send).not.toHaveBeenCalled();
+  // A reload recovers the pending dispatch from the service, without a local retry cache.
+  view.unmount();
+  send.mockImplementation(async () => { fixture.versions.mockResolvedValue({ ...answered, answerContinuation: undefined }); return true; });
+  render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
+  const retry = await screen.findByRole('button', { name: '继续' });
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  await waitFor(() => expect(send).toHaveBeenLastCalledWith('已补充动态工作流所需信息，请读取最新状态继续执行。', command));
+  await waitFor(() => expect(screen.queryByRole('button', { name: '继续' })).not.toBeInTheDocument());
+  expect(fixture.answerAdaptive).toHaveBeenCalledOnce();
 });

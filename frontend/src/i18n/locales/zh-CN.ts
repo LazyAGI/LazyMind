@@ -4891,6 +4891,7 @@ const zhCN = {
     workflowManualAdjustment: '手动调整',
     workflowAdaptiveQuestionTitle: "补充信息后继续",
     workflowAdaptiveAnswerContinue: "已补充动态工作流所需信息，请读取最新状态继续执行。",
+    workflowAdaptiveAnswerUnsent: "回答已保存，续跑尚未发送；请稍后点击「继续」，无需重新回答。",
     workflowAdaptiveNativeOnly: '动态优化适用于原生对话工作流',
     workflowAdaptiveAutomatic: "自动调整步骤与执行路径，并保存记录；自动执行模式下自主决策，不等待答复。",
     workflowAdaptiveReport: "动态调整与验收",
