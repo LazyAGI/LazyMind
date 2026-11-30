@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,13 +63,24 @@ func MarketUpdate(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "market_item_id and X-User-Id are required", http.StatusBadRequest)
 		return
 	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	digests, provided := query["preview_digest"]
+	if err != nil || provided && (len(digests) != 1 || !validPrebuiltHash(digests[0])) {
+		common.ReplyErr(w, "invalid update preview digest", http.StatusBadRequest)
+		return
+	}
+	previewDigest := query.Get("preview_digest")
 	install, err := loadInstall(r, db, userID, marketItemID)
 	if err != nil {
 		replyServiceError(w, err)
 		return
 	}
 	if install == nil {
-		common.ReplyErr(w, "knowledge base is not installed", http.StatusNotFound)
+		if previewDigest != "" {
+			replyStaleUpdatePreview(w)
+		} else {
+			common.ReplyErr(w, "knowledge base is not installed", http.StatusNotFound)
+		}
 		return
 	}
 	var item orm.KnowledgeMarketItem
@@ -92,8 +104,12 @@ func MarketUpdate(w http.ResponseWriter, r *http.Request) {
 		UserName:     userName,
 		Revision:     item.PackageRevision,
 	}
-	if installed := decodeInstallConfig(install).Prebuilt; installed != nil &&
-		!pinPrebuiltUpdate(w, r, db, &item, install, installed, &payload) {
+	if installed := decodeInstallConfig(install).Prebuilt; installed != nil {
+		if !pinPrebuiltUpdate(w, r, db, &item, install, installed, previewDigest, &payload) {
+			return
+		}
+	} else if previewDigest != "" {
+		replyStaleUpdatePreview(w)
 		return
 	}
 	job, err := enqueueMarketItem(r.Context(), db, asyncjob.EnqueueRequest{
@@ -111,7 +127,12 @@ func MarketUpdate(w http.ResponseWriter, r *http.Request) {
 		SkipSucceeded: true,
 	}, "")
 	if err != nil {
-		replyServiceError(w, err)
+		if previewDigest != "" && (errors.Is(err, errMarketSourceChanged) || errors.Is(err, errMarketNotInstalled) ||
+			errors.Is(err, gorm.ErrRecordNotFound)) {
+			replyStaleUpdatePreview(w)
+		} else {
+			replyServiceError(w, err)
+		}
 		return
 	}
 	common.ReplyOK(w, map[string]any{"job_id": job.ID, "state": "pending"})

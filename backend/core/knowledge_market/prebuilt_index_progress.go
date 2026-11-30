@@ -22,8 +22,10 @@ type InstallIndexProgress struct {
 }
 
 type installIndexProgressView struct {
-	progress InstallIndexProgress
-	canRetry bool
+	progress       InstallIndexProgress
+	canRetry       bool
+	dispatchActive bool
+	waiting        bool
 }
 
 func (view *installIndexProgressView) active() bool {
@@ -42,6 +44,19 @@ type marketIndexProgressChild struct {
 	payload prebuiltIndexJobPayload
 }
 
+func confirmedMarketIndexInstall(job orm.AsyncJob) (installJobPayload, bool) {
+	confirmed, err := decodeInstallPayload(job.PayloadJSON)
+	return confirmed, err == nil && job.JobType == installJobType && confirmed.UserID == job.CreateUserID &&
+		confirmed.MarketItemID == job.ResourceID && confirmed.ProcessingLevel == doc.ProcessingLevelIndexed &&
+		confirmed.IndexConfirmation != nil && confirmed.IndexConfirmation.valid() &&
+		confirmed.Prebuilt != nil && validPrebuiltRelease(confirmed.Prebuilt, job.ResourceID)
+}
+
+func (child marketIndexProgressChild) readScope() doc.MarketIndexReadScope {
+	return doc.MarketIndexReadScope{InstallJobID: child.payload.InstallJobID, DatasetID: child.payload.DatasetID,
+		UserID: child.job.CreateUserID, ImportTaskIDs: child.payload.TaskIDs}
+}
+
 func loadInstallIndexProgress(ctx context.Context, db *gorm.DB, userID string, jobs []orm.AsyncJob,
 	installs map[string]*orm.KnowledgeMarketInstall) (map[string]*installIndexProgressView, error) {
 	progress := make(map[string]*installIndexProgressView)
@@ -50,10 +65,8 @@ func loadInstallIndexProgress(ctx context.Context, db *gorm.DB, userID string, j
 		if job.JobType != installJobType || job.CreateUserID != userID {
 			continue
 		}
-		confirmed, err := decodeInstallPayload(job.PayloadJSON)
-		if err != nil || confirmed.UserID != userID || confirmed.MarketItemID != job.ResourceID ||
-			confirmed.ProcessingLevel != doc.ProcessingLevelIndexed || confirmed.IndexConfirmation == nil || !confirmed.IndexConfirmation.valid() ||
-			confirmed.Prebuilt == nil || !validPrebuiltRelease(confirmed.Prebuilt, job.ResourceID) {
+		confirmed, ok := confirmedMarketIndexInstall(job)
+		if !ok {
 			continue
 		}
 		count := confirmed.Prebuilt.DocumentCount
@@ -71,7 +84,30 @@ func loadInstallIndexProgress(ctx context.Context, db *gorm.DB, userID string, j
 	if len(parents) == 0 {
 		return progress, nil
 	}
+	selected, err := loadMarketIndexChildren(ctx, db, userID, parents)
+	if err != nil {
+		return nil, err
+	}
+	var scopes []doc.MarketIndexReadScope
+	for _, child := range selected {
+		scopes = append(scopes, child.readScope())
+	}
+	observations, err := doc.ObservePrebuiltMarketIndexes(ctx, db, scopes)
+	for _, parent := range parents {
+		if child, ok := selected[parent.job.ID]; ok {
+			observed := observations[parent.job.ID]
+			if err != nil {
+				// An unavailable receipt store does not change whether text is readable.
+				observed = doc.MarketIndexObservations{Unknown: len(child.payload.TaskIDs)}
+			}
+			view := summarizeInstallIndexProgress(parent, child, observed)
+			progress[parent.job.ID] = &view
+		}
+	}
+	return progress, nil
+}
 
+func loadMarketIndexChildren(ctx context.Context, db *gorm.DB, userID string, parents []marketIndexProgressParent) (map[string]marketIndexProgressChild, error) {
 	var children []orm.AsyncJob
 	for group := range slices.Chunk(parents, 300) {
 		var ids, keys, items []string
@@ -97,13 +133,13 @@ func loadInstallIndexProgress(ctx context.Context, db *gorm.DB, userID string, j
 			byParent[payload.InstallJobID] = append(byParent[payload.InstallJobID], marketIndexProgressChild{job, payload})
 		}
 	}
-	var scopes []doc.MarketIndexReadScope
 	selected := make(map[string]marketIndexProgressChild)
 	for _, parent := range parents {
 		activeID := parent.config.IndexDispatchJobID
 		for _, candidate := range byParent[parent.job.ID] {
 			job, payload := candidate.job, candidate.payload
 			if job.ResourceID != parent.job.ResourceID || payload.Confirmation != *parent.confirmed.IndexConfirmation ||
+				payload.Release != *parent.confirmed.Prebuilt ||
 				!matchesPrebuiltIndexInstall(parent.installed, parent.config, payload.DatasetID, payload.Release, payload.TaskIDs) {
 				continue
 			}
@@ -115,23 +151,10 @@ func loadInstallIndexProgress(ctx context.Context, db *gorm.DB, userID string, j
 				continue
 			}
 			selected[parent.job.ID] = candidate
-			scopes = append(scopes, doc.MarketIndexReadScope{InstallJobID: parent.job.ID, DatasetID: payload.DatasetID, UserID: userID, ImportTaskIDs: payload.TaskIDs})
 			break
 		}
 	}
-	observations, err := doc.ObservePrebuiltMarketIndexes(ctx, db, scopes)
-	for _, parent := range parents {
-		if child, ok := selected[parent.job.ID]; ok {
-			observed := observations[parent.job.ID]
-			if err != nil {
-				// An unavailable receipt store does not change whether text is readable.
-				observed = doc.MarketIndexObservations{Unknown: len(child.payload.TaskIDs)}
-			}
-			view := summarizeInstallIndexProgress(parent, child, observed)
-			progress[parent.job.ID] = &view
-		}
-	}
-	return progress, nil
+	return selected, nil
 }
 
 func marketIndexChildActive(child orm.AsyncJob) bool {
@@ -142,9 +165,8 @@ func summarizeInstallIndexProgress(parent marketIndexProgressParent, child marke
 	result := InstallIndexProgress{Total: len(child.payload.TaskIDs), Done: observed.Done, Failed: observed.Failed, Pending: observed.Pending, Unknown: observed.Unknown}
 	active := marketIndexChildActive(child.job)
 	claimed := parent.config.IndexDispatchJobID == child.job.ID
-	canRetry := claimed && !active && observed.Pending == 0 && child.job.LockedBy == "" && child.job.LockUntil == nil &&
-		(child.job.Status == string(asyncjob.StatusSucceeded) || child.job.Status == string(asyncjob.StatusFailed)) &&
-		(observed.Recoverable || observed.Failed > 0 || observed.Unsubmitted > 0)
+	canRetry := claimed && observed.Pending == 0 && marketIndexChildRetryable(child.job) &&
+		(observed.Recoverable || observed.Failed > 0 || observed.Canceled > 0 || observed.Unsubmitted > 0)
 	switch {
 	case active:
 		result.Pending += observed.Unsubmitted
@@ -152,8 +174,10 @@ func summarizeInstallIndexProgress(parent marketIndexProgressParent, child marke
 		if observed.Pending > 0 || child.job.Status == string(asyncjob.StatusRunning) && claimed {
 			result.State = "running"
 		}
-	case observed.Pending > 0:
-		result.Pending += observed.Unsubmitted
+	case observed.Pending > 0 || marketDraining(child.job):
+		if child.job.Status != string(asyncjob.StatusCanceled) {
+			result.Pending += observed.Unsubmitted
+		}
 		result.State = "running"
 	case result.Done == result.Total:
 		result.State = "succeeded"
@@ -179,5 +203,5 @@ func summarizeInstallIndexProgress(parent marketIndexProgressParent, child marke
 		// confirmed model or installed release changes during dispatch.
 		result.State = "canceled"
 	}
-	return installIndexProgressView{progress: result, canRetry: canRetry}
+	return installIndexProgressView{progress: result, canRetry: canRetry, dispatchActive: active, waiting: observed.Waiting > 0}
 }

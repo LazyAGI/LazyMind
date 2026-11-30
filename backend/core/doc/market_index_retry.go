@@ -18,14 +18,14 @@ type marketIndexTaskOrigin struct {
 	DocumentVersion int64  `json:"document_version"`
 }
 
-// MarketIndexRetryTarget pairs the original document import and the explicitly failed index attempt.
+// MarketIndexRetryTarget pairs the original document import and the prior index attempt.
 type MarketIndexRetryTarget struct {
 	ImportTaskID string `json:"import_task_id"`
 	FailedTaskID string `json:"failed_task_id"`
 	Unsubmitted  bool   `json:"unsubmitted,omitempty"`
 }
 
-// PrebuiltMarketIndexRetryTargets selects confirmed failures and documents that never crossed the send boundary.
+// PrebuiltMarketIndexRetryTargets selects confirmed failures, cancellations and documents that never crossed the send boundary.
 func PrebuiltMarketIndexRetryTargets(ctx context.Context, db *gorm.DB, datasetID, installJobID string,
 	imports []orm.Task) ([]MarketIndexRetryTarget, error) {
 	if datasetID == "" || installJobID == "" || len(imports) == 0 {
@@ -107,11 +107,20 @@ func PrebuiltMarketIndexRetryTargets(ctx context.Context, db *gorm.DB, datasetID
 			}
 			return nil, err
 		}
-		if strings.EqualFold(strings.TrimSpace(receipt.Status), "FAILED") {
+		if retryableMarketIndexReceipt(receipt.Status) {
 			targets = append(targets, MarketIndexRetryTarget{ImportTaskID: imported.ID, FailedTaskID: failedTaskID})
 		}
 	}
 	return targets, nil
+}
+
+func retryableMarketIndexReceipt(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "FAILED", "CANCELED", "CANCELLED":
+		return true
+	default:
+		return false
+	}
 }
 
 func matchesPrebuiltMarketIndexTask(task orm.Task, dataset orm.Dataset, document orm.Document, importTaskID, installJobID string) bool {

@@ -44,7 +44,7 @@ export default function KnowledgeMarketTaskModal({ open, query, processingQuery,
   const session = useRef(0);
   const followJob = useRef<string>();
   const warned = useRef(false);
-  const tasks = (data?.items || []).map((task) => queryFailed ? { ...task, display_state: "unknown", can_cancel: false, can_retry: false, can_delete: false } : task);
+  const tasks = (data?.items || []).map((task) => queryFailed ? { ...task, display_state: "unknown", can_cancel: false, can_cancel_index: false, can_retry: false, can_delete: false } : task);
   const queryFailedHint = t(data ? "knowledge.taskQueryFailedHint" : "knowledge.taskInitialQueryFailedHint");
 
   useEffect(() => { tableRef.current = table; }, [table]);
@@ -84,7 +84,7 @@ export default function KnowledgeMarketTaskModal({ open, query, processingQuery,
     return () => { observer.disconnect(); window.removeEventListener("resize", measure); };
   }, [open, table, tab]);
 
-  const runAction = async (task: TaskRow, action: "delete" | "retry" | "cancel") => {
+  const runAction = async (task: TaskRow, action: "delete" | "retry" | "cancel" | "cancelIndex") => {
     if (busy.current) return;
     const actionSession = session.current;
     const isCurrent = () => mounted.current && session.current === actionSession;
@@ -110,15 +110,22 @@ export default function KnowledgeMarketTaskModal({ open, query, processingQuery,
         onTasksChanged({ name: task.name || t("knowledge.taskTypeUpdateAll"), index: Boolean(parentJobId) });
         return;
       } else {
-        const result = await cancelKnowledgeMarketTask(task.job_id);
+        const index = action === "cancelIndex";
+        const result = index ? await cancelKnowledgeMarketTask(task.job_id, "index") : await cancelKnowledgeMarketTask(task.job_id);
         if (!isCurrent()) return;
-        void messageApi.info(result.stop_requested ? t("knowledge.taskStopRequested") : t("knowledge.taskCancelResult", { canceled: result.canceled, running: result.running, unknown: result.unknown }));
+        const counts = { canceled: result.canceled, running: result.running, unknown: result.unknown };
+        if (index) {
+          const outcome = t("knowledge.marketIndexCancelResult", counts);
+          void messageApi.info(result.stop_requested ? `${t("knowledge.marketIndexStopRequested")} ${outcome}` : outcome);
+        } else {
+          void messageApi.info(result.stop_requested ? t("knowledge.taskStopRequested") : t("knowledge.taskCancelResult", counts));
+        }
       }
       if (!isCurrent()) return;
       if (action === "delete") void messageApi.success(t("knowledge.taskDeleteSuccess"));
       onTasksChanged();
     } catch {
-      if (isCurrent()) void messageApi.warning(t(action === "cancel" ? "knowledge.taskCancelUnavailable" : "knowledge.taskActionFailed"));
+      if (isCurrent()) void messageApi.warning(t(action === "cancel" || action === "cancelIndex" ? "knowledge.taskCancelUnavailable" : "knowledge.taskActionFailed"));
     } finally {
       busy.current = false;
       if (isCurrent()) setBusyJob(undefined);
@@ -153,6 +160,9 @@ export default function KnowledgeMarketTaskModal({ open, query, processingQuery,
     } },
     { title: t("knowledge.taskCreatedAt"), dataIndex: "created_at", width: 184, render: (value: string) => value ? new Date(value).toLocaleString() : "-" },
     { title: t("common.actions"), width: 210, align: "center", render: (_, task) => <div className="market-task-actions">
+      {task.can_cancel_index === true && displayState(task) === "done" && <Popconfirm title={t("knowledge.marketIndexCancelTitle")} description={t("knowledge.marketIndexCancelHint")} disabled={!!busyJob} onConfirm={() => runAction(task, "cancelIndex")}>
+        <Button size="small" disabled={!!busyJob} loading={busyJob === task.job_id}>{t("knowledge.marketIndexCancel")}</Button>
+      </Popconfirm>}
       <div>{task.can_cancel === true ? <Popconfirm title={t("knowledge.taskCancelTitle")} description={t("knowledge.taskCancelHint")} disabled={!!busyJob} onConfirm={() => runAction(task, "cancel")}>
         <Button size="small" disabled={!!busyJob} loading={busyJob === task.job_id} aria-label={t(["pending", "running"].includes(task.job_status) ? "knowledge.taskStopFollowing" : "knowledge.taskCancelWaiting")}>{t("knowledge.taskFileStatus_canceled")}</Button>
       </Popconfirm> : task.can_delete === true && <Popconfirm title={t("knowledge.taskDeleteConfirm")} description={t("knowledge.taskDeleteHint")} disabled={!!busyJob} onConfirm={() => runAction(task, "delete")}>

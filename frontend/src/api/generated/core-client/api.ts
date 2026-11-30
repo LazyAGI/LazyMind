@@ -6043,6 +6043,7 @@ export interface KnowledgeMarketInstallsOpenAPIResponseItem {
     'installed_version': string;
     'market_item_id': string;
     'name': string;
+    'prebuilt_installed'?: boolean;
     'updated_at': string;
 }
 export interface KnowledgeMarketListItemOpenAPIResponse {
@@ -6084,6 +6085,7 @@ export interface KnowledgeMarketTaskDeletedOpenAPIResponse {
 export interface KnowledgeMarketTaskDetailOpenAPIResponse {
     'attempt_count': number;
     'can_cancel'?: boolean;
+    'can_cancel_index'?: boolean;
     'can_delete'?: boolean;
     'can_retry'?: boolean;
     'created_at': string;
@@ -6159,6 +6161,7 @@ export interface KnowledgeMarketTaskFilesOpenAPIResponse {
 }
 export interface KnowledgeMarketTaskListItemOpenAPIResponse {
     'can_cancel'?: boolean;
+    'can_cancel_index'?: boolean;
     'can_delete'?: boolean;
     'can_retry'?: boolean;
     'created_at': string;
@@ -7486,9 +7489,11 @@ export interface PostStepCheckpoint {
 export interface PrebuiltUpdatePreview {
     'added': Array<string>;
     'changed': Array<string>;
+    'document_titles'?: { [key: string]: string; };
     'download_bytes': number;
     'has_update': boolean;
     'installed_version': string;
+    'preview_digest': string;
     'removed': Array<string>;
     'target_version': string;
     'unchanged_count': number;
@@ -57270,13 +57275,14 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             };
         },
         /**
-         * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations support a release with one changed document and no additions or removals. The changed document is switched to the new text after successful import, and unchanged documents and their indexes are preserved. No-change updates finish with updated=false. An in-flight install or update of the same item returns 409. If the item is not installed, the request returns 404.
+         * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
          * @summary Update one installed official knowledge base
          * @param {string} marketItemId
+         * @param {string} [previewDigest] Require the same installed and target releases returned by the read-only update preview.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost: async (marketItemId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost: async (marketItemId: string, previewDigest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'marketItemId' is not null or undefined
             assertParamExists('apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost', 'marketItemId', marketItemId)
             const localVarPath = `/api/core/knowledge-market/items/{market_item_id}:update`
@@ -57291,6 +57297,10 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
+
+            if (previewDigest !== undefined) {
+                localVarQueryParameter['preview_digest'] = previewDigest;
+            }
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -57393,13 +57403,14 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             };
         },
         /**
-         * Stops the current user\'s latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
-         * @summary Stop further submission and cancel waiting files
+         * Without a scope, stops the current user\'s latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
+         * @summary Stop further submission and cancel waiting processing or indexing
          * @param {string} jobId
+         * @param {ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum} [scope] Cancel only indexing started by this installation. Omit to stop file submission or cancel waiting files.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreKnowledgeMarketTasksJobIdCancelPost: async (jobId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreKnowledgeMarketTasksJobIdCancelPost: async (jobId: string, scope?: ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'jobId' is not null or undefined
             assertParamExists('apiCoreKnowledgeMarketTasksJobIdCancelPost', 'jobId', jobId)
             const localVarPath = `/api/core/knowledge-market/tasks/{job_id}:cancel`
@@ -57414,6 +57425,10 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
+
+            if (scope !== undefined) {
+                localVarQueryParameter['scope'] = scope;
+            }
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -57698,14 +57713,15 @@ export const KnowledgeMarketApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations support a release with one changed document and no additions or removals. The changed document is switched to the new text after successful import, and unchanged documents and their indexes are preserved. No-change updates finish with updated=false. An in-flight install or update of the same item returns 409. If the item is not installed, the request returns 404.
+         * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
          * @summary Update one installed official knowledge base
          * @param {string} marketItemId
+         * @param {string} [previewDigest] Require the same installed and target releases returned by the read-only update preview.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(marketItemId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketInstallOpenAPIResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(marketItemId, options);
+        async apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(marketItemId: string, previewDigest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketInstallOpenAPIResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(marketItemId, previewDigest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['KnowledgeMarketApi.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -57741,14 +57757,15 @@ export const KnowledgeMarketApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Stops the current user\'s latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
-         * @summary Stop further submission and cancel waiting files
+         * Without a scope, stops the current user\'s latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
+         * @summary Stop further submission and cancel waiting processing or indexing
          * @param {string} jobId
+         * @param {ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum} [scope] Cancel only indexing started by this installation. Omit to stop file submission or cancel waiting files.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreKnowledgeMarketTasksJobIdCancelPost(jobId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketTaskCancelOpenAPIResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketTasksJobIdCancelPost(jobId, options);
+        async apiCoreKnowledgeMarketTasksJobIdCancelPost(jobId: string, scope?: ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketTaskCancelOpenAPIResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketTasksJobIdCancelPost(jobId, scope, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['KnowledgeMarketApi.apiCoreKnowledgeMarketTasksJobIdCancelPost']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -57888,14 +57905,14 @@ export const KnowledgeMarketApiFactory = function (configuration?: Configuration
             return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet(requestParameters.marketItemId, options).then((request) => request(axios, basePath));
         },
         /**
-         * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations support a release with one changed document and no additions or removals. The changed document is switched to the new text after successful import, and unchanged documents and their indexes are preserved. No-change updates finish with updated=false. An in-flight install or update of the same item returns 409. If the item is not installed, the request returns 404.
+         * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
          * @summary Update one installed official knowledge base
          * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest, options?: RawAxiosRequestConfig): AxiosPromise<KnowledgeMarketInstallOpenAPIResponse> {
-            return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters.marketItemId, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters.marketItemId, requestParameters.previewDigest, options).then((request) => request(axios, basePath));
         },
         /**
          * Compares verified release manifests and reports changed source document IDs and the size of the required chunk objects. This read-only operation does not download chunk objects, enqueue tasks, or modify the installed knowledge base.
@@ -57918,14 +57935,14 @@ export const KnowledgeMarketApiFactory = function (configuration?: Configuration
             return localVarFp.apiCoreKnowledgeMarketTasksGet(requestParameters.page, requestParameters.pageSize, requestParameters.status, requestParameters.jobType, requestParameters.view, options).then((request) => request(axios, basePath));
         },
         /**
-         * Stops the current user\'s latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
-         * @summary Stop further submission and cancel waiting files
+         * Without a scope, stops the current user\'s latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
+         * @summary Stop further submission and cancel waiting processing or indexing
          * @param {KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<KnowledgeMarketTaskCancelOpenAPIResponse> {
-            return localVarFp.apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters.jobId, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters.jobId, requestParameters.scope, options).then((request) => request(axios, basePath));
         },
         /**
          * Deletes only the current user\'s terminal task record; keeps the knowledge base and documents. Active submissions or parsing return 409.
@@ -58031,6 +58048,11 @@ export interface KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstal
  */
 export interface KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest {
     readonly marketItemId: string
+
+    /**
+     * Require the same installed and target releases returned by the read-only update preview.
+     */
+    readonly previewDigest?: string
 }
 
 /**
@@ -58069,6 +58091,11 @@ export interface KnowledgeMarketApiApiCoreKnowledgeMarketTasksGetRequest {
  */
 export interface KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest {
     readonly jobId: string
+
+    /**
+     * Cancel only indexing started by this installation. Omit to stop file submission or cancel waiting files.
+     */
+    readonly scope?: ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum
 }
 
 /**
@@ -58180,14 +58207,14 @@ export class KnowledgeMarketApi extends BaseAPI {
     }
 
     /**
-     * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations support a release with one changed document and no additions or removals. The changed document is switched to the new text after successful import, and unchanged documents and their indexes are preserved. No-change updates finish with updated=false. An in-flight install or update of the same item returns 409. If the item is not installed, the request returns 404.
+     * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
      * @summary Update one installed official knowledge base
      * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
     public apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest, options?: RawAxiosRequestConfig) {
-        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters.marketItemId, options).then((request) => request(this.axios, this.basePath));
+        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters.marketItemId, requestParameters.previewDigest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -58213,14 +58240,14 @@ export class KnowledgeMarketApi extends BaseAPI {
     }
 
     /**
-     * Stops the current user\'s latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
-     * @summary Stop further submission and cancel waiting files
+     * Without a scope, stops the current user\'s latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
+     * @summary Stop further submission and cancel waiting processing or indexing
      * @param {KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
     public apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest, options?: RawAxiosRequestConfig) {
-        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters.jobId, options).then((request) => request(this.axios, this.basePath));
+        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters.jobId, requestParameters.scope, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -58295,6 +58322,10 @@ export const ApiCoreKnowledgeMarketTasksGetViewEnum = {
     Summary: 'summary'
 } as const;
 export type ApiCoreKnowledgeMarketTasksGetViewEnum = typeof ApiCoreKnowledgeMarketTasksGetViewEnum[keyof typeof ApiCoreKnowledgeMarketTasksGetViewEnum];
+export const ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum = {
+    Index: 'index'
+} as const;
+export type ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum = typeof ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum[keyof typeof ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum];
 export const ApiCoreKnowledgeMarketTasksJobIdFilesGetStatusEnum = {
     Success: 'success',
     Failed: 'failed',

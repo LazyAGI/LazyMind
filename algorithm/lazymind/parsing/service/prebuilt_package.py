@@ -40,7 +40,7 @@ def _builder_fingerprint():
     return _sha256(_json_bytes([_sha256(Path(path).read_bytes()) for path in components]))
 
 
-def _build_document(path, source_path):
+def _build_document(path, source_path, *, source_title=None):
     # The parsing service normally reads embedding budgets from its session.
     # The publisher always cuts text with the default profile in a fresh one.
     with new_session(f'market-prebuilt-{uuid4().hex}'):
@@ -56,6 +56,11 @@ def _build_document(path, source_path):
         raise ValueError(f'Missing text or slices in {source_path}')
 
     ids = {node.uid: f'{group}-{number}' for group, nodes in groups for number, node in enumerate(nodes, 1)}
+    metadata = {'source_path': source_path}
+    if source_title is not None:
+        # Updates replace documents by object digest. Bind an independently
+        # adapted title so a title-only change gets a distinct object as well.
+        metadata['source_title'] = source_title
     rows = []
     for group, nodes in groups:
         for number, node in enumerate(nodes, 1):
@@ -67,7 +72,7 @@ def _build_document(path, source_path):
                 'parent_id': ids[node.parent.uid] if node.parent else '',
                 'text': node.text,
                 'number': number,
-                'metadata': {'source_path': source_path},
+                'metadata': metadata,
             })
             if len(row) >= 1 << 20:
                 raise ValueError(f'Text node exceeds the package record limit in {source_path}')
@@ -96,21 +101,26 @@ def _load_previous(path, item_id, fingerprint):
     return documents, manifest.get('builder_fingerprint') == fingerprint
 
 
-def _metadata(path, source_path):
+def _metadata(path, source_path, metadata=None):
     source = path.read_bytes()
     text = source.decode('utf-8')
-    heading = next((line.strip()[2:].strip() for line in text.splitlines() if line.strip().startswith('# ')), '')
-    title = heading or path.stem
-    identity = Path(source_path).with_suffix('').as_posix()
+    if metadata is None:
+        heading = next((line.strip()[2:].strip() for line in text.splitlines() if line.strip().startswith('# ')), '')
+        title = heading or path.stem
+        identity = Path(source_path).with_suffix('').as_posix()
+    else:
+        identity, title, source_path = (metadata[key] for key in ('id', 'title', 'source_path'))
     if (not title or len(title.encode('utf-8')) > 240 or len(identity.encode('utf-8')) > 255
-            or any(char in title for char in '/\\') or '\\' in source_path
-            or any(unicodedata.category(char) == 'Cc' for char in title + source_path)):
+            or not identity or any(char in title for char in '/\\') or '\\' in source_path
+            or any(part in {'', '.', '..'} for part in source_path.split('/'))
+            or any(unicodedata.category(char) == 'Cc' for char in identity + title + source_path)):
         raise ValueError(f'Invalid document name or title in {source_path}')
     return {'id': identity, 'title': title, 'source_path': source_path, 'source_sha256': _sha256(source)}
 
 
 def build_package(source_dir: Path, output_dir: Path, *, item_id: str, source_revision: str,
-                  previous_manifest: Path | None = None) -> bool:
+                  previous_manifest: Path | None = None,
+                  document_metadata: dict[str, dict[str, str]] | None = None) -> bool:
     """Write a new batch with a complete manifest and only newly needed objects."""
     if not item_id.strip() or not source_revision.strip() or not source_dir.is_dir() or output_dir.exists():
         raise ValueError('Require a source directory, item ID, revision and new output directory')
@@ -118,6 +128,10 @@ def build_package(source_dir: Path, output_dir: Path, *, item_id: str, source_re
     paths = sorted(source_dir.rglob('*.md'))
     if not 1 <= len(paths) <= 1000:
         raise ValueError('Expected a complete snapshot containing 1 to 1000 Markdown documents')
+    if document_metadata is not None and (
+            set(document_metadata) != {path.relative_to(source_dir).as_posix() for path in paths}
+            or len({entry['id'] for entry in document_metadata.values()}) != len(paths)):
+        raise ValueError('Document metadata must describe the complete snapshot with unique IDs')
 
     fingerprint = _builder_fingerprint()
     previous, same_builder = _load_previous(previous_manifest, item_id, fingerprint)
@@ -131,13 +145,14 @@ def build_package(source_dir: Path, output_dir: Path, *, item_id: str, source_re
             source_path = path.relative_to(source_dir).as_posix()
             if path.is_symlink() or not path.is_file():
                 raise ValueError(f'Source document must be a regular file: {source_path}')
-            entry = _metadata(path, source_path)
+            entry = _metadata(path, source_path, document_metadata[source_path] if document_metadata is not None else None)
             prior = previous.get(entry['id'])
             if same_builder and prior and all(prior.get(key) == value for key, value in entry.items()):
                 entry = prior
             else:
                 # Keep the caller's session intact when the temporary session closes.
-                raw, compressed, count = Context().run(_build_document, path, source_path)
+                metadata_options = {'source_title': entry['title']} if document_metadata is not None else {}
+                raw, compressed, count = Context().run(_build_document, path, entry['source_path'], **metadata_options)
                 digest = _sha256(compressed)
                 object_path = f'objects/{digest}.jsonl.gz'
                 if digest not in old_objects:

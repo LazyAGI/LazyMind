@@ -19,24 +19,62 @@ type MarketIndexReadScope struct {
 }
 
 type MarketIndexObservations struct {
-	Done, Failed, Pending, Unknown, Unsubmitted, Canceled int
-	Recoverable                                           bool
+	Done, Failed, Pending, Waiting, Unknown, Unsubmitted, Canceled int
+	Recoverable                                                    bool
 }
 
 type marketIndexDocumentKey struct{ dataset, document string }
 type marketIndexReceiptKey struct{ kb, document, task string }
 
 type marketIndexReadAttempt struct {
-	key   marketIndexReceiptKey
-	batch *marketIndexBatch
+	key     marketIndexReceiptKey
+	batch   *marketIndexBatch
+	status  string
+	unbound bool
 }
 
 // ObservePrebuiltMarketIndexes projects exact Worker receipts for the current
 // versions of the originally imported documents, without changing their state.
 func ObservePrebuiltMarketIndexes(ctx context.Context, db *gorm.DB, scopes []MarketIndexReadScope) (map[string]MarketIndexObservations, error) {
+	result, attempts, err := readPrebuiltMarketIndexAttempts(ctx, db, scopes)
+	if err != nil {
+		return nil, err
+	}
+	if err := loadMarketIndexReceipts(ctx, slices.Collect(maps.Values(attempts))...); err != nil {
+		return nil, err
+	}
+	for id, rows := range attempts {
+		observed := result[id]
+		for _, attempt := range rows {
+			switch {
+			case attempt.status == "WAITING":
+				observed.Waiting++
+				observed.Pending++
+			case attempt.status == "WORKING":
+				observed.Pending++
+			case attempt.unbound:
+				observed.Unknown++
+				observed.Recoverable = observed.Recoverable || attempt.status == "SUCCESS" || retryableMarketIndexReceipt(attempt.status)
+			case attempt.status == "SUCCESS":
+				observed.Done++
+			case attempt.status == "FAILED":
+				observed.Failed++
+			case attempt.status == "CANCELLED" || attempt.status == "CANCELED":
+				observed.Canceled++
+			default:
+				observed.Unknown++
+			}
+		}
+		result[id] = observed
+	}
+	return result, nil
+}
+
+func readPrebuiltMarketIndexAttempts(ctx context.Context, db *gorm.DB, scopes []MarketIndexReadScope) (
+	map[string]MarketIndexObservations, map[string][]marketIndexReadAttempt, error) {
 	result := make(map[string]MarketIndexObservations, len(scopes))
 	if len(scopes) == 0 {
-		return result, nil
+		return result, nil, nil
 	}
 	db = db.WithContext(ctx)
 	datasetIDs, importIDs := map[string]bool{}, map[string]bool{}
@@ -48,7 +86,7 @@ func ObservePrebuiltMarketIndexes(ctx context.Context, db *gorm.DB, scopes []Mar
 	}
 	datasets, err := loadMarketIndexRows[orm.Dataset](db, "id IN ? AND deleted_at IS NULL", slices.Collect(maps.Keys(datasetIDs)))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	datasetByID := make(map[string]orm.Dataset, len(datasets))
 	for _, dataset := range datasets {
@@ -58,7 +96,7 @@ func ObservePrebuiltMarketIndexes(ctx context.Context, db *gorm.DB, scopes []Mar
 	}
 	imports, err := loadMarketIndexRows[orm.Task](db, "id IN ? AND deleted_at IS NULL", slices.Collect(maps.Keys(importIDs)))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	importByID := make(map[string]orm.Task, len(imports))
 	docIDs := make(map[string]bool, len(imports))
@@ -70,7 +108,7 @@ func ObservePrebuiltMarketIndexes(ctx context.Context, db *gorm.DB, scopes []Mar
 	ids := slices.Collect(maps.Keys(docIDs))
 	documents, err := loadMarketIndexRows[orm.Document](db, "id IN ? AND deleted_at IS NULL", ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	documentByKey := make(map[marketIndexDocumentKey]orm.Document, len(documents))
 	for _, document := range documents {
@@ -81,7 +119,7 @@ func ObservePrebuiltMarketIndexes(ctx context.Context, db *gorm.DB, scopes []Mar
 	}
 	states, err := loadMarketIndexRows[orm.DocumentProcessingState](db, "document_id IN ?", ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	stateByKey := make(map[marketIndexDocumentKey]orm.DocumentProcessingState, len(states))
 	for _, state := range states {
@@ -89,7 +127,7 @@ func ObservePrebuiltMarketIndexes(ctx context.Context, db *gorm.DB, scopes []Mar
 	}
 	tasks, err := loadMarketIndexRows[orm.Task](db.Unscoped().Order("created_at DESC, id DESC"), "doc_id IN ?", ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	latestByKey := make(map[marketIndexDocumentKey]orm.Task, len(ids))
 	reparseHistory := make(map[marketIndexDocumentKey]bool)
@@ -129,26 +167,19 @@ func ObservePrebuiltMarketIndexes(ctx context.Context, db *gorm.DB, scopes []Mar
 					continue
 				}
 				attempts[scope.InstallJobID] = append(attempts[scope.InstallJobID], marketIndexReadAttempt{
-					key: marketIndexReceiptKey{dataset.KbID, document.LazyllmDocID, latest.LazyllmTaskID}, batch: extension.MarketIndexBatch,
+					key:   marketIndexReceiptKey{dataset.KbID, document.LazyllmDocID, latest.LazyllmTaskID},
+					batch: extension.MarketIndexBatch, unbound: latest.LazyllmTaskID == "",
 				})
 			}
 		}
 		result[scope.InstallJobID] = observed
 	}
-	return result, observeMarketIndexReceipts(ctx, attempts, result)
+	return result, attempts, nil
 }
 
-func observeMarketIndexReceipts(ctx context.Context, attempts map[string][]marketIndexReadAttempt, result map[string]MarketIndexObservations) error {
-	if len(attempts) == 0 {
-		return nil
-	}
+func loadMarketIndexReceipts(ctx context.Context, attempts ...[]marketIndexReadAttempt) error {
 	lazyDB := store.LazyLLMDB()
-	if lazyDB == nil {
-		for id, rows := range attempts {
-			observed := result[id]
-			observed.Unknown += len(rows)
-			result[id] = observed
-		}
+	if len(attempts) == 0 || lazyDB == nil {
 		return nil
 	}
 	lazyDB = lazyDB.WithContext(ctx)
@@ -164,23 +195,35 @@ func observeMarketIndexReceipts(ctx context.Context, attempts map[string][]marke
 	if err != nil {
 		return err
 	}
-	observationKey := func(attempt marketIndexReadAttempt) marketIndexReceiptKey {
-		key, batch := attempt.key, attempt.batch
-		if key.task == "" && batch != nil && batch.Started && batch.Size > 0 && batch.Size <= 20 && batch.Position >= 0 && batch.Position < batch.Size {
-			if ids := acceptedBatches[batch.Key]; len(ids) == batch.Size {
-				key.task = strings.TrimSpace(ids[batch.Position])
+	for _, rows := range attempts {
+		for i := range rows {
+			attempt := &rows[i]
+			batch := attempt.batch
+			if attempt.unbound && batch != nil && batch.Started && batch.Size > 0 && batch.Size <= 20 && batch.Position >= 0 && batch.Position < batch.Size {
+				if ids := acceptedBatches[batch.Key]; len(ids) == batch.Size {
+					attempt.key.task = strings.TrimSpace(ids[batch.Position])
+				}
 			}
 		}
-		return key
 	}
+	return loadMarketIndexWorkerStatuses(ctx, attempts...)
+}
+
+func loadMarketIndexWorkerStatuses(ctx context.Context, attempts ...[]marketIndexReadAttempt) error {
 	receiptIDs := make(map[string]bool)
 	for _, rows := range attempts {
-		for _, attempt := range rows {
-			if key := observationKey(attempt); key.task != "" {
-				receiptIDs[key.task] = true
+		for i := range rows {
+			rows[i].status = ""
+			if id := rows[i].key.task; id != "" {
+				receiptIDs[id] = true
 			}
 		}
 	}
+	lazyDB := store.LazyLLMDB()
+	if len(receiptIDs) == 0 || lazyDB == nil {
+		return nil
+	}
+	lazyDB = lazyDB.WithContext(ctx)
 	receipts, err := loadMarketIndexRows[readonlyorm.LazyLLMDocServiceTaskRow](lazyDB.Order("updated_at DESC, id DESC"),
 		"task_id IN ? AND task_type = 'DOC_REPARSE'", slices.Collect(maps.Keys(receiptIDs)))
 	if err != nil {
@@ -193,27 +236,10 @@ func observeMarketIndexReceipts(ctx context.Context, attempts map[string][]marke
 			statuses[key] = strings.ToUpper(strings.TrimSpace(receipt.Status))
 		}
 	}
-	for id, rows := range attempts {
-		observed := result[id]
-		for _, attempt := range rows {
-			status := statuses[observationKey(attempt)]
-			switch {
-			case status == "WAITING" || status == "WORKING":
-				observed.Pending++
-			case attempt.key.task == "":
-				observed.Unknown++
-				observed.Recoverable = observed.Recoverable || status == "SUCCESS" || status == "FAILED"
-			case status == "SUCCESS":
-				observed.Done++
-			case status == "FAILED":
-				observed.Failed++
-			case status == "CANCELLED" || status == "CANCELED":
-				observed.Canceled++
-			default:
-				observed.Unknown++
-			}
+	for _, rows := range attempts {
+		for i := range rows {
+			rows[i].status = statuses[rows[i].key]
 		}
-		result[id] = observed
 	}
 	return nil
 }

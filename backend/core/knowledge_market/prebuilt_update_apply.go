@@ -24,7 +24,7 @@ import (
 )
 
 func pinPrebuiltUpdate(w http.ResponseWriter, r *http.Request, db *gorm.DB, item *orm.KnowledgeMarketItem,
-	install *orm.KnowledgeMarketInstall, installed *prebuiltRelease, payload *updateJobPayload) bool {
+	install *orm.KnowledgeMarketInstall, installed *prebuiltRelease, previewDigest string, payload *updateJobPayload) bool {
 	if install.DatasetID == "" || install.InstallState != string(orm.InstallStateDone) ||
 		install.InstalledVersion != installed.Version || !validPrebuiltRelease(installed, item.ID) {
 		common.ReplyErr(w, "prebuilt installation is not ready for update", http.StatusConflict)
@@ -34,7 +34,11 @@ func pinPrebuiltUpdate(w http.ResponseWriter, r *http.Request, db *gorm.DB, item
 		return false
 	}
 	if releaseURL := prebuiltReleaseURL(*item); releaseURL == "" || releaseURL != installed.URL {
-		replyServiceError(w, errMarketSourceChanged)
+		if previewDigest != "" {
+			replyStaleUpdatePreview(w)
+		} else {
+			replyServiceError(w, errMarketSourceChanged)
+		}
 		return false
 	}
 	if progress := parseProgress(r, db, install); progress.State != "done" || progress.Done != installed.DocumentCount {
@@ -44,6 +48,10 @@ func pinPrebuiltUpdate(w http.ResponseWriter, r *http.Request, db *gorm.DB, item
 	target, err := readPrebuiltUpdateTarget(r.Context(), installed)
 	if err != nil {
 		common.ReplyErr(w, "could not verify the prebuilt release for update", http.StatusBadGateway)
+		return false
+	}
+	if previewDigest != "" && (*installed == *target || previewDigest != updatePreviewDigest(install.DatasetID, installed, target)) {
+		replyStaleUpdatePreview(w)
 		return false
 	}
 	payload.PrebuiltFrom = installed

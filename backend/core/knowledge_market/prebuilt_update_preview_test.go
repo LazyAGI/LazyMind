@@ -173,6 +173,10 @@ func TestMarketPrebuiltUpdatePreviewDifferencesAreReadOnly(t *testing.T) {
 	newRelease, newManifest := previewRelease(t, "v2", newDocuments)
 	replacedDocuments := []prebuiltDocument{oldDocuments[0], oldDocuments[2], oldDocuments[3], previewDocument("e", "v3", 165)}
 	replacedRelease, replacedManifest := previewRelease(t, "v3", replacedDocuments)
+	rawSourceChanged := slices.Clone(oldDocuments)
+	rawSourceChanged[1].SourceSHA256 = previewHash("only a link URL changed before text normalization")
+	sameObjectsRelease, sameObjectsManifest := previewRelease(t, "v4", rawSourceChanged)
+	removedOnlyRelease, removedOnlyManifest := previewRelease(t, "v5", []prebuiltDocument{oldDocuments[0], oldDocuments[2], oldDocuments[3]})
 	for _, scenario := range []struct {
 		name    string
 		pointer prebuiltRelease
@@ -185,6 +189,8 @@ func TestMarketPrebuiltUpdatePreviewDifferencesAreReadOnly(t *testing.T) {
 		{"same pointer", oldRelease, oldManifest, []string{}, []string{}, []string{}, 0},
 		{"one changed document", newRelease, newManifest, []string{}, []string{"b"}, []string{}, 185},
 		{"replace one document", replacedRelease, replacedManifest, []string{"e"}, []string{}, []string{"b"}, 165},
+		{"new release with unchanged slice objects", sameObjectsRelease, sameObjectsManifest, []string{}, []string{}, []string{}, 0},
+		{"only remove a document upstream", removedOnlyRelease, removedOnlyManifest, []string{}, []string{}, []string{"b"}, 0},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			db, router := previewMarket(t, oldRelease)
@@ -216,8 +222,7 @@ func TestMarketPrebuiltUpdatePreviewDifferencesAreReadOnly(t *testing.T) {
 			before := state()
 			files := map[string]json.RawMessage{"/latest.json": previewJSON(t, scenario.pointer)}
 			wantGETs := []string{"/latest.json"}
-			hasUpdate := scenario.pointer.Version != oldRelease.Version
-			if hasUpdate {
+			if scenario.pointer.Version != oldRelease.Version {
 				files["/"+oldRelease.ManifestPath] = oldManifest
 				files["/"+scenario.pointer.ManifestPath] = scenario.body
 				wantGETs = append(wantGETs, "/"+oldRelease.ManifestPath, "/"+scenario.pointer.ManifestPath)
@@ -225,9 +230,13 @@ func TestMarketPrebuiltUpdatePreviewDifferencesAreReadOnly(t *testing.T) {
 			gotGETs := interceptPreviewRequests(t, files)
 			response := performGetWithUser(t, router, previewRoute, previewUserID)
 			var result struct {
-				Code int                 `json:"code"`
-				Data testPrebuiltPreview `json:"data"`
+				Code int `json:"code"`
+				Data struct {
+					testPrebuiltPreview
+					PreviewDigest string `json:"preview_digest"`
+				} `json:"data"`
 			}
+			hasUpdate := len(scenario.added)+len(scenario.changed)+len(scenario.removed) > 0
 			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != http.StatusOK || result.Code != 0 {
 				t.Fatalf("preview HTTP %d: %s, decode error %v", response.Code, response.Body.String(), err)
 			}
@@ -236,8 +245,11 @@ func TestMarketPrebuiltUpdatePreviewDifferencesAreReadOnly(t *testing.T) {
 				Added: scenario.added, Changed: scenario.changed, Removed: scenario.removed,
 				UnchangedCount: len(oldDocuments) - len(scenario.changed) - len(scenario.removed), DownloadBytes: scenario.bytes,
 			}
-			if !reflect.DeepEqual(result.Data, want) {
-				t.Errorf("preview = %+v, want %+v", result.Data, want)
+			if !reflect.DeepEqual(result.Data.testPrebuiltPreview, want) {
+				t.Errorf("preview = %+v, want %+v", result.Data.testPrebuiltPreview, want)
+			}
+			if (result.Data.PreviewDigest != "") != hasUpdate {
+				t.Errorf("preview returned confirmation digest %q, want actionable update = %t", result.Data.PreviewDigest, hasUpdate)
 			}
 			gotGETs(wantGETs...)
 			if after := state(); string(before) != string(after) {

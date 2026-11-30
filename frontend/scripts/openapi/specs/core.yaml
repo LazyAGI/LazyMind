@@ -11315,12 +11315,18 @@ components:
                     items:
                         type: string
                     type: array
+                document_titles:
+                    additionalProperties:
+                        type: string
+                    type: object
                 download_bytes:
                     format: int64
                     type: integer
                 has_update:
                     type: boolean
                 installed_version:
+                    type: string
+                preview_digest:
                     type: string
                 removed:
                     items:
@@ -11336,6 +11342,7 @@ components:
                 - download_bytes
                 - has_update
                 - installed_version
+                - preview_digest
                 - removed
                 - target_version
                 - unchanged_count
@@ -16397,6 +16404,8 @@ components:
                     type: string
                 name:
                     type: string
+                prebuilt_installed:
+                    type: boolean
                 updated_at:
                     type: string
             required:
@@ -16514,6 +16523,8 @@ components:
                 attempt_count:
                     type: integer
                 can_cancel:
+                    type: boolean
+                can_cancel_index:
                     type: boolean
                 can_delete:
                     type: boolean
@@ -16669,6 +16680,8 @@ components:
         knowledgeMarketTaskListItemOpenAPIResponse:
             properties:
                 can_cancel:
+                    type: boolean
+                can_cancel_index:
                     type: boolean
                 can_delete:
                     type: boolean
@@ -30511,11 +30524,17 @@ paths:
                 - knowledge-market
     /api/core/knowledge-market/items/{market_item_id}:update:
         post:
-            description: Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations support a release with one changed document and no additions or removals. The changed document is switched to the new text after successful import, and unchanged documents and their indexes are preserved. No-change updates finish with updated=false. An in-flight install or update of the same item returns 409. If the item is not installed, the request returns 404.
+            description: Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
             parameters:
                 - in: path
                   name: market_item_id
                   required: true
+                  schema:
+                    type: string
+                - description: Require the same installed and target releases returned by the read-only update preview.
+                  in: query
+                  name: preview_digest
+                  required: false
                   schema:
                     type: string
             responses:
@@ -30525,6 +30544,24 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/knowledgeMarketInstallOpenAPIResponse'
                     description: Update job enqueued
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid update preview digest
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Published or installed knowledge base not found
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: The update preview changed or the installation is busy
             summary: Update one installed official knowledge base
             tags:
                 - knowledge-market
@@ -30658,12 +30695,20 @@ paths:
                 - knowledge-market
     /api/core/knowledge-market/tasks/{job_id}:cancel:
         post:
-            description: Stops the current user's latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
+            description: Without a scope, stops the current user's latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
             parameters:
                 - in: path
                   name: job_id
                   required: true
                   schema:
+                    type: string
+                - description: Cancel only indexing started by this installation. Omit to stop file submission or cancel waiting files.
+                  in: query
+                  name: scope
+                  required: false
+                  schema:
+                    enum:
+                        - index
                     type: string
             responses:
                 "200":
@@ -30672,6 +30717,12 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/knowledgeMarketTaskCancelOpenAPIResponse'
                     description: Cancellation outcome
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/knowledgeMarketTaskErrorOpenAPIResponse'
+                    description: Invalid cancellation scope
                 "401":
                     content:
                         application/json:
@@ -30702,7 +30753,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/knowledgeMarketTaskErrorOpenAPIResponse'
                     description: Cancellation service unavailable
-            summary: Stop further submission and cancel waiting files
+            summary: Stop further submission and cancel waiting processing or indexing
             tags:
                 - knowledge-market
     /api/core/knowledge-market/tasks/{job_id}:retry:

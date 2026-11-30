@@ -2565,6 +2565,14 @@ type knowledgeMarketTaskFilesQueryParams struct {
 	Status   string `query:"status" enum:"success,failed,canceled,unfinished" desc:"Default failed."`
 }
 
+type knowledgeMarketTaskCancelQueryParams struct {
+	Scope string `query:"scope" enum:"index" desc:"Cancel only indexing started by this installation. Omit to stop file submission or cancel waiting files."`
+}
+
+type knowledgeMarketUpdateQueryParams struct {
+	PreviewDigest string `query:"preview_digest" desc:"Require the same installed and target releases returned by the read-only update preview."`
+}
+
 type knowledgeMarketTaskFileOpenAPIResponse struct {
 	FileID     string `json:"file_id"`
 	Name       string `json:"name"`
@@ -2599,6 +2607,7 @@ type knowledgeMarketTaskListItemOpenAPIResponse struct {
 	Parse          *knowledgeMarketTaskParseOpenAPIResponse `json:"parse,omitempty"`
 	DisplayState   string                                   `json:"display_state,omitempty"`
 	CanCancel      bool                                     `json:"can_cancel,omitempty"`
+	CanCancelIndex bool                                     `json:"can_cancel_index,omitempty"`
 	CanRetry       bool                                     `json:"can_retry,omitempty"`
 	CanDelete      bool                                     `json:"can_delete,omitempty"`
 
@@ -2668,11 +2677,12 @@ type knowledgeMarketFileFailureOpenAPIResponse struct {
 }
 
 type knowledgeMarketTaskDetailOpenAPIResponse struct {
-	IndexProgress *knowledge_market.InstallIndexProgress `json:"index_progress,omitempty"`
-	DisplayState  string                                 `json:"display_state,omitempty"`
-	CanCancel     bool                                   `json:"can_cancel,omitempty"`
-	CanRetry      bool                                   `json:"can_retry,omitempty"`
-	CanDelete     bool                                   `json:"can_delete,omitempty"`
+	IndexProgress  *knowledge_market.InstallIndexProgress `json:"index_progress,omitempty"`
+	DisplayState   string                                 `json:"display_state,omitempty"`
+	CanCancel      bool                                   `json:"can_cancel,omitempty"`
+	CanCancelIndex bool                                   `json:"can_cancel_index,omitempty"`
+	CanRetry       bool                                   `json:"can_retry,omitempty"`
+	CanDelete      bool                                   `json:"can_delete,omitempty"`
 
 	JobID          string                                     `json:"job_id"`
 	JobType        string                                     `json:"job_type"`
@@ -2698,16 +2708,17 @@ type knowledgeMarketTaskDetailOpenAPIResponse struct {
 }
 
 type knowledgeMarketInstallsOpenAPIResponseItem struct {
-	MarketItemID     string `json:"market_item_id"`
-	Name             string `json:"name"`
-	Icon             string `json:"icon"`
-	Domain           string `json:"domain"`
-	InstallState     string `json:"install_state"`
-	InstalledVersion string `json:"installed_version"`
-	DatasetID        string `json:"dataset_id"`
-	InstalledAt      string `json:"installed_at,omitempty"`
-	UpdatedAt        string `json:"updated_at"`
-	Active           bool   `json:"active"`
+	MarketItemID      string `json:"market_item_id"`
+	Name              string `json:"name"`
+	Icon              string `json:"icon"`
+	Domain            string `json:"domain"`
+	InstallState      string `json:"install_state"`
+	InstalledVersion  string `json:"installed_version"`
+	PrebuiltInstalled bool   `json:"prebuilt_installed,omitempty"`
+	DatasetID         string `json:"dataset_id"`
+	InstalledAt       string `json:"installed_at,omitempty"`
+	UpdatedAt         string `json:"updated_at"`
+	Active            bool   `json:"active"`
 }
 
 type knowledgeMarketInstallsOpenAPIResponse struct {
@@ -4450,10 +4461,16 @@ func registeredCoreOperations() []openAPIOperation {
 			Method:      "POST",
 			Path:        "/knowledge-market/items/{market_item_id}:update",
 			Summary:     "Update one installed official knowledge base",
-			Description: "Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations support a release with one changed document and no additions or removals. The changed document is switched to the new text after successful import, and unchanged documents and their indexes are preserved. No-change updates finish with updated=false. An in-flight install or update of the same item returns 409. If the item is not installed, the request returns 404.",
+			Description: "Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.",
 			Tags:        []string{"knowledge-market"},
 			PathParams:  knowledgeMarketItemPathParams{},
-			Responses:   map[int]openAPIResponse{200: resp("Update job enqueued", knowledgeMarketInstallOpenAPIResponse{})},
+			QueryParams: knowledgeMarketUpdateQueryParams{},
+			Responses: map[int]openAPIResponse{
+				200: resp("Update job enqueued", knowledgeMarketInstallOpenAPIResponse{}),
+				400: refResp("Invalid update preview digest", "ErrorResponse"),
+				404: refResp("Published or installed knowledge base not found", "ErrorResponse"),
+				409: refResp("The update preview changed or the installation is busy", "ErrorResponse"),
+			},
 		},
 		{
 			Method:      "POST",
@@ -4512,10 +4529,11 @@ func registeredCoreOperations() []openAPIOperation {
 
 		{
 			Method: "POST", Path: "/knowledge-market/tasks/{job_id}:cancel",
-			Summary:     "Stop further submission and cancel waiting files",
-			Description: "Stops the current user's latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.",
+			Summary:     "Stop further submission and cancel waiting processing or indexing",
+			Description: "Without a scope, stops the current user's latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.",
 			Tags:        []string{"knowledge-market"}, PathParams: knowledgeMarketTaskPathParams{},
-			Responses: map[int]openAPIResponse{200: resp("Cancellation outcome", knowledgeMarketTaskCancelOpenAPIResponse{}), 401: resp("Authentication required", knowledgeMarketTaskErrorOpenAPIResponse{}), 403: resp("Dataset access denied", knowledgeMarketTaskErrorOpenAPIResponse{}), 404: resp("Task not found", knowledgeMarketTaskErrorOpenAPIResponse{}), 409: resp("Task cannot be canceled", knowledgeMarketTaskErrorOpenAPIResponse{}), 503: resp("Cancellation service unavailable", knowledgeMarketTaskErrorOpenAPIResponse{})},
+			QueryParams: knowledgeMarketTaskCancelQueryParams{},
+			Responses:   map[int]openAPIResponse{200: resp("Cancellation outcome", knowledgeMarketTaskCancelOpenAPIResponse{}), 400: resp("Invalid cancellation scope", knowledgeMarketTaskErrorOpenAPIResponse{}), 401: resp("Authentication required", knowledgeMarketTaskErrorOpenAPIResponse{}), 403: resp("Dataset access denied", knowledgeMarketTaskErrorOpenAPIResponse{}), 404: resp("Task not found", knowledgeMarketTaskErrorOpenAPIResponse{}), 409: resp("Task cannot be canceled", knowledgeMarketTaskErrorOpenAPIResponse{}), 503: resp("Cancellation service unavailable", knowledgeMarketTaskErrorOpenAPIResponse{})},
 		},
 
 		{

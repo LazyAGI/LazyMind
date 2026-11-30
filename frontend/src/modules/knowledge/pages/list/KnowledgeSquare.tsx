@@ -97,7 +97,7 @@ export default function KnowledgeSquare({
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState(false);
   const detailRequestRef = useRef(0);
-  const detailInstall = useRef<OfficialKnowledgeBase>();
+  const detailAction = useRef<OfficialKnowledgeBase>();
   const detailActive = Boolean(
     detailItem && (detailItem.active || progressByItem[detailItem.id] !== undefined),
   );
@@ -362,9 +362,10 @@ export default function KnowledgeSquare({
         title={detailItem?.name}
         centered
         afterClose={() => {
-          const item = detailInstall.current;
-          detailInstall.current = undefined;
-          if (item) onInstall(item);
+          const item = detailAction.current;
+          detailAction.current = undefined;
+          if (item?.installed) onUpdate(item);
+          else if (item) onInstall(item);
         }}
         footer={
           detailItem ? (
@@ -385,8 +386,8 @@ export default function KnowledgeSquare({
                 disabled={detailActive || actionDisabled}
                 title={actionDisabled ? String(actionDisabledReason || "") : undefined}
                 onClick={() => {
-                  if (detailItem.installed) onUpdate(detailItem);
-                  else detailInstall.current = detailItem;
+                  if (!detailItem.installed || detailItem.prebuiltInstalled) detailAction.current = detailItem;
+                  else onUpdate(detailItem);
                   closeDetail();
                 }}
               >

@@ -15,6 +15,7 @@ import {
   type KnowledgeMarketTaskListOpenAPIResponse,
   type KnowledgeMarketTaskFilesOpenAPIResponse,
   type KnowledgeMarketTaskFileOpenAPIResponse,
+  type PrebuiltUpdatePreview,
 } from "@/api/generated/core-client";
 import { axiosInstance, BASE_URL } from "@/components/request";
 
@@ -147,12 +148,26 @@ export async function getKnowledgeMarketInstallPreview(
 
 export async function updateKnowledgeMarketItem(
   marketItemId: string,
+  previewDigest?: string,
+  options?: KnowledgeMarketRequestOptions,
 ): Promise<KnowledgeMarketInstallOpenAPIResponse> {
   const response =
     await knowledgeMarketClient.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(
-      { marketItemId },
+      { marketItemId, previewDigest },
+      options,
     );
   return unwrap(response.data);
+}
+
+export async function getKnowledgeMarketUpdatePreview(
+  marketItemId: string,
+  options?: KnowledgeMarketRequestOptions,
+): Promise<PrebuiltUpdatePreview> {
+  const response = await knowledgeMarketClient.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet(
+    { marketItemId },
+    options,
+  );
+  return response.data.data;
 }
 
 export async function updateAllKnowledgeMarketItems(): Promise<KnowledgeMarketInstallOpenAPIResponse> {
@@ -204,8 +219,8 @@ export async function retryKnowledgeMarketTask(jobId: string): Promise<Knowledge
   return unwrap(response.data);
 }
 
-export async function cancelKnowledgeMarketTask(jobId: string) {
-  const response = await knowledgeMarketClient.apiCoreKnowledgeMarketTasksJobIdCancelPost({ jobId });
+export async function cancelKnowledgeMarketTask(jobId: string, scope?: "index") {
+  const response = await knowledgeMarketClient.apiCoreKnowledgeMarketTasksJobIdCancelPost({ jobId, scope });
   return unwrap(response.data);
 }
 

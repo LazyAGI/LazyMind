@@ -162,17 +162,24 @@ func loadPrebuiltIndexRetrySource(db *gorm.DB, parent orm.AsyncJob, installed *o
 		}
 		return source, payload, err
 	}
-	if (source.Status != string(asyncjob.StatusSucceeded) && source.Status != string(asyncjob.StatusFailed)) ||
-		source.LockedBy != "" || source.LockUntil != nil ||
+	if !marketIndexChildRetryable(source) ||
 		json.Unmarshal(source.PayloadJSON, &payload) != nil || payload.InstallJobID != parent.ID ||
 		!matchesPrebuiltIndexInstall(installed, cfg, payload.DatasetID, payload.Release, payload.TaskIDs) {
 		return source, payload, errPrebuiltIndexNotRetryable
 	}
-	confirmed, err := decodeInstallPayload(parent.PayloadJSON)
-	if err != nil || confirmed.UserID != parent.CreateUserID || confirmed.MarketItemID != parent.ResourceID ||
-		confirmed.ProcessingLevel != doc.ProcessingLevelIndexed || confirmed.Prebuilt == nil || *confirmed.Prebuilt != payload.Release ||
-		confirmed.IndexConfirmation == nil || *confirmed.IndexConfirmation != payload.Confirmation {
+	confirmed, ok := confirmedMarketIndexInstall(parent)
+	if !ok || *confirmed.Prebuilt != payload.Release || *confirmed.IndexConfirmation != payload.Confirmation {
 		return source, payload, errPrebuiltIndexNotRetryable
 	}
 	return source, payload, nil
+}
+
+func marketIndexChildRetryable(child orm.AsyncJob) bool {
+	if child.Status == string(asyncjob.StatusCanceled) {
+		// A stopped runner may crash before clearing its lease. It cannot send
+		// more work, and the receipt checks still fence any already-sent tasks.
+		return !marketDraining(child)
+	}
+	return child.LockedBy == "" && child.LockUntil == nil &&
+		(child.Status == string(asyncjob.StatusSucceeded) || child.Status == string(asyncjob.StatusFailed))
 }
