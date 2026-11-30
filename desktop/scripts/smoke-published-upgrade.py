@@ -192,6 +192,8 @@ def run(args):
         require(cfg['policyURL'] == args.policy_url and cfg['signingIdentity'] == args.signer and cfg['platform'] == expected_platform,
                 'Published identity differs from the expected channel, signer or native runner')
         require(cfg['updaterProtocol'] == 2, 'Durable installation confirmation requires v2')
+        if expected_platform == 'windows':
+            require(cfg['mode'] == 'windows-policy', 'Windows upgrade smoke requires windows-policy')
     require(ca['releaseId'] != cb['releaseId'] and ca['version'] != cb['version'], 'A and B must be distinct')
     require(ca['mode'] == cb['mode'] and ca['trustDomain'] == cb['trustDomain'], 'A/B channel mismatch')
     require(urlsplit(args.policy_url).scheme == 'https' and urlsplit(args.policy_url).hostname == 'modelscope.cn', 'Expected the public ModelScope policy')
@@ -216,8 +218,6 @@ def run(args):
                         package, a['release'], Path(temp) / 'source', ca['mode'] == 'unsigned-test') as resources:
                     subprocess.run(['/usr/bin/ditto', str(resources.parent.parent), str(app)], check=True, timeout=900)
             else:
-                if ca['mode'] != 'windows-policy':
-                    probe['verify_windows_signature'](package, args.signer)
                 probe['install_windows_default'](package)
         return
     require(app.exists(), 'Provision A before starting the upgrade smoke')

@@ -71,6 +71,8 @@ function assertProtectedSigner(job, step, runnerOS) {
   for (const [label, context] of [
     ["unprotected tag", { ...positive, github: { ...positive.github, ref_protected: false } }],
     ["dispatch from the protected tag", { ...positive, github: { ...positive.github, event_name: "workflow_dispatch" } }],
+    ["legacy Windows configuration", { ...positive,
+      vars: { ...positive.vars, LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON: JSON.stringify({ mode: "official" }) } }],
     ["macOS", { ...positive, inputs: { ...positive.inputs, platform: "macos" }, runner: { ...positive.runner, os: "macOS" }, matrix: { platform: "macos" } }],
   ]) {
     assert.equal(receivesKey(context), false, label);
@@ -120,6 +122,7 @@ test("the protected Windows tag still requests the configured Windows policy and
   assert.equal(publish.uses, releasePublisher);
   assert.deepEqual([publish.needs].flat(), ["windows"]);
   assert.equal(publish.with.platform, "windows");
+  assert.equal(publish.with.source_build_run_id, undefined, "Windows upgrade verification uses signed public history");
   assert.equal(releaseWorkflow.jobs.publish_macos_update.with.platform, "macos");
 });
 
@@ -170,6 +173,9 @@ test("formal Windows policy signing uses its own key and precedes policy publica
   assert.equal(signers[0].job, "publish");
   const signing = signers[0].step;
   assertProtectedSigner(publication.jobs[signers[0].job], signing, "Linux");
+  const legacy = signerContext("Linux");
+  legacy.vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON = JSON.stringify({ mode: "official" });
+  assert.equal(envValue(signing.env.UPDATE_PRIVATE_KEY, legacy), "", "legacy Windows publication must never receive the shared macOS key");
   const steps = publication.jobs.publish.steps;
   assert.match(signing.run, /update-publisher["']?\s+sign/);
   const upload = steps.find(step => step.run?.includes("publish-desktop-update.py"));

@@ -61,7 +61,14 @@ class PerPlatformPublication(unittest.TestCase):
         release = record['release']
         folder = self.root / 'builds' / release['releaseId']
         folder.mkdir(parents=True)
-        for kind in ('package', 'components', 'feed'):
+        kinds = ['package', 'components', 'feed']
+        if platform == 'windows':
+            record['config']['mode'] = 'windows-policy'
+            release['installedManifest'] = {
+                'url': release['package']['url'].removesuffix('package.exe') + 'installed-manifest.json',
+            }
+            kinds.append('installedManifest')
+        for kind in kinds:
             artifact = release[kind]
             filename = artifact['url'].split('/')[-1]
             raw = (release['releaseId'] + '/' + kind).encode()
@@ -137,52 +144,44 @@ class PerPlatformPublication(unittest.TestCase):
                 self.publish(self.prepare(family + '-B', b, a))
                 self.client_check(a, b)
 
-    def test_shared_pointer_introduces_each_platform_independently_in_either_order(self):
-        base = self.root
-        for first, second in [('windows', 'darwin'), ('darwin', 'windows')]:
-            with self.subTest(first=first):
-                self.root = base / first
-                self.root.mkdir()
-                shutil.copyfile(base / 'fixture.pem', self.root / 'fixture.pem')
-                self.remote, self.events = {}, []
-                url = BASE + 'updates/shared/policy.json'
-                installed = {}
-                for platform in (first, second):
-                    installed[platform] = self.build('1.0.0', platform, url)
-                    self.publish(self.prepare(platform + '-A', installed[platform]))
-                for platform in (first, second):
-                    b = self.build('1.1.0', platform, url)
-                    self.publish(self.prepare(platform + '-B', b, installed[platform]))
-                    self.client_check(installed[platform], b)
+    def test_shared_pointer_rejects_a_new_legacy_windows_release(self):
+        url = BASE + 'updates/shared/policy.json'
+        mac = self.build('1.0.0', 'darwin', url)
+        self.publish(self.prepare('mac-first', mac))
+        legacy = self.build('1.0.0', 'windows', url)
+        legacy['config']['mode'] = 'official'
+        del legacy['release']['installedManifest']
+        rid = legacy['release']['releaseId']
+        WRITE(self.root / 'builds' / rid / 'release.json', legacy)
+        before = dict(self.remote)
+        with self.assertRaisesRegex(PLAN.PlanError, 'Windows publication requires windows-policy'):
+            self.prepare('legacy-windows', legacy)
+        self.assertEqual(self.remote, before)
 
-    def test_shared_pointer_preserves_foreign_history_and_rejects_a_stale_concurrent_plan(self):
+    def test_macos_publication_preserves_revocation_and_rejects_a_stale_concurrent_plan(self):
         url = BASE + 'updates/policy.json'
-        wa, wb, ma, mb, revoked = [self.build(ver, platform, url) for ver, platform in
-            [('1.0.0', 'windows'), ('1.1.0', 'windows'), ('1.0.0', 'darwin'), ('1.1.0', 'darwin'), ('0.9.0', 'windows')]]
+        a, b, c, revoked = [self.build(ver, 'darwin', url) for ver in ('1.0.0', '1.1.0', '1.2.0', '0.9.0')]
         seed = self.root / 'seed'
-        for row in (wa, revoked):
+        for row in (a, revoked):
             WRITE(seed / 'records' / row['release']['releaseId'] / 'release.json', row)
         revoked_id = revoked['release']['releaseId']
-        WRITE(seed / 'plan.json', {**CONTRACT['validity'](1), 'releaseIds': [r['release']['releaseId'] for r in (wa, revoked)],
+        WRITE(seed / 'plan.json', {**CONTRACT['validity'](1), 'releaseIds': [r['release']['releaseId'] for r in (a, revoked)],
                                    'edges': [], 'revoked': [revoked_id]})
         self.sign(seed, seed)
         PLAN.publisher.publish(self.root / 'builds', seed / 'policy.json', seed / 'config.json', 'fixture/updates',
                                validator=self.validator, api=self, fetch=self.fetch, expected_policy_sha256='absent')
-        self.publish(self.prepare('mac-first', ma))
-        w = self.prepare('windows-plan', wb, wa)
-        m = self.prepare('mac-stale', mb, ma)
-        self.publish(w)
+        first = self.prepare('mac-next', b, a)
+        stale = self.prepare('mac-stale', c, a)
+        self.publish(first)
         before = dict(self.remote)
         with self.assertRaises(ValueError):
-            self.publish(m)
+            self.publish(stale)
         self.assertEqual(self.remote, before)
-        self.publish(self.prepare('mac-retry', mb, ma))
-        self.client_check(wa, wb)
-        self.client_check(ma, mb)
-        verified = PLAN.verified_policy(self.validator, self.root / 'mac-retry/policy.json', self.root / 'mac-retry/config.json')
+        self.client_check(a, b)
+        verified = PLAN.verified_policy(self.validator, first / 'policy.json', first / 'config.json')
         self.assertIn(revoked_id, verified['revoked'])
         self.assertEqual({(e['sourceReleaseId'], e['targetReleaseId']) for e in verified['edges']},
-                         {(wa['release']['releaseId'], wb['release']['releaseId']), (ma['release']['releaseId'], mb['release']['releaseId'])})
+                         {(a['release']['releaseId'], b['release']['releaseId'])})
 
 
 if __name__ == '__main__':

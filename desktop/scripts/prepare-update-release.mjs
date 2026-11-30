@@ -27,6 +27,7 @@ export async function prepareRelease({ resources, packagePath, baseURL, minimumS
   const modes = unsigned ? ["unsigned-test"] : ["official", "windows-policy"];
   if (status.status !== "enabled" || !modes.includes(status.config?.mode)) throw new Error("Update configuration must be enabled in the built helper");
   const config = status.config;
+  if (config.platform === "windows" && config.mode !== "windows-policy") throw new Error("Windows update artifacts require windows-policy mode");
   if (unsigned) {
     testBuild.validateUnsignedTestConfig(config);
     testBuild.inPlaceArtifactBase(baseURL, config);

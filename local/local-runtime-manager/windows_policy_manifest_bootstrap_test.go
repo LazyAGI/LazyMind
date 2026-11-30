@@ -189,3 +189,55 @@ func TestWindowsPolicyManifestBootstrapCLI(t *testing.T) {
 		}
 	})
 }
+
+func TestWindowsBootstrapActivationAndUpKeepOneOwner(t *testing.T) {
+	f := newWindowsManifestBootstrapFixture(t, "windows-policy")
+	replacementFile(t, f.path, f.manifest)
+	if result := f.prepare(t, "--installed-manifest", f.path); result["status"] != "prepared" {
+		t.Fatalf("fixture preparation failed: %v", result)
+	}
+	record, err := desktopupdate.ReadNativeRecord(f.root)
+	if err != nil || record == nil {
+		t.Fatalf("read prepared fixture: %+v, %v", record, err)
+	}
+	actor, err := desktopupdate.CurrentProcessIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, paths := f.state.cfg, f.state.paths
+	record.Phase, record.Owner, record.TargetActor, record.WindowsInstallVerified = "activated", cfg.OwnerToken, &actor, true
+	replacementFile(t, desktopupdate.NativeRecordPath(f.root), replacementJSON(t, record))
+	cfg.UpdateBootstrap = &RuntimeUpdateBootstrap{TransactionID: record.TransactionID, Owner: record.Owner,
+		ReleaseID: record.TargetReleaseID, Actor: &actor, Storage: nativeStorageSnapshot(record)}
+	release, err := acquireUpLock(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	if err := recheckWindowsBootstrapOwner(t.Context(), cfg, paths); err != nil {
+		t.Fatalf("current owner could not pass the locked startup check: %v", err)
+	}
+	manager := NewRuntimeManager(&fakeRunner{t: t}, "fixture-manager")
+	if err := activateVerifiedTarget(t.Context(), manager, cfg, paths, f.root, record); desktopupdate.ErrorCode(err) != "update_startup_timeout" {
+		t.Fatalf("Windows activation crossed a held startup lock: %v", err)
+	}
+	release()
+	replacement := *record
+	replacement.Owner = "another-verified-owner"
+	replacementRaw := replacementJSON(t, &replacement)
+	replacementFile(t, desktopupdate.NativeRecordPath(f.root), replacementRaw)
+	if err := activateVerifiedTarget(t.Context(), manager, cfg, paths, f.root, record); desktopupdate.ErrorCode(err) != "update_transaction_conflict" {
+		t.Fatalf("delayed Windows activation replaced a more recent owner: %v", err)
+	}
+	release, err = acquireUpLock(paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if err := recheckWindowsBootstrapOwner(t.Context(), cfg, paths); desktopupdate.ErrorCode(err) != "update_transaction_conflict" {
+		t.Fatalf("delayed Up retained a prior owner's permission: %v", err)
+	}
+	if saved, err := os.ReadFile(desktopupdate.NativeRecordPath(f.root)); err != nil || !bytes.Equal(saved, replacementRaw) {
+		t.Fatalf("a rejected operation changed the winning owner: %q %v", saved, err)
+	}
+}

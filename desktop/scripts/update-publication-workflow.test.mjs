@@ -57,7 +57,9 @@ test("update build inputs are opt-in, public and injected only into packaging", 
       assert.doesNotMatch(source, /LAZYMIND_UPDATE_POLICY_PRIVATE_KEY|WINDOWS_TEST_|sunjh2222/);
     }
   }
-  assert.match(read("windows-installer"), /signature.Status -ne 'Valid'/);
+  const windows = read("windows-installer");
+  assert.match(windows, /if \(\$configuration\.mode -cne 'windows-policy'\) \{\s+throw /);
+  assert.match(windows, /name: Build Windows installer\s*\n\s*if: '!inputs\.enable_updates'\s*\n\s*env:\s*\n\s*WIN_CSC_LINK:/);
 });
 
 test("manual publication remains serialized and scoped to the release environment", () => {
@@ -67,6 +69,10 @@ test("manual publication remains serialized and scoped to the release environmen
   assert.match(source, /group: desktop-update-publication\s*\n\s*cancel-in-progress: false/);
   assert.match(source, /environment:[^\n]*\bdesktop_updates\b/);
   assert.match(source, /--json conclusion --jq .conclusion\)" = success/);
+  const manual = source.slice(source.indexOf('name: Download successful build artifacts'), source.indexOf('name: Build the offline update publisher'));
+  assert.match(manual, /desktop-update-macos-\$\{run_id\}/);
+  assert.match(manual, /desktop-format-evidence-macos-\$\{run_id\}/);
+  assert.doesNotMatch(manual, /desktop-(?:update|format-evidence)-windows-/);
   assert.ok(source.indexOf('update-publisher" sign') < source.indexOf('python desktop/scripts/publish-desktop-update.py'));
   assert.match(source, /trap 'rm -f "\$\{key_path\}"' EXIT/);
   assert.match(source, /name: Remove signing material\s*\n\s*if: always\(\)/);

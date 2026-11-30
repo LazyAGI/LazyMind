@@ -111,9 +111,13 @@ test("malformed startup state cannot fall back to ordinary startup", async () =>
 
 test("another installed release cannot consume the original target intent", async () => {
   const f = fixture();
+  f.parameters.platform = "win32";
+  let progressSteps = 0;
+  f.parameters.onBootstrapStep = () => { progressSteps++; };
   f.record.targetReleaseId = "another-target";
   await assert.rejects(prepare(f));
   assert.deepEqual(f.calls.map(call => call.action), ["inspect"]);
+  assert.equal(progressSteps, 0);
 });
 
 for (const scenario of ["scan-not-ready", "scan-wrong-owner", "core-wrong-transaction", "wrong-rag", "dirty"]) {
@@ -169,6 +173,8 @@ test("macOS cold target import can exceed fifteen seconds without starting busin
     }
   } });
   f.parameters.platform = "darwin";
+  let progressSteps = 0;
+  f.parameters.onBootstrapStep = () => { progressSteps++; };
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let settled = false;
   const attempt = prepare(f).finally(() => { settled = true; });
@@ -181,21 +187,58 @@ test("macOS cold target import can exceed fifteen seconds without starting busin
   assert.equal(f.calls.find(call => call.action === "activate").limits.timeout, 360_000);
   release();
   assert.equal((await attempt).allowed, true);
+  assert.deepEqual(f.calls.find(call => call.action === "up").limits, { timeout: 180_000 });
+  assert.equal(progressSteps, 0);
 });
 
-test("Windows simple installation allows target Python preparation before services start", async () => {
+test("Windows update progress precedes each verified startup step and allows slow Python preparation", async () => {
+  const steps = [];
   const f = fixture();
+  f.record.runtimeRoot = path.resolve("fixture-runtime");
   f.parameters.platform = "win32";
-  await prepare(f);
-  assert.deepEqual(f.calls.map(call => call.action), ["inspect", "activate", "up", "verify", "complete"]);
-  assert.equal(f.calls[1].limits.timeout, 30 * 60_000);
+  f.parameters.onBootstrapStep = (action, record) => steps.push({ action, record, invocations: f.calls.length });
+  assert.equal((await prepare(f)).allowed, true);
+  assert.deepEqual(f.calls.map(({ action, limits }) => [action, limits]), [
+    ["inspect", { timeout: 180_000 }], ["activate", { timeout: 30 * 60_000 }],
+    ["up", { timeout: 30 * 60_000, timeoutCode: "update_startup_timeout" }],
+    ["verify", { timeout: 180_000 }], ["complete", { timeout: 180_000 }],
+  ]);
+  assert.deepEqual(steps, ["activate", "up", "verify", "complete"].map((action, index) => ({ action, record: f.record, invocations: index + 1 })));
+});
+
+test("a Windows startup timeout reports an activated retry without completing or stopping the transaction", async () => {
+  const events = [];
+  const f = fixture({ intercept(action) {
+    if (action === "up") throw Object.assign(new Error("fixture process timeout"), { code: "ETIMEDOUT" });
+  } });
+  f.parameters.platform = "win32";
+  f.parameters.onRecovery = event => events.push(event);
+  await assert.rejects(prepare(f), { code: "update_startup_timeout" });
+  assert.deepEqual(f.calls.map(call => call.action), ["inspect", "activate", "up"]);
+  assert.deepEqual(events, [{ action: "up", reason: "update_startup_timeout", phase: "activated", targetVersion: "1.1.0", installedVersion: "1.1.0" }]);
+});
+
+test("a blocked or unauthenticated Windows startup is not a timeout retry", async () => {
+  for (const [up, code] of [
+    [{ status: "blocked", reason: "update_bootstrap_invalid" }, "update_bootstrap_invalid"],
+    [{ status: "ready", transactionId: tx, owner: "foreign-owner", bootstrap: true }, "update_startup_failed"],
+  ]) {
+    const f = fixture({ intercept: action => action === "up" ? up : undefined });
+    f.parameters.platform = "win32";
+    await assert.rejects(prepare(f), { code });
+    assert.deepEqual(f.calls.map(call => call.action), ["inspect", "activate", "up"]);
+  }
 });
 
 test("ordinary allowed startup does not invoke activation or service startup", async () => {
   const f = fixture({ intercept: action => action === "inspect" ? { status: "allowed" } : undefined });
+  f.parameters.platform = "win32";
+  let progressSteps = 0;
+  f.parameters.onBootstrapStep = () => { progressSteps++; };
   const result = await prepare(f);
   assert.equal(result.allowed, true);
   assert.equal(result.runtimeStarted, false);
+  assert.equal(progressSteps, 0);
   assert.deepEqual(f.calls.map(call => call.action), ["inspect"]);
 });
 

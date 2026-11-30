@@ -130,6 +130,7 @@ test("Windows policy starts only the bound helper and quits A after the matching
   assert.equal(result.value.handoff, true);
   assert.deepEqual(f.quitting, [true]);
   assert.deepEqual(f.quits, ["quit"]);
+  assert.deepEqual(await stage.install(), { handoff: true });
   assert.equal(f.spawns.length, 1);
 });
 
@@ -176,18 +177,27 @@ test("Windows policy timeout cannot quit A on a late matching acknowledgment", a
   await settle();
   assert.equal(handoff.settled(), false);
   t.mock.timers.tick(1);
-  assert.ok((await handoff.outcome).error instanceof Error);
+  const { error } = await handoff.outcome;
+  assert.equal(error.code, "native_handoff_unknown");
+  assert.equal(error.handoffStarted, true);
   acknowledge(f.child);
   await settle();
   assert.ok(!f.quitting.includes(true));
   assert.deepEqual(f.quits, []);
+  await assert.rejects(stage.install(), rejected => rejected === error);
+  await assert.rejects(f.installer.prepare(f.input), { code: "native_update_busy" });
+  assert.equal(f.spawns.length, 1);
 });
 
-test("legacy signed Windows still requires matching publisher metadata", t => {
-  const f = nativeFixture(t, { config: { mode: "official", updaterProtocol: 1 } });
-  assert.equal(f.installer.capability(f.input.configuration).supported, false);
-  writeFileSync(f.metadataPath, JSON.stringify({ ...f.metadata, publisherName: [f.input.configuration.signingIdentity] }));
-  assert.equal(f.installer.capability(f.input.configuration).supported, true);
+test("retired Windows Authenticode updates reject otherwise matching metadata", async t => {
+  for (const updaterProtocol of [1, 2]) {
+    const f = nativeFixture(t, { config: { mode: "official", updaterProtocol } });
+    writeFileSync(f.metadataPath, JSON.stringify({ ...f.metadata, publisherName: [f.input.configuration.signingIdentity] }));
+    assert.deepEqual(f.installer.capability(f.input.configuration), { supported: false, reason: "native_install_unavailable" });
+    await assert.rejects(f.installer.prepare(f.input), { code: "native_install_unavailable" });
+    assert.deepEqual(f.spawns, []);
+    assert.deepEqual(f.quits, []);
+  }
 });
 
 test("installation flow forwards the prepared transaction and waits for actual runtime stop", async t => {

@@ -115,7 +115,8 @@ class InPlaceUpdatePackages(unittest.TestCase):
             stage = root / '.lazymind-unsigned-v2.fixture'
             scripts = stage / 'desktop/scripts'
             scripts.mkdir(parents=True)
-            for name in ['prepare-update-release.mjs', 'unsigned-update-build.cjs']:
+            for name in ['prepare-update-release.mjs', 'unsigned-update-build.cjs',
+                         'windows-policy-release.mjs', 'prepare-update-build-config.mjs']:
                 shutil.copyfile(HERE / name, scripts / name)
             write_json(scripts / '.unsigned-update-test.local.json', CONFIG)
             resources, archive, _ = signed_app(root, '0.5.301')

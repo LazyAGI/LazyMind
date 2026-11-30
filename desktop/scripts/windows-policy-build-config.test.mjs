@@ -64,17 +64,20 @@ test("the Windows policy build rejects inputs outside its platform, release, and
   assert.throws(() => prepareUpdateBuildConfig({ ...build, configuration: withoutMode }));
 });
 
-test("existing official and QA update builds still require their native signing modes", () => {
-  for (const [platform, arch, channel, signingMode] of [
-    ["windows", "amd64", "stable", "authenticode"],
-    ["windows", "amd64", "canary", "authenticode"],
-    ["darwin", "arm64", "stable", "developer-id"],
-  ]) {
-    const official = { ...configuration, mode: "official", channel };
-    const input = { ...build, configuration: official, platform, arch };
-    assert.throws(() => prepareUpdateBuildConfig(input));
-    assert.equal(decode(prepareUpdateBuildConfig({ ...input, signingMode })).mode, "official");
+test("Windows rejects legacy update configuration even when Authenticode is configured", () => {
+  const signingMode = "authenticode";
+  for (const channel of ["stable", "canary"]) {
+    const legacy = { ...configuration, mode: "official", channel };
+    assert.throws(() => prepareUpdateBuildConfig({ ...build, configuration: legacy, signingMode }), /windows-policy mode/);
   }
+  assert.equal(prepareUpdateBuildConfig({ ...build, configuration: undefined, signingMode }), "");
+});
+
+test("official macOS updates still require Developer ID signing", () => {
+  const official = { ...configuration, mode: "official" };
+  const input = { ...build, configuration: official, platform: "darwin", arch: "arm64" };
+  assert.throws(() => prepareUpdateBuildConfig(input), /developer-id signing/);
+  assert.equal(decode(prepareUpdateBuildConfig({ ...input, signingMode: "developer-id" })).mode, "official");
 });
 
 test("the packaged-build CLI emits the same explicit Windows policy configuration", t => {

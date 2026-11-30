@@ -785,20 +785,71 @@ function broadcastStartupDiagnostics(extra = {}) {
   });
 }
 
+function watchWindowsUpdatePythonProgress() {
+  const logPath = path.join(path.dirname(desktopLogsDir), "update-bootstrap.log");
+  const startedAt = Date.now();
+  let previousSize = 0;
+  let reading = false;
+  let stopped = false;
+  const timer = setInterval(async () => {
+    if (stopped || reading) return;
+    reading = true;
+    let file;
+    try {
+      // The detached runtime keeps writing its own log even if this waiter exits.
+      file = await fs.promises.open(logPath, "r");
+      const { size } = await file.stat();
+      if (!size || size === previousSize) return;
+      const buffer = Buffer.alloc(Math.min(size, 16 * 1024));
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, size - buffer.length);
+      previousSize = size;
+      const lines = buffer.toString("utf8", 0, bytesRead).split(/\r?\n/);
+      lines.pop(); // A write in progress will be visible on the next read.
+      const marker = "[startup-event] ";
+      for (const line of lines.reverse()) {
+        if (!line.startsWith(marker)) continue;
+        const event = JSON.parse(line.slice(marker.length));
+        if (event.phase !== "python-payload" || !(Date.parse(event.timestamp) >= startedAt)) continue;
+        if (!stopped) captureSidecarChunk("sidecar.stdout", `${line}\n`);
+        break;
+      }
+    } catch {
+      // Progress is optional while the runtime creates or rotates its log.
+    } finally {
+      if (file) await file.close().catch(() => {});
+      reading = false;
+    }
+  }, 1000);
+  timer.unref();
+  return () => { stopped = true; clearInterval(timer); };
+}
+
 function runSidecar(command, extra = [], options = {}) {
   return new Promise((resolve, reject) => {
+    let deadline;
+    let timedOut = false;
+    const stopProgress = isWindows && command === "update-bootstrap" && extra[0] === "--action"
+      && (extra[1] === "activate" || extra[1] === "up")
+      ? watchWindowsUpdatePythonProgress() : undefined;
     const child = execFile(sidecarPath, sidecarArgs(command, extra), {
       env: options.env || sidecarEnv(),
-      timeout: options.timeout,
+      timeout: options.timeoutCode ? undefined : options.timeout,
       windowsHide: isWindows,
     }, (error, stdout, stderr) => {
+      clearTimeout(deadline);
+      stopProgress?.();
       if (error) {
+        if (timedOut) error.code = options.timeoutCode;
         error.message = `${error.message}\n${stdout || ""}\n${stderr || ""}`;
         reject(error);
         return;
       }
       resolve(stdout);
     });
+    if (options.timeoutCode && options.timeout > 0) {
+      deadline = setTimeout(() => { timedOut = child.kill(); }, options.timeout);
+      deadline.unref();
+    }
     options.onSpawn?.(child);
     if (options.onStdout) child.stdout?.on("data", options.onStdout);
   });
@@ -1156,6 +1207,10 @@ async function createInstallationWarmupWindow() {
     error: null,
   });
   appendStartupLog("desktop", "showing first-launch preparation window");
+  return openStartupProgressWindow();
+}
+
+async function openStartupProgressWindow() {
   const window = new BrowserWindow(browserWindowOptions(true));
   startupWindow = window;
   window.once("closed", () => {
@@ -1164,7 +1219,12 @@ async function createInstallationWarmupWindow() {
     }
   });
   attachManagedClose(window);
-  await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(loadingHTML())}`);
+  try {
+    await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(loadingHTML())}`);
+  } catch (error) {
+    disposeInstallationWarmupWindow(window);
+    throw error;
+  }
   broadcastStartupDiagnostics();
   return window;
 }
@@ -2420,10 +2480,10 @@ function showActiveWindow() {
       void app.dock.show();
     }
   }
-  if (!frontendOpeningAllowed) {
+  const window = activeWindow();
+  if (!frontendOpeningAllowed && !(isWindows && window && window === startupWindow)) {
     return Promise.resolve();
   }
-  const window = activeWindow();
   if (window && !window.isDestroyed()) {
     if (window.isMinimized()) {
       window.restore();
@@ -3556,15 +3616,46 @@ if (!hasSingleInstanceLock) {
     if (window === mainWindow && !rendererReadyWait && !isQuitting) void desktopUpdater.checkOnFocus();
   });
   app.whenReady().then(async () => {
+    let updatePreparationWindow;
     const startupParameters = { isPackaged, currentVersion, currentReleaseId, ownerToken, invoke: runSidecar,
       onRecovery: event => recordUpdateStartup(() => app.getPath("logs"), event),
+      onBootstrapStep(action) {
+        if (isInstallerWarmup) return;
+        const zh = app.getLocale().toLowerCase().startsWith("zh");
+        const phase = action === "activate"
+          ? (zh ? "正在准备更新" : "Preparing the update")
+          : action === "up"
+            ? (zh ? "正在启动更新后的版本" : "Starting the updated version")
+            : (zh ? "正在确认更新" : "Verifying the update");
+        updateStartupState({ status: "starting", phase, progress: null, error: null,
+          message: zh ? "完成后将自动打开 LazyMind。" : "LazyMind will open when the update is ready." });
+        updatePreparationWindow ||= openStartupProgressWindow().catch(error => {
+          appendStartupLog("error", `failed to show update progress: ${serializeError(error)}`);
+        });
+      },
       onRuntimeStarted: (runtimeRoot) => {
         if (!runtimeRoot || !path.isAbsolute(runtimeRoot)) throw new Error("update_storage_mismatch");
         explicitRuntimeRoot = runtimeRoot;
         return startGuard();
       } };
     try {
-      let startup = await prepareDesktopStartup(startupParameters);
+      let startup;
+      for (;;) {
+        try {
+          startup = await prepareDesktopStartup(startupParameters);
+          break;
+        } catch (error) {
+          if (error?.code !== "update_startup_timeout" || !isWindows || isInstallerWarmup) throw error;
+          const zh = app.getLocale().toLowerCase().startsWith("zh");
+          const title = zh ? "后台启动超时" : "Updated services did not start in time";
+          const message = zh ? "本地服务在等待时限内未就绪。可以重试并继续当前更新。"
+            : "Local services did not become ready before the deadline. Retry to continue this update.";
+          updateStartupState({ status: "failed", phase: title, message, progress: null });
+          const choice = await dialog.showMessageBox({ type: "warning", title, message,
+            buttons: zh ? ["重试", "退出"] : ["Retry", "Exit"], defaultId: 0, cancelId: 1 });
+          if (choice.response !== 0) { app.exit(1); return; }
+        }
+      }
       if (!startup.allowed) {
         const choice = await dialog.showMessageBox({ type: "warning", title: "LazyMind update needs repair",
           message: "Update verification has not finished. Install a supported repair version, then verify this version.",
@@ -3587,6 +3678,8 @@ if (!hasSingleInstanceLock) {
       }
       dialog.showErrorBox("LazyMind update needs repair", message);
       app.exit(1); return;
+    } finally {
+      if (updatePreparationWindow) disposeInstallationWarmupWindow(await updatePreparationWindow);
     }
     installScreenCapture({ session: session.defaultSession, desktopCapturer, Menu, getWindow: () => mainWindow,
       log: (stage, details = {}) => appendStartupLog("screen-capture", `${stage} ${JSON.stringify(details)}`),

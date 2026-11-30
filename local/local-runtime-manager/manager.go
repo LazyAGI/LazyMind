@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -425,7 +426,8 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 			return err
 		}
 	}
-	if m.isExistingRuntimeRunning(ctx, state, stateCfg, paths) {
+	windowsBootstrap := runtime.GOOS == "windows" && cfg.UpdateBootstrap != nil
+	if !windowsBootstrap && m.isExistingRuntimeRunning(ctx, state, stateCfg, paths) {
 		return m.reportExistingRuntime(ctx, state, stateCfg, paths)
 	}
 	releaseLock, err := acquireUpLock(paths)
@@ -433,6 +435,11 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 		return err
 	}
 	defer releaseLock()
+	if windowsBootstrap {
+		if err := recheckWindowsBootstrapOwner(ctx, cfg, paths); err != nil {
+			return err
+		}
+	}
 
 	state, err = readOrNewState(paths, cfg)
 	if err != nil {
@@ -1791,11 +1798,27 @@ func selectLANIPv4(candidates []lanIPv4Candidate) string {
 }
 
 func acquireUpLock(paths RuntimePaths) (func(), error) {
+	if runtime.GOOS != "windows" {
+		return acquireUpLockFile(paths, upLockProcessAlive)
+	}
+	var release func()
+	err := withFileLock(paths.StateFile+".lock", func() error {
+		var err error
+		release, err = acquireUpLockFile(paths, startupUpLockProcessAlive)
+		return err
+	})
+	return release, err
+}
+
+func acquireUpLockFile(paths RuntimePaths, ownerAlive func(string) (bool, error)) (func(), error) {
 	for {
 		f, err := os.OpenFile(paths.UpLockFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			if os.IsExist(err) {
-				alive, readErr := upLockProcessAlive(paths.UpLockFile)
+				alive, readErr := ownerAlive(paths.UpLockFile)
+				if runtime.GOOS == "windows" && os.IsNotExist(readErr) {
+					continue
+				}
 				if readErr != nil {
 					return nil, fmt.Errorf("local runtime startup lock could not be read: %w", readErr)
 				}
@@ -1810,7 +1833,9 @@ func acquireUpLock(paths RuntimePaths) (func(), error) {
 						},
 					}
 				}
-				_ = os.Remove(paths.UpLockFile)
+				if err := os.Remove(paths.UpLockFile); runtime.GOOS == "windows" && err != nil && !os.IsNotExist(err) {
+					return nil, err
+				}
 				continue
 			}
 			return nil, err
@@ -1848,11 +1873,7 @@ func upLockProcessAlive(lockFile string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil || pid <= 0 {
-		return false, nil
-	}
-	return processAlive(pid), nil
+	return pidFileProcessAlive(raw), nil
 }
 
 func envDuration(name string, fallback time.Duration) time.Duration {

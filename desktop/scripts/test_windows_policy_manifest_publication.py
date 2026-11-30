@@ -158,12 +158,13 @@ class WindowsPolicyManifestPublicationTests(unittest.TestCase):
         self.assertIn(('fetch', self.manifest_url), self.events[:pointer])
         self.assertNotIn(('upload', self.manifest_destination), self.events)
 
-    def test_existing_official_windows_policy_can_publish_without_a_manifest(self):
+    def test_legacy_windows_policy_cannot_publish(self):
         self.config['mode'] = 'official'
         del self.release['installedManifest']
         self.manifest_file.unlink()
-        self.publish()
-        self.assertEqual(self.remote[self.config['policyURL']], self.envelope)
+        with self.assertRaisesRegex(ValueError, 'Windows publication requires windows-policy mode'):
+            self.publish()
+        self.assertFalse(any(action == 'upload' for action, _ in self.events))
 
 
 if __name__ == '__main__':

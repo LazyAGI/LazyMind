@@ -136,6 +136,33 @@ func bindNativeStartup(ctx context.Context, cfg *RuntimeConfig, paths *RuntimePa
 	return bindStartup(ctx, cfg, paths, tx, owner, false)
 }
 
+// Up already verified the installed identity. Recheck its transaction binding
+// with the same startup lock held by Windows activation and owner changes.
+func recheckWindowsBootstrapOwner(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) error {
+	bootstrap := cfg.UpdateBootstrap
+	if bootstrap == nil || bootstrap.Owner != cfg.OwnerToken || bootstrap.Actor == nil {
+		return updateStateFailure("update_transaction_conflict")
+	}
+	root, err := resolveRuntimeRecoveryRoot()
+	if err != nil {
+		return err
+	}
+	scope, err := runtimeUpdateScope(cfg, paths)
+	if err != nil {
+		return err
+	}
+	record, err := desktopupdate.NativeStartupPermission(ctx, root, scope, bootstrap.ReleaseID, bootstrap.TransactionID)
+	if err != nil {
+		return err
+	}
+	if record == nil || record.Mode != "windows-policy" || record.Owner != bootstrap.Owner || record.TargetActor == nil ||
+		*record.TargetActor != *bootstrap.Actor || !sameRuntimePath(record.InstallationRoot, paths.ResourcesRoot) ||
+		!sameRuntimePath(record.RuntimeRoot, paths.RuntimeRoot) || !reflect.DeepEqual(bootstrap.Storage, nativeStorageSnapshot(record)) {
+		return updateStateFailure("update_transaction_conflict")
+	}
+	return nil
+}
+
 func bindServiceStartup(ctx context.Context, cfg *RuntimeConfig, paths *RuntimePaths) error {
 	if err := inheritCommittedRuntimeStorage(cfg, paths); err != nil {
 		return err
@@ -482,6 +509,34 @@ func (w *boundedUpdateOutput) Bytes() []byte { return w.data }
 func activateVerifiedTarget(ctx context.Context, manager *RuntimeManager, cfg RuntimeConfig, paths RuntimePaths, root string, record *desktopupdate.NativeRecord) error {
 	effective, _, profile, _ := record.EffectiveTarget()
 	components := record.EffectiveComponents()
+	if record.Mode == "windows-policy" || len(record.WantedComponents) == 0 && len(components) != 0 {
+		release, err := acquireUpLock(paths)
+		if err != nil {
+			if record.Mode == "windows-policy" && runtimeFailureFact(err) == runtimeFailureFactInstanceConflict {
+				return updateStateFailure("update_startup_timeout")
+			}
+			return updateStateFailure("update_transaction_conflict")
+		}
+		defer release()
+	}
+	if record.Mode == "windows-policy" {
+		latest, err := desktopupdate.ReadNativeRecord(root)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(record, latest) {
+			return updateStateFailure("update_transaction_conflict")
+		}
+		if record.Phase == "activated" && record.Owner != cfg.OwnerToken {
+			if record.TargetActor == nil {
+				return updateStateFailure("runtime_owner_mismatch")
+			}
+			alive, err := desktopupdate.SameProcess(*record.TargetActor)
+			if err != nil || alive {
+				return updateStateFailure("runtime_owner_mismatch")
+			}
+		}
+	}
 	if len(record.WantedComponents) != 0 {
 		if _, err := invokeCoreMaintenance(ctx, paths, "defer", record.TransactionID); err != nil {
 			return err
@@ -499,12 +554,7 @@ func activateVerifiedTarget(ctx context.Context, manager *RuntimeManager, cfg Ru
 	if len(components) != 0 {
 		// A Windows simple install leaves Python archived. Activation runs
 		// before Up, so prepare the target interpreter before Core probes it.
-		release, err := acquireUpLock(paths)
-		if err != nil {
-			return updateStateFailure("update_transaction_conflict")
-		}
-		defer release()
-		err = prepareBundledPythonRuntime(ctx, paths, nil)
+		err := prepareBundledPythonRuntime(ctx, paths, nil)
 		if err == nil {
 			err = manager.relocatePythonVenvs(cfg, paths)
 		}
@@ -994,7 +1044,24 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		}
 		return emit(map[string]any{"status": map[bool]string{true: "installing", false: "compatible"}[*action == "installing"], "dataProfile": local.DataProfile})
 	case "activate":
-		if err := stopPreviousBootstrap(ctx, manager, cfg, paths, record.TransactionID); err != nil {
+		if runtime.GOOS == "windows" && record.Mode == "windows-policy" && record.Phase == "activated" {
+			if identity.ReleaseID != effective || identity.Version != version {
+				return blocked(updateStateFailure("update_incomplete"))
+			}
+			if record.Owner == cfg.OwnerToken {
+				actor, err := desktopupdate.IdentifyProcess(os.Getppid())
+				if err != nil || record.TargetActor == nil || *record.TargetActor != actor {
+					return blocked(updateStateFailure("runtime_owner_mismatch"))
+				}
+				return emit(map[string]any{"status": "activated", "transactionId": *tx, "owner": cfg.OwnerToken})
+			}
+			// The durable activation can exist before the old Up publishes its
+			// runtime state. Its target actor, not a lock PID, authorizes recovery.
+			previous := &RuntimeUpdateBootstrap{TransactionID: *tx, Owner: record.Owner, ReleaseID: effective, Actor: record.TargetActor}
+			if err := stopWindowsBootstrap(ctx, manager, cfg, paths, previous); err != nil {
+				return blocked(err)
+			}
+		} else if err := stopPreviousBootstrap(ctx, manager, cfg, paths, record.TransactionID); err != nil {
 			return blocked(err)
 		}
 		if identity.ReleaseID != effective || identity.Version != version || record.Phase == "pending" {
@@ -1044,8 +1111,10 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		if record.Phase != "activated" || identity.ReleaseID != effective {
 			return blocked(updateStateFailure("update_incomplete"))
 		}
-		if err := stopPreviousBootstrap(ctx, manager, cfg, paths, *tx); err != nil {
-			return blocked(err)
+		if runtime.GOOS != "windows" {
+			if err := stopPreviousBootstrap(ctx, manager, cfg, paths, *tx); err != nil {
+				return blocked(err)
+			}
 		}
 		if err := bindNativeStartup(ctx, &cfg, &paths, *tx, cfg.OwnerToken); err != nil {
 			return blocked(err)
@@ -1374,11 +1443,18 @@ func stopPreviousBootstrap(ctx context.Context, manager *RuntimeManager, cfg Run
 		return err
 	}
 	old := state.Config.UpdateBootstrap
-	if old == nil || old.TransactionID != tx || state.OwnerToken == cfg.OwnerToken || state.OverallStatus == "stopped" {
+	if old == nil || old.TransactionID != tx || state.OwnerToken == cfg.OwnerToken ||
+		(runtime.GOOS != "windows" && state.OverallStatus == "stopped") {
 		return nil
 	}
 	if !sameRuntimePath(state.ResourcesRoot, paths.ResourcesRoot) || !sameRuntimePath(state.RuntimeRoot, paths.RuntimeRoot) {
 		return updateStateFailure("runtime_owner_mismatch")
+	}
+	if runtime.GOOS == "windows" {
+		if old.Owner != state.OwnerToken {
+			return updateStateFailure("runtime_owner_mismatch")
+		}
+		return stopWindowsBootstrap(ctx, manager, cfg, paths, old)
 	}
 	if old.Actor == nil {
 		return updateStateFailure("runtime_owner_mismatch")
@@ -1392,8 +1468,123 @@ func stopPreviousBootstrap(ctx context.Context, manager *RuntimeManager, cfg Run
 	return manager.Down(ctx, owned, paths)
 }
 
+func stopWindowsBootstrap(ctx context.Context, manager *RuntimeManager, cfg RuntimeConfig, paths RuntimePaths, previous *RuntimeUpdateBootstrap) error {
+	if previous.Actor == nil || previous.Owner == "" {
+		return updateStateFailure("runtime_owner_mismatch")
+	}
+	alive, err := desktopupdate.SameProcess(*previous.Actor)
+	if err != nil || alive {
+		return updateStateFailure("runtime_owner_mismatch")
+	}
+	state, err := waitForBootstrapStartup(ctx, paths, previous, manager.out)
+	if err != nil || state == nil {
+		return err
+	}
+	if state.OverallStatus != "stopped" {
+		owned := applyStateConfig(cfg, *state)
+		owned.OwnerToken = state.OwnerToken
+		if err := manager.Down(ctx, owned, paths); err != nil {
+			return err
+		}
+	}
+	return waitForBootstrapUpLock(ctx, paths)
+}
+
+func runtimeMatchesBootstrap(state RuntimeState, paths RuntimePaths, expected *RuntimeUpdateBootstrap) bool {
+	actual := state.Config.UpdateBootstrap
+	return expected != nil && expected.Actor != nil && actual != nil && actual.Actor != nil && *actual.Actor == *expected.Actor &&
+		actual.TransactionID == expected.TransactionID && actual.Owner == expected.Owner && state.OwnerToken == expected.Owner &&
+		actual.ReleaseID == expected.ReleaseID && sameRuntimePath(state.ResourcesRoot, paths.ResourcesRoot) && sameRuntimePath(state.RuntimeRoot, paths.RuntimeRoot)
+}
+
+func waitForBootstrapStartup(ctx context.Context, paths RuntimePaths, expected *RuntimeUpdateBootstrap, diagnostics io.Writer) (*RuntimeState, error) {
+	if expected == nil || expected.Owner == "" || expected.Actor == nil {
+		return nil, updateStateFailure("runtime_owner_mismatch")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	reported := false
+	for {
+		state, err := readRuntimeState(paths.StateFile)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		actual := state.Config.UpdateBootstrap
+		matches := actual != nil && actual.TransactionID == expected.TransactionID && state.OwnerToken == expected.Owner
+		if matches {
+			if !runtimeMatchesBootstrap(state, paths, expected) {
+				return nil, updateStateFailure("runtime_owner_mismatch")
+			}
+			// Ready monitors retain the lock until stopped. A stopped or failed
+			// snapshot can still precede the next worker's starting write.
+			if state.OverallStatus == "ready" {
+				return &state, nil
+			}
+		}
+		live, err := bootstrapWorkerAlive(paths)
+		if err != nil {
+			return nil, err
+		}
+		if !live {
+			if matches {
+				return &state, nil
+			}
+			return nil, nil
+		}
+		if !reported {
+			_, _ = io.WriteString(diagnostics, "waiting for the existing bootstrap startup to finish\n")
+			reported = true
+		}
+		select {
+		case <-ctx.Done():
+			return nil, updateStateFailure("update_startup_timeout")
+		case <-ticker.C:
+		}
+	}
+}
+
+func bootstrapWorkerAlive(paths RuntimePaths) (bool, error) {
+	alive, err := startupUpLockProcessAlive(paths.UpLockFile)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return alive, err
+}
+
+func waitForBootstrapUpLock(ctx context.Context, paths RuntimePaths) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		live, err := bootstrapWorkerAlive(paths)
+		if err == nil && !live {
+			// The real Up still owns atomic lock acquisition and stale-lock cleanup.
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return updateStateFailure("update_startup_timeout")
+		case <-ticker.C:
+		}
+	}
+}
+
 func (c *CLI) startSealedRuntime(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths, tx string) error {
-	if state, err := readRuntimeState(paths.StateFile); err == nil && state.OwnerToken == cfg.OwnerToken && state.OverallStatus == "ready" && state.Config.UpdateBootstrap != nil && state.Config.UpdateBootstrap.TransactionID == tx {
+	if runtime.GOOS == "windows" {
+		state, err := waitForBootstrapStartup(ctx, paths, cfg.UpdateBootstrap, c.errOut)
+		if err != nil {
+			return err
+		}
+		if state != nil && state.OverallStatus == "ready" {
+			return nil
+		}
+	} else if state, err := readRuntimeState(paths.StateFile); err == nil && state.OwnerToken == cfg.OwnerToken && state.OverallStatus == "ready" && state.Config.UpdateBootstrap != nil && state.Config.UpdateBootstrap.TransactionID == tx {
 		return nil
 	}
 	if err := os.MkdirAll(paths.LogsDir, 0700); err != nil {
@@ -1419,6 +1610,9 @@ func (c *CLI) startSealedRuntime(ctx context.Context, cfg RuntimeConfig, paths R
 	defer ticker.Stop()
 	for {
 		if state, err := readRuntimeState(paths.StateFile); err == nil && state.OwnerToken == cfg.OwnerToken && state.OverallStatus == "ready" && state.Config.UpdateBootstrap != nil && state.Config.UpdateBootstrap.TransactionID == tx {
+			if runtime.GOOS == "windows" && !runtimeMatchesBootstrap(state, paths, cfg.UpdateBootstrap) {
+				return updateStateFailure("runtime_owner_mismatch")
+			}
 			return nil
 		}
 		select {
@@ -1499,8 +1693,14 @@ func recoverCommittedBootstrap(ctx context.Context, manager *RuntimeManager, cfg
 		if err != nil || alive {
 			return updateStateFailure("runtime_owner_mismatch")
 		}
-		if err := manager.Down(ctx, owned, *paths); err != nil {
-			return err
+		var stopErr error
+		if runtime.GOOS == "windows" {
+			stopErr = stopWindowsBootstrap(ctx, manager, *cfg, *paths, bootstrap)
+		} else {
+			stopErr = manager.Down(ctx, owned, *paths)
+		}
+		if stopErr != nil {
+			return stopErr
 		}
 	}
 	state, err = readRuntimeState(paths.StateFile)

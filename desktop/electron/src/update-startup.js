@@ -38,9 +38,18 @@ function matchesComponentProof(proof, revisions, unavailable = []) {
 async function runUpdateBootstrap(parameters, adopt, observe) {
   if (!parameters.isPackaged) return { allowed: true, runtimeStarted: false };
   const { invoke, ownerToken, platform = process.platform } = parameters;
+  const windows = platform === "win32";
   const call = async (action, tx, timeout = 180_000) => {
     observe(action);
-    const raw = await invoke("update-bootstrap", ["--action", action, ...(tx ? ["--transaction-id", tx] : [])], { timeout });
+    const timeoutCode = windows && action === "up" ? "update_startup_timeout" : undefined;
+    let raw;
+    try {
+      raw = await invoke("update-bootstrap", ["--action", action, ...(tx ? ["--transaction-id", tx] : [])],
+        timeoutCode ? { timeout, timeoutCode } : { timeout });
+    } catch (error) {
+      if (timeoutCode && error?.code === "ETIMEDOUT") throw startupFailure(timeoutCode);
+      throw error;
+    }
     if (typeof raw !== "string" || Buffer.byteLength(raw) > 1024 * 1024) throw startupFailure("update_record_read");
     let value;
     try { value = JSON.parse(raw); } catch { throw startupFailure("update_record_read"); }
@@ -72,15 +81,22 @@ async function runUpdateBootstrap(parameters, adopt, observe) {
   const expectedComponents = targetComponentRevisions(record);
   if (record.status !== "maintenance_required" || !expectedRelease || record.targetReleaseId !== expectedRelease
     || record.targetVersion !== parameters.currentVersion || !expectedComponents) throw startupFailure("update_incomplete");
+  const step = (action, timeout) => {
+    if (windows) {
+      try { parameters.onBootstrapStep?.(action, record); }
+      catch { /* A progress display must not change recovery behavior. */ }
+    }
+    return call(action, tx, timeout);
+  };
   // Windows simple installation also expands and relocates target Python here.
-  const activated = await call("activate", tx, platform === "win32" ? 30 * 60_000 : 360_000);
+  const activated = await step("activate", windows ? 30 * 60_000 : 360_000);
   if (activated.status !== "activated" || activated.transactionId !== tx || activated.owner !== ownerToken) throw startupFailure("update_incomplete");
   observe("activate", { phase: "activated", targetVersion: record.targetVersion });
-  const started = await call("up", tx, 180_000);
+  const started = await step("up", windows ? 30 * 60_000 : 180_000);
   if (started.status !== "ready" || started.transactionId !== tx || started.owner !== ownerToken || started.bootstrap !== true) throw startupFailure("update_startup_failed");
   try {
     await parameters.onRuntimeStarted?.(record.runtimeRoot);
-    const proof = await call("verify", tx, 180_000);
+    const proof = await step("verify");
     if (proof.status !== "ready" || proof.transactionId !== tx || proof.owner !== ownerToken
       || proof.releaseId !== expectedRelease || proof.version !== parameters.currentVersion
       || proof.dirty !== false || proof.dataProfile !== record.dataProfile
@@ -95,7 +111,7 @@ async function runUpdateBootstrap(parameters, adopt, observe) {
     await invoke("down", ["--update-bootstrap", tx, "--bootstrap-owner", ownerToken], { timeout: 90_000 }).catch(() => {});
     throw error;
   }
-  const complete = await call("complete", tx, 180_000);
+  const complete = await step("complete");
   if (complete.status !== "completed" || complete.transactionId !== tx || complete.owner !== ownerToken
     || (record.expectedPeers || ["core", "scan"]).some(name => complete.peersReleased?.[name] !== true)) throw startupFailure("update_release_failed");
   return { allowed: true, runtimeStarted: true, transactionId: tx, runtimeRoot: record.runtimeRoot };

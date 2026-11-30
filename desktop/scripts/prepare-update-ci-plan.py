@@ -147,6 +147,8 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
         build = record['config']
         validate_record(record, config)
         platform = (build['platform'], build['arch'])
+        if platform[0] == 'windows' and mode != 'windows-policy':
+            raise PlanError('Windows publication requires windows-policy release records')
         if platform in builds or build['version'] != config['version']:
             raise PlanError('Expected one artifact per platform/architecture for the new version')
         builds.add(platform)

@@ -107,6 +107,9 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer, 
 	if err := decodeInput(raw, &config); err != nil {
 		return &desktopupdate.Failure{Code: "configuration_invalid", Cause: err}
 	}
+	if config.Platform == "windows" && config.Mode != "windows-policy" {
+		return &desktopupdate.Failure{Code: "configuration_invalid"}
+	}
 	if err := desktopupdate.ValidateConfig(config); err != nil {
 		return err
 	}

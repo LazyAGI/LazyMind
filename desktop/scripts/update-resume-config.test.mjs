@@ -8,11 +8,11 @@ import { fileURLToPath } from "node:url";
 import * as build from "./prepare-update-build-config.mjs";
 
 function fixture() {
-  const configuration = { trustDomain: "fixture", audience: "official", channel: "stable", mode: "official",
-    releaseId: "fixture-1", signingIdentity: "FIXTURE_PUBLISHER", updaterProtocol: 1,
+  const configuration = { trustDomain: "fixture", audience: "official", channel: "stable", mode: "windows-policy",
+    releaseId: "fixture-1", signingIdentity: "FIXTURE_PUBLISHER", updaterProtocol: 2,
     policyURL: "https://updates.example.invalid/policy.json", allowedOrigins: ["https://updates.example.invalid"],
     publicKeys: { key: Buffer.alloc(32, 1).toString("base64") } };
-  const encoded = build.prepareUpdateBuildConfig({ configuration, packageVersion: "1.0.0", platform: "windows", arch: "amd64", signingMode: "authenticode" });
+  const encoded = build.prepareUpdateBuildConfig({ configuration, packageVersion: "1.0.0", platform: "windows", arch: "amd64", signingMode: "none" });
   return { configuration, encoded, config: JSON.parse(Buffer.from(encoded, "base64").toString()) };
 }
 
@@ -51,14 +51,14 @@ test("verification CLI re-evaluates signing/version and executes only helper con
     cwd: new URL("../../local/local-runtime-manager/", import.meta.url),
     env: { ...process.env, GOPROXY: "off", GOSUMDB: "off", GOCACHE: path.join(os.tmpdir(), "lazymind-update-gocache") }, timeout: 60000,
   });
-  const args = [fileURLToPath(new URL("./prepare-update-build-config.mjs", import.meta.url)), "--platform", "windows", "--arch", "amd64", "--signing-mode", "authenticode", "--package", packagePath, "--verify-helper", helper];
+  const args = [fileURLToPath(new URL("./prepare-update-build-config.mjs", import.meta.url)), "--platform", "windows", "--arch", "amd64", "--signing-mode", "none", "--package", packagePath, "--verify-helper", helper];
   const options = { encoding: "utf8", env: { ...process.env, LAZYMIND_DESKTOP_UPDATE_CONFIG: publicPath }, stdio: ["ignore", "pipe", "pipe"] };
   assert.equal(execFileSync(process.execPath, args, options).trim(), "");
   writeFileSync(packagePath, JSON.stringify({ version: "2.0.0" }));
   assert.throws(() => execFileSync(process.execPath, args, options), /staged.*mismatch/i);
   writeFileSync(packagePath, JSON.stringify({ version: "1.0.0" }));
-  const unsigned = [...args]; unsigned[unsigned.indexOf("authenticode")] = "none";
-  assert.throws(() => execFileSync(process.execPath, unsigned, options), /require authenticode/);
+  const authenticode = [...args]; authenticode[authenticode.indexOf("none")] = "authenticode";
+  assert.throws(() => execFileSync(process.execPath, authenticode, options), /require an unsigned Windows x64 stable release/);
   rmSync(helper);
   assert.throws(() => execFileSync(process.execPath, args, options), /staged.*helper/i);
 });

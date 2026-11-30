@@ -16,6 +16,10 @@ func unlockFile(f *os.File) error {
 	return syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 }
 
+func startupUpLockProcessAlive(lockFile string) (bool, error) {
+	return upLockProcessAlive(lockFile)
+}
+
 func replaceRuntimeState(from, to string) error {
 	if err := os.Rename(from, to); err != nil {
 		return err

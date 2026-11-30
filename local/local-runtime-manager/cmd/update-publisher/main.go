@@ -96,6 +96,9 @@ func assemble(p plan, records map[string]record) (update.Policy, update.Config, 
 		if _, exists := selected[id]; exists {
 			return policy, config, errors.New("duplicate release")
 		}
+		if r.Config.Platform == "windows" && r.Config.Mode != "windows-policy" {
+			return policy, config, errors.New("Windows publication requires windows-policy release records")
+		}
 		if err := update.ValidateConfig(r.Config); err != nil {
 			return policy, config, err
 		}

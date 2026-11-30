@@ -30,9 +30,9 @@ export function prepareUpdateBuildConfig({ configuration, packageVersion, platfo
     if (platform !== "darwin" || signingMode !== "adhoc") throw new Error("Invalid isolated update test signing mode");
     testBuild.validateUnsignedTestConfig(configuration);
   } else if (configuration.mode === "official") {
+    if (platform === "windows") throw new Error("Windows update signing requires windows-policy mode");
     if (configuration.audience !== "official") throw new Error("Official update audience must be official");
-    const required = platform === "darwin" ? "developer-id" : "authenticode";
-    if (signingMode !== required) throw new Error(`Official updates require ${required} signing`);
+    if (signingMode !== "developer-id") throw new Error("Official updates require developer-id signing");
     const prerelease = packageVersion.split("+")[0].split("-")[1];
     if (!["stable", "beta", "canary"].includes(configuration.channel)
       || (configuration.channel === "stable" && prerelease)

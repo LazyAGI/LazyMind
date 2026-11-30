@@ -17,11 +17,15 @@ const publisher = "./.github/workflows/desktop-update-publish.yml";
 const calls = spec => Object.entries(spec.jobs).filter(([, j]) => j.uses === publisher);
 const needs = job => [job.needs ?? []].flat();
 function context(platform, event, result = "success") {
-  return { inputs: { enable_updates: true, enable_unsigned_update_test: false, unsigned_update_test: false, use_current_run: true },
-    github: { event_name: event, ref: event === "push" ? "refs/tags/v1.2.0" : "refs/heads/test", run_id: "81" },
-    vars: { LAZYMIND_DESKTOP_UPDATES_ENABLED: "true", LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED: "true" },
+  const tag = event === "push";
+  return { inputs: { platform, enable_updates: true, enable_unsigned_update_test: false, unsigned_update_test: false, use_current_run: true },
+    github: { event_name: event, ref: tag ? "refs/tags/v1.2.0" : "refs/heads/test",
+      ref_name: tag ? "v1.2.0" : "test", ref_type: tag ? "tag" : "branch", ref_protected: tag, run_id: "81" },
+    vars: { LAZYMIND_DESKTOP_UPDATES_ENABLED: "true", LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED: "true",
+      LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON: JSON.stringify({ mode: "windows-policy" }) },
     matrix: { platform }, needs: { verify: { result } }, cancelled: () => false, failure: () => result === "failure",
     success: () => result === "success", always: () => true, fromJSON: JSON.parse, toJSON: JSON.stringify,
+    startsWith: (value, prefix) => value.startsWith(prefix),
     format: (template, ...args) => template.replace(/\{(\d+)\}/g, (_, i) => args[i]) };
 }
 function value(s, ctx) {
@@ -50,17 +54,21 @@ function admittedOfficialCalls(spec, ctx) {
 for (const platform of platforms) {
   const other = platforms.find(p => p !== platform);
   const installer = workflow(platform + "-installer");
-  test(`${platform} manual and tag updates publish once when ${other} was never built or failed`, () => {
+  test(`${platform} tag updates publish once when ${other} was never built or failed`, () => {
     const dispatch = context(platform, "workflow_dispatch");
     assert.deepEqual(Object.keys(installer.on.workflow_dispatch.inputs).sort(), (platform === "windows"
-      ? ["enable_updates","git_ref"] : ["enable_updates","git_ref","signing_mode","enable_unsigned_update_test","source_build_run_id","test_version","test_round"]).sort());
+      ? ["git_ref"] : ["enable_updates","git_ref","signing_mode","enable_unsigned_update_test","source_build_run_id","test_version","test_round"]).sort());
     const manual = admittedOfficialCalls(installer, dispatch);
-    assert.equal(manual.length, 1, "enabled installer dispatch must reach its own publisher");
-    const [, caller] = manual[0];
-    publisherScope(caller, dispatch);
-    assert.ok(needs(caller).length > 0 && needs(caller).every(n => n in installer.jobs && !n.includes(other)));
-    dispatch.inputs.enable_updates = false;
-    assert.equal(admittedOfficialCalls(installer, dispatch).length, 0);
+    if (platform === "windows") {
+      assert.equal(calls(installer).length, 0, "the Windows installer is a build entry, with publication owned by Desktop Release");
+    } else {
+      assert.equal(manual.length, 1, "enabled macOS installer dispatch must reach its own publisher");
+      const [, caller] = manual[0];
+      publisherScope(caller, dispatch);
+      assert.ok(needs(caller).length > 0 && needs(caller).every(n => n in installer.jobs && !n.includes(other)));
+      dispatch.inputs.enable_updates = false;
+      assert.equal(admittedOfficialCalls(installer, dispatch).length, 0);
+    }
 
     const release = workflow("desktop-release");
     for (const result of ["skipped","failure"]) {
@@ -77,13 +85,11 @@ for (const platform of platforms) {
 
   test(`${platform} publisher consumes only this run's platform artifacts and successful native evidence`, () => {
     const spec = workflow("desktop-update-publish");
-    const dispatch = context(platform, "workflow_dispatch");
-    const caller = admittedOfficialCalls(installer, dispatch)[0];
-    const ctx = context(platform, "workflow_dispatch");
-    // Exercise the reusable entry even while a missing installer call is red separately.
-    const declared = Object.keys(spec.on.workflow_call.inputs).find(k => /platform/.test(k));
-    assert.ok(caller || declared, "reusable publisher lacks single-platform scope");
-    Object.assign(ctx.inputs, caller ? publisherScope(caller[1], dispatch) : { [declared]: platform });
+    const event = platform === "windows" ? "push" : "workflow_dispatch";
+    const ctx = context(platform, event);
+    const caller = platform === "windows" ? workflow("desktop-release").jobs.publish_windows_update
+      : admittedOfficialCalls(installer, ctx)[0][1];
+    ctx.inputs = calledInputs(spec, caller, ctx);
     const verify = spec.jobs.verify, publish = spec.jobs.publish;
     const matrix = value(verify.strategy.matrix.platform, ctx);
     assert.deepEqual(Array.from(matrix), [platform]);
@@ -97,7 +103,7 @@ for (const platform of platforms) {
     assert.deepEqual(downloads(publish).map(s => value(s.with.name, ctx)).sort(),
       [`desktop-update-${platform}-81`, `desktop-format-evidence-${platform}-81`].sort());
     assert.ok(publish.steps.some(s => enabled(s, ctx) && s.run?.includes("publish-desktop-update.py") && s.run.includes("--expected-policy-sha256")));
-    const failed = context(platform, "workflow_dispatch", "failure"); failed.inputs = ctx.inputs;
+    const failed = context(platform, event, "failure"); failed.inputs = ctx.inputs;
     assert.equal(enabled(publish, failed), false, "failed native evidence must not publish");
   });
 }
@@ -113,31 +119,30 @@ function calledInputs(spec, caller, dispatch) {
 
 test("official Windows and macOS publications use the production environment and macOS ad-hoc uses the test environment", () => {
   const spec = workflow("desktop-update-publish");
-  for (const platform of platforms) {
-    const installer = workflow(platform + "-installer");
-    const dispatch = context(platform, "workflow_dispatch");
-    for (const adhoc of (platform === "macos" ? [false, true] : [false])) {
-      Object.assign(dispatch.inputs, { enable_updates: !adhoc, enable_unsigned_update_test: adhoc });
-      const selected = calls(installer).filter(([, job]) => enabled(job, dispatch));
-      assert.equal(selected.length, 1);
-      const ctx = context(platform, "workflow_dispatch");
-      ctx.inputs = calledInputs(spec, selected[0][1], dispatch);
-      assert.equal(value(spec.jobs.publish.environment, ctx), adhoc ? "desktop_updates_test" : "desktop_updates");
-    }
+  const windows = context("windows", "push");
+  windows.inputs = calledInputs(spec, workflow("desktop-release").jobs.publish_windows_update, windows);
+  assert.equal(value(spec.jobs.publish.environment, windows), "desktop_updates");
+
+  const installer = workflow("macos-installer");
+  for (const adhoc of [false, true]) {
+    const dispatch = context("macos", "workflow_dispatch");
+    Object.assign(dispatch.inputs, { enable_updates: !adhoc, enable_unsigned_update_test: adhoc });
+    const selected = calls(installer).filter(([, job]) => enabled(job, dispatch));
+    assert.equal(selected.length, 1);
+    dispatch.inputs = calledInputs(spec, selected[0][1], dispatch);
+    assert.equal(value(spec.jobs.publish.environment, dispatch), adhoc ? "desktop_updates_test" : "desktop_updates");
   }
 });
 
 function platformRun(platform) {
   const spec = workflow("desktop-update-publish");
-  const ctx = context(platform, "workflow_dispatch");
-  const named = Object.keys(spec.on.workflow_call.inputs).find(k => /platform/.test(k)) || "platform";
-  ctx.inputs[named] = platform;
-  ctx.inputs.source_build_run_id = "";
-  const caller = admittedOfficialCalls(workflow(platform + "-installer"), ctx)[0];
-  if (caller) Object.assign(ctx.inputs, publisherScope(caller[1], ctx));
+  const ctx = context(platform, "push");
+  ctx.inputs = calledInputs(spec, workflow("desktop-release").jobs[`publish_${platform}_update`], ctx);
   ctx.vars.LAZYMIND_UPDATE_MODELSCOPE_REPO = "fixture/updates";
   ctx.vars.LAZYMIND_UPDATE_POLICY_KEY_ID = "fixture";
-  ctx.secrets = { LAZYMIND_UPDATE_POLICY_PRIVATE_KEY: "fixture key", MODELSCOPE_UPDATE_TOKEN: "fixture token" };
+  ctx.vars.LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID = "windows fixture";
+  ctx.secrets = { LAZYMIND_UPDATE_POLICY_PRIVATE_KEY: "fixture key", WINDOWS_POLICY_UPDATE_PRIVATE_KEY: "windows fixture key",
+    MODELSCOPE_UPDATE_TOKEN: "fixture token" };
   return { job: spec.jobs.publish, ctx };
 }
 

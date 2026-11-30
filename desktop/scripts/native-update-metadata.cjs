@@ -13,7 +13,6 @@ async function nativeUpdateMetadata(options) {
   return {
     provider: "generic", url: "https://updates.invalid/disabled/",
     updaterCacheDirName: `LazyMind-${config.trustDomain}-${config.audience}-${config.channel}`,
-    ...(config.platform === "windows" && config.mode === "official" ? { publisherName: [config.signingIdentity] } : {}),
     lazymind: { protocol: config.updaterProtocol, releaseId: config.releaseId, version: config.version, mode: config.mode,
       platform: config.platform, arch: config.arch, signingIdentity: config.signingIdentity },
   };

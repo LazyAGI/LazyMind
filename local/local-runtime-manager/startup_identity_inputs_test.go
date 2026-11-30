@@ -1,4 +1,4 @@
-//go:build darwin || linux || windows
+//go:build darwin || linux
 
 package main
 
@@ -7,7 +7,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -16,10 +15,6 @@ func startupIdentityTestInstallation(t *testing.T) (RuntimePaths, string, string
 	app := filepath.Join(t.TempDir(), "LazyMind.app")
 	resources := filepath.Join(app, "Contents", "Resources", "runtime")
 	changed := filepath.Join(resources, "deps", "nested-resource")
-	if runtime.GOOS == "windows" {
-		resources = filepath.Join(app, "resources", "runtime")
-		changed = filepath.Join(app, "LazyMind.exe")
-	}
 	paths := RuntimePaths{ResourcesRoot: resources}
 	helper := filepath.Join(resources, "bin", executableName("lazymind-update-helper"))
 	for _, name := range []string{helper, changed} {

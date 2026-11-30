@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -506,12 +508,171 @@ func TestNativeRepairCommittedBootstrapCanStopDeadOwner(t *testing.T) {
 	manager.probeFrontend, manager.probeLocalProxy, manager.probeChannelGateway = no, no, no
 	manager.probeFileWatch, manager.probeSQLiteServer = no, no
 	manager.processScanner = func(RuntimePaths) ([]LocalProcessRecord, error) { return nil, nil }
-	if err := recoverCommittedBootstrap(t.Context(), manager, &f.cfg, &f.paths); err != nil {
+	var output, diagnostics bytes.Buffer
+	cli := NewCLI(&output, &diagnostics, manager.runner, "fixture-manager")
+	cli.newManager = func(CommandRunner, string) *RuntimeManager { return manager }
+	args := []string{"update-bootstrap", "--action", "inspect", "--profile", "desktop", "--repo-root", f.cfg.RepoRoot,
+		"--resources-root", f.paths.ResourcesRoot, "--runtime-root", f.paths.RuntimeRoot, "--owner-token", f.cfg.OwnerToken}
+	if err := cli.Run(t.Context(), args); err != nil {
 		t.Fatal(err)
+	}
+	var response struct{ Status string }
+	if err := json.Unmarshal(output.Bytes(), &response); err != nil || response.Status != "allowed" {
+		t.Fatalf("inspect must emit only its allowed response, got %q (%v)", output.String(), err)
+	}
+	if !strings.Contains(diagnostics.String(), "local runtime stopped") {
+		t.Fatalf("shutdown diagnostics did not reach stderr: %q", diagnostics.String())
 	}
 	got, err := readRuntimeState(f.paths.StateFile)
 	if err != nil || got.Config.UpdateBootstrap != nil || got.OverallStatus != "stopped" {
 		t.Fatalf("dead-owner recovery did not stop sealed runtime: %+v %v", got, err)
+	}
+}
+
+func TestBootstrapWaitsForAWorkerThatLockedBeforePublishingState(t *testing.T) {
+	f := newUpdateStateFixture(t)
+	state, err := readRuntimeState(f.paths.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := strings.Repeat("a", 32)
+	actor, err := desktopupdate.CurrentProcessIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := &RuntimeUpdateBootstrap{TransactionID: tx, Owner: state.OwnerToken, ReleaseID: "target", Actor: &actor}
+	if err := os.Remove(f.paths.StateFile); err != nil {
+		t.Fatal(err)
+	}
+	release, err := acquireUpLock(f.paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		got, err := waitForBootstrapStartup(ctx, f.paths, expected, io.Discard)
+		if err == nil && (got == nil || got.OverallStatus != "ready") {
+			err = fmt.Errorf("returned before readiness: %+v", got)
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("startup returned while the worker was still starting: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	state.Config.UpdateBootstrap = expected
+	state.OverallStatus = "stopped"
+	if err := writeRuntimeState(f.paths.StateFile, state); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("startup accepted a stopped snapshot while the worker was still active: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	state.OverallStatus = "starting"
+	if err := writeRuntimeState(f.paths.StateFile, state); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("startup returned as soon as the worker published its starting state: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	state.OverallStatus = "ready"
+	if err := writeRuntimeState(f.paths.StateFile, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	foreign := *expected
+	foreign.Actor = &desktopupdate.ProcessIdentity{PID: actor.PID, StartID: actor.StartID + 1}
+	if _, err := waitForBootstrapStartup(ctx, f.paths, &foreign, io.Discard); desktopupdate.ErrorCode(err) != "runtime_owner_mismatch" {
+		t.Fatalf("accepted ready state attributed to a different process: %v", err)
+	}
+}
+
+func TestBootstrapCannotReplaceLiveTargetActorBeforeStateIsPublished(t *testing.T) {
+	f := newUpdateStateFixture(t)
+	actor, err := desktopupdate.CurrentProcessIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f.paths.StateFile); err != nil {
+		t.Fatal(err)
+	}
+	previous := &RuntimeUpdateBootstrap{TransactionID: strings.Repeat("a", 32), Owner: "old-owner", ReleaseID: "target", Actor: &actor}
+	if err := stopWindowsBootstrap(t.Context(), nil, f.cfg, f.paths, previous); desktopupdate.ErrorCode(err) != "runtime_owner_mismatch" {
+		t.Fatalf("replaced a live target actor before runtime state existed: %v", err)
+	}
+}
+
+func TestBootstrapRestartWaitsForTheStoppedWorkersLock(t *testing.T) {
+	f := newUpdateStateFixture(t)
+	release, err := acquireUpLock(f.paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if err := waitForBootstrapUpLock(ctx, f.paths); desktopupdate.ErrorCode(err) != "update_startup_timeout" {
+		t.Fatalf("restart must wait until the previous worker releases its lock: %v", err)
+	}
+	release()
+	if err := os.WriteFile(f.paths.UpLockFile, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	retry, cancelRetry := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancelRetry()
+	if err := waitForBootstrapUpLock(retry, f.paths); err != nil {
+		t.Fatalf("closed empty lock should allow restart: %v", err)
+	}
+	claimed, err := acquireUpLock(f.paths)
+	if err != nil {
+		t.Fatalf("stale empty lock could not be reclaimed: %v", err)
+	}
+	defer claimed()
+}
+
+func TestWindowsStartupLockSerializesStaleLockReclamation(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the Windows startup lock serializes stale-lock reclamation")
+	}
+	f := newUpdateStateFixture(t)
+	if err := os.WriteFile(f.paths.UpLockFile, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		release func()
+		err     error
+	}
+	start, results := make(chan struct{}), make(chan result, 2)
+	for i := 0; i < cap(results); i++ {
+		go func() {
+			<-start
+			release, err := acquireUpLock(f.paths)
+			results <- result{release, err}
+		}()
+	}
+	close(start)
+	owners := 0
+	for i := 0; i < cap(results); i++ {
+		got := <-results
+		if got.err == nil {
+			t.Cleanup(got.release)
+			owners++
+		} else if runtimeFailureFact(got.err) != runtimeFailureFactInstanceConflict {
+			t.Fatalf("unexpected startup lock error: %v", got.err)
+		}
+	}
+	if owners != 1 {
+		t.Fatalf("competing starts acquired %d locks, want one", owners)
 	}
 }
 

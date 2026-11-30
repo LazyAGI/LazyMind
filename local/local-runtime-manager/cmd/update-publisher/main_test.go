@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func TestAssembleUsesMeasuredReleaseAndExplicitProfile(t *testing.T) {
 	}
 }
 func TestAssembleRejectsMixedTrustAndIdentity(t *testing.T) {
-	for _, kind := range []string{"identity", "channel", "source", "duplicate", "missing"} {
+	for _, kind := range []string{"identity", "channel", "source", "duplicate", "missing", "legacy Windows"} {
 		t.Run(kind, func(t *testing.T) {
 			records, p, _ := publisherFixture(t)
 			r := records["r2"]
@@ -65,6 +66,9 @@ func TestAssembleRejectsMixedTrustAndIdentity(t *testing.T) {
 				p.ReleaseIDs = append(p.ReleaseIDs, "r1")
 			case "missing":
 				p.ReleaseIDs = append(p.ReleaseIDs, "missing")
+			case "legacy Windows":
+				r.Config.Platform, r.Config.Arch = "windows", "amd64"
+				r.Release.Platform, r.Release.Arch = r.Config.Platform, r.Config.Arch
 			}
 			records["r2"] = r
 			if _, _, err := assemble(p, records); err == nil {
@@ -144,6 +148,9 @@ func TestSignCommandExtendsVerifiedV2Publication(t *testing.T) {
 	}
 	prior := previousRelease("r0", "0.9.0")
 	failed := previousRelease("failed", "0.9.5")
+	legacyWindows := previousRelease("legacy-windows", "1.0.0")
+	legacyWindows.Platform, legacyWindows.Arch, legacyWindows.SigningIdentity = "windows", "amd64", "Legacy publisher"
+	legacyWindows.Package.URL = strings.TrimSuffix(legacyWindows.Package.URL, "package.zip") + "package.exe"
 	priorEdge := update.Edge{SourceID: prior.ID, TargetID: a.Release.ID, MigrationProfile: "format-v2",
 		SourceDataProfiles: []string{profile}, TargetDataProfile: profile, ComponentTransitions: transitions(a.Release)}
 	repair := update.RepairAcceptance{SourceID: prior.ID, FailedTargetID: failed.ID, RepairID: a.Release.ID,
@@ -152,7 +159,7 @@ func TestSignCommandExtendsVerifiedV2Publication(t *testing.T) {
 	past := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Second)
 	previous := update.Policy{SchemaVersion: 2, MinUpdaterProtocol: 2, Sequence: 1, TrustDomain: a.Config.TrustDomain,
 		Audience: a.Config.Audience, Channel: a.Config.Channel, IssuedAt: past.Format(time.RFC3339),
-		ExpiresAt: past.Add(time.Hour).Format(time.RFC3339), Releases: []update.Release{prior, failed, a.Release}, Edges: []update.Edge{priorEdge},
+		ExpiresAt: past.Add(time.Hour).Format(time.RFC3339), Releases: []update.Release{prior, failed, a.Release, legacyWindows}, Edges: []update.Edge{priorEdge},
 		Revoked: []string{failed.ID}, RepairAcceptances: []update.RepairAcceptance{repair}}
 	oldEnvelope, err := update.SignPublication(previous, a.Config, "fixture", key, past)
 	if err != nil {
@@ -239,8 +246,11 @@ func TestSignCommandExtendsVerifiedV2Publication(t *testing.T) {
 				t.Fatal(err)
 			}
 			policy, err := update.ValidatePublication(raw, a.Config, time.Now().UTC())
-			if err != nil || policy.Sequence != previous.Sequence+1 || len(policy.Releases) != 4 || len(policy.Edges) != 2 {
+			if err != nil || policy.Sequence != previous.Sequence+1 || len(policy.Releases) != 5 || len(policy.Edges) != 2 {
 				t.Fatalf("expected all historical and new entries in signed policy: %+v, %v", policy, err)
+			}
+			if !slices.ContainsFunc(policy.Releases, func(r update.Release) bool { return reflect.DeepEqual(r, legacyWindows) }) {
+				t.Fatal("macOS continuation changed a published Windows release")
 			}
 			if !reflect.DeepEqual(policy.Revoked, previous.Revoked) || !reflect.DeepEqual(policy.RepairAcceptances, previous.RepairAcceptances) {
 				t.Fatalf("published revocations or repair acceptances changed: %+v", policy)

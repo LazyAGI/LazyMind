@@ -194,9 +194,9 @@ def release_inputs(directory, unsigned_test):
         require(native_os == 'darwin' and config['mode'] == 'unsigned-test'
                 and config['channel'] == 'personal-test' and config['audience'] != 'official'
                 and config['signingIdentity'] == 'adhoc', 'Expected in-place unsigned-test build identity')
-    elif config['mode'] == 'windows-policy':
-        require(native_os == 'windows' and native_arch == 'amd64' and config['audience'] == 'official' and config['channel'] == 'stable',
-                'Expected the official stable Windows x64 update mode')
+    elif native_os == 'windows':
+        require(config['mode'] == 'windows-policy' and native_arch == 'amd64' and config['audience'] == 'official'
+                and config['channel'] == 'stable', 'Windows format evidence requires windows-policy on stable x64')
         verified_installed_manifest(directory, release)
     else:
         require(config['mode'] == 'official' and config['audience'] == 'official',
@@ -260,7 +260,6 @@ def failure_summary(error):
     text = raw[-16384:]
     for match in re.finditer(r'\b(?:ModuleNotFoundError|ImportError|FileNotFoundError|PermissionError|'
                              r'OSError|RuntimeError|ValueError|BadZipFile|DLL load failed|Access is denied|'
-                             r'publisher mismatch|Authenticode: (?:NotSigned|HashMismatch|NotTrusted|UnknownError|NotSupportedFileFormat)|'
                              r'(?:WinError|Errno|NSIS exit code:) -?\d{1,10})\b', text):
         if match[0] not in fields:
             fields.append(match[0])
@@ -323,16 +322,6 @@ def run_powershell(script, env, *, timeout=90):
            timeout=timeout, env={**os.environ, **env})
 
 
-def verify_windows_signature(executable, signing_identity):
-    run_powershell(
-        '$signature = Get-AuthenticodeSignature -LiteralPath $env:LM_EVIDENCE_EXECUTABLE; '
-        '$type = [System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName; '
-        'if ($signature.Status -ne "Valid") { [Console]::Error.WriteLine("Authenticode: " + $signature.Status); exit 1 }; '
-        'if ($signature.SignerCertificate.GetNameInfo($type, $false) -cne $env:LM_EVIDENCE_SIGNER) '
-        '{ [Console]::Error.WriteLine("publisher mismatch"); exit 1 }',
-        {'LM_EVIDENCE_EXECUTABLE': str(executable), 'LM_EVIDENCE_SIGNER': signing_identity})
-
-
 def run_windows_installer(executable, arguments, *, timeout):
     # Start-Process -Wait also waits for the NSIS process tree, including the
     # uninstaller's re-execution from a temporary location.
@@ -374,22 +363,18 @@ def materialized_app(package, release, directory, unsigned_test, *, mode='offici
 
     # Full NSIS installation warms its bundled Python. Only run this on fresh,
     # disposable Windows runners because NSIS owns per-user install registration.
+    require(release['platform'] == 'windows' and mode == 'windows-policy',
+            'Windows format evidence requires windows-policy')
     require(os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and os.environ.get('GITHUB_ACTIONS') == 'true',
             'Windows evidence requires a disposable GitHub-hosted runner')
     role = 'source' if directory.name == 'source-app' else 'target'
-    if mode == 'windows-policy':
-        # The build artifact or signed history pins the installer bytes.
-        verified_file(package.parent, package.name, release['package'])
-    else:
-        probe(role + '.verify-installer-signature', verify_windows_signature, package, release['signingIdentity'])
+    # The build artifact or signed history pins the installer bytes.
+    verified_file(package.parent, package.name, release['package'])
     install_dir = probe(role + '.install', install_windows_default, package)
     uninstall = read_plain_file(install_dir, 'Uninstall LazyMind.exe')
     try:
-        app = read_plain_file(install_dir, 'LazyMind.exe')
-        if mode == 'windows-policy':
-            verified_installed_manifest(install_dir / 'resources', release)
-        else:
-            probe(role + '.verify-app-signature', verify_windows_signature, app, release['signingIdentity'])
+        read_plain_file(install_dir, 'LazyMind.exe')
+        verified_installed_manifest(install_dir / 'resources', release)
         yield install_dir / 'resources'
     finally:
         probe(role + '.uninstall', run_windows_installer, uninstall, '/S', timeout=300)
@@ -426,13 +411,12 @@ def inspect_runtime(resources, release, catalog_file, descriptor, expected=None,
     require(identity == expected_identity, 'Packaged update metadata differs from release record')
     windows = release['platform'] == 'windows'
     helper = read_plain_file(runtime, 'bin/lazymind-update-helper.exe' if windows else 'bin/lazymind-update-helper')
-    if windows and mode == 'windows-policy':
+    if windows:
+        require(mode == 'windows-policy', 'Windows format evidence requires windows-policy')
         verified_installed_manifest(resources, release)
         action = 'verify-identity'
     else:
         action = 'config'
-    if windows and mode != 'windows-policy':
-        probe('runtime.verify-helper-signature', verify_windows_signature, helper, release['signingIdentity'])
     response = json.loads(probe('runtime.read-helper-config', output, [str(helper), action]))
     require(set(response) == {'status', 'config'} and response['status'] == 'enabled',
             'Packaged helper update configuration is disabled or invalid')

@@ -56,28 +56,36 @@ class EvidenceArtifactTests(unittest.TestCase):
         local = self.root / 'User With Spaces'
         installed = local / 'Programs/LazyMind'
         uninstall = installed / 'Uninstall LazyMind.exe'
-        release = {'platform': 'windows', 'signingIdentity': 'fixture'}
+        manifest = installed / 'resources/installed-manifest.json'
+        manifest_bytes = b'installed manifest fixture'
+        release = {'platform': 'windows', 'installedManifest': self.fixture('installed-manifest.json', manifest_bytes)}
         order = []
         def run(exe, flags, *, timeout):
             order.append((exe.name, flags))
             if exe == uninstall:
                 (installed / 'LazyMind.exe').unlink()
+                manifest.unlink()
                 uninstall.unlink()  # NSIS can leave an empty resources directory.
                 return
             self.assertEqual(flags, '/S --full-install')
             (installed / 'resources').mkdir(parents=True)
             (installed / 'LazyMind.exe').touch()
+            manifest.write_bytes(manifest_bytes)
             uninstall.touch()
         with patch.dict(os.environ, LOCALAPPDATA=str(local), GITHUB_ACTIONS='true', RUNNER_ENVIRONMENT='github-hosted'), \
-                patch.dict(PROBE['materialized_app'].__wrapped__.__globals__, run_windows_installer=run, verify_windows_signature=lambda *_: None):
+                patch.dict(PROBE['materialized_app'].__wrapped__.__globals__, run_windows_installer=run):
             for role in ('source', 'target'):
-                with PROBE['materialized_app'](Path(role + '.exe'), release, self.root / (role + '-app'), False) as resources:
+                package_name = role + '.exe'
+                release['package'] = self.fixture(package_name, ('MZ ' + role).encode())
+                with PROBE['materialized_app'](self.root / package_name, release, self.root / (role + '-app'),
+                                               False, mode='windows-policy') as resources:
                     self.assertEqual(resources, installed / 'resources')
                     order.append((role, 'verify'))
                 self.assertFalse(installed.exists())
             installed.mkdir()
             with self.assertRaisesRegex(ValueError, 'existing Windows installation'), \
-                    PROBE['materialized_app'](Path('target.exe'), release, self.root / 'target-app', False):
+                    PROBE['materialized_app'](self.root / 'target.exe', release, self.root / 'target-app',
+                                              False, mode='windows-policy'):
                 self.fail('unexpected install')
         self.assertEqual(order, [(name, action) for role in ('source', 'target')
                                 for name, action in [(role + '.exe', '/S --full-install'), (role, 'verify'), (uninstall.name, '/S')]])

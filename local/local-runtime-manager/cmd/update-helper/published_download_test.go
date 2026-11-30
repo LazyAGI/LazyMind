@@ -26,7 +26,7 @@ func TestPublishedV2ClientDiscoversAndCachesB(t *testing.T) {
 			f := newHelperProcessFixture(t)
 			f.config.UpdaterProtocol, f.config.Platform = 2, platform
 			if platform == "windows" {
-				f.config.Arch = "amd64"
+				f.config.Arch, f.config.Mode = "amd64", "windows-policy"
 			}
 			files := map[string][]byte{}
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -53,9 +53,14 @@ func TestPublishedV2ClientDiscoversAndCachesB(t *testing.T) {
 				}
 				pkg := artifact(id, "package"+ext)
 				pkg.UnpackedBytes = 4096
-				return update.Release{ID: id, Version: version, Platform: platform, Arch: f.config.Arch,
+				r := update.Release{ID: id, Version: version, Platform: platform, Arch: f.config.Arch,
 					MinimumSystemVersion: "1.0.0", MinUpdaterProtocol: 2, UpdaterProtocol: 2, SigningIdentity: f.config.SigningIdentity,
 					Package: pkg, Feed: artifact(id, "feed.json"), Components: artifact(id, "components.json")}
+				if platform == "windows" {
+					manifest := artifact(id, "installed-manifest.json")
+					r.InstalledManifest = &manifest
+				}
+				return r
 			}
 			a, b := release(f.config.ReleaseID, f.config.Version), release("next-"+platform, "1.1.0")
 			profile := "format-v2-" + strings.Repeat("a", 64)
@@ -94,7 +99,11 @@ func TestPublishedV2ClientDiscoversAndCachesB(t *testing.T) {
 			if err != nil || len(lines) < 2 || json.Unmarshal(lines[len(lines)-1], &received) != nil || received.Status != "downloaded" || received.ReleaseID != b.ID || received.PolicyDigest != decision.PolicyDigest {
 				t.Fatalf("A did not commit the downloaded B: %v %s", err, out)
 			}
-			for file, expected := range map[string]update.Artifact{received.PackagePath: b.Package, received.ComponentsPath: b.Components} {
+			cached := map[string]update.Artifact{received.PackagePath: b.Package, received.ComponentsPath: b.Components}
+			if platform == "windows" {
+				cached[received.InstalledManifestPath] = *b.InstalledManifest
+			}
+			for file, expected := range cached {
 				raw, err := os.ReadFile(file)
 				relative, _ := filepath.Rel(f.root, file)
 				if err != nil || !filepath.IsLocal(relative) || int64(len(raw)) != expected.Size || fmt.Sprintf("%x", sha256.Sum256(raw)) != expected.SHA256 {

@@ -27,12 +27,46 @@ class SharedSigningKeyTest(unittest.TestCase):
         pub2 = base64.b64encode(bytes.fromhex('d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a')).decode()
         return pub2
 
+    @staticmethod
+    def seed_legacy_windows_history(fx, url, *, public_keys=None):
+        windows = fx.build('1.0.0', 'windows', url)
+        config, release = windows['config'], windows['release']
+        config['mode'] = 'official'
+        if public_keys is not None:
+            config['publicKeys'].update(public_keys)
+        del release['installedManifest']
+        folder = fx.root / 'builds' / release['releaseId']
+        for kind in ('package', 'components', 'feed'):
+            artifact_url = release[kind]['url']
+            fx.remote[artifact_url] = (folder / artifact_url.rsplit('/', 1)[1]).read_bytes()
+        policy = {**platform_tests.CONTRACT['validity'](1), 'schemaVersion': 2, 'minUpdaterProtocol': 2,
+                  **{key: config[key] for key in ('trustDomain', 'audience', 'channel')},
+                  'releases': [release], 'edges': [], 'revoked': []}
+        # Seed the remote as it would have existed before the Windows signing path was retired.
+        fx.remote[url] = subprocess.run(['node', '-e', '''
+            const { sign } = require('node:crypto');
+            const { readFileSync } = require('node:fs');
+            const payload = readFileSync(0);
+            const signature = sign(null, payload, readFileSync(process.argv[1]));
+            process.stdout.write(JSON.stringify({ keyId: 'fixture', payload: payload.toString('base64'),
+                signature: signature.toString('base64') }));
+        ''', str(fx.root / 'fixture.pem')], input=json.dumps(policy).encode(), check=True, capture_output=True).stdout
+        return windows
+
+    def assert_legacy_windows_history_verifies(self, fx, windows):
+        config, policy = fx.root / 'legacy-windows-config.json', fx.root / 'legacy-windows-policy.json'
+        platform_tests.WRITE(config, windows['config'])
+        policy.write_bytes(fx.remote[windows['config']['policyURL']])
+        verified = subprocess.run([str(fx.validator), 'verify', '--config', str(config), '--envelope', str(policy)],
+                                  check=True, capture_output=True)
+        self.assertIn(windows['release'], json.loads(verified.stdout)['releases'])
+
     def test_other_installed_platform_still_trusts_the_shared_pointer(self):
         fx = platform_tests.PerPlatformPublication()
         fx.setUp()
         self.addCleanup(fx.doCleanups)
         url = platform_tests.BASE + 'updates/shared/policy.json'
-        wa, wb = [fx.build(v, 'windows', url) for v in ('1.0.0', '1.1.0')]
+        windows = self.seed_legacy_windows_history(fx, url)
         ma, mb = [fx.build(v, 'darwin', url) for v in ('1.0.0', '1.1.0')]
         # A Windows client already installed with just fixture (K1) cannot
         # look up either of these key IDs, even when the public bytes match.
@@ -40,10 +74,8 @@ class SharedSigningKeyTest(unittest.TestCase):
         for record in (ma, mb):
             record['config']['publicKeys'].update(second=pub2, alias=platform_tests.CONTRACT['PUBLIC'])
             platform_tests.WRITE(fx.root / 'builds' / record['release']['releaseId'] / 'release.json', record)
-        fx.publish(fx.prepare('wa', wa))
         fx.publish(fx.prepare('ma', ma))
-        fx.publish(fx.prepare('wb', wb, wa))
-        fx.client_check(wa, wb)
+        self.assert_legacy_windows_history_verifies(fx, windows)
         work = fx.prepare('mb', mb, ma)
         first_plan = fx.root / 'standalone.json'
         target = mb['release']['releaseId']
@@ -80,34 +112,27 @@ class SharedSigningKeyTest(unittest.TestCase):
                 expected_policy_sha256=(work / 'plan/expected-policy-sha256').read_text().strip())
         self.assertEqual(fx.remote, prior)
         fx.publish(work)
-        fx.client_check(wa, wb)
+        self.assert_legacy_windows_history_verifies(fx, windows)
         fx.client_check(ma, mb)
 
 
-    def test_joint_rotation_requires_every_active_native_source_to_trust_the_new_key(self):
+    def test_shared_rotation_requires_every_active_native_source_to_trust_the_new_key(self):
         fx = platform_tests.PerPlatformPublication()
         fx.setUp()
         self.addCleanup(fx.doCleanups)
         url = platform_tests.BASE + 'updates/shared/policy.json'
         key = self.make_second_key(fx)
-        current, histories, reports = [fx.root / name for name in ('both-current', 'verified-sources', 'both-evidence')]
-        records = {}
-        for platform in ('windows', 'darwin'):
-            a, b = [fx.build(v, platform, url) for v in ('1.0.0', '1.1.0')]
-            for row in (a, b):
-                row['config']['publicKeys']['second'] = key
-                platform_tests.WRITE(fx.root / 'builds' / row['release']['releaseId'] / 'release.json', row)
-            records[platform] = (a, b)
-            fx.publish(fx.prepare(platform + '-A', a))
-
-        for platform, (a, b) in records.items():
-            verified = fx.prepare(platform + '-verified', b, a)
-            platform_tests.shutil.copytree(verified / 'native-records', histories / platform)
-            platform_tests.shutil.copytree(verified / 'native-reports', reports / platform)
-            platform_tests.shutil.copytree(verified / 'current', current / platform)
-
-        plan = fx.root / 'combined-plan'
-        platform_tests.PLAN.prepare(current, histories, reports, fx.validator, plan, fetch=fx.fetch)
+        windows = self.seed_legacy_windows_history(fx, url, public_keys={'second': key})
+        a, b = [fx.build(v, 'darwin', url) for v in ('1.0.0', '1.1.0')]
+        for row in (a, b):
+            row['config']['publicKeys']['second'] = key
+            platform_tests.WRITE(fx.root / 'builds' / row['release']['releaseId'] / 'release.json', row)
+        fx.publish(fx.prepare('mac-A', a))
+        verified = fx.prepare('mac-B', b, a)
+        current, plan = verified / 'current', verified / 'plan'
+        histories = fx.root / 'verified-sources'
+        platform_tests.shutil.copytree(verified / 'native-records', histories / 'darwin')
+        platform_tests.WRITE(histories / 'windows' / windows['release']['releaseId'] / 'release.json', windows)
         envelope, config = fx.root / 'rotation.json', fx.root / 'rotation-config.json'
         args = [str(fx.validator), 'sign', '--records', str(plan / 'records'), '--plan', str(plan / 'plan.json'),
                 '--previous-envelope', str(plan / 'previous-envelope.json'), '--key-id', 'second',
@@ -126,8 +151,8 @@ class SharedSigningKeyTest(unittest.TestCase):
         self.assertEqual(fx.remote, unchanged)
         platform_tests.PLAN.publisher.publish(current, envelope, config, 'fixture/updates',
             verified_source_records=histories, **publish_args)
-        for a, b in records.values():
-            fx.client_check(a, b)
+        self.assert_legacy_windows_history_verifies(fx, windows)
+        fx.client_check(a, b)
 
 
 if __name__ == '__main__':

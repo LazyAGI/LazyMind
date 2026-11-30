@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -87,7 +88,7 @@ type startupVerification struct {
 
 func newStartupIdentityServer(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) *startupIdentityServer {
 	bootstrap := cfg.UpdateBootstrap
-	if cfg.Profile != "desktop" || bootstrap == nil || cfg.MaintenanceMode != "" {
+	if runtime.GOOS == "windows" || cfg.Profile != "desktop" || bootstrap == nil || cfg.MaintenanceMode != "" {
 		return nil
 	}
 	root, err := resolveRuntimeRecoveryRoot()
@@ -298,9 +299,8 @@ func (s *startupIdentityServer) verify(ctx context.Context, flight *startupVerif
 func readServiceStartupIdentity(ctx context.Context, paths RuntimePaths, record *desktopupdate.NativeRecord) (desktopupdate.Config, error) {
 	bounded, cancel := context.WithTimeout(ctx, nativeIdentityTimeout)
 	defer cancel()
-	if record.Mode == "windows-policy" {
-		// The shared Windows observer covers Authenticode's two inputs. The
-		// signed file manifest must be checked with its complete file set.
+	if runtime.GOOS == "windows" || record.Mode == "windows-policy" {
+		// Windows verifies the complete installed file manifest independently.
 		return readNativeConfiguration(bounded, paths)
 	}
 	var hint startupIdentityLocator

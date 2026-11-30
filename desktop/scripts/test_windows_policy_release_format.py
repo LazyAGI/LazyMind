@@ -100,8 +100,7 @@ class WindowsPolicyFormatEvidenceTest(unittest.TestCase):
             calls.append(args)
             return json.dumps({'status': 'enabled', 'config': self.config})
 
-        with mock.patch.object(recipe, 'verify_windows_signature', side_effect=AssertionError('wrong trust route')), \
-             mock.patch.object(recipe, 'output', side_effect=helper):
+        with mock.patch.object(recipe, 'output', side_effect=helper):
             runtime, python = recipe.verify_runtime(self.resources, self.record, self.packaged / 'components.json')
             self.assertEqual(runtime, self.runtime)
             self.assertEqual(python, self.runtime / 'deps/python/algorithm/Scripts/python.exe')
@@ -111,7 +110,7 @@ class WindowsPolicyFormatEvidenceTest(unittest.TestCase):
                 recipe.verify_runtime(self.resources, self.record, self.packaged / 'components.json')
             self.assertEqual(len(calls), 1, 'helper ran before rejecting the unbound installed manifest')
 
-    def test_windows_policy_uses_native_format_evidence_without_authenticode(self):
+    def test_windows_policy_checks_the_installed_manifest_and_uninstalls(self):
         package = self.packaged / 'package.exe'
         app = self.resources.parent
         self.write(app / 'LazyMind.exe', b'MZ launcher fixture')
@@ -119,7 +118,6 @@ class WindowsPolicyFormatEvidenceTest(unittest.TestCase):
         # The temporary Windows-runner branch is exercised with process and
         # uninstall operations mocked. It never uses the host's installation.
         with mock.patch.dict(recipe.os.environ, {'RUNNER_ENVIRONMENT': 'github-hosted', 'GITHUB_ACTIONS': 'true'}), \
-             mock.patch.object(recipe, 'verify_windows_signature', side_effect=AssertionError('wrong trust route')), \
              mock.patch.object(recipe, 'install_windows_default', return_value=app) as install, \
              mock.patch.object(recipe, 'run_windows_installer') as uninstall, \
              mock.patch.object(recipe, 'remove_empty_install_tree'):
@@ -127,22 +125,31 @@ class WindowsPolicyFormatEvidenceTest(unittest.TestCase):
                 self.assertEqual(resources, self.resources)
             self.assertEqual(install.call_args.args[0], package)
             self.assertEqual(uninstall.call_count, 1)
+            (self.resources / 'installed-manifest.json').write_bytes(b'0' * len(self.manifest))
+            with self.assertRaisesRegex(ValueError, 'installed-manifest.json.*SHA-256'), recipe.materialized_app(
+                    package, self.release, self.root / 'target-app', False, mode=self.config['mode']):
+                self.fail('an installation with a different manifest passed materialization')
+            self.assertEqual(uninstall.call_count, 2)
 
-    def test_legacy_official_evidence_still_uses_the_legacy_identity_provider(self):
+    def test_legacy_windows_evidence_is_rejected_before_installation_or_verification(self):
         self.config['mode'] = 'official'
-        self.release.pop('installedManifest')
-        (self.packaged / 'installed-manifest.json').unlink()
         native_path = self.resources / 'app-update.yml'
         metadata = json.loads(native_path.read_bytes())
         metadata['lazymind']['mode'] = 'official'
         native_path.write_text(json.dumps(metadata), encoding='utf-8')
         (self.packaged / 'release.json').write_text(json.dumps(self.record), encoding='utf-8')
-        self.assertEqual(self.release_inputs()[0]['config']['mode'], 'official')
-        with mock.patch.object(recipe, 'verify_windows_signature') as verify, \
-             mock.patch.object(recipe, 'output', return_value=json.dumps({'status': 'enabled', 'config': self.config})) as helper:
-            recipe.verify_runtime(self.resources, self.record, self.packaged / 'components.json')
-            verify.assert_called_once_with(self.runtime / 'bin/lazymind-update-helper.exe', self.config['signingIdentity'])
-            self.assertEqual(helper.call_args.args[0][-1], 'config')
+        with self.assertRaisesRegex(ValueError, 'requires windows-policy'):
+            self.release_inputs()
+        with mock.patch.dict(recipe.os.environ, {'RUNNER_ENVIRONMENT': 'github-hosted', 'GITHUB_ACTIONS': 'true'}), \
+             mock.patch.object(recipe, 'install_windows_default') as install, \
+             mock.patch.object(recipe, 'output') as helper:
+            with self.assertRaisesRegex(ValueError, 'requires windows-policy'), recipe.materialized_app(
+                    self.packaged / 'package.exe', self.release, self.root / 'source-app', False, mode='official'):
+                self.fail('unexpected legacy installation')
+            with self.assertRaisesRegex(ValueError, 'requires windows-policy'):
+                recipe.verify_runtime(self.resources, self.record, self.packaged / 'components.json')
+            install.assert_not_called()
+            helper.assert_not_called()
 
     def make_source(self):
         source = self.root / 'source-release'
@@ -205,21 +212,29 @@ class WindowsPolicyFormatEvidenceTest(unittest.TestCase):
         self.assertEqual(events, ['fixture-source', 'create-index', 'fixture-target', 'read-index'])
         self.assertTrue(json.loads(output.read_bytes())['passed'])
 
-    def test_installed_smoke_provisions_windows_policy_without_qa_certificate(self):
-        source, _ = self.make_source()
+    def test_installed_smoke_requires_windows_policy_before_provisioning(self):
+        source, source_record = self.make_source()
         local = self.root / 'isolated-runner'
         app = local / 'Programs/LazyMind/LazyMind.exe'
         args = SimpleNamespace(source=source, target=self.packaged, app=app, report=self.root / 'unused.json',
                                runtime_root=None, provision_only=True, policy_url=self.config['policyURL'],
                                signer=self.config['signingIdentity'], selected='none')
         real_install = mock.Mock(return_value=app.parent)
-        probe = {'release_inputs': recipe.release_inputs, 'install_windows_default': real_install,
-                 'verify_windows_signature': mock.Mock(side_effect=AssertionError('official policy is not Authenticode'))}
+        probe = {'release_inputs': recipe.release_inputs, 'install_windows_default': real_install}
         with mock.patch.object(recipe.sys, 'platform', 'win32'), mock.patch.object(recipe.platform, 'machine', return_value='AMD64'), \
              mock.patch.dict(recipe.os.environ, {'RUNNER_ENVIRONMENT': 'github-hosted', 'GITHUB_ACTIONS': 'true', 'LOCALAPPDATA': str(local)}), \
-             mock.patch.object(smoke.runpy, 'run_path', return_value=probe):
+             mock.patch.object(smoke.runpy, 'run_path', return_value=probe) as load_probe:
             smoke.run(args)
-        self.assertEqual(real_install.call_args.args[0], source / 'package.exe')
+            real_install.assert_called_once_with(source / 'package.exe')
+            load_probe.reset_mock()
+            source_record['config']['mode'] = 'official'
+            self.record['config']['mode'] = 'official'
+            (source / 'release.json').write_text(json.dumps(source_record), encoding='utf-8')
+            (self.packaged / 'release.json').write_text(json.dumps(self.record), encoding='utf-8')
+            with self.assertRaisesRegex(RuntimeError, 'Windows upgrade smoke requires windows-policy'):
+                smoke.run(args)
+            load_probe.assert_not_called()
+            real_install.assert_called_once()
 
 
     def test_windows_a_has_no_predecessor_and_b_selects_installed_windows_a(self):

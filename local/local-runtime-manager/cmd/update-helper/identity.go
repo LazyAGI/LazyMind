@@ -54,18 +54,8 @@ func verifyInstalledIdentity(ctx context.Context, encoded string) error {
 		}
 		return nil
 	}
-	if runtime.GOOS == "windows" {
-		if c.Mode == "windows-policy" {
-			return verifyWindowsPolicyInstalledIdentity(bounded, executable, c)
-		}
-		app := filepath.Join(filepath.Dir(resources), "LazyMind.exe")
-		script := "$ErrorActionPreference='Stop';foreach($p in @($env:LM_VERIFY_APP,$env:LM_VERIFY_HELPER)){$s=Get-AuthenticodeSignature -LiteralPath $p;if($s.Status -ne 'Valid'){exit 1};if($s.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -ne $env:LM_VERIFY_SIGNER){exit 1}}"
-		command := exec.CommandContext(bounded, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
-		command.Env = append(os.Environ(), "LM_VERIFY_APP="+app, "LM_VERIFY_HELPER="+executable, "LM_VERIFY_SIGNER="+c.SigningIdentity)
-		if command.Run() != nil {
-			return errors.New("build_identity_mismatch")
-		}
-		return nil
+	if runtime.GOOS == "windows" && c.Mode == "windows-policy" {
+		return verifyWindowsPolicyInstalledIdentity(bounded, executable, c)
 	}
 	return errors.New("build_identity_mismatch")
 }

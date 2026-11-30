@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
 )
 
 func TestUnconfiguredHelperIsExplicitlyDisabled(t *testing.T) {
@@ -31,5 +34,19 @@ func TestCLIRejectsRuntimeConfigurationOverrides(t *testing.T) {
 	}
 	if err := run(context.Background(), []string{"config"}, strings.NewReader(""), &bytes.Buffer{}, "invalid-base64", t.TempDir(), time.Now()); err == nil {
 		t.Fatal("invalid packaged config treated as disabled")
+	}
+}
+
+func TestCLIRejectsLegacyWindowsUpdateConfiguration(t *testing.T) {
+	fixture := newHelperProcessFixture(t)
+	fixture.config.Platform, fixture.config.Arch = "windows", "amd64"
+	raw, err := json.Marshal(fixture.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(raw)
+	var out bytes.Buffer
+	if err := run(t.Context(), []string{"config"}, strings.NewReader(""), &out, encoded, fixture.root, fixture.now); desktopupdate.ErrorCode(err) != "configuration_invalid" || out.Len() != 0 {
+		t.Fatalf("legacy Windows config must not be advertised as enabled: %s, %v", &out, err)
 	}
 }

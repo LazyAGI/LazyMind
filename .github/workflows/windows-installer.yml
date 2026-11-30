@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       enable_updates:
-        description: "Embed configured update trust and export update artifacts"
+        description: "Build an Ed25519 policy installer for a protected release tag"
         required: false
         type: boolean
         default: false
@@ -32,11 +32,6 @@ on:
         value: ${{ jobs.build-windows-installer.outputs.release_tag }}
   workflow_dispatch:
     inputs:
-      enable_updates:
-        description: "Embed configured update trust and export update artifacts"
-        required: false
-        type: boolean
-        default: false
       git_ref:
         description: "Branch, tag, or commit SHA to build; leave empty to build the selected workflow branch"
         required: false
@@ -62,25 +57,11 @@ env:
   LAZYMIND_PYTHON_COMPONENT_BASE_URL: ${{ format('https://modelscope.cn/datasets/{0}/resolve/master/RAG/', vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst') }}
   LAZYMIND_MS_COMPONENT_REPO: ${{ vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst' }}
   LAZYMIND_UPDATE_BUILD_CONFIG_JSON: ${{ inputs.enable_updates && vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '' }}
-  LAZYMIND_UPDATE_BASE_URL: ${{ vars.LAZYMIND_UPDATE_BASE_URL }}
   LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION: ${{ vars.LAZYMIND_WINDOWS_UPDATE_MINIMUM_SYSTEM_VERSION }}
   LAZYMIND_DESKTOP_SHARE_PYTHON: "false"
   LAZYMIND_DESKTOP_PRUNE_PYTHON: "true"
 
 jobs:
-  publish_windows_update:
-    name: Publish signed Windows update
-    if: github.event_name == 'workflow_dispatch' && inputs.enable_updates && fromJSON(vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '{}').mode != 'windows-policy' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED == 'true'
-    needs: [build-windows-installer, test-windows-installer]
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/desktop-update-publish.yml
-    with:
-      use_current_run: true
-      platform: windows
-      source_build_run_id: ${{ vars.LAZYMIND_UPDATE_SOURCE_BUILD_RUN_ID }}
-
   build-windows-installer:
     name: Build Windows x64 installer
     runs-on: windows-2025
@@ -285,7 +266,6 @@ jobs:
         if: inputs.enable_updates
         shell: pwsh
         env:
-          HAS_AUTHENTICODE_CERTIFICATE: ${{ secrets.WIN_CSC_LINK != '' }}
           PROTECTED_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected }}
           RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
         run: |
@@ -293,20 +273,18 @@ jobs:
             if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Missing update build input: $name" }
           }
           $configuration = $env:LAZYMIND_UPDATE_BUILD_CONFIG_JSON | ConvertFrom-Json
-          if ($configuration.mode -eq 'windows-policy') {
-            if ($env:PROTECTED_TAG -ne 'true' -or $env:RELEASE_TAG -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
-              throw 'Windows policy installers require a protected stable release tag'
-            }
-            $base = [Uri]::new([Uri]$configuration.policyURL, '.').AbsoluteUri
-            "LAZYMIND_UPDATE_BASE_URL=$base" >> $env:GITHUB_ENV
-          } elseif (-not $env:LAZYMIND_UPDATE_BASE_URL -or $env:HAS_AUTHENTICODE_CERTIFICATE -ne 'true') {
-            throw 'Missing release base URL or Authenticode certificate for this update mode'
+          if ($configuration.mode -cne 'windows-policy') {
+            throw 'Windows update publication requires windows-policy mode'
           }
+          if ($env:PROTECTED_TAG -ne 'true' -or $env:RELEASE_TAG -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw 'Windows policy installers require a protected stable release tag'
+          }
+          $base = [Uri]::new([Uri]$configuration.policyURL, '.').AbsoluteUri
+          "LAZYMIND_UPDATE_BASE_URL=$base" >> $env:GITHUB_ENV
 
       - name: Build Windows installer
-        if: '!inputs.enable_updates || fromJSON(vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || ''{}'').mode != ''windows-policy'''
+        if: '!inputs.enable_updates'
         env:
-          LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON: ${{ env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON }}
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
           LAZYMIND_RELEASE_BUILD: ${{ steps.release.outputs.is_tag }}
@@ -391,15 +369,11 @@ jobs:
           $signature = Get-AuthenticodeSignature -LiteralPath $outputPath
           if ('${{ inputs.enable_updates }}' -eq 'true') {
             $helperConfig = & 'desktop/dist/win-unpacked/resources/runtime/bin/lazymind-update-helper.exe' config | ConvertFrom-Json
-            if ($LASTEXITCODE -ne 0 -or $helperConfig.status -ne 'enabled') { throw 'Invalid built update helper' }
-            if ($helperConfig.config.mode -eq 'windows-policy') {
-              & 'desktop/dist/win-unpacked/resources/runtime/bin/lazymind-update-helper.exe' verify-identity
-              if ($LASTEXITCODE -ne 0) { throw 'Windows installed manifest verification failed' }
-            } else {
-              if ($signature.Status -ne 'Valid') { throw 'Update installer must have a valid Authenticode signature' }
-              $publisher = $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
-              if ($publisher -cne $helperConfig.config.signingIdentity) { throw 'Installer publisher does not match update identity' }
+            if ($LASTEXITCODE -ne 0 -or $helperConfig.status -ne 'enabled' -or $helperConfig.config.mode -cne 'windows-policy') {
+              throw 'Invalid built Windows policy update helper'
             }
+            & 'desktop/dist/win-unpacked/resources/runtime/bin/lazymind-update-helper.exe' verify-identity
+            if ($LASTEXITCODE -ne 0) { throw 'Windows installed manifest verification failed' }
           }
           "installer_path=$outputPath" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
           "artifact_name=$outputName" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
@@ -694,8 +668,7 @@ jobs:
         shell: pwsh
         env:
           EXPECTED_VERSION: ${{ needs.build-windows-installer.outputs.package_version }}
-          EXPECT_SIGNED_RUNTIME: ${{ inputs.enable_updates && fromJSON(vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '{}').mode != 'windows-policy' }}
-          EXPECT_WINDOWS_POLICY: ${{ inputs.enable_updates && fromJSON(vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '{}').mode == 'windows-policy' }}
+          EXPECT_WINDOWS_POLICY: ${{ inputs.enable_updates }}
         run: |
           $ErrorActionPreference = "Stop"
           $installDir = Join-Path $env:LOCALAPPDATA "Programs\LazyMind"
@@ -730,9 +703,6 @@ jobs:
               $pin = (Get-Content -Raw -LiteralPath $file.FullName).Trim()
               if ($pin -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash) {
                 throw "Installed runtime executable checksum mismatch: $exe"
-              }
-              if ($env:EXPECT_SIGNED_RUNTIME -eq "true" -and (Get-AuthenticodeSignature -LiteralPath $exe).Status -ne "Valid") {
-                throw "Installed runtime executable has no valid Authenticode signature: $exe"
               }
             }
           }

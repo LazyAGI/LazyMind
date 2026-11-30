@@ -30,10 +30,9 @@ async function verifiedFile(filename, expected) {
   }
 }
 
-async function privateFeed(source, release, platform) {
+async function privateFeed(source, release) {
   const authorization = `Bearer ${randomBytes(32).toString("hex")}`;
-  const filename = `${release.releaseId}-${release.arch}.${platform === "win32" ? "exe" : "zip"}`;
-  const metadataPath = platform === "win32" ? "/latest.yml" : "/latest-mac.yml";
+  const filename = `${release.releaseId}-${release.arch}.zip`;
   const info = { version: release.version, files: [{ url: filename, size: source.size, sha512: source.sha512 }],
     path: filename, sha512: source.sha512, releaseDate: new Date().toISOString() };
   const metadata = Buffer.from(JSON.stringify(info));
@@ -43,7 +42,7 @@ async function privateFeed(source, release, platform) {
     if (!["GET", "HEAD"].includes(request.method)) { response.writeHead(405); response.end(); return; }
     let pathname;
     try { pathname = new URL(request.url, "http://127.0.0.1").pathname; } catch { response.writeHead(400); response.end(); return; }
-    if (pathname === metadataPath) {
+    if (pathname === "/latest-mac.yml") {
       response.writeHead(200, { "Content-Type": "application/json", "Content-Length": metadata.length });
       response.end(request.method === "HEAD" ? undefined : metadata); return;
     }
@@ -78,7 +77,7 @@ function createNativeUpdateInstaller({ platform = process.platform, arch = proce
           || configuration.audience !== "official" || configuration.channel !== "stable" || !stableVersion.test(currentVersion)) throw new Error();
         return { supported: true };
       }
-      if (configuration.mode !== "official") throw new Error();
+      if (platform !== "darwin" || configuration.mode !== "official") throw new Error();
       const filename = path.join(resourcesPath, "app-update.yml");
       const stat = fs.lstatSync(filename);
       if (!stat.isFile() || stat.size > 64 * 1024) throw new Error();
@@ -86,8 +85,7 @@ function createNativeUpdateInstaller({ platform = process.platform, arch = proce
       const expected = { protocol: configuration.updaterProtocol, releaseId: configuration.releaseId, version: currentVersion, mode: "official",
         platform: nativePlatform, arch: nativeArch, signingIdentity: configuration.signingIdentity };
       if (!meta.lazymind || Object.entries(expected).some(([key, value]) => meta.lazymind[key] !== value)
-        || meta.updaterCacheDirName !== `LazyMind-${configuration.trustDomain}-${configuration.audience}-${configuration.channel}`
-        || (platform === "win32" && (!Array.isArray(meta.publisherName) || meta.publisherName.length !== 1 || meta.publisherName[0] !== configuration.signingIdentity))) throw new Error();
+        || meta.updaterCacheDirName !== `LazyMind-${configuration.trustDomain}-${configuration.audience}-${configuration.channel}`) throw new Error();
       return { supported: true };
     } catch { return { supported: false, reason: "native_install_unavailable" }; }
   };
@@ -105,28 +103,6 @@ function createNativeUpdateInstaller({ platform = process.platform, arch = proce
       if (stat.bavail * stat.bsize < BigInt(needed)) throw failure("native_space_insufficient");
     }
   };
-
-  const windowsInstall = filename => new Promise((resolve, reject) => {
-    let child, settled = false;
-    const finish = error => {
-      if (settled) return;
-      settled = true; clearTimeout(timer); cancelHandoff = undefined;
-      if (error) reject(error); else resolve({ handoff: true });
-    };
-    const timer = setTimeout(() => { terminal = true; child?.unref(); finish(failure("native_handoff_unknown", true)); }, handoffTimeoutMs);
-    cancelHandoff = () => { terminal = true; finish(failure("native_handoff_unknown", true)); };
-    try {
-      child = spawn(filename, ["--updated", "/S", "--force-run", "--simple-install"], { shell: false, detached: true, windowsHide: true, stdio: "ignore" });
-      child.once("error", () => finish(failure("native_install_failed")));
-      child.once("spawn", () => {
-        if (settled) return;
-        terminal = true;
-        child.unref();
-        try { setQuitting(true); quit(); finish(); }
-        catch { finish(failure("native_handoff_unknown", true)); }
-      });
-    } catch { finish(failure("native_install_failed")); }
-  });
 
   const windowsPolicyInstall = transactionId => new Promise((resolve, reject) => {
     let child, spawned = false, settled = false, frame = Buffer.alloc(0);
@@ -234,20 +210,19 @@ function createNativeUpdateInstaller({ platform = process.platform, arch = proce
         let filename = receipt.packagePath;
         if (!windowsPolicy) {
           if (!updater) {
-            updater = createUpdater ? createUpdater() : new (require("electron-updater")[platform === "win32" ? "NsisUpdater" : "MacUpdater"])();
+            updater = createUpdater ? createUpdater() : new (require("electron-updater").MacUpdater)();
             updater.logger = null;
             // The library has its own error listener in production; retain a
             // handler for late native events even after a handoff has failed.
             updater.on("error", () => {});
           }
           updater.autoDownload = false; updater.autoInstallOnAppQuit = false;
-          // MacUpdater uses this flag to choose native quitAndInstall over plain
-          // app.quit. Windows relaunch is explicit in our fixed NSIS arguments.
-          updater.autoRunAppAfterInstall = platform === "darwin";
+          // MacUpdater uses this flag to choose native quitAndInstall over plain app.quit.
+          updater.autoRunAppAfterInstall = true;
           updater.channel = "latest"; updater.allowPrerelease = true; updater.allowDowngrade = false;
-          updater.disableWebInstaller = true; updater.disableDifferentialDownload = true;
+          updater.disableDifferentialDownload = true;
           await updater.netSession.setProxy({ mode: "direct" });
-          feed = await privateFeed(source, selected, platform);
+          feed = await privateFeed(source, selected);
           closeFeed = feed.close;
           updater.requestHeaders = feed.headers;
           updater.setFeedURL({ provider: "generic", url: feed.url });
@@ -275,7 +250,7 @@ function createNativeUpdateInstaller({ platform = process.platform, arch = proce
               const final = await verifiedFile(stage.filename, expected);
               await final.file.close();
               if (disposed || currentStage !== stage) throw failure("native_install_unavailable");
-              return await (platform === "win32" ? windowsInstall(stage.filename) : macInstall());
+              return await macInstall();
             } finally { installing = false; }
           })();
           return stage.attempt;

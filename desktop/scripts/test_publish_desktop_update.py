@@ -67,6 +67,28 @@ class PublicationTests(unittest.TestCase):
         return module.publish(self.root, self.policy_path, self.config_path, self.repo,
                               api=self, fetch=self.fetch, validate=self.validate, **kwargs)
 
+    def test_initial_macos_policy_cannot_upload_a_legacy_windows_release(self):
+        self.policy['releases'].append({'releaseId': 'legacy', 'platform': 'windows'})
+        with self.assertRaisesRegex(ValueError, 'Legacy Windows releases must come unchanged'):
+            self.publish()
+        self.assertFalse(any(action == 'upload' for action, _ in self.events))
+
+    def test_legacy_windows_history_allows_inheritance_and_compaction(self):
+        release = {'platform': 'windows', 'releaseId': 'legacy', 'version': '1.0.0'}
+        edge = {'sourceReleaseId': 'older', 'targetReleaseId': 'legacy'}
+        repair = {'sourceReleaseId': 'older', 'failedTargetReleaseId': 'failed', 'repairReleaseId': 'legacy'}
+        previous = {'releases': [release], 'edges': [edge], 'repairAcceptances': [repair], 'revoked': ['legacy']}
+        module.check_legacy_windows_history(previous, previous)
+        module.check_legacy_windows_history({**previous, 'edges': [], 'repairAcceptances': []}, previous)
+        for change in [
+            {'releases': [{**release, 'version': '2.0.0'}]},
+            {'edges': [{**edge, 'priority': 1}]},
+            {'repairAcceptances': [{**repair, 'failedTargetReleaseId': 'other'}]},
+            {'revoked': []},
+        ]:
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'Legacy Windows'):
+                module.check_legacy_windows_history({**previous, **change}, previous)
+
     def test_files_verified_before_policy_and_identical_retry_is_safe(self):
         self.publish()
         uploads = [name for action, name in self.events if action == 'upload']
@@ -120,6 +142,22 @@ class PublicationTests(unittest.TestCase):
         self.validate = lambda raw: {'policySequence': 3, 'releases': []} if raw == b'old signed envelope' else original(raw)
         with self.assertRaisesRegex(ValueError, 'sequence|conflict'):
             self.publish()
+        self.assertFalse(any(action == 'upload' for action, _ in self.events))
+
+    def test_manual_macos_publication_cannot_replace_shared_windows_history(self):
+        self.remote[self.config['policyURL']] = b'old signed envelope'
+        original = self.validate
+
+        def validate(raw):
+            policy = original(raw)
+            if raw == b'old signed envelope':
+                policy['releases'] = [{'platform': 'darwin'}, {'platform': 'windows'}]
+            return policy
+
+        self.validate = validate
+        with self.assertRaisesRegex(ValueError, 'macOS Desktop Installer'):
+            self.publish(macos_only=True)
+        self.assertEqual(self.remote[self.config['policyURL']], b'old signed envelope')
         self.assertFalse(any(action == 'upload' for action, _ in self.events))
 
     def test_final_policy_readback_corruption_is_reported(self):

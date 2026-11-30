@@ -23,7 +23,12 @@ test("packaged Electron must pass the fixed synchronous guard before creating id
 test("both public launchers consult persistent recovery state before executing Electron",()=>{
   for(const platform of ["darwin","windows"]){
     const source=readFileSync(new URL(`../../local/local-runtime-manager/cmd/desktop-launcher/main_${platform}.go`,import.meta.url),"utf8");
-    const guard=source.indexOf("checkPendingDesktopUpdate(launcherPath)");const execute=source.indexOf(platform==="darwin"?"syscall.Exec(":"command.Run()");
+    const startupGuard = platform === "darwin" ? "checkPendingDesktopUpdate" : "checkWindowsDesktopStartup";
+    const guard = source.indexOf(`${startupGuard}(launcherPath)`);
+    const execute = source.indexOf(platform === "darwin" ? "syscall.Exec(" : "command.Run()");
     assert.ok(guard>=0 && guard<execute,`${platform} launcher bypasses pending transaction`);
   }
+  const windowsRecovery = readFileSync(new URL("../../local/local-runtime-manager/cmd/desktop-launcher/recovery_windows.go", import.meta.url), "utf8");
+  assert.match(windowsRecovery, /func checkWindowsDesktopStartup\(launcher string\) error \{\s+err := checkPendingDesktopUpdate\(launcher\)/,
+    "the Windows recovery entry must consult the pending update before handling recovery");
 });

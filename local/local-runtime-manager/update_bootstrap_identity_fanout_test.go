@@ -1,3 +1,5 @@
+//go:build darwin || linux
+
 package main
 
 import (
@@ -273,14 +275,9 @@ func newFanoutFixture(t *testing.T) *fanoutFixture {
 	t.Helper()
 	t.Setenv(desktopAppVersionEnvVar, "1.1.0")
 	f := &fanoutFixture{updateStateFixture: actualUpdateFormatFixture(t, 2), root: t.TempDir()}
-	f.appDir = filepath.Join(t.TempDir(), "LazyMind")
-	resources := filepath.Join(f.appDir, "resources", "runtime")
-	f.application = filepath.Join(f.appDir, "LazyMind.exe")
-	if runtime.GOOS != "windows" {
-		f.appDir += ".app"
-		resources = filepath.Join(f.appDir, "Contents", "Resources", "runtime")
-		f.application = filepath.Join(f.appDir, "Contents", "MacOS", "LazyMind")
-	}
+	f.appDir = filepath.Join(t.TempDir(), "LazyMind.app")
+	resources := filepath.Join(f.appDir, "Contents", "Resources", "runtime")
+	f.application = filepath.Join(f.appDir, "Contents", "MacOS", "LazyMind")
 	var err error
 	f.cfg, f.paths, err = newRuntimeConfigWithOptions(RuntimeConfigOptions{Profile: "desktop", RepoRoot: f.cfg.RepoRoot, ResourcesRoot: resources, RuntimeRoot: f.paths.RuntimeRoot, OwnerToken: f.cfg.OwnerToken}, true)
 	requireOwnerFixture(t, err)
@@ -625,27 +622,17 @@ func TestUpdateBootstrapIdentityFanout(t *testing.T) {
 		b := f.hold(t, false)
 		old := f.service(t, coreProcessName, normal)
 		b.waitForProvider(t)
-		if runtime.GOOS == "windows" {
-			backup := filepath.Join(t.TempDir(), "original.exe")
-			requireOwnerFixture(t, os.Rename(f.application, backup))
-			requireOwnerFixture(t, os.WriteFile(f.application, []byte("changed unsigned application"), 0700))
-			t.Cleanup(func() {
-				requireOwnerFixture(t, os.Remove(f.application))
-				requireOwnerFixture(t, os.Rename(backup, f.application))
-			})
-		} else {
-			next, backup := f.appDir+".new", f.appDir+".previous"
-			requireOwnerFixture(t, os.CopyFS(next, os.DirFS(f.appDir)))
-			rel, err := filepath.Rel(f.appDir, f.application)
-			requireOwnerFixture(t, err)
-			requireOwnerFixture(t, os.WriteFile(filepath.Join(next, rel), []byte("changed unsigned application"), 0700))
-			requireOwnerFixture(t, os.Rename(f.appDir, backup))
-			requireOwnerFixture(t, os.Rename(next, f.appDir))
-			t.Cleanup(func() {
-				requireOwnerFixture(t, os.Rename(f.appDir, next))
-				requireOwnerFixture(t, os.Rename(backup, f.appDir))
-			})
-		}
+		next, backup := f.appDir+".new", f.appDir+".previous"
+		requireOwnerFixture(t, os.CopyFS(next, os.DirFS(f.appDir)))
+		rel, err := filepath.Rel(f.appDir, f.application)
+		requireOwnerFixture(t, err)
+		requireOwnerFixture(t, os.WriteFile(filepath.Join(next, rel), []byte("changed unsigned application"), 0700))
+		requireOwnerFixture(t, os.Rename(f.appDir, backup))
+		requireOwnerFixture(t, os.Rename(next, f.appDir))
+		t.Cleanup(func() {
+			requireOwnerFixture(t, os.Rename(f.appDir, next))
+			requireOwnerFixture(t, os.Rename(backup, f.appDir))
+		})
 		fresh := f.service(t, scanControlPlaneProcessName, normal)
 		b.finishWith(t, fresh, true)
 		fresh.expect(t, "native_install_unavailable", "update_transaction_conflict", "update_incomplete")

@@ -52,6 +52,7 @@ func (c *CLI) Run(ctx context.Context, args []string) error {
 	case "install-component":
 		return c.installComponentCommand(ctx, args[1:])
 	case "update-bootstrap":
+		manager.SetOutput(c.errOut, c.errOut)
 		return c.updateBootstrapCommand(ctx, manager, args[1:])
 	case "update-components-check":
 		return c.updateComponentsCommand(ctx, args[1:])

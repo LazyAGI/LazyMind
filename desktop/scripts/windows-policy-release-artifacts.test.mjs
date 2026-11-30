@@ -152,12 +152,9 @@ test("the real release stager describes one final EXE and its exact embedded man
   assert.deepEqual(staged.release.components, expected("components.json", f.files.get(componentCatalog)));
 });
 
-test("the release stager preserves the existing Authenticode record layout", { skip: process.platform === "win32" }, async t => {
+test("the release stager rejects existing Authenticode installers as new update artifacts", { skip: process.platform === "win32" }, async t => {
   const f = fixture(t, "official");
   addReleaseHelperFixture(f);
-  const record = await stage(f);
-  const output = path.join(f.output, f.configuration.releaseId);
-  assert.equal(record.config.mode, "official");
-  assert.equal(Object.hasOwn(record.release, "installedManifest"), false);
-  assert.deepEqual(fs.readdirSync(output).sort(), ["components.json", "feed.json", "package.exe", "release.json"]);
+  await assert.rejects(stage(f), /Windows update artifacts require windows-policy mode/);
+  assert.equal(fs.existsSync(f.output), false);
 });
