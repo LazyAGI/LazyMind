@@ -10,7 +10,6 @@ import {
 import ChatInput from ".";
 import { createRef, Profiler, useState, type ReactNode } from "react";
 import { useChatInputStore, type ChatModeDraft } from "../../store/chatInput";
-import { useFeaturedSelectionStore } from "../../store/featuredSelection";
 import { useChatMessageStore } from "../../store/chatMessage";
 import { useWorkflowStore } from "../../store/workflowPanel";
 import type { ChatFileList, ChatInputImperativeProps } from "./types";
@@ -481,33 +480,32 @@ describe("ChatInput model switch save lock", () => {
     expect(container.querySelector(".chat-input-surface")?.classList.contains("has-environment")).toBe(visible);
   });
 
-  it('captures the visible draft before a mode switch request', () => {
+  it('keeps an existing conversation draft separate when opening a new chat in another mode', () => {
     const rects = vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
     try {
+      useChatInputStore.getState().saveInputContent('__new_chat__', 'Independent welcome draft');
       render(<ChatInput value='Keep historical draft' onChange={vi.fn()} isChatContent sessionId='draft-source' runInBackground
         showConversationConfig={false} showHistoryButton={false} showPromptSuggestions={false} />);
       window.dispatchEvent(new CustomEvent('lazymind:chat-capture-mode-draft', { detail: { runInBackground: false } }));
-      expect(useChatInputStore.getState().modeDraft).toMatchObject({ text: 'Keep historical draft', mentions: [] });
-    } finally { rects.mockRestore(); useChatInputStore.getState().setModeDraft(); }
+      expect(useChatInputStore.getState().modeDraft).toBeUndefined();
+      expect(useChatInputStore.getState().getInputContent('__new_chat__')).toBe('Independent welcome draft');
+    } finally { rects.mockRestore(); useChatInputStore.getState().clearInputContent('__new_chat__'); }
   });
 
-  it('omits the selected capability from a manually transferred draft without clearing the source conversation', () => {
+  it('omits the selected template capability from a manually transferred welcome draft', () => {
     const rects = vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
     const binding = { mention_id: 'featured:chosen', type: 'workflow' as const, resource_id: 'builtin:chosen', display_name: 'Chosen' };
-    useFeaturedSelectionStore.getState().setSelection('draft-source', { caseId: 'chosen-case' });
     editorFocus.draftWithoutMentions.mockReturnValueOnce({ text: 'Keep ', mentions: [] });
     try {
-      render(<ChatInput value='Keep Chosen' onChange={vi.fn()} isChatContent sessionId='draft-source' runInBackground boundMentions={[binding]}
+      render(<ChatInput value='Keep Chosen' onChange={vi.fn()} isChatContent={false} runInBackground boundMentions={[binding]}
         showConversationConfig={false} showHistoryButton={false} showPromptSuggestions={false} />);
       window.dispatchEvent(new CustomEvent('lazymind:chat-capture-mode-draft', { detail: { runInBackground: false } }));
       expect(editorFocus.draftWithoutMentions).toHaveBeenCalledWith([binding]);
       expect(useChatInputStore.getState().modeDraft).toEqual({ text: 'Keep ', mentions: [], files: [] });
-      expect(useFeaturedSelectionStore.getState().selections['draft-source']).toEqual({ caseId: 'chosen-case' });
     } finally {
       rects.mockRestore();
       useChatInputStore.getState().setModeDraft();
       useChatInputStore.getState().clearInputContent('__new_chat__');
-      useFeaturedSelectionStore.getState().setSelection('draft-source');
     }
   });
 

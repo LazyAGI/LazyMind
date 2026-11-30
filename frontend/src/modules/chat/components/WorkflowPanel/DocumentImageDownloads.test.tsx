@@ -7,14 +7,17 @@ import { useDocumentImageDownloads, type DocumentImageDownloadSource } from './u
 
 const api = vi.hoisted(() => ({ createDocumentImageExport: vi.fn(), readDocumentImageExport: vi.fn(), retryDocumentImageExport: vi.fn(), downloadDocumentImages: vi.fn() }));
 const download = vi.hoisted(() => vi.fn());
+const downloadPackage = vi.hoisted(() => vi.fn());
 vi.mock('@/modules/chat/utils/request', () => ({ WorkflowSessionApi: () => api }));
 vi.mock('@/modules/chat/utils/download', () => ({ downloadStream: download }));
+vi.mock('@/modules/chat/utils/workflowDownload', () => ({ downloadWorkflowFile: downloadPackage }));
 const resolve = async (source: string) => source;
 const source: DocumentImageDownloadSource = { artifactId: 'article', revision: 2, draft: 3, document: '![Photo](https://example.org/photo.png)' };
 function Harness({ scope = 'article', current = source }: { scope?: string; current?: DocumentImageDownloadSource }) {
   const actions = useDocumentImageDownloads({ scopeKey: scope, readSource: () => current, resolveImage: resolve });
   return <ConfigProvider theme={{ token: { motion: false } }}>{actions.menu.map(item => <button key={item.key} disabled={item.disabled} aria-busy={actions.busy} onClick={item.onClick}>{item.label}</button>)}
     <button onClick={actions.showGallery}>Open image gallery</button>
+    <button onClick={actions.paperPackageAction.onClick}>{actions.paperPackageAction.label}</button>
     {actions.dialog}</ConfigProvider>;
 }
 function state(overrides: Partial<DocumentImageExportState> = {}): DocumentImageExportState {
@@ -121,5 +124,40 @@ describe('article image download interactions', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     expect(download).not.toHaveBeenCalled();
     expect(screen.getByText('Download all images')).toBeEnabled();
+  });
+});
+
+describe('paper package downloads', () => {
+  it('saves a ready package through the workflow download adapter even when there are no images', async () => {
+    const document = '# Paper\n\n## References\n\n[1] Example';
+    api.createDocumentImageExport.mockResolvedValue(response(state({ total: 0, completed: 0, ready: 0, items: [], filename: 'Paper.zip' })));
+    render(<Harness current={{ ...source, document }} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Download paper package (ZIP)' }));
+
+    expect(api.createDocumentImageExport).toHaveBeenCalledWith('article',
+      expect.objectContaining({ paper_package: true, document }), expect.anything());
+    await waitFor(() => expect(api.downloadDocumentImages).toHaveBeenCalledWith('article', 'export', 'bundle', expect.anything()));
+    await waitFor(() => expect(downloadPackage).toHaveBeenCalledWith({ blob: expect.any(Blob), filename: 'Paper.zip' }));
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it('identifies failed figures and retries the captured package without offering a partial ZIP', async () => {
+    api.createDocumentImageExport.mockResolvedValue(response(state({ status: 'failed', total: 2, items: [
+      { id: 'image-001', filename: '001-Photo.png', status: 'ready' },
+      { id: 'image-002', filename: 'Figure 2', status: 'failed', error_code: 'IMAGE_UNAVAILABLE' },
+    ] })));
+    api.retryDocumentImageExport.mockResolvedValue(response(state({ id: 'retry', filename: 'Paper.zip' })));
+    render(<Harness />);
+    fireEvent.click(screen.getByRole('button', { name: 'Download paper package (ZIP)' }));
+
+    await screen.findByText('The paper package could not be created because these images could not be exported.');
+    await waitFor(() => expect(screen.getByText('Figure 2 — Image missing or access denied')).toBeVisible());
+    expect(screen.queryByRole('button', { name: 'Download 1 ready images' })).not.toBeInTheDocument();
+    expect(api.downloadDocumentImages).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry / refresh status' }));
+    await waitFor(() => expect(api.retryDocumentImageExport).toHaveBeenCalledWith('article', 'export', expect.anything()));
+    await waitFor(() => expect(downloadPackage).toHaveBeenCalledTimes(1));
+    expect(api.createDocumentImageExport).toHaveBeenCalledTimes(1);
   });
 });

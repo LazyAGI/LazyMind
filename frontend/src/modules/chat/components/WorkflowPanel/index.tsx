@@ -41,7 +41,7 @@ import {
   workflowStageLabels,
   useWorkflowStore,
 } from '@/modules/chat/store/workflowPanel';
-import { workflowDisplayLabel, type NativeWorkflowControl } from '@/modules/chat/store/workflowStatus';
+import { workflowCheckpoint, workflowDisplayLabel, type NativeWorkflowControl } from '@/modules/chat/store/workflowStatus';
 import { workflowTaskDisplayStatus } from '@/modules/chat/utils/workflowTaskStatus';
 import { useTaskCenterStore, type SubAgentTask, type TaskArtifactStream } from '@/modules/chat/store/taskCenter';
 import { uploadFileInChunks } from '@/modules/chat/utils/chunkUpload';
@@ -92,7 +92,7 @@ import { linkedPageTabs, buildPageOrderChange } from './workflowPageGroup';
 import { PreviewContent } from '../ArtifactPreview';
 import { useArtifactPreview } from '../ArtifactPreview/context';
 import { useWorkflowViewState } from './useWorkflowViewState';
-import { resolveWorkflowActiveTabIndex, resolveWorkflowRealTabIndex } from './workflowFollowMode';
+import { resolveWorkflowActiveTabIndex, resolveWorkflowRealTabIndex, workflowTabMatchesStep } from './workflowFollowMode';
 import { PaperAnalysisCharts } from './PaperAnalysisCharts';
 import './WorkflowPanel.scss';
 
@@ -1793,6 +1793,16 @@ function TabSlotGrid({
   const allHidden = visibleSlots.length === 0 || tab.composite_behavior?.hide_empty_columns !== false
     && visibleSlots.every(def => getTabSlotRevisions(session, tab, def.id).length === 0
       && !findWriterArtifactStream(session, getTabStepId(tab), def.id, tasks, allowExternalPreviews));
+  if (allHidden && session.projection?.display?.status === 'running') {
+    const activeSteps = session.projection.current ?? [session.current_step_id];
+    if (activeSteps.some(id => workflowTabMatchesStep(tab, id))) {
+      return <div className='workflow-panel__empty workflow-panel__empty--running' role='status'>
+        <span className='workflow-panel__pending-ring' aria-hidden />
+        <strong>{t('chat.workflowStepInProgress', { step: tab.label })}</strong>
+        <span>{t('chat.workflowResultWillAppear')}</span>
+      </div>;
+    }
+  }
   if (compactEmptyStates && allHidden) return <div className='workflow-panel__empty' role='status'>
     {t(workflowEmptyStateKey(session, resolveWorkflowTabStepId(tab, session.steps)))}
   </div>;
@@ -2258,6 +2268,10 @@ export function WorkflowPanel({
     return tabs.find(tab => getTabStepId(tab) === stepId)?.label
       ?? tabs.find(tab => tab.status_step_ids?.includes(stepId))?.label ?? stepId;
   };
+  const checkpoint = workflowCheckpoint(session.projection);
+  const currentIds = session.projection?.current;
+  const currentStep = currentIds?.length ? currentIds.map(stepLabel).join(i18n.language.startsWith("en") ? ", " : "、")
+    : stepLabel(display?.input_step_id || approvalStepId || session.current_step_id || "");
   const continueDisabled = (answerContinuation || continueAction?.kind === 'advance' ? chatBusy || actionPending : buttonsDisabled) || currentStepStatus === 'failed';
 
   const showSessionRetry = (displayStatus === 'failed' && !(isPpt && (controlAdapter || onSendMessage)
@@ -2494,8 +2508,9 @@ export function WorkflowPanel({
               </span>
             )}
           </div>
-          <span className={`workflow-panel__status workflow-panel__status--${displayStatus}`}
+          <span className={`workflow-panel__status workflow-panel__status--${displayStatus}`} role="status"
             aria-label={t('chat.workflowStatusAria', { status: t(displayStatusKey) })}>
+            {display?.status === 'running' && <span className='workflow-panel__running-dot' aria-hidden />}
             {t(displayStatusKey)}
           </span>
         </div>
@@ -2629,6 +2644,15 @@ export function WorkflowPanel({
           )}
         </div>
       </div>
+
+      {(expanded || externalPresentation) && !collapsed && (
+        <div className="workflow-panel__execution-summary" role="status">
+          {currentStep && <span>{t('chat.workflowExecutingStep', { step: currentStep })}</span>}
+          {display?.status !== 'completed' && display?.status !== 'failed' && display?.status !== 'paused' && (
+            <span>{checkpoint ? t('chat.workflowNextCheckpoint', { step: stepLabel(checkpoint) }) : t('chat.workflowUnknownCheckpoint')}</span>
+          )}
+        </div>
+      )}
 
       {/* Compact step navigation; long workflows scroll horizontally. */}
       {!collapsed && hasTabs && (
