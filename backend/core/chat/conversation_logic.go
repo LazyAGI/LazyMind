@@ -2393,6 +2393,7 @@ func handleStreamChat(
 			replyChatTerminalError(w, err.Error(), http.StatusConflict, terminal, persistedID)
 			return
 		}
+		markAdaptiveAnswerContinuation(reqBody, *control)
 		defer func() {
 			finishCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -2407,6 +2408,21 @@ func handleStreamChat(
 		return
 	}
 	streamDualAnswer(chatCtx, reqCtx, w, flusher, db, stateStore, baseURL, reqBody, convID, query, historyID, secondaryHistoryID, target, historyExt)
+}
+
+// Only an admitted, persisted clarification may label its wake-up message as
+// control input. Ordinary user messages keep their full intent-editing authority.
+func markAdaptiveAnswerContinuation(reqBody map[string]any, control workflow.NativeControlCommand) {
+	if control.Kind != "adaptive_answer" {
+		return
+	}
+	workflowContext, _ := reqBody["workflow_context"].(map[string]any)
+	if workflowContext == nil {
+		workflowContext = map[string]any{}
+	}
+	workflowContext["session_id"] = control.SessionID
+	workflowContext["synthetic_source"] = "adaptive_answer"
+	reqBody["workflow_context"] = workflowContext
 }
 
 func failPreStreamChatRuns(ctx context.Context, db *gorm.DB, stateStore state.Store, convID string, dualReply bool, runs [][2]string, target chatPersistTarget, historyExt json.RawMessage, code string) (*RunTerminal, string) {

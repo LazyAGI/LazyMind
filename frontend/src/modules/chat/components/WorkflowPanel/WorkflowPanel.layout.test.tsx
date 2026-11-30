@@ -2403,8 +2403,10 @@ it.each(['dynamic', 'auto'])('handles adaptive clarification according to execut
   fixture.versions.mockResolvedValue({ sessionId: fixture.session.session_id, stateVersion: 8, workflowMode: mode,
     enabled: true, currentVersionId: version.id, versions: [version] });
   fixture.answerAdaptive.mockImplementation(async () => {
-    fixture.versions.mockResolvedValue({ sessionId: fixture.session.session_id, stateVersion: 9, workflowMode: mode,
-      enabled: true, currentVersionId: 'answered', versions: [{ ...version, id: 'answered', question: '', answer: '第二份' }] });
+    const answered = { sessionId: fixture.session.session_id, stateVersion: 9, workflowMode: mode,
+      enabled: true, currentVersionId: version.id, versions: [{ ...version, answer: '第二份' }] };
+    fixture.versions.mockResolvedValue(answered);
+    return answered;
   });
   const send = vi.fn(async () => {});
   render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
@@ -2423,5 +2425,9 @@ it.each(['dynamic', 'auto'])('handles adaptive clarification according to execut
   fireEvent.click(screen.getByRole('button', { name: /提\s*交/ }));
   await waitFor(() => expect(fixture.answerAdaptive).toHaveBeenCalledWith(fixture.session.session_id, 'help-v', 8, expect.stringContaining('第二份')));
   await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(send).toHaveBeenCalledWith('已补充动态工作流所需信息，请读取最新状态继续执行。', {
+    session_id: fixture.session.session_id, kind: 'adaptive_answer',
+    question_version_id: 'help-v', expected_state_version: 9,
+  });
   expect(screen.queryByText('应采用哪份数据？')).not.toBeInTheDocument();
 });

@@ -47,7 +47,8 @@ export async function validateAdaptiveVersion(session: string, version: string) 
 }
 
 export async function answerAdaptiveQuestion(session: string, version: string, stateVersion: number, answer: string) {
-  await axiosInstance.post(`${versionPath(session, version)}/answer`, { expectedStateVersion: stateVersion, answer });
+  const response = await axiosInstance.post<Response<WorkflowConversationVersions & { stateVersion: number }>>(`${versionPath(session, version)}/answer`, { expectedStateVersion: stateVersion, answer });
+  return response.data.data;
 }
 
 export async function getAdaptiveBest(session: string, signal?: AbortSignal) {

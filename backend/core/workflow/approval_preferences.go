@@ -33,6 +33,7 @@ type NativeControlCommand struct {
 	StepID               string `json:"step_id"`
 	ExpectedStateVersion int64  `json:"expected_state_version"`
 	PreferenceScope      string `json:"preference_scope"`
+	QuestionVersionID    string `json:"question_version_id"`
 	// Assigned by Chat after admission, never accepted from the browser.
 	HistoryID string `json:"-"`
 }
@@ -48,8 +49,8 @@ type nativeTurnBinding struct {
 // An unsent/refused request cannot change the workflow's state.
 func BeginNativeControlTurn(ctx context.Context, db *gorm.DB, owner, conversationID string, req NativeControlCommand) (int64, error) {
 	var version int64
-	if req.Kind != "approve" && req.Kind != "resume" && req.Kind != "retry" && req.Kind != "rewind" && req.Kind != "continue" {
-		return 0, controlstore.Reject("INVALID_COMMAND", "expected approve, resume, retry, rewind or continue")
+	if req.Kind != "approve" && req.Kind != "resume" && req.Kind != "retry" && req.Kind != "rewind" && req.Kind != "continue" && req.Kind != "adaptive_answer" {
+		return 0, controlstore.Reject("INVALID_COMMAND", "expected approve, resume, retry, rewind, continue or adaptive_answer")
 	}
 	approval := req.Kind == "approve"
 	err := common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
@@ -62,6 +63,21 @@ func BeginNativeControlTurn(ctx context.Context, db *gorm.DB, owner, conversatio
 		}
 		if session.StateVersion != req.ExpectedStateVersion {
 			return controlstore.Reject("STATE_VERSION_CONFLICT", "workflow changed; reload before approving")
+		}
+		if req.Kind == "adaptive_answer" {
+			if session.Status != SessionStatusActive || req.QuestionVersionID == "" || req.QuestionVersionID != session.AdaptiveVersionID || req.StepID != "" || req.PreferenceScope != "" {
+				return controlstore.Reject("INVALID_COMMAND", "no answered adaptive question awaiting continuation")
+			}
+			var answered orm.WorkflowConversationVersion
+			if err := tx.First(&answered, "id=? AND session_id=?", req.QuestionVersionID, session.ID).Error; err != nil {
+				return err
+			}
+			if answered.Question == "" || answered.Answer == "" || answered.Selection != "trial" {
+				return controlstore.Reject("INVALID_COMMAND", "adaptive question has not been answered or is no longer pending execution")
+			}
+			if err := ensureNoActiveAttempts(tx, session.ID); err != nil {
+				return err
+			}
 		}
 		display, err := displaystate.Read(tx, session)
 		if err != nil {

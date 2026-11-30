@@ -190,6 +190,24 @@ func TestAdaptiveTrialComparisonAndDurableRestore(t *testing.T) {
 		})
 	}
 }
+func TestAdaptiveTrialHonorsChangedUserGoal(t *testing.T) {
+	db, s, v := adaptiveTrialFixture(t)
+	completeAdaptiveTrialStep(t, db, s)
+	intent := `{"text":"活动时间改为15:00，保留其他要求"}`
+	if err := db.Model(&s).Update("intent_context", intent).Error; err != nil {
+		t.Fatal(err)
+	}
+	changed, err := settleAdaptiveTrial(t.Context(), db, s, v, orm.WorkflowAdaptiveAssessment{}, adaptiveDecision{Selection: "rejected", Reason: "tie"})
+	if err != nil || changed {
+		t.Fatalf("user's new goal was rolled back: %v", err)
+	}
+	db.First(&s, "id=?", s.ID)
+	db.First(&v, "id=?", v.ID)
+	if s.IntentContext != intent || v.Selection != "unverified" || adaptiveResult(t, db, s).StopReason != "user_changed" {
+		t.Fatal("real user goal change was ignored")
+	}
+}
+
 func TestAdaptiveTrialWaitsAndHonorsUserChanges(t *testing.T) {
 	db, s, v := adaptiveTrialFixture(t)
 	if _, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "unrelated", "b", "succeeded", "done", func(context.Context, adaptiveEvaluation) (adaptiveProposal, error) {

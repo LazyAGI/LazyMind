@@ -20,6 +20,14 @@ VALID_OPERATIONS = {'set', 'add', 'remove', 'supersede'}
 FIELD_ALIASES = {'constraint': 'constraints'}
 
 
+def intent_query_is_user_input(workflow_context: Any) -> bool:
+    """Classify server-admitted control input without matching user wording."""
+    return not (
+        isinstance(workflow_context, dict)
+        and workflow_context.get('synthetic_source') in ('driver', 'adaptive_answer')
+    )
+
+
 def intent_tools_for_query(
     tool: Any, query: str, *, has_selected_library: bool = False,
 ) -> List[Any]:

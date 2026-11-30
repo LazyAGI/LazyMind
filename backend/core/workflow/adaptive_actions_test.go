@@ -229,6 +229,10 @@ func TestAdaptiveHelpKeepsOneTrialAcrossAnswer(t *testing.T) {
 				t.Fatal("question compared before answer/execution", err)
 			}
 			body := fmt.Sprintf(`{"expectedStateVersion":%d,"answer":"采用第二份材料"}`, s.StateVersion)
+			control := NativeControlCommand{SessionID: s.ID, Kind: "adaptive_answer", QuestionVersionID: version.ID, ExpectedStateVersion: s.StateVersion, HistoryID: "answer-turn"}
+			if _, err := BeginNativeControlTurn(t.Context(), db, s.CreateUserID, s.ConversationID, control); err == nil {
+				t.Fatal("unanswered question admitted as synthetic continuation")
+			}
 			for range 2 {
 				if r := adaptiveRequest(t, AnswerAdaptiveQuestion, http.MethodPost, s.ID, version.ID, s.CreateUserID, body); r.Code != 200 {
 					t.Fatal(r.Body.String())
@@ -245,6 +249,26 @@ func TestAdaptiveHelpKeepsOneTrialAcrossAnswer(t *testing.T) {
 			db.Model(&orm.WorkflowConversationVersion{}).Where("session_id=?", s.ID).Count(&count)
 			if count != 2 || adaptiveResult(t, db, s).Adjustments != 1 {
 				t.Fatal("answer counted as another adjustment")
+			}
+			control.ExpectedStateVersion = s.StateVersion
+			bad := control
+			bad.QuestionVersionID = version.ID + "-stale"
+			if _, err := BeginNativeControlTurn(t.Context(), db, s.CreateUserID, s.ConversationID, bad); err == nil {
+				t.Fatal("unrelated question admitted as synthetic continuation")
+			}
+			if _, err := BeginNativeControlTurn(t.Context(), db, "other-owner", s.ConversationID, control); err == nil {
+				t.Fatal("another user resumed answered question")
+			}
+			intentBefore := s.IntentContext
+			if _, err := BeginNativeControlTurn(t.Context(), db, s.CreateUserID, s.ConversationID, control); err != nil {
+				t.Fatalf("answered question did not admit continuation: %v", err)
+			}
+			if _, err := BeginNativeControlTurn(t.Context(), db, s.CreateUserID, s.ConversationID, control); err == nil {
+				t.Fatal("stale continuation replay admitted twice")
+			}
+			db.First(&s, "id=?", s.ID)
+			if s.IntentContext != intentBefore || adaptiveResult(t, db, s).Adjustments != 1 {
+				t.Fatal("control continuation changed intent or adjustment budget")
 			}
 			completeAdaptiveTrialStep(t, db, s)
 			if ready, err := adaptiveTrialReady(db, s, after); err != nil || !ready {

@@ -2646,12 +2646,16 @@ export function WorkflowPanel({
           request={{ artifact_id: adaptiveQuestion.id, revision: 1, slot: '', title: t('chat.workflowAdaptiveQuestionTitle'),
             questions: [{ id: 'adaptive-help', text: adaptiveQuestion.question!, type: 'text' }] }}
           onAnswer={async answer => {
+            let answered;
             try {
-              await answerAdaptiveQuestion(session.session_id, adaptiveQuestion.id, versions.state?.stateVersion ?? session.state_version ?? 0, answer);
+              answered = await answerAdaptiveQuestion(session.session_id, adaptiveQuestion.id, versions.state?.stateVersion ?? session.state_version ?? 0, answer);
             } catch (error) { antdMessage.error(getLocalizedErrorMessage(error)); return false; }
             await versions.refresh();
             // The answer is already durable. A failed chat dispatch must not resubmit it.
-            try { await onSendMessage?.(t('chat.workflowAdaptiveAnswerContinue')); }
+            try { await onSendMessage?.(t('chat.workflowAdaptiveAnswerContinue'), {
+              session_id: session.session_id, kind: 'adaptive_answer',
+              question_version_id: adaptiveQuestion.id, expected_state_version: answered.stateVersion,
+            }); }
             catch (error) { antdMessage.error(getLocalizedErrorMessage(error)); }
             return true;
           }} />
