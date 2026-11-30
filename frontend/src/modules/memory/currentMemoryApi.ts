@@ -170,7 +170,9 @@ export async function patchProfileMemory(
       currentMemoryOperationsRequest: patch,
     })
   ).data;
-  window.dispatchEvent(new Event(USER_PROFILE_CHANGED_EVENT));
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(USER_PROFILE_CHANGED_EVENT));
+  }
   return {
     document: data.document as ProfileDocument,
     templateVersion: data.template_version,
