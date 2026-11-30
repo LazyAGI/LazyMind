@@ -24,7 +24,6 @@ import {
   ApartmentOutlined,
   ArrowLeftOutlined,
   MoreOutlined,
-  LoadingOutlined,
   InfoCircleOutlined,
   FullscreenOutlined,
   FullscreenExitOutlined,
@@ -86,7 +85,7 @@ import { linkedPageTabs, buildPageOrderChange } from './workflowPageGroup';
 import { PreviewContent } from '../ArtifactPreview';
 import { useArtifactPreview } from '../ArtifactPreview/context';
 import { useWorkflowViewState } from './useWorkflowViewState';
-import { resolveWorkflowActiveTabIndex, resolveWorkflowRealTabIndex } from './workflowFollowMode';
+import { resolveWorkflowActiveTabIndex, resolveWorkflowRealTabIndex, workflowTabMatchesStep } from './workflowFollowMode';
 import { PaperAnalysisCharts } from './PaperAnalysisCharts';
 import './WorkflowPanel.scss';
 
@@ -1795,6 +1794,16 @@ function TabSlotGrid({
   const allHidden = visibleSlots.length === 0 || tab.composite_behavior?.hide_empty_columns !== false
     && visibleSlots.every(def => getTabSlotRevisions(session, tab, def.id).length === 0
       && !findWriterArtifactStream(session, getTabStepId(tab), def.id, tasks, allowExternalPreviews));
+  if (allHidden && session.projection?.display?.status === 'running') {
+    const activeSteps = session.projection.current ?? [session.current_step_id];
+    if (activeSteps.some(id => workflowTabMatchesStep(tab, id))) {
+      return <div className='workflow-panel__empty workflow-panel__empty--running' role='status'>
+        <span className='workflow-panel__pending-ring' aria-hidden />
+        <strong>{t('chat.workflowStepInProgress', { step: tab.label })}</strong>
+        <span>{t('chat.workflowResultWillAppear')}</span>
+      </div>;
+    }
+  }
   if (compactEmptyStates && allHidden) return <div className='workflow-panel__empty' role='status'>
     {t(workflowEmptyStateKey(session, resolveWorkflowTabStepId(tab, session.steps)))}
   </div>;
@@ -2469,8 +2478,9 @@ export function WorkflowPanel({
               </span>
             )}
           </div>
-          <span className={`workflow-panel__status workflow-panel__status--${displayStatus}`}
+          <span className={`workflow-panel__status workflow-panel__status--${displayStatus}`} role="status"
             aria-label={t('chat.workflowStatusAria', { status: t(displayStatusKey) })}>
+            {display?.status === 'running' && <span className='workflow-panel__running-dot' aria-hidden />}
             {t(displayStatusKey)}
           </span>
         </div>
@@ -2685,11 +2695,6 @@ export function WorkflowPanel({
             ? 'chat.workflowStartFailedHint' : 'chat.workflowDriverFailedHint')} />
       )}
 
-      {!collapsed && !previewTarget && display?.status === 'running' && runningTasks.length === 0 && (
-        <div className="workflow-panel__running-indicator" role="status">
-          <LoadingOutlined aria-hidden />{t(displayStatusKey)}
-        </div>
-      )}
       {!collapsed && externalPresentation && runningTasks.length > 0 && <div className='workflow-external-activity'>
         <div className='workflow-external-activity__text' role='status'>
           {latestActivity?.kind ? t(`chat.workflowActivity_${latestActivity.kind}`, { tool: latestActivity.tool }) : t('chat.workflowActivity_working')}

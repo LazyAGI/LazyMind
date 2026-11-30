@@ -398,7 +398,17 @@
     white-space: nowrap;
   }
 
+  &__running-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
   &__status {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     border: 0;
     flex-shrink: 0;
     white-space: nowrap;
@@ -1534,8 +1544,31 @@
     min-height: 48px;
     color: #9ca3af;
     font-size: 13px;
+
+    &--running {
+      min-height: 144px;
+      flex-direction: column;
+      gap: 6px;
+      color: #536789;
+      text-align: center;
+      strong { color: #334155; font-size: 14px; font-weight: 600; }
+    }
+  }
+
+  &__pending-ring {
+    width: 16px;
+    height: 16px;
+    margin-bottom: 4px;
+    border: 2px solid #dbeafe;
+    border-top-color: #2563eb;
+    border-radius: 50%;
+    @media (prefers-reduced-motion: no-preference) {
+      animation: workflow-pending-turn 1s linear infinite;
+    }
   }
 }
+
+@keyframes workflow-pending-turn { to { transform: rotate(1turn); } }
 
 // Slot component styles
 .workflow-slot {
@@ -5373,15 +5406,4 @@
   overflow-wrap: anywhere;
 
   &:empty { display: none; }
-}
-
-.workflow-panel__running-indicator {
-  display: flex;
-  flex: none;
-  padding: 8px 16px;
-  font-size: 13px;
-  background: var(--ant-color-primary-bg, #eff6ff);
-  align-items: center;
-  gap: 6px;
-  color: var(--ant-color-primary, #2563eb);
 }

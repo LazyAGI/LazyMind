@@ -263,6 +263,14 @@ describe('shared workflow compact layout', () => {
     const view = render(<WorkflowPanel conversationId='layout-test' />);
     await screen.findByRole('tab', { name: /Preparation/ });
     expect(screen.getAllByRole('tab')).toHaveLength(1);
+    const prepare = within(screen.getByRole('tabpanel', { name: /Preparation/ }));
+    expect(prepare.getByRole('status')).toHaveTextContent('正在执行「Preparation」');
+    const output = fixture.ui.tabs!.find(tab => tab.id === 'prepare')!.slots[0];
+    fixture.session = { ...fixture.session, slots: [{ slot: output.id, slot_id: output.id, step_id: 'prepare',
+      selected: true, revision: 1, artifact_value: { text: '写作要求' } }] as WorkflowSession['slots'] };
+    view.rerender(<WorkflowPanel conversationId='layout-test' />);
+    expect(prepare.queryByText('正在执行「Preparation」')).not.toBeInTheDocument();
+    expect(prepare.getByText(output.label!)).toBeVisible();
     // Finishing preparation does not mean its outgoing choice is committed yet.
     fixture.session = { ...fixture.session, projection: { ...fixture.session.projection, current: [], past: ['prepare'] } };
     view.rerender(<WorkflowPanel conversationId='layout-test' />);
@@ -378,12 +386,15 @@ describe('shared workflow compact layout', () => {
     const panel = <WorkflowPanel conversationId='layout-test' embedded resultsOnly externalPresentation={{ activities: {} }} />;
     const view = render(panel);
     await screen.findByRole('tab', { name: '写作准备' });
-    expect(view.container.querySelector('.workflow-panel__running-indicator')).toHaveTextContent('执行中');
+    const status = view.container.querySelector('.workflow-panel__header-left [role="status"]');
+    expect(status).toHaveTextContent('执行中');
+    expect(screen.getAllByText('执行中', { exact: true })).toHaveLength(1);
     expect(view.container.querySelector('.workflow-panel__execution-summary')).toHaveTextContent('下一停点');
     fixture.session = { ...fixture.session, projection: { ...fixture.session.projection,
       display: { status: 'failed', reason: '', approval_step_id: '' } } };
     view.rerender(React.cloneElement(panel));
-    expect(view.container.querySelector('.workflow-panel__running-indicator')).toBeNull();
+    expect(status).toHaveTextContent('执行失败');
+    expect(screen.queryByText('执行中', { exact: true })).not.toBeInTheDocument();
     expect(view.container.querySelector('.workflow-panel__execution-summary')).not.toHaveTextContent('下一停点');
   });
 

@@ -4894,6 +4894,8 @@ const zhCN = {
     paperScreening: "正在筛选论文并补查薄弱方向…",
     paperVerifying: "正在分析论文关系并核验证据…",
     paperComposing: "正在整理研究报告与论文关系…",
+    workflowStepInProgress: "正在执行「{{step}}」",
+    workflowResultWillAppear: "生成的内容会自动显示在这里。",
     workflowEmptyRunning: "正在生成步骤结果…",
     workflowEmptyFailed: "步骤执行失败",
     workflowEmptyInterrupted: "步骤已中断",

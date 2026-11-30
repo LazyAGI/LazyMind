@@ -4974,6 +4974,8 @@ const enUS = {
     paperScreening: "Screening papers and searching where coverage is thin…",
     paperVerifying: "Analyzing paper relationships and verifying evidence…",
     paperComposing: "Preparing the research report and paper relationships…",
+    workflowStepInProgress: "Running {{step}}",
+    workflowResultWillAppear: "Results will appear here automatically.",
     workflowEmptyRunning: "Generating step results…",
     workflowEmptyFailed: "Step execution failed",
     workflowEmptyInterrupted: "Step was interrupted",
