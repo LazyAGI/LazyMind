@@ -127,7 +127,7 @@ export default function CaseCard({
             >
               <h3 ref={titleRef}>{item.title}</h3>
               <span
-                className={`showcase-capability-icon is-${entryType}${showWritingIcon ? " is-writing-workflow" : ""}`}
+                className={`showcase-capability-icon is-${entryType}`}
                 role="img"
                 aria-label={entryTypeLabel}
               >

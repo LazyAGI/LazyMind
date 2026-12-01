@@ -19,7 +19,7 @@ classification:
   tags: [论文写作, 文献比较, 模拟审稿]
 
 assets:
-  cover: {file: assets/cover.png, role: cover}
+  cover: {file: assets/cover.jpg, role: cover}
   resnet_input: {file: assets/resnet-evidence-zh.md, role: input}
   resnet_input_en: {file: assets/resnet-evidence-en.md, role: input}
   bert_input_en: {file: assets/bert-source-en.md, role: input}

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import CaseCard from "./CaseCard";
 import type { ShowcaseCase } from "./api";
+import "./index.scss";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => {
@@ -161,15 +162,22 @@ describe("CaseCard", () => {
   it.each([
     ["paper-writing", "file-pen-line"],
     ["writer-workflow", "feather"],
-  ])("uses the icon for the workflow bound to the %s card", (workflowId, icon) => {
-    render(
+  ])("shows the %s workflow badge in the gallery and hides it on the home card", (workflowId, icon) => {
+    const workflowCard = { ...item, id: workflowId, type: "workflow" as const, workflow_ref: `builtin:${workflowId}` };
+    const view = render(
       <MemoryRouter>
-        <CaseCard item={{ ...item, type: "workflow", workflow_ref: `builtin:${workflowId}` }} />
+        <div className="showcase-featured-grid"><CaseCard item={workflowCard} /></div>
       </MemoryRouter>,
     );
 
+    expect(screen.queryByRole("img", { name: "任务" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "查看详情" })).toHaveAttribute("href", `/agent/chat/cases/${workflowId}`);
+    view.rerender(
+      <MemoryRouter>
+        <div className="showcase-gallery-grid"><CaseCard item={workflowCard} primaryAction="details" /></div>
+      </MemoryRouter>,
+    );
     const iconBadge = screen.getByRole("img", { name: "任务" });
-    expect(iconBadge).toHaveClass("is-writing-workflow");
     expect(iconBadge.firstElementChild).toHaveAttribute("data-workflow-icon", icon);
   });
 
