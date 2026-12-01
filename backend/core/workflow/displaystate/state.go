@@ -17,10 +17,11 @@ import (
 const legacyUserStopSummary = "stopped by user"
 
 type View struct {
-	InputStepID    string `json:"input_step_id,omitempty"`
-	Status         string `json:"status"`
-	Reason         string `json:"reason"`
-	ApprovalStepID string `json:"approval_step_id"`
+	InputRequest   *InputRequest `json:"input_request,omitempty"`
+	InputStepID    string        `json:"input_step_id,omitempty"`
+	Status         string        `json:"status"`
+	Reason         string        `json:"reason"`
+	ApprovalStepID string        `json:"approval_step_id"`
 	// The native Chat turn retains stop authority after handing off execution.
 	ChatHistoryID string `json:"chat_history_id,omitempty"`
 }
@@ -126,12 +127,12 @@ func readState(db *gorm.DB, session orm.WorkflowSession, completed bool) (View, 
 		return View{Status: "waiting", Reason: "approval_required", ApprovalStepID: approval}, nil
 	}
 	if session.Status == "active" || session.Status == "waiting" {
-		pending, err := pendingInput(db, session)
+		pending, err := PendingInput(db, session)
 		if err != nil {
 			return View{}, err
 		}
-		if pending != "" {
-			return View{Status: "waiting_input", Reason: "user_input_required", InputStepID: pending}, nil
+		if pending != nil {
+			return View{Status: "waiting_input", Reason: "user_input_required", InputStepID: pending.StepID, InputRequest: pending}, nil
 		}
 	}
 	if completed {
@@ -310,16 +311,6 @@ func preparingState(db *gorm.DB, session orm.WorkflowSession, current []orm.Work
 	default:
 		return preparing, nil
 	}
-}
-
-// Native and external displays resolve the same pinned question artifact while
-// retaining the producing step used to highlight the input checkpoint.
-func pendingInput(db *gorm.DB, session orm.WorkflowSession) (string, error) {
-	request, err := PendingInput(db, session)
-	if err != nil || request == nil {
-		return "", err
-	}
-	return request.StepID, nil
 }
 
 func pendingApproval(db *gorm.DB, session orm.WorkflowSession, current []orm.WorkflowSessionStep, completed bool) (string, error) {

@@ -66,3 +66,22 @@
     color: inherit;
   }
 }
+
+.validation-panel--warning {
+  border-top-color: #faad14;
+  background: #fffbe6;
+
+  .validation-panel-header,
+  .validation-panel-icon {
+    color: #ad6800;
+  }
+}
+
+.validation-panel-item--warning {
+  color: #ad6800;
+
+  .validation-panel-item-icon,
+  .validation-panel-item-text {
+    color: #ad6800;
+  }
+}

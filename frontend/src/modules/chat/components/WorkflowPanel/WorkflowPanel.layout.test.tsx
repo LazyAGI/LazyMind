@@ -16,6 +16,9 @@ import { applyWorkflowApprovalSettings } from '@/modules/chat/utils/workflowAppr
 import { flushWorkflowEdits } from '@/modules/chat/utils/workflowEditFlush';
 import { ArtifactPreviewContext, useArtifactPreviewController } from '../ArtifactPreview/context';
 
+const versionNavigation = vi.hoisted(() => vi.fn());
+vi.mock('react-router-dom', () => ({ useNavigate: () => versionNavigation }));
+
 setupAntdStaticCleanup();
 
 // Use the same transport boundary as WorkflowRunPage; the panel never receives
@@ -34,6 +37,9 @@ vi.mock('../ArtifactPreview', () => ({ PreviewContent: ({ target, close }: any) 
 import { useTaskCenterStore, type TaskArtifactStream } from '@/modules/chat/store/taskCenter';
 
 const fixture = vi.hoisted(() => ({
+  versions: vi.fn(),
+  setAdaptive: vi.fn(),
+  answerAdaptive: vi.fn(),
   session: {} as WorkflowSession,
   ui: {} as WorkflowUI,
   fetchWorkflowUI: vi.fn<(...args: [string, string?]) => Promise<WorkflowUI>>(),
@@ -82,8 +88,10 @@ vi.mock('@/modules/user/uiPreferencesApi', () => ({
   fetchUserUiPreferences: async () => ({ workflow_trust_notice_dismissed: false }),
   USER_UI_PREFERENCES_CHANGED_EVENT: 'test:preferences-changed',
 }));
-vi.mock('@/components/StateGraphModal', () => ({ default: ({ open, inline, onClose }: any) => open
+vi.mock('@/components/StateGraphModal', () => ({ WORKFLOW_GRAPH_REFRESH_EVENT: 'workflow:graph:refresh', default: ({ open, inline, onClose }: any) => open
   ? <div role={inline ? 'region' : 'dialog'} aria-label='测试执行图'>{inline ? '内嵌执行图' : <button onClick={onClose}>关闭执行图窗口</button>}</div> : null }));
+
+vi.mock('@/modules/workflow/workflowAdaptiveApi', () => ({ getAdaptiveVersions: fixture.versions, setAdaptiveEnabled: fixture.setAdaptive, answerAdaptiveQuestion: fixture.answerAdaptive }));
 vi.mock('./actions/WorkflowTabActions', () => ({ WorkflowTabActions: () => null }));
 vi.mock('./ppt/SlideThumb', () => ({ SlideThumb: () => null }));
 vi.mock('./SlotComponents', () => ({
@@ -125,6 +133,9 @@ beforeEach(async () => {
   useTaskCenterStore.setState({ tasksByConversation: {} });
   await i18n.changeLanguage('zh-CN');
   vi.clearAllMocks();
+  fixture.versions.mockReset().mockImplementation(async () => ({ sessionId: fixture.session.session_id, enabled: false, versions: [], currentVersionId: null }));
+  fixture.setAdaptive.mockReset();
+  fixture.answerAdaptive.mockReset();
   fixture.fetchWorkflowUI.mockReset().mockImplementation(async () => fixture.ui);
   fixture.flush.mockReset().mockResolvedValue(true);
   fixture.pause.mockReset().mockResolvedValue(undefined);
@@ -2449,6 +2460,87 @@ it('places the analysis empty state outside the narrow timeline marker column', 
   expect(empty.closest('li')).toBeNull();
 });
 
+
+it('opens the selected workflow definition directly without replacing the artifact area', async () => {
+  fixture.versions.mockResolvedValue({ sessionId: 'layout-test', enabled: true, currentVersionId: 'current', versions: [
+    { id: 'current', displayVersion: 'v0.9.1', summary: '增加版式检查', changes: [], outcome: 'passed', hasUnvalidatedEdits: false },
+    { id: 'initial', displayVersion: 'v0.9', isBaseline: true, summary: '初始工作流版本', changes: [], outcome: 'passed', hasUnvalidatedEdits: false },
+  ] });
+  versionNavigation.mockClear();
+  render(<WorkflowPanel conversationId='layout-test' />);
+  const artifact = await screen.findByText('正文 document');
+  fireEvent.click(screen.getByRole('button', { name: '工作流版本' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'v0.9' }));
+  expect(versionNavigation).toHaveBeenCalledWith('/memory-management/workflows/conversations/layout-test/versions/initial');
+  expect(screen.queryByRole('region', { name: '版本变更说明' })).not.toBeInTheDocument();
+  expect(artifact).toBeVisible();
+  expect(screen.getByLabelText('当前运行版本 v0.9.1')).toBeInTheDocument();
+});
+
+
+it.each(['dynamic', 'auto'])('handles adaptive clarification according to execution mode (%s)', async mode => {
+  const version = { id: 'help-v', displayVersion: 'v0.5.1', summary: '需要确认来源', question: '应采用哪份数据？', questionStepId: 'write_document', changes: [], outcome: 'pending' };
+  fixture.versions.mockResolvedValue({ sessionId: fixture.session.session_id, stateVersion: 8, workflowMode: mode,
+    enabled: true, currentVersionId: version.id, versions: [version] });
+  fixture.answerAdaptive.mockImplementation(async () => {
+    const answered = { sessionId: fixture.session.session_id, stateVersion: 9, workflowMode: mode,
+      enabled: true, currentVersionId: version.id, versions: [{ ...version, answer: '第二份' }],
+      answerContinuation: { session_id: fixture.session.session_id, kind: 'adaptive_answer', question_version_id: version.id, expected_state_version: 9 } };
+    fixture.versions.mockResolvedValue(answered);
+    return answered;
+  });
+  const send = vi.fn(async () => {});
+  render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
+  await waitFor(() => expect(fixture.versions).toHaveBeenCalled());
+  if (mode === 'auto') {
+    await screen.findByRole('switch', { name: '动态' });
+    expect(screen.queryByText('应采用哪份数据？')).not.toBeInTheDocument();
+    expect(fixture.answerAdaptive).not.toHaveBeenCalled();
+    return;
+  }
+  const question = await screen.findByText('应采用哪份数据？');
+  expect(question.closest('.workflow-panel__topbar')).toBeNull();
+  expect(question.closest('.workflow-panel__input-request')?.parentElement)
+    .toBe(screen.getByLabelText('工作流面板'));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '第二份' } });
+  fireEvent.click(screen.getByRole('button', { name: /提\s*交/ }));
+  await waitFor(() => expect(fixture.answerAdaptive).toHaveBeenCalledWith(fixture.session.session_id, 'help-v', 8, expect.stringContaining('第二份')));
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(send).toHaveBeenCalledWith('已补充动态工作流所需信息，请读取最新状态继续执行。', {
+    session_id: fixture.session.session_id, kind: 'adaptive_answer',
+    question_version_id: 'help-v', expected_state_version: 9,
+  });
+  expect(screen.queryByText('应采用哪份数据？')).not.toBeInTheDocument();
+});
+
+
+it.each(['refused', 'throws', 'busy'])('retries saved adaptive answers without asking again after %s', async failure => {
+  const version = { id: 'help-v', displayVersion: 'v0.5.1', summary: '确认来源', question: '应采用哪份数据？', changes: [], outcome: 'pending' };
+  const command = { session_id: fixture.session.session_id, kind: 'adaptive_answer', question_version_id: version.id, expected_state_version: 9 };
+  const answered = { sessionId: fixture.session.session_id, stateVersion: 9, workflowMode: 'dynamic',
+    enabled: true, currentVersionId: version.id, versions: [{ ...version, answer: '第二份' }], answerContinuation: command };
+  fixture.versions.mockResolvedValue({ ...answered, answerContinuation: undefined, stateVersion: 8, versions: [version] });
+  fixture.answerAdaptive.mockImplementation(async () => { fixture.versions.mockResolvedValue(answered); return answered; });
+  const send = vi.fn(async () => { if (failure === 'throws') throw new Error('Connection lost'); return false; });
+  const view = render(<WorkflowPanel conversationId='layout-test' chatBusy={failure === 'busy'} onSendMessage={send} />);
+  await screen.findByText('应采用哪份数据？');
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '第二份' } });
+  fireEvent.click(screen.getByRole('button', { name: /提\s*交/ }));
+  await waitFor(() => expect(fixture.answerAdaptive).toHaveBeenCalledOnce());
+  await waitFor(() => expect(screen.queryByText('应采用哪份数据？')).not.toBeInTheDocument());
+  if (failure !== 'busy') await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  else expect(send).not.toHaveBeenCalled();
+  // A reload recovers the pending dispatch from the service, without a local retry cache.
+  view.unmount();
+  send.mockImplementation(async () => { fixture.versions.mockResolvedValue({ ...answered, answerContinuation: undefined }); return true; });
+  render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
+  const retry = await screen.findByRole('button', { name: '继续' });
+  await waitFor(() => expect(retry).toBeEnabled());
+  fireEvent.click(retry);
+  await waitFor(() => expect(send).toHaveBeenLastCalledWith('已补充动态工作流所需信息，请读取最新状态继续执行。', command));
+  await waitFor(() => expect(screen.queryByRole('button', { name: '继续' })).not.toBeInTheDocument());
+  expect(fixture.answerAdaptive).toHaveBeenCalledOnce();
+});
 
 it.each(['same', 'different', 'no-source', 'other-step'])(
   'shows Writer resources once while retaining distinct material (%s)', async kind => {

@@ -3939,4 +3939,96 @@ UPDATE plugin_sessions SET approval_preferences = COALESCE((
 -- +migrate Dialect postgres,sqlite
 ALTER TABLE plugin_slot_revisions ADD COLUMN ppt_notes_revision_id VARCHAR(36);
 
+ALTER TABLE plugin_revisions ADD COLUMN conversation_session_id VARCHAR(36) NOT NULL DEFAULT '';
+ALTER TABLE plugin_sessions ADD COLUMN adaptive_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE plugin_sessions ADD COLUMN adaptive_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE plugin_sessions ADD COLUMN adaptive_attempt_id VARCHAR(36) NOT NULL DEFAULT '';
+ALTER TABLE plugin_sessions ADD COLUMN adaptive_version_id VARCHAR(36) NOT NULL DEFAULT '';
+CREATE TABLE workflow_conversation_versions (
+ source_version_id VARCHAR(36) NOT NULL DEFAULT '',
+ source_edit_version BIGINT NOT NULL DEFAULT 0,
+ selection VARCHAR(16) NOT NULL DEFAULT 'adopted',
+ trial_json TEXT NOT NULL DEFAULT '{}',
+ comparison_json TEXT NOT NULL DEFAULT '{}',
+ question TEXT NOT NULL DEFAULT '',
+ question_step_id VARCHAR(64) NOT NULL DEFAULT '',
+ answer TEXT NOT NULL DEFAULT '',
+ id VARCHAR(36) PRIMARY KEY,
+ session_id VARCHAR(36) NOT NULL,
+ ordinal INTEGER NOT NULL,
+ display_version VARCHAR(64) NOT NULL,
+ base_resource_id VARCHAR(36) NOT NULL,
+ revision_id VARCHAR(36) NOT NULL,
+ files_json TEXT NOT NULL,
+ summary TEXT NOT NULL,
+ changes_json TEXT NOT NULL,
+ outcome VARCHAR(16) NOT NULL,
+ edit_version BIGINT NOT NULL DEFAULT 1,
+ has_unvalidated_edits BOOLEAN NOT NULL DEFAULT FALSE,
+ published_version VARCHAR(64) NOT NULL DEFAULT '',
+ published_revision_id VARCHAR(36) NOT NULL DEFAULT '',
+ created_at TIMESTAMP NOT NULL,
+ updated_at TIMESTAMP NOT NULL
+);
+CREATE UNIQUE INDEX uk_workflow_conversation_version ON workflow_conversation_versions(session_id, ordinal);
+
+CREATE TABLE workflow_adaptive_runs (
+ requirements_json TEXT NOT NULL DEFAULT '[]',
+ comparisons INTEGER NOT NULL DEFAULT 0,
+ step_evaluation_limit INTEGER NOT NULL DEFAULT 0,
+ reassessment_limit INTEGER NOT NULL DEFAULT 0,
+ final_evaluation_limit INTEGER NOT NULL DEFAULT 0,
+ step_evaluations INTEGER NOT NULL DEFAULT 0,
+ reassessments INTEGER NOT NULL DEFAULT 0,
+ final_evaluations INTEGER NOT NULL DEFAULT 0,
+
+ session_id VARCHAR(36) PRIMARY KEY,
+ criteria_json TEXT NOT NULL,
+ evaluation_limit INTEGER NOT NULL,
+ adjustment_limit INTEGER NOT NULL,
+ execution_limit INTEGER NOT NULL,
+ added_node_limit INTEGER NOT NULL,
+ evaluations INTEGER NOT NULL,
+ adjustments INTEGER NOT NULL,
+ extra_executions INTEGER NOT NULL,
+ added_nodes INTEGER NOT NULL,
+ no_improvement_limit INTEGER NOT NULL,
+ no_improvement INTEGER NOT NULL,
+ reserved_steps_json TEXT NOT NULL DEFAULT '{}',
+ user_recoveries INTEGER NOT NULL DEFAULT 0,
+ user_recovery_steps_json TEXT NOT NULL DEFAULT '{}',
+ stop_reason VARCHAR(64) NOT NULL,
+ result VARCHAR(16) NOT NULL,
+ acceptance VARCHAR(32) NOT NULL,
+ best_assessment_id VARCHAR(36) NOT NULL,
+ last_assessment_id VARCHAR(36) NOT NULL,
+ created_at TIMESTAMP NOT NULL,
+ updated_at TIMESTAMP NOT NULL
+);
+CREATE TABLE workflow_adaptive_assessments (
+ claim_state_version BIGINT NOT NULL DEFAULT 0,
+ boundary_task_id VARCHAR(64) NOT NULL DEFAULT '',
+ lease_expires_at TIMESTAMP,
+ feedback_json TEXT NOT NULL DEFAULT '{}',
+ id VARCHAR(36) PRIMARY KEY,
+ session_id VARCHAR(36) NOT NULL,
+ task_id VARCHAR(64) NOT NULL,
+ version_id VARCHAR(36) NOT NULL,
+ revision_id VARCHAR(36) NOT NULL,
+ scope VARCHAR(64) NOT NULL,
+ phase VARCHAR(16) NOT NULL,
+ verdict VARCHAR(32) NOT NULL,
+ summary TEXT NOT NULL,
+ checks_json TEXT NOT NULL,
+ artifacts_json TEXT NOT NULL,
+ met INTEGER NOT NULL,
+ total INTEGER NOT NULL,
+ complete BOOLEAN NOT NULL,
+ created_at TIMESTAMP NOT NULL
+);
+CREATE UNIQUE INDEX uk_adaptive_assessment_task ON workflow_adaptive_assessments(session_id,task_id);
+CREATE INDEX idx_adaptive_assessment_lease ON workflow_adaptive_assessments(phase, lease_expires_at);
+
+-- Native synchronous callers wait until adaptive terminal processing finishes.
+ALTER TABLE plugin_session_steps ADD COLUMN adaptive_boundary_pending BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE plugin_slot_revisions ADD COLUMN restored_from_revision INTEGER;

@@ -102,6 +102,24 @@ func (loader DBContextLoader) LoadAttemptContext(ctx context.Context, id string)
 			value.OutputCardinality = cardinality
 		}
 	}
+	// Prior-output aliases are explicit frozen inputs, never current outputs.
+	for alias, original := range value.PriorOutputs {
+		if _, collision := value.DeclaredInputTypes[alias]; collision {
+			return AttemptContext{}, fmt.Errorf("adaptive source aliases a declared material: %s", alias)
+		}
+		if value.DeclaredInputTypes == nil {
+			value.DeclaredInputTypes = map[string]string{}
+		}
+		value.DeclaredInputTypes[alias] = value.DeclaredInputTypes[original]
+		if value.DeclaredInputTransports == nil {
+			value.DeclaredInputTransports = map[string]string{}
+		}
+		if value.DeclaredInputTypes[original] == "text" || value.DeclaredInputTypes[original] == "json" {
+			value.DeclaredInputTransports[alias] = "value"
+		} else {
+			value.DeclaredInputTransports[alias] = "path"
+		}
+	}
 	if err := loadExecutionSkillFiles(ctx, loader.DB, &value); err != nil {
 		return AttemptContext{}, err
 	}

@@ -35,6 +35,7 @@ type NativeControlCommand struct {
 	StepID               string `json:"step_id"`
 	ExpectedStateVersion int64  `json:"expected_state_version"`
 	PreferenceScope      string `json:"preference_scope"`
+	QuestionVersionID    string `json:"question_version_id"`
 	// Assigned by Chat after admission, never accepted from the browser.
 	HistoryID string `json:"-"`
 }
@@ -42,16 +43,18 @@ type NativeControlCommand struct {
 // Native controllers bind their current Chat turn separately from the immutable
 // trigger history. A resumed workflow belongs to the newly admitted turn.
 type nativeTurnBinding struct {
-	HistoryID          string `json:"chat_history_id"`
-	RecoveredAttemptID string `json:"recovered_attempt_id,omitempty"`
+	RecoveryDelivery   *nativeRecoveryDelivery `json:"recovery_delivery,omitempty"`
+	HistoryID          string                  `json:"chat_history_id"`
+	RecoveredAttemptID string                  `json:"recovered_attempt_id,omitempty"`
+	AnswerVersionID    string                  `json:"adaptive_answer_version_id,omitempty"`
 }
 
 // BeginNativeControlTurn is called only after Chat has accepted a streaming run.
 // An unsent/refused request cannot change the workflow's state.
 func BeginNativeControlTurn(ctx context.Context, db *gorm.DB, owner, conversationID string, req NativeControlCommand) (int64, error) {
 	var version int64
-	if req.Kind != "approve" && req.Kind != "resume" && req.Kind != "retry" && req.Kind != "rewind" && req.Kind != "continue" {
-		return 0, controlstore.Reject("INVALID_COMMAND", "expected approve, resume, retry, rewind or continue")
+	if req.Kind != "approve" && req.Kind != "resume" && req.Kind != "retry" && req.Kind != "rewind" && req.Kind != "continue" && req.Kind != "adaptive_answer" {
+		return 0, controlstore.Reject("INVALID_COMMAND", "expected approve, resume, retry, rewind, continue or adaptive_answer")
 	}
 	approval := req.Kind == "approve"
 	err := common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
@@ -64,6 +67,30 @@ func BeginNativeControlTurn(ctx context.Context, db *gorm.DB, owner, conversatio
 		}
 		if session.StateVersion != req.ExpectedStateVersion {
 			return controlstore.Reject("STATE_VERSION_CONFLICT", "workflow changed; reload before approving")
+		}
+		if req.Kind == "adaptive_answer" {
+			var binding nativeTurnBinding
+			if session.ControlBindingJSON != "" {
+				if err := json.Unmarshal([]byte(session.ControlBindingJSON), &binding); err != nil {
+					return err
+				}
+			}
+			if binding.AnswerVersionID == req.QuestionVersionID && req.QuestionVersionID != "" {
+				return controlstore.Reject("INVALID_COMMAND", "adaptive answer continuation already admitted")
+			}
+			if session.Status != SessionStatusActive || req.QuestionVersionID == "" || req.QuestionVersionID != session.AdaptiveVersionID || req.StepID != "" || req.PreferenceScope != "" {
+				return controlstore.Reject("INVALID_COMMAND", "no answered adaptive question awaiting continuation")
+			}
+			var answered orm.WorkflowConversationVersion
+			if err := tx.First(&answered, "id=? AND session_id=?", req.QuestionVersionID, session.ID).Error; err != nil {
+				return err
+			}
+			if answered.Question == "" || answered.Answer == "" || answered.Selection != "trial" {
+				return controlstore.Reject("INVALID_COMMAND", "adaptive question has not been answered or is no longer pending execution")
+			}
+			if err := ensureNoActiveAttempts(tx, session.ID); err != nil {
+				return err
+			}
 		}
 		display, err := displaystate.Read(tx, session)
 		if err != nil {
@@ -117,7 +144,11 @@ func BeginNativeControlTurn(ctx context.Context, db *gorm.DB, owner, conversatio
 				return err
 			}
 		}
-		binding, err := json.Marshal(nativeTurnBinding{HistoryID: req.HistoryID})
+		turn := nativeTurnBinding{HistoryID: req.HistoryID}
+		if req.Kind == "adaptive_answer" {
+			turn.AnswerVersionID = req.QuestionVersionID
+		}
+		binding, err := json.Marshal(turn)
 		if err != nil {
 			return err
 		}
