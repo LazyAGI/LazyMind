@@ -1,3 +1,4 @@
+import { ApartmentOutlined, EditOutlined, BookOutlined, FileSearchOutlined, ReadOutlined } from "@ant-design/icons";
 import { useEffect, useState } from "react";
 import type { ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseData as Suggestions } from "@/api/generated/core-client";
 import { axiosInstance, BASE_URL } from "@/components/request";
@@ -5,6 +6,8 @@ import { axiosInstance, BASE_URL } from "@/components/request";
 type Card = readonly [title: string, description: string, question: string];
 type Pair = readonly [Card, Card];
 type PaperType = Suggestions["paper_type"];
+
+const questionIcons = [ReadOutlined, ApartmentOutlined, BookOutlined, FileSearchOutlined];
 
 const overview: Record<"zh" | "en", Pair> = {
   zh: [
@@ -94,12 +97,14 @@ export default function PaperQuestions({datasetId, documentId, language, ready, 
     <h2>{language === "zh" ? "从关键问题读懂论文" : "Understand the paper through key questions"}</h2>
     <p>{language === "zh" ? "先建立整体认识，再深入核心概念、方法与证据。" : "Start with the big picture, then explore the concepts, approach and evidence."}</p>
     <div className="paper-assistant-prompts">
-      {[...overview[language], ...deep].map(([title, description, question]) =>
-        <button type="button" key={title} onClick={() => onPrepare(question)}>
-          <strong><span>{title}</span><span aria-hidden="true">＋</span></strong>
-          <span title={description}>{description}</span>
-        </button>
-      )}
+      {[...overview[language], ...deep].map(([title, description, question], index) => {
+        const Icon = questionIcons[index] || ReadOutlined;
+        return <button type="button" key={title} onClick={() => onPrepare(question)}>
+          <span className="paper-question-icon" aria-hidden><Icon /></span>
+          <span className="paper-question-copy"><strong>{title}</strong><span>{description}</span></span>
+          <EditOutlined className="paper-question-edit" aria-hidden />
+        </button>;
+      })}
     </div>
   </section>;
 }

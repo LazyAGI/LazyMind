@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { HistoryOutlined, LoadingOutlined, SearchOutlined } from "@ant-design/icons";
+import { CheckOutlined, HistoryOutlined, LoadingOutlined, SearchOutlined } from "@ant-design/icons";
 import { Button, Input, Popover } from "antd";
 import { getDocumentConversations, type DocumentConversation } from "./history";
 
@@ -55,7 +55,7 @@ export default function HistoryMenu({ dataset, document, active, zh, onSelect }:
 
   return <Popover trigger="click" placement="bottomRight" open={open} onOpenChange={changeOpen} content={
     <section className="document-chat-history" aria-label={label}>
-      <Input allowClear prefix={<SearchOutlined />} value={query} onChange={event => setQuery(event.target.value)}
+      <Input allowClear prefix={<SearchOutlined aria-hidden />} value={query} onChange={event => setQuery(event.target.value)}
         aria-label={zh ? "搜索历史对话" : "Search chat history"} placeholder={zh ? "搜索标题或摘要" : "Search titles or summaries"} />
       {state === "loading" && <p role="status"><LoadingOutlined aria-hidden spin /> {zh ? "正在加载历史对话…" : "Loading history…"}</p>}
       {state === "failed" && <p role="alert">{zh ? "历史对话加载失败" : "Could not load history"} <Button size="small" aria-label={zh ? "重试" : "Retry"} onClick={() => {
@@ -65,8 +65,9 @@ export default function HistoryMenu({ dataset, document, active, zh, onSelect }:
       {state === "ready" && (matches.length ? <div className="document-chat-history__list">{matches.map(row =>
         <button type="button" key={row.conversation_id} aria-current={row.conversation_id === active || undefined}
           onClick={() => void select(row)} disabled={opening === row.conversation_id}>
+          {row.conversation_id === active && <CheckOutlined aria-hidden className="document-chat-history__selected" />}
           <strong title={row.display_name}>{row.display_name}</strong>
-          <span>{row.summary}</span>
+          <span className="document-chat-history__excerpt">{row.summary}</span>
           <time dateTime={row.update_time}>{new Date(row.update_time).toLocaleString(zh ? "zh-CN" : "en")}</time>
           {opening === row.conversation_id && <small role="status"><LoadingOutlined aria-hidden spin /> {zh ? "正在打开…" : "Opening…"}</small>}
         </button>)}</div> : <p>{term ? (zh ? "未找到相关对话" : "No matching conversations") : (zh ? "暂无历史对话" : "No conversations yet")}</p>)}

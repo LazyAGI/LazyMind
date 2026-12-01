@@ -1,0 +1,9 @@
+.pdf-temporary-chat--paper, .paper-assistant-welcome, .paper-chat-toolbar--assistant,
+.document-chat-history, .paper-preparation-modal, .study-result-panel {
+  --reader-ink: #25352f;
+  --reader-secondary: #52665d;
+  --reader-accent: #256451;
+  --reader-tint: #edf5ef;
+  --reader-edge: #d5e1d8;
+  --reader-paper: #fafbf7;
+}
