@@ -105,10 +105,11 @@ which value releases a waiting operation. Compare absolute amounts on a common s
 when you intend to show proportions. Add an interaction when changing a setting reveals a relationship;
 update the depicted state as well as its numerical readout so the reader can see why the number changes.
 Keep the default state useful. Static figures work well when the relationship is already visible.
-For model architecture, lay out the HTML like an illustrated paper:
-let the architecture figure anchor the explanation. Trace a tensor through labeled modules and directional
-arrows, using the same notation in the caption and text. A restrained palette can distinguish branches;
-aligned panels can show repeated blocks or compare variants when useful.
+For model architecture, anchor the explanation with a paper-style figure tracing a concrete tensor.
+Read /templates/architecture/guide.md for reusable flow, overview/detail and comparison layouts,
+worked matrix products, dependency timelines and additive quantity comparisons.
+Define modules and labeled connections once, then show the relevant view near each passage.
+Use custom SVG when the mechanism needs a different visual form.
 
 Author a desktop HTML explanation. A semantic fragment is enough; headings already generate the reading
 contents and progress indicator. Use HTML, local CSS/JS and SVG for the parts that teach. Use TeX with \\(…\\) or
@@ -138,9 +139,9 @@ For rendered HTML, view_image(mode="state") can locate SVG endpoints and labels,
 using a control. Compare a directional arrow with the objects it connects. Image mode can judge appearance.
 A short follow-up can be a normal answer.
 
-Aim to deliver within ten minutes, with twenty minutes as the ceiling. Pick a place where a reader must
-make an inference and verify it against the draft and primary evidence: calculate the numbers, or trace
-one value through the operations in the text and figure. Draft a complete, polished manuscript first, then
+Pick a place where a reader must make an inference and verify it against the draft and primary evidence:
+calculate the numbers, or trace one value through the operations in the text and figure.
+Draft a complete, polished manuscript first, then
 converge in 1–2 batched revision passes rather than many tiny piecemeal edits. Batch independent view_image
 checks in one turn: prefer fast mode="state" for controls, readouts, SVG geometry, and layout_warnings
 (fixing any reported SVG clipping or label overlap), and reserve mode="image" for a targeted visual check of
@@ -172,15 +173,6 @@ class _AuthoringBudget:
         self.clock = clock or time.monotonic
         self.started = self.clock() if started_at is None else started_at
         self.cancel_check = cancel_check or make_cancel_stop_condition()
-
-    def __call__(self):
-        elapsed = max(0, int(self.clock() - self.started))
-        remaining = max(0, self.limit_seconds - elapsed)
-        return (f'Generation elapsed: {elapsed} seconds; {remaining} seconds remaining before the '
-                '20-minute publication deadline. Aim toward ten minutes through economical tool use, '
-                'not by skipping necessary derivations or explanatory figures. Ten minutes is not a forced stop. '
-                'Finish a complete, checked publication within the remaining budget. '
-                'The deadline does not permit inventing evidence or publishing an unfinished explanation.')
 
     def check(self, output):
         self.cancel_check(output)
@@ -256,7 +248,6 @@ def build_plan(request, query, document, cited_text='', *, vision_model=None, st
             first_exposure_tool_bytes=64 * 1024,
             history_compactor_wrapper=lambda base: make_explainer_history_compactor(
                 base_compactor=base, work_lines=document._lines),
-            model_context_provider=budget, persist_model_context=True,
             model_attempt_timeout_seconds=240,
             context_preview=runtime.context_usage_preview or runtime.context_prompt_export,
             extra_stop_condition=budget.check,

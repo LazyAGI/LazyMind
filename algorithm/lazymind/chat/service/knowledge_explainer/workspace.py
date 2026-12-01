@@ -25,6 +25,7 @@ from lazymind.chat.engine.tools.infra import fetch_url_content as fetch_web_url
 from lazymind.chat.engine.tools._utils import absolute_url
 from lazymind.chat.engine.tools.file_resources.store import FileResourceStore, workspace_for_request
 from lazymind.chat.engine.tools.file_resources.tools import _read_file
+from .architecture import compile_figures
 from .publishing import prepare_html, section_headings
 from .sources import build_source_tools, _visual_observation, _read_pdf_visual, _read_pdf_text_layout
 from .reading import WORK_SOURCE_WINDOW_BYTES, html_prose, serialized_text_window
@@ -32,6 +33,11 @@ from .html_preview import inspect_work_html, render_html, validate_controls, val
 from lazymind.chat.service.utils.file_validation import validate_and_resolve_files
 from lazymind.chat.engine.attachment_reader import is_chat_image_file
 from lazymind.vision_model import VisionModelUnavailable
+
+
+_TEMPLATE_ROOT = '/templates/architecture'
+_TEMPLATE_FILES = {name: Path(__file__).with_name('architecture_templates') / name
+                   for name in ('guide.md', 'moe.json', 'mhc.json')}
 
 
 class _LineEdit(TypedDict):
@@ -217,12 +223,14 @@ class ExplainerWorkspace:
     def manifest(self):
         return {'roots': {'/sources': 'Read-only attachments, selected knowledge bases, and fetched PDFs '
                                       'under /sources/web.',
+                          '/templates/architecture': 'Paper figure guide and examples (read-only).',
                           '/work': 'Editable UTF-8 files. Choose your own file names and structure.'},
                 'existing_work_files': len(self.state.get('files', {}))}
 
     def _save(self, files):
         self.state = self.store.update(self.path, self.state, files=files)
         self.changed, self.pending = True, None
+        self.prose_cache.clear()  # A figure can reference a separately edited graph file.
 
     def _web_store(self):
         return FileResourceStore(workspace_for_request(self.owner, self.conversation))
@@ -305,7 +313,11 @@ class ExplainerWorkspace:
                                               'kind': 'file'} for d in result['documents']],
                     'next_page_token': result['next_page_token']}
         if path == '/':
-            entries = [{'path': p, 'kind': 'directory'} for p in ['/sources', '/work']]
+            entries = [{'path': p, 'kind': 'directory'} for p in ['/sources', '/work', '/templates']]
+        elif path == '/templates':
+            entries = [{'path': _TEMPLATE_ROOT, 'kind': 'directory'}]
+        elif path == _TEMPLATE_ROOT:
+            entries = [{'path': f'{path}/{name}', 'kind': 'file'} for name in _TEMPLATE_FILES]
         elif path == '/sources':
             entries = [{'path': '/sources/' + p, 'kind': 'directory'} for p in ['attachments', 'knowledge', 'web']]
         elif path == '/sources/web':
@@ -354,6 +366,7 @@ class ExplainerWorkspace:
         if cached is not None and cached[0] == revision:
             return cached[1], cached[2]
         soup = BeautifulSoup(content, 'html.parser')
+        compile_figures(soup, path, self._file)
         for tag in soup.select('style, script, head, #lm-reader, [data-lm-runtime]'):
             tag.decompose()
         main = soup.find('main')
@@ -394,6 +407,13 @@ class ExplainerWorkspace:
                     **continuation,
                     **(contents if start == 1 else {}),
                     'hint': 'Use grep(view=text) to locate a paragraph. Use view=source for exact edit matches.'}
+        if path.startswith(_TEMPLATE_ROOT + '/'):
+            resource = _TEMPLATE_FILES.get(path[len(_TEMPLATE_ROOT) + 1:])
+            if resource is None:
+                raise ToolExecutionError('Unknown architecture template. List /templates/architecture.')
+            window = read_lines_window(split_logical_lines(resource.read_text(encoding='utf-8')),
+                                       offset=offset, limit=limit, byte_budget=WORK_SOURCE_WINDOW_BYTES)
+            return {'path': path, 'read_argument': 'path', **window}
         if path.startswith('/sources/web/'):
             manifest = self._web_resource(path)
             result = _read_file(manifest['file_id'], offset, limit, resources_only=True)
@@ -726,7 +746,7 @@ class ExplainerWorkspace:
         @fc_register(host_file='NONE', exclusive=False)
         def list(path: str = '/', page_token: str = '') -> dict:
             """List files/directories. /sources holds read-only attachments, knowledge bases and web PDFs;
-            /work is writable.
+            /templates/architecture holds the optional paper-figure guide and examples; /work is writable.
             Follow next_page_token within the same directory. Paths are virtual, never host filesystem paths.
             """
             return self.listing(path, page_token)

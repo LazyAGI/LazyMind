@@ -5,6 +5,7 @@ import posixpath
 from bs4 import BeautifulSoup, Doctype
 from lazyllm.tools.agent import ToolExecutionError
 
+from .architecture import compile_figures
 from .document import _BASE_STYLES, _CSP
 from .math_rendering import render_math
 from .reading import navigation, READER_CSS, READER_JS
@@ -83,6 +84,7 @@ def prepare_html(content, path, read_file, title='', language='zh-CN'):
             soup.body.append(inline)
         else:
             tag.replace_with(inline)
+    compile_figures(soup, path, read_file)
     items = []
     headings = section_headings(main)
     used = {tag.get('id') for tag in soup.find_all(id=True)}

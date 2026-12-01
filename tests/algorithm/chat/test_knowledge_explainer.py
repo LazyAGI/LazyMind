@@ -94,7 +94,8 @@ def test_tool_plan_and_source_authorization(tmp_path, monkeypatch):
     }
     assert plan.execution_options.skills is False
     assert plan.execution_options.enable_builtin_tools is False
-    assert plan.execution_options.persist_model_context is True
+    assert plan.execution_options.model_context_provider is None
+    assert plan.execution_options.persist_model_context is False
     assert plan.execution_options.tool_state_scope == 'knowledge_explainer'
     assert plan.execution_options.model_candidates == ({'candidate_id': 'backup'},)
     assert plan.history[0]['content'] == 'Earlier question'
@@ -824,21 +825,6 @@ def test_long_visual_observation_is_recoverable_without_repeating_vision(monkeyp
     assert len(reads) == 1
 
 
-def test_authoring_clock_is_per_run_monotonic_feedback(monkeypatch):
-    from lazymind.chat.service.knowledge_explainer import service
-    now = [100.0]
-    monkeypatch.setattr(service.time, 'monotonic', lambda: now[0])
-    first = service._authoring_clock()
-    now[0] = 240.0
-    second = service._authoring_clock()
-    assert '140 seconds' in first()
-    assert '0 seconds' in second()
-    now[0] = 450.0
-    assert '350 seconds' in first()
-    assert '210 seconds' in second()
-    assert 'not a forced stop' in first()
-
-
 def test_generation_budget_stops_at_twenty_minutes_without_confusing_user_cancel():
     from lazymind.chat.service.knowledge_explainer import service
     from lazymind.chat.engine.agent_runtime import UserCancelledError
@@ -846,8 +832,7 @@ def test_generation_budget_stops_at_twenty_minutes_without_confusing_user_cancel
     now = [100.0]
     budget = service._AuthoringBudget(started_at=100.0, clock=lambda: now[0], cancel_check=lambda _: False)
     now[0] = 700.0
-    assert budget.check(None) is False  # Ten minutes is an aim, not a forced stop.
-    assert '600 seconds remaining' in budget()
+    assert budget.check(None) is False
     now[0] = 1299.9
     assert budget.check(None) is False
     now[0] = 1300.0
