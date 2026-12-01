@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import HtmlBlock from "./HtmlBlock";
 import MarkdownViewer from "./index";
@@ -107,4 +107,17 @@ it("opens archived reader outlines with all levels visible and a prose estimate"
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
   toggle.click();
   expect(toggle.nextElementSibling?.hasAttribute("hidden")).toBe(true);
+});
+
+it("shows article content in chat and restores the reader navigation when enlarged", () => {
+  const source = html.replace("<button>Next</button>",
+    '<aside id="lm-reader"><details open><summary>目录</summary></details></aside><main><h1>正文</h1></main>');
+  const view = render(<HtmlBlock code={source} technicalExplainerArtifact />);
+  const inline = view.container.querySelector("iframe")!.srcdoc;
+  expect(inline).toContain("<style data-lm-thumbnail>");
+  expect(inline).toContain("<h1>正文</h1>");
+  fireEvent.click(view.getByRole("button", { name: "全屏预览" }));
+  const expanded = view.getByRole("dialog").querySelector("iframe")!.srcdoc;
+  expect(expanded).not.toContain("<style data-lm-thumbnail>");
+  expect(expanded).toContain("<summary>目录</summary>");
 });

@@ -281,10 +281,11 @@ const HtmlBlockComponent = ({
   const paperReader = useContext(PaperExplainerPreviewContext);
   const interactive = !isStreaming && format === "html" && (technicalExplainerArtifact || (paperReader &&
     /^\s*(?:<!doctype html>\s*)?<html\s+[^>]*\bdata-lazymind-technical-explainer(?=[\s=>])/i.test(code)));
-  const previewDocument = useMemo(() => {
-    const html = buildPreviewDocument(code, format);
-    return interactive ? buildInteractiveExplainerPreview(html) : html;
-  }, [code, format, interactive]);
+  const documentHtml = useMemo(() => buildPreviewDocument(code, format), [code, format]);
+  const previewDocument = useMemo(() => interactive
+    ? buildInteractiveExplainerPreview(documentHtml, "thumbnail") : documentHtml, [documentHtml, interactive]);
+  const expandedDocument = useMemo(() => interactive && workspaceHost
+    ? buildInteractiveExplainerPreview(documentHtml) : documentHtml, [documentHtml, interactive, workspaceHost]);
   const sourceLinks = useMemo(() => interactive && !isStreaming ? explainerSourceLinks(code) : [], [code, interactive, isStreaming]);
   const renderSourceLinks = () => sourceLinks.length > 0 && <details style={{ padding: "8px 16px" }}>
     <summary>{t("chat.knowledgeExplainer.sourceLinks", { defaultValue: "Sources" })} ({sourceLinks.length})</summary>
@@ -651,7 +652,7 @@ const HtmlBlockComponent = ({
                     className="md-html-preview-iframe"
                     sandbox={interactive ? "allow-scripts" : "allow-same-origin"}
                     referrerPolicy="no-referrer"
-                    srcDoc={previewDocument}
+                    srcDoc={expandedDocument}
                     title={t("chat.markdownHtmlFullscreenPreview")}
                   />
                 </div>

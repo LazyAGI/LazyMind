@@ -98,9 +98,16 @@ export function explainerSourceLinks(html: string): { url: string; title: string
   return [...links].map(([url, title]) => ({ url, title }));
 }
 
-export function buildInteractiveExplainerPreview(html: string): string {
+const THUMBNAIL_STYLE = `<style data-lm-thumbnail>
+  #lm-reader { display: none !important; }
+  @media (min-width: 1180px) {
+    #lm-reader ~ main { margin-inline: auto !important; }
+  }
+</style>`;
+
+export function buildInteractiveExplainerPreview(html: string, view: "reader" | "thumbnail" = "reader"): string {
   // Apply the policy before the preview runtime and author-provided document.
   const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
   const legacyReader = html.includes("lm-reader-position") ? LEGACY_READER : "";
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}"><script>${FRAGMENT_NAVIGATION}${legacyReader}</script>${html.replace(/^<!doctype html>/i, "")}`;
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${view === "thumbnail" ? THUMBNAIL_STYLE : ""}<script>${FRAGMENT_NAVIGATION}${legacyReader}</script>${html.replace(/^<!doctype html>/i, "")}`;
 }
