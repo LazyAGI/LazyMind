@@ -9,6 +9,7 @@ export default defineConfig({
     ...baseConfig.test,
     include: [
       'src/modules/chat/components/WorkflowPanel/Workflow*.test.{ts,tsx}',
+      'src/modules/workflow/pages/conversation-version/*.test.tsx',
       'src/modules/chat/components/WorkflowPanel/workflow*.test.{ts,tsx}',
       'src/modules/chat/components/WorkflowPanel/external/**/*.test.{ts,tsx}',
       'src/modules/chat/pages/workflowRun/**/*.test.{ts,tsx}',

@@ -1,0 +1,135 @@
+.workflow-versions {
+  &__toolbar, &__toggle, &__item-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  &__toolbar { color: #64748b; font-size: 12px; }
+  &__toggle { cursor: pointer; }
+  &__trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    border-radius: 4px;
+    padding: 6px 8px;
+    background: transparent;
+    color: #64748b;
+    cursor: pointer;
+    font: inherit;
+    &:hover { color: #2563eb; background: #eff6ff; }
+  }
+  &__error { color: #b91c1c; flex-basis: 100%; }
+  &__error-trigger {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border: 0;
+    padding: 6px;
+    background: transparent;
+    color: #b45309;
+    cursor: pointer;
+    font-size: 14px;
+  }
+  &__run-error { margin-bottom: 12px; overflow-wrap: anywhere; }
+  &__list {
+    max-height: 60vh;
+    overflow-y: auto;
+    ul { list-style: none; padding: 0; margin: 0; }
+    li + li { border-top: 1px solid #e5e7eb; }
+  }
+  &__list-heading {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 0 28px 8px 0;
+    span { font-size: 12px; color: #64748b; }
+  }
+  &__run-details {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid #e5e7eb;
+    > summary { cursor: pointer; color: #64748b; font-size: 12px; }
+    > .workflow-versions__report { margin: 10px 0 0; padding: 12px; }
+  }
+  &__item {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    text-align: left;
+    border: 0;
+    padding: 20px 8px;
+    color: #334155;
+    background: transparent;
+    cursor: pointer;
+    font: inherit;
+    &:hover { background: #eff6ff; }
+  }
+  &__item-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  &__identity { min-width: 0; }
+  &__item-title { min-height: 26px; strong { font-size: 16px; } }
+  &__number--current { color: #246bfe; }
+  &__item-title &__selection {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border-radius: 6px;
+    padding: 3px 8px;
+    background: #f1f5f9;
+    color: #64748b;
+    font-size: 12px;
+    line-height: 20px;
+    &--trial { color: #1d4ed8; background: #eff6ff; }
+    &--manual { color: #4e709f; background: #eaf2ff; }
+  }
+  &__current { display: flex; align-items: center; gap: 5px; margin-top: 6px; color: #246bfe; font-size: 12px; line-height: 20px; }
+  &__status {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 20px;
+    white-space: nowrap;
+    &--published { color: #258649; background: #edf8f0; }
+    &--unpublished { color: #697586; background: #f0f2f5; }
+    &--baseline { color: #946d2c; background: #fbf3e4; }
+  }
+  &__revision {
+    position: relative;
+    padding-left: 7px;
+    margin-left: 1px;
+    &::before {
+      content: '';
+      position: absolute;
+      left: 0;
+      top: 50%;
+      width: 1px;
+      height: 12px;
+      background: currentColor;
+      transform: translateY(-50%);
+    }
+  }
+  &__summary { font-size: 13px; line-height: 1.7; color: #7183a0; overflow-wrap: anywhere; }
+
+
+}
+
+@media (pointer: coarse) {
+  .workflow-versions__trigger, .workflow-versions__toggle { min-height: 44px; }
+}
+
+.workflow-versions__report { padding: 12px 20px; margin: 0 16px 12px; border: 1px solid #e5eaf2; border-radius: 10px; background: #fafcff; color: #5f708b; font-size: 12px;
+  button { background: transparent; border: 0; color: #1677ff; cursor: pointer; padding: 0; }
+  p { margin: 6px 0 0; } details { margin-top: 6px; } summary { cursor: pointer; }
+}
+.workflow-versions__report-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; strong { color: #344258; } button { margin-left: auto; } }
+.workflow-versions__budget { margin-top: 6px; color: #7b879a; }
+.workflow-versions__snapshot { max-height: 55vh; overflow: auto; article { margin-top: 16px; } pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: #f7f8fa; border-radius: 8px; } }

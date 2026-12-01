@@ -28,7 +28,7 @@ const preview = (id: string, disposition: ImportPreviewItem['disposition'] = 'do
 function Harness({ selected = ['a'], canImport = true, selectionError, onNotification, onNotificationResolved }: { selected?: string[]; canImport?: boolean; selectionError?: string; onNotification?: React.ComponentProps<typeof PaperTasks>["onNotification"]; onNotificationResolved?: (id: string) => void }) {
     const [actionsContainer, setActionsContainer] = useState<HTMLDivElement | null>(null);
     const location = useLocation();
-    return <><aside aria-label="论文工具栏"><div ref={setActionsContainer} /></aside><main><PaperTasks dataset="d" selected={selected} selectedTitles={selected.map(id => id.toUpperCase())} selectionError={selectionError} canImport={canImport} onImportSubmitted={importsChanged} actionsContainer={actionsContainer} onNotification={onNotification} onNotificationResolved={onNotificationResolved} /></main><div data-testid="location">{location.pathname}</div></>;
+    return <><aside aria-label="论文工具栏"><div ref={setActionsContainer} /></aside><main><PaperTasks dataset="d" selected={selected} selectedTitles={selected.map(id => id.toUpperCase())} selectionError={selectionError} canImport={canImport} onImportSubmitted={importsChanged} historyContainer={actionsContainer} onNotification={onNotification} onNotificationResolved={onNotificationResolved} /></main><div data-testid="location">{location.pathname}</div></>;
 }
 function mount(selected?: string[], query = '', canImport = true, options: { selectionError?: string; initialMode?: PaperTask; onNotification?: React.ComponentProps<typeof PaperTasks>["onNotification"]; onNotificationResolved?: (id: string) => void } = {}) {
     return render(<I18nextProvider i18n={i18n}><MemoryRouter initialEntries={['/knowledge' + query]}><ConfigProvider theme={{ token: { motion: false } }}><Harness selected={selected} canImport={canImport} {...options} /></ConfigProvider></MemoryRouter></I18nextProvider>);
@@ -186,14 +186,30 @@ describe('paper task startup routes', () => {
         expect(onNotificationResolved).toHaveBeenCalledWith('paper-task-launch');
     });
 
+    it.each([
+        ['自动扩展', '选中论文或指定方向查找相关文献。'],
+        ['论文综述', '选中论文或指定方向生成论文综述。'],
+        ['阅读心得', '选中论文生成阅读心得。'],
+        ['汇报 PPT', '选中论文生成汇报 PPT。'],
+    ])('shows the %s description above the paper list', async (name, hint) => {
+        mount(['a']);
+        const tools = within(screen.getByRole('main')).getByRole('group', { name: '论文工具' });
+        const button = within(tools).getByRole('button', { name: new RegExp(name) });
+        fireEvent.mouseEnter(button);
+        expect(await screen.findByRole('tooltip')).toHaveTextContent(hint);
+        expect(within(screen.getByRole('complementary')).getByRole('button', { name: '研究记录' })).toBeVisible();
+    });
+
     it('opens selected-paper expansion directly with the current selection', async () => {
         mount(['a']);
+        const tools = within(screen.getByRole('main'));
         const sidebar = within(screen.getByRole('complementary', { name: '论文工具栏' }));
-        fireEvent.click(sidebar.getByRole('button', { name: /自动扩展/ }));
+        expect(sidebar.queryByRole('button', { name: /自动扩展/ })).not.toBeInTheDocument();
+        fireEvent.click(tools.getByRole('button', { name: /自动扩展/ }));
         const menu = within(await screen.findByRole('menu'));
         expect(menu.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['指定方向扩展', '基于选中论文扩展']);
         fireEvent.click(menu.getByRole('menuitem', { name: '基于选中论文扩展' }));
-        expect(sidebar.getByRole('button', { name: /自动扩展/ })).toHaveAttribute('aria-pressed', 'true');
+        expect(tools.getByRole('button', { name: /自动扩展/ })).toHaveAttribute('aria-pressed', 'true');
         expect(screen.queryByRole('button', { name: /^继\s*续$/ })).not.toBeInTheDocument();
         expect(screen.getAllByRole('textbox')).toHaveLength(1);
         expect(screen.getByLabelText('补充要求（选填）')).toBeInTheDocument();

@@ -92,7 +92,7 @@ export default function FeaturedCapabilityMenu({ menuHeight, selectionKey, contr
         <div className='chat-featured-options' role='listbox' aria-label={level === 'case' ? t('chat.featuredCapabilities') : t('showcase.chooseTask')}>
           {(level === 'case' ? options : taskOptions).map(option => {
             const pagePath = level === 'case'
-              ? showcasePagePath(option.pageAction, runInBackground ? 'work' : 'chat') : undefined;
+              ? showcasePagePath(option.pageAction) : undefined;
             const content = <>
               <span className='chat-featured-option-icon' aria-hidden>{level === 'case' ? <AppstoreOutlined /> : <FileTextOutlined />}</span>
               <span className='chat-featured-option-copy'><strong>{option.label}</strong>{option.description ? <small title={option.description}>{option.description}</small> : null}</span>

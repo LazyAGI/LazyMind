@@ -10917,6 +10917,10 @@ components:
                     items:
                         $ref: '#/components/schemas/PaperLibraryAttachment'
                     type: array
+                collectionTags:
+                    items:
+                        type: string
+                    type: array
                 folders:
                     items:
                         $ref: '#/components/schemas/PaperLibraryFolder'
@@ -22117,6 +22121,35 @@ paths:
                                 $ref: '#/components/schemas/PaperLibraryChanges'
                     description: Atomically remove selected entries while retaining materials and history
             summary: Atomically remove selected entries while retaining materials and history
+            tags:
+                - AcademicWorkflows
+    /api/core/academic/library/tags:delete:
+        post:
+            parameters:
+                - in: query
+                  name: target_dataset_id
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            properties:
+                                tag:
+                                    type: string
+                            required:
+                                - tag
+                            type: object
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/PaperLibraryChanges'
+                    description: Delete a library tag and its paper associations
+            summary: Delete a library tag and its paper associations
             tags:
                 - AcademicWorkflows
     /api/core/academic/mock-handoffs/{handoff_id}:submit:
