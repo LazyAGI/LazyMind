@@ -77,6 +77,7 @@ describe('paper task startup routes', () => {
         const onNotification = vi.fn();
         mount(undefined, '?expansion_id=r', true, { onNotification });
         expect(await screen.findByText('PDF 已获取，正文处理失败')).toBeVisible();
+        expect(onNotification).toHaveBeenCalledWith(expect.objectContaining({ title: '《B》全文获取失败', message: zhCN.paperTasks.fulltextFailure.parse }));
         expect(screen.getByText('尚未获取 PDF')).toBeVisible();
         expect(screen.getByText('正在获取 PDF')).toBeVisible();
         expect(screen.getByRole('link', { name: 'B' })).toHaveAttribute('href', '/lib/knowledge/knowledge/d/local-b');
@@ -85,8 +86,21 @@ describe('paper task startup routes', () => {
         await waitFor(() => expect(retryPaperContent).toHaveBeenCalledTimes(2));
         expect(retryPaperContent).toHaveBeenCalledWith('b', 'r', true);
         expect(retryPaperContent).toHaveBeenCalledWith('c', 'r', true);
-        await waitFor(() => expect(onNotification).toHaveBeenCalledWith(expect.objectContaining({ title: '《C》全文重试失败', message: 'Queue unavailable' })));
+        await waitFor(() => expect(onNotification).toHaveBeenCalledWith(expect.objectContaining({ title: '《C》全文重试失败', message: '未能提交全文重试请求，请稍后重试。' })));
         await waitFor(() => expect(screen.getByRole('button', { name: '获取未就绪全文（2）' })).toBeEnabled());
+    });
+
+    it('explains restricted full text consistently in the notification and the keyboard-accessible reason', async () => {
+        const reason = 'PDF download returned HTTP 403 Forbidden: internal_provider';
+        vi.mocked(getExpansion).mockResolvedValue({ ...detail, contents: [{ ...detail.contents[0], status: 'failed', error: reason }] });
+        const onNotification = vi.fn();
+        mount(undefined, '?expansion_id=r', true, { onNotification });
+        const trigger = await screen.findByText('查看原因');
+        fireEvent.focus(trigger);
+        const tooltip = await screen.findByRole('tooltip');
+        expect(tooltip).toHaveTextContent(zhCN.paperTasks.fulltextFailure.restricted);
+        expect(onNotification).toHaveBeenCalledWith(expect.objectContaining({ message: zhCN.paperTasks.fulltextFailure.restricted }));
+        expect(screen.queryByText(reason)).toBeNull();
     });
 
     it('shows both relations, identifies seed papers and expands the full analysis with folded evidence', async () => {

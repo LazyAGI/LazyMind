@@ -1,4 +1,5 @@
-import AcademicChatBanner from "@/modules/knowledge/components/PaperTasks/ChatBanner";
+import { AcademicSummaryContext } from '@/modules/knowledge/components/PaperTasks/academicSummaryContext';
+import AcademicChatBanner, { useAcademicChatSummary } from "@/modules/knowledge/components/PaperTasks/ChatBanner";
 import WorkflowShortcuts from "../../components/WorkflowShortcuts";
 import { FC, type ReactNode, type CSSProperties, useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -147,7 +148,9 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     initPendingConversationSettings,
   } = props;
   const [sessionId, setSessionId] = useState("");
-  const [academicTask, setAcademicTask] = useState(false);
+  const [academicConversation, setAcademicConversation] = useState("");
+  const activeConversation = routeConversationId || sessionId;
+  const academicSummary = useAcademicChatSummary(activeConversation === academicConversation ? activeConversation : "");
   const [waitingForAcademicLaunch, setWaitingForAcademicLaunch] = useState(false);
   const artifactPreview = useArtifactPreviewController(routeConversationId || sessionId);
   const fork = useForkConversation(routeConversationId || sessionId);
@@ -826,7 +829,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       setKnowledgeRefreshKey((key) => key + 1);
       setConversationSettings(parseConversationRuntimeSettings(conversation));
       setIsTaskConversation(Boolean((conversation as { is_task_conv?: boolean })?.is_task_conv));
-      setAcademicTask(isAcademicTask);
+      setAcademicConversation(isAcademicTask ? conversationId : "");
       setWaitingForAcademicLaunch(isAcademicTask && !historyRes.data.history?.length);
       revealChatConversation(conversation);
       setConversationRelation(getConversationRelation(conversation));
@@ -1014,6 +1017,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     canStartSidechat(conversationRelation);
 
   return (
+    <AcademicSummaryContext.Provider value={academicSummary}>
     <ArtifactPreviewContext.Provider value={artifactPreview}>
     <div
       className={`detail-container${workflowPanelExpanded ? " detail-container--workflow-expanded" : ""}${workflowPanelExpanded && railCollapsed ? " detail-container--rail-collapsed" : ""}`}
@@ -1068,7 +1072,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       <div id="workflow-conversation-pane" className={`chat-conversation-pane${chatPaneHidden ? " chat-conversation-pane--hidden" : ""}${isTaskPanelRestoreVisible ? " chat-conversation-pane--task-restore-visible" : ""}`}>
         <ForkStatus fork={fork} source={sessionId} />
         <ConversationRelationBanner relation={conversationRelation} />
-        {academicTask && <AcademicChatBanner conversation={routeConversationId || sessionId} />}
+        <AcademicChatBanner />
         {loadError && <Alert type="error" message={t("chat.fork.historyLoadFailed")} action={<Button onClick={() => loadConversation(routeConversationId || sessionId)}>{t("chat.fork.retryRead")}</Button>} />}
         {anchorHistoryId && (historyWindow.older || historyWindow.newer) && <Space style={{ marginBottom: 12 }}>
           {historyWindow.older && <Button loading={windowLoading} onClick={() => loadWindowPage("older")}>{t("chat.fork.older")}</Button>}
@@ -1076,6 +1080,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         </Space>}
         <ChatContainerComponent
           ref={chatRef}
+          messageFooter={academicSummary && <AcademicChatBanner placement="footer" />}
           canChat={chatEnabled && !(anchorHistoryId && historyWindow.newer)}
           onFork={forkSupported ? fork.begin : undefined}
           forkPending={fork.pending}
@@ -1235,6 +1240,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         onVersions={artifactPreview.onVersions} />}
     </div>
     </ArtifactPreviewContext.Provider>
+    </AcademicSummaryContext.Provider>
   );
 };
 

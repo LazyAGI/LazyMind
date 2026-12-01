@@ -1453,7 +1453,9 @@ func AcademicChatContext(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(record.ResultJSON, &input)
 		ready, processing := 0, 0
 		readyHashes := map[string]bool{}
+		paperIDs := map[string]struct{}{}
 		for _, paper := range input.Papers {
+			paperIDs[paper.Paper.PaperID] = struct{}{}
 			source, e := expansionSource(store.DB(), record, paper.Paper.PaperID)
 			if e != nil {
 				continue
@@ -1481,7 +1483,7 @@ func AcademicChatContext(w http.ResponseWriter, r *http.Request) {
 			replyError(w, 500, "READ_FAILED", err.Error())
 			return
 		}
-		common.ReplyJSON(w, academicChatSummary{expansionResearchState: research, Kind: "expansion", Goal: record.Goal, ExpansionID: record.ID, DatasetID: record.DatasetID, Status: record.Status, Version: record.Version, NextConversationID: next, ReadyCount: ready, ProcessingCount: processing, PaperCount: len(input.Papers)})
+		common.ReplyJSON(w, academicChatSummary{expansionResearchState: research, Kind: "expansion", Goal: record.Goal, ExpansionID: record.ID, DatasetID: record.DatasetID, Status: record.Status, Version: record.Version, NextConversationID: next, ReadyCount: ready, ProcessingCount: processing, PaperCount: len(paperIDs)})
 		return
 	}
 	var handoff orm.AcademicHandoff

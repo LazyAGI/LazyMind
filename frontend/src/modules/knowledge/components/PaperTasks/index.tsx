@@ -1,3 +1,4 @@
+import { fulltextFailureKey } from './fulltextFailure';
 import { externalLinkProps } from '@/runtime/externalNavigation';
 import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type Key } from 'react';
 import { createPortal } from 'react-dom';
@@ -247,7 +248,7 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
                     const noticeId = `expansion-content:${id}:${content.paper_id}`;
                     if (content.status === 'failed' && content.error) {
                         const paper = result.record.result.papers.find(item => item.paper.paper_id === content.paper_id)?.paper;
-                        onNotification?.({ id: noticeId, title: `《${paper?.title || content.paper_id}》全文获取失败`, message: content.error, action: { label: '查看扩展结果', closeOnClick: true, onClick: () => openDetail(id).catch(() => {}) } });
+                        onNotification?.({ id: noticeId, title: `《${paper?.title || content.paper_id}》全文获取失败`, message: t(fulltextFailureKey(content.error)), action: { label: '查看扩展结果', closeOnClick: true, onClick: () => openDetail(id).catch(() => {}) } });
                     } else onNotificationResolved?.(noticeId);
                 }
             }
@@ -405,13 +406,13 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
                 else {
                     const title = target.record.result.papers.find(item => item.paper.paper_id === id)?.paper.title || id;
                     failedTitles.push(title);
-                    onNotification?.({ id: `content-retry:${id}`, title: `《${title}》全文重试失败`, message: result.reason instanceof Error ? result.reason.message : t('paperTasks.retryContentFailed') });
+                    onNotification?.({ id: `content-retry:${id}`, title: `《${title}》全文重试失败`, message: t('paperTasks.retryContentFailed') });
                 }
             });
             setActionError(!onNotification && failedTitles.length ? t('paperTasks.retryContentsFailed', { titles: failedTitles.join('、') }) : '');
             if (detailTarget.current === target.record.id) await openDetail(target.record.id);
         } catch (error) {
-            if (!onNotification) setActionError(error instanceof Error ? error.message : t('paperTasks.retryContentFailed'));
+            if (!onNotification) setActionError(t('paperTasks.retryContentFailed'));
         } finally {
             if (history && detailTarget.current !== target.record.id) void refreshHistory(true);
             setRetryingContents(false);
@@ -792,7 +793,7 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
                         { title: t('paperTasks.fullText'), width: 140, render: (_: unknown, item: WorkflowPaper) => {
                             const content = source.contents.find(entry => entry.paper_id === item.paper.paper_id);
                             return <Space direction="vertical"><span>{contentStatus(source, item.paper.paper_id)}</span>
-                                {content?.error && <Tooltip title={content.error} trigger={['hover', 'focus']}><Typography.Text type="secondary" tabIndex={0}>{t('paperTasks.contentReason')}</Typography.Text></Tooltip>}
+                                {content?.error && <Tooltip title={t(fulltextFailureKey(content.error))} trigger={['hover', 'focus']}><Typography.Text type="secondary" tabIndex={0}>{t('paperTasks.contentReason')}</Typography.Text></Tooltip>}
                                 {retryableContents.some(paper => paper.paper.paper_id === item.paper.paper_id) && <Button disabled={retryingContents || source.record.version !== detail.record.version}
                                     onClick={() => void retryContents(source, [item.paper.paper_id])}>{t(content ? 'paperTasks.retryContent' : 'paperTasks.fetchContent')}</Button>}
                             </Space>;

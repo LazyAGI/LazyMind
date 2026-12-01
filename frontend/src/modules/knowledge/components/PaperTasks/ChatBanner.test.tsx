@@ -1,8 +1,9 @@
+import { AcademicSummaryContext } from '@/modules/knowledge/components/PaperTasks/academicSummaryContext';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { axiosInstance } from '@/components/request';
-import AcademicChatBanner from './ChatBanner';
+import AcademicChatBanner, { useAcademicChatSummary } from './ChatBanner';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import zhCN from '@/i18n/locales/zh-CN';
@@ -16,11 +17,14 @@ const get = vi.mocked(axiosInstance.get);
 
 function CurrentLocation() {
     const location = useLocation();
-    return <div data-testid="location">{location.pathname}</div>;
+    return <div data-testid="location">{location.pathname + location.search}</div>;
 }
 
 function Page({ conversation }: { conversation: string }) {
-    return <I18nextProvider i18n={i18n}><AcademicChatBanner conversation={conversation} /><CurrentLocation /></I18nextProvider>;
+    const summary = useAcademicChatSummary(conversation);
+    return <I18nextProvider i18n={i18n}><AcademicSummaryContext.Provider value={summary}>
+        <header><AcademicChatBanner /></header><footer><AcademicChatBanner placement="footer" /></footer>
+    </AcademicSummaryContext.Provider><CurrentLocation /></I18nextProvider>;
 }
 
 async function tick(ms = 0) {
@@ -134,9 +138,26 @@ describe('paper Chat navigation', () => {
         await tick(3000);
         expect(screen.getByText('自动扩展 · 进行中')).toBeVisible();
         await tick(3000);
-        expect(screen.getByText('自动扩展 · 已完成')).toBeVisible();
+        expect(screen.getByText('论文拓展已完成，共找到 0 篇相关文献')).toBeVisible();
         await tick(9000);
         expect(get).toHaveBeenCalledTimes(3);
+    });
+
+    it('opens the completed result for the displayed conversation without launching another task', async () => {
+        get.mockResolvedValueOnce({ data: { ...summary, kind: 'expansion', expansion_id: 'first', status: 'completed', paper_count: 7 } })
+            .mockResolvedValueOnce({ data: { ...summary, kind: 'expansion', expansion_id: 'second', status: 'completed', paper_count: 3 } });
+        const view = render(<MemoryRouter><Page conversation="old" /></MemoryRouter>);
+        await tick();
+        expect(screen.getByText('论文拓展已完成，共找到 7 篇相关文献')).toBeVisible();
+        expect(within(screen.getByRole('banner')).queryByRole('button')).toBeNull();
+        fireEvent.click(within(screen.getByRole('contentinfo')).getByRole('button', { name: '查看扩展成果' }));
+        expect(screen.getByTestId('location')).toHaveTextContent('/lib/knowledge/detail/papers?expansion_id=first');
+        view.rerender(<MemoryRouter><Page conversation="new" /></MemoryRouter>);
+        await tick();
+        expect(screen.getByText('论文拓展已完成，共找到 3 篇相关文献')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: '查看扩展成果' }));
+        expect(screen.getByTestId('location')).toHaveTextContent('expansion_id=second');
+        expect(get).toHaveBeenCalledTimes(2);
     });
 
     it('stops refreshing an unresolved failed expansion when the banner unmounts', async () => {
