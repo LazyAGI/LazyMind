@@ -171,3 +171,12 @@ test("old isolated or renamed applications cannot become the in-place installer"
       assert.throws(() => f.open(executable));
     }
   });
+
+test("a shared ad-hoc app can launch outside Applications without in-place replacement authority", () => {
+  const options = { executable: "/Volumes/LazyMind/LazyMind.app/Contents/MacOS/LazyMindApp", platform: "darwin",
+    account: { username: "fixture", uid: 501, homedir: "/Users/fixture" } };
+  assert.equal(initializeTestProfile({}, { ...options, allowPortableLaunch: true }), null);
+  assert.throws(() => initializeTestProfile({}, options), /install_location/);
+  assert.throws(() => initializeTestProfile({}, { ...options, allowPortableLaunch: true, account: { ...options.account, uid: 0 } }),
+    /account_required/);
+});

@@ -96,3 +96,18 @@ func TestWindowsPolicyConfigPreservesOfficialModes(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsPolicyTagPrerelease(t *testing.T) {
+	c := windowsPolicyConfigFixture(t)
+	c.Channel = "tag"
+	for _, version := range []string{"1.0.0-alpha.2", "1.0.0-rc.3", "1.0.0"} {
+		c.Version = version
+		if err := ValidateConfig(c); (err == nil) == UnsignedTestBuild {
+			t.Fatalf("tag configuration %q, isolated=%v: %v", version, UnsignedTestBuild, err)
+		}
+	}
+	c.Version = "1.0.0-other.1"
+	if ValidateConfig(c) == nil {
+		t.Fatal("unrecognized prerelease entered tag channel")
+	}
+}

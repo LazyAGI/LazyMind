@@ -7,7 +7,7 @@ on:
         description: "Embed configured update trust and export update artifacts"
         required: false
         type: boolean
-        default: false
+        default: true
       signing_mode:
         description: "auto (signed tags), developer-id, or adhoc"
         required: false
@@ -39,6 +39,8 @@ on:
       APPLE_TEAM_ID:
         required: false
     outputs:
+      official_release:
+        value: ${{ jobs.build-macos-installer.outputs.official_release }}
       installer_artifact_name:
         value: ${{ jobs.build-macos-installer.outputs.installer_artifact_name }}
       release_tag:
@@ -49,7 +51,7 @@ on:
         description: "Embed configured update trust and export update artifacts"
         required: false
         type: boolean
-        default: false
+        default: true
       signing_mode:
         description: "auto (signed tags), developer-id, or adhoc"
         required: false
@@ -250,8 +252,8 @@ jobs:
 
   publish_macos_update:
     name: Publish signed macOS update
-    if: github.event_name == 'workflow_dispatch' && inputs.enable_updates && !inputs.enable_unsigned_update_test && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED == 'true'
-    needs: [build-macos-installer, test-macos-installer]
+    if: github.event_name == 'workflow_dispatch' && inputs.enable_updates && !inputs.enable_unsigned_update_test && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' && (!needs['build-macos-installer'] || !needs['build-macos-installer'].outputs.release_tag || (github.ref_type == 'tag' && github.ref_protected && github.ref == format('refs/tags/{0}', needs['build-macos-installer'].outputs.release_tag) && github.sha == needs['build-macos-installer'].outputs.source_sha))
+    needs: [build-macos-installer, test-macos-installer, publish-macos-rag]
     permissions:
       contents: read
       actions: read
@@ -259,7 +261,9 @@ jobs:
     with:
       use_current_run: true
       platform: macos
-      source_build_run_id: ${{ vars.LAZYMIND_UPDATE_SOURCE_BUILD_RUN_ID }}
+      update_track: ${{ needs['build-macos-installer'] && needs['build-macos-installer'].outputs.release_tag && 'tag' || 'branch' }}
+      unsigned_update_test: ${{ needs['build-macos-installer'] && needs['build-macos-installer'].outputs.official_release == 'false' }}
+      source_build_run_id: ${{ inputs.source_build_run_id }}
 
   build-macos-installer:
     name: Build macOS arm64 DMG
@@ -271,10 +275,12 @@ jobs:
       installer_artifact_name: ${{ steps.test_artifact.outputs.name }}
       installer_available: ${{ steps.test_artifact.outputs.available }}
       release_tag: ${{ steps.release.outputs.tag }}
+      source_sha: ${{ steps.checkout.outputs.commit }}
       official_release: ${{ steps.release.outputs.official_release }}
 
     steps:
       - name: Checkout
+        id: checkout
         uses: actions/checkout@v6
         with:
           ref: ${{ inputs.git_ref || github.ref }}
@@ -287,7 +293,7 @@ jobs:
         env:
           EXPLICIT_REF: ${{ inputs.git_ref }}
           REQUESTED_REF: ${{ inputs.git_ref || github.ref }}
-          REQUESTED_REF_TYPE: ${{ github.ref_type }}
+          OFFICIAL_REPOSITORY: ${{ github.repository == 'LazyAGI/LazyMind' }}
           SIGNING_MODE: ${{ inputs.signing_mode || 'auto' }}
         run: |
           set -euo pipefail
@@ -296,9 +302,7 @@ jobs:
           tag_candidate=""
           if [[ "${REQUESTED_REF}" == refs/tags/* ]]; then
             tag_candidate="${REQUESTED_REF#refs/tags/}"
-          elif [[ "${REQUESTED_REF_TYPE}" == "tag" ]]; then
-            tag_candidate="${REQUESTED_REF}"
-          elif [[ -n "${EXPLICIT_REF}" ]] && \
+          elif [[ -n "${EXPLICIT_REF}" && "${REQUESTED_REF}" != refs/* ]] && \
                git show-ref --verify --quiet "refs/tags/${REQUESTED_REF}"; then
             tag_candidate="${REQUESTED_REF}"
           fi
@@ -306,7 +310,7 @@ jobs:
           if [[ -n "${tag_candidate}" ]]; then
             tag_commit="$(git rev-parse "refs/tags/${tag_candidate}^{commit}")"
             head_commit="$(git rev-parse HEAD)"
-            if [[ "${tag_commit}" != "${head_commit}" ]]; then
+            if [[ "${tag_commit}" != "${head_commit}" || ( "${GITHUB_REF:-}" == "refs/tags/${tag_candidate}" && "${head_commit}" != "$(git rev-parse "${GITHUB_SHA}^{commit}")" ) ]]; then
               echo "::error::Requested tag ${tag_candidate} does not match the checked-out commit"
               exit 1
             fi
@@ -322,7 +326,7 @@ jobs:
             echo "Requested ref is not a tag; notarization will be skipped."
           fi
           case "${SIGNING_MODE}" in
-            auto) [[ -n "${release_tag}" ]] && signing_mode=developer-id || signing_mode=adhoc ;;
+            auto) [[ -n "${release_tag}" && "${OFFICIAL_REPOSITORY}" == true ]] && signing_mode=developer-id || signing_mode=adhoc ;;
             developer-id|adhoc) signing_mode="${SIGNING_MODE}" ;;
             *) echo "::error::Invalid signing mode"; exit 1 ;;
           esac
@@ -335,7 +339,7 @@ jobs:
           fi
 
       - name: Initialize development submodules
-        if: steps.release.outputs.is_tag != 'true'
+        if: steps.release.outputs.is_tag != 'true' || steps.release.outputs.official_release != 'true'
         run: git submodule update --init algorithm/lazyllm
 
       - name: Set up Node.js
@@ -343,6 +347,23 @@ jobs:
         with:
           node-version: "20"
           package-manager-cache: false
+
+      - name: Set branch package version from CI run number
+        id: branch_version
+        env:
+          PACKAGE_VERSION_OVERRIDE: ${{ inputs.test_version }}
+        if: steps.release.outputs.is_tag != 'true'
+        shell: bash
+        working-directory: desktop/electron
+        run: |
+          set -euo pipefail
+          # Windows installer version components fit in 16 bits.
+          [[ "${GITHUB_RUN_NUMBER}" =~ ^[1-9][0-9]{0,9}$ ]] && (( GITHUB_RUN_NUMBER <= 4294967295 )) || exit 1
+          if [[ -n "${PACKAGE_VERSION_OVERRIDE:-}" ]]; then
+            node ../scripts/resolve-release-version.mjs --tag "${PACKAGE_VERSION_OVERRIDE}" --package package.json
+          else
+            npm pkg set "version=0.$((GITHUB_RUN_NUMBER / 65536)).$((GITHUB_RUN_NUMBER % 65536))"
+          fi
 
       - name: Validate tag and set desktop version
         if: steps.release.outputs.is_tag == 'true'
@@ -451,11 +472,17 @@ jobs:
 
       - name: Validate update publication inputs
         if: inputs.enable_updates
+        env:
+          TAG_CONFIG: ${{ vars.LAZYMIND_MAC_UPDATE_CONFIG_JSON }}
+          BRANCH_CONFIG: ${{ vars.LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON }}
+          IS_TAG: ${{ steps.release.outputs.is_tag }}
         run: |
-          test -n "${LAZYMIND_UPDATE_BUILD_CONFIG_JSON}"
-          test -n "${LAZYMIND_UPDATE_BASE_URL}"
+          set -euo pipefail
+          config="$(node desktop/scripts/select-installer-update-config.mjs)"
+          base="$(jq -er '.policyURL | sub("[^/]+$"; "")' <<< "${config}")"
           test -n "${LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION}"
-          test "${{ steps.release.outputs.official_release }}" = true
+          echo "LAZYMIND_UPDATE_BUILD_CONFIG_JSON=${config}" >> "${GITHUB_ENV}"
+          echo "LAZYMIND_UPDATE_BASE_URL=${base}" >> "${GITHUB_ENV}"
 
       - name: Run Desktop tests
         run: |
@@ -490,7 +517,13 @@ jobs:
             exit 1
           fi
 
-          make desktop-darwin-arm64
+          if [[ -n "${LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON}" && "${LAZYMIND_DESKTOP_SIGNING_MODE}" == adhoc ]]; then
+            version="$(node -p 'require("./desktop/electron/package.json").version')"
+            bash desktop/scripts/build-unsigned-update-test.sh "${version}" "${RUNNER_TEMP}/adhoc-publication" --installer
+            mv "${RUNNER_TEMP}/adhoc-publication" desktop/dist/update-publication
+          else
+            make desktop-darwin-arm64
+          fi
           duration_seconds="$(( $(date +%s) - started_at ))"
           echo "duration_seconds=${duration_seconds}" >> "${GITHUB_OUTPUT}"
 
@@ -699,7 +732,7 @@ jobs:
             --output desktop/dist/update-publication
 
       - name: Upload immutable update artifacts
-        if: inputs.enable_updates && steps.zip_notarization.outputs.status == 'Accepted'
+        if: inputs.enable_updates && (steps.release.outputs.official_release != 'true' || steps.zip_notarization.outputs.status == 'Accepted')
         uses: actions/upload-artifact@v7
         with:
           name: desktop-update-macos-${{ github.run_id }}
@@ -1117,12 +1150,13 @@ jobs:
           MIRROR_HOST: ${{ matrix.host }}
           HF_REPO: ${{ vars.LAZYMIND_HF_COMPONENT_REPO || 'LazyAGI/LazyMind' }}
           HF_HUB_DISABLE_XET: "1"
+          REQUIRE_COMPONENTS: ${{ inputs.enable_updates && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' }}
           OFFICIAL_RELEASE: ${{ needs.build-macos-installer.outputs.official_release }}
           INSTALLER_NAME: ${{ needs.build-macos-installer.outputs.installer_artifact_name }}
         run: |
           set -euo pipefail
           if [[ -z "${UPLOAD_TOKEN:-}" ]]; then
-            if [[ "${OFFICIAL_RELEASE}" == "true" && "${MIRROR_HOST}" == "ms" ]]; then
+            if [[ ( "${OFFICIAL_RELEASE}" == "true" || "${REQUIRE_COMPONENTS}" == "true" ) && "${MIRROR_HOST}" == "ms" ]]; then
               echo "::error::MODELSCOPE_API_TOKEN is required for signed RAG publication."
               exit 1
             fi

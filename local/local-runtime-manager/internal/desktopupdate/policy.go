@@ -77,7 +77,7 @@ func ValidateConfig(c Config) error {
 			return failure("configuration_invalid", nil)
 		}
 	} else if c.Mode == "windows-policy" {
-		if c.Platform != "windows" || c.Audience != "official" || c.Channel != "stable" ||
+		if c.Platform != "windows" || c.Audience != "official" || (c.Channel != "stable" && c.Channel != "tag") ||
 			c.UpdaterProtocol != 2 || !channelAllows(c.Channel, c.Version) {
 			return failure("configuration_invalid", nil)
 		}

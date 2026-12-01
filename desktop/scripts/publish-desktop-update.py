@@ -95,6 +95,9 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
     log.info('Validating publication inputs')
     directory = Path(directory).resolve()
     config = json.loads(Path(config_path).read_text())
+    expected_url = os.environ.get('LAZYMIND_EXPECTED_UPDATE_POLICY_URL')
+    if expected_url and config.get('policyURL') != expected_url:
+        raise ValueError('Update policy destination differs from the selected publication environment')
     if config.get('platform') == 'windows' and config.get('mode') != 'windows-policy':
         raise ValueError('Windows publication requires windows-policy mode')
     envelope = Path(policy_path).read_bytes()
@@ -129,6 +132,13 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
     base = f'https://modelscope.cn/datasets/{repo}/resolve/master/'
     policy_url = config['policyURL']
     policy_destination = destination(policy_url, base)
+    trusted = os.environ.get('LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON')
+    if trusted:
+        template = json.loads(trusted)
+        for field in ('trustDomain', 'audience', 'channel', 'mode', 'updaterProtocol', 'policyURL', 'signingIdentity', 'allowedOrigins', 'publicKeys'):
+            if config[field] != template[field]:
+                raise ValueError('Signed configuration differs from the selected publishing identity')
+
     if fetch is None:
         opener = build_opener(PinnedRedirects(config['allowedOrigins']))
         fetch = lambda url: opener.open(url, timeout=60)
@@ -179,6 +189,8 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
         for kind, filename in artifacts:
             artifact = release[kind]
             target = destination(artifact['url'], base)
+            if trusted and artifact['url'] != policy_url.rsplit('/', 1)[0] + f'/releases/{rid}/{filename}':
+                raise ValueError('Signed artifact destination differs from the selected publication directory')
             if not target.endswith(f'/releases/{rid}/{filename}') or target in seen or target == policy_destination:
                 raise ValueError('Invalid or duplicate immutable destination')
             seen.add(target)

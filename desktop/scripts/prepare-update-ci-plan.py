@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -47,6 +48,16 @@ def write_json(path, value):
     write_bytes(path, (json.dumps(value, indent=2) + '\n').encode('utf-8'))
 
 
+def unique_json_fields(pairs):
+    result, seen = {}, set()
+    for key, value in pairs:
+        if key.casefold() in seen:
+            raise PlanError('Ambiguous publication record field')
+        seen.add(key.casefold())
+        result[key] = value
+    return result
+
+
 def read_json(path):
     if path.is_symlink() or not path.is_file():
         raise PlanError('Expected a regular file for publication input')
@@ -54,7 +65,7 @@ def read_json(path):
         raw = stream.read(publisher.MAX_POLICY_BYTES + 1)
     if len(raw) > publisher.MAX_POLICY_BYTES:
         raise PlanError('Publication input is too large')
-    return json.loads(raw), raw
+    return json.loads(raw, object_pairs_hook=unique_json_fields), raw
 
 
 def read_records(directory):
@@ -134,6 +145,20 @@ def verified_edge(pair, source, target, report, baseline):
             'componentTransitions': {'rag': {'sourceClasses': classes, 'targetComponentsSHA256': target_sha}}}
 
 
+def validate_publication_identity(records, expected_config):
+    expected = json.loads(expected_config)
+    for entry, _ in records.values():
+        if any(entry['config'][key] != expected[key] for key in (*TRUST_FIELDS, 'publicKeys', 'signingIdentity', 'allowedOrigins')):
+            raise PlanError('Build identity differs from the selected publication environment')
+        files = {'package': 'package.exe' if entry['config']['platform'] == 'windows' else 'package.zip',
+                 'feed': 'feed.json', 'components': 'components.json'}
+        if entry['config']['mode'] == 'windows-policy':
+            files['installedManifest'] = 'installed-manifest.json'
+        prefix = expected['policyURL'].rsplit('/', 1)[0] + '/releases/' + entry['release']['releaseId'] + '/'
+        if any(entry['release'][key]['url'] != prefix + name for key, name in files.items()):
+            raise PlanError('Build artifacts are outside the selected update channel')
+
+
 def prepare(current, history, evidence, validator, output, *, repo=None, verify_source_only=False,
             unsigned_test=False, validity_days=90, fetch=None, windows_v3_source_version=None):
     records = read_records(current)
@@ -145,13 +170,16 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
     if mode not in modes or config['updaterProtocol'] != 2:
         raise PlanError('Automatic publication requires v2 records in the selected release mode')
     policy_url = config['policyURL']
+    if expected_config := os.environ.get('LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON'):
+        validate_publication_identity(records, expected_config)
     source = re.match(rf'^https://modelscope\.cn/datasets/({REPOSITORY})/resolve/master/', policy_url)
     if not source or (repo is not None and source[1] != repo):
         raise PlanError('Policy URL does not match the ModelScope publication repository')
     base = source[0]
     windows_v3 = windows_v3_source_version is not None
     if windows_v3:
-        if not isinstance(windows_v3_source_version, str) or not re.fullmatch(STABLE_VERSION, windows_v3_source_version):
+        if (not isinstance(windows_v3_source_version, str) or
+                (windows_v3_source_version and not re.fullmatch(STABLE_VERSION, windows_v3_source_version))):
             raise PlanError('Windows v3 source must be a stable version in X.Y.Z form')
         if len(records) != 1 or any(config.get(key) != value for key, value in WINDOWS_V3_CONFIG.items()):
             raise PlanError('Expected one installer with the pinned Windows v3 configuration')
@@ -173,7 +201,7 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
         artifacts = ['package', 'feed', 'components']
         if mode == 'windows-policy':
             manifest = record['release'].get('installedManifest')
-            if (platform != ('windows', 'amd64') or build['audience'] != 'official' or build['channel'] != 'stable'
+            if (platform != ('windows', 'amd64') or build['audience'] != 'official' or build['channel'] not in ('stable', 'tag')
                     or not isinstance(manifest, dict) or type(manifest.get('size')) is not int
                     or not 0 < manifest['size'] <= publisher.MAX_POLICY_BYTES
                     or not re.fullmatch(r'[0-9a-f]{64}', manifest.get('sha256', ''))):
@@ -192,7 +220,7 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
     pairs, edges = [], []
     sequence = 1
     if previous is None:
-        if windows_v3 or historical_records or reports:
+        if windows_v3 or historical_records or reports or os.environ.get('LAZYMIND_UPDATE_SOURCE_VERSION'):
             raise PlanError('No published policy exists for the requested upgrade source')
     else:
         with tempfile.TemporaryDirectory(prefix='lm-published-policy-') as tmp:
@@ -214,7 +242,9 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
                     raise PlanError('An existing platform requires release records from native source verification')
                 # The verifier also checks that the target is newer than the latest matching release.
                 latest = verified_policy(validator, old_path, config_file, source_only=True)
-                if windows_v3 and latest['version'] != windows_v3_source_version:
+                if os.environ.get('LAZYMIND_UPDATE_SOURCE_VERSION') and latest['version'] != os.environ['LAZYMIND_UPDATE_SOURCE_VERSION']:
+                    raise PlanError('Requested predecessor differs from the latest signed release')
+                if windows_v3_source_version and latest['version'] != windows_v3_source_version:
                     raise PlanError('The latest signed Windows v3 release does not match the requested source version')
                 revoked = set(publication['revoked'] or [])
                 for source in publication['releases']:
@@ -278,7 +308,7 @@ def main():
     parser.add_argument('--repo', help='Expected ModelScope publication repository (owner/name)')
     parser.add_argument('--verify-source-only', action='store_true')
     parser.add_argument('--unsigned-test', action='store_true')
-    parser.add_argument('--windows-v3-source-version', help='Require this latest signed Windows v3 release as the sole new upgrade source')
+    parser.add_argument('--windows-v3-source-version', help='Select the latest signed Windows v3 source; a nonempty value must match its version')
     parser.add_argument('--validity-days', type=int, default=90)
     args = parser.parse_args()
     if not 1 <= args.validity_days <= 365:

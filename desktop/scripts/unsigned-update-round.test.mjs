@@ -220,7 +220,7 @@ test("a baseline cannot pair one round's policy URL with another round's trust d
 function publishComponents(dir, builtConfig) {
   writeFileSync(path.join(dir, "update-config.json"), JSON.stringify(builtConfig));
   const step = publisher.steps.find(item => item.run?.includes("desktop/scripts/publish-python-components.py"));
-  return runStep(step, { github: { run_id: "42" }, vars: variables, secrets: { MODELSCOPE_UPDATE_TOKEN: "fixture" } }, dir,
+  return runStep(step, { inputs: { update_track: "" }, github: { run_id: "42" }, vars: { ...variables, LAZYMIND_MAC_UPDATE_CONFIG_JSON: "" }, secrets: { MODELSCOPE_UPDATE_TOKEN: "fixture" } }, dir,
     `uv() { printf '%s\\n' "$@" > "$RUNNER_TEMP/upload.args"; }`);
 }
 

@@ -40,7 +40,7 @@ func discardCompletedUnsignedInstall(ctx context.Context, root, tx string) error
 // Caller holds the native-state lock. A pending cancellation may remove its
 // own preparation before retiring the record; it cannot touch a foreign tx.
 func discardCancelledUnsignedInstall(root string, r *NativeRecord) error {
-	if r.SigningIdentity != "adhoc" || r.Channel != "personal-test" || !inPlaceTestDomain.MatchString(r.TrustDomain) {
+	if r.SigningIdentity != "adhoc" || r.Channel != "personal-test" || (!inPlaceTestDomain.MatchString(r.TrustDomain) && !sharedAdhocDomain.MatchString(r.TrustDomain)) {
 		return nil
 	}
 	return discardUnsignedInstallFiles(root, r.TransactionID)

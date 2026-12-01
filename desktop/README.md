@@ -90,31 +90,49 @@ large-file downloads and add only the exact required HTTPS CDN origins before re
 Existing installations retain their embedded source and keys until a compatible update
 replaces them. Keep private signing keys and upload tokens out of this JSON and bundles.
 
-Both installer workflows have an `enable_updates` input (default `false`). Configure:
+### Desktop CI update channels
 
-| Build variable | Value |
+Run the existing macOS or Windows installer workflow to build one platform. Leave
+`git_ref` empty to build the selected ref. Pushing a release tag still builds both
+installers and prepares the eligible GitHub draft. CI attaches update files to
+the same run. It reads the previous version from the selected signed policy.
+
+The normal path needs no run ID. For a configured branch, `version` (Windows) or
+`test_version` (macOS) can pin a package version. A Windows recovery can pass
+`publish_run_id` to reuse a successful same-repository installer run, or
+`publish_from_version` to require a particular signed predecessor. For macOS,
+`source_build_run_id` is an optional source artifact hint. The signed history
+remains authoritative.
+
+Ordinary branch builds share one history per platform. Their package version is
+`0.<run_number / 65536 rounded down>.<run_number modulo 65536>`; rerunning the
+same Actions run keeps its version. Tags use their normalized release version.
+The branch and tag histories start independently. Old test installations can be
+replaced with a newly built installer.
+
+| Configure once | Value |
 | --- | --- |
-| `LAZYMIND_MAC_UPDATE_CONFIG_JSON` / `LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON` | Platform-specific public JSON above |
-| `LAZYMIND_UPDATE_BASE_URL` | HTTPS dataset prefix, e.g. `https://modelscope.cn/datasets/OWNER/REPO/resolve/master/updates/` |
-| `LAZYMIND_MAC_UPDATE_MINIMUM_SYSTEM_VERSION` / `LAZYMIND_WINDOWS_UPDATE_MINIMUM_SYSTEM_VERSION` | Supported OS minimum as `major.minor.patch` |
-| `LAZYMIND_DESKTOP_UPDATES_ENABLED` | Optional `true` to enable update artifact generation in the tag release workflow |
-| `LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED` | Set to `true` to publish signed tag builds and manually dispatched update-enabled installer builds |
-| `LAZYMIND_UPDATE_SOURCE_BUILD_RUN_ID` | Optional successful build run containing the currently published source artifacts. CI can recover the latest compatible source from the signed public policy when artifacts have expired. |
+| Repository build variables | Set `LAZYMIND_MAC_UPDATE_CONFIG_JSON` and `LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON` for tags, and `LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON` and `LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON` for branches. Within each platform give the two tracks distinct policy directories and trust domains. |
+| OS minimum | `LAZYMIND_MAC_UPDATE_MINIMUM_SYSTEM_VERSION` and `LAZYMIND_WINDOWS_UPDATE_MINIMUM_SYSTEM_VERSION`, each as `major.minor.patch`. |
+| Publishing environments | Set `desktop_updates_branch` and `desktop_updates` (tag) with their own `MODELSCOPE_UPDATE_TOKEN`, `LAZYMIND_UPDATE_MODELSCOPE_REPO` and platform signing secrets. In each environment put its independently trusted public configurations in `LAZYMIND_PUBLISH_MAC_CONFIG_JSON` and `LAZYMIND_PUBLISH_WINDOWS_CONFIG_JSON`. Reserve these two names for environment variables; do not define them at repository or organization level. They must match the corresponding build variables. Restrict the tag environment and its credentials to release tags; scope branch write tokens to the branch dataset. |
+| Windows manifest signing | Configure `desktop_windows_branch_build` with `WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY` and `LAZYMIND_WINDOWS_BRANCH_UPDATE_POLICY_KEY_ID`; use `WINDOWS_POLICY_UPDATE_PRIVATE_KEY` and `LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID` in the protected `desktop_windows_tag_build` environment. Put the matching key pair in the corresponding publishing environment. Keep production secrets scoped to protected environments. |
+| macOS policy signing | Set `LAZYMIND_UPDATE_POLICY_PRIVATE_KEY` and `LAZYMIND_UPDATE_POLICY_KEY_ID` in each publishing environment. Developer ID and Apple notarization credentials stay in the existing `mac_dev` environment. |
+| Repository switches | Set `LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED=false` to pause automatic policy publication, or `LAZYMIND_DESKTOP_UPDATES_ENABLED=false` to disable tag update artifact generation. |
 
-macOS `signing_mode` accepts `auto`, `developer-id`, or `adhoc`. `auto` signs/notarizes
-requested tags and uses ad-hoc signing for branches, irrespective of repository name.
-A fork tag therefore needs the same signing secrets or an explicit manual `adhoc` build;
-missing credentials never silently downgrade a requested signed build. Existing `mac_dev`
-environment protections still apply. The manual macOS Installer also offers
-`enable_unsigned_update_test` for an in-place v2 ad-hoc test. See [the fork test setup](#in-place-macos-ad-hoc-update-test).
+For Windows use `mode: "windows-policy"`, `audience: "official"`, Ed25519 keys
+and protocol 2. Configure `channel: "stable"` for numeric branch versions. The
+`"tag"` channel also accepts the alpha, beta and rc versions produced by the
+tag resolver. Production Windows tag signing runs on a protected tag push. Manual tag builds and unprotected tags produce the ordinary EXE and skip policy signing.
 
-For Windows Ed25519 releases, set `LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON` to
-`mode: "windows-policy"`, `updaterProtocol: 2`, `audience: "official"`, and
-`channel: "stable"`. Use a Windows-specific production policy URL and trust domain.
-Set `WINDOWS_POLICY_UPDATE_PRIVATE_KEY` and `LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID`
-for the Windows manifest and policy signer. The key ID and its public key must
-match the embedded configuration. The build derives the artifact base URL from
-`policyURL`. Legacy `official` Windows configurations use Authenticode.
+macOS `signing_mode=auto` uses Developer ID for canonical LazyAGI release tags
+and ad-hoc signing for branches and fork tags, as on main. For an ad-hoc track
+use `mode: "unsigned-test"`, `audience: "development"`, `channel: "personal-test"`,
+`signingIdentity: "adhoc"` and protocol 2. A branch policy URL can end in
+`/updates/unsigned-test/in-place/branch/policy.json` with trust domain
+`inplace-branch-lazymind`; a fork tag uses `/in-place/tag/policy.json` and
+`inplace-tag-lazymind`. A Developer ID track uses its Apple Team ID and an
+official public configuration. All use the matching public Ed25519 keys and
+pinned HTTPS origins. CI derives the release artifact directory from the policy URL.
 
 Enabled builds export `desktop-update-macos-<run-id>` or
 `desktop-update-windows-<run-id>` containing one directory per release: the actual ZIP/EXE,
@@ -123,22 +141,17 @@ sizes and the runtime manifest digest. macOS ZIP metadata must match the built a
 The build artifact is also the input to the ModelScope publication job. Publish the
 release-specific Python assets through the corresponding platform's RAG workflow.
 
-For ordinary Windows installation and uninstall checks, run **Windows Desktop
-Installer** on the development branch with `enable_updates` unchecked. Use the
-installer in that run's Artifacts. For an Ed25519 Windows release, push a protected
-stable `vX.Y.Z` tag to run **Desktop Release**. Each run builds the tagged version
-and retrieves its predecessor from the signed Windows policy and published assets.
-Following publication, CI exercises the installed app's update flow and verifies
-that the original knowledge base is readable. The result is attached as
-`desktop-installed-upgrade-windows-<run-id>`.
+The normal Windows installer run performs installation and uninstall checks on
+both Windows runners. After policy publication, if a predecessor exists, CI
+installs that version and exercises its updater. The installed-upgrade report is
+attached to the publishing run.
 
 Each platform can publish its first A independently. When its previous release is
 already on ModelScope, CI verifies the public policy, downloads that release's
 package and component catalog and checks their hashes before extending its history.
 A public 404 permits the first channel publication. A transport or signature error
 stops the publication.
-The separate **Publish desktop update policy** manual workflow also accepts an explicit
-plan with successful build run IDs from the current repository. Configure its
+The separate **Publish desktop update policy** manual workflow can renew previously signed Developer ID macOS releases on a protected tag. Fork ad-hoc tags use the ordinary tag release workflow. Supply the existing plan and successful tag release run IDs, including the run for that tag and commit. First publication uses the ordinary installer workflow. Configure its
 `desktop_updates` environment with approval/branch protection appropriate to the publisher:
 
 | Setting | Kind |

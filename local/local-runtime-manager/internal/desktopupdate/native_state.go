@@ -206,7 +206,7 @@ func validateNativeRecord(r *NativeRecord) error {
 			return bad()
 		}
 	case "windows-policy":
-		if r.Platform != "windows" || r.Arch != "amd64" || r.Audience != "official" || r.Channel != "stable" ||
+		if r.Platform != "windows" || r.Arch != "amd64" || r.Audience != "official" || (r.Channel != "stable" && r.Channel != "tag") ||
 			!filepath.IsAbs(r.InstalledManifestPath) || !digestPattern.MatchString(r.InstalledManifestSHA256) ||
 			r.InstalledManifestSize <= 0 || r.InstalledManifestSize > MaxEnvelopeBytes {
 			return bad()

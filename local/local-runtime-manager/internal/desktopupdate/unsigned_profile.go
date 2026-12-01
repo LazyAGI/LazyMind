@@ -17,6 +17,8 @@ const TestAppName = "LazyMind"
 var unsignedPolicyPath = regexp.MustCompile(`^/datasets/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/resolve/master/updates/unsigned-test/(?:[A-Za-z0-9._-]+/)*in-place/round-([1-9][0-9]{0,19})/policy\.json$`)
 
 var inPlaceTestDomain = regexp.MustCompile(`^inplace-[1-9][0-9]{0,19}-[0-9a-f]{64}$`)
+var sharedAdhocDomain = regexp.MustCompile(`^inplace-(branch|tag)-[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+var sharedAdhocPolicyPath = regexp.MustCompile(`^/datasets/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/resolve/master/updates/unsigned-test/(?:[A-Za-z0-9._-]+/)*in-place/(branch|tag)/policy\.json$`)
 
 func validUnsignedTestConfig(c Config) bool {
 	u, err := url.Parse(c.PolicyURL)
@@ -24,7 +26,10 @@ func validUnsignedTestConfig(c Config) bool {
 		return false
 	}
 	match := unsignedPolicyPath.FindStringSubmatch(u.Path)
-	if len(match) != 2 || !inPlaceTestDomain.MatchString(c.TrustDomain) || !strings.HasPrefix(c.TrustDomain, "inplace-"+match[1]+"-") {
+	round := len(match) == 2 && inPlaceTestDomain.MatchString(c.TrustDomain) && strings.HasPrefix(c.TrustDomain, "inplace-"+match[1]+"-")
+	track := sharedAdhocPolicyPath.FindStringSubmatch(u.Path)
+	shared := len(track) == 2 && strings.HasPrefix(c.TrustDomain, "inplace-"+track[1]+"-") && sharedAdhocDomain.MatchString(c.TrustDomain)
+	if !round && !shared {
 		return false
 	}
 	return c.Mode == "unsigned-test" && c.Audience != "official" && c.Channel == "personal-test" &&

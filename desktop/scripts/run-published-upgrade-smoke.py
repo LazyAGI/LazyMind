@@ -70,7 +70,7 @@ def run_native(args):
         work = Path(temp).resolve()
         config = work / 'config.json'
         config.write_text(json.dumps(actual), encoding='utf-8')
-        if actual['mode'] == 'unsigned-test':
+        if actual['mode'] == 'unsigned-test' and not os.environ.get('UPDATE_TRACK'):
             # Derive and check the trust domain and physical policy URL with the trusted template.
             verify_test_round(config, template, os.environ['TEST_BASE_URL'])
         else:

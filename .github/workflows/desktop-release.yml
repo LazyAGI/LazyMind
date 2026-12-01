@@ -21,7 +21,7 @@ jobs:
     uses: ./.github/workflows/macos-installer.yml
     with:
       git_ref: ${{ github.ref }}
-      enable_updates: ${{ vars.LAZYMIND_DESKTOP_UPDATES_ENABLED == 'true' }}
+      enable_updates: ${{ vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' }}
     secrets: inherit
 
   windows:
@@ -32,12 +32,12 @@ jobs:
     uses: ./.github/workflows/windows-installer.yml
     with:
       git_ref: ${{ github.ref }}
-      enable_updates: ${{ vars.LAZYMIND_DESKTOP_UPDATES_ENABLED == 'true' }}
+      enable_updates: ${{ vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' }}
     secrets: inherit
 
   publish_macos_update:
     name: Publish signed macOS update
-    if: vars.LAZYMIND_DESKTOP_UPDATES_ENABLED == 'true' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED == 'true'
+    if: vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' && github.ref_type == 'tag' && github.ref_protected
     needs: macos
     permissions:
       actions: read
@@ -45,12 +45,13 @@ jobs:
     uses: ./.github/workflows/desktop-update-publish.yml
     with:
       use_current_run: true
+      update_track: tag
       platform: macos
-      source_build_run_id: ${{ vars.LAZYMIND_UPDATE_SOURCE_BUILD_RUN_ID }}
+      unsigned_update_test: ${{ needs.macos && needs.macos.outputs && needs.macos.outputs.official_release == 'false' || false }}
 
   publish_windows_update:
     name: Publish signed Windows update
-    if: vars.LAZYMIND_DESKTOP_UPDATES_ENABLED == 'true' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED == 'true'
+    if: vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' && github.ref_type == 'tag' && github.ref_protected
     needs: windows
     permissions:
       actions: read
@@ -58,12 +59,14 @@ jobs:
     uses: ./.github/workflows/desktop-update-publish.yml
     with:
       use_current_run: true
+      update_track: tag
       platform: windows
     secrets:
       WINDOWS_POLICY_UPDATE_PRIVATE_KEY: ${{ github.ref_protected && secrets.WINDOWS_POLICY_UPDATE_PRIVATE_KEY || '' }}
 
   release:
     name: Create draft desktop release
+    if: ${{ !contains(github.ref_name, '-') }}
     needs:
       - macos
       - windows

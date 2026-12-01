@@ -1,11 +1,14 @@
 package desktopupdate
 
 import (
+	"regexp"
 	"sort"
 	"strings"
 
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/releaseversion"
 )
+
+var tagPrerelease = regexp.MustCompile(`^(alpha|beta|rc)\.(0|[1-9][0-9]*)$`)
 
 func channelAllows(channel, version string) bool {
 	core := strings.SplitN(version, "+", 2)[0]
@@ -14,6 +17,8 @@ func channelAllows(channel, version string) bool {
 		return true
 	}
 	switch channel {
+	case "tag":
+		return tagPrerelease.MatchString(pre)
 	case "canary", "personal-test":
 		return true
 	case "beta":

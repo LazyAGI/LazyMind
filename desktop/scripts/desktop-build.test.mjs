@@ -619,7 +619,7 @@ test("macOS CI requires credentials only for official LazyAGI releases", () => {
     /CSC_LINK: \$\{\{ steps\.release\.outputs\.official_release == 'true' && secrets\.MAC_CSC_LINK \|\| '' \}\}/,
   );
   assert.match(source, /SIGNING_MODE: \$\{\{ inputs\.signing_mode/);
-  assert.doesNotMatch(source, /OFFICIAL_REPOSITORY/);
+  assert.match(source, /OFFICIAL_REPOSITORY: .*github\.repository == 'LazyAGI\/LazyMind'/);
   assert.match(source, /official_release=true/);
   assert.match(source, /Non-official build: using ad-hoc signing and skipping notarization/);
   assert.match(source, /name: Submit app ZIP for notarization\s*\n\s*if: steps\.release\.outputs\.official_release == 'true'/);
@@ -696,7 +696,7 @@ test("desktop release builds each platform once and publishes only after both pa
   assert.match(source, /macos:[\s\S]*uses: \.\/\.github\/workflows\/macos-installer\.yml/);
   assert.match(source, /windows:[\s\S]*uses: \.\/\.github\/workflows\/windows-installer\.yml/);
   assert.match(source, /release:[\s\S]*needs:\s*\n\s*- macos\s*\n\s*- windows/);
-  assert.doesNotMatch(source, /!contains\(github\.ref_name, '-'\)/);
+  assert.match(source, /\n  release:\n[^\n]*\n    if: \$\{\{ !contains\(github\.ref_name, '-'\) \}\}/);
   assert.match(source, /release:[\s\S]*permissions:[\s\S]*contents: write/);
   assert.match(source, /GH_REPO: \$\{\{ github\.repository \}\}/);
   assert.match(source, /name: Download tested macOS installer/);

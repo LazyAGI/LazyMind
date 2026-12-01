@@ -3,8 +3,9 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
-if [[ $# != 2 || "$(uname -s)" != Darwin || ! "$1" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || "$2" != /* ]]; then
-  echo "Usage: build-unsigned-update-test.sh MAJOR.MINOR.PATCH /absolute/new-output-directory (native macOS only)" >&2
+if [[ $# -lt 2 || $# -gt 3 || ( $# == 3 && "$3" != --installer ) || "$(uname -s)" != Darwin || "$2" != /* ]] ||
+   [[ ! "$1" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(alpha|beta|rc)\.(0|[1-9][0-9]*))?$ ]]; then
+  echo "Usage: build-unsigned-update-test.sh VERSION /absolute/new-output-directory [--installer] (native macOS only)" >&2
   exit 2
 fi
 version="$1"
@@ -32,17 +33,20 @@ trap 'rm -rf -- "${stage}"' EXIT
 # Copy only checkout files, including initialized submodules. Omit Git
 # credentials, local caches, ignored files and anything from a previous build.
 (cd "${root}" && git ls-files -z --recurse-submodules | tar --null -T - -cf -) | tar -xf - -C "${stage}"
-component_base="$(node - "${stage}" "${version}" <<'NODE'
+component_base="$(node - "${stage}" "${version}" "${3:-}" <<'NODE'
 const fs = require("node:fs");
 const path = require("node:path");
-const [root, version] = process.argv.slice(2);
+const [root, version, mode] = process.argv.slice(2);
 const build = require(path.join(root, "desktop/scripts/unsigned-update-build.cjs"));
 const config = build.validateUnsignedTestConfig(JSON.parse(process.env.LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON));
 for (const field of ["version", "releaseId", "platform", "arch"]) {
   if (Object.hasOwn(config, field)) throw new Error(`Test build derives ${field}; omit it from the public test configuration`);
 }
 const base = build.inPlaceArtifactBase(process.env.LAZYMIND_UPDATE_BASE_URL, config);
-const expectedComponents = new URL("RAG/", base).href;
+// Regular installer mirrors publish the canonical catalog even when update publication is paused.
+if (mode === "--installer" && !build.sharedInstallerTrack(config)) throw new Error("Expected shared installer policy");
+const expectedComponents = mode === "--installer" ? process.env.LAZYMIND_PYTHON_COMPONENT_BASE_URL : new URL("RAG/", base).href;
+if (!expectedComponents || new URL(expectedComponents).protocol !== "https:") throw new Error("Missing installer component source");
 if (process.env.LAZYMIND_PYTHON_COMPONENT_BASE_URL && process.env.LAZYMIND_PYTHON_COMPONENT_BASE_URL !== expectedComponents) {
   throw new Error("Test components must use the RAG directory under the isolated update artifact prefix");
 }
@@ -85,3 +89,16 @@ if [[ -e "${output}" || -L "${output}" ]]; then
   exit 2
 fi
 mv "${stage}/publication" "${output}"
+if [[ "${3:-}" == --installer ]]; then
+  # The normal installer job packages this same verified app into its DMG.
+  mkdir -p "${root}/desktop/dist" "${root}/desktop/build"
+  for asset in "${dist}/"*; do
+    [[ ! -e "${root}/desktop/dist/$(basename "${asset}")" ]] || { echo "Installer output already exists" >&2; exit 1; }
+    mv "${asset}" "${root}/desktop/dist/"
+  done
+  mkdir -p "${root}/desktop/build/darwin-${target}/runtime/config"
+  for report in final-runtime-size.json runtime/config/python-sharing.json; do
+    src="${stage}/desktop/build/darwin-${target}/${report}"
+    if [[ -f "${src}" ]]; then cp "${src}" "${root}/desktop/build/darwin-${target}/${report}"; fi
+  done
+fi

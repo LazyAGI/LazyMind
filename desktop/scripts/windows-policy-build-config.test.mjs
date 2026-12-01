@@ -95,3 +95,15 @@ test("the packaged-build CLI emits the same explicit Windows policy configuratio
   });
   assert.deepEqual(decode(output.trim()), embedded);
 });
+
+test("the tag policy accepts main's release tag versions and keeps legacy stable rules", () => {
+  for (const version of ["1.2.3", "1.2.3-alpha.1", "1.2.3-beta.4", "1.2.3-rc.2"]) {
+    const tag = JSON.parse(Buffer.from(prepareUpdateBuildConfig({ ...build, packageVersion: version,
+      configuration: { ...configuration, channel: "tag" } }), "base64").toString());
+    assert.equal(tag.version, version);
+    assert.equal(tag.channel, "tag");
+  }
+  for (const version of ["1.2.3-nightly.9", "1.2.3-alpha.01"]) {
+    assert.throws(() => prepareUpdateBuildConfig({ ...build, packageVersion: version, configuration: { ...configuration, channel: "tag" } }));
+  }
+});

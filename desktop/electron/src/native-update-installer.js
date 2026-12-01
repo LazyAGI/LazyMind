@@ -6,7 +6,7 @@ const { spawn: spawnProcess } = require("node:child_process");
 
 const failure = (code, handoffStarted = false) => Object.assign(new Error(code), { code, handoffStarted });
 const id = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
-const stableVersion = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const windowsPolicyVersion = require("./windows-policy-version.js");
 
 async function verifiedFile(filename, expected) {
   let file;
@@ -74,7 +74,7 @@ function createNativeUpdateInstaller({ platform = process.platform, arch = proce
         || typeof configuration.signingIdentity !== "string" || !configuration.signingIdentity.trim()) throw new Error();
       if (configuration.mode === "windows-policy") {
         if (platform !== "win32" || arch !== "x64" || configuration.updaterProtocol !== 2
-          || configuration.audience !== "official" || configuration.channel !== "stable" || !stableVersion.test(currentVersion)) throw new Error();
+          || configuration.audience !== "official" || !windowsPolicyVersion(configuration.channel, currentVersion)) throw new Error();
         return { supported: true };
       }
       if (platform !== "darwin" || configuration.mode !== "official") throw new Error();
@@ -197,7 +197,7 @@ function createNativeUpdateInstaller({ platform = process.platform, arch = proce
         || receipt?.releaseId !== release.releaseId || receipt.version !== release.version) throw failure("native_identity_mismatch");
       const windowsPolicy = configuration.mode === "windows-policy";
       if (windowsPolicy && (typeof transactionId !== "string" || !/^[a-f0-9]{32}$/.test(transactionId)
-        || !stableVersion.test(release.version) || typeof receipt.packagePath !== "string" || !path.isAbsolute(receipt.packagePath)
+        || !windowsPolicyVersion(configuration.channel, release.version) || typeof receipt.packagePath !== "string" || !path.isAbsolute(receipt.packagePath)
         || receipt.packagePath.includes("\0"))) throw failure("native_identity_mismatch");
       const selected = { releaseId: release.releaseId, version: release.version, arch: release.arch };
       const expected = { sha256: release.package?.sha256, size: release.package?.size };

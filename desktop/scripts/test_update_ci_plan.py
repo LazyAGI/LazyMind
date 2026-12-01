@@ -211,6 +211,24 @@ class HistoricalReleasePlanTests(unittest.TestCase):
             self.prepare(verify_source_only=True, use_history=False, windows_v3_source_version='0.5.406', fetch=missing)
         self.assertFalse((self.root / 'plan/plan.json').exists())
 
+    def test_windows_v3_omitted_predecessor_uses_only_the_signed_latest(self):
+        self.seed_windows_v3()
+        options = {'windows_v3_source_version': '', 'repo': 'sunjh2222/lazymind-updates'}
+        latest = self.b['release']['releaseId']
+        target = self.c['release']['releaseId']
+        pairs = self.prepare(verify_source_only=True, use_history=False, output_name='discovery', **options)
+        self.assertEqual([(p['sourceReleaseId'], p['targetReleaseId'], p['baseline']) for p in pairs],
+                         [(latest, target, True)])
+        plan = self.prepare(**options)
+        self.assertEqual([(edge['sourceReleaseId'], edge['targetReleaseId']) for edge in plan['edges']],
+                         [(latest, target)])
+
+        def missing(url):
+            raise HTTPError(url, 404, 'missing published policy', {}, None)
+
+        with self.assertRaisesRegex(ci_plan.PlanError, 'No published policy'):
+            self.prepare(verify_source_only=True, use_history=False, output_name='missing', fetch=missing, **options)
+
     def test_windows_v3_rejects_foreign_target_and_different_reconstructed_source_trust(self):
         with self.assertRaisesRegex(ci_plan.PlanError, 'pinned Windows v3'):
             self.prepare(verify_source_only=True, windows_v3_source_version='0.5.406')

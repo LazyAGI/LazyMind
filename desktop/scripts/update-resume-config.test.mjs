@@ -58,7 +58,7 @@ test("verification CLI re-evaluates signing/version and executes only helper con
   assert.throws(() => execFileSync(process.execPath, args, options), /staged.*mismatch/i);
   writeFileSync(packagePath, JSON.stringify({ version: "1.0.0" }));
   const authenticode = [...args]; authenticode[authenticode.indexOf("none")] = "authenticode";
-  assert.throws(() => execFileSync(process.execPath, authenticode, options), /require an unsigned Windows x64 stable release/);
+  assert.throws(() => execFileSync(process.execPath, authenticode, options), /require a supported Windows x64 release/);
   rmSync(helper);
   assert.throws(() => execFileSync(process.execPath, args, options), /staged.*helper/i);
 });

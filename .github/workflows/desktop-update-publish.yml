@@ -16,6 +16,18 @@ on:
       use_current_run:
         required: true
         type: boolean
+      target_build_run_id:
+        description: "Optional prior installer run. Verification and evidence always belong to this run."
+        type: string
+        required: false
+      source_version:
+        description: "Optional assertion against the latest signed release in this channel"
+        type: string
+        required: false
+      update_track:
+        description: "Publication scope determined by the installer ref"
+        type: string
+        required: false
       platform:
         description: "Installer to publish (macos or windows)"
         required: false
@@ -35,6 +47,8 @@ on:
         required: false
         type: string
     secrets:
+      WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY:
+        required: false
       WINDOWS_POLICY_UPDATE_PRIVATE_KEY:
         required: false
       WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY:
@@ -56,7 +70,7 @@ concurrency:
 jobs:
   verify:
     name: Verify ${{ matrix.platform }} upgrade paths
-    if: inputs.use_current_run || inputs.windows_v3_run_id
+    if: inputs.use_current_run || inputs.windows_v3_run_id || (github.event_name == 'workflow_dispatch' && !inputs.platform && github.ref_type == 'tag' && github.ref_protected)
     strategy:
       fail-fast: false
       matrix:
@@ -71,13 +85,13 @@ jobs:
           UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
           WINDOWS_UPDATE_MODE: ${{ inputs.platform == 'windows' && !inputs.windows_v3_run_id && fromJSON(vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '{}').mode || '' }}
           PROTECTED_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected }}
-          RELEASE_TAG: ${{ github.ref_name }}
           WINDOWS_V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
           WINDOWS_V3_ENTRY: ${{
             github.repository == 'sunjh2222/LazyMind' && github.ref == 'refs/heads/feat-v05-1019' &&
             github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner &&
             github.triggering_actor == github.repository_owner }}
           WINDOWS_V3_FROM_VERSION: ${{ inputs.windows_v3_from_version }}
+          UPDATE_TRACK: ${{ inputs.update_track }}
           USE_CURRENT_RUN: ${{ inputs.use_current_run }}
           GH_TOKEN: ${{ inputs.windows_v3_run_id && github.token || '' }}
         run: |
@@ -85,8 +99,8 @@ jobs:
           if [[ -n "${WINDOWS_V3_RUN_ID}" ]]; then
             if [[ "${WINDOWS_V3_ENTRY}" != true || "${PLATFORM}" != windows || "${USE_CURRENT_RUN}" == true || "${UNSIGNED_TEST}" == true ||
                   ! "${WINDOWS_V3_RUN_ID}" =~ ^[1-9][0-9]{0,19}$ ||
-                  ! "${WINDOWS_V3_FROM_VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-              echo "::error::Windows v3 publication requires the repository owner, a successful build run ID and its installed predecessor version."
+                  ( -n "${WINDOWS_V3_FROM_VERSION}" && ! "${WINDOWS_V3_FROM_VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ) ]]; then
+              echo "::error::Windows v3 publication requires the repository owner, a successful build run ID and a valid predecessor version if supplied."
               exit 1
             fi
             run_api="repos/${GITHUB_REPOSITORY}/actions/runs/${WINDOWS_V3_RUN_ID}"
@@ -103,17 +117,51 @@ jobs:
             ')" = true
             exit 0
           fi
+          if [[ -z "${PLATFORM}" && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${GITHUB_REF_TYPE:-}" == tag ]]; then exit 0; fi
           case "${PLATFORM}" in
             macos) ;;
             windows)
-              if [[ "${UNSIGNED_TEST}" == true || "${WINDOWS_UPDATE_MODE}" != windows-policy || "${PROTECTED_TAG}" != true ||
-                    ! "${RELEASE_TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-                echo "::error::Windows update publication requires windows-policy mode and a protected stable tag push."
+              if [[ "${UNSIGNED_TEST}" == true || ( "${UPDATE_TRACK}" != branch && ( "${PROTECTED_TAG}" != true || "${WINDOWS_UPDATE_MODE}" != windows-policy ) ) ]]; then
+                echo "::error::Windows tag publication requires a protected tag and windows-policy mode."
                 exit 1
               fi
               ;;
             *) echo "::error::Unknown publication platform."; exit 1 ;;
           esac
+      - name: Validate optional target installer run
+        if: inputs.target_build_run_id != ''
+        shell: bash
+        env:
+          TARGET_RUN: ${{ inputs.target_build_run_id }}
+          PLATFORM: ${{ inputs.platform }}
+          TRACK: ${{ inputs.update_track }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "${PLATFORM}" == windows && "${TRACK}" == branch && "${TARGET_RUN}" =~ ^[1-9][0-9]{0,19}$ && "${TARGET_RUN}" != "${GITHUB_RUN_ID}" ]]
+          api="repos/${GITHUB_REPOSITORY}/actions/runs/${TARGET_RUN}"
+          gh api "${api}" | jq -e --arg repo "${GITHUB_REPOSITORY}" '.event == "workflow_dispatch" and .conclusion == "success" and
+            .head_repository.full_name == $repo and (.path | split("@")[0]) == ".github/workflows/windows-installer.yml"' >/dev/null
+          gh api "${api}/jobs?per_page=100" | jq -e '[.jobs[] | select(.conclusion == "success") | .name] | contains([
+            "Build Windows x64 installer", "Install, verify, and uninstall (windows-2022)", "Install, verify, and uninstall (windows-2025)"])' >/dev/null
+      - name: Verify historical build provenance for a manual tag policy
+        if: github.event_name == 'workflow_dispatch' && !inputs.platform && !inputs.use_current_run && !inputs.windows_v3_run_id
+        shell: bash
+        env:
+          BUILD_RUN_IDS: ${{ inputs.build_run_ids }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "${BUILD_RUN_IDS}" =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]]
+          IFS=',' read -ra runs <<< "${BUILD_RUN_IDS}"
+          current=false
+          for id in "${runs[@]}"; do
+            run="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${id}")"
+            jq -e --arg repo "${GITHUB_REPOSITORY}" '.conclusion == "success" and .event == "push" and
+              .head_repository.full_name == $repo and (.path | split("@")[0]) == ".github/workflows/desktop-release.yml"' <<< "${run}" >/dev/null
+            if jq -e --arg sha "${GITHUB_SHA}" --arg tag "${GITHUB_REF_NAME}" '.head_sha == $sha and .head_branch == $tag' <<< "${run}" >/dev/null; then current=true; fi
+          done
+          [[ "${current}" == true ]] || { echo "::error::No successful desktop release for this protected tag and commit"; exit 1; }
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -130,9 +178,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows policy native process tests failed' }
       - uses: astral-sh/setup-uv@v6
       - uses: actions/download-artifact@v8
-        if: '!inputs.windows_v3_run_id'
+        if: inputs.use_current_run && !inputs.windows_v3_run_id
         with:
-          name: desktop-update-${{ matrix.platform }}-${{ github.run_id }}
+          name: desktop-update-${{ matrix.platform }}-${{ inputs.target_build_run_id || github.run_id }}
+          run-id: ${{ inputs.target_build_run_id || github.run_id }}
+          github-token: ${{ inputs.target_build_run_id && github.token || '' }}
+          digest-mismatch: error
           path: publication/current
       - &download-windows-v3-release
         name: Download the verified Windows v3 update bundle
@@ -181,8 +232,10 @@ jobs:
             echo "No successful source run available; verifying the signed public release."
           fi
       - name: Verify the published source and the actual target runtime
+        if: inputs.use_current_run || inputs.windows_v3_run_id
         shell: bash
         env:
+          LAZYMIND_UPDATE_SOURCE_VERSION: ${{ inputs.source_version }}
           UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
           PLATFORM: ${{ matrix.platform }}
           SOURCE_RUN: ${{ inputs.source_build_run_id }}
@@ -220,6 +273,7 @@ jobs:
             --platform "${PLATFORM}" --output verification \
             "${plan_flags[@]+"${plan_flags[@]}"}" "${component_flags[@]+"${component_flags[@]}"}"
       - uses: actions/upload-artifact@v7
+        if: inputs.use_current_run || inputs.windows_v3_run_id
         with:
           name: desktop-format-evidence-${{ matrix.platform }}-${{ github.run_id }}
           path: verification
@@ -228,9 +282,12 @@ jobs:
   publish:
     needs: verify
     if: ${{ !cancelled() && !failure() &&
-      (((inputs.use_current_run || inputs.windows_v3_run_id) && needs.verify.result == 'success') ||
-       (!inputs.use_current_run && !inputs.windows_v3_run_id && github.event_name == 'workflow_dispatch' && !inputs.platform && !inputs.unsigned_update_test)) }}
-    environment: ${{ (inputs.unsigned_update_test || inputs.windows_v3_run_id) && 'desktop_updates_test' || 'desktop_updates' }}
+      ((inputs.update_track == 'branch' && inputs.use_current_run && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch') ||
+       (inputs.update_track == 'tag' && inputs.use_current_run && github.ref_type == 'tag' && github.ref_protected) ||
+       (!inputs.update_track && (inputs.windows_v3_run_id || inputs.unsigned_update_test ||
+        (github.event_name == 'workflow_dispatch' && !inputs.use_current_run && github.ref_type == 'tag' && github.ref_protected)))) &&
+      needs.verify.result == 'success' }}
+    environment: ${{ inputs.update_track == 'branch' && 'desktop_updates_branch' || !inputs.update_track && (inputs.unsigned_update_test || inputs.windows_v3_run_id) && 'desktop_updates_test' || 'desktop_updates' }}
     runs-on: ${{ inputs.unsigned_update_test && 'macos-15' || 'ubuntu-latest' }}
     timeout-minutes: 120
     steps:
@@ -250,7 +307,10 @@ jobs:
       - uses: actions/download-artifact@v8
         if: inputs.use_current_run && inputs.platform == 'windows'
         with:
-          name: desktop-update-windows-${{ github.run_id }}
+          name: desktop-update-windows-${{ inputs.target_build_run_id || github.run_id }}
+          run-id: ${{ inputs.target_build_run_id || github.run_id }}
+          github-token: ${{ inputs.target_build_run_id && github.token || '' }}
+          digest-mismatch: error
           path: publication/current-windows
       - *download-windows-v3-release
       - *download-windows-v3-components
@@ -270,7 +330,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BUILD_RUN_IDS: ${{ inputs.build_run_ids }}
-          UPDATE_PLAN: ${{ inputs.plan }}
         run: |
           set -euo pipefail
           [[ "${BUILD_RUN_IDS}" =~ ^[0-9]+(,[0-9]+)*$ ]]
@@ -286,7 +345,6 @@ jobs:
               mv "${proof}" "verification/${run_id}/"
             done
           done
-          printf '%s' "${UPDATE_PLAN}" | python3 desktop/scripts/bind-manual-update-evidence.py > "${RUNNER_TEMP}/update-plan.json"
       - name: Build the offline update publisher
         env:
           UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
@@ -295,17 +353,34 @@ jobs:
           build_flags=()
           if [[ "${UNSIGNED_TEST}" == true ]]; then build_flags=(-tags lazymind_unsigned_test); fi
           (cd local/local-runtime-manager && go build "${build_flags[@]+"${build_flags[@]}"}" -o "${RUNNER_TEMP}/update-publisher" ./cmd/update-publisher)
+      - name: Bind manual plan to previously signed releases
+        if: '!inputs.use_current_run && !inputs.windows_v3_run_id'
+        env:
+          UPDATE_PLAN: ${{ inputs.plan }}
+          LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON: ${{ vars.LAZYMIND_PUBLISH_MAC_CONFIG_JSON }}
+        run: |
+          set -euo pipefail
+          : "${LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON:?Missing trusted tag publication identity}"
+          printf '%s' "${UPDATE_PLAN}" | python3 desktop/scripts/bind-manual-update-evidence.py --published-only "${RUNNER_TEMP}/update-publisher" > "${RUNNER_TEMP}/update-plan.json"
+
       - name: Prepare plan from actual releases and signed history
         if: inputs.use_current_run || inputs.windows_v3_run_id
         env:
           UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
           PLATFORM: ${{ inputs.platform }}
+          UPDATE_TRACK: ${{ inputs.update_track }}
+          LAZYMIND_UPDATE_SOURCE_VERSION: ${{ inputs.source_version }}
+          EXPECTED_CONFIG: ${{ vars[inputs.platform == 'windows' && 'LAZYMIND_PUBLISH_WINDOWS_CONFIG_JSON' || 'LAZYMIND_PUBLISH_MAC_CONFIG_JSON'] }}
           UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
           WINDOWS_V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
           WINDOWS_V3_FROM_VERSION: ${{ inputs.windows_v3_from_version }}
         run: |
           set -euo pipefail
           test -n "${UPDATE_REPO}"
+          if [[ -n "${UPDATE_TRACK}" ]]; then
+            : "${EXPECTED_CONFIG:?Configure the public update identity in the publication environment}"
+            export LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON="${EXPECTED_CONFIG}"
+          fi
           historical=()
           plan_flags=()
           if [[ "${UNSIGNED_TEST}" == true ]]; then plan_flags=(--unsigned-test); fi
@@ -321,6 +396,7 @@ jobs:
       - name: Assemble and sign explicit update policy
         env:
           UPDATE_PRIVATE_KEY: ${{
+            (inputs.update_track == 'branch' && inputs.platform == 'windows' && secrets.WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY) ||
             (inputs.windows_v3_run_id && secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY) ||
             (!inputs.windows_v3_run_id && inputs.platform == 'windows' && !inputs.unsigned_update_test &&
              fromJSON(vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '{}').mode == 'windows-policy' &&
@@ -328,7 +404,7 @@ jobs:
              secrets.WINDOWS_POLICY_UPDATE_PRIVATE_KEY) ||
             (!inputs.windows_v3_run_id && inputs.platform != 'windows' && secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY) || '' }}
           UPDATE_KEY_ID: ${{
-            vars[inputs.windows_v3_run_id && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' || inputs.platform == 'windows' &&
+            vars[inputs.update_track == 'branch' && inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_POLICY_KEY_ID' || inputs.windows_v3_run_id && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' || inputs.platform == 'windows' &&
              'LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID' || 'LAZYMIND_UPDATE_POLICY_KEY_ID'] }}
           USE_CURRENT_RUN: ${{ inputs.use_current_run }}
           WINDOWS_V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
@@ -357,7 +433,7 @@ jobs:
             --key-id "${UPDATE_KEY_ID}" --key-file "${key_path}" \
             --output "${RUNNER_TEMP}/update-policy.json" --config-output "${RUNNER_TEMP}/update-config.json"
       - name: Publish isolated ad-hoc components
-        if: inputs.unsigned_update_test
+        if: inputs.unsigned_update_test && !inputs.update_track
         env:
           MODELSCOPE_API_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN }}
           UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
@@ -390,6 +466,9 @@ jobs:
       - name: Publish and verify files before policy
         env:
           MODELSCOPE_API_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN }}
+          LAZYMIND_EXPECTED_UPDATE_POLICY_URL: ${{ fromJSON((inputs.update_track == 'branch' && vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON']) || vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UPDATE_CONFIG_JSON'] || '{}').policyURL || '' }}
+          AUTHORIZED_CONFIG: ${{ vars[inputs.platform == 'windows' && 'LAZYMIND_PUBLISH_WINDOWS_CONFIG_JSON' || 'LAZYMIND_PUBLISH_MAC_CONFIG_JSON'] }}
+          CHECK_SCOPE: ${{ inputs.update_track != '' || (!inputs.use_current_run && !inputs.windows_v3_run_id) }}
           UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
           USE_CURRENT_RUN: ${{ inputs.use_current_run }}
           WINDOWS_V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
@@ -397,11 +476,19 @@ jobs:
           set -euo pipefail
           test -n "${MODELSCOPE_API_TOKEN}"
           test -n "${UPDATE_REPO}"
+          if [[ "${CHECK_SCOPE}" == true ]]; then
+            : "${AUTHORIZED_CONFIG:?Missing trusted publishing environment identity}"
+            trusted_url="$(jq -er '.policyURL | strings | select(length > 0)' <<< "${AUTHORIZED_CONFIG}")"
+            [[ "${LAZYMIND_EXPECTED_UPDATE_POLICY_URL}" == "${trusted_url}" ]]
+            export LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON="${AUTHORIZED_CONFIG}"
+          else
+            unset LAZYMIND_EXPECTED_UPDATE_POLICY_URL
+          fi
           expected=()
           if [[ "${USE_CURRENT_RUN}" == true || -n "${WINDOWS_V3_RUN_ID}" ]]; then
             expected=(--expected-policy-sha256 "$(cat "${RUNNER_TEMP}/update-ci-plan/expected-policy-sha256")")
           else
-            expected=(--macos-only)
+            expected=(--macos-only --expected-policy-sha256 "$(cat "${RUNNER_TEMP}/manual-policy-sha256")")
           fi
           uv run --no-project --python 3.11 --with modelscope-hub==0.4.6 \
             python desktop/scripts/publish-desktop-update.py \
@@ -484,7 +571,8 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
           UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
-          SMOKE_PUBLIC_CONFIG: ${{ vars[inputs.unsigned_update_test && 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON' || matrix.platform == 'macos' && 'LAZYMIND_MAC_UPDATE_CONFIG_JSON' || 'LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON'] }}
+          UPDATE_TRACK: ${{ inputs.update_track }}
+          SMOKE_PUBLIC_CONFIG: ${{ vars[inputs.update_track == 'branch' && (matrix.platform == 'macos' && 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON') || !inputs.update_track && inputs.unsigned_update_test && 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON' || matrix.platform == 'macos' && 'LAZYMIND_MAC_UPDATE_CONFIG_JSON' || 'LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON'] }}
           TEST_BASE_URL: ${{ vars.LAZYMIND_UNSIGNED_UPDATE_TEST_BASE_URL }}
           WINDOWS_V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
         run: |

@@ -45,6 +45,7 @@ UV_BIN="${UV:-uv}"
 GO_BUILD_FLAGS=(-trimpath -buildvcs=false -ldflags="-s -w")
 GO_INSTALL_FLAGS=(-trimpath -ldflags="-s -w")
 UNSIGNED_TEST_GO_FLAGS=()
+MANAGER_PROFILE_FLAGS=()
 CORE_LDFLAGS="-s -w"
 APP_NAME="LazyMind"
 if [[ -f "${ROOT}/desktop/scripts/.unsigned-update-test.local.json" ]]; then
@@ -53,6 +54,10 @@ if [[ -f "${ROOT}/desktop/scripts/.unsigned-update-test.local.json" ]]; then
     exit 2
   fi
   UNSIGNED_TEST_GO_FLAGS=(-tags=lazymind_unsigned_test)
+  MANAGER_PROFILE_FLAGS=("${UNSIGNED_TEST_GO_FLAGS[@]}")
+  if node -e 'const build = require(process.argv[1]); process.exit(build.sharedInstallerTrack(build.readUnsignedTestBuildConfig()) ? 0 : 1)' "${ROOT}/desktop/scripts/unsigned-update-build.cjs"; then
+    MANAGER_PROFILE_FLAGS=(-tags=lazymind_unsigned_test,lazymind_shared_manager)
+  fi
 fi
 
 : "${ELECTRON_CACHE:=${HOME}/Library/Caches/electron}"
@@ -294,7 +299,7 @@ UPDATE_BUILD_CONFIG="$(node "${ROOT}/desktop/scripts/prepare-update-build-config
 (cd "${ROOT}/backend/feishu-credential-helper" && "${GO_BIN}" build ${GO_BUILD_FLAGS[@]+"${GO_BUILD_FLAGS[@]}"} -mod=readonly -o "${RUNTIME_ROOT}/bin/feishu-credential-helper" .)
 shasum -a 256 "${RUNTIME_ROOT}/bin/feishu-credential-helper" | awk '{print $1}' > "${RUNTIME_ROOT}/bin/feishu-credential-helper.sha256"
 (cd "${ROOT}/local/local-runtime-manager" && "${GO_BIN}" build "${GO_BUILD_FLAGS[@]}" ${UNSIGNED_TEST_GO_FLAGS[@]+"${UNSIGNED_TEST_GO_FLAGS[@]}"} -o "${DESKTOP_LAUNCHER}" ./cmd/desktop-launcher)
-(cd "${ROOT}/local/local-runtime-manager" && "${GO_BIN}" build "${GO_BUILD_FLAGS[@]}" ${UNSIGNED_TEST_GO_FLAGS[@]+"${UNSIGNED_TEST_GO_FLAGS[@]}"} -o "${RUNTIME_ROOT}/bin/local-runtime-manager" .)
+(cd "${ROOT}/local/local-runtime-manager" && "${GO_BIN}" build "${GO_BUILD_FLAGS[@]}" ${MANAGER_PROFILE_FLAGS[@]+"${MANAGER_PROFILE_FLAGS[@]}"} -o "${RUNTIME_ROOT}/bin/local-runtime-manager" .)
 (cd "${ROOT}/local/local-runtime-manager" && "${GO_BIN}" build -trimpath -buildvcs=false ${UNSIGNED_TEST_GO_FLAGS[@]+"${UNSIGNED_TEST_GO_FLAGS[@]}"} -ldflags="-s -w -X main.embeddedConfig=${UPDATE_BUILD_CONFIG}" -o "${RUNTIME_ROOT}/bin/lazymind-update-helper" ./cmd/update-helper)
 "${RUNTIME_ROOT}/bin/lazymind-update-helper" config >/dev/null
 if [[ -f "${ROOT}/desktop/scripts/.unsigned-update-test.local.json" ]]; then

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import vm from "node:vm";
@@ -16,6 +17,30 @@ const platforms = ["macos", "windows"];
 const publisher = "./.github/workflows/desktop-update-publish.yml";
 const calls = spec => Object.entries(spec.jobs).filter(([, j]) => j.uses === publisher);
 const needs = job => [job.needs ?? []].flat();
+for (const platform of platforms) {
+  test(`${platform} branch packages use the CI run order across refs and reuse their version on retry`, t => {
+    const job = workflow(platform + "-installer").jobs[`build-${platform}-installer`];
+    const step = job.steps.find(s => s.id === "branch_version");
+    assert.ok(step, "the ordinary installer must assign a branch version");
+    assert.equal(step.if, "steps.release.outputs.is_tag != 'true'");
+    const tagDetection = job.steps.findIndex(s => s.id === "release");
+    const tagVersion = job.steps.findIndex(s => s.id === "version");
+    assert.ok(tagDetection >= 0 && tagDetection < job.steps.indexOf(step) && job.steps.indexOf(step) < tagVersion);
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "lm-branch-version-"));
+    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    const manifest = path.join(cwd, "package.json");
+    for (const [ref, run, attempt, expected] of [
+      ["feat-a", "65535", "1", "0.0.65535"], ["feat-b", "65536", "1", "0.1.0"],
+      ["feat-b", "65536", "2", "0.1.0"],
+    ]) {
+      fs.writeFileSync(manifest, JSON.stringify({ name: "fixture", version: "0.5.1-alpha.3" }));
+      const result = spawnSync("bash", ["-euc", step.run], { cwd, encoding: "utf8",
+        env: { ...process.env, GITHUB_REF: `refs/heads/${ref}`, GITHUB_RUN_NUMBER: run, GITHUB_RUN_ATTEMPT: attempt } });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(JSON.parse(fs.readFileSync(manifest)).version, expected);
+    }
+  });
+}
 function context(platform, event, result = "success") {
   const tag = event === "push";
   return { inputs: { platform, enable_updates: true, enable_unsigned_update_test: false, unsigned_update_test: false, use_current_run: true,
@@ -31,8 +56,8 @@ function context(platform, event, result = "success") {
 }
 function value(s, ctx) {
   if (typeof s !== "string") return s;
-  const sole = /^\$\{\{\s*(.*?)\s*\}\}$/.exec(s);
-  if (sole) return vm.runInNewContext(sole[1], ctx, { timeout: 300 });
+  const sole = /^\$\{\{\s*([\s\S]*?)\s*\}\}$/.exec(s);
+  if (sole) return vm.runInNewContext(sole[1].replace(/\b(needs|jobs)\.([\w]+(?:-[\w]+)+)/g, '$1["$2"]'), ctx, { timeout: 300 });
   return s.replace(/\$\{\{\s*(.*?)\s*\}\}/g, (_, expression) => vm.runInNewContext(expression, ctx, { timeout: 300 }));
 }
 function enabled(job, ctx) {
@@ -118,6 +143,110 @@ function calledInputs(spec, caller, dispatch) {
     [key, supplied[key] ?? input.default ?? (input.type === "boolean" ? false : "")]));
 }
 
+function completedInstaller(platform, track, ref) {
+  const installer = workflow(platform + "-installer");
+  const dispatch = context(platform, track === "tag" ? "push" : "workflow_dispatch");
+  dispatch.inputs = track === "tag" ? {} : Object.fromEntries(Object.entries(installer.on.workflow_dispatch.inputs)
+    .map(([k, input]) => [k, input.default ?? (input.type === "boolean" ? false : "")]));
+  Object.assign(dispatch.github, { ref_name: ref, ref: `refs/${track === "tag" ? "tags" : "heads"}/${ref}`,
+    repository: "fixture/LazyMind", repository_owner: "fixture", actor: "fixture", triggering_actor: "fixture" });
+  const build = `build-${platform}-installer`, smoke = `test-${platform}-installer`;
+  const releaseTag = track === "tag" ? ref : "";
+  const steps = { release: { outputs: { tag: releaseTag, release_tag: releaseTag, is_tag: String(!!releaseTag),
+    official_release: String(!!releaseTag) } }, test_artifact: { outputs: { available: "true" } } };
+  const outputs = {};
+  for (const [key, expr] of Object.entries(installer.jobs[build].outputs))
+    if (["release_tag", "is_release", "installer_available", "official_release", "update_track"].includes(key))
+      outputs[key] = value(expr, { steps });
+  dispatch.needs[build] = { result: "success", outputs };
+  dispatch.needs[smoke] = { result: "success" };
+  const callOutputs = {};
+  for (const [key, declaration] of Object.entries(installer.on.workflow_call.outputs))
+    if (key === "release_tag" || key === "update_track")
+      callOutputs[key] = value(declaration.value, { jobs: { [build]: { outputs } } });
+  dispatch.needs[platform] = { result: "success", outputs: callOutputs };
+  return dispatch;
+}
+
+function protectedTagPublication(platform, spec) {
+  const tag = completedInstaller(platform, "tag", "v1.2.0");
+  const caller = workflow("desktop-release").jobs[`publish_${platform}_update`];
+  tag.inputs = calledInputs(spec, caller, tag);
+  return tag;
+}
+
+for (const platform of platforms) {
+  for (const [track, ref] of [["branch", "feat-a"], ["branch", "feat-b"], ["tag", "v1.2.0"]]) {
+    test(`${platform} publishes ${ref} from the ordinary installer into its configured ${track} policy`, () => {
+      const installer = workflow(platform + "-installer");
+      const release = workflow("desktop-release");
+      const spec = workflow("desktop-update-publish");
+      const dispatch = completedInstaller(platform, track, ref);
+      const smoke = `test-${platform}-installer`;
+      const owner = track === "tag" ? release : installer;
+      const candidates = calls(owner).filter(([, j]) => enabled(j, dispatch) &&
+        (track === "tag" ? needs(j).includes(platform) : true));
+      assert.equal(candidates.length, 1, "exactly one publisher for the selected platform and run");
+      const job = candidates[0][1];
+      if (track === "branch") {
+        assert.ok(needs(job).includes(smoke), "ordinary installed-package tests gate publication");
+        for (const result of ["failure", "skipped"]) {
+          const failed = { ...dispatch, needs: { ...dispatch.needs, [smoke]: { result } },
+            success: () => false, failure: () => result === "failure" };
+          // Without a status-check function, Actions implicitly requires all dependencies to succeed.
+          const admits = /\b(?:always|cancelled|success|failure)\(/.test(job.if ?? "") && enabled(job, failed);
+          assert.equal(admits, false, `installer ${result} must block publication`);
+        }
+      }
+      else assert.equal(calls(installer).filter(([, j]) => enabled(j, dispatch)).length, 0, "nested tag workflow cannot publish twice");
+      const inputs = calledInputs(spec, job, dispatch);
+      assert.equal(inputs.platform, platform);
+      assert.equal(inputs.use_current_run, true);
+      assert.ok(!inputs.windows_v3_run_id && !inputs.source_build_run_id, "no historical ID for a fresh channel");
+      assert.equal(inputs.update_track, track);
+
+      const ctx = { ...dispatch, inputs };
+      const stage = spec.jobs.publish;
+      assert.ok(enabled(stage, ctx), "successful native evidence must reach publication");
+      const tag = protectedTagPublication(platform, spec);
+      const tagEnvironment = value(stage.environment, tag);
+      const environment = value(stage.environment, ctx);
+      assert.ok(environment && tagEnvironment);
+      if (track === "branch") {
+        assert.notEqual(environment, tagEnvironment, "branch publish must use a separate environment");
+        const otherRef = ref === "feat-a" ? "feat-b" : "feat-a";
+        const other = completedInstaller(platform, "branch", otherRef);
+        const otherCalls = calls(owner).filter(([, j]) => enabled(j, other));
+        assert.equal(otherCalls.length, 1);
+        other.inputs = calledInputs(spec, otherCalls[0][1], other);
+        assert.equal(other.inputs.update_track, inputs.update_track);
+        assert.equal(value(stage.environment, other), environment, "all branches share one publication environment");
+      }
+      const policyURL = `https://modelscope.cn/datasets/fixture/updates/resolve/master/${track}/${platform}/policy.json`;
+      const publicConfig = JSON.stringify({ policyURL });
+      // Simulate the public configuration from the environment actually chosen by the job.
+      ctx.vars = { ...ctx.vars, LAZYMIND_MAC_UPDATE_CONFIG_JSON: platform === "macos" ? publicConfig : "{}",
+        LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON: platform === "windows" ? publicConfig : "{}" };
+      const upload = stage.steps.find(s => s.run?.includes("desktop/scripts/publish-desktop-update.py"));
+      assert.ok(upload && enabled(upload, ctx));
+      const env = { ...spec.env, ...stage.env, ...upload.env };
+      assert.equal(value(env.LAZYMIND_EXPECTED_UPDATE_POLICY_URL, ctx), policyURL,
+        "the publisher's destination must come from trusted environment configuration");
+    });
+  }
+  test(`${platform} branch dispatch cannot select the tag publication environment with a tag input`, () => {
+    const spec = workflow("desktop-update-publish");
+    const tag = protectedTagPublication(platform, spec);
+    const tagJob = spec.jobs.publish;
+    const tagEnvironment = value(tagJob.environment, tag);
+    const branch = completedInstaller(platform, "branch", "feat-a");
+    branch.inputs = { ...tag.inputs, update_track: "tag" };
+    assert.ok(enabled(tagJob, tag) && tagEnvironment, "protected tag can publish after native verification");
+    const reachesTagEnvironment = enabled(tagJob, branch) && value(tagJob.environment, branch) === tagEnvironment;
+    assert.equal(reachesTagEnvironment, false, "a caller input cannot authorize the tag publishing credentials");
+  });
+}
+
 function v3Publication(run = "46566043282", source = "0.5.406") {
   const spec = workflow("desktop-update-publish");
   const caller = workflow("windows-installer").jobs["publish-windows-v3"];
@@ -157,7 +286,8 @@ test("Windows v3 publication requires the successful build, signature job and bo
     ["failed manifest sign", {}, jobs.map(job => job === jobs[0] ? { ...job, conclusion: "failure" } : job), {}],
     ["missing Windows 2022", {}, [jobs[0], jobs[2]], {}],
     ["missing Windows 2025", {}, jobs.slice(0, 2), {}],
-    ["missing predecessor", {}, jobs, { windows_v3_from_version: "" }],
+    ["resolve predecessor from signed history", {}, jobs, { windows_v3_from_version: "" }, true],
+    ["invalid explicit predecessor", {}, jobs, { windows_v3_from_version: "not-a-version" }],
   ]) {
     const config = { ...ctx, inputs: { ...ctx.inputs, ...inputs } };
     const env = { PATH: process.env.PATH, GITHUB_REPOSITORY: ctx.github.repository,
@@ -218,7 +348,7 @@ test("official Windows and macOS publications use the production environment and
     const selected = calls(installer).filter(([, job]) => enabled(job, dispatch));
     assert.equal(selected.length, 1);
     dispatch.inputs = calledInputs(spec, selected[0][1], dispatch);
-    assert.equal(value(spec.jobs.publish.environment, dispatch), adhoc ? "desktop_updates_test" : "desktop_updates");
+    assert.equal(value(spec.jobs.publish.environment, dispatch), adhoc ? "desktop_updates_test" : "desktop_updates_branch");
   }
 });
 
@@ -227,6 +357,10 @@ function platformRun(platform) {
   const ctx = context(platform, "push");
   ctx.inputs = calledInputs(spec, workflow("desktop-release").jobs[`publish_${platform}_update`], ctx);
   ctx.vars.LAZYMIND_UPDATE_MODELSCOPE_REPO = "fixture/updates";
+  ctx.vars[platform === "macos" ? "LAZYMIND_MAC_UPDATE_CONFIG_JSON" : "LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON"] =
+    JSON.stringify({ mode: platform === "macos" ? "official" : "windows-policy", policyURL: "https://modelscope.cn/datasets/fixture/updates/resolve/master/tag/policy.json" });
+  ctx.vars[platform === "macos" ? "LAZYMIND_PUBLISH_MAC_CONFIG_JSON" : "LAZYMIND_PUBLISH_WINDOWS_CONFIG_JSON"] =
+    ctx.vars[platform === "macos" ? "LAZYMIND_MAC_UPDATE_CONFIG_JSON" : "LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON"];
   ctx.vars.LAZYMIND_UPDATE_POLICY_KEY_ID = "fixture";
   ctx.vars.LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID = "windows fixture";
   ctx.secrets = { LAZYMIND_UPDATE_POLICY_PRIVATE_KEY: "fixture key", WINDOWS_POLICY_UPDATE_PRIVATE_KEY: "windows fixture key",
@@ -329,3 +463,44 @@ test("two successful same-run platform publications archive their policies under
   });
   assert.notEqual(names[0], names[1]);
 });
+
+test("a protected macOS dispatch can publish only the tag and commit that authorized it", () => {
+  const spec = workflow("macos-installer");
+  const ctx = context("macos", "workflow_dispatch");
+  Object.assign(ctx.github, { ref: "refs/tags/v1.2.0", ref_name: "v1.2.0", ref_type: "tag", ref_protected: true, sha: "a".repeat(40) });
+  for (const [tag, sha, expected] of [
+    ["v1.2.0", ctx.github.sha, true], ["v1.2.1", ctx.github.sha, false], ["v1.2.0", "b".repeat(40), false],
+  ]) {
+    ctx.needs["build-macos-installer"] = { result: "success", outputs: { release_tag: tag, source_sha: sha } };
+    assert.equal(enabled(spec.jobs.publish_macos_update, ctx), expected);
+  }
+});
+
+test("the build configuration alone cannot authorize the publication signing step", () => {
+  const { job, ctx } = platformRun("windows");
+  const step = job.steps.find(s => s.name === "Prepare plan from actual releases and signed history");
+  ctx.vars.LAZYMIND_PUBLISH_WINDOWS_CONFIG_JSON = "";
+  const env = { PATH: process.env.PATH };
+  for (const [key, expression] of Object.entries(step.env)) env[key] = String(value(expression, ctx));
+  const result = spawnSync("bash", ["-euc", step.run], { env, encoding: "utf8" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Configure the public update identity/);
+});
+
+for (const platform of platforms) {
+  test(`${platform} branch RAG mirror keeps main's optional token when update publication is paused`, () => {
+    const installer = workflow(platform + "-installer");
+    const step = installer.jobs[`publish-${platform}-rag`].steps.find(s => s.run?.includes("publish-python-components.py"));
+    const ctx = completedInstaller(platform, "branch", "feat-a");
+    ctx.matrix = { host: "ms" };
+    ctx.needs[`build-${platform}-installer`].outputs.update_enabled = "true";
+    for (const [flag, expected] of [["false", 0], ["true", 1]]) {
+      ctx.vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED = flag;
+      const env = { PATH: process.env.PATH, MIRROR_HOST: "ms", OFFICIAL_RELEASE: "false", IS_RELEASE: "false",
+        REQUIRE_COMPONENTS: String(value(step.env.REQUIRE_COMPONENTS, ctx)), UPLOAD_TOKEN: "" };
+      const result = spawnSync("bash", ["-euc", step.run], { env, encoding: "utf8" });
+      assert.equal(result.status, expected, result.stderr);
+      assert.match(result.stdout + result.stderr, expected ? /::error::/ : /::warning::/);
+    }
+  });
+}

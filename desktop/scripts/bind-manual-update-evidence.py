@@ -1,10 +1,46 @@
 """Bind the dispatcher's macOS plan to native reports from each target's build run."""
+import hashlib
 import json
+import os
+import runpy
 from pathlib import Path
 import sys
+import tempfile
+from urllib.request import build_opener
 
 
-def bind_evidence(plan, builds, verification):
+def checked_fields(pairs):
+    seen = set()
+    canonical = ('releaseIds', 'edges', 'sourceReleaseId', 'targetReleaseId', 'formatEvidence',
+                 'repairAcceptances', 'repairFormatEvidence', 'sourceDataProfile', 'dataProfile')
+    for field, _ in pairs:
+        if field.casefold() in seen or any(field.casefold() == key.casefold() and field != key for key in canonical):
+            raise ValueError('Ambiguous manual plan field')
+        seen.add(field.casefold())
+    return dict(pairs)
+
+
+def bind_evidence(plan, builds, verification, validator=None):
+    if validator is not None:
+        planner = runpy.run_path(str(Path(__file__).with_name('prepare-update-ci-plan.py')))
+        records = planner['read_records'](builds)
+        expected = os.environ['LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON']
+        planner['validate_publication_identity'](records, expected)
+        config = next(iter(records.values()))[0]['config']
+        publisher = planner['publisher']
+        opener = build_opener(publisher.PinnedRedirects(config['allowedOrigins']))
+        signed = publisher.read_remote_policy(lambda url: opener.open(url, timeout=60), config['policyURL'])
+        if signed is None:
+            raise ValueError('Bootstrap the tag channel through the normal installer workflow')
+        with tempfile.TemporaryDirectory() as directory:
+            envelope, identity = Path(directory) / 'policy.json', Path(directory) / 'config.json'
+            envelope.write_bytes(signed)
+            identity.write_text(json.dumps(config))
+            previous = planner['verified_policy'](validator, envelope, identity)
+        (validator.parent / 'manual-policy-sha256').write_text(hashlib.sha256(signed).hexdigest())
+        published = {release['releaseId']: release for release in previous['releases']}
+        if any(published.get(rid) != record['release'] for rid, (record, _) in records.items()):
+            raise ValueError('Manual policy renewal requires previously published releases')
     targets = {}
     for path in builds.rglob('release.json'):
         run, artifact, directory, _ = path.relative_to(builds).parts
@@ -48,7 +84,8 @@ def bind_evidence(plan, builds, verification):
 
 if __name__ == '__main__':
     try:
-        plan = bind_evidence(json.load(sys.stdin), Path('publication'), Path('verification'))
+        validator = Path(sys.argv[2]).resolve() if len(sys.argv) == 3 and sys.argv[1] == '--published-only' else None
+        plan = bind_evidence(json.load(sys.stdin, object_pairs_hook=checked_fields), Path('publication'), Path('verification'), validator)
     except (OSError, ValueError, TypeError, KeyError):
         raise SystemExit('Could not bind the manual plan to macOS build records and native evidence') from None
     json.dump(plan, sys.stdout)

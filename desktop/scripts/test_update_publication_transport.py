@@ -2,12 +2,14 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
 from urllib.error import HTTPError
 from urllib.request import Request
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('publisher_transport', Path(__file__).with_name('publish-desktop-update.py'))
 module = importlib.util.module_from_spec(spec)
@@ -123,6 +125,31 @@ class PublicationTests(unittest.TestCase):
                     self.publish(expected)
                 self.assertFalse(any(event[0] == 'upload' for event in self.events))
                 self.assertEqual(self.remote, before)
+
+    def test_publish_only_to_the_policy_selected_for_this_build(self):
+        for selected in ('branches', 'tags'):
+            other = 'tags' if selected == 'branches' else 'branches'
+            selected_path = f'updates/{selected}/policy.json'
+            other_path = f'updates/{other}/policy.json'
+            for embedded_path in (selected_path, other_path, f'updates/{selected}/another-policy.json'):
+                for initial in (True, False):
+                    with self.subTest(selected=selected, embedded=embedded_path, initial=initial):
+                        self.events.clear()
+                        # Both channels can be absent or have identical prior policy digests.
+                        self.remote = {} if initial else dict.fromkeys((selected_path, other_path, embedded_path), self.previous)
+                        before = self.remote.copy()
+                        expected_hash = 'absent' if initial else hashlib.sha256(self.previous).hexdigest()
+                        self.config_file.write_text(json.dumps({'policyURL': self.base + embedded_path}))
+                        with patch.dict(os.environ, LAZYMIND_EXPECTED_UPDATE_POLICY_URL=self.base + selected_path):
+                            if embedded_path == selected_path:
+                                self.publish(expected_hash)
+                                self.assertEqual(self.remote[selected_path], self.next)
+                                self.assertEqual(self.remote.get(other_path), before.get(other_path))
+                            else:
+                                with self.assertRaises(ValueError):
+                                    self.publish(expected_hash)
+                                self.assertEqual(self.remote, before)
+                                self.assertFalse(any(event[0] == 'upload' for event in self.events))
 
     def test_remote_policy_change_after_artifact_upload_blocks_policy_write(self):
         self.remote[self.policy_path] = self.previous

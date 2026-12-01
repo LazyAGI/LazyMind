@@ -112,7 +112,7 @@ const windowsDesktopPaths = isWindows
 
 const isPackaged = app.isPackaged;
 const unsignedTestProfile = isPackaged && require("../package.json").lazymindUnsignedTest === true
-  ? require("./unsigned-test-profile").initializeTestProfile(app) : null;
+  ? require("./unsigned-test-profile").initializeTestProfile(app, { allowPortableLaunch: require("../package.json").lazymindSharedAdhoc === true }) : null;
 const currentVersion = app.getVersion();
 let currentReleaseId;
 let runtimePrestarted = false;

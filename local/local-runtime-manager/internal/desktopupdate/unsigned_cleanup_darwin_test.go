@@ -91,3 +91,30 @@ func TestCompletedUnsignedInstallRejectsAliasedStagesAndInvalidTransaction(t *te
 		}
 	}
 }
+
+func TestInPlaceSharedTracksDiscardCancelledPackage(t *testing.T) {
+	for _, track := range []string{"branch", "tag"} {
+		t.Run(track, func(t *testing.T) {
+			f := newNativeStateFixture(t)
+			root, err := filepath.EvalSymlinks(f.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := filepath.Join(root, "installs", f.tx)
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			pkg := filepath.Join(dir, "package.zip")
+			if err := os.WriteFile(pkg, []byte("fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			record := &NativeRecord{TransactionID: f.tx, TrustDomain: "inplace-" + track + "-fixture", Channel: "personal-test", SigningIdentity: "adhoc"}
+			if err := discardCancelledUnsignedInstall(root, record); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(dir); !os.IsNotExist(err) {
+				t.Fatalf("cancelled update files remain: %v", err)
+			}
+		})
+	}
+}

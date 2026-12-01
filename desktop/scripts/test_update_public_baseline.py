@@ -1,5 +1,6 @@
 """Exercise recovery from signed public history when the build artifact is unavailable."""
 
+import copy
 import hashlib
 import io
 import json
@@ -177,6 +178,47 @@ class PublicBaselineTests(unittest.TestCase):
             self.discover()
         self.assertFalse((self.root / 'discovery/pairs.json').exists())
 
+    def test_shared_adhoc_tracks_verify_their_own_history_with_the_real_signer(self):
+        validator = build_validator(self.root, unsigned=True)
+        configs, policies = {}, {}
+        for track in ('branch', 'tag'):
+            directory = self.root / track
+            base = FIXTURE['BASE'] + f'updates/unsigned-test/in-place/{track}/'
+            for original, dest in ((self.a, 'first'), (self.b, 'next')):
+                record = copy.deepcopy(original)
+                record['config'].update(mode='unsigned-test', audience='personal', channel='personal-test',
+                                        policyURL=base + 'policy.json', signingIdentity='adhoc',
+                                        trustDomain='inplace-' + track + '-fixture')
+                record['release']['signingIdentity'] = 'adhoc'
+                for kind in ('package', 'feed', 'components'):
+                    descriptor = record['release'][kind]
+                    descriptor['url'] = base + 'releases/' + descriptor['url'].split('/releases/', 1)[1]
+                write_json(directory / dest / record['release']['releaseId'] / 'release.json', record)
+            envelope = directory / 'signed.json'
+            subprocess.run([str(validator), 'sign', '--records', str(directory / 'first'), '--plan',
+                            str(self.root / 'initial-plan.json'), '--key-id', 'fixture', '--key-file',
+                            str(self.root / 'key.pem'), '--output', str(envelope),
+                            '--config-output', str(directory / 'public.json')], check=True)
+            configs[track] = record['config']['policyURL']
+            policies[track] = envelope.read_bytes()
+        for track, other in (('tag', 'branch'), ('branch', 'tag')):
+            directory = self.root / track
+            for origin in (track, other):
+                def fetch(url):
+                    self.assertEqual(url, configs[track])
+                    return io.BytesIO(policies[origin])
+                output = directory / ('check-' + origin)
+                args = (directory / 'next', None, None, validator, output)
+                if origin == track:
+                    PLAN.prepare(*args, verify_source_only=True, unsigned_test=True, fetch=fetch)
+                    baseline, = json.loads((output / 'pairs.json').read_text())
+                    self.assertTrue(baseline['baseline'])
+                    self.assertEqual((baseline['sourceReleaseId'], baseline['targetReleaseId']), (self.a_id, self.b_id))
+                else:
+                    with self.assertRaisesRegex(PLAN.PlanError, 'verification failed'):
+                        PLAN.prepare(*args, verify_source_only=True, unsigned_test=True, fetch=fetch)
+                    self.assertFalse(output.exists())
+
     def test_failed_unsigned_source_record_cannot_replace_the_configured_trust_key(self):
         validator = build_validator(self.root, unsigned=True)
         source, current = 'failed-source', 'trusted-target'
@@ -290,7 +332,16 @@ else:
         subprocess.run([str(self.validator), 'sign', '--records', str(records), '--plan', 'previous.json',
                         '--key-id', 'fixture', '--key-file', 'key.pem', '--output', 'prior-envelope.json',
                         '--config-output', 'prior-config.json'], cwd=self.root, check=True)
-        for case in ('matching', 'missing', 'wrong platform archive', 'source run archive', 'wrong target', 'wrong catalog'):
+        # Substitute only the public HTTPS read, leaving the compiled verifier and signer real.
+        (self.root / 'sitecustomize.py').write_text("""import io, os, urllib.request
+from pathlib import Path
+def read_policy(self, url, **kwargs):
+    assert url == os.environ['FIXTURE_POLICY_URL']
+    return io.BytesIO(Path(os.environ['FIXTURE_POLICY']).read_bytes())
+urllib.request.OpenerDirector.open = read_policy
+""")
+        for case in ('matching', 'missing', 'wrong platform archive', 'source run archive', 'wrong target', 'wrong catalog',
+                     'wrong environment', 'missing trust', 'unpublished releases', 'ambiguous identity'):
             with self.subTest(case=case):
                 work = self.root / case
                 work.mkdir()
@@ -316,9 +367,22 @@ else:
                 context = {'inputs.build_run_ids': source_run + ',' + target_run, 'inputs.plan': json.dumps(plan),
                            'secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY': PRIVATE, 'vars.LAZYMIND_UPDATE_POLICY_KEY_ID': 'fixture',
                            'inputs.use_current_run': 'false', 'inputs.windows_v3_run_id': '',
-                           'github.repository': 'fixture/repository', 'github.token': 'fixture'}
+                           'github.repository': 'fixture/repository', 'github.token': 'fixture',
+                           'vars.LAZYMIND_PUBLISH_MAC_CONFIG_JSON': json.dumps(self.a['config'])}
+                if case == 'missing trust':
+                    context['vars.LAZYMIND_PUBLISH_MAC_CONFIG_JSON'] = ''
+                if case == 'wrong environment':
+                    context['vars.LAZYMIND_PUBLISH_MAC_CONFIG_JSON'] = json.dumps({**self.a['config'], 'trustDomain': 'another-channel'})
+                archive_record = archives / target_run / f'desktop-update-macos-{target_run}' / self.b_id / 'release.json'
+                if case == 'ambiguous identity':
+                    write_json(archive_record, {**self.b, 'Config': {**self.b['config'], 'trustDomain': 'other'}})
+                else:
+                    write_json(archive_record, self.b)
+                public_file = 'policy.json' if case == 'unpublished releases' else 'prior-envelope.json'
                 for bindings, shell in scripts:
-                    env = dict(PATH=str(self.root) + os.pathsep + os.environ['PATH'], ARCHIVES=str(archives), RUNNER_TEMP=str(work))
+                    env = dict(PATH=str(self.root) + os.pathsep + os.environ['PATH'], ARCHIVES=str(archives), RUNNER_TEMP=str(work),
+                               PYTHONPATH=str(self.root), FIXTURE_POLICY_URL=self.policy_url,
+                               FIXTURE_POLICY=str(self.root / public_file))
                     env.update({name: context[reference] for name, reference in bindings})
                     result = subprocess.run(['bash', '-euc', shell], cwd=work, env=env, capture_output=True, text=True)
                     if result.returncode:

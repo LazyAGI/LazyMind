@@ -14,8 +14,14 @@ function validateUnsignedTestTemplate(config) {
   return config;
 }
 
+function sharedInstallerTrack(config) {
+  return /\/in-place\/(branch|tag)\/policy\.json$/.exec(new URL(config.policyURL).pathname)?.[1];
+}
+
 function validateUnsignedTestConfig(config) {
   validateUnsignedTestTemplate(config);
+  const track = sharedInstallerTrack(config);
+  if (track && new RegExp(`^inplace-${track}-[a-zA-Z0-9][a-zA-Z0-9._-]*$`).test(config.trustDomain)) return config;
   const round = /\/in-place\/round-([1-9][0-9]{0,19})\/policy\.json$/.exec(new URL(config.policyURL).pathname);
   if (!round || !new RegExp(`^inplace-${round[1]}-[0-9a-f]{64}$`).test(config.trustDomain)) {
     throw new Error("Expected an in-place test policy and matching trust domain. Start a new round.");
@@ -51,4 +57,4 @@ function readUnsignedTestBuildConfig() {
   return validateUnsignedTestConfig(JSON.parse(fs.readFileSync(filename, "utf8")));
 }
 
-module.exports = { filename, unsignedTestBase, inPlaceArtifactBase, validateUnsignedTestTemplate, validateUnsignedTestConfig, readUnsignedTestBuildConfig };
+module.exports = { filename, sharedInstallerTrack, unsignedTestBase, inPlaceArtifactBase, validateUnsignedTestTemplate, validateUnsignedTestConfig, readUnsignedTestBuildConfig };

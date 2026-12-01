@@ -1,3 +1,4 @@
+import { selectInstallerUpdateConfig } from "./select-installer-update-config.mjs";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -93,4 +94,14 @@ test("omitted release identity is bound to platform, architecture and package ve
     const config = JSON.parse(Buffer.from(prepareUpdateBuildConfig({ ...input, packageVersion: version }), "base64").toString());
     assert.equal(config.releaseId, `darwin-arm64-${version.replace(/\+/g, "_")}`);
   }
+});
+
+test("both installer tracks select distinct public update histories", () => {
+  const config = track => JSON.stringify({ trustDomain: track, policyURL: `https://updates.invalid/${track}/policy.json` });
+  assert.equal(selectInstallerUpdateConfig("false", config("tag"), config("branch")).trustDomain, "branch");
+  assert.equal(selectInstallerUpdateConfig("true", config("tag"), config("branch")).trustDomain, "tag");
+  assert.throws(() => selectInstallerUpdateConfig("false", config("tag"), ""), /Missing/);
+  assert.throws(() => selectInstallerUpdateConfig("false", config("tag"), config("tag")), /distinct/);
+  const alias = JSON.stringify({ trustDomain: "branch", policyURL: "https://updates.invalid/tag/another.json" });
+  assert.throws(() => selectInstallerUpdateConfig("false", config("tag"), alias), /directories/);
 });

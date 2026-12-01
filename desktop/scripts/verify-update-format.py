@@ -196,7 +196,7 @@ def release_inputs(directory, unsigned_test):
                 and config['signingIdentity'] == 'adhoc', 'Expected in-place unsigned-test build identity')
     elif native_os == 'windows':
         require(config['mode'] == 'windows-policy' and native_arch == 'amd64' and config['audience'] == 'official'
-                and config['channel'] == 'stable', 'Windows format evidence requires windows-policy on stable x64')
+                and config['channel'] in ('stable', 'tag'), 'Windows format evidence requires windows-policy on x64')
         verified_installed_manifest(directory, release)
     else:
         require(config['mode'] == 'official' and config['audience'] == 'official',

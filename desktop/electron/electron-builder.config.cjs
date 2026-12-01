@@ -4,7 +4,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const util = require("node:util");
 const { writeNativeUpdateMetadata } = require("../scripts/native-update-metadata.cjs");
-const unsignedTest = require("../scripts/unsigned-update-build.cjs").readUnsignedTestBuildConfig();
+const updateBuild = require("../scripts/unsigned-update-build.cjs");
+const unsignedTest = updateBuild.readUnsignedTestBuildConfig();
 const productName = "LazyMind";
 
 const execFile = util.promisify(childProcess.execFile);
@@ -470,7 +471,7 @@ module.exports = {
   },
   appId: "ai.lazymind.desktop",
   productName,
-  ...(unsignedTest ? { extraMetadata: { lazymindUnsignedTest: true } } : {}),
+  ...(unsignedTest ? { extraMetadata: { lazymindUnsignedTest: true, lazymindSharedAdhoc: Boolean(updateBuild.sharedInstallerTrack(unsignedTest)) } } : {}),
   artifactName: "LazyMind-${os}-${arch}.${ext}",
   asar: true,
   asarUnpack: ["node_modules/uiohook-napi/**/*", "node_modules/node-gyp-build/**/*"],

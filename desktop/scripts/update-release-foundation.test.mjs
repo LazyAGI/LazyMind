@@ -214,10 +214,10 @@ test("Windows packaging pins the signed runtime copies and preserves other manif
   trace("assertions complete");
 });
 
-test("release CI uses the shared tag decision without an additional prerelease filter", () => {
+test("release CI retains main draft eligibility and resolves supported tag metadata", () => {
   const workflow = fs.readFileSync(new URL("../../.github/workflows/desktop-release.yml", import.meta.url), "utf8");
   const job = workflow.slice(workflow.indexOf("\n  release:"));
-  assert.doesNotMatch(job.slice(0, job.indexOf("\n    steps:")), /\bif:/);
+  assert.match(job.slice(0, job.indexOf("\n    steps:")), /!contains\(github\.ref_name, '-'\)/);
   assert.match(job, /id: version_metadata/);
   assert.match(job, /node desktop\/scripts\/resolve-release-version\.mjs/);
   assert.match(job, /steps\.version_metadata\.outputs\.is_prerelease/);

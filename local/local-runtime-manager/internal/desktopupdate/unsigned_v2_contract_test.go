@@ -120,3 +120,18 @@ func signInPlaceFixtureBundle(t *testing.T, bundle string, c Config) {
 		t.Fatalf("sign test fixture: %v: %s", err, output)
 	}
 }
+
+func TestInPlaceSharedBuildTracks(t *testing.T) {
+	for _, track := range []string{"branch", "tag"} {
+		c := unsignedConfig(t)
+		c.PolicyURL = strings.Replace(c.PolicyURL, "round-417", track, 1)
+		c.TrustDomain = "inplace-" + track + "-fixture"
+		if err := ValidateConfig(c); err != nil {
+			t.Fatalf("valid shared %s channel: %v", track, err)
+		}
+		c.TrustDomain = "inplace-other-fixture"
+		if ValidateConfig(c) == nil {
+			t.Fatalf("%s accepted an unrelated trust domain", track)
+		}
+	}
+}
