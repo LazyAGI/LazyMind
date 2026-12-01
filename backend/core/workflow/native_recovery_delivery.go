@@ -123,7 +123,7 @@ func recoverNativeRecoveryDeliveries(ctx context.Context, db *gorm.DB, cache sta
 		for _, s := range sessions {
 			cursor = s.ID
 			if err := retryNativeRecoveryDelivery(ctx, db, cache, s, reconcile); err != nil {
-				failures = append(failures, fmt.Errorf("session %s: %w", s.ID, err))
+				failures = append(failures, fmt.Errorf("deliver native workflow recovery for session %s: %w", s.ID, err))
 			}
 		}
 		if len(sessions) < 32 {
