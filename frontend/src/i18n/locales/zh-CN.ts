@@ -2762,6 +2762,7 @@ const zhCN = {
     enableSuccess: "{{agent}} 已配置 LazyMind MCP",
     disconnectSuccess: "已移除由 LazyMind 管理的 {{agent}} MCP 配置",
     operationFailed: "操作未完成",
+    statusTimedOut: "检测 Agent 状态超时。请刷新后重试。",
     bridgeUnavailable: "本机 Agent 服务不可用。请打开 LazyMind Desktop，或在开发环境中运行 make assistant-bridge-start。",
     bridgePlatformMismatch: "当前页面与助理桥接器运行在不同操作系统中。Windows + WSL/Docker 场景请停止 WSL/Linux 桥接器，并启动 Windows 原生桥接器。",
     dshExecutorConnect: "请先通过安装引导连接 DSH 插件",

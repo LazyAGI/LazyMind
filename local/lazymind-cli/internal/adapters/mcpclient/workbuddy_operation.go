@@ -19,8 +19,8 @@ import (
 	"lazymind/agentconnector/internal/workflowconnector"
 )
 
-var errWorkBuddyRegistrationOccupied = errors.New("WorkBuddy already has a different lazymind registration")
 var workBuddyConfigureStartup = workbuddyhost.ConfigureStartup
+var workBuddyStartupControlPort = workbuddyhost.StartupControlPort
 var workBuddyPrepareDesktop = workbuddyhost.PrepareDesktop
 
 func lockWorkBuddyOperation(ctx context.Context) (func(), error) {
@@ -31,33 +31,6 @@ func lockWorkBuddyOperation(ctx context.Context) (func(), error) {
 	bounded, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	return localfile.LockContext(bounded, path)
-}
-
-// A missing record can be retired only when the invocation and the absolute
-// reference match the exact shape written by LazyMind.
-func workBuddyManagedHome(entry stdioMCPDefinition) string {
-	if !isManagedProxy(entry) {
-		return ""
-	}
-	if reference := entry.Env[connectorconfig.EnvironmentKey]; reference != "" {
-		record, err := connectorconfig.Load(reference)
-		if err == nil && record.Provider == string(WorkBuddy) && record.Profile == "" {
-			if reference == connectorconfig.Path(record.Home, string(WorkBuddy), "") {
-				return record.Home
-			}
-		} else if errors.Is(err, os.ErrNotExist) && filepath.IsAbs(reference) {
-			home := filepath.Dir(filepath.Dir(reference))
-			if reference == connectorconfig.Path(home, string(WorkBuddy), "") {
-				return home
-			}
-		}
-		return ""
-	}
-	home := normalizedManagedHome(entry.Env["LAZYMIND_HOME"])
-	if filepath.IsAbs(home) && ownedManagedStdio(entry, home, entry.Env["LAZYMIND_AGENT_HOST_ID"], WorkBuddy, "") {
-		return home
-	}
-	return ""
 }
 
 func replaceWorkBuddyRegistration(ctx context.Context, path string, before, after json.RawMessage) error {
@@ -111,27 +84,23 @@ func (a *Adapter) connectWorkBuddy(ctx context.Context, operation *agentintegrat
 		return status
 	}
 	before := servers[serverName]
+	var current stdioMCPDefinition
 	var previousHome string
 	var previousPort int
+	sameDeployment := false
 	if len(before) != 0 {
-		var current stdioMCPDefinition
 		if err := json.Unmarshal(before, &current); err != nil {
 			return status
 		}
-		if !ownedManagedStdio(current, a.home, a.hostID, WorkBuddy, "") {
-			previousHome = workBuddyManagedHome(current)
-			if previousHome == "" {
-				return status
-			}
-			if previousHome == a.home {
-				previousHome = ""
-			}
+		home := managedStdioHome(current, WorkBuddy, "")
+		if home == "" {
+			return status
 		}
-		if previousHome != "" {
-			previousPort = workbuddyhost.InstalledControlPort(previousHome)
-		} else {
-			previousPort = workbuddyhost.InstalledControlPort(a.home)
+		sameDeployment = ownedManagedStdio(current, a.home, a.hostID, WorkBuddy, "")
+		if !sameManagedPath(home, a.home) {
+			previousHome = home
 		}
+		previousPort = workBuddyStartupControlPort(ctx)
 	}
 	if status.Enabled == nil || status.Issue != nil && status.Issue.Code == "configuration_unreadable" ||
 		len(status.Requirements) == 0 || agentintegration.MissingRequirement(status.Requirements) {
@@ -186,31 +155,47 @@ func (a *Adapter) connectWorkBuddy(ctx context.Context, operation *agentintegrat
 		return workBuddyFailure(status, err)
 	}
 
-	// Preserve approval only for a relocation of this deployment's command.
 	stdio := managedStdio(a.self, a.home, a.hostID, WorkBuddy)
-	old, relocated, fields, err := a.jsonRelocation(servers)
+	after, err := json.Marshal(stdio)
 	if err != nil {
 		return workBuddyFailure(status, err)
 	}
-	if fields != nil {
-		var cwd string
+	var cwd string
+	if sameDeployment {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(before, &fields); err != nil {
+			return workBuddyFailure(status, err)
+		}
 		if raw := fields["cwd"]; len(raw) != 0 {
 			if err := json.Unmarshal(raw, &cwd); err != nil {
 				return workBuddyFailure(status, err)
 			}
 		}
-		if err := migrateWorkBuddyApproval(ctx, path, old, relocated, cwd); err != nil {
+		if err := json.Unmarshal(after, &fields); err != nil {
+			return workBuddyFailure(status, err)
+		}
+		after, err = json.Marshal(fields)
+		if err != nil {
 			return workBuddyFailure(status, err)
 		}
 	}
-	after, err := json.Marshal(stdio)
-	if err != nil {
-		return workBuddyFailure(status, err)
-	}
+	var restoreApproval func(context.Context) error
 	operation.Enter("startup")
 	restoreStartup, err := workBuddyConfigureStartup(ctx, a.home, previousHome, profile, config.CDPPort, func() error {
 		operation.Enter("configuration")
-		return replaceWorkBuddyRegistration(ctx, path, before, after)
+		restoreApproval, err = updateWorkBuddyApproval(ctx, path, current, stdio, cwd, sameDeployment)
+		if err != nil {
+			return err
+		}
+		if publishErr := replaceWorkBuddyRegistration(ctx, path, before, after); publishErr != nil {
+			if restoreApproval != nil {
+				rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				defer cancel()
+				publishErr = errors.Join(publishErr, restoreApproval(rollback))
+			}
+			return publishErr
+		}
+		return nil
 	})
 	if err != nil {
 		result := workBuddyFailure(status, err)
@@ -229,7 +214,10 @@ func (a *Adapter) connectWorkBuddy(ctx context.Context, operation *agentintegrat
 		defer cancel()
 		restoreErr := replaceWorkBuddyRegistration(rollback, path, after, before)
 		if restoreErr == nil {
-			restoreErr = restoreStartup(rollback)
+			if restoreApproval != nil {
+				restoreErr = restoreApproval(rollback)
+			}
+			restoreErr = errors.Join(restoreErr, restoreStartup(rollback))
 		}
 		if restoreErr != nil {
 			result.DiagnosticReason = "rollback_failed"

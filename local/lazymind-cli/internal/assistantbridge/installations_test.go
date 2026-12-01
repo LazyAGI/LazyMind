@@ -6,12 +6,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"lazymind/agentconnector/internal/agentexec"
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/connectorlauncher"
 )
 
-func TestStartupReconcilesWithoutLoginCoreOrInstalledAgents(t *testing.T) {
+func TestStartupPublishesLauncherWithoutChangingMCPRegistration(t *testing.T) {
 	user := t.TempDir()
 	home := filepath.Join(user, "state")
 	for name, value := range map[string]string{
@@ -21,14 +20,7 @@ func TestStartupReconcilesWithoutLoginCoreOrInstalledAgents(t *testing.T) {
 	} {
 		t.Setenv(name, value)
 	}
-	hostID, err := agentexec.PersistentHostID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	reference, err := connectorconfig.Save(connectorconfig.Config{Home: home, HostID: hostID, Provider: "raccoon"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	reference := connectorconfig.Path(filepath.Join(user, "old-state"), "raccoon", "")
 	old := filepath.Join(user, "deleted-old-app", "lazymind")
 	entry := map[string]any{"command": old, "args": []string{"mcp", "proxy"}, "env": connectorconfig.Environment(reference), "disabled": true, "custom": "keep"}
 	document := map[string]any{"mcpServers": map[string]any{"lazymind": entry, "other": map[string]any{"command": "keep"}}}
@@ -43,29 +35,16 @@ func TestStartupReconcilesWithoutLoginCoreOrInstalledAgents(t *testing.T) {
 	if err := ReconcileInstallations(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	body, err = os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(connectorlauncher.Path(home)); err != nil {
+		t.Fatalf("startup did not publish the fixed launcher: %v", err)
 	}
-	if err := json.Unmarshal(body, &document); err != nil {
-		t.Fatal(err)
-	}
-	servers := document["mcpServers"].(map[string]any)
-	repaired := servers["lazymind"].(map[string]any)
-	if repaired["command"] != connectorlauncher.Path(home) || repaired["disabled"] != true || repaired["custom"] != "keep" || servers["other"].(map[string]any)["command"] != "keep" {
-		t.Fatalf("startup did not preserve and migrate the existing entry: %s", body)
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != string(body) {
+		t.Fatalf("startup changed the existing MCP registration: %s, %v", got, err)
 	}
 	for _, absent := range []string{filepath.Join(user, ".cursor", "mcp.json"), filepath.Join(user, ".workbuddy", "mcp.json"), filepath.Join(user, "codex", "config.toml")} {
 		if _, err := os.Stat(absent); !os.IsNotExist(err) {
 			t.Fatalf("startup created a missing integration: %s %v", absent, err)
 		}
-	}
-	before := string(body)
-	if err := ReconcileInstallations(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	body, _ = os.ReadFile(path)
-	if string(body) != before {
-		t.Fatal("repeated startup rewrote an already current entry")
 	}
 }

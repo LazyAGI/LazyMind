@@ -192,7 +192,7 @@ export type DesktopAgentIntegrationResult =
 
 export type DesktopAgentIntegrationStatusesResult =
   | { ok: true; data: Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>> }
-  | { ok: false; reason: DesktopBridgeUnavailableReason; error?: unknown };
+  | { ok: false; reason: DesktopBridgeUnavailableReason | "agent_status_timeout"; error?: unknown };
 
 export interface DesktopArtifactFilePayload {
   source: string;
@@ -506,7 +506,9 @@ export async function agentIntegrationStatuses(refreshInstallations = false): Pr
     if (bridge?.agentIntegrationStatuses) {
       const payload = await bridge.agentIntegrationStatuses(refreshInstallations) as {
         agents?: Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>>;
+        reason?: string;
       };
+      if (payload?.reason === "agent_status_timeout") return { ok: false, reason: payload.reason };
       return { ok: true, data: payload?.agents || {} };
     }
     const payload = await assistantBridgeJSON<{

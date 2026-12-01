@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"lazymind/agentconnector/internal/agentexec"
 	"lazymind/agentconnector/internal/connectorconfig"
@@ -57,12 +59,15 @@ func Load(home, account string) (Config, workflowhost.Pairing, error) {
 	pair, err = workflowhost.Verify(home, pair.ConnectorID, pair.Token, account)
 	return config, pair, err
 }
-func InstalledControlPort(home string) int {
-	config, err := readConfig(home)
-	if err != nil {
+func StartupControlPort(ctx context.Context) int {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	value, err := readDesktopStartupPort(ctx)
+	port, _ := strconv.Atoi(value)
+	if err != nil || port < 1 || port > 65535 {
 		return 0
 	}
-	return config.CDPPort
+	return port
 }
 
 func Prepare(ctx context.Context, home, profile, account string) (Config, error) {

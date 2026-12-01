@@ -70,7 +70,7 @@ function unavailableInspections(current: StatusMap): StatusMap {
 async function retryBridgeResult<T extends { ok: boolean; reason?: string }>(call: () => Promise<T>): Promise<T> {
   let result = await call();
   for (const delay of BRIDGE_RETRY_DELAYS_MS) {
-    if (result.ok || result.reason === ASSISTANT_BRIDGE_PLATFORM_MISMATCH) return result;
+    if (result.ok || result.reason === ASSISTANT_BRIDGE_PLATFORM_MISMATCH || result.reason === "agent_status_timeout") return result;
     await new Promise((resolve) => window.setTimeout(resolve, delay));
     result = await call();
   }
@@ -140,11 +140,14 @@ export default function AgentIntegrationPage({ agentId }: { agentId?: string | n
   const [externalConfigurationAgent, setExternalConfigurationAgent] = useState<DesktopAgent | null>(null);
   const [pendingLoginAgent, setPendingLoginAgent] = useState<DesktopAgent | null>(null);
   const runningLoginAgent = Object.values(statuses).find((status) => status.login?.state === "running")?.agent;
+  const [statusTimedOut, setStatusTimedOut] = useState(false);
+  const statusDeadlineReached = useRef(false);
   const refreshVersion = useRef(0);
   const refreshInFlight = useRef<Promise<void> | null>(null);
 
   const refresh = useCallback((refreshInstallations = false) => {
     if (refreshInFlight.current) return refreshInFlight.current;
+    if (statusDeadlineReached.current && !refreshInstallations) return Promise.resolve();
     const version = ++refreshVersion.current;
     const isCurrent = () => refreshVersion.current === version;
     const request = (async () => {
@@ -161,9 +164,12 @@ export default function AgentIntegrationPage({ agentId }: { agentId?: string | n
         const result = await retryBridgeResult(() => agentIntegrationStatuses(refreshInstallations))
           .catch(() => ({ ok: false as const, reason: "operation_failed" }));
         if (!isCurrent()) return;
+        statusDeadlineReached.current = !result.ok && result.reason === "agent_status_timeout";
+        setStatusTimedOut(statusDeadlineReached.current);
         if (result.ok) setStatuses(result.data);
         else {
           setStatuses(unavailableInspections);
+          if (statusDeadlineReached.current) return;
           recordBridgeFailure(result.reason);
         }
 
@@ -242,7 +248,7 @@ export default function AgentIntegrationPage({ agentId }: { agentId?: string | n
     let policyRefreshPending = false;
     const markUnavailable = () => setStatuses(unavailableInspections);
     const check = async () => {
-      if (stopped || inFlight || document.visibilityState !== "visible" || pendingAgentActions.current.size || refreshInFlight.current) return;
+      if (stopped || inFlight || statusDeadlineReached.current || document.visibilityState !== "visible" || pendingAgentActions.current.size || refreshInFlight.current) return;
       inFlight = true;
       const version = refreshVersion.current;
       const recheckPolicy = policyRefreshPending;
@@ -256,6 +262,10 @@ export default function AgentIntegrationPage({ agentId }: { agentId?: string | n
         ]);
         if (stopped || version !== refreshVersion.current || pendingAgentActions.current.size) return;
         if (result?.ok) setStatuses(result.data); else markUnavailable();
+        if (result && !result.ok && result.reason === "agent_status_timeout") {
+          statusDeadlineReached.current = true;
+          setStatusTimedOut(true);
+        }
         setExecutors(hosts?.data.data.executors ?? []);
         if (policies?.ok) setExecutorPolicies(policies.data);
       } finally { inFlight = false; }
@@ -289,7 +299,7 @@ export default function AgentIntegrationPage({ agentId }: { agentId?: string | n
     let loginAttempt = 0;
     const pollLogin = async () => {
       await refresh();
-      if (!stopped) {
+      if (!stopped && !statusDeadlineReached.current) {
         loginAttempt = Math.min(loginAttempt + 1, LOGIN_RECHECK_DELAYS_MS.length - 1);
         loginTimer = window.setTimeout(() => void pollLogin(), LOGIN_RECHECK_DELAYS_MS[loginAttempt]);
       }
@@ -334,7 +344,7 @@ export default function AgentIntegrationPage({ agentId }: { agentId?: string | n
 
   const runAction = async (agent: DesktopAgent, nextAction: DesktopAgentIntegrationAction, restartConfirmed = false) => {
     if (["workbuddy", "codex", "deepseek-harness"].includes(agent) && nextAction === "connect" && !restartConfirmed) {
-      if (agent === "workbuddy" && canSwitchWorkBuddy(statuses.workbuddy)) setWorkBuddyGuide("connect");
+      if (agent === "workbuddy" && canSwitchDeployment(statuses.workbuddy)) setWorkBuddyGuide("connect");
       else openInstallationGuide(agent, true);
       return;
     }
@@ -458,7 +468,7 @@ export default function AgentIntegrationPage({ agentId }: { agentId?: string | n
         </Button>
       </div>
 
-      {(error || bridgeUnavailable || bridgePlatformMismatch) && (
+      {(error || bridgeUnavailable || bridgePlatformMismatch || statusTimedOut) && (
         <Alert
           type="error"
           showIcon
@@ -466,6 +476,7 @@ export default function AgentIntegrationPage({ agentId }: { agentId?: string | n
           message={t("agentIntegration.operationFailed")}
           description={(
             <span className="agent-integration-error">
+              {statusTimedOut && <span>{t("agentIntegration.statusTimedOut")}</span>}
               {bridgePlatformMismatch && <span>{t("agentIntegration.bridgePlatformMismatch")}</span>}
               {bridgePlatformMismatch && (bridgeUnavailable || error) && <br />}
               {bridgeUnavailable && <span>{t("agentIntegration.bridgeUnavailable")}</span>}
@@ -477,6 +488,7 @@ export default function AgentIntegrationPage({ agentId }: { agentId?: string | n
             setError("");
             setBridgeUnavailable(false);
             setBridgePlatformMismatch(false);
+            setStatusTimedOut(false);
           }}
         />
       )}
@@ -592,7 +604,7 @@ function executablePathPlaceholderKey(target: DesktopAgentBindingTarget | null):
     : "agentIntegration.executablePathPlaceholderWindowsDesktop";
 }
 
-function canSwitchWorkBuddy(status?: DesktopAgentIntegrationStatus): boolean {
+function canSwitchDeployment(status?: DesktopAgentIntegrationStatus): boolean {
   return status?.enabled === false && status.can_connect === true && status.issue?.code === "environment_mismatch";
 }
 
@@ -653,7 +665,7 @@ function AgentCard({
   const mcpClientName = t(`agentIntegration.mcpClients.${agent.id}`);
   const mcpState = mcpStatus?.state || "requirements_missing";
   const mcpPrepared = requirements.length > 0 && requirements.every((item) => item.satisfied) &&
-    (!["action_required", "conflict", "error"].includes(mcpState) || agent.id === "workbuddy" && canSwitchWorkBuddy(mcpStatus));
+    (!["action_required", "conflict", "error"].includes(mcpState) || canSwitchDeployment(mcpStatus));
   const executorSupported = Boolean(agent.executorName);
   const executorRuntime = executorRuntimeState(agent, executorStatus, executorPolicy, mcpStatus);
   const executorEnabled = executorRuntime.enabled;
@@ -1053,7 +1065,7 @@ function AgentConfigurationFlow({
   const mcpActions = (
     <Space wrap size={8}>
       {["workbuddy", "codex", "deepseek-harness"].includes(agent.id) && !retryDisconnect && !waitingForAction
-        && !(agent.id === "workbuddy" && canSwitchWorkBuddy(mcpStatus))
+        && !(agent.id === "workbuddy" && canSwitchDeployment(mcpStatus))
         && (mcpStatus?.issue || mcpStatus?.connection?.runtime_state === "connection_required" || (agent.id === "deepseek-harness" && mcpChecked))
         && mcpStatus?.can_connect && (
         <Button size="small" disabled={busyAction !== ""} onClick={() => onOpenInstallationGuide(true)}>

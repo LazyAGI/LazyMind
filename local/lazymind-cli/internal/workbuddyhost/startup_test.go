@@ -158,32 +158,28 @@ func TestStartupEnvironmentRetriesFailedConfiguration(t *testing.T) {
 	}
 }
 
-func TestStartupEnvironmentHandoffPreservesOriginalValue(t *testing.T) {
+func TestStartupEnvironmentHandoffUsesLocalSettings(t *testing.T) {
 	for _, nextPort := range []int{9333, 9555} {
 		env := &fakeStartupEnvironment{value: "9444"}
-		oldHome, currentHome := t.TempDir(), t.TempDir()
-		if err := updateStartupEnvironment(oldHome, 9333, true, env); err != nil {
+		home := t.TempDir()
+		if err := updateStartupEnvironment(home, 9222, true, env); err != nil {
 			t.Fatal(err)
 		}
+		env.value = "9333"
 		restoreEnv := func(context.Context) startupEnvironment { return env }
-		restore, err := prepareStartupEnvironment(currentHome, oldHome, nextPort, env, restoreEnv)
+		restore, err := prepareStartupEnvironment(home, true, nextPort, env, restoreEnv, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := restore(t.Context()); err != nil || env.value != "9333" {
-			t.Fatalf("rollback did not restore predecessor: %v, port=%s", err, env.value)
+			t.Fatalf("rollback did not restore the actual setting: %v, port=%s", err, env.value)
 		}
-		if _, err := os.Stat(startupOwnershipPath(currentHome)); !os.IsNotExist(err) {
-			t.Fatalf("rollback left startup ownership: %v", err)
-		}
-		if _, err := prepareStartupEnvironment(currentHome, oldHome, nextPort, env, restoreEnv); err != nil {
+		if _, err := prepareStartupEnvironment(home, true, nextPort, env, restoreEnv, 0); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Stat(startupOwnershipPath(oldHome)); !os.IsNotExist(err) {
-			t.Fatalf("predecessor retained shared startup ownership: %v", err)
-		}
-		if err := updateStartupEnvironment(currentHome, 0, false, env); err != nil || env.value != "9444" {
-			t.Fatalf("disconnect did not restore the original setting: %v, port=%s", err, env.value)
+		// This deployment can reuse its already recorded baseline.
+		if err := updateStartupEnvironment(home, 0, false, env); err != nil || env.value != "9444" {
+			t.Fatalf("disconnect did not restore the known baseline: %v, port=%s", err, env.value)
 		}
 	}
 }

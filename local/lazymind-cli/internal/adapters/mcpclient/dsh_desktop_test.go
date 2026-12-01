@@ -739,16 +739,50 @@ func TestDesktopConnectionCanMoveBetweenLazyMindEnvironments(t *testing.T) {
 	if err := secondStore.Save(credentials.Credentials{ServerURL: serverURL, Username: "fixture", AccessToken: "access", RefreshToken: "refresh", ExpiresIn: 3600, SavedAt: float64(time.Now().Unix())}); err != nil {
 		t.Fatal(err)
 	}
-	if status := second.Status(context.Background()); status.State != agentintegration.Conflict || status.Enabled == nil || !*status.Enabled || !status.CanDisconnect {
-		t.Fatalf("second status: %+v", status)
+	for _, name := range dshDesktopProfiles {
+		path := first.forDSHProfile(name, "").dshConfigPath()
+		reference := connectorconfig.Path(first.home, string(DeepSeekHarness), filepath.Dir(path))
+		writeTestFile(t, reference, "{invalid")
 	}
-	if status := second.Disconnect(context.Background()); status.State == agentintegration.Failed || status.Enabled == nil || *status.Enabled {
-		t.Fatalf("second disconnect: %+v", status)
+	assertSwitchable := func() {
+		t.Helper()
+		if status := second.Status(t.Context()); status.State != agentintegration.Conflict || status.Issue == nil ||
+			status.Issue.Code != "environment_mismatch" || status.Enabled == nil || *status.Enabled || !status.CanConnect || status.CanDisconnect {
+			t.Fatalf("second status: %+v", status)
+		}
 	}
-	if status := second.Connect(context.Background()); status.State != agentintegration.Enabled {
+	assertSwitchable()
+	// Desktop has only a foreign Workflow reference. Web has only a foreign MCP reference.
+	for _, name := range dshDesktopProfiles {
+		path := second.forDSHProfile(name, "").dshConfigPath()
+		reference, err := connectorconfig.Save(connectorconfig.Config{
+			Home: second.home, Provider: string(DeepSeekHarness), HostID: second.hostID, Profile: filepath.Dir(path), Controlled: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "desktop" {
+			err = writeDSHConfig(path, second.self, second.home, second.hostID, true)
+		} else {
+			err = configureDSHWorkflow(path, reference, second.self, false)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertSwitchable()
+	if status := second.Connect(t.Context()); status.State != agentintegration.Enabled {
 		t.Fatalf("second connect: %+v", status)
 	}
-	if status := first.Status(context.Background()); status.State != agentintegration.Conflict || status.Enabled == nil || !*status.Enabled {
+	for _, name := range dshDesktopProfiles {
+		path := second.forDSHProfile(name, "").dshConfigPath()
+		state, err := readDSHConfig(path, second.self, second.home, second.hostID)
+		want := connectorconfig.Path(second.home, string(DeepSeekHarness), filepath.Dir(path))
+		if err != nil || !state.current || state.reference != want || state.workflowReference != want {
+			t.Fatalf("%s did not replace both references: %+v, %v", name, state, err)
+		}
+	}
+	if status := first.Status(t.Context()); status.State != agentintegration.Conflict || status.Enabled == nil || *status.Enabled || status.CanDisconnect {
 		t.Fatalf("first status: %+v", status)
 	}
 }

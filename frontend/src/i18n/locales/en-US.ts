@@ -2800,6 +2800,7 @@ const enUS = {
     enableSuccess: "Configured LazyMind MCP for {{agent}}",
     disconnectSuccess: "Removed the {{agent}} MCP configuration managed by LazyMind",
     operationFailed: "The operation did not complete",
+    statusTimedOut: "Agent status check timed out. Refresh to check again.",
     bridgeUnavailable: "The local Agent service is unavailable. Open LazyMind Desktop or run make assistant-bridge-start in a development checkout.",
     bridgePlatformMismatch: "This page and the Assistant Bridge are running on different operating systems. For Windows with WSL/Docker, stop the WSL/Linux Bridge and start the native Windows Bridge.",
     dshExecutorConnect: "Connect the DSH plugin using the installation guide first",

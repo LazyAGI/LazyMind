@@ -785,6 +785,8 @@ function runAgentConnector(agent, action, refreshInstallations = false) {
       : agent === "codex" ? agentConnectorCodexInstallTimeoutMs : agentConnectorInstallTimeoutMs)
       : agent === "deepseek-harness" && action === "disconnect" ? agentConnectorDisconnectTimeoutMs
       : action === "status" ? agentConnectorStatusTimeoutMs : agentConnectorActionTimeoutMs,
+    undefined,
+    { hardTimeout: action === "status" },
   );
   if (installWorkflow) {
     startAgentHost();
@@ -958,10 +960,17 @@ function runConnectorJSON(args, timeout, input, options = {}) {
   return new Promise((resolve, reject) => {
     const child = execFile(agentConnectorPath, args, {
       env: sidecarEnv(),
-      timeout,
+      // Go can intercept SIGTERM while a synchronous filesystem read is blocked.
+      // Abort settles the call independently of the child exit.
+      timeout: options.hardTimeout ? undefined : timeout,
       windowsHide: isWindows,
-      signal: options.signal,
+      signal: options.hardTimeout ? AbortSignal.timeout(timeout) : options.signal,
     }, (error, stdout, stderr) => {
+      if (options.hardTimeout && error?.code === "ABORT_ERR") {
+        child.kill("SIGKILL");
+        resolve({ reason: "agent_status_timeout" });
+        return;
+      }
       if (error) {
         error.message = String(stderr || stdout || error.message).trim();
         reject(error);

@@ -108,13 +108,8 @@ var workBuddyStartupHealth = workbuddyhost.StartupHealth
 var workBuddyAuthentication = workbuddyadapter.AuthenticationStatus
 
 func (a *Adapter) Status(ctx context.Context) (status agentintegration.Status) {
-	repairErr := a.Reconcile(ctx)
 	status = a.status(ctx)
 	details := a.inspectConfiguration(&status)
-	if repairErr != nil && (status.Issue == nil || status.Issue.Code == workflowconnector.ConnectionPending) {
-		status = agentintegration.FailError(status, repairErr)
-		status.Issue = &agentintegration.Issue{Code: "configuration_failed"}
-	}
 	if a.kind == DeepSeekHarness {
 		a.inspectDSHPendingDisconnect(ctx, &status)
 		a.inspectDSHConnection(ctx, &status)
@@ -172,7 +167,7 @@ func (a *Adapter) Connect(ctx context.Context) (result agentintegration.Status) 
 	}
 	status := a.Status(ctx)
 	operation.Before = a.inspectConfiguration(&status)
-	if status.Enabled == nil || agentintegration.MissingRequirement(status.Requirements) {
+	if status.Enabled == nil || !status.CanConnect {
 		return status
 	}
 	status.Issue = nil
@@ -247,7 +242,7 @@ func (a *Adapter) Disconnect(ctx context.Context) (result agentintegration.Statu
 	}
 	status := a.Status(ctx)
 	operation.Before = a.inspectConfiguration(&status)
-	if status.Enabled == nil || a.kind == WorkBuddy && !status.CanDisconnect {
+	if status.Enabled == nil || !status.CanDisconnect {
 		return status
 	}
 	status.Issue = nil

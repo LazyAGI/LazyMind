@@ -329,7 +329,6 @@ jobs:
           LAZYMIND_TEST_DSH_CONNECTOR="$RUNNER_TEMP/workflow-cli/bin/workflow-connectors/dsh" go -C local/lazymind-cli test ./internal/workflowconnector -run TestBuiltDSHConnectorPackage -v
           git diff --exit-code -- integrations/dsh-workflow/lib local/lazymind-cli/internal/workflowpresentation/assets/presentation.html
       - name: Test Desktop Agent status, recovery and discovery wiring
-        if: runner.os == 'Linux'
         run: node --test desktop/scripts/agent-connection.test.mjs desktop/electron/tests/agent-recovery.test.js desktop/electron/tests/agent-discovery-refresh.test.js
       - name: Verify the packaged WorkBuddy connector process on macOS and Windows
         if: runner.os != 'Linux'

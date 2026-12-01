@@ -33,14 +33,7 @@ var ErrStartupRollback = errors.New("restore WorkBuddy startup settings")
 // ConfigureStartup stages the host settings before publishing the registration.
 // It holds the same setup lock as startup migration until publication finishes.
 func ConfigureStartup(ctx context.Context, home, previousHome, profile string, port int, publish func() error) (func(context.Context) error, error) {
-	if previousHome != "" {
-		current, currentErr := os.Stat(home)
-		previous, previousErr := os.Stat(previousHome)
-		if currentErr == nil && previousErr == nil && os.SameFile(current, previous) {
-			previousHome = ""
-		}
-	}
-	unlock, err := lockStartupHomes(home, previousHome)
+	unlock, err := desktopsetup.Lock(home, "workbuddy")
 	if err != nil {
 		return nil, setupError("startup_unavailable", err)
 	}
@@ -76,35 +69,13 @@ func ConfigureStartup(ctx context.Context, home, previousHome, profile string, p
 		return nil, err
 	}
 	return func(ctx context.Context) error {
-		unlock, err := lockStartupHomes(home, previousHome)
+		unlock, err := desktopsetup.Lock(home, "workbuddy")
 		if err != nil {
 			return err
 		}
 		defer unlock()
 		return restore(ctx)
 	}, nil
-}
-
-func lockStartupHomes(home, previousHome string) (func(), error) {
-	unlock, err := desktopsetup.Lock(home, "workbuddy")
-	if err != nil {
-		return nil, err
-	}
-	if previousHome == "" {
-		return unlock, nil
-	}
-	if _, err := os.Stat(filepath.Dir(ConfigPath(previousHome))); os.IsNotExist(err) {
-		return unlock, nil
-	} else if err != nil {
-		unlock()
-		return nil, err
-	}
-	unlockPrevious, err := desktopsetup.Lock(previousHome, "workbuddy")
-	if err != nil {
-		unlock()
-		return nil, err
-	}
-	return func() { unlockPrevious(); unlock() }, nil
 }
 
 func snapshotStartupFile(path string) (func() error, error) {
@@ -150,7 +121,7 @@ func readStartupOwnership(path string) (startupOwnership, error) {
 	return owned, nil
 }
 
-func prepareStartupEnvironment(home, previousHome string, port int, env startupEnvironment, rollbackEnv func(context.Context) startupEnvironment) (func(context.Context) error, error) {
+func prepareStartupEnvironment(home string, switching bool, port int, env startupEnvironment, rollbackEnv func(context.Context) startupEnvironment, loginPort int) (func(context.Context) error, error) {
 	path := startupOwnershipPath(home)
 	restore, err := snapshotStartupFile(path)
 	if err != nil {
@@ -160,24 +131,10 @@ func prepareStartupEnvironment(home, previousHome string, port int, env startupE
 	if err != nil {
 		return nil, err
 	}
-	var previous startupOwnership
-	var restorePrevious func() error
-	previousPath := startupOwnershipPath(previousHome)
-	if previousHome != "" {
-		// Previous records may have disappeared with their deployment. Transfer
-		// the baseline only while the actual environment matches their setting.
-		previous, err = readStartupOwnership(previousPath)
-		if err == nil && previous.Managed != "" && previous.Managed == value {
-			restorePrevious, err = snapshotStartupFile(previousPath)
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
 	rollback := func(ctx context.Context) error {
 		environment := rollbackEnv(ctx)
 		current, err := environment.Get()
-		if err == nil && current != value && current == strconv.Itoa(port) {
+		if err == nil && current != value && (current == strconv.Itoa(port) || loginPort > 0 && current == strconv.Itoa(loginPort)) {
 			if value == "" {
 				err = environment.Unset()
 			} else {
@@ -186,30 +143,18 @@ func prepareStartupEnvironment(home, previousHome string, port int, env startupE
 		} else if err == nil {
 			err = refreshStartupEnvironment(environment)
 		}
-		err = errors.Join(err, restore())
-		if restorePrevious != nil {
-			err = errors.Join(err, restorePrevious())
-		}
-		return err
+		return errors.Join(err, restore())
 	}
-	if restorePrevious != nil {
-		body, _ := json.Marshal(previous)
-		if err := writeAtomic(path, body); err != nil {
-			return rollback, err
-		}
-	}
-	if err := updateStartupEnvironment(home, port, true, env); err != nil {
-		return rollback, err
-	}
-	if restorePrevious != nil {
-		err = os.Remove(previousPath)
-	}
-	return rollback, err
+	return rollback, setStartupEnvironment(home, port, true, switching, env)
 }
 
 // WorkBuddy reads this variable itself before Electron startup. Keep ownership
 // outside the app bundle so upgrades do not erase it and disable can restore it.
 func updateStartupEnvironment(home string, port int, enabled bool, env startupEnvironment) error {
+	return setStartupEnvironment(home, port, enabled, false, env)
+}
+
+func setStartupEnvironment(home string, port int, enabled, switching bool, env startupEnvironment) error {
 	path := startupOwnershipPath(home)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
@@ -251,14 +196,14 @@ func updateStartupEnvironment(home string, port int, enabled bool, env startupEn
 		return fmt.Errorf("invalid WorkBuddy startup port")
 	}
 	desired := strconv.Itoa(port)
-	if current == desired {
+	if current == desired && (!switching || owned.Managed == "" || owned.Managed == desired) {
 		// A previous write may have succeeded while notifying the desktop
 		// failed. Retry publication without taking ownership of user settings.
 		return refreshStartupEnvironment(env)
 	}
 	// An empty value is expected after logout; reinstall our setting then. Do
 	// not replace an environment value someone else changed while enabled.
-	if owned.Managed != "" && current != "" && current != owned.Managed {
+	if !switching && owned.Managed != "" && current != "" && current != owned.Managed {
 		return fmt.Errorf("WorkBuddy startup environment changed outside LazyMind")
 	}
 	if owned.Managed == "" {
@@ -268,6 +213,9 @@ func updateStartupEnvironment(home string, port int, enabled bool, env startupEn
 	body, _ := json.Marshal(owned)
 	if err := writeAtomic(path, body); err != nil {
 		return err
+	}
+	if current == desired {
+		return refreshStartupEnvironment(env)
 	}
 	return env.Set(desired)
 }

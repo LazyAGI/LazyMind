@@ -68,6 +68,7 @@ vi.mock("react-i18next", () => ({
         "common.save": "保存",
         "common.cancel": "取消",
         "agentIntegration.title": "外部 Agent 集成",
+        "agentIntegration.statusTimedOut": zhCN.agentIntegration.statusTimedOut,
         "agentIntegration.mergedDescription": "双向集成说明",
         "agentIntegration.capabilityHistoryTitle": "外部调用记录",
         "agentIntegration.capabilityHistoryDescription": "调用统计说明",
@@ -1016,6 +1017,23 @@ describe("AgentIntegrationPage", () => {
     expect(screen.queryByText("本机助理桥接器未运行")).not.toBeInTheDocument();
   });
 
+  it("stops loading on a status deadline and checks again only on manual refresh", async () => {
+    mocks.statuses
+      .mockResolvedValueOnce({ ok: false, reason: "agent_status_timeout" })
+      .mockResolvedValueOnce({ ok: true, data: { codex: readyCodexStatus } });
+    render(<AgentIntegrationPage />);
+
+    expect(await screen.findByText(zhCN.agentIntegration.statusTimedOut)).toBeInTheDocument();
+    const refresh = screen.getByRole("button", { name: /reload刷新/ });
+    expect(refresh).toBeEnabled();
+    expect(mocks.statuses).toHaveBeenCalledOnce();
+    fireEvent.focus(window);
+    expect(mocks.statuses).toHaveBeenCalledOnce();
+    fireEvent.click(refresh);
+    await waitFor(() => expect(mocks.statuses).toHaveBeenLastCalledWith(true));
+    await waitFor(() => expect(screen.queryByText(zhCN.agentIntegration.statusTimedOut)).not.toBeInTheDocument());
+  });
+
   it("reports a platform mismatch without calling the Bridge unavailable", async () => {
     mocks.statuses.mockResolvedValue({
       ok: false,
@@ -1782,7 +1800,8 @@ describe("AgentIntegrationPage", () => {
     expect(mocks.action).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["codex", "cursor", "raccoon", "traework", "deepseek-harness"])("lets %s clear another environment's configuration", async (agent) => {
+  it("lets Codex clear another environment's configuration", async () => {
+    const agent = "codex";
     const configured = { agent, display_name: agent, state: "conflict", enabled: true,
       can_disconnect: true, message: "An MCP server named lazymind already exists",
       diagnostic_id: "configuration-test", diagnostic_log: "~/logs/agent-setup.log",
@@ -1800,6 +1819,28 @@ describe("AgentIntegrationPage", () => {
     fireEvent.click(toggle);
     await waitFor(() => expect(toggle).not.toBeChecked());
     expect(mocks.action).toHaveBeenCalledWith(agent, "disconnect");
+  });
+
+  it.each(["cursor", "raccoon", "traework", "deepseek-harness"])("lets %s connect over another deployment's managed registration", async (agent) => {
+    const configured = { agent, display_name: agent, state: "conflict", enabled: false, can_connect: true,
+      can_disconnect: false, issue: { code: "environment_mismatch" },
+      requirements: [{ id: `${agent}_desktop`, satisfied: true }] };
+    mocks.statuses.mockResolvedValue({ ok: true, data: { [agent]: configured } });
+    mocks.action.mockResolvedValue({ ok: true, data: { ...configured, state: "enabled", enabled: true, issue: undefined } });
+    render(<AgentIntegrationPage />);
+    const card = expandAgent(agent);
+    await within(card).findByText(zhCN.agentIntegration.setupFeedback.environmentMismatch);
+    const toggle = within(card).getAllByRole("switch")[0];
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toBeEnabled();
+    fireEvent.click(toggle);
+    if (agent === "deepseek-harness") {
+      const dialog = await screen.findByRole("dialog");
+      expect(mocks.action).not.toHaveBeenCalled();
+      fireEvent.click(within(dialog).getByRole("button", { name: zhCN.agentIntegration.dshInstallGuide.continue }));
+    }
+    await waitFor(() => expect(mocks.action).toHaveBeenCalledWith(agent, "connect"));
+    expect(mocks.action).toHaveBeenCalledOnce();
   });
 
   it.each([true, false])("switches WorkBuddy to the current deployment with one request (expanded: %s)", async (expanded) => {

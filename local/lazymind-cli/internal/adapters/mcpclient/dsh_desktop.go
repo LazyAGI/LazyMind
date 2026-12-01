@@ -197,6 +197,12 @@ func (a *Adapter) checkDSHOwnership() error {
 	mcpCount, workflowCount := 0, 0
 	for _, row := range yamlSequence(doc).Content {
 		if dshEntryID(row) == "mcp-lazymind" {
+			plugin := mappingValue(row, "insert").Content[0]
+			config := mappingValue(plugin, "config")
+			if scalarValue(plugin, "name") != "@deepseek-ai/dsh-mcp-client" ||
+				scalarValue(config, "transport") != "stdio" || scalarValue(config, "serverName") != serverName {
+				return fmt.Errorf("unsupported LazyMind entry in %s", path)
+			}
 			mcpCount++
 		} else if scalarValue(row, "id") == dshWorkflowRow {
 			workflowCount++
@@ -207,6 +213,10 @@ func (a *Adapter) checkDSHOwnership() error {
 
 	if mcpCount > 1 || workflowCount > 1 {
 		return fmt.Errorf("duplicate LazyMind entries in %s", path)
+	}
+	state := dshConfigState(doc, filepath.Dir(path), a.self, a.home, a.hostID)
+	if state.configured && state.managedHome == "" || state.workflowOccupied {
+		return fmt.Errorf("unsupported LazyMind entry in %s", path)
 	}
 	return nil
 }
@@ -317,10 +327,10 @@ func (a *Adapter) dshDesktopStatusWithRuntime(runtime dshDesktopRuntime) (s agen
 				_, recorded := record.Profiles[name]
 				s.CanDisconnect = s.CanDisconnect || managed || recorded
 				partial = partial || managed
-				if managed && !state.owned {
+				if managed && !state.owned || state.workflowMismatch {
 					p.State = agentintegration.Conflict
 				}
-				if managed && state.current && target.dshWorkflowInstalled() {
+				if managed && state.current && !state.workflowMismatch && target.dshWorkflowInstalled() {
 					p.State = agentintegration.Enabled
 					complete++
 				}
@@ -417,6 +427,9 @@ func (a *Adapter) changeDSHProfile(ctx context.Context, source *workflowconnecto
 		return err
 	}
 	defer unlock()
+	if err := a.checkDSHOwnership(); err != nil {
+		return err
+	}
 	if a.dshProfile() != "desktop" {
 		if running, err := a.dshProfileRunning(); err != nil {
 			return err
@@ -494,9 +507,9 @@ func (a *Adapter) changeDSHProfile(ctx context.Context, source *workflowconnecto
 			}
 			file := scalarValue(mappingValue(row, "config"), "pairingFile")
 			if reference := scalarValue(mappingValue(row, "config"), "connectorConfig"); reference != "" {
-				connection, loadErr := connectorconfig.Load(reference)
+				connection, loadErr := loadLocalConnection(reference, a.home, a.hostID, DeepSeekHarness, filepath.Dir(a.dshConfigPath()))
 				file = ""
-				if loadErr == nil && connection.Home == a.home && connection.Provider == string(DeepSeekHarness) && connection.Profile == filepath.Dir(a.dshConfigPath()) {
+				if loadErr == nil {
 					file = connection.PairingFile
 				}
 			}

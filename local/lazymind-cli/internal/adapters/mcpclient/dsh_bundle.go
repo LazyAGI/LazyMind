@@ -258,7 +258,7 @@ func (a *Adapter) dshWorkflowConfiguration(requireEnabled bool) bool {
 		if err != nil || requireEnabled && !active {
 			return false
 		}
-		c, configErr := connectorconfig.Load(decodeDSHStdio(findDSHEntry(document)).Env[connectorconfig.EnvironmentKey])
+		c, configErr := loadLocalConnection(decodeDSHStdio(findDSHEntry(document)).Env[connectorconfig.EnvironmentKey], a.home, a.hostID, DeepSeekHarness, profile)
 		if configErr != nil || !c.Controlled {
 			return false
 		}
@@ -268,8 +268,8 @@ func (a *Adapter) dshWorkflowConfiguration(requireEnabled bool) bool {
 			continue
 		}
 		config := mappingValue(item, "config")
-		c, err := connectorconfig.Load(scalarValue(config, "connectorConfig"))
-		if err != nil || c.Home != a.home || c.Provider != string(DeepSeekHarness) || c.Profile != profile || c.HostID != a.hostID || !c.Controlled {
+		c, err := loadLocalConnection(scalarValue(config, "connectorConfig"), a.home, a.hostID, DeepSeekHarness, profile)
+		if err != nil || !c.Controlled {
 			return false
 		}
 		file := c.PairingFile
@@ -381,9 +381,9 @@ func (a *Adapter) disconnectDSHWorkflow() error {
 		config := mappingValue(item, "config")
 		file := scalarValue(config, "pairingFile") // Migration of the previous generated format.
 		if entry := scalarValue(config, "connectorConfig"); entry != "" {
-			c, err := connectorconfig.Load(entry)
+			c, err := loadLocalConnection(entry, a.home, a.hostID, DeepSeekHarness, filepath.Dir(a.dshConfigPath()))
 			file = ""
-			if err == nil && c.Home == a.home && c.Provider == string(DeepSeekHarness) {
+			if err == nil {
 				file = c.PairingFile
 			}
 		}

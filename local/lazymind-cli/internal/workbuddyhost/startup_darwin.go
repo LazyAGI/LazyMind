@@ -85,15 +85,16 @@ func prepareDesktopStartup(ctx context.Context, home, previousHome string, port 
 	if err := configureLoginEnvironment(bounded, home, port, true); err != nil {
 		return restore, err
 	}
+	var loginPort int
 	if previousHome != "" {
-		restorePrevious, err = retireLoginEnvironment(bounded, previousHome)
+		restorePrevious, loginPort, err = retireLoginEnvironment(bounded, previousHome)
 		if err != nil {
 			return restore, err
 		}
 	}
-	restoreEnvironment, err = prepareStartupEnvironment(home, previousHome, port, launchEnvironment{bounded}, func(ctx context.Context) startupEnvironment {
+	restoreEnvironment, err = prepareStartupEnvironment(home, previousHome != "", port, launchEnvironment{bounded}, func(ctx context.Context) startupEnvironment {
 		return launchEnvironment{ctx}
-	})
+	}, loginPort)
 	return restore, err
 }
 
@@ -101,42 +102,42 @@ var startupPortPattern = regexp.MustCompile(desktopDebugPortEnv + ` ([0-9]{1,5})
 
 // A retired deployment may have lost its journal. The exact generated plist
 // for its label is sufficient to identify this one LazyMind-owned login task.
-func retireLoginEnvironment(ctx context.Context, home string) (func(context.Context) error, error) {
+func retireLoginEnvironment(ctx context.Context, home string) (func(context.Context) error, int, error) {
 	path, label, err := loginEnvironmentPaths(home)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	info, err := os.Lstat(path)
 	if os.IsNotExist(err) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, nil
+		return nil, 0, nil
 	}
 	body, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	match := startupPortPattern.FindSubmatch(body)
 	if len(match) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
 	port, _ := strconv.Atoi(string(match[1]))
 	if port < 1 || port > 65535 || !bytes.Equal(body, loginEnvironmentPlist(label, port)) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	restoreFile, err := snapshotStartupFile(path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	domain := "gui/" + strconv.Itoa(os.Getuid())
 	_, printErr := startupLoginRun(ctx, "print", domain+"/"+label)
 	if printErr == nil {
 		if output, err := startupLoginRun(ctx, "bootout", domain+"/"+label); err != nil {
-			return nil, fmt.Errorf("remove WorkBuddy login configuration: %s: %w", output, err)
+			return nil, 0, fmt.Errorf("remove WorkBuddy login configuration: %s: %w", output, err)
 		}
 	}
 	restore := func(ctx context.Context) error {
@@ -150,7 +151,12 @@ func retireLoginEnvironment(ctx context.Context, home string) (func(context.Cont
 		}
 		return nil
 	}
-	return restore, os.Remove(path)
+	// Bootstrapping a previously loaded task can republish its configured port
+	// before the surrounding rollback restores the actual pre-click setting.
+	if printErr != nil {
+		port = 0
+	}
+	return restore, port, os.Remove(path)
 }
 
 func loginEnvironmentJournal(home string) string {
@@ -225,4 +231,8 @@ func checkDesktopStartup(ctx context.Context, home string, port int) error {
 		return fmt.Errorf("WorkBuddy startup environment is unavailable")
 	}
 	return nil
+}
+
+func readDesktopStartupPort(ctx context.Context) (string, error) {
+	return (launchEnvironment{ctx}).Get()
 }

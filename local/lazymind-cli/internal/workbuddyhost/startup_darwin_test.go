@@ -65,7 +65,10 @@ func TestLoginEnvironmentHandoffRestoresOrphanedManagedJob(t *testing.T) {
 	if err := os.RemoveAll(oldHome); err != nil {
 		t.Fatal(err)
 	}
-	port, loaded := "9333", true
+	if err := os.Symlink(oldHome, oldHome); err != nil {
+		t.Fatal(err)
+	}
+	port, loaded := "9888", true
 	startupLoginRun = func(_ context.Context, args ...string) ([]byte, error) {
 		switch args[0] {
 		case "print", "bootout":
@@ -106,7 +109,7 @@ func TestLoginEnvironmentHandoffRestoresOrphanedManagedJob(t *testing.T) {
 	if _, err := os.Stat(currentPath); !os.IsNotExist(err) {
 		t.Fatalf("failed publication left the new login task: %v", err)
 	}
-	if _, err := os.Stat(oldPath); err != nil || !loaded || port != "9333" {
+	if _, err := os.Stat(oldPath); err != nil || !loaded || port != "9888" {
 		t.Fatalf("old login task and port were not restored: %v, port=%s loaded=%v", err, port, loaded)
 	}
 	if _, err := ConfigureStartup(ctx, currentHome, oldHome, root, 9444, func() error { return nil }); err != nil {

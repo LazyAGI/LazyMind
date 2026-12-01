@@ -8,7 +8,6 @@ import (
 
 	"lazymind/agentconnector/internal/agentexec"
 	"lazymind/agentconnector/internal/agentintegration"
-	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/credentials"
 	"lazymind/agentconnector/internal/workflowconnector"
 	"lazymind/agentconnector/internal/workflowhost"
@@ -55,8 +54,8 @@ func (a *Adapter) inspectDSHConnection(ctx context.Context, status *agentintegra
 		dshConnectionIssue(status, "mcp_enable_required")
 		return
 	}
-	config, err := connectorconfig.Load(reference)
-	if err != nil || !config.Controlled || config.Home != a.home || config.Provider != string(DeepSeekHarness) || config.Profile != filepath.Dir(target.dshConfigPath()) {
+	config, err := loadLocalConnection(reference, a.home, a.hostID, DeepSeekHarness, filepath.Dir(target.dshConfigPath()))
+	if err != nil || !config.Controlled {
 		dshConnectionIssue(status, "configuration_unreadable")
 		return
 	}
