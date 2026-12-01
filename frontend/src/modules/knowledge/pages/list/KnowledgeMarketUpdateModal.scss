@@ -1,0 +1,226 @@
+.knowledge-market-update-modal {
+  container-type: inline-size;
+
+  .ant-modal-content {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100dvh - 32px);
+    padding: 0;
+    border-radius: 12px;
+  }
+
+  .ant-modal-header {
+    flex: none;
+    margin: 0;
+    padding: 20px 48px 16px 24px;
+    border-radius: 12px 12px 0 0;
+  }
+
+  .ant-modal-body {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    gap: 12px;
+    padding: 2px 24px 20px;
+
+    > :not(.market-update-documents) {
+      flex: none;
+    }
+  }
+
+  .ant-modal-footer {
+    flex: none;
+    margin: 0;
+    padding: 12px 24px 16px;
+    border-top: 1px solid var(--market-update-border);
+  }
+
+  .market-update-footer-row,
+  .market-update-feedback {
+    display: flex;
+    align-items: center;
+  }
+
+  .market-update-footer-row {
+    gap: 12px;
+  }
+
+  .market-update-feedback {
+    flex: 1;
+    min-width: 0;
+    gap: 4px;
+    text-align: start;
+
+    .ant-btn {
+      flex: none;
+      padding-inline: 4px;
+    }
+  }
+
+  .market-update-feedback-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--market-update-secondary);
+    font-size: 13px;
+
+    &[role="alert"] {
+      color: var(--market-update-error);
+    }
+  }
+
+  .market-update-actions {
+    display: flex;
+    flex: none;
+    gap: 8px;
+
+    .ant-btn + .ant-btn {
+      margin-inline-start: 0;
+    }
+  }
+
+  .market-update-heading {
+    display: grid;
+    gap: 3px;
+    font-size: 19px;
+    line-height: 1.5;
+  }
+
+  .market-update-library {
+    color: var(--market-update-secondary);
+    font-size: 13px;
+    font-weight: 400;
+    overflow-wrap: anywhere;
+  }
+
+  .market-update-documents {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    gap: 8px;
+
+    h3 {
+      flex: none;
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+    }
+  }
+
+  .market-update-document-list {
+    min-height: 0;
+    max-height: 216px;
+    padding-inline-end: 8px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    border-block: 1px solid var(--market-update-border);
+
+    &:focus-visible {
+      outline: 2px solid var(--market-update-focus);
+      outline-offset: -2px;
+    }
+
+    &::-webkit-scrollbar {
+      width: 8px;
+    }
+
+    &::-webkit-scrollbar-thumb {
+      background: var(--market-update-scroll-thumb);
+      background-clip: padding-box;
+      border: 2px solid transparent;
+      border-radius: 8px;
+    }
+  }
+
+  .market-update-document-group {
+    & + & {
+      margin-top: 8px;
+    }
+
+    h4 {
+      margin: 0;
+      padding: 8px 4px 0;
+      color: var(--market-update-secondary);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    ul {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    li {
+      display: flex;
+      align-items: center;
+      min-height: 36px;
+      gap: 9px;
+      padding: 6px 4px;
+      border-bottom: 1px solid var(--market-update-border);
+      overflow-wrap: anywhere;
+
+      .anticon {
+        flex: none;
+        color: var(--market-update-secondary);
+      }
+    }
+
+    &:last-child li:last-child {
+      border-bottom: 0;
+    }
+  }
+
+  .market-update-impact {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 18px;
+    color: var(--market-update-secondary);
+    font-size: 12px;
+  }
+
+  .market-update-versions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 20px;
+    margin: 0;
+    padding-top: 12px;
+    border-top: 1px solid var(--market-update-border);
+
+    dt {
+      color: var(--market-update-secondary);
+      font-size: 12px;
+    }
+
+    dd {
+      margin: 3px 0 0;
+    }
+
+    code {
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      user-select: all;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+    }
+  }
+
+  @container (max-width: 465px) {
+    .ant-modal-header {
+      padding-inline-start: 16px;
+    }
+
+    .ant-modal-body,
+    .ant-modal-footer {
+      padding-inline: 16px;
+    }
+
+    .market-update-versions {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}

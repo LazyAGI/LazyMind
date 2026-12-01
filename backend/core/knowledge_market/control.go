@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -115,7 +116,7 @@ func marketDisplay(job orm.AsyncJob, parse parseProgressInfo) string {
 	return "done"
 }
 
-func addMarketControl(r *http.Request, db *gorm.DB, data map[string]any, job orm.AsyncJob, parse parseProgressInfo) {
+func addMarketControl(r *http.Request, db *gorm.DB, data map[string]any, job orm.AsyncJob, install *orm.KnowledgeMarketInstall, parse parseProgressInfo, index *installIndexProgressView) {
 	state := marketDisplay(job, parse)
 	terminal := marketTaskTerminal(state)
 	worker := "unknown"
@@ -138,8 +139,21 @@ func addMarketControl(r *http.Request, db *gorm.DB, data map[string]any, job orm
 			canCancel = marketCancelHealth(r.Context()) == "available"
 		}
 	}
-	data["display_state"], data["can_cancel"], data["can_delete"] = state, canCancel, terminal
-	data["can_retry"] = terminal && latest && worker == "available" && (parse.Failed > 0 || job.Status == "failed")
+	data["display_state"], data["can_cancel"], data["can_delete"] = state, canCancel, terminal && !index.active()
+	retryable := terminal && (parse.Failed > 0 || job.Status == "failed")
+	if latest && worker == "available" && state == "unknown" {
+		_, retryable = recoverablePrebuiltRetry(r.Context(), db, job, install, parse)
+	}
+	data["can_retry"] = latest && worker == "available" && retryable
+	if index != nil {
+		data["index_progress"] = index.progress
+		if state == "done" {
+			data["can_cancel_index"] = index.dispatchActive || index.waiting && marketCancelHealth(r.Context()) == "available"
+		}
+		if index.canRetry && parse.State == "done" {
+			data["can_retry"] = marketWorkerHealth(r.Context()) == "available"
+		}
+	}
 }
 
 func marketTaskTerminal(state string) bool {
@@ -156,6 +170,12 @@ func MarketCancelTask(w http.ResponseWriter, r *http.Request) {
 		common.ReplyAppErr(w, common.NewAppError(401, common.ErrCodeUnauthorized, "Authentication required"))
 		return
 	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	scope, scoped := query["scope"]
+	if err != nil || scoped && (len(scope) != 1 || scope[0] != "index") {
+		common.ReplyErr(w, "scope must be index", http.StatusBadRequest)
+		return
+	}
 	var job orm.AsyncJob
 	if err := db.WithContext(r.Context()).Where("id = ? AND create_user_id = ? AND job_type IN ?", common.PathVar(r, "job_id"), owner, marketJobTypes).Take(&job).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -163,6 +183,10 @@ func MarketCancelTask(w http.ResponseWriter, r *http.Request) {
 		} else {
 			replyServiceError(w, err)
 		}
+		return
+	}
+	if scoped {
+		cancelMarketInstallIndex(w, r, db, job)
 		return
 	}
 	if job.JobType == updateAllJobType || !marketLatest(r.Context(), db, job) {
