@@ -110,6 +110,18 @@ same Actions run keeps its version. Tags use their normalized release version.
 The branch and tag histories start independently. Old test installations can be
 replaced with a newly built installer.
 
+An existing fork can use its current CI configuration without creating the overrides
+below. The macOS installer derives branch trust and the minimum OS version from
+its existing unsigned-update template. Windows uses the existing test template's
+public Ed25519 key for the branch policy. Both builders and the publisher derive
+the same fixed branch URL, independently of the build artifact.
+
+In that setup the CI uses the original test environment for its signer and
+ModelScope upload token. Windows keeps the existing fork, source SHA and owner
+restrictions on those credentials. Repository secrets named `MODELSCOPE_UPDATE_TOKEN`
+or `MODELSCOPE_API_TOKEN` are passed explicitly to the reusable publisher.
+The settings below continue to support installations with dedicated identities.
+
 | Configure once | Value |
 | --- | --- |
 | Repository build variables | Set `LAZYMIND_MAC_UPDATE_CONFIG_JSON` and `LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON` for tags, and `LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON` and `LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON` for branches. Within each platform give the two tracks distinct policy directories and trust domains. |

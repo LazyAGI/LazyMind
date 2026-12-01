@@ -196,13 +196,13 @@ jobs:
           github-token: ${{ github.token }}
           digest-mismatch: error
       - &download-windows-v3-components
-        name: Download the Windows v3 components from the same build
-        if: inputs.windows_v3_run_id
+        name: Download paired Windows components from the same build
+        if: inputs.windows_v3_run_id || (inputs.platform == 'windows' && inputs.update_track == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON)
         uses: actions/download-artifact@v8
         with:
           name: windows-rag-publication
           path: publication/components
-          run-id: ${{ inputs.windows_v3_run_id }}
+          run-id: ${{ inputs.windows_v3_run_id || inputs.target_build_run_id || github.run_id }}
           github-token: ${{ github.token }}
           digest-mismatch: error
       - name: Download the source build when available
@@ -256,8 +256,8 @@ jobs:
           if [[ -n "${WINDOWS_V3_RUN_ID}" ]]; then
             current=publication/current-windows
             v3_flags=(--repo sunjh2222/lazymind-updates --windows-v3-source-version "${WINDOWS_V3_FROM_VERSION}")
-            component_flags=(--target-components-dir publication/components)
           fi
+          if [[ -d publication/components ]]; then component_flags=(--target-components-dir publication/components); fi
           (cd local/local-runtime-manager && go build "${build_flags[@]+"${build_flags[@]}"}" -o "${validator}" ./cmd/update-publisher)
           history=()
           if [[ -d publication/source ]]; then history=(--history publication/source); fi
@@ -287,13 +287,33 @@ jobs:
        (!inputs.update_track && (inputs.windows_v3_run_id || inputs.unsigned_update_test ||
         (github.event_name == 'workflow_dispatch' && !inputs.use_current_run && github.ref_type == 'tag' && github.ref_protected)))) &&
       needs.verify.result == 'success' }}
-    environment: ${{ inputs.update_track == 'branch' && 'desktop_updates_branch' || !inputs.update_track && (inputs.unsigned_update_test || inputs.windows_v3_run_id) && 'desktop_updates_test' || 'desktop_updates' }}
+    environment: >-
+      ${{ inputs.update_track == 'branch' && !vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON'] && vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON'] &&
+          (inputs.platform != 'windows' || (github.repository == 'sunjh2222/LazyMind' && github.ref == 'refs/heads/feat-v05-1019' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner)) && 'desktop_updates_test' ||
+          inputs.update_track == 'branch' && 'desktop_updates_branch' || !inputs.update_track && (inputs.unsigned_update_test || inputs.windows_v3_run_id) && 'desktop_updates_test' || 'desktop_updates' }}
     runs-on: ${{ inputs.unsigned_update_test && 'macos-15' || 'ubuntu-latest' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Resolve existing branch publishing identity
+        id: existing_branch
+        if: inputs.update_track == 'branch' && !vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON'] && vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON']
+        shell: bash
+        env:
+          AUTHORIZED: ${{ (inputs.platform != 'windows' || (github.repository == 'sunjh2222/LazyMind' && github.ref == 'refs/heads/feat-v05-1019' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner)) }}
+          PLATFORM: ${{ inputs.platform }}
+          BRANCH_TEMPLATE: ${{ vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON'] }}
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+          BRANCH_KEY_ID: ${{ vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' || 'LAZYMIND_UPDATE_POLICY_KEY_ID'] }}
+          IS_TAG: 'false'
+        run: |
+          set -euo pipefail
+          [[ "${AUTHORIZED}" == true ]]
+          config="$(node desktop/scripts/select-installer-update-config.mjs)"
+          jq -e --arg id "${BRANCH_KEY_ID}" '.publicKeys | has($id)' <<< "${config}" >/dev/null
+          echo "config=${config}" >> "${GITHUB_OUTPUT}"
       - uses: actions/setup-go@v6
         with:
           go-version: "1.26.5"
@@ -370,6 +390,7 @@ jobs:
           PLATFORM: ${{ inputs.platform }}
           UPDATE_TRACK: ${{ inputs.update_track }}
           LAZYMIND_UPDATE_SOURCE_VERSION: ${{ inputs.source_version }}
+          EXISTING_BRANCH_PUBLIC_CONFIG: ${{ steps.existing_branch.outputs.config || '' }}
           EXPECTED_CONFIG: ${{ vars[inputs.platform == 'windows' && 'LAZYMIND_PUBLISH_WINDOWS_CONFIG_JSON' || 'LAZYMIND_PUBLISH_MAC_CONFIG_JSON'] }}
           UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
           WINDOWS_V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
@@ -378,6 +399,7 @@ jobs:
           set -euo pipefail
           test -n "${UPDATE_REPO}"
           if [[ -n "${UPDATE_TRACK}" ]]; then
+            EXPECTED_CONFIG="${EXISTING_BRANCH_PUBLIC_CONFIG:-${EXPECTED_CONFIG}}"
             : "${EXPECTED_CONFIG:?Configure the public update identity in the publication environment}"
             export LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON="${EXPECTED_CONFIG}"
           fi
@@ -396,6 +418,8 @@ jobs:
       - name: Assemble and sign explicit update policy
         env:
           UPDATE_PRIVATE_KEY: ${{
+            (inputs.update_track == 'branch' && inputs.platform == 'windows' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
+             github.repository == 'sunjh2222/LazyMind' && github.ref == 'refs/heads/feat-v05-1019' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY) ||
             (inputs.update_track == 'branch' && inputs.platform == 'windows' && secrets.WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY) ||
             (inputs.windows_v3_run_id && secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY) ||
             (!inputs.windows_v3_run_id && inputs.platform == 'windows' && !inputs.unsigned_update_test &&
@@ -404,7 +428,8 @@ jobs:
              secrets.WINDOWS_POLICY_UPDATE_PRIVATE_KEY) ||
             (!inputs.windows_v3_run_id && inputs.platform != 'windows' && secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY) || '' }}
           UPDATE_KEY_ID: ${{
-            vars[inputs.update_track == 'branch' && inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_POLICY_KEY_ID' || inputs.windows_v3_run_id && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' || inputs.platform == 'windows' &&
+            vars[inputs.update_track == 'branch' && inputs.platform == 'windows' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' ||
+             inputs.update_track == 'branch' && inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_POLICY_KEY_ID' || inputs.windows_v3_run_id && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' || inputs.platform == 'windows' &&
              'LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID' || 'LAZYMIND_UPDATE_POLICY_KEY_ID'] }}
           USE_CURRENT_RUN: ${{ inputs.use_current_run }}
           WINDOWS_V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
@@ -449,24 +474,35 @@ jobs:
             --directory publication/current-macos/python-components --repo "${UPDATE_REPO}" \
             --signing-mode adhoc --prefix "${component_prefix}"
       - name: Publish and verify Windows v3 components
-        if: inputs.windows_v3_run_id
+        if: inputs.windows_v3_run_id || (inputs.platform == 'windows' && inputs.update_track == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON)
         env:
           MODELSCOPE_API_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN }}
           UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+          EXISTING_BRANCH_PUBLIC_CONFIG: ${{ steps.existing_branch.outputs.config || '' }}
+          COMPONENT_REPO: ${{ vars.LAZYMIND_MS_COMPONENT_REPO }}
+          V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
         run: |
           set -euo pipefail
           test -n "${MODELSCOPE_API_TOKEN}"
-          test "${UPDATE_REPO}" = sunjh2222/lazymind-updates
+          flags=()
+          if [[ -n "${V3_RUN_ID}" ]]; then
+            test "${UPDATE_REPO}" = sunjh2222/lazymind-updates
+            flags=(--windows-v3)
+          else
+            test -n "${EXISTING_BRANCH_PUBLIC_CONFIG:-}"
+            test "${UPDATE_REPO}" = "${COMPONENT_REPO}"
+          fi
           catalogs=(publication/current-windows/*/components.json)
           test "${#catalogs[@]}" -eq 1
           cmp "${catalogs[0]}" publication/components/python-components.json
           uv run --no-project --python 3.11 --with modelscope-hub==0.4.6 \
             python desktop/scripts/publish-python-components.py \
-            --windows-v3 --directory publication/components --repo "${UPDATE_REPO}"
+            "${flags[@]+"${flags[@]}"}" --directory publication/components --repo "${UPDATE_REPO}"
       - name: Publish and verify files before policy
         env:
           MODELSCOPE_API_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN }}
           LAZYMIND_EXPECTED_UPDATE_POLICY_URL: ${{ fromJSON((inputs.update_track == 'branch' && vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON']) || vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UPDATE_CONFIG_JSON'] || '{}').policyURL || '' }}
+          EXISTING_BRANCH_PUBLIC_CONFIG: ${{ steps.existing_branch.outputs.config || '' }}
           AUTHORIZED_CONFIG: ${{ vars[inputs.platform == 'windows' && 'LAZYMIND_PUBLISH_WINDOWS_CONFIG_JSON' || 'LAZYMIND_PUBLISH_MAC_CONFIG_JSON'] }}
           CHECK_SCOPE: ${{ inputs.update_track != '' || (!inputs.use_current_run && !inputs.windows_v3_run_id) }}
           UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
@@ -477,6 +513,11 @@ jobs:
           test -n "${MODELSCOPE_API_TOKEN}"
           test -n "${UPDATE_REPO}"
           if [[ "${CHECK_SCOPE}" == true ]]; then
+            if [[ -n "${EXISTING_BRANCH_PUBLIC_CONFIG:-}" ]]; then
+              AUTHORIZED_CONFIG="${EXISTING_BRANCH_PUBLIC_CONFIG}"
+              LAZYMIND_EXPECTED_UPDATE_POLICY_URL="$(jq -er .policyURL <<< "${AUTHORIZED_CONFIG}")"
+              export LAZYMIND_EXPECTED_UPDATE_POLICY_URL
+            fi
             : "${AUTHORIZED_CONFIG:?Missing trusted publishing environment identity}"
             trusted_url="$(jq -er '.policyURL | strings | select(length > 0)' <<< "${AUTHORIZED_CONFIG}")"
             [[ "${LAZYMIND_EXPECTED_UPDATE_POLICY_URL}" == "${trusted_url}" ]]
@@ -572,11 +613,17 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
           UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
           UPDATE_TRACK: ${{ inputs.update_track }}
+          BRANCH_TEMPLATE: ${{ vars[matrix.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON'] }}
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
           SMOKE_PUBLIC_CONFIG: ${{ vars[inputs.update_track == 'branch' && (matrix.platform == 'macos' && 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON') || !inputs.update_track && inputs.unsigned_update_test && 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON' || matrix.platform == 'macos' && 'LAZYMIND_MAC_UPDATE_CONFIG_JSON' || 'LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON'] }}
           TEST_BASE_URL: ${{ vars.LAZYMIND_UNSIGNED_UPDATE_TEST_BASE_URL }}
           WINDOWS_V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
         run: |
           set -euo pipefail
+          if [[ "${UPDATE_TRACK}" == branch && -z "${SMOKE_PUBLIC_CONFIG:-}" ]]; then
+            SMOKE_PUBLIC_CONFIG="$(IS_TAG=false node desktop/scripts/select-installer-update-config.mjs)"
+            export SMOKE_PUBLIC_CONFIG
+          fi
           flags=()
           if [[ "${UNSIGNED_TEST}" == true ]]; then flags=(-tags lazymind_unsigned_test); fi
           if [[ -n "${WINDOWS_V3_RUN_ID}" ]]; then

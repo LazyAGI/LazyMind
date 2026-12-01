@@ -90,7 +90,7 @@ for (const [platform, scenario] of [
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lm-baseline-flow-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const state = scenario.includes("404") ? "absent" : "1".repeat(64);
-    const ctx = { inputs: { platform, update_track: "tag", target_build_run_id: "", source_version: "", use_current_run: true, unsigned_update_test: false, source_build_run_id: "",
+    const ctx = { steps: { existing_branch: { outputs: {} } }, inputs: { platform, update_track: "tag", target_build_run_id: "", source_version: "", use_current_run: true, unsigned_update_test: false, source_build_run_id: "",
       windows_v3_run_id: "", windows_v3_from_version: "" },
       github: { event_name: "push", ref_type: "tag", ref_protected: true, run_id: "45142962799" },
       vars: { LAZYMIND_PUBLISH_MAC_CONFIG_JSON: '{"mode":"official"}', LAZYMIND_PUBLISH_WINDOWS_CONFIG_JSON: '{"mode":"windows-policy"}', LAZYMIND_MAC_UPDATE_CONFIG_JSON: '{"mode":"official"}', LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON: '{"mode":"windows-policy"}', LAZYMIND_UPDATE_MODELSCOPE_REPO: "fixture/updates" } };

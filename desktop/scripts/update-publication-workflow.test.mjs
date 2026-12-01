@@ -93,7 +93,7 @@ test("manual publication remains serialized and scoped to the release environmen
   assert.match(source, /on:\s*\n\s*workflow_dispatch:/);
   assert.doesNotMatch(source, /pull_request_target:|\n  push:/);
   assert.match(source, /group: desktop-update-publication\s*\n\s*cancel-in-progress: false/);
-  assert.match(source, /environment:[^\n]*\bdesktop_updates\b/);
+  assert.match(source, /environment:\s*(?:>-\s*)?\$\{\{[^}]*\bdesktop_updates\b/);
   assert.match(source, /--json conclusion --jq .conclusion\)" = success/);
   const manual = source.slice(source.indexOf('name: Download successful build artifacts'), source.indexOf('name: Build the offline update publisher'));
   assert.match(manual, /desktop-update-macos-\$\{run_id\}/);
@@ -125,7 +125,7 @@ test("enabled Desktop Release gates each platform publication on its own verifie
     }
   }
   assert.match(reusable, /uses: actions\/download-artifact@/);
-  assert.match(reusable, /environment:[^\n]*\bdesktop_updates\b/);
+  assert.match(reusable, /environment:\s*(?:>-\s*)?\$\{\{[^}]*\bdesktop_updates\b/);
 });
 
 test("the same macOS Installer exposes a separate opt-in unsigned update test", () => {

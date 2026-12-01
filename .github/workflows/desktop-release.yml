@@ -49,6 +49,9 @@ jobs:
       platform: macos
       unsigned_update_test: ${{ needs.macos && needs.macos.outputs && needs.macos.outputs.official_release == 'false' || false }}
 
+    secrets:
+      MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
+
   publish_windows_update:
     name: Publish signed Windows update
     if: vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' && github.ref_type == 'tag' && github.ref_protected
@@ -62,6 +65,7 @@ jobs:
       update_track: tag
       platform: windows
     secrets:
+      MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
       WINDOWS_POLICY_UPDATE_PRIVATE_KEY: ${{ github.ref_protected && secrets.WINDOWS_POLICY_UPDATE_PRIVATE_KEY || '' }}
 
   release:

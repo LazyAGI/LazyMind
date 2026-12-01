@@ -323,6 +323,7 @@ test("the existing Windows Installer dispatch can publish a tested v3 run withou
   const caller = windowsWorkflow.jobs["publish-windows-v3"];
   assert.equal(caller?.uses, releasePublisher);
   const dispatch = v3Context();
+  dispatch.needs = { "identify-windows-run": { outputs: { kind: "v3" } } };
   Object.assign(dispatch.inputs, { version: "", publish_run_id: "46566043282", publish_from_version: "0.5.406" });
   assert.equal(enabled(caller, dispatch), true);
   for (const job of [normalBuild, v3Build]) assert.equal(enabled(windowsWorkflow.jobs[job], dispatch), false, job);
@@ -438,4 +439,22 @@ test("configured branch workflows use the ordinary installer for explicit versio
   const sign = normal.steps.find(s => s.name === "Sign the final Windows installed manifest");
   ctx.secrets.WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY = "branch fixture";
   assert.equal(envValue(sign.env.WINDOWS_POLICY_UPDATE_PRIVATE_KEY, ctx), "branch fixture");
+});
+
+test("existing Windows test signer only seals this fork's dispatched checkout", () => {
+  const job = windowsWorkflow.jobs[normalBuild];
+  const checkout = job.steps.find(s => s.name === "Checkout");
+  const sign = job.steps.find(s => s.name === "Sign the final Windows installed manifest");
+  const base = v3Context();
+  base.vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON = JSON.stringify({ mode: "official" });
+  base.inputs.version = "";
+  base.steps.release.outputs.is_tag = "false";
+  for (const [ref, repository, allowed] of [["", "sunjh2222/LazyMind", true], [base.github.sha, "sunjh2222/LazyMind", true],
+    ["refs/heads/unrelated", "sunjh2222/LazyMind", false], ["", "fixture/LazyMind", false]]) {
+    const ctx = { ...base, inputs: { ...base.inputs, git_ref: ref }, github: { ...base.github, repository }, env: { ...base.env, LAZYMIND_WINDOWS_V3_BUILD: "false" } };
+    ctx.env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER = String(evaluate(windowsWorkflow.env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER, ctx));
+    assert.equal(evaluate(job.environment, ctx) === "desktop_updates_test", allowed);
+    assert.equal(envValue(sign.env.WINDOWS_POLICY_UPDATE_PRIVATE_KEY, ctx) === v3KeyFixture, allowed);
+    if (allowed) assert.equal(envValue(checkout.with.ref, ctx), ctx.github.sha);
+  }
 });

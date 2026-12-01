@@ -264,6 +264,8 @@ jobs:
       update_track: ${{ needs['build-macos-installer'] && needs['build-macos-installer'].outputs.release_tag && 'tag' || 'branch' }}
       unsigned_update_test: ${{ needs['build-macos-installer'] && needs['build-macos-installer'].outputs.official_release == 'false' }}
       source_build_run_id: ${{ inputs.source_build_run_id }}
+    secrets:
+      MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
 
   build-macos-installer:
     name: Build macOS arm64 DMG
@@ -473,6 +475,10 @@ jobs:
       - name: Validate update publication inputs
         if: inputs.enable_updates
         env:
+          PLATFORM: macos
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+          BRANCH_TEMPLATE: ${{ vars.LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON }}
+          BRANCH_MINIMUM: ${{ vars.LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_MINIMUM_SYSTEM_VERSION }}
           TAG_CONFIG: ${{ vars.LAZYMIND_MAC_UPDATE_CONFIG_JSON }}
           BRANCH_CONFIG: ${{ vars.LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON }}
           IS_TAG: ${{ steps.release.outputs.is_tag }}
@@ -480,6 +486,10 @@ jobs:
           set -euo pipefail
           config="$(node desktop/scripts/select-installer-update-config.mjs)"
           base="$(jq -er '.policyURL | sub("[^/]+$"; "")' <<< "${config}")"
+          if [[ "${IS_TAG}" == false && -z "${LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION}" ]]; then
+            LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION="${BRANCH_MINIMUM}"
+            echo "LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION=${BRANCH_MINIMUM}" >> "${GITHUB_ENV}"
+          fi
           test -n "${LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION}"
           echo "LAZYMIND_UPDATE_BUILD_CONFIG_JSON=${config}" >> "${GITHUB_ENV}"
           echo "LAZYMIND_UPDATE_BASE_URL=${base}" >> "${GITHUB_ENV}"

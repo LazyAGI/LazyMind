@@ -74,7 +74,10 @@ env:
   LAZYMIND_DESKTOP_DEFER_CLUSTER: "true"
   LAZYMIND_PYTHON_COMPONENT_BASE_URL: ${{ format('https://modelscope.cn/datasets/{0}/resolve/master/RAG/', vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst') }}
   LAZYMIND_MS_COMPONENT_REPO: ${{ vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst' }}
-  LAZYMIND_WINDOWS_V3_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.version != '' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON }}
+  LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER: >-
+    ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.repository == 'sunjh2222/LazyMind' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
+        (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) }}
+  LAZYMIND_WINDOWS_V3_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.version != '' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && !vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON }}
   LAZYMIND_WINDOWS_UPDATE_ENABLED: ${{ inputs.enable_updates || github.event_name == 'workflow_dispatch' }}
   LAZYMIND_UPDATE_BUILD_CONFIG_JSON: ${{ inputs.enable_updates && vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '' }}
   LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION: ${{ vars.LAZYMIND_WINDOWS_UPDATE_MINIMUM_SYSTEM_VERSION }}
@@ -84,10 +87,13 @@ env:
 jobs:
   build-windows-installer:
     name: Build Windows x64 installer
-    if: ${{ !inputs.publish_run_id && ((!inputs.publish_from_version && (github.event_name != 'workflow_dispatch' || inputs.version == '')) || vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON) }}
+    if: ${{ !inputs.publish_run_id && ((!inputs.publish_from_version && (github.event_name != 'workflow_dispatch' || inputs.version == '')) || vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON || vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON) }}
     runs-on: windows-2025
     timeout-minutes: 120
-    environment: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && 'desktop_windows_tag_build' || 'desktop_windows_branch_build' }}
+    environment: >-
+      ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && 'desktop_windows_tag_build' ||
+          github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.repository == 'sunjh2222/LazyMind' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
+          (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) && 'desktop_updates_test' || 'desktop_windows_branch_build' }}
     outputs: &windows-installer-outputs
       package_version: ${{ steps.version.outputs.package_version }}
       artifact_name: ${{ steps.package.outputs.artifact_name }}
@@ -100,7 +106,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
         with:
-          ref: ${{ env.LAZYMIND_WINDOWS_V3_BUILD == 'true' && github.sha || inputs.git_ref || github.ref }}
+          ref: ${{ (env.LAZYMIND_WINDOWS_V3_BUILD == 'true' || env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true') && github.sha || inputs.git_ref || github.ref }}
           fetch-depth: 1
           fetch-tags: true
           persist-credentials: false
@@ -326,6 +332,9 @@ jobs:
         if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true'
         shell: pwsh
         env:
+          PLATFORM: windows
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+          BRANCH_TEMPLATE: ${{ vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON }}
           TAG_CONFIG: ${{ vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON }}
           BRANCH_CONFIG: ${{ vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON }}
           IS_TAG: ${{ steps.release.outputs.is_tag }}
@@ -393,8 +402,8 @@ jobs:
         if: *windows-policy-build
         shell: pwsh
         env:
-          WINDOWS_POLICY_UPDATE_PRIVATE_KEY: ${{ secrets[steps.release.outputs.is_tag == 'false' && 'WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY' || env.LAZYMIND_WINDOWS_V3_BUILD == 'true' && 'WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY' || 'WINDOWS_POLICY_UPDATE_PRIVATE_KEY'] }}
-          WINDOWS_POLICY_UPDATE_KEY_ID: ${{ vars[steps.release.outputs.is_tag == 'false' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_POLICY_KEY_ID' || env.LAZYMIND_WINDOWS_V3_BUILD == 'true' && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' || 'LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID'] }}
+          WINDOWS_POLICY_UPDATE_PRIVATE_KEY: ${{ secrets[steps.release.outputs.is_tag == 'false' && env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && 'WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY' || steps.release.outputs.is_tag == 'false' && 'WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY' || env.LAZYMIND_WINDOWS_V3_BUILD == 'true' && 'WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY' || 'WINDOWS_POLICY_UPDATE_PRIVATE_KEY'] }}
+          WINDOWS_POLICY_UPDATE_KEY_ID: ${{ vars[steps.release.outputs.is_tag == 'false' && env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' || steps.release.outputs.is_tag == 'false' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_POLICY_KEY_ID' || env.LAZYMIND_WINDOWS_V3_BUILD == 'true' && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' || 'LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID'] }}
           APP_ROOT: ${{ steps.windows_policy_stage.outputs.app_root }}
         run: |
           if (-not $env:WINDOWS_POLICY_UPDATE_PRIVATE_KEY) { throw 'Windows policy signing key is unavailable' }
@@ -584,7 +593,7 @@ jobs:
 
   build-windows-v3-installer:
     name: Build signed Windows v3 installer
-    if: github.repository == 'sunjh2222/LazyMind' && github.event_name == 'workflow_dispatch' && inputs.version != '' && !inputs.publish_run_id && !inputs.publish_from_version && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON
+    if: github.repository == 'sunjh2222/LazyMind' && github.event_name == 'workflow_dispatch' && inputs.version != '' && !inputs.publish_run_id && !inputs.publish_from_version && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && !vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON
     runs-on: windows-2025
     timeout-minutes: 120
     environment: desktop_updates_test
@@ -613,9 +622,40 @@ jobs:
       update_track: branch
       source_version: ${{ inputs.publish_from_version }}
 
+    secrets:
+      MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
+
+  identify-windows-run:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_run_id && !inputs.version && !inputs.git_ref
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    outputs:
+      kind: ${{ steps.identify.outputs.kind }}
+    steps:
+      - name: Identify the successful installer in the requested run
+        id: identify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_RUN: ${{ inputs.publish_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "${TARGET_RUN}" =~ ^[1-9][0-9]{0,19}$ ]]
+          api="repos/${GITHUB_REPOSITORY}/actions/runs/${TARGET_RUN}"
+          gh api "${api}" | jq -e --arg repo "${GITHUB_REPOSITORY}" '.event == "workflow_dispatch" and .conclusion == "success" and
+            .head_repository.full_name == $repo and (.path | split("@")[0]) == ".github/workflows/windows-installer.yml"' >/dev/null
+          kind="$(gh api --paginate "${api}/jobs?per_page=100" | jq -ers '
+            [.[].jobs[] | select(.conclusion == "success") | .name] as $jobs |
+            [$jobs[] | select(. == "Build Windows x64 installer" or . == "Build signed Windows v3 installer")] |
+            if length != 1 then error("Expected one tested Windows installer build")
+            elif .[0] == "Build Windows x64 installer" then "ordinary" else "v3" end')"
+          echo "kind=${kind}" >> "${GITHUB_OUTPUT}"
+
   publish-windows-run:
+    needs: identify-windows-run
     name: Publish a previously tested branch installer
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.publish_run_id && !inputs.version && !inputs.git_ref && vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false'
+    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && inputs.publish_run_id && !inputs.version && !inputs.git_ref && needs['identify-windows-run'].outputs.kind == 'ordinary' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false'
     permissions:
       actions: read
       contents: read
@@ -627,9 +667,13 @@ jobs:
       target_build_run_id: ${{ inputs.publish_run_id }}
       source_version: ${{ inputs.publish_from_version }}
 
+    secrets:
+      MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
+
   publish-windows-v3:
+    needs: identify-windows-run
     name: Publish a verified Windows v3 build
-    if: github.repository == 'sunjh2222/LazyMind' && github.ref == 'refs/heads/feat-v05-1019' && github.event_name == 'workflow_dispatch' && inputs.publish_run_id && !inputs.version && !inputs.git_ref && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON
+    if: github.repository == 'sunjh2222/LazyMind' && github.ref == 'refs/heads/feat-v05-1019' && github.event_name == 'workflow_dispatch' && inputs.publish_run_id && !inputs.version && !inputs.git_ref && needs['identify-windows-run'].outputs.kind == 'v3'
     permissions:
       actions: read
       contents: read
@@ -699,7 +743,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.git_ref || github.ref }}
+          ref: ${{ env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && github.sha || inputs.git_ref || github.ref }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
@@ -708,11 +752,11 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Publish Windows RAG and tag catalog to MS or HF
         env:
-          UPLOAD_TOKEN: ${{ secrets[matrix.host == 'ms' && 'MODELSCOPE_API_TOKEN' || 'HF_TOKEN'] }}
+          UPLOAD_TOKEN: ${{ matrix.host == 'ms' && (secrets.MODELSCOPE_API_TOKEN || secrets.MODELSCOPE_UPDATE_TOKEN) || matrix.host == 'hf' && secrets.HF_TOKEN || '' }}
           MIRROR_HOST: ${{ matrix.host }}
           HF_REPO: ${{ vars.LAZYMIND_HF_COMPONENT_REPO || 'LazyAGI/LazyMind' }}
           HF_HUB_DISABLE_XET: "1"
-          REQUIRE_COMPONENTS: ${{ needs.build-windows-installer.outputs.update_enabled == 'true' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' }}
+          REQUIRE_COMPONENTS: ${{ needs.build-windows-installer.outputs.update_enabled == 'true' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' && (vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON != '' || !vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON) }}
           IS_RELEASE: ${{ needs.build-windows-installer.outputs.is_release }}
         run: |
           set -euo pipefail
@@ -759,7 +803,7 @@ jobs:
       - name: Checkout smoke test scripts
         uses: actions/checkout@v6
         with:
-          ref: ${{ env.LAZYMIND_WINDOWS_V3_BUILD == 'true' && github.sha || inputs.git_ref || github.ref }}
+          ref: ${{ (env.LAZYMIND_WINDOWS_V3_BUILD == 'true' || env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true') && github.sha || inputs.git_ref || github.ref }}
           fetch-depth: 1
           persist-credentials: false
 

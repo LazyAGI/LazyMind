@@ -43,7 +43,7 @@ for (const platform of platforms) {
 }
 function context(platform, event, result = "success") {
   const tag = event === "push";
-  return { inputs: { platform, enable_updates: true, enable_unsigned_update_test: false, unsigned_update_test: false, use_current_run: true,
+  return { steps: { existing_branch: { outputs: {} } }, inputs: { platform, enable_updates: true, enable_unsigned_update_test: false, unsigned_update_test: false, use_current_run: true,
       publish_run_id: "", publish_from_version: "", windows_v3_run_id: "", windows_v3_from_version: "" },
     github: { event_name: event, ref: tag ? "refs/tags/v1.2.0" : "refs/heads/test",
       ref_name: tag ? "v1.2.0" : "test", ref_type: tag ? "tag" : "branch", ref_protected: tag, run_id: "81" },
@@ -493,6 +493,7 @@ for (const platform of platforms) {
     const step = installer.jobs[`publish-${platform}-rag`].steps.find(s => s.run?.includes("publish-python-components.py"));
     const ctx = completedInstaller(platform, "branch", "feat-a");
     ctx.matrix = { host: "ms" };
+    ctx.vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON = JSON.stringify({ mode: "windows-policy" });
     ctx.needs[`build-${platform}-installer`].outputs.update_enabled = "true";
     for (const [flag, expected] of [["false", 0], ["true", 1]]) {
       ctx.vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED = flag;
@@ -504,3 +505,71 @@ for (const platform of platforms) {
     }
   });
 }
+
+test("legacy branch environment uses the existing signer, dataset and caller token without new variables", t => {
+  const spec = workflow("desktop-update-publish");
+  const updateRepo = "fixture/updates";
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lm-existing-branch-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const platform of platforms) {
+    const ctx = completedInstaller(platform, "branch", "feat-v05-1019");
+    Object.assign(ctx.github, { repository: "sunjh2222/LazyMind", actor: "sunjh2222", repository_owner: "sunjh2222", triggering_actor: "sunjh2222" });
+    const mac = platform === "macos", name = mac ? "LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON" : "LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON";
+    const keyId = mac ? "existing-mac" : "existing-win";
+    const seed = { mode: mac ? "unsigned-test" : "official", trustDomain: "prior", audience: mac ? "test" : "official",
+      channel: mac ? "personal-test" : "canary", signingIdentity: mac ? "adhoc" : "Windows QA", updaterProtocol: 2,
+      policyURL: `https://modelscope.cn/datasets/${updateRepo}/resolve/master/updates/${mac ? "unsigned-test" : "windows-test"}/existing/policy.json`,
+      allowedOrigins: ["https://modelscope.cn"], publicKeys: { [keyId]: Buffer.alloc(32, 1).toString("base64") } };
+    ctx.vars = { [name]: JSON.stringify(seed), LAZYMIND_UPDATE_MODELSCOPE_REPO: updateRepo,
+      [mac ? "LAZYMIND_UPDATE_POLICY_KEY_ID" : "LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID"]: keyId };
+    ctx.secrets = { MODELSCOPE_API_TOKEN: "caller-token-fixture" };
+    const installer = workflow(platform + "-installer");
+    const caller = installer.jobs[mac ? "publish_macos_update" : "publish-windows-branch"];
+    assert.equal(value(caller.secrets.MODELSCOPE_UPDATE_TOKEN, ctx), "caller-token-fixture");
+    ctx.inputs = calledInputs(spec, caller, ctx);
+    assert.equal(value(spec.jobs.publish.environment, ctx), "desktop_updates_test");
+    const step = spec.jobs.publish.steps.find(s => s.id === "existing_branch");
+    assert.equal(enabled(step, ctx), true);
+    const env = { PATH: process.env.PATH, GITHUB_OUTPUT: path.join(dir, platform) };
+    for (const [k, setting] of Object.entries(step.env)) env[k] = String(value(setting, ctx));
+    const run = spawnSync("bash", ["-euc", step.run], { cwd: root, env, encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    const published = JSON.parse(fs.readFileSync(env.GITHUB_OUTPUT, "utf8").trim().slice("config=".length));
+    assert.equal(published.policyURL, new URL("in-place/branch/policy.json", seed.policyURL).href);
+    assert.deepEqual(published.publicKeys, seed.publicKeys);
+    if (!mac) {
+      const other = { ...ctx, github: { ...ctx.github, ref: "refs/heads/other" } };
+      assert.notEqual(value(spec.jobs.publish.environment, other), "desktop_updates_test");
+      assert.equal(value(step.env.AUTHORIZED, other), false);
+    }
+    ctx.inputs.update_track = "tag";
+    assert.equal(enabled(step, ctx), false);
+  }
+});
+
+test("historical Windows recovery selects the actual build, independently of today's templates", t => {
+  const w = workflow("windows-installer");
+  const step = w.jobs["identify-windows-run"].steps[0];
+  const ctx = completedInstaller("windows", "branch", "feat-v05-1019");
+  Object.assign(ctx.github, { repository: "sunjh2222/LazyMind" });
+  Object.assign(ctx.inputs, { publish_run_id: "42", git_ref: "", version: "" });
+  Object.assign(ctx.vars, { LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON: "configured", LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON: "configured" });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lm-recover-kind-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const normal = "Build Windows x64 installer", old = "Build signed Windows v3 installer";
+  for (const [names, kind] of [[[normal], "ordinary"], [[old], "v3"], [[old, normal], ""], [["unrelated"], ""]]) {
+    const file = path.join(dir, "output");
+    fs.writeFileSync(file, "");
+    const fixture = 'gh() { if [[ "$2" == --paginate ]]; then echo "$JOBS"; else echo "$RUN"; fi; }\n';
+    const repo = ctx.github.repository;
+    const run = spawnSync("bash", ["-euc", fixture + step.run], { encoding: "utf8", env: { PATH: process.env.PATH,
+      GITHUB_OUTPUT: file, TARGET_RUN: "42", GITHUB_REPOSITORY: repo, RUN: JSON.stringify({ event: "workflow_dispatch",
+        conclusion: "success", head_repository: { full_name: repo }, path: ".github/workflows/windows-installer.yml" }),
+      JOBS: JSON.stringify({ jobs: names.map(name => ({ name, conclusion: "success" })) }) } });
+    assert.equal(run.status === 0, Boolean(kind), run.stderr);
+    assert.equal(fs.readFileSync(file, "utf8").trim(), kind ? "kind=" + kind : "");
+    ctx.needs["identify-windows-run"] = { outputs: { kind } };
+    assert.equal(enabled(w.jobs["publish-windows-run"], ctx), kind === "ordinary");
+    assert.equal(enabled(w.jobs["publish-windows-v3"], ctx), kind === "v3");
+  }
+});

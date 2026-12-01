@@ -105,3 +105,27 @@ test("both installer tracks select distinct public update histories", () => {
   const alias = JSON.stringify({ trustDomain: "branch", policyURL: "https://updates.invalid/tag/another.json" });
   assert.throws(() => selectInstallerUpdateConfig("false", config("tag"), alias), /directories/);
 });
+
+test("existing installer templates resolve shared branches without new settings", () => {
+  const repo = "fixture/updates", base = `https://modelscope.cn/datasets/${repo}/resolve/master/updates/`;
+  const shared = { publicKeys: { existing: Buffer.alloc(32, 4).toString("base64") }, updaterProtocol: 2,
+    allowedOrigins: ["https://modelscope.cn"], releaseId: "stale-build", version: "0.0.1" };
+  const fixtures = [
+    ["macos", { ...shared, mode: "unsigned-test", audience: "test", channel: "personal-test", signingIdentity: "adhoc",
+      trustDomain: "old-mac", policyURL: base + "unsigned-test/demo/policy.json" }, "unsigned-test"],
+    ["windows", { ...shared, mode: "official", audience: "official", channel: "canary", signingIdentity: "Windows QA",
+      trustDomain: "old-win", policyURL: base + "windows-test/demo/policy.json" }, "windows-policy"],
+  ];
+  for (const [platform, seed, mode] of fixtures) {
+    const args = [JSON.stringify(seed), platform, repo];
+    const config = selectInstallerUpdateConfig("false", "", "", ...args);
+    assert.equal(config.mode, mode);
+    assert.equal(config.policyURL, new URL("in-place/branch/policy.json", seed.policyURL).href);
+    assert.notEqual(config.trustDomain, seed.trustDomain);
+    assert.deepEqual(config.publicKeys, shared.publicKeys);
+    assert.equal(config.releaseId, undefined);
+    assert.equal(config.version, undefined);
+    assert.throws(() => selectInstallerUpdateConfig("true", "", "", ...args), /Missing/);
+    assert.throws(() => selectInstallerUpdateConfig("false", "", "", JSON.stringify(seed), platform, "other/repo"), /template/);
+  }
+});
