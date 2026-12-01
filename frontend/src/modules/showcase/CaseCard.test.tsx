@@ -275,7 +275,7 @@ describe("CaseCard", () => {
 
     expect(screen.getByRole("link", { name: /打开论文集/ })).toHaveAttribute(
       "href",
-      "/lib/knowledge/list?scene=academic_papers&showcase_entry=chat",
+      "/lib/knowledge/list?scene=academic_papers",
     );
     expect(screen.getByRole("link", { name: /开始讲解/ })).toHaveAttribute(
       "href",
