@@ -5091,6 +5091,7 @@ const zhCN = {
       versionList: "版本列表",
       versionSourceLabel: "{{version}} · {{source}}",
       contentLoadFailed: "内容加载失败",
+      documentLoadFailed: "正文加载失败",
     },
     writer: {
       downloadMarkdown: "下载 Markdown",

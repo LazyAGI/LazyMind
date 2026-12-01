@@ -5146,6 +5146,7 @@ const enUS = {
       versionList: "Version list",
       versionSourceLabel: "{{version}} · {{source}}",
       contentLoadFailed: "Failed to load content",
+      documentLoadFailed: "Failed to load the document content",
     },
     writer: {
       downloadMarkdown: "Download Markdown",

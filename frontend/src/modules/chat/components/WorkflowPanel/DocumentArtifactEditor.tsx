@@ -113,6 +113,8 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
     && ['write_document_document', 'revise_document_document', 'redrawn_manuscript_document'].includes(slot.slot_id);
   const [version, setVersion] = useState(initial.revision);
   const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [hasImages, setHasImages] = useState(false);
   useEffect(() => { setHasImages(documentImages(value).length > 0); }, [value]);
   const [providers, setProviders] = useState<DocumentProvider[]>([]);
@@ -216,6 +218,7 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
   useEffect(() => {
     const signature = JSON.stringify([slot.artifact_id, slot.revision, slot.draft_version]);
     const clock = slot.selection_version;
+    setLoadFailed(false);
     if ((clock ?? 0) < selectionVersion.current) return;
     if (seen.current === signature) {
       selectionVersion.current = clock ?? selectionVersion.current;
@@ -234,6 +237,7 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
       const previous = external.current;
       if ((clock ?? 0) < selectionVersion.current || (clock === undefined && next.revision < previous.revision)) return;
       if (next.id === previous.id && (next.draft ?? 0) < (previous.draft ?? 0)) return;
+      if (typeof content !== 'string' && !isWriterDocument(content)) throw new Error('Invalid document content');
       selectionVersion.current = clock ?? selectionVersion.current;
       seen.current = signature;
       external.current = next;
@@ -243,9 +247,9 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
         && typeof content !== typeof draftContent.current) return;
       setValue(content); setVersion(next.revision); setLoaded(true);
     }
-    void load().catch(() => { if (!canceled) setError(String(i18n.t('chat.writerIR.saveFailed'))); });
+    void load().catch(() => { if (!canceled) setLoadFailed(true); });
     return () => { canceled = true; };
-  }, [slot.artifact_id, slot.revision, slot.draft_version, slot.selection_version, sourceUrl, descriptor.representation]);
+  }, [slot.artifact_id, slot.revision, slot.draft_version, slot.selection_version, sourceUrl, descriptor.representation, loadAttempt]);
 
   useEffect(() => {
     if (!descriptor.capabilities.includes('publish_document') || !writable) return;
@@ -483,7 +487,13 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
     });
   }, [active, writable, descriptor.capabilities, registerFooterAction, editingKey, loaded, providers, publicationBlocked, publicationChoices, error, publicationStatus, publicationUrl, slot.provider, slot.write_back_ready, slot.write_back_state, availability.states, currentSignature, slotSignature, hasLocalChanges]);
 
-  if (!loaded) return <div role='status'>{error || '…'}</div>;
+  const loadNotice = loadFailed && <div className='workflow-document-notice' role='alert'>
+    <span className='workflow-document-notice__message'>{i18n.t('chat.slots.documentLoadFailed')}</span>
+    <button type='button' className='workflow-document-notice__action' onClick={() => setLoadAttempt(attempt => attempt + 1)}>
+      <ReloadOutlined aria-hidden='true' />{i18n.t('common.retry')}
+    </button>
+  </div>;
+  if (!loaded) return loadNotice || <div role='status'>{i18n.t('common.loading')}</div>;
   const versionHistory = VersionHistory && sessionId ? <VersionHistory sessionId={sessionId} slotId={slot.slot_id}
     listIndex={slot.list_index ?? -1} revisionCount={revisionCount ?? version} currentRevision={version}
     currentVersionNumber={slot.version_number} currentValue={value} currentChangeSource={slot.change_source}
@@ -518,8 +528,9 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
         onRewritePreviewApplied={() => setPreview(null)} onRewritePreviewRejected={() => setPreview(null)} onSave={async (_source, revised, revision, mode, numbering) => {
           const saved = await save(revised, Number(revision ?? latest.current.revision), mode, numbering);
           return { document: saved.value as WriterDocument, sourceRevision: saved.revision, draftVersion: saved.draft };
-        }} /> : <div role='alert'>{String(i18n.t('chat.writerIR.saveFailed'))}</div>}
+        }} /> : <div role='alert'>{i18n.t('chat.slots.documentLoadFailed')}</div>}
     </div>
+    {loadNotice}
     {previewImage?.key === editingKey && <Image.PreviewGroup items={[previewImage.src]}
       preview={{
         visible: true,
