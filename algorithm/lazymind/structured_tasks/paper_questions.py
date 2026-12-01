@@ -55,4 +55,5 @@ if the type is unknown. Never answer the questions. Return JSON:
 {{"paper_type":"...", "questions":[{{"title":"...", "description":"...", "question":"...",
 "dimension":"specific reading goal", "angle":"process or findings", "basis":"short exact quotation from a passage"}}]}}.
 Use angle to identify the nearest fallback goal: process includes design, organization and argument;
-findings includes results, evidence for conclusions, applicability and open questions. Copy basis in its original language."""
+findings includes results, evidence for conclusions, applicability and open questions.
+Copy basis in its original language."""
