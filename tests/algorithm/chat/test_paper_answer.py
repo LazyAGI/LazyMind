@@ -196,3 +196,20 @@ def test_completed_response_with_unstreamed_final_sentence_preserves_only_missin
     text = ''.join(frame.get('text') or '' for frame in frames)
     assert text.startswith('Latency fell. The benchmark used one GPU.\n\nRelated passage')
     assert text.count('The benchmark used one GPU.') == text.count('Latency fell. ') == 1
+
+
+@pytest.mark.parametrize('streamed', [True, False])
+def test_quote_from_another_shown_page_links_to_its_actual_page(streamed):
+    from lazymind.chat.service.paper_answer import Passage
+    from lazymind.chat.service.paper_citations import PaperAnswerTranslator
+
+    translator = PaperAnswerTranslator(query='why?')
+    translator.passages.extend([Passage('Baseline latency was five seconds.', 3),
+                               Passage('The measured latency was four seconds.', 8)])
+    answer = 'The authors report “four seconds” [p. 3](#paper-page-3).'
+    frames = []
+    if streamed:
+        for char in answer:
+            frames.extend(translator.feed({'tag': 'text', 'delta': char}))
+    frames.extend(translator.finish(answer))
+    assert ''.join(frame.get('text') or '' for frame in frames) == answer.replace('3', '8')

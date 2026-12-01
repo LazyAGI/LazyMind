@@ -11,6 +11,9 @@ _PARTIAL = re.compile(r'\[[^\[\]\n]{0,300}(?:\](?:\([^()\n]{0,2500})?)?$')
 _QUOTED = re.compile(r'“([^”]{2,200})”|"([^"]{2,200})"|「([^」]{2,200})」')
 
 
+_BEFORE_LINK = re.compile(r'(?:' + _QUOTED.pattern + r')[ \t]*$')
+
+
 class PaperAnswerTranslator(AgentEventFrameTranslator):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -29,11 +32,25 @@ class PaperAnswerTranslator(AgentEventFrameTranslator):
             del self._answer[size:]
         super()._restore_model_output()
 
-    def _checked(self, text):
+    def _checked(self, text, prior_chunks=()):
         def replace(match):
-            for passage in self.passages:
+            candidates = self.passages
+            # On a stream the quote may already be visible while the link is
+            # still buffered. Inspect only the nearby text for this citation.
+            prefix = text[max(0, match.start() - 240):match.start()]
+            for chunk in reversed(prior_chunks):
+                if len(prefix) >= 240:
+                    break
+                prefix = chunk[-(240 - len(prefix)):] + prefix
+            quoted = _BEFORE_LINK.search(prefix)
+            if quoted:
+                words = next(filter(None, quoted.groups()))
+                candidates = [p for p in candidates if words in p.text]
+            for passage in candidates:
                 if passage.link.endswith('(' + match[2] + ')'):
                     return passage.link
+            if quoted and len({p.link for p in candidates}) == 1:
+                return candidates[0].link
             # Preserve a descriptive link label. An invented page number carries no evidence.
             return '' if re.fullmatch(r'(?:p(?:age)?\.?\s*\d+|第?\s*\d+\s*页|原文)', match[1], re.I) else match[1]
         return _LINK.sub(replace, text)
@@ -43,8 +60,9 @@ class PaperAnswerTranslator(AgentEventFrameTranslator):
             text = self._tail + delta
             partial = _PARTIAL.search(text)
             self._tail = partial[0] if partial else ''
-            frame['text'] = self._checked(text[:partial.start()] if partial else text)
-            self._answer.append(frame['text'])
+            frame['text'] = self._checked(text[:partial.start()] if partial else text, self._answer)
+            if frame['text']:
+                self._answer.append(frame['text'])
         return frame
 
     def feed(self, event):
