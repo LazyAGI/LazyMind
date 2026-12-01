@@ -36,6 +36,12 @@ export function decodePersistedLibrary(value: unknown): PersistedPaperLibrary {
     const data = value as { data: PaperLibraryData; can_write: boolean; paper_count: number; pdf_attachment_count: number; active: boolean };
     return { data: checkData(data.data), canWrite: data.can_write, paperCount: data.paper_count, pdfAttachmentCount: data.pdf_attachment_count, active: data.active };
 }
+export async function readSavedPaperLibrary(dataset: string, signal?: AbortSignal): Promise<PersistedPaperLibrary> {
+    const { data } = await axiosInstance.get(`${core}/library`, {
+        params: { target_dataset_id: dataset, include_processing: false }, signal, timeout: 30000, silentError: true,
+    } as never);
+    return decodePersistedLibrary(data);
+}
 export async function loadPersistedPaperLibrary(dataset: string): Promise<PersistedPaperLibrary> {
     const { data } = await axiosInstance.get(`${core}/library`, { params: { target_dataset_id: dataset }, timeout: 30000, silentError: true } as never);
     const current = decodePersistedLibrary(data);

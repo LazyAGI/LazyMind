@@ -1,11 +1,12 @@
 import { v4 as uuid } from 'uuid';
+import { isAxiosError } from 'axios';
 import { computeFileSha256 } from '../utils/fileHash';
 import { getImportErrorMessage } from '../utils/importError';
 import type { PaperUploadContext } from '../api/academicReferences';
-import { assignFolders, duplicateOf, parseBibTeX, parseCSV, parseRIS, type PaperLibraryData, type PaperRecord } from './model';
+import { duplicateOf, parseBibTeX, parseCSV, parseRIS, type PaperLibraryData, type PaperRecord } from './model';
 import { pdfIdentityMatch, pdfTargetCandidates, type PdfPaper } from './pdfAssociation';
 import { paperFromPdf } from './pdfMeta';
-import { confirmLibraryPdf, importLibraryPapers, previewLibraryPapers } from './store';
+import { confirmLibraryPdf, previewLibraryPapers } from './store';
 
 export interface FileSelection { file?: File; path: string; error?: string }
 export type FileRow = FileSelection & {
@@ -21,7 +22,8 @@ export type FileRow = FileSelection & {
     confirmed?: boolean;
     selectedNew?: boolean;
     documentId?: string;
-    state: 'pending' | 'ready' | 'failed' | 'skipped' | 'success';
+    confirmationStarted?: boolean;
+    state: 'pending' | 'ready' | 'failed' | 'needs_review' | 'skipped' | 'success';
     reason?: string;
 };
 
@@ -31,22 +33,22 @@ export async function readDroppedFiles(transfer: DataTransfer): Promise<FileSele
     if (!items.length) return files.map(file => ({ file, path: file.name }));
     const read = async (entry: FileSystemEntry): Promise<FileSelection[]> => {
         const path = entry.fullPath.replace(/^\//, '');
+        const result: FileSelection[] = [];
         try {
             if (entry.isFile) {
                 const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
                 return [{ file, path }];
             }
             const reader = (entry as FileSystemDirectoryEntry).createReader();
-            const result: FileSelection[] = [];
             while (true) {
                 const children = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
                 if (!children.length) break;
                 for (const child of children) result.push(...await read(child));
             }
-            return result;
         } catch (error) {
-            return [{ path, error: getImportErrorMessage(error, '文件或文件夹无法读取') }];
+            result.push({ path, error: getImportErrorMessage(error, '文件或文件夹无法读取') });
         }
+        return result;
     };
     // Capture every entry before the drop event's protected data store closes.
     const entries = items.map(item => ({ entry: item.webkitGetAsEntry?.(), file: item.getAsFile() }));
@@ -104,14 +106,16 @@ export async function recognizeFile(selection: FileSelection, datasetId: string,
     });
 }
 
-export async function saveFileRow(row: FileRow, datasetId: string, data: PaperLibraryData, folderId: string | null,
+export class PdfRevisionConflict extends Error {
+    constructor() {
+        super('论文或附件已更新。请关闭此窗口，在右上角「通知」中展开这份 PDF 的导入记录，点击「继续关联」重新核对。已上传的文件会保留。');
+    }
+}
+
+export async function savePdfRow(row: FileRow, datasetId: string, data: PaperLibraryData,
     upload: ((file: File, context: PaperUploadContext) => Promise<string | void>) | undefined,
     onUploaded: (documentId: string) => void, isCurrentScope: () => boolean) {
     if (!row.paper || (!row.file && !row.documentId)) throw new Error('请先识别文件');
-    if (row.format) {
-        const placed = assignFolders(data, [row.paper], [row.folderName || null], folderId);
-        return importLibraryPapers(datasetId, placed.papers, placed.folders.filter(f => !data.folders.some(saved => saved.id === f.id)), row.key, row.format, row.file?.name);
-    }
     if (!row.pdf) throw new Error('PDF 文件不可用');
     // After upload, replay the original confirmation. A lost success response can
     // leave the cached revision behind while the server already holds the receipt.
@@ -133,7 +137,12 @@ export async function saveFileRow(row: FileRow, datasetId: string, data: PaperLi
         onUploaded(documentId);
     }
     if (!isCurrentScope()) throw new Error('文献库已切换，请重新打开后重试');
-    return row.decision === 'replace' && row.attachmentId
+    const confirmation = row.decision === 'replace' && row.attachmentId
         ? confirmLibraryPdf(datasetId, target, documentId, row.key, row.pdf.arxivVersion, row.attachmentId)
         : confirmLibraryPdf(datasetId, target, documentId, row.key, row.pdf.arxivVersion);
+    return confirmation.catch(error => {
+        if (isAxiosError(error) && error.response?.status === 409 && error.response.data?.code === 'PAPER_LIBRARY_CONFLICT')
+            throw new PdfRevisionConflict();
+        throw error;
+    });
 }

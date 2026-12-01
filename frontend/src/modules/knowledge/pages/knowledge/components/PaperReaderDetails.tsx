@@ -1,8 +1,8 @@
+import {copySavedCitation} from '@/modules/knowledge/paper/copyCitation';
 import ExternalLink from '@/components/ExternalLink';
 import {useEffect,useId,useRef,useState,type ReactNode} from 'react';
 import {useTranslation} from 'react-i18next';
-import {axiosInstance,BASE_URL} from '@/components/request';
-import {addLibraryNote,updateLibraryNote,decodePersistedLibrary,deleteLibraryNote,mergeLibraryChanges,type PersistedPaperLibrary} from '@/modules/knowledge/paper/store';
+import {addLibraryNote,updateLibraryNote,readSavedPaperLibrary,deleteLibraryNote,mergeLibraryChanges,type PersistedPaperLibrary} from '@/modules/knowledge/paper/store';
 import type {NoteColor,PdfNoteSource} from '@/modules/knowledge/paper/libraryModel';
 import {requireCitationFields,safePaperUrl,type PaperMetadata} from '@/modules/knowledge/paper/model';
 import {PDF_NOTE_COLORS} from '@/components/ui/pdfNoteHighlights';
@@ -26,12 +26,6 @@ function bibliography(metadata:PaperMetadata){
  if(metadata.identifiers.arxiv)fields.eprint=metadata.identifiers.arxiv;
  return `@article{paper,\n${Object.entries(fields).map(([key,value])=>`  ${key} = {${bibEscape(value)}}`).join(',\n')}\n}`;
 }
-async function readLibrary(datasetId: string, signal?: AbortSignal) {
- const response = await axiosInstance.get(`${BASE_URL}/api/core/academic/library`, {
-  params: {target_dataset_id: datasetId, include_processing: false}, signal, timeout: 30000, silentError: true,
- } as never);
- return decodePersistedLibrary(response.data);
-}
 export default function PaperReaderDetails({datasetId,documentId,fileName,canWrite,draftRequest,initialTab='info',refreshToken,selectedNoteId,onNavigatePage,onNavigateNote,onNoteDeleted,documentVocabulary,onTabChange}:PaperReaderDetailsProps){
  const {i18n}=useTranslation();const zh=i18n.language.startsWith('zh');const label=(en:string,cn:string)=>zh?cn:en;
  const [notesTab,setNotesTab]=useState<'notes'|'vocabulary'>(initialTab==='vocabulary'?'vocabulary':'notes');
@@ -50,7 +44,7 @@ export default function PaperReaderDetails({datasetId,documentId,fileName,canWri
   const controller=new AbortController();generation.current+=1;
   if(draftDocument.current!==key){draftDocument.current=key;setDraft('');setEditing(undefined);setEditError('');setEditSaving(false);noteId.current='';noteSources.current=[];if(editorRef.current)editorRef.current.open=false;}
   setSaveError('');setSaving(false);setEditSaving(false);setCopyStatus('');
-   readLibrary(datasetId,controller.signal)
+   readSavedPaperLibrary(datasetId,controller.signal)
    .then(library=>{if(!controller.signal.aborted&&currentKey.current===key)setResult({key,library});})
    .catch(error=>{if(!controller.signal.aborted&&currentKey.current===key)setResult({key,error:error instanceof Error?error.message:label('Could not load paper details.','无法加载论文资料。')});});
   return()=>controller.abort();
@@ -89,20 +83,23 @@ export default function PaperReaderDetails({datasetId,documentId,fileName,canWri
  useEffect(()=>{if(tab!=='notes'||!selectedNoteId||!selectedNoteRef.current)return;selectedNoteRef.current.focus({preventScroll:true});selectedNoteRef.current.scrollIntoView?.({block:'nearest'});},[selectedNoteId,notes.length,tab]);
  const copy = async (format: 'text' | 'bib') => {
   const atGeneration = generation.current;
-  try {
-   const latest = await readLibrary(datasetId);
-   if (!mounted.current || currentKey.current !== key || generation.current !== atGeneration) return;
+  const isCurrent = () => mounted.current && currentKey.current === key && generation.current === atGeneration;
+  const failure = label('Could not copy. Please try again.', '复制失败，请重试。');
+  const text = readSavedPaperLibrary(datasetId).then(latest => {
+   if (!isCurrent()) throw new Error(failure);
    setResult({ key, library: latest });
    const owners = new Set(latest.data.attachments.filter(a => a.contentRef === documentId).map(a => a.paperId));
    const saved = latest.data.papers.find(item => item.id === paper?.id && owners.has(item.id));
    if (owners.size !== 1 || !saved) throw new Error(label('Paper association changed. Reopen this document.', '论文关联已变化，请重新打开文档。'));
    requireCitationFields([saved], zh ? 'zh' : 'en');
    const m = saved.metadata;
-   const text = format === 'bib' ? bibliography(m) : [m.authors.join(', '), `(${m.year})`, m.title, m.venue, m.identifiers.doi].filter(Boolean).join('. ');
-   await navigator.clipboard.writeText(text);
-   if (mounted.current && currentKey.current === key) setCopyStatus(label('Copied','已复制'));
+   return format === 'bib' ? bibliography(m) : [m.authors.join(', '), `(${m.year})`, m.title, m.venue, m.identifiers.doi].filter(Boolean).join('. ');
+  });
+  try {
+   await copySavedCitation(text, failure);
+   if (isCurrent()) setCopyStatus(label('Copied','已复制'));
   } catch (error) {
-   if (mounted.current && currentKey.current === key) setCopyStatus(error instanceof Error ? error.message : label('Could not copy. Please try again.', '复制失败，请重试。'));
+   if (isCurrent()) setCopyStatus(error instanceof Error ? error.message : failure);
   }
  };
  const pending = label('To be completed', '待补全');

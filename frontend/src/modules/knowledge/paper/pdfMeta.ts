@@ -2,7 +2,7 @@ import { pdfDocumentOptions } from '@/components/ui/pdfDocumentOptions';
 import { pdfjs } from 'react-pdf';
 import { createPaperRecord, identifiersInText } from './model';
 import { unresolvedPageImages } from './pdfPageImages';
-import { readPrintedFields } from './pdfFrontMatter';
+import { beforeReferences, readPrintedFields } from './pdfFrontMatter';
 import { extractPdfTitle, pdfTitlesMatch, textLines } from './pdfTitle';
 import { previewPaperLink, recognizePdfMetadata, type RecognizedPdfMetadata } from '../api/academicReferences';
 import type { PdfPaper } from './pdfAssociation';
@@ -44,7 +44,12 @@ export async function paperFromPdf(file: File, datasetId?: string): Promise<PdfP
                 ]);
                 // Identity stamps may be rotated and therefore absent from the horizontal text lines.
                 const raw = content.items.map(item => 'str' in item ? item.str : '').join('\n');
-                found = identifiersInText(raw.split(/^\s*(?:References|Bibliography|参考文献)\s*$/im)[0]);
+                found = identifiersInText(beforeReferences(raw));
+            }
+            const front = beforeReferences(text);
+            if (front !== text) {
+                if (front.trim()) pages.push(front.slice(0, 7999));
+                break;
             }
             pages.push(text.slice(0, 7999));
         }

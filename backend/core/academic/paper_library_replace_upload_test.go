@@ -1,10 +1,14 @@
 package academic
 
 import (
+	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
+	"lazymind/core/acl"
 	"lazymind/core/common/orm"
 )
 
@@ -29,6 +33,12 @@ func TestConfirmPDFReplacementIsScopedAtomicAndReplayable(t *testing.T) {
 		w := libraryRequest(t, "POST", "/imports", "papers", "owner", createImportRequest{EntryType: "pdf_upload", TargetDatasetID: "papers", IdempotencyKey: "replace", Items: []selectedImportItem{item}})
 		if w.Code != expected {
 			t.Fatalf("wanted %d, got %d: %s", expected, w.Code, w.Body.String())
+		}
+		if expected == http.StatusOK {
+			var receipt struct{ Status string }
+			if err := json.Unmarshal(w.Body.Bytes(), &receipt); err != nil || receipt.Status != "succeeded" {
+				t.Fatalf("confirmation receipt: status=%q err=%v", receipt.Status, err)
+			}
 		}
 	}
 	request("document-original", paper.Revision, false, http.StatusUnprocessableEntity)
@@ -141,5 +151,53 @@ func TestReplacementRetainsSourceBibliographyWithoutFreezingManualOverrides(t *t
 				t.Fatal("replacement metadata leaked into another PDF version", got)
 			}
 		})
+	}
+}
+
+func TestPDFReplacementRequiresEditAccessBeforeReadingReceipt(t *testing.T) {
+	paperLibraryTestDB(t)
+	acl.GetStore().AddACL(acl.ResourceTypeDB, "papers", "user", "contributor", acl.PermissionDatasetUpload, "owner", nil)
+	// The receipt is intentionally absent. Authorization must run before lookup.
+	w := libraryRequest(t, "POST", "/imports", "papers", "contributor", createImportRequest{
+		EntryType: "pdf_upload", TargetDatasetID: "papers", IdempotencyKey: "absent",
+		Items: []selectedImportItem{{ReplaceAttachmentID: "attachment"}},
+	})
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("replacement access: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestPDFReplacementPreservesImplicitPrimaryAfterDetachment(t *testing.T) {
+	db := paperLibraryTestDB(t)
+	paper := importDraft(t, "papers", "metadata", libraryDraft("paper", "Paper", "10.1234/fallback")).Data.Papers[0]
+	for _, id := range []string{"original", "missing", "second", "third"} {
+		uploadReceipt(t, db, "papers", id, "add-"+id, paper.ID, id)
+		paper = confirmUpload(t, paper, id, "add-"+id, true).Data.Papers[0]
+		if id != "missing" {
+			path := filepath.Join(t.TempDir(), id+".pdf")
+			if err := os.WriteFile(path, []byte("PDF"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&orm.Document{}).Where("id=?", id).Update("ext", marshal(map[string]string{"stored_path": path})).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	w := libraryRequest(t, "POST", "/library/papers/paper/attachments/document-original:detach", "papers", "owner", map[string]any{"revision": paper.Revision})
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body)
+	}
+	paper = readLibrary(t, "papers").Data.Papers[0]
+	uploadReceipt(t, db, "papers", "revised", "replace", paper.ID, "new-bytes")
+	w = libraryRequest(t, "POST", "/imports", "papers", "owner", createImportRequest{
+		EntryType: "pdf_upload", TargetDatasetID: "papers", IdempotencyKey: "replace",
+		Items: []selectedImportItem{{DocumentID: "revised", Paper: &paper, Revision: paper.Revision, Confirmed: true, ReplaceAttachmentID: "document-second"}},
+	})
+	if w.Code != http.StatusOK {
+		t.Fatal(w.Code, w.Body)
+	}
+	var primary orm.PaperLibraryAttachment
+	if err := db.Where("dataset_id=? AND paper_id=? AND is_primary AND detached_at IS NULL", "papers", paper.ID).Take(&primary).Error; err != nil || primary.DocumentID != "revised" {
+		t.Fatalf("replacement did not inherit the implicit primary: %s, %v", primary.DocumentID, err)
 	}
 }

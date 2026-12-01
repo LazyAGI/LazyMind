@@ -5,7 +5,7 @@ import { getImportErrorMessage } from '../utils/importError';
 import { pdfIdentityMatch, pdfTargetCandidates } from './pdfAssociation';
 import type { PaperLibraryData, PaperRecord } from './model';
 import { duplicateOf } from './model';
-import { pdfAttachments, readDroppedFiles, selectTarget, type FileRow, type FileSelection } from './batchPaperFiles';
+import { PdfRevisionConflict, pdfAttachments, readDroppedFiles, selectTarget, type FileRow, type FileSelection } from './batchPaperFiles';
 import PdfImportReview from './PdfImportReview';
 import './BatchPaperUpload.scss';
 
@@ -87,20 +87,22 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
     };
     const entries = rows.map((row, index) => {
         const repeated = isBatchRepeat(row, rows.slice(0, index));
+        // After upload, retry the frozen confirmation even if a refresh already shows its result.
+        const replay = !!row.confirmationStarted;
         const attachments = row.pdf ? pdfAttachments(data, row.target) : [];
         const duplicate = !!attachments.length && !repeated && row.state !== 'success' && row.state !== 'skipped';
         const skipped = repeated || row.state === 'skipped' || row.decision === 'skip';
         const conflict = !!row.pdf && !!row.target && pdfIdentityMatch(row.target, row.pdf) === 'conflict';
-        const uncertain = !!row.pdf && !!row.target && pdfIdentityMatch(row.target, row.pdf) === 'uncertain' && !duplicate;
-        const blocked = !skipped && !!row.paper && row.state !== 'success' && (
+        const uncertain = !replay && !!row.pdf && !!row.target && pdfIdentityMatch(row.target, row.pdf) === 'uncertain' && !duplicate;
+        const blocked = !replay && !skipped && !!row.paper && row.state !== 'success' && (
             conflict || (duplicate && (!row.decision || !row.attachmentId)) || (uncertain && !row.confirmed) || !(row.target || row.paper.metadata.title.trim())
         );
-        return { row, repeated, attachments, duplicate, skipped, conflict, uncertain, blocked };
+        return { row, repeated, attachments, duplicate, skipped, conflict, uncertain, blocked, replay };
     });
-    const duplicates = entries.filter(item => item.duplicate && (!item.row.documentId || !!initialRow));
-    const pending = entries.filter(({ row, skipped }) => row.paper && !skipped && row.state !== 'success');
+    const duplicates = entries.filter(item => item.duplicate && !item.replay);
+    const pending = entries.filter(({ row, skipped }) => row.paper && !skipped && row.state !== 'success' && row.state !== 'needs_review');
     const success = rows.filter(row => row.state === 'success').length;
-    const failures = entries.filter(({ row, skipped }) => row.state === 'failed' && !skipped).length;
+    const failures = entries.filter(({ row, skipped }) => (row.state === 'failed' || row.state === 'needs_review') && !skipped).length;
     const skips = entries.filter(item => item.skipped).length;
     const finished = success === rows.length || (submitted && !pending.length);
     const changeAll = (decision: FileRow['decision']) => {
@@ -114,17 +116,20 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
         let imported = success;
         const revisions = new Map<string, { initial: number; updated: PaperRecord }>();
         try {
-            for (const { row, skipped } of entries) {
+            for (const { row, skipped, replay } of entries) {
                 if (!mounted.current) return;
                 if (row.state === 'success' || row.state === 'skipped') continue;
                 if (skipped) { patch(row.key, { state: 'skipped', reason: '已跳过' }); continue; }
-                if (!row.paper) continue;
+                if (!row.paper || row.state === 'needs_review') continue;
                 try {
-                    const prior = row.target && revisions.get(row.target.id);
+                    const prior = !replay && row.target && revisions.get(row.target.id);
                     const current = prior && prior.initial === row.target?.revision ? { ...row, target: prior.updated } : row;
                     if (current.attachmentId && !current.target?.attachmentIds.includes(current.attachmentId))
                         throw new Error('所选附件已发生变化，请重新识别');
-                    const saved = await save(current, documentId => patch(row.key, { documentId, target: current.target }));
+                    const confirmUpload = (documentId: string) =>
+                        patch(row.key, { documentId, target: current.target, confirmationStarted: true });
+                    if (current.documentId && !replay) confirmUpload(current.documentId);
+                    const saved = await save(current, confirmUpload);
                     if (!mounted.current) return;
                     if (saved) {
                         imported++;
@@ -132,7 +137,7 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                     }
                     patch(row.key, { state: saved ? 'success' : 'skipped', reason: saved ? undefined : '库中已有此题录' });
                 } catch (error) {
-                    if (mounted.current) patch(row.key, { state: 'failed', reason: getImportErrorMessage(error) });
+                    if (mounted.current) patch(row.key, { state: error instanceof PdfRevisionConflict ? 'needs_review' : 'failed', reason: getImportErrorMessage(error) });
                 }
             }
             if (!mounted.current) return;
@@ -173,10 +178,10 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                 </div>;
             })}
             <ul className="paper-batch-list">
-            {entries.map(({ row, repeated, duplicate, attachments, conflict, uncertain }) => {
+            {entries.map(({ row, repeated, duplicate, attachments, conflict, uncertain, replay }) => {
                 const title = row.target?.metadata.title || row.paper?.metadata.title || row.path;
                 const inactive = fileDisabled || reading || row.state === 'success' || row.state === 'skipped';
-                const immutable = inactive || (!!row.documentId && row.key !== initialRow?.key);
+                const immutable = inactive || replay;
                 const open = row.key === expanded;
                 return <li key={row.key}>
                     <div className="paper-batch-line"><button type="button" className="paper-batch-title" aria-expanded={open} disabled={!row.paper} onClick={() => setExpanded(open ? undefined : row.key)}>{title}</button>
@@ -191,8 +196,8 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                         <div className="paper-batch-controls">{(['replace', 'skip'] as const).map(decision =>
                             <Button size="small" aria-label={decision === 'replace' ? '替换' : '跳过'} key={decision} disabled={immutable} aria-pressed={row.decision === decision} type={row.decision === decision ? 'primary' : 'default'} onClick={() => patch(row.key, { decision })}>{decision === 'replace' ? '替换' : '跳过'}</Button>)}</div>
                     </div>}
-                    {row.reason && <div role={row.state === 'failed' ? 'alert' : 'status'}>{row.reason}
-                        {row.state === 'failed' && !row.documentId && (!row.paper || row.reason?.includes('重新识别')) && <Button type="link" size="small" disabled={fileDisabled || reading} onClick={() => void append([row], row.key)}>重试识别</Button>}
+                    {row.reason && <div role={row.state === 'failed' || row.state === 'needs_review' ? 'alert' : 'status'}>{row.reason}
+                        {row.state === 'failed' && row.file && !row.documentId && (!row.paper || row.reason?.includes('重新识别')) && <Button type="link" size="small" disabled={fileDisabled || reading} onClick={() => void append([{ file: row.file, path: row.path }], row.key)}>重试识别</Button>}
                     </div>}
                     {repeated && row.state !== 'skipped' && <small>本次列表中已有相同文献，将跳过</small>}
                     {row.state === 'success' && <small>已导入</small>}

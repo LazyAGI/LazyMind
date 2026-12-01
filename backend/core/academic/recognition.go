@@ -8,7 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
-	"sort"
+	"regexp"
 	"strings"
 	"time"
 
@@ -148,27 +148,46 @@ type pdfRecognition struct {
 	WorkInput
 }
 
+var referenceSectionHeading = regexp.MustCompile(`(?im)^[\t\r\p{Zs}]*(?:references|bibliography|参考文献)[\t\r\p{Zs}]*[:：]?[\t\r\p{Zs}]*$`)
+
 func frontMatterSample(text string, blocks []doc.DocumentLayoutBlock) string {
-	pages := map[int][]string{}
+	var pages [4][]string
+	hasPageNumbers := false
 	for _, block := range blocks {
-		if block.Page > 0 && strings.TrimSpace(block.Text) != "" {
-			pages[block.Page] = append(pages[block.Page], block.Text)
+		if block.Page < 1 || strings.TrimSpace(block.Text) == "" {
+			continue
+		}
+		hasPageNumbers = true
+		if block.Page <= len(pages) {
+			pages[block.Page-1] = append(pages[block.Page-1], block.Text)
 		}
 	}
-	keys := make([]int, 0, len(pages))
-	for page := range pages {
-		keys = append(keys, page)
-	}
-	sort.Ints(keys)
-	if len(keys) > 0 {
-		parts := []string{}
-		for _, page := range keys[:min(4, len(keys))] {
-			runes := []rune(strings.Join(pages[page], "\n"))
-			parts = append(parts, string(runes[:min(7999, len(runes))]))
+	var sourcePages []string
+	limit := 32000
+	if hasPageNumbers {
+		limit = 7999
+		for _, lines := range pages {
+			if len(lines) > 0 {
+				sourcePages = append(sourcePages, strings.Join(lines, "\n"))
+			}
 		}
-		return strings.Join(parts, "\f")
+	} else {
+		rawPages := strings.SplitN(text, "\f", len(pages)+1)
+		sourcePages = rawPages[:min(len(rawPages), len(pages))]
 	}
-	runes := []rune(text)
+	parts := make([]string, 0, len(sourcePages))
+	for _, page := range sourcePages {
+		heading := referenceSectionHeading.FindStringIndex(page)
+		if heading != nil {
+			page = page[:heading[0]]
+		}
+		runes := []rune(page)
+		parts = append(parts, string(runes[:min(limit, len(runes))]))
+		if heading != nil {
+			break
+		}
+	}
+	runes := []rune(strings.Join(parts, "\f"))
 	return string(runes[:min(32000, len(runes))])
 }
 

@@ -66,7 +66,7 @@ def _verified(output, pages):
     return values
 
 
-def extract_front_matter(text, recognize):
+def _front_matter_pages(text):
     pages = []
     for page in text.split('\f'):
         chunks = _REFERENCES.split(page, maxsplit=1)
@@ -74,6 +74,11 @@ def extract_front_matter(text, recognize):
             pages.append(chunks[0])
         if len(chunks) > 1:
             break
+    return pages
+
+
+def extract_front_matter(text, recognize):
+    pages = _front_matter_pages(text)
     if not pages:
         return {'kind': 'unknown'}
     output = recognize('\f'.join(pages), ())
@@ -97,9 +102,11 @@ def extract_front_matter(text, recognize):
         focused = [pages[i] for i in sorted(indices)]
         retry = recognize('\f'.join(focused), missing)
         if retry.get('kind') == 'paper':
-            verified = _verified(retry, focused)
-            for name in missing:
-                fields[name] = verified[name]
+            combined = {**fields, **{name: retry.get(name) for name in missing}}
+            verified = _verified(combined, focused)
+            fields.update({name: verified[name] for name in missing})
+            # A byline found on the retry may expose an author appended to the first-pass title.
+            fields = _verified(fields, pages)
     return {'kind': kind, **fields}
 
 
@@ -150,8 +157,9 @@ def recognize_page_images(images, text, config):
     # A scan of the masthead and a selectable-text date may supply evidence together.
     fields = {'kind': 'paper'}
     conflicts = set()
+    selectable_pages = _front_matter_pages(text)
     for output, evidence in zip(outputs, pages):
-        for name, value in _verified(output, [evidence, *text.split('\f')]).items():
+        for name, value in _verified(output, [*_front_matter_pages(evidence), *selectable_pages]).items():
             if not value or name in conflicts:
                 continue
             if name in fields and fields[name] != value:

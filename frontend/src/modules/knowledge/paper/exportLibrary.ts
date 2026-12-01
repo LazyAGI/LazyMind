@@ -1,9 +1,9 @@
 import { serializeLibraryBackup } from './libraryBackup';
 import { requireCitationFields, toBibTeX, toCSV, toRIS, type PaperRecord, type PaperLibraryData } from './model';
-import { loadPersistedPaperLibrary } from './store';
+import { readSavedPaperLibrary } from './store';
 export type PaperCitationFormat = 'bib' | 'ris' | 'csv';
 export async function loadPaperLibraryForExport(datasetId: string): Promise<PaperLibraryData> {
-    return (await loadPersistedPaperLibrary(datasetId)).data;
+    return (await readSavedPaperLibrary(datasetId)).data;
 }
 export function downloadPaperCitations(library: Pick<PaperLibraryData,'papers'|'folders'>, format: PaperCitationFormat, name = 'papers') {
     requireCitationFields(library.papers);

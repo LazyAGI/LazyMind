@@ -70,6 +70,23 @@ describe('PDF title recognition', () => {
         expect(paper.metadata.venue).toBe('Confirmed Journal');
     });
 
+    it('stops at references even when their heading is beyond the per-page text limit', async () => {
+        const item = { ...samples[0].items[0], hasEOL: true };
+        const getPage = vi.fn(async (page: number) => ({
+            view: samples[0].view,
+            getTextContent: async () => ({ items: (page === 1
+                ? ['Article '.repeat(1200), 'References:']
+                : ['Journal of Old Results 7 (1998)']).map(str => ({ ...item, str })) }),
+        }));
+        vi.mocked(pdfjs.getDocument).mockReturnValue({ promise: Promise.resolve({
+            numPages: 2, getMetadata: async () => ({ info: {} }), getPage, destroy: vi.fn(),
+        }) } as never);
+        vi.mocked(recognizePdfMetadata).mockResolvedValue({ kind: 'other' });
+        await paperFromPdf(file, 'dataset');
+        expect(getPage.mock.calls).toEqual([[1]]);
+        expect(vi.mocked(recognizePdfMetadata).mock.calls[0][1]).toHaveLength(7999);
+    });
+
     it('keeps an unidentifiable PDF incomplete instead of accepting a source-document filename as its title', async () => {
         readablePdf({ ...samples[0], info: { Title: 'Microsoft Word - draft.doc', Author: '' }, items: [] });
         await expect(paperFromPdf(file)).resolves.toMatchObject({metadata:{title:''}, incomplete: true, identityVerified: false });

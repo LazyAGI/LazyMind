@@ -248,7 +248,7 @@ func submitLibraryImport(ctx context.Context, user, userName string, input creat
 				return invalidLibraryMutation("INVALID_REQUEST", "导入标识已用于其他请求")
 			}
 			if input.EntryType == "pdf_upload" {
-				id, e := confirmLibraryUpload(ctx, tx, user, batch, input)
+				id, e := confirmLibraryUpload(ctx, tx, &batch, input)
 				if e != nil {
 					return e
 				}
@@ -490,7 +490,7 @@ func libraryImportDataset(r *http.Request, dataset string) (orm.Dataset, error) 
 	err := store.DB().WithContext(r.Context()).Where("id=? AND scene='academic_papers' AND deleted_at IS NULL", dataset).Take(&row).Error
 	return row, err
 }
-func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, user string, batch orm.PaperImportBatch, input createImportRequest) (string, error) {
+func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, batch *orm.PaperImportBatch, input createImportRequest) (string, error) {
 	if len(input.Items) != 1 {
 		return "", invalidLibraryMutation("INVALID_REQUEST", "一次只能确认一份 PDF")
 	}
@@ -595,6 +595,7 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, user string, batch o
 	// The entry revision above fences the user's choice against later attachment edits.
 	var replaced orm.PaperLibraryAttachment
 	var replacementBibliography json.RawMessage
+	var replacementPrimary bool
 	if selected.ReplaceAttachmentID != "" {
 		err = tx.Where("dataset_id=? AND paper_id=? AND id=? AND kind='pdf' AND detached_at IS NULL", batch.TargetDatasetID, entry.ID, selected.ReplaceAttachmentID).Take(&replaced).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -604,6 +605,24 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, user string, batch o
 			return "", err
 		}
 		if replaced.DocumentID != document.ID {
+			replacementPrimary = replaced.IsPrimary
+			if !replacementPrimary {
+				// Without an explicit readable primary, Load presents the first
+				// available PDF in creation order. Preserve that reader selection.
+				var originals []orm.Document
+				if err = tx.Table("paper_library_attachments a").Select("d.id,d.ext").
+					Joins("JOIN documents d ON d.dataset_id=a.dataset_id AND d.id=a.document_id AND d.deleted_at IS NULL").
+					Where("a.dataset_id=? AND a.paper_id=? AND a.kind='pdf' AND a.detached_at IS NULL", entry.DatasetID, entry.ID).
+					Order("a.is_primary DESC,a.created_at,a.id").Scan(&originals).Error; err != nil {
+					return "", err
+				}
+				for _, original := range originals {
+					if paperlibrary.OriginalAvailable(original) {
+						replacementPrimary = original.ID == replaced.DocumentID
+						break
+					}
+				}
+			}
 			replacementBibliography, err = paperlibrary.AttachmentBibliography(tx, entry, replaced.ID)
 			if err != nil {
 				return "", err
@@ -654,7 +673,14 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, user string, batch o
 			return "", err
 		}
 		if replaced.ID != "" {
-			if err = tx.Model(&orm.PaperLibraryAttachment{}).Where("dataset_id=? AND paper_id=? AND document_id=? AND detached_at IS NULL", document.DatasetID, entry.ID, document.ID).Update("is_primary", replaced.IsPrimary).Error; err != nil {
+			q := tx.Model(&orm.PaperLibraryAttachment{}).Where("dataset_id=? AND paper_id=? AND detached_at IS NULL", document.DatasetID, entry.ID)
+			if replacementPrimary {
+				// A formerly preferred original may still be flagged while unavailable.
+				err = q.Where("is_primary OR document_id=?", document.ID).Update("is_primary", gorm.Expr("document_id = ?", document.ID)).Error
+			} else {
+				err = q.Where("document_id=?", document.ID).Update("is_primary", false).Error
+			}
+			if err != nil {
 				return "", err
 			}
 		}
@@ -666,7 +692,7 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, user string, batch o
 	if err = tx.Model(&item).Updates(itemUpdates).Error; err != nil {
 		return "", err
 	}
-	err = tx.Model(&batch).Updates(map[string]any{"status": "succeeded", "completed_items": 1, "needs_action_items": 0, "policy_snapshot_json": marshal(map[string]any{"confirmation_paper_id": selected.Paper.ID, "replace_attachment_id": selected.ReplaceAttachmentID}), "updated_at": time.Now().UTC()}).Error
+	err = tx.Model(batch).Updates(map[string]any{"status": "succeeded", "completed_items": 1, "needs_action_items": 0, "policy_snapshot_json": marshal(map[string]any{"confirmation_paper_id": selected.Paper.ID, "replace_attachment_id": selected.ReplaceAttachmentID}), "updated_at": time.Now().UTC()}).Error
 	return entry.ID, err
 }
 

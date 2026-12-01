@@ -90,6 +90,58 @@ describe('batch literature import', () => {
         await waitFor(() => expect(done).toHaveBeenCalledOnce());
         expect(save.mock.calls.map(([row]) => [row.attachmentId, row.target?.revision])).toEqual([['first', 1], ['second', 2]]);
     });
+    it('discards the obsolete paper when re-recognition fails', async () => {
+        const { pick, recognize, save } = renderUploader();
+        pick(['bad.pdf']);
+        const submit = await screen.findByRole('button', { name: '加入论文库' });
+        save.mockRejectedValueOnce(new Error('目标题录已更新，请重新识别后导入'));
+        fireEvent.click(submit);
+        const retry = await screen.findByRole('button', { name: '重试识别' });
+        recognize.mockRejectedValueOnce(new Error('无法读取当前文件'));
+        fireEvent.click(retry);
+        await screen.findByText('无法读取当前文件');
+        expect(screen.getByText('可导入 0 篇文献')).toBeVisible();
+        expect(screen.queryByRole('button', { name: 'bad' })).not.toBeInTheDocument();
+    });
+    it('retains files from earlier directory pages when a later page cannot be read', async () => {
+        const file = new File(['pdf'], 'a.pdf');
+        let page = 0;
+        const directory = { fullPath: '/papers', isFile: false, createReader: () => ({
+            readEntries: (accept: (entries: unknown[]) => void, reject: (error: Error) => void) => {
+                if (page++) reject(new Error('无法读取下一页'));
+                else accept([{ fullPath: '/papers/a.pdf', isFile: true, file: (done: (value: File) => void) => done(file) }]);
+            },
+        }) };
+        const transfer = { items: [{ kind: 'file', webkitGetAsEntry: () => directory, getAsFile: () => null }], files: [] };
+        expect(await readDroppedFiles(transfer as unknown as DataTransfer)).toEqual([
+            { file, path: 'papers/a.pdf' }, { path: 'papers', error: '无法读取下一页' },
+        ]);
+    });
+    it.each([false, true])('retries an uploaded replacement after refresh removes the old attachment (recovered=%s)', async recovered => {
+        const data = libraryFixture();
+        const target = data.papers[0];
+        const row: FileRow = {
+            key: 'replacement', path: 'update.pdf', state: 'ready', paper: target, pdf: target, target,
+            attachmentId: target.attachmentIds[0],
+        };
+        const save = vi.fn(async (current: FileRow, uploaded: (documentId: string) => void) => {
+            if (!current.documentId) uploaded('new-document');
+            throw new Error('确认响应丢失');
+        });
+        const props = { disabled: false, fileDisabled: false, targetId: null, recognize: async () => [row], save, onSubmitting: vi.fn(), onSuccess: vi.fn() };
+        const initialRow = recovered ? { ...row, documentId: 'new-document' } : undefined;
+        const { rerender } = render(<BatchPaperUpload {...props} initialRow={initialRow} data={data}/>);
+        if (!recovered) fireEvent.change(screen.getByLabelText('选择文献文件'), { target: { files: [new File([], row.path)] } });
+        fireEvent.click(await screen.findByRole('button', { name: '替换' }));
+        fireEvent.click(screen.getByRole('button', { name: '添加 PDF' }));
+        await screen.findByText('确认响应丢失');
+        rerender(<BatchPaperUpload {...props} initialRow={initialRow} data={{ ...data, attachments: [{ ...data.attachments[0], id: 'replacement-attachment' }] }}/>);
+        const retry = screen.getByRole('button', { name: '添加 PDF' });
+        expect(retry).toBeEnabled();
+        fireEvent.click(retry);
+        await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+        expect(save.mock.calls[1][0]).toMatchObject({ decision: 'replace', attachmentId: target.attachmentIds[0], documentId: 'new-document' });
+    });
     it('drains every directory page and recursively includes unsupported files for reporting', async () => {
         function leaf(fullPath: string) {
             return { fullPath, isFile: true, file: (accept: (file: File) => void) => accept(new File([''], fullPath.split('/').pop()!)) };

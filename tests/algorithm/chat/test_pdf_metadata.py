@@ -74,10 +74,34 @@ def test_image_masthead_uses_configured_vision_and_drops_unprinted_fields(monkey
         assert Path(path).read_bytes() == encoded.getvalue()
         paths.append(path)
         return json.dumps(dict(kind='paper', evidence='Journal of Alpine Studies', venue='Journal of Alpine Studies',
-                               authors=['CNKI'], title='Guessed title'))
+                               authors=['CNKI'], title='Guessed title', doi='10.1234/cited'))
 
     monkeypatch.setattr(attachment_reader, 'extract_image_description', recognize)
     monkeypatch.setattr('lazymind.model_config.inject_model_config', lambda config: None)
-    result = recognize_page_images([base64.b64encode(encoded.getvalue()).decode()], '2025 年第 7 期', {})
+    result = recognize_page_images([base64.b64encode(encoded.getvalue()).decode()],
+                                   '2025 年第 7 期\nReferences:\n10.1234/cited', {})
     assert result == {'kind': 'paper', 'venue': 'Journal of Alpine Studies'}
     assert paths and not Path(paths[0]).exists()
+
+
+def test_recognition_retry_uses_previously_verified_venue_to_check_publication_year():
+    def recognize(text, missing):
+        if not missing:
+            return dict(kind='paper', title='Early Results', authors=['Ada Example'],
+                        abstract='Preliminary results.', venue='Nature')
+        return dict(kind='paper', year=2024)
+
+    result = extract_front_matter('Nature 12 (2024)\nEarly Results\nAda Example\nAbstract\nPreliminary results.',
+                                  recognize)
+    assert result['year'] == 2024
+
+
+def test_retry_byline_cannot_leave_the_first_pass_title_contaminated_with_the_author():
+    def recognize(text, missing):
+        if missing:
+            return dict(kind='paper', authors=['Ada Example'])
+        return dict(kind='paper', title='Early Results Ada Example')
+
+    result = extract_front_matter('Early Results\nAda Example', recognize)
+    assert result['title'] == ''
+    assert result['authors'] == ['Ada Example']

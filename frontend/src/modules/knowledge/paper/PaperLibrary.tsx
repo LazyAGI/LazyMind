@@ -14,7 +14,8 @@ import { loadPersistedPaperLibrary, mergeLibraryChanges, deleteLibraryTag, patch
 import { emptyLibrary } from "./libraryModel";
 import PaperDetailDrawer, { type PaperDetailTab } from "./PaperDetailDrawer";
 import PaperAuthors from './PaperAuthors';
-import { downloadPaperCitations, downloadLibraryJson } from "./exportLibrary";
+import { copySavedCitation } from "./copyCitation";
+import { loadPaperLibraryForExport, downloadPaperCitations, downloadLibraryJson } from "./exportLibrary";
 import PaperImportStatus from "./PaperImportStatus";
 import { retryAcademicImport, listAcademicImportBatches, emptyImportBatchPage, type ImportBatchPage, type PaperUploadContext } from '../api/academicReferences';
 import PaperBreadcrumb from "./PaperBreadcrumb";
@@ -46,21 +47,6 @@ interface Props {
     listHref?: string;
     backLabel?: string;
     onOpenAttachment?: (documentId: string) => void;
-}
-async function copyText(value: string, label: string) {
-    try {
-        await navigator.clipboard.writeText(value);
-    }
-    catch {
-        const area = document.createElement("textarea");
-        area.value = value;
-        area.setAttribute("readonly", "true");
-        document.body.appendChild(area);
-        area.select();
-        document.execCommand("copy");
-        area.remove();
-    }
-    message.success(`已复制${label}`);
 }
 export default function PaperLibrary(props: Props) {
     const [userId, setUserId] = useState(() => AgentAppsAuth.getUserInfo()?.userId || '');
@@ -448,19 +434,32 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     const selectedPapers = data.papers.filter((item) => selectedIds.has(item.id));
     const selectedVisibleCount = visible.filter((item) => selectedIds.has(item.id)).length;
     const exportPapers = selectedPapers.length ? selectedPapers : visible;
-    const withSavedPapers = async (selection: PaperRecord[], action: (papers: PaperRecord[], library: PaperLibraryData) => void | Promise<void>) => {
+    const getSavedPapers = async (selection: PaperRecord[]) => {
+        const library = await loadPaperLibraryForExport(datasetId);
+        if (!isCurrentScope()) throw new Error('论文集已切换');
+        const byId = new Map(library.papers.map(paper => [paper.id, paper]));
+        const papers = selection.map(paper => {
+            const saved = byId.get(paper.id);
+            if (!saved) throw new Error(`《${paper.metadata.title}》已移出论文集，请刷新后重试`);
+            return saved;
+        });
+        return { papers, library };
+    };
+    const withSavedPapers = async (selection: PaperRecord[], action: (papers: PaperRecord[], library: PaperLibraryData) => void) => {
         try {
-            const { data: library } = await loadPersistedPaperLibrary(datasetId);
-            if (!isCurrentScope()) return;
-            const byId = new Map(library.papers.map(paper => [paper.id, paper]));
-            const papers = selection.map(paper => {
-                const saved = byId.get(paper.id);
-                if (!saved) throw new Error(`《${paper.metadata.title}》已移出论文集，请刷新后重试`);
-                return saved;
-            });
-            await action(papers, library);
+            const { papers, library } = await getSavedPapers(selection);
+            action(papers, library);
         } catch (error) {
             if (isCurrentScope()) Modal.warning({ title: '无法导出引用', content: error instanceof Error ? error.message : '读取已保存的题录失败，请重试' });
+        }
+    };
+    const copyCitation = async (item: PaperRecord, style: CitationStyle) => {
+        try {
+            const text = getSavedPapers([item]).then(({ papers }) => formatCitation(papers[0], style));
+            await copySavedCitation(text, '复制失败，请重试');
+            if (isCurrentScope()) message.success(`已复制${citationLabel[style]}引用`);
+        } catch (error) {
+            if (isCurrentScope()) Modal.warning({ title: '无法复制引用', content: error instanceof Error ? error.message : '复制失败，请重试' });
         }
     };
     const hasFilters = hasPaperFilters(filters);
@@ -830,7 +829,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
                   <Dropdown menu={{ items: [
                     { key: "detail", label: "查看详情", onClick: () => openDetail(item.id) },
                     { key: "citation", label: "复制引用", children: (Object.keys(citationLabel) as CitationStyle[]).map(style => ({
-                            key: style, label: citationLabel[style], onClick: () => withSavedPapers([item], ([saved]) => copyText(formatCitation(saved, style), `${citationLabel[style]}引用`)),
+                            key: style, label: citationLabel[style], onClick: () => copyCitation(item, style),
                         })) },
                     { key: "link", label: "打开原文", disabled: !originalUrl(item), onClick: () => {
                             const href = originalUrl(item);

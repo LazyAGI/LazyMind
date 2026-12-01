@@ -10,7 +10,7 @@ import { libraryFixture, paperFixture } from './__tests__/fixtures';
 import { emptyLibrary, type PaperLibraryData } from './libraryModel';
 import type { PaperRecord } from './model';
 import * as paperModel from './model';
-import { deleteLibraryTag, importLibraryPapers, loadPersistedPaperLibrary, previewLibraryPapers, patchLibraryPaper, confirmLibraryPdf, createLibraryFolder, moveLibraryPapers, deleteLibraryPapers, deleteLibraryFolder } from './store';
+import { readSavedPaperLibrary, deleteLibraryTag, importLibraryPapers, loadPersistedPaperLibrary, previewLibraryPapers, patchLibraryPaper, confirmLibraryPdf, createLibraryFolder, moveLibraryPapers, deleteLibraryPapers, deleteLibraryFolder } from './store';
 import { paperFromPdf } from './pdfMeta';
 import { setPaperImportance } from '../api/paperWorkflows';
 import { requestPdfIR } from '../api/pdfIR';
@@ -22,7 +22,7 @@ vi.mock('./pdfMeta', () => ({ paperFromPdf: vi.fn() }));
 vi.mock('../utils/fileHash', () => ({ computeFileSha256: vi.fn().mockResolvedValue('hash') }));
 vi.mock('../api/paperWorkflows', async (original) => ({ ...await original<typeof import('../api/paperWorkflows')>(), setPaperImportance: vi.fn() }));
 vi.mock('../api/academicReferences', async (original) => ({ ...await original<typeof import('../api/academicReferences')>(), previewPaperLink: vi.fn(), previewPaperPDF: vi.fn(), importPaperLink: vi.fn(), getAcademicImportBatch: vi.fn(), listAcademicImportBatches: vi.fn() }));
-vi.mock('./store', async (original) => ({ ...await original<typeof import('./store')>(), loadPersistedPaperLibrary: vi.fn(), previewLibraryPapers: vi.fn(), patchLibraryPaper: vi.fn(), deleteLibraryTag: vi.fn(), confirmLibraryPdf: vi.fn(), createLibraryFolder: vi.fn(), moveLibraryPapers: vi.fn(), deleteLibraryPapers: vi.fn(), deleteLibraryFolder: vi.fn(), importLibraryPapers: vi.fn() }));
+vi.mock('./store', async (original) => ({ ...await original<typeof import('./store')>(), loadPersistedPaperLibrary: vi.fn(), readSavedPaperLibrary: vi.fn(), previewLibraryPapers: vi.fn(), patchLibraryPaper: vi.fn(), deleteLibraryTag: vi.fn(), confirmLibraryPdf: vi.fn(), createLibraryFolder: vi.fn(), moveLibraryPapers: vi.fn(), deleteLibraryPapers: vi.fn(), deleteLibraryFolder: vi.fn(), importLibraryPapers: vi.fn() }));
 const datasetId = 'library';
 vi.mock('./PaperAttachmentPreview', () => ({ default: ({ attachment }: { attachment: { name: string } }) => <div aria-label="附件预览">{attachment.name}</div> }));
 const libraries = new Map<string, PaperLibraryData>();
@@ -52,6 +52,7 @@ beforeEach(() => {
     ConfigProvider.config({ holderRender: (children: React.ReactNode) => <ConfigProvider theme={{ token: { motion: false } }}>{children}</ConfigProvider> });
     vi.mocked(listAcademicImportBatches).mockResolvedValue({ items: [], next_cursor: '', notification: { active: 0, needs_action: 0 } });
     vi.mocked(loadPersistedPaperLibrary).mockImplementation(async (id) => snapshot(readLibrary(id)));
+    vi.mocked(readSavedPaperLibrary).mockImplementation(async (id) => snapshot(readLibrary(id)));
     vi.mocked(setPaperImportance).mockResolvedValue(undefined);
     vi.mocked(patchLibraryPaper).mockImplementation(async (id, paper, patch) => { const data = readLibrary(id); const index = data.papers.findIndex(p => p.id === paper.id); if (patch.tags) data.collectionTags = [...new Set([...(data.collectionTags || []), ...data.papers[index].tags, ...patch.tags])]; data.papers[index] = { ...data.papers[index], ...patch, revision: paper.revision + 1 }; return changes(id, data, [paper.id]); });
     vi.mocked(createLibraryFolder).mockImplementation(async (id, key, name, parentId) => { const data = readLibrary(id); const folder = { id: key, name, parentId, revision: 1 }; data.folders.push(folder); writeLibrary(id, data); return { data: { ...emptyLibrary(), folders: [folder] } }; });
@@ -907,6 +908,37 @@ describe('paper library behavior', () => {
         expect(upload).not.toHaveBeenCalled();
         expect(confirmLibraryPdf).not.toHaveBeenCalled();
         expect(readLibrary(datasetId)).toEqual(before);
+    });
+    it('replays the original CSV folder IDs after a failed submission', async () => {
+        await renderLibrary();
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const file = new File([], 'nested.csv');
+        Object.defineProperty(file, 'text', { value: async () => '题名,作者,文件夹\nNested paper,Author,Research / AI' });
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [file] } });
+        const confirm = await within(dialog).findByRole('button', { name: '加入论文库' });
+        vi.mocked(importLibraryPapers).mockRejectedValueOnce(new Error('响应丢失')).mockResolvedValueOnce({ data: emptyLibrary() });
+        fireEvent.click(confirm);
+        await within(dialog).findByText('响应丢失');
+        fireEvent.click(confirm);
+        await waitFor(() => expect(importLibraryPapers).toHaveBeenCalledTimes(2));
+        const [first, retry] = vi.mocked(importLibraryPapers).mock.calls;
+        expect(first[2].map(folder => folder.name)).toEqual(['Research', 'AI']);
+        expect(retry).toEqual(first);
+    });
+    it('directs a staged PDF to its existing upload record after a revision conflict', async () => {
+        const upload = vi.fn().mockResolvedValue('staged-document');
+        vi.mocked(paperFromPdf).mockResolvedValueOnce(makePaper('new-pdf', 'Conflicting revision', null));
+        await renderLibrary({ onUploadPdf: upload });
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [new File([], 'paper.pdf')] } });
+        const confirm = await within(dialog).findByRole('button', { name: '加入论文库' });
+        vi.mocked(confirmLibraryPdf).mockRejectedValueOnce(Object.assign(new Error('Conflict'), {
+            isAxiosError: true, response: { status: 409, data: { code: 'PAPER_LIBRARY_CONFLICT', message: '论文已更新' } },
+        }));
+        fireEvent.click(confirm);
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent('继续关联');
+        expect(confirm).toBeDisabled();
+        expect(upload).toHaveBeenCalledOnce();
     });
     it("reuses a confirmed upload if saving its paper snapshot fails and is retried", async () => {
         const upload = vi.fn().mockResolvedValue("one-uploaded-document");

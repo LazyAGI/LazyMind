@@ -7,7 +7,7 @@ import { assignFolders, classifyIdentifier, duplicateOf, parseAuthorInput, parse
 import { mergeLibraryChanges, previewLibraryPapers, importLibraryPapers, type LibraryChanges } from './store';
 import { previewPaperLink, previewPaperPDF, importPaperLink, isImportPreviewExpired, type PaperUploadContext, type ImportPreviewItem, type ImportOperationItem } from '../api/academicReferences';
 import BatchPaperUpload from './BatchPaperUpload';
-import { recognizeFile, saveFileRow, selectTarget, type FileSelection, type FileRow } from './batchPaperFiles';
+import { recognizeFile, savePdfRow, selectTarget, type FileSelection, type FileRow } from './batchPaperFiles';
 import { getImportErrorMessage } from '../utils/importError';
 import { isArxivInput } from './arxivImport';
 import type { PdfPaper } from './pdfAssociation';
@@ -46,6 +46,7 @@ export function usePaperImports(options: ImportOptions) {
     const [linkFailurePhase, setLinkFailurePhase] = useState<PaperLinkPhase>("metadata");
     const [linkPreview, setLinkPreview] = useState<ImportPreviewItem>();
     const pendingImportKey = useRef(uuidv4());
+    const batchBibliographyRequests = useRef(new Map<string, Parameters<typeof importLibraryPapers>>());
     const bibliographyFile = useRef<string>();
     const linkRequestKey = useRef(uuidv4());
     const linkGeneration = useRef(0);
@@ -73,6 +74,7 @@ export function usePaperImports(options: ImportOptions) {
         setPdfWarnings([]);
         pendingImportKey.current = uuidv4();
         bibliographyFile.current = undefined;
+        batchBibliographyRequests.current.clear();
         setImportError(null);
         setSelectedFile(null);
         setPendingArxiv(null);
@@ -347,8 +349,24 @@ export function usePaperImports(options: ImportOptions) {
             }, uploadFolder, importTargetPaperId);
         },
         save: async (row: FileRow, onUploaded: (id: string) => void) => {
-            if (row.format && row.paper && duplicateOf(dataRef.current.papers, row.paper)) return false as const;
-            await mutate(() => saveFileRow(row, datasetId, dataRef.current, uploadFolder, onUploadPdf, onUploaded, isCurrentScope), { id: 'import-submit', title: '文献导入保存失败' });
+            const notice = { id: 'import-submit', title: '文献导入保存失败' };
+            if (row.format && row.paper) {
+                const current = dataRef.current;
+                let request = batchBibliographyRequests.current.get(row.key);
+                if (!request) {
+                    if (duplicateOf(current.papers, row.paper)) return false as const;
+                    const placed = assignFolders(current, [row.paper], [row.folderName || null], uploadFolder);
+                    const folders = placed.folders.filter(folder => !current.folders.some(saved => saved.id === folder.id));
+                    request = [datasetId, placed.papers, folders, row.key, row.format, row.file?.name];
+                    // The server compares the complete request, including generated folder IDs, on replay.
+                    batchBibliographyRequests.current.set(row.key, request);
+                }
+                const args = request;
+                await mutate(() => importLibraryPapers(...args), notice);
+                batchBibliographyRequests.current.delete(row.key);
+                return {};
+            }
+            await mutate(() => savePdfRow(row, datasetId, dataRef.current, onUploadPdf, onUploaded, isCurrentScope), notice);
             return { updated: dataRef.current.papers.find(p => p.id === row.target?.id) };
         },
         onSubmitting: (active: boolean) => { setConfirmingImport(active); if (!active) setSyncRevision(value => value + 1); },

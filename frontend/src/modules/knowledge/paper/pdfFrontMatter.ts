@@ -1,8 +1,28 @@
 import type { RecognizedPdfMetadata } from '../api/academicReferences';
 
+const referencesHeading = /^[^\S\n]*(?:references|bibliography|参考文献)[^\S\n]*[:：]?[^\S\n]*$/im;
+
+export function beforeReferences(page: string): string {
+    const heading = referencesHeading.exec(page);
+    return heading ? page.slice(0, heading.index) : page;
+}
+
+function frontMatterPages(pages: string[]): string[] {
+    const front: string[] = [];
+    for (const page of pages) {
+        const before = beforeReferences(page);
+        if (before !== page) {
+            if (before.trim()) front.push(before);
+            break;
+        }
+        front.push(page);
+    }
+    return front;
+}
+
 const abstractLabel = /^\s*[【\[［]?(?:摘\s*要|内容提要|本文提要|abstract)\s*[】\]］:：.．—-]?\s*/im;
 const endAbstract = /^\s*(?:[【\[［]?(?:关键词|关键字|key\s*words|index terms|CCS concepts|ACM reference format)|(?:[一1](?:[、.．]\s*|\s+))?(?:引言|绪论|introduction)(?:\s|$))/im;
-const platform = /^(?:CNKI(?: Scholar)?|China National Knowledge Infrastructure|中国知网|维普|万方(?:数据)?|arxiv|springerlink|sciencedirect|ieee xplore|jstor)$/i;
+const platform = /^(?:CNKI(?: Scholar)?|China National Knowledge Infrastructure|中国知网|知网|维普|万方(?:数据)?|arxiv|springerlink|sciencedirect|ieee xplore|jstor)$/i;
 const compact = (value: string) => value.normalize('NFKC').replace(/\s/g, '').toLowerCase();
 
 function printedNames(line: string): string[] {
@@ -57,7 +77,8 @@ function printedTitleNearByline(lines: string[]): string {
 // Conservative fallback for an unavailable model. Read only labelled abstracts,
 // publication lines, and a byline immediately following the printed title.
 export function readPrintedFields(pages: string[], title = ''): RecognizedPdfMetadata {
-    const first = pages[0] || '';
+    const front = frontMatterPages(pages);
+    const first = front[0] || '';
     const lines = first.split('\n').map(line => line.trim()).filter(Boolean);
     const bylineTitle = printedTitleNearByline(lines);
     if (!title || (bylineTitle && compact(title).startsWith(compact(bylineTitle)))) title = bylineTitle;
@@ -76,7 +97,7 @@ export function readPrintedFields(pages: string[], title = ''): RecognizedPdfMet
             }
         }
     }
-    const text = pages.join('\n').split(/^\s*(?:references|bibliography|参考文献)\s*$/im)[0];
+    const text = front.join('\n');
     const start = abstractLabel.exec(text);
     let abstract = '';
     if (start) {
@@ -86,12 +107,15 @@ export function readPrintedFields(pages: string[], title = ''): RecognizedPdfMet
             .replace(/(\p{L})[-‐]\n(?=\p{Ll})/gu, '$1').replace(/\s+/g, ' ').trim();
     }
     let venue = '', year = 0;
-    for (const page of pages) {
+    for (const page of front) {
         const issue = page.match(/(?:^|\n)(?:《([^》\n]{2,64})》|([\p{Script=Han}·]{2,32})\s*\n)?\s*(\d{4})\s*年\s*第?\s*\d+\s*[期卷]/u);
         if (issue) {
             year = Number(issue[3]);
-            venue = (issue[1] || issue[2] || '').trim();
-            if (venue) break;
+            const masthead = (issue[1] || issue[2] || '').trim();
+            if (masthead && !platform.test(masthead)) {
+                venue = masthead;
+                break;
+            }
         }
         const journal = page.match(/^(Journal of [A-Za-z &-]+?)\s*(?:,\s*|\d+\s*\()(\d{4})\b/im);
         if (journal) {
