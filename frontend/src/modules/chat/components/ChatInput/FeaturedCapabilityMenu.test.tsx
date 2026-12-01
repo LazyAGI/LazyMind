@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import FeaturedCapabilityMenu from './FeaturedCapabilityMenu';
 import { useFeaturedSelectionStore } from '@/modules/chat/store/featuredSelection';
 import { MemoryRouter, useLocation } from 'react-router-dom';
+import { useState } from 'react';
 
 const list = vi.hoisted(() => vi.fn());
 vi.mock('@/modules/showcase/api', () => ({ listShowcaseCases: list }));
@@ -31,6 +32,29 @@ describe('featured capability two-level menu', () => {
     expect(onChange).toHaveBeenCalledWith('polish');
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(useFeaturedSelectionStore.getState().selections.new).toEqual({ caseId: 'case-a', taskId: 'polish' });
+  });
+
+  it('opens the active writing case task choices without resetting the selected example', async () => {
+    const onChange = vi.fn();
+    const onTaskChange = vi.fn();
+    const controls = {
+      showTasksOnOpen: true,
+      skill: { value: 'writer', selectedLabel: 'Writer', options: [{ value: 'writer', label: 'Writer' }], ariaLabel: 'capability', heading: 'capabilities', disabled: false, onChange },
+      task: { value: 'outline', options: [{ value: '__full_capability__', label: 'Full capability' }, { value: 'outline', label: 'Outline example' }], ariaLabel: 'task', heading: 'Tasks', disabled: false, onChange: onTaskChange },
+    };
+    function Menu() {
+      const [open, setOpen] = useState(false);
+      return <FeaturedCapabilityMenu selectionKey='new' controls={controls} open={open} onOpenChange={setOpen} disabled={false}
+        runInBackground onBindingChange={vi.fn()} onPromptChange={vi.fn()} />;
+    }
+    render(<Menu />);
+    fireEvent.click(screen.getByRole('button', { name: 'chat.featuredCapabilities' }));
+    expect(await screen.findByRole('option', { name: 'Outline example', selected: true })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.featuredBack' }));
+    fireEvent.click(screen.getByRole('option', { name: 'Writer' }));
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('option', { name: 'Full capability' }));
+    expect(onTaskChange).toHaveBeenCalledWith('__full_capability__');
   });
 
   it('restores a conversation selection and binds its workflow before sending', async () => {

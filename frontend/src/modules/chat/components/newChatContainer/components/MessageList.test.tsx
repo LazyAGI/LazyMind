@@ -5,16 +5,17 @@ import { RoleTypes } from "@/modules/chat/constants/common";
 import { buildChatMessageListFromHistory } from "@/modules/chat/utils/message";
 import ChatMessageContent from "./ChatMessageContent";
 import MessageList from "./MessageList";
+import { rememberWorkflowMentionNames } from "@/modules/chat/store/workflowMentionNames";
 
-const workflowFixture = vi.hoisted(() => ({ session: null as object | null, props: null as any }));
-beforeEach(() => { workflowFixture.session = null; workflowFixture.props = null; });
+const workflowFixture = vi.hoisted(() => ({ session: null as object | null, props: null as any, locale: "zh-CN" }));
+beforeEach(() => { workflowFixture.session = null; workflowFixture.props = null; workflowFixture.locale = "zh-CN"; });
 
 vi.mock("react-i18next", () => ({
   initReactI18next: {
     type: "3rdParty",
     init: () => undefined,
   },
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: workflowFixture.locale } }),
 }));
 
 vi.mock("@/modules/chat/store/workflowPanel", () => ({
@@ -224,6 +225,30 @@ describe("MessageList resource references", () => {
     expect(reference).toHaveAttribute("href", href);
     expect(reference.querySelector(`[data-icon="${icon}"]`)).toBeInTheDocument();
     expect(screen.getByText(query)).toBeInTheDocument();
+  });
+
+  it("localizes historical workflow references by ID while retaining the original question and custom workflow", () => {
+    const ref = "builtin:ppt-workflow";
+    const saved = "AI PPT Planner";
+    rememberWorkflowMentionNames("zh-CN", [{ workflow_ref: ref, name: "AI PPT 规划与生成" }]);
+    rememberWorkflowMentionNames("en-US", [{ workflow_ref: ref, name: "AI presentation planner" }]);
+    const messages = buildChatMessageListFromHistory([{
+      id: "old", query: `Use ${saved} alongside ${saved} today`, result: "answer",
+      mentions: [
+        { mention_id: "official", type: "workflow", resource_id: ref, display_name: saved, start: 4, end: 18 },
+        { mention_id: "custom", type: "workflow", resource_id: "user:owner:ppt-workflow", display_name: saved, start: 29, end: 43 },
+      ],
+    }] as any);
+    const props = { messageList: messages, sendMessage: vi.fn(), regenerate: vi.fn(), stopGeneration: vi.fn(),
+      updateAssistantMessage: vi.fn(), renderText: (item: any) => <span>{item.delta}</span> };
+    const view = render(<MessageList {...props} />);
+    const userMessage = view.container.querySelector('[data-chat-role="user"]');
+    expect(userMessage).toHaveTextContent("Use AI PPT 规划与生成 alongside AI PPT Planner today");
+    workflowFixture.locale = "en-US";
+    view.rerender(<MessageList {...props} />);
+    expect(userMessage).toHaveTextContent("Use AI presentation planner alongside AI PPT Planner today");
+    expect(screen.getByRole("link", { name: /AI presentation planner/ })).toHaveAttribute("href", "/memory-management/workflows/builtin/ppt-workflow");
+    expect(screen.getByRole("link", { name: /AI PPT Planner/ })).toHaveAttribute("href", "/memory-management/workflows/user%3Aowner%3Appt-workflow");
   });
 
   it("does not infer a resource reference from ordinary message text", () => {

@@ -25,6 +25,7 @@ export interface ChunkUploadOptions {
   onProgress?: (progress: ChunkUploadProgress) => void;
   chunkSize?: number;
   timeout?: number;
+  signal?: AbortSignal;
 }
 
 
@@ -36,7 +37,9 @@ export async function uploadFileInChunks(
     onProgress,
     chunkSize = DEFAULT_CHUNK_SIZE,
     timeout = 60 * 1000,
+    signal,
   } = options;
+  const requestOptions = signal ? { timeout, signal } : { timeout };
 
   try {
     file = await prepareMarkdownUpload(file);
@@ -50,7 +53,7 @@ export async function uploadFileInChunks(
     const initResponse = await axiosInstance.post<InitUploadResponse>(
       coreApiUrl("temp/uploads:initUpload"),
       initRequest,
-      { timeout },
+      requestOptions,
     );
 
     const { upload_id, part_size, total_parts } = initResponse.data;
@@ -72,10 +75,10 @@ export async function uploadFileInChunks(
         coreApiUrl(`temp/uploads/${encodeURIComponent(upload_id)}/parts/${partNumber}`),
         chunk,
         {
+          ...requestOptions,
           headers: {
             "Content-Type": "application/octet-stream",
           },
-          timeout,
         },
       );
 
@@ -99,7 +102,7 @@ export async function uploadFileInChunks(
     const completeResponse = await axiosInstance.post<CompleteUploadResponse>(
       coreApiUrl(`temp/uploads/${encodeURIComponent(upload_id)}:complete`),
       completeRequest,
-      { timeout },
+      requestOptions,
     );
 
     const storedPath = completeResponse.data.stored_path;
@@ -109,7 +112,7 @@ export async function uploadFileInChunks(
 
     return storedPath;
   } catch (error) {
-    console.error(i18n.t("chat.chunkUploadFailedLog"), error);
+    if (!signal?.aborted) console.error(i18n.t("chat.chunkUploadFailedLog"), error);
     throw error;
   }
 }

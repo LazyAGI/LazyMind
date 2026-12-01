@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>周一接班先看 A-17</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #1b2823;
+      --subtle: #52615a;
+      --line: #cdd8d0;
+      --accent: #215840;
+      --wash: #f3f7f3;
+      --alert: #785318;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #fff;
+      color: var(--ink);
+      font: 1rem/1.62 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    main {
+      max-width: 48rem;
+      margin: auto;
+      padding: clamp(.9rem, 3.7vw, 2.75rem);
+    }
+    h1, h2, h3, p { margin: 0; }
+    h1 {
+      margin: .28rem 0 .32rem;
+      font: 700 clamp(1.38rem, 4.8vw, 2.28rem)/1.2 Georgia, "Songti SC", serif;
+      letter-spacing: -.014em;
+    }
+    h2 { font-size: 1.12rem; }
+    a { color: var(--accent); text-underline-offset: .18em; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .context, .meta, .note {
+      color: var(--subtle);
+      font-size: .8rem;
+    }
+    .context { color: var(--accent); font-weight: 650; }
+    .status {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .25rem 1.2rem;
+      border-top: 2px solid var(--accent);
+      border-bottom: 1px solid var(--line);
+      padding: .5rem 0;
+      margin-top: .72rem;
+      font-size: .82rem;
+    }
+    .status strong { margin-inline-end: .24em; }
+    .pending { color: var(--alert); }
+    .closed { color: var(--accent); }
+    .schedule {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      border-bottom: 1px solid var(--line);
+    }
+    .schedule li { padding: .52rem .55rem .55rem 0; }
+    .schedule li + li { border-inline-start: 1px solid var(--line); padding-inline-start: .72rem; }
+    .schedule time {
+      margin-inline-end: .32em;
+      font-weight: 750;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent);
+    }
+    .schedule li > span { display: block; font-size: .84rem; color: var(--subtle); }
+    .draft { margin-top: 1.05rem; }
+    .draft p { margin-top: .52rem; }
+    .citations { color: var(--subtle); font-size: .77em; white-space: normal; }
+    .citations a { display: inline-block; white-space: nowrap; }
+    .history, .source { margin-top: 1.35rem; }
+    .timeline {
+      list-style: none;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      margin: .48rem 0 0;
+      padding: 0;
+      border: 1px solid var(--line);
+      border-top-color: var(--accent);
+    }
+    .timeline li {
+      padding: .46rem .54rem;
+      font-size: .83rem;
+      line-height: 1.45;
+    }
+    .timeline li + li { border-inline-start: 1px solid var(--line); }
+    .timeline a { display: block; width: fit-content; font-weight: 650; }
+    .timeline strong { display: block; margin-top: .18rem; }
+    .timeline small { display: block; margin-top: .14rem; color: var(--subtle); font-size: .88em; }
+    .source > p { margin-top: .25rem; }
+    .file { overflow-wrap: anywhere; }
+    .records { list-style: none; padding: 0; margin: .65rem 0 0; }
+    .records li { padding: .58rem .48rem; border-top: 1px solid var(--line); }
+    .records li:target { background: var(--wash); box-shadow: inset 3px 0 var(--accent); }
+    .records h3 { font-size: .87rem; color: var(--accent); }
+    .records p { margin-top: .17rem; font-size: .88rem; }
+    .records a { font-size: .77rem; }
+    :target { scroll-margin-block-start: .5rem; }
+    @media (max-width: 31rem) {
+      .timeline { grid-template-columns: 1fr 1fr; }
+      .timeline li:nth-child(3) { border-inline-start: 0; }
+      .timeline li:nth-child(n+3) { border-top: 1px solid var(--line); }
+    }
+    @media (max-width: 22rem) {
+      .schedule { grid-template-columns: 1fr; }
+      .schedule li + li { border-inline-start: 0; border-top: 1px solid var(--line); padding-inline-start: 0; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <article aria-labelledby="title">
+      <header id="handover" tabindex="-1">
+        <p class="context">温室设施班 · 交接短报</p>
+        <h1 id="title">周一接班先看 A-17</h1>
+        <p class="meta">给周一早班值班主管 · 2026 年 11 月 30 日 · 编辑样稿</p>
+      </header>
+      <section class="status" aria-label="设备交接状态">
+        <p><strong>A-17 / W-31</strong> <span class="pending">工单未结</span></p>
+        <p><strong>B-04</strong> <span class="closed">定时亮灯核实，事项关闭</span></p>
+      </section>
+      <ol class="schedule" aria-label="周一早班安排">
+        <li><time datetime="2026-11-30T07:40">07:40</time> <strong>林青</strong><span>随早灌观察接头并记录</span></li>
+        <li><time datetime="2026-11-30T08:15">08:15</time> <strong>周岩</strong><span>核对备件尺寸，结合带水观察决定是否更换</span></li>
+      </ol>
+      <section class="draft" aria-labelledby="draft-heading">
+        <h2 id="draft-heading">口头交接稿</h2>
+        <p>A 区东排第三床的 A-17 接头还挂着工单 W-31，请在早灌时复查。上周一首次发现滴水，周二紧固后，接头表面和垫纸在一整个灌溉周期内保持干燥，工单当天关闭。周五早灌时，同一个接头再次滴水，工单随即重开。周日晚巡时接头干燥，当时已经停灌，本班仍需带水复测。 <span class="citations">(<a href="#G01">G01</a>、<a href="#G02">G02</a>、<a href="#G05">G05</a>、<a href="#G07">G07</a>)</span></p>
+        <p>今天 07:40，林青随早灌观察接头并记录带水情况。08:15，周岩到场核对备件尺寸，再根据观察结果决定是否更换。周六找到的备件仍在包装内，现场尺寸还没核对，漏水原因待查。 <span class="citations">(<a href="#G06">G06</a>、<a href="#G07">G07</a>)</span></p>
+        <p>B 区补光按现有时刻表交接。王禾周三将 B-04 定时器复位并切回自动，周四在设定时刻核实自动亮灯，照明事项已关闭。 <span class="citations">(<a href="#G03">G03</a>、<a href="#G04">G04</a>)</span></p>
+      </section>
+      <section class="history" aria-labelledby="history-heading">
+        <h2 id="history-heading">A-17 工单记录</h2>
+        <ol class="timeline">
+          <li><a href="#G01">11 月 23 日 · G01</a><strong>开单</strong><small>早灌时滴水</small></li>
+          <li><a href="#G02">11 月 24 日 · G02</a><strong>关单</strong><small>紧固后带水观察干燥</small></li>
+          <li><a href="#G05">11 月 27 日 · G05</a><strong>重开</strong><small>早灌时再次滴水</small></li>
+          <li><a href="#G07">11 月 29 日 · G07</a><strong>工单仍开</strong><small>停灌时观察干燥</small></li>
+        </ol>
+      </section>
+      <section class="source" aria-labelledby="source-heading">
+        <h2 id="source-heading">交接依据</h2>
+        <p class="note">11 月 23 日至 29 日的模拟值班记录。时间均为温室当地时间。</p>
+        <p class="note file"><code>greenhouse-shift-log.zh-CN.md</code></p>
+        <ol class="records">
+          <li id="G01" tabindex="-1">
+            <h3>G01 · 11月23日 周一 07:45 · 林青</h3>
+            <p>早灌时 A 区 A-17 接头下方有水滴。开工单 W-31，挂牌位置为东排第三床。</p>
+            <a href="#handover">返回交接稿</a>
+          </li>
+          <li id="G02" tabindex="-1">
+            <h3>G02 · 11月24日 周二 08:10 · 周岩</h3>
+            <p>紧固 A-17 接头。完整观察一次灌溉，接头表面和垫纸均干燥。按本次检查结果关闭 W-31。</p>
+            <a href="#handover">返回交接稿</a>
+          </li>
+          <li id="G03" tabindex="-1">
+            <h3>G03 · 11月25日 周三 16:40 · 王禾</h3>
+            <p>B 区补光定时器 B-04 晚班未按设定启动。已复位，切回自动模式，请次日核对。</p>
+            <a href="#handover">返回交接稿</a>
+          </li>
+          <li id="G04" tabindex="-1">
+            <h3>G04 · 11月26日 周四 16:30 · 王禾</h3>
+            <p>在设定时刻看到 B-04 自动亮灯，登记关闭照明事项。</p>
+            <a href="#handover">返回交接稿</a>
+          </li>
+          <li id="G05" tabindex="-1">
+            <h3>G05 · 11月27日 周五 07:50 · 林青</h3>
+            <p>东排第三床开始早灌，A-17 同一接头再次形成水珠并滴落。重开 W-31，原因未查明。</p>
+            <a href="#handover">返回交接稿</a>
+          </li>
+          <li id="G06" tabindex="-1">
+            <h3>G06 · 11月28日 周六 10:20 · 周岩</h3>
+            <p>备件柜内找到标为 A-17 的替换接头，仍在包装内。现场尺寸未核对，尚未更换。</p>
+            <a href="#handover">返回交接稿</a>
+          </li>
+          <li id="G07" tabindex="-1">
+            <h3>G07 · 11月29日 周日 18:10 · 林青</h3>
+            <p>巡视时已停灌，接头外壁干燥；当班没有带水复测。W-31 仍开。周一 07:40 林青随早灌观察并记录，08:15 周岩到场核对备件尺寸，依据复测结果决定是否更换。</p>
+            <a href="#handover">返回交接稿</a>
+          </li>
+        </ol>
+      </section>
+    </article>
+  </main>
+</body>
+</html>

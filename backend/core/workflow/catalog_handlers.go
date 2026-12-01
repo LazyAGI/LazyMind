@@ -53,10 +53,15 @@ func loadWorkflowCatalogSpec(r *http.Request, refOrID, revisionID string, includ
 	}
 	// Catalog ownership is authoritative; package YAML cannot impersonate a builtin.
 	spec["source_type"] = pkg.SourceType
+	if pkg.SourceType == "builtin" {
+		spec["revision_id"] = pkg.RevisionID
+		spec["revision_no"] = pkg.RevisionNo
+	}
 	if detachedSample {
 		applyWorkflowCatalogLocale(spec, r.Header.Get("Accept-Language"))
 		return workflowCatalogSpec{
 			"id": pkg.WorkflowID, "name": spec["name"], "source_type": pkg.SourceType,
+			"revision_id": pkg.RevisionID, "revision_no": pkg.RevisionNo,
 			"ui": spec["ui"], "slots": spec["slots"], "steps": spec["steps"],
 		}, nil
 	}
@@ -106,6 +111,9 @@ func applyWorkflowCatalogLocale(spec workflowCatalogSpec, acceptLanguage string)
 	}
 	if name, ok := selected["name"].(string); ok && name != "" {
 		spec["name"] = name
+	}
+	if description, ok := selected["description"].(string); ok && description != "" {
+		spec["description"] = description
 	}
 	applyCatalogLabels(spec["steps"], selected["steps"])
 	applyCatalogLabels(spec["slots"], selected["slots"])

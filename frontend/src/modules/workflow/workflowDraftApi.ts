@@ -51,6 +51,8 @@ export interface BuiltinWorkflow {
   id: string;
   name: string;
   description: string;
+  revision_id?: string;
+  revision_no?: number;
   steps: BuiltinWorkflowStep[];
   slots?: BuiltinWorkflowSlot[];
   ui?: { tabs: BuiltinWorkflowUiTab[] };

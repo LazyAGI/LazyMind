@@ -18,6 +18,7 @@ import ChatFiles from "../../ChatFiles";
 import type { PreferenceType } from "../../MultiAnswerDisplay";
 import "../index.scss";
 import dayjs from "dayjs";
+import { useWorkflowMentionNames, workflowMentionLabel } from "@/modules/chat/store/workflowMentionNames";
 import { useTranslation } from "react-i18next";
 import type { ChatMention } from "../../ChatInput/MentionEditor";
 import {
@@ -63,6 +64,8 @@ function mentionHref(mention: ChatMention) {
 }
 
 function UserMessageWithMentions({ text, mentions }: { text: string; mentions?: ChatMention[] }) {
+  const { i18n } = useTranslation();
+  const workflowNames = useWorkflowMentionNames(i18n?.resolvedLanguage || i18n?.language || "");
   if (!Array.isArray(mentions) || mentions.length === 0) return <>{text}</>;
   let cursor = 0;
   const ranges = mentions.map((mention) => {
@@ -80,7 +83,8 @@ function UserMessageWithMentions({ text, mentions }: { text: string; mentions?: 
   }).sort((a, b) => a.start - b.start);
   const renderReference = (mention: ChatMention, index: number) => {
     const href = mentionHref(mention);
-    const label = `${mention.display_name}\n${mention.type}\nID: ${mention.resource_id}`;
+    const name = mention.type === "workflow" ? workflowMentionLabel(workflowNames, mention.resource_id, mention.display_name) : mention.display_name;
+    const label = `${name}\n${mention.type}\nID: ${mention.resource_id}`;
     return (
       <Tooltip title={<span style={{ whiteSpace: "pre-line" }}>{label}</span>} key={`${mention.mention_id}-${index}`}>
         <a
@@ -96,7 +100,7 @@ function UserMessageWithMentions({ text, mentions }: { text: string; mentions?: 
           }}
         >
           {MENTION_ICONS[mention.type] || <BookOutlined />}
-          <span>{mention.display_name}</span>
+          <span>{name}</span>
         </a>
       </Tooltip>
     );

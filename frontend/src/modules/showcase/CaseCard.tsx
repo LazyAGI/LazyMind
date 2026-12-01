@@ -9,8 +9,11 @@ import {
   ScheduleOutlined,
   ReadOutlined,
 } from "@ant-design/icons";
+import WorkflowIcon from "@/modules/workflow/components/WorkflowIcon";
+import { getWorkflowIcon } from "@/modules/workflow/workflowPresentation";
 import {
   buildShowcaseLaunchPath,
+  showcaseBuiltinWorkflowId,
   showcaseEntryType,
   showcaseTechnologyType,
   showcasePagePath,
@@ -49,6 +52,8 @@ export default function CaseCard({
   const coverClass = COVER_CLASS_BY_OUTPUT_TYPE[item.output_type] || "report";
   const entryType = showcaseEntryType(item.type, preferredEntryType);
   const technologyType = showcaseTechnologyType(item.type);
+  const workflowId = showcaseBuiltinWorkflowId(item);
+  const showWritingIcon = workflowId === "paper-writing" || workflowId === "writer-workflow";
   const entryTypeLabel = t(`showcase.filters.capability.${entryType}`);
   const technologyTypeLabel = t(`showcase.filters.technology.${technologyType}`);
   const detailPath = `/agent/chat/cases/${encodeURIComponent(item.id)}`;
@@ -126,7 +131,8 @@ export default function CaseCard({
                 role="img"
                 aria-label={entryTypeLabel}
               >
-                {pagePath ? <ReadOutlined aria-hidden="true" /> : entryType === "chat"
+                {showWritingIcon ? <WorkflowIcon name={getWorkflowIcon(workflowId)} size={14} />
+                  : pagePath ? <ReadOutlined aria-hidden="true" /> : entryType === "chat"
                   ? <MessageOutlined aria-hidden="true" />
                   : <ScheduleOutlined aria-hidden="true" />}
               </span>

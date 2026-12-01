@@ -768,3 +768,74 @@ ui:
       layout: list
       slots:
         - {id: finish_document}
+
+i18n:
+  en-US:
+    name: Paper Writing
+    description: >-
+      Develop a research topic, review literature, prepare and analyze data, draft, review, or revise a paper,
+      and record reading reflections. Run lightweight experiments within the limits of the environment and use
+      their results for further analysis and charts.
+    steps:
+      research_topic: {label: Research Topic}
+      literature_review: {label: Literature Review}
+      refine_topic: {label: Refine Topic}
+      experiment: {label: Experimental Data Preparation}
+      data_analysis: {label: Data Analysis}
+      write_outline: {label: Paper Outline}
+      write_document: {label: Paper Draft}
+      peer_review: {label: Mock Peer Review}
+      revise_document: {label: Paper Revision}
+      reading_reflection: {label: Reading Reflection}
+      finish: {label: Finish}
+    tabs:
+      research_topic: {label: Research Topic}
+      literature_review: {label: Literature Review}
+      refine_topic: {label: Refine Topic}
+      experiment: {label: Experimental Data Preparation}
+      data_analysis: {label: Data Analysis}
+      write_outline: {label: Paper Outline}
+      write_document: {label: Paper Draft}
+      peer_review: {label: Mock Peer Review}
+      revise_document: {label: Paper Revision}
+      reading_reflection: {label: Reading Reflection}
+      finish: {label: Completion Summary}
+    slots:
+      experiment_question: {label: Research Question}
+      manuscript_file: {label: Manuscript File}
+      manuscript_text: {label: Manuscript Text}
+      paper_topic: {label: Paper Topic}
+      review_request: {label: Review Request}
+      experiment_execution: {label: Experiment Execution Preference}
+      research_materials: {label: Original Research Materials}
+      seed_pool: {label: Input Materials Pool}
+      research_topic_pool: {label: Research Topic Materials}
+      research_topic_document: {label: Research Topic}
+      literature_review_pool: {label: Literature Review Materials}
+      literature_review_document: {label: Literature Review}
+      refine_topic_pool: {label: Topic Refinement Materials}
+      refine_topic_document: {label: Refine Topic}
+      experiment_pool: {label: Experiment Materials}
+      experiment_document: {label: Experimental Data Preparation}
+      experiment_code: {label: Experiment and Data Bundle}
+      experiment_results: {label: Experiment Results and Sources}
+      data_analysis_pool: {label: Data Analysis Materials}
+      data_analysis_document: {label: Data Analysis}
+      redrawn_manuscript_document: {label: Manuscript with Updated Figures}
+      write_outline_pool: {label: Outline Materials}
+      write_outline_document: {label: Paper Outline}
+      write_document_pool: {label: Drafting Materials}
+      write_document_document: {label: Paper Draft}
+      peer_review_pool: {label: Peer Review Materials}
+      peer_review_document: {label: Mock Peer Review}
+      peer_review_data: {label: Structured Review Comments}
+      revise_document_pool: {label: Revision Materials}
+      revise_document_document: {label: Paper Revision}
+      revision_fact_check_document: {label: Post-revision Fact Check}
+      reading_reflection_pool: {label: Reading Reflection Materials}
+      reading_reflection_document: {label: Reading Reflection}
+      analysis_execution: {label: Statistical Analysis Log}
+      analysis_chart: {label: Analysis Charts}
+      finish_document: {label: Completion Summary}
+      paper_source_policy: {label: Literature Source Scope}
+      paper_execution_policy: {label: Simulated Data Permission}
