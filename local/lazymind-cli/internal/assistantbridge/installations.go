@@ -39,7 +39,7 @@ func ReconcileInstallations(ctx context.Context) error {
 	}
 
 	var failures []error
-	adapter, err := codex.New("", self, bridge)
+	adapter, err := codex.NewWithContext(ctx, "", self, bridge)
 	if err == nil {
 		err = adapter.Reconcile(ctx)
 	}
@@ -47,6 +47,9 @@ func ReconcileInstallations(ctx context.Context) error {
 		failures = append(failures, fmt.Errorf("codex: %w", err))
 	}
 	for _, kind := range []mcpclient.Kind{mcpclient.Cursor, mcpclient.WorkBuddy, mcpclient.Raccoon, mcpclient.TRAEWork, mcpclient.DeepSeekHarness} {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		adapter, err := mcpclient.New(kind, self, bridge)
 		if err == nil {
 			err = adapter.Reconcile(ctx)

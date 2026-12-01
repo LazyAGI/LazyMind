@@ -1,6 +1,7 @@
 package agentexec
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -73,7 +74,10 @@ func FindDesktopApplication(spec DesktopApplication) (string, error) {
 
 // FindDesktopApplications honors a selected desktop installation; automatic
 // discovery considers matching coexisting applications such as ChatGPT and Codex.
-func FindDesktopApplications(spec DesktopApplication) ([]string, error) {
+func FindDesktopApplications(ctx context.Context, spec DesktopApplication) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if spec.BindingTarget != "" {
 		path, found, err := ExecutableBinding(spec.BindingTarget)
 		if err != nil {
@@ -87,7 +91,8 @@ func FindDesktopApplications(spec DesktopApplication) ([]string, error) {
 			return []string{resolved}, nil
 		}
 	}
-	return platformDesktopApplications(spec), nil
+	paths := platformDesktopApplications(ctx, spec)
+	return paths, ctx.Err()
 }
 
 func ResolveDesktopApplication(value string) (string, error) {

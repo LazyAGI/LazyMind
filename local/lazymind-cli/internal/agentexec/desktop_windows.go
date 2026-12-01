@@ -29,14 +29,14 @@ func platformDesktopInstalled(spec DesktopApplication, _ bool) bool {
 }
 
 func platformDesktopApplication(spec DesktopApplication) string {
-	paths := platformDesktopApplications(spec)
+	paths := platformDesktopApplications(context.Background(), spec)
 	if len(paths) > 0 {
 		return paths[0]
 	}
 	return ""
 }
 
-func platformDesktopApplications(spec DesktopApplication) []string {
+func platformDesktopApplications(ctx context.Context, spec DesktopApplication) []string {
 	var paths []string
 	for _, name := range spec.ExecutableNames {
 		if executable := appPath(name); executable != "" {
@@ -49,7 +49,9 @@ func platformDesktopApplications(spec DesktopApplication) []string {
 		}
 	}
 	paths = append(paths, registeredDesktopApplicationPaths(spec, windowsInstalledApplications())...)
-	paths = append(paths, findWindowsPackagedDesktopApplications(spec, queryWindowsAppPackages)...)
+	paths = append(paths, findWindowsPackagedDesktopApplications(spec, func(names []string) ([]byte, error) {
+		return queryWindowsAppPackages(ctx, names)
+	})...)
 	return windowsDesktopApplicationPaths(spec, paths)
 }
 
@@ -204,8 +206,8 @@ func directoryExists(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-func queryWindowsAppPackages(names []string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), desktopPackageQueryTimeout)
+func queryWindowsAppPackages(ctx context.Context, names []string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, desktopPackageQueryTimeout)
 	defer cancel()
 	directory, err := desktopPackageCacheDirectory()
 	if err != nil {

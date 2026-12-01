@@ -63,10 +63,17 @@ type tomlMCPConfig struct {
 }
 
 func New(binary, self string, bridge *mcpbridge.Bridge) (*Adapter, error) {
+	return NewWithContext(context.Background(), binary, self, bridge)
+}
+
+func NewWithContext(ctx context.Context, binary, self string, bridge *mcpbridge.Bridge) (*Adapter, error) {
 	if bridge == nil {
 		return nil, errors.New("MCP bridge is required")
 	}
-	resolvedBinary, discoveryError := findBinary(binary)
+	resolvedBinary, discoveryError := findBinary(ctx, binary)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(self) == "" {
 		var err error
 		self, err = os.Executable()
@@ -86,7 +93,7 @@ func New(binary, self string, bridge *mcpbridge.Bridge) (*Adapter, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve LazyMind Agent Host identity: %w", err)
 	}
-	if _, err := connectorlauncher.Ensure(context.Background(), home, resolvedSelf); err != nil {
+	if _, err := connectorlauncher.Ensure(ctx, home, resolvedSelf); err != nil {
 		return nil, fmt.Errorf("prepare LazyMind connector launcher: %w", err)
 	}
 	return &Adapter{

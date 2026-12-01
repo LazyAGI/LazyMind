@@ -688,10 +688,10 @@ func hostProviders(value string) ([]string, error) {
 	}
 }
 
-func newAgentRunner(provider, binary string) (chatagent.Runner, error) {
+func newAgentRunner(ctx context.Context, provider, binary string) (chatagent.Runner, error) {
 	switch provider {
 	case "codex":
-		return codex.NewChatRunner(binary)
+		return codex.NewChatRunnerWithContext(ctx, binary)
 	case "cursor":
 		return cursor.NewChatRunner(binary)
 	case "workbuddy":
@@ -704,8 +704,12 @@ func newAgentRunner(provider, binary string) (chatagent.Runner, error) {
 func runAgentHosts(ctx context.Context, api *coreapi.Client, policy *executorpolicy.Store, providers []string, binary string, stderr io.Writer) error {
 	// This runs once per desktop/Assistant startup, rather than in a provider's
 	// retry loop. A still-running older process must not republish its location.
-	if err := assistantbridge.ReconcileInstallations(ctx); err != nil {
-		_, _ = fmt.Fprintln(stderr, "LazyMind Agent installation migration:", err)
+	reconcileErr := assistantbridge.ReconcileInstallations(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if reconcileErr != nil {
+		_, _ = fmt.Fprintln(stderr, "LazyMind Agent installation migration:", reconcileErr)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -724,7 +728,10 @@ func runAgentHosts(ctx context.Context, api *coreapi.Client, policy *executorpol
 func runAgentProvider(ctx context.Context, api *coreapi.Client, policy *executorpolicy.Store, provider, binary string, stderr io.Writer) error {
 	lastDiscoveryError := ""
 	for ctx.Err() == nil {
-		runner, discoveryErr := newAgentRunner(provider, binary)
+		runner, discoveryErr := newAgentRunner(ctx, provider, binary)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if discoveryErr != nil {
 			if message := discoveryErr.Error(); message != lastDiscoveryError {
 				_, _ = fmt.Fprintf(stderr, "LazyMind %s Agent unavailable: %v\n", provider, discoveryErr)
