@@ -30,7 +30,6 @@ def test_files_persist_and_edits_are_exact_and_isolated(tmp_path):
         w.edit('/work/notes.txt', 'missing', 'bad')
 
 
-
 def test_html_change_counts_compare_saved_physical_lines(tmp_path):
     w = workspace(tmp_path)
     path = '/work/article.HTML'
@@ -84,7 +83,7 @@ def test_failed_batch_preserves_disk_memory_and_pending_publication(tmp_path, la
     w.publish('/work/article.html')
     pending = w.pending.copy()
     w.changed = False
-    with pytest.raises(ToolExecutionError, match="No edits were saved"):
+    with pytest.raises(ToolExecutionError, match='No edits were saved'):
         w.edit('/work/article.html', edits=[{'old_text': '<h1>', 'new_text': '<h2>'}, last_edit])
     assert w._file('/work/article.html') == original
     assert workspace(tmp_path)._file('/work/article.html') == original
@@ -115,6 +114,7 @@ def test_batch_rejects_invalid_or_mixed_modes_without_writing(tmp_path, argument
     with pytest.raises(ToolExecutionError):
         w.edit('/work/notes.txt', **arguments)
     assert workspace(tmp_path)._file('/work/notes.txt') == 'end'
+
 
 def test_regex_grep_and_read_continuations_preserve_long_text(tmp_path):
     w = workspace(tmp_path)
@@ -148,7 +148,9 @@ def test_publish_free_html_and_local_assets_without_section_schema(tmp_path):
     assert 'data-section-key' not in html.split('<body>')[1].split('<script>')[0]
     assert 'Content-Security-Policy' in html
     assert 'notes' not in w.state and 'plan' not in w.manifest()
-    assert set(t.__name__ for t in w.tools()) == {'list', 'read', 'grep', 'write', 'edit', 'view_image', 'publish', 'url_fetch'}
+    assert {tool.__name__ for tool in w.tools()} == {
+        'list', 'read', 'grep', 'write', 'edit', 'view_image', 'publish', 'url_fetch',
+    }
 
 
 def test_math_diagnostics_locate_multiple_unrenderable_formulas(tmp_path):
@@ -331,7 +333,8 @@ def test_image_question_is_forwarded_to_vision(tmp_path, monkeypatch):
 def test_write_and_edit_reject_omitted_history_placeholders(tmp_path):
     w = workspace(tmp_path)
     w.write('/work/a.html', '<h2>Title</h2>')
-    placeholder = "[Already applied payload omitted; read(path='/work/a.html') for current file, not this historical version.]"
+    placeholder = ("[Already applied payload omitted; read(path='/work/a.html') "
+                   'for current file, not this historical version.]')
     with pytest.raises(ToolExecutionError, match='omitted-history placeholder'):
         w.write('/work/b.html', placeholder)
     with pytest.raises(ToolExecutionError, match='omitted-history placeholder'):

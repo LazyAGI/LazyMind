@@ -18,6 +18,7 @@ def test_search_group_uses_existing_provider_and_date(tmp_path):
     from datetime import datetime, timezone
     req = request()
     workspace = ExplainerWorkspace(DocumentStore(tmp_path), 'alice', 'thread', req)
+    req.message.history = [{'role': 'user', 'content': 'Proceed with the outline.'}]
     plan = service.build_plan(req, 'using tavily explain', workspace)
     group, = [tool for tool in plan.tools if isinstance(tool, ToolGroup)]
     assert group.name == 'WebSearchToolkit'
@@ -28,6 +29,20 @@ def test_search_group_uses_existing_provider_and_date(tmp_path):
     assert 'url_fetch' in [getattr(tool, '__name__', '') for tool in plan.tools]
     assert datetime.now(timezone.utc).date().isoformat() in str(plan.prompt)
     assert 'HTML hyperlinks' in service._INSTRUCTIONS
+
+
+def test_first_turn_fetch_is_limited_to_supplied_urls(tmp_path, monkeypatch):
+    req = request()
+    workspace = ExplainerWorkspace(DocumentStore(tmp_path), 'alice', 'thread', req)
+    url = 'https://example.org/Article_(2024)'
+    query = f'Explain [this source]({url}).'
+    plan = service.build_plan(req, query, workspace)
+    tools = {tool.__name__: tool for tool in plan.tools}
+    assert set(tools) == {'list', 'read', 'grep', 'view_image', 'url_fetch', 'ask_user'}
+    monkeypatch.setattr(workspace, 'fetch', lambda url, *_: {'url': url})
+    assert tools['url_fetch'](url) == {'url': url}
+    with pytest.raises(ToolExecutionError, match='supplied by the user'):
+        tools['url_fetch']('https://example.org/other')
 
 
 def test_fetched_pdf_mount_scopes_reads_and_resumes(tmp_path, monkeypatch):
@@ -58,7 +73,8 @@ def test_fetched_pdf_mount_scopes_reads_and_resumes(tmp_path, monkeypatch):
         resumed = ExplainerWorkspace(DocumentStore(tmp_path / 'drafts'), 'alice', 'thread', req)
         assert resumed.listing('/sources/web')['entries']
         lazyllm.globals['agentic_config'] = {'user_id': 'alice', 'conversation_id': 'other'}
-        other_req = req.model_copy(update={'conversation': req.conversation.model_copy(update={'conversation_id': 'other'})})
+        other_conv = req.conversation.model_copy(update={'conversation_id': 'other'})
+        other_req = req.model_copy(update={'conversation': other_conv})
         other = ExplainerWorkspace(DocumentStore(tmp_path / 'drafts'), 'alice', 'other', other_req)
         assert other.listing('/sources/web')['entries'] == []
         with pytest.raises(ToolExecutionError):
@@ -116,10 +132,10 @@ def test_fetch_adapter_preserves_html_pagination_and_errors(tmp_path, monkeypatc
     assert all(page[key] == value for key, value in result.items())
     assert page['links_read']['next_offset'] is None
     assert 'links_read' not in result  # Cached/source results are never mutated.
-    assert calls == [('https://example.org', {'offset': 100, 'limit': 100,
-                                             'content_cache': workspace.web_content_cache,
-                                             'max_text_length': 24000, 'prefer_main_content': True,
-                                             'native_pdf': True})]
+    assert calls == [('https://example.org', {
+        'offset': 100, 'limit': 100, 'content_cache': workspace.web_content_cache,
+        'max_text_length': 24000, 'prefer_main_content': True, 'native_pdf': True,
+    })]
 
     def denied(*args, **kwargs):
         raise ToolExecutionError('public URL required')

@@ -722,7 +722,7 @@ class ExplainerWorkspace:
         self.pending = None
         return self.state['published']['html']
 
-    def tools(self):
+    def tools(self, *, source_request=None):
         @fc_register(host_file='NONE', exclusive=False)
         def list(path: str = '/', page_token: str = '') -> dict:
             """List files/directories. /sources holds read-only attachments, knowledge bases and web PDFs;
@@ -843,6 +843,16 @@ class ExplainerWorkspace:
             final_url identifies the source read.
             Download truncation is not complete reading. Authenticated cloud files are unsupported.
             """
+            if source_request is not None and url not in supplied_urls:
+                raise ToolExecutionError('Before outline confirmation, only fetch a URL supplied by the user.')
             return self.fetch(url, offset, limit, links_offset, representation)
 
+        if source_request is not None:
+            supplied_urls = set()
+            for match in re.finditer(r"""https?://[^\s<>"'‘’“”，。；！？（）]+""", source_request):
+                url = match.group().rstrip('.,;!:')
+                while url.endswith(')') and url.count(')') > url.count('('):
+                    url = url[:-1]
+                supplied_urls.add(url)
+            return [list, read, grep, view_image, *([url_fetch] if supplied_urls else [])]
         return [list, read, grep, write, edit, view_image, publish, url_fetch]

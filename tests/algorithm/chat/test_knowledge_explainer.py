@@ -84,11 +84,14 @@ def test_tool_plan_and_source_authorization(tmp_path, monkeypatch):
     monkeypatch.setattr(sources, 'validate_and_resolve_files', resolve)
     monkeypatch.setattr(sources, 'parse_attachment_content', lambda path, **_: valid.read_text())
     monkeypatch.setattr(sources, 'get_core_api', lambda *_, **__: (_ for _ in ()).throw(OSError()))
-    plan = service.build_plan(request, request.message.query, ExplainerWorkspace(DocumentStore(tmp_path), 'alice', 'thread', request))
+    workspace = ExplainerWorkspace(DocumentStore(tmp_path), 'alice', 'thread', request)
+    plan = service.build_plan(request, request.message.query, workspace)
     from lazyllm.tools.agent.toolsManager import ToolGroup
     assert len([tool for tool in plan.tools if isinstance(tool, ToolGroup)]) == 1
     tools = {tool.__name__: tool for tool in plan.tools if not isinstance(tool, ToolGroup)}
-    assert set(tools) == {'list', 'read', 'grep', 'write', 'edit', 'view_image', 'publish', 'calculator', 'url_fetch'}
+    assert set(tools) == {
+        'list', 'read', 'grep', 'write', 'edit', 'view_image', 'publish', 'calculator', 'url_fetch', 'ask_user',
+    }
     assert plan.execution_options.skills is False
     assert plan.execution_options.enable_builtin_tools is False
     assert plan.execution_options.persist_model_context is True
@@ -193,7 +196,7 @@ def test_native_agent_publishes_and_resumes_with_only_scoped_tools(provider, mon
     answer = asyncio.run(stream())
     assert answer[-1]['runtime_event']['data']['status'] == 'completed', answer
     assert ''.join(frame.get('text') or '' for frame in answer) == 'One intermediate step.'
-    names = {'list', 'read', 'grep', 'write', 'edit', 'view_image', 'publish', 'calculator', 'url_fetch'}
+    names = {'list', 'read', 'grep', 'write', 'edit', 'view_image', 'publish', 'calculator', 'url_fetch', 'ask_user'}
     assert len(provider.requests) == 9
     for payload in provider.requests:
         exposed = {tool['function']['name'] for tool in payload['tools']}
@@ -228,6 +231,78 @@ def test_native_agent_publishes_and_resumes_with_only_scoped_tools(provider, mon
     assert 'Cancelled revision' in saved.state['files']['/work/article.html']
     assert 'Refined mechanism' in saved.state['published']['html']
     assert chat_service._active_sessions.get('thread') is None
+
+
+def test_new_explanation_reads_upload_then_waits_for_outline_and_resumes(provider, monkeypatch, tmp_path):
+    from lazymind.chat.service.knowledge_explainer import service, sources
+    from lazymind.chat.service.knowledge_explainer.document import DocumentStore
+
+    model = 'model-b'
+    store = DocumentStore(tmp_path / 'drafts')
+    upload = tmp_path / 'notes.txt'
+    upload.write_text('The study compares partitioned tensors.')
+    monkeypatch.setattr(sources, 'validate_and_resolve_files', lambda paths: [str(upload)])
+    monkeypatch.setattr(sources, 'parse_attachment_content', lambda *_args, **_kwargs: upload.read_text())
+    monkeypatch.setattr(service, 'DocumentStore', lambda: store)
+    monkeypatch.setattr(lazyllm, 'AutoModel', lambda **_: lazyllm.OnlineChatModule(
+        source='openai', model=model, type='llm', url=provider.url, api_key='test'))
+    request = request_for(agent_profile='knowledge_explainer', session_id='explainer-questions')
+    request.runtime.skip_sensitive_filter = True
+    request.runtime.llm_config = provider.config(model)
+    request.message.files = {'1': [str(upload)]}
+    request.message.query = 'Explain the attached experiment.'
+    outline = 'From a single tensor to partitioning, then memory use'
+
+    def call(name, **arguments):
+        return {'finish': 'tool_calls', 'message': {'role': 'assistant', 'content': '', 'tool_calls': [{
+            'index': 0, 'id': 'call-' + name, 'type': 'function',
+            'function': {'name': name, 'arguments': json.dumps(arguments)},
+        }]}}
+    provider.script[model] = [
+        call('read', path='/sources/attachments/attachment-1'),
+        call('ask_user', questions=[
+            {'id': 'background', 'type': 'text', 'text': 'Which tensor operations are familiar?',
+             'reason': 'Choose the starting example.', 'required': True},
+            {'id': 'outline', 'type': 'single', 'text': outline, 'choices': ['Use this outline'],
+             'reason': 'Set the reading order.', 'required': True},
+        ]),
+        call('read', path='/sources/attachments/attachment-1'),
+        call('write', path='/work/article.html', content='<h1>Partitioned tensors</h1>'),
+        call('publish', path='/work/article.html'),
+    ]
+
+    async def stream():
+        response = await chat_service.handle_chat(request)
+        return [json.loads(chunk.removeprefix('data:').strip())['data'] async for chunk in response.body_iterator]
+
+    waiting = asyncio.run(stream())
+    card, = [frame['ask_pending'] for frame in waiting if frame.get('ask_pending')]
+    assert [item['id'] for item in card['questions']] == ['background', 'outline']
+    assert waiting[-1]['runtime_event']['data']['reason'] == 'awaiting_user_input', waiting
+    assert not store.path('alice', 'thread').exists()
+    preview = ''.join(frame.get('text') or '' for frame in waiting)
+    assert '讲解尚未发布' not in preview and 'Waiting for answer on next turn' not in preview.split('</tool_result>')[-1]
+    first_tools = {tool['function']['name'] for tool in provider.requests[0]['tools']}
+    assert first_tools == {'list', 'read', 'grep', 'view_image', 'ask_user'}
+    # Core includes the submitted form in the previous ask_user tool result.
+    import re
+    answer = 'I know vectors. Start with a two-element tensor.'
+
+    def submit(match):
+        payload = json.loads(match.group(1))
+        if payload['name'] == 'ask_user':
+            payload['result'] = answer
+        return '<tool_result>' + json.dumps(payload) + '</tool_result>'
+    submitted = re.sub(r'<tool_result>(.*?)</tool_result>', submit, preview, flags=re.DOTALL)
+    request.message.history = [{'role': 'user', 'content': request.message.query},
+                               {'role': 'assistant', 'content': submitted}]
+    request.message.query = 'Use the proposed outline.'
+    finished = asyncio.run(stream())
+    assert finished[-1]['runtime_event']['data']['reason'] == 'normal', finished
+    assert 'Partitioned tensors' in store.read(store.path('alice', 'thread'))['published']['html']
+    messages = json.dumps(provider.requests[2]['messages'])
+    assert outline in messages and answer in messages and 'Explain the attached experiment.' in messages
+    assert 'The study compares partitioned tensors.' in json.dumps(provider.requests[3]['messages'])
 
 
 def test_profile_endpoints_require_core_authentication(monkeypatch):
@@ -730,6 +805,7 @@ def test_deadline_after_publish_keeps_draft_without_committing(provider, monkeyp
     import time
 
     model = 'model-b'
+
     def call(name, **arguments):
         return {'finish': 'tool_calls', 'message': {'role': 'assistant', 'content': '', 'tool_calls': [{
             'index': 0, 'id': 'call-' + name, 'type': 'function',
@@ -753,11 +829,13 @@ def test_deadline_after_publish_keeps_draft_without_committing(provider, monkeyp
     monkeypatch.setattr(service, '_authoring_clock', lambda started_at=None: budget_type(
         started_at=now[0], clock=lambda: now[0], cancel_check=lambda _: False))
     publish = ExplainerWorkspace.publish
+
     def late_publish(self, *args, **kwargs):
         result = publish(self, *args, **kwargs)
         now[0] += 1201
         return result
     monkeypatch.setattr(ExplainerWorkspace, 'publish', late_publish)
+
     async def collect():
         response = await chat_service.handle_chat(request)
         return [json.loads(chunk.removeprefix('data:').strip())['data'] async for chunk in response.body_iterator]
@@ -812,6 +890,7 @@ def test_generation_deadline_interrupts_waiting_model_without_retry(provider, mo
     from lazymind.chat.service.knowledge_explainer.document import DocumentStore
 
     entered, release = threading.Event(), threading.Event()
+
     def delayed_response(_request):
         entered.set()
         release.wait(5)

@@ -16,6 +16,7 @@ from lazymind.chat.engine.agent_runtime import (
     UserCancelledError, attach_window_budget, estimate_context_usage, make_cancel_stop_condition,
     render_context_markdown, report_to_dict,
 )
+from lazymind.chat.engine.tools.ask_user import ask_user
 from lazymind.chat.engine.tools.calculator import calculator
 from lazymind.chat.engine.tool_auth import inject_tool_config
 from lazymind.chat.lazyllm_tool_docs import ensure_lazyllm_tool_docs
@@ -39,9 +40,18 @@ from .context import make_explainer_history_compactor
 
 _INSTRUCTIONS = """
 You are LazyMind's dedicated knowledge explainer. Write in the user's language for someone who wants to
-understand this topic and reason about a new case. Use their stated background; otherwise assume relevant
-undergraduate knowledge and no familiarity with the topic. You decide the scope, structure, examples, figures,
-research and work order. An early outline can change as you understand the material. A short opening overview
+understand this topic and reason about a new case. Before drafting a new explanation, use ask_user to agree
+on a starting point. On the first turn of a fresh workspace, ask right away. If the request refers to
+a supplied attachment, selected knowledge base or explicit URL, inspect just enough of that source to
+propose a meaningful outline. Broader research, calculation and drafting start after the user replies.
+Read earlier answers when available. Offer a brief,
+topic-specific first outline in the card itself: name the main steps in reading order and let the user
+accept it or describe changes. If the reader's prerequisites are unclear, ask which concrete concepts or
+operations they already know. Reuse any background, scope or outline already provided or confirmed. Include
+other questions only when their answers would materially change what you teach. Group the open decisions
+into one card, then wait. After the reply, use the agreed starting point and the user's revisions to draft
+the explanation. The outline can evolve as you learn from the sources. Edits, continuation of a draft,
+and short follow-up questions do not restart this discussion. A short opening overview
 can name the question and the ground covered in terms the reader already understands.
 
 Spend the most space where the reader would otherwise have to fill in a step. A knowledge gap is an unfamiliar
@@ -92,9 +102,11 @@ labels and orientation from nearby explanations when you extend a figure. Show w
 which value releases a waiting operation. Compare absolute amounts on a common scale and label proportions
 when you intend to show proportions. Add an interaction when changing a setting reveals a relationship;
 update the depicted state as well as its numerical readout so the reader can see why the number changes.
-Keep the default state useful. Static figures work well when the relationship is already visible. Give figures
-clean desktop visual craft: clear SVG arrowheads, color-coded paths/streams, generous spacing, and crisp card
-hierarchy rather than bare wireframes.
+Keep the default state useful. Static figures work well when the relationship is already visible.
+For model architecture, lay out the HTML like an illustrated paper:
+let the architecture figure anchor the explanation. Trace a tensor through labeled modules and directional
+arrows, using the same notation in the caption and text. A restrained palette can distinguish branches;
+aligned panels can show repeated blocks or compare variants when useful.
 
 Author a desktop HTML explanation. A semantic fragment is enough; headings already generate the reading
 contents and progress indicator. Use HTML, local CSS/JS and SVG for the parts that teach. Use TeX with \\(…\\) or
@@ -200,12 +212,28 @@ def build_plan(request, query, document, cited_text='', *, vision_model=None, st
         role = message.get('role')
         if role == 'assistant' and isinstance(text, str):
             text = _ARTIFACT.sub('[Published explanation. Use list/read under /work to access editable files.]', text)
-        if role in {'user', 'assistant'} and isinstance(text, str) and text:
+        # Preserve the proposed outline and Core's submitted answers. Other tool
+        # payloads (notably HTML writes) remain accessible through the workspace.
+        if role == 'assistant':
+            questions = [call for call in message.get('tool_calls', [])
+                         if call['function']['name'] == 'ask_user']
+            if questions:
+                history.append({'role': role, 'content': text or '', 'tool_calls': questions})
+                continue
+        if role == 'tool' and message.get('name') == 'ask_user':
+            history.append({key: message[key] for key in ('role', 'name', 'tool_call_id', 'content')})
+        elif role in {'user', 'assistant'} and isinstance(text, str) and text:
             history.append({'role': role, 'content': text})
-    search_config = next(cfg for cfg in DEFAULT_TOOLS if cfg.name == 'web_search')
-    ensure_lazyllm_tool_docs([search_config.tool])
-    _, search_definition = select_search_provider(search_config, query)
-    search = ToolGroup(**search_definition)
+    first_turn = not history and not document.state.get('files') and not document.state.get('published')
+    if first_turn:
+        tools = document.tools(source_request=query)
+        stop_tools = ['ask_user']
+    else:
+        search_config = next(cfg for cfg in DEFAULT_TOOLS if cfg.name == 'web_search')
+        ensure_lazyllm_tool_docs([search_config.tool])
+        _, search_definition = select_search_provider(search_config, query)
+        tools = [*document.tools(), calculator, ToolGroup(**search_definition)]
+        stop_tools = ['ask_user', 'publish']
     prompt = (PromptBuilder.for_role(AgentRole.CHAT)
               .system(PROFILE, '', _INSTRUCTIONS, PROFILE)
               .runtime('current_date', 'Current date (UTC)', datetime.now(timezone.utc).date().isoformat(),
@@ -217,7 +245,7 @@ def build_plan(request, query, document, cited_text='', *, vision_model=None, st
               .input(query, source='user').build())
     return AgentRunPlan(
         role=AgentRole.CHAT, prompt=prompt, history=history,
-        tools=[*document.tools(), calculator, search], stop_tools=['publish'],
+        tools=[*tools, ask_user], stop_tools=stop_tools,
         execution_options=AgentExecutionOptions(
             skills=False, enable_builtin_tools=False, tool_state_scope=PROFILE,
             keep_full_turns=2,
@@ -360,7 +388,7 @@ def stream(request, query, cited_text, semaphore, active_sessions, active_turn_s
                                 continue
                             if event.get('tag') in {
                                 'think', 'tool_calls', 'tool_results',
-                                'runtime_event', 'model_output', 'model_fallback_failed',
+                                'runtime_event', 'model_output', 'model_fallback_failed', 'ask_pending',
                             }:
                                 for frame in translator.feed(event):
                                     for chunk in _chunk_frame(frame):
@@ -371,16 +399,20 @@ def stream(request, query, cited_text, semaphore, active_sessions, active_turn_s
                     if (translator.run.fallback_code or last_model_call.get('kind') == 'failure'
                             or last_model_call.get('finish') in INCOMPLETE_MODEL_FINISHES):
                         raise _RunError('讲解生成中断，已保存的草稿可在下次继续编辑。')
-                    html = document.commit()
-                    if html:
-                        fence = '`' * max(3, 1 + max(map(len, re.findall(r'`+', html)), default=0))
-                        final_text = f'{fence}html\n{html}\n{fence}'
-                    elif document.changed or not final_text:
-                        raise _RunError('讲解尚未发布。已保存的草稿可在下次继续编辑。')
-                    translator.run.semantic_output = True
-                    outcome = RunOutcome.SUCCEEDED
-                    for frame in _text_frames(final_text):
-                        yield emit(frame)
+                    if translator.ask_pending_emitted:
+                        # ask_user's stop-tool receipt is internal. The visible question card ends this turn.
+                        outcome = RunOutcome.SUCCEEDED
+                    else:
+                        html = document.commit()
+                        if html:
+                            fence = '`' * max(3, 1 + max(map(len, re.findall(r'`+', html)), default=0))
+                            final_text = f'{fence}html\n{html}\n{fence}'
+                        elif document.changed or not final_text:
+                            raise _RunError('讲解尚未发布。已保存的草稿可在下次继续编辑。')
+                        translator.run.semantic_output = True
+                        outcome = RunOutcome.SUCCEEDED
+                        for frame in _text_frames(final_text):
+                            yield emit(frame)
             except _GenerationDeadlineExceeded:
                 outcome = RunOutcome.FAILED
                 yield emit({'text': '已达到 20 分钟生成上限，本次未完成发布。已保存的草稿可以继续编辑。',
