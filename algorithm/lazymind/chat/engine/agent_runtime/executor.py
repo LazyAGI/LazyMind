@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import re
 import types
@@ -43,6 +44,10 @@ from .tool_call_guard import (
 )
 from .tool_limit_control import tool_limit_decision_coordinator
 from .skill_sandbox import configure_skill_sandbox
+
+
+# Older LazyLLM releases deliver context notices but do not persist them in history.
+_SUPPORTS_PERSIST_MODEL_CONTEXT = 'persist_model_context' in inspect.signature(_agent_mod.ReactAgent).parameters
 
 
 def _sanitize_tools(tools: list[Any]) -> list[Any]:
@@ -308,13 +313,14 @@ class AgentExecutor:
             'extra_stop_condition': stop_condition,
             'runtime_observer': runtime_observer,
             'model_context_provider': model_context,
-            'persist_model_context': options.persist_model_context,
             'before_model_request': (
                 prepare_request if configuration_runtime is not None
                 else options.before_model_request) if not options.context_preview else None,
             'final_summary_call': (
                 (lambda prompt: llm.auxiliary_call('', prompt)) if fallback_state is not None else None),
         }
+        if options.persist_model_context and _SUPPORTS_PERSIST_MODEL_CONTEXT:
+            kwargs['persist_model_context'] = True
         kwargs.update({key: value for key, value in optional.items() if value is not None})
         if not tools_enabled:
             kwargs['enable_builtin_tools'] = False

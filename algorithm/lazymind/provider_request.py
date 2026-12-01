@@ -11,6 +11,7 @@ from http import HTTPStatus
 from io import BytesIO
 import json
 import hashlib
+import inspect
 import math
 import posixpath
 import re
@@ -367,7 +368,8 @@ def _install_runtime_hooks():
             try:
                 supplier = copy(module._get_supplier())
                 from lazyllm.module.llms.onlinemodule.base import OnlineChatModuleBase
-                if isinstance(supplier, OnlineChatModuleBase):
+                if (isinstance(supplier, OnlineChatModuleBase)
+                        and '_continuation_context' in inspect.signature(supplier.forward).parameters):
                     # Bind opaque continuation to the defaults applied at the HTTP
                     # boundary too. Only a digest enters the model-call metadata.
                     binding = {key: policy[key] for key in ('advanced', 'features', 'source')}

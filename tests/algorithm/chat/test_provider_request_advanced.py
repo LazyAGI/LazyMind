@@ -508,6 +508,8 @@ def test_explicit_nonthinking_for_supported_deepseek_routes(host, model, expecte
 
 
 def test_claude_continuation_binding_includes_final_transport_policy(monkeypatch):
+    from inspect import signature
+    from lazyllm.module.llms.onlinemodule.base import OnlineChatModuleBase
     from lazyllm import AutoModel
     from lazyllm.common import new_session
     from lazyllm.components import FunctionCallFormatter
@@ -540,7 +542,8 @@ def test_claude_continuation_binding_includes_final_transport_policy(monkeypatch
         config['llm']['request_advanced']['extra_body']['output_config']['effort'] = 'high'
         configure_request_advanced(config)
         model(result, llm_chat_history=history, stream_output=False)
-    assert sent[1]['messages'][1]['content'] == blocks
+    if '_continuation_context' in signature(OnlineChatModuleBase.forward).parameters:
+        assert sent[1]['messages'][1]['content'] == blocks
     assert all(b['type'] != 'thinking' for b in sent[2]['messages'][1]['content'])
     assert sent[1]['output_config']['effort'] == 'max'
     assert sent[2]['output_config']['effort'] == 'high'

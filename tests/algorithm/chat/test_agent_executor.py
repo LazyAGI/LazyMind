@@ -363,7 +363,9 @@ def test_executor_keeps_the_configured_fs_for_skill_indexing(monkeypatch, tmp_pa
     }
 
 
-def test_executor_composes_host_context_and_disables_hooks_for_preview(monkeypatch):
+@pytest.mark.parametrize('supports_persistence', [False, True])
+def test_executor_composes_host_context_and_disables_hooks_for_preview(monkeypatch, supports_persistence):
+    monkeypatch.setattr(executor_mod, '_SUPPORTS_PERSIST_MODEL_CONTEXT', supports_persistence)
     constructor = MagicMock(side_effect=lambda **_: MagicMock())
     monkeypatch.setattr(executor_mod._agent_mod, 'ReactAgent', constructor)
     prepare = MagicMock()
@@ -374,7 +376,9 @@ def test_executor_composes_host_context_and_disables_hooks_for_preview(monkeypat
     agent._runtime_notice_buffer.publish('repeat notice')
     kwargs = constructor.call_args.kwargs
     assert kwargs['before_model_request'] is prepare
-    assert kwargs['persist_model_context'] is True
+    assert ('persist_model_context' in kwargs) is supports_persistence
+    if supports_persistence:
+        assert kwargs['persist_model_context'] is True
     assert kwargs['model_context_provider']() == 'repeat notice\n\nhost update'
     context.reset_mock()
     AgentExecutor().create_agent('llm', _plan(
@@ -382,6 +386,7 @@ def test_executor_composes_host_context_and_disables_hooks_for_preview(monkeypat
     ))
     kwargs = constructor.call_args.kwargs
     assert 'before_model_request' not in kwargs
+    assert 'persist_model_context' not in kwargs
     assert kwargs['model_context_provider']() is None
     context.assert_not_called()
     prepare.assert_not_called()
