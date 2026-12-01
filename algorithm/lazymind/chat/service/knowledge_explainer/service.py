@@ -250,9 +250,13 @@ def _session(session_id):
 
 def _prepare(request, query, cited_text, run_id, *, started_at=None):
     conv, runtime = request.conversation, request.runtime
+    thinking_depth = (
+        runtime.thinking_depth
+        if runtime.thinking_depth in ('low', 'medium', 'high', 'max') else 'medium'
+    )
     lazyllm.globals['agentic_config'] = {
         'run_id': run_id, 'user_id': conv.user_id, 'conversation_id': conv.conversation_id,
-        'llm_config': runtime.llm_config or {},
+        'llm_config': runtime.llm_config or {}, 'thinking_depth': thinking_depth,
     }
     inject_model_config(runtime.llm_config)
     inject_tool_config(runtime.tool_config)
@@ -306,25 +310,19 @@ def _text_frames(text):
         yield {'text': text[start:start + 16 * 1024], 'think': None, 'sources': []}
 
 
-def _tool_activity_frames(event):
-    calls = event.get('tag') == 'tool_calls'
-    tag = 'tool_call' if calls else 'tool_result'
-    for item in event.get('tool_calls' if calls else 'tool_results', []) or []:
-        if calls:
-            function = item.get('function') or {}
-            arguments = function.get('arguments') or {}
-            if isinstance(arguments, str):
-                try:
-                    arguments = json.loads(arguments)
-                except ValueError:
-                    arguments = {'input': arguments}
-            payload = {'id': item.get('id', ''), 'name': function.get('name', ''), 'arguments': arguments}
+def _chunk_frame(frame):
+    text = frame.get('text')
+    if not isinstance(text, str) or len(text) <= 16 * 1024:
+        yield frame
+        return
+    first = True
+    for start in range(0, len(text), 16 * 1024):
+        part = text[start:start + 16 * 1024]
+        if first:
+            yield {**frame, 'text': part}
+            first = False
         else:
-            payload = {'id': item.get('id', ''), 'name': item.get('name', ''), 'result': item.get('result')}
-        # Preserve exact values without letting document markup terminate the carrier.
-        encoded = json.dumps(payload, ensure_ascii=False, default=str).replace('<', '\\u003c')
-        for frame in _text_frames(f'<{tag}>{encoded}</{tag}>'):
-            yield {'text': None, 'think': frame['text'], 'sources': []}
+            yield {'text': part, 'think': None, 'sources': []}
 
 
 def stream(request, query, cited_text, semaphore, active_sessions, active_turn_sessions, unregister):
@@ -359,18 +357,13 @@ def stream(request, query, cited_text, semaphore, active_sessions, active_turn_s
                                 final_text = event.strip()
                             if kind != 'event' or not isinstance(event, dict):
                                 continue
-                            if event.get('tag') == 'tool_calls':
-                                calls = event.get('tool_calls') or []
-                                translator.tool_call_turns += 1
-                                translator.metrics.on_tool_calls(len(calls))
-                            if event.get('tag') == 'tool_results':
-                                translator.metrics.on_tool_results(duration_ms=event.get('duration_ms'))
-                            if event.get('tag') in {'tool_calls', 'tool_results'}:
-                                for frame in _tool_activity_frames(event):
-                                    yield emit(frame)
-                            if event.get('tag') in {'runtime_event', 'model_output', 'model_fallback_failed'}:
+                            if event.get('tag') in {
+                                'think', 'tool_calls', 'tool_results',
+                                'runtime_event', 'model_output', 'model_fallback_failed',
+                            }:
                                 for frame in translator.feed(event):
-                                    yield emit(frame)
+                                    for chunk in _chunk_frame(frame):
+                                        yield emit(chunk)
 
                     plan.execution_options.extra_stop_condition(None)
                     last_model_call = translator.run.last_model_terminal or {}

@@ -164,11 +164,11 @@ def test_native_agent_publishes_and_resumes_with_only_scoped_tools(provider, mon
     request.runtime.context_prompt_export = False
     first = asyncio.run(stream())
     assert first[-1]['runtime_event']['data']['status'] == 'completed', first
-    activity = ''.join(frame.get('think') or '' for frame in first)
-    assert '<tool_call>' in activity and '<tool_result>' in activity
-    assert 'calculator' in activity
     artifact = ''.join(frame.get('text') or '' for frame in first)
-    assert artifact.startswith('```html\n<!doctype html>')
+    assert '<tp ' in artifact and '<trp ' in artifact
+    assert '<tool_call>' in artifact and '<tool_result>' in artifact
+    assert 'calculator' in artifact
+    assert '```html\n<!doctype html>' in artifact
     assert 'data-lazymind-technical-explainer' in artifact
     assert 'console.log(`diagram`)' in artifact
     assert 'PRIVATE_NOTES_POISON' not in artifact

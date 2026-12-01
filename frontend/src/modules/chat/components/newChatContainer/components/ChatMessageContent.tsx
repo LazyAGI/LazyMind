@@ -13,7 +13,6 @@ import { getCitationSources } from "@/modules/chat/utils/sourceAdapter";
 import { RoleTypes } from "@/modules/chat/constants/common";
 import { formatThinkingForDisplay, summarizeSearchToolsFromText } from "@/modules/chat/utils/thinking";
 import { useTranslation } from "react-i18next";
-import KnowledgeToolActivity from "../../KnowledgeToolActivity";
 import ChatImages from "../../ChatImages";
 import ChatFiles from "../../ChatFiles";
 import { getCiteMessages } from "../utils/citeMessage";
@@ -207,7 +206,6 @@ export default function ChatMessageContent({
                 {formatThinkingForDisplay(item.reasoning_content)}
               </MarkdownViewer>
             </div>
-            <KnowledgeToolActivity raw={item.reasoning_content || ""} streaming={isStreaming} />
             {!item.delta && isStreaming && <Spin />}
           </div>
         </>

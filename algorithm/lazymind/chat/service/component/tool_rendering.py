@@ -778,6 +778,16 @@ def _tool_result_preview(tool_name: str, result: Any, value: str = '', language:
     )
 
 
+def _encode_tool_payload(payload: dict[str, Any]) -> str:
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+    return (
+        encoded
+        .replace('</tool_call', '\\u003c/tool_call')
+        .replace('</tool_result', '\\u003c/tool_result')
+        .replace('<script', '\\u003cscript')
+    )
+
+
 def _tool_call_frame_text(tool_call: dict[str, Any], language: str = 'en') -> tuple[str, str]:
     function = tool_call.get('function') or {}
     tool_call_id = str(tool_call.get('id') or '')
@@ -798,9 +808,10 @@ def _tool_call_frame_text(tool_call: dict[str, Any], language: str = 'en') -> tu
         'arguments': arguments if isinstance(arguments, dict) else {},
     }
     preview = _tool_call_preview(tool_name, preview_value, language, arguments)
+    encoded = _encode_tool_payload(payload)
     text = (
         f'<{_TOOL_PREVIEW_TAG} id="{escape(tool_call_id, quote=True)}">{preview}</{_TOOL_PREVIEW_TAG}>'
-        f'<{_TOOL_CALL_TAG}>{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}</{_TOOL_CALL_TAG}>'
+        f'<{_TOOL_CALL_TAG}>{encoded}</{_TOOL_CALL_TAG}>'
     )
     return text, preview_value if tool_call_id else ''
 
@@ -815,10 +826,11 @@ def _tool_result_frame_text(tool_result: dict[str, Any], language: str = 'en', p
         'result': result,
     }
     if _tool_name_is(tool_name, 'ask_user'):
-        encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+        encoded = _encode_tool_payload(payload)
         return f'<{_TOOL_RESULT_TAG}>{encoded}</{_TOOL_RESULT_TAG}>'
     preview = _tool_result_preview(tool_name, result, preview_value, language)
+    encoded = _encode_tool_payload(payload)
     return (
         f'<{_TOOL_RESULT_PREVIEW_TAG} id="{escape(tool_call_id, quote=True)}">{preview}</{_TOOL_RESULT_PREVIEW_TAG}>'
-        f'<{_TOOL_RESULT_TAG}>{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}</{_TOOL_RESULT_TAG}>'
+        f'<{_TOOL_RESULT_TAG}>{encoded}</{_TOOL_RESULT_TAG}>'
     )

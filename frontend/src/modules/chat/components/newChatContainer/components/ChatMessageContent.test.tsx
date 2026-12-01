@@ -224,21 +224,6 @@ describe("ChatMessageContent thinking terminal", () => {
   });
 });
 
-it("restores knowledge tool details from persisted reasoning without exposing carrier JSON", () => {
-  const activity = '<tool_call>{"id":"r1","name":"read_source","arguments":{"visual_page":3}}</tool_call>'
-    + '<tool_result>{"id":"r1","name":"read_source","result":{"name":"mHC.pdf","observation":"四路输入"}}</tool_result>';
-  const messages = buildChatMessageListFromHistory([{ id: "knowledge-history", query: "讲解", result: "完整讲解",
-    reasoning_content: activity, run_status: "completed" }]);
-  const { container } = render(<ChatMessageContent item={messages[1]} isThinkingCollapsed={() => false} onToggleThinkingCollapse={vi.fn()} />);
-  expect(screen.getByText("mHC.pdf")).toBeInTheDocument();
-  expect(screen.getByText("chat.knowledgeExplainer.tools.done")).toBeInTheDocument();
-  expect(container.textContent).not.toContain("<tool_call>");
-  const details = container.querySelector(".knowledge-tool") as HTMLDetailsElement;
-  details.open = true; fireEvent(details, new Event("toggle"));
-  expect(screen.getByText("四路输入")).toBeInTheDocument();
-});
-
-
 it("does not duplicate ordinary chat tool previews as knowledge activity", () => {
   const call = '<tool_call>{"id":"ordinary","name":"calculator","arguments":{"expression":"2+2"}}</tool_call>';
   const { container } = render(<ChatMessageContent item={{role:"assistant",raw_delta:call,reasoning_content:"正在计算 2+2",delta:"4",run_status:"completed"}}
