@@ -182,7 +182,7 @@ async function openSquareUpdate(entry: "card" | "detail" = "card") {
   } else {
     await click(within(card).getByRole("button", { name: "检查更新" }));
   }
-  return within(screen.getByRole("dialog", { name: "更新 知识库 update" }));
+  return within(screen.getByRole("dialog", { name: "更新资料库 知识库 update" }));
 }
 
 beforeAll(() => {
@@ -314,8 +314,7 @@ describe("knowledge market background tasks", () => {
     const dialog = await openSquareUpdate(entry);
     expect(dialog.getByText("v1")).toBeInTheDocument();
     expect(dialog.getByText("v2")).toBeInTheDocument();
-    expect(dialog.getByText("未变化文档数")).toBeInTheDocument();
-    expect(dialog.getByText("2")).toBeInTheDocument();
+    expect(dialog.getByText("未变化 2 篇")).toBeInTheDocument();
     expect(dialog.getByText("1.5 KB")).toBeInTheDocument();
     expect(dialog.getByText("新增 1 篇")).toBeInTheDocument();
     expect(dialog.getByText("开放通知")).toBeInTheDocument();
@@ -342,20 +341,24 @@ describe("knowledge market background tasks", () => {
     await click(screen.getByRole("tab", { name: "已安装的官方资料库" }));
     await click(screen.getByRole("button", { name: "检查更新" }));
 
-    const dialog = within(screen.getByRole("dialog", { name: "更新 知识库 update" }));
+    const dialog = within(screen.getByRole("dialog", { name: "更新资料库 知识库 update" }));
     expect(dialog.getByRole("status")).toHaveTextContent("正在检查文档差异");
     expect(dialog.getByRole("button", { name: "确认更新" })).toBeDisabled();
     expect(marketApi.updateKnowledgeMarketItem).not.toHaveBeenCalled();
     await act(async () => finish({ ...updatePreview(), added: [], changed: [], download_bytes: 0 }));
     expect(dialog.getByText("0 B")).toBeInTheDocument();
     expect(dialog.getByText("上游下架 1 篇，个人库保留")).toBeInTheDocument();
+    expect(dialog.queryByText("新增 0 篇")).not.toBeInTheDocument();
+    expect(dialog.queryByText("修改 0 篇")).not.toBeInTheDocument();
     expect(dialog.getByRole("button", { name: "确认更新" })).toBeEnabled();
   });
 
   it("refreshes a stale update preview and waits for a second confirmation", async () => {
     mockPrebuiltInstall();
+    let failRefresh!: (failure: unknown) => void;
     vi.mocked(marketApi.getKnowledgeMarketUpdatePreview)
       .mockResolvedValueOnce(updatePreview())
+      .mockReturnValueOnce(new Promise((_, reject) => { failRefresh = reject; }))
       .mockResolvedValueOnce({ ...updatePreview(), target_version: "v3", preview_digest: "digest-v3" });
     vi.mocked(marketApi.updateKnowledgeMarketItem)
       .mockRejectedValueOnce(marketHTTPError(409, { reason: "KNOWLEDGE_MARKET_UPDATE_PREVIEW_STALE" }));
@@ -366,6 +369,14 @@ describe("knowledge market background tasks", () => {
     await click(dialog.getByRole("button", { name: "确认更新" }));
     expect(marketApi.getKnowledgeMarketUpdatePreview).toHaveBeenCalledTimes(2);
     expect(marketApi.updateKnowledgeMarketItem).toHaveBeenCalledTimes(1);
+    expect(dialog.getByText("阅览室")).toBeInTheDocument();
+    expect(dialog.getByText("v2")).toBeInTheDocument();
+    expect(dialog.getByRole("button", { name: "确认更新" })).toBeDisabled();
+    await act(async () => failRefresh(marketHTTPError(500)));
+    expect(dialog.getByRole("alert")).toHaveTextContent("无法读取更新差异，请重试。");
+    expect(dialog.getByText("v2")).toBeInTheDocument();
+    expect(dialog.getByRole("button", { name: "确认更新" })).toBeDisabled();
+    await click(dialog.getByRole("button", { name: "重试" }));
     expect(dialog.getByText("v3")).toBeInTheDocument();
     expect(dialog.getByText(/重新确认/)).toBeInTheDocument();
     expect(screen.queryByText("已加入后台任务")).not.toBeInTheDocument();
@@ -402,8 +413,10 @@ describe("knowledge market background tasks", () => {
     await click(screen.getByRole("button", { name: /知识广场/ }));
 
     const dialog = await openSquareUpdate();
-    await click(dialog.getByRole("button", { name: "确认更新" }));
-    expect(dialog.getByText("请求失败")).toBeInTheDocument();
+    const confirm = dialog.getByRole("button", { name: "确认更新" });
+    await click(confirm);
+    expect(within(confirm.closest(".ant-modal-footer")!).getByRole("alert")).toHaveTextContent("请求失败");
+    expect(dialog.getByText("阅览室")).toBeInTheDocument();
     expect(dialog.queryByText(/重新确认/)).not.toBeInTheDocument();
     expect(marketApi.getKnowledgeMarketUpdatePreview).toHaveBeenCalledTimes(1);
     expect(marketApi.updateKnowledgeMarketItem).toHaveBeenCalledTimes(1);
