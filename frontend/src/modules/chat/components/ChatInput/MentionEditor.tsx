@@ -22,6 +22,7 @@ import {
 import { axiosInstance, BASE_URL } from "@/components/request";
 import { listSkillAssetsPage } from "@/modules/memory/skillApi";
 import { listShowcaseCases } from "@/modules/showcase/api";
+import { rememberWorkflowMentionNames, useWorkflowMentionNames, workflowMentionLabel } from "../../store/workflowMentionNames";
 import { getWorkflowPriority } from "@/modules/workflow/workflowPresentation";
 import { showcaseEntryType, type ShowcaseEntryType } from "@/modules/showcase/classification";
 import {
@@ -123,8 +124,8 @@ function escapeAttribute(value: string) {
   return escapeHtml(value).replace(/"/g, "&quot;");
 }
 
-function mentionHtml(mention: ChatMention, removeLabel: string) {
-  return `<span class="chat-mention-chip" contenteditable="false" data-mention-id="${escapeAttribute(mention.mention_id)}" data-mention-type="${mention.type}" data-resource-id="${escapeAttribute(mention.resource_id)}" data-display-name="${escapeAttribute(mention.display_name)}" data-trigger="${mention.type === "skill" || mention.type === "workflow" ? "/" : "@"}">${escapeHtml(mention.display_name)}<button type="button" class="chat-mention-remove" data-remove-mention aria-label="${escapeAttribute(removeLabel + " " + mention.display_name)}"></button></span>&#8203;`;
+function mentionHtml(mention: ChatMention, removeLabel: string, label: string) {
+  return `<span class="chat-mention-chip" contenteditable="false" data-mention-id="${escapeAttribute(mention.mention_id)}" data-mention-type="${mention.type}" data-resource-id="${escapeAttribute(mention.resource_id)}" data-display-name="${escapeAttribute(mention.display_name)}" data-trigger="${mention.type === "skill" || mention.type === "workflow" ? "/" : "@"}">${escapeHtml(label)}<button type="button" class="chat-mention-remove" data-remove-mention aria-label="${escapeAttribute(removeLabel + " " + label)}"></button></span>&#8203;`;
 }
 
 function serializeEditor(editor: HTMLElement) {
@@ -233,7 +234,7 @@ function filterCandidates(items: Candidate[], keyword: string) {
   ));
 }
 
-async function loadCandidates(type: CandidateType, keyword: string, runInBackground: boolean, signal?: AbortSignal): Promise<Candidate[]> {
+async function loadCandidates(type: CandidateType, keyword: string, runInBackground: boolean, locale: string, signal: AbortSignal): Promise<Candidate[]> {
   if (type === "knowledge_base") {
     const response = await KnowledgeBaseServiceApi().datasetServiceListDatasets({ keyword, pageSize: 100 });
     return (response.data.datasets || []).map((item) => ({
@@ -246,13 +247,14 @@ async function loadCandidates(type: CandidateType, keyword: string, runInBackgro
     return (await loadSkillCandidates(keyword)).items;
   }
   if (type === "workflow") {
-    const response = await axiosInstance.get(`${BASE_URL}/api/core/chat/settings/workflows`, { params: { keyword } });
+    const response = await axiosInstance.get(`${BASE_URL}/api/core/chat/settings/workflows`, { params: { keyword }, signal });
     const payload = unwrap<{ workflows?: Array<Record<string, unknown>> }>(response.data);
     const priority = (item: Record<string, unknown>) => {
       const ref = String(item.workflow_ref || "");
       return getWorkflowPriority(ref.startsWith("builtin:") ? ref.slice("builtin:".length) : undefined);
     };
     const workflows = [...(payload.workflows || [])].sort((left, right) => priority(left) - priority(right));
+    if (!keyword && !signal.aborted) rememberWorkflowMentionNames(locale, workflows);
     const names = new Map<string, number>();
     for (const item of workflows) {
       const name = String(item.name || item.workflow_id || "");
@@ -339,7 +341,11 @@ const MentionEditor = forwardRef<MentionEditorRef, {
   entryModeSwitchDisabled,
   onEntryModeChange,
 }, ref) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n?.resolvedLanguage || i18n?.language || "";
+  const workflowNames = useWorkflowMentionNames(locale);
+  const mentionLabel = (mention: ChatMention) => mention.type === "workflow"
+    ? workflowMentionLabel(workflowNames, mention.resource_id, mention.display_name) : mention.display_name;
   const menuId = useId();
   const availableGroups = useMemo(() => allowMentions ? groups.filter((group) =>
     allowKnowledgeBaseSelection || group.type !== 'knowledge_base',
@@ -355,7 +361,7 @@ const MentionEditor = forwardRef<MentionEditorRef, {
   useEffect(() => {
     selectionScope.current = {};
     return () => { selectionScope.current = {}; };
-  }, [conversationId, runInBackground, allowMentions, disabled]);
+  }, [conversationId, runInBackground, allowMentions, disabled, locale]);
   const menuRef = useRef<HTMLDivElement>(null);
   const emittedRef = useRef<string | null>(null);
   const queryRef = useRef<QueryState | null>(null);
@@ -463,13 +469,22 @@ const MentionEditor = forwardRef<MentionEditorRef, {
       if (start === undefined || end === undefined || !Number.isInteger(start) || !Number.isInteger(end)
         || start < cursor || end <= start || end > value.length || value.slice(start, end) !== mention.display_name
         || !canRestore(mention.type)) continue;
-      html += escapeHtml(value.slice(cursor, start)) + mentionHtml(mention, t("chat.removeMention"));
+      html += escapeHtml(value.slice(cursor, start)) + mentionHtml(mention, t("chat.removeMention"), mentionLabel(mention));
       cursor = end;
     }
     editor.innerHTML = html + escapeHtml(value.slice(cursor));
     emittedRef.current = value;
     onMentionsChange(serializeEditor(editor).mentions);
   }, [allowMentions, canRestore, initialMentions, onMentionsChange, value]);
+
+  useEffect(() => {
+    // Keep the stored draft text and offsets intact while updating chip labels in place.
+    editorRef.current?.querySelectorAll<HTMLElement>('.chat-mention-chip[data-mention-type="workflow"]').forEach(chip => {
+      const label = workflowMentionLabel(workflowNames, chip.dataset.resourceId || "", chip.dataset.displayName || "");
+      if (chip.firstChild?.nodeType === Node.TEXT_NODE && chip.firstChild.textContent !== label) chip.firstChild.textContent = label;
+      chip.querySelector('[data-remove-mention]')?.setAttribute('aria-label', t("chat.removeMention") + " " + label);
+    });
+  }, [workflowNames, t]);
 
   useEffect(() => {
     closeMenu();
@@ -484,12 +499,12 @@ const MentionEditor = forwardRef<MentionEditorRef, {
   useEffect(() => {
     const controller = new AbortController();
     availableGroups.filter(group => group.type !== 'file').forEach(group => {
-      void loadCandidates(group.type, '', runInBackground, controller.signal).then(items => {
+      void loadCandidates(group.type, '', runInBackground, locale, controller.signal).then(items => {
         if (!controller.signal.aborted) candidateCache.current.set(`${group.type}:`, items);
       }).catch(() => undefined);
     });
     return () => controller.abort();
-  }, [availableGroups, runInBackground, conversationId]);
+  }, [availableGroups, runInBackground, conversationId, locale]);
 
   useEffect(() => {
     if (!query) { setCandidates([]); return; }
@@ -514,7 +529,7 @@ const MentionEditor = forwardRef<MentionEditorRef, {
           : (group.type === 'file'
             ? Promise.resolve(fileCandidates.map<Candidate>(file => ({ ...file, type: 'file' as const, disabledReasonKey: file.disabled ? 'chat.mentionFileUploading' : undefined })))
             : cached && !bypassCandidateCache(group.type) ? Promise.resolve(cached)
-            : loadCandidates(group.type, query.keyword, runInBackground, controller.signal)).then(items => ({ items }));
+            : loadCandidates(group.type, query.keyword, runInBackground, locale, controller.signal)).then(items => ({ items }));
         request.then(({ items, nextPageToken, nextSkillPage }) => {
           if (requestRef.current !== requestId || controller.signal.aborted) return;
           const filtered = filterCandidates(items, query.keyword);
@@ -536,7 +551,7 @@ const MentionEditor = forwardRef<MentionEditorRef, {
       pageRequestRef.current = null;
       window.clearTimeout(timer);
     };
-  }, [query?.keyword, query?.type, query?.trigger, availableGroups, runInBackground, fileCandidates, retryCount]);
+  }, [query?.keyword, query?.type, query?.trigger, availableGroups, runInBackground, fileCandidates, retryCount, locale]);
 
   const loadRemainingSkills = async () => {
     if (!query || !skillPage.nextPage || pageRequestRef.current) return;
@@ -659,7 +674,7 @@ const MentionEditor = forwardRef<MentionEditorRef, {
       display_name: candidate.name,
     };
     const holder = document.createElement("span");
-    holder.innerHTML = mentionHtml(mention, t("chat.removeMention"));
+    holder.innerHTML = mentionHtml(mention, t("chat.removeMention"), mentionLabel(mention));
     const chip = holder.firstChild!;
     const spacer = holder.lastChild!;
     currentQuery.range.insertNode(spacer);
@@ -676,7 +691,7 @@ const MentionEditor = forwardRef<MentionEditorRef, {
       emit();
       editor.focus();
     }
-  }, [beforeWorkflowSelect, closeMenu, emit, onEntryModeChange, t]);
+  }, [beforeWorkflowSelect, closeMenu, emit, onEntryModeChange, t, workflowNames]);
 
   useImperativeHandle(ref, () => ({
     selectSkill: async ({ skillId, name }) => {

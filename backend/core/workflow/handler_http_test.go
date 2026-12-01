@@ -702,6 +702,59 @@ func TestListUserWorkflowSettings_ReturnsWorkflowContract(t *testing.T) {
 	}
 }
 
+func TestListUserWorkflowSettings_FeaturedNamesByLocale(t *testing.T) {
+	db := newHandlerTestDB(t)
+	names := []struct{ id, english, chinese string }{
+		{"ppt-workflow", "AI presentation planner", "AI PPT 规划与生成"},
+		{"image-workflow-v2", "Creative images and meme generation", "创意图片与表情包生成"},
+		{"writer-workflow", "AI Writer", "AI 写作"},
+		{"image-workflow", "AI Image Generation", "AI Image Generation"},
+	}
+	for _, workflow := range names {
+		root := filepath.Join("..", "..", "..", "workflows", workflow.id)
+		if _, err := seedBuiltinWorkflow(t.Context(), db.DB, root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedWorkflowResource(t, db, "user:user-1:writer-workflow", "writer-workflow", "user-1")
+	for _, language := range []string{"en-US", "zh-CN", ""} {
+		t.Run(language, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/chat/settings/workflows", nil)
+			req.Header.Set("X-User-Id", "user-1")
+			req.Header.Set("Accept-Language", language)
+			rec := httptest.NewRecorder()
+			ListUserWorkflowSettings(rec, req)
+			var resp struct {
+				Data struct {
+					Workflows []struct {
+						Ref  string `json:"workflow_ref"`
+						Name string `json:"name"`
+					} `json:"workflows"`
+				} `json:"data"`
+			}
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resp) != nil {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			got := map[string]string{}
+			for _, item := range resp.Data.Workflows {
+				got[item.Ref] = item.Name
+			}
+			for _, workflow := range names {
+				want := workflow.english
+				if language == "zh-CN" {
+					want = workflow.chinese
+				}
+				if name := got["builtin:"+workflow.id]; name != want {
+					t.Errorf("builtin:%s name=%q want=%q", workflow.id, name, want)
+				}
+			}
+			if name := got["user:user-1:writer-workflow"]; name != "Test Workflow" {
+				t.Errorf("personal workflow name=%q", name)
+			}
+		})
+	}
+}
+
 func TestEnabledCatalogOnlyIncludesAutomaticWorkflows(t *testing.T) {
 	db := newHandlerTestDB(t)
 	seedCatalogWorkflow(t, db, "writer-workflow")
