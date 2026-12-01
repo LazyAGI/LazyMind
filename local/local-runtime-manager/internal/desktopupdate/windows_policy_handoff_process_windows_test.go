@@ -227,6 +227,9 @@ func prepareNativeHandoffProcess(t *testing.T, f windowsPolicyInstallProofFixtur
 	if err := os.MkdirAll(cache, 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := ensureDirectory(filepath.Dir(NativeRecordPath(root))); err != nil {
+		t.Fatal(err)
+	}
 	installerHash := fileManifestEntry("installer.exe", image)["sha256"].(string)
 	manifestHash := fileManifestEntry("installed-manifest.json", targetManifest)["sha256"].(string)
 	releases := f.policy.policy["releases"].([]any)
