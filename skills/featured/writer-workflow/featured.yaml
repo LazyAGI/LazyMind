@@ -56,24 +56,52 @@ assets:
   writer_demo:
     file: assets/writer-interaction-demo.html
     role: result
-  writer_demo_en:
-    file: assets/writer-interaction-demo.en-US.html
+  locker_zero:
+    file: assets/locker-zero.zh-CN.html
+    role: result
+  locker_zero_en:
+    file: assets/locker-zero.en-US.html
     role: result
 
 presentation:
   card:
     title: AI 写作
-    description: 用值班日志写交接短报，照负责人大纲起草试点复盘，或把编辑约稿写成悬疑小说。
+    description: 从一句设定写出克苏鲁短篇，用值班日志写交接短报，照大纲起草试点复盘，或把约稿写成悬疑小说。
     output_type: document
     output_label: 写作案例
     cover_asset: cover
     result_summary: 对照原始材料、参考成稿和单段修订，查看一份文稿如何形成。
   detail:
     title: AI 写作
-    description: 三个案例分别从现场记录、现有大纲和编辑约稿出发。每个案例都自带启动材料和可阅读的参考成稿。
-    attachment_hint: 案例自带写作材料，也可换用自己的日志、大纲、证据或约稿。
+    description: 从一句设定到《迷雾中的低语》，查看四幕大纲、小说全文和选区润色。接着可用值班日志、负责人大纲或编辑约稿，试写另外三份文稿。
+    attachment_hint: 克苏鲁短篇只需一句故事设定。其余案例附有写作材料，也可换用自己的日志、大纲、证据或约稿。
 
 tasks:
+  - id: cthulhu-short-story
+    selector:
+      title: 迷雾中的低语
+      description: 读一篇约 3000 字的克苏鲁恐怖短篇，查看四幕大纲，选取一段试做 AI 润色。
+      output_label: 可交互小说
+    launch:
+      prompt_short: "写一篇 3000 字左右的克苏鲁风格恐怖短篇小说，氛围压抑，结局保留未知感。"
+      prompt: "写一篇 3000 字左右的克苏鲁风格恐怖短篇小说，氛围压抑，结局保留未知感。"
+    replay:
+      steps:
+        - title: 规范化写作任务
+          description: 确认约 3000 字、克苏鲁恐怖题材、压抑氛围和开放式结局
+        - title: 生成四幕故事大纲
+          description: 编排抵达与异象、调查与疯狂、深渊回响和未知终章
+        - title: 分节生成完整小说
+          description: 按大纲完成《迷雾中的低语》并组装为可编辑文档
+        - title: 交互式 AI 润色
+          description: 对选区生成修改建议，支持接受、拒绝及 V1/V2 差异对比
+    result:
+      template: html_preview_v1
+      eyebrow: AI Writer 小说案例
+      title: 迷雾中的低语
+      summary: 查看完整克苏鲁恐怖短篇，并体验正文选区润色、修改确认和版本 Diff。
+      html_asset: writer_demo
+
   - id: greenhouse-weekly-report
     selector:
       title: 替周一接班人读完七天巡检日志
@@ -129,7 +157,7 @@ tasks:
       summary: Read the decision brief, compare both observation windows, and check evidence and owners’ deliverables.
       html_asset: team_report_en
 
-  - id: cthulhu-short-story
+  - id: locker-zero-mystery
     selector:
       title: 给青少年悬疑选集写一篇来稿
       description: 围绕一只封着的车站寄存柜布置三条线索，读完整故事，再比较编辑点改的一段。
@@ -156,4 +184,4 @@ tasks:
       eyebrow: 小说与修订 · 参考成稿
       title: 零号寄存柜
       summary: 阅读四幕短篇，在第三幕试读第一人称修订，逐句核对保留下来的线索。
-      html_asset: writer_demo
+      html_asset: locker_zero

@@ -564,18 +564,33 @@ describe("NewChatPage featured templates", () => {
     expect(readChatConversationFilters().filter).toBe("task");
   });
 
-  it.each(["writer-workflow", "paper-writing"])("launches %s with its first example and preserves explicit task choices", async (id) => {
+  function example(id: string, prompt: string, ...files: string[]): ShowcaseCase["tasks"][number] {
+    return {
+      ...featuredCase.tasks[0],
+      id,
+      prompt,
+      attachments: files.length ? files.map(name => ({ name, url: `/showcase-assets/${name}` })) : undefined,
+    };
+  }
+
+  it.each([
+    { id: "writer-workflow", tasks: [
+      example("cthulhu-short-story", "写一篇克苏鲁风格恐怖短篇小说"),
+      example("greenhouse-weekly-report", "根据巡检记录写一份温室交接短报", "report.md"),
+      example("team-retrospective-from-outline", "按大纲撰写团队复盘", "outline.md", "evidence.md"),
+      example("locker-zero-mystery", "根据约稿写一篇悬疑短篇《零号寄存柜》", "brief.md"),
+    ] },
+    { id: "paper-writing", tasks: [
+      example("outline-and-draft", "根据材料写论文初稿", "resnet.md"),
+      example("bert-roberta-review", "根据两份材料写文献综述", "bert.md", "roberta.md"),
+    ] },
+  ])("launches $id with its first example and preserves explicit task choices", async ({ id, tasks }) => {
     const writerCase: ShowcaseCase = {
       ...featuredCase,
       id,
       type: "workflow",
       workflow_ref: `builtin:${id}`,
-      tasks: [
-        { ...featuredCase.tasks[0], id: "greenhouse-weekly-report", prompt: "根据巡检记录写一份温室周报",
-          attachments: [{ name: "report.md", url: "/showcase-assets/report.md" }] },
-        { ...featuredCase.tasks[1], id: "team-retrospective-from-outline", prompt: "根据大纲撰写团队复盘",
-          attachments: [{ name: "outline.md", url: "/showcase-assets/outline.md" }] },
-      ],
+      tasks,
     };
     mocks.listShowcaseCases.mockResolvedValue({
       cases: [writerCase],
@@ -602,10 +617,14 @@ describe("NewChatPage featured templates", () => {
     expect(mocks.latestChatInputProps.showcaseSelection.task.value).toBe("__full_capability__");
     expect(mocks.latestChatInputProps.showcaseAttachments).toBeUndefined();
 
-    act(() => mocks.latestChatInputProps.showcaseSelection.task.onChange(writerCase.tasks[1].id));
-    expect(input).toHaveValue(writerCase.tasks[1].prompt);
-    expect(mocks.latestChatInputProps.showcaseSelection.task.value).toBe(writerCase.tasks[1].id);
-    expect(mocks.latestChatInputProps.showcaseAttachments).toEqual(writerCase.tasks[1].attachments);
+    expect(mocks.latestChatInputProps.showcaseSelection.task.options.map(({ value }: { value: string }) => value))
+      .toEqual(["__full_capability__", ...tasks.map(task => task.id)]);
+    for (const task of [...tasks.slice(1), tasks[0]]) {
+      act(() => mocks.latestChatInputProps.showcaseSelection.task.onChange(task.id));
+      expect(input).toHaveValue(task.prompt);
+      expect(mocks.latestChatInputProps.showcaseSelection.task.value).toBe(task.id);
+      expect(mocks.latestChatInputProps.showcaseAttachments).toEqual(task.attachments);
+    }
   });
 
   it("opens a chat demo in Quick Q&A mode even when New task was active", async () => {

@@ -11,17 +11,42 @@ classification:
 presentation:
   card:
     title: AI Writer
-    description: Write a shift handover from field notes, draft a pilot review from a lead’s outline, or turn an editor’s commission into a mystery.
+    description: Explore a cosmic-horror story, turn field notes into a handover, draft a pilot review from an outline, or write a mystery for an editor.
     output_type: document
     output_label: Writing examples
     cover_asset: cover
     result_summary: Compare the material with a reference draft, then explore a paragraph-level revision.
   detail:
     title: AI Writer
-    description: Start from a week of log entries, a lead’s outline, or a fiction editor’s brief. Each case includes source material and a complete reference draft.
-    attachment_hint: Use the case materials or replace them with your own logs, outline, evidence or commission.
+    description: Follow The Mist's Whisper from prompt to polished story, then try three cases based on a shift log, a project lead’s outline and a fiction editor’s brief.
+    attachment_hint: The cosmic-horror story starts with a prompt. The other cases include materials you can replace with your own.
 
 tasks:
+  - id: cthulhu-short-story
+    selector:
+      title: The Mist's Whisper
+      description: Explore a cosmic-horror story with an unresolved ending. The interactive manuscript is in Chinese.
+      output_label: Interactive story
+    launch:
+      prompt_short: Write an approximately 3,000-character cosmic-horror short story with an oppressive mood and an unresolved ending.
+      prompt: Write an approximately 3,000-character cosmic-horror short story with an oppressive mood and an unresolved ending.
+    replay:
+      steps:
+        - title: Normalize the writing task
+          description: Confirm length, cosmic-horror genre, oppressive mood, and unresolved ending
+        - title: Build a four-act outline
+          description: Plan arrival, investigation, abyssal echoes, and the unknown finale
+        - title: Draft the complete story
+          description: Write The Mist's Whisper by section and assemble one editable document
+        - title: Polish interactively
+          description: Generate selection edits with accept, reject, and V1/V2 diff
+    result:
+      template: html_preview_v1
+      eyebrow: AI Writer fiction case
+      title: The Mist's Whisper
+      summary: Read the original Chinese manuscript, polish a selected passage, accept or reject the edit, and compare V1 and V2.
+      html_asset: writer_demo
+
   - id: greenhouse-weekly-report
     selector:
       title: Turn seven days of logs into a shift handover
@@ -77,7 +102,7 @@ tasks:
       summary: Read the decision brief, compare both observation windows, and check evidence and owners’ deliverables.
       html_asset: team_report_en
 
-  - id: cthulhu-short-story
+  - id: locker-zero-mystery
     selector:
       title: Write a mystery for a teen fiction anthology
       description: Plant three clues around a sealed station locker. Read the full story and compare one paragraph revised at the editor’s request.
@@ -104,4 +129,4 @@ tasks:
       eyebrow: Fiction and revision · Reference draft
       title: Locker Zero
       summary: Read all four acts, try the first-person edit in Act III, and compare the clues retained in both versions.
-      html_asset: writer_demo_en
+      html_asset: locker_zero_en
