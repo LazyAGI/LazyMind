@@ -68,7 +68,7 @@ func handlePrebuiltInstall(ctx context.Context, db *gorm.DB, job asyncjob.Job, p
 			return asyncjob.Result{ErrorCode: asyncjob.ErrorCodeCanceled}, ctx.Err()
 		}
 		if stateErr := setInstallState(ctx, db, item.ID, payload.UserID, orm.InstallStateFailed, datasetID, "", &cfg); stateErr != nil {
-			return asyncjob.Result{ErrorCode: asyncjob.ErrorCodeHandlerFailed}, fmt.Errorf("%w (save install failure: %v)", err, stateErr)
+			return asyncjob.Result{ErrorCode: asyncjob.ErrorCodeHandlerFailed}, fmt.Errorf("save prebuilt install failure: %w (state: %v)", err, stateErr)
 		}
 		return asyncjob.Result{ErrorCode: asyncjob.ErrorCodeHandlerFailed}, err
 	}

@@ -132,7 +132,7 @@ func safePrebuiltDownloadCause(err error) error {
 func getPrebuilt(ctx context.Context, u *url.URL, limit int64, expectedSHA256 string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
-		return nil, fmt.Errorf("download %s: %w", u.EscapedPath(), safePrebuiltDownloadCause(err))
+		return nil, fmt.Errorf("download prebuilt release: %s: %w", u.EscapedPath(), safePrebuiltDownloadCause(err))
 	}
 	req.Header.Set("Accept-Encoding", "identity")
 	allowLFS := validPrebuiltHash(expectedSHA256) && isModelScopeDatasetDownload(u)
@@ -156,21 +156,22 @@ func getPrebuilt(ctx context.Context, u *url.URL, limit int64, expectedSHA256 st
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, &url.Error{Op: "download", URL: u.EscapedPath(), Err: safePrebuiltDownloadCause(err)}
+		downloadErr := &url.Error{Op: "download", URL: u.EscapedPath(), Err: safePrebuiltDownloadCause(err)}
+		return nil, fmt.Errorf("download prebuilt release: %w", downloadErr)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download %s: HTTP %d", u.Path, resp.StatusCode)
+		return nil, fmt.Errorf("download prebuilt release: %s: HTTP %d", u.Path, resp.StatusCode)
 	}
 	if resp.ContentLength > limit {
-		return nil, fmt.Errorf("download %s exceeds the size limit", u.Path)
+		return nil, fmt.Errorf("prebuilt download exceeds the size limit: %s", u.Path)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("download %s: %w", u.EscapedPath(), safePrebuiltDownloadCause(err))
+		return nil, fmt.Errorf("download prebuilt release: %s: %w", u.EscapedPath(), safePrebuiltDownloadCause(err))
 	}
 	if int64(len(body)) > limit {
-		return nil, fmt.Errorf("download %s exceeds the size limit", u.Path)
+		return nil, fmt.Errorf("prebuilt download exceeds the size limit: %s", u.Path)
 	}
 	return body, nil
 }
