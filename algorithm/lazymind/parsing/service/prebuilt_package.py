@@ -145,7 +145,9 @@ def build_package(source_dir: Path, output_dir: Path, *, item_id: str, source_re
             source_path = path.relative_to(source_dir).as_posix()
             if path.is_symlink() or not path.is_file():
                 raise ValueError(f'Source document must be a regular file: {source_path}')
-            entry = _metadata(path, source_path, document_metadata[source_path] if document_metadata is not None else None)
+            entry = _metadata(
+                path, source_path, document_metadata[source_path] if document_metadata is not None else None,
+            )
             prior = previous.get(entry['id'])
             if same_builder and prior and all(prior.get(key) == value for key, value in entry.items()):
                 entry = prior
