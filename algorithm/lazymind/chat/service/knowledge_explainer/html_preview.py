@@ -57,7 +57,7 @@ def render_html(html, selector, output, controls=None, measure=None):
         [sys.executable, str(Path(__file__).resolve()), selector, str(output) if output else '',
          json.dumps(controls), json.dumps(measure)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, start_new_session=True,
+        text=True, start_new_session=os.name != 'nt',
     )
     try:
         stdout, _ = process.communicate(html, timeout=25)
@@ -76,10 +76,16 @@ def render_html(html, selector, output, controls=None, measure=None):
         raise ToolExecutionError('HTML preview exceeded 25 seconds; simplify the selected view or script.') from exc
     finally:
         # Include Chromium descendants, also when authored script blocks its event loop.
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        if os.name == 'nt':
+            if process.poll() is None:
+                subprocess.run(['taskkill.exe', '/PID', str(process.pid), '/T', '/F'],
+                               capture_output=True, check=False)
+                process.kill()
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         process.communicate()
 
 

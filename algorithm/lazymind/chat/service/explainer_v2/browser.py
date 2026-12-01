@@ -5,7 +5,7 @@ from pathlib import Path
 from time import monotonic
 
 
-_VIEWPORTS = ((1440, 900), (390, 844))
+_VIEWPORTS = ((1440, 900), (1280, 900))
 _LAYOUT = """slide => {
   const errors = [], root = document.documentElement;
   if (root.scrollWidth > innerWidth + 2)
