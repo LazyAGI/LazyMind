@@ -330,6 +330,7 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "POST", "/academic/documents/{document_id}/references:extract", []string{"document.write"}, academic.ExtractReferences)
 	handleAPI(r, "GET", "/academic/library", []string{"document.read"}, academic.GetPaperLibrary)
 	handleAPI(r, "PATCH", "/academic/library/papers/{library_paper_id}", []string{"document.read"}, academic.PatchLibraryPaper)
+	handleAPI(r, "POST", "/academic/library/tags:delete", []string{"document.write"}, academic.DeleteLibraryTag)
 	handleAPI(r, "POST", "/academic/library/papers:move", []string{"document.write"}, academic.MoveLibraryPapers)
 	handleAPI(r, "POST", "/academic/library/papers:remove", []string{"document.write"}, academic.RemoveLibraryPapers)
 	handleAPI(r, "POST", "/academic/library/papers:delete", []string{"document.write"}, academic.DeleteLibraryPapers)
