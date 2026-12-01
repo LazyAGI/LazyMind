@@ -1487,6 +1487,42 @@ describe('shared workflow compact layout', () => {
     });
   });
 
+  it.each([
+    ['本次自动执行', 'session'],
+    ['以后此工作流无需审批', 'following'],
+  ] as const)('confirms paper writing approval changes from %s', async (label, scope) => {
+    fixture.session.workflow_id = 'paper-writing';
+    fixture.session.status = 'waiting';
+    fixture.session.projection!.display = { status: 'waiting', reason: 'approval_required', approval_step_id: 'write_document' };
+    const send = vi.fn();
+    render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
+
+    const skip = await screen.findByRole('button', { name: label });
+    const dialogName = '确认跳过论文写作审批？';
+    fireEvent.click(skip);
+    const dialog = await screen.findByRole('dialog', { name: dialogName });
+    expect(within(dialog).getByText('跳过大纲审阅可能影响成稿质量。')).toBeInTheDocument();
+    expect(within(dialog).getAllByRole('button', { name: /^(确认|取消)$/ }).map(button => button.textContent))
+      .toEqual(['确认', '取消']);
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+    await waitFor(() => {
+      // jsdom does not complete the modal's CSS transition.
+      fireEvent.transitionEnd(dialog);
+      expect(screen.queryByRole('dialog', { name: dialogName })).not.toBeInTheDocument();
+    });
+    expect(send).not.toHaveBeenCalled();
+
+    fireEvent.click(skip);
+    const reopened = await screen.findByRole('dialog', { name: dialogName });
+    fireEvent.click(within(reopened).getByRole('button', { name: '确认' }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith('继续', {
+      session_id: 'layout-test', kind: 'approve', step_id: 'write_document',
+      expected_state_version: 0, preference_scope: scope,
+    }));
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it('saves edits and approves the same checkpoint at the new version', async () => {
     fixture.session.status = 'waiting';
     fixture.session.state_version = 4;

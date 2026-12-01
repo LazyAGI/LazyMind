@@ -2874,9 +2874,12 @@ export function WorkflowPanel({
         </div>
       )}
     {!collapsed && approvalStepId && (
-      <WorkflowApprovalActions disabled={continueDisabled} onContinue={scope => {
-        void handleContinueWithApprovalPreference(scope);
-      }} />
+      <WorkflowApprovalActions
+        key={`${session.session_id}:${approvalStepId}`}
+        disabled={continueDisabled}
+        confirmApprovalSkip={session.workflow_id === 'paper-writing'}
+        onContinue={handleContinueWithApprovalPreference}
+      />
     )}
     </div>
     </SlotEditingContext.Provider>

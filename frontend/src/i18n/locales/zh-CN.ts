@@ -4328,6 +4328,8 @@ const zhCN = {
     workflowSkipThisApprovalHint: "继续执行，本次运行后续步骤无需审批；不影响以后运行",
     workflowSkipFollowingApprovals: "以后此工作流无需审批",
     workflowSkipFollowingApprovalsHint: "继续执行；当前用户今后在任何 Chat 中启动此 Workflow 时，所有步骤均无需审批",
+    paperSkipApprovalsTitle: "确认跳过论文写作审批？",
+    paperSkipApprovalsDescription: "跳过大纲审阅可能影响成稿质量。",
     workflowApprovalPreferenceSaveFailed: "审批偏好保存失败，请重试",
     workflowContinueWithLatestOutline: "根据最新大纲生成成稿",
     workflowSaveAndContinue: "保存并继续",
