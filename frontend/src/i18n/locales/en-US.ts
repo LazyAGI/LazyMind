@@ -6393,7 +6393,7 @@ const enUS = {
     batchTagsUpdatedTruncated: "Updated tags for {{affected}} files, and existing tags were truncated for {{truncated}} files",
     loadingFailedReload: "Loading failed, please reload",
     markdownPlaceholder: "Markdown content",
-    selectTagPlaceholder: "Please select tags",
+    selectTagPlaceholder: "Select or create tags",
     dataLoading: "Loading data...",
     segmentDeleteConfirm: "Are you sure to delete segment {{number}}?",
     segmentDeleteSuccess: "Segment deleted successfully",
@@ -11982,6 +11982,10 @@ const enUS = {
     averageInterval: "Average interval {{from}} days → {{to}} days",
   },
   paperTasks: {
+    "expansionHint": "Find related papers using selected papers or a research topic.",
+    "reviewHint": "Generate a literature review from selected papers or a research topic.",
+    "reflectionHint": "Generate reading reflections from selected papers.",
+    "pptHint": "Generate presentation slides from selected papers.",
     researchCompletion: {
       complete: 'Research complete',
       incomplete: 'Research partially complete',

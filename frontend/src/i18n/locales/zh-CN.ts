@@ -6300,7 +6300,7 @@ const zhCN = {
     batchTagsUpdatedTruncated: "已更新{{affected}}个文件的标签，其中{{truncated}}个文件的原标签被裁减",
     loadingFailedReload: "加载失败，请重新加载",
     markdownPlaceholder: "Markdown 内容",
-    selectTagPlaceholder: "请选择标签",
+    selectTagPlaceholder: "请选择或新建标签",
     dataLoading: "数据加载中...",
     segmentDeleteConfirm: "确定删除分段 {{number}}？",
     segmentDeleteSuccess: "删除分段成功",
@@ -11718,6 +11718,10 @@ const zhCN = {
     averageInterval: "平均间隔 {{from}} 天 → {{to}} 天",
   },
   paperTasks: {
+    "expansionHint": "选中论文或指定方向查找相关文献。",
+    "reviewHint": "选中论文或指定方向生成论文综述。",
+    "reflectionHint": "选中论文生成阅读心得。",
+    "pptHint": "选中论文生成汇报 PPT。",
     researchCompletion: {
       complete: '研究完成',
       incomplete: '研究部分完成',

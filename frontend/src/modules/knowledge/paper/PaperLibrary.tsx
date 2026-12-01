@@ -91,7 +91,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     const [snapshotReady, setSnapshotReady] = useState(!!cachedView);
     const [libraryActive, setLibraryActive] = useState(cachedView?.active || false);
     const refreshPendingRef = useRef(false);
-    const [taskActionsContainer, setTaskActionsContainer] = useState<HTMLDivElement | null>(null);
+    const [historyContainer, setHistoryContainer] = useState<HTMLDivElement | null>(null);
     const data = dataState;
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -730,7 +730,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
             </div>
             {!!draggedIds.length && <p className="paper-library-drag-hint" role="status">移动 {draggedIds.length} 篇文献<br />拖到目标文件夹</p>}
           </div>
-          <div ref={setTaskActionsContainer} className="paper-library-task-actions-slot"/>
+          <div ref={setHistoryContainer} className="paper-library-task-actions-slot"/>
         </nav>
         <div className="paper-library-board">
           {detailPresentation === 'page' && detailContent}
@@ -744,7 +744,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
                   onClick={() => setFilters(current => ({ ...current, tags: current.tags.filter(item => item !== tag) }))}><span>{tag}</span><CloseOutlined /></button>)}
             </div>}
           <PaperChildFolders key={`${datasetId}:${libraryView}:${folderId}`} data={data} parentId={folderId} onSelect={id => selectView(id, 'directory')}/>
-          <PaperTasks key={datasetId} dataset={datasetId} actionsContainer={taskActionsContainer} selected={selectedDocuments} selectedTitles={selectedPapers.map(item => item.metadata.title)} selectionError={selectionError} canImport={canWrite} onImportSubmitted={() => setSyncRevision(value => value + 1)} onNotification={notify} onNotificationResolved={resolve}/>
+          <PaperTasks key={datasetId} dataset={datasetId} historyContainer={historyContainer} selected={selectedDocuments} selectedTitles={selectedPapers.map(item => item.metadata.title)} selectionError={selectionError} canImport={canWrite} onImportSubmitted={() => setSyncRevision(value => value + 1)} onNotification={notify} onNotificationResolved={resolve}/>
           {selectedPapers.length > 0 && (<div className="paper-library-selection-bar" role="region" aria-label="已选论文">
           <div className="paper-library-selection-summary"><Button type="text" size="small" aria-label="取消选择" icon={<CloseOutlined />} onClick={() => setSelected([])}/><span>已选 <strong>{selectedPapers.length}</strong> 篇</span></div>
           <Dropdown trigger={["click"]} menu={{ items: (Object.keys(statusLabel) as ReadingStatus[]).map(status => ({ key: status, label: `标为${statusLabel[status]}`, onClick: () => void updateReadingStatuses(selectedPapers, status) })) }}><Button type="text" size="small" disabled={personalDisabled}>阅读状态<DownOutlined/></Button></Dropdown>
