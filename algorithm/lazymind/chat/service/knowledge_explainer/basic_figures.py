@@ -204,7 +204,7 @@ def render_basic(data, figure, zh):
 
 def add_assets(soup):
     for tag, ext in [('style', 'css'), ('script', 'js')]:
-        if soup.find(tag, attrs={'data-lm-figure-asset': ext}):
+        if soup.find(tag, attrs={'data-lm-figure-asset': ext}) is not None:
             continue
         asset = soup.new_tag(tag, attrs={'data-lm-figure-asset': ext})
         asset.string = Path(__file__).with_name('basic_figures.' + ext).read_text(encoding='utf-8')
