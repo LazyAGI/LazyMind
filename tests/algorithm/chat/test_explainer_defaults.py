@@ -21,7 +21,7 @@ FRAGMENT = '''<h1>理解 KV cache</h1><h2>为什么保存键和值</h2>
 <pre><code>cache.append(k, v)</code></pre><details><summary>展开推导</summary><p>每层分别维护缓存。</p></details>'''
 
 
-def test_desktop_contents_opens_current_branch_and_respects_manual_expansion(tmp_path):
+def test_desktop_contents_starts_fully_expanded_and_preserves_manual_toggles(tmp_path):
     from lazymind.chat.service.knowledge_explainer.publishing import prepare_html
     playwright = pytest.importorskip('playwright.sync_api')
     chrome = (os.environ.get('LAZYMIND_EXPLAINER_BROWSER_EXECUTABLE') or shutil.which('chromium')
@@ -42,19 +42,24 @@ def test_desktop_contents_opens_current_branch_and_respects_manual_expansion(tmp
         nav = page.locator('#lm-reader nav')
         source_toggle = nav.get_by_role('button', name='子目录：资料读取')
         writing_toggle = nav.get_by_role('button', name='子目录：讲稿编辑')
-        playwright.expect(nav.locator('a:visible')).to_have_count(3)
+        playwright.expect(nav.locator('a:visible')).to_have_count(len(headings))
+        playwright.expect(page.locator('#lm-reader-menu > summary')).to_have_text('目录')
         source_toggle.focus()
         source_toggle.press('Enter')
-        playwright.expect(source_toggle).to_have_attribute('aria-expanded', 'true')
+        playwright.expect(source_toggle).to_have_attribute('aria-expanded', 'false')
+        playwright.expect(nav.locator('a:visible')).to_have_count(4)
+        source_toggle.press('Enter')
         playwright.expect(nav.locator('[aria-current=location]')).to_have_text('概述')
         nav.get_by_role('link', name='分页', exact=True).click()
         playwright.expect(nav.get_by_role('link', name='继续读取')).to_be_visible()
         playwright.expect(nav.locator('[aria-current=location]')).to_have_text('分页')
         writing_toggle.click()
+        playwright.expect(writing_toggle).to_have_attribute('aria-expanded', 'false')
         page.locator('#replacement').evaluate('node => node.scrollIntoView()')
         playwright.expect(nav.locator('[aria-current=location]')).to_have_text('定点修改')
         playwright.expect(source_toggle).to_have_attribute('aria-expanded', 'true')
-        playwright.expect(nav.get_by_role('link', name='继续读取')).to_have_count(0)
+        playwright.expect(nav.get_by_role('link', name='继续读取')).to_be_visible()
+        playwright.expect(writing_toggle).to_have_attribute('aria-expanded', 'false')
         source_toggle.click()
         playwright.expect(source_toggle).to_have_attribute('aria-expanded', 'false')
         deep = browser.new_page(viewport={'width': 1440, 'height': 1000})
@@ -63,7 +68,6 @@ def test_desktop_contents_opens_current_branch_and_respects_manual_expansion(tmp
         playwright.expect(deep.get_by_role('link', name='继续读取')).to_be_visible()
         plain = browser.new_page(viewport={'width': 1440, 'height': 1000}, java_script_enabled=False)
         plain.goto(path.as_uri())
-        plain.locator('#lm-reader-menu > summary').click()
         assert plain.locator('#lm-reader nav a:visible').count() == len(headings)
         browser.close()
 

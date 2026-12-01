@@ -31,6 +31,23 @@ def test_files_persist_and_edits_are_exact_and_isolated(tmp_path):
 
 
 
+def test_html_change_counts_compare_saved_physical_lines(tmp_path):
+    w = workspace(tmp_path)
+    path = '/work/article.HTML'
+
+    def counts(result):
+        return result['lines_added'], result['lines_removed']
+
+    assert counts(w.write(path, '开头\n原文\n末尾')) == (3, 0)
+    assert counts(w.write(path, '补充\n另起一行', append=True)) == (2, 1)
+    assert counts(w.edit(path, edits=[
+        {'old_text': '文', 'new_text': '稿'},
+        {'old_text': '原稿', 'new_text': '定稿'},
+    ])) == (1, 1)
+    assert counts(w.edit(path, '定稿', '定稿')) == (0, 0)
+    assert counts(w.write(path, '')) == (0, 4)
+
+
 def test_batch_edits_run_in_order_and_return_only_counts(tmp_path):
     from lazyllm.tools.agent import ToolManager
     w = workspace(tmp_path)
@@ -188,12 +205,13 @@ def test_line_edits_use_observed_revision_and_original_line_numbers(tmp_path):
     manager = ToolManager(w.tools())
     schema = next(t['function']['parameters'] for t in manager.tools_description if t['function']['name'] == 'edit')
     assert set(schema['$defs']['_LineEdit']['required']) == {'start_line', 'end_line', 'new_text'}
-    manager.tools_info['edit']({
+    result = manager.tools_info['edit']({
         'path': path, 'revision': seen['revision'], 'line_edits': [
             {'start_line': 3, 'end_line': 3, 'new_text': '<p>第三行</p>'},
             {'start_line': 2, 'end_line': 2, 'new_text': '<p>第二行</p>\r\n<p>插入</p>'},
         ],
     })
+    assert (result['lines_added'], result['lines_removed']) == (3, 2)
     expected = '<h2>标题</h2>\r\n<p>第二行</p>\r\n<p>插入</p>\r\n<p>第三行</p>\r\n'
     assert w._file(path) == expected
     with pytest.raises(ToolExecutionError, match='revision'):

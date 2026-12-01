@@ -1,5 +1,6 @@
 """Conversation-owned files and read-only source mounts for a generic authoring agent."""
 from bisect import bisect_right
+from difflib import SequenceMatcher
 from itertools import accumulate
 from pathlib import Path, PurePosixPath
 from typing import List
@@ -68,6 +69,21 @@ def _same_arxiv_revision(paper, result):
 
 def _work_revision(content):
     return hashlib.sha256(content.encode('utf-8')).hexdigest()
+
+
+def _html_line_changes(previous, current):
+    before = previous.splitlines(keepends=True)
+    after = current.splitlines(keepends=True)
+    # Typical article edits touch a small region amid many repeated HTML tags.
+    start, old_end, new_end = 0, len(before), len(after)
+    while start < min(old_end, new_end) and before[start] == after[start]:
+        start += 1
+    while min(old_end, new_end) > start and before[old_end - 1] == after[new_end - 1]:
+        old_end -= 1
+        new_end -= 1
+    matcher = SequenceMatcher(None, before[start:old_end], after[start:new_end], autojunk=False)
+    unchanged = sum(block.size for block in matcher.get_matching_blocks())
+    return {'lines_added': new_end - start - unchanged, 'lines_removed': old_end - start - unchanged}
 
 
 def _logical_line_spans(content):
@@ -496,9 +512,13 @@ class ExplainerWorkspace:
         files = dict(self.state.get('files', {}))
         if any(name.startswith(path + '/') or path.startswith(name + '/') for name in files):
             raise ToolExecutionError('A file cannot also be a directory.')
-        files[path] = (files.get(path, '') if append else '') + content
+        previous = files.get(path, '')
+        files[path] = previous + content if append else content
         self._save(files)
-        return {'path': path, 'bytes': len(files[path].encode('utf-8'))}
+        result = {'path': path, 'bytes': len(files[path].encode('utf-8'))}
+        if PurePosixPath(path).suffix.lower() in {'.htm', '.html'}:
+            result.update(_html_line_changes(previous, files[path]))
+        return result
 
     def edit(self, path, old_text=None, new_text=None, replace_all=False, edits=None, revision=None, line_edits=None):
         path = self.normalize(path)

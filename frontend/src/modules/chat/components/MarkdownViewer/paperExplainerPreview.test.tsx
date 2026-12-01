@@ -86,3 +86,25 @@ it("keeps fragment navigation within the interactive preview document", () => {
   expect(click('a[href="#"]')).toBe(true);
   expect(click('a[href^="https"]')).toBe(false);
 });
+
+it("opens archived reader outlines with all levels visible and a prose estimate", async () => {
+  const { buildInteractiveExplainerPreview } = await import("./interactiveExplainerPreview");
+  const source = html.replace("<button>Next</button>", `<aside id="lm-reader">
+    <details id="lm-reader-menu"><summary>阅读目录<span id="lm-reader-position">旧标题</span></summary>
+    <nav><ol><li><a href="#one">标题</a><button data-reader-disclosure aria-expanded="false"></button>
+    <ol hidden><li><a href="#two">子节</a></li></ol></li></ol></nav></details></aside>
+    <main><h2 id="one">标题</h2><h3 id="two">子节</h3><p>API 缓存</p>
+    <button>操作</button><span hidden>隐藏文字</span></main>`);
+  const doc = new DOMParser().parseFromString(buildInteractiveExplainerPreview(source), "text/html");
+  const originalLink = doc.querySelector('a[href="#two"]');
+  for (const script of doc.querySelectorAll("script")) new Function("document", script.textContent || "")(doc);
+  doc.dispatchEvent(new Event("DOMContentLoaded"));
+  expect(doc.querySelector("details")?.open).toBe(true);
+  expect(doc.querySelector("summary")?.textContent).toBe("目录");
+  expect(doc.getElementById("lm-reader-estimate")?.textContent).toBe("本文约7字，讲解约1分钟");
+  expect(doc.querySelector('a[href="#two"]')).toBe(originalLink);
+  const toggle = doc.querySelector<HTMLButtonElement>("button[data-reader-disclosure]")!;
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  toggle.click();
+  expect(toggle.nextElementSibling?.hasAttribute("hidden")).toBe(true);
+});

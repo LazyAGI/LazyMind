@@ -581,6 +581,9 @@
 
         background-color: #fff;
 
+        .tool-lines-added { color: var(--color-success-text); }
+        .tool-lines-removed { color: var(--color-error-text); }
+
         .rag-markdown p {
           margin-bottom: 4px;
         }

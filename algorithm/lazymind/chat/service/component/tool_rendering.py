@@ -769,13 +769,18 @@ def _tool_result_preview(tool_name: str, result: Any, value: str = '', language:
         msg = _resolve_tool_key(tool_name, _KB_EMPTY_RESULT_MESSAGES)
         if msg:
             return _ensure_trailing_newline(msg.get(language) or msg.get('en', ''))
-    return _render_preview_template(
+    preview = _render_preview_template(
         tool_name,
         value,
         _language_templates(language, _TOOL_RESULT_PREVIEW_TEMPLATES, _ZH_TOOL_RESULT_PREVIEW_TEMPLATES),
         _language_fallback(language, _TOOL_RESULT_FALLBACK_TEMPLATE, _ZH_TOOL_RESULT_FALLBACK_TEMPLATE),
         result,
     )
+    if render_name in {'write', 'edit'} and isinstance(business_value, dict):
+        added, removed = business_value.get('lines_added'), business_value.get('lines_removed')
+        if type(added) is int and added >= 0 and type(removed) is int and removed >= 0:
+            return _ensure_trailing_newline(f'{preview.rstrip()} +{added} −{removed}')
+    return preview
 
 
 def _encode_tool_payload(payload: dict[str, Any]) -> str:

@@ -96,7 +96,7 @@ def prepare_html(content, path, read_file, title='', language='zh-CN'):
             used.add(anchor)
         items.append({'key': anchor, 'title': tag.get_text(' ', strip=True), 'anchor': anchor,
                       'level': int(tag.name[1])})
-    nav = BeautifulSoup(navigation(items, language), 'html.parser')
+    nav = BeautifulSoup(navigation(items, language, main), 'html.parser')
     soup.body.insert(0, nav)
     heading_selector = ','.join(f'main h{level}[id]' for level in range(1, 6))
     for css in (_BASE_STYLES, READER_CSS + f'\n{heading_selector}' + '{scroll-margin-top:86px}'

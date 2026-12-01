@@ -236,7 +236,7 @@ class Document:
                 '<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
                 f'<meta http-equiv="Content-Security-Policy" content="{_CSP}">'
                 f'<title>{escape(title)}</title><style>{_BASE_STYLES}</style><style>{css}</style>'
-                f'<style>{READER_CSS}</style></head><body>{navigation(items, language)}'
+                f'<style>{READER_CSS}</style></head><body>{navigation(items, language, sections)}'
                 f'<main>{sections}</main><script>{READER_JS}</script><script>{javascript}</script></body></html>'
             ),
         }

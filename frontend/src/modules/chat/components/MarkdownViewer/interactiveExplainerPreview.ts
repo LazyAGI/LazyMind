@@ -36,6 +36,55 @@ const FRAGMENT_NAVIGATION = `
 })();
 `;
 
+// Published chats embed their original reader script. Upgrade its controls inside the iframe.
+const LEGACY_READER = String.raw`
+document.addEventListener("DOMContentLoaded", () => {
+  const menu = document.getElementById("lm-reader-menu");
+  const position = menu?.querySelector("summary > #lm-reader-position");
+  const article = document.querySelector("main");
+  if (!position || !article || !document.documentElement.hasAttribute("data-lazymind-technical-explainer")) return;
+
+  const zh = document.documentElement.lang.toLowerCase().startsWith("zh");
+  position.parentElement.textContent = zh ? "目录" : "Contents";
+  menu.open = true;
+  // The original scroll handler retains the old list and button references.
+  // Keep the links themselves so scroll tracking and keyboard focus still work.
+  for (const oldButton of menu.querySelectorAll("button[data-reader-disclosure]")) {
+    const oldList = oldButton.nextElementSibling;
+    if (!oldList) continue;
+    const button = oldButton.cloneNode(false);
+    const list = oldList.cloneNode(false);
+    list.append(...Array.from(oldList.childNodes));
+    oldList.replaceWith(list);
+    oldButton.replaceWith(button);
+    list.hidden = false;
+    button.hidden = false;
+    button.setAttribute("aria-expanded", "true");
+    button.addEventListener("click", () => {
+      list.hidden = !list.hidden;
+      button.setAttribute("aria-expanded", String(!list.hidden));
+    });
+  }
+  const prose = article.cloneNode(true);
+  for (const node of prose.querySelectorAll("script,style,template,nav,button,select,textarea,[hidden],[aria-hidden=true],annotation,svg title,svg desc")) node.remove();
+  const walker = document.createTreeWalker(prose, 4);
+  const parts = [];
+  while (walker.nextNode()) parts.push(walker.currentNode.textContent);
+  const text = parts.join(" ");
+  const cjk = /[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/g;
+  const characters = (text.match(cjk) || []).length;
+  const words = (text.replace(cjk, " ").match(/[\p{L}\p{N}]+/gu) || []).length;
+  const count = characters + words;
+  const minutes = Math.max(1, Math.round(characters / 250 + words / 150));
+  const estimate = document.createElement("p");
+  estimate.id = "lm-reader-estimate";
+  estimate.style.cssText = "margin:0 0 8px;font:13px/1.6 system-ui,sans-serif;color:#435761";
+  estimate.textContent = zh ? "本文约" + count + "字，讲解约" + minutes + "分钟"
+    : "About " + count + " words · " + minutes + " min talk";
+  menu.before(estimate);
+}, { once: true });
+`;
+
 export function explainerSourceLinks(html: string): { url: string; title: string }[] {
   const document = new DOMParser().parseFromString(html, "text/html");
   const links = new Map<string, string>();
@@ -52,5 +101,6 @@ export function explainerSourceLinks(html: string): { url: string; title: string
 export function buildInteractiveExplainerPreview(html: string): string {
   // Apply the policy before the preview runtime and author-provided document.
   const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}"><script>${FRAGMENT_NAVIGATION}</script>${html.replace(/^<!doctype html>/i, "")}`;
+  const legacyReader = html.includes("lm-reader-position") ? LEGACY_READER : "";
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}"><script>${FRAGMENT_NAVIGATION}${legacyReader}</script>${html.replace(/^<!doctype html>/i, "")}`;
 }

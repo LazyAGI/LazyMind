@@ -1,3 +1,4 @@
+from bs4 import BeautifulSoup
 from html.parser import HTMLParser
 import json
 import shutil
@@ -9,7 +10,7 @@ from lazymind.chat.service.knowledge_explainer.document import Document, Documen
 from lazymind.chat.service.knowledge_explainer.reading import READER_JS
 
 
-def test_current_chapter_respects_scroll_margin_after_mobile_navigation():
+def test_current_chapter_respects_scroll_margin_in_compact_desktop_reader():
     node = shutil.which('node')
     if not node:
         pytest.skip('Node is required to execute the offline reader script')
@@ -18,7 +19,7 @@ const position = {}, progress = {}, menu = {};
 const chapters = [-500, 86].map(top => ({getBoundingClientRect: () => ({top})}));
 const links = chapters.map((_, i) => ({hash: '#chapter'+i, textContent: 'Chapter '+i,
   setAttribute(k,v) {this[k]=v;}, removeAttribute(k) {delete this[k];}}));
-const root = {querySelectorAll: () => links, addEventListener() {},
+const root = {querySelectorAll: selector => selector.includes("button") ? [] : links, addEventListener() {},
   getBoundingClientRect: () => ({height: 54})};
 global.document = {getElementById: id => ({'lm-reader':root, 'lm-reader-menu':menu,
   'lm-reader-position':position, 'lm-reader-progress':progress,
@@ -27,9 +28,9 @@ global.document = {getElementById: id => ({'lm-reader':root, 'lm-reader-menu':me
 global.window = {matchMedia: () => ({matches:false, addEventListener() {}}), addEventListener() {}};
 global.getComputedStyle = () => ({scrollMarginTop:'86px'});
 '''
-    result = subprocess.run([node, '-e', script + READER_JS + '\nconsole.log(JSON.stringify(position));'],
+    result = subprocess.run([node, '-e', script + READER_JS + '\nconsole.log(JSON.stringify(links[1]));'],
                             check=True, capture_output=True, text=True)
-    assert json.loads(result.stdout)['textContent'].startswith('2 / 2')
+    assert json.loads(result.stdout)['aria-current'] == 'location'
 
 
 def test_clicked_nested_heading_stays_current_when_page_end_limits_scroll():
@@ -43,7 +44,7 @@ const chapters=[80,167].map(top=>({getBoundingClientRect:()=>({top}),getClientRe
  parentElement:disclosure,scrollIntoView(){},setAttribute(){},focus(){}}));
 const links=chapters.map((_,i)=>({hash:'#chapter'+i,textContent:'Heading '+i,
  setAttribute(k,v){this[k]=v;},removeAttribute(k){delete this[k];}}));
-const root={querySelectorAll:()=>links,addEventListener(_,fn){click=fn;},getBoundingClientRect:()=>({height:54})};
+const root={querySelectorAll:selector=>selector.includes("button")?[]:links,addEventListener(_,fn){click=fn;},getBoundingClientRect:()=>({height:54})};
 global.document={getElementById:id=>({'lm-reader':root,'lm-reader-menu':menu,
  'lm-reader-position':position,'lm-reader-progress':progress,chapter0:chapters[0],chapter1:chapters[1]})[id],
  scrollingElement:{scrollHeight:1800,clientHeight:800,scrollTop:1000}};
@@ -51,11 +52,11 @@ global.window={matchMedia:()=>({matches:false,addEventListener(){}}),addEventLis
 global.getComputedStyle=()=>({scrollMarginTop:'86px'});
 """
     action = ('\nclick({target:{closest:()=>links[1]},preventDefault(){}});'
-              'console.log(JSON.stringify({position,open:disclosure.open}));')
+              'console.log(JSON.stringify({link:links[1],open:disclosure.open}));')
     result = subprocess.run([node, '-e', script + READER_JS + action],
                             check=True, capture_output=True, text=True)
     value = json.loads(result.stdout)
-    assert value['position']['textContent'].startswith('2 / 2')
+    assert value['link']['aria-current'] == 'location'
     assert value['open'] is True
 
 
@@ -77,13 +78,16 @@ def test_publication_has_offline_outline_with_real_destinations(tmp_path):
     doc.publish('缓存', 'zh-CN')
     html = doc.commit()
     tags = Tags(html).elements
-    nav = [attrs for tag, attrs in tags if tag == 'nav' and attrs.get('aria-label') == '阅读目录']
+    nav = [attrs for tag, attrs in tags if tag == 'nav' and attrs.get('aria-label') == '目录']
     assert nav
     targets = {attrs.get('id') for _, attrs in tags}
     links = [a['href'][1:] for t, a in tags if t == 'a' and 'data-reader-link' in a]
     assert len(links) == 3 and all(x in targets for x in links)
     assert 'aria-current' in html and '阅读进度' in html
     assert '一次读取花在哪里' in html
+    soup = BeautifulSoup(html, 'html.parser')
+    assert soup.select_one('#lm-reader summary').get_text() == '目录'
+    assert soup.select_one('#lm-reader-estimate').get_text() == '本文约45字，讲解约1分钟'
 
 
 def test_draft_readthrough_keeps_internal_notes_out_of_publication(tmp_path):

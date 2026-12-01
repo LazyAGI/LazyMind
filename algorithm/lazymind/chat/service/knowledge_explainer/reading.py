@@ -5,7 +5,7 @@ import re
 from html import escape
 from html.parser import HTMLParser
 
-from bs4 import Comment, Doctype, NavigableString
+from bs4 import BeautifulSoup, Comment, Doctype, NavigableString
 
 
 WORK_SOURCE_WINDOW_BYTES = 32 * 1024
@@ -130,10 +130,26 @@ def outline(sections):
     return result
 
 
-def navigation(items, language):
+def reading_estimate(article, chinese):
+    # Count body prose once. Exclude controls, hidden content and alternative math annotations.
+    body = BeautifulSoup(str(article), 'html.parser')
+    for tag in body.select('script, style, template, nav, button, select, textarea, [hidden], '
+                           '[aria-hidden=true], annotation, svg title, svg desc'):
+        tag.decompose()
+    text = body.get_text(' ', strip=True)
+    cjk = re.compile(r'[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]')
+    characters = len(cjk.findall(text))
+    words = len(re.findall(r'[^\W_]+', cjk.sub(' ', text)))
+    count = characters + words
+    minutes = max(1, int(characters / 250 + words / 150 + 0.5))
+    if chinese:
+        return f'本文约{count}字，讲解约{minutes}分钟'
+    return f'About {count} words · {minutes} min talk'
+
+
+def navigation(items, language, article):
     chinese = language.lower().startswith('zh')
-    label = '阅读目录' if chinese else 'Contents'
-    position = '当前位置' if chinese else 'Current section'
+    label = '目录' if chinese else 'Contents'
     progress = '阅读进度' if chinese else 'Reading progress'
     subheadings = '子目录：' if chinese else 'Subheadings: '
     roots, stack = [], []
@@ -166,8 +182,8 @@ def navigation(items, language):
         attribute = f' id="{list_id}"' if list_id else ''
         return f'<ol{attribute}>' + ''.join(rows) + '</ol>'
     return (
-        f'<aside id="lm-reader"><details id="lm-reader-menu"><summary>{label}'
-        f'<span id="lm-reader-position" aria-label="{position}"></span></summary>'
+        f'<aside id="lm-reader"><p id="lm-reader-estimate">{reading_estimate(article, chinese)}</p>'
+        f'<details id="lm-reader-menu" open><summary>{label}</summary>'
         f'<nav aria-label="{label}">{render(roots)}</nav></details>'
         f'<progress id="lm-reader-progress" max="100" value="0" aria-label="{progress}"></progress></aside>'
     )
@@ -179,8 +195,7 @@ font:14px/1.6 system-ui,sans-serif;border-bottom:1px solid #dce3e5;padding:10px 
 #lm-reader *{box-sizing:border-box}
 #lm-reader details{margin:0;padding:0;border:0;background:transparent;border-radius:0}
 #lm-reader summary{cursor:pointer;font:600 14px/1.6 system-ui,sans-serif;color:#263d47;display:list-item}
-#lm-reader-position{font-weight:400;display:inline-block;margin-left:16px;max-width:65%;vertical-align:bottom;
-white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#lm-reader-estimate{margin:0 0 8px;font:13px/1.6 system-ui,sans-serif;color:#435761}
 #lm-reader nav{display:block;margin:12px 0 0;padding:0;max-height:55vh;overflow:auto}
 #lm-reader ol{list-style:none;margin:0;padding:0}
 #lm-reader li{margin:0;padding:0}
@@ -205,7 +220,7 @@ outline:2px solid #276d5a;outline-offset:2px}
 main>section[data-section-key]{scroll-margin-top:86px}
 @media(min-width:1180px){#lm-reader{position:fixed;inset:0 auto 0 0;width:230px;padding:24px 16px;
 border-bottom:0;border-right:1px solid #dce3e5;overflow:auto}
-#lm-reader nav{max-height:none}#lm-reader-position{display:block;margin:12px 0 0;max-width:100%;white-space:normal}
+#lm-reader nav{max-height:none}
 body>main{margin-left:max(250px,calc((100vw - 68rem + 230px)/2));margin-right:20px;max-width:68rem}
 #lm-reader-progress{position:sticky;bottom:0}main>section[data-section-key]{scroll-margin-top:24px}}
 @media print{#lm-reader{display:none}body>main{margin:0;max-width:none}}
@@ -219,25 +234,19 @@ const links=[...root.querySelectorAll('[data-reader-link]')];
 function targetOf(a){let id=a.hash.slice(1);try{id=decodeURIComponent(id);}catch{}
  return document.getElementById(id);}
 const chapters=links.map(targetOf);
-const position=document.getElementById('lm-reader-position'),progress=document.getElementById('lm-reader-progress');
+const progress=document.getElementById('lm-reader-progress');
 const wide=window.matchMedia('(min-width:1180px)');
-const branches=[...root.querySelectorAll('button[data-reader-disclosure]')]
- .filter(button=>button.nextElementSibling)
- .map(button=>({button,list:button.nextElementSibling,row:button.parentElement,active:false,manual:null}));
-function setExpanded(branch,open){
- branch.list.hidden=!open;
- branch.button.setAttribute('aria-expanded',String(open));
-}
+const branches=root.querySelectorAll('button[data-reader-disclosure]');
 if(branches.length)root.setAttribute('data-reader-interactive','');
-branches.forEach(branch=>{
- branch.button.hidden=false;
- branch.button.addEventListener('click',()=>{
-  branch.manual=branch.list.hidden;
-  setExpanded(branch,branch.manual);
+branches.forEach(button=>{
+ button.hidden=false;
+ button.addEventListener('click',()=>{
+  const list=button.nextElementSibling;
+  list.hidden=!list.hidden;
+  button.setAttribute('aria-expanded',String(!list.hidden));
  });
 });
 let navigated=null,navigatedAt=0;
-function layout(){menu.open=wide.matches;}layout();wide.addEventListener('change',layout);
 root.addEventListener('click',event=>{
  const a=event.target.closest('a[data-reader-link]');if(!a)return;
  event.preventDefault();const target=targetOf(a);if(!target)return;
@@ -261,14 +270,6 @@ function update(){
   index=chapters.indexOf(navigated);
  }else navigated=null;
  links.forEach((a,i)=>{if(i===index)a.setAttribute('aria-current','location');else a.removeAttribute('aria-current');});
- const current=links[index];
- branches.forEach(branch=>{
-  const active=Boolean(current&&branch.row.contains(current));
-  if(active&&!branch.active&&branch.manual===false)branch.manual=null;
-  branch.active=active;
-  setExpanded(branch,branch.manual??(active||branch.list.contains(document.activeElement)));
- });
- position.textContent=current?`${index+1} / ${links.length} · ${current.textContent.trim()}`:'';
  const el=document.scrollingElement,max=el.scrollHeight-el.clientHeight;
  progress.value=max>0?Math.min(100,Math.max(0,el.scrollTop/max*100)):100;
 }
