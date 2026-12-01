@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const electron = createRequire(new URL("../electron/package.json", import.meta.url));
+const yaml = createRequire(electron.resolve("electron-builder/package.json"))("js-yaml");
+
+function installerWorkflow(platform) {
+  return yaml.load(readFileSync(path.join(root, ".github/workflows", `${platform}-installer.yml`), "utf8"));
+}
 
 test("Mac installed RAG verification handles ad-hoc and official arguments with Bash nounset", {
   skip: process.platform === "win32",
@@ -67,19 +75,26 @@ test("Windows uses stable packaging with functional gates and no size audit", ()
 });
 
 test("RAG publication uses ModelScope without advertising an unpublished HF mirror", () => {
-  for (const filename of ["macos-installer.yml", "windows-installer.yml"]) {
-    const workflow = readFileSync(path.join(root, ".github/workflows", filename), "utf8");
-    assert.match(workflow, /LAZYMIND_MS_COMPONENT_REPO: \$\{\{ vars\.LAZYMIND_MS_COMPONENT_REPO \|\| 'CarlosShaoting\/lazymind-cst' \}\}/);
-    const rag = workflow.split(/\n  publish-(?:macos|windows)-rag:/)[1].split(/\n  test-/)[0];
-    assert.doesNotMatch(rag, /Realease/);
-    assert.match(rag, /host: \[ms, hf\]/);
-    assert.match(rag, /fail-fast: false/);
-    assert.match(rag, /secrets\[matrix.host/);
-    assert.match(rag, /--host "\$\{MIRROR_HOST\}"/);
-    if (filename === "macos-installer.yml") {
-      assert.match(rag, /host: \[ms, hf\]/);
-      assert.match(rag, /signing_mode=adhoc/);
-      assert.doesNotMatch(rag.split('    steps:')[0], /official_release == 'true'/);
+  for (const platform of ["macos", "windows"]) {
+    const workflow = installerWorkflow(platform);
+    assert.equal(workflow.env.LAZYMIND_MS_COMPONENT_REPO, "${{ vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst' }}");
+    const rag = workflow.jobs[`publish-${platform}-rag`];
+    const upload = rag.steps.find(step => step.run?.includes("publish-python-components.py"));
+    assert.doesNotMatch(JSON.stringify(rag), /Realease/);
+    assert.deepEqual(rag.strategy.matrix.host, ["ms", "hf"]);
+    assert.equal(rag.strategy["fail-fast"], false);
+    const [, expression] = upload.env.UPLOAD_TOKEN.match(/^\$\{\{\s*([\s\S]+?)\s*\}\}$/);
+    const tokens = { MODELSCOPE_API_TOKEN: "ms-test", MODELSCOPE_UPDATE_TOKEN: "update-test", HF_TOKEN: "hf-test" };
+    const select = (host, secrets) => runInNewContext(expression, { matrix: { host }, secrets }) || "";
+    assert.equal(select("ms", tokens), "ms-test");
+    assert.equal(select("hf", tokens), "hf-test");
+    assert.equal(select("ms", { HF_TOKEN: "hf-test" }), "");
+    assert.equal(select("hf", { MODELSCOPE_API_TOKEN: "ms-test", MODELSCOPE_UPDATE_TOKEN: "update-test" }), "");
+    if (platform === "windows") assert.equal(select("ms", { MODELSCOPE_UPDATE_TOKEN: "update-test" }), "update-test");
+    assert.match(upload.run, /--host "\$\{MIRROR_HOST\}"/);
+    if (platform === "macos") {
+      assert.match(upload.run, /signing_mode=adhoc/);
+      assert.doesNotMatch(rag.if, /official_release == 'true'/);
     }
   }
 });
@@ -99,21 +114,19 @@ test("RAG publishes tag metadata to ModelScope and verifies Mac signatures befor
 
 test("Installer mirrors and RAG publication cannot block artifact download or installation tests", () => {
   for (const platform of ["macos", "windows"]) {
-    const workflow = readFileSync(path.join(root, `.github/workflows/${platform}-installer.yml`), "utf8");
-    const build = workflow.split(`  build-${platform}-installer:`)[1].split(`  mirror-${platform}-installer:`)[0];
-    assert.doesNotMatch(build, /publish-python-components\.py|publish-installer-mirror\.py|secrets\.MODELSCOPE_API_TOKEN/);
-    assert.match(build, /archive: false/);
-    const testJob = workflow.split(`  test-${platform}-installer:`)[1];
-    assert.match(testJob, platform === "windows"
-      ? /needs: \[build-windows-installer, build-windows-v3-installer\]/
-      : /needs: build-macos-installer/);
-    assert.doesNotMatch(testJob, /needs\.(mirror|publish)-/);
-    const mirror = workflow.split(`  mirror-${platform}-installer:`)[1].split(`  publish-${platform}-rag:`)[0];
-    assert.match(mirror, /host: \[ms, hf\]/);
-    assert.match(mirror, /fail-fast: false/);
-    assert.match(mirror, /Upload installer to Realease/);
-    assert.match(mirror, /secrets\[matrix.host/);
-    if (platform === "macos") assert.match(testJob, /--bundle-dir rag-under-test\/darwin-arm64/);
+    const { jobs } = installerWorkflow(platform);
+    const build = jobs[`build-${platform}-installer`];
+    assert.doesNotMatch(JSON.stringify(build), /publish-python-components\.py|publish-installer-mirror\.py|MODELSCOPE_(?:API|UPDATE)_TOKEN/);
+    assert.ok(build.steps.some(step => step.uses?.startsWith("actions/upload-artifact@") && step.with.archive === false));
+    const testJob = jobs[`test-${platform}-installer`];
+    assert.deepEqual([testJob.needs].flat(), platform === "windows"
+      ? ["build-windows-installer", "build-windows-v3-installer"] : ["build-macos-installer"]);
+    const mirror = jobs[`mirror-${platform}-installer`];
+    assert.deepEqual(mirror.strategy.matrix.host, ["ms", "hf"]);
+    assert.equal(mirror.strategy["fail-fast"], false);
+    const upload = mirror.steps.find(step => step.name === "Upload installer to Realease");
+    assert.match(upload.env.UPLOAD_TOKEN, /secrets\[matrix.host/);
+    if (platform === "macos") assert.ok(testJob.steps.some(step => step.run?.includes("--bundle-dir rag-under-test/darwin-arm64")));
   }
   execFileSync(process.platform === "win32" ? "python" : "python3", [
     "-m", "unittest", "discover", "-s", "tests", "-p", "test_desktop_installer_mirrors.py", "-v",
