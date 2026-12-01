@@ -51,7 +51,8 @@ function enabled(step, context) {
 function signerContext(runnerOS) {
   return {
     github: { event_name: "push", ref: "refs/tags/v1.2.3", ref_name: "v1.2.3", ref_type: "tag", ref_protected: true, repository: "LazyAGI/LazyMind" },
-    inputs: { enable_updates: true, unsigned_update_test: false, use_current_run: true, platform: "windows" },
+    inputs: { enable_updates: true, unsigned_update_test: false, use_current_run: true, platform: "windows",
+      publish_run_id: "", publish_from_version: "", windows_v3_run_id: "", windows_v3_from_version: "" },
     runner: { os: runnerOS, arch: "X64" },
     matrix: { platform: "windows" },
     vars: {
@@ -74,6 +75,7 @@ function v3Context(overrides = {}) {
     ref_type: "branch", ref_protected: false, repository: "sunjh2222/LazyMind", sha: "a".repeat(40), ...overrides });
   context.inputs.enable_updates = false;
   context.inputs.version = v3Version;
+  context.inputs.git_ref = "";
   context.env.LAZYMIND_WINDOWS_V3_BUILD = "true";
   context.secrets[v3PrivateKeyName] = v3KeyFixture;
   context.vars.LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID = "windows-qa-1";
@@ -284,7 +286,8 @@ test("the dedicated build signs only with the original v3 key and pins the targe
 });
 
 test("a dedicated build keeps artifacts and smoke tests off the external publication jobs", () => {
-  assert.ok(Object.values(windowsWorkflow.jobs).every(job => job.uses !== releasePublisher));
+  const callers = Object.values(windowsWorkflow.jobs).filter(job => job.uses === releasePublisher);
+  assert.ok(callers.every(job => !enabled(job, v3Context())), "building the package must leave the public policy alone");
   assert.deepEqual([windowsWorkflow.jobs["mirror-windows-installer"].needs].flat(), [normalBuild]);
   assert.deepEqual([windowsWorkflow.jobs["publish-windows-rag"].needs].flat(), [normalBuild]);
   const smoke = windowsWorkflow.jobs["test-windows-installer"];
@@ -308,6 +311,38 @@ test("a dedicated build keeps artifacts and smoke tests off the external publica
   }
 });
 
+test("the existing Windows Installer dispatch can publish a tested v3 run without starting any build", () => {
+  const dispatchInputs = windowsWorkflow.on.workflow_dispatch.inputs;
+  for (const name of ["publish_run_id", "publish_from_version"]) {
+    assert.equal(dispatchInputs[name]?.type, "string");
+    assert.notEqual(dispatchInputs[name]?.required, true);
+  }
+  const caller = windowsWorkflow.jobs["publish-windows-v3"];
+  assert.equal(caller?.uses, releasePublisher);
+  const dispatch = v3Context();
+  Object.assign(dispatch.inputs, { version: "", publish_run_id: "46566043282", publish_from_version: "0.5.406" });
+  assert.equal(enabled(caller, dispatch), true);
+  for (const job of [normalBuild, v3Build]) assert.equal(enabled(windowsWorkflow.jobs[job], dispatch), false, job);
+  assert.equal(envValue(caller.with.platform, dispatch), "windows");
+  assert.equal(envValue(caller.with.use_current_run, dispatch), false);
+  assert.equal(envValue(caller.with.windows_v3_run_id, dispatch), "46566043282");
+  assert.equal(envValue(caller.with.windows_v3_from_version, dispatch), "0.5.406");
+
+  for (const change of [{ version: v3Version }, { git_ref: "refs/heads/other" }, { publish_run_id: "" }]) {
+    const invalid = { ...dispatch, inputs: { ...dispatch.inputs, ...change } };
+    assert.equal(enabled(caller, invalid), false, JSON.stringify(change));
+    for (const job of [normalBuild, v3Build]) assert.equal(enabled(windowsWorkflow.jobs[job], invalid), false, job);
+  }
+  for (const change of [
+    { repository: "someone/LazyMind" }, { ref: "refs/heads/other", ref_name: "other" },
+    { ref: "refs/tags/v1.2.3", ref_name: "v1.2.3", ref_type: "tag" }, { event_name: "push" },
+  ]) {
+    assert.equal(enabled(caller, { ...dispatch, github: { ...dispatch.github, ...change } }), false, JSON.stringify(change));
+  }
+  const withoutSource = { ...dispatch, inputs: { ...dispatch.inputs, publish_from_version: "" } };
+  for (const job of [normalBuild, v3Build]) assert.equal(enabled(windowsWorkflow.jobs[job], withoutSource), false, job);
+});
+
 test("formal Windows policy signing uses its own key and precedes policy publication", () => {
   const signers = privateKeySteps(publication);
   assert.equal(signers.length, 1, "the dedicated key may not reach native verification or artifact upload steps");
@@ -324,6 +359,28 @@ test("formal Windows policy signing uses its own key and precedes policy publica
   assert.doesNotMatch(JSON.stringify(upload.env), new RegExp(privateKeyName));
   assert.ok(windowsWorkflow.jobs["publish-windows-rag"].steps.some(step => step.run?.includes("publish-python-components.py")),
     "the existing Windows RAG archive and catalog publication remains attached to the installer");
+});
+
+test("Windows v3 signs with the existing QA key before uploading verified components and policy", () => {
+  const context = v3Context();
+  Object.assign(context.inputs, { version: "", use_current_run: false, windows_v3_run_id: "46566043282", windows_v3_from_version: "0.5.406" });
+  const publish = publication.jobs.publish;
+  const { step: signing } = privateKeySteps(publication)[0];
+  const plan = publish.steps.find(step => step.run?.includes("prepare-update-ci-plan.py"));
+  const components = publish.steps.find(step => step.run?.includes("publish-python-components.py") && step.run?.includes("--windows-v3"));
+  const policy = publish.steps.find(step => step.run?.includes("publish-desktop-update.py"));
+  for (const step of [plan, signing, components, policy]) assert.ok(step && enabled(step, context));
+  for (const [before, after] of [[plan, signing], [signing, components], [components, policy]]) {
+    assert.ok(publish.steps.indexOf(before) < publish.steps.indexOf(after));
+  }
+  assert.match(plan.run, /--windows-v3-source-version/);
+  assert.match(plan.run, /cmp[^\n]*expected-policy-sha256/);
+  assert.match(components.run, /cmp[^\n]*publication\/components\/python-components\.json/);
+  assert.match(policy.run, /--expected-policy-sha256/);
+  assert.equal(envValue(signing.env.UPDATE_PRIVATE_KEY, context), v3KeyFixture);
+  assert.equal(envValue(signing.env.UPDATE_KEY_ID, context), "windows-qa-1");
+  context.secrets[v3PrivateKeyName] = "";
+  assert.equal(envValue(signing.env.UPDATE_PRIVATE_KEY, context), "", "missing QA key must never fall back to another signer");
 });
 
 test("a Windows policy release still runs native format verification and the installed A-to-B smoke", () => {

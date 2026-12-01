@@ -40,13 +40,21 @@ on:
         description: "Optional code ref for ordinary installers. Leave blank to use the selected branch or tag."
         required: false
         type: string
+      publish_run_id:
+        description: "Successful Windows v3 build run ID to publish without rebuilding"
+        required: false
+        type: string
+      publish_from_version:
+        description: "Installed Windows v3 version to verify when publishing a build"
+        required: false
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-installer-${{ inputs.git_ref || github.ref }}
-  cancel-in-progress: true
+  group: windows-installer-${{ inputs.publish_run_id && format('publish-{0}', inputs.publish_run_id) || inputs.git_ref || github.ref }}
+  cancel-in-progress: ${{ !inputs.publish_run_id }}
 
 env:
   CI: "true"
@@ -70,7 +78,7 @@ env:
 jobs:
   build-windows-installer:
     name: Build Windows x64 installer
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.version == '' }}
+    if: ${{ !inputs.publish_run_id && !inputs.publish_from_version && (github.event_name != 'workflow_dispatch' || inputs.version == '') }}
     runs-on: windows-2025
     timeout-minutes: 120
     outputs: &windows-installer-outputs
@@ -535,7 +543,7 @@ jobs:
 
   build-windows-v3-installer:
     name: Build signed Windows v3 installer
-    if: github.repository == 'sunjh2222/LazyMind' && github.event_name == 'workflow_dispatch' && inputs.version != ''
+    if: github.repository == 'sunjh2222/LazyMind' && github.event_name == 'workflow_dispatch' && inputs.version != '' && !inputs.publish_run_id && !inputs.publish_from_version
     runs-on: windows-2025
     timeout-minutes: 120
     environment: desktop_updates_test
@@ -549,6 +557,19 @@ jobs:
         "publicKeys":{"windows-qa-1":"ao5zM7JmdJR8sVdBQJ/V0eOqlOpZVO+KpLXVBusKXU8="}}
     outputs: *windows-installer-outputs
     steps: *windows-installer-steps
+
+  publish-windows-v3:
+    name: Publish a verified Windows v3 build
+    if: github.repository == 'sunjh2222/LazyMind' && github.ref == 'refs/heads/feat-v05-1019' && github.event_name == 'workflow_dispatch' && inputs.publish_run_id && !inputs.version && !inputs.git_ref
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/desktop-update-publish.yml
+    with:
+      use_current_run: false
+      platform: windows
+      windows_v3_run_id: ${{ inputs.publish_run_id }}
+      windows_v3_from_version: ${{ inputs.publish_from_version }}
 
   mirror-windows-installer:
     name: Mirror windows installer to ${{ matrix.host }} (non-blocking)

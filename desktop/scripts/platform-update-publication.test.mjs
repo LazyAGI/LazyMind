@@ -18,7 +18,8 @@ const calls = spec => Object.entries(spec.jobs).filter(([, j]) => j.uses === pub
 const needs = job => [job.needs ?? []].flat();
 function context(platform, event, result = "success") {
   const tag = event === "push";
-  return { inputs: { platform, enable_updates: true, enable_unsigned_update_test: false, unsigned_update_test: false, use_current_run: true },
+  return { inputs: { platform, enable_updates: true, enable_unsigned_update_test: false, unsigned_update_test: false, use_current_run: true,
+      publish_run_id: "", publish_from_version: "", windows_v3_run_id: "", windows_v3_from_version: "" },
     github: { event_name: event, ref: tag ? "refs/tags/v1.2.0" : "refs/heads/test",
       ref_name: tag ? "v1.2.0" : "test", ref_type: tag ? "tag" : "branch", ref_protected: tag, run_id: "81" },
     vars: { LAZYMIND_DESKTOP_UPDATES_ENABLED: "true", LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED: "true",
@@ -57,10 +58,10 @@ for (const platform of platforms) {
   test(`${platform} tag updates publish once when ${other} was never built or failed`, () => {
     const dispatch = context(platform, "workflow_dispatch");
     assert.deepEqual(Object.keys(installer.on.workflow_dispatch.inputs).sort(), (platform === "windows"
-      ? ["git_ref", "version"] : ["enable_updates","git_ref","signing_mode","enable_unsigned_update_test","source_build_run_id","test_version","test_round"]).sort());
+      ? ["git_ref", "publish_from_version", "publish_run_id", "version"] : ["enable_updates","git_ref","signing_mode","enable_unsigned_update_test","source_build_run_id","test_version","test_round"]).sort());
     const manual = admittedOfficialCalls(installer, dispatch);
     if (platform === "windows") {
-      assert.equal(calls(installer).length, 0, "the Windows installer is a build entry, with publication owned by Desktop Release");
+      assert.equal(manual.length, 0, "an ordinary Windows dispatch cannot reach the dedicated v3 publisher");
     } else {
       assert.equal(manual.length, 1, "enabled macOS installer dispatch must reach its own publisher");
       const [, caller] = manual[0];
@@ -116,6 +117,93 @@ function calledInputs(spec, caller, dispatch) {
   return Object.fromEntries(Object.entries(declared).map(([key, input]) =>
     [key, supplied[key] ?? input.default ?? (input.type === "boolean" ? false : "")]));
 }
+
+function v3Publication(run = "46566043282", source = "0.5.406") {
+  const spec = workflow("desktop-update-publish");
+  const caller = workflow("windows-installer").jobs["publish-windows-v3"];
+  const ctx = context("windows", "workflow_dispatch");
+  Object.assign(ctx.inputs, { version: "", git_ref: "", publish_run_id: run, publish_from_version: source });
+  Object.assign(ctx.github, { repository: "sunjh2222/LazyMind", ref: "refs/heads/feat-v05-1019", ref_name: "feat-v05-1019", token: "fixture-token" });
+  ctx.inputs = calledInputs(spec, caller, ctx);
+  return { spec, ctx };
+}
+
+test("Windows v3 publication requires the successful build, signature job and both installer checks", { skip: process.platform === "win32" }, () => {
+  const { spec, ctx } = v3Publication();
+  const check = spec.jobs.verify.steps.find(step => step.run?.includes("Build signed Windows v3 installer"));
+  assert.ok(check);
+  const run = {
+    conclusion: "success", event: "workflow_dispatch", path: ".github/workflows/windows-installer.yml",
+    head_repository: { full_name: ctx.github.repository }, repository: { full_name: ctx.github.repository },
+  };
+  const name = "Install, verify, and uninstall";
+  const jobs = ["Build signed Windows v3 installer", `${name} (windows-2022)`, `${name} (windows-2025)`]
+    .map(name => ({ name, conclusion: "success" }));
+  const gh = `gh() {
+    [[ "$1" == api && "$3" == --jq && $# -eq 4 ]] || return 90
+    case "$2" in
+      "repos/$GITHUB_REPOSITORY/actions/runs/46566043282") jq "$4" <<< "$RUN_JSON" ;;
+      "repos/$GITHUB_REPOSITORY/actions/runs/46566043282/jobs?per_page=100") jq "$4" <<< "$JOBS_JSON" ;;
+      *) return 91 ;;
+    esac
+  }`;
+  for (const [label, change, checkedJobs, inputs, expected = false] of [
+    ["verified run with bare path", {}, jobs, {}, true],
+    ["verified run with ref-qualified path", { path: `${run.path}@feat-v05-1019` }, jobs, {}, true],
+    ["unsuccessful run", { conclusion: "failure" }, jobs, {}],
+    ["wrong workflow", { path: ".github/workflows/other.yml" }, jobs, {}],
+    ["push run", { event: "push" }, jobs, {}],
+    ["foreign build", { head_repository: { full_name: "someone/LazyMind" } }, jobs, {}],
+    ["failed manifest sign", {}, jobs.map(job => job === jobs[0] ? { ...job, conclusion: "failure" } : job), {}],
+    ["missing Windows 2022", {}, [jobs[0], jobs[2]], {}],
+    ["missing Windows 2025", {}, jobs.slice(0, 2), {}],
+    ["missing predecessor", {}, jobs, { windows_v3_from_version: "" }],
+  ]) {
+    const config = { ...ctx, inputs: { ...ctx.inputs, ...inputs } };
+    const env = { PATH: process.env.PATH, GITHUB_REPOSITORY: ctx.github.repository,
+      RUN_JSON: JSON.stringify({ ...run, ...change }), JOBS_JSON: JSON.stringify({ jobs: checkedJobs }) };
+    for (const [key, setting] of Object.entries(check.env)) env[key] = String(value(setting, config));
+    const result = spawnSync("bash", ["-euc", `${gh}\n${check.run}`], { env, encoding: "utf8" });
+    assert.equal(result.error, undefined, label);
+    assert.equal(result.status === 0, expected, `${label}: ${result.stderr}`);
+  }
+});
+
+test("Windows v3 uses the chosen build artifacts and this run's native evidence in the QA environment", () => {
+  const { spec, ctx } = v3Publication();
+  const { verify, publish, plan_installed_upgrade: plan, test_installed_upgrade: smoke } = spec.jobs;
+  assert.ok(enabled(verify, ctx));
+  assert.deepEqual(Array.from(value(verify.strategy.matrix.platform, ctx)), ["windows"]);
+  assert.match(value(verify["runs-on"], ctx), /^windows-/);
+  const checks = verify.steps.find(step => step.run?.includes("Build signed Windows v3 installer"));
+  for (const job of [verify, publish]) {
+    const artifacts = job.steps.filter(step => step.uses?.startsWith("actions/download-artifact@") && enabled(step, ctx));
+    const crossRun = artifacts.filter(step => step.with["run-id"]);
+    assert.deepEqual(crossRun.map(step => value(step.with.name, ctx)).sort(), ["desktop-update-windows-46566043282", "windows-rag-publication"]);
+    for (const step of crossRun) {
+      assert.equal(value(step.with["run-id"], ctx), "46566043282");
+      assert.equal(value(step.with["github-token"], ctx), ctx.github.token);
+      assert.equal(step.with["digest-mismatch"], "error");
+      if (job === verify) assert.ok(verify.steps.indexOf(checks) < verify.steps.indexOf(step));
+    }
+    const native = artifacts.filter(step => !step.with["run-id"]).map(step => value(step.with.name, ctx));
+    assert.deepEqual(native, job === verify ? [] : ["desktop-format-evidence-windows-81"]);
+  }
+  const compatibility = verify.steps.find(step => step.run?.includes("verify-update-ci-pairs.py"));
+  assert.ok(compatibility && enabled(compatibility, ctx));
+  assert.match(compatibility.run, /--windows-v3-source-version/);
+  assert.match(compatibility.run, /--target-components-dir/);
+  assert.equal(value(publish.environment, ctx), "desktop_updates_test");
+  for (const result of ["success", "failure", "skipped"]) {
+    const verification = { ...ctx, needs: { verify: { result } }, failure: () => result === "failure" };
+    assert.equal(enabled(publish, verification), result === "success");
+  }
+  assert.deepEqual(needs(plan), ["publish"]);
+  assert.equal(enabled(plan, ctx), true);
+  assert.deepEqual(needs(smoke), ["plan_installed_upgrade"]);
+  const postPublish = { ...ctx, needs: { plan_installed_upgrade: { outputs: { lanes: '[{"platform":"windows"}]' } } } };
+  assert.equal(enabled(smoke, postPublish), true);
+});
 
 test("official Windows and macOS publications use the production environment and macOS ad-hoc uses the test environment", () => {
   const spec = workflow("desktop-update-publish");

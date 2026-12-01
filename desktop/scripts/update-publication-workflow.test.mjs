@@ -69,14 +69,14 @@ test("update build inputs are opt-in, public and injected only into packaging", 
 test("manual publication remains serialized and scoped to the release environment", () => {
   const source = read("desktop-update-publish");
   assert.match(source, /on:\s*\n\s*workflow_dispatch:/);
-  assert.doesNotMatch(source, /pull_request_target:|\n  push:|sunjh2222/);
+  assert.doesNotMatch(source, /pull_request_target:|\n  push:/);
   assert.match(source, /group: desktop-update-publication\s*\n\s*cancel-in-progress: false/);
   assert.match(source, /environment:[^\n]*\bdesktop_updates\b/);
   assert.match(source, /--json conclusion --jq .conclusion\)" = success/);
   const manual = source.slice(source.indexOf('name: Download successful build artifacts'), source.indexOf('name: Build the offline update publisher'));
   assert.match(manual, /desktop-update-macos-\$\{run_id\}/);
   assert.match(manual, /desktop-format-evidence-macos-\$\{run_id\}/);
-  assert.doesNotMatch(manual, /desktop-(?:update|format-evidence)-windows-/);
+  assert.doesNotMatch(manual, /sunjh2222|desktop-(?:update|format-evidence)-windows-/);
   assert.ok(source.indexOf('update-publisher" sign') < source.indexOf('python desktop/scripts/publish-desktop-update.py'));
   assert.match(source, /trap 'rm -f "\$\{key_path\}"' EXIT/);
   assert.match(source, /name: Remove signing material\s*\n\s*if: always\(\)/);

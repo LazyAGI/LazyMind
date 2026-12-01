@@ -21,6 +21,17 @@ TRUST_FIELDS = ('trustDomain', 'audience', 'channel', 'mode', 'updaterProtocol',
 SOURCE_FIELDS = ('platform', 'arch', 'signingIdentity', 'updaterProtocol')
 RAG_CLASS_FIELDS = ('tag', 'pythonAbi', 'baseFingerprint', 'packages')
 REPOSITORY = r'[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*'
+STABLE_VERSION = r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)'
+WINDOWS_V3_BASE = ('https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/'
+                   'updates/windows-policy-validation/v3/')
+WINDOWS_V3_CONFIG = {
+    'policyURL': WINDOWS_V3_BASE + 'policy.json',
+    'trustDomain': 'windows-policy-validation-v3',
+    'audience': 'official', 'channel': 'stable', 'mode': 'windows-policy',
+    'platform': 'windows', 'arch': 'amd64', 'signingIdentity': 'WINDOWS_POLICY_VALIDATION', 'updaterProtocol': 2,
+    'publicKeys': {'windows-qa-1': 'ao5zM7JmdJR8sVdBQJ/V0eOqlOpZVO+KpLXVBusKXU8='},
+    'allowedOrigins': ['https://modelscope.cn', 'https://cdn-lfs-cn-1.modelscope.cn'],
+}
 
 
 class PlanError(ValueError):
@@ -124,7 +135,7 @@ def verified_edge(pair, source, target, report, baseline):
 
 
 def prepare(current, history, evidence, validator, output, *, repo=None, verify_source_only=False,
-            unsigned_test=False, validity_days=90, fetch=None):
+            unsigned_test=False, validity_days=90, fetch=None, windows_v3_source_version=None):
     records = read_records(current)
     if not records:
         raise PlanError('Current build must provide update release records')
@@ -138,6 +149,13 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
     if not source or (repo is not None and source[1] != repo):
         raise PlanError('Policy URL does not match the ModelScope publication repository')
     base = source[0]
+    windows_v3 = windows_v3_source_version is not None
+    if windows_v3:
+        if not isinstance(windows_v3_source_version, str) or not re.fullmatch(STABLE_VERSION, windows_v3_source_version):
+            raise PlanError('Windows v3 source must be a stable version in X.Y.Z form')
+        if len(records) != 1 or any(config.get(key) != value for key, value in WINDOWS_V3_CONFIG.items()):
+            raise PlanError('Expected one installer with the pinned Windows v3 configuration')
+        base = WINDOWS_V3_BASE
     publisher.destination(policy_url, base)
     if 'https://modelscope.cn' not in {origin.rstrip('/') for origin in config['allowedOrigins']}:
         raise PlanError('Policy URL origin is not pinned by the build')
@@ -174,7 +192,7 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
     pairs, edges = [], []
     sequence = 1
     if previous is None:
-        if historical_records or reports:
+        if windows_v3 or historical_records or reports:
             raise PlanError('No published policy exists for the requested upgrade source')
     else:
         with tempfile.TemporaryDirectory(prefix='lm-published-policy-') as tmp:
@@ -196,12 +214,16 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
                     raise PlanError('An existing platform requires release records from native source verification')
                 # The verifier also checks that the target is newer than the latest matching release.
                 latest = verified_policy(validator, old_path, config_file, source_only=True)
+                if windows_v3 and latest['version'] != windows_v3_source_version:
+                    raise PlanError('The latest signed Windows v3 release does not match the requested source version')
                 revoked = set(publication['revoked'] or [])
                 for source in publication['releases']:
                     source_id = source['releaseId']
                     if source_id in revoked or any(source[k] != latest[k] for k in SOURCE_FIELDS):
                         continue
                     baseline = source_id == latest['releaseId']
+                    if windows_v3 and not baseline:
+                        continue  # The signer inherits earlier releases and edges from the signed envelope.
                     pair = {'sourceReleaseId': source_id, 'targetReleaseId': target_id, 'dataProfile': target['formatProfile']}
                     pairs.append({**pair, 'sourceRelease': source, 'baseline': baseline})
                     # With no build artifact, the native job reconstructs even the latest
@@ -213,6 +235,8 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
                         raise PlanError('Source release record does not match published policy')
                     prior = loaded[0]
                     validate_record(prior, config)
+                    if windows_v3 and any(prior['config'].get(key) != config[key] for key in ('publicKeys', 'allowedOrigins')):
+                        raise PlanError('The previous Windows v3 installation does not share the pinned update trust')
                     if baseline and prior['formatProfile'] != target['formatProfile']:
                         raise PlanError('The baseline upgrade requires matching v2 data formats')
                     # Clients that need a bridge must also trust the new signed policy.
@@ -254,13 +278,15 @@ def main():
     parser.add_argument('--repo', help='Expected ModelScope publication repository (owner/name)')
     parser.add_argument('--verify-source-only', action='store_true')
     parser.add_argument('--unsigned-test', action='store_true')
+    parser.add_argument('--windows-v3-source-version', help='Require this latest signed Windows v3 release as the sole new upgrade source')
     parser.add_argument('--validity-days', type=int, default=90)
     args = parser.parse_args()
     if not 1 <= args.validity_days <= 365:
         parser.error('--validity-days must be between 1 and 365')
     try:
         prepare(args.current, args.history, args.evidence, args.validator.resolve(), args.output_dir, repo=args.repo,
-                verify_source_only=args.verify_source_only, unsigned_test=args.unsigned_test, validity_days=args.validity_days)
+                verify_source_only=args.verify_source_only, unsigned_test=args.unsigned_test, validity_days=args.validity_days,
+                windows_v3_source_version=args.windows_v3_source_version)
     except PlanError as exc:
         raise SystemExit(f'Desktop update plan rejected: {exc}') from None
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):

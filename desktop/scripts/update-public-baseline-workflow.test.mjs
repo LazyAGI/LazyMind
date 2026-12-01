@@ -16,7 +16,8 @@ const { jobs } = yaml.load(fs.readFileSync(new URL("../../.github/workflows/desk
 function enabled(condition, sourceRun, verification = "success", platform = "macos") {
   if (condition === undefined) return true;
   return vm.runInNewContext(condition.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
-    inputs: { platform, use_current_run: true, unsigned_update_test: false, source_build_run_id: sourceRun },
+    inputs: { platform, use_current_run: true, unsigned_update_test: false, source_build_run_id: sourceRun,
+      windows_v3_run_id: "", windows_v3_from_version: "" },
     github: { event_name: "push", ref_type: "tag", ref_protected: true },
     matrix: { platform }, vars: { LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON: '{"mode":"windows-policy"}' }, fromJSON: JSON.parse,
     needs: { verify: { result: verification } }, cancelled: () => false, failure: () => verification === "failure",
@@ -89,7 +90,8 @@ for (const [platform, scenario] of [
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lm-baseline-flow-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const state = scenario.includes("404") ? "absent" : "1".repeat(64);
-    const ctx = { inputs: { platform, use_current_run: true, unsigned_update_test: false, source_build_run_id: "" },
+    const ctx = { inputs: { platform, use_current_run: true, unsigned_update_test: false, source_build_run_id: "",
+      windows_v3_run_id: "", windows_v3_from_version: "" },
       github: { event_name: "push", ref_type: "tag", ref_protected: true, run_id: "45142962799" },
       vars: { LAZYMIND_UPDATE_MODELSCOPE_REPO: "fixture/updates", LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON: '{"mode":"windows-policy"}' } };
     const archives = new Map();

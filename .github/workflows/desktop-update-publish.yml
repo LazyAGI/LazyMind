@@ -28,8 +28,16 @@ on:
         required: false
         type: boolean
         default: false
+      windows_v3_run_id:
+        required: false
+        type: string
+      windows_v3_from_version:
+        required: false
+        type: string
     secrets:
       WINDOWS_POLICY_UPDATE_PRIVATE_KEY:
+        required: false
+      WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY:
         required: false
       LAZYMIND_UPDATE_POLICY_PRIVATE_KEY:
         required: false
@@ -48,7 +56,7 @@ concurrency:
 jobs:
   verify:
     name: Verify ${{ matrix.platform }} upgrade paths
-    if: inputs.use_current_run
+    if: inputs.use_current_run || inputs.windows_v3_run_id
     strategy:
       fail-fast: false
       matrix:
@@ -61,10 +69,40 @@ jobs:
         env:
           PLATFORM: ${{ inputs.platform }}
           UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
-          WINDOWS_UPDATE_MODE: ${{ inputs.platform == 'windows' && fromJSON(vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '{}').mode || '' }}
+          WINDOWS_UPDATE_MODE: ${{ inputs.platform == 'windows' && !inputs.windows_v3_run_id && fromJSON(vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '{}').mode || '' }}
           PROTECTED_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected }}
           RELEASE_TAG: ${{ github.ref_name }}
+          WINDOWS_V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
+          WINDOWS_V3_ENTRY: ${{
+            github.repository == 'sunjh2222/LazyMind' && github.ref == 'refs/heads/feat-v05-1019' &&
+            github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner &&
+            github.triggering_actor == github.repository_owner }}
+          WINDOWS_V3_FROM_VERSION: ${{ inputs.windows_v3_from_version }}
+          USE_CURRENT_RUN: ${{ inputs.use_current_run }}
+          GH_TOKEN: ${{ inputs.windows_v3_run_id && github.token || '' }}
         run: |
+          set -euo pipefail
+          if [[ -n "${WINDOWS_V3_RUN_ID}" ]]; then
+            if [[ "${WINDOWS_V3_ENTRY}" != true || "${PLATFORM}" != windows || "${USE_CURRENT_RUN}" == true || "${UNSIGNED_TEST}" == true ||
+                  ! "${WINDOWS_V3_RUN_ID}" =~ ^[1-9][0-9]{0,19}$ ||
+                  ! "${WINDOWS_V3_FROM_VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::Windows v3 publication requires the repository owner, a successful build run ID and its installed predecessor version."
+              exit 1
+            fi
+            run_api="repos/${GITHUB_REPOSITORY}/actions/runs/${WINDOWS_V3_RUN_ID}"
+            test "$(gh api "${run_api}" --jq '
+              .conclusion == "success" and .event == "workflow_dispatch" and
+              (.path | split("@")[0]) == ".github/workflows/windows-installer.yml" and .head_repository.full_name == .repository.full_name
+            ')" = true
+            test "$(gh api "${run_api}/jobs?per_page=100" --jq '
+              [.jobs[] | select(.conclusion == "success") | .name] | contains([
+                "Build signed Windows v3 installer",
+                "Install, verify, and uninstall (windows-2022)",
+                "Install, verify, and uninstall (windows-2025)"
+              ])
+            ')" = true
+            exit 0
+          fi
           case "${PLATFORM}" in
             macos) ;;
             windows)
@@ -92,11 +130,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows policy native process tests failed' }
       - uses: astral-sh/setup-uv@v6
       - uses: actions/download-artifact@v8
+        if: '!inputs.windows_v3_run_id'
         with:
           name: desktop-update-${{ matrix.platform }}-${{ github.run_id }}
           path: publication/current
+      - &download-windows-v3-release
+        name: Download the verified Windows v3 update bundle
+        if: inputs.windows_v3_run_id
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-update-windows-${{ inputs.windows_v3_run_id }}
+          path: publication/current-windows
+          run-id: ${{ inputs.windows_v3_run_id }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+      - &download-windows-v3-components
+        name: Download the Windows v3 components from the same build
+        if: inputs.windows_v3_run_id
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-rag-publication
+          path: publication/components
+          run-id: ${{ inputs.windows_v3_run_id }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
       - name: Download the source build when available
-        if: inputs.source_build_run_id != ''
+        if: inputs.source_build_run_id != '' && !inputs.windows_v3_run_id
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -127,28 +186,39 @@ jobs:
           UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
           PLATFORM: ${{ matrix.platform }}
           SOURCE_RUN: ${{ inputs.source_build_run_id }}
+          WINDOWS_V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
+          WINDOWS_V3_FROM_VERSION: ${{ inputs.windows_v3_from_version }}
         run: |
           set -euo pipefail
           validator="${RUNNER_TEMP}/update-publisher.exe"
           build_flags=()
           plan_flags=()
+          v3_flags=()
+          component_flags=()
+          current=publication/current
           if [[ "${UNSIGNED_TEST}" == true ]]; then
             build_flags=(-tags lazymind_unsigned_test)
             plan_flags=(--unsigned-test)
+          fi
+          if [[ -n "${WINDOWS_V3_RUN_ID}" ]]; then
+            current=publication/current-windows
+            v3_flags=(--repo sunjh2222/lazymind-updates --windows-v3-source-version "${WINDOWS_V3_FROM_VERSION}")
+            component_flags=(--target-components-dir publication/components)
           fi
           (cd local/local-runtime-manager && go build "${build_flags[@]+"${build_flags[@]}"}" -o "${validator}" ./cmd/update-publisher)
           history=()
           if [[ -d publication/source ]]; then history=(--history publication/source); fi
           uv run --no-project --python 3.11 python desktop/scripts/prepare-update-ci-plan.py \
-            --verify-source-only --current publication/current "${history[@]+"${history[@]}"}" \
-            --validator "${validator}" --output-dir "${RUNNER_TEMP}/source-verification" "${plan_flags[@]+"${plan_flags[@]}"}"
+            --verify-source-only --current "${current}" "${history[@]+"${history[@]}"}" \
+            --validator "${validator}" --output-dir "${RUNNER_TEMP}/source-verification" "${plan_flags[@]+"${plan_flags[@]}"}" "${v3_flags[@]+"${v3_flags[@]}"}"
           if [[ -n "${SOURCE_RUN}" && "$(cat "${RUNNER_TEMP}/source-verification/expected-policy-sha256")" == absent ]]; then
             echo "::error::A continuation requires an existing signed public policy"
             exit 1
           fi
           uv run --no-project --python 3.11 python desktop/scripts/verify-update-ci-pairs.py \
-            --plan "${RUNNER_TEMP}/source-verification" --current publication/current --baseline publication/source \
-            --platform "${PLATFORM}" --output verification "${plan_flags[@]+"${plan_flags[@]}"}"
+            --plan "${RUNNER_TEMP}/source-verification" --current "${current}" --baseline publication/source \
+            --platform "${PLATFORM}" --output verification \
+            "${plan_flags[@]+"${plan_flags[@]}"}" "${component_flags[@]+"${component_flags[@]}"}"
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-format-evidence-${{ matrix.platform }}-${{ github.run_id }}
@@ -158,9 +228,9 @@ jobs:
   publish:
     needs: verify
     if: ${{ !cancelled() && !failure() &&
-      ((inputs.use_current_run && needs.verify.result == 'success') ||
-       (!inputs.use_current_run && github.event_name == 'workflow_dispatch' && !inputs.platform && !inputs.unsigned_update_test)) }}
-    environment: ${{ inputs.unsigned_update_test && 'desktop_updates_test' || 'desktop_updates' }}
+      (((inputs.use_current_run || inputs.windows_v3_run_id) && needs.verify.result == 'success') ||
+       (!inputs.use_current_run && !inputs.windows_v3_run_id && github.event_name == 'workflow_dispatch' && !inputs.platform && !inputs.unsigned_update_test)) }}
+    environment: ${{ (inputs.unsigned_update_test || inputs.windows_v3_run_id) && 'desktop_updates_test' || 'desktop_updates' }}
     runs-on: ${{ inputs.unsigned_update_test && 'macos-15' || 'ubuntu-latest' }}
     timeout-minutes: 120
     steps:
@@ -182,18 +252,20 @@ jobs:
         with:
           name: desktop-update-windows-${{ github.run_id }}
           path: publication/current-windows
+      - *download-windows-v3-release
+      - *download-windows-v3-components
       - uses: actions/download-artifact@v8
         if: inputs.use_current_run && inputs.platform == 'macos'
         with:
           name: desktop-format-evidence-macos-${{ github.run_id }}
           path: verification
       - uses: actions/download-artifact@v8
-        if: inputs.use_current_run && inputs.platform == 'windows'
+        if: (inputs.use_current_run || inputs.windows_v3_run_id) && inputs.platform == 'windows'
         with:
           name: desktop-format-evidence-windows-${{ github.run_id }}
           path: verification
       - name: Download successful build artifacts
-        if: '!inputs.use_current_run'
+        if: '!inputs.use_current_run && !inputs.windows_v3_run_id'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -224,17 +296,20 @@ jobs:
           if [[ "${UNSIGNED_TEST}" == true ]]; then build_flags=(-tags lazymind_unsigned_test); fi
           (cd local/local-runtime-manager && go build "${build_flags[@]+"${build_flags[@]}"}" -o "${RUNNER_TEMP}/update-publisher" ./cmd/update-publisher)
       - name: Prepare plan from actual releases and signed history
-        if: inputs.use_current_run
+        if: inputs.use_current_run || inputs.windows_v3_run_id
         env:
           UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
           PLATFORM: ${{ inputs.platform }}
           UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+          WINDOWS_V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
+          WINDOWS_V3_FROM_VERSION: ${{ inputs.windows_v3_from_version }}
         run: |
           set -euo pipefail
           test -n "${UPDATE_REPO}"
           historical=()
           plan_flags=()
           if [[ "${UNSIGNED_TEST}" == true ]]; then plan_flags=(--unsigned-test); fi
+          if [[ -n "${WINDOWS_V3_RUN_ID}" ]]; then plan_flags=(--windows-v3-source-version "${WINDOWS_V3_FROM_VERSION}"); fi
           # A platform joining a previously published channel has an envelope
           # digest but no source App or report. Empty directories do not survive artifact upload.
           if [[ -d verification/records ]]; then historical+=(--history verification/records); fi
@@ -246,15 +321,17 @@ jobs:
       - name: Assemble and sign explicit update policy
         env:
           UPDATE_PRIVATE_KEY: ${{
-            (inputs.platform == 'windows' && !inputs.unsigned_update_test &&
+            (inputs.windows_v3_run_id && secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY) ||
+            (!inputs.windows_v3_run_id && inputs.platform == 'windows' && !inputs.unsigned_update_test &&
              fromJSON(vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '{}').mode == 'windows-policy' &&
              inputs.use_current_run && github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected &&
              secrets.WINDOWS_POLICY_UPDATE_PRIVATE_KEY) ||
-            (inputs.platform != 'windows' && secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY) || '' }}
+            (!inputs.windows_v3_run_id && inputs.platform != 'windows' && secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY) || '' }}
           UPDATE_KEY_ID: ${{
-            vars[inputs.platform == 'windows' &&
+            vars[inputs.windows_v3_run_id && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' || inputs.platform == 'windows' &&
              'LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID' || 'LAZYMIND_UPDATE_POLICY_KEY_ID'] }}
           USE_CURRENT_RUN: ${{ inputs.use_current_run }}
+          WINDOWS_V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
         run: |
           set -euo pipefail
           : "${UPDATE_PRIVATE_KEY:?Missing policy signing key in the selected publication environment}"
@@ -265,7 +342,7 @@ jobs:
           printf '%s' "${UPDATE_PRIVATE_KEY}" > "${key_path}"
           records=publication
           signing_history=()
-          if [[ "${USE_CURRENT_RUN}" == true ]]; then
+          if [[ "${USE_CURRENT_RUN}" == true || -n "${WINDOWS_V3_RUN_ID}" ]]; then
             plan_dir="${RUNNER_TEMP}/update-ci-plan"
             plan="${plan_dir}/plan.json"
             records="${plan_dir}/records"
@@ -295,17 +372,33 @@ jobs:
             python desktop/scripts/publish-python-components.py \
             --directory publication/current-macos/python-components --repo "${UPDATE_REPO}" \
             --signing-mode adhoc --prefix "${component_prefix}"
+      - name: Publish and verify Windows v3 components
+        if: inputs.windows_v3_run_id
+        env:
+          MODELSCOPE_API_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN }}
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+        run: |
+          set -euo pipefail
+          test -n "${MODELSCOPE_API_TOKEN}"
+          test "${UPDATE_REPO}" = sunjh2222/lazymind-updates
+          catalogs=(publication/current-windows/*/components.json)
+          test "${#catalogs[@]}" -eq 1
+          cmp "${catalogs[0]}" publication/components/python-components.json
+          uv run --no-project --python 3.11 --with modelscope-hub==0.4.6 \
+            python desktop/scripts/publish-python-components.py \
+            --windows-v3 --directory publication/components --repo "${UPDATE_REPO}"
       - name: Publish and verify files before policy
         env:
           MODELSCOPE_API_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN }}
           UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
           USE_CURRENT_RUN: ${{ inputs.use_current_run }}
+          WINDOWS_V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
         run: |
           set -euo pipefail
           test -n "${MODELSCOPE_API_TOKEN}"
           test -n "${UPDATE_REPO}"
           expected=()
-          if [[ "${USE_CURRENT_RUN}" == true ]]; then
+          if [[ "${USE_CURRENT_RUN}" == true || -n "${WINDOWS_V3_RUN_ID}" ]]; then
             expected=(--expected-policy-sha256 "$(cat "${RUNNER_TEMP}/update-ci-plan/expected-policy-sha256")")
           else
             expected=(--macos-only)
@@ -331,7 +424,7 @@ jobs:
   plan_installed_upgrade:
     name: Select the published predecessor for the installed upgrade
     needs: publish
-    if: inputs.use_current_run
+    if: inputs.use_current_run || inputs.windows_v3_run_id
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -363,7 +456,7 @@ jobs:
   test_installed_upgrade:
     name: Verify installed A upgrades to published B (${{ matrix.platform }})
     needs: plan_installed_upgrade
-    if: inputs.use_current_run && needs.plan_installed_upgrade.outputs.lanes != '[]'
+    if: (inputs.use_current_run || inputs.windows_v3_run_id) && needs.plan_installed_upgrade.outputs.lanes != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -393,10 +486,22 @@ jobs:
           UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
           SMOKE_PUBLIC_CONFIG: ${{ vars[inputs.unsigned_update_test && 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON' || matrix.platform == 'macos' && 'LAZYMIND_MAC_UPDATE_CONFIG_JSON' || 'LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON'] }}
           TEST_BASE_URL: ${{ vars.LAZYMIND_UNSIGNED_UPDATE_TEST_BASE_URL }}
+          WINDOWS_V3_RUN_ID: ${{ inputs.windows_v3_run_id }}
         run: |
           set -euo pipefail
           flags=()
           if [[ "${UNSIGNED_TEST}" == true ]]; then flags=(-tags lazymind_unsigned_test); fi
+          if [[ -n "${WINDOWS_V3_RUN_ID}" ]]; then
+            SMOKE_PUBLIC_CONFIG="$(uv run --no-project --python 3.11 python -c '
+          import json
+          from pathlib import Path
+          root = Path("verification")
+          source = json.loads((root / "windows-baseline.json").read_text())[0]["sourceReleaseId"]
+          config = json.loads((root / "records" / "windows" / source / "release.json").read_text())["config"]
+          print(json.dumps(config))
+          ')"
+            export SMOKE_PUBLIC_CONFIG
+          fi
           validator="${RUNNER_TEMP}/native-policy-validator.exe"
           (cd local/local-runtime-manager && go build "${flags[@]+"${flags[@]}"}" -o "${validator}" ./cmd/update-publisher)
           uv run --no-project --python 3.11 --with websockets==15.0.1 python desktop/scripts/run-published-upgrade-smoke.py run \

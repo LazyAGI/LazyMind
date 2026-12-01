@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 
 spec = importlib.util.spec_from_file_location('ci_plan', Path(__file__).with_name('prepare-update-ci-plan.py'))
@@ -69,16 +70,17 @@ class HistoricalReleasePlanTests(unittest.TestCase):
                          targetComponentsSHA256=self.c['release']['components']['sha256'])
         write_json(self.root / 'evidence' / f'{rid}.json', {**value, **overrides})
 
-    def prepare(self, *, verify_source_only=False):
+    def prepare(self, *, verify_source_only=False, output_name='plan', use_history=True, **options):
         def verified_policy(_validator, _envelope, _config, *, source_only=False):
             return self.b['release'] if source_only else self.policy
 
-        output = self.root / 'plan'
+        output = self.root / output_name
         evidence = None if verify_source_only else self.root / 'evidence'
+        history = self.root / 'history' if use_history else None
+        options.setdefault('fetch', lambda _: io.BytesIO(b'signed history'))
         with patch.object(ci_plan, 'verified_policy', verified_policy):
-            ci_plan.prepare(self.root / 'current', self.root / 'history', evidence,
-                            Path('external-policy-verifier'), output, verify_source_only=verify_source_only,
-                            fetch=lambda _: io.BytesIO(b'signed history'))
+            ci_plan.prepare(self.root / 'current', history, evidence, Path('external-policy-verifier'),
+                            output, verify_source_only=verify_source_only, **options)
         filename = 'pairs.json' if verify_source_only else 'plan.json'
         return json.loads((output / filename).read_text(encoding='utf-8'))
 
@@ -159,6 +161,75 @@ class HistoricalReleasePlanTests(unittest.TestCase):
         self.report(self.a)
         self.report(self.b, incompatible='component_removed')
         self.assert_plan_rejected()
+
+    def seed_windows_v3(self):
+        self.root /= 'windows-v3'
+        base = ('https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/'
+                'updates/windows-policy-validation/v3/')
+        self.a, self.b, self.c = (release_record(f'0.5.{v}', 'windows') for v in (405, 406, 408))
+        for rec, dirname in ((self.a, 'history'), (self.b, 'history'), (self.c, 'current')):
+            config, release = rec['config'], rec['release']
+            config.update(trustDomain='windows-policy-validation-v3', mode='windows-policy',
+                          signingIdentity='WINDOWS_POLICY_VALIDATION', policyURL=base + 'policy.json',
+                          publicKeys={'windows-qa-1': 'ao5zM7JmdJR8sVdBQJ/V0eOqlOpZVO+KpLXVBusKXU8='},
+                          allowedOrigins=['https://modelscope.cn', 'https://cdn-lfs-cn-1.modelscope.cn'])
+            release.update(signingIdentity=config['signingIdentity'], minimumSystemVersion='10.0.19045')
+            release['installedManifest'] = {'url': BASE + 'updates/releases/' + release['releaseId'] + '/installed-manifest.json',
+                                            'size': 100, 'sha256': 'c' * 64}
+            for kind in ('package', 'feed', 'components', 'installedManifest'):
+                release[kind]['url'] = release[kind]['url'].replace(BASE + 'updates/', base)
+            write_json(self.root / dirname / release['releaseId'] / 'release.json', rec)
+        self.policy['releases'] = [self.a['release'], self.b['release']]
+        self.policy['edges'][0].update(sourceReleaseId=self.a['release']['releaseId'],
+                                      targetReleaseId=self.b['release']['releaseId'])
+        self.report(self.b)
+
+    def test_windows_v3_plans_only_the_requested_latest_source_and_passes_signed_history_to_signer(self):
+        self.seed_windows_v3()
+        options = {'windows_v3_source_version': '0.5.406', 'repo': 'sunjh2222/lazymind-updates'}
+        b, c = (record['release'] for record in (self.b, self.c))
+        pairs = self.prepare(verify_source_only=True, use_history=False, output_name='discovery', **options)
+        self.assertEqual(pairs, [{'sourceReleaseId': b['releaseId'], 'targetReleaseId': c['releaseId'],
+                                 'sourceRelease': b, 'dataProfile': PROFILE, 'baseline': True}])
+        plan = self.prepare(**options)
+        self.assertEqual(plan['policySequence'], 4)
+        self.assertCountEqual(plan['releaseIds'], [b['releaseId'], c['releaseId']])
+        self.assertEqual([(e['sourceReleaseId'], e['targetReleaseId']) for e in plan['edges']],
+                         [(b['releaseId'], c['releaseId'])])
+        self.assertEqual((self.root / 'plan/previous-envelope.json').read_bytes(), b'signed history')
+
+    def test_windows_v3_rejects_unverified_or_unexpected_source(self):
+        self.seed_windows_v3()
+        for version, error in [('0.5.0406', 'stable version'), ('0.5.405', 'latest signed Windows v3')]:
+            with self.subTest(version=version), self.assertRaisesRegex(ci_plan.PlanError, error):
+                self.prepare(verify_source_only=True, windows_v3_source_version=version)
+
+        def missing(url):
+            raise HTTPError(url, 404, 'missing published policy', {}, None)
+
+        with self.assertRaisesRegex(ci_plan.PlanError, 'No published policy'):
+            self.prepare(verify_source_only=True, use_history=False, windows_v3_source_version='0.5.406', fetch=missing)
+        self.assertFalse((self.root / 'plan/plan.json').exists())
+
+    def test_windows_v3_rejects_foreign_target_and_different_reconstructed_source_trust(self):
+        with self.assertRaisesRegex(ci_plan.PlanError, 'pinned Windows v3'):
+            self.prepare(verify_source_only=True, windows_v3_source_version='0.5.406')
+        self.seed_windows_v3()
+        options = {'windows_v3_source_version': '0.5.406'}
+        config = self.c['config']
+        target = self.root / 'current' / config['releaseId'] / 'release.json'
+        for field, wrong_value in [('policyURL', config['policyURL'].replace('/v3/', '/v2/')), ('publicKeys', {})]:
+            with self.subTest(target_field=field):
+                write_json(target, {**self.c, 'config': {**config, field: wrong_value}})
+                with self.assertRaisesRegex(ci_plan.PlanError, 'pinned Windows v3'):
+                    self.prepare(verify_source_only=True, **options)
+        write_json(target, self.c)
+        for field, wrong_value in [('allowedOrigins', ['https://modelscope.cn']), ('publicKeys', {})]:
+            with self.subTest(field=field):
+                changed = {**self.b, 'config': {**self.b['config'], field: wrong_value}}
+                write_json(self.root / 'history' / self.b['release']['releaseId'] / 'release.json', changed)
+                with self.assertRaisesRegex(ci_plan.PlanError, 'previous Windows v3.*trust'):
+                    self.prepare(**options)
 
 
 if __name__ == '__main__':

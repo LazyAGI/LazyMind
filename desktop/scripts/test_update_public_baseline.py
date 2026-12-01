@@ -217,16 +217,16 @@ class PublicBaselineTests(unittest.TestCase):
         steps = re.split(r'^      - ', workflow.split('\n  publish:\n', 1)[1], flags=re.M)[1:]
         start = next(i for i, step in enumerate(steps) if step.startswith('name: Download successful build artifacts'))
         end = next(i for i, step in enumerate(steps) if step.startswith('name: Assemble and sign explicit update policy'))
-        # The manual dispatch has no current-run evidence. Preserve the order and
-        # evaluate its step gates before invoking each shell with a fresh process.
+        # The manual dispatch uses neither current-run nor Windows v3 evidence.
+        # Preserve step order and invoke each applicable shell in a fresh process.
         scripts = []
         for step in steps[start:end + 1]:
             condition = re.search(r'^        if: (.+)$', step, re.M)
             if condition:
                 gate = condition[1].strip("'")
-                self.assertIn(gate, ('inputs.use_current_run', '!inputs.use_current_run'), 'unknown manual step gate')
-                if gate == 'inputs.use_current_run':
+                if gate == 'inputs.use_current_run || inputs.windows_v3_run_id':
                     continue
+                self.assertEqual(gate, '!inputs.use_current_run && !inputs.windows_v3_run_id', 'unknown manual step gate')
             if step.startswith('name: Build the offline update publisher'):
                 continue
             self.assertIn('        run: |\n', step, 'unexpected manual publication step')
@@ -234,8 +234,8 @@ class PublicBaselineTests(unittest.TestCase):
             bindings = re.findall(r'^          (\w+): \$\{\{\s*([\w.]+)\s*\}\}$', header, re.M)
             if step.startswith('name: Assemble and sign explicit update policy'):
                 # A manual renewal does not pass the reusable workflow's platform input.
-                self.assertIn("inputs.platform != 'windows'", header)
-                self.assertIn('secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY', header)
+                self.assertIn("!inputs.windows_v3_run_id && inputs.platform != 'windows' && secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY",
+                              header)
                 self.assertIn("|| 'LAZYMIND_UPDATE_POLICY_KEY_ID'", header)
                 bindings.extend([('UPDATE_PRIVATE_KEY', 'secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY'),
                                  ('UPDATE_KEY_ID', 'vars.LAZYMIND_UPDATE_POLICY_KEY_ID')])
@@ -315,7 +315,8 @@ else:
                     write_json(report, value)
                 context = {'inputs.build_run_ids': source_run + ',' + target_run, 'inputs.plan': json.dumps(plan),
                            'secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY': PRIVATE, 'vars.LAZYMIND_UPDATE_POLICY_KEY_ID': 'fixture',
-                           'inputs.use_current_run': 'false', 'github.repository': 'fixture/repository', 'github.token': 'fixture'}
+                           'inputs.use_current_run': 'false', 'inputs.windows_v3_run_id': '',
+                           'github.repository': 'fixture/repository', 'github.token': 'fixture'}
                 for bindings, shell in scripts:
                     env = dict(PATH=str(self.root) + os.pathsep + os.environ['PATH'], ARCHIVES=str(archives), RUNNER_TEMP=str(work))
                     env.update({name: context[reference] for name, reference in bindings})
