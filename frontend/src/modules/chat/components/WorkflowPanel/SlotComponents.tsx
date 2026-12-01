@@ -1,3 +1,5 @@
+import { WriterHistoryComparison } from './WriterHistoryComparison';
+import { HistorySnapshotPreview, createHistoryQueue, type HistoryPreviewKind } from './HistorySnapshotPreview';
 import ExternalLink from '@/components/ExternalLink';
 import { PptPromptDocument } from './PptPromptDocument';
 import { ArtifactSourceButton } from './ArtifactSourceButton';
@@ -67,11 +69,13 @@ import HtmlBlock from '@/modules/chat/components/MarkdownViewer/HtmlBlock';
 import i18n from '@/i18n';
 import { useTranslation } from 'react-i18next';
 import { localizeErrorCode } from '@/components/request';
+import { PptPageEditContext, uploadMarkdownArtifact } from './ppt/PptPageEditor';
 import { SlotHtmlSlide, type SlideNavigation } from './ppt/SlotHtmlSlide';
 import { SlotJsonSlide } from './ppt/SlotJsonSlide';
 import { isSlideSpecArtifact } from './ppt/slideSchema';
 import type { TaskArtifactStream } from '@/modules/chat/store/taskCenter';
-import { Alert, Image as AntImage, Modal } from 'antd';
+import { Alert, ConfigProvider, Image as AntImage, Modal, Skeleton } from 'antd';
+import { CheckCircleFilled } from '@ant-design/icons';
 import { isVideoArtifactValue } from './artifactMedia';
 
 export { SlotEditingContext } from './slotEditingContext';
@@ -771,7 +775,7 @@ function useGlobalPopoverOpen(key: PopoverKey): [boolean, (open: boolean) => voi
     _notifyPopoverListeners();
   }, [key]);
 
-  return [open, setGlobalOpen];
+  return [open && key === _openPopoverKey, setGlobalOpen];
 }
 
 // ---------------------------------------------------------------------------
@@ -838,6 +842,8 @@ function FileRevisionPreview({
 }
 
 interface SlotVersionPopoverProps {
+  resolveImageUrl?: MarkdownImageResolver;
+  previewKind?: HistoryPreviewKind;
   sessionId: string;
   slotId: string;
   /** List index used for backend API calls. Use -1 for single (non-list) slots. */
@@ -856,9 +862,12 @@ interface SlotVersionPopoverProps {
   currentValue?: any;
   readCurrentValue?: () => unknown;
   triggerLabel?: string;
+  pageNumber?: number;
   readOnly?: boolean;
   onRollback?: (revision: number) => Promise<boolean>;
-  currentChangeSource?: 'ai' | 'human' | 'provider_sync';
+  beforeOpen?: () => Promise<boolean>;
+  editingKey?: string;
+  currentChangeSource?: SlotRevision['change_source'];
   contentType?: string;
   onRollbackDone?: (revision?: number) => void;
   draftText?: string;
@@ -870,6 +879,8 @@ interface SlotVersionPopoverProps {
 const DRAFT_REVISION = -1;
 
 export function SlotVersionPopover({
+  resolveImageUrl,
+  previewKind,
   sessionId,
   slotId,
   listIndex,
@@ -879,7 +890,10 @@ export function SlotVersionPopover({
   currentVersionNumber,
   currentValue,
   readCurrentValue,
+  beforeOpen,
+  editingKey,
   triggerLabel,
+  pageNumber,
   readOnly = false,
   onRollback,
   currentChangeSource,
@@ -889,10 +903,13 @@ export function SlotVersionPopover({
   onDiscardDraft,
 }: SlotVersionPopoverProps) {
   // effectiveDraftIndex: index used for draftStore operations (localStorage key).
-  const { onBrowse } = useContext(SlotEditingContext);
+  const pageEditor = useContext(PptPageEditContext);
+  const { onBrowse, flushPendingEdits } = useContext(SlotEditingContext);
   const effectiveDraftIndex = draftListIndex ?? listIndex;
   const popoverKey: PopoverKey = `${sessionId}:${slotId}:${listIndex}`;
   const [open, setOpen] = useGlobalPopoverOpen(popoverKey);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const getHistoryPopupContainer = useCallback(() => overlayRef.current ?? document.body, []);
   const [versions, setVersions] = useState<SlotVersionEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [versionError, setVersionError] = useState('');
@@ -908,16 +925,40 @@ export function SlotVersionPopover({
   const versionUploadRef = useRef<HTMLInputElement>(null);
   const { getSlotVersions, rollbackSlotItem, patchSlotItemValue } = useWorkflowStore();
   const isWriterDraft = slotId === 'draft_document' || slotId === 'flat_draft_document';
-  const hasPersistedWriterDraft = isWriterDraft && currentChangeSource === 'human';
+  const historyKind = previewKind ?? (isWriterDraft ? 'writer' : undefined);
+  const schedulePreview = useMemo(createHistoryQueue, []);
+  const allowHistoryDownload = useContext(SlotDownloadContext);
+  const requestId = useRef(0);
+  useEffect(() => () => { requestId.current++; }, [popoverKey]);
+  const hasPersistedWriterDraft = isWriterDraft && currentChangeSource === 'human' && !versions.some(v => v.selected);
   const hasDraftEntry = draftText !== undefined || hasPersistedWriterDraft;
   const versionLabel = (revision: number, version?: number) => isWriterDraft
     ? tr('chat.writerIR.localVersion', { version: version ?? revision })
-    : `v${revision}`;
+    : `v${historyKind === 'slide' ? version ?? revision : revision}`;
   const entryVersionLabel = (entry: SlotVersionEntry) => versionLabel(entry.revision, entry.version);
   const historyTitle = isWriterDraft
     ? tr('chat.writerIR.localHistory')
     : tr('chat.slots.versionHistory');
+  const publicationEntries = (v: SlotVersionEntry) =>
+    Object.entries(v.publications ?? (v.feishu_publication ? { feishu: v.feishu_publication } : {}));
+  const publicationLabel = (...providers: string[]) => tr('chat.writerIR.publishedTo', {
+    provider: providers.map(provider => tr(`chat.writerIR.providers.${provider}`, { defaultValue: provider }))
+      .join(tr('chat.writer.listSeparator')),
+  });
+  const publicationStatus = (v: SlotVersionEntry) => {
+    const entries = publicationEntries(v);
+    if (!entries.length) {
+      return isWriterDraft && v.provider_synced
+        ? <span className='workflow-slot__version-current-tag'>{tr('chat.writerIR.syncedClean')}</span> : null;
+    }
+    return <span className='workflow-slot__version-publication'>
+      <CheckCircleFilled aria-hidden='true' />
+      <span>{publicationLabel(...entries.map(([provider]) => provider))}</span>
+    </span>;
+  };
   const changeSourceLabel = (version: SlotVersionEntry) => {
+    if (version.restored_from_version) return tr('chat.writerIR.restoredFrom', { version: version.restored_from_version });
+    if (version.change_source === 'writer_edit') return tr('chat.slots.manual');
     if (version.provider_synced) return tr('chat.slots.providerSynced');
     return version.change_source === 'human' ? tr('chat.slots.manual') : tr('chat.slots.ai');
   };
@@ -928,13 +969,28 @@ export function SlotVersionPopover({
       setOpen(false);
       return;
     }
+    const id = ++requestId.current;
+    if (pageEditor && !await pageEditor.save()) return;
+    if (id !== requestId.current) return;
     onBrowse?.();
+    if (beforeOpen || (isWriterDraft && editingKey && flushPendingEdits)) {
+      try {
+        const saved = beforeOpen ? await beforeOpen() : await flushPendingEdits!(editingKey!);
+        if (!saved) throw new Error('checkpoint failed');
+      } catch {
+        if (id === requestId.current) setVersionError(tr('chat.writerIR.saveFailed'));
+        return;
+      }
+      if (id !== requestId.current) return;
+    }
     // Always load version history; in draft mode also default-select the draft entry.
+    if (historyKind) { setVersions([]); setOpen(true); }
     setLoading(true);
     setVersionError('');
     setOpenedValue(readCurrentValue ? readCurrentValue() : currentValue);
     try {
       const vs = await getSlotVersions(sessionId, slotId, listIndex);
+      if (id !== requestId.current) return;
       const formalVersions = isWriterDraft
         ? vs.filter((version) => version.change_source !== 'human')
         : vs;
@@ -949,16 +1005,25 @@ export function SlotVersionPopover({
       const currentIdx = sorted.findIndex((v) => v.selected);
       setPreviewIndex(currentIdx >= 0 ? currentIdx : 0);
       // Default selection: draft entry when draft exists, otherwise current version.
-      setSelectedRevision(hasDraftEntry ? DRAFT_REVISION : null);
-      setOpen(true);
+      setSelectedRevision(hasDraftEntry && !((beforeOpen || editingKey) && currentIdx >= 0) ? DRAFT_REVISION : null);
+      if (!historyKind) setOpen(true);
     } catch {
+      if (id !== requestId.current) return;
+      if (historyKind) setOpen(false);
       setVersionError(tr('chat.slots.versionActionFailed'));
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
-  }, [getSlotVersions, hasDraftEntry, isWriterDraft, listIndex, open, sessionId, setOpen, slotId, readCurrentValue, currentValue, onBrowse]);
+  }, [beforeOpen, editingKey, flushPendingEdits, historyKind, pageEditor, getSlotVersions, hasDraftEntry, isWriterDraft, listIndex, open, sessionId, setOpen, slotId, readCurrentValue, currentValue, onBrowse]);
 
-  const handleClose = useCallback(() => setOpen(false), [setOpen]);
+  const handleClose = useCallback(() => { requestId.current++; setLoading(false); setOpen(false); }, [setOpen]);
+
+  useEffect(() => {
+    if (!open && historyKind) {
+      setVersions([]);
+      setOpenedValue(undefined);
+    }
+  }, [open, historyKind]);
 
   const handleOverlayClick = useCallback((e: React.MouseEvent) => {
     if (e.target === e.currentTarget) handleClose();
@@ -972,7 +1037,8 @@ export function SlotVersionPopover({
       if (onRollback) {
         if (!await onRollback(revision)) return;
       } else {
-        await rollbackSlotItem(sessionId, slotId, listIndex, revision);
+        const restored = await rollbackSlotItem(sessionId, slotId, listIndex, revision);
+        if (typeof restored === 'number') revision = restored;
       }
       setOpen(false);
       onRollbackDone?.(revision);
@@ -1091,17 +1157,35 @@ export function SlotVersionPopover({
     : null;
   const effectiveSelectedSnapshot = effectiveSelectedVersion?.content_snapshot
     ?? (effectiveSelectedVersion?.selected ? openedValue : undefined);
+  const writerPreviewProps = { session: sessionId, schedule: schedulePreview, allowDownload: allowHistoryDownload, resolveImageUrl };
+  const historyLabel = (version: SlotVersionEntry) => tr('chat.slots.versionSourceLabel', {
+    version: entryVersionLabel(version), source: changeSourceLabel(version),
+  });
+  const previousComparison = effectiveSelectedVersion && previousSelectedVersion && (
+    historyKind === 'writer'
+      ? <WriterHistoryComparison key={'compare-' + effectiveSelectedVersion.revision} {...writerPreviewProps}
+          summary={tr('chat.slots.historyComparePrevious')}
+          before={{ snapshot: previousSelectedVersion.content_snapshot, label: historyLabel(previousSelectedVersion) }}
+          after={{ snapshot: effectiveSelectedSnapshot, label: historyLabel(effectiveSelectedVersion) }} />
+      : <SnapshotTextDiffView currentSnapshot={effectiveSelectedSnapshot} otherSnapshot={previousSelectedVersion.content_snapshot}
+          otherLabel={historyLabel(previousSelectedVersion)} currentLabel={historyLabel(effectiveSelectedVersion)} />
+  );
   // When draft is selected (DRAFT_REVISION), the right pane shows draft vs current diff.
   const isDraftSelected = selectedRevision === DRAFT_REVISION;
 
+  const draftSnapshot = draftText ?? (hasPersistedWriterDraft ? openedValue : undefined);
+  const draftComparison = <SnapshotTextDiffView currentSnapshot={activeCurrentValue} otherSnapshot={hasPersistedWriterDraft ? openedValue : undefined} otherText={draftText}
+    otherLabel={tr('chat.slots.draft')} reversed />;
+
   const popoverContent = open ? ReactDOM.createPortal(
     <div
+      ref={overlayRef}
       className='workflow-slot__version-overlay'
       onClick={handleOverlayClick}
       role='presentation'
     >
       <div
-        className={`workflow-slot__version-popover${isImage ? ' workflow-slot__version-popover--image' : ''}${isFile ? ' workflow-slot__version-popover--file' : ''}`}
+        className={`workflow-slot__version-popover${historyKind === 'writer' ? ' workflow-slot__version-popover--writer' : ''}${historyKind ? ' workflow-slot__version-popover--visual' : ''}${isImage ? ' workflow-slot__version-popover--image' : ''}${isFile ? ' workflow-slot__version-popover--file' : ''}`}
         role='dialog'
         aria-label={historyTitle}
         aria-modal='true'
@@ -1110,7 +1194,7 @@ export function SlotVersionPopover({
         {/* Header */}
         <div className='workflow-slot__version-popover-header'>
           <span className='workflow-slot__version-popover-title'>
-            {historyTitle}
+            {pageNumber ? `第 ${pageNumber} 页 · ${historyTitle}` : historyTitle}
           </span>
           <button
             className='workflow-slot__version-popover-close'
@@ -1120,7 +1204,7 @@ export function SlotVersionPopover({
         </div>
 
         {versionError && <div className='workflow-slot__version-compare-hint' role='alert'>{versionError}</div>}
-        {isImage ? (
+        {loading && historyKind ? <div className='history-preview__placeholder' role='status' aria-label={tr('common.loading')}><Skeleton active paragraph={{ rows: 3 }} /></div> : isImage ? (
           /* ── Image mode: top-down layout ── */
           <>
             {currentVersion && (
@@ -1258,9 +1342,7 @@ export function SlotVersionPopover({
                       </span>
                       {entryVersionLabel(v)}
                       {v.selected && <span className='workflow-slot__version-current-tag'>{tr('chat.slots.current')}</span>}
-                      {isWriterDraft && v.provider_synced && (
-                        <span className='workflow-slot__version-current-tag'>{tr('chat.writerIR.syncedClean')}</span>
-                      )}
+                      {publicationStatus(v)}
                     </span>
                     <span className='workflow-slot__version-file-name' title={info.name}>
                       {info.name || '—'}
@@ -1321,11 +1403,14 @@ export function SlotVersionPopover({
                   onClick={() => setSelectedRevision(DRAFT_REVISION)}
                 >
                   <span className='workflow-slot__version-label'>
-                    <span className='workflow-slot__version-source-badge workflow-slot__version-source-badge--human'>
+                    {historyKind !== 'writer' && <span className='workflow-slot__version-source-badge workflow-slot__version-source-badge--human'>
                       {tr('chat.slots.draft')}
-                    </span>
+                    </span>}
                     {tr('chat.slots.draft')}
                   </span>
+                  {historyKind === 'writer' && <HistorySnapshotPreview kind='writer' snapshot={draftSnapshot}
+                    session={sessionId} label={tr('chat.slots.draft')} selected={isDraftSelected}
+                    schedule={schedulePreview} allowDownload={allowHistoryDownload} />}
                   <span className='workflow-slot__version-time'>{tr('chat.slots.notSubmitted')}</span>
                 </li>
               )}
@@ -1342,18 +1427,26 @@ export function SlotVersionPopover({
                   onClick={() => setSelectedRevision(v.revision)}
                 >
                   <span className='workflow-slot__version-label'>
-                    <span className={`workflow-slot__version-source-badge workflow-slot__version-source-badge--${v.change_source}`}>
+                    {historyKind !== 'writer' && <span className={`workflow-slot__version-source-badge workflow-slot__version-source-badge--${v.change_source}`}>
                       {changeSourceLabel(v)}
-                    </span>
-                    {entryVersionLabel(v)}
+                    </span>}
+                    {historyKind === 'writer' ? `v${v.version ?? v.revision}` : entryVersionLabel(v)}
                     {v.selected && <span className='workflow-slot__version-current-tag'>{tr('chat.slots.current')}</span>}
-                    {isWriterDraft && v.provider_synced && (
-                      <span className='workflow-slot__version-current-tag'>{tr('chat.writerIR.syncedClean')}</span>
-                    )}
+                    {historyKind === 'writer' ? (
+                      <time className='workflow-slot__version-time' dateTime={v.created_at}
+                        title={`${changeSourceLabel(v)} · ${new Date(v.created_at).toLocaleString(i18n.language)}`}>
+                        {new Date(v.created_at).toLocaleString(i18n.language, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                      </time>
+                    ) : publicationStatus(v)}
                   </span>
-                  <span className='workflow-slot__version-time'>
+                  {historyKind && <HistorySnapshotPreview key={v.revision} kind={historyKind}
+                    snapshot={v.content_snapshot ?? (v.selected ? openedValue : undefined)} session={sessionId}
+                    selected={!isDraftSelected && v.revision === effectiveSelectedVersion?.revision}
+                    label={entryVersionLabel(v)} schedule={schedulePreview} allowDownload={allowHistoryDownload} />}
+                  {historyKind === 'writer' && publicationStatus(v)}
+                  {historyKind !== 'writer' ? <span className='workflow-slot__version-time'>
                     {new Date(v.created_at).toLocaleString(i18n.language)}
-                  </span>
+                  </span> : v.restored_from_version && <span className='workflow-slot__version-time'>{changeSourceLabel(v)}</span>}
                 </li>
               ))}
             </ul>
@@ -1361,13 +1454,14 @@ export function SlotVersionPopover({
             {isDraftSelected && hasDraftEntry ? (
               /* Draft selected: show draft vs current diff with discard + flush actions */
               <div className='workflow-slot__version-compare'>
-                <SnapshotTextDiffView
-                  currentSnapshot={activeCurrentValue}
-                  otherSnapshot={hasPersistedWriterDraft ? openedValue : undefined}
-                  otherText={draftText}
-                  otherLabel={tr('chat.slots.draft')}
-                  reversed={true}
-                />
+                {historyKind === 'writer' ? <>
+                  <HistorySnapshotPreview key='writer-draft' detail kind='writer' snapshot={draftSnapshot}
+                    session={sessionId} label={tr('chat.slots.draft')} resolveImageUrl={resolveImageUrl}
+                    schedule={schedulePreview} allowDownload={allowHistoryDownload} />
+                  <WriterHistoryComparison {...writerPreviewProps} summary={tr('chat.slots.historyCompareDraft')}
+                    before={{ snapshot: currentVersion?.content_snapshot, label: tr('chat.slots.currentVersion') }}
+                    after={{ snapshot: draftSnapshot, label: tr('chat.slots.draft') }} />
+                </> : draftComparison}
                 {draftText !== undefined && !readOnly && (
                   <div className='workflow-slot__version-draft-actions'>
                   <button
@@ -1390,22 +1484,17 @@ export function SlotVersionPopover({
               </div>
             ) : effectiveSelectedVersion ? (
               <div className='workflow-slot__version-compare'>
-                {previousSelectedVersion ? (
-                  <SnapshotTextDiffView
-                    currentSnapshot={effectiveSelectedSnapshot}
-                    otherSnapshot={previousSelectedVersion.content_snapshot}
-                    otherLabel={tr('chat.slots.versionSourceLabel', {
-                      version: entryVersionLabel(previousSelectedVersion),
-                      source: changeSourceLabel(previousSelectedVersion),
-                    })}
-                    currentLabel={tr('chat.slots.versionSourceLabel', {
-                      version: entryVersionLabel(effectiveSelectedVersion),
-                      source: changeSourceLabel(effectiveSelectedVersion),
-                    })}
-                  />
-                ) : (
-                  <SnapshotTextPreview snapshot={effectiveSelectedSnapshot} />
-                )}
+                {historyKind && <HistorySnapshotPreview key={effectiveSelectedVersion.revision} detail kind={historyKind}
+                  snapshot={effectiveSelectedSnapshot} resolveImageUrl={resolveImageUrl} session={sessionId} label={entryVersionLabel(effectiveSelectedVersion)}
+                  schedule={schedulePreview} allowDownload={allowHistoryDownload} />}
+                {publicationEntries(effectiveSelectedVersion).map(([provider, publication]) => (
+                  <p key={provider}>
+                    {publicationLabel(provider)} · {new Date(publication.published_at).toLocaleString(i18n.language)}
+                    {' '}{publication.target_url && <a href={publication.target_url} target='_blank' rel='noreferrer'>{tr('chat.writerIR.openCloudDocument')}</a>}
+                  </p>
+                ))}
+                {historyKind === 'writer' && previousComparison}
+                {!historyKind && (previousComparison ?? <SnapshotTextPreview snapshot={effectiveSelectedSnapshot} />)}
                 {!effectiveSelectedVersion.selected && (
                   <button
                     className='workflow-slot__version-apply-btn'
@@ -1444,7 +1533,7 @@ export function SlotVersionPopover({
             : versionLabel(currentRevision ?? (revisionCount > 1 ? revisionCount : 1), currentVersionNumber))}
         </span>
       </button>
-      {popoverContent}
+      {popoverContent && <ConfigProvider getPopupContainer={getHistoryPopupContainer}>{popoverContent}</ConfigProvider>}
       {!open && versionError && <span role='alert'>{versionError}</span>}
     </div>
   );
@@ -1859,6 +1948,8 @@ function rawTextOffsetAtPoint(
 
 export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRefresh, readOnly }: SlotTextProps) {
   const raw = slot.artifact_value;
+  const pageEdit = useContext(PptPageEditContext);
+  const updateNotes = slotId === 'preview_notes' ? pageEdit?.update : undefined;
   const isJsonBlock = widget?.widgetType === 'json-block';
   const { patchSlotCaption, patchSlotItemValue } = useWorkflowStore();
   const { setEditing: notifyEditing } = useContext(SlotEditingContext);
@@ -2145,6 +2236,10 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
     return undefined;
   })();
 
+  const reportPageNotes = useCallback((markdown: string, dirty?: boolean) => {
+    if (dirty !== undefined) updateNotes?.('notes', dirty ? markdown : displayText, displayText);
+  }, [updateNotes, displayText]);
+
   const saveMarkdown = useCallback(async (
     markdown: string,
     baseRevision: number,
@@ -2154,21 +2249,15 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
       throw new Error(tr('chat.writerMarkdown.saveFailed'));
     }
 
+    if (updateNotes && pageEdit) {
+      updateNotes('notes', markdown, displayText);
+      if (!await pageEdit.save()) throw new Error(tr('chat.writerMarkdown.saveFailed'));
+      return { markdown };
+    }
     let nextValue: Record<string, unknown>;
     if (isOffloaded) {
-      const originalFilename = typeof raw?.path === 'string'
-        ? raw.path.split('/').pop() || 'artifact.md'
-        : 'artifact.md';
-      const file = new File([markdown], originalFilename, {
-        type: 'text/markdown;charset=utf-8',
-      });
-      const storedPath = await uploadFileInChunks(file);
-      nextValue = {
-        ...(raw && typeof raw === 'object' ? raw : {}),
-        type: 'text',
-        path: storedPath,
-        size: file.size,
-      };
+      const file = await uploadMarkdownArtifact(markdown, raw.path);
+      nextValue = { ...raw, ...file, type: 'text' };
       delete nextValue.url;
     } else if (raw && typeof raw === 'object' && raw.data !== undefined && raw.text === undefined) {
       nextValue = { ...raw, data: markdown };
@@ -2194,7 +2283,7 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
     setCurrentValue(nextValue);
     if (typeof revision === 'number' && revision > 0) setLocalRevision(revision);
     return { markdown, revision };
-  }, [apiListIndex, effectiveListIndex, isOffloaded, localDraftVersion, patchSlotItemValue, raw, readOnly, sessionId, slotId]);
+  }, [apiListIndex, displayText, pageEdit, updateNotes, effectiveListIndex, isOffloaded, localDraftVersion, patchSlotItemValue, raw, readOnly, sessionId, slotId]);
 
   const canRewriteMarkdown = canEditMarkdown
     && localRevision > 0
@@ -2280,12 +2369,13 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
   const textMeta = (
     <div className='workflow-slot__text-meta'>
       {!canEditMarkdown && <ArtifactSourceButton value={editing || hasPendingDraft ? displayText : isOffloaded ? offloadedText : currentValue?.text ?? currentValue?.data ?? currentValue} />}
-      {revisionCount !== undefined && revisionCount > 0 && sessionId && slotId && (
+      {!updateNotes && revisionCount !== undefined && revisionCount > 0 && sessionId && slotId && (
         <SlotVersionPopover
           sessionId={sessionId}
           slotId={slotId}
           listIndex={apiListIndex}
           draftListIndex={effectiveListIndex}
+          editingKey={canEditMarkdown ? `${editingKey}:markdown` : undefined}
           revisionCount={revisionCount}
           currentRevision={canEditMarkdown ? localRevision : slot.revision}
           currentVersionNumber={slot.version_number}
@@ -2332,11 +2422,18 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
   ) : null;
 
   return (
-    <div className={`workflow-slot workflow-slot--text${isJsonBlock ? ' workflow-slot--json-block' : ''}`}>
+    <div className={`workflow-slot workflow-slot--text${isJsonBlock ? ' workflow-slot--json-block' : ''}${widget?.widgetType === 'ppt-prompt' ? ' workflow-slot--ppt-prompt' : ''}`}
+      style={widget?.widgetType === 'ppt-prompt' && editing && editViewportRef.current
+        ? { '--ppt-prompt-edit-height': `${editViewportRef.current.height}px` } as React.CSSProperties : undefined}>
       {canEditMarkdown ? (
         <>
           <MarkdownArtifactEditor
+            key={updateNotes ? slot.revision : undefined}
+            pageManaged={Boolean(updateNotes)}
+            onContentChange={updateNotes ? reportPageNotes : undefined}
             markdown={displayText}
+            writerCheckpoints={isWriterWriteBackSlot(slotId)}
+            initialWorkingDraft={slot.change_source === 'human' && isWriterWriteBackSlot(slotId)}
             contentKind={widget?.widgetType === 'ppt-prompt' ? 'prompt' : 'document'}
             sourceRevision={localRevision}
             maxHeight={widget?.maxHeight}
@@ -2832,7 +2929,7 @@ function useRegisterWriterWriteBack({
         response?.data?.code !== 0
         || result?.status !== 'synced'
         || result.provider_synced !== true
-        || result.artifact_saved !== true
+        || !(result.artifact_saved || (targetProvider === 'feishu' && result.revision === currentRevision))
         || typeof result.revision !== 'number'
         || typeof result.draft_version !== 'number'
         || result.patch_result?.success !== true
@@ -2847,7 +2944,7 @@ function useRegisterWriterWriteBack({
       const localPath = result.write_result?.local_path;
       setWriteBackLocalPath(typeof localPath === 'string' ? localPath.trim() : '');
       setStatus('success');
-      onSuccess?.(result.revision, result.document, result.draft_version);
+      if (!getLatestRevision || getLatestRevision() === currentRevision) onSuccess?.(result.revision, result.document, result.draft_version);
     } catch (error) {
       const errorResponse = (error as {
         response?: {
@@ -2999,13 +3096,15 @@ interface SlotWriterDocumentProps {
  * component only edits the returned representation and tracks its revision.
  */
 function SlotWriterDocument({
-  slot,
+  slot: incomingSlot,
   sessionId,
   slotId,
   revisionCount,
   onRefresh,
   readOnly,
 }: SlotWriterDocumentProps) {
+  const [slot, setSlot] = useState(incomingSlot);
+  const selection = useRef({ revision: slot.revision, draft: slot.draft_version, clock: slot.selection_version });
   const allowDownload = useContext(SlotDownloadContext);
   const mediaLibrary = useWriterMediaLibrary(sessionId);
   const { setEditing: notifyEditing } = useContext(SlotEditingContext);
@@ -3013,6 +3112,7 @@ function SlotWriterDocument({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const renderedReloadToken = useRef(-1);
   const [localRevision, setLocalRevision] = useState(slot.revision);
   const [localDraftVersion, setLocalDraftVersion] = useState(slot.draft_version);
   const [localRevisionCount, setLocalRevisionCount] = useState<number | undefined>(revisionCount);
@@ -3073,23 +3173,30 @@ function SlotWriterDocument({
     changeSource: SlotRevision['change_source'] = 'human',
   ) => {
     if (typeof revision !== 'number' || revision <= 0) return;
-    latestRevisionRef.current = Math.max(latestRevisionRef.current, revision);
-    setLocalRevision((current) => Math.max(current, revision));
+    latestRevisionRef.current = revision;
+    setLocalRevision(revision);
     setLocalChangeSource(changeSource);
     if (!isWriterWriteBackSlot(slotId)) {
       setLocalRevisionCount((current) => Math.max(current ?? 0, revisionCount ?? 0, revision));
     }
   }, [revisionCount, slotId]);
 
-  useEffect(() => {
-    latestRevisionRef.current = Math.max(latestRevisionRef.current, slot.revision);
-    setLocalRevision((current) => Math.max(current, slot.revision));
-    setLocalChangeSource(slot.change_source);
-  }, [slot.revision]);
+  // Content revisions may go backwards when a checkpoint reselects saved text.
+  // Older Core versions without the selection clock retain revision/draft ordering.
+  const acceptSelection = useCallback((revision: number, draft: number | undefined, clock: number | undefined) => {
+    const current = selection.current;
+    if ((clock ?? 0) < (current.clock ?? 0)) return false;
+    if ((clock ?? 0) === (current.clock ?? 0)
+      && (revision < current.revision || (revision === current.revision && (draft ?? 0) < (current.draft ?? 0)))) return false;
+    selection.current = { revision, draft, clock };
+    return true;
+  }, []);
 
   useEffect(() => {
-    setLocalDraftVersion(slot.draft_version);
-  }, [slot.draft_version]);
+    if (acceptSelection(incomingSlot.revision, incomingSlot.draft_version, incomingSlot.selection_version)) {
+      setSlot(incomingSlot);
+    }
+  }, [acceptSelection, incomingSlot]);
 
   useEffect(() => {
     if (typeof revisionCount !== 'number') return;
@@ -3097,8 +3204,16 @@ function SlotWriterDocument({
   }, [revisionCount]);
 
   useEffect(() => {
+    // The clock is shared by all slots in the session. Keep this render when
+    // another slot changes, but always honour an explicit reload.
+    if (renderedReloadToken.current === reloadToken && rendered?.selection_version !== undefined
+      && rendered.revision === slot.revision && (rendered.draft_version ?? 0) === (slot.draft_version ?? 0)) {
+      setLocalChangeSource(slot.change_source);
+      return;
+    }
     let active = true;
     const controller = new AbortController();
+    const requested = selection.current;
     if (!rendered) setLoading(true);
     setError(null);
     WorkflowSessionApi().renderWriterDocument(
@@ -3111,6 +3226,20 @@ function SlotWriterDocument({
         throw new Error('invalid writer document response');
       }
       if (!active) return;
+      const revision = result.revision ?? requested.revision;
+      const draft = result.draft_version ?? requested.draft;
+      if (!acceptSelection(revision, draft, result.selection_version ?? requested.clock)) {
+        if (!rendered) {
+          setError(localizeErrorCode('2000509'));
+          setLoading(false);
+        }
+        return;
+      }
+      renderedReloadToken.current = reloadToken;
+      latestRevisionRef.current = revision;
+      setLocalRevision(revision);
+      setLocalDraftVersion(draft);
+      if (revision === slot.revision && draft === slot.draft_version) setLocalChangeSource(slot.change_source);
       setRendered(result);
       if (result.representation === 'markdown' && typeof result.document === 'string') {
         setDownloadMarkdownContent(result.export_document ?? result.document);
@@ -3118,7 +3247,7 @@ function SlotWriterDocument({
       setError(null);
       setLoading(false);
     }).catch(() => {
-      if (!active || controller.signal.aborted) return;
+      if (!active || controller.signal.aborted || (requested.clock ?? 0) < (selection.current.clock ?? 0)) return;
       setError(localizeErrorCode('2000509'));
       setLoading(false);
     });
@@ -3126,7 +3255,7 @@ function SlotWriterDocument({
       active = false;
       controller.abort();
     };
-  }, [reloadToken, sessionId, slot.revision, slotId]);
+  }, [acceptSelection, reloadToken, sessionId, slot.revision, slot.draft_version, slot.selection_version, slot.change_source, slotId]);
 
   const refreshDocument = useCallback(() => {
     setReloadToken((value) => value + 1);
@@ -3134,7 +3263,9 @@ function SlotWriterDocument({
   }, [onRefresh]);
 
   const handleRollbackDone = useCallback((revision?: number) => {
-    if (typeof revision === 'number' && revision > 0) {
+    // A rollback receipt from the older API carries no clock; read the authoritative selection.
+    if (selection.current.clock === undefined && typeof revision === 'number' && revision > 0) {
+      selection.current = { revision, draft: undefined, clock: undefined };
       latestRevisionRef.current = revision;
       setLocalRevision(revision);
     }
@@ -3187,13 +3318,14 @@ function SlotWriterDocument({
       throw new Error(tr('chat.writerIR.saveFailed'));
     }
     try {
+      const requestClock = selection.current.clock;
       const response = await WorkflowSessionApi().saveWriterDocument(
         sessionId,
         sourceRevision,
         localDraftVersion,
         normalizeWriterDocumentForSync(document),
         slotId,
-        ['draft_document', 'flat_draft_document'].includes(slotId) ? 'draft' : mode,
+        mode,
         numberingUpdate,
         { silentError: true } as never,
       );
@@ -3208,11 +3340,14 @@ function SlotWriterDocument({
       ) {
         throw new Error(tr('chat.writerIR.saveFailed'));
       }
+      if (!acceptSelection(result.revision, result.draft_version, result.selection_version ?? requestClock)) {
+        throw new Error(tr('chat.writerIR.saveFailed'));
+      }
       const savedDocument = restoreWriterInternalReferenceDisplayText(
         restoreLegacyWriterImageReference(result.document, mediaLibrary),
       );
       setRendered({ ...result, document: savedDocument });
-      applySavedRevision(result.revision);
+      applySavedRevision(result.revision, mode === 'checkpoint' && isWriterWriteBackSlot(slotId) ? 'writer_edit' : 'human');
       setLocalDraftVersion(result.draft_version);
       return { document: savedDocument, sourceRevision: result.revision };
     } catch (saveError) {
@@ -3221,7 +3356,7 @@ function SlotWriterDocument({
       }
       throw saveError;
     }
-  }, [applySavedRevision, localDraftVersion, mediaLibrary, onRefresh, readOnly, sessionId, slotId]);
+  }, [acceptSelection, applySavedRevision, localDraftVersion, mediaLibrary, onRefresh, readOnly, sessionId, slotId]);
 
   const saveMarkdown = useCallback(async (
     document: string,
@@ -3233,13 +3368,14 @@ function SlotWriterDocument({
       throw new Error(tr('chat.writerMarkdown.saveFailed'));
     }
     try {
+      const requestClock = selection.current.clock;
       const response = await WorkflowSessionApi().saveWriterDocument(
         sessionId,
         baseRevision,
         localDraftVersion,
         document,
         slotId,
-        ['draft_document', 'flat_draft_document'].includes(slotId) ? 'draft' : mode,
+        mode,
         numberingUpdate,
         { silentError: true } as never,
       );
@@ -3254,10 +3390,13 @@ function SlotWriterDocument({
       ) {
         throw new Error(tr('chat.writerMarkdown.saveFailed'));
       }
+      if (!acceptSelection(result.revision, result.draft_version, result.selection_version ?? requestClock)) {
+        throw new Error(tr('chat.writerMarkdown.saveFailed'));
+      }
       const displayDocument = restoreWriterMarkdownInternalReferenceLabels(result.document, document);
       setRendered({ ...result, document: displayDocument });
       setDownloadMarkdownContent(result.export_document ?? displayDocument);
-      applySavedRevision(result.revision);
+      applySavedRevision(result.revision, mode === 'checkpoint' && isWriterWriteBackSlot(slotId) ? 'writer_edit' : 'human');
       setLocalDraftVersion(result.draft_version);
       return { markdown: displayDocument, revision: result.revision };
     } catch (saveError) {
@@ -3266,7 +3405,7 @@ function SlotWriterDocument({
       }
       throw saveError;
     }
-  }, [applySavedRevision, localDraftVersion, onRefresh, readOnly, sessionId, slotId]);
+  }, [acceptSelection, applySavedRevision, localDraftVersion, onRefresh, readOnly, sessionId, slotId]);
 
   const handleWriterEditingChange = useCallback((editing: boolean) => {
     setWriterEditing(editing);
@@ -3301,13 +3440,15 @@ function SlotWriterDocument({
   }, [canRewrite]);
 
   const handleRewriteApplied = useCallback((revision?: number, draftVersion?: number) => {
-    applySavedRevision(revision, 'human');
-    if (typeof draftVersion === 'number') setLocalDraftVersion(draftVersion);
+    if (selection.current.clock === undefined && revision && acceptSelection(revision, draftVersion, undefined)) {
+      applySavedRevision(revision, 'human');
+      if (typeof draftVersion === 'number') setLocalDraftVersion(draftVersion);
+    }
     setRewriteSelection(null);
     setRewritePreview(null);
     setRenderedSelection(null);
     refreshDocument();
-  }, [applySavedRevision, refreshDocument]);
+  }, [acceptSelection, applySavedRevision, refreshDocument]);
 
   const handleRewritePreview = useCallback((preview: RewriteSelectionPreview) => {
     if (!rewriteSelection) return;
@@ -3320,6 +3461,10 @@ function SlotWriterDocument({
     document: RenderedWriterDocument,
     draftVersion: number,
   ) => {
+    if (selection.current.clock !== undefined || !acceptSelection(revision, draftVersion, undefined)) {
+      refreshDocument();
+      return;
+    }
     if (isWriterDocument(document)) {
       setRendered((current) => current ? {
         ...current,
@@ -3332,7 +3477,7 @@ function SlotWriterDocument({
     applySavedRevision(revision, 'provider_sync');
     setLocalDraftVersion(draftVersion);
     refreshDocument();
-  }, [applySavedRevision, mediaLibrary, refreshDocument]);
+  }, [acceptSelection, applySavedRevision, mediaLibrary, refreshDocument]);
 
   const recordRenderedMarkdownSelection = useCallback(() => {
     const root = markdownPreviewRef.current;
@@ -3421,7 +3566,8 @@ function SlotWriterDocument({
             sourceRevision={displayRevision}
             readOnly={!canEditWriterIR}
             editingKey={editingKey}
-            feishuVersionOnly={slotId === 'draft_document'}
+            writerCheckpoints={isWriterWriteBackSlot(slotId)}
+            initialWorkingDraft={localChangeSource === 'human' && isWriterWriteBackSlot(slotId)}
             onSave={canEditWriterIR ? saveIRDocument : undefined}
             onEditingChange={handleWriterEditingChange}
             onRewriteSelection={canRewrite ? openIRRewrite : undefined}
@@ -3440,6 +3586,9 @@ function SlotWriterDocument({
           <MarkdownArtifactEditor
             markdown={markdown}
             resolveImageUrl={hasWriterMediaURLs ? resolveWriterMarkdownImage : undefined}
+            disableImageSettingsButton
+            writerCheckpoints={isWriterWriteBackSlot(slotId)}
+            initialWorkingDraft={localChangeSource === 'human' && isWriterWriteBackSlot(slotId)}
             numbering={rendered.numbering}
             sourceRevision={displayRevision}
             editingKey={editingKey}
@@ -3504,7 +3653,9 @@ function SlotWriterDocument({
               revisionCount={displayRevisionCount!}
               currentRevision={displayRevision}
               currentVersionNumber={slot.version_number}
+              editingKey={editingKey}
               currentValue={currentDraftSnapshot}
+              resolveImageUrl={hasWriterMediaURLs ? resolveWriterMarkdownImage : undefined}
               currentChangeSource={localChangeSource}
               contentType='json'
               onRollbackDone={handleRollbackDone}
@@ -3785,11 +3936,8 @@ function SlotJsonFile({
     };
     delete nextValue.url;
 
-    const persistMode = ['draft_document', 'flat_draft_document'].includes(resolvedSlotId)
-      ? 'draft'
-      : mode;
     const revision = await patchSlotItemValue(
-      sessionId, slotId, apiListIndex, nextValue, 'file', persistMode,
+      sessionId, slotId, apiListIndex, nextValue, 'file', mode,
       typeof sourceRevision === 'number' ? sourceRevision : undefined,
       localDraftVersion,
     );
@@ -3986,7 +4134,8 @@ function SlotJsonFile({
             sourceRevision={displayRevision}
             readOnly={!canEditWriterIR}
             editingKey={editingKey}
-            feishuVersionOnly={resolvedSlotId === 'draft_document'}
+            writerCheckpoints={isWriterWriteBackSlot(resolvedSlotId ?? '')}
+            initialWorkingDraft={slot.change_source === 'human' && isWriterWriteBackSlot(resolvedSlotId ?? '')}
             onSave={canEditWriterIR ? handleSaveWriterDocument : undefined}
             onEditingChange={handleWriterEditingChange}
             onRewriteSelection={canRewriteIR ? openIRRewrite : undefined}
@@ -4019,6 +4168,7 @@ function SlotJsonFile({
               revisionCount={displayRevisionCount!}
               currentRevision={displayRevision}
               currentVersionNumber={slot.version_number}
+              editingKey={editingKey}
               currentValue={slot.artifact_value}
               currentChangeSource={slot.change_source}
               contentType='json'
@@ -4197,11 +4347,8 @@ function SlotInlineStructured({
       }
     }
     const serialized = replaceStructuredArtifactPayload(slot.artifact_value, document);
-    const persistMode = ['draft_document', 'flat_draft_document'].includes(resolvedSlotId)
-      ? 'draft'
-      : mode;
     const revision = await patchSlotItemValue(
-      sessionId, slotId, apiListIndex, serialized, 'json', persistMode,
+      sessionId, slotId, apiListIndex, serialized, 'json', mode,
       typeof sourceRevision === 'number' ? sourceRevision : undefined,
       localDraftVersion,
     );
@@ -4318,7 +4465,8 @@ function SlotInlineStructured({
             sourceRevision={displayRevision}
             readOnly={!canEditWriterIR}
             editingKey={editingKey}
-            feishuVersionOnly={resolvedSlotId === 'draft_document'}
+            writerCheckpoints={isWriterWriteBackSlot(resolvedSlotId ?? '')}
+            initialWorkingDraft={slot.change_source === 'human' && isWriterWriteBackSlot(resolvedSlotId ?? '')}
             onSave={canEditWriterIR ? handleSaveWriterDocument : undefined}
             onEditingChange={handleWriterEditingChange}
             onRewriteSelection={canRewriteIR ? openIRRewrite : undefined}
@@ -4351,6 +4499,7 @@ function SlotInlineStructured({
               revisionCount={displayRevisionCount!}
               currentRevision={displayRevision}
               currentVersionNumber={slot.version_number}
+              editingKey={editingKey}
               currentValue={slot.artifact_value}
               currentChangeSource={slot.change_source}
               contentType='json'
@@ -4691,11 +4840,7 @@ function SlotMarkdownFile({
       apiListIndex,
       nextValue,
       'file',
-      usesWriterMarkdownSourceProfile
-        ? mode
-        : ['draft_document', 'flat_draft_document'].includes(resolvedSlotId)
-          ? 'draft'
-          : 'checkpoint',
+      usesWriterMarkdownSourceProfile || isWriterWriteBackSlot(resolvedSlotId) ? mode : 'checkpoint',
       baseRevision,
       localDraftVersion,
     );
@@ -4871,6 +5016,8 @@ function SlotMarkdownFile({
         {canEditMarkdown ? (
           <MarkdownArtifactEditor
             markdown={content}
+            writerCheckpoints={isWriterWriteBackSlot(resolvedSlotId)}
+            initialWorkingDraft={slot.change_source === 'human' && isWriterWriteBackSlot(resolvedSlotId)}
             resolveImageUrl={
               usesWriterMarkdownSourceProfile ? resolveSourceMarkdownImage : undefined
             }
@@ -4940,6 +5087,7 @@ function SlotMarkdownFile({
               listIndex={apiListIndex}
               revisionCount={displayRevisionCount!}
               currentRevision={displayRevision}
+              editingKey={markdownEditingKey}
               currentValue={currentValue}
               currentChangeSource={slot.change_source}
               contentType='file'
@@ -5411,6 +5559,12 @@ export function SlotRenderer({
   hideImageMutationActions?: boolean;
 }) {
   useTranslation();
+  const page = useContext(PptPageEditContext);
+  if (page) {
+    if (slot.slot === 'preview_html') slot = page.slide;
+    if (slot.slot === 'preview_notes' && page.notes) slot = page.notes;
+    revisionCount = slot.revision_count ?? revisionCount;
+  }
   if (slot.artifact_value === undefined || slot.artifact_value === null) {
     return <SlotPending type={expectedType ?? 'text'} cardMode={cardMode} />;
   }
@@ -5447,7 +5601,7 @@ export function SlotRenderer({
   }
 
   if (slot.artifact_id && slot.document) {
-    return <DocumentArtifactEditor slot={slot} sessionId={sessionId ?? ''} paperDocument={workflowSession?.workflow_id === 'paper-writing'} boundMediaUrls={workflowSession?.workflow_id === 'paper-writing'
+    return <DocumentArtifactEditor key={`${sessionId}:${slot.slot_id}:${slot.list_index ?? -1}`} slot={slot} sessionId={sessionId ?? ''} paperDocument={workflowSession?.workflow_id === 'paper-writing'} boundMediaUrls={workflowSession?.workflow_id === 'paper-writing'
       ? paperChartMediaUrls(workflowSession.slots ?? []) : undefined} readOnly={readOnly || widget?.readOnly} onRefresh={onRefresh}
       revisionCount={revisionCount} VersionHistory={SlotVersionPopover} />;
   }
@@ -5464,6 +5618,7 @@ export function SlotRenderer({
   ) {
     return (
       <SlotWriterDocument
+        key={`${sessionId}:${resolvedWidgetSlotId}`}
         slot={slot}
         sessionId={sessionId}
         slotId={resolvedWidgetSlotId as WriterDocumentSlot}
@@ -5507,12 +5662,16 @@ export function SlotRenderer({
         {!cardMode && sessionId && artifactSlotKey && revisionCount !== undefined && revisionCount > 0 && (
           <div className='workflow-slot__artifact-footer'>
             <div className='workflow-slot__artifact-footer-left'>
+              {slot.change_source === 'human' && <span>已修改</span>}
               <SlotVersionPopover
                 sessionId={sessionId}
                 slotId={artifactSlotKey}
+                previewKind='slide'
+                pageNumber={slot.sort_order}
                 listIndex={slot.list_index ?? -1}
                 revisionCount={revisionCount}
                 currentRevision={slot.revision}
+                currentVersionNumber={slot.version_number}
                 currentValue={slot.artifact_value}
                 currentChangeSource={slot.change_source}
                 contentType={slot.content_type}

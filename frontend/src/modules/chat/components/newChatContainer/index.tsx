@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -155,6 +156,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       disabledAction,
       onConversationSettingsChange,
       initialConversationSettings,
+      paneHidden = false,
       hasWorkflowSession,
       lockedWorkflowMode,
       conversationTrailEnabled = true,
@@ -303,6 +305,25 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
     }, [conversation.regenerate]);
 
     const chatContentRef = conversation.scroll.chatContentRef;
+    const hiddenScroll = useRef<{ sessionId?: string; top: number }>();
+    const pauseFollowing = conversation.scroll.pauseFollowing;
+    useLayoutEffect(() => {
+      const container = chatContentRef.current;
+      if (!container) return;
+      if (paneHidden) {
+        if (!hiddenScroll.current || hiddenScroll.current.sessionId !== sessionId) {
+          hiddenScroll.current = { sessionId, top: container.scrollTop };
+        }
+      } else {
+        const saved = hiddenScroll.current;
+        hiddenScroll.current = undefined;
+        // A streaming reply may have advanced the hidden list while it followed the tail.
+        if (saved && saved.sessionId === sessionId && saved.top !== container.scrollTop) {
+          pauseFollowing();
+          container.scrollTop = saved.top;
+        }
+      }
+    }, [chatContentRef, paneHidden, pauseFollowing, sessionId]);
     const handleConversationWheel = useCallback(
       (event: ReactWheelEvent<HTMLDivElement>) => {
         if (event.deltaY === 0) {

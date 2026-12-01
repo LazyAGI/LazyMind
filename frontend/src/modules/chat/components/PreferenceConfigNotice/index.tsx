@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import { Button } from "antd";
+import { AUTH_USER_CHANGE_EVENT } from "@/components/auth";
+import { getProfileMemory, USER_PROFILE_CHANGED_EVENT } from "@/modules/memory/currentMemoryApi";
+import { hasConfiguredProfile } from "@/modules/memory/currentMemoryViewModel";
 import {
+  USER_UI_PREFERENCES_CHANGED_EVENT,
   fetchUserUiPreferences,
   patchUserUiPreferences,
 } from "@/modules/user/uiPreferencesApi";
@@ -18,42 +22,43 @@ const PreferenceConfigNotice = ({ hidden }: Props) => {
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
+    setVisible(false);
+    if (hidden) return;
+
+    let generation = 0;
     let retryTimer: number | undefined;
-
-    const updateVisibility = (nextVisible: boolean) => {
-      if (cancelled) return;
-      setVisible(nextVisible);
-    };
-
-    if (hidden) {
-      updateVisibility(false);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const loadPreferences = () => {
-      fetchUserUiPreferences({ silentError: true } as never)
-        .then((prefs) => {
-          updateVisibility(
-            !prefs.chat_preference_notice_dismissed &&
-              !prefs.user_preference_configured,
-          );
-        })
-        .catch(() => {
-          if (!cancelled) {
-            retryTimer = window.setTimeout(loadPreferences, 1000);
-          }
-        });
-    };
-
-    loadPreferences();
-    return () => {
-      cancelled = true;
-      if (retryTimer !== undefined) {
-        window.clearTimeout(retryTimer);
+    const loadPreferences = async () => {
+      const request = ++generation;
+      window.clearTimeout(retryTimer);
+      try {
+        const prefs = await fetchUserUiPreferences({ silentError: true } as never);
+        if (request !== generation) return;
+        // Older desktop Core versions expose the profile only through the memory endpoint.
+        const shouldShow = !prefs.chat_preference_notice_dismissed &&
+          !(prefs.user_profile_configured ?? hasConfiguredProfile(await getProfileMemory({ silentError: true })));
+        if (request === generation) setVisible(shouldShow);
+      } catch {
+        if (request !== generation) return;
+        setVisible(false);
+        retryTimer = window.setTimeout(loadPreferences, 1000);
       }
+    };
+    const userChanged = () => {
+      setVisible(false);
+      void loadPreferences();
+    };
+    void loadPreferences();
+    window.addEventListener("focus", loadPreferences);
+    window.addEventListener(AUTH_USER_CHANGE_EVENT, userChanged);
+    window.addEventListener(USER_PROFILE_CHANGED_EVENT, loadPreferences);
+    window.addEventListener(USER_UI_PREFERENCES_CHANGED_EVENT, loadPreferences);
+    return () => {
+      generation++;
+      window.clearTimeout(retryTimer);
+      window.removeEventListener("focus", loadPreferences);
+      window.removeEventListener(AUTH_USER_CHANGE_EVENT, userChanged);
+      window.removeEventListener(USER_PROFILE_CHANGED_EVENT, loadPreferences);
+      window.removeEventListener(USER_UI_PREFERENCES_CHANGED_EVENT, loadPreferences);
     };
   }, [hidden]);
 

@@ -5,6 +5,7 @@ import {
 } from "@/modules/chat/constants/agentProfile";
 import { PaperExplainerPreviewContext } from "@/modules/chat/components/MarkdownViewer/PaperExplainerPreviewContext";
 import AcademicChatBanner from "@/modules/knowledge/components/PaperTasks/ChatBanner";
+import WorkflowShortcuts from "../../components/WorkflowShortcuts";
 import { FC, type ReactNode, type CSSProperties, useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { localizeErrorCode } from "@/components/request";
@@ -16,7 +17,7 @@ import { CONVERSATION_TITLE_CHANGED_EVENT, revealChatConversation, type Conversa
 import ForkStatus from "@/modules/chat/components/ForkConversation/ForkStatus";
 import { useForkConversation } from "@/modules/chat/components/ForkConversation/useForkConversation";
 import type { ThinkingDepth } from "@/modules/chat/store/chatThink";
-import { MessageOutlined, DownOutlined, AppstoreOutlined, UnorderedListOutlined } from "@ant-design/icons";
+import { RightOutlined, LoadingOutlined, MessageOutlined, DownOutlined, AppstoreOutlined, UnorderedListOutlined } from "@ant-design/icons";
 import { v4 as uuidv4 } from "uuid";
 import {
   ChatConversationsRequestActionEnum,
@@ -47,6 +48,7 @@ import {
   filterWorkflowTabs,
   useWorkflowStore,
 } from "@/modules/chat/store/workflowPanel";
+import { workflowDisplayLabel } from "@/modules/chat/store/workflowStatus";
 import { useChatMessageStore } from "@/modules/chat/store/chatMessage";
 import {
   DEVELOPER_ACTIVE_EVENT,
@@ -208,6 +210,8 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const [panelWidth, setPanelWidth] = useState<number>(0); // 0 = use CSS default
   const [workflowPanelExpanded, setWorkflowPanelExpanded] = useState(false);
   const [expandedRailTab, setExpandedRailTab] = useState<ExpandedRailTab>("chat");
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [taskTabVisited, setTaskTabVisited] = useState(false);
   const [isArtifactPanelRequested, setIsArtifactPanelRequested] = useState(false);
   const [developerModeActive, setDeveloperModeActiveState] = useState(
     isDeveloperModeActive,
@@ -235,7 +239,6 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       const detail = (event as CustomEvent<{ conversationId: string; expanded: boolean }>).detail;
       if (detail.conversationId === sessionId) {
         setWorkflowPanelExpanded(detail.expanded);
-        if (detail.expanded) setExpandedRailTab("chat");
       }
     };
     window.addEventListener(WORKFLOW_PANEL_EXPANDED_EVENT, handleExpandedChange);
@@ -329,6 +332,14 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const workflowSession = useWorkflowStore((s) =>
     sessionId ? s.sessionByConversation[sessionId] ?? null : null,
   );
+  useLayoutEffect(() => {
+    setExpandedRailTab("chat");
+    setRailCollapsed(false);
+    setTaskTabVisited(false);
+  }, [sessionId, workflowSession?.session_id]);
+  const railDisplay = workflowSession?.projection?.display;
+  const railStatus = t(workflowDisplayLabel(railDisplay?.status, railDisplay?.reason));
+  const railTabsRef = useRef<HTMLDivElement>(null);
   const workflowLanguage = i18n.language || "";
   const workflowUI = useWorkflowStore((s) => {
     const workflowId = workflowSession?.workflow_id;
@@ -430,7 +441,9 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const overviewIsTask = isTaskConversation || hasConversationWorkflow;
   const showingSideChat = !workflowPanelExpanded &&
     !isTaskPanelCollapsed && panelView === "sidechat" && hasActiveSideChat;
-  const showingTasks = workflowPanelExpanded ? expandedRailTab === "tasks" :
+  const chatPaneHidden = workflowPanelExpanded && (railCollapsed || expandedRailTab !== "chat");
+  const taskPaneHidden = workflowPanelExpanded && (railCollapsed || expandedRailTab !== "tasks");
+  const showingTasks = workflowPanelExpanded ? taskTabVisited :
     !isTaskPanelCollapsed && panelView === "overview" && overviewIsTask;
   const showingArtifacts = !workflowPanelExpanded && !isTaskPanelCollapsed &&
     panelView === "overview" && !overviewIsTask && workflowMetadataReady && taskSnapshotReady;
@@ -441,7 +454,10 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     setPanelWidth(0);
     setIsArtifactPanelRequested(false);
     setIsTaskPanelCollapsed(false);
-    if (workflowPanelExpanded) setExpandedRailTab("tasks");
+    if (workflowPanelExpanded) {
+      setTaskTabVisited(true);
+      setExpandedRailTab("tasks");
+    }
   }, [workflowPanelExpanded]);
 
   useEffect(() => {
@@ -1025,7 +1041,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   return (
     <ArtifactPreviewContext.Provider value={artifactPreview}>
     <div
-      className={`detail-container${workflowPanelExpanded ? " detail-container--workflow-expanded" : ""}`}
+      className={`detail-container${workflowPanelExpanded ? " detail-container--workflow-expanded" : ""}${workflowPanelExpanded && railCollapsed ? " detail-container--rail-collapsed" : ""}`}
       onDragEnter={handleDragEnter}
       style={{ "--context-panel-width": panelWidth ? `${panelWidth}px` : undefined } as CSSProperties}
       onDragLeave={handleDragLeave}
@@ -1042,32 +1058,39 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
           </div>
         </div>
       )}
-      {workflowPanelExpanded && (
-        <div className="expanded-rail-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={expandedRailTab === "chat"}
-            className={expandedRailTab === "chat" ? "active" : ""}
-            onClick={() => setExpandedRailTab("chat")}
-          >
-            <MessageOutlined aria-hidden />
-            <span>{t("chat.workflowRailConversation")}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={expandedRailTab === "tasks"}
-            className={expandedRailTab === "tasks" ? "active" : ""}
-            onClick={openTaskPanel}
-          >
-            <UnorderedListOutlined aria-hidden />
-            <span>{t("taskCenter.panelTitle")}</span>
-            {taskDisplayCount > 0 && <span className="expanded-rail-tabs__count">{taskDisplayCount}</span>}
-          </button>
-        </div>
+      {workflowPanelExpanded && !railCollapsed && (
+        <button type="button" className="workflow-rail-toggle" aria-expanded
+          aria-controls="workflow-conversation-pane conversation-context-panel" aria-label={t("chat.workflowRailHide")}
+          title={t("chat.workflowRailHide")} onClick={() => setRailCollapsed(true)}>
+          <RightOutlined />
+        </button>
       )}
-      <div className={`chat-conversation-pane${workflowPanelExpanded && expandedRailTab !== "chat" ? " chat-conversation-pane--hidden" : ""}${isTaskPanelRestoreVisible ? " chat-conversation-pane--task-restore-visible" : ""}`}>
+      {workflowPanelExpanded && (
+        <>
+          <WorkflowShortcuts visible={railCollapsed} selected={expandedRailTab} display={railDisplay} count={taskDisplayCount}
+            chatPane="workflow-conversation-pane" taskPane="conversation-context-panel"
+            onOpen={tab => {
+              if (tab === "tasks") openTaskPanel();
+              else setExpandedRailTab("chat");
+              setRailCollapsed(false);
+              requestAnimationFrame(() => railTabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true }));
+            }} />
+          {!railCollapsed && <div ref={railTabsRef} className="expanded-rail-tabs" role="tablist" aria-label={t("chat.workflowRailConversation")}>
+            <button type="button" role="tab" aria-selected={expandedRailTab === "chat"} aria-controls="workflow-conversation-pane"
+              className={expandedRailTab === "chat" ? "active" : ""} onClick={() => setExpandedRailTab("chat")}>
+              {railDisplay?.status === "running" ? <LoadingOutlined aria-label={railStatus} /> : <MessageOutlined aria-hidden />}
+              <span>{t("chat.workflowRailConversation")}</span>
+            </button>
+            <button type="button" role="tab" aria-selected={expandedRailTab === "tasks"} aria-controls="conversation-context-panel"
+              className={expandedRailTab === "tasks" ? "active" : ""} onClick={openTaskPanel}>
+              <UnorderedListOutlined aria-hidden />
+              <span>{t("taskCenter.panelTitle")}</span>
+              {taskDisplayCount > 0 && <span className="expanded-rail-tabs__count">{taskDisplayCount}</span>}
+            </button>
+          </div>}
+        </>
+      )}
+      <div id="workflow-conversation-pane" className={`chat-conversation-pane${chatPaneHidden ? " chat-conversation-pane--hidden" : ""}${isTaskPanelRestoreVisible ? " chat-conversation-pane--task-restore-visible" : ""}`}>
         {isKnowledgeExplainer && (
           <header className="knowledge-explainer-conversation-header">
             {t("chat.knowledgeExplainer.title")}
@@ -1117,7 +1140,9 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
               }
             }}
             initialConversationSettings={conversationSettings}
+            paneHidden={chatPaneHidden}
             hasWorkflowSession={hasWorkflowSession}
+            lockedWorkflowMode={workflowSession?.workflow_mode}
             knowledgeRefreshKey={knowledgeRefreshKey}
             embeddingReady={embeddingReady}
             vlmReady={vlmReady}
@@ -1162,8 +1187,8 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         <div
           hidden={Boolean(sidebarPreview) && !workflowPanelExpanded}
           id="conversation-context-panel"
-          className={`right-box${!showOrdinaryRightBox && !workflowPanelExpanded ? " right-box--collapsed" : ""}${!developerModeActive && !workflowPanelExpanded ? " right-box--ordinary" : ""}${workflowPanelExpanded ? " right-box--expanded-tab" : ""}${workflowPanelExpanded && expandedRailTab !== "tasks" ? " right-box--tab-hidden" : ""}`}
-          aria-hidden={(workflowPanelExpanded && expandedRailTab !== "tasks") || (!showOrdinaryRightBox && !workflowPanelExpanded)}
+          className={`right-box${!showOrdinaryRightBox && !workflowPanelExpanded ? " right-box--collapsed" : ""}${!developerModeActive && !workflowPanelExpanded ? " right-box--ordinary" : ""}${workflowPanelExpanded ? " right-box--expanded-tab" : ""}${taskPaneHidden ? " right-box--tab-hidden" : ""}`}
+          aria-hidden={taskPaneHidden || (!showOrdinaryRightBox && !workflowPanelExpanded)}
         >
           <div className="right-box-resize-handle" onMouseDown={onPanelResizeStart} />
           {!workflowPanelExpanded && (

@@ -1,3 +1,4 @@
+import { composerMenuMaxHeight, composerMenuPlacement } from "./composerMenuLayout";
 import { getLocalizedErrorMessage } from "@/components/request";
 import {
   useState,
@@ -470,7 +471,7 @@ interface ChatInputProps {
   initialConversationSettings?: ConversationRuntimeSettings;
   /** When true, the allow-workflow toggle in config is locked (workflow session is active). */
   hasWorkflowSession?: boolean;
-  /** Immutable mode selected when the active Workflow Session was created. */
+  /** Current mode of the active Workflow Session. */
   lockedWorkflowMode?: 'auto' | 'dynamic';
   /** Optional case-driven category selectors shown in the welcome composer. */
   showcaseSelection?: ShowcaseSelection;
@@ -747,13 +748,13 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       onChange: handleRuntimeSettingsChange,
     });
     const [contextUsageReset, setContextUsageReset] = useState(0);
-    const [menuHeight, setMenuHeight] = useState(420);
+    const [menuHeight, setMenuHeight] = useState(composerMenuMaxHeight);
     const [activeMenu, setActiveMenu] = useState<string | null>(null);
     useLayoutEffect(() => {
       const updateHeight = () => {
         const rect = innerRef.current?.querySelector('.input-bottom-actions')?.getBoundingClientRect();
         if (!rect || !rect.height) return;
-        setMenuHeight(Math.max(1, Math.min(420, Math.max(rect.top - 16, window.innerHeight - rect.bottom - 16))));
+        setMenuHeight(Math.max(1, Math.min(composerMenuMaxHeight, Math.max(rect.top - 16, window.innerHeight - rect.bottom - 16))));
       };
       updateHeight();
       window.addEventListener('resize', updateHeight);
@@ -875,7 +876,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
     useLayoutEffect(() => {
       const transferDraft = (event: Event) => {
         const detail = (event as CustomEvent).detail;
-        if (!allowMentions || !allowLocalWorkspace || detail?.runInBackground === undefined || detail.runInBackground === runInBackground
+        if (isChatContent || !allowMentions || !allowLocalWorkspace || detail?.runInBackground === undefined || detail.runInBackground === runInBackground
           || !innerRef.current?.getClientRects().length) return;
         const capabilityBindings = [...boundMentions, ...featuredMentions].filter(mention => mention.type === 'skill' || mention.type === 'workflow');
         const draft = textAreaRef.current?.getDraftWithoutMentions(capabilityBindings) ?? { text: value, mentions: [...mentions] };
@@ -886,7 +887,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       };
       window.addEventListener(CHAT_CAPTURE_MODE_DRAFT_EVENT, transferDraft, true);
       return () => window.removeEventListener(CHAT_CAPTURE_MODE_DRAFT_EVENT, transferDraft, true);
-    }, [runInBackground, value, mentions, composerFiles, boundMentions, featuredMentions, allowMentions, allowLocalWorkspace]);
+    }, [runInBackground, value, mentions, composerFiles, boundMentions, featuredMentions, isChatContent, allowMentions, allowLocalWorkspace]);
     const { setPendingMessage, clearPendingMessage } = useChatMessageStore();
     const { saveInputContent, getInputContent, getInputMentions, clearInputContent } =
       useChatInputStore();
@@ -972,6 +973,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
           clearPendingMessage();
         },
         element: innerRef.current,
+        selectWorkflow: async (workflow) => { await textAreaRef.current?.selectWorkflow(workflow); },
+        selectSkill: async (skill) => { await textAreaRef.current?.selectSkill(skill); },
         focus: () => {
           textAreaRef.current?.focus?.();
         },
@@ -1721,8 +1724,9 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                         }
                         setAddMenuOpen(open);
                       }}
-                      placement="topLeft"
-                      classNames={{ root: "chat-add-resource-popover" }}
+                      {...composerMenuPlacement}
+                      styles={{ body: { maxHeight: menuHeight } }}
+                      classNames={{ root: "chat-composer-menu chat-add-resource-popover" }}
                       content={
                         <div id={addMenuId} className="chat-add-resource-menu">
                           <button type="button" onClick={() => { setAddMenuOpen(false); setRecordingOpen(true); }}>
@@ -1895,6 +1899,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                     disabled={disabled || isStreaming}
                     hasWorkflowSession={hasWorkflowSession}
                     lockedWorkflowMode={lockedWorkflowMode}
+                    onSendWorkflowMessage={onSend ? (text, workflow_control) => onSend({ text, workflow_control }) : undefined}
                     onSave={handleRuntimeSettingsChange}
                   />}
                   {composerVariant !== "paper" && showConversationConfig && sessionId && !sessionId.startsWith("temp_") && (

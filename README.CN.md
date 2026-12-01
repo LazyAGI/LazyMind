@@ -2,6 +2,8 @@
 
 **[English](README.md)** | **中文**
 
+> **外部 Agent CI 首次运行提醒：** 请按[托管 CI 配置说明](scripts/agent_e2e_hosted.md#首次配置)配置模型，并在 GitHub Actions Secrets 中添加自己的 Key。
+
 <img width="1672" height="600" alt="LazyMind 标志" src="docs/assets/lazymind-banner.png" />
 
 > **LazyMind: Keep AI-Agent under your control.**

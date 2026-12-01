@@ -37,6 +37,7 @@ type uiPreferencesResponse struct {
 	DocumentDirectoriesEnabled    bool   `json:"document_directories_enabled"`
 	PerformanceStatsEnabled       bool   `json:"performance_stats_enabled"`
 	UserPreferenceConfigured      bool   `json:"user_preference_configured"`
+	UserProfileConfigured         bool   `json:"user_profile_configured"`
 	UpdatedAt                     string `json:"updated_at"`
 }
 
@@ -73,12 +74,7 @@ func GetUIPreferences(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "query user ui preferences failed", http.StatusInternalServerError)
 		return
 	}
-	configured, err := LoadUserPreferenceConfigured(r.Context(), db, userID)
-	if err != nil {
-		common.ReplyErr(w, "query user preference status failed", http.StatusInternalServerError)
-		return
-	}
-	common.ReplyOK(w, buildUIPreferencesResponse(row, configured))
+	replyUIPreferences(w, r.Context(), db, userID, row)
 }
 
 func PatchUIPreferences(w http.ResponseWriter, r *http.Request) {
@@ -156,12 +152,7 @@ func PatchUIPreferences(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "update user ui preferences failed", http.StatusInternalServerError)
 		return
 	}
-	configured, err := LoadUserPreferenceConfigured(r.Context(), db, userID)
-	if err != nil {
-		common.ReplyErr(w, "query user preference status failed", http.StatusInternalServerError)
-		return
-	}
-	common.ReplyOK(w, buildUIPreferencesResponse(row, configured))
+	replyUIPreferences(w, r.Context(), db, userID, row)
 }
 
 func setAllSkillsEnabled(ctx context.Context, db *gorm.DB, userID string, enabled bool) error {
@@ -410,12 +401,24 @@ func LoadUserPreferenceConfigured(ctx context.Context, db *gorm.DB, userID strin
 	return len(document.Preferences) > 0, nil
 }
 
-func buildUIPreferencesResponse(row orm.UserUIPreferences, userPreferenceConfigured bool) uiPreferencesResponse {
+func replyUIPreferences(w http.ResponseWriter, ctx context.Context, db *gorm.DB, userID string, row orm.UserUIPreferences) {
+	userPreferenceConfigured, err := LoadUserPreferenceConfigured(ctx, db, userID)
+	if err != nil {
+		common.ReplyErr(w, "query user preference status failed", http.StatusInternalServerError)
+		return
+	}
+	profile, err := currentmemory.NewRepository(db).GetEntry(ctx, userID, currentmemory.ProfilePath)
+	if err != nil && !errors.Is(err, currentmemory.ErrNotFound) {
+		common.ReplyErr(w, "query user profile status failed", http.StatusInternalServerError)
+		return
+	}
+	userProfileConfigured := err == nil && currentmemory.ProfileConfigured(profile.Content)
+
 	updatedAt := ""
 	if !row.UpdatedAt.IsZero() {
 		updatedAt = row.UpdatedAt.Format(time.RFC3339Nano)
 	}
-	return uiPreferencesResponse{
+	common.ReplyOK(w, uiPreferencesResponse{
 		ChatPreferenceNoticeDismissed: row.ChatPreferenceNoticeDismissed,
 		WorkflowTrustNoticeDismissed:  row.WorkflowTrustNoticeDismissed,
 		DeveloperModeActive:           row.DeveloperModeActive,
@@ -430,6 +433,7 @@ func buildUIPreferencesResponse(row orm.UserUIPreferences, userPreferenceConfigu
 		DocumentDirectoriesEnabled:    row.DocumentDirectoriesEnabled,
 		PerformanceStatsEnabled:       row.PerformanceStatsEnabled,
 		UserPreferenceConfigured:      userPreferenceConfigured,
+		UserProfileConfigured:         userProfileConfigured,
 		UpdatedAt:                     updatedAt,
-	}
+	})
 }

@@ -1,6 +1,8 @@
 import { useExecutionActivity } from '@/modules/chat/components/WorkflowPanel/external/useExecutionActivity';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button, Spin, Tabs } from 'antd';
+import { RightOutlined } from '@ant-design/icons';
+import WorkflowShortcuts, { type WorkflowRailTab } from '@/modules/chat/components/WorkflowShortcuts';
 import TaskCenter from '@/modules/chat/components/TaskCenter';
 import { useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -14,17 +16,22 @@ import { loadWorkflowRunSnapshot, watchWorkflowRun, type WorkflowRunSnapshot } f
 import './index.scss';
 import { workflowHostOrigin } from './hostOrigin';
 import WorkflowRequestMessage from './WorkflowRequestMessage';
+import WorkflowStarInvite from './WorkflowStarInvite';
 
 /** Shared run workbench: user intent goes to Core, never to an interpreted chat prompt. */
-export default function WorkflowRunPage({ embedded = false, sessionId: suppliedSessionId, title, resultsOnly = false }: {
+export default function WorkflowRunPage({ embedded = false, sessionId: suppliedSessionId, title, resultsOnly = false, conversationContent }: {
   embedded?: boolean;
   sessionId?: string;
   title?: string;
   resultsOnly?: boolean;
+  conversationContent?: ReactNode;
 }) {
   const { sessionId: routeSessionId = '' } = useParams();
   const sessionId = suppliedSessionId ?? routeSessionId;
   const { t } = useTranslation();
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [railTab, setRailTab] = useState<WorkflowRailTab>('chat');
+  const railRef = useRef<HTMLElement>(null);
   const [hostExpanded, setHostExpanded] = useState(false);
   const [hostCollapsed, setHostCollapsed] = useState(false);
   const hostOrigin = useMemo(() => {
@@ -101,6 +108,8 @@ export default function WorkflowRunPage({ embedded = false, sessionId: suppliedS
   useEffect(() => {
     const current = { key, controller: new AbortController() };
     lifetime.current = current;
+    setRailCollapsed(false);
+    setRailTab('chat');
     latest.current = undefined;
     setSnapshot(undefined);
     setError('');
@@ -147,11 +156,12 @@ export default function WorkflowRunPage({ embedded = false, sessionId: suppliedS
   const infoBanner = overlayInfoBanner(noticeKey, control?.delivery, control?.binding);
   const bannerFromNotice = Boolean(infoBanner && (!liveDelivery || infoBanner.key === noticeKey));
 
-  const splitWorkbench = resultsOnly && !embedded;
+  const splitWorkbench = !embedded;
+  const showWorkspace = Boolean(snapshot) || (splitWorkbench && conversationContent != null);
+  const waitingForSnapshot = !snapshot && !error && !syncError;
   const refreshSnapshot = () => refresh().then(() => {});
 
-  return <main className={`workflow-run${embedded || resultsOnly ? ' workflow-run--embedded' : ''}${resultsOnly ? ' workflow-run--results' : ''}${splitWorkbench ? ' workflow-run--workbench' : ''}`}
-    style={embedded || resultsOnly ? undefined : { maxWidth: 1200, margin: '24px auto', padding: 24 }}>
+  return <main className={`workflow-run workflow-run--embedded${resultsOnly ? ' workflow-run--results' : ''}${splitWorkbench ? ' workflow-run--workbench' : ''}`}>
     {!embedded && !resultsOnly && <div className='workflow-run__heading'><h1>{title || t('chat.workflowPanelTitle')}</h1></div>}
     {error && <Alert type='error' showIcon closable onClose={() => setError('')} message={error} />}
     {syncError && <Alert type='warning' showIcon message={t('chat.workflowRunSyncFailed')} description={syncError} />}
@@ -159,9 +169,11 @@ export default function WorkflowRunPage({ embedded = false, sessionId: suppliedS
       message={t('chat.workflowHostBindingRequiredHint')} />}
     {!error && infoBanner && <Alert type={infoBanner.tone} showIcon
       closable={bannerFromNotice} onClose={() => setNoticeKey('')} message={t(infoBanner.key)} />}
-    {!snapshot && !error && !syncError && <Spin />}
-    {snapshot && <div className={splitWorkbench ? 'workflow-run__workspace' : 'workflow-run__content'}>
+    {!showWorkspace && waitingForSnapshot && <Spin />}
+    {showWorkspace && <div className={splitWorkbench ? `workflow-run__workspace${railCollapsed ? ' workflow-run__workspace--collapsed' : ''}` : 'workflow-run__content'}>
       <section className='workflow-run__canvas'>
+      {waitingForSnapshot && <Spin />}
+      {snapshot && <>
       {!embedded && !resultsOnly && <Button onClick={() => { void refresh().catch(reason => setError(String(reason))); }}>{t('chat.workflowRunRefresh')}</Button>}
       {control?.input_request && <WorkflowInputRequestCard request={control.input_request}
         onAnswer={answerText => act({ kind: 'answer_input', input: control.input_request!, answerText })} />}
@@ -175,16 +187,28 @@ export default function WorkflowRunPage({ embedded = false, sessionId: suppliedS
           execute: async intent => { await act(intent); },
           continuationStep: () => latest.current && externalContinuationStep(latest.current.session, latest.current.control),
         } : undefined} />
+      </>}
       </section>
-      {splitWorkbench && <aside className='workflow-run__rail'>
-        <Tabs defaultActiveKey='chat' items={[
+      {splitWorkbench && <><WorkflowShortcuts visible={railCollapsed} selected={railTab} display={snapshot?.session.projection?.display} tasksDisabled={!snapshot}
+        chatPane="external-workflow-rail-panel-chat" taskPane="external-workflow-rail-panel-tasks"
+        onOpen={tab => {
+          setRailTab(tab);
+          setRailCollapsed(false);
+          requestAnimationFrame(() => railRef.current?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true }));
+        }} />
+      <aside className='workflow-run__rail' ref={railRef} hidden={railCollapsed}>
+        <Tabs id="external-workflow-rail" activeKey={railTab} onChange={key => setRailTab(key as WorkflowRailTab)}
+          tabBarExtraContent={<Button type="text" size="small" icon={<RightOutlined />} aria-label={t('chat.workflowRailHide')}
+            title={t('chat.workflowRailHide')} onClick={() => setRailCollapsed(true)} />} items={[
           { key: 'chat', label: t('chat.workflowRailConversation'), children:
-            <WorkflowRequestMessage session={snapshot.session} fallback={title} /> },
-          { key: 'tasks', label: t('taskCenter.panelTitle'), children:
-            <TaskCenter sessionId={key} workflowSteps={snapshot.session.steps}
+            conversationContent ?? (snapshot && <WorkflowRequestMessage session={snapshot.session} fallback={title} />) },
+          { key: 'tasks', label: t('taskCenter.panelTitle'), disabled: !snapshot, children:
+            snapshot && <TaskCenter sessionId={key} workflowSteps={snapshot.session.steps}
               showHeader={false} onRefreshSnapshot={refreshSnapshot} /> },
         ]} />
-      </aside>}
+      </aside></>}
     </div>}
+    <WorkflowStarInvite userId={user?.userId || ''} session={snapshot?.session.session_id === sessionId ? snapshot.session : undefined}
+      control={control} resultsOnly={resultsOnly} />
   </main>;
 }

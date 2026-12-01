@@ -233,6 +233,7 @@ export const draftStore = {
 };
 
 export interface SlotRevision {
+  selection_version?: number;
   producer_attempt_id?: string;
   attempt?: number;
   artifact_id?: string;
@@ -257,7 +258,7 @@ export interface SlotRevision {
   /** Human-readable description for image/file artifacts. */
   caption?: string;
   /** change_source: ai / human / provider_sync (cloud-provider-confirmed). */
-  change_source?: "ai" | "human" | "provider_sync";
+  change_source?: "ai" | "human" | "provider_sync" | "writer_edit" | "writer_restore";
   /** Whether this draft has a server-owned cloud-provider baseline. */
   write_back_ready?: boolean;
   /** Whether the selected draft differs from that cloud-provider baseline. */
@@ -289,8 +290,10 @@ export interface WorkflowSession {
   state_version?: number;
   conversation_id: string;
   workflow_id: string;
-  /** Execution mode selected when this immutable session was created. */
+  /** Current execution mode; changed only by explicit workflow approval settings. */
   workflow_mode: 'auto' | 'dynamic';
+  approval_mode?: 'auto' | 'dynamic';
+  saved_approval_mode?: 'auto' | 'dynamic';
   controller_host?: string;
   /** Immutable package revision selected when this session was created. */
   pinned_revision_id?: string;
@@ -621,6 +624,7 @@ export interface CompositeBehavior {
 }
 
 export interface WorkflowUI {
+  /** Step names from the pinned workflow declaration, independent of result tabs. */
   stepLabels?: Record<string, string>;
   /** Root slot metadata, including slots not referenced by a tab. */
   slotDefinitions?: SlotDef[];
@@ -640,6 +644,14 @@ export interface WorkflowUI {
   hide_unstarted_steps?: boolean;
   /** Global widget config keyed by slot id. */
   slots?: Record<string, Record<string, unknown>>;
+}
+
+export function workflowStageLabels(ui: WorkflowUI): Record<string, string> {
+  const labels = { ...ui.stepLabels };
+  for (const tab of ui.tabs ?? []) {
+    if (tab.label) labels[tab.step_id ?? tab.id] = tab.label;
+  }
+  return labels;
 }
 
 function restoreLegacyPptMaterialImages(ui: WorkflowUI, slotDefs: Map<string, SlotDef>): WorkflowUI {
@@ -717,16 +729,24 @@ export function hydrateWorkflowUI(raw: unknown, fallbackName?: string): Workflow
   };
 }
 
+export interface VersionPublication {
+  target_url: string;
+  published_at: string;
+}
+
 export interface SlotVersionEntry {
   revision: number;
   draft_version?: number;
   /** User-visible version number. Writer working drafts are excluded from this sequence. */
   version?: number;
-  change_source: "ai" | "human" | "provider_sync";
+  change_source: "ai" | "human" | "provider_sync" | "writer_edit" | "writer_restore";
   created_at: string;
   selected: boolean;
   /** Whether this historical Writer revision was provider-confirmed. */
   provider_synced?: boolean;
+  restored_from_version?: number;
+  publications?: Record<string, VersionPublication>;
+  feishu_publication?: VersionPublication;
   content_snapshot?: any;
 }
 
@@ -754,6 +774,7 @@ interface WorkflowStore {
 
   setSession: (conversationId: string, session: WorkflowSession | null) => void;
   updateSlot: (conversationId: string, slot: SlotRevision) => void;
+  applySavedPptPage: (sessionId: string, stateVersion: number, changes: SlotRevision[]) => void;
   loadActiveSession: (
     conversationId: string,
     options?: { silentError?: boolean },
@@ -779,7 +800,7 @@ interface WorkflowStore {
   ) => Promise<number | undefined>;
   reorderSlotItems: (sessionId: string, slotId: string, newSortOrderSeq: number[], version: number, linkedOrders?: { slot_id: string; order: number[]; version: number }[]) => Promise<void>;
   getSlotVersions: (sessionId: string, slotId: string, listIndex: number) => Promise<SlotVersionEntry[]>;
-  rollbackSlotItem: (sessionId: string, slotId: string, listIndex: number, revision: number) => Promise<void>;
+  rollbackSlotItem: (sessionId: string, slotId: string, listIndex: number, revision: number) => Promise<number | void>;
   createSlotItem: (sessionId: string, slotId: string, value: any, caption?: string, insertBefore?: number, contentType?: string) => Promise<void>;
   patchSlotCaption: (sessionId: string, slotId: string, listIndex: number, caption: string) => Promise<void>;
   // Track focused tab and sort_order for the AI. Held in sibling maps so the
@@ -917,6 +938,23 @@ export const useWorkflowStore = create<WorkflowStore>()((set, get) => ({
           [conversationId]: { ...session, slots: nextSlots },
         },
       };
+    });
+  },
+
+  applySavedPptPage: (sessionId, stateVersion, changes) => {
+    if (!changes.length) return;
+    set(state => {
+      const sessions = { ...state.sessionByConversation };
+      let updated = false;
+      for (const [key, session] of Object.entries(sessions)) {
+        if (session?.session_id !== sessionId || (session.state_version ?? 0) > stateVersion) continue;
+        const slots = session.slots?.map(slot => slot.selected
+          ? changes.find(change => change.slot_id === slot.slot_id && change.list_index === slot.list_index) ?? slot
+          : slot);
+        sessions[key] = { ...session, slots, state_version: stateVersion };
+        updated = true;
+      }
+      return updated ? { sessionByConversation: sessions } : state;
     });
   },
 
@@ -1123,7 +1161,8 @@ export const useWorkflowStore = create<WorkflowStore>()((set, get) => ({
   },
 
   rollbackSlotItem: async (sessionId, slotId, listIndex, revision) => {
-    await WorkflowSessionApi().rollbackSlotItem(sessionId, slotId, listIndex, revision);
+    const response = await WorkflowSessionApi().rollbackSlotItem(sessionId, slotId, listIndex, revision);
+    return response?.data?.data?.revision;
   },
 
   createSlotItem: async (sessionId, slotId, value, caption, insertBefore, contentType) => {

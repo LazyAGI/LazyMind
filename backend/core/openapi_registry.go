@@ -2829,7 +2829,7 @@ type personalizationSettingOpenAPIResponse struct {
 }
 
 type chatConversationDefaultsOpenAPI struct {
-	ChatExecutor   string `json:"chat_executor" enum:"lazymind,codex,cursor,workbuddy"`
+	ChatExecutor   string `json:"chat_executor" enum:"lazymind,codex,cursor,workbuddy,deepseek-harness"`
 	EnableWorkflow bool   `json:"enable_workflow"`
 	WorkflowMode   string `json:"workflow_mode" enum:"auto,dynamic"`
 	EnableSubagent bool   `json:"enable_subagent"`
@@ -2841,7 +2841,7 @@ type chatEntryDefaultsOpenAPI struct {
 }
 
 type chatConversationDefaultsPatchOpenAPIRequest struct {
-	ChatExecutor   *string `json:"chat_executor,omitempty" enum:"lazymind,codex,cursor,workbuddy"`
+	ChatExecutor   *string `json:"chat_executor,omitempty" enum:"lazymind,codex,cursor,workbuddy,deepseek-harness"`
 	EnableWorkflow *bool   `json:"enable_workflow,omitempty"`
 	WorkflowMode   *string `json:"workflow_mode,omitempty" enum:"auto,dynamic"`
 	EnableSubagent *bool   `json:"enable_subagent,omitempty"`
@@ -2906,6 +2906,7 @@ type userUIPreferencesOpenAPIResponse struct {
 	DocumentDirectoriesEnabled    bool   `json:"document_directories_enabled"`
 	PerformanceStatsEnabled       bool   `json:"performance_stats_enabled"`
 	UserPreferenceConfigured      bool   `json:"user_preference_configured"`
+	UserProfileConfigured         bool   `json:"user_profile_configured"`
 	UpdatedAt                     string `json:"updated_at"`
 }
 
@@ -2920,22 +2921,25 @@ type settingsFeatureControlsOpenAPIResponse struct {
 }
 
 type settingsOverviewCountsOpenAPIResponse struct {
-	Total      int64 `json:"total"`
-	Enabled    int64 `json:"enabled"`
-	Verified   int64 `json:"verified"`
-	Runnable   int64 `json:"runnable"`
-	Configured int64 `json:"configured"`
+	ModelProviders   int64 `json:"model_providers"`
+	ExternalServices int64 `json:"external_services"`
+	Total            int64 `json:"total"`
+	Enabled          int64 `json:"enabled"`
+	Verified         int64 `json:"verified"`
+	Runnable         int64 `json:"runnable"`
+	Configured       int64 `json:"configured"`
 }
 
 type settingsOverviewSectionOpenAPIResponse struct {
-	ID               string                                `json:"id"`
-	Title            string                                `json:"title"`
-	Route            string                                `json:"route"`
-	RawEnabled       *bool                                 `json:"raw_enabled,omitempty"`
-	EffectiveEnabled *bool                                 `json:"effective_enabled,omitempty"`
-	Counts           settingsOverviewCountsOpenAPIResponse `json:"counts"`
-	Status           string                                `json:"status"`
-	Detail           string                                `json:"detail"`
+	ModelSupplierPreview []modelprovider.ConfiguredModelSupplier `json:"model_supplier_preview,omitempty"`
+	ID                   string                                  `json:"id"`
+	Title                string                                  `json:"title"`
+	Route                string                                  `json:"route"`
+	RawEnabled           *bool                                   `json:"raw_enabled,omitempty"`
+	EffectiveEnabled     *bool                                   `json:"effective_enabled,omitempty"`
+	Counts               settingsOverviewCountsOpenAPIResponse   `json:"counts"`
+	Status               string                                  `json:"status"`
+	Detail               string                                  `json:"detail"`
 }
 
 type settingsOverviewIssueOpenAPIResponse struct {

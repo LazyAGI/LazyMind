@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"lazymind/core/common/orm"
+	"lazymind/core/currentmemory"
 	"lazymind/core/store"
 	"lazymind/core/workflow"
 )
@@ -29,6 +30,7 @@ type uiPreferencesAPITestResponse struct {
 		DocumentParsingEnabled        bool   `json:"document_parsing_enabled"`
 		PerformanceStatsEnabled       bool   `json:"performance_stats_enabled"`
 		UserPreferenceConfigured      bool   `json:"user_preference_configured"`
+		UserProfileConfigured         *bool  `json:"user_profile_configured"`
 		UpdatedAt                     string `json:"updated_at"`
 	} `json:"data"`
 }
@@ -71,7 +73,7 @@ func TestGetUIPreferencesDefaultsAndDerivedPreferenceStatus(t *testing.T) {
 		t.Fatalf("expected legacy flags false, performance stats off, and feature controls true, got %#v", resp.Data)
 	}
 
-	seedUserPreferenceFile(t, db, "u1", `preferences:
+	seedUserMemoryFile(t, db, "u1", currentmemory.PreferencePath, `preferences:
   - name: pref.response.concise
     summary: Keep answers concise.
     ref: references/response-concise.md
@@ -89,8 +91,47 @@ func TestGetUIPreferencesDefaultsAndDerivedPreferenceStatus(t *testing.T) {
 		t.Fatalf("expected status 200, got %d body=%s", rec.Code, rec.Body.String())
 	}
 	resp = decodeUIPreferencesResponse(t, rec)
-	if !resp.Data.UserPreferenceConfigured {
-		t.Fatalf("expected user_preference_configured true")
+	if !resp.Data.UserPreferenceConfigured || resp.Data.UserProfileConfigured == nil || *resp.Data.UserProfileConfigured {
+		t.Fatalf("preference rules must count independently of the user profile: %#v", resp.Data)
+	}
+}
+
+func TestUIPreferencesReportsEffectiveProfileFields(t *testing.T) {
+	db := newUIPreferencesTestDB(t)
+	store.Init(db.DB, nil, nil)
+	t.Cleanup(func() { store.Init(nil, nil, nil) })
+
+	for _, tc := range []struct {
+		name    string
+		profile string
+		want    bool
+	}{
+		{"missing", "", false},
+		{"empty", currentmemory.DefaultProfileYAML, false},
+		{"blank", "identity:\n  preferred_name: '  '\n  aliases: ['', '  ']\n", false},
+		{"name", "identity:\n  preferred_name: Alex\n", true},
+		{"languages", "locale:\n  languages: [zh-CN]\n", true},
+		{"unknown-field", "arbitrary: ignored\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.profile != "" {
+				seedUserMemoryFile(t, db, tc.name, currentmemory.ProfilePath, tc.profile)
+			}
+			for _, method := range []string{http.MethodGet, http.MethodPatch} {
+				req := httptest.NewRequest(method, "/api/core/user/ui-preferences", strings.NewReader(`{"chat_preference_notice_dismissed":true}`))
+				req.Header.Set("X-User-Id", tc.name)
+				rec := httptest.NewRecorder()
+				if method == http.MethodPatch {
+					PatchUIPreferences(rec, req)
+				} else {
+					GetUIPreferences(rec, req)
+				}
+				data := decodeUIPreferencesResponse(t, rec).Data
+				if rec.Code != http.StatusOK || data.UserProfileConfigured == nil || *data.UserProfileConfigured != tc.want || data.UserPreferenceConfigured {
+					t.Fatalf("%s: expected profile=%t, preference=false; got %s", method, tc.want, rec.Body.String())
+				}
+			}
+		})
 	}
 }
 
@@ -416,13 +457,13 @@ func TestSettingsOverviewExposesRawAndEffectiveStates(t *testing.T) {
 	}
 }
 
-func seedUserPreferenceFile(t *testing.T, db *orm.DB, userID, content string) {
+func seedUserMemoryFile(t *testing.T, db *orm.DB, userID, path, content string) {
 	t.Helper()
 
 	now := time.Now()
 	if err := db.Create(&orm.MemoryCurrentEntry{
 		UserID:    userID,
-		Path:      "memory/users/preference.yaml",
+		Path:      path,
 		EntryType: "file",
 		Content:   []byte(content),
 		Size:      int64(len([]byte(content))),
@@ -432,7 +473,7 @@ func seedUserPreferenceFile(t *testing.T, db *orm.DB, userID, content string) {
 		CreatedAt: now,
 		UpdatedAt: now,
 	}).Error; err != nil {
-		t.Fatalf("create current preference file: %v", err)
+		t.Fatalf("create %s: %v", path, err)
 	}
 }
 
