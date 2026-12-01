@@ -36,11 +36,11 @@ test("update build inputs are opt-in, public and injected only into packaging", 
   for (const platform of ["macos", "windows"]) {
     const source = read(`${platform}-installer`);
     assert.match(source, /enable_updates:[\s\S]*type: boolean\s*\n\s*default: false/);
-    assert.match(source, /LAZYMIND_UPDATE_BUILD_CONFIG_JSON: \$\{\{ inputs.enable_updates && vars\./);
-    assert.match(source, /LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON: \$\{\{ env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON \}\}/);
-    assert.match(source, /name: Prepare immutable update artifacts\s*\n\s*if: inputs.enable_updates/);
-    assert.match(source, /name: Upload immutable update artifacts\s*\n\s*if: inputs.enable_updates/);
     if (platform === "macos") {
+      assert.match(source, /LAZYMIND_UPDATE_BUILD_CONFIG_JSON: \$\{\{ inputs.enable_updates && vars\./);
+      assert.match(source, /LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON: \$\{\{ env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON \}\}/);
+      assert.match(source, /name: Prepare immutable update artifacts\s*\n\s*if: inputs.enable_updates/);
+      assert.match(source, /name: Upload immutable update artifacts\s*\n\s*if: inputs.enable_updates/);
       const publishJob = source.match(/^  publish_unsigned_update_test:\n[\s\S]*?(?=^  [a-z][a-z_-]*:|$(?![\s\S]))/m)?.[0];
       const wiring = publishJob?.match(/^    secrets:\n(?: {6}[^\n]+\n)+/m)?.[0];
       assert.equal(wiring, [
@@ -54,12 +54,16 @@ test("update build inputs are opt-in, public and injected only into packaging", 
         .replace(callable, callable.replace("\n      LAZYMIND_UPDATE_POLICY_PRIVATE_KEY:\n        required: false\n", "\n"));
       assert.doesNotMatch(buildSource, /UPDATE_POLICY_PRIVATE_KEY|sunjh2222/);
     } else {
-      assert.doesNotMatch(source, /LAZYMIND_UPDATE_POLICY_PRIVATE_KEY|WINDOWS_TEST_|sunjh2222/);
+      assert.match(source, /vars\.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON/);
+      assert.match(source, /LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON: \$\{\{ env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON \}\}/);
+      assert.match(source, /name: Prepare immutable update artifacts\s*\n\s*if:[^\n]*env\.LAZYMIND_WINDOWS_UPDATE_ENABLED/);
+      assert.match(source, /name: Upload immutable update artifacts\s*\n\s*if:[^\n]*env\.LAZYMIND_WINDOWS_UPDATE_ENABLED/);
+      assert.doesNotMatch(source, /LAZYMIND_UPDATE_POLICY_PRIVATE_KEY/);
     }
   }
   const windows = read("windows-installer");
   assert.match(windows, /if \(\$configuration\.mode -cne 'windows-policy'\) \{\s+throw /);
-  assert.match(windows, /name: Build Windows installer\s*\n\s*if: '!inputs\.enable_updates'\s*\n\s*env:\s*\n\s*WIN_CSC_LINK:/);
+  assert.match(windows, /name: Build Windows installer\s*\n\s*if:[^\n]*env\.LAZYMIND_WINDOWS_UPDATE_ENABLED[^\n]*\n\s*env:\s*\n\s*WIN_CSC_LINK:/);
 });
 
 test("manual publication remains serialized and scoped to the release environment", () => {

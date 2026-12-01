@@ -427,7 +427,7 @@ test("Windows CI treats branches as non-tags without leaking git probe failures"
   assert.match(source, /os: windows-2022[\s\S]*install_arguments: "\/S --simple-install"[\s\S]*verify_installer_warmup: false[\s\S]*smoke_timeout_ms: 1800000/);
   assert.match(source, /os: windows-2025[\s\S]*install_arguments: "\/S --full-install"[\s\S]*verify_installer_warmup: true[\s\S]*smoke_timeout_ms: 300000/);
   assert.match(source, /workflow_call:/);
-  assert.doesNotMatch(source, /push:\s*\n\s*tags:/);
+  assert.match(source, /^  push:\n    tags: \["windows-v\*"\]\n\n/m);
   assert.match(source, /permissions:\s*\n\s*contents:\s*read/);
   assert.match(source, /artifact_name:\s*\$\{\{ steps\.package\.outputs\.artifact_name \}\}/);
   assert.match(source, /"artifact_name=\$outputName"/);
@@ -435,9 +435,10 @@ test("Windows CI treats branches as non-tags without leaking git probe failures"
     source,
     /name:\s*\$\{\{ needs\.build-windows-installer\.outputs\.artifact_name \}\}/,
   );
+  assert.match(source, /name: Checkout\s*\n\s*uses: actions\/checkout@v\d+\s*\n\s*with:\s*\n\s*ref: \$\{\{ env\.LAZYMIND_WINDOWS_V3_BUILD == 'true' && github\.sha \|\| inputs\.git_ref \|\| github\.ref \}\}/);
   assert.match(
     source,
-    /test-windows-installer:[\s\S]*name: Checkout smoke test scripts[\s\S]*ref: \$\{\{ inputs\.git_ref \|\| github\.ref \}\}[\s\S]*name: Download the exact installer built above/,
+    /test-windows-installer:[\s\S]*name: Checkout smoke test scripts[\s\S]*ref: \$\{\{ env\.LAZYMIND_WINDOWS_V3_BUILD == 'true' && github\.sha \|\| inputs\.git_ref \|\| github\.ref \}\}[\s\S]*name: Download the exact installer built above/,
   );
   assert.match(source, /Start-Process -FilePath \$env:INSTALLER_PATH -ArgumentList \$env:INSTALL_ARGUMENTS -Wait/);
   assert.match(source, /!matrix\.verify_installer_warmup \|\| steps\.installer_warmup\.outcome == 'success'/);

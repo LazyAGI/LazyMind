@@ -104,7 +104,9 @@ test("Installer mirrors and RAG publication cannot block artifact download or in
     assert.doesNotMatch(build, /publish-python-components\.py|publish-installer-mirror\.py|secrets\.MODELSCOPE_API_TOKEN/);
     assert.match(build, /archive: false/);
     const testJob = workflow.split(`  test-${platform}-installer:`)[1];
-    assert.match(testJob, new RegExp(`needs: build-${platform}-installer`));
+    assert.match(testJob, platform === "windows"
+      ? /needs: \[build-windows-installer, build-windows-v3-installer\]/
+      : /needs: build-macos-installer/);
     assert.doesNotMatch(testJob, /needs\.(mirror|publish)-/);
     const mirror = workflow.split(`  mirror-${platform}-installer:`)[1].split(`  publish-${platform}-rag:`)[0];
     assert.match(mirror, /host: \[ms, hf\]/);
