@@ -85,6 +85,7 @@ export interface ChatContainerProps {
     settings: import("@/modules/chat/utils/request").ConversationRuntimeSettings,
   ) => void;
   initialConversationSettings?: import("@/modules/chat/utils/request").ConversationRuntimeSettings;
+  paneHidden?: boolean;
   hasWorkflowSession?: boolean;
   lockedWorkflowMode?: 'auto' | 'dynamic';
   conversationTrailEnabled?: boolean;

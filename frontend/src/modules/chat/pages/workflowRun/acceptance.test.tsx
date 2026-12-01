@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import i18n from '@/i18n';
 import WorkflowRunPage from './index';
@@ -173,20 +173,61 @@ it('clears a failed authentication/read warning after a successful resynchroniza
   expect(screen.queryByText('401 Unauthorized')).not.toBeInTheDocument();
 });
 
-it('places external results beside request and snapshot tasks, without changing hosted panels', async () => {
+it.each([true, false])('opens both shortcuts in the run workbench (resultsOnly=%s)', async resultsOnly => {
   const baseline = await fixture.load();
   baseline.session.steps = [{ id: 'step-1', step_id: 'generate_ppt', status: 'failed', attempt: 1 }];
+  baseline.session.projection = { display: { status: 'running', reason: '', approval_step_id: '' } };
   fixture.load.mockResolvedValue(baseline);
-  const { container, unmount } = render(<WorkflowRunPage resultsOnly title='Original request' />);
-  await screen.findByText('Original request');
+  const { container, unmount } = render(<WorkflowRunPage resultsOnly={resultsOnly} title='Original request' />);
+  await screen.findByRole('tab', { name: '对话' });
   expect(container.querySelector('.workflow-run__canvas .chat-user')).toBeNull();
   expect(container.querySelector('.workflow-run__rail .chat-user')).not.toBeNull();
-  fireEvent.click(screen.getByRole('tab', { name: '子任务' }));
+  fireEvent.click(screen.getByRole('button', { name: '收起对话面板' }));
+  const shortcuts = within(screen.getByRole('group', { name: '对话' }));
+  expect(shortcuts.getAllByRole('button')[0]).toHaveAccessibleName('展开对话面板');
+  expect(shortcuts.getByRole('img', { name: '执行中' })).toBeVisible();
+  for (const [status, label] of [['failed', '执行失败'], ['completed', '已完成']]) {
+    fixture.load.mockResolvedValue({ ...baseline, session: { ...baseline.session,
+      projection: { display: { status, reason: '', approval_step_id: '' } } } });
+    act(() => fixture.reload());
+    expect(await shortcuts.findByRole('img', { name: label })).toBeVisible();
+  }
+  fireEvent.click(shortcuts.getByRole('button', { name: '展开子任务面板' }));
   expect(await screen.findByText('generate_ppt: failed')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: '收起对话面板' }));
+  const [chatShortcut, taskShortcut] = within(screen.getByRole('group', { name: '对话' })).getAllByRole('button');
+  expect(chatShortcut).toHaveAccessibleName('展开对话面板');
+  expect(taskShortcut).toHaveAccessibleName('展开子任务面板');
+  expect(taskShortcut).toHaveFocus();
+  fireEvent.click(taskShortcut);
+  expect(screen.getByRole('tab', { name: '子任务' })).toHaveAttribute('aria-selected', 'true');
   fireEvent.click(screen.getByRole('tab', { name: '对话' }));
-  expect(screen.getByText('Original request')).toBeVisible();
+  expect(container.querySelector('.workflow-run__rail .chat-user')).toBeVisible();
   unmount();
   render(<WorkflowRunPage embedded />);
   await screen.findByRole('button', { name: '确认测试审核' });
   expect(screen.queryByRole('tab', { name: '子任务' })).not.toBeInTheDocument();
+});
+
+it('keeps an external conversation visible before the first snapshot, on failure, and after recovery', async () => {
+  const baseline = await fixture.load();
+  baseline.session.steps = [{ id: 'one', step_id: 'write', status: 'running' }];
+  let fail!: (error: Error) => void;
+  fixture.load.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+    .mockResolvedValue(baseline);
+  render(<WorkflowRunPage resultsOnly title='Fallback request' conversationContent={<p>DSH second turn</p>} />);
+  const originalTurn = screen.getByText('DSH second turn');
+  expect(originalTurn).toBeVisible();
+  expect(screen.getByRole('tab', { name: '子任务' })).toHaveAttribute('aria-disabled', 'true');
+  await act(async () => fail(new Error('snapshot unavailable')));
+  expect(await screen.findByText('snapshot unavailable')).toBeVisible();
+  expect(originalTurn).toBeVisible();
+  act(() => fixture.reload());
+  await screen.findByRole('button', { name: '确认测试审核' });
+  expect(screen.getByText('DSH second turn')).toBe(originalTurn);
+  expect(screen.queryByText('Fallback request')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('tab', { name: '子任务' }));
+  expect(await screen.findByText('write: running')).toBeVisible();
+  fireEvent.click(screen.getByRole('tab', { name: '对话' }));
+  expect(originalTurn).toBeVisible();
 });

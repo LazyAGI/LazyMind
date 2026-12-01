@@ -8,6 +8,7 @@ import {
   useChatInputStore,
 } from "@/modules/chat/store/chatInput";
 import NewChatPage from "./index";
+import { readChatConversationFilters } from "../../constants/chat";
 import type { ShowcaseCase } from "@/modules/showcase/api";
 import { useFeaturedSelectionStore } from "@/modules/chat/store/featuredSelection";
 
@@ -17,6 +18,8 @@ const mocks = vi.hoisted(() => ({
   getKnowledgeMarketItem: vi.fn(),
   getChatSettings: vi.fn(),
   clearFiles: vi.fn(),
+  selectWorkflow: vi.fn().mockResolvedValue(undefined),
+  selectSkill: vi.fn().mockResolvedValue(undefined),
   vlmReady: true,
   latestChatInputProps: null as any,
   latestChatLayoutProps: null as any,
@@ -118,6 +121,8 @@ vi.mock("@/modules/chat/components/ChatInput", () => ({
         useChatInputStore.getState().saveInputFiles(props.draftKey, []);
       },
       focus: vi.fn(),
+      selectWorkflow: mocks.selectWorkflow,
+      selectSkill: mocks.selectSkill,
       element: null,
     }));
     return (
@@ -223,6 +228,7 @@ describe("NewChatPage featured templates", () => {
   beforeEach(() => {
     useChatInputStore.getState().clearAllInputContents();
     useFeaturedSelectionStore.setState({ selections: {} });
+    window.localStorage.clear();
     window.sessionStorage.clear();
     mocks.setThinkingDepth.mockClear();
     mocks.listShowcaseCases.mockReset();
@@ -235,9 +241,49 @@ describe("NewChatPage featured templates", () => {
     mocks.getChatSettings.mockReset();
     mocks.getChatSettings.mockResolvedValue({ data: { data: entryDefaults } });
     mocks.clearFiles.mockReset();
+    mocks.selectWorkflow.mockClear();
+    mocks.selectSkill.mockClear();
     mocks.vlmReady = true;
     mocks.latestChatInputProps = null;
     mocks.latestChatLayoutProps = null;
+  });
+
+  it('opens workflow launches in task mode, waits for defaults and never auto-submits', async () => {
+    const submit = vi.fn();
+    window.addEventListener('lazymind:chat-submit-input', submit);
+    window.sessionStorage.setItem('lazymind:pending-conversation-prompt', 'stale prompt');
+    const workflowLaunch = { workflowRef: 'builtin:paper-writing', name: '论文写作' };
+    let resolveDefaults!: (response: unknown) => void;
+    mocks.getChatSettings.mockReturnValue(new Promise(resolve => { resolveDefaults = resolve; }));
+    const view = render(<MemoryRouter initialEntries={[{ pathname: '/agent/chat/home', state: { workflowLaunch } }]}><NewChatPage /></MemoryRouter>);
+    expect(mocks.selectWorkflow).not.toHaveBeenCalled();
+    await act(async () => resolveDefaults({ data: { data: entryDefaults } }));
+    await waitFor(() => expect(mocks.selectWorkflow).toHaveBeenCalledWith(workflowLaunch));
+    expect(mocks.selectWorkflow).toHaveBeenCalledOnce();
+    expect(mocks.latestChatInputProps.runInBackground).toBe(true);
+    expect(mocks.latestChatInputProps.initialConversationSettings).toEqual(entryDefaults.new_task.conversation_settings);
+    expect(submit).not.toHaveBeenCalled();
+    view.unmount();
+    window.removeEventListener('lazymind:chat-submit-input', submit);
+  });
+
+  it.each(['chat', 'work'])('opens a skill launch in %s mode without auto-submitting', async (entryType) => {
+    const submit = vi.fn();
+    window.addEventListener('lazymind:chat-submit-input', submit);
+    window.sessionStorage.setItem('lazymind:pending-conversation-prompt', 'stale prompt');
+    const skillLaunch = { skillId: 'installed-skill', name: '写作技能', entryType };
+    let resolveDefaults!: (response: unknown) => void;
+    mocks.getChatSettings.mockReturnValue(new Promise(resolve => { resolveDefaults = resolve; }));
+    const view = render(<MemoryRouter initialEntries={[{ pathname: '/agent/chat/home', state: { skillLaunch } }]}><NewChatPage /></MemoryRouter>);
+    expect(mocks.selectSkill).not.toHaveBeenCalled();
+    await act(async () => resolveDefaults({ data: { data: entryDefaults } }));
+    await waitFor(() => expect(mocks.selectSkill).toHaveBeenCalledWith(skillLaunch));
+    expect(mocks.selectSkill).toHaveBeenCalledOnce();
+    expect(mocks.latestChatInputProps.runInBackground).toBe(entryType === 'work');
+    expect(mocks.latestChatInputProps.initialConversationSettings).toEqual((entryType === 'work' ? entryDefaults.new_task : entryDefaults.quick_question).conversation_settings);
+    expect(submit).not.toHaveBeenCalled();
+    view.unmount();
+    window.removeEventListener('lazymind:chat-submit-input', submit);
   });
 
   it("applies the configured Quick Q&A defaults to the welcome composer", async () => {
@@ -331,26 +377,30 @@ describe("NewChatPage featured templates", () => {
     expect(mocks.clearFiles).toHaveBeenCalledTimes(cleared);
   });
 
-  it.each([
-    [false, 'Keep my draft'], [true, 'Keep my draft'], [false, ''], [true, ''],
-  ])('clears the composer when manually switching task mode %s with draft %j', async (runInBackground, text) => {
+  it.each([false, true])('preserves references and attachments across sidebar mode switches from task mode %s', async runInBackground => {
     window.sessionStorage.setItem('chat_new_run_in_background', runInBackground ? '1' : '0');
     await act(async () => render(<MemoryRouter initialEntries={['/agent/chat/home']}><NewChatPage /></MemoryRouter>));
-    useFeaturedSelectionStore.getState().setSelection('new', { caseId: 'previous', taskId: 'task' });
-    useChatInputStore.getState().saveInputContent(NEW_CHAT_INPUT_DRAFT_KEY, text);
-    useChatInputStore.getState().setModeDraft({ text, mentions: [], files: [{ id: 'upload:file', name: 'file.txt' }], featuredSelection: { caseId: 'previous', taskId: 'task' } });
+    const store = useChatInputStore.getState();
+    const text = '参考 旧对话';
+    const mention = { mention_id: 'conversation:old', type: 'conversation' as const, resource_id: 'old', display_name: '旧对话', start: 3, end: 6 };
+    const file = { id: 'upload:file', name: 'file.txt', input: { input_type: 'file' as const, uri: '/uploads/file.txt', filename: 'file.txt' } };
+    act(() => mocks.latestChatInputProps.onChange(text));
     const clearedFiles = mocks.clearFiles.mock.calls.length;
-    act(() => window.dispatchEvent(new CustomEvent('lazymind:chat-select-conversation', {
-      detail: { conversationId: '', runInBackground: !runInBackground, source: 'sidebar' },
-    })));
-    await waitFor(() => expect(mocks.latestChatInputProps.runInBackground).toBe(!runInBackground));
-    expect(useFeaturedSelectionStore.getState().selections.new).toBeUndefined();
-    expect(useChatInputStore.getState().modeDraft).toBeUndefined();
-    expect(useChatInputStore.getState().getInputContent(NEW_CHAT_INPUT_DRAFT_KEY)).toBe('');
-    expect(mocks.latestChatInputProps.transferredDraft).toBeUndefined();
-    expect(mocks.latestChatInputProps.value).toBe('');
-    expect(mocks.clearFiles.mock.calls.length).toBeGreaterThan(clearedFiles);
-    expect(mocks.latestChatInputProps.showcaseSelection?.skill.value).toBeFalsy();
+    for (const mode of [!runInBackground, runInBackground]) {
+      store.saveInputContent(NEW_CHAT_INPUT_DRAFT_KEY, text, [mention]);
+      store.saveInputFiles(NEW_CHAT_INPUT_DRAFT_KEY, [file]);
+      store.setModeDraft({ text, mentions: [mention], files: [file] });
+      act(() => window.dispatchEvent(new CustomEvent('lazymind:chat-select-conversation', {
+        detail: { conversationId: '', runInBackground: mode, source: 'sidebar' },
+      })));
+      await waitFor(() => expect(mocks.latestChatInputProps.runInBackground).toBe(mode));
+      expect(mocks.latestChatInputProps.value).toBe(text);
+      expect(mocks.latestChatInputProps.transferredDraft).toMatchObject({ mentions: [mention], files: [file] });
+      expect(store.getInputMentions(NEW_CHAT_INPUT_DRAFT_KEY)).toEqual([mention]);
+      expect(useChatInputStore.getState().inputFiles[NEW_CHAT_INPUT_DRAFT_KEY]).toEqual([file]);
+      expect(useChatInputStore.getState().modeDraft).toBeUndefined();
+    }
+    expect(mocks.clearFiles).toHaveBeenCalledTimes(clearedFiles);
   });
 
   it('clears the showcase URL and selection when manually leaving a loaded template', async () => {
@@ -511,7 +561,7 @@ describe("NewChatPage featured templates", () => {
         entryDefaults.new_task.conversation_settings,
       );
     });
-    expect(window.sessionStorage.getItem("chat_conversation_mode")).toBe("task");
+    expect(readChatConversationFilters().filter).toBe("task");
   });
 
   it("opens a chat demo in Quick Q&A mode even when New task was active", async () => {
@@ -534,7 +584,7 @@ describe("NewChatPage featured templates", () => {
         entryDefaults.quick_question.conversation_settings,
       );
     });
-    expect(window.sessionStorage.getItem("chat_conversation_mode")).toBe("normal");
+    expect(readChatConversationFilters().filter).toBe("normal");
   });
 
   it("derives the correct mode from the case type for legacy links", async () => {
@@ -561,7 +611,7 @@ describe("NewChatPage featured templates", () => {
 
     await waitFor(() => {
       expect(mocks.latestChatInputProps.runInBackground).toBe(true);
-      expect(window.sessionStorage.getItem("chat_conversation_mode")).toBe("task");
+      expect(readChatConversationFilters().filter).toBe("task");
     });
   });
 
