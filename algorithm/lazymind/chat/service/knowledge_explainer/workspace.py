@@ -340,7 +340,8 @@ class ExplainerWorkspace:
         soup = BeautifulSoup(content, 'html.parser')
         for tag in soup.select('style, script, head, #lm-reader, [data-lm-runtime]'):
             tag.decompose()
-        headings = section_headings(soup.find('main') or soup)
+        main = soup.find('main')
+        headings = section_headings(main if main is not None else soup)
         entries = {}
         truncated = len(headings) > 32
         for tag in headings[:32]:

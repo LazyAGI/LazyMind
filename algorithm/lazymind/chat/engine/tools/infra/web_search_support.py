@@ -346,7 +346,9 @@ def fetch_url_content(url: str, offset: int = 0, limit: int | None = None, *,
         root = soup
         extraction = 'Full page body; no single semantic article or main region was available.'
         if prefer_main_content:
-            main = soup.find('main') or soup.find(attrs={'role': 'main'})
+            main = soup.find('main')
+            if main is None:
+                main = soup.find(attrs={'role': 'main'})
             articles = (main or soup).find_all('article')
             if len(articles) == 1:
                 root = articles[0]
