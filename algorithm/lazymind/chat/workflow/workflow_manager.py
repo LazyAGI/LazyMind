@@ -1805,7 +1805,7 @@ def _paper_research_filenames(binding: str, request: str) -> Optional[List[str]]
                                   'research_materials needs a JSON array of exact filenames.') from exc
     if (not isinstance(names, list) or not names
             or any(not isinstance(name, str) or not name.strip() for name in names)
-            or len(set(names)) != len(names)):
+            or len({name.strip() for name in names}) != len(names)):
         raise WorkflowClientError('WORKFLOW_INPUT_INVALID',
                                   'research_materials needs a nonempty list of distinct filenames.')
     if not selector and any(name not in request for name in names):

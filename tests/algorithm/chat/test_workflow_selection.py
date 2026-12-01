@@ -1779,7 +1779,7 @@ def test_paper_launch_preserves_single_research_filename_binding(paper_research_
 
 @pytest.mark.parametrize('names', [
     ['bert.md', 'previous.md'], ['bert.md', 'unknown.md'], ['bert.md', 'robert'],
-    [], ['bert.md', 42],
+    [], ['bert.md', 42], ['bert.md', ' bert.md '],
 ])
 def test_paper_launch_rejects_invalid_research_list_before_import(paper_research_launch, names):
     trigger_for, toolkit, importer, _ = paper_research_launch
