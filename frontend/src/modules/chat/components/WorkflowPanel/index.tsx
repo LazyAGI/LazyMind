@@ -2204,7 +2204,9 @@ export function WorkflowPanel({
   if (!session) return null;
 
   const hasTabs = tabs.length > 0;
-  const showCompactResult = singlePaperStep && academicSummary?.kind === 'expansion' && academicSummary.status === 'completed'
+  const completedExpansion = session.workflow_id === 'paper_expansion' && session.status === 'completed'
+    && academicSummary?.kind === 'expansion' && academicSummary.status === 'completed';
+  const showCompactResult = singlePaperStep && completedExpansion
     && !embedded && !expanded && !previewTarget;
   const showActions =
     session.status === 'waiting' ||
@@ -2784,8 +2786,8 @@ export function WorkflowPanel({
           liveRefresh conversationId={conversationId} />
       </section>}
 
-      {!collapsed && session.workflow_id === 'paper_expansion' && academicSummary?.kind === 'expansion' && academicSummary.status === 'completed' && (
-        <div className='workflow-panel__execution-summary' role='status'>
+      {!collapsed && completedExpansion && (
+        <div className='paper-workflow-summary'>
           <strong>{t('paperTasks.paperCount', { count: academicSummary.paper_count ?? 0 })}</strong>
           <span>{t('paperTasks.availableCount', { count: academicSummary.ready_count ?? 0 })}</span>
         </div>

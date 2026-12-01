@@ -1,8 +1,10 @@
 import { useContext, useEffect, useState } from 'react';
+import { ArrowRightOutlined, CheckCircleOutlined } from '@ant-design/icons';
+import './ChatBanner.scss';
 import { Alert, Button, Space } from 'antd';
 import { isAxiosError } from 'axios';
 import { useTranslation } from 'react-i18next';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { axiosInstance, BASE_URL } from '@/components/request';
 import { getChatConversationPath, CHAT_CONVERSATION_LIST_REFRESH_EVENT } from '@/modules/chat/constants/chat';
 import type { AcademicChatSummary } from '@/api/generated/core-client';
@@ -36,8 +38,10 @@ export function useAcademicChatSummary(conversation: string) {
                     return;
                 const next: AcademicChatSummary = res.data.data || res.data;
                 setLoaded({ conversation, summary: next });
+                const awaitingFulltext = (next.processing_count ?? 0) > 0;
+                const awaitingReview = next.goal === 'review' && next.research_complete !== false;
                 if (next.kind === 'expansion' && !next.next_conversation_id && (
-                    !['completed', 'canceled'].includes(next.status || '') || (next.status === 'completed' && (next.processing_count ?? 0) > 0) || next.goal === 'review' && next.status === 'completed' && next.research_complete !== false
+                    !['completed', 'canceled'].includes(next.status) || (next.status === 'completed' && (awaitingFulltext || awaitingReview))
                 ))
                     schedule();
             }
@@ -75,17 +79,25 @@ export default function AcademicChatBanner({ placement = 'header' }: { placement
     if (!context)
         return null;
     const review = context.goal === 'review' || context.kind === 'review';
-    const result = () => navigate(`/lib/knowledge/detail/${encodeURIComponent(context.dataset_id!)}?expansion_id=${encodeURIComponent(context.expansion_id!)}`);
+    const resultUrl = context.dataset_id && context.expansion_id
+        ? `/lib/knowledge/detail/${encodeURIComponent(context.dataset_id)}?expansion_id=${encodeURIComponent(context.expansion_id)}`
+        : undefined;
     const completedExpansion = !review && context.kind === 'expansion' && context.status === 'completed';
     if (placement === 'footer') {
         if (!completedExpansion) return null;
-        return <Alert type="success" showIcon role="status"
-            message={t('paperTasks.expansionCompleted', { count: context.paper_count ?? 0 })}
-            action={context.expansion_id && context.dataset_id && <Button size="small" onClick={result}>{t('paperTasks.viewResult')}</Button>} />;
+        return <div className="paper-chat-result">
+            <span className="paper-chat-result__message" role="status">
+                <CheckCircleOutlined className="paper-chat-result__icon" aria-hidden="true" />
+                {t('paperTasks.expansionCompleted', { count: context.paper_count ?? 0 })}
+            </span>
+            {resultUrl && <Link className="paper-chat-result__link" to={resultUrl}>
+                {t('paperTasks.viewResult')}<ArrowRightOutlined aria-hidden="true" />
+            </Link>}
+        </div>;
     }
     if (completedExpansion) return null;
     const actions = <Space wrap>
-        {context.expansion_id && context.dataset_id && ((review && context.kind === 'expansion') || context.source_available) && <Button size="small" onClick={result}>{t(review ? 'paperTasks.reviewFlow.viewMaterials' : 'paperTasks.viewResult')}</Button>}
+        {resultUrl && ((review && context.kind === 'expansion') || context.source_available) && <Button size="small" onClick={() => navigate(resultUrl)}>{t(review ? 'paperTasks.reviewFlow.viewMaterials' : 'paperTasks.viewResult')}</Button>}
         {context.kind !== 'review' && context.source_conversation_id && <Button size="small" onClick={() => navigate(getChatConversationPath(context.source_conversation_id!))}>{t('paperTasks.returnExpansion')}</Button>}
         {context.next_conversation_id && <Button type="primary" size="small" onClick={() => navigate(getChatConversationPath(context.next_conversation_id!))}>{t('paperTasks.viewReview')}</Button>}
     </Space>;

@@ -1455,6 +1455,9 @@ func AcademicChatContext(w http.ResponseWriter, r *http.Request) {
 		readyHashes := map[string]bool{}
 		paperIDs := map[string]struct{}{}
 		for _, paper := range input.Papers {
+			if _, seen := paperIDs[paper.Paper.PaperID]; seen {
+				continue
+			}
 			paperIDs[paper.Paper.PaperID] = struct{}{}
 			source, e := expansionSource(store.DB(), record, paper.Paper.PaperID)
 			if e != nil {

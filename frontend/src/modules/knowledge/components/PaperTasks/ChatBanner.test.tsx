@@ -150,12 +150,12 @@ describe('paper Chat navigation', () => {
         await tick();
         expect(screen.getByText('论文拓展已完成，共找到 7 篇相关文献')).toBeVisible();
         expect(within(screen.getByRole('banner')).queryByRole('button')).toBeNull();
-        fireEvent.click(within(screen.getByRole('contentinfo')).getByRole('button', { name: '查看扩展成果' }));
+        fireEvent.click(within(screen.getByRole('contentinfo')).getByRole('link', { name: '查看扩展成果' }));
         expect(screen.getByTestId('location')).toHaveTextContent('/lib/knowledge/detail/papers?expansion_id=first');
         view.rerender(<MemoryRouter><Page conversation="new" /></MemoryRouter>);
         await tick();
         expect(screen.getByText('论文拓展已完成，共找到 3 篇相关文献')).toBeVisible();
-        fireEvent.click(screen.getByRole('button', { name: '查看扩展成果' }));
+        fireEvent.click(screen.getByRole('link', { name: '查看扩展成果' }));
         expect(screen.getByTestId('location')).toHaveTextContent('expansion_id=second');
         expect(get).toHaveBeenCalledTimes(2);
     });
