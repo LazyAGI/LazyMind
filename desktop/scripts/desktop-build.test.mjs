@@ -427,7 +427,7 @@ test("Windows CI treats branches as non-tags without leaking git probe failures"
   assert.match(source, /os: windows-2022[\s\S]*install_arguments: "\/S --simple-install"[\s\S]*verify_installer_warmup: false[\s\S]*smoke_timeout_ms: 1800000/);
   assert.match(source, /os: windows-2025[\s\S]*install_arguments: "\/S --full-install"[\s\S]*verify_installer_warmup: true[\s\S]*smoke_timeout_ms: 300000/);
   assert.match(source, /workflow_call:/);
-  assert.match(source, /^  push:\n    tags: \["windows-v\*"\]\n\n/m);
+  assert.doesNotMatch(source, /^  push:/m);
   assert.match(source, /permissions:\s*\n\s*contents:\s*read/);
   assert.match(source, /artifact_name:\s*\$\{\{ steps\.package\.outputs\.artifact_name \}\}/);
   assert.match(source, /"artifact_name=\$outputName"/);

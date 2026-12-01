@@ -57,7 +57,7 @@ for (const platform of platforms) {
   test(`${platform} tag updates publish once when ${other} was never built or failed`, () => {
     const dispatch = context(platform, "workflow_dispatch");
     assert.deepEqual(Object.keys(installer.on.workflow_dispatch.inputs).sort(), (platform === "windows"
-      ? ["git_ref"] : ["enable_updates","git_ref","signing_mode","enable_unsigned_update_test","source_build_run_id","test_version","test_round"]).sort());
+      ? ["git_ref", "version"] : ["enable_updates","git_ref","signing_mode","enable_unsigned_update_test","source_build_run_id","test_version","test_round"]).sort());
     const manual = admittedOfficialCalls(installer, dispatch);
     if (platform === "windows") {
       assert.equal(calls(installer).length, 0, "the Windows installer is a build entry, with publication owned by Desktop Release");

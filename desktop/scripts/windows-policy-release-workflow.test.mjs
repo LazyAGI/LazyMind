@@ -20,7 +20,7 @@ const releasePublisher = "./.github/workflows/desktop-update-publish.yml";
 const policyConfiguration = JSON.stringify({ mode: "windows-policy" });
 const normalBuild = "build-windows-installer";
 const v3Build = "build-windows-v3-installer";
-const v3Tag = "windows-v0.5.407";
+const v3Version = "0.5.407";
 const updateBase = "https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/updates/";
 const v3Base = updateBase + "windows-policy-validation/v3/";
 const privateKeySteps = workflow => Object.entries(workflow.jobs).flatMap(([job, definition]) =>
@@ -70,9 +70,10 @@ function signerContext(runnerOS) {
 
 function v3Context(overrides = {}) {
   const context = signerContext("Windows");
-  Object.assign(context.github, { ref: `refs/tags/${v3Tag}`, ref_name: v3Tag, repository: "sunjh2222/LazyMind",
-    sha: "a".repeat(40), event: { created: true }, ...overrides });
+  Object.assign(context.github, { event_name: "workflow_dispatch", ref: "refs/heads/feat-v05-1019", ref_name: "feat-v05-1019",
+    ref_type: "branch", ref_protected: false, repository: "sunjh2222/LazyMind", sha: "a".repeat(40), ...overrides });
   context.inputs.enable_updates = false;
+  context.inputs.version = v3Version;
   context.env.LAZYMIND_WINDOWS_V3_BUILD = "true";
   context.secrets[v3PrivateKeyName] = v3KeyFixture;
   context.vars.LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID = "windows-qa-1";
@@ -192,39 +193,45 @@ test("the final staged Windows tree is signed between app packaging and NSIS pac
   assert.equal(enabled(pack, context), true, "the protected Windows tag may reach final NSIS packaging");
 });
 
-test("only a protected Windows v3 tag push selects the existing test environment and shared build", () => {
-  assert.deepEqual(windowsWorkflow.on.push?.tags, ["windows-v*"]);
+test("only a Windows version dispatch in the original repository selects the existing test environment", () => {
+  assert.equal(windowsWorkflow.on.push, undefined);
+  const version = windowsWorkflow.on.workflow_dispatch?.inputs?.version;
+  assert.equal(version?.type, "string");
+  assert.notEqual(version.required, true);
   const normal = windowsWorkflow.jobs[normalBuild], qa = windowsWorkflow.jobs[v3Build];
-  assert.ok(qa, "a protected dedicated tag needs a build job scoped to the existing environment");
+  assert.ok(qa, "the manually selected version needs a build job scoped to the existing environment");
   assert.equal(qa.environment?.name ?? qa.environment, "desktop_updates_test");
   assert.equal(normal.environment, undefined);
-  assert.equal(qa.steps, normal.steps, "the dedicated tag uses the existing build steps through an alias");
-  assert.equal(qa.outputs, normal.outputs, "the dedicated tag keeps the same artifact contract");
+  assert.equal(qa.steps, normal.steps, "the requested version uses the existing build steps through an alias");
+  assert.equal(qa.outputs, normal.outputs, "the requested version keeps the same artifact contract");
 
   const dedicated = v3Context();
   assert.equal(enabled(normal, dedicated), false);
   assert.equal(enabled(qa, dedicated), true);
   assert.equal(String(evaluate(windowsWorkflow.env.LAZYMIND_WINDOWS_V3_BUILD, dedicated)), "true");
   assert.equal(String(evaluate(windowsWorkflow.env.LAZYMIND_WINDOWS_UPDATE_ENABLED, dedicated)), "true");
-  for (const context of [v3Context({ ref_protected: false }), v3Context({ repository: "someone/LazyMind" }), v3Context({ event: { created: false } })]) {
-    assert.equal(enabled(qa, context), false, JSON.stringify(context.github));
-    assert.equal(enabled(normal, context), false, "a dedicated tag cannot fall back to ordinary publication");
-  }
-  for (const context of [v3Context({ event_name: "workflow_dispatch" }), v3Context({ ref_type: "branch" }), signerContext("Windows")]) {
+  const foreign = v3Context({ repository: "someone/LazyMind" });
+  assert.equal(enabled(normal, foreign), false, "a requested v3 build must not fall back to ordinary publication");
+  for (const context of [foreign, v3Context({ event_name: "push" }), signerContext("Windows")]) {
     assert.equal(enabled(qa, context), false, JSON.stringify(context.github));
   }
-  const dispatch = v3Context({ event_name: "workflow_dispatch" });
-  dispatch.inputs.git_ref = v3Tag;
-  assert.equal(enabled(normal, dispatch), true, "manual git_ref remains an ordinary build even when selecting the tag");
+  const dispatch = v3Context();
+  dispatch.inputs.version = "";
+  dispatch.inputs.git_ref = "fixture-ordinary-ref";
+  assert.equal(enabled(qa, dispatch), false);
+  assert.equal(enabled(normal, dispatch), true, "manual git_ref remains an ordinary build without a version");
   assert.equal(String(evaluate(windowsWorkflow.env.LAZYMIND_WINDOWS_V3_BUILD, dispatch)), "false");
   assert.equal(String(evaluate(windowsWorkflow.env.LAZYMIND_WINDOWS_UPDATE_ENABLED, dispatch)), "false");
   assert.equal(enabled(normal, signerContext("Windows")), true, "Desktop Release still delegates its ordinary v* tag");
   dispatch.env.LAZYMIND_WINDOWS_V3_BUILD = "false";
+  const selectedTag = v3Context({ ref: "refs/tags/test-source", ref_name: "test-source", ref_type: "tag" });
+  assert.equal(enabled(qa, selectedTag), true);
   const smoke = windowsWorkflow.jobs["test-windows-installer"];
   for (const job of [qa, smoke]) {
     const checkout = job.steps.find(step => step.uses?.startsWith("actions/checkout@"));
     assert.equal(evaluate(checkout.with.ref, dedicated), dedicated.github.sha);
-    assert.equal(evaluate(checkout.with.ref, dispatch), v3Tag);
+    assert.equal(evaluate(checkout.with.ref, selectedTag), selectedTag.github.sha);
+    assert.equal(evaluate(checkout.with.ref, dispatch), dispatch.inputs.git_ref);
   }
 });
 
@@ -248,19 +255,24 @@ test("the dedicated build signs only with the original v3 key and pins the targe
   assert.ok(validate.run.includes(v3Base + "policy.json"), "validation still pins the full deployed policy URL");
   assert.match(validate.run, /LAZYMIND_PYTHON_COMPONENT_BASE_URL=[^\n]*\bbase\b[^\n]*RAG\//);
   const tag = qa.steps.find(step => step.id === "release");
-  const dedicatedTag = tag.run.split("REQUESTED_REF.StartsWith('refs/tags/')")[0];
-  assert.match(dedicatedTag, /\$env:GITHUB_REF_NAME/);
-  assert.match(dedicatedTag, /\^windows-v/);
-  assert.match(dedicatedTag, /release_tag=[^\n]+\$env:GITHUB_OUTPUT[\s\S]*?exit 0/);
+  assert.equal(evaluate(tag.env.REQUESTED_VERSION, context), v3Version);
+  const requestedVersion = tag.run.split("REQUESTED_REF.StartsWith('refs/tags/')")[0];
+  assert.match(requestedVersion, /\$env:REQUESTED_VERSION/);
+  const validation = requestedVersion.match(/-(?:c)?notmatch\s+'([^']+)'/)?.[1];
+  assert.ok(validation, "the requested version is checked before ordinary tag discovery");
+  const parsed = new RegExp(validation);
+  assert.ok(parsed.test(v3Version));
+  for (const malformed of ["v0.5.407", "0.5.407-rc.1", "0.05.407", "0.5.407\nextra-output"]) {
+    assert.equal(parsed.test(malformed), false, malformed);
+  }
+  assert.match(requestedVersion, /release_tag=v[^\n]+\$env:GITHUB_OUTPUT[\s\S]*?exit 0/);
   assert.match(tag.run, /git rev-parse "refs\/tags\/\$tag\^\{commit\}"/);
   const version = qa.steps.find(step => step.id === "version");
   assert.match(version.run, /resolve-release-version\.mjs/);
-  assert.match(dedicatedTag, /-replace\s+['"]\^windows-['"]\s*,\s*['"]['"]|\.Substring\(\s*(?:8|['"]windows-['"]\.Length)\s*\)/,
-    "strip the dedicated prefix before reusing the original release version parser");
   const baseVariable = /\$\{\{\s*vars\.LAZYMIND_UPDATE_BASE_URL\s*\}\}/;
   assert.match(qa.env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON, baseVariable);
   const configuration = JSON.parse(qa.env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON.replace(baseVariable, context.vars.LAZYMIND_UPDATE_BASE_URL));
-  const { packageVersion } = normalizeReleaseTag(v3Tag.slice("windows-".length));
+  const { packageVersion } = normalizeReleaseTag(`v${v3Version}`);
   const built = prepareUpdateBuildConfig({ configuration, packageVersion, platform: "windows", arch: "amd64", signingMode: "none" });
   assert.deepEqual(JSON.parse(Buffer.from(built, "base64").toString("utf8")), {
     trustDomain: "windows-policy-validation-v3", audience: "official", channel: "stable", mode: "windows-policy",
