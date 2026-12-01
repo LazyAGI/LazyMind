@@ -892,6 +892,24 @@ describe("MentionEditor", () => {
     expect(screen.getByRole("textbox")).toHaveTextContent("Creative images and meme generation");
   });
 
+  it("preserves a selected workflow when the draft store renders before the controlled text updates", async () => {
+    const name = "创意图片与表情包生成";
+    const ref = "builtin:image-workflow-v2";
+    mocks.axiosGet.mockResolvedValue({ data: { workflows: [{ workflow_ref: ref, name, enabled: true }] } });
+    const props = { value: "/workflow:", placeholder: "message", onChange: vi.fn(), onMentionsChange: vi.fn(),
+      onSend: vi.fn(), onPaste: vi.fn(), onCompositionChange: vi.fn() };
+    const view = render(<MentionEditor {...props} initialMentions={[]} />);
+    enterQuery(props.value);
+    fireEvent.mouseDown(await screen.findByRole("option", { name }));
+    await waitFor(() => expect(props.onChange).toHaveBeenCalledWith(name));
+
+    view.rerender(<MentionEditor {...props} initialMentions={[]} />);
+    view.rerender(<MentionEditor {...props} value={name} initialMentions={[]} />);
+    const chip = view.container.querySelector(".chat-mention-chip");
+    expect(chip).toHaveAttribute("data-resource-id", ref);
+    expect(chip).toHaveTextContent(name);
+  });
+
   it("renders restored workflow chips in the current language without changing their saved offsets or surrounding text", async () => {
     const saved = { mention_id: "ppt", type: "workflow" as const, resource_id: "builtin:ppt-workflow", display_name: "AI PPT Planner", start: 4, end: 18 };
     mocks.axiosGet.mockImplementation(async () => ({ data: { workflows: [{

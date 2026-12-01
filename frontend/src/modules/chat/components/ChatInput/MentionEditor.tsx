@@ -364,6 +364,7 @@ const MentionEditor = forwardRef<MentionEditorRef, {
   }, [conversationId, runInBackground, allowMentions, disabled, locale]);
   const menuRef = useRef<HTMLDivElement>(null);
   const emittedRef = useRef<string | null>(null);
+  const lastControlledValue = useRef<string | null>(null);
   const queryRef = useRef<QueryState | null>(null);
   const requestRef = useRef(0);
   const [query, setQuery] = useState<QueryState | null>(null);
@@ -447,7 +448,10 @@ const MentionEditor = forwardRef<MentionEditorRef, {
   useEffect(() => {
     const editor = editorRef.current;
     if (!editor) return;
-    if (value === emittedRef.current) {
+    // A draft-store notification may render the old prop before the parent accepts an edit.
+    const valueChanged = value !== lastControlledValue.current;
+    lastControlledValue.current = value;
+    if (!valueChanged || value === emittedRef.current) {
       let removed = false;
       editor.querySelectorAll<HTMLElement>('.chat-mention-chip').forEach((chip) => {
         if (!canRestore(chip.dataset.mentionType || "")) {
