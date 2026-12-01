@@ -14,6 +14,15 @@ func init() {
 	registerAdditionalError("task cancellation rejected", http.StatusInternalServerError, 2004906)
 	registerAdditionalErrorPattern("task cancellation rejected: HTTP %d", "task cancellation rejected", http.StatusInternalServerError, 2004906)
 	registerAdditionalError("workflow recovery requires a single Chat run", http.StatusConflict, 2004907)
+	registerAdditionalErrorAlias("workflow recovery requires a fresh single chat run", "workflow recovery requires a single Chat run", http.StatusConflict, 2004907)
+	registerAdditionalError("failed to acquire native controller lease", http.StatusServiceUnavailable, 2004908)
+	for _, source := range []string{
+		"native controller no longer owns this run", "native controller run has ended",
+		"native controller lease expired", "native controller run changed during recovery",
+	} {
+		registerAdditionalErrorAlias(source, "Conflict", http.StatusConflict, 2000107)
+	}
+	registerAdditionalErrorPattern("deliver native workflow recovery for session %s", "Internal server error", http.StatusInternalServerError, 2000000)
 	registerAdditionalErrorPattern("collect recovered task %s", "Internal server error", http.StatusInternalServerError, 2000000)
 	for _, source := range []string{
 		"task_description is required", "invalid skill import url", "skill import url must use http or https",
@@ -45,6 +54,7 @@ func init() {
 		"create external workflow task failed", "advance workflow step rejected",
 		"load cached analysis failed", "copy cached analysis failed", "bind cached analysis failed", "read draft failed",
 		"workflow setting scope is incomplete", "external workflow chat history not found",
+		"native controller lease store unavailable", "native controller lease evidence",
 	} {
 		registerAdditionalErrorAlias(source, "Internal server error", http.StatusInternalServerError, 2000000)
 	}

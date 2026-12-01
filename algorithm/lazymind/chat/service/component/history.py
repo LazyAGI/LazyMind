@@ -109,7 +109,7 @@ def _compact_workflow_history_payload(payload: Any) -> Any:
     ):
         if result_key not in compact and projection_key in projection:
             compact[result_key] = projection.get(projection_key) or []
-    if (
+    if compact.get('status') != 'failed' and (
         projection.get('completed') is True
         or workflow_state.get('status') == 'completed'
     ):

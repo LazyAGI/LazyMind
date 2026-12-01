@@ -1079,14 +1079,24 @@ describe("knowledge confirmation parent state", () => {
   });
 
   it("keeps an active confirmation retryable when the request fails", async () => {
-    const post = vi.spyOn(axiosInstance, "post").mockRejectedValueOnce(new Error("network")).mockResolvedValueOnce({ data: {} });
+    let rejectRequest!: (reason: Error) => void;
+    const firstRequest = new Promise<never>((_, reject) => { rejectRequest = reject; });
+    const post = vi.spyOn(axiosInstance, "post").mockReturnValueOnce(firstRequest).mockResolvedValueOnce({ data: {} });
     try {
       render(<AssistantMessage index={0} length={1} renderText={() => null} regenerate={vi.fn()}
         stopGeneration={vi.fn()} updateMessage={vi.fn()} sendMessage={vi.fn()}
         item={{ role: "assistant", history_id: "history", knowledge_confirmations: [libraryCard] }} />);
       const submit = screen.getByRole("button", { name: "chat.knowledgeConfirmation.confirm.create" });
       fireEvent.click(submit);
-      await screen.findByText("chat.knowledgeConfirmationFailed");
+      expect(submit).toBeDisabled();
+      fireEvent.click(submit);
+      expect(post).toHaveBeenCalledTimes(1);
+      // Settle the request inside act so React and AntD both finish clearing
+      // their submitting/loading state before exercising the retry.
+      await act(async () => { rejectRequest(new Error("network")); });
+      expect(screen.getByRole("alert")).toHaveTextContent("chat.knowledgeConfirmationFailed");
+      expect(submit).toBeEnabled();
+      expect(submit).not.toHaveClass("ant-btn-loading");
       fireEvent.click(submit);
       await screen.findByRole("button", { name: "chat.knowledgeConfirmation.details" });
       expect(post).toHaveBeenCalledTimes(2);

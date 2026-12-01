@@ -828,6 +828,16 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "POST", "/workflow-sessions/{session_id}:approval-preference", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.SetWorkflowApprovalPreference)))
 	// Compatibility alias: old clients receive the same authoritative projection;
 	// no independent BFS state calculation remains on an active route.
+	handleAPI(r, "GET", "/workflow-sessions/{session_id}/adaptive-best", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.GetAdaptiveBest)))
+	handleAPI(r, "GET", "/workflow-sessions/{session_id}/adaptive-versions", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.GetAdaptiveVersions)))
+	handleAPI(r, "PUT", "/workflow-sessions/{session_id}/adaptive", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.SetAdaptiveEnabled)))
+	handleAPI(r, "GET", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.GetAdaptiveVersion)))
+	handleAPI(r, "PUT", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.SaveAdaptiveVersion)))
+	handleAPI(r, "GET", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}/validation", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.ValidateAdaptiveVersion)))
+	handleAPI(r, "POST", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}/answer", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.AnswerAdaptiveQuestion)))
+	handleAPI(r, "POST", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}/edit-history", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.EditAdaptiveHistoricalVersion)))
+	handleAPI(r, "POST", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}/repair", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.RepairAdaptiveVersion)))
+	handleAPI(r, "POST", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}/publish", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.PublishAdaptiveVersion)))
 	handleAPI(r, "GET", "/workflow-sessions/{session_id}/state-graph", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.GetSessionProjection)))
 	handleAPI(r, "GET", "/workflow-sessions/{session_id}/projection", []string{"qa.read"}, workflowFacade.GetProjection)
 	handleAPI(r, "GET", "/internal/workflow-sessions/{session_id}/projection", nil, workflow.GetSessionProjection)
