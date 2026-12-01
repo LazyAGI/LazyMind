@@ -2981,9 +2981,6 @@ const enUS = {
   showcase: {
     featuredTitle: "Featured capabilities",
     openPaperLibrary: "Open paper collections",
-    paperReadingTitle: "Paper reading",
-    paperReadingDescription: "Choose an accessible paper collection, then open a paper to read its full text.",
-    choosePaperLibrary: "Choose a paper collection",
     noPaperLibraries: "No accessible paper collections. Create one in Knowledge or ask its owner to share it.",
     noMatchingPaperLibraries: "No paper collections match these filters",
     featuredDescription: "Start with a real case and turn an idea into a deliverable result.",
@@ -5275,6 +5272,7 @@ const enUS = {
       versionList: "Version list",
       versionSourceLabel: "{{version}} · {{source}}",
       contentLoadFailed: "Failed to load content",
+      documentLoadFailed: "Failed to load the document content",
     },
     writer: {
       downloadMarkdown: "Download Markdown",
@@ -6524,7 +6522,7 @@ const enUS = {
     batchTagsUpdatedTruncated: "Updated tags for {{affected}} files, and existing tags were truncated for {{truncated}} files",
     loadingFailedReload: "Loading failed, please reload",
     markdownPlaceholder: "Markdown content",
-    selectTagPlaceholder: "Please select tags",
+    selectTagPlaceholder: "Select or create tags",
     dataLoading: "Loading data...",
     segmentDeleteConfirm: "Are you sure to delete segment {{number}}?",
     segmentDeleteSuccess: "Segment deleted successfully",
@@ -7386,6 +7384,8 @@ const enUS = {
     dataSourceRecommendedPathsSelected: "{{selected}} selected",
     dataSourceRecommendedPathsRefresh: "Find recommended folders again",
     dataSourceRecommendedPathsLoading: "Scanning accessible folders...",
+    importLocalFolderHint: "Import a local folder first",
+    importLocalFolder: "Import local folder",
     dataSourceRecommendedPathsEmpty:
       "No recommended folders were found in the server's mounted locations. Select an existing mounted path, or ask an administrator to update the deployment mounts.",
     dataSourceDiscoveryChooseLocation: "Choose a broader search location",
@@ -12115,6 +12115,10 @@ const enUS = {
     averageInterval: "Average interval {{from}} days → {{to}} days",
   },
   paperTasks: {
+    "expansionHint": "Find related papers using selected papers or a research topic.",
+    "reviewHint": "Generate a literature review from selected papers or a research topic.",
+    "reflectionHint": "Generate reading reflections from selected papers.",
+    "pptHint": "Generate presentation slides from selected papers.",
     researchCompletion: {
       complete: 'Research complete',
       incomplete: 'Research partially complete',

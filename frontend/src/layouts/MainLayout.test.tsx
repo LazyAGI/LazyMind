@@ -155,14 +155,14 @@ describe("MainLayout conversation removal", () => {
     expect(readChatConversationFilters()).toEqual({ filter: "normal", sources: ["codex", "workbuddy"] });
   });
 
-  it("shows only the major and minor desktop version instead of the web build version", async () => {
+  it("shows the desktop patch version without the prerelease suffix", async () => {
     vi.stubEnv("VITE_APP_VERSION", "0.5.0");
     vi.stubGlobal("lazymindDesktop", { appVersion: async () => "0.6.2-beta.1" });
     try {
       render(<MemoryRouter><MainLayout /></MemoryRouter>);
-      expect(await screen.findByText("v0.6")).toBeVisible();
+      expect(await screen.findByText("v0.6.2")).toBeVisible();
       expect(screen.queryByText(/beta/)).not.toBeInTheDocument();
-      expect(screen.queryByText("v0.5")).not.toBeInTheDocument();
+      expect(screen.queryByText("v0.5.0")).not.toBeInTheDocument();
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
@@ -174,12 +174,12 @@ describe("MainLayout conversation removal", () => {
     vi.stubGlobal("lazymindDesktop", undefined);
     try {
       render(<MemoryRouter><MainLayout /></MemoryRouter>);
-      expect(await screen.findByText("v0.5")).toBeVisible();
+      expect(await screen.findByText("v0.5.1")).toBeVisible();
       expect(screen.queryByText(/alpha/)).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "layout.collapseMenu" }));
-      expect(screen.queryByText("v0.5")).not.toBeInTheDocument();
+      expect(screen.queryByText("v0.5.1")).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "layout.expandMenu" }));
-      expect(screen.getByText("v0.5")).toBeVisible();
+      expect(screen.getByText("v0.5.1")).toBeVisible();
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
@@ -192,7 +192,7 @@ describe("MainLayout conversation removal", () => {
     vi.stubGlobal("lazymindDesktop", undefined);
     try {
       render(<MemoryRouter><MainLayout /></MemoryRouter>);
-      expect(await screen.findByText("v0.5")).toBeVisible();
+      expect(await screen.findByText("v0.5.1")).toBeVisible();
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();

@@ -2943,9 +2943,6 @@ const zhCN = {
   showcase: {
     featuredTitle: "精选能力",
     openPaperLibrary: "打开论文集",
-    paperReadingTitle: "论文阅读",
-    paperReadingDescription: "选择你有权访问的论文集，再选择论文打开全文阅读。",
-    choosePaperLibrary: "选择论文集",
     noPaperLibraries: "还没有可访问的论文集，可在知识库中新建或请拥有者共享。",
     noMatchingPaperLibraries: "没有符合筛选条件的论文集",
     featuredDescription: "从一个真实案例开始，让想法直接变成可交付的结果。",
@@ -5220,6 +5217,7 @@ const zhCN = {
       versionList: "版本列表",
       versionSourceLabel: "{{version}} · {{source}}",
       contentLoadFailed: "内容加载失败",
+      documentLoadFailed: "正文加载失败",
     },
     writer: {
       downloadMarkdown: "下载 Markdown",
@@ -6431,7 +6429,7 @@ const zhCN = {
     batchTagsUpdatedTruncated: "已更新{{affected}}个文件的标签，其中{{truncated}}个文件的原标签被裁减",
     loadingFailedReload: "加载失败，请重新加载",
     markdownPlaceholder: "Markdown 内容",
-    selectTagPlaceholder: "请选择标签",
+    selectTagPlaceholder: "请选择或新建标签",
     dataLoading: "数据加载中...",
     segmentDeleteConfirm: "确定删除分段 {{number}}？",
     segmentDeleteSuccess: "删除分段成功",
@@ -7241,6 +7239,8 @@ const zhCN = {
     dataSourceRecommendedPathsSelected: "已选 {{selected}} 个",
     dataSourceRecommendedPathsRefresh: "重新查找推荐目录",
     dataSourceRecommendedPathsLoading: "正在扫描允许访问的目录...",
+    importLocalFolderHint: "请先导入本地文件夹",
+    importLocalFolder: "导入本地文件夹",
     dataSourceRecommendedPathsEmpty:
       "当前服务器挂载范围内未找到推荐目录。可手动选择已挂载路径；如需扩大范围，请联系管理员调整部署挂载。",
     dataSourceDiscoveryChooseLocation: "选择更大的查找范围",
@@ -11851,6 +11851,10 @@ const zhCN = {
     averageInterval: "平均间隔 {{from}} 天 → {{to}} 天",
   },
   paperTasks: {
+    "expansionHint": "选中论文或指定方向查找相关文献。",
+    "reviewHint": "选中论文或指定方向生成论文综述。",
+    "reflectionHint": "选中论文生成阅读心得。",
+    "pptHint": "选中论文生成汇报 PPT。",
     researchCompletion: {
       complete: '研究完成',
       incomplete: '研究部分完成',
