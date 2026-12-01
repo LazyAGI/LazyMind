@@ -133,27 +133,36 @@ func TestAssistantColdStartWithDamagedConnectorPackage(t *testing.T) {
 			defer deployment.Close()
 			browser := httptest.NewServer(http.NotFoundHandler())
 			defer browser.Close()
+			identity, err := connectorconfig.OriginIdentity(browser.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			deploymentClient := assistantbridge.ClientOptions{ID: "package-test:" + deployment.URL, ServerURL: deployment.URL}
 
-			runAssistant := func(action, origin string) (string, string, error) {
+			t.Cleanup(func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 				defer cancel()
-				cmd := exec.CommandContext(ctx, binary, "assistant", action, "--client-id", "package-test:"+origin, "--server-url", origin)
-				var stderr bytes.Buffer
-				cmd.Stderr = &stderr
-				out, err := cmd.Output()
-				return string(out), stderr.String(), err
-			}
-			t.Cleanup(func() {
-				// Reuse the broker for the browser origin so its lease can
-				// be released through the normal deployment stop command.
-				if _, err := assistantbridge.Health(context.Background(), address); err != nil {
-					return
+				// Release the existing browser lease without starting another client.
+				browserClient := assistantbridge.ClientOptions{ID: "browser:" + identity, ServerURL: browser.URL}
+				for _, client := range []assistantbridge.ClientOptions{browserClient, deploymentClient} {
+					if err := assistantbridge.ReleaseClient(ctx, client); err != nil {
+						t.Errorf("release Assistant Bridge client %q: %v", client.ID, err)
+					}
 				}
-				_, _, _ = runAssistant("start", browser.URL)
-				_, _, _ = runAssistant("stop", browser.URL)
-				_, _, _ = runAssistant("stop", deployment.URL)
+				// Releasing the last lease waits for the broker and its children.
+				// A release with other leases present leaves the broker running.
+				if status, err := assistantbridge.Health(context.Background(), address); err == nil && status["home"] == root {
+					t.Errorf("test Assistant Bridge PID %v still running after release", status["pid"])
+				}
 			})
-			out, diagnostic, err := runAssistant("start", deployment.URL)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, binary, "assistant", "start", "--client-id", deploymentClient.ID, "--server-url", deploymentClient.ServerURL)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			diagnostic := stderr.String()
 			if err != nil {
 				t.Fatalf("cold start: %v\n%s\n%s", err, out, diagnostic)
 			}
@@ -180,10 +189,6 @@ func TestAssistantColdStartWithDamagedConnectorPackage(t *testing.T) {
 			_ = response.Body.Close()
 			if response.StatusCode != http.StatusOK {
 				t.Fatalf("browser session: %v", response.Status)
-			}
-			identity, err := connectorconfig.OriginIdentity(browser.URL)
-			if err != nil {
-				t.Fatal(err)
 			}
 			home, err := connectorconfig.EnvironmentHome(root, identity)
 			if err != nil {
