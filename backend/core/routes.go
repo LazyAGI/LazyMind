@@ -346,6 +346,7 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "POST", "/academic/sources:lookup-pdfs", []string{"document.write"}, academic.LookupSourcePDFs)
 	handleAPI(r, "GET", "/academic/source-targets", []string{"document.read"}, academic.ListSourceTargets)
 	handleAPI(r, "POST", "/academic/works:presence", []string{"document.read"}, academic.CheckPresence)
+	handleAPI(r, "POST", "/academic/pdf-metadata:recognize", []string{"document.write"}, academic.RecognizePDFMetadata)
 	handleAPI(r, "POST", "/academic/imports:preview", []string{"document.read"}, academic.PreviewImport)
 	handleAPI(r, "POST", "/academic/imports", []string{"document.write"}, academic.CreateImport)
 	handleAPI(r, "GET", "/academic/imports", []string{"document.read"}, academic.ListImports)

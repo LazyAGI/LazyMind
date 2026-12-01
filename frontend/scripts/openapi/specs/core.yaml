@@ -980,6 +980,8 @@ components:
                     items:
                         type: string
                     type: array
+                replace_attachment_id:
+                    type: string
                 revision:
                     format: int64
                     type: integer
@@ -22461,6 +22463,61 @@ paths:
                                 type: object
                     description: Search scholarly sources; continue one source with its task-bound cursor only
             summary: Search scholarly sources; continue one source with its task-bound cursor only
+            tags:
+                - AcademicWorkflows
+    /api/core/academic/pdf-metadata:recognize:
+        post:
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            properties:
+                                dataset_id:
+                                    type: string
+                                page_images:
+                                    items:
+                                        type: string
+                                    type: array
+                                text:
+                                    type: string
+                            required:
+                                - dataset_id
+                                - text
+                            type: object
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    abstract:
+                                        type: string
+                                    arxiv_id:
+                                        type: string
+                                    authors:
+                                        items:
+                                            type: string
+                                        type: array
+                                    doi:
+                                        type: string
+                                    kind:
+                                        enum:
+                                            - paper
+                                            - other
+                                            - unknown
+                                        type: string
+                                    title:
+                                        type: string
+                                    venue:
+                                        type: string
+                                    year:
+                                        type: integer
+                                required:
+                                    - kind
+                                type: object
+                    description: Recognize printed PDF bibliography before upload
+            summary: Recognize printed PDF bibliography before upload
             tags:
                 - AcademicWorkflows
     /api/core/academic/references:resolve:

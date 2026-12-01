@@ -211,6 +211,23 @@ export async function getPaperImportStatus(batchId: string): Promise<string> {
   return unwrap<{ batch: { Status: string } }>(response.data).batch.Status;
 }
 
+export interface RecognizedPdfMetadata {
+  kind: 'paper' | 'unknown' | 'other';
+  title?: string;
+  authors?: string[];
+  venue?: string;
+  year?: number;
+  abstract?: string;
+  doi?: string;
+  arxiv_id?: string;
+}
+
+export async function recognizePdfMetadata(datasetId: string, text: string, pageImages?: string[]): Promise<RecognizedPdfMetadata> {
+  const response = await axiosInstance.post(`${core}/pdf-metadata:recognize`, { dataset_id: datasetId, text, page_images: pageImages },
+    { silentError: true, timeout: 200000 } as never);
+  return unwrap<RecognizedPdfMetadata>(response.data);
+}
+
 export async function previewPaperLink(identifier: string, targetDatasetId: string, silentError = false, lookupFulltext = true): Promise<ImportPreviewItem> {
   const response = await axiosInstance.post(`${core}/imports:preview`, { identifier, target_dataset_id: targetDatasetId, lookup_fulltext: lookupFulltext }, { silentError, timeout: 20000 } as never);
   const item = previewItems(response.data)[0];

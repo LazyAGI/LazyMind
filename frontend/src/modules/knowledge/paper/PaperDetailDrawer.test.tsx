@@ -3,10 +3,23 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { ConfigProvider } from 'antd';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PaperDetailDrawer from './PaperDetailDrawer';
+import { recognizeAttachment } from './attachmentPdf';
+vi.mock('./attachmentPdf', () => ({ recognizeAttachment: vi.fn() }));
 vi.mock('./PaperAttachmentPreview', () => ({ default: ({ attachment }: { attachment: { name: string } }) => <div aria-label="附件预览">{attachment.name}</div> }));
 const fixture=()=>libraryFixture({papers:[paperFixture({metadata:{year:2026}})]});
 afterEach(cleanup);
 describe('durable paper notes', () => {
+    it('reviews PDF recognition before saving corrections to an existing record', async () => {
+        const data = fixture(), current = data.papers[0], onSave = vi.fn().mockResolvedValue(true);
+        data.attachments[0].contentRef = 'stored';
+        vi.mocked(recognizeAttachment).mockResolvedValue(paperFixture({metadata:{title:'正文题名',authors:['张华'],venue:'',year:0,abstract:'正文摘要'}}));
+        render(<PaperDetailDrawer datasetId="library" paper={current} data={data} onSave={onSave} onClose={vi.fn()} onAddNote={vi.fn()}/>);
+        fireEvent.click(screen.getByRole('button',{name:'从 PDF 重新识别'}));
+        expect(await screen.findByRole('textbox',{name:'题名'})).toHaveValue('正文题名');
+        expect(onSave).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button',{name:'保存'}));
+        await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({title:'正文题名',authors:'张华',venue:current.metadata.venue,abstract:'正文摘要'})));
+    });
     it('keeps the paper import separate from a later PDF and from the selected primary version', () => {
         const data = fixture();
         Object.assign(data.papers[0], { importMethod: 'bibliography', source: 'local', sourceUrl: 'https://publisher.example/record' });

@@ -1,0 +1,104 @@
+import type { RecognizedPdfMetadata } from '../api/academicReferences';
+
+const abstractLabel = /^\s*[【\[［]?(?:摘\s*要|内容提要|本文提要|abstract)\s*[】\]］:：.．—-]?\s*/im;
+const endAbstract = /^\s*(?:[【\[［]?(?:关键词|关键字|key\s*words|index terms|CCS concepts|ACM reference format)|(?:[一1](?:[、.．]\s*|\s+))?(?:引言|绪论|introduction)(?:\s|$))/im;
+const platform = /^(?:CNKI(?: Scholar)?|China National Knowledge Infrastructure|中国知网|维普|万方(?:数据)?|arxiv|springerlink|sciencedirect|ieee xplore|jstor)$/i;
+const compact = (value: string) => value.normalize('NFKC').replace(/\s/g, '').toLowerCase();
+
+function printedNames(line: string): string[] {
+    const byline = line.replace(/^\s*(?:作者|authors?|by)\s*[:：]?\s*/i, '')
+        .replace(/[\d¹²³⁴⁵⁶⁷⁸⁹⁰*∗†‡]+/gu, '').trim();
+    if (!byline || /[@()（）]|研究|大学|学报|出版社|学院|university|institute|laboratory|corporation|journal|abstract/i.test(byline)) return [];
+    let names = byline.split(/\s*(?:[、,，;；]|\band\b|&)\s*/i).filter(Boolean);
+    if (!names.length) return [];
+    if (names.every(name => /^[\p{Script=Han}\s]+$/u.test(name))) {
+        names = names.flatMap(name => {
+            const parts = name.trim().split(/\s+/);
+            // Chinese typography sometimes inserts spacing between characters of a single name.
+            const grouped: string[] = [];
+            let short = '';
+            for (const part of parts) {
+                if (part.length === 1) short += part;
+                else {
+                    if (short) grouped.push(short);
+                    short = '';
+                    grouped.push(part);
+                }
+            }
+            if (short) grouped.push(short);
+            return grouped;
+        });
+        return names.every(name => /^[\p{Script=Han}]{2,4}$/u.test(name) && !platform.test(name)) ? names : [];
+    }
+    return names.every(name => /^(?:\p{Lu}[\p{L}.’'-]*\s+){1,3}\p{Lu}[\p{L}.’'-]*$/u.test(name)
+        && !platform.test(name)) ? names : [];
+}
+
+function printedTitleNearByline(lines: string[]): string {
+    for (let i = 1; i < lines.length - 1; i++) {
+        const next = lines[i + 1];
+        if (!abstractLabel.test(next) && !/^doi\s*[:：]/i.test(next)) continue;
+        if (!printedNames(lines[i]).length) continue;
+        // Some journal layouts repeat their title immediately above the byline as a running head.
+        for (let count = 1; count <= Math.min(6, Math.floor(i / 2)); count++) {
+            const title = lines.slice(i - count, i).join('');
+            const header = lines.slice(i - count * 2, i - count).join('');
+            if (compact(title).length >= 7 && compact(header) === compact(title)) return title;
+        }
+        // In some extracted Chinese PDFs the title/byline block follows keywords, directly above the DOI.
+        if (i >= 2 && /^doi\s*[:：]/i.test(next) && /[:：]$/.test(lines[i - 2])
+            && /^.{3,120}$/u.test(lines[i - 1]) && /关键词/.test(lines.slice(0, i - 2).join(''))) {
+            return lines.slice(i - 2, i).join('');
+        }
+    }
+    return '';
+}
+
+// Conservative fallback for an unavailable model. Read only labelled abstracts,
+// publication lines, and a byline immediately following the printed title.
+export function readPrintedFields(pages: string[], title = ''): RecognizedPdfMetadata {
+    const first = pages[0] || '';
+    const lines = first.split('\n').map(line => line.trim()).filter(Boolean);
+    const bylineTitle = printedTitleNearByline(lines);
+    if (!title || (bylineTitle && compact(title).startsWith(compact(bylineTitle)))) title = bylineTitle;
+    let authors: string[] = [];
+    if (title) {
+        for (let end = 0; end < lines.length; end++) {
+            const firstLine = Math.max(0, end - 12);
+            if (lines.slice(firstLine, end + 1).some((_, i) => compact(lines.slice(firstLine + i, end + 1).join('')) === compact(title))) {
+                let byline = lines[end + 1] || '';
+                for (let i = end + 2; /[,，、;；]$/.test(byline) && i < lines.length; i++) {
+                    if (!printedNames(lines[i]).length) break;
+                    byline += ' ' + lines[i];
+                }
+                authors = printedNames(byline);
+                if (authors.length) break;
+            }
+        }
+    }
+    const text = pages.join('\n').split(/^\s*(?:references|bibliography|参考文献)\s*$/im)[0];
+    const start = abstractLabel.exec(text);
+    let abstract = '';
+    if (start) {
+        const rest = text.slice(start.index + start[0].length);
+        const stop = endAbstract.exec(rest);
+        if (stop) abstract = rest.slice(0, stop.index).trim().replace(/(\p{Script=Han})\s*\n\s*(?=\p{Script=Han}|[。，、])/gu, '$1')
+            .replace(/(\p{L})[-‐]\n(?=\p{Ll})/gu, '$1').replace(/\s+/g, ' ').trim();
+    }
+    let venue = '', year = 0;
+    for (const page of pages) {
+        const issue = page.match(/(?:^|\n)(?:《([^》\n]{2,64})》|([\p{Script=Han}·]{2,32})\s*\n)?\s*(\d{4})\s*年\s*第?\s*\d+\s*[期卷]/u);
+        if (issue) {
+            year = Number(issue[3]);
+            venue = (issue[1] || issue[2] || '').trim();
+            if (venue) break;
+        }
+        const journal = page.match(/^(Journal of [A-Za-z &-]+?)\s*(?:,\s*|\d+\s*\()(\d{4})\b/im);
+        if (journal) {
+            venue = journal[1].trim();
+            year = Number(journal[2]);
+            break;
+        }
+    }
+    return { kind: title ? 'paper' : 'unknown', title, authors, abstract, year, venue };
+}
