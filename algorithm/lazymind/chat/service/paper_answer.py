@@ -35,13 +35,22 @@ class Passage:
 
     @property
     def link(self) -> str:
+        return self.link_for()
+
+    def link_for(self, words: str = '') -> str:
         if self.page is not None:
-            link = f'[p. {self.page}](#paper-page-{self.page})'
+            return f'[p. {self.page}](#paper-page-{self.page})'
+        if words:
+            anchor = words
+            if len(words) < 16:
+                # A number or a short term alone may occur on several pages.
+                line = next((line for line in self.text.splitlines() if words in line), words)
+                pos = line.index(words)
+                anchor = line[max(0, pos - 32):pos + len(words) + 32].strip()
         else:
             lines = self.text.splitlines()
             anchor = next((line.strip() for line in lines if len(line.strip()) >= 20), self.text)[:80].strip()
-            link = f'[原文](#paper-quote-{quote(anchor, safe="")})'
-        return link
+        return f'[原文](#paper-quote-{quote(anchor, safe="")})'
 
     def render(self) -> str:
         return f'{self.link}\n{self.text}'

@@ -9,8 +9,6 @@ _LINK = re.compile(r'\[([^\]\n]*)\]\((#paper-(?:page|quote)-[^)\n]*)\)')
 # unfinished link, so ordinary answer text remains immediately visible.
 _PARTIAL = re.compile(r'\[[^\[\]\n]{0,300}(?:\](?:\([^()\n]{0,2500})?)?$')
 _QUOTED = re.compile(r'“([^”]{2,200})”|"([^"]{2,200})"|「([^」]{2,200})」')
-
-
 _BEFORE_LINK = re.compile(r'(?:' + _QUOTED.pattern + r')[ \t]*$')
 
 
@@ -43,14 +41,14 @@ class PaperAnswerTranslator(AgentEventFrameTranslator):
                     break
                 prefix = chunk[-(240 - len(prefix)):] + prefix
             quoted = _BEFORE_LINK.search(prefix)
-            if quoted:
-                words = next(filter(None, quoted.groups()))
+            words = next(filter(None, quoted.groups())) if quoted else ''
+            if words:
                 candidates = [p for p in candidates if words in p.text]
             for passage in candidates:
                 if passage.link.endswith('(' + match[2] + ')'):
-                    return passage.link
-            if quoted and len({p.link for p in candidates}) == 1:
-                return candidates[0].link
+                    return passage.link_for(words)
+            if words and len({p.link_for(words) for p in candidates}) == 1:
+                return candidates[0].link_for(words)
             # Preserve a descriptive link label. An invented page number carries no evidence.
             return '' if re.fullmatch(r'(?:p(?:age)?\.?\s*\d+|第?\s*\d+\s*页|原文)', match[1], re.I) else match[1]
         return _LINK.sub(replace, text)
@@ -96,7 +94,7 @@ class PaperAnswerTranslator(AgentEventFrameTranslator):
             return ''
         cited = [p for p in self.passages if p.link in answer]
         quotes = [next(filter(None, match)) for match in _QUOTED.findall(answer)]
-        if any(quote in p.text for quote in quotes for p in cited):
+        if any(words in p.text and p.link_for(words) in answer for words in quotes for p in self.passages):
             return ''
         # Expose an actual passage separately when the model omitted its source.
         # This excerpt is a reading aid, never a verification of the generated claim.

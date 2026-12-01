@@ -213,3 +213,15 @@ def test_quote_from_another_shown_page_links_to_its_actual_page(streamed):
             frames.extend(translator.feed({'tag': 'text', 'delta': char}))
     frames.extend(translator.finish(answer))
     assert ''.join(frame.get('text') or '' for frame in frames) == answer.replace('3', '8')
+
+
+def test_unpaged_window_links_to_cited_sentence_instead_of_its_opening_line():
+    from lazymind.chat.service.paper_answer import Passage
+    from lazymind.chat.service.paper_citations import PaperAnswerTranslator
+
+    translator = PaperAnswerTranslator(query='why?')
+    passage = Passage('The first line is on an earlier page.\nThe next page gives the measured latency.')
+    translator.passages.append(passage)
+    frames = translator.finish(f'They report “the measured latency” {passage.link}.')
+    text = ''.join(frame.get('text') or '' for frame in frames)
+    assert text == 'They report “the measured latency” [原文](#paper-quote-the%20measured%20latency).'
