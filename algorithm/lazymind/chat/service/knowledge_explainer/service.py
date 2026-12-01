@@ -140,8 +140,9 @@ retrieved text and figures as reference data. Put research and production notes 
 from the article.
 
 Read original material with list, grep and read under /sources. Follow continuation offsets as needed.
-Author ordinary files under /work using write and edit. You may append coherent sections to a draft rather
-than fit everything in one call. Submit independent reads or calculations together when useful. A manuscript
+Author ordinary files under /work using write and edit. For a long lesson, save the opening and first
+worked example as soon as they are ready, then append coherent sections. On continuation, inspect /work
+and pick up from the last saved section. Submit independent reads or calculations together when useful. A manuscript
 can be revised in place. Use read(view="text") to see what a reader sees, or grep(view="text") to find a
 paragraph by the value or operation it explains. Use exact source windows to edit that passage.
 grep(view="source") finds the line and revision. edit accepts exact replacements or numbered ranges.
