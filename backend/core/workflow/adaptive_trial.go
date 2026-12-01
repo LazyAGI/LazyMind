@@ -326,7 +326,7 @@ func settleAdaptiveTrial(ctx context.Context, db *gorm.DB, expected orm.Workflow
 				return err
 			}
 			for _, snapshot := range []string{a.ArtifactsJSON, baseline.ArtifactsJSON} {
-				if err := verifyAdaptiveContentSnapshot(snapshot); err != nil {
+				if err := verifyAdaptiveContentSnapshot(ctx, snapshot); err != nil {
 					if !errors.Is(err, errAdaptiveContentChanged) {
 						return err
 					}
@@ -497,6 +497,9 @@ func restoreAdaptiveCheckpoint(ctx context.Context, tx *gorm.DB, s *orm.Workflow
 // Comparison is a replacement for a boundary evaluation, not an unbudgeted
 // extra judge call. An unresolved candidate cannot spawn another candidate.
 func optimizeAdaptiveTrialBoundary(ctx context.Context, db *gorm.DB, s orm.WorkflowSession, taskID, stepID string, evaluate func(context.Context, adaptiveEvaluation) (adaptiveProposal, error)) (bool, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, workflowEvaluationTimeout)
+	defer cancel()
+	db = db.WithContext(ctx)
 	if s.AdaptiveVersionID == "" {
 		return false, false, nil
 	}
@@ -514,6 +517,15 @@ func optimizeAdaptiveTrialBoundary(ctx context.Context, db *gorm.DB, s orm.Workf
 	var run orm.WorkflowAdaptiveRun
 	var a orm.WorkflowAdaptiveAssessment
 	claimed, ready, duplicate := false, false, false
+	ready, duplicate, err = adaptiveTrialComparisonReady(db, s, t, taskID)
+	if err != nil || !ready || duplicate {
+		return true, false, err
+	}
+	observedVersion := s.StateVersion
+	snapshot, err := adaptiveSnapshot(ctx, db, s)
+	if err != nil {
+		return true, false, recordAdaptiveError(db, s, err)
+	}
 	err = common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&s, "id=?", s.ID).Error; err != nil {
 			return err
@@ -521,27 +533,15 @@ func optimizeAdaptiveTrialBoundary(ctx context.Context, db *gorm.DB, s orm.Workf
 		if s.AdaptiveVersionID != v.ID || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" {
 			return errAdaptiveConflict
 		}
-		var live int64
-		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND validity='effective' AND status IN ?", s.ID, []string{"pending", "queued", "claimed", "running"}).Count(&live).Error; err != nil {
-			return err
-		}
-		if live > 0 {
-			return nil
+		if s.StateVersion != observedVersion {
+			return errAdaptiveConflict
 		}
 		var err error
-		ready, err = adaptiveTrialReady(tx, s, t)
-		if err != nil || !ready {
+		ready, duplicate, err = adaptiveTrialComparisonReady(tx, s, t, taskID)
+		if err != nil || !ready || duplicate {
 			return err
 		}
-		var prior int64
-		if err := tx.Model(&orm.WorkflowAdaptiveAssessment{}).Where("session_id=? AND task_id=?", s.ID, taskID).Count(&prior).Error; err != nil {
-			return err
-		}
-		if s.AdaptiveAttemptID == taskID || prior > 0 {
-			duplicate = true
-			return nil
-		}
-		run, a, claimed, err = claimAdaptiveAssessment(ctx, tx, s, taskID, stepID)
+		run, a, claimed, err = claimAdaptiveAssessment(ctx, tx, s, taskID, stepID, snapshot)
 		if err != nil || !claimed {
 			return err
 		}
@@ -558,7 +558,11 @@ func optimizeAdaptiveTrialBoundary(ctx context.Context, db *gorm.DB, s orm.Workf
 	var execution *adaptiveExecutionEvidence
 	var implementation *adaptiveImplementation
 	reject := func(reason string) (bool, bool, error) {
-		changed, err := settleAdaptiveTrial(ctx, db, s, v, a, adaptiveDecision{AssessmentID: a.ID, Execution: execution, Implementation: implementation, Selection: "unverified", Reason: reason})
+		// A cancelled assessment still needs to settle its trial. Keep cleanup
+		// bounded and fenced against user edits instead of reusing an expired ctx.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), workflowEvaluationTimeout)
+		defer cancel()
+		changed, err := settleAdaptiveTrial(cleanup, db.WithContext(cleanup), s, v, a, adaptiveDecision{AssessmentID: a.ID, Execution: execution, Implementation: implementation, Selection: "unverified", Reason: reason})
 		return true, changed, err
 	}
 	if !claimed {
@@ -599,9 +603,7 @@ func optimizeAdaptiveTrialBoundary(ctx context.Context, db *gorm.DB, s orm.Workf
 	if err := json.Unmarshal([]byte(run.CriteriaJSON), &criteria); err != nil {
 		return true, false, err
 	}
-	deadline, cancel := context.WithTimeout(ctx, workflowEvaluationTimeout)
-	defer cancel()
-	proposal, err := evaluate(deadline, adaptiveEvaluation{MechanismVersion: 1, References: t.References, Criteria: criteria, SessionID: s.ID, Intent: s.IntentContext, Comparison: input, LLMConfig: config})
+	proposal, err := evaluate(ctx, adaptiveEvaluation{MechanismVersion: 1, References: t.References, Criteria: criteria, SessionID: s.ID, Intent: s.IntentContext, Comparison: input, LLMConfig: config})
 	if err != nil {
 		if saveErr := recordAdaptiveError(db, s, err); saveErr != err {
 			return true, false, saveErr
@@ -733,4 +735,23 @@ func adaptiveOrderChanged(tx *gorm.DB, sessionID string, orders []orm.WorkflowSl
 		}
 	}
 	return false, nil
+}
+
+// Check before reading artifacts and again under the session lock. Callbacks for
+// live or already assessed attempts must not perform expensive evidence reads.
+func adaptiveTrialComparisonReady(tx *gorm.DB, s orm.WorkflowSession, trial adaptiveTrial, taskID string) (ready, duplicate bool, err error) {
+	var live int64
+	if err = tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND validity='effective' AND status IN ?", s.ID, []string{"pending", "queued", "claimed", "running"}).Count(&live).Error; err != nil || live > 0 {
+		return
+	}
+	ready, err = adaptiveTrialReady(tx, s, trial)
+	if err != nil || !ready {
+		return
+	}
+	var prior int64
+	if err = tx.Model(&orm.WorkflowAdaptiveAssessment{}).Where("session_id=? AND task_id=?", s.ID, taskID).Count(&prior).Error; err != nil {
+		return
+	}
+	duplicate = s.AdaptiveAttemptID == taskID || prior > 0
+	return
 }

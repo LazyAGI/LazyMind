@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -44,7 +45,7 @@ func adaptiveFileLocator(raw json.RawMessage) string {
 	return ""
 }
 
-func snapshotAdaptiveContent(raw json.RawMessage, remaining *int64) *adaptiveContent {
+func snapshotAdaptiveContent(ctx context.Context, raw json.RawMessage, remaining *int64) *adaptiveContent {
 	locator := adaptiveFileLocator(raw)
 	if locator == "" {
 		return nil
@@ -81,7 +82,7 @@ func snapshotAdaptiveContent(raw json.RawMessage, remaining *int64) *adaptiveCon
 		return content
 	}
 	hash := sha256.New()
-	n, err := io.Copy(hash, io.LimitReader(file, adaptiveContentMaxBytes+1))
+	n, err := io.Copy(hash, io.LimitReader(adaptiveContextReader{ctx: ctx, reader: file}, adaptiveContentMaxBytes+1))
 	if err != nil || n != info.Size() {
 		content.Error = "artifact changed while reading"
 		return content
@@ -91,7 +92,10 @@ func snapshotAdaptiveContent(raw json.RawMessage, remaining *int64) *adaptiveCon
 	return content
 }
 
-func verifyAdaptiveContentSnapshot(raw string) error {
+func verifyAdaptiveContentSnapshot(ctx context.Context, raw string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	var artifacts []adaptiveArtifact
 	if err := json.Unmarshal([]byte(raw), &artifacts); err != nil {
 		return err
@@ -105,12 +109,28 @@ func verifyAdaptiveContentSnapshot(raw string) error {
 		path := adaptiveFileLocator(a.Value)
 		current, seen := cache[path]
 		if !seen {
-			current = snapshotAdaptiveContent(a.Value, &remaining)
+			current = snapshotAdaptiveContent(ctx, a.Value, &remaining)
 			cache[path] = current
+		}
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		if current == nil || current.Error != "" || current.SHA256 != a.Content.SHA256 {
 			return errAdaptiveContentChanged
 		}
 	}
 	return nil
+}
+
+// Regular managed files are size-bounded; check cancellation between reads too.
+type adaptiveContextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r adaptiveContextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
 }

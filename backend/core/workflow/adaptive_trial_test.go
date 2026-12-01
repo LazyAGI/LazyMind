@@ -309,7 +309,11 @@ func TestAdaptiveNoImprovementStopsAndKeepsBestSnapshot(t *testing.T) {
 func TestAdaptiveComparisonSelectionIsAtomicAndFenced(t *testing.T) {
 	db, s, v := adaptiveTrialFixture(t)
 	completeAdaptiveTrialStep(t, db, s)
-	_, a, claimed, err := claimAdaptiveAssessment(t.Context(), db, s, "comparison", "a")
+	snapshot, err := adaptiveSnapshot(t.Context(), db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, a, claimed, err := claimAdaptiveAssessment(t.Context(), db, s, "comparison", "a", snapshot)
 	if err != nil || !claimed {
 		t.Fatalf("claim: %v", err)
 	}
@@ -538,5 +542,48 @@ func TestAdaptiveUnavailableJudgeDoesNotCountAsNoImprovement(t *testing.T) {
 	}
 	if run.Adjustments != 2 || run.Comparisons != 2 || run.ExtraExecutions != 2 {
 		t.Fatalf("inconclusive trials must still consume budgets: %+v", run)
+	}
+}
+
+func TestAdaptiveTrialSkipsEvidenceReadsBeforeComparableBoundary(t *testing.T) {
+	for _, boundary := range []string{"live attempt", "unfinished targets", "duplicate callback"} {
+		t.Run(boundary, func(t *testing.T) {
+			db, s, _ := adaptiveTrialFixture(t)
+			if boundary != "unfinished targets" {
+				completeAdaptiveTrialStep(t, db, s)
+			}
+			if boundary == "live attempt" {
+				if err := db.Model(&orm.WorkflowSessionStep{}).Where("id=?", "candidate-attempt").Update("status", "running").Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if boundary == "duplicate callback" {
+				s.AdaptiveAttemptID = "candidate-task"
+				if err := db.Model(&s).Update("adaptive_attempt_id", s.AdaptiveAttemptID).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			// An inaccessible artifact must not be read by a callback that cannot yet
+			// compare. This also catches needless external/file I/O before readiness.
+			missing := "missing-human-artifact"
+			if err := db.Create(&orm.WorkflowSlotRevision{ID: "unavailable-evidence", SessionID: s.ID, SlotID: "unused", Slot: "unused", StepID: "a", Revision: 1, Attempt: 1, Selected: true, Validity: "effective", ChangeSource: "human", HumanArtifactID: &missing}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if _, err := adaptiveSnapshot(t.Context(), db, s); err == nil {
+				t.Fatal("invalid fixture: snapshot unexpectedly readable")
+			}
+			before := adaptiveResult(t, db, s)
+			handled, changed, err := optimizeAdaptiveTrialBoundary(t.Context(), db, s, "candidate-task", "a", func(context.Context, adaptiveEvaluation) (adaptiveProposal, error) {
+				t.Fatal("premature comparison")
+				return adaptiveProposal{}, nil
+			})
+			if err != nil || !handled || changed {
+				t.Fatalf("premature snapshot: handled=%v changed=%v err=%v", handled, changed, err)
+			}
+			after := adaptiveResult(t, db, s)
+			if before.Reassessments != after.Reassessments || before.Comparisons != after.Comparisons || before.NoImprovement != after.NoImprovement {
+				t.Fatal("ineligible callback changed budgets")
+			}
+		})
 	}
 }

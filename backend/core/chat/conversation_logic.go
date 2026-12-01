@@ -1990,6 +1990,14 @@ func handleNonStreamChat(
 			}
 		}
 	}()
+	if stateStore != nil && requestUsesRunDecision(reqBody) {
+		stopLease, err := startNativeControllerLease(runCtx, stateStore, convID, historyID, runID, cancel)
+		if err != nil {
+			common.ReplyErr(w, "failed to acquire native controller lease", http.StatusServiceUnavailable)
+			return
+		}
+		defer stopLease()
+	}
 	chunks, _, err := StreamChatUpstream(runCtx, baseURL, reqBody)
 	if err != nil {
 		event := failedRunEvent(runID, "upstream_request_failed", false)
@@ -2240,7 +2248,27 @@ func handleStreamChat(
 	w.Header().Set("Connection", "keep-alive")
 	common.SetLanguageResponseHeaders(w, r.Header.Get("Accept-Language"))
 
+	var recovery *workflow.NativeChatRecovery
+	if wc, ok := reqBody["workflow_context"].(map[string]any); ok && wc["recovery"] != nil {
+		encoded, err := json.Marshal(wc["recovery"])
+		if err == nil {
+			err = json.Unmarshal(encoded, &recovery)
+		}
+		if err == nil && (recovery == nil || dualReply || target.IsRegeneration || target.HistoryID != "") {
+			err = fmt.Errorf("workflow recovery requires a fresh single Chat run")
+		}
+		if err == nil {
+			err = workflow.ValidateNativeRecoveryRequest(reqCtx, db, userIDFromChatRequestBody(reqBody), convID, *recovery)
+		}
+		if err != nil {
+			common.ReplyErr(w, err.Error(), http.StatusConflict)
+			return
+		}
+	}
 	historyID := target.HistoryID
+	if recovery != nil {
+		historyID = recovery.HistoryID
+	}
 	if historyID == "" {
 		historyID = newID("h_")
 	}
@@ -2355,20 +2383,18 @@ func handleStreamChat(
 		go cancelChatOnStop(chatCtx, stateStore, convID, historyID, chatCancel)
 	}
 
-	if workflowContext, ok := reqBody["workflow_context"].(map[string]any); ok && workflowContext["recovery"] != nil {
-		encoded, encodeErr := json.Marshal(workflowContext["recovery"])
-		var recovery workflow.NativeChatRecovery
-		err := encodeErr
-		if err == nil {
-			err = json.Unmarshal(encoded, &recovery)
+	if stateStore != nil && !dualReply && requestUsesRunDecision(reqBody) {
+		stopLease, err := startNativeControllerLease(chatCtx, stateStore, convID, historyID, primaryRunID, chatCancel)
+		if err != nil {
+			terminal, persistedID := failPreStreamChatRuns(chatCtx, db, stateStore, convID, false, registeredRuns, target, historyExt, "controller_lease_unavailable")
+			replyChatTerminalError(w, "failed to acquire native controller lease", http.StatusServiceUnavailable, terminal, persistedID)
+			return
 		}
-		if dualReply {
-			err = fmt.Errorf("workflow recovery requires a single Chat run")
-		}
-		var version int64
-		if err == nil {
-			version, err = workflow.AdmitNativeChatRecovery(chatCtx, db, userIDFromChatRequestBody(reqBody), convID, historyID, recovery)
-		}
+		defer stopLease()
+	}
+
+	if recovery != nil {
+		version, err := workflow.AdmitNativeChatRecovery(chatCtx, db, userIDFromChatRequestBody(reqBody), convID, historyID, *recovery)
 		if err != nil {
 			terminal, persistedID := failPreStreamChatRuns(chatCtx, db, stateStore, convID, dualReply, registeredRuns, target, historyExt, "workflow_recovery_rejected")
 			replyChatTerminalError(w, err.Error(), http.StatusConflict, terminal, persistedID)
@@ -5263,6 +5289,11 @@ func validAskAnswerValue(kind string, value any, choices []string, otherText str
 func finishRegisteredChatRun(parent context.Context, stateStore state.Store, convID, historyID, runID string) {
 	ctx, cancel := terminalWriteContext(parent)
 	defer cancel()
+	defer func() {
+		if err := cleanupNativeControllerLease(ctx, stateStore, convID, historyID, runID); err != nil {
+			log.Logger.Error().Err(err).Str("run_id", runID).Msg("native controller lease cleanup failed")
+		}
+	}()
 	current, err := getChatStatus(ctx, stateStore, convID, historyID)
 	if err == nil && (current.RunID != runID || current.Status != "generating") {
 		return

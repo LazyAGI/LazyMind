@@ -75,22 +75,25 @@ func (WorkflowAdaptiveRun) TableName() string { return "workflow_adaptive_runs" 
 // An assessment owns a frozen, coherent material snapshot; it never reselects
 // historical revisions into the current execution graph.
 type WorkflowAdaptiveAssessment struct {
-	FeedbackJSON  string    `gorm:"type:text;not null;default:'{}'" json:"-"`
-	ID            string    `gorm:"primaryKey;type:varchar(36)" json:"id"`
-	SessionID     string    `gorm:"type:varchar(36);not null;uniqueIndex:uk_adaptive_assessment_task,priority:1" json:"-"`
-	TaskID        string    `gorm:"type:varchar(64);not null;uniqueIndex:uk_adaptive_assessment_task,priority:2" json:"-"`
-	VersionID     string    `gorm:"type:varchar(36);not null" json:"versionId"`
-	RevisionID    string    `gorm:"type:varchar(36);not null" json:"revisionId"`
-	Scope         string    `gorm:"type:varchar(64);not null" json:"scope"`
-	Phase         string    `gorm:"type:varchar(16);not null" json:"phase"`
-	Verdict       string    `gorm:"type:varchar(32);not null" json:"verdict"`
-	Summary       string    `gorm:"type:text;not null" json:"summary"`
-	ChecksJSON    string    `gorm:"type:text;not null" json:"-"`
-	ArtifactsJSON string    `gorm:"type:text;not null" json:"-"`
-	Met           int       `gorm:"not null" json:"met"`
-	Total         int       `gorm:"not null" json:"total"`
-	Complete      bool      `gorm:"not null" json:"complete"`
-	CreatedAt     time.Time `gorm:"not null" json:"createdAt"`
+	ClaimStateVersion int64      `gorm:"not null;default:0" json:"-"`
+	BoundaryTaskID    string     `gorm:"type:varchar(64);not null;default:''" json:"-"`
+	LeaseExpiresAt    *time.Time `gorm:"index:idx_adaptive_assessment_lease,priority:2" json:"-"`
+	FeedbackJSON      string     `gorm:"type:text;not null;default:'{}'" json:"-"`
+	ID                string     `gorm:"primaryKey;type:varchar(36)" json:"id"`
+	SessionID         string     `gorm:"type:varchar(36);not null;uniqueIndex:uk_adaptive_assessment_task,priority:1" json:"-"`
+	TaskID            string     `gorm:"type:varchar(64);not null;uniqueIndex:uk_adaptive_assessment_task,priority:2" json:"-"`
+	VersionID         string     `gorm:"type:varchar(36);not null" json:"versionId"`
+	RevisionID        string     `gorm:"type:varchar(36);not null" json:"revisionId"`
+	Scope             string     `gorm:"type:varchar(64);not null" json:"scope"`
+	Phase             string     `gorm:"type:varchar(16);not null;index:idx_adaptive_assessment_lease,priority:1" json:"phase"`
+	Verdict           string     `gorm:"type:varchar(32);not null" json:"verdict"`
+	Summary           string     `gorm:"type:text;not null" json:"summary"`
+	ChecksJSON        string     `gorm:"type:text;not null" json:"-"`
+	ArtifactsJSON     string     `gorm:"type:text;not null" json:"-"`
+	Met               int        `gorm:"not null" json:"met"`
+	Total             int        `gorm:"not null" json:"total"`
+	Complete          bool       `gorm:"not null" json:"complete"`
+	CreatedAt         time.Time  `gorm:"not null" json:"createdAt"`
 }
 
 func (WorkflowAdaptiveAssessment) TableName() string { return "workflow_adaptive_assessments" }

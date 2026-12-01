@@ -66,7 +66,7 @@ func bindAdaptiveTrialSources(ctx context.Context, db *gorm.DB, step orm.Workflo
 	if err != nil {
 		return err
 	}
-	if err := verifyAdaptiveContentSnapshot(string(raw)); err != nil {
+	if err := verifyAdaptiveContentSnapshot(ctx, string(raw)); err != nil {
 		return err
 	}
 	if value.Inputs == nil {

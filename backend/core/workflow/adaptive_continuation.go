@@ -12,31 +12,50 @@ import (
 // Invalidated downstream attempts in an admitted trial are planned execution,
 // not an unacknowledged user edit. The checkpoint's user-state fence ensures a
 // later real edit still requires explicit continuation.
-func adaptiveContinuationAuthorized(tx *gorm.DB, s orm.WorkflowSession) (bool, error) {
-	if s.AdaptiveVersionID == "" {
+func adaptiveContinuationAuthorized(tx *gorm.DB, s orm.WorkflowSession, targets []string) (bool, error) {
+	if len(targets) == 0 {
 		return false, nil
 	}
-	var version orm.WorkflowConversationVersion
-	if err := tx.First(&version, "id=? AND session_id=?", s.AdaptiveVersionID, s.ID).Error; err != nil {
-		return false, err
-	}
-	if version.Selection != "trial" {
-		return false, nil
-	}
-	var run orm.WorkflowAdaptiveRun
-	if err := tx.First(&run, "session_id=?", s.ID).Error; err != nil {
-		return false, err
-	}
-	reserved, err := adaptiveReservedSteps(run)
-	if err != nil || run.Result != "running" || len(reserved) == 0 {
-		return false, err
-	}
-	trial, err := decodeAdaptiveTrial(version)
+	reserved, err := adaptiveContinuationTargets(tx, s)
 	if err != nil {
 		return false, err
 	}
+	for _, target := range targets {
+		if !reserved[target] {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func adaptiveContinuationTargets(tx *gorm.DB, s orm.WorkflowSession) (map[string]bool, error) {
+	if s.AdaptiveVersionID == "" {
+		return nil, nil
+	}
+	var version orm.WorkflowConversationVersion
+	if err := tx.First(&version, "id=? AND session_id=?", s.AdaptiveVersionID, s.ID).Error; err != nil {
+		return nil, err
+	}
+	if version.Selection != "trial" {
+		return nil, nil
+	}
+	var run orm.WorkflowAdaptiveRun
+	if err := tx.First(&run, "session_id=?", s.ID).Error; err != nil {
+		return nil, err
+	}
+	reserved, err := adaptiveReservedSteps(run)
+	if err != nil || run.Result != "running" || len(reserved) == 0 {
+		return nil, err
+	}
+	trial, err := decodeAdaptiveTrial(version)
+	if err != nil {
+		return nil, err
+	}
 	state, err := adaptiveUserState(tx, s)
-	return err == nil && state == trial.UserState && run.UserRecoveries == trial.UserRecoveries, err
+	if err != nil || state != trial.UserState || run.UserRecoveries != trial.UserRecoveries {
+		return nil, err
+	}
+	return reserved, nil
 }
 
 // Adaptive mode owns quality assessment, including its budget and errors. The

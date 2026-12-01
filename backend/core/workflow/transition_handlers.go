@@ -702,6 +702,9 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			}
 		}
 		recovery := runAdvanceRecovery{replacesInput: replacesInputCheckpoint(graph, req)}
+		for _, target := range targets {
+			recovery.targets = append(recovery.targets, target.TargetStepID)
+		}
 		if !req.ResumeForRerun && req.Operation == "rewind" && req.RetryOrigin == "user" && len(targets) == 1 {
 			recovery.replacesReviewStep = req.TargetStepID
 		}

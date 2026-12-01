@@ -15,6 +15,7 @@ import (
 type runAdvanceRecovery struct {
 	replacesInput      bool
 	replacesReviewStep string
+	targets            []string
 }
 
 // Resume and dispatch share the transition transaction. Invalid targets, pending
@@ -96,7 +97,7 @@ func guardRunAdvance(tx *gorm.DB, session orm.WorkflowSession, recovery ...runAd
 		return controlstore.Reject("WORKFLOW_APPROVAL_REQUIRED", "approve the completed step from the workflow controls before continuing")
 	}
 	if display.Status == "waiting" && display.Reason == "inputs_changed" {
-		authorized, err := adaptiveContinuationAuthorized(tx, session)
+		authorized, err := adaptiveContinuationAuthorized(tx, session, replacing.targets)
 		if err != nil {
 			return err
 		}

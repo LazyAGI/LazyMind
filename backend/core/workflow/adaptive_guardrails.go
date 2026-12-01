@@ -134,6 +134,7 @@ func ensureAdaptiveRun(tx *gorm.DB, s orm.WorkflowSession) (orm.WorkflowAdaptive
 }
 
 func adaptiveSnapshot(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession) (string, error) {
+	tx = tx.WithContext(ctx)
 	rows, err := LoadSelectedSlots(ctx, tx, s.ID)
 	if err != nil {
 		return "", err
@@ -142,6 +143,9 @@ func adaptiveSnapshot(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession) (
 	remaining := int64(64 << 20)
 	contents := map[string]*adaptiveContent{}
 	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		if row.Validity != "effective" {
 			continue
 		}
@@ -162,8 +166,11 @@ func adaptiveSnapshot(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession) (
 		locator := adaptiveFileLocator(value)
 		content, seen := contents[locator]
 		if !seen {
-			content = snapshotAdaptiveContent(value, &remaining)
+			content = snapshotAdaptiveContent(ctx, value, &remaining)
 			contents[locator] = content
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
 		}
 		artifacts = append(artifacts, adaptiveArtifact{Content: content, ID: row.ID, SlotID: row.SlotID, StepID: row.StepID, Attempt: row.Attempt, ListIndex: row.ListIndex, Value: append(json.RawMessage(nil), value...)})
 	}
@@ -171,7 +178,7 @@ func adaptiveSnapshot(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession) (
 	return string(raw), err
 }
 
-func claimAdaptiveAssessment(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession, taskID, stepID string) (orm.WorkflowAdaptiveRun, orm.WorkflowAdaptiveAssessment, bool, error) {
+func claimAdaptiveAssessment(ctx context.Context, tx *gorm.DB, s orm.WorkflowSession, taskID, stepID, snapshot string) (orm.WorkflowAdaptiveRun, orm.WorkflowAdaptiveAssessment, bool, error) {
 	run, err := ensureAdaptiveRun(tx, s)
 	if err != nil {
 		return run, orm.WorkflowAdaptiveAssessment{}, false, err
@@ -182,6 +189,22 @@ func claimAdaptiveAssessment(ctx context.Context, tx *gorm.DB, s orm.WorkflowSes
 	}
 	if count > 0 {
 		return run, orm.WorkflowAdaptiveAssessment{}, false, nil
+	}
+	// The session lock serializes admission, not the model call. Keep one
+	// outstanding judge per session after releasing that lock.
+	var pending []orm.WorkflowAdaptiveAssessment
+	if err := tx.Where("session_id=? AND phase='evaluating'", s.ID).Find(&pending).Error; err != nil {
+		return run, orm.WorkflowAdaptiveAssessment{}, false, err
+	}
+	for _, assessment := range pending {
+		if assessment.ClaimStateVersion == s.StateVersion && assessment.TaskID == s.AdaptiveAttemptID {
+			return run, orm.WorkflowAdaptiveAssessment{}, false, errAdaptiveConflict
+		}
+		// A newer user transition supersedes the old claim immediately. Waiting
+		// for its lease would otherwise suppress the new task's only callback.
+		if err := abandonAdaptiveAssessment(tx, s, assessment); err != nil {
+			return run, orm.WorkflowAdaptiveAssessment{}, false, err
+		}
 	}
 	if run.Result != "running" {
 		return run, orm.WorkflowAdaptiveAssessment{}, false, nil
@@ -216,15 +239,22 @@ func claimAdaptiveAssessment(ctx context.Context, tx *gorm.DB, s orm.WorkflowSes
 			return run, orm.WorkflowAdaptiveAssessment{}, false, tx.Save(&run).Error
 		}
 	}
-	snapshot, err := adaptiveSnapshot(ctx, tx, s)
-	if err != nil {
-		return run, orm.WorkflowAdaptiveAssessment{}, false, err
-	}
 	scope := stepID
 	if complete {
 		scope = "__workflow__"
 	}
 	assessment := orm.WorkflowAdaptiveAssessment{ID: uuid.NewString(), SessionID: s.ID, TaskID: taskID, VersionID: s.AdaptiveVersionID, RevisionID: s.WorkflowRevisionID, Scope: scope, Phase: "evaluating", Verdict: "unknown", ChecksJSON: "[]", ArtifactsJSON: snapshot, Complete: complete, CreatedAt: time.Now().UTC()}
+	assessment.ClaimStateVersion = s.StateVersion + 1
+	assessment.BoundaryTaskID, _ = ctx.Value(adaptiveBoundaryTaskKey{}).(string)
+	if assessment.BoundaryTaskID == "" {
+		assessment.BoundaryTaskID = taskID
+	}
+	expires, ok := ctx.Deadline()
+	if !ok {
+		expires = time.Now().Add(workflowEvaluationTimeout)
+	}
+	expires = expires.UTC().Truncate(time.Microsecond)
+	assessment.LeaseExpiresAt = &expires
 	if err := tx.Create(&assessment).Error; err != nil {
 		return run, assessment, false, err
 	}
@@ -310,7 +340,7 @@ func recordAdaptiveAssessment(ctx context.Context, db *gorm.DB, s orm.WorkflowSe
 		if err := tx.First(&run, "session_id=?", s.ID).Error; err != nil {
 			return err
 		}
-		if err := verifyAdaptiveContentSnapshot(a.ArtifactsJSON); err != nil {
+		if err := verifyAdaptiveContentSnapshot(ctx, a.ArtifactsJSON); err != nil {
 			return err
 		}
 		met, total, err := validateAdaptiveVerdict(run.CriteriaJSON, p)
@@ -776,7 +806,9 @@ func adaptiveBoundaryShouldStop(ctx context.Context, db *gorm.DB, sessionID stri
 	if completed {
 		return finishAdaptiveRun(ctx, db, s.ID, reason, true)
 	}
-	if failed {
+	// A recovered independent branch can succeed while an earlier branch
+	// remains failed. Settle the whole graph once no continuation is possible.
+	if failed || s.Status == SessionStatusFailed {
 		return finishAdaptiveRunIfBlocked(ctx, db, s.ID, reason)
 	}
 	return false, nil

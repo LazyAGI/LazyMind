@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/localworkspace"
+	"lazymind/core/log"
 	"lazymind/core/modelconfig"
 	"lazymind/core/state"
 	"lazymind/core/store"
@@ -787,8 +787,12 @@ func OnSubAgentDone(
 ) {
 	// The synchronous Chat tool must not observe the terminal attempt before its
 	// optimization/acceptance callback finishes. Set atomically at dispatch.
+	releaseBoundary := true
 	if status == "succeeded" || status == "failed" || status == "interrupted" || status == "cancelled" || status == "canceled" {
 		defer func() {
+			if !releaseBoundary {
+				return
+			}
 			if err := db.WithContext(context.WithoutCancel(ctx)).Model(&orm.WorkflowSessionStep{}).Where("task_id=? AND adaptive_boundary_pending=?", taskID, true).Update("adaptive_boundary_pending", false).Error; err != nil {
 				fmt.Printf("[workflow] release adaptive boundary task=%s: %v\n", taskID, err)
 				if onSSE != nil && pctx != nil {
@@ -804,6 +808,16 @@ func OnSubAgentDone(
 		return
 	} else if observed {
 		return
+	}
+	if pctx != nil && pctx.HostedTaskID == "" {
+		pending, err := adaptiveBoundaryAssessmentPending(ctx, db, pctx.SessionID, taskID)
+		if err != nil || pending {
+			releaseBoundary = false
+			if err != nil {
+				log.Logger.Warn().Err(err).Str("task_id", taskID).Msg("read workflow boundary ownership failed")
+			}
+			return
+		}
 	}
 	if step, err := GetStepByTaskID(ctx, db, taskID); err == nil && step != nil {
 		if step.TerminalCode == "WORKFLOW_STOP_REQUESTED" {
@@ -920,83 +934,42 @@ func OnSubAgentDone(
 		}
 	}
 
-	adaptiveChanged := false
-	assessmentTaskID := taskID
-	if pctx.HostedTaskID == "" && (status == subagent.StatusSucceeded || stepFailed) {
-		var adaptiveErr error
-		adaptiveChanged, adaptiveErr = optimizeAdaptiveBoundary(ctx, db, pctx.SessionID, taskID, pctx.StepID, feedbackStatus, summary, evaluateAdaptive)
-		if adaptiveErr != nil {
-			if onSSE != nil {
-				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": adaptiveErr.Error()})
-			}
-			// Automatic mode continues native recovery after an optimizer failure.
-			// A fenced result must never restart a changed or stopped run.
-			current, readErr := GetSession(ctx, db, pctx.SessionID)
-			if readErr != nil || errors.Is(adaptiveErr, errAdaptiveConflict) || current.Status == "stopped" || current.Status == "pausing" || current.Dismissed {
-				return
-			}
-			// A completed graph still needs a truthful terminal acceptance result,
-			// including when a nonautomatic run cannot reach the evaluator.
-			if current.WorkflowMode != "auto" && current.Status != SessionStatusCompleted {
-				return
-			}
-		}
-		if adaptiveChanged {
-			sessionCompleted = false
-			stepFailed = false
-			summary = "工作流版本及选中产物已更新。读取最新状态，继续就绪步骤；以当前采用版本为准。"
-			current, err := GetSession(ctx, db, pctx.SessionID)
-			if err != nil {
-				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-				return
-			}
-			// A skip-to-end can trigger final acceptance and another amendment in
-			// this same callback. Forward the last assessment, not the pre-skip one.
-			assessmentTaskID = current.AdaptiveAttemptID
-			pending, err := displaystate.PendingInput(db, *current)
-			if err != nil {
-				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-				return
-			}
-			if pending != nil {
-				onSSE("step_waiting", map[string]any{"session_id": pctx.SessionID, "step_id": pending.StepID, "reason": "input_required"})
-				return
-			}
-			projected, err := projectSession(ctx, db, current)
-			if err != nil {
-				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-				return
-			}
-			sessionCompleted = projected.Projection.Completed
-		}
+	boundary, err := coordinateAdaptiveBoundary(ctx, db, pctx.SessionID, taskID, pctx.StepID, status, feedbackStatus, summary, sessionCompleted, stepFailed, pctx.HostedTaskID != "")
+	releaseBoundary = !boundary.AssessmentPending
+	if boundary.Warning != nil {
+		onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": boundary.Warning.Error()})
 	}
+	if err != nil {
+		onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
+		return
+	}
+	if err := dispatchWorkflowBoundary(ctx, db, stateStore, taskID, status, boundary, onSSE, pctx); err != nil {
+		log.Logger.Warn().Err(err).Str("session_id", pctx.SessionID).Msg("workflow boundary delivery failed")
+	}
+}
 
-	terminalAcceptance := ""
-	if pctx.HostedTaskID == "" {
-		settled, err := adaptiveBoundaryShouldStop(ctx, db, pctx.SessionID, sessionCompleted, stepFailed)
-		if err != nil {
+// Reuse terminal settlement and ordinary advancement after both a live
+// assessment and a recovered assessment. Recovery must not replay task facts.
+func dispatchWorkflowBoundary(ctx context.Context, db *gorm.DB, stateStore state.Store, taskID, status string, boundary adaptiveBoundaryDecision, onSSE func(string, map[string]any), pctx *WorkflowChatContext) error {
+	switch boundary.Action {
+	case adaptiveBoundaryHold:
+		if boundary.WaitingStep != "" {
+			onSSE("step_waiting", map[string]any{"session_id": pctx.SessionID, "step_id": boundary.WaitingStep, "reason": "input_required"})
+		}
+		return nil
+	case adaptiveBoundaryFinished:
+		if err := taskcenter.UpdateTaskStatusBySession(ctx, db, pctx.SessionID, "failed"); err != nil {
 			onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-			return
+			return err
 		}
-		if settled {
-			var run orm.WorkflowAdaptiveRun
-			if err := db.First(&run, "session_id=?", pctx.SessionID).Error; err != nil {
-				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-				return
-			}
-			terminalAcceptance = run.Acceptance
-			if run.Result != "completed" && !sessionCompleted {
-				if err := taskcenter.UpdateTaskStatusBySession(ctx, db, pctx.SessionID, "failed"); err != nil {
-					onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-					return
-				}
-				NotifyWorkflowRuntimeUpdated(ctx, db, pctx.SessionID, taskID, "adaptive_finished")
-				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": "执行已结束，未通过完整验收；已保留最佳结果与验收记录。", "result": run.Result, "acceptance": run.Acceptance, "reason": run.StopReason})
-				go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
-				return
-			}
-		}
+		NotifyWorkflowRuntimeUpdated(ctx, db, pctx.SessionID, taskID, "adaptive_finished")
+		onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": "执行已结束，未通过完整验收；已保留最佳结果与验收记录。", "result": boundary.Result, "acceptance": boundary.Acceptance, "reason": boundary.StopReason})
+		go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
+		return nil
 	}
+	adaptiveChanged, assessmentTaskID := boundary.Changed, boundary.AssessmentTaskID
+	sessionCompleted, stepFailed, summary := boundary.Completed, boundary.Failed, boundary.Summary
+	terminalAcceptance := boundary.Acceptance
 
 	if sessionCompleted {
 		// Route freezing can complete the session without UpdateSessionStatus.
@@ -1012,7 +985,7 @@ func OnSubAgentDone(
 			"acceptance": terminalAcceptance,
 		})
 		go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
-		return
+		return nil
 	}
 
 	// Hosted tasks have one durable scheduler, including failure handling. A
@@ -1027,25 +1000,25 @@ func OnSubAgentDone(
 			onSSE("step_waiting", map[string]any{"session_id": pctx.SessionID, "step_id": pctx.StepID, "reason": "hosted_task"})
 			go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
 		}
-		return
+		return nil
 	}
 	if status == subagent.StatusSucceeded {
 		session, err := GetSession(ctx, db, pctx.SessionID)
 		if err != nil {
 			onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-			return
+			return err
 		}
 		candidate := *session
 		candidate.Status = SessionStatusWaiting
 		display, err := displaystate.Read(db.WithContext(ctx), candidate)
 		if err != nil {
 			onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-			return
+			return err
 		}
 		if display.ApprovalRequired() || (session.WorkflowMode == "auto" && display.Reason == "next_step_required") {
 			if err := UpdateSessionStatus(ctx, db, pctx.SessionID, SessionStatusWaiting); err != nil {
 				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-				return
+				return err
 			}
 			waitingStepID := display.ApprovalStepID
 			if waitingStepID == "" {
@@ -1053,7 +1026,7 @@ func OnSubAgentDone(
 			}
 			onSSE("step_waiting", map[string]any{"session_id": pctx.SessionID, "step_id": waitingStepID, "reason": display.Reason})
 			go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
-			return
+			return nil
 		}
 	}
 
@@ -1061,7 +1034,7 @@ func OnSubAgentDone(
 	currentSession, err := GetSession(ctx, db, pctx.SessionID)
 	if err != nil {
 		onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-		return
+		return err
 	}
 	mode := normalizeSessionWorkflowMode(currentSession.WorkflowMode)
 	updatedContext := *pctx
@@ -1074,16 +1047,21 @@ func OnSubAgentDone(
 	fmt.Printf("[plugin] sub_agent terminal conv=%s session=%s step=%s task=%s status=%s mode=%s summary_len=%d\n",
 		pctx.ConvID, pctx.SessionID, pctx.StepID, taskID, status, mode, len(summary))
 	if stepFailed && pctx.HandOff != nil && !*pctx.HandOff {
+		if mode == "auto" {
+			if _, err := startNativeChatRecovery(ctx, db, stateStore, pctx.SessionID, onSSE); err != nil {
+				return err
+			}
+		}
 		// The inline advance call returns the failure to its waiting ChatAgent.
 		// Starting another driver turn here races that agent's retry/rewind.
 		go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
-		return
+		return nil
 	}
 	if stepFailed {
 		if mode == "auto" {
 			go advanceAutoMode(context.Background(), db, stateStore, assessmentTaskID, status, summary, onSSE, pctx)
 		}
-		return
+		return nil
 	}
 
 	handOff := true // legacy tasks only had the hand-off advancement tool by default
@@ -1094,20 +1072,20 @@ func OnSubAgentDone(
 		admitted, err := prepareContinuation(ctx, db, pctx.SessionID)
 		if err != nil {
 			onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-			return
+			return err
 		}
 		if !admitted {
-			return
+			return nil
 		}
 		if status == subagent.StatusSucceeded {
 			recovering, err := startNativeChatRecovery(ctx, db, stateStore, pctx.SessionID, onSSE)
 			if err != nil {
 				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-				return
+				return err
 			}
 			if recovering {
 				go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
-				return
+				return nil
 			}
 		}
 		onSSE("step_waiting", map[string]any{
@@ -1116,7 +1094,7 @@ func OnSubAgentDone(
 			"reason":     "inline_complete",
 		})
 		go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
-		return
+		return nil
 	}
 
 	if mode == "auto" {
@@ -1129,17 +1107,17 @@ func OnSubAgentDone(
 				"step_id":    pctx.StepID,
 				"reason":     "interrupted",
 			})
-			return
+			return nil
 		}
 		// Use a detached context: ctx originates from the SubAgent Run loop and is
 		// cancelled as soon as Run returns, before this goroutine loads LLM config.
 		admitted, err := prepareContinuation(ctx, db, pctx.SessionID)
 		if err != nil {
 			onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-			return
+			return err
 		}
 		if !admitted {
-			return
+			return nil
 		}
 		go advanceAutoMode(context.Background(), db, stateStore, assessmentTaskID, status, summary, onSSE, pctx)
 	} else {
@@ -1156,6 +1134,7 @@ func OnSubAgentDone(
 	}
 	// Write content_snapshot to all selected revisions for this step.
 	go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
+	return nil
 }
 
 // advanceAutoMode reuses the adaptive boundary assessment when enabled; otherwise

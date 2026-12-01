@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,6 +46,11 @@ func TestAdaptiveContentSnapshotAndAnonymousComparisonPreserveFileIdentity(t *te
 	if strings.Contains(string(anonymous), `"id"`) || !strings.Contains(string(anonymous), artifacts[0].Content.SHA256) {
 		t.Fatalf("comparison lost content or leaked identity: %s", anonymous)
 	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := verifyAdaptiveContentSnapshot(cancelled, snapshot); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled content verification must not report a user edit: %v", err)
+	}
 	if err := os.WriteFile(path, []byte("replacement"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +86,7 @@ func TestAdaptiveContentRejectsUnmanagedMissingAndOversizedFiles(t *testing.T) {
 	for _, path := range []string{outside, link, large, filepath.Join(root, "missing.png"), "https://example.com/image.png"} {
 		raw, _ := json.Marshal(map[string]string{"path": path})
 		remaining := int64(64 << 20)
-		got := snapshotAdaptiveContent(raw, &remaining)
+		got := snapshotAdaptiveContent(t.Context(), raw, &remaining)
 		if got == nil || got.Error == "" || got.Path != "" || got.SHA256 != "" {
 			t.Fatalf("unsafe content accepted: %+v", got)
 		}

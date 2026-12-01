@@ -156,8 +156,20 @@ func TestAdaptiveDownstreamRerunContinuesButUserEditStillWaits(t *testing.T) {
 	if err := db.Model(&s).Update("status", "waiting").Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := guardRunAdvance(db, s); err != nil {
+	if err := guardRunAdvance(db, s, runAdvanceRecovery{targets: []string{"b"}}); err != nil {
 		t.Fatalf("approved downstream rerun treated as human edit: %v", err)
+	}
+	for _, targets := range [][]string{nil, {"a"}, {"b", "a"}, {"unknown"}} {
+		expectControlCode(t, guardRunAdvance(db, s, runAdvanceRecovery{targets: targets}), "EDITS_PENDING_CONTINUE")
+	}
+	before := adaptiveResult(t, db, s)
+	response, code := transitionWorkflowSession(t.Context(), db, s.ID, transitionCommandRequest{CommandID: "unrelated-trial-target", TaskID: "unrelated-trial-task", Operation: "execute", TargetStepID: "a", ExpectedStateVersion: s.StateVersion})
+	if code != 409 || response.Error == nil || response.Error.Code != "EDITS_PENDING_CONTINUE" {
+		t.Fatalf("unrelated target borrowed the trial grant: %d %+v", code, response)
+	}
+	after := adaptiveResult(t, db, s)
+	if after.ReservedStepsJSON != before.ReservedStepsJSON || after.ExtraExecutions != before.ExtraExecutions || after.UserRecoveries != before.UserRecoveries {
+		t.Fatal("rejected target consumed or reset trial authorization")
 	}
 	admitted, err := prepareContinuation(t.Context(), db, s.ID)
 	if err != nil || !admitted {
