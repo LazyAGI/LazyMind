@@ -141,6 +141,7 @@ def test_native_agent_publishes_and_resumes_with_only_scoped_tools(provider, mon
         {'finish': 'length', 'message': {'role': 'assistant', 'content': 'Incomplete draft.'}},
         {'finish': 'stop', 'message': {'role': 'assistant', 'content': 'One intermediate step.'}},
     ]
+    provider.script[model][0]['message']['content'] = 'I will trace one value through the example.'
     monkeypatch.setattr(service, 'DocumentStore', lambda: DocumentStore(tmp_path))
     monkeypatch.setattr(lazyllm, 'AutoModel', lambda **_: lazyllm.OnlineChatModule(
         source='openai', model=model, type='llm', url=provider.url, api_key='test'))
@@ -168,6 +169,10 @@ def test_native_agent_publishes_and_resumes_with_only_scoped_tools(provider, mon
     first = asyncio.run(stream())
     assert first[-1]['runtime_event']['data']['status'] == 'completed', first
     artifact = ''.join(frame.get('text') or '' for frame in first)
+    assert artifact.count('I will trace one value through the example.') == 1
+    assert artifact.index('I will trace one value') < artifact.index('<tool_call>')
+    assert artifact.count('`html\n<!doctype html>') == 1
+    assert 'Publication prepared.' not in artifact.split('</tool_result>')[-1]
     assert '<tp ' in artifact and '<trp ' in artifact
     assert '<tool_call>' in artifact and '<tool_result>' in artifact
     assert 'calculator' in artifact
@@ -305,6 +310,48 @@ def test_new_explanation_reads_upload_then_waits_for_outline_and_resumes(provide
     assert 'The study compares partitioned tensors.' in json.dumps(provider.requests[3]['messages'])
 
 
+def test_explainer_preserves_model_output_boundaries_on_fallback(provider, monkeypatch, tmp_path):
+    from fallback_test_support import broken_output, candidate, sse_frame
+    from lazymind.chat.service.knowledge_explainer import service
+    from lazymind.chat.service.knowledge_explainer.document import DocumentStore
+
+    primary, backup = (candidate(provider, model) for model in ('model-a', 'model-b'))
+    monkeypatch.setattr(service, 'DocumentStore', lambda: DocumentStore(tmp_path))
+    monkeypatch.setattr(lazyllm, 'AutoModel', lambda **_: lazyllm.OnlineChatModule(
+        source='openai', model='model-a', type='llm', url=provider.url, api_key='test'))
+    request = request_for(agent_profile='knowledge_explainer', session_id='explainer-stream-fallback')
+    request.runtime.skip_sensitive_filter = True
+    request.runtime.llm_config = primary.llm_config
+    request.runtime.model_fallback_current_id = primary.candidate_id
+    request.runtime.model_fallback_candidates = [vars(primary), vars(backup)]
+    request.message.history = [{'role': 'user', 'content': 'Check the calculation.'}]
+    provider.script['model-a'] = [{'message': {'role': 'assistant', 'content': ''}, 'frames': [
+        sse_frame({'content': 'Checking the sum.\n'}),
+        sse_frame({'tool_calls': [{'id': 'sum', 'index': 0, 'type': 'function', 'function': {
+            'name': 'calculator', 'arguments': '{"expression":"2+2"}',
+        }}]}, finish='tool_calls'),
+    ]}, broken_output()]
+    provider.script['model-b'] = [{'message': {'role': 'assistant', 'content': 'The sum is four.'}}]
+
+    async def collect():
+        response = await chat_service.handle_chat(request)
+        return [json.loads(chunk.removeprefix('data:').strip())['data'] async for chunk in response.body_iterator]
+
+    frames = asyncio.run(collect())
+    assert frames[-1]['runtime_event']['data']['reason'] == 'normal'
+    boundaries = [(output['call_index'], output['phase']) for frame in frames
+                  if (output := frame.get('model_output') or {}).get('phase')]
+    assert boundaries == [(1, 'begin'), (1, 'commit'), (2, 'begin'), (2, 'rollback'), (3, 'begin'), (3, 'commit')]
+    text = ''.join(frame.get('text') or '' for frame in frames)
+    assert text.count('Checking the sum.') == text.count('The sum is four.') == 1
+    assert text.index('Checking the sum.') < text.index('<tool_call>')
+    assert any(frame.get('model_output', {}).get('call_index') == 1 and 'Checking the sum.' in (frame.get('text') or '')
+               for frame in frames)
+    previews = [frame for frame in frames if 'BAD-' in (frame.get('text') or frame.get('think') or '')]
+    assert previews and all(frame['model_output']['call_index'] == 2 for frame in previews)
+    assert any(frame.get('think') for frame in previews) and any(frame.get('text') for frame in previews)
+
+
 def test_profile_endpoints_require_core_authentication(monkeypatch):
     from fastapi import HTTPException
     from lazymind.chat.api import chat_routes, knowledge_search_routes
@@ -330,6 +377,17 @@ def test_publication_text_stays_below_core_sse_frame_limit():
     assert len(chunks) > 1
     assert all(len(json.dumps(frame)) < 512 * 1024 for frame in chunks)
     assert ''.join(frame['text'] for frame in chunks) == html
+
+
+@pytest.mark.parametrize('field', ['text', 'think'])
+def test_large_provisional_delta_keeps_rollback_identity_on_every_chunk(field):
+    from lazymind.chat.service.knowledge_explainer import service
+
+    identity = {'run_id': 'review', 'call_index': 2}
+    message = '中🌱' * 18000
+    chunks = list(service._chunk_frame({field: message, 'sources': [], 'model_output': identity}))
+    assert len(chunks) > 1 and all(frame['model_output'] == identity for frame in chunks)
+    assert ''.join(frame[field] for frame in chunks) == message
 
 
 def test_stale_editor_cannot_overwrite_another_turn(tmp_path):

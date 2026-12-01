@@ -50,7 +50,9 @@ If the reader's prerequisites are unclear, ask which concrete concepts or operat
 Reuse any background, scope or outline already provided or confirmed. Include
 other questions only when their answers would materially change what you teach. Group the open decisions
 into one card, then wait. After the reply, use the agreed starting point and the user's revisions to draft
-the explanation. The outline can evolve as you learn from the sources. Edits, continuation of a draft,
+the explanation. During longer work, tell the reader what you are checking and what you found when it
+changes the explanation. A short update before the first research or calculation can explain its purpose.
+The outline can evolve as you learn from the sources. Edits, continuation of a draft,
 and short follow-up questions do not restart this discussion. A short opening overview
 can name the question and the ground covered in terms the reader already understands.
 
@@ -287,7 +289,7 @@ def _prepare(request, query, cited_text, run_id, *, started_at=None):
         'run_id': run_id, 'user_id': conv.user_id, 'conversation_id': conv.conversation_id,
         'llm_config': runtime.llm_config or {}, 'thinking_depth': thinking_depth,
     }
-    inject_model_config(runtime.llm_config)
+    inject_model_config(runtime.llm_config, request_public_thinking_summary=True)
     inject_tool_config(runtime.tool_config)
     from lazyllm.tools.rag.readers.reader_config_inject import inject_reader_config
     inject_reader_config(ocr_config=runtime.ocr_config)
@@ -340,18 +342,18 @@ def _text_frames(text):
 
 
 def _chunk_frame(frame):
-    text = frame.get('text')
-    if not isinstance(text, str) or len(text) <= 16 * 1024:
+    # The translator emits one text or thinking delta per content frame. Every
+    # piece of a model-owned delta needs its identity to commit or roll back.
+    field = 'text' if frame.get('text') else 'think'
+    value = frame.get(field)
+    if not isinstance(value, str) or len(value) <= 16 * 1024:
         yield frame
         return
-    first = True
-    for start in range(0, len(text), 16 * 1024):
-        part = text[start:start + 16 * 1024]
-        if first:
-            yield {**frame, 'text': part}
-            first = False
-        else:
-            yield {'text': part, 'think': None, 'sources': []}
+    for start in range(0, len(value), 16 * 1024):
+        chunk = frame if start == 0 else {'text': None, 'think': None, 'sources': []}
+        if start and 'model_output' in frame:
+            chunk['model_output'] = frame['model_output']
+        yield {**chunk, field: value[start:start + 16 * 1024]}
 
 
 def stream(request, query, cited_text, semaphore, active_sessions, active_turn_sessions, unregister):
@@ -386,10 +388,17 @@ def stream(request, query, cited_text, semaphore, active_sessions, active_turn_s
                                 final_text = event.strip()
                             if kind != 'event' or not isinstance(event, dict):
                                 continue
-                            if event.get('tag') in {
-                                'think', 'tool_calls', 'tool_results',
-                                'runtime_event', 'model_output', 'model_fallback_failed', 'ask_pending',
-                            }:
+                            tag = event.get('tag')
+                            if tag == 'tool_calls':
+                                # Settle this round's commentary before its tool preview. A later
+                                # non-streamed answer must still be delivered by translator.finish.
+                                commentary = (event.get('assistant_message') or {}).get('content')
+                                for frame in translator.finish(commentary if isinstance(commentary, str) else ''):
+                                    for chunk in _chunk_frame(frame):
+                                        yield emit(chunk)
+                                translator.streamed_text = False
+                            if tag in {'text', 'think', 'assistant_message', 'tool_calls', 'tool_results',
+                                       'runtime_event', 'model_output', 'model_fallback_failed', 'ask_pending'}:
                                 for frame in translator.feed(event):
                                     for chunk in _chunk_frame(frame):
                                         yield emit(chunk)
@@ -399,20 +408,24 @@ def stream(request, query, cited_text, semaphore, active_sessions, active_turn_s
                     if (translator.run.fallback_code or last_model_call.get('kind') == 'failure'
                             or last_model_call.get('finish') in INCOMPLETE_MODEL_FINISHES):
                         raise _RunError('讲解生成中断，已保存的草稿可在下次继续编辑。')
-                    if translator.ask_pending_emitted:
-                        # ask_user's stop-tool receipt is internal. The visible question card ends this turn.
-                        outcome = RunOutcome.SUCCEEDED
-                    else:
-                        html = document.commit()
-                        if html:
-                            fence = '`' * max(3, 1 + max(map(len, re.findall(r'`+', html)), default=0))
-                            final_text = f'{fence}html\n{html}\n{fence}'
-                        elif document.changed or not final_text:
-                            raise _RunError('讲解尚未发布。已保存的草稿可在下次继续编辑。')
-                        translator.run.semantic_output = True
-                        outcome = RunOutcome.SUCCEEDED
-                        for frame in _text_frames(final_text):
+                    html = None if translator.ask_pending_emitted else document.commit()
+                    if html:
+                        # Publication is a host artifact, separate from commentary and tool receipts.
+                        # The scanner rewrites citations and Markdown images; keep the HTML byte-for-byte.
+                        for frame in translator.flush():
                             yield emit(frame)
+                        fence = '`' * max(3, 1 + max(map(len, re.findall(r'`+', html)), default=0))
+                        for frame in _text_frames(f'\n\n{fence}html\n{html}\n{fence}'):
+                            yield emit(frame)
+                    else:
+                        if not translator.ask_pending_emitted and (document.changed or not final_text):
+                            raise _RunError('讲解尚未发布。已保存的草稿可在下次继续编辑。')
+                        for frame in translator.finish(final_text):
+                            for chunk in _chunk_frame(frame):
+                                yield emit(chunk)
+                    if not translator.ask_pending_emitted:
+                        translator.run.semantic_output = True
+                    outcome = RunOutcome.SUCCEEDED
             except _GenerationDeadlineExceeded:
                 outcome = RunOutcome.FAILED
                 yield emit({'text': '已达到 20 分钟生成上限，本次未完成发布。已保存的草稿可以继续编辑。',

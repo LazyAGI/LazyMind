@@ -86,7 +86,7 @@ def test_prepare_injects_search_credentials_before_agent_creation(tmp_path, monk
     req.runtime.tool_config = {'tavily': 'test-request-key'}
     seen = []
     monkeypatch.setattr(service, 'inject_tool_config', lambda value: seen.append(value))
-    monkeypatch.setattr(service, 'inject_model_config', lambda *_: None)
+    monkeypatch.setattr(service, 'inject_model_config', lambda *_, **__: None)
     monkeypatch.setattr(service, 'feature_is_enabled', lambda *_: True)
     monkeypatch.setattr(service, 'DocumentStore', lambda: DocumentStore(tmp_path))
     monkeypatch.setattr(service.lazyllm, 'AutoModel', lambda **_: object())

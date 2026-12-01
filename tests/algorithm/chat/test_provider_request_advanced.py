@@ -548,3 +548,56 @@ def test_claude_continuation_binding_includes_final_transport_policy(monkeypatch
     assert sent[1]['output_config']['effort'] == 'max'
     assert sent[2]['output_config']['effort'] == 'high'
     assert '_continuation_context' not in str(sent)
+
+
+@pytest.mark.parametrize('source,model,path,features,thinking,expected', [
+    ('claude', 'claude-sonnet-5-5', 'messages', {}, {}, {'type': 'adaptive', 'display': 'summarized'}),
+    ('claude', 'claude-sonnet-5-5', 'messages', {}, {'type': 'adaptive', 'display': 'omitted'},
+     {'type': 'adaptive', 'display': 'omitted'}),
+    ('claude', 'claude-sonnet-5-5', 'messages', {}, {'type': 'disabled'}, {'type': 'disabled'}),
+    ('claude', 'claude-sonnet-5-5', 'messages', {}, {'type': 'between_tools'}, {'type': 'between_tools'}),
+    ('claude', 'claude-sonnet-5-5', 'messages', {'reasoning': False}, {}, None),
+    ('claude', 'claude-sonnet-4-6', 'messages', {}, {}, None),
+    ('openai', 'claude-sonnet-5-5', 'messages', {}, {}, None),
+    ('claude', 'claude-sonnet-5-5', 'chat/completions', {}, {}, None),
+])
+def test_public_summary_respects_effective_model_protocol_and_preferences(source, model, path, features,
+                                                                         thinking, expected):
+    body = {'model': model, 'messages': []}
+    if thinking:
+        body['thinking'] = thinking
+    original = deepcopy(body)
+    result = apply_request_advanced({}, method='POST', url=f'https://example.test/v1/{path}',
+                                    json_body=body, source=source, features=features, public_thinking_summary=True)
+    assert result['json'].get('thinking') == expected
+    assert body == original
+
+
+def test_explainer_primary_role_requests_public_summary_on_native_wire(monkeypatch):
+    from lazyllm import AutoModel
+    from lazyllm.common import new_session
+    from lazymind.model_config import inject_model_config
+
+    sent = []
+    def send(session, request, **kwargs):
+        sent.append(json.loads(request.body).get('thinking'))
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"type":"message","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}'
+        response._content_consumed = True
+        response.raw = BytesIO()
+        response.request = request
+        return response
+    monkeypatch.setattr(requests.Session, 'send', send)
+    with new_session('explainer-public-summary'):
+        entry = {'source': 'claude', 'model': 'claude-sonnet-5-5', 'api_key': 'fixture',
+                 'base_url': 'https://example.test/v1/'}
+        models = {'llm': entry, 'vlm': {**entry, 'type': 'vlm'}}
+        primary = AutoModel(source='dynamic', name='llm', dynamic_auth=True)
+        vision = AutoModel(source='dynamic', name='vlm', dynamic_auth=True)
+        inject_model_config(models, request_public_thinking_summary=True)
+        primary('Hello', stream_output=False)
+        vision('Hello', stream_output=False)
+        inject_model_config(models)
+        primary('Hello', stream_output=False)
+    assert sent == [{'type': 'adaptive', 'display': 'summarized'}, None, None]
