@@ -83,6 +83,9 @@ func TestWindowsPolicyPublicLauncherVerifiesRecoveryBeforeCreatingAppProcess(t *
 			config := f.policy.config
 			config.ReleaseID, config.Version = r.TargetReleaseID, r.TargetVersion
 			launcher := filepath.Join(f.disk.root, "LazyMind.exe")
+			if err := os.Remove(launcher); err != nil {
+				t.Fatal(err)
+			}
 			buildWindowsRecoveryLauncher(t, launcher, config)
 			f.disk.writeFile(t, "LazyMindApp.exe", child)
 			manifest := signedHandoffProcessTree(t, f.disk, slices.Clone(f.disk.manifest["files"].([]map[string]any)))

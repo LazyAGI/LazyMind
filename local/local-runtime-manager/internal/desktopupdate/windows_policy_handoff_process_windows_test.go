@@ -206,7 +206,11 @@ func prepareNativeHandoffProcess(t *testing.T, f windowsPolicyInstallProofFixtur
 		diskA.writeFile(t, entry["path"].(string), []byte("A fixture"))
 	}
 	diskA.writeFile(t, "LazyMindApp.exe", image)
-	buildHandoffFixtureHelper(t, base, filepath.Join(installationRoot, "bin", "lazymind-update-helper.exe"), c)
+	helper := filepath.Join(installationRoot, "bin", "lazymind-update-helper.exe")
+	if err := os.Remove(helper); err != nil {
+		t.Fatal(err)
+	}
+	buildHandoffFixtureHelper(t, base, helper, c)
 	sourceManifest := signedHandoffProcessTree(t, diskA, slices.Clone(files))
 	f.disk.writeFile(t, "LazyMind.exe", image)
 	targetManifest := signedHandoffProcessTree(t, f.disk, slices.Clone(files))

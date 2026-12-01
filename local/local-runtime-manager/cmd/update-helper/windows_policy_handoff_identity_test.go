@@ -165,6 +165,9 @@ func TestWindowsPolicyVerifyIdentityCLI(t *testing.T) {
 	}
 	// The production helper is built with test-generated Ed25519 trust keys.
 	// This PE has no Authenticode signature and uses the real command dispatcher.
+	if err := os.Remove(f.helper); err != nil {
+		t.Fatal(err)
+	}
 	build, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(build, filepath.Join(runtime.GOROOT(), "bin", "go.exe"), "build",
