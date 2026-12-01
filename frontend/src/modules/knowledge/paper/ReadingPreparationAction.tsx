@@ -83,7 +83,9 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
     if (!state || running || target.canWrite === false || submittingRef.current) return;
     const parse = paused && !restart ? parseOnly : scope === 'pdf_parse';
     const scopes: ReadingScope[] = parse ? ['pdf_parse'] : ['pdf_parse', 'ai_study'];
-    const options = restart ? { regenerate: !parse } : paused && state.job_id ? { resume_job: state.job_id } : undefined;
+    let options;
+    if (restart && !parseOnly && !parse) options = { regenerate: true };
+    else if (!restart && paused && state.job_id) options = { resume_job: state.job_id };
     submittingRef.current = true; setSubmitting(true); setError('');
     try {
       const next = await prepareReading(target.dataset, target.document, scopes, options);

@@ -176,3 +176,13 @@ it('opens actual completed results and submits a fresh reading only after confir
  await act(async()=>fireEvent.click(screen.getByRole('button',{name:'开始生成'})));
  expect(api.prepare).toHaveBeenCalledWith('ds','doc',['pdf_parse','ai_study'],{regenerate:true});
 });
+
+it('preserves previously saved explanations when starting study after a parse-only job', async () => {
+  api.get.mockReset().mockResolvedValue({status:'succeeded', scopes:['pdf_parse']});
+  api.prepare.mockResolvedValueOnce({status:'pending',job_id:'study'});
+  render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}}/></ConfigProvider>);
+  fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
+  fireEvent.click(await screen.findByRole('button',{name:'生成本篇解读'}));
+  await act(async () => fireEvent.click(screen.getByRole('button',{name:'开始生成'})));
+  expect(api.prepare).toHaveBeenCalledWith('ds','doc',['pdf_parse','ai_study'],undefined);
+});
