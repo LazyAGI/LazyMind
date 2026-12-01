@@ -285,7 +285,10 @@ class FallbackLLM(ModuleBase, LLMBase):
                 call_open = True
                 emit({'tag': 'model_output', 'model_output': {**output_metadata, 'phase': 'begin'}})
 
-            def check_request(request, current=current, budget=budget, begin_output=begin_output):
+            def check_request(
+                request, current=current, budget=budget,
+                begin_output=begin_output, retrying_deadline=retrying_deadline,
+            ):
                 nonlocal requires_vision, sent_count
                 control.check()
                 requires_vision = requires_vision or request.requires_vision

@@ -86,7 +86,10 @@ def make_explainer_history_compactor(*, base_compactor=None, keep_recent=1, work
             if turn.current or turn.start in protected:
                 continue
             path = args['path']
-            notice = f'[Already applied payload omitted; read(path={path!r}) for current file, not this historical version.]'
+            notice = (
+                f'[Already applied payload omitted; read(path={path!r}) '
+                'for current file, not this historical version.]'
+            )
             if name in {'write', 'edit'}:
                 fields = ('content',) if name == 'write' else ('old_text', 'new_text')
                 replacement = deepcopy(args)

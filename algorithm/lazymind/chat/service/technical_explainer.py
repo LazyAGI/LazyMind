@@ -156,12 +156,15 @@ class TalkDocument:
                 if self.approved:
                     missing = self.approved.keys() - self.sections.keys()
                     if missing:
-                        raise ToolExecutionError('Write visuals for missing approved sections: ' + ', '.join(sorted(missing)))
+                        raise ToolExecutionError(
+                            'Write visuals for missing approved sections: ' + ', '.join(sorted(missing))
+                        )
                     saved_sections = [(key, self.sections[key]) for key in self.approved]
                 else:
                     saved_sections = list(self.sections.items())
             actual = sum(estimated_minutes(notes) for _, (_, notes) in saved_sections)
-            if not self.approved and self.target_minutes and not self.target_minutes * .9 <= actual <= self.target_minutes * 1.1:
+            if (not self.approved and self.target_minutes
+                    and not self.target_minutes * .9 <= actual <= self.target_minutes * 1.1):
                 raise ToolExecutionError(f'Target {self.target_minutes} minutes. Spoken notes estimate {actual:.2f}. '
                                          'Use inspect_talk and revise the relevant sections, then publish again.')
             if not saved_sections or not title.strip():
@@ -345,7 +348,6 @@ async def _run_authoring(executor, agent, plan, document, trace_id, session_id):
                 'section at a time. Keep shared CSS and JS concise when publishing.'
             )
         plan = replace(plan, prompt=replace(plan.prompt, current_input=original_input + guidance))
-
 
 
 def stream_explainer(request, brief, semaphore, active_sessions, active_turn_sessions, unregister):

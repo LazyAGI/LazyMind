@@ -28,7 +28,9 @@ def validate_controls(controls):
             raise ToolExecutionError('controls selectors must be nonempty strings of at most 500 characters.')
         if (type(value) not in (str, int, float, bool) or len(str(value)) > 200
                 or (type(value) is float and not math.isfinite(value))):
-            raise ToolExecutionError('controls values must be strings of at most 200 characters, finite numbers or booleans.')
+            raise ToolExecutionError(
+                'controls values must be strings of at most 200 characters, finite numbers or booleans.'
+            )
     return [dict(item) for item in controls]
 
 
@@ -66,7 +68,9 @@ def render_html(html, selector, output, controls=None, measure=None):
                 failure = {}
             if isinstance(failure, dict) and isinstance(failure.get('error'), str):
                 raise ToolExecutionError('HTML preview: ' + failure['error'])
-            raise ToolExecutionError('HTML preview failed: check the selector, script execution and local Chromium availability.')
+            raise ToolExecutionError(
+                'HTML preview failed: check the selector, script execution and local Chromium availability.'
+            )
         return json.loads(stdout)
     except subprocess.TimeoutExpired as exc:
         raise ToolExecutionError('HTML preview exceeded 25 seconds; simplify the selected view or script.') from exc
@@ -114,6 +118,7 @@ def _render_worker():
             context = browser.new_context(viewport={'width': 1440, 'height': 1000},
                                           service_workers='block', accept_downloads=False)
             blocked = []
+
             def block(route):
                 blocked.append(True)
                 route.abort()
@@ -147,7 +152,12 @@ def _render_worker():
                             el.dispatchEvent(new Event('input', {bubbles:true}));
                             el.dispatchEvent(new Event('change', {bubbles:true}));
                         }''', str(value))
-                    elif (tag == 'textarea' or (tag == 'input' and kind in ('text', 'number', 'search', 'email', 'url', 'tel'))) and type(value) in (str, int, float):
+                    elif (
+                        (tag == 'textarea' or (
+                            tag == 'input' and kind in ('text', 'number', 'search', 'email', 'url', 'tel')
+                        ))
+                        and type(value) in (str, int, float)
+                    ):
                         control.fill(str(value))
                         control.dispatch_event('change')
                     else:
@@ -155,7 +165,9 @@ def _render_worker():
                 except _PreviewError:
                     raise
                 except Exception as exc:
-                    raise _PreviewError(f'control {index} could not be set; check its selector, type and allowed values.') from exc
+                    raise _PreviewError(
+                        f'control {index} could not be set; check its selector, type and allowed values.'
+                    ) from exc
             if controls:
                 # Later controls can change earlier ones (radio groups or linked ranges).
                 # Read the final state, not a series of obsolete per-step snapshots.
@@ -251,7 +263,9 @@ def _render_worker():
                             }
                         }
                     }
-                    const out = {observation:text.slice(0, 4000), svg_labels:labels.slice(0, 16).map(s => s.slice(0, 160)),
+                    const out = {
+                        observation:text.slice(0, 4000),
+                        svg_labels:labels.slice(0, 16).map(s => s.slice(0, 160)),
                         text_truncated:text.length > 4000,
                         svg_labels_truncated:nodes.length > 200 || labels.length > 16
                             || labels.some(s => s.length > 160)};

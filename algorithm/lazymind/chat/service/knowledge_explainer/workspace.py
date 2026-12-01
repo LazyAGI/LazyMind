@@ -60,8 +60,10 @@ def _same_arxiv_revision(paper, result):
     returned = _arxiv_paper_id(result.get('final_url') or '', 'html')
     if not returned or result.get('source_status') != 'ok':
         return False
-    return (returned == paper or
-            not re.search(r'v\d+$', paper) and re.fullmatch(re.escape(paper) + r'v[1-9]\d*', returned) is not None)
+    return (
+        returned == paper
+        or (not re.search(r'v\d+$', paper) and re.fullmatch(re.escape(paper) + r'v[1-9]\d*', returned) is not None)
+    )
 
 
 def _work_revision(content):
@@ -127,7 +129,9 @@ def _bounded_web_page(result, links_offset):
     links = result.get('links', [])
     page = {**result, 'content': '', 'links': [],
             'links_read': {'offset': links_offset, 'total_links': len(links), 'next_offset': None}}
-    size = lambda value: len(json.dumps(value, ensure_ascii=False).encode('utf-8'))
+
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False).encode('utf-8'))
     for index in range(links_offset, len(links)):
         candidate = {**page, 'links': page['links'] + [links[index]]}
         if page['links'] and size(candidate) > 16 * 1024:
@@ -195,7 +199,8 @@ class ExplainerWorkspace:
         return str(PurePosixPath(path))
 
     def manifest(self):
-        return {'roots': {'/sources': 'Read-only attachments, selected knowledge bases, and fetched PDFs under /sources/web.',
+        return {'roots': {'/sources': 'Read-only attachments, selected knowledge bases, and fetched PDFs '
+                                      'under /sources/web.',
                           '/work': 'Editable UTF-8 files. Choose your own file names and structure.'},
                 'existing_work_files': len(self.state.get('files', {}))}
 
@@ -468,8 +473,13 @@ class ExplainerWorkspace:
             return {**result, 'revision': _work_revision(content),
                     'hint': 'Complete matching logical lines have text_complete=true. Nearby context is a preview.'}
         if view == 'text':
-            return {**result, 'view': view, 'hint': 'Use read(view=text, offset=text_offset) to start at the match. '
-                                                   'grep offsets count prose lines. Edits can change offsets.'}
+            return {
+                **result, 'view': view,
+                'hint': (
+                    'Use read(view=text, offset=text_offset) to start at the match. '
+                    'grep offsets count prose lines. Edits can change offsets.'
+                ),
+            }
         return {**result, 'hint': 'Matches/context are previews. Read at the returned line for the full text. '
                                   'Use physical_page, when present, to inspect a PDF page with view_image.'}
 
@@ -527,7 +537,9 @@ class ExplainerWorkspace:
                             f"Inspect it with read(path={path!r}, offset={line}, view='source').")
                 raise ToolExecutionError(prefix + 'old_text was not found. ' + hint)
             if count > 1 and not all_matches:
-                raise ToolExecutionError(prefix + 'old_text occurs more than once. Provide more context or set replace_all.')
+                raise ToolExecutionError(
+                    prefix + 'old_text occurs more than once. Provide more context or set replace_all.'
+                )
             content = content.replace(old, new, -1 if all_matches else 1)
             replacements += count if all_matches else 1
         # Persist once: validation failure must not alter files or invalidate a pending publication.
@@ -607,7 +619,10 @@ class ExplainerWorkspace:
             return {**result, 'path': path, 'selector': selector, 'observation': observation,
                     'source_kind': 'rendered_html_vision_observation',
                     'next_offset': next_offset + 1 if next_offset is not None else None,
-                    'source_note': 'Fallible visual observation of this rendered state, not proof of all interaction behavior.'}
+                    'source_note': (
+                        'Fallible visual observation of this rendered state, '
+                        'not proof of all interaction behavior.'
+                    )}
         if controls:
             raise ToolExecutionError('controls are only supported for /work HTML previews.')
         if selector:
@@ -689,7 +704,8 @@ class ExplainerWorkspace:
     def tools(self):
         @fc_register(host_file='NONE', exclusive=False)
         def list(path: str = '/', page_token: str = '') -> dict:
-            """List files/directories. /sources holds read-only attachments, knowledge bases and web PDFs; /work is writable.
+            """List files/directories. /sources holds read-only attachments, knowledge bases and web PDFs;
+            /work is writable.
             Follow next_page_token within the same directory. Paths are virtual, never host filesystem paths.
             """
             return self.listing(path, page_token)
@@ -758,7 +774,8 @@ class ExplainerWorkspace:
         def view_image(path: str, page: int = 0, question: str = '', offset: int = 1, selector: str = '',
                        controls: List[dict] | None = None, mode: str = 'auto',
                        measure: List[str] | None = None, pdf_region: List[float] | None = None) -> dict:
-            """Inspect an attached image or one attached/fetched PDF page using a vision model. For PDFs, specify a 1-based page.
+            """Inspect an attached image or one attached/fetched PDF page using a vision model.
+            For PDFs, specify a 1-based page.
             Returns a fallible textual observation. offset/next_offset are 1-based observation characters.
             Use page=0 for an image or /work HTML file. For HTML, selector is a CSS selector matching one
             diagram/region (empty shows the first viewport). Renders with publication styles and math at

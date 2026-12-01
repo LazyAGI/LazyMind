@@ -373,7 +373,9 @@ def fetch_url_content(url: str, offset: int = 0, limit: int | None = None, *,
         'links': links,
     }
     if is_html and prefer_main_content:
-        metadata['source_extraction'] = extraction + ' Follow content_read for remaining text; links are from this region.'
+        metadata['source_extraction'] = (
+            extraction + ' Follow content_read for remaining text; links are from this region.'
+        )
     if content_cache is not None:
         snapshot = (copy.deepcopy(metadata), text, response_truncated)
         content_cache[cache_key] = snapshot

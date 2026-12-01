@@ -119,7 +119,8 @@ def _visual(kind, visual, items):
     if kind == 'code':
         lines = ''.join(f'<li data-element="{i}"><code>{_text(line["text"])}</code></li>'
                         for i, line in enumerate(items))
-        return f'<figure class="visual code"><figcaption>{_text(visual.get("language", ""))}</figcaption><ol>{lines}</ol></figure>'
+        lang = _text(visual.get('language', ''))
+        return f'<figure class="visual code"><figcaption>{lang}</figcaption><ol>{lines}</ol></figure>'
     cards = []
     for i, item in enumerate(items):
         detail = _text(item.get('detail', ''))
@@ -150,7 +151,8 @@ def _slide(slide, i, include_notes):
     notes = (f'<details data-speaker-notes><summary>讲者备注</summary><p>{_text(slide["speaker_notes"])}</p></details>'
              if include_notes else '')
     return (
-        f'<section class="slide" data-slide="{i}" data-slide-id="{_text(slide["id"])}" data-kind="{kind}" aria-labelledby="slide-{i}">'
+        f'<section class="slide" data-slide="{i}" data-slide-id="{_text(slide["id"])}" '
+        f'data-kind="{kind}" aria-labelledby="slide-{i}">'
         f'<h2 id="slide-{i}">{_text(slide["title"])}</h2>'
         f'<div class="composition"><div class="explanation"><p class="message">{_text(slide["message"])}</p>'
         f'{steps_markup}</div><div class="illustration">{_visual(kind, visual, items)}</div></div>'
@@ -178,9 +180,13 @@ def _appendix(deck):
             used = [str(i + 1) for i, s in enumerate(deck['slides']) if record['claim_id'] in s.get('claim_ids', [])]
             source = sources.get(record.get('source_id'), record.get('source_id', ''))
             citation = ' · '.join(_text(x) for x in (source, record.get('locator', '')) if x)
-            parts.append(f'<li><strong>{_text(record["statement"])}</strong>'
-                         f'<p>{_text(types.get(record["evidence_type"], record["evidence_type"]))}'
-                         + (f' · 第 {"、".join(used)} 页' if used else '') + (f' · {citation}' if citation else '') + '</p>')
+            used_text = f' · 第 {"、".join(used)} 页' if used else ''
+            citation_text = f' · {citation}' if citation else ''
+            parts.append(
+                f'<li><strong>{_text(record["statement"])}</strong>'
+                f'<p>{_text(types.get(record["evidence_type"], record["evidence_type"]))}'
+                f'{used_text}{citation_text}</p>'
+            )
             if record.get('quote'):
                 parts.append(f'<blockquote>{_text(record["quote"])}</blockquote>')
             parts.append('</li>')
