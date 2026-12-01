@@ -67,6 +67,9 @@ func updateOwnedChatHistory(ctx context.Context, db *gorm.DB, historyID, runID s
 			}
 			return err
 		}
+		if values["run_status"] == "generating" && terminalHistoryStatus(current.RunStatus) {
+			return nil
+		}
 		if err := preserveHistoryKnowledgeConfirmation(current.Ext, values); err != nil {
 			return err
 		}

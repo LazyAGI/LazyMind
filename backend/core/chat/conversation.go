@@ -860,6 +860,14 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if isAdaptiveAnswerRegeneration(raw, displayQuery, target) {
+		context, _ := reqBody["workflow_context"].(map[string]any)
+		if context == nil {
+			context = map[string]any{}
+		}
+		context["synthetic_source"] = "adaptive_answer"
+		reqBody["workflow_context"] = context
+	}
 	recordDatasetUsageForChat(r.Context(), raw, reqBody, userID, userName, target.IsRegeneration)
 	historyExt := buildChatHistoryExtWithTrail(raw, displayQuery, histories, target)
 	historyExt = mergeChatModelRouteIntoExt(historyExt, reqBody)
@@ -1058,7 +1066,7 @@ func userExplicitlyRequestedWorkflowRetry(query string) bool {
 			return false
 		}
 	}
-	for _, prefix := range []string{"重试", "再试", "重新执行", "请重试", "帮我重试", "retry", "try again", "rerun"} {
+	for _, prefix := range []string{"重试", "再试", "重新执行", "请重新执行步骤 ", "请重试", "帮我重试", "retry", "try again", "rerun", "please re-run step "} {
 		if strings.HasPrefix(value, prefix) {
 			return true
 		}

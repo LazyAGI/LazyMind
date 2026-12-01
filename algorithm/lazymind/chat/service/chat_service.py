@@ -106,6 +106,7 @@ from lazymind.chat.engine.tools.intent_writer import (
     append_intentwrite_guidance,
     build_intentwrite_tool,
     intent_tools_for_query,
+    intent_query_is_user_input,
     render_intent_section,
 )
 from lazymind.chat.engine.tools.browser_vision import build_browser_visual_inspect_tool
@@ -1594,6 +1595,7 @@ async def _handle_chat_impl(
         conversation_id=conversation_id,
         current_query=query,
         current_intent=conversation.intent_context,
+        query_is_user_input=intent_query_is_user_input(effective_workflow_context),
     )
     intentwriter = update_intentwriter(intentwriter, workflow.workflow_context)
 

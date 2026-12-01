@@ -76,6 +76,8 @@ type CompiledEdge struct {
 	From string `json:"from"`
 	To   string `json:"to"`
 	When string `json:"when,omitempty"`
+	// Original tool-selected destinations retained when work is inserted on an edge.
+	TargetAliases []string `json:"target_aliases,omitempty"`
 	// Condition and Legacy are retained so schema-v3 sessions remain readable.
 	Condition *Expression `json:"condition,omitempty"`
 	Legacy    string      `json:"legacy_condition,omitempty"`

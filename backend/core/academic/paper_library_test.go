@@ -11,6 +11,7 @@ import (
 	"lazymind/core/paperlibrary"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -48,6 +49,7 @@ func libraryRequest(t *testing.T, method, path, dataset, user string, body any) 
 	router := mux.NewRouter()
 	router.HandleFunc("/library", GetPaperLibrary).Methods("GET")
 	router.HandleFunc("/library/papers/{library_paper_id}", PatchLibraryPaper).Methods("PATCH")
+	router.HandleFunc("/library/tags:delete", DeleteLibraryTag).Methods("POST")
 	router.HandleFunc("/library/papers:move", MoveLibraryPapers)
 	router.HandleFunc("/library/papers:remove", RemoveLibraryPapers)
 	router.HandleFunc("/library/papers:delete", DeleteLibraryPapers)
@@ -304,5 +306,66 @@ func TestLibraryMovesAndFolderDeletionUpdateSourceMemberships(t *testing.T) {
 	hidden := graph["hiddenArxivPapers"].([]any)[0].(map[string]any)
 	if hidden["folderId"] != nil || len(hidden["collectionIds"].([]any)) != 0 {
 		t.Fatal("historical memberships retained deleted folders", hidden)
+	}
+}
+
+func TestLibraryTagCatalogSurvivesUnlinkAndDeletesWithinOneLibrary(t *testing.T) {
+	paperLibraryTestDB(t)
+	importDraft(t, "papers", "pair", libraryDraft("a", "A", "10.1234/a"), libraryDraft("b", "B", "10.1234/b"))
+	importDraft(t, "other", "other-paper", libraryDraft("c", "C", "10.1234/c"))
+	patch := func(dataset, id string, tags ...string) {
+		t.Helper()
+		for _, paper := range readLibrary(t, dataset).Data.Papers {
+			if paper.ID == id {
+				w := libraryRequest(t, "PATCH", "/library/papers/"+id, dataset, "owner", map[string]any{"revision": paper.Revision, "tags": tags})
+				if w.Code != 200 {
+					t.Fatal(w.Code, w.Body.String())
+				}
+				return
+			}
+		}
+		t.Fatalf("missing paper %s", id)
+	}
+	catalog := func(dataset string) []string {
+		t.Helper()
+		var graph struct {
+			Tags []string `json:"collectionTags"`
+		}
+		if err := json.Unmarshal(readLibrary(t, dataset).Data.Extra, &graph); err != nil {
+			t.Fatal(err)
+		}
+		return graph.Tags
+	}
+	patch("papers", "a", "shared", "paper")
+	patch("papers", "a", "paper")
+	if got := catalog("papers"); !slices.Equal(got, []string{"shared"}) {
+		t.Fatalf("unused user tag must remain available, got %v", got)
+	}
+	patch("papers", "a", "shared", "paper")
+	patch("papers", "b", "shared", "keep")
+	patch("other", "c", "shared")
+	remove := func(user, tag string) int {
+		return libraryRequest(t, "POST", "/library/tags:delete", "papers", user, map[string]string{"tag": tag}).Code
+	}
+	if code := remove("someone-else", "shared"); code != 403 {
+		t.Fatalf("unauthorized deletion returned %d", code)
+	}
+	if code := remove("owner", "paper"); code != 400 {
+		t.Fatalf("protected tag deletion returned %d", code)
+	}
+	if code := remove("owner", "shared"); code != 200 {
+		t.Fatalf("tag deletion returned %d", code)
+	}
+	if got := catalog("papers"); !slices.Equal(got, []string{"keep"}) {
+		t.Fatalf("unexpected catalog after deletion: %v", got)
+	}
+	for _, paper := range readLibrary(t, "papers").Data.Papers {
+		want := map[string]string{"a": "paper", "b": "keep"}[paper.ID]
+		if !slices.Equal(paper.Tags, []string{want}) {
+			t.Fatalf("wrong tags for %s: %v", paper.ID, paper.Tags)
+		}
+	}
+	if got := readLibrary(t, "other").Data.Papers[0].Tags; !slices.Equal(got, []string{"shared"}) {
+		t.Fatalf("another library was changed: %v", got)
 	}
 }

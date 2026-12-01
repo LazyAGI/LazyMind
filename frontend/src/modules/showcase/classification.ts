@@ -27,9 +27,10 @@ export function showcasePageActionLabelKey(pageAction: string | undefined): stri
   return undefined;
 }
 
-export function showcasePagePath(pageAction: string | undefined, entryType: ShowcaseEntryType) {
+export function showcasePagePath(pageAction: string | undefined, entryType?: ShowcaseEntryType) {
   if (pageAction === PAGE_ACTION_OPEN_PAPER_LIBRARY) {
-    return `/lib/knowledge/list?scene=academic_papers&${SHOWCASE_ENTRY_QUERY_PARAM}=${entryType}`;
+    const path = "/lib/knowledge/list?scene=academic_papers";
+    return entryType ? `${path}&${SHOWCASE_ENTRY_QUERY_PARAM}=${entryType}` : path;
   }
   if (pageAction === PAGE_ACTION_OPEN_KNOWLEDGE_EXPLAINER) {
     return KNOWLEDGE_EXPLAINER_PATH;

@@ -92,6 +92,7 @@ export function paperFolderPath(folders: PaperFolder[], folderId?: string | null
     return parts.join(' / ');
 }
 export interface PaperLibraryData {
+    collectionTags?: string[];
     folders: PaperFolder[];
     papers: PaperRecord[];
     attachments: import('./libraryModel').Attachment[];
