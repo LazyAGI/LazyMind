@@ -192,7 +192,9 @@ def test_base_compacted_read_is_not_replaced_by_authoring_overlay():
 
 
 def test_native_thinking_with_parallel_tools_notices_and_real_compaction(monkeypatch):
+    from inspect import signature
     from io import BytesIO
+    import pytest
     import requests
     import lazyllm
     from lazyllm.common import new_session
@@ -200,6 +202,10 @@ def test_native_thinking_with_parallel_tools_notices_and_real_compaction(monkeyp
     from lazyllm.tools.agent.functionCall import FunctionCall
     from lazyllm.tools.agent.toolsManager import ToolManager
     from lazymind.chat.engine.agent_runtime.pruner import make_history_compactor
+
+    if ('persist_model_context' not in signature(FunctionCall).parameters
+            or '_continuation_context' not in signature(ClaudeChat.forward).parameters):
+        pytest.skip('Requires persistent model notices and native Claude continuation support')
 
     def write(path: str, content: str):
         '''Save content.
