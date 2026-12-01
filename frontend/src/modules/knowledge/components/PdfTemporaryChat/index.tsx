@@ -21,7 +21,8 @@ import PaperQuestions from "./PaperQuestions";
 import type { DocumentChatSelection } from "./types";
 import type { ChatConfig } from "@/modules/chat/components/ChatConfigs";
 import type { DocumentTranslationRequest } from "./types";
-import { touchCachedPdfChat } from "./cache";
+import { getDocumentConversations, getDocumentTranscript, type DocumentConversation } from "./history";
+import { clearCachedPdfChat, readCachedPdfChat, touchCachedPdfChat } from "./cache";
 import { getDocumentParseStatus, ensureDocumentParsed, retryDocumentParsed, type DocumentParseResult } from "@/modules/knowledge/api/pdfArtifacts";
 import { useChatModelProviderGuard } from "@/modules/chat/hooks/useChatModelProviderGuard";
 
@@ -33,9 +34,8 @@ interface PdfTemporaryChatProps {
   paperSourceReady?: boolean;
   newConversationInToolbar?: boolean;
   selection?: DocumentChatSelection;
-  conversationToLoad?: string;
   translationRequest?: DocumentTranslationRequest | null;
-  onConversationChange?: (conversationId?: string) => void;
+  onConversationChange?: (conversationId?: string, title?: string) => void;
   onHistoryChange?: () => void;
   onClose: () => void;
   onClearSelection?: () => void;
@@ -44,6 +44,7 @@ interface PdfTemporaryChatProps {
 
 export interface PdfTemporaryChatHandle {
   startNewConversation: () => void;
+  openConversation: (row: DocumentConversation) => Promise<boolean>;
 }
 
 function newPreviewConversationId() {
@@ -99,7 +100,6 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
   paperSourceReady = false,
   newConversationInToolbar = false,
   selection,
-  conversationToLoad,
   translationRequest,
   onConversationChange,
   onHistoryChange,
@@ -199,32 +199,56 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     conversationIdRef.current = conversationId;
   }, [conversationId]);
 
-  useEffect(() => {
-    if (!conversationToLoad || !chatRef.current) return;
-    let cancelled = false;
-    Promise.all([
-      ChatServiceApi().conversationServiceGetConversationHistory({ name: conversationToLoad }),
-      ChatServiceApi().conversationServiceGetChatStatus({ conversationId: conversationToLoad }),
-    ]).then(([historyResponse, statusResponse]) => {
-      if (cancelled) return;
-      const list = buildChatMessageListFromHistory(historyResponse.data.history || [], {
-        isGenerating: Boolean(statusResponse.data?.is_generating),
-      });
-      setConversationId(conversationToLoad);
-      conversationIdRef.current = conversationToLoad;
-      setConversationCreated(true);
-      touchCachedPdfChat(documentId, conversationToLoad);
-      setSaved(false);
-      preparedSelectionRef.current = undefined;
-      chatRef.current?.replaceMessageList(conversationToLoad, list);
-      if (statusResponse.data?.is_generating) {
-        chatRef.current?.openResumeSSE?.(conversationToLoad);
+  const historyVersion = useRef(0);
+  const activeTitle = useRef("");
+  const openConversation = async (row: DocumentConversation) => {
+    const version = ++historyVersion.current;
+    const id = row.conversation_id;
+    try {
+      const [history, status] = await Promise.all([
+        getDocumentTranscript(id, () => version === historyVersion.current),
+        ChatServiceApi().conversationServiceGetChatStatus({ conversationId: id }),
+      ]);
+      if (historyVersion.current !== version || !chatRef.current) return false;
+      const generating = Boolean(status.data?.is_generating);
+      const list = buildChatMessageListFromHistory(history, { isGenerating: generating });
+      if (id !== conversationIdRef.current) {
+        chatRef.current.createNewChat();
+        chatRef.current.prepareMessage({ text: "", citeMessages: [] });
       }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [conversationToLoad, documentId]);
+      activeTitle.current = row.display_name;
+      conversationIdRef.current = id;
+      setConversationId(id);
+      setConversationCreated(true);
+      setSaved(false);
+      touchCachedPdfChat(documentId, id);
+      if (activeSelectionRef.current) {
+        setDismissedSelection(activeSelectionRef.current);
+        onClearSelection?.();
+      }
+      chatRef.current.replaceMessageList(id, list);
+      onConversationChange?.(id, row.display_name);
+      if (generating) chatRef.current.openResumeSSE?.(id);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  useEffect(() => {
+    const version = ++historyVersion.current;
+    const controller = new AbortController();
+    const cached = readCachedPdfChat(documentId);
+    if (cached) {
+      void getDocumentConversations(datasetId, documentId, controller.signal, cached.conversationId)
+        .then(([row]) => {
+          if (row && version === historyVersion.current) void openConversation(row);
+        }).catch(() => {});
+    }
+    return () => { ++historyVersion.current; controller.abort(); };
+    // Restore only when entering this document, before the user starts another chat.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [datasetId, documentId]);
 
   useEffect(() => {
     if (!activeSelection) return;
@@ -313,48 +337,52 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     action: ChatConversationsRequestActionEnum,
     callbacks: Record<string, (event: CustomEvent) => void>,
     extras?: Record<string, unknown>,
-  ) => new SSE(CHAT_STREAM_URL, {
-    method: Method.POST,
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-      ...AgentAppsAuth.getAuthHeaders(),
-    },
-    timeout: 1800000,
-    payload: JSON.stringify({
-      ...extras,
-      action,
-      conversation_id: conversationId,
-      conversation: {
-        display_name: t("knowledge.pdfChatTitle", { fileName }),
-        search_config: { dataset_list: [{ id: datasetId }] },
+  ) => {
+    ++historyVersion.current;
+    if (!activeTitle.current) activeTitle.current = input.find(item => item.text?.trim())?.text?.trim() || "";
+    return new SSE(CHAT_STREAM_URL, {
+      method: Method.POST,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        ...AgentAppsAuth.getAuthHeaders(),
       },
-      models: [t("chat.lazyMindModel")],
-      surface: "knowledge_document_preview",
-      stream: true,
-      input,
-      thinking_depth: "low",
-      mode: "auto",
-      basic_chat_only: true,
-      create_time: new Date().toISOString(),
-      initial_conversation_settings: {
-        enable_workflow: false,
-        enable_subagent: false,
-        ephemeral: true,
-        persistent_ephemeral: true,
-        source_type: "pdf_preview",
-        source_dataset_id: datasetId,
-        source_document_id: documentId,
-        source_display_name: fileName,
-      },
-      document_context: {
-        ...scopedDocumentContext(datasetId, documentId, fileName, activeSelection, extras?.document_context),
-        ...(isPaper ? { paper_assistant: !input.some(item => item.input_type && item.input_type !== "text") &&
-          !(Array.isArray(extras?.mentions) && extras.mentions.length) } : {}),
-      },
-    }),
-    callbacks,
-  });
+      timeout: 1800000,
+      payload: JSON.stringify({
+        ...extras,
+        action,
+        conversation_id: conversationId,
+        conversation: {
+          ...(!isPaper && { display_name: t("knowledge.pdfChatTitle", { fileName }) }),
+          search_config: { dataset_list: [{ id: datasetId }] },
+        },
+        models: [t("chat.lazyMindModel")],
+        surface: "knowledge_document_preview",
+        stream: true,
+        input,
+        thinking_depth: "low",
+        mode: "auto",
+        basic_chat_only: true,
+        create_time: new Date().toISOString(),
+        initial_conversation_settings: {
+          enable_workflow: false,
+          enable_subagent: false,
+          ephemeral: true,
+          persistent_ephemeral: true,
+          source_type: "pdf_preview",
+          source_dataset_id: datasetId,
+          source_document_id: documentId,
+          source_display_name: fileName,
+        },
+        document_context: {
+          ...scopedDocumentContext(datasetId, documentId, fileName, activeSelection, extras?.document_context),
+          ...(isPaper ? { paper_assistant: !input.some(item => item.input_type && item.input_type !== "text") &&
+            !(Array.isArray(extras?.mentions) && extras.mentions.length) } : {}),
+        },
+      }),
+      callbacks,
+    });
+  };
 
   const openResumeSSE = (
     id: string,
@@ -376,7 +404,14 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     callbacks,
   });
 
-  const startNewConversation = () => {
+  const startNewConversation = (keepSelection = false) => {
+    ++historyVersion.current;
+    activeTitle.current = "";
+    clearCachedPdfChat(documentId);
+    if (isPaper && !keepSelection) {
+      if (selection) { setDismissedSelection(selection); onClearSelection?.(); }
+      chatRef.current?.prepareMessage({ text: "", citeMessages: [] });
+    }
     chatRef.current?.createNewChat();
     const nextId = newPreviewConversationId();
     setConversationId(nextId);
@@ -389,12 +424,12 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     return nextId;
   };
 
-  useImperativeHandle(ref, () => ({ startNewConversation }));
+  useImperativeHandle(ref, () => ({ startNewConversation, openConversation }));
 
   useEffect(() => {
     if (!translationRequest || handledTranslationRequestRef.current === translationRequest.id) return;
     handledTranslationRequestRef.current = translationRequest.id;
-    const nextId = startNewConversation();
+    const nextId = startNewConversation(true);
     pendingTranslationRef.current = { ...translationRequest, conversationId: nextId };
   // startNewConversation intentionally creates a fresh chat for each explicit request.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -440,10 +475,10 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     <aside
       className={`pdf-temporary-chat${isPaper ? " pdf-temporary-chat--paper" : ""}`}
       aria-label={t("knowledge.pdfChatPanelLabel")}
-      onPointerDown={() => touchCachedPdfChat(documentId, conversationIdRef.current)}
-      onKeyDown={() => touchCachedPdfChat(documentId, conversationIdRef.current)}
-      onWheel={() => touchCachedPdfChat(documentId, conversationIdRef.current)}
-      onFocus={() => touchCachedPdfChat(documentId, conversationIdRef.current)}
+      onPointerDown={() => conversationCreated && touchCachedPdfChat(documentId, conversationIdRef.current)}
+      onKeyDown={() => conversationCreated && touchCachedPdfChat(documentId, conversationIdRef.current)}
+      onWheel={() => conversationCreated && touchCachedPdfChat(documentId, conversationIdRef.current)}
+      onFocus={() => conversationCreated && touchCachedPdfChat(documentId, conversationIdRef.current)}
     >
       <header className="pdf-temporary-chat__header">
         <div>
@@ -517,6 +552,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
             setConversationId(id);
             setConversationCreated(true);
             touchCachedPdfChat(documentId, id);
+            onConversationChange?.(id, activeTitle.current);
             onHistoryChange?.();
           }}
           parseErrorData={(data) => data}

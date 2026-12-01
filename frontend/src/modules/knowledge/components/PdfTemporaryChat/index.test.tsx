@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
+import { ChatServiceApi } from "@/modules/chat/utils/request";
+import { buildChatMessageListFromHistory } from "@/modules/chat/utils/message";
 import PdfTemporaryChat, { type PdfTemporaryChatHandle } from "./index";
 import { ChatConversationsRequestActionEnum } from "@/api/generated/chatbot-client";
 
@@ -32,6 +34,7 @@ const chatActions = vi.hoisted(() => ({
   allowLocalWorkspace: undefined as boolean | undefined,
   composer: {} as Record<string, unknown>,
   createNewChat: vi.fn(),
+  replaceMessageList: vi.fn(),
   sendMessage: vi.fn().mockResolvedValue(true),
   prepareMessage: vi.fn(),
 }));
@@ -44,6 +47,7 @@ vi.mock("@/modules/chat/components/newChatContainer", async () => {
       chatActions.composer = composer;
       React.useImperativeHandle(ref, () => ({
         createNewChat: chatActions.createNewChat,
+        replaceMessageList: chatActions.replaceMessageList,
         sendMessage: chatActions.sendMessage,
         prepareMessage: chatActions.prepareMessage,
       }));
@@ -597,4 +601,47 @@ it("uses the verified paper structure without polling for semantic chunks", () =
   render(<PdfTemporaryChat datasetId="kb" documentId="ir-only" fileName="paper.pdf" paperMode paperSourceReady onClose={vi.fn()}/>);
   expect(chatActions.composer.canChat).toBe(true);
   expect(getDocumentParseStatus).not.toHaveBeenCalled();
+});
+
+it("restores a complete paged chat atomically and clears the previous selection only after success", async () => {
+  const ref = createRef<PdfTemporaryChatHandle>();
+  const onChange = vi.fn();
+  const onClear = vi.fn();
+  const getHistory = vi.fn().mockResolvedValueOnce({data: {history: [{id:"new"}], next_page_token:"older"}})
+    .mockRejectedValueOnce(new Error("older page failed"));
+  const api = {conversationServiceGetConversationHistory: getHistory, conversationServiceGetChatStatus: vi.fn().mockResolvedValue({data:{}})};
+  vi.mocked(ChatServiceApi).mockReturnValue(api as unknown as ReturnType<typeof ChatServiceApi>);
+  const row = { conversation_id:"other", display_name:"Attention", summary:"", update_time:"" };
+  render(<PdfTemporaryChat ref={ref} paperMode paperSourceReady datasetId="d" documentId="atomic" fileName="paper.pdf"
+    selection={{source:"pdf", text:"original excerpt", page:1}} onClearSelection={onClear} onConversationChange={onChange} onClose={vi.fn()} />);
+  await act(async () => { expect(await ref.current!.openConversation(row)).toBe(false); });
+  expect(chatActions.createNewChat).not.toHaveBeenCalled();
+  expect(onChange).not.toHaveBeenCalled();
+  expect(onClear).not.toHaveBeenCalled();
+  expect(screen.getByText("original excerpt")).toBeInTheDocument();
+
+  getHistory.mockResolvedValueOnce({data:{history:[{id:"new"}],next_page_token:"older"}})
+    .mockResolvedValueOnce({data:{history:[{id:"new"},{id:"old"}]}});
+  await act(async () => { expect(await ref.current!.openConversation(row)).toBe(true); });
+  expect(buildChatMessageListFromHistory).toHaveBeenCalledWith([{id:"new"},{id:"old"}],{isGenerating:false});
+  expect(onChange).toHaveBeenCalledWith("other","Attention");
+  expect(onClear).toHaveBeenCalledOnce();
+  expect(chatActions.prepareMessage).toHaveBeenCalledWith({text:"",citeMessages:[]});
+  expect(screen.queryByText("original excerpt")).toBeNull();
+});
+
+it("ignores a late history response after the reader starts a new conversation", async () => {
+  const ref = createRef<PdfTemporaryChatHandle>();
+  let resolve!: (value: unknown) => void;
+  vi.mocked(ChatServiceApi).mockReturnValue({
+    conversationServiceGetConversationHistory: () => new Promise(done => { resolve = done; }),
+    conversationServiceGetChatStatus: () => Promise.resolve({data:{}}),
+  } as unknown as ReturnType<typeof ChatServiceApi>);
+  const changed = vi.fn();
+  render(<PdfTemporaryChat ref={ref} datasetId="d" documentId="late" fileName="p.pdf" onClose={vi.fn()} onConversationChange={changed} />);
+  const request = ref.current!.openConversation({conversation_id:"old",display_name:"A",summary:"",update_time:""});
+  act(() => ref.current!.startNewConversation());
+  await act(async () => { resolve({data:{history:[]}}); expect(await request).toBe(false); });
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(changed).toHaveBeenCalledWith(undefined);
 });

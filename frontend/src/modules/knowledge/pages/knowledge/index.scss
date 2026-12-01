@@ -556,3 +556,29 @@
   color: var(--ant-color-primary, #1677ff);
   background: var(--ant-color-primary-bg, #e6f4ff);
 }
+
+.paper-chat-open-content .paper-chat-toolbar {
+  flex-wrap: wrap;
+  gap: 4px;
+  > strong { flex: 1 1 80px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .paper-chat-toolbar-actions { margin-inline-start: auto; align-items: center; }
+}
+.document-chat-history {
+  width: min(340px, calc(100vw - 56px));
+  p { margin: 12px 0 2px; color: var(--color-text-secondary, #596574); }
+}
+.document-chat-history__list {
+  max-height: min(380px, 55vh); overflow-y: auto; margin-top: 8px;
+  button {
+    display: grid; gap: 3px; width: 100%; padding: 9px 10px;
+    border: 0; border-radius: 6px; background: transparent; color: inherit;
+    text-align: start; cursor: pointer;
+    &:hover, &:focus-visible { background: #f2f5f8; }
+    &[aria-current=true] { background: #eaf3ff; }
+  }
+  strong, span:not(.ant-spin) { overflow-wrap: anywhere; }
+  strong, button > span { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+  strong { -webkit-line-clamp: 2; }
+  button > span { -webkit-line-clamp: 1; }
+  time { font-size: 11px; color: #596574; }
+}

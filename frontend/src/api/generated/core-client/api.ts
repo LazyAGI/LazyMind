@@ -3071,6 +3071,7 @@ export interface ConversationDetailItem {
     'source_context'?: ConversationDetailItemSourceContext | null;
     'source_history_id'?: string | null;
     'source_seq'?: number | null;
+    'summary'?: string;
     'thinking_depth'?: ConversationDetailItemThinkingDepthEnum;
     'title_revision'?: number;
     'total_feedback_like'?: number;
@@ -23679,10 +23680,14 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
          * @param {string} [pageToken]
          * @param {boolean} [selectionSnapshot]
          * @param {string} [selectionGroupId]
+         * @param {ApiCoreConversationsGetViewEnum} [view]
+         * @param {string} [sourceDatasetId]
+         * @param {string} [sourceDocumentId]
+         * @param {string} [conversationId]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreConversationsGet: async (keyword?: string, assistant?: ApiCoreConversationsGetAssistantEnum, pageSize?: number, pageToken?: string, selectionSnapshot?: boolean, selectionGroupId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreConversationsGet: async (keyword?: string, assistant?: ApiCoreConversationsGetAssistantEnum, pageSize?: number, pageToken?: string, selectionSnapshot?: boolean, selectionGroupId?: string, view?: ApiCoreConversationsGetViewEnum, sourceDatasetId?: string, sourceDocumentId?: string, conversationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/api/core/conversations`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -23717,6 +23722,22 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
 
             if (selectionGroupId !== undefined) {
                 localVarQueryParameter['selection_group_id'] = selectionGroupId;
+            }
+
+            if (view !== undefined) {
+                localVarQueryParameter['view'] = view;
+            }
+
+            if (sourceDatasetId !== undefined) {
+                localVarQueryParameter['source_dataset_id'] = sourceDatasetId;
+            }
+
+            if (sourceDocumentId !== undefined) {
+                localVarQueryParameter['source_document_id'] = sourceDocumentId;
+            }
+
+            if (conversationId !== undefined) {
+                localVarQueryParameter['conversation_id'] = conversationId;
             }
 
             localVarHeaderParameter['Accept'] = 'application/json';
@@ -37445,11 +37466,15 @@ export const DefaultApiFp = function(configuration?: Configuration) {
          * @param {string} [pageToken]
          * @param {boolean} [selectionSnapshot]
          * @param {string} [selectionGroupId]
+         * @param {ApiCoreConversationsGetViewEnum} [view]
+         * @param {string} [sourceDatasetId]
+         * @param {string} [sourceDocumentId]
+         * @param {string} [conversationId]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreConversationsGet(keyword?: string, assistant?: ApiCoreConversationsGetAssistantEnum, pageSize?: number, pageToken?: string, selectionSnapshot?: boolean, selectionGroupId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ConversationListResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreConversationsGet(keyword, assistant, pageSize, pageToken, selectionSnapshot, selectionGroupId, options);
+        async apiCoreConversationsGet(keyword?: string, assistant?: ApiCoreConversationsGetAssistantEnum, pageSize?: number, pageToken?: string, selectionSnapshot?: boolean, selectionGroupId?: string, view?: ApiCoreConversationsGetViewEnum, sourceDatasetId?: string, sourceDocumentId?: string, conversationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ConversationListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreConversationsGet(keyword, assistant, pageSize, pageToken, selectionSnapshot, selectionGroupId, view, sourceDatasetId, sourceDocumentId, conversationId, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreConversationsGet']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -43149,7 +43174,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
          * @throws {RequiredError}
          */
         apiCoreConversationsGet(requestParameters: DefaultApiApiCoreConversationsGetRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<ConversationListResponse> {
-            return localVarFp.apiCoreConversationsGet(requestParameters.keyword, requestParameters.assistant, requestParameters.pageSize, requestParameters.pageToken, requestParameters.selectionSnapshot, requestParameters.selectionGroupId, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreConversationsGet(requestParameters.keyword, requestParameters.assistant, requestParameters.pageSize, requestParameters.pageToken, requestParameters.selectionSnapshot, requestParameters.selectionGroupId, requestParameters.view, requestParameters.sourceDatasetId, requestParameters.sourceDocumentId, requestParameters.conversationId, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -47169,6 +47194,14 @@ export interface DefaultApiApiCoreConversationsGetRequest {
     readonly selectionSnapshot?: boolean
 
     readonly selectionGroupId?: string
+
+    readonly view?: ApiCoreConversationsGetViewEnum
+
+    readonly sourceDatasetId?: string
+
+    readonly sourceDocumentId?: string
+
+    readonly conversationId?: string
 }
 
 /**
@@ -50318,7 +50351,7 @@ export class DefaultApi extends BaseAPI {
      * @throws {RequiredError}
      */
     public apiCoreConversationsGet(requestParameters: DefaultApiApiCoreConversationsGetRequest = {}, options?: RawAxiosRequestConfig) {
-        return DefaultApiFp(this.configuration).apiCoreConversationsGet(requestParameters.keyword, requestParameters.assistant, requestParameters.pageSize, requestParameters.pageToken, requestParameters.selectionSnapshot, requestParameters.selectionGroupId, options).then((request) => request(this.axios, this.basePath));
+        return DefaultApiFp(this.configuration).apiCoreConversationsGet(requestParameters.keyword, requestParameters.assistant, requestParameters.pageSize, requestParameters.pageToken, requestParameters.selectionSnapshot, requestParameters.selectionGroupId, requestParameters.view, requestParameters.sourceDatasetId, requestParameters.sourceDocumentId, requestParameters.conversationId, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -54212,6 +54245,10 @@ export const ApiCoreConversationsGetAssistantEnum = {
     DeepseekHarness: 'deepseek-harness'
 } as const;
 export type ApiCoreConversationsGetAssistantEnum = typeof ApiCoreConversationsGetAssistantEnum[keyof typeof ApiCoreConversationsGetAssistantEnum];
+export const ApiCoreConversationsGetViewEnum = {
+    DocumentPreviewHistory: 'document_preview_history'
+} as const;
+export type ApiCoreConversationsGetViewEnum = typeof ApiCoreConversationsGetViewEnum[keyof typeof ApiCoreConversationsGetViewEnum];
 export const ApiCoreConversationsTrashDeleteKindEnum = {
     Dialog: 'dialog',
     Task: 'task'

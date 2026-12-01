@@ -2558,6 +2558,10 @@ func ListConversations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	db := store.DB()
+	if r.URL.Query().Get("view") == "document_preview_history" {
+		listDocumentPreviewHistory(w, r, db, userID, offset, pageSize)
+		return
+	}
 	if err := taskcenter.RecoverExternalWorkflowConversations(r.Context(), db, userID); err != nil {
 		common.ReplyErr(w, "load external workflow results failed", http.StatusInternalServerError)
 		return

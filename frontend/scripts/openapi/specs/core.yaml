@@ -3951,6 +3951,8 @@ components:
                 source_seq:
                     nullable: true
                     type: integer
+                summary:
+                    type: string
                 thinking_depth:
                     enum:
                         - low
@@ -25868,6 +25870,28 @@ paths:
                     type: boolean
                 - in: query
                   name: selection_group_id
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: view
+                  required: false
+                  schema:
+                    enum:
+                        - document_preview_history
+                    type: string
+                - in: query
+                  name: source_dataset_id
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: source_document_id
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: conversation_id
                   required: false
                   schema:
                     type: string
