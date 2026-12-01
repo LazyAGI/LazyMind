@@ -48,7 +48,9 @@ class AgentExecutionOptions:
     tool_state_scope: str = ''
     context_preview: bool = False
     before_model_request: Optional[Callable[[], None]] = None
+    model_attempt_timeout_seconds: Optional[float] = None
     model_context_provider: Optional[Callable[[], Optional[str]]] = None
+    persist_model_context: bool = False
     configuration_runtime: Any = None
     knowledge_management: Any = None
     directory_runtime: Any = None
@@ -59,6 +61,7 @@ class AgentExecutionOptions:
     enable_builtin_tools: Optional[bool] = None
     workspace: Optional[str] = None
     keep_full_turns: Optional[int] = None
+    first_exposure_tool_bytes: Optional[int] = None
     fs: Any = None
     skills_dir: Optional[str] = None
     extra_stop_condition: Optional[Callable[..., Any]] = None
@@ -76,6 +79,7 @@ class AgentExecutionOptions:
     initial_model_switch: Optional[dict[str, Any]] = field(default=None, repr=False)
     max_input_tokens: Optional[Any] = None
     history_compactor: Optional[Callable[..., tuple[list[dict[str, Any]], list[dict[str, Any]]]]] = None
+    history_compactor_wrapper: Optional[Callable[[Callable], Callable]] = None
     authorization_gate: Optional[Callable[..., Any]] = None
     tool_configs: Optional[list[Any]] = None
     workspace_permission: Any = None

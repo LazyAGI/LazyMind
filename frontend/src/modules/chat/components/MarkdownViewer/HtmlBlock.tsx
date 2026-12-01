@@ -15,6 +15,7 @@ import { useTranslation } from "react-i18next";
 
 import { downloadStream } from "@/modules/chat/utils/download";
 import { PaperExplainerPreviewContext } from "./PaperExplainerPreviewContext";
+import { buildInteractiveExplainerPreview, explainerSourceLinks } from "./interactiveExplainerPreview";
 import { highlightCode } from "./syntaxHighlight";
 
 type HtmlView = "preview" | "source";
@@ -282,12 +283,15 @@ const HtmlBlockComponent = ({
     /^\s*(?:<!doctype html>\s*)?<html\s+[^>]*\bdata-lazymind-technical-explainer(?=[\s=>])/i.test(code)));
   const previewDocument = useMemo(() => {
     const html = buildPreviewDocument(code, format);
-    if (!interactive) return html;
-    // Install the policy before any author-controlled markup. The opaque iframe
-    // can run local diagrams without access to the reader or its credentials.
-    const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
-    return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${html.replace(/^<!doctype html>/i, "")}`;
+    return interactive ? buildInteractiveExplainerPreview(html) : html;
   }, [code, format, interactive]);
+  const sourceLinks = useMemo(() => interactive && !isStreaming ? explainerSourceLinks(code) : [], [code, interactive, isStreaming]);
+  const renderSourceLinks = () => sourceLinks.length > 0 && <details style={{ padding: "8px 16px" }}>
+    <summary>{t("chat.knowledgeExplainer.sourceLinks", { defaultValue: "Sources" })} ({sourceLinks.length})</summary>
+    <ul>{sourceLinks.map(({ url, title }) => <li key={url}>
+      <a href={url} target="_blank" rel="noopener noreferrer">{title} · {new URL(url).hostname}</a>
+    </li>)}</ul>
+  </details>;
   const filename = useMemo(
     () => suppliedFilename || getHtmlFilename(isStreaming ? "" : code),
     [code, isStreaming, suppliedFilename],
@@ -539,6 +543,7 @@ const HtmlBlockComponent = ({
       </div>
 
       {renderContent()}
+      {renderSourceLinks()}
 
       {workspaceHost &&
         createPortal(
@@ -652,6 +657,7 @@ const HtmlBlockComponent = ({
                 </div>
               )}
             </div>
+            {renderSourceLinks()}
           </section>,
           workspaceHost,
         )}

@@ -600,3 +600,13 @@
   .detail-container .right-box,
   .detail-container .task-panel-restore-btn { transition: none !important; }
 }
+
+
+.knowledge-explainer-conversation-header {
+  flex: none;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--ant-color-border-secondary, #ededed);
+  color: var(--ant-color-text-secondary, #596579);
+  font-size: 13px;
+  font-weight: 600;
+}

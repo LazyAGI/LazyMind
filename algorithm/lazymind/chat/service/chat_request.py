@@ -7,6 +7,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from lazymind.chat.config import DEFAULT_CHAT_DATASET
 
 
+KNOWLEDGE_EXPLAINER_PROFILE = 'knowledge_explainer'
+
+
 class ChatMessageOptions(BaseModel):
     query: str
     user_query: Optional[str] = None
@@ -23,6 +26,7 @@ class ChatConversationOptions(BaseModel):
     conversation_id: Optional[str] = None
     user_id: Optional[str] = None
     mode: Optional[str] = 'auto'
+    agent_profile: str = ''
     surface: Optional[str] = None
     intent_context: Optional[Dict[str, Any]] = None
 

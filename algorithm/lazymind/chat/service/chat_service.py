@@ -43,7 +43,7 @@ from lazymind.common.memory import (
     get_episode_store,
     load_memory_context,
 )
-from lazymind.chat.service.chat_request import ChatRequest
+from lazymind.chat.service.chat_request import KNOWLEDGE_EXPLAINER_PROFILE, ChatRequest
 from lazymind.chat.service.multimodal_input import prepare_direct_image_history
 from lazymind.vision_model import main_model_supports_vision
 from lazymind.chat.service.document_selection import (
@@ -1028,6 +1028,19 @@ async def _run_chat_with_parse_status(
 
 
 async def handle_chat(request: ChatRequest) -> Union[Dict[str, Any], StreamingResponse]:
+    if request.conversation.agent_profile == KNOWLEDGE_EXPLAINER_PROFILE:
+        from lazymind.chat.service.knowledge_explainer import service as knowledge_explainer
+
+        raw_query = request.message.user_query or request.message.query
+        query, cited_text = _normalize_cite_message_query_for_agent(raw_query)
+        if request.runtime.context_usage_preview or request.runtime.context_prompt_export:
+            return await knowledge_explainer.preview(request, query, cited_text)
+        if not request.runtime.skip_sensitive_filter and check_sensitive_content(query) is not None:
+            return single_event_stream_response(response_payload(
+                200, 'success', {'text': SENSITIVE_FILTER_RESPONSE_TEXT, 'think': None, 'sources': []}, 0,
+            ), run_id=request.conversation.run_id or uuid4().hex, error_code='sensitive_content_blocked')
+        return knowledge_explainer.stream(request, query, cited_text, rag_sem, _active_sessions, _active_turn_sessions,
+                                          _unregister_active_session)
     from lazymind.chat.service.explainer_v2 import service as explainer_v2
     if explainer_v2.is_v2_turn(request):
         brief, _ = _normalize_cite_message_query_for_agent(request.message.user_query or request.message.query)
@@ -1039,7 +1052,7 @@ async def handle_chat(request: ChatRequest) -> Union[Dict[str, Any], StreamingRe
                 200, 'success', {'text': SENSITIVE_FILTER_RESPONSE_TEXT, 'think': None, 'sources': []}, 0,
             ), run_id=request.conversation.run_id or uuid4().hex, error_code='sensitive_content_blocked')
         return explainer_v2.stream(request, brief, rag_sem, _active_sessions, _active_turn_sessions,
-                                  _unregister_active_session)
+                                   _unregister_active_session)
     from lazymind.chat.service.technical_explainer import is_explainer_turn, preview_explainer, stream_explainer
     if is_explainer_turn(request):
         brief, _ = _normalize_cite_message_query_for_agent(request.message.user_query or request.message.query)

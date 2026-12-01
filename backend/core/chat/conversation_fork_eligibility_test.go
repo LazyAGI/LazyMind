@@ -143,3 +143,43 @@ func TestForkLegacyTargetRequiresPersistedAnswerWithoutTrackedRun(t *testing.T) 
 		})
 	}
 }
+
+func TestKnowledgeExplainerForkEndpointsAndCapabilityRejectBranching(t *testing.T) {
+	db, conversation, histories, create := forkFixture(t, 1)
+	store.Init(db, nil, nil)
+	t.Cleanup(func() { store.Init(nil, nil, nil) })
+	conversation.Ext = json.RawMessage(`{"agent_profile":"knowledge_explainer"}`)
+	if err := db.Model(&conversation).Update("ext", conversation.Ext).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	for operation, body := range map[string]any{
+		"fork-preview": forkPreviewRequest{SourceHistoryID: histories[0].ID},
+		"forks":        create,
+	} {
+		w := forkEndpointRequest(t, conversation.ID, operation, body)
+		var failure struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &failure); err != nil || w.Code != http.StatusConflict || failure.Code != "FORK_UNSUPPORTED" {
+			t.Errorf("%s returned %d %s, error=%v", operation, w.Code, w.Body.String(), err)
+		}
+	}
+
+	w := httptest.NewRecorder()
+	r := sidechatRequest(http.MethodGet, "/api/core/conversations/"+conversation.ID+":detail", "u1", "", map[string]string{"name": conversation.ID})
+	GetConversationDetail(w, r)
+	var response struct {
+		Conversation struct {
+			ForkCapability *struct {
+				Supported bool   `json:"supported"`
+				Reason    string `json:"reason_code"`
+			} `json:"fork_capability"`
+		} `json:"conversation"`
+	}
+	err := json.Unmarshal(w.Body.Bytes(), &response)
+	capability := response.Conversation.ForkCapability
+	if err != nil || w.Code != http.StatusOK || capability == nil || capability.Supported || capability.Reason != "FORK_UNSUPPORTED" {
+		t.Fatalf("unexpected capability: %d %s, error=%v", w.Code, w.Body.String(), err)
+	}
+}

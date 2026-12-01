@@ -1,10 +1,21 @@
 import { render } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import HtmlBlock from "./HtmlBlock";
 import MarkdownViewer from "./index";
 import { PaperExplainerPreviewContext } from "./PaperExplainerPreviewContext";
 
 const html = '<!doctype html><html lang="zh" data-lazymind-technical-explainer><body><button>Next</button></body></html>';
+
+it("offers authored source links outside the opaque preview without exposing unsafe protocols", () => {
+  const source = html.replace("</body>", '<a href="https://example.org/paper">Original paper</a>'
+    + '<a href="https://example.org/paper">Duplicate</a><a href="javascript:alert(1)">Unsafe</a>'
+    + '<a href="file:///secret">Local</a><a href="#section">Section</a></body>');
+  const view = render(<PaperExplainerPreviewContext.Provider value><HtmlBlock code={source} /></PaperExplainerPreviewContext.Provider>);
+  expect(view.getByRole("link", { name: /Original paper/ })).toHaveAttribute("href", "https://example.org/paper");
+  expect(view.getByRole("link", { name: /Original paper/ })).toHaveAttribute("rel", "noopener noreferrer");
+  expect(view.getAllByRole("link")).toHaveLength(1);
+  expect(view.container.querySelector("iframe")).toHaveAttribute("sandbox", "allow-scripts");
+});
 
 it.each([["````", "```"], ["~~~", "```"]])("preserves script bytes inside %s, including shorter fence examples", (fence, example) => {
   const runtime = ["/*", example, "*/", "const ns = 'http://www.w3.org/2000/svg';"].join("\n");
@@ -32,4 +43,46 @@ it("renders a completed paper explainer in an opaque iframe with inline scripts 
   expect(view.container.querySelector("iframe")).toBeNull();
   view.rerender(<HtmlBlock code={html} />);
   expect(view.container.querySelector("iframe")).toHaveAttribute("sandbox", "allow-same-origin");
+});
+
+it("keeps fragment navigation within the interactive preview document", () => {
+  const source = html.replace("<button>Next</button>", `
+    <a href="#%E5%85%AC%E5%BC%8F"><strong>Find formula</strong></a>
+    <a href="#legacy">Find named anchor</a>
+    <a href="#missing">Missing target</a>
+    <a href="#">Top</a>
+    <a href="https://example.test/#公式">External</a>
+    <h2 id="公式">Formula</h2><a name="legacy"></a>
+  `);
+  const view = render(<PaperExplainerPreviewContext.Provider value><HtmlBlock code={source} /></PaperExplainerPreviewContext.Provider>);
+  const srcdoc = view.container.querySelector("iframe")?.getAttribute("srcdoc") || "";
+  const testDocument = document.implementation.createHTMLDocument();
+  testDocument.body.innerHTML = srcdoc;
+  const heading = testDocument.getElementById("公式")!;
+  const named = testDocument.querySelector("a[name]")!;
+  const headingScroll = vi.fn();
+  const namedScroll = vi.fn();
+  heading.scrollIntoView = headingScroll;
+  named.scrollIntoView = namedScroll;
+  const headingFocus = vi.spyOn(heading, "focus");
+
+  for (const script of testDocument.querySelectorAll("script")) {
+    new Function("document", script.textContent || "")(testDocument);
+  }
+
+  function click(selector: string) {
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    testDocument.querySelector(selector)!.dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+
+  expect(click("strong")).toBe(true);
+  expect(headingScroll).toHaveBeenCalledOnce();
+  expect(heading.getAttribute("tabindex")).toBe("-1");
+  expect(headingFocus).toHaveBeenCalledWith({ preventScroll: true });
+  expect(click('a[href="#legacy"]')).toBe(true);
+  expect(namedScroll).toHaveBeenCalledOnce();
+  expect(click('a[href="#missing"]')).toBe(true);
+  expect(click('a[href="#"]')).toBe(true);
+  expect(click('a[href^="https"]')).toBe(false);
 });

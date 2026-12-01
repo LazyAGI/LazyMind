@@ -10,6 +10,7 @@ from functools import wraps
 from http import HTTPStatus
 from io import BytesIO
 import json
+import hashlib
 import math
 import posixpath
 import re
@@ -365,6 +366,13 @@ def _install_runtime_hooks():
             token = _ACTIVE_POLICY.set(active)
             try:
                 supplier = copy(module._get_supplier())
+                from lazyllm.module.llms.onlinemodule.base import OnlineChatModuleBase
+                if isinstance(supplier, OnlineChatModuleBase):
+                    # Bind opaque continuation to the defaults applied at the HTTP
+                    # boundary too. Only a digest enters the model-call metadata.
+                    binding = {key: policy[key] for key in ('advanced', 'features', 'source')}
+                    merged['_continuation_context'] = hashlib.sha256(
+                        json.dumps(binding, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
                 profile = getattr(supplier, 'RESPONSE_PROFILE', None)
                 active['response_profile'] = profile
                 if profile is not None:

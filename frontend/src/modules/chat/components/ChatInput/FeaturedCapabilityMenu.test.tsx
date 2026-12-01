@@ -80,4 +80,36 @@ describe('featured capability two-level menu', () => {
     expect(onChange).not.toHaveBeenCalled();
     expect(onPromptChange).not.toHaveBeenCalled();
   });
+
+  it('shows knowledge explainer only in normal chat selector and opens its dedicated entry', async () => {
+    list.mockResolvedValue({
+      cases: [
+        { id: 'paper-reading', title: '论文阅读', type: 'page', page_action: 'open_paper_library', featured: true, featured_order: 1, tasks: [] },
+        { id: 'knowledge-explainer', title: '知识讲解', type: 'page', page_action: 'open_knowledge_explainer', featured: true, featured_order: 2, tasks: [] },
+      ],
+    });
+    const onOpenChange = vi.fn();
+    const onPromptChange = vi.fn();
+    const view = render(
+      <MemoryRouter>
+        <FeaturedCapabilityMenu selectionKey='chat-only' open onOpenChange={onOpenChange} disabled={false}
+          runInBackground={false} onBindingChange={vi.fn()} onPromptChange={onPromptChange} />
+        <LocationProbe />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('option', { name: '知识讲解' }));
+    expect(screen.getByText('/agent/chat/home?agent_profile=knowledge_explainer')).toBeInTheDocument();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onPromptChange).not.toHaveBeenCalled();
+
+    view.rerender(
+      <MemoryRouter>
+        <FeaturedCapabilityMenu selectionKey='work-only' open onOpenChange={vi.fn()} disabled={false}
+          runInBackground onBindingChange={vi.fn()} onPromptChange={vi.fn()} />
+        <LocationProbe />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole('option', { name: '论文阅读' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: '知识讲解' })).not.toBeInTheDocument();
+  });
 });

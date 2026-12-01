@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -151,6 +152,9 @@ func applyChatMentions(ctx context.Context, db *gorm.DB, raw map[string]any, use
 	resolved := resolvedChatMentions{}
 	var datasetIDs, conversationIDs []string
 	for _, mention := range mentions {
+		if raw["agent_profile"] == knowledgeExplainerProfile && !explainerSupportsMention(mention) {
+			continue
+		}
 		denied := (mention.Type == "tool" || mention.Type == "workflow") && mentionIsDenied(query, mention)
 		switch mention.Type {
 		case "document_directory":
@@ -567,6 +571,10 @@ func writeConversationWorkflowBinding(ctx context.Context, db *gorm.DB, conversa
 func buildMentionResourceContext(ctx context.Context, db *gorm.DB, userID string, histories []orm.ChatHistory, raw map[string]any) string {
 	current, _ := parseChatMentions(raw)
 	recent := recentHistoryMentions(histories, recentMentionTurnLimit)
+	if raw["agent_profile"] == knowledgeExplainerProfile {
+		current = slices.DeleteFunc(current, func(m chatMention) bool { return !explainerSupportsMention(m) })
+		recent = slices.DeleteFunc(recent, func(m chatMention) bool { return !explainerSupportsMention(m) })
+	}
 	if len(current) == 0 && len(recent) == 0 {
 		return ""
 	}

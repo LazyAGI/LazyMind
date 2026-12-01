@@ -1,3 +1,9 @@
+import {
+  KNOWLEDGE_EXPLAINER_PROFILE,
+  readConversationAgentProfile,
+  type AgentProfile,
+} from "@/modules/chat/constants/agentProfile";
+import { PaperExplainerPreviewContext } from "@/modules/chat/components/MarkdownViewer/PaperExplainerPreviewContext";
 import AcademicChatBanner from "@/modules/knowledge/components/PaperTasks/ChatBanner";
 import { FC, type ReactNode, type CSSProperties, useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -111,6 +117,7 @@ async function loadConversationHistory(conversationId: string, anchorHistoryId?:
 }
 
 interface IChatLayoutProps {
+  launchAgentProfile?: AgentProfile;
   conversationId?: string;
   setIsChatContent: (isChatContent: boolean) => void;
   initchatConfig: ChatConfig;
@@ -131,6 +138,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const { t, i18n } = useTranslation();
   const {
     conversationId: routeConversationId,
+    launchAgentProfile,
     setIsChatContent,
     initchatConfig,
     setChatConfigFn,
@@ -145,6 +153,15 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     initPendingConversationSettings,
   } = props;
   const [sessionId, setSessionId] = useState("");
+  const [conversationProfile, setConversationProfile] = useState<{
+    id: string;
+    profile: AgentProfile | undefined;
+  }>();
+  const activeConversationId = routeConversationId || sessionId;
+  const activeAgentProfile = activeConversationId
+    ? (conversationProfile?.id === activeConversationId ? conversationProfile.profile : undefined)
+    : launchAgentProfile;
+  const isKnowledgeExplainer = activeAgentProfile === KNOWLEDGE_EXPLAINER_PROFILE;
   const [academicTask, setAcademicTask] = useState(false);
   const [waitingForAcademicLaunch, setWaitingForAcademicLaunch] = useState(false);
   const artifactPreview = useArtifactPreviewController(routeConversationId || sessionId);
@@ -250,6 +267,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         if (cancelled) {
           return;
         }
+        setConversationProfile({ id: sessionId, profile: readConversationAgentProfile(detailRes.data.conversation) });
         setForkSupported(Boolean((detailRes.data.conversation as { fork_capability?: ConversationForkCapability })?.fork_capability?.supported));
         setConversationSettings(
           parseConversationRuntimeSettings(detailRes.data.conversation),
@@ -515,12 +533,12 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     callbacks: Record<string, (e: CustomEvent) => void>,
     extras?: Record<string, unknown>,
   ) {
-    const requestConversationId =
-      sessionId || pendingClientConversationIdRef.current || uuidv4();
-    const pendingGroupId = !sessionId
+    const requestConversationId = activeConversationId || pendingClientConversationIdRef.current || uuidv4();
+    const creationProfile = activeConversationId ? undefined : launchAgentProfile;
+    const pendingGroupId = !activeConversationId && !creationProfile
       ? sessionStorage.getItem(CHAT_PENDING_CONVERSATION_GROUP_KEY)?.trim() || ""
       : "";
-    if (!sessionId) {
+    if (!activeConversationId) {
       pendingClientConversationIdRef.current = requestConversationId;
       const prepareClientConversationId =
         extras?.__prepareClientConversationId;
@@ -528,7 +546,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         prepareClientConversationId(requestConversationId);
       }
     }
-    const initialModelSelection = !sessionId
+    const initialModelSelection = !activeConversationId
       ? pendingInitialModelSelectionRef.current ??
         toChatModelSelectionRequest(
           useModelSelectionStore.getState().selections[
@@ -607,6 +625,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       {
         action,
         conversation_id: requestConversationId,
+        ...(creationProfile ? { agent_profile: creationProfile } : {}),
         conversation: {
           search_config: {
             dataset_list: datasetList,
@@ -675,7 +694,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         // Only send the three known fields to avoid polluting the payload with API response leftovers.
         ...(() => {
           const pending = pendingConversationSettingsRef.current;
-          if (!sessionId && pending) {
+          if (!activeConversationId && !creationProfile && pending) {
             const clean: Record<string, unknown> = {};
             if (pending.enable_workflow != null) clean.enable_workflow = pending.enable_workflow;
             if (pending.enable_subagent != null) clean.enable_subagent = pending.enable_subagent;
@@ -766,9 +785,12 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       if (pendingId && id !== pendingId) {
         return;
       }
+      if (pendingId && !sessionIdRef.current && launchAgentProfile) {
+        setConversationProfile({ id, profile: launchAgentProfile });
+      }
       setConversationId(id);
     },
-    [setConversationId],
+    [launchAgentProfile, setConversationId],
   );
 
   const loadConversation = useCallback(async (conversationId: string) => {
@@ -789,6 +811,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       ]);
       if (requestId !== loadConversationRequestRef.current || owner !== AgentAppsAuth.getUserInfo()?.userId) return;
       const conversation = detailRes.data.conversation;
+      setConversationProfile({ id: conversationId, profile: readConversationAgentProfile(conversation) });
       const isAcademicTask = Boolean((conversation as { academic_task?: boolean })?.academic_task);
       const relation = getConversationRelation(conversation);
       const depth = resolveConversationThinkingDepth(conversation);
@@ -861,6 +884,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       chatRef.current?.disconnectConversationStream?.(sessionIdRef.current);
       sessionIdRef.current = "";
       setSessionId("");
+      setConversationProfile(undefined);
       setIsRestoringConversation(false);
       setConversationSettings(undefined);
       setConversationRelation(null);
@@ -993,6 +1017,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     conversationRelation?.relationType === CONVERSATION_RELATION_SIDECHAT;
   const canOpenSideChat =
     canChat &&
+    !isKnowledgeExplainer &&
     Boolean(sessionId) &&
     !isRestoringConversation &&
     canStartSidechat(conversationRelation);
@@ -1043,6 +1068,11 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         </div>
       )}
       <div className={`chat-conversation-pane${workflowPanelExpanded && expandedRailTab !== "chat" ? " chat-conversation-pane--hidden" : ""}${isTaskPanelRestoreVisible ? " chat-conversation-pane--task-restore-visible" : ""}`}>
+        {isKnowledgeExplainer && (
+          <header className="knowledge-explainer-conversation-header">
+            {t("chat.knowledgeExplainer.title")}
+          </header>
+        )}
         <ForkStatus fork={fork} source={sessionId} />
         <ConversationRelationBanner relation={conversationRelation} />
         {academicTask && <AcademicChatBanner conversation={routeConversationId || sessionId} />}
@@ -1051,62 +1081,67 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
           {historyWindow.older && <Button loading={windowLoading} onClick={() => loadWindowPage("older")}>{t("chat.fork.older")}</Button>}
           {historyWindow.newer && <Button loading={windowLoading} onClick={() => loadWindowPage("newer")}>{t("chat.fork.newer")}</Button>}
         </Space>}
-        <ChatContainerComponent
-          ref={chatRef}
-          canChat={chatEnabled && !(anchorHistoryId && historyWindow.newer)}
-          onFork={forkSupported ? fork.begin : undefined}
-          forkPending={fork.pending}
-          thinkingDepth={forkThinkingDepth}
-          onThinkingDepthChange={forkThinkingDepth ? saveForkThinkingDepth : undefined}
-          initialCard={isRestoringConversation ? null : <InitialCard />}
-          sessionId={sessionId}
-          onOpenSSE={onOpenSSE}
-          onOpenResumeSSE={onOpenResumeSSE}
-          onConversationIdChange={handleConversationIdChange}
-          parseErrorData={parseErrorData}
-          showHistoryButton={false}
-          runInBackground={isTaskConversation}
-          showConversationConfig={!isRetainedSidechat}
-          showSkillDeposit={!isRetainedSidechat}
-          allowKnowledgeBaseSelection={!isRetainedSidechat}
-          onOpenSideChat={canOpenSideChat ? handleOpenSideChat : undefined}
-          onIntentChange={setConversationIntent}
-          setIsChatContent={setIsChatContent}
-          chatConfig={chatConfig}
-          setChatConfig={setChatConfig}
-          setChatConfigFn={setChatConfigFn}
-          onConversationSettingsChange={(settings) => {
-            if (!sessionId) {
-              pendingConversationSettingsRef.current = settings;
-            } else {
-              setConversationSettings(settings);
+        <PaperExplainerPreviewContext.Provider value={isKnowledgeExplainer}>
+          <ChatContainerComponent
+            ref={chatRef}
+            canChat={chatEnabled && !(anchorHistoryId && historyWindow.newer)}
+            onFork={forkSupported ? fork.begin : undefined}
+            forkPending={fork.pending}
+            thinkingDepth={forkThinkingDepth}
+            onThinkingDepthChange={forkThinkingDepth ? saveForkThinkingDepth : undefined}
+            initialCard={isRestoringConversation ? null : <InitialCard />}
+            sessionId={sessionId}
+            launchAgentProfile={activeConversationId ? undefined : launchAgentProfile}
+            onOpenSSE={onOpenSSE}
+            onOpenResumeSSE={onOpenResumeSSE}
+            onConversationIdChange={handleConversationIdChange}
+            parseErrorData={parseErrorData}
+            showHistoryButton={false}
+            runInBackground={isTaskConversation}
+            allowMentions={!isKnowledgeExplainer}
+            allowLocalWorkspace={!isKnowledgeExplainer}
+            showConversationConfig={!isRetainedSidechat && !isKnowledgeExplainer}
+            showSkillDeposit={!isRetainedSidechat && !isKnowledgeExplainer}
+            allowKnowledgeBaseSelection={!isRetainedSidechat}
+            onOpenSideChat={canOpenSideChat ? handleOpenSideChat : undefined}
+            onIntentChange={setConversationIntent}
+            setIsChatContent={setIsChatContent}
+            chatConfig={chatConfig}
+            setChatConfig={setChatConfig}
+            setChatConfigFn={setChatConfigFn}
+            onConversationSettingsChange={(settings) => {
+              if (!sessionId) {
+                pendingConversationSettingsRef.current = settings;
+              } else {
+                setConversationSettings(settings);
+              }
+            }}
+            initialConversationSettings={conversationSettings}
+            hasWorkflowSession={hasWorkflowSession}
+            knowledgeRefreshKey={knowledgeRefreshKey}
+            embeddingReady={embeddingReady}
+            vlmReady={vlmReady}
+            multimodalEmbeddingReady={multimodalEmbeddingReady}
+            rerankReady={rerankReady}
+            disabledReason={
+              workflowDefinitionChanged
+                ? t("chat.workflowDefinitionChanged")
+                : autoRunning
+                  ? t("chat.autoAdvanceRunning")
+                  : chatDisabledReason
             }
-          }}
-          initialConversationSettings={conversationSettings}
-          hasWorkflowSession={hasWorkflowSession}
-          knowledgeRefreshKey={knowledgeRefreshKey}
-          embeddingReady={embeddingReady}
-          vlmReady={vlmReady}
-          multimodalEmbeddingReady={multimodalEmbeddingReady}
-          rerankReady={rerankReady}
-          disabledReason={
-            workflowDefinitionChanged
-              ? t("chat.workflowDefinitionChanged")
-              : autoRunning
-                ? t("chat.autoAdvanceRunning")
-                : chatDisabledReason
-          }
-          disabledDescription={
-            autoRunning || workflowDefinitionChanged
-              ? undefined
-              : chatDisabledDescription
-          }
-          disabledAction={
-            autoRunning || workflowDefinitionChanged
-              ? undefined
-              : chatDisabledAction
-          }
-        />
+            disabledDescription={
+              autoRunning || workflowDefinitionChanged
+                ? undefined
+                : chatDisabledDescription
+            }
+            disabledAction={
+              autoRunning || workflowDefinitionChanged
+                ? undefined
+                : chatDisabledAction
+            }
+          />
+        </PaperExplainerPreviewContext.Provider>
       </div>
       {sessionId && !workflowPanelExpanded && !sidebarPreview && (
         <button

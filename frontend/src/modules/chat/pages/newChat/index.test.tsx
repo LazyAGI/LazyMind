@@ -240,6 +240,18 @@ describe("NewChatPage featured templates", () => {
     mocks.latestChatLayoutProps = null;
   });
 
+  it("keeps the specialized profile when advancing from the welcome composer", async () => {
+    window.sessionStorage.setItem("chat_new_run_in_background", "1");
+    render(<MemoryRouter initialEntries={["/agent/chat/home?agent_profile=knowledge_explainer"]}><NewChatPage /></MemoryRouter>);
+    expect(screen.getByRole("heading", { name: "chat.knowledgeExplainer.title" })).toBeVisible();
+    expect(screen.getByText("chat.knowledgeExplainer.welcome")).toBeVisible();
+    expect(mocks.latestChatInputProps).toMatchObject({ runInBackground: false, allowMentions: false, launchAgentProfile: "knowledge_explainer" });
+    expect(screen.queryByLabelText("featured-cases")).not.toBeInTheDocument();
+
+    await act(async () => mocks.latestChatInputProps.setIsChatContent(true));
+    expect(mocks.latestChatLayoutProps.launchAgentProfile).toBe("knowledge_explainer");
+  });
+
   it("applies the configured Quick Q&A defaults to the welcome composer", async () => {
     render(
       <MemoryRouter initialEntries={["/agent/chat/home"]}>
@@ -860,5 +872,45 @@ describe("NewChatPage featured templates", () => {
     act(() => mocks.latestChatInputProps.showcaseSelection.skill.onChange("paper-reading"));
     expect(await screen.findByText("论文集选择")).toBeInTheDocument();
     expect(mocks.latestChatInputProps.value).not.toContain("论文阅读");
+  });
+
+  it("shows knowledge explainer in chat quick selection, hides it in work, and offers a back-to-chat exit", async () => {
+    mocks.listShowcaseCases.mockResolvedValue({
+      cases: [
+        { ...featuredCase, id: "paper-reading", title: "论文阅读", type: "page", page_action: "open_paper_library", featured_order: 1, tasks: [] },
+        { ...featuredCase, id: "knowledge-explainer", title: "知识讲解", type: "page", page_action: "open_knowledge_explainer", featured_order: 2, tasks: [] },
+      ],
+      categories: [],
+    });
+    const view = render(
+      <MemoryRouter initialEntries={["/agent/chat/home?showcase_entry=work"]}>
+        <NewChatPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => {
+      expect(mocks.latestChatInputProps.showcaseSelection.skill.options.map((option: { value: string }) => option.value)).toEqual(["paper-reading"]);
+    });
+    view.unmount();
+
+    render(
+      <MemoryRouter initialEntries={["/agent/chat/home?showcase_entry=chat"]}>
+        <NewChatPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => {
+      expect(mocks.latestChatInputProps.showcaseSelection.skill.options.map((option: { value: string }) => option.value)).toEqual([
+        "paper-reading",
+        "knowledge-explainer",
+      ]);
+    });
+    act(() => mocks.latestChatInputProps.showcaseSelection.skill.onChange("knowledge-explainer"));
+    const exitButton = await screen.findByRole("button", { name: "chat.knowledgeExplainer.backToChat" });
+    expect(screen.getByRole("heading", { name: "chat.knowledgeExplainer.title" })).toBeInTheDocument();
+
+    fireEvent.click(exitButton);
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "chat.knowledgeExplainer.backToChat" })).not.toBeInTheDocument();
+    });
+    expect(mocks.latestChatInputProps.runInBackground).toBe(false);
   });
 });

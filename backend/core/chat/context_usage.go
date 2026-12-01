@@ -83,6 +83,9 @@ func (c *ChatService) ContextUsage(ctx context.Context, req *LazyChatRequest) (*
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	if req.Conversation.AgentProfile == knowledgeExplainerProfile {
+		setChatInternalToken(httpReq)
+	}
 	resp, err := c.client.Do(httpReq)
 	if err != nil {
 		return nil, err
@@ -109,6 +112,9 @@ func (c *ChatService) ContextPrompt(ctx context.Context, req *LazyChatRequest) (
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	if req.Conversation.AgentProfile == knowledgeExplainerProfile {
+		setChatInternalToken(httpReq)
+	}
 	resp, err := c.client.Do(httpReq)
 	if err != nil {
 		return nil, err
@@ -218,15 +224,17 @@ func estimateContext(w http.ResponseWriter, r *http.Request, exportPrompt bool) 
 	convID, _ := raw["conversation_id"].(string)
 	convID = strings.TrimSpace(convID)
 	var histories []orm.ChatHistory
+	var existing *orm.Conversation
 	currentSeq := 1
 	if convID != "" && !strings.HasPrefix(convID, "temp_") {
-		var count int64
-		if err := db.WithContext(r.Context()).Model(&orm.Conversation{}).
+		var conversation orm.Conversation
+		if err := db.WithContext(r.Context()).Select("id", "ext").
 			Where("id = ? AND create_user_id = ? AND deleted_at IS NULL", convID, userID).
-			Count(&count).Error; err != nil || count == 0 {
+			Take(&conversation).Error; err != nil {
 			common.ReplyErr(w, "conversation not found", http.StatusNotFound)
 			return
 		}
+		existing = &conversation
 		db.WithContext(r.Context()).Where("conversation_id = ?", convID).Order("seq ASC").Find(&histories)
 		if len(histories) > 0 {
 			currentSeq = histories[len(histories)-1].Seq + 1
@@ -234,13 +242,23 @@ func estimateContext(w http.ResponseWriter, r *http.Request, exportPrompt bool) 
 	} else {
 		convID = ""
 	}
-	sessionID := upstreamSessionID(convID)
-	resourceContext, err := evolution.BuildChatResourceContext(
-		r.Context(), db, userID, store.UserName(r), sessionID, false,
-	)
-	if err != nil {
-		common.ReplyErr(w, "build chat resource context failed", http.StatusInternalServerError)
+	profile, appErr := resolveAgentProfile(raw, existing)
+	if appErr != nil {
+		common.ReplyAppErr(w, appErr)
 		return
+	}
+	raw["agent_profile"] = profile
+	specialized := profile == knowledgeExplainerProfile
+	sessionID := upstreamSessionID(convID)
+	var resourceContext *evolution.ChatResourceContext
+	if !specialized {
+		resourceContext, err = evolution.BuildChatResourceContext(
+			r.Context(), db, userID, store.UserName(r), sessionID, false,
+		)
+		if err != nil {
+			common.ReplyErr(w, "build chat resource context failed", http.StatusInternalServerError)
+			return
+		}
 	}
 	query, mentioned, err := applyChatMentions(
 		r.Context(), db, raw, userID, convID, sessionID, query, resourceContext, false,
@@ -249,22 +267,24 @@ func estimateContext(w http.ResponseWriter, r *http.Request, exportPrompt bool) 
 		common.ReplyErr(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	if len(mentioned.WorkflowRefs) > 1 {
-		common.ReplyErr(w, "at most one workflow mention is allowed per turn", http.StatusBadRequest)
-		return
-	}
-	disabled, err := listDisabledToolNames(r.Context(), db, userID)
-	if err != nil {
-		common.ReplyErr(w, "query disabled tools failed", http.StatusInternalServerError)
-		return
-	}
-	resourceContext.DisabledTools = toolpolicy.Merge(
-		resourceContext.DisabledTools, mentioned.ExcludedToolNames,
-	)
-	resourceContext.DisabledTools = applyMentionedTools(resourceContext.DisabledTools, mentioned.ToolNames)
-	// A setting-level pause must not be bypassed by an explicit @tool mention.
-	resourceContext.DisabledTools = toolpolicy.Merge(resourceContext.DisabledTools, disabled)
+	if !specialized {
+		if len(mentioned.WorkflowRefs) > 1 {
+			common.ReplyErr(w, "at most one workflow mention is allowed per turn", http.StatusBadRequest)
+			return
+		}
+		disabled, err := listDisabledToolNames(r.Context(), db, userID)
+		if err != nil {
+			common.ReplyErr(w, "query disabled tools failed", http.StatusInternalServerError)
+			return
+		}
+		resourceContext.DisabledTools = toolpolicy.Merge(
+			resourceContext.DisabledTools, mentioned.ExcludedToolNames,
+		)
+		resourceContext.DisabledTools = applyMentionedTools(resourceContext.DisabledTools, mentioned.ToolNames)
+		// A setting-level pause must not be bypassed by an explicit @tool mention.
+		resourceContext.DisabledTools = toolpolicy.Merge(resourceContext.DisabledTools, disabled)
 
+	}
 	reqBody := buildChatRequestBody(
 		r.Context(), db, convID, sessionID, query, histories, raw,
 		resourceContext, userID, currentSeq,
@@ -278,7 +298,7 @@ func estimateContext(w http.ResponseWriter, r *http.Request, exportPrompt bool) 
 		})
 	}
 
-	if convID != "" {
+	if !specialized && convID != "" {
 		if count, countErr := subagent.CountByConversation(r.Context(), db, convID); countErr == nil && count > 0 {
 			reqBody["has_subagents"] = true
 		}
@@ -291,85 +311,93 @@ func estimateContext(w http.ResponseWriter, r *http.Request, exportPrompt bool) 
 		common.ReplyErr(w, "load chat runtime config failed", http.StatusInternalServerError)
 		return
 	}
-	applyMCPRuntimeConfig(r.Context(), db, userID, reqBody)
-	if err := applyUserEnvironmentRuntimeConfig(r.Context(), db, userID, reqBody); err != nil {
-		replyUserEnvError(w, err)
-		return
-	}
-	if agentConfig, ok := reqBody["agentic_config"].(map[string]any); ok {
-		if value, exists := agentConfig["enable_workflow"]; exists {
-			reqBody["enable_workflow"] = value
-		}
-		if value, exists := agentConfig["enable_subagent"]; exists {
-			reqBody["enable_subagent"] = value
-		}
-	}
-	// Runtime controls next to the composer are part of the draft, just like
-	// mentions and attachments. Prefer their current UI values over persisted
-	// conversation defaults when building a preview.
-	for _, key := range []string{"enable_workflow", "enable_subagent"} {
-		if value, ok := raw[key].(bool); ok {
-			reqBody[key] = value
-		}
-	}
-	if err := applyChatFeatureControls(r.Context(), db, userID, reqBody); err != nil {
-		common.ReplyErr(w, "load chat feature controls failed", http.StatusInternalServerError)
-		return
-	}
 	if value, ok := raw["context_preview_allow_llm_routing"].(bool); ok {
 		reqBody["context_preview_allow_llm_routing"] = value
 	}
-	workflowMode := resolveWorkflowModeWithFallback(raw, reqBody)
-	workflowContext, _ := reqBody["workflow_context"].(map[string]any)
-	if workflowContext == nil {
-		workflowContext = map[string]any{}
-	}
-	workflowContext["workflow_mode"] = workflowMode
-	if convID != "" {
-		if preflight := loadWorkflowPreflightContext(r.Context(), db, convID); len(preflight) > 0 {
-			workflowContext["workflow_preflight"] = preflight
-		}
-	}
-	if convID != "" {
-		if active, activeErr := workflow.GetLatestSession(r.Context(), db, convID); activeErr == nil &&
-			!workflowSessionTerminal(active) {
-			workflowContext["session_id"] = active.ID
-			workflowContext["workflow_id"] = active.WorkflowID
-			workflowContext["current_step"] = active.CurrentStepID
-			workflowContext["workflow_ref"] = active.WorkflowRef
-			workflowContext["revision_id"] = active.WorkflowRevisionID
-			workflowContext["revision_no"] = active.WorkflowRevisionNo
-			workflowContext["tree_hash"] = active.WorkflowTreeHash
-			workflowContext["remote_root"] = active.WorkflowRemoteRoot
-			refOrID := active.WorkflowRef
-			if refOrID == "" {
-				refOrID = active.WorkflowID
-			}
-			delete(workflowContext, "runtime")
-			if runtimePolicy, ok := workflow.RuntimePolicyForRevision(r.Context(), db, userID, refOrID, active.WorkflowRevisionID); ok {
-				workflowContext["runtime"] = runtimePolicy
-			}
-		}
-	}
-	reqBody["workflow_context"] = workflowContext
-	workflowEnabled, _ := reqBody["enable_workflow"].(bool)
-	effectiveWorkflowRefs, bindingErr := resolveConversationWorkflowBinding(
-		r.Context(), db, convID, mentioned.WorkflowRefs, mentioned.ExcludedWorkflowRefs,
-		workflowEnabled, false,
-	)
-	if bindingErr != nil {
-		if errors.Is(bindingErr, errConversationWorkflowsDisabled) {
-			common.ReplyErr(w, bindingErr.Error(), http.StatusForbidden)
+	if specialized {
+		applyKnowledgeExplainerPolicy(reqBody)
+		if appErr := validateKnowledgeExplainerFiles(r.Context(), db, r, userID, reqBody); appErr != nil {
+			common.ReplyAppErr(w, appErr)
 			return
 		}
-		common.ReplyErr(w, "resolve conversation workflow binding failed", http.StatusInternalServerError)
-		return
-	}
-	if err := applyWorkflowSelection(
-		r.Context(), db, userID, reqBody, effectiveWorkflowRefs, mentioned.ExcludedWorkflowRefs,
-	); err != nil {
-		common.ReplyErr(w, err.Error(), http.StatusForbidden)
-		return
+	} else {
+		applyMCPRuntimeConfig(r.Context(), db, userID, reqBody)
+		if err := applyUserEnvironmentRuntimeConfig(r.Context(), db, userID, reqBody); err != nil {
+			replyUserEnvError(w, err)
+			return
+		}
+		if agentConfig, ok := reqBody["agentic_config"].(map[string]any); ok {
+			if value, exists := agentConfig["enable_workflow"]; exists {
+				reqBody["enable_workflow"] = value
+			}
+			if value, exists := agentConfig["enable_subagent"]; exists {
+				reqBody["enable_subagent"] = value
+			}
+		}
+		// Runtime controls next to the composer are part of the draft, just like
+		// mentions and attachments. Prefer their current UI values over persisted
+		// conversation defaults when building a preview.
+		for _, key := range []string{"enable_workflow", "enable_subagent"} {
+			if value, ok := raw[key].(bool); ok {
+				reqBody[key] = value
+			}
+		}
+		if err := applyChatFeatureControls(r.Context(), db, userID, reqBody); err != nil {
+			common.ReplyErr(w, "load chat feature controls failed", http.StatusInternalServerError)
+			return
+		}
+		workflowMode := resolveWorkflowModeWithFallback(raw, reqBody)
+		workflowContext, _ := reqBody["workflow_context"].(map[string]any)
+		if workflowContext == nil {
+			workflowContext = map[string]any{}
+		}
+		workflowContext["workflow_mode"] = workflowMode
+		if convID != "" {
+			if preflight := loadWorkflowPreflightContext(r.Context(), db, convID); len(preflight) > 0 {
+				workflowContext["workflow_preflight"] = preflight
+			}
+		}
+		if convID != "" {
+			if active, activeErr := workflow.GetLatestSession(r.Context(), db, convID); activeErr == nil &&
+				!workflowSessionTerminal(active) {
+				workflowContext["session_id"] = active.ID
+				workflowContext["workflow_id"] = active.WorkflowID
+				workflowContext["current_step"] = active.CurrentStepID
+				workflowContext["workflow_ref"] = active.WorkflowRef
+				workflowContext["revision_id"] = active.WorkflowRevisionID
+				workflowContext["revision_no"] = active.WorkflowRevisionNo
+				workflowContext["tree_hash"] = active.WorkflowTreeHash
+				workflowContext["remote_root"] = active.WorkflowRemoteRoot
+				refOrID := active.WorkflowRef
+				if refOrID == "" {
+					refOrID = active.WorkflowID
+				}
+				delete(workflowContext, "runtime")
+				if runtimePolicy, ok := workflow.RuntimePolicyForRevision(r.Context(), db, userID, refOrID, active.WorkflowRevisionID); ok {
+					workflowContext["runtime"] = runtimePolicy
+				}
+			}
+		}
+		reqBody["workflow_context"] = workflowContext
+		workflowEnabled, _ := reqBody["enable_workflow"].(bool)
+		effectiveWorkflowRefs, bindingErr := resolveConversationWorkflowBinding(
+			r.Context(), db, convID, mentioned.WorkflowRefs, mentioned.ExcludedWorkflowRefs,
+			workflowEnabled, false,
+		)
+		if bindingErr != nil {
+			if errors.Is(bindingErr, errConversationWorkflowsDisabled) {
+				common.ReplyErr(w, bindingErr.Error(), http.StatusForbidden)
+				return
+			}
+			common.ReplyErr(w, "resolve conversation workflow binding failed", http.StatusInternalServerError)
+			return
+		}
+		if err := applyWorkflowSelection(
+			r.Context(), db, userID, reqBody, effectiveWorkflowRefs, mentioned.ExcludedWorkflowRefs,
+		); err != nil {
+			common.ReplyErr(w, err.Error(), http.StatusForbidden)
+			return
+		}
 	}
 	if exportPrompt {
 		reqBody["context_prompt_export"] = true

@@ -143,6 +143,7 @@ import {
   type ThinkingDepth,
 } from "@/modules/chat/store/chatThink";
 import { CHAT_SUBMIT_INPUT_EVENT, CHAT_CAPTURE_MODE_DRAFT_EVENT, CHAT_SELECT_CONVERSATION_EVENT, selectChatConversationFilter } from "@/modules/chat/constants/chat";
+import type { AgentProfile } from "@/modules/chat/constants/agentProfile";
 import type { ShowcaseEntryType } from "@/modules/showcase/classification";
 import { useChatNewMessageStore } from "@/modules/chat/store/chatNewMessage";
 import { useTranslation } from "react-i18next";
@@ -454,6 +455,7 @@ interface ChatInputProps {
   /** Bump to remount the chat config popover (e.g. when starting a fresh welcome-screen chat). */
   configResetKey?: number | string;
   sessionId?: string;
+  launchAgentProfile?: AgentProfile;
   /** Optional persistence key for composers that do not have a conversation yet. */
   draftKey?: string;
   isStreaming?: boolean;
@@ -612,6 +614,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       allowLocalWorkspace = true,
       configResetKey,
       sessionId,
+      launchAgentProfile,
       draftKey,
       isStreaming = false,
       onStopGeneration,
@@ -657,6 +660,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       onThinkingDepthChange,
     } = props;
     const inputDraftKey = sessionId ?? draftKey;
+    const persistedConversationId = sessionId && !sessionId.startsWith("temp_") ? sessionId : undefined;
+    const previewAgentProfile = persistedConversationId ? undefined : launchAgentProfile;
     const showWorkspaceEnvironment = composerVariant !== "paper" && runInBackground && allowLocalWorkspace && isLocalLikeRuntimeMode(getRuntimeMode());
     const [workspaceId, setWorkspaceId] = useState<string>();
     const [projectName, setProjectName] = useState<string>();
@@ -1916,7 +1921,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                   {composerVariant !== "paper" && <div className="input-bottom-actions-right-item">
                     <ContextUsageButton
                       disabled={disabled || isUploading || isStreaming || featuredBusy || prepareReferences().unavailable}
-                      resetKey={`${sessionId ?? "new"}:${contextUsageReset}`}
+                      resetKey={`${previewAgentProfile ?? sessionId ?? "new"}:${contextUsageReset}`}
                       staleKey={JSON.stringify({
                         text: value,
                         mentions: effectiveMentions.map((item) => [item.type, item.resource_id]),
@@ -1935,9 +1940,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                       buildRequest={() => {
                         const references = prepareReferences();
                         return {
-                          ...(sessionId && !sessionId.startsWith("temp_")
-                            ? { conversation_id: sessionId }
-                            : {}),
+                          ...(persistedConversationId ? { conversation_id: persistedConversationId } : {}),
+                          ...(previewAgentProfile ? { agent_profile: previewAgentProfile } : {}),
                           input: [
                             {
                               input_type: "text",
@@ -1955,7 +1959,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                           thinking_depth: effectiveThinkingDepth,
                           ...(runInBackground ? { run_in_background: true } : {}),
                           ...(runInBackground && workspaceId ? { workspace_id: workspaceId, workspace_permission_mode: workspacePermissionMode, project_name: projectName } : {}),
-                          ...contextRuntimeSettings,
+                          ...(previewAgentProfile ? {} : contextRuntimeSettings),
                         };
                       }}
                     />

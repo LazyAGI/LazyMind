@@ -1,0 +1,41 @@
+.knowledge-tool-activity {
+  margin: 8px 0;
+  color: var(--ant-color-text, #263445);
+  font-size: 13px;
+  ol { list-style: none; margin: 0; padding: 0; }
+  li + li { margin-top: 6px; }
+  .knowledge-tool {
+    border: 1px solid var(--ant-color-border-secondary, #e5e9ef);
+    border-radius: 8px;
+    background: var(--ant-color-bg-container, #fff);
+    summary {
+      cursor: pointer; display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+      min-height: 44px; padding: 9px 12px; line-height: 1.5; list-style: none;
+      &::-webkit-details-marker { display: none; }
+      &::after { content: '+'; color: var(--ant-color-text-secondary, #5c6878); }
+      &:focus-visible { outline: 2px solid var(--ant-color-primary, #1677ff); outline-offset: 2px; }
+    }
+    &[open] > summary::after { content: '−'; }
+    &[open] > summary { border-bottom: 1px solid var(--ant-color-border-secondary, #e5e9ef); }
+  }
+  .knowledge-tool-name { font-weight: 600; }
+  .knowledge-tool-context { flex: 1 1 100px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .knowledge-tool-page, .knowledge-tool-state { color: var(--ant-color-text-secondary, #5c6878); white-space: nowrap; }
+  .knowledge-tool-state { margin-left: auto; }
+  .knowledge-tool-icon { color: var(--ant-color-primary, #1677ff); }
+  .knowledge-tool--failed .knowledge-tool-icon { color: var(--ant-color-error, #c93636); }
+  .knowledge-tool--done .knowledge-tool-icon { color: var(--ant-color-success, #268149); }
+  .knowledge-tool-details { padding: 8px 14px 14px; }
+  h4 { font-size: 13px; margin: 12px 0 8px; }
+  dl, dd { margin: 0; }
+  .knowledge-tool-field { margin-bottom: 10px; }
+  dt { color: var(--ant-color-text-secondary, #5c6878); margin-bottom: 4px; }
+  pre { margin: 0; padding: 8px 10px; max-height: 340px; overflow: auto; white-space: pre-wrap;
+    overflow-wrap: anywhere; font: 13px/1.7 ui-monospace, monospace;
+    border-radius: 5px; background: var(--ant-color-fill-quaternary, #f7f9fb); }
+}
+
+.knowledge-tool-activity .knowledge-tool-metadata {
+  margin-top: 12px;
+  > summary { padding: 6px 0; min-height: 36px; font-weight: 500; }
+}

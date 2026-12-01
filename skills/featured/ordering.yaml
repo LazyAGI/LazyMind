@@ -6,6 +6,7 @@ schema_version: 1
 home:
   chat:
     - paper-reading
+    - knowledge-explainer
     - novel-generator
     - chat-eq-reply
     - xiaohongshu-copywriter

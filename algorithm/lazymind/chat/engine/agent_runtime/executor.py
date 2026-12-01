@@ -174,11 +174,13 @@ class AgentExecutor:
         if options.model_candidates and not options.context_preview:
             from .model_fallback import FallbackLLM, create_fallback_state
             fallback_state = create_fallback_state(llm, options)
-            llm = FallbackLLM(fallback_state, cancel_check=options.extra_stop_condition)
+            llm = FallbackLLM(fallback_state, cancel_check=options.extra_stop_condition,
+                              attempt_timeout=options.model_attempt_timeout_seconds)
         elif (options.extra_stop_condition is not None and not options.context_preview
               and isinstance(llm, lazyllm.OnlineChatModule)):
             from .model_cancellation import CancellableLLM
-            llm = CancellableLLM(llm, cancel_check=options.extra_stop_condition)
+            llm = CancellableLLM(llm, cancel_check=options.extra_stop_condition,
+                                 attempt_timeout=options.model_attempt_timeout_seconds)
         keep_full_turns = options.keep_full_turns
         if keep_full_turns is None:
             keep_full_turns = int(_cfg['agentic_keep_full_turns'])
@@ -195,7 +197,10 @@ class AgentExecutor:
                 summarizer=llm.auxiliary_call if fallback_state is not None else None,
                 budget_provider=(lambda: fallback_state.budget) if fallback_state is not None else None,
                 workspace=options.workspace,
+                first_exposure_tool_bytes=options.first_exposure_tool_bytes,
             )
+        if history_compactor is not None and options.history_compactor_wrapper is not None:
+            history_compactor = options.history_compactor_wrapper(history_compactor)
         run_id = uuid.uuid4().hex[:12]
         observer = (
             make_runtime_observer(
@@ -303,6 +308,7 @@ class AgentExecutor:
             'extra_stop_condition': stop_condition,
             'runtime_observer': runtime_observer,
             'model_context_provider': model_context,
+            'persist_model_context': options.persist_model_context,
             'before_model_request': (
                 prepare_request if configuration_runtime is not None
                 else options.before_model_request) if not options.context_preview else None,

@@ -505,3 +505,43 @@ def test_explicit_nonthinking_for_supported_deepseek_routes(host, model, expecte
         features={'reasoning': False},
     )
     assert result['json'].get('thinking') == expected
+
+
+def test_claude_continuation_binding_includes_final_transport_policy(monkeypatch):
+    from lazyllm import AutoModel
+    from lazyllm.common import new_session
+    from lazyllm.components import FunctionCallFormatter
+    from lazyllm.module.llms.model_config_inject import inject_model_config
+    sent = []
+    blocks = [{'type': 'thinking', 'thinking': 'private', 'signature': 'signed'},
+              {'type': 'tool_use', 'id': 'a', 'name': 'read', 'input': {}}]
+    def send(session, request, **kwargs):
+        sent.append(json.loads(request.body))
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({'type': 'message', 'content': blocks, 'stop_reason': 'tool_use'}).encode()
+        response._content_consumed = True
+        response.raw = BytesIO()
+        response.request = request
+        return response
+    monkeypatch.setattr(requests.Session, 'send', send)
+    with new_session('claude-continuation-policy'):
+        config = {'llm': {'source': 'claude', 'model': 'claude-sonnet-5-5', 'api_key': 'fixture',
+                          'base_url': 'https://provider.test/v1/',
+                          'request_advanced': {'extra_body': {'output_config': {'effort': 'max'}}}}}
+        inject_model_config(config)
+        configure_request_advanced(config)
+        model = AutoModel(source='dynamic', name='llm', dynamic_auth=True).prompt('Help the reader.').formatter(
+            FunctionCallFormatter())
+        answer = model('Question', stream_output=False)
+        history = [{'role': 'user', 'content': 'Question'}, answer]
+        result = {'input': {'role': 'tool', 'tool_call_id': 'a', 'content': 'data'}}
+        model(result, llm_chat_history=history, stream_output=False)
+        config['llm']['request_advanced']['extra_body']['output_config']['effort'] = 'high'
+        configure_request_advanced(config)
+        model(result, llm_chat_history=history, stream_output=False)
+    assert sent[1]['messages'][1]['content'] == blocks
+    assert all(b['type'] != 'thinking' for b in sent[2]['messages'][1]['content'])
+    assert sent[1]['output_config']['effort'] == 'max'
+    assert sent[2]['output_config']['effort'] == 'high'
+    assert '_continuation_context' not in str(sent)

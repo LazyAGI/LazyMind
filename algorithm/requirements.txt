@@ -64,3 +64,6 @@ mcp>=1.7.0,<2.0.0
 
 # Technical explainer v2 validates rendered pages with a locally installed browser.
 playwright>=1.50,<2
+
+# Standalone knowledge explanations typeset formulas without external scripts.
+latex2mathml==3.81.0

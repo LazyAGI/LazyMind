@@ -1476,3 +1476,22 @@ func TestForkSidechatUsesCopiedHistoryIDs(t *testing.T) {
 		}
 	}
 }
+
+func TestKnowledgeExplainerParentRejectsSidechatCreation(t *testing.T) {
+	db := newSidechatTestDB(t)
+	parent := sidechatTestConversation(t, db, "explainer-parent", "user-1", "Parent")
+	parent.Ext = json.RawMessage(`{"agent_profile":"knowledge_explainer"}`)
+	if err := db.Model(&parent).Update("ext", parent.Ext).Error; err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	r := sidechatRequest(http.MethodPost, "/api/core/conversations/"+parent.ID+"/sidechat", "user-1", "{}", map[string]string{"parent_id": parent.ID})
+	CreateSidechat(w, r)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("create sidechat returned %d %s", w.Code, w.Body.String())
+	}
+	var count int64
+	if err := db.Model(&orm.Conversation{}).Where("parent_conversation_id = ?", parent.ID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("sidechat child count = %d, error = %v", count, err)
+	}
+}
