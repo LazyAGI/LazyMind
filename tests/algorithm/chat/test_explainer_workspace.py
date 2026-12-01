@@ -30,6 +30,12 @@ def test_files_persist_and_edits_are_exact_and_isolated(tmp_path):
         w.edit('/work/notes.txt', 'missing', 'bad')
 
 
+def test_source_directory_search_explains_how_to_find_fetched_content(tmp_path):
+    w = workspace(tmp_path)
+    with pytest.raises(ToolExecutionError, match=r"list\('/sources'\).*url_fetch"):
+        w.grep('/sources', 'def flash_attn_varlen_func')
+
+
 def test_html_change_counts_compare_saved_physical_lines(tmp_path):
     w = workspace(tmp_path)
     path = '/work/article.HTML'

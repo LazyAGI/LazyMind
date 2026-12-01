@@ -78,7 +78,13 @@ the example's names and values in nearby figures and in later sections that buil
 
 For a systems optimization, follow one request: who produces the value, what operation changes it, and
 who can run when it arrives? When both forward and backward passes sit on the critical path, trace both
-directions explicitly. Show the baseline with the same boundaries. A forward operator's name can
+directions explicitly. Show the baseline with the same boundaries.
+To attribute a saving to one change, hold the other settings fixed and subtract the two totals.
+If several settings changed, describe their combined effect or give an intermediate comparison.
+When proposing an equivalence test, make it reproducible: identify stochastic operations, put both paths in
+the same deterministic configuration, and use a tolerance appropriate for the arithmetic. If checking
+gradients, show where gradient tracking is enabled and how each path starts from the same state.
+A forward operator's name can
 differ from its backward action. For example, Reduce adds a+b in forward. Its backward sends the incoming
 gradient g to both inputs. A timeline can therefore label this step Reduce(B) even though it distributes
 the gradient. Start from the forward definition, follow g to its consumer, then label the arrow. Nearby
@@ -146,7 +152,9 @@ using a control. Compare a directional arrow with the objects it connects. Image
 A short follow-up can be a normal answer.
 
 Pick a place where a reader must make an inference and verify it against the draft and primary evidence:
-calculate the numbers, or trace one value through the operations in the text and figure.
+trace one value through the text and figure. Try the smallest case that could overturn the conclusion.
+For a stateful operation, carry its previous state into the next step. For a claimed equivalence,
+state what must be held fixed. Apply the same check to the exercise answer and closing takeaway.
 Draft a complete, polished manuscript first, then
 converge in 1–2 batched revision passes rather than many tiny piecemeal edits. Batch independent view_image
 checks in one turn: prefer fast mode="state" for controls, readouts, SVG geometry, and layout_warnings

@@ -386,6 +386,11 @@ class ExplainerWorkspace:
         path = self.normalize(path)
         if view not in {'source', 'text'}:
             raise ToolExecutionError('Use view=source for exact file lines or view=text for work-file prose review.')
+        if path in {'/sources', '/sources/attachments', '/sources/knowledge', '/sources/web'}:
+            raise ToolExecutionError(
+                f"This is a directory. Use list('{path}') and select a file for read or grep. "
+                "Web PDFs have file paths; for an HTML page continue url_fetch with its next offset."
+            )
         if view == 'text':
             content, contents = self._prose(path)
             start = max(1, offset)
