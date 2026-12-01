@@ -2127,8 +2127,10 @@ def _workflow_trigger_tools(
                             (item.get('created_by_command_id') or item.get('CreatedByCommandID'))
                             == f'paper-research:{index}' for index, item in enumerate(previous)
                         )
-                        if pinned != hashes[:len(pinned)] or (pinned and len(pinned) < len(hashes)
-                                                             and not partial_recovery):
+                        if (
+                            pinned != hashes[:len(pinned)]
+                            or (pinned and len(pinned) < len(hashes) and not partial_recovery)
+                        ):
                             raise WorkflowClientError(
                                 'WORKFLOW_INPUT_CONFLICT',
                                 f'{material_id} is already bound to different content; '
