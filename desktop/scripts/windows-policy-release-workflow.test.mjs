@@ -327,6 +327,10 @@ test("the existing Windows Installer dispatch can publish a tested v3 run withou
   assert.equal(envValue(caller.with.use_current_run, dispatch), false);
   assert.equal(envValue(caller.with.windows_v3_run_id, dispatch), "46566043282");
   assert.equal(envValue(caller.with.windows_v3_from_version, dispatch), "0.5.406");
+  assert.deepEqual(caller.secrets, {
+    WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY: "${{ secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY }}",
+    MODELSCOPE_UPDATE_TOKEN: "${{ secrets.MODELSCOPE_UPDATE_TOKEN }}",
+  });
 
   for (const change of [{ version: v3Version }, { git_ref: "refs/heads/other" }, { publish_run_id: "" }]) {
     const invalid = { ...dispatch, inputs: { ...dispatch.inputs, ...change } };

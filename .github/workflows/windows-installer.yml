@@ -570,6 +570,9 @@ jobs:
       platform: windows
       windows_v3_run_id: ${{ inputs.publish_run_id }}
       windows_v3_from_version: ${{ inputs.publish_from_version }}
+    secrets:
+      WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY: ${{ secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY }}
+      MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN }}
 
   mirror-windows-installer:
     name: Mirror windows installer to ${{ matrix.host }} (non-blocking)
