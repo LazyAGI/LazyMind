@@ -133,6 +133,25 @@ def test_documents_with_same_basename_keep_relative_identity(tmp_path):
     assert [doc['source_path'] for doc in manifest['documents']] == ['east/reading-room.md', 'west/reading-room.md']
 
 
+def test_windows_line_endings_preserve_chunks_and_original_source_digest(source, tmp_path, monkeypatch):
+    from lazyllm import FileSystemQueue
+
+    monkeypatch.setattr(FileSystemQueue, '__queue_pool__', {})
+    monkeypatch.setenv('LAZYLLM_HOME', str(tmp_path / 'runtime'))
+    path = source / 'reading-room.md'
+    lf = path.read_bytes()
+    crlf = lf.replace(b'\n', b'\r\n')
+    first, second = tmp_path / 'lf', tmp_path / 'crlf'
+    assert build(source, first)
+    previous, original = read_release(first)
+    path.write_bytes(crlf)
+    assert build(source, second, 'crlf', previous)
+    _, updated = read_release(second)
+    assert updated['documents'][0] == {**original['documents'][0], 'source_sha256': hashlib.sha256(crlf).hexdigest()}
+    assert path.read_bytes() == crlf
+    assert not (tmp_path / 'runtime' / '.lazyllm_filesystem_queue.db').exists()
+
+
 def test_empty_source_cannot_replace_the_previous_release(source, tmp_path):
     first = tmp_path / 'first'
     assert build(source, first)

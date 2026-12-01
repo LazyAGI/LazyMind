@@ -44,7 +44,7 @@ def _build_document(path, source_path, *, source_title=None):
     # The parsing service normally reads embedding budgets from its session.
     # The publisher always cuts text with the default profile in a fresh one.
     with new_session(f'market-prebuilt-{uuid4().hex}'):
-        reader = MarkdownReader()
+        reader = MarkdownReader(return_trace=False)
         reader.use_cache(False)
         roots = reader(path)
         for node in roots:
@@ -101,12 +101,11 @@ def _load_previous(path, item_id, fingerprint):
     return documents, manifest.get('builder_fingerprint') == fingerprint
 
 
-def _metadata(path, source_path, metadata=None):
-    source = path.read_bytes()
+def _metadata(source, source_path, metadata=None):
     text = source.decode('utf-8')
     if metadata is None:
         heading = next((line.strip()[2:].strip() for line in text.splitlines() if line.strip().startswith('# ')), '')
-        title = heading or path.stem
+        title = heading or Path(source_path).stem
         identity = Path(source_path).with_suffix('').as_posix()
     else:
         identity, title, source_path = (metadata[key] for key in ('id', 'title', 'source_path'))
@@ -145,8 +144,9 @@ def build_package(source_dir: Path, output_dir: Path, *, item_id: str, source_re
             source_path = path.relative_to(source_dir).as_posix()
             if path.is_symlink() or not path.is_file():
                 raise ValueError(f'Source document must be a regular file: {source_path}')
+            source = path.read_bytes()
             entry = _metadata(
-                path, source_path, document_metadata[source_path] if document_metadata is not None else None,
+                source, source_path, document_metadata[source_path] if document_metadata is not None else None,
             )
             prior = previous.get(entry['id'])
             if same_builder and prior and all(prior.get(key) == value for key, value in entry.items()):
@@ -154,7 +154,15 @@ def build_package(source_dir: Path, output_dir: Path, *, item_id: str, source_re
             else:
                 # Keep the caller's session intact when the temporary session closes.
                 metadata_options = {'source_title': entry['title']} if document_metadata is not None else {}
-                raw, compressed, count = Context().run(_build_document, path, entry['source_path'], **metadata_options)
+                # MarkdownReader splits on LF. Keep the original bytes for the source digest.
+                parse_path = path
+                if b'\r\n' in source:
+                    parse_path = Path(temp) / path.name
+                    parse_path.write_bytes(source.replace(b'\r\n', b'\n'))
+                raw, compressed, count = Context().run(_build_document, parse_path, entry['source_path'],
+                                                       **metadata_options)
+                if parse_path != path:
+                    parse_path.unlink()
                 digest = _sha256(compressed)
                 object_path = f'objects/{digest}.jsonl.gz'
                 if digest not in old_objects:
