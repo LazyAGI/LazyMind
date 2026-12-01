@@ -500,7 +500,7 @@
   .paper-library-star { transition: none; }
 }
 
-.paper-library-notification.ant-btn { justify-content: center; width: 32px; padding: 0; }
+.paper-library-notification.ant-btn { justify-content: center; width: 44px; padding-inline: 0 8px; }
 .paper-library-notification .ant-badge { color: inherit; line-height: 1; }
 .paper-library-notification .ant-badge-count { min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; line-height: 16px; box-shadow: 0 0 0 2px #fff; }
 .paper-library-import-popover { max-width: calc(100vw - 24px); }
