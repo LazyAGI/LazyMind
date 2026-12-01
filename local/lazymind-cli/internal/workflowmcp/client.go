@@ -571,11 +571,12 @@ func (c *Client) Start(ctx context.Context, input StartInput) (StartResult, erro
 		origin.ExternalRef = c.HostProvider + ":" + input.DriverSessionID
 		origin.ConversationID = ""
 	}
-	if invocation, ok := coreapi.InvocationFromContext(ctx); ok && !useNativeOrigin {
-		if strings.TrimSpace(origin.ExternalRef) == "" {
+	if invocation, ok := coreapi.InvocationFromContext(ctx); ok {
+		if !useNativeOrigin && strings.TrimSpace(origin.ExternalRef) == "" {
 			origin.ExternalRef = strings.TrimSpace(invocation.ExternalRef)
 		}
-		if strings.TrimSpace(origin.ConversationID) == "" {
+		// DSH keeps its native origin and the Core conversation from the verified invocation.
+		if (dshBinding || !useNativeOrigin) && strings.TrimSpace(origin.ConversationID) == "" {
 			origin.ConversationID = strings.TrimSpace(invocation.ConversationID)
 		}
 	}
