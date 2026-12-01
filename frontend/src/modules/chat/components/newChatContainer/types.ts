@@ -38,6 +38,7 @@ export interface ChatImperativeProps {
 }
 
 export interface ChatContainerProps {
+  onComposerSend?: ChatImperativeProps["sendMessage"];
   onIntentChange?: (intent: Record<string, unknown> | null) => void;
   sideChatAction?: ReactNode;
   onOpenSources?: (sources: import("@/modules/chat/utils/sourceAdapter").ChatSource[], summary?: string) => void;

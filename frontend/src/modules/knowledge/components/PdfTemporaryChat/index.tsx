@@ -7,6 +7,7 @@ import { AgentAppsAuth } from "@/components/auth";
 import ChatContainerComponent, {
   type ChatImperativeProps,
 } from "@/modules/chat/components/newChatContainer";
+import { uploadFileInChunks } from "@/modules/chat/utils/chunkUpload";
 import { Method, SSE } from "@/modules/chat/utils/sse";
 import {
   CHAT_RESUME_STREAM_URL,
@@ -66,6 +67,7 @@ export function documentContextForSelection(
     segment_id: selection?.segmentId,
     segment_number: selection?.segmentNumber,
     segment_group: selection?.group,
+    ...(selection?.figure ? { selection_kind: "figure", figure_block_id: selection.figure.blockId } : {}),
     selected_text: selection?.text,
     paragraph_text: selection?.context,
     ...(selection?.quickExplain ? { expand_paper_context: true } : {}),
@@ -86,7 +88,7 @@ function scopedDocumentContext(
   ) {
     return { ...snapshot, dataset_id: datasetId, document_id: documentId, file_name: fileName };
   }
-  return documentContextForSelection(datasetId, documentId, fileName, selection);
+  return documentContextForSelection(datasetId, documentId, fileName, selection?.figure ? undefined : selection);
 }
 
 const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProps>(function PdfTemporaryChat({
@@ -134,6 +136,49 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
   const requestedQuickParseRef = useRef<DocumentChatSelection>();
   const activeSelectionRef = useRef<DocumentChatSelection>();
   activeSelectionRef.current = activeSelection;
+  const figureSendPending = useRef<DocumentChatSelection>();
+  const mounted = useRef(true);
+  const [uploadingFigure, setUploadingFigure] = useState<DocumentChatSelection>();
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const sendFigureQuestion: ChatImperativeProps["sendMessage"] = async params => {
+    const selected = activeSelectionRef.current;
+    if (!selected?.figure || figureSendPending.current === selected) return false;
+    const conversationAtSend = conversationIdRef.current;
+    figureSendPending.current = selected;
+    setUploadingFigure(selected);
+    try {
+      const blob = await (await fetch(selected.figure.preview)).blob();
+      const file = new File([blob], `paper-figure-p${selected.page}.png`, { type: "image/png" });
+      const uri = await uploadFileInChunks(file);
+      const chat = chatRef.current;
+      if (!mounted.current || !chat || selected !== activeSelectionRef.current
+          || conversationAtSend !== conversationIdRef.current) return false;
+      const sent = await chat.sendMessage({
+        ...params,
+        citeMessages: [selected.text],
+        referencedFiles: [...(params.referencedFiles || []), { input_type: "image", uri, filename: file.name }],
+        document_context: documentContextForSelection(datasetId, documentId, fileName, selected),
+      });
+      if (sent && mounted.current && selected === activeSelectionRef.current) {
+        setDismissedSelection(selected);
+        onClearSelection?.();
+      }
+      return sent;
+    } catch (error) {
+      message.error(getLocalizedErrorMessage(error));
+      return false;
+    } finally {
+      if (figureSendPending.current === selected) {
+        figureSendPending.current = undefined;
+        if (mounted.current) setUploadingFigure(undefined);
+      }
+    }
+  };
+
   const handledTranslationRequestRef = useRef(0);
   const pendingTranslationRef = useRef<(DocumentTranslationRequest & { conversationId: string }) | null>(null);
   const [conversationId, setConversationId] = useState(initialConversationIdRef.current);
@@ -246,6 +291,10 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       }
       if (!chatRef.current) return;
       preparedSelectionRef.current = activeSelection;
+      if (activeSelection.figure) {
+        chatRef.current.prepareMessage({ citeMessages: [] });
+        return;
+      }
       chatRef.current.prepareMessage({
         ...(activeSelection.question?.trim() ? {text: activeSelection.question.trim()} : {}),
         citeMessage: activeSelection.text,
@@ -379,6 +428,10 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
   });
 
   const startNewConversation = () => {
+    if (activeSelection?.figure) {
+      setDismissedSelection(activeSelection);
+      onClearSelection?.();
+    }
     chatRef.current?.createNewChat();
     const nextId = newPreviewConversationId();
     setConversationId(nextId);
@@ -475,28 +528,30 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       {isPaper && activeSelection && <div className="paper-assistant-quote">
         <div className="paper-assistant-quote__heading">
           <button type="button" disabled={!onNavigateSelection} onClick={() => onNavigateSelection?.(activeSelection)}>
-            {copy.quote}{activeSelection.page ? (zh ? ` · 第 ${activeSelection.page} 页` : ` · Page ${activeSelection.page}`) : ""}
+            {activeSelection.figure ? (zh ? "已选图片" : "Selected figure") : copy.quote}{activeSelection.page ? (zh ? ` · 第 ${activeSelection.page} 页` : ` · Page ${activeSelection.page}`) : ""}
           </button>
-          <Button type="text" size="small" icon={<CloseOutlined />} aria-label={copy.remove} onClick={() => {
+          <Button type="text" size="small" icon={<CloseOutlined />} aria-label={activeSelection.figure ? (zh ? "取消选图" : "Remove selected figure") : copy.remove} onClick={() => {
             setDismissedSelection(activeSelection);
             preparedSelectionRef.current = activeSelection;
             chatRef.current?.prepareMessage({ citeMessages: [] });
             onClearSelection?.();
           }} />
         </div>
+        {activeSelection.figure && <img className="paper-assistant-figure-preview" src={activeSelection.figure.preview} alt={activeSelection.text} />}
         <blockquote>{activeSelection.text}</blockquote>
+        {activeSelection.figure && uploadingFigure === activeSelection && <span role="status">{zh ? "正在上传选图…" : "Uploading figure…"}</span>}
       </div>}
       <div className="pdf-temporary-chat__body">
-        {parseState === "parsing" ? (
+        {!activeSelection?.figure && parseState === "parsing" ? (
           <Alert className="pdf-temporary-chat__parse-status" type="info" showIcon message={t("knowledge.pdfChatParsing")} description={t("knowledge.pdfChatParsingHint")} />
         ) : null}
         {parseState === "parsed" && !isPaper ? (
           <Alert className="pdf-temporary-chat__parse-status" type="success" showIcon message={t("knowledge.pdfChatParsed")} />
         ) : null}
-        {parseState === "failed" ? (
+        {!activeSelection?.figure && parseState === "failed" ? (
           <Alert className="pdf-temporary-chat__parse-status" type="error" showIcon message={t("knowledge.pdfChatParseFailed")} description={parseErrorDescription} action={<Button size="small" loading={retrying} onClick={() => void requestParse(true)}>{t("knowledge.pdfChatRetryParse")}</Button>} />
         ) : null}
-        {["loading", "unknown", "not_requested"].includes(parseState) && <Alert
+        {!activeSelection?.figure && ["loading", "unknown", "not_requested"].includes(parseState) && <Alert
           className="pdf-temporary-chat__parse-status"
           type={parseState === "loading" ? "info" : "warning"}
           showIcon
@@ -506,6 +561,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
         />}
         <ChatContainerComponent
           ref={chatRef}
+          onComposerSend={activeSelection?.figure ? sendFigureQuestion : undefined}
           initialCard={isPaper ? <section className="paper-assistant-welcome">
             <h2>{copy.welcome}</h2>
             <p>{copy.intro}</p>
@@ -515,7 +571,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
               </button>)}
             </div>
           </section> : undefined}
-          canChat={parseState === "parsed"}
+          canChat={parseState === "parsed" || Boolean(activeSelection?.figure)}
           disabledReason={parseState === "parsed" ? undefined : t(parseState === "failed" ? "knowledge.pdfChatParseFailed" : parseState === "parsing" ? "knowledge.pdfChatParsing" : parseState === "loading" ? "knowledge.pdfChatChecking" : "knowledge.pdfChatUnknown")}
           sessionId={conversationId}
           onOpenSSE={openSSE}

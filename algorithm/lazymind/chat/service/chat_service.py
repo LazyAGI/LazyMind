@@ -1145,6 +1145,13 @@ def _register_steering_before_stream(request: ChatRequest) -> str:
 
 
 def _document_selection_contract(document_context: Dict[str, Any]) -> str:
+    if document_context.get('selection_kind') == 'figure':
+        return (
+            'The current-turn image attachment is the exact figure selected by the reader. '
+            'Inspect the image directly or use the image attachment tool if needed. '
+            'Use its caption, source page and surrounding paper text to answer the question. '
+            'If the image cannot be inspected, say so rather than guessing visual details.'
+        )
     target = 'The Selected text in Quoted Message is the exact target of the current user instruction. '
     if document_context.get('expand_paper_context') is True:
         return (

@@ -4,6 +4,8 @@ import { createRef } from "react";
 import PdfTemporaryChat, { type PdfTemporaryChatHandle } from "./index";
 import { ChatConversationsRequestActionEnum } from "@/api/generated/chatbot-client";
 
+const uploadCrop = vi.hoisted(() => vi.fn());
+vi.mock("@/modules/chat/utils/chunkUpload", () => ({uploadFileInChunks: uploadCrop}));
 const requests = vi.hoisted(() => ({ options: [] as Array<{ payload: string }> }));
 const locale = vi.hoisted(() => ({ language: "en-US" }));
 const modelGuard = vi.hoisted(() => ({ vlmReady: false as boolean | null }));
@@ -592,4 +594,38 @@ it("keeps B's prepare busy until B settles after A's old request settles", async
   expect(screen.getByRole("button", { name: /Prepare document/ })).not.toHaveClass("ant-btn-loading");
   expect(getDocumentParseStatus).toHaveBeenCalledTimes(3);
   expect(ensureDocumentParsed).toHaveBeenNthCalledWith(2, "dataset-a", "document-b");
+});
+
+describe("selected paper figure", () => {
+  const props = { datasetId: "ds", documentId: "paper", fileName: "paper.pdf", paperMode: true, onClose: vi.fn() };
+  const figure = (page: number) => ({
+    source: "pdf" as const, text: `Figure ${page}`, page, context: `Caption ${page}`,
+    figure: { preview: "data:image/png;base64,iVBORw0KGgo=", blockId: `image-${page}` },
+  });
+  const send = () => (chatActions.composer.onComposerSend as (p: {text: string}) => Promise<boolean>)({text: "Explain this arrow"});
+
+  it("submits only the last selected crop with its matching caption and page", async () => {
+    uploadCrop.mockResolvedValueOnce("/uploads/figure.png");
+    const view = render(<PdfTemporaryChat {...props} selection={figure(1)} />);
+    view.rerender(<PdfTemporaryChat {...props} selection={figure(2)} />);
+    await act(async () => { expect(await send()).toBe(true); });
+    expect(chatActions.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      text: "Explain this arrow", citeMessages: ["Figure 2"],
+      referencedFiles: [{input_type: "image", filename: "paper-figure-p2.png", uri: "/uploads/figure.png"}],
+      document_context: expect.objectContaining({document_id: "paper", page: 2, paragraph_text: "Caption 2", figure_block_id: "image-2"}),
+    }));
+    expect(chatActions.composer.onComposerSend).toBeUndefined();
+  });
+
+  it("does not send a cancelled crop when its upload finishes later", async () => {
+    let finish!: (uri: string) => void;
+    uploadCrop.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }));
+    render(<PdfTemporaryChat {...props} selection={figure(3)} />);
+    const pending = send();
+    await waitFor(() => expect(finish).toBeDefined());
+    fireEvent.click(screen.getByRole("button", {name: "Remove selected figure"}));
+    finish("/uploads/old.png");
+    expect(await pending).toBe(false);
+    expect(chatActions.sendMessage).not.toHaveBeenCalled();
+  });
 });

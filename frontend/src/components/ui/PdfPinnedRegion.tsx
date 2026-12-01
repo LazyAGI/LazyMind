@@ -16,6 +16,7 @@ interface PdfPinnedRegionProps {
   pageRefs: RefObject<Array<HTMLDivElement | null>>;
   sourceKey: unknown;
   active: boolean;
+  onAskRegion?: (page: number, bbox: [number, number, number, number], image: string) => void;
   onActiveChange: (active: boolean) => void;
   language?: "zh" | "en";
   pins?: PdfRegionPinRecord[];
@@ -209,7 +210,7 @@ function PinnedWindow({ pin, viewport, active, zh, onUpdate, onRemove, onMinimiz
 }
 
 /** The selector is viewport-local; only the saved crop is anchored to PDF page coordinates. */
-export function PdfPinnedRegion({ stageRef, viewportRef, pageRefs, sourceKey, active, onActiveChange, language = "zh", pins, onAddPin, onUpdatePin, onRemovePin, onMinimizePin }: PdfPinnedRegionProps) {
+export function PdfPinnedRegion({ stageRef, viewportRef, pageRefs, sourceKey, active, onActiveChange, onAskRegion, language = "zh", pins, onAddPin, onUpdatePin, onRemovePin, onMinimizePin }: PdfPinnedRegionProps) {
   const zh = language === "zh";
   const rootRef = useRef<HTMLDivElement>(null);
   const gesture = useRef<Gesture>();
@@ -345,7 +346,7 @@ export function PdfPinnedRegion({ stageRef, viewportRef, pageRefs, sourceKey, ac
     setRect({ x: left, y: top, width: right - left, height: bottom - top });
   };
 
-  const pinSelection = () => {
+  const captureSelection = (action: "pin" | "ask") => {
     const pane = viewportRef.current;
     if (!pane || !rect || selectedPage === undefined || rect.width < MIN_REGION || rect.height < MIN_REGION) return;
     const page = pageRefs.current?.[selectedPage];
@@ -359,6 +360,11 @@ export function PdfPinnedRegion({ stageRef, viewportRef, pageRefs, sourceKey, ac
     ];
     const image = cropPdfBlockPreview(page || null, bbox);
     if (!image) { setError(zh ? "此页还未绘制完成，请稍后重试。" : "This page is still rendering. Try again shortly."); return; }
+    if (action === "ask") {
+      onAskRegion?.(selectedPage, bbox, image);
+      onActiveChange(false);
+      return;
+    }
     // Scale both dimensions together. Independent width/height limits turn a
     // wide or tall selection into a letterboxed frame with the wrong shape.
     const preferredScale = Math.max(1, MIN_PIN_WIDTH / rect.width, 120 / rect.height);
@@ -401,7 +407,7 @@ export function PdfPinnedRegion({ stageRef, viewportRef, pageRefs, sourceKey, ac
       onPointerMove={onPointerMove}
       onPointerUp={finish}
       onPointerCancel={finish}
-      onKeyDown={event => { if (event.key === "Escape") onActiveChange(false); else if (event.key === "Enter" && selectionReady) pinSelection(); }}
+      onKeyDown={event => { if (event.key === "Escape") onActiveChange(false); else if (event.key === "Enter" && selectionReady && event.target === event.currentTarget) captureSelection("pin"); }}
     >
       {rect ? <>
         <div className="pdf-pin-shade" style={{ left: 0, top: 0, width: "100%", height: rect.y }} />
@@ -412,8 +418,9 @@ export function PdfPinnedRegion({ stageRef, viewportRef, pageRefs, sourceKey, ac
           {(["nw", "ne", "sw", "se"] as const).map(handle => <span key={handle} className={`pdf-pin-handle is-${handle}`} data-pin-handle={handle} aria-hidden="true" />)}
         </div>
       </> : <div className="pdf-pin-hint">{zh ? "在 PDF 页面上拖动，选取需要钉住的区域" : "Drag across a PDF page to capture a region"}</div>}
-      {selectionReady && <div className="pdf-pin-actions" style={{ left: Math.min(rect!.x + rect!.width, Math.max(12, viewport.width - 218)), top: actionTop }}>
-        <button type="button" onClick={pinSelection}>{zh ? "钉住选区" : "Pin region"}</button>
+      {selectionReady && <div className="pdf-pin-actions" style={{ left: Math.min(rect!.x + rect!.width, Math.max(12, viewport.width - (onAskRegion ? 320 : 218))), top: actionTop }}>
+        {onAskRegion && <button type="button" onClick={() => captureSelection("ask")}>{zh ? "对选区提问" : "Ask about region"}</button>}
+        <button type="button" onClick={() => captureSelection("pin")}>{zh ? "钉住选区" : "Pin region"}</button>
         <button type="button" onClick={() => { setRect(undefined); setSelectedPage(undefined); }}>{zh ? "重选" : "Reselect"}</button>
         <button type="button" onClick={() => onActiveChange(false)}>{zh ? "取消" : "Cancel"}</button>
       </div>}
