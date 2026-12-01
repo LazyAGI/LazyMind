@@ -64,7 +64,8 @@ jobs:
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
       ((github.event_name == 'workflow_dispatch' && inputs.publish) ||
        (github.event_name == 'schedule' && vars.LAZYMIND_MARKET_PREBUILT_SCHEDULE == 'true'))
-    environment: knowledge-market-prebuilt-demo
+    # The personal fork already stores its ModelScope publishing secret in mac_dev.
+    environment: ${{ github.repository == 'sunjh2222/LazyMind' && 'mac_dev' || 'knowledge-market-prebuilt-demo' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -73,7 +74,7 @@ jobs:
           PUBLICATION_REPO: ${{ vars.LAZYMIND_MARKET_PREBUILT_REPO }}
         run: |
           if [[ "$PUBLICATION_REPO" != "$DEMO_REPO" ]]; then
-            echo "::error::Set LAZYMIND_MARKET_PREBUILT_REPO to the approved test dataset in the knowledge-market-prebuilt-demo environment."
+            echo "::error::Set LAZYMIND_MARKET_PREBUILT_REPO to the approved test dataset."
             exit 1
           fi
       - uses: actions/checkout@v4
@@ -94,7 +95,7 @@ jobs:
           MODELSCOPE_API_TOKEN: ${{ secrets.MODELSCOPE_API_TOKEN }}
         run: |
           if [[ -z "$MODELSCOPE_API_TOKEN" ]]; then
-            echo "::error::MODELSCOPE_API_TOKEN is required in the knowledge-market-prebuilt-demo environment."
+            echo "::error::MODELSCOPE_API_TOKEN is required in the publishing job's GitHub environment."
             exit 1
           fi
           python scripts/publish_market_prebuilt.py \
