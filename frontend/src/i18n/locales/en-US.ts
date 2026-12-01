@@ -4880,7 +4880,7 @@ const enUS = {
     explainerAskIntegerRange: "Enter a whole number from {{min}} to {{max}}.",
     explainerAskIntegerMin: "Enter a whole number of at least {{min}}.",
     explainerAskIntegerMax: "Enter a whole number no greater than {{max}}.",
-    explainerAskStart: "Start explanation",
+    explainerAskStart: "Generate explanation",
     explainerAskTitle: "Plan your explanation",
     explainerAskPosition: "Question {{current}} of {{total}}",
     askCardCompleted: "completed",

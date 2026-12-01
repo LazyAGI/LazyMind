@@ -4800,7 +4800,7 @@ const zhCN = {
     explainerAskIntegerRange: "请输入 {{min}} 至 {{max}} 之间的整数。",
     explainerAskIntegerMin: "请输入大于或等于 {{min}} 的整数。",
     explainerAskIntegerMax: "请输入小于或等于 {{max}} 的整数。",
-    explainerAskStart: "开始讲解",
+    explainerAskStart: "开始生成讲解",
     explainerAskTitle: "讲解起点",
     explainerAskPosition: "第 {{current}} / {{total}} 题",
     askCardCompleted: "已完成",
