@@ -1,5 +1,5 @@
 /** Treat consecutive section markers as an outline; keep ordinary numbers and formulas in prose. */
-function numberedOutline(text: string) {
+export function numberedOutline(text: string) {
   const markers = Array.from(text.matchAll(
     /([①-⑳])|(?:^|(?<=[\s：:；;。？！?!→]))(?:[(（](\d{1,2})[)）]|(\d{1,2})[.、)）](?!\d)|([一二三四五六七八九十])、)/gu,
   ));
@@ -17,14 +17,23 @@ function numberedOutline(text: string) {
   return { lead: text.slice(0, markers[0].index).trim(), items };
 }
 
-export function ExplainerPrompt({ text, className, id }: { text: string; className: string; id?: string }) {
+type PromptProps = {
+  text: string;
+  className: string;
+  heading?: { id: string; fallback: string; ref: React.Ref<HTMLHeadingElement> };
+};
+
+export function ExplainerPrompt({ text, className, heading }: PromptProps) {
   const outline = numberedOutline(text);
-  return <div id={id} className={className}>
-    {outline ? <>
-      {outline.lead && <p>{outline.lead}</p>}
-      <ol className="explainer-ask__outline">
-        {outline.items.map((item, index) => <li key={index}>{item}</li>)}
-      </ol>
-    </> : <p>{text}</p>}
+  const lead = outline ? outline.lead : text;
+  return <div className={className}>
+    {heading
+      ? <h4 id={heading.id} ref={heading.ref} tabIndex={-1} className="explainer-ask__question-heading">
+        {lead || heading.fallback}
+      </h4>
+      : lead && <p>{lead}</p>}
+    {outline && <ol className="explainer-ask__outline">
+      {outline.items.map((item, index) => <li key={index}>{item}</li>)}
+    </ol>}
   </div>;
 }
