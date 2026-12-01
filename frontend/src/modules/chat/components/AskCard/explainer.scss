@@ -153,6 +153,10 @@
 
       .ant-radio-inner, .ant-checkbox-inner { border-color: var(--ask-accent); }
     }
+    :is(.ant-radio-input, .ant-checkbox-input):focus-visible + span {
+      box-shadow: none;
+      outline: none;
+    }
     .ask-wizard__choice-label { display: inline; cursor: inherit; text-wrap: pretty; }
     &.explainer-ask__choices--short :is(.ant-radio-group, .ant-checkbox-group) {
       grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
@@ -162,11 +166,16 @@
     }
   }
   // A docked desktop chat has less space than the full chat surface.
+  @container explainer-card (max-width: 760px) {
+    .explainer-ask__header { margin-inline: 15px; }
+    .ask-wizard__body, .ask-wizard__footer { padding-inline: 15px; }
+  }
   @container explainer-card (min-width: 681px) and (max-width: 760px) {
     .ask-wizard__choices.explainer-ask__choices--medium :is(.ant-radio-group, .ant-checkbox-group) {
       grid-template-columns: auto auto;
+      column-gap: 7px;
 
-      > label { padding-inline: 9px; }
+      > label { padding-inline: 8px; }
     }
   }
   @container explainer-card (max-width: 680px) {
