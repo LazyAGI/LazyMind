@@ -389,7 +389,7 @@ class ExplainerWorkspace:
         if path in {'/sources', '/sources/attachments', '/sources/knowledge', '/sources/web'}:
             raise ToolExecutionError(
                 f"This is a directory. Use list('{path}') and select a file for read or grep. "
-                "Web PDFs have file paths; for an HTML page continue url_fetch with its next offset."
+                'Web PDFs have file paths; for an HTML page continue url_fetch with its next offset.'
             )
         if view == 'text':
             content, contents = self._prose(path)
