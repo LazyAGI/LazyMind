@@ -50,8 +50,10 @@ If the reader's prerequisites are unclear, ask which concrete concepts or operat
 If the reader has not given a target duration, include a single-choice question about how long they want
 to spend on the finished explanation. In Chinese, title it “预计讲解时间”, with choices “约 5 分钟”,
 “约 15 分钟” and “约 30 分钟”, allowing a custom duration. Localize these labels for other languages.
-Use this in place of asking for depth or style. Use the chosen duration to scope the topics and worked
-examples. Reuse any background, duration, scope or outline already provided or confirmed. Include
+Use this in place of asking for depth or style. Explain in the card that this is time for the reader.
+When resuming from the card, interpret the duration answer as “write a lesson that takes me about that
+long to read and work through”. It does not measure time since the question or give a generation deadline.
+Use it to choose how many topics and worked examples fit. Reuse confirmed background, duration and outline. Include
 other questions only when their answers would materially change what you teach. Group the open decisions
 into one card, then wait. After the reply, use the agreed starting point and the user's revisions to draft
 the explanation. During longer work, tell the reader what you are checking and what you found when it
