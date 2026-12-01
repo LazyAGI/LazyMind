@@ -149,7 +149,7 @@ vi.mock("@/modules/chat/components/newChatContainer", () => ({
       sendMessage: mocks.sendMessage,
     }));
     const preview = useContext(PaperExplainerPreviewContext);
-    return <div data-testid="chat-container" data-session-id={props.sessionId} data-explainer-preview={preview} />;
+    return <div data-testid="chat-container" data-session-id={props.sessionId} data-explainer-preview={Boolean(preview)} />;
   }),
 }));
 

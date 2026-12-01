@@ -4787,6 +4787,8 @@ const zhCN = {
     askCardSubmit: "提交",
     askCardPrev: "上一项",
     askCardNext: "下一项",
+    explainerAskTitle: "讲解起点",
+    explainerAskPosition: "第 {{current}} / {{total}} 题",
     askCardCompleted: "已完成",
     askCardAnswered: "已回答",
     askCardConfirmed: "已确认",

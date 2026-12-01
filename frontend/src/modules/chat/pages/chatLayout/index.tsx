@@ -1104,7 +1104,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
           {historyWindow.older && <Button loading={windowLoading} onClick={() => loadWindowPage("older")}>{t("chat.fork.older")}</Button>}
           {historyWindow.newer && <Button loading={windowLoading} onClick={() => loadWindowPage("newer")}>{t("chat.fork.newer")}</Button>}
         </Space>}
-        <PaperExplainerPreviewContext.Provider value={isKnowledgeExplainer}>
+        <PaperExplainerPreviewContext.Provider value={activeAgentProfile}>
           <ChatContainerComponent
             ref={chatRef}
             canChat={chatEnabled && !(anchorHistoryId && historyWindow.newer)}

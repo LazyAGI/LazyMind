@@ -10,7 +10,7 @@ it("offers authored source links outside the opaque preview without exposing uns
   const source = html.replace("</body>", '<a href="https://example.org/paper">Original paper</a>'
     + '<a href="https://example.org/paper">Duplicate</a><a href="javascript:alert(1)">Unsafe</a>'
     + '<a href="file:///secret">Local</a><a href="#section">Section</a></body>');
-  const view = render(<PaperExplainerPreviewContext.Provider value><HtmlBlock code={source} /></PaperExplainerPreviewContext.Provider>);
+  const view = render(<PaperExplainerPreviewContext.Provider value="paper_reader"><HtmlBlock code={source} /></PaperExplainerPreviewContext.Provider>);
   expect(view.getByRole("link", { name: /Original paper/ })).toHaveAttribute("href", "https://example.org/paper");
   expect(view.getByRole("link", { name: /Original paper/ })).toHaveAttribute("rel", "noopener noreferrer");
   expect(view.getAllByRole("link")).toHaveLength(1);
@@ -21,7 +21,7 @@ it.each([["````", "```"], ["~~~", "```"]])("preserves script bytes inside %s, in
   const runtime = ["/*", example, "*/", "const ns = 'http://www.w3.org/2000/svg';"].join("\n");
   const document = html.replace("</body>", `<script>${runtime}</script></body>`);
   const markdown = [fence + "html", document, fence, "", "Outside https://outside.example"].join("\n");
-  const view = render(<PaperExplainerPreviewContext.Provider value><MarkdownViewer>{markdown}</MarkdownViewer></PaperExplainerPreviewContext.Provider>);
+  const view = render(<PaperExplainerPreviewContext.Provider value="paper_reader"><MarkdownViewer>{markdown}</MarkdownViewer></PaperExplainerPreviewContext.Provider>);
   expect(view.container.querySelector("iframe")?.getAttribute("srcdoc")).toContain(`<script>${runtime}</script>`);
   expect(view.getByRole("link", { name: "https://outside.example" })).toHaveAttribute("href", "https://outside.example");
 });
@@ -34,12 +34,12 @@ it("leaves a URL verbatim in an unfinished streaming code fence", () => {
 });
 
 it("renders a completed paper explainer in an opaque iframe with inline scripts and blocked network resources", () => {
-  const view = render(<PaperExplainerPreviewContext.Provider value><HtmlBlock code={html} /></PaperExplainerPreviewContext.Provider>);
+  const view = render(<PaperExplainerPreviewContext.Provider value="paper_reader"><HtmlBlock code={html} /></PaperExplainerPreviewContext.Provider>);
   const iframe = view.container.querySelector("iframe");
   expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
   expect(iframe?.getAttribute("srcdoc")).toContain("default-src 'none'");
   expect(iframe?.getAttribute("srcdoc")).toContain("<button>Next</button>");
-  view.rerender(<PaperExplainerPreviewContext.Provider value><HtmlBlock code={html} isStreaming /></PaperExplainerPreviewContext.Provider>);
+  view.rerender(<PaperExplainerPreviewContext.Provider value="paper_reader"><HtmlBlock code={html} isStreaming /></PaperExplainerPreviewContext.Provider>);
   expect(view.container.querySelector("iframe")).toBeNull();
   view.rerender(<HtmlBlock code={html} />);
   expect(view.container.querySelector("iframe")).toHaveAttribute("sandbox", "allow-same-origin");
@@ -54,7 +54,7 @@ it("keeps fragment navigation within the interactive preview document", () => {
     <a href="https://example.test/#公式">External</a>
     <h2 id="公式">Formula</h2><a name="legacy"></a>
   `);
-  const view = render(<PaperExplainerPreviewContext.Provider value><HtmlBlock code={source} /></PaperExplainerPreviewContext.Provider>);
+  const view = render(<PaperExplainerPreviewContext.Provider value="paper_reader"><HtmlBlock code={source} /></PaperExplainerPreviewContext.Provider>);
   const srcdoc = view.container.querySelector("iframe")?.getAttribute("srcdoc") || "";
   const testDocument = document.implementation.createHTMLDocument();
   testDocument.body.innerHTML = srcdoc;

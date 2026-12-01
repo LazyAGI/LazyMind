@@ -4867,6 +4867,8 @@ const enUS = {
     askCardSubmit: "Submit",
     askCardPrev: "Previous",
     askCardNext: "Next",
+    explainerAskTitle: "Plan your explanation",
+    explainerAskPosition: "Question {{current}} of {{total}}",
     askCardCompleted: "completed",
     askCardAnswered: "Answered",
     askCardConfirmed: "Confirmed",

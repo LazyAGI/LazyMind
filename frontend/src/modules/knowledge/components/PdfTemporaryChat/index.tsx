@@ -566,7 +566,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
           description={parseErrorDescription}
           action={parseState !== "loading" ? <Space><Button size="small" onClick={() => setParseAttempt(value => value + 1)}>{t("knowledge.pdfChatRefreshStatus")}</Button><Button size="small" loading={retrying} onClick={() => void requestParse(false)}>{i18n.language.startsWith("zh") ? '准备文档' : 'Prepare document'}</Button></Space> : undefined}
         />}
-        <PaperExplainerPreviewContext.Provider value={isPaper}>
+        <PaperExplainerPreviewContext.Provider value={isPaper ? "paper_reader" : undefined}>
         <ChatContainerComponent
           ref={chatRef}
           initialCard={isPaper ? <section className="paper-assistant-welcome">

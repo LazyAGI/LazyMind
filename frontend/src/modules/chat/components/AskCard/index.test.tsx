@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { message } from "antd";
 import { StrictMode } from "react";
 
+import { PaperExplainerPreviewContext } from "../MarkdownViewer/PaperExplainerPreviewContext";
 import AskCard, { type AskPending } from "./index";
 
 import { askDraftStore } from "@/modules/chat/store/askAnswerDraft";
@@ -472,5 +473,59 @@ describe("AskCard read-only history", () => {
     expect(screen.getByText("第一题")).toBeInTheDocument();
     expect(onAnswerChange).not.toHaveBeenCalled();
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+});
+
+describe("knowledge explainer planning card", () => {
+  const outline = "建议的讲解顺序如下，是否接受？① 从稠密 FFN 到 MoE → ② 路由：softmax、top-k → ③ 用新案例自测。";
+  const pending: AskPending = { ask_id: "explainer", title: "MoE 路由与训练损失", questions: [
+    { id: "outline", text: outline, type: "single", required: true, choices: ["接受这个顺序"] },
+    { id: "background", text: "哪些概念需要补充？", type: "text" },
+  ] };
+
+  it("typesets the outline, preserves answers and submits the original questions", async () => {
+    const onSubmit = vi.fn();
+    const view = render(<PaperExplainerPreviewContext.Provider value="knowledge_explainer">
+      <AskCard askPending={pending} onSubmit={onSubmit} />
+    </PaperExplainerPreviewContext.Provider>);
+    expect(screen.getAllByRole("listitem").map(item => item.textContent)).toEqual([
+      "从稠密 FFN 到 MoE", "路由：softmax、top-k", "用新案例自测。",
+    ]);
+    expect(screen.queryByRole("button", { name: /Go to question/ })).not.toBeInTheDocument();
+    const next = screen.getByRole("button", { name: /chat.askCardNext/ });
+    expect(next).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: "接受这个顺序" }));
+    fireEvent.click(next);
+    fireEvent.change(screen.getByRole("textbox", { name: "哪些概念需要补充？" }), { target: { value: "负载均衡" } });
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardPrev/ }));
+    expect(screen.getByRole("radio", { name: "接受这个顺序" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardNext/ }));
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardSubmit/ }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    expect(onSubmit.mock.calls[0][0].structured.questions[0].text).toBe(outline);
+    expect(onSubmit.mock.calls[0][0].structured.questions[1].answer.value).toBe("负载均衡");
+    await waitFor(() => expect(view.container.querySelector(".ask-wizard__summary")).toBeInTheDocument());
+  });
+
+  it("keeps ordinary paper-reader and workflow cards in their original layout", () => {
+    const props = { askPending: pending, onSubmit: vi.fn() };
+    const view = render(<PaperExplainerPreviewContext.Provider value="paper_reader"><AskCard {...props} />
+    </PaperExplainerPreviewContext.Provider>);
+    expect(screen.getByText(outline)).toBeVisible();
+    view.rerender(<PaperExplainerPreviewContext.Provider value="knowledge_explainer">
+      <AskCard {...props} askPending={{ ...pending, workflow: { workflow_ref: "test", startup_request_id: "1" } }} />
+    </PaperExplainerPreviewContext.Provider>);
+    expect(screen.getByText(outline)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Go to question 2" })).toBeVisible();
+  });
+
+  it("preserves decimals and mathematical expressions inside a numbered outline", () => {
+    const text = "Reading order: 1. Baseline 0.1 → 1.0 2. Compare N·Σ fᵢPᵢ";
+    render(<PaperExplainerPreviewContext.Provider value="knowledge_explainer">
+      <AskCard askPending={{ ask_id: "numbered", questions: [{ text, type: "text" }] }} onSubmit={vi.fn()} />
+    </PaperExplainerPreviewContext.Provider>);
+    expect(screen.getAllByRole("listitem").map(item => item.textContent)).toEqual([
+      "Baseline 0.1 → 1.0", "Compare N·Σ fᵢPᵢ",
+    ]);
   });
 });

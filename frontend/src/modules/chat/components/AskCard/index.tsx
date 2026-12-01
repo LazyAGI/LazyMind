@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { Button, Checkbox, Input, Progress, Radio, Select, message } from "antd";
-import { LeftOutlined, RightOutlined, UploadOutlined, CloseOutlined } from "@ant-design/icons";
+import { ReadOutlined, LeftOutlined, RightOutlined, UploadOutlined, CloseOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import type { RcFile } from "antd/es/upload";
 import ImageUpload, { allowedImageTypes, type ImageUploadImperativeProps } from "../ImageUpload";
+import { PaperExplainerPreviewContext } from "../MarkdownViewer/PaperExplainerPreviewContext";
+import { KNOWLEDGE_EXPLAINER_PROFILE } from "../../constants/agentProfile";
+import { ExplainerPrompt } from "./ExplainerPrompt";
 import "./index.scss";
+import "./explainer.scss";
 import { askDraftStore } from "@/modules/chat/store/askAnswerDraft";
 
 export interface AskQuestion {
@@ -278,6 +282,9 @@ function AskCardContent({
   onAnswerChange,
 }: AskCardProps) {
   const { t } = useTranslation();
+  const profile = useContext(PaperExplainerPreviewContext);
+  const editorial = profile === KNOWLEDGE_EXPLAINER_PROFILE && !askPending.workflow && !askPending.user_env_delete;
+  const questionLabel = useId();
   const otherOption = OTHER_OPTION;
   const otherOptionLabel = t("chat.askCardOtherOption");
   const displayChoice = (value: string) => {
@@ -368,7 +375,7 @@ function AskCardContent({
   ) => {
     setAnswers((prev) => prev.map((a, i) => (i === idx ? next : a)));
     onAnswerChange?.(idx, next);
-    if (autoAdvance && idx < total - 1) {
+    if (autoAdvance && !editorial && idx < total - 1) {
       setTimeout(() => setCurrentIndex(idx + 1), 180);
     }
   };
@@ -431,7 +438,7 @@ function AskCardContent({
 
   return (
     <div
-      className={`ask-wizard${isReadOnly ? " ask-wizard--disabled" : ""}`}
+      className={`ask-wizard${editorial ? " explainer-ask" : ""}${isReadOnly ? " ask-wizard--disabled" : ""}`}
       aria-label={t("chat.askCardAria")}
     >
       {processed && (
@@ -448,8 +455,15 @@ function AskCardContent({
         </button>
       )}
       {(!processed || expanded) && <>
-      {/* Header */}
-      <div className="ask-wizard__header">
+      {editorial ? (
+        <header className="explainer-ask__header">
+          <span className="explainer-ask__book" aria-hidden="true"><ReadOutlined /></span>
+          <div>
+            <h3>{displayTitle || t("chat.explainerAskTitle")}</h3>
+            {displayDescription && <ExplainerPrompt className="explainer-ask__intro" text={displayDescription} />}
+          </div>
+        </header>
+      ) : <div className="ask-wizard__header">
         <div className="ask-wizard__header-top">
           <div className="ask-wizard__title-area">
             {displayTitle && (
@@ -476,18 +490,21 @@ function AskCardContent({
         <div className="ask-wizard__progress-label">
           {progressPercent}% {t("chat.askCardCompleted")}
         </div>
-      </div>
+      </div>}
 
       {/* Question body */}
       <div className="ask-wizard__body">
-        <div className="ask-wizard__question-label">
+        {editorial
+          ? <ExplainerPrompt className="explainer-ask__prompt" id={questionLabel} text={currentQ.text} />
+          : <div className="ask-wizard__question-label">
           <span className="ask-wizard__index-badge">{currentIndex + 1}</span>
           <span className="ask-wizard__question-text">{currentQ.text}</span>
-        </div>
+        </div>}
         {currentQ.reason && <p className="ask-wizard__description">{currentQ.reason}</p>}
         {currentQ.validation?.example && <p className="ask-wizard__hint">{currentQ.validation.example}</p>}
 
-        <div className="ask-wizard__answer-area">
+        <div className="ask-wizard__answer-area" role={editorial ? "group" : undefined}
+          aria-labelledby={editorial ? questionLabel : undefined}>
           {currentQ.type === "boolean" && (
             <div className="ask-wizard__boolean-buttons">
               {(currentChoices.length > 0
@@ -510,6 +527,7 @@ function AskCardContent({
                       true,
                     )
                   }
+                  aria-pressed={editorial ? currentAns.type === "boolean" && currentAns.value === (currentQ.choices?.[ci] ?? c) : undefined}
                   className="ask-wizard__bool-btn"
                 >
                   {ci === 0 ? currentQ.boolean_labels?.yes || displayChoice(c) : currentQ.boolean_labels?.no || displayChoice(c)}
@@ -585,6 +603,7 @@ function AskCardContent({
                     }
                     disabled={isReadOnly}
                     maxLength={maxLength}
+                    aria-label={editorial ? t("chat.askCardOtherPlaceholder") : undefined}
                     placeholder={t("chat.askCardOtherPlaceholder")}
                     className="ask-wizard__other-input"
                   />
@@ -693,6 +712,7 @@ function AskCardContent({
                       })
                     }
                     disabled={isReadOnly}
+                    aria-label={editorial ? t("chat.askCardOtherPlaceholder") : undefined}
                     placeholder={t("chat.askCardOtherPlaceholder")}
                     maxLength={maxLength}
                     className="ask-wizard__other-input"
@@ -715,6 +735,7 @@ function AskCardContent({
               maxLength={maxLength}
               showCount={Boolean(maxLength)}
               placeholder={t("chat.askCardInputPlaceholder")}
+              aria-labelledby={editorial ? questionLabel : undefined}
               className="ask-wizard__text-input"
               autoSize={{ minRows: 2, maxRows: 5 }}
             />
@@ -725,18 +746,22 @@ function AskCardContent({
 
       {/* Navigation + quick jump */}
       <div className="ask-wizard__footer">
+        {editorial && <span className="explainer-ask__position" aria-live="polite">
+          {t("chat.explainerAskPosition", { current: currentIndex + 1, total })}
+        </span>}
         <div className="ask-wizard__nav-buttons">
-          <Button
+          {(!editorial || canGoPrev) && <Button
             icon={<LeftOutlined />}
             disabled={!canGoPrev}
             onClick={() => goTo(currentIndex - 1)}
             className="ask-wizard__nav-btn"
           >
             {t("chat.askCardPrev")}
-          </Button>
+          </Button>}
           {canGoNext ? (
             <Button
               type="primary"
+              disabled={editorial && !isReadOnly && Boolean(currentError)}
               onClick={() => goTo(currentIndex + 1)}
               className="ask-wizard__nav-btn"
             >
@@ -762,7 +787,7 @@ function AskCardContent({
         </div>
 
         {/* Quick-jump sidebar */}
-        <div className="ask-wizard__jump-list">
+        {!editorial && <div className="ask-wizard__jump-list">
           {questions.map((_, idx) => (
             <button
               key={idx}
@@ -774,10 +799,10 @@ function AskCardContent({
               {idx + 1}
             </button>
           ))}
-        </div>
+        </div>}
       </div>
 
-      {!isReadOnly && (
+      {!editorial && !isReadOnly && (
         <p className="ask-wizard__hint">{t("chat.askCardAutoSaveHint")}</p>
       )}
       </>}
