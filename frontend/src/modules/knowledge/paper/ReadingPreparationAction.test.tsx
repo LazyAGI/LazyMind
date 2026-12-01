@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { usePdfIR } from '../api/pdfIR';
 import { ConfigProvider } from 'antd';
 import ReadingPreparationAction from './ReadingPreparationAction';
-vi.mock('./PaperPreparationStatus', () => ({ default: () => <div>论文解析状态</div> }));
+
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 const api = vi.hoisted(() => ({ get: vi.fn(), prepare: vi.fn() }));
 vi.mock('../api/readingPreparation', async original => ({ ...await original<typeof import('../api/readingPreparation')>(), getReadingPreparation: api.get, prepareReading: api.prepare }));
@@ -17,12 +17,11 @@ it('opens without paid work, explicitly submits chosen scopes, and polls to term
   fireEvent.click(screen.getByRole('button', { name: '研读论文' }));
   await act(async () => { await Promise.resolve(); });
   expect(api.prepare).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText('选择本篇准备内容'));
-  fireEvent.click(screen.getByRole('checkbox', { name: 'AI 论文精读' }));
-  fireEvent.click(screen.getByRole('button', { name: /开始准备/ }));
+  expect(screen.getByRole('radio', {name:/生成本篇解读/})).toBeChecked();
+  fireEvent.click(screen.getByRole('button', { name: /开始生成/ }));
   await act(async () => { await Promise.resolve(); });
-  expect(api.prepare).toHaveBeenCalledWith('ds', 'doc', ['pdf_parse', 'ai_study']);
-  expect(screen.getByRole('button', { name: /开始准备/ })).toBeDisabled();
+  expect(api.prepare).toHaveBeenCalledWith('ds', 'doc', ['pdf_parse', 'ai_study'], undefined);
+  expect(screen.getByText('研读生成中')).toBeInTheDocument();
   await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
   expect(screen.getByText('服务暂时不可用')).toBeInTheDocument();
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
@@ -44,13 +43,13 @@ it('refreshes observed artifacts once after preparation succeeds without generat
   expect(screen.getByRole('button', { name: '研读工具' })).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: '研读论文' }));
   await act(async () => {});
-  fireEvent.click(screen.getByRole('button', { name: /开始准备/ }));
+  fireEvent.click(screen.getByRole('button', { name: /开始生成/ }));
   await act(async () => {});
   await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
   expect(screen.getByRole('button', { name: '研读工具' })).toBeEnabled();
   expect(http.get).toHaveBeenCalledTimes(2);
   expect(http.post).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: /关\s*闭/ }));
+  fireEvent.click(screen.getByRole('button', { name: /收起|收\s+起|关\s*闭/ }));
   fireEvent.click(screen.getByRole('button', { name: '研读论文' }));
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(http.get).toHaveBeenCalledTimes(2);
@@ -77,13 +76,13 @@ it('observes an active job to completion after progress closes and refreshes exa
   expect(api.get).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '研读论文' }));
   await act(async () => {});
-  fireEvent.click(screen.getByRole('button', { name: /开始准备/ }));
+  fireEvent.click(screen.getByRole('button', { name: /开始生成/ }));
   await act(async () => {});
-  fireEvent.click(screen.getByRole('button', { name: /关\s*闭/ }));
+  fireEvent.click(screen.getByRole('button', { name: /收起|收\s+起|关\s*闭/ }));
   await act(async () => {});
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(refresh).toHaveBeenCalledOnce();
-  expect(screen.queryByText('论文解析状态')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', {name:'研读论文'})).toBeEnabled();
   const reads = api.get.mock.calls.length;
   await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
   expect(api.get).toHaveBeenCalledTimes(reads);
@@ -100,7 +99,7 @@ it.each(['target change', 'unmount'])('stops closed-dialog observation on %s', a
   const view = render(<ReadingPreparationAction target={{ dataset: 'ds', document: 'doc' }} onPrepared={refresh} />);
   fireEvent.click(screen.getByRole('button', { name: '研读论文' }));
   await act(async () => {});
-  fireEvent.click(screen.getByRole('button', { name: /关\s*闭/ }));
+  fireEvent.click(screen.getByRole('button', { name: /收起|收\s+起|关\s*闭/ }));
   await act(async () => {});
   if (stop === 'unmount') view.unmount();
   else view.rerender(<ReadingPreparationAction target={{ dataset: 'ds', document: 'another-doc' }} onPrepared={refresh} />);
@@ -116,7 +115,7 @@ it('shows preparation choices without an expansion step', async () => {
  const view=render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}}/></ConfigProvider>);
  fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
  await act(async()=>{});
- await waitFor(() => expect(screen.getByText('AI 论文精读')).toBeVisible());
+ await waitFor(() => expect(screen.getByText('生成本篇解读')).toBeVisible());
  expect(view.baseElement.querySelector('details:not([open])')).toBeNull();
 });
 
@@ -143,9 +142,37 @@ it.each([
   render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{ dataset: 'ds', document: 'doc' }} /></ConfigProvider>);
   fireEvent.click(screen.getByRole('button', { name: '研读论文' }));
   expect(await screen.findByText(error_message)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('checkbox', { name: 'PDF 解析' }));
-  fireEvent.click(screen.getByRole('checkbox', { name: 'AI 论文精读' }));
-  await act(async () => fireEvent.click(screen.getByRole('button', { name: /开始准备/ })));
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: /继续生成/ })));
   expect(api.prepare).toHaveBeenCalledOnce();
-  expect(api.prepare).toHaveBeenCalledWith('ds', 'doc', ['ai_study']);
+  expect(api.prepare).toHaveBeenCalledWith('ds', 'doc', ['pdf_parse','ai_study'], {resume_job:'deferred'});
+});
+
+it('switches labeled examples and explicitly submits parse alone', async () => {
+ api.get.mockReset().mockResolvedValue({status:'not_requested'});
+ api.prepare.mockResolvedValueOnce({status:'pending',job_id:'parse'});
+ render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}}/></ConfigProvider>);
+ fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
+ await waitFor(() => expect(screen.getByText('解读示例')).toBeVisible());
+ fireEvent.click(screen.getByText('公式',{selector:'.ant-segmented-item-label'}));
+ expect(screen.getByText(/F₁ =/)).toBeVisible();
+ fireEvent.click(screen.getByRole('radio',{name:/仅解析 PDF/}));
+ await act(async()=>fireEvent.click(screen.getByRole('button',{name:/开始生成/})));
+ expect(api.prepare).toHaveBeenCalledWith('ds','doc',['pdf_parse'],undefined);
+});
+
+it('opens actual completed results and submits a fresh reading only after confirmation', async () => {
+ const read=vi.fn();
+ api.get.mockReset().mockResolvedValue({status:'succeeded',capabilities:[{id:'figure',total:2,completed:2,results:[{block_id:'img',summary:'图中显示实际结果'}]}]});
+ api.prepare.mockResolvedValueOnce({status:'pending',job_id:'again'});
+ render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}} onRead={read}/></ConfigProvider>);
+ fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
+ await waitFor(() => expect(screen.getByText('图中显示实际结果')).toBeVisible());
+ expect(screen.getByText('已生成 2 项')).toBeVisible();
+ fireEvent.click(screen.getByRole('button',{name:'开始阅读'}));
+ expect(read).toHaveBeenCalledOnce();
+ fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
+ fireEvent.click(await screen.findByRole('button',{name:'我不满意，重新研读'}));
+ expect(api.prepare).not.toHaveBeenCalled();
+ await act(async()=>fireEvent.click(screen.getByRole('button',{name:'开始生成'})));
+ expect(api.prepare).toHaveBeenCalledWith('ds','doc',['pdf_parse','ai_study'],{regenerate:true});
 });

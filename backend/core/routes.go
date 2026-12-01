@@ -406,6 +406,7 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "GET", "/datasets/{dataset}/documents/{document}:content", []string{"document.read"}, doc.GetDocumentContent)
 	handleAPI(r, "GET", "/datasets/{dataset}/documents/{document}:download", []string{"document.read"}, doc.DownloadDocument)
 	handleAPI(r, "GET", "/datasets/{dataset}/documents/{document}", []string{"document.read"}, doc.GetDocument)
+	handleAPI(r, "POST", "/datasets/{dataset}/documents/{document}/paper-questions", []string{"document.read"}, doc.GeneratePaperQuestions)
 	handleAPI(r, "GET", "/datasets/{dataset}/documents/{document}/paper-guide", []string{"document.read"}, doc.GetPaperGuide)
 	handleAPI(r, "POST", "/datasets/{dataset}/documents/{document}/paper-guide:generate", []string{"document.read"}, doc.GeneratePaperGuide)
 	handleAPI(r, "GET", "/datasets/{dataset}/documents/{document}/paper-guide/revisions/{revision}", []string{"document.read"}, doc.GetPaperGuideRevision)

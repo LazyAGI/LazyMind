@@ -284,7 +284,7 @@ func buildSourceSnapshot(d pdfir.Document, identity SourceIdentity, catalogVersi
 			delete(regions, b.ID)
 		}
 		s.Evidence = append(s.Evidence, entries...)
-		title, kind := sourceHeading(b)
+		title, kind := SourceHeading(b)
 		if kind != "" || section == -1 || (s.Sections[section].Kind == "page_group" && s.Sections[section].Pages[0] != b.Page) {
 			if kind == "" {
 				title, kind = fmt.Sprintf("Page %d", b.Page+1), "page_group"
@@ -392,7 +392,8 @@ func tableRows(t *pdfir.Table) []string {
 var inlineAbstract = regexp.MustCompile(`(?i)^(?:abstract|摘要)\s*[:：.。—]\s*\S`)
 var numberedHeading = regexp.MustCompile(`^(?:[0-9]+\.)*[0-9]+\.?\s+`)
 
-func sourceHeading(b pdfir.Block) (string, string) {
+// SourceHeading identifies section boundaries in the original PDF reading order.
+func SourceHeading(b pdfir.Block) (string, string) {
 	text := strings.TrimSpace(b.Text)
 	if b.Type == "text" && inlineAbstract.MatchString(text) {
 		if strings.HasPrefix(text, "摘要") {

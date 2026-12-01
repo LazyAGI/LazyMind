@@ -1,4 +1,5 @@
 import ExternalLink from '@/components/ExternalLink';
+import { PaperCitationNavigation, parsePaperCitation } from "./paperCitation";
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -578,6 +579,7 @@ function LocalFileLink({ path, children }: { path: string; children: ReactNode }
 }
 
 const LinkComponent = (props: any) => {
+  const navigatePaper = useContext(PaperCitationNavigation);
   const { t } = useTranslation();
   const { isStreaming, markSources, artifacts, conversationId } = useContext(
     MarkdownRenderContext,
@@ -664,6 +666,14 @@ const LinkComponent = (props: any) => {
     inlineText,
     inlineBlobType,
   ]);
+  const paperCitation = parsePaperCitation(href);
+  if (paperCitation) {
+    return navigatePaper ? (
+      <button type="button" className="paper-answer-citation" onClick={() => navigatePaper(paperCitation)}>
+        {props.children}
+      </button>
+    ) : <span>{props.children}</span>;
+  }
   const localPath = localFilePath(href);
   if (localPath) return <LocalFileLink path={localPath}>{props.children}</LocalFileLink>;
 

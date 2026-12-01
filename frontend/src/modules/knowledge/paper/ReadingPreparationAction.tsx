@@ -1,82 +1,122 @@
-import { StudySparkle } from "@/components/ui/PdfStudyActivation";
-import PaperPreparationStatus from './PaperPreparationStatus';
+import { StudySparkle } from '@/components/ui/PdfStudyActivation';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Checkbox, Modal, Progress, Space, Typography } from 'antd';
+import { Alert, Button, Modal, Radio, type RadioChangeEvent, Segmented, Space, Spin } from 'antd';
 import { getLocalizedErrorMessage } from '@/components/request';
 import type { PdfIRTarget } from '../api/pdfIR';
-import { getReadingPreparation, prepareReading, readingScopeLabels, type ReadingPreparation, type ReadingScope } from '../api/readingPreparation';
-function waitingReason(state?: ReadingPreparation): string | undefined {
-  if (state?.status !== 'pending') return;
-  if (state.error_code === 'reading_quota_exhausted') return '等待自动额度';
-  if (state.error_code === 'reading_structure_required') return '等待 PDF 解析';
+import { getReadingPreparation, prepareReading, type ReadingPreparation, type ReadingScope } from '../api/readingPreparation';
+import './PaperPreparationStatus.css';
+
+export const studyKinds = [{ id: 'figure', name: '图' }, { id: 'table', name: '表' }, { id: 'formula', name: '公式' }] as const;
+const parseLabels: Record<string, string> = { not_requested: '等待解析', queued: '排队中', running: '解析中', ready: '已解析', failed: '解析失败', unavailable: '解析服务不可用' };
+export function studyRunning(state?: ReadingPreparation) {
+  return state?.status === 'running' || (state?.status === 'pending' && !['reading_quota_exhausted', 'reading_structure_required'].includes(state.error_code || ''));
 }
-const active = (state?: ReadingPreparation) => state?.status === 'running' || state?.status === 'pending' && !waitingReason(state);
-const labels = { not_requested: '尚未准备', pending: '等待准备', running: '正在准备', succeeded: '准备完成', failed: '准备失败', canceled: '已取消' };
-export default function ReadingPreparationAction({ target, onPrepared }: { target: PdfIRTarget; onPrepared?: () => void }) {
-  const targetKey = `${target.dataset}/${target.document}`;
-  const currentTarget = useRef(targetKey);
-  currentTarget.current = targetKey;
-  const preparedCallback = useRef(onPrepared);
-  preparedCallback.current = onPrepared;
-  const activeJob = useRef<string>();
-  const notifiedJobs = useRef(new Set<string>());
+function StudyExample() {
+  const [kind, setKind] = useState('图');
+  return <section className="study-example"><strong>解读示例</strong><p>生成结果以本篇论文为准。</p>
+    <Segmented aria-label="选择解读示例" options={['图', '表', '公式']} value={kind} onChange={(value: string | number) => setKind(String(value))}/>
+    {kind === '图' && <><figure className="study-example-diagram" aria-label="检索增强问答流程图"><span>读者提问</span><i>↓</i><span>检索原文段落</span><i>↓</i><span>结合原文生成回答</span></figure><p>中间的检索步骤找出与问题相关的段落。生成回答时，模型可以直接引用这些段落中的证据。</p></>}
+    {kind === '表' && <><table><caption>测试准确率示例</caption><thead><tr><th>方法</th><th>准确率</th></tr></thead><tbody><tr><td>完整方法</td><td>82%</td></tr><tr><td>移除策略库</td><td>76%</td></tr></tbody></table><p>移除策略库后，准确率下降了 6 个百分点。这组对照衡量了策略库在该任务中的贡献。</p></>}
+    {kind === '公式' && <><div className="study-example-equation">F₁ = 2PR / (P + R)</div><p>P 表示精确率，R 表示召回率。F₁ 取两者的调和平均值，任一项较低都会拉低得分。</p></>}
+  </section>;
+}
+
+export default function ReadingPreparationAction({ target, onPrepared, onRead, onState, onStatusError, resultsOpen = false, observe = false }: {
+  target: PdfIRTarget; onPrepared?: () => void; onRead?: () => void;
+  onState?: (state: ReadingPreparation) => void; onStatusError?: (error:string) => void; resultsOpen?: boolean; observe?: boolean;
+}) {
+  const key = JSON.stringify([target.dataset, target.document]);
   const [open, setOpen] = useState(false);
-  const [scopes, setScopes] = useState<ReadingScope[]>(['pdf_parse']);
+  const [scope, setScope] = useState<ReadingScope>('ai_study');
+  const [restart, setRestart] = useState(false);
   const [state, setState] = useState<ReadingPreparation>();
   const [error, setError] = useState('');
-  const submission = useRef<string>();
-  const [submitting, setSubmitting] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const callbacks = useRef({ onPrepared, onState, onStatusError, key });
+  callbacks.current = { onPrepared, onState, onStatusError, key };
+  const activeJob = useRef<string>();
+  const parseReadyJob = useRef<string>();
+  const submittingRef = useRef(false);
   useEffect(() => {
-    if (activeJob.current && !activeJob.current.startsWith(`${targetKey}/`)) activeJob.current = undefined;
-    // Keep observing a known active batch after the dialog closes so the reader
-    // receives its new artifacts. Detailed parse/chat polling remains dialog-only.
-    if (!open && !activeJob.current) return;
-    let stale = false; let timer: ReturnType<typeof setTimeout>;
-    setState(undefined); setError('');
-    const poll = async () => {
-      try { const result = await getReadingPreparation(target.dataset, target.document); if (stale || currentTarget.current !== targetKey) return; setState(result); setError('');
-        const jobKey = result.job_id ? `${targetKey}/${result.job_id}` : undefined;
-        if (jobKey && active(result)) activeJob.current = jobKey;
-        if (jobKey && result.status === 'succeeded' && activeJob.current === jobKey && !notifiedJobs.current.has(jobKey)) {
-          notifiedJobs.current.add(jobKey);
-          preparedCallback.current?.();
-        }
-        if (!active(result)) activeJob.current = undefined;
-        if (open || activeJob.current) timer = setTimeout(poll, active(result) ? 1500 : 4000);
-      } catch (err) { if (!stale) { setError(getLocalizedErrorMessage(err)); if (open || activeJob.current) timer = setTimeout(poll, 4000); } }
-    };
-    void poll(); return () => { stale = true; clearTimeout(timer); };
-  }, [open, target.dataset, target.document, revision]);
-  const running = active(state);
-  return <><button className="paper-preparation-trigger pdf-study-ai-button" type="button" aria-label="研读论文" title="研读论文 · 查看解析与研读准备进度" onClick={() => setOpen(true)}><StudySparkle/><span>研读论文</span></button>
-    <Modal forceRender className="paper-preparation-modal" width={720} centered title="当前论文 · 准备进度" open={open} onCancel={() => { if (!submitting) setOpen(false); }} closable={!submitting} maskClosable={!submitting} keyboard={!submitting} cancelButtonProps={{ disabled: submitting }} okText="开始准备" cancelText="关闭" confirmLoading={submitting} okButtonProps={{ disabled: !state || !scopes.length || running || target.canWrite === false }} onOk={async () => {
-      if (!state || !scopes.length || running || target.canWrite === false || submission.current) return;
-      submission.current = targetKey;
-      setSubmitting(true); setError('');
+    setState(undefined); setError(''); setRestart(false); activeJob.current = undefined;
+  }, [key]);
+  useEffect(() => {
+    if (!open && !observe && !activeJob.current) return;
+    let stale = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
       try {
-        const result = await prepareReading(target.dataset, target.document, scopes);
-        if (currentTarget.current !== targetKey) return;
-        if (result.job_id) activeJob.current = `${targetKey}/${result.job_id}`;
-        setState(result); setRevision(v => v + 1);
+        const result = await getReadingPreparation(target.dataset, target.document);
+        if (stale) return;
+        setState(result); setError(''); callbacks.current.onState?.(result); callbacks.current.onStatusError?.('');
+        if (studyRunning(result)) {
+          activeJob.current = result.job_id;
+          if (result.parse_status === 'ready' && result.job_id && parseReadyJob.current !== result.job_id) {
+            parseReadyJob.current = result.job_id;
+            callbacks.current.onPrepared?.();
+          }
+        }
+        else {
+          if (activeJob.current && activeJob.current === result.job_id && parseReadyJob.current !== result.job_id) callbacks.current.onPrepared?.();
+          activeJob.current = undefined;
+        }
+        if (studyRunning(result) || open) timer = setTimeout(poll, studyRunning(result) ? 1500 : 4000);
+      } catch (err) {
+        if (stale) return;
+        setError(getLocalizedErrorMessage(err)); callbacks.current.onStatusError?.(getLocalizedErrorMessage(err));
+        if (open || resultsOpen || activeJob.current) timer = setTimeout(poll, 4000);
       }
-      catch (err) { if (currentTarget.current === targetKey) setError(getLocalizedErrorMessage(err)); } finally { submission.current = undefined; setSubmitting(false); }
-    }}>
-      {/* forceRender lets this guard update even while rc-dialog memoizes closed content. */}
-      {open && <PaperPreparationStatus key={targetKey} target={target} capabilities={state?.capabilities} batchStatus={state?.status} onRefresh={() => setRevision(v => v + 1)} />}
-      {target.canWrite === false && <Alert type="info" message="当前论文为只读，无法提交准备。" />}
-      {error && <Alert type="error" showIcon message={error} />}
-      {state && <div className="paper-preparation-batch" role="status"><Typography.Paragraph><strong>最近一次批量准备</strong> · {waitingReason(state) || labels[state.status]}</Typography.Paragraph><Typography.Paragraph type="secondary">{readingScopeLabels(state.scopes).join("、") || "尚无批量准备记录；单独解析的进度见上方"}</Typography.Paragraph>
-        {!!state.progress_total && <Progress percent={Math.round((state.progress_current || 0) / state.progress_total * 100)} status={state.status === 'failed' ? 'exception' : state.status === 'succeeded' ? 'success' : 'active'} />}
-        {state.status !== 'not_requested' && <Typography.Paragraph type="secondary">任务步骤 {state.progress_current || 0} / {state.progress_total || 0}；模型请求 {state.model_requests || 0} 次（含失败与备用调用，不代表费用金额）</Typography.Paragraph>}
-        {state.error_message && <Alert type={waitingReason(state) ? "warning" : "error"} message={state.error_message} />}
+    }
+    void poll();
+    return () => { stale = true; clearTimeout(timer); };
+  }, [open, observe, resultsOpen, key, revision]);
+  const running = studyRunning(state);
+  const parseOnly = state?.scopes?.length === 1 && state.scopes[0] === 'pdf_parse';
+  const partial = state?.status === 'succeeded' && !parseOnly && state.capabilities?.some(cap =>
+    cap.status === 'partial' && cap.completed < cap.total && (!state.scopes?.length || state.scopes.includes('ai_study') || state.scopes.includes(cap.id)));
+  const paused = !!state && (partial || ['failed', 'canceled', 'pending'].includes(state.status) && !running);
+  const completed = state?.status === 'succeeded' && !partial;
+  const setup = restart || (!running && !paused && !completed);
+  const hasResults = state?.capabilities?.some(cap => cap.completed > 0);
+  async function submit() {
+    if (!state || running || target.canWrite === false || submittingRef.current) return;
+    const parse = paused && !restart ? parseOnly : scope === 'pdf_parse';
+    const scopes: ReadingScope[] = parse ? ['pdf_parse'] : ['pdf_parse', 'ai_study'];
+    const options = restart ? { regenerate: !parse } : paused && state.job_id ? { resume_job: state.job_id } : undefined;
+    submittingRef.current = true; setSubmitting(true); setError('');
+    try {
+      const next = await prepareReading(target.dataset, target.document, scopes, options);
+      if (callbacks.current.key !== key) return;
+      activeJob.current = next.job_id; setState(next); setRestart(false); setRevision(v => v + 1);
+    } catch (err) { if (callbacks.current.key === key) setError(getLocalizedErrorMessage(err)); }
+    finally { submittingRef.current = false; setSubmitting(false); }
+  }
+  function read() { setOpen(false); onRead?.(); }
+  const title = setup ? '论文研读' : running ? '研读生成中' : paused ? '研读待补齐' : parseOnly ? 'PDF 解析完成' : '本篇研读已完成';
+  return <><button className="paper-preparation-trigger pdf-study-ai-button" type="button" aria-label="研读论文" onClick={() => {setRestart(false); setOpen(true);}}><StudySparkle/><span>研读论文</span></button>
+    <Modal title={title} centered open={open} width={680} className="paper-preparation-modal" onCancel={() => setOpen(false)} footer={<Space wrap>
+      <Button onClick={() => setOpen(false)}>{running || paused ? '收起' : '关闭'}</Button>
+      {completed && !setup && target.canWrite !== false && <Button onClick={() => {setScope('ai_study');setRestart(true);}}>{parseOnly ? '生成本篇解读' : '我不满意，重新研读'}</Button>}
+      {!setup && (hasResults || completed && !parseOnly) && onRead && <Button type="primary" onClick={read}>{completed ? '开始阅读' : '阅读已有解读'}</Button>}
+      {(setup || paused) && <Button type="primary" onClick={submit} loading={submitting} disabled={!state || target.canWrite === false}>{paused && !setup ? '继续生成' : '开始生成'}</Button>}
+    </Space>}>
+      {error && <Alert type="error" message={error}/>}
+      {target.canWrite === false && <Alert type="info" message="当前论文为只读，可查看已有解读。"/>}
+      {setup ? <><div className="study-setup"><section><h3>选择研读内容</h3><Radio.Group name="reading-preparation-scope" value={scope} onChange={(event: RadioChangeEvent) => setScope(event.target.value)}>
+        <Radio value="ai_study"><strong>生成本篇解读</strong><small>解析 PDF，解读图、表和公式</small></Radio>
+        <Radio value="pdf_parse"><strong>仅解析 PDF</strong><small>识别正文、图表和公式的位置</small></Radio>
+      </Radio.Group></section><StudyExample/></div><p>可能产生少量费用。</p></> : <div className="study-coverage" role="status">
+        <div><strong>PDF 解析</strong><span>{parseLabels[state?.parse_status || ''] || (completed ? '已解析' : '等待解析')}</span></div>
+        {!parseOnly && studyKinds.map(({ id, name }) => {
+          const cap = state?.capabilities?.find(item => item.id === id);
+          const done = state?.round_completed?.[id] ?? cap?.completed ?? 0;
+          return <section key={id}><div><strong>{name}解读</strong><span>{completed ? `已生成 ${cap?.completed ?? 0} 项` : cap ? `${done} / ${cap.total} 项` : '等待读取'}{paused && cap && cap.total > done && ` · 待补齐 ${cap.total - done} 项`}</span></div>
+            {completed && cap?.results?.[0] && <p>{cap.results[0].summary}</p>}</section>;
+        })}
+        {running && <p>收起后继续在后台生成，已完成的解读可以先阅读。</p>}
+        {paused && <Alert type="warning" message={state?.error_message || (partial ? '上次研读仅完成部分内容，可继续生成剩余解读。' : '任务已中断，可继续生成剩余内容。')}/>}
       </div>}
-      <section className="paper-preparation-options" aria-label="选择本篇准备内容"><Typography.Title level={5}>选择本篇准备内容</Typography.Title>      <Typography.Paragraph>仅准备当前论文，已有结果会复用。解析和研读可能产生费用，禁用的能力无法生成；手动准备不占每日自动额度。</Typography.Paragraph>
-      <Checkbox.Group aria-label="准备范围" value={scopes} disabled={running || submitting} onChange={(values: (string | number | boolean)[]) => setScopes(values as ReadingScope[])}><Space wrap>
-        <Checkbox value="pdf_parse">PDF 解析</Checkbox><Checkbox value="ai_study">AI 论文精读</Checkbox>
-      </Space></Checkbox.Group>
-      <Typography.Paragraph type="secondary">公式、图片和表格研读需要论文结构；缺少时会先解析。文档对话请在对话面板点击「准备文档」。</Typography.Paragraph>
-</section>
-    </Modal>
-  </>;
+      {!state && !error && <Spin size="small"/>}
+    </Modal></>;
 }

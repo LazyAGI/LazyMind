@@ -1,7 +1,11 @@
+import { findPdfQuotePage } from "./findPdfQuotePage";
 import { externalWebURL, openExternalUrl } from '@/runtime/externalNavigation';
 import type { PdfScrollSyncEndpoint } from "./pdfScrollSync";
 import { resolvePdfAnchorScrollTop } from "./pdfReadingAnchor";
 import { createPdfViewportScheduler } from "./pdfViewportScheduler";
+import { createPortal } from 'react-dom';
+import ReadingStudyResults from '@/modules/knowledge/paper/ReadingStudyResults';
+import type { ReadingPreparation } from '@/modules/knowledge/api/readingPreparation';
 import ReadingPreparationAction from "@/modules/knowledge/paper/ReadingPreparationAction";
 import {PdfPageControl} from "./PdfPageControl";
 import {PdfZoomControl} from "./PdfZoomControl";
@@ -67,9 +71,12 @@ interface RenderPdfProps {
   pdfHeaderStart?: React.ReactNode;
   pdfHeaderEnd?: React.ReactNode | ((tools: React.ReactNode) => React.ReactNode);
   onStudyOpenChange?: (open: boolean) => void;
+  studyResultsHost?: HTMLElement | null;
+  onOpenStudyResults?: () => void;
   onPdfIRDocumentChange?: (document: PdfIRDocument | undefined) => void;
   onPdfOutlineChange?: (outline: PdfNativeOutlineItem[]) => void;
   pdfNavigateTo?: {id: string; requestId: number};
+  pdfQuoteRequest?: {quote: string; requestId: number};
   pdfNavigateToPage?: {page:number;requestId:number};
   pdfNavigateToPosition?: {page:number;progress:number;requestId:number;sourceLocator?:boolean;bbox?:number[]};
   savedNoteHighlights?: PdfNoteHighlight[];
@@ -159,10 +166,12 @@ export default function RenderPdf({
   pdfHeaderCenter,
   pdfHeaderEnd,
   onStudyOpenChange,
+  studyResultsHost, onOpenStudyResults,
   onPdfIRDocumentChange,
   onPdfOutlineChange,
   pdfNavigateTo,
   pdfNavigateToPage,
+  pdfQuoteRequest,
   pdfNavigateToPosition,
   savedNoteHighlights = [],
   onNoteHighlightClick,
@@ -245,6 +254,10 @@ export default function RenderPdf({
     return pages;
   }, [tableBlocks]);
   const [studySelection, setStudySelection] = useState<{block: PdfIRBlock; explain: boolean}>();
+  const [readingState, setReadingState] = useState<ReadingPreparation>();
+  const [studyStatusError,setStudyStatusError] = useState('');
+  const [selectedResult, setSelectedResult] = useState<string>();
+  const previouslyViewingResults = useRef(false);
   const [studyHighlight, setStudyHighlight] = useState<FormulaEvidence>();
   const [studyReturn, setStudyReturn] = useState<PdfViewPosition>();
   const [pendingStudyNavigation, setPendingStudyNavigation] = useState<FormulaEvidence>();
@@ -701,6 +714,22 @@ export default function RenderPdf({
     lastPageNavigation.current = key;
     jumpPage(pdfNavigateToPage.page);
   }, [pdfNavigateToPage?.page,pdfNavigateToPage?.requestId,pdfLoaded,pageTops,numPages,fileData]);
+  useEffect(() => {
+    const loaded = pdfDocument.current;
+    if (!pdfQuoteRequest || !loaded || loaded.source !== fileData || !pdfLoaded) return;
+    const controller = new AbortController();
+    const missing = () => {
+      if (!controller.signal.aborted) message.info(readerLanguage === "zh" ? "当前 PDF 文本层中未找到这段引文。" : "This passage could not be located in the PDF text layer.");
+    };
+    void findPdfQuotePage(loaded.document, pdfQuoteRequest.quote, controller.signal).then(page => {
+      if (controller.signal.aborted) return;
+      if (page) {
+        cancelStudyNavigation();
+        setNativeDestination({source: fileData, pageNumber: page});
+      } else missing();
+    }).catch(missing);
+    return () => controller.abort();
+  }, [pdfQuoteRequest, fileData, pdfLoaded, readerLanguage]);
   const lastNoteNavigation=useRef('');
   useEffect(()=>{
     const request=pdfNavigateToPosition;
@@ -1073,6 +1102,25 @@ export default function RenderPdf({
     }, 100);
     return () => window.clearTimeout(timer);
   }, [pendingStudyNavigation,pageTops,pageHeightsPx,pageSizesMap]);
+  useEffect(() => {setReadingState(undefined);setSelectedResult(undefined);setStudyStatusError('');}, [pdfIRTarget?.dataset, pdfIRTarget?.document, readerSession]);
+  const visibleReadingState = readingState?.source_sha256 === pdfSourceHash ? readingState : undefined;
+  const selectReadingResult = (block?: PdfIRBlock) => {
+    setSelectedResult(block?.id);
+    if (block) navigateStudyEvidence({id:block.id,text:block.text || block.latex || '',page:block.page,bbox:block.bbox});
+    else {setStudyHighlight(undefined);cancelStudyNavigation();setStudyReturn(undefined);}
+  };
+  const showSavedResult = (block:PdfIRBlock, fallback:(b:PdfIRBlock)=>void) => {
+    if (onOpenStudyResults && visibleReadingState?.capabilities?.some(cap => cap.results?.some(item=>item.block_id===block.id))) {
+      onOpenStudyResults();
+      selectReadingResult(block);
+    } else fallback(block);
+  };
+  useEffect(() => {
+    if (!studyResultsHost && previouslyViewingResults.current) {
+      setSelectedResult(undefined);setStudyHighlight(undefined);cancelStudyNavigation();setStudyReturn(undefined);
+    }
+    previouslyViewingResults.current = !!studyResultsHost;
+  }, [studyResultsHost]);
   const openTableStudy = (block: PdfIRBlock) => {
     releasePinnedStudy();
     setVisualSelection(undefined);setStudyOpen(false); setTableStudyOpen(true); setTableSelection(block);
@@ -1295,9 +1343,9 @@ export default function RenderPdf({
           return valid ? {left:`${box[0]*100}%`,top:`${box[1]*100}%`,width:`${(box[2]-box[0])*100}%`,height:`${(box[3]-box[1])*100}%`} : {inset:3,background:"transparent"};
         })()} />}
         {citationTargets.length > 0 && citationPreview?.source === fileData && <PdfCitationLayer targets={citationTargets} getDocument={getCitationDocument} previewCache={citationPreview.cache} onNavigate={navigateCitation} onAddToLibrary={canAddCitationToLibrary ? addCitation : undefined} sourceKey={fileData}/>}
-        {formulasEnabled && formulaDocument && formulaPages.has(index) && <PdfFormulaLayer key={`${formulaDocument.source_sha256}:${formulaDocument.version}`} blocks={formulaPages.get(index)!} onExplain={explainFormula} />}
-        {formulaDocument && <PdfFigureLayer blocks={imageBlocks.filter(block=>block.page===index)} allBlocks={formulaDocument.blocks} onSelect={openVisualStudy}/> }
-        {tablesEnabled && formulaDocument && tablePages.has(index) && <PdfTableLayer key={`tables:${studySourceKey}`} blocks={tablePages.get(index)!} onSelect={pdfIRTarget?openVisualStudy:openTableStudy} />}
+        {formulasEnabled && formulaDocument && formulaPages.has(index) && <PdfFormulaLayer key={`${formulaDocument.source_sha256}:${formulaDocument.version}`} blocks={formulaPages.get(index)!} onExplain={block => showSavedResult(block, explainFormula)} />}
+        {formulaDocument && <PdfFigureLayer blocks={imageBlocks.filter(block=>block.page===index)} allBlocks={formulaDocument.blocks} onSelect={block => showSavedResult(block, openVisualStudy)}/> }
+        {tablesEnabled && formulaDocument && tablePages.has(index) && <PdfTableLayer key={`tables:${studySourceKey}`} blocks={tablePages.get(index)!} onSelect={block => showSavedResult(block,pdfIRTarget?openVisualStudy:openTableStudy)} />}
       </div>
     );
   };
@@ -1332,7 +1380,8 @@ export default function RenderPdf({
         {pageControls}
         <button type="button" className="pdf-reader-hand-trigger" aria-label={readerLabel("panPaper")} title={readerLabel("panPaper")} aria-pressed={handPan.active} disabled={!pdfLoaded} onClick={toggleHandPan}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 13.5V7a1.5 1.5 0 0 1 3 0v4.5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v5-3a1.5 1.5 0 0 1 3 0V16a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-5-2.7l-3.3-4.8a1.6 1.6 0 0 1 2.6-1.8L8 13.5Z"/></svg></button>
         <button type="button" className="pdf-reader-pin-trigger" aria-label={readerLabel("captureRegion")} title={readerLabel("captureRegion")} aria-pressed={pinCaptureActive} disabled={!pdfLoaded||!pinBoardReady} onClick={()=>{handPan.disable();setPinCaptureActive(active=>!active);}}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 3v12a3 3 0 0 0 3 3h12"/><path d="M18 21V9a3 3 0 0 0-3-3H3"/></svg></button>
-        {pdfIRTarget && <ReadingPreparationAction key={`${pdfIRTarget.dataset}/${pdfIRTarget.document}`} target={pdfIRTarget} onPrepared={pdfIR.refresh} />}
+        {pdfIRTarget && <ReadingPreparationAction key={JSON.stringify([readerSession,pdfIRTarget.dataset,pdfIRTarget.document])} target={pdfIRTarget} onPrepared={pdfIR.refresh}
+          observe={!!onOpenStudyResults} resultsOpen={!!studyResultsHost} onStatusError={setStudyStatusError} onState={setReadingState} onRead={onOpenStudyResults} />}
         {typeof pdfHeaderEnd === "function" ? pdfHeaderEnd(pdfIRTarget ? readerTools : null) : <>
           <div ref={toolsRef} className="pdf-reader-tools-popover" onKeyDown={event=>{if(event.key==="Escape"){setToolsOpen(false);toolsRef.current?.querySelector<HTMLButtonElement>("button")?.focus();}}}>
             <button type="button" aria-label="阅读工具" title="阅读工具" aria-expanded={toolsOpen} onClick={()=>setToolsOpen(open=>!open)}><ControlOutlined/></button>
@@ -1386,6 +1435,7 @@ export default function RenderPdf({
       const top=(pageTops[page-1]||0)+(pageHeightsPx[page-1]||0)*noteReturn.progress;
       containerRef.current?.scrollTo({top,behavior:'auto'});setScrollTop(top);onViewPositionChange?.(noteReturn);setNoteReturn(undefined);
     }}>← {t('pdfReader.returnPosition')}</button>}
+    {studyResultsHost && pdfIRTarget && createPortal(<ReadingStudyResults target={pdfIRTarget} statusError={studyStatusError} state={visibleReadingState} ir={formulaDocument} pdf={getCitationDocument()} selected={selectedResult} onSelect={selectReadingResult}/>, studyResultsHost)}
     <div ref={studyReaderRef} data-study-layout={studyLayout} className="pdf-reader-with-study" style={{height:"100%",width:"100%",display:"flex"}}>
     <div
       className={[className,handPan.active?'pdf-reader-hand-active':'',handPan.dragging?'is-dragging':''].filter(Boolean).join(' ')}

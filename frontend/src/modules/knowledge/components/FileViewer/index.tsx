@@ -65,9 +65,12 @@ interface FileViewerProps {
   pdfHeaderStart?: ReactNode;
   pdfHeaderEnd?: ReactNode | ((tools: ReactNode) => ReactNode);
   onPdfStudyOpenChange?: (open: boolean) => void;
+  studyResultsHost?: HTMLElement | null;
+  onOpenStudyResults?: () => void;
   onPdfIRDocumentChange?: (document: import("@/modules/knowledge/api/pdfIR").PdfIRDocument | undefined) => void;
   onPdfOutlineChange?: (outline: import("@/modules/knowledge/api/pdfOutline").PdfNativeOutlineItem[]) => void;
   pdfNavigateTo?: {id: string; requestId: number};
+  pdfQuoteRequest?: {quote: string; requestId: number};
   pdfNavigateToPage?: {page: number; requestId: number};
   pdfNavigateToPosition?: {page:number;progress:number;requestId:number;sourceLocator?:boolean;bbox?:number[]};
   pdfIRTarget?: import("@/modules/knowledge/api/pdfIR").PdfIRTarget;
@@ -435,9 +438,11 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
             key={`${props.pdfIRTarget?.dataset || ""}:${props.pdfIRTarget?.document || ""}:${props.file || ""}`}
             onStudyOpenChange={props.onPdfStudyOpenChange}
             pdfIRTarget={props.pdfIRTarget}
+            studyResultsHost={props.studyResultsHost} onOpenStudyResults={props.onOpenStudyResults}
             onPdfIRDocumentChange={props.onPdfIRDocumentChange}
             onPdfOutlineChange={props.onPdfOutlineChange}
             pdfNavigateTo={props.pdfNavigateTo}
+            pdfQuoteRequest={props.pdfQuoteRequest}
             pdfNavigateToPage={props.pdfNavigateToPage}
             pdfNavigateToPosition={props.pdfNavigateToPosition}
             savedNoteHighlights={props.pdfNoteHighlights}
@@ -560,10 +565,12 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
     props.pdfToolbarMode,
     props.pdfSelectableText,
     props.paperMode,
+    props.studyResultsHost, props.onOpenStudyResults,
     props.onPdfIRDocumentChange,
     props.onPdfOutlineChange,
     props.pdfNavigateTo,
     props.pdfNavigateToPage,
+    props.pdfQuoteRequest,
     props.pdfNavigateToPosition,
     props.pdfNoteHighlights,
     props.onPdfNoteHighlightClick,

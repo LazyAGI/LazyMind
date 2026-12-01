@@ -188,6 +188,9 @@ func applyChatRuntimeConfigs(ctx context.Context, db *gorm.DB, userID string, bo
 	if err := applyConversationChatModelConfig(ctx, db, userID, body); err != nil {
 		return err
 	}
+	if isPaperAssistantTurn(body) {
+		return nil
+	}
 	toolConfig, err := loadChatToolConfig(ctx, db, userID)
 	if err != nil {
 		return err

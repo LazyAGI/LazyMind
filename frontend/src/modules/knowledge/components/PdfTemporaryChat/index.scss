@@ -246,7 +246,9 @@
 .paper-assistant-welcome {
   padding: 16px 10px 12px;
   width: 100%;
-  max-width: 430px;
+  text-align: left;
+  container-type: inline-size;
+  max-width: 660px;
   margin: 0 auto;
   box-sizing: border-box;
 
@@ -276,10 +278,16 @@
     transition: border-color .15s, background .15s;
 
     &:hover { border-color: #c5a2aa; background: #fcf9fa; }
-    > strong { gap: 4px; width: 100%; font-size: 14px; font-weight: 500; display: flex; justify-content: space-between; }
-    > strong span { color: var(--color-primary, #006ae6); }
-    > span { font-size: 13px; color: #737373; line-height: 1.5; }
+    > strong { gap: 4px; width: 100%; font-size: 14px; font-weight: 400; display: flex; justify-content: space-between; }
+    > strong > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    > strong > span:last-child { color: var(--color-primary, #006ae6); }
+    > span { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: #737373; line-height: 1.5; }
   }
+}
+
+// Keep the one-line descriptions readable at the default sidebar width.
+@container (max-width: 490px) {
+  .paper-assistant-prompts { grid-template-columns: minmax(0, 1fr); }
 }
 
 .paper-assistant-quote {
@@ -300,3 +308,17 @@
 
 .pdf-temporary-chat:has(.paper-assistant-quote) .paper-assistant-welcome { display: none; }
 .paper-assistant-prompts > button:hover { border-color: var(--color-primary-border, #a8bfff); background: var(--color-primary-bg, #e8f3fd); }
+
+.paper-answer-citation {
+  display: inline;
+  padding: 0 .4em;
+  margin-inline: .12em;
+  border: 1px solid #bfddd7;
+  border-radius: .4em;
+  background: #edf6f3;
+  color: #235f55;
+  font: inherit;
+  font-size: .84em;
+  cursor: pointer;
+  &:hover, &:focus-visible { background: #d9ede6; }
+}
