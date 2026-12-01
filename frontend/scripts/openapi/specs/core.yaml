@@ -12894,6 +12894,16 @@ components:
                 - title
                 - type
             type: object
+        ShowcaseCaseAttachment:
+            properties:
+                name:
+                    type: string
+                url:
+                    type: string
+            required:
+                - name
+                - url
+            type: object
         ShowcaseCaseListResponse:
             properties:
                 cases:
@@ -13004,6 +13014,10 @@ components:
             type: object
         ShowcaseCaseTask:
             properties:
+                attachments:
+                    items:
+                        $ref: '#/components/schemas/ShowcaseCaseAttachment'
+                    type: array
                 description:
                     type: string
                 id:

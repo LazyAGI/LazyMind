@@ -71,6 +71,40 @@ func TestCompileCatalogBuildsLocalizedCasesAndHashedAssets(t *testing.T) {
 	}
 }
 
+func TestCompileCatalogExposesLocalizedLaunchAttachments(t *testing.T) {
+	root := t.TempDir()
+	body := strings.Replace(validFeaturedYAML("demo", false), "type: chat", "type: workflow", 1)
+	body = strings.Replace(body, "skill:\n  source_url: https://example.test/demo.zip", "workflow:\n  workflow_ref: builtin:demo", 1)
+	body = strings.Replace(body, "    role: cover\n", "    role: cover\n  notes:\n    file: assets/notes-zh.md\n    role: input\n  notes_en:\n    file: assets/notes-en.md\n    role: input\n", 1)
+	body = strings.Replace(body, "      prompt: Run task\n", "      prompt: Run task\n      attachments: [notes]\n", 1)
+	writeFeaturedSource(t, root, "demo", body)
+	writeLocale(t, root, "demo", "en-US", strings.Replace(validLocaleYAML(false), "      prompt: Run task\n", "      prompt: Run task\n      attachments: [notes_en]\n", 1))
+	for name, contents := range map[string]string{"notes-zh.md": "# 研究记录\n", "notes-en.md": "# Research notes\n"} {
+		if err := os.WriteFile(filepath.Join(root, "demo", "assets", name), []byte(contents), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	definitions, err := LoadSourceDirectory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := t.TempDir()
+	catalog, err := CompileCatalog(definitions, output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for locale, name := range map[string]string{"zh-CN": "notes-zh.md", "en-US": "notes-en.md"} {
+		files := catalog.ShowcaseCases(locale)[0].Tasks[0].Attachments
+		if len(files) != 1 || files[0].Name != name || !strings.HasSuffix(files[0].URL, "-"+name) {
+			t.Fatalf("%s attachments = %#v, want %s", locale, files, name)
+		}
+		relative := strings.TrimPrefix(files[0].URL, "/showcase-assets/")
+		if _, err := os.Stat(filepath.Join(output, "assets", filepath.FromSlash(relative))); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestFeaturedCatalogPathCandidatesCoverLocalAndDesktopLayouts(t *testing.T) {
 	localWorkingDirectory := filepath.Join(string(filepath.Separator), "repo", "backend", "core")
 	local := featuredCatalogPathCandidates(localWorkingDirectory)

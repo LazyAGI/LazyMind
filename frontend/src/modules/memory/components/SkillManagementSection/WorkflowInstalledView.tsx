@@ -142,7 +142,7 @@ export default function WorkflowInstalledView({
   useEffect(() => {
     void loadList();
     return () => { listRequest.current++ };
-  }, [loadList]);
+  }, [loadList, currentLocale]);
 
   const handleDelete = async (id: string) => {
     try {
@@ -442,7 +442,11 @@ export default function WorkflowInstalledView({
       key: 'generate_status',
       width: 130,
       render: (_: unknown, row: WorkflowRow) => {
-        if (row._type === 'builtin') return null;
+        if (row._type === 'builtin') {
+          return row.id === 'paper-writing' && row.revision_no
+            ? <StatusMark kind="revision">v{row.revision_no}</StatusMark>
+            : null;
+        }
         if (row._type === 'cloud') return null;
         if (row._type === 'published') {
           return (

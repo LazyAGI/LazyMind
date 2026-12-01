@@ -1,0 +1,129 @@
+schema_version: 2
+id: paper-writing
+type: workflow
+version: 1.0.0
+status: published
+default_locale: zh-CN
+provider: LazyMind
+
+workflow:
+  workflow_ref: builtin:paper-writing
+
+placement:
+  home: true
+  gallery: true
+  order: 4
+
+classification:
+  category: 内容创作
+  tags: [论文写作, 文献比较, 模拟审稿]
+
+assets:
+  cover: {file: assets/cover.png, role: cover}
+  resnet_input: {file: assets/resnet-evidence-zh.md, role: input}
+  resnet_input_en: {file: assets/resnet-evidence-en.md, role: input}
+  bert_input_en: {file: assets/bert-source-en.md, role: input}
+  roberta_input_en: {file: assets/roberta-source-en.md, role: input}
+  pilot_input: {file: assets/pilot-manuscript-zh.md, role: input}
+  pilot_input_en: {file: assets/pilot-manuscript-en.md, role: input}
+  paper_preview: {file: assets/paper-outline-and-draft.html, role: result}
+  paper_preview_en: {file: assets/paper-outline-and-draft-en.html, role: result}
+  bert_preview_en: {file: assets/bert-roberta-review-en.html, role: result}
+  pilot_preview: {file: assets/pilot-review-and-revision.html, role: result}
+  pilot_preview_en: {file: assets/pilot-review-and-revision-en.html, role: result}
+
+presentation:
+  card:
+    title: 论文写作
+    description: 从已发表的结果表撰写短稿，对照两篇论文的证据，或按指定审稿意见修订摘要
+    output_type: document
+    output_label: 论文、综述与审稿意见
+    cover_asset: cover
+    result_summary: 查看 ResNet 短稿、BERT 与 RoBERTa 对读，以及一篇试点摘要的审稿和修订
+  detail:
+    title: 论文写作
+    description: 三个案例各自带有可核查的材料。用 ResNet 表 2 拟定大纲和短稿，用 BERT 与 RoBERTa 原文摘记比较训练方法，或从模拟审稿意见中选择要修订的摘要问题。
+    attachment_hint: 已备好所选案例的研究摘记或待审稿件。也可换成自己的材料，并同步调整提问。
+
+tasks:
+  - id: outline-and-draft
+    selector:
+      title: 把 ResNet 表 2 写成研究短稿
+      description: 读懂四个错误率，区分网络加深与同深度架构比较，确认大纲后成稿
+      output_label: 可编辑大纲与短稿
+    launch:
+      attachments: [resnet_input]
+      prompt_short: 请用论文写作工作流，根据 ResNet 表 2 撰写研究短稿，先给大纲，等我确认再成稿。
+      prompt: >-
+        请用论文写作工作流，把附件 resnet-evidence-zh.md 中 He 等人发表于 CVPR 2016 的表 2
+        写成一篇中文研究短稿。只用附件中已发表的数值和已核对的差值，不检索文献、不另做分析或实验。
+        先生成可编辑大纲，说明研究问题、材料和指标、结果与讨论各部分用到的依据，并停下来等我确认。
+        我确认后，再按所选大纲写约 450 字的短稿，保留作者和表号。注明 ImageNet 验证集、十裁剪、
+        Top-1 错误率和方案 A。区分同深度架构差异与同架构深度差异，差值使用百分点；
+        交代这四个汇总数对统计可靠性和跨任务推广能说明多少。
+    replay:
+      steps:
+        - title: 论文大纲
+          description: 将表内四个数分配到两个比较问题，列出评价口径与讨论边界，等待用户校对确认
+        - title: 论文写作
+          description: 将已确认的大纲展开为研究短稿，标出同深度比较的差值及已发表数据的出处
+    result:
+      template: html_preview_v1
+      eyebrow: 研究短稿
+      title: 不同深度下普通网络与残差网络的分类错误率
+      summary: 点击结果段的差值，在图中核对表 2 的深度比较，或在补充表中对照 34 层网络的捷径设计。
+      html_asset: paper_preview
+  - id: bert-roberta-review
+    selector:
+      title: BERT vs. RoBERTa
+      description: 英文案例 · 对照两篇论文的消融实验，解释移除 NSP 后准确率为何一降一升。
+      output_label: 英文文献综述
+    launch:
+      attachments: [bert_input_en, roberta_input_en]
+      prompt_short: Use the Paper Writing workflow to compare the evidence for masking and sentence objectives using only the two supplied BERT and RoBERTa source notes.
+      prompt: >-
+        Use the Literature Review stage of Paper Writing to produce an English synthesis on how pretraining
+        choices affect downstream results. Use only bert-source-en.md and roberta-source-en.md, limited to the
+        two original papers and sections covered there. Do not retrieve additional sources. Use this ordered
+        attachment selection at launch: research_materials=["bert-source-en.md","roberta-source-en.md"].
+        Keep the source restriction in this request. Organize the review
+        by masking, next-sentence prediction and how input segments were constructed. Check table numbers,
+        metrics, experimental settings and numbers. Distinguish controlled comparisons from comparisons that
+        changed multiple settings. Decide whether these extracts establish a general benefit from removing
+        next-sentence prediction. Attribute each comparison to its source, state the reading scope, and stop
+        after delivering the review.
+    replay:
+      steps:
+        - title: 文献综述
+          description: 核对两份英文摘记的出处和实验条件，用对照图、条件矩阵和英文综述解释结果差异。
+    result:
+      template: html_preview_v1
+      eyebrow: Literature review
+      title: Pretraining Design in BERT and RoBERTa
+      summary: Compare the two score changes, open the corresponding source notes, and check which training conditions varied in each experiment.
+      html_asset: bert_preview_en
+  - id: pilot-review-and-revision
+    selector:
+      title: 审阅并定向修订一篇试点摘要
+      description: 核对摘要的分母和因果措辞，选择要采纳的意见后再修订
+      output_label: 模拟审稿与修订稿
+    launch:
+      attachments: [pilot_input]
+      prompt_short: 请用论文写作工作流审阅借阅提醒试点稿的摘要，先交付意见；等我选定意见后再修订。
+      prompt: >-
+        请用论文写作工作流对附件 pilot-manuscript-zh.md 作中文模拟审稿。这是一篇教学构造的稿件。
+        先审阅摘要里的按时归还率和提醒效果主张，逐项给出位置、原句、正文证据和改法，
+        区分可复核的算术与设计能支持的推断。只依据稿件，先交付审稿报告并停下，等我选择要采纳的意见。
+        我确认后才进入论文修订，仅按我选定的意见修订摘要，保留其他章节、原始计数和样本单位，并交付修订后的核对结果。
+    replay:
+      steps:
+        - title: 模拟审稿
+          description: 对照摘要、方法和结果，定位数字或推断问题，提交带引文的审稿意见并等待选择
+        - title: 论文修订
+          description: 用户指定意见后，只修改相应摘要句子，再对照原稿核查数字、结论和变动范围
+    result:
+      template: html_preview_v1
+      eyebrow: 审稿与修订
+      title: 图书馆到期提醒与按时归还：一周试点
+      summary: 点击送审摘要中的原句查看证据和修订痕迹，或切换到采纳两条意见后的修订清稿。
+      html_asset: pilot_preview

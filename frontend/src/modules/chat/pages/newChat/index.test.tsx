@@ -564,6 +564,50 @@ describe("NewChatPage featured templates", () => {
     expect(readChatConversationFilters().filter).toBe("task");
   });
 
+  it.each(["writer-workflow", "paper-writing"])("launches %s with its first example and preserves explicit task choices", async (id) => {
+    const writerCase: ShowcaseCase = {
+      ...featuredCase,
+      id,
+      type: "workflow",
+      workflow_ref: `builtin:${id}`,
+      tasks: [
+        { ...featuredCase.tasks[0], id: "greenhouse-weekly-report", prompt: "根据巡检记录写一份温室周报",
+          attachments: [{ name: "report.md", url: "/showcase-assets/report.md" }] },
+        { ...featuredCase.tasks[1], id: "team-retrospective-from-outline", prompt: "根据大纲撰写团队复盘",
+          attachments: [{ name: "outline.md", url: "/showcase-assets/outline.md" }] },
+      ],
+    };
+    mocks.listShowcaseCases.mockResolvedValue({
+      cases: [writerCase],
+      categories: [],
+      total: 1,
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/agent/chat/home?showcase_case=${id}&showcase_entry=work`]}>
+        <NewChatPage />
+      </MemoryRouter>,
+    );
+
+    const input = screen.getByRole("textbox", { name: "chat-input" });
+    await waitFor(() => {
+      expect(input).toHaveValue(writerCase.tasks[0].prompt);
+      expect(mocks.latestChatInputProps.showcaseSelection.task.value).toBe(writerCase.tasks[0].id);
+      expect(mocks.latestChatInputProps.showcaseAttachments).toEqual(writerCase.tasks[0].attachments);
+    });
+    expect(mocks.latestChatInputProps.runInBackground).toBe(true);
+
+    act(() => mocks.latestChatInputProps.showcaseSelection.task.onChange("__full_capability__"));
+    expect(input).toHaveValue("showcase.fullWritingCapabilityPrompt");
+    expect(mocks.latestChatInputProps.showcaseSelection.task.value).toBe("__full_capability__");
+    expect(mocks.latestChatInputProps.showcaseAttachments).toBeUndefined();
+
+    act(() => mocks.latestChatInputProps.showcaseSelection.task.onChange(writerCase.tasks[1].id));
+    expect(input).toHaveValue(writerCase.tasks[1].prompt);
+    expect(mocks.latestChatInputProps.showcaseSelection.task.value).toBe(writerCase.tasks[1].id);
+    expect(mocks.latestChatInputProps.showcaseAttachments).toEqual(writerCase.tasks[1].attachments);
+  });
+
   it("opens a chat demo in Quick Q&A mode even when New task was active", async () => {
     window.sessionStorage.setItem("chat_new_run_in_background", "1");
 

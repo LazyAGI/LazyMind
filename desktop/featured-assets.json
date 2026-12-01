@@ -1,18 +1,5 @@
 {
   "bundles": {
-    "academic_research_pipeline/1.1.0": {
-      "fallbackUrl": "https://huggingface.co/datasets/LazyAGI/LazyMind/resolve/main/featured-assets/lazymind-featured-academic_research_pipeline-e58de4f73d80d71f.zip",
-      "filename": "lazymind-featured-academic_research_pipeline-e58de4f73d80d71f.zip",
-      "files": {
-        "academic_research_pipeline/1.1.0/58e05a4bbc28-academic-paper-demo.html": {
-          "sha256": "58e05a4bbc2815c5012185e898dfd7e080ac9ceb543916e8c64c569c9d910b0c",
-          "sizeBytes": 625174
-        }
-      },
-      "sha256": "bff1b4fd0d37727a161527f9d1914d497753286cf3c4d7402626013671a87e1b",
-      "sizeBytes": 162277,
-      "url": "https://modelscope.cn/datasets/CarlosShaoting/lazymind-cst/resolve/master/featured-assets/lazymind-featured-academic_research_pipeline-e58de4f73d80d71f.zip"
-    },
     "agent-team-orchestration/1.0.0": {
       "fallbackUrl": "https://huggingface.co/datasets/LazyAGI/LazyMind/resolve/main/featured-assets/lazymind-featured-agent-team-orchestration-9bc2a0d58717d494.zip",
       "filename": "lazymind-featured-agent-team-orchestration-9bc2a0d58717d494.zip",
@@ -1234,19 +1221,6 @@
       "sizeBytes": 11136312,
       "url": "https://modelscope.cn/datasets/CarlosShaoting/lazymind-cst/resolve/master/featured-assets/lazymind-featured-wechat-cover-6491de5d57eac111.zip"
     },
-    "writer-workflow/1.1.0": {
-      "fallbackUrl": "https://huggingface.co/datasets/LazyAGI/LazyMind/resolve/main/featured-assets/lazymind-featured-writer-workflow-0be313535ed391b1.zip",
-      "filename": "lazymind-featured-writer-workflow-0be313535ed391b1.zip",
-      "files": {
-        "writer-workflow/1.1.0/f7eef32bcabc-writer-interaction-demo.html": {
-          "sha256": "f7eef32bcabc76a72bcdd453a7f011e4a55a818cf47f2da10470c2878b86b52e",
-          "sizeBytes": 46300
-        }
-      },
-      "sha256": "d2343321f79289be87a5006000e15bf6aeadb381a01d24cf65f793d6517280bd",
-      "sizeBytes": 17660,
-      "url": "https://modelscope.cn/datasets/CarlosShaoting/lazymind-cst/resolve/master/featured-assets/lazymind-featured-writer-workflow-0be313535ed391b1.zip"
-    },
     "xiaohongshu-copywriter/1.0.1": {
       "fallbackUrl": "https://huggingface.co/datasets/LazyAGI/LazyMind/resolve/main/featured-assets/lazymind-featured-xiaohongshu-copywriter-bef7806a9892a83d.zip",
       "filename": "lazymind-featured-xiaohongshu-copywriter-bef7806a9892a83d.zip",
@@ -1270,10 +1244,6 @@
     }
   },
   "local": {
-    "academic_research_pipeline/1.1.0/28611942d57b-cover.jpg": {
-      "sha256": "28611942d57bfed0f719f8c726af9f527d846221dfa7d2be7ebcba9b5743b530",
-      "sizeBytes": 21716
-    },
     "agent-team-orchestration/1.0.0/a2585ac26679-cover.jpg": {
       "sha256": "a2585ac26679ab622d31cd5f12dfe6132320ef3d119e444d1e75f3cc009ba12a",
       "sizeBytes": 44214
@@ -1441,10 +1411,6 @@
     "wechat-cover/1.1.0/250e90245fae-cover.jpg": {
       "sha256": "250e90245fae5789f672f0c229bacff9a8520e19745d4699f63d8205641d02d6",
       "sizeBytes": 53613
-    },
-    "writer-workflow/1.1.0/55585b7adaa7-cover.jpg": {
-      "sha256": "55585b7adaa785df2e33cd31b5d4fbd8f9692e0ef81c7dcfdfc89ebb98d99a29",
-      "sizeBytes": 19778
     },
     "xiaohongshu-copywriter/1.0.1/570796fb1acc-cover.jpg": {
       "sha256": "570796fb1accf0064af6e10408af24e17e68da6157963e44c81b48539d256ff6",

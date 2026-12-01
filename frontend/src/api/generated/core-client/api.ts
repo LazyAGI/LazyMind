@@ -8854,6 +8854,10 @@ export interface ShowcaseCase {
     'type': string;
     'workflow_ref'?: string;
 }
+export interface ShowcaseCaseAttachment {
+    'name': string;
+    'url': string;
+}
 export interface ShowcaseCaseListResponse {
     'cases'?: Array<ShowcaseCase>;
     'categories'?: Array<string>;
@@ -8896,6 +8900,7 @@ export interface ShowcaseCaseStep {
     'title': string;
 }
 export interface ShowcaseCaseTask {
+    'attachments'?: Array<ShowcaseCaseAttachment>;
     'description': string;
     'id': string;
     'output_label': string;

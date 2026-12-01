@@ -119,6 +119,7 @@ vi.mock("../ImageUpload", async () => {
     allowedFileTypes: [".pdf", ".csv", ".tsv", ".xls", ".xlsx"],
     allowedTextTypes: [".txt"],
     allowedUploadTypes: [".png", ".pdf", ".csv", ".tsv", ".xls", ".xlsx", ".txt"],
+    EXAMPLE_FILE_UID_PREFIX: "example-upload-",
     default: React.forwardRef(function MockImageUpload(props: {
       types: string[];
       max: number;
@@ -136,6 +137,19 @@ vi.mock("../ImageUpload", async () => {
         removeFile: (uid: string) => {
           files.current = files.current.filter(file => file.uid !== uid);
           props.updateFiles(files.current);
+        },
+        uploadExampleFiles: async (incoming: File[], signal: AbortSignal) => {
+          const examples = incoming.map(file => Object.assign(file, {
+            uid: `example-upload-${file.name}`,
+            uri: `/uploads/${file.name}`,
+          }));
+          files.current.push(...examples);
+          props.updateFiles(files.current);
+          signal.addEventListener("abort", () => {
+            files.current = files.current.filter(file => !examples.includes(file));
+            props.updateFiles(files.current);
+          }, { once: true });
+          return [];
         },
         uploadFiles: (incoming: File[]) => {
           const result = props.onBeforeAddFiles?.(incoming, files.current);
@@ -225,6 +239,73 @@ describe("ChatInput model switch save lock", () => {
   beforeEach(() => {
     vi.mocked(getRuntimeMode).mockReturnValue("local");
     editorFocus.draftWithoutMentions.mockReset();
+  });
+
+  it("sends the selected example with the workflow after a retry, preserving a removed file", async () => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce({ ok: true, blob: async () => new Blob(["first"], { type: "text/plain" }) })
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValueOnce({ ok: true, blob: async () => new Blob(["second"], { type: "text/plain" }) }));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const createObjectURL = URL.createObjectURL;
+    const revokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:example");
+    URL.revokeObjectURL = vi.fn();
+    onTestFinished(() => { URL.createObjectURL = createObjectURL; URL.revokeObjectURL = revokeObjectURL; });
+
+    const onSend = vi.fn();
+    const binding: ChatMention = { mention_id: "example-writer", type: "workflow", resource_id: "builtin:writer-workflow", display_name: "AI Writer" };
+    const attachments = [
+      { name: "notes.txt", url: "/showcase-assets/notes.txt" },
+      { name: "example.txt", url: "/showcase-assets/example.txt" },
+    ];
+    render(<ChatInput value="Run this example" onChange={vi.fn()} onSend={onSend} isChatContent runInBackground
+      boundMentions={[binding]} showcaseAttachments={attachments} initialConversationSettings={{ enable_workflow: true }}
+      showConversationConfig={false} showPromptSuggestions={false} />);
+
+    expect(await screen.findByText("showcase.exampleAttachmentsFailed")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "chat.send" }));
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "notes.txt" }));
+    fireEvent.click(screen.getByRole("button", { name: "showcase.retryExampleAttachments" }));
+
+    expect(await screen.findByRole("button", { name: "example.txt" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "notes.txt" })).not.toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenLastCalledWith(attachments[1].url, { signal: expect.any(AbortSignal) });
+    fireEvent.click(screen.getByRole("button", { name: "chat.send" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.objectContaining({
+      mentions: [binding],
+      referencedFiles: [{ input_type: "file", uri: "/uploads/example.txt", filename: "example.txt" }],
+    })));
+  });
+
+  it("ignores a late example response from a previous task and clears only example files", async () => {
+    let finishFirst!: (response: Response) => void;
+    const loaded = { ok: true, blob: async () => new Blob(["example"], { type: "text/plain" }) } as Response;
+    vi.stubGlobal("fetch", vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>((resolve) => { finishFirst = resolve; }))
+      .mockResolvedValueOnce(loaded));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const createObjectURL = URL.createObjectURL;
+    const revokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:example");
+    URL.revokeObjectURL = vi.fn();
+    onTestFinished(() => { URL.createObjectURL = createObjectURL; URL.revokeObjectURL = revokeObjectURL; });
+
+    const props = { value: "Example", onChange: vi.fn(), isChatContent: true, showConversationConfig: false, showPromptSuggestions: false };
+    const first = [{ name: "old.txt", url: "/showcase-assets/old.txt" }];
+    const second = [{ name: "new.txt", url: "/showcase-assets/new.txt" }];
+    const view = render(<ChatInput {...props} showcaseAttachments={first} />);
+    fireEvent.click(screen.getByTestId("attach-test-pdf"));
+    view.rerender(<ChatInput {...props} showcaseAttachments={second} />);
+    await screen.findByRole("button", { name: "new.txt" });
+    await act(async () => finishFirst(loaded));
+    expect(screen.queryByRole("button", { name: "old.txt" })).not.toBeInTheDocument();
+
+    view.rerender(<ChatInput {...props} />);
+    expect(screen.queryByRole("button", { name: "new.txt" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "paper.pdf" })).toBeInTheDocument();
   });
 
   it.each(['remove', 'send'])('does not restore an attachment after %s when an old uploader finishes another file', async action => {

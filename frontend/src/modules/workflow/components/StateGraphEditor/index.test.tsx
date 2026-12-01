@@ -510,4 +510,14 @@ describe('StateGraphEditor workspace navigation', () => {
     expect(onValidate).not.toHaveBeenCalled();
     expect(canvas.addNode).not.toHaveBeenCalled();
   });
+
+  it('shows catalog step labels in the read-only graph without rewriting source labels', () => {
+    render(<StateGraphEditor {...initialProps} readonly catalogSteps={[{ id: 'write', label: '撰写报告' }]} />);
+
+    expect(screen.getByRole('button', { name: '1 · Gather sources' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '2 · 撰写报告' })).toBeInTheDocument();
+
+    fireEvent.click(button('sgeViewCode'));
+    expect(screen.getByRole('textbox', { name: 'Code editor' })).toHaveValue(stateYaml);
+  });
 });

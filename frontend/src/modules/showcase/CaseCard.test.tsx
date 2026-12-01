@@ -158,6 +158,21 @@ describe("CaseCard", () => {
     );
   });
 
+  it.each([
+    ["paper-writing", "file-pen-line"],
+    ["writer-workflow", "feather"],
+  ])("uses the icon for the workflow bound to the %s card", (workflowId, icon) => {
+    render(
+      <MemoryRouter>
+        <CaseCard item={{ ...item, type: "workflow", workflow_ref: `builtin:${workflowId}` }} />
+      </MemoryRouter>,
+    );
+
+    const iconBadge = screen.getByRole("img", { name: "任务" });
+    expect(iconBadge).toHaveClass("is-writing-workflow");
+    expect(iconBadge.firstElementChild).toHaveAttribute("data-workflow-icon", icon);
+  });
+
   it.each(["chat", "work"] as const)("opens paper collections directly and preserves %s", (entryType) => {
     render(<MemoryRouter><CaseCard item={{ ...item, id: "paper-reading", title: "论文阅读", type: "page", page_action: "open_paper_library", tasks: [] }} primaryAction="details" entryType={entryType} /></MemoryRouter>);
     expect(screen.getByRole("link", { name: /论文阅读/ })).toHaveAttribute("href", `/lib/knowledge/list?scene=academic_papers&showcase_entry=${entryType}`);

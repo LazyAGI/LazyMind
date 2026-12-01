@@ -1,3 +1,5 @@
+import type { ShowcaseCase } from "./api";
+
 export type ShowcaseEntryType = "chat" | "work";
 export type ShowcaseTechnologyType = "skill" | "workflow" | "page";
 
@@ -11,6 +13,15 @@ export function showcaseEntryType(capabilityType: string, preferred: ShowcaseEnt
 export function showcaseTechnologyType(capabilityType: string): ShowcaseTechnologyType {
   if (capabilityType === "page") return "page";
   return capabilityType === "workflow" ? "workflow" : "skill";
+}
+
+export function showcaseBuiltinWorkflowId(item: Pick<ShowcaseCase, "type" | "workflow_ref">) {
+  return item.type === "workflow" ? item.workflow_ref?.match(/^builtin:([\w-]+)$/)?.[1] : undefined;
+}
+
+export function isWritingShowcase(item: Pick<ShowcaseCase, "type" | "workflow_ref">) {
+  const workflowId = showcaseBuiltinWorkflowId(item);
+  return workflowId === "paper-writing" || workflowId === "writer-workflow";
 }
 
 export function showcasePagePath(pageAction: string | undefined, entryType: ShowcaseEntryType) {

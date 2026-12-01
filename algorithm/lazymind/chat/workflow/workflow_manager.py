@@ -1791,6 +1791,46 @@ def _normalize_trigger_input_bindings(value: Optional[Union[Dict[str, str], str]
     return value
 
 
+def _paper_research_filenames(binding: str, request: str) -> Optional[List[str]]:
+    """Honor an explicit request selector, or the trigger's ordered string-encoded list."""
+    selector = re.search(r'(?<!\w)research_materials\s*=\s*(?=\[)', request)
+    binding = binding.strip()
+    if not selector and not (binding.startswith('[') and binding.endswith(']')):
+        return None
+    try:
+        names = (json.JSONDecoder().raw_decode(request[selector.end():])[0]
+                 if selector else json.loads(binding))
+    except (ValueError, RecursionError) as exc:
+        raise WorkflowClientError('WORKFLOW_INPUT_INVALID',
+                                  'research_materials needs a JSON array of exact filenames.') from exc
+    if (not isinstance(names, list) or not names
+            or any(not isinstance(name, str) or not name.strip() for name in names)
+            or len(set(names)) != len(names)):
+        raise WorkflowClientError('WORKFLOW_INPUT_INVALID',
+                                  'research_materials needs a nonempty list of distinct filenames.')
+    if not selector and any(name not in request for name in names):
+        raise WorkflowClientError('ATTACHMENT_NOT_SELECTED',
+                                  'Use only the research filenames named in the initiating request.')
+    return names
+
+
+def _resolve_paper_research_paths(names: List[str]) -> List[str]:
+    from lazymind.chat.engine.tools.file_resources.resolver import resolve_attachment_path
+
+    config = _agentic_config()
+    turn = config.get('current_turn_seq') if config.get('history_files_per_turn') else None
+    if turn is None and config.get('history_files_per_turn'):
+        raise WorkflowClientError('ATTACHMENT_NOT_SELECTED',
+                                  'Cannot determine the current turn for the research attachments.')
+    paths = []
+    for name in names:
+        path, error = resolve_attachment_path(name, turn=turn)
+        if error or not path:
+            raise WorkflowClientError('ATTACHMENT_NOT_SELECTED', error or 'Research attachment was not found.')
+        paths.append(path)
+    return paths
+
+
 def _workflow_trigger_tools(
     activations: List[Dict[str, Any]], allowed_refs: set[str], current_query: str = '',
     conversation_id: str = '', session_holder: Optional[Dict[str, Any]] = None,
@@ -1885,8 +1925,14 @@ def _workflow_trigger_tools(
                     if _is_explicit_merged_request_context(supplied_context)
                     else bound_query or supplied_context
                 )
+                research_filenames = None
                 if bound_id == 'paper-writing':
                     from lazymind.document_tools.paper.analysis.attachments import workflow_input_bindings
+                    research_filenames = _paper_research_filenames(
+                        input_bindings.get('research_materials', ''), bound_query,
+                    )
+                    if research_filenames is not None:
+                        input_bindings = {**input_bindings, 'research_materials': json.dumps(research_filenames)}
                     input_bindings = workflow_input_bindings(input_bindings, effective_context)
                 existing_session_id = str(
                     (session_holder or {}).get('session_id') or '',
@@ -2024,6 +2070,10 @@ def _workflow_trigger_tools(
                         # their Workflow defaults instead of blocking startup.
                         continue
                     material_type = input_types.get(str(material_id), '')
+                    if material_id == 'research_materials' and research_filenames is not None:
+                        paths = _resolve_paper_research_paths(research_filenames)
+                        resolved_bindings[material_id] = [_import_attachment(path) for path in paths]
+                        continue
                     if material_type in {'text', 'json'}:
                         resolved_bindings[material_id] = _import_text_binding(
                             str(material_id), binding,
@@ -2059,23 +2109,36 @@ def _workflow_trigger_tools(
                 if existing_session_id:
                     # Recovery may supply inputs after an earlier empty launch.
                     # Reuse the session, but never silently replace its inputs.
-                    existing = {
-                        str(item.get('material_id') or item.get('MaterialID')): item
-                        for item in (toolkit.list_workflow_inputs(existing_session_id).get('inputs') or [])
-                    }
-                    for material_id, resource in resolved_bindings.items():
-                        previous = existing.get(material_id)
-                        previous_hash = (previous.get('content_hash') or previous.get(
-                            'ContentHash')) if previous else None
-                        if previous and previous_hash != resource.get('content_hash'):
+                    existing = {}
+                    for item in toolkit.list_workflow_inputs(existing_session_id).get('inputs') or []:
+                        key = str(item.get('material_id') or item.get('MaterialID'))
+                        existing.setdefault(key, []).append(item)
+                    missing_resources = []
+                    for material_id, value in resolved_bindings.items():
+                        ordered = isinstance(value, list)
+                        resources = value if ordered else [value]
+                        previous = existing.get(material_id, [])
+                        if not ordered:
+                            previous = previous[-1:]
+                        pinned = [item.get('content_hash') or item.get('ContentHash') for item in previous]
+                        hashes = [resource.get('content_hash') for resource in resources]
+                        # Recover an interrupted append only when our own commands pinned this prefix.
+                        partial_recovery = ordered and all(
+                            (item.get('created_by_command_id') or item.get('CreatedByCommandID'))
+                            == f'paper-research:{index}' for index, item in enumerate(previous)
+                        )
+                        if pinned != hashes[:len(pinned)] or (pinned and len(pinned) < len(hashes)
+                                                             and not partial_recovery):
                             raise WorkflowClientError(
                                 'WORKFLOW_INPUT_CONFLICT',
                                 f'{material_id} is already bound to different content; '
                                 'use explicit input revision recovery.',
                             )
-                    for material_id, resource in resolved_bindings.items():
-                        if material_id not in existing:
-                            toolkit.bind_workflow_input(existing_session_id, material_id, resource)
+                        for index in range(len(previous), len(resources)):
+                            command = {'command_id': f'paper-research:{index}'} if ordered else {}
+                            missing_resources.append((material_id, resources[index], command))
+                    for material_id, resource, command in missing_resources:
+                        toolkit.bind_workflow_input(existing_session_id, material_id, resource, **command)
                     prepared = {'session_id': existing_session_id}
                 else:
                     prepared = toolkit.prepare_workflow(
@@ -2258,7 +2321,11 @@ def _workflow_trigger_tools(
                     'paper_input when the request unambiguously selects one JSON attachment.'
                     ' For research-topic entry and drafting, Markdown background materials are imported '
                     'directly from conversation attachments. Omit paper_input for these Markdown materials. '
-                    'Do not read or transcribe them before launching the research-topic step.'
+                    'Do not read or transcribe them before launching the research-topic step. '
+                    'For multiple research_materials selected by exact filename in the current request, use '
+                    'one string containing a JSON array of the filenames, preserving their order. If the '
+                    'request provides research_materials=[...], the Host binds that selection. '
+                    'Keep source restrictions in the request. Do not bind paper_source_policy.'
                 )
         trigger_workflow.__doc__ = (
             'Initialize this Workflow. Arguments are input_bindings, request_context and clarification_extractions. '

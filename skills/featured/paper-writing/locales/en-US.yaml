@@ -1,0 +1,107 @@
+locale: en-US
+
+classification:
+  category: Content creation
+  tags: [Paper writing, Literature synthesis, Mock peer review]
+
+presentation:
+  card:
+    title: Paper Writing
+    description: Draft from published results, compare the evidence in two papers, or revise an abstract in response to selected review comments
+    output_type: document
+    output_label: Drafts, reviews, and revisions
+    cover_asset: cover
+    result_summary: Explore a ResNet research note, a BERT–RoBERTa comparison, and a reviewed pilot-study abstract
+  detail:
+    title: Paper Writing
+    description: Develop a short manuscript from ResNet Table 2, compare pretraining evidence from BERT and RoBERTa, or choose which review comments to apply to a pilot-study abstract.
+    attachment_hint: Each case includes its source notes or manuscript. You can replace them with your own material and update the request.
+
+tasks:
+  - id: outline-and-draft
+    selector:
+      title: From ResNet Table 2 to a research note
+      description: Compare four error rates across depth and architecture, then confirm the outline before drafting
+      output_label: Editable outline and research note
+    launch:
+      attachments: [resnet_input_en]
+      prompt_short: Use the Paper Writing workflow to draft an English research note from ResNet Table 2. Show me the outline and wait for my confirmation first.
+      prompt: >-
+        Use Paper Writing to turn Table 2 from He et al. (CVPR 2016) in the attachment resnet-evidence-en.md
+        into an English research note. Use only the published readings and checked differences supplied in the file.
+        Literature retrieval, further analysis and new experiments are outside scope. First prepare an editable
+        outline mapping the research question, material, metric, results and discussion to their evidence.
+        Stop and wait for my confirmation. After I confirm, use that outline to write about 240 words. Credit the
+        paper and table. Identify ImageNet validation, ten-crop evaluation, top-1 error and shortcut option A.
+        Distinguish a same-depth architecture comparison from a within-architecture change in depth. Report
+        differences in percentage points and explain what the four aggregate values can establish about
+        statistical reliability and transfer to other tasks.
+    replay:
+      steps:
+        - title: Paper Outline
+          description: Assign the four readings to two comparisons, record the metric and limits, and wait for outline confirmation
+        - title: Paper Draft
+          description: Develop the confirmed outline into a short research note with traceable percentage-point differences
+    result:
+      template: html_preview_v1
+      eyebrow: Research brief
+      title: Depth and Residual Connections in ImageNet Classification
+      summary: Select a reported difference to trace the depth comparison from Table 2 or inspect the supplementary comparison of 34-layer shortcut designs.
+      html_asset: paper_preview_en
+  - id: bert-roberta-review
+    selector:
+      title: Read BERT and RoBERTa side by side
+      description: Examine masking, next-sentence prediction, and comparisons that changed the input format at the same time
+      output_label: Comparative literature review
+    launch:
+      attachments: [bert_input_en, roberta_input_en]
+      prompt_short: Use the Paper Writing workflow to compare the evidence for masking and sentence objectives using only the two supplied BERT and RoBERTa source notes.
+      prompt: >-
+        Use the Literature Review stage of Paper Writing to produce an English synthesis on how pretraining
+        choices affect downstream results. Use only bert-source-en.md and roberta-source-en.md, limited to the
+        two original papers and sections covered there. Do not retrieve additional sources. Use this ordered
+        attachment selection at launch: research_materials=["bert-source-en.md","roberta-source-en.md"].
+        Keep the source restriction in this request. Organize the review
+        by masking, next-sentence prediction and how input segments were constructed. Check table numbers,
+        metrics, experimental settings and numbers. Distinguish controlled comparisons from comparisons that
+        changed multiple settings. Decide whether these extracts establish a general benefit from removing
+        next-sentence prediction. Attribute each comparison to its source, state the reading scope, and stop
+        after delivering the review.
+    replay:
+      steps:
+        - title: Literature Review
+          description: Verify the two source records and table conditions, then synthesize the comparisons into an evidence matrix and conclusion
+    result:
+      template: html_preview_v1
+      eyebrow: Literature review
+      title: Pretraining Design in BERT and RoBERTa
+      summary: Compare the two score changes, open the corresponding source notes, and check which training conditions varied in each experiment.
+      html_asset: bert_preview_en
+  - id: pilot-review-and-revision
+    selector:
+      title: Review and selectively revise a pilot abstract
+      description: Check a denominator and a causal claim, then choose the review comments to apply
+      output_label: Mock review and revised manuscript
+    launch:
+      attachments: [pilot_input_en]
+      prompt_short: Use the Paper Writing workflow to review the library-reminder pilot abstract first. Wait for me to select the comments before revising it.
+      prompt: >-
+        Use Paper Writing to conduct a mock peer review in English of the teaching manuscript pilot-manuscript-en.md.
+        Start with the abstract's on-time return rate and its claim about reminder effectiveness. For each issue
+        give the location, an exact quotation, the evidence in the manuscript and a proposed correction.
+        Distinguish checkable arithmetic from what the study design can establish. Use only the manuscript,
+        deliver the review and stop while I select the comments to apply. After I confirm my selection, revise
+        only the affected abstract sentences, preserve all other sections, counts and observational units,
+        and provide the post-revision fact check in English.
+    replay:
+      steps:
+        - title: Mock Peer Review
+          description: Locate issues across the abstract, methods and results, quote the affected claims, and wait for the user's selection
+        - title: Paper Revision
+          description: Apply the selected comments to the abstract and check the resulting numbers, conclusions and scope of changes
+    result:
+      template: html_preview_v1
+      eyebrow: Review and revision
+      title: Library Due-Date Reminders and On-Time Returns
+      summary: Select a sentence in the submitted abstract to inspect its evidence and tracked edit, or read the clean revision incorporating both comments.
+      html_asset: pilot_preview_en

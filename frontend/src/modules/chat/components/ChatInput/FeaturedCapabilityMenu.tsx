@@ -79,7 +79,11 @@ export default function FeaturedCapabilityMenu({ menuHeight, selectionKey, contr
     triggerRef.current?.focus();
   };
 
-  return <Popover styles={{ body: { height: menuHeight } }} trigger='click' {...composerMenuPlacement} open={open && !disabled} onOpenChange={onOpenChange}
+  return <Popover styles={{ body: { height: menuHeight } }} trigger='click' {...composerMenuPlacement} open={open && !disabled}
+    onOpenChange={(nextOpen) => {
+      if (nextOpen && controls?.showTasksOnOpen) setLevel('task');
+      onOpenChange(nextOpen);
+    }}
     overlayClassName='chat-composer-menu chat-featured-popover' content={<div ref={menuRef} className='chat-featured-menu'>
       <div className='chat-featured-heading'>
         {level === 'task' ? <button className='chat-featured-back' type='button' onClick={() => setLevel('case')} aria-label={t('chat.featuredBack')}><LeftOutlined aria-hidden /></button> : null}
@@ -102,7 +106,14 @@ export default function FeaturedCapabilityMenu({ menuHeight, selectionKey, contr
               <button type='button' role='option' key={option.value} aria-selected={level === 'case' ? selection?.caseId === option.value : selectedTaskId === option.value}
                 onClick={() => {
                   if (level === 'task') chooseTask(option.value);
-                  else { if (!controls) onBindingChange([], true); setSelection(selectionKey, { caseId: option.value }); controls?.skill.onChange(option.value); setLevel('task'); }
+                  else {
+                    if (!controls) onBindingChange([], true);
+                    if (!controls?.showTasksOnOpen || controls.skill.value !== option.value) {
+                      setSelection(selectionKey, { caseId: option.value });
+                      controls?.skill.onChange(option.value);
+                    }
+                    setLevel('task');
+                  }
                 }}>{content}</button>
             );
           })}

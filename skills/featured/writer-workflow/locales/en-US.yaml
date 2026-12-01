@@ -3,46 +3,105 @@ locale: en-US
 classification:
   category: Content creation
   tags:
-    - Long-form writing
     - Source synthesis
-    - Editable outlines
+    - Outline-based drafting
+    - Short fiction
     - Document revision
 
 presentation:
   card:
-    title: AI Writer for long-form documents
-    description: Follow planning, outlining, long-form drafting, AI polishing, and version comparison through a cosmic-horror story
+    title: AI Writer
+    description: Write a shift handover from field notes, draft a pilot review from a lead’s outline, or turn an editor’s commission into a mystery.
     output_type: document
-    output_label: Interactive writing case
+    output_label: Writing examples
     cover_asset: cover
-    result_summary: Read the full 3,000-character story and try selection polishing, accept or reject, and V1/V2 diff
+    result_summary: Compare the material with a reference draft, then explore a paragraph-level revision.
   detail:
-    title: From story premise to interactive long-form writing
-    description: The Mist's Whisper case shows task setup, a four-act outline, section drafting, and document assembly, plus simulated AI polishing and V1/V2 comparison.
-    attachment_hint: Genre, length, mood, character setup, and ending direction (optional)
+    title: AI Writer
+    description: Start from a week of log entries, a lead’s outline, or a fiction editor’s brief. Each case includes source material and a complete reference draft.
+    attachment_hint: Use the case materials or replace them with your own logs, outline, evidence or commission.
 
 tasks:
-  - id: cthulhu-short-story
+  - id: greenhouse-weekly-report
     selector:
-      title: Write a cosmic-horror short story
-      description: Generate a complete, oppressive story with an unresolved ending
-      output_label: Interactive story
+      title: Turn seven days of logs into a shift handover
+      description: A joint was marked fixed on Tuesday and leaked again on Friday. Tell Monday’s supervisor what still needs attention.
+      output_label: Greenhouse shift handover
     launch:
-      prompt_short: Write an approximately 3,000-character cosmic-horror short story with an oppressive mood and an unresolved ending.
-      prompt: Write an approximately 3,000-character cosmic-horror short story with an oppressive mood and an unresolved ending.
+      attachments: [greenhouse_log_en]
+      prompt_short: Resolve the A-17 work-order history for Monday’s incoming shift supervisor.
+      prompt: >-
+        Use the AI Writer workflow (writer-workflow). Write a new handover report in English for the duty supervisor starting Monday, November 30, 2026, using the attached greenhouse-shift-log.en-US.md.
+        Give it a title and three continuous paragraphs that can be read aloud at handover. Lead with what the incoming shift needs to do. Explain when A-17 was closed, why it reopened, and what Sunday’s observation establishes. Cover B-04 separately.
+        Give the times and owners for the next running-water check and the fit check.
+        Preserve the original log IDs. Check G01, G02, G05 and G07 for the A-17 work order and dry inspection, G06 and G07 for the spare and Monday checks, and G03 and G04 for the lights.
+        Check that each paragraph's citations match the events described. Treat the log as the sole source for the leak, spare and repair decision.
     replay:
       steps:
-        - title: Normalize the writing task
-          description: Confirm length, cosmic-horror genre, oppressive mood, and unresolved ending
-        - title: Build a four-act outline
-          description: Plan arrival, investigation, abyssal echoes, and the unknown finale
-        - title: Draft the complete story
-          description: Write The Mist's Whisper by section and assemble one editable document
-        - title: Polish interactively
-          description: Generate selection edits with accept, reject, and V1/V2 diff
+        - title: Preparation
+          description: Reconcile the dates, irrigation conditions and work-order entries for A-17, then check B-04 against its own entries.
+        - title: Short-form Draft
+          description: Lead with the open issue, name both Monday checks, and close with the verified status of the lighting timer.
     result:
       template: html_preview_v1
-      eyebrow: AI Writer fiction case
-      title: The Mist's Whisper
-      summary: Read the complete cosmic-horror story and try selection polishing, change confirmation, and version diff.
-      html_asset: writer_demo
+      eyebrow: Source synthesis · Reference draft
+      title: Check A-17 during Monday’s first watering
+      summary: See the equipment status and Monday’s checks, then trace the three-paragraph handover to its source entries.
+      html_asset: greenhouse_report_en
+
+  - id: team-retrospective-from-outline
+    selector:
+      title: Draft a staged-rollout review for the product lead
+      description: Two groups of stores had different observation windows. Use the lead’s four headings to identify what the expansion decision still needs.
+      output_label: Appointment reminder pilot review
+    launch:
+      attachments: [rollout_outline_en, rollout_evidence_en]
+      prompt_short: Follow the lead’s four headings and turn pilot records into a pre-read for the expansion review.
+      prompt: >-
+        Use the AI Writer workflow (writer-workflow). Using the supplied outline rollout-lead-outline.en-US.md, draft a complete English report titled Appointment Reminder Pilot Review for the November 30, 2026 meeting of the product, engineering, support and analytics leads.
+        Use that file as the existing outline, retaining its four second-level headings and their order. The separate rollout-evidence.en-US.md supplies the facts.
+        Give each cohort’s numerator, denominator and observation window and explain whether the cohorts can be compared. Distinguish saves, publishes, support tickets and distinct stores.
+        State the recommendation ahead of the meeting, the action owners, deadlines, deliverables and checks, and who will decide when. Cite the applicable E01–E05 record IDs for material claims.
+    replay:
+      steps:
+        - title: Preparation
+          description: Read the lead’s outline and the separate evidence packet, checking export times, distinct stores and what the tickets actually say.
+        - title: Outline
+          description: Keep the four supplied headings and assign exports, support evidence and handover commitments to the relevant sections.
+        - title: Final Document
+          description: Interpret the unequal observation windows and set out the evidence each owner must bring to the decision.
+    result:
+      template: html_preview_v1
+      eyebrow: Outline-based writing · Reference draft
+      title: Appointment reminder pilot review
+      summary: Read the decision brief, compare both observation windows, and check evidence and owners’ deliverables.
+      html_asset: team_report_en
+
+  - id: cthulhu-short-story
+    selector:
+      title: Write a mystery for a teen fiction anthology
+      description: Plant three clues around a sealed station locker. Read the full story and compare one paragraph revised at the editor’s request.
+      output_label: Complete story and paragraph revision
+    launch:
+      attachments: [mystery_brief_en]
+      prompt_short: Turn the editor’s commission into a four-act mystery titled Locker Zero.
+      prompt: >-
+        Use the AI Writer workflow (writer-workflow). Write a new mystery story in English titled Locker Zero for a teen fiction anthology, based on the editor’s commission in mystery-editor-brief.en-US.md. Aim for 650–900 words.
+        Plan four acts, then write the complete manuscript. Let Anning use the station’s public writing shelf, a V-shaped nick and two taps to work out how a note entered a sealed glass-front locker. Place the clues where the reader can see them before the solution.
+        Use third person for the first paragraph of the Act III posting test. Include the folded paper, the nick and the two taps so an editor can later revise that paragraph separately. Deliver the full first draft now.
+    replay:
+      steps:
+        - title: Preparation
+          description: Identify the intended readers, station setting, central puzzle and three clues that must precede the explanation.
+        - title: Outline
+          description: Plan the discovery, search for clues, posting test and reveal so the reader can reason alongside Anning.
+        - title: Final Document
+          description: Draft the complete story and have Anning reconstruct the note’s route through a repeatable test.
+        - title: Follow-up paragraph revision example
+          description: Request a viewpoint change to the opening of Act III in the current draft. Compare the reference passage, revised text and editor’s instruction.
+    result:
+      template: html_preview_v1
+      eyebrow: Fiction and revision · Reference draft
+      title: Locker Zero
+      summary: Read all four acts, try the first-person edit in Act III, and compare the clues retained in both versions.
+      html_asset: writer_demo_en
