@@ -1183,10 +1183,10 @@ func (m *RuntimeManager) Down(ctx context.Context, cfg RuntimeConfig, paths Runt
 	}
 	if !fallbackCleanup {
 		recordFailure(m.killStaleRuntimeProcesses(context.Background(), cfg, paths), runtimeDownFailureContext(paths, ""))
-		if err := m.waitForRuntimeStopped(ctx, cfg, paths); err != nil {
+		if err := m.waitForRuntimeStopped(ctx, cfg, paths, false); err != nil {
 			m.progressf("process-compose supervisor still reachable; stopping recorded supervisor process")
 			recordFailure(m.stopProcessComposeSupervisor(context.Background(), paths), runtimeDownFailureContext(paths, processComposeServiceName))
-			recordFailure(m.waitForRuntimeStopped(ctx, cfg, paths), runtimeDownFailureContext(paths, processComposeServiceName))
+			recordFailure(m.waitForRuntimeStopped(ctx, cfg, paths, false), runtimeDownFailureContext(paths, processComposeServiceName))
 		}
 	} else {
 		if downErr != nil {
@@ -1253,7 +1253,7 @@ func (m *RuntimeManager) Down(ctx context.Context, cfg RuntimeConfig, paths Runt
 			recordFallbackFailure(m.killStaleRuntimeProcesses(context.Background(), cfg, paths), runtimeDownFailureContext(paths, ""))
 		}
 		if fallbackErr == nil {
-			recordFallbackFailure(m.waitForRuntimeStopped(ctx, cfg, paths), runtimeDownFailureContext(paths, processComposeServiceName))
+			recordFallbackFailure(m.waitForRuntimeStopped(ctx, cfg, paths, false), runtimeDownFailureContext(paths, processComposeServiceName))
 		}
 		downErr = fallbackErr
 		failureContext = fallbackFailureContext
@@ -1263,6 +1263,14 @@ func (m *RuntimeManager) Down(ctx context.Context, cfg RuntimeConfig, paths Runt
 	}
 	if downErr != nil {
 		return downErr
+	}
+	// A remaining proxy listener is a shutdown failure. It must not trigger
+	// the supervisor's PID-file fallback after that supervisor has stopped.
+	if runtime.GOOS == "windows" && cfg.Profile == "desktop" && cfg.LocalProxy.Port > 0 {
+		if err := m.waitForRuntimeStopped(ctx, cfg, paths, true); err != nil {
+			failureContext = runtimeDownFailureContext(paths, localProxyProcessName)
+			return err
+		}
 	}
 	state = newStateWithServiceStatus(state, cfg, "stopped")
 	state.OverallStatus = "stopped"
@@ -1531,7 +1539,7 @@ func (m *RuntimeManager) waitForProcessComposeAPI(ctx context.Context, port int,
 	}
 }
 
-func (m *RuntimeManager) waitForRuntimeStopped(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) error {
+func (m *RuntimeManager) waitForRuntimeStopped(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths, checkProxyPort bool) error {
 	timeout := m.downTimeout
 	if timeout <= 0 {
 		timeout = time.Duration(defaultLocalDownTimeout) * time.Second
@@ -1545,6 +1553,7 @@ func (m *RuntimeManager) waitForRuntimeStopped(ctx context.Context, cfg RuntimeC
 
 	for {
 		apiAlive := cfg.ProcessComposePort > 0 && m.probeAPI(cfg.ProcessComposePort, 500*time.Millisecond)
+		proxyAlive := checkProxyPort && tcpOK(ctx, "127.0.0.1", cfg.LocalProxy.Port, 500*time.Millisecond)
 		authAlive := false
 		if _, statErr := os.Stat(paths.AuthServicePIDFile); statErr == nil && cfg.AuthService.Port > 0 {
 			authAlive = m.probeAuth(cfg.AuthService.Port, 500*time.Millisecond)
@@ -1557,13 +1566,19 @@ func (m *RuntimeManager) waitForRuntimeStopped(ctx context.Context, cfg RuntimeC
 		if _, statErr := os.Stat(paths.MilvusLitePIDFile); statErr == nil && cfg.ModeProfile.VectorStore.ManagedProcess && cfg.ModeProfile.VectorStore.Port > 0 {
 			milvusAlive = tcpOK(ctx, "127.0.0.1", cfg.ModeProfile.VectorStore.Port, 500*time.Millisecond)
 		}
-		if !apiAlive && !authAlive && !sqliteAlive && !milvusAlive {
+		if !apiAlive && !proxyAlive && !authAlive && !sqliteAlive && !milvusAlive {
+			if checkProxyPort {
+				return ctx.Err()
+			}
 			return nil
 		}
 		if !m.now().Before(nextReport) {
 			blockers := make([]string, 0, 5)
 			if apiAlive {
 				blockers = append(blockers, "process-compose API")
+			}
+			if proxyAlive {
+				blockers = append(blockers, localProxyProcessName)
 			}
 			if authAlive {
 				blockers = append(blockers, "auth-service")
@@ -1587,6 +1602,9 @@ func (m *RuntimeManager) waitForRuntimeStopped(ctx context.Context, cfg RuntimeC
 			blockers := make([]string, 0, 4)
 			if apiAlive {
 				blockers = append(blockers, processComposeServiceName)
+			}
+			if proxyAlive {
+				blockers = append(blockers, localProxyProcessName)
 			}
 			if authAlive {
 				blockers = append(blockers, authServiceProcessName)

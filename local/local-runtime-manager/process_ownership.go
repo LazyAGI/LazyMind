@@ -86,11 +86,14 @@ func legacyRuntimeService(paths RuntimePaths, process LocalProcessRecord) string
 	return ""
 }
 
-func hasConnectorAncestor(pid, desktopOwner int, processes map[int]LocalProcessRecord) bool {
+func hasConnectorAncestor(pid, desktopOwner int, desktopApp string, processes map[int]LocalProcessRecord) bool {
 	seen := map[int]bool{}
 	for pid > 0 && pid != desktopOwner && !seen[pid] {
 		seen[pid] = true
 		process := processes[pid]
+		if sameProcessPath(process.Executable, desktopApp) {
+			return false
+		}
 		if isConnectorExecutable(process.Executable) {
 			return true
 		}
@@ -108,6 +111,14 @@ func ownedRuntimeProcesses(paths RuntimePaths, registered, inventory []LocalProc
 		byPID[process.PID] = process
 	}
 	desktopOwner, _ := strconv.Atoi(os.Getenv(desktopOwnerPIDEnvVar))
+	desktopApp := ""
+	if runtime.GOOS == "windows" && paths.buildRootIsBundledResources() {
+		resourcesDir := filepath.Dir(paths.ResourcesRoot)
+		if strings.EqualFold(filepath.Base(resourcesDir), "resources") && strings.EqualFold(filepath.Base(paths.ResourcesRoot), "runtime") {
+			// The packaged UI is launched by LazyMind.exe, which shares the connector's name.
+			desktopApp = filepath.Join(resourcesDir, "..", "LazyMindApp.exe")
+		}
+	}
 	protected := map[int]bool{os.Getpid(): true}
 	if desktopOwner > 0 {
 		protected[desktopOwner] = true
@@ -116,7 +127,9 @@ func ownedRuntimeProcesses(paths RuntimePaths, registered, inventory []LocalProc
 		protected[pid] = true
 	}
 	for _, process := range inventory {
-		if hasConnectorAncestor(process.PID, desktopOwner, byPID) || isRuntimeGuardCommand(process.Executable, process.Command) {
+		if sameProcessPath(process.Executable, desktopApp) ||
+			hasConnectorAncestor(process.PID, desktopOwner, desktopApp, byPID) ||
+			isRuntimeGuardCommand(process.Executable, process.Command) {
 			protected[process.PID] = true
 		}
 		if process.OwnerRoot != "" && !sameProcessPath(process.OwnerRoot, paths.RuntimeRoot) {

@@ -2321,7 +2321,7 @@ func TestWaitForRuntimeStoppedReportsStructuredTimeout(t *testing.T) {
 	manager.probeAPI = func(int, time.Duration) bool { return true }
 	manager.downTimeout = 10 * time.Millisecond
 	manager.pollInterval = time.Millisecond
-	err := manager.waitForRuntimeStopped(context.Background(), RuntimeConfig{ProcessComposePort: 19080}, RuntimePaths{LogFilePath: "runtime.log"})
+	err := manager.waitForRuntimeStopped(context.Background(), RuntimeConfig{ProcessComposePort: 19080}, RuntimePaths{LogFilePath: "runtime.log"}, false)
 	if runtimeFailureFact(err) != runtimeFailureFactStopTimeout {
 		t.Fatalf("stop timeout fact = %q, err=%v", runtimeFailureFact(err), err)
 	}
@@ -2332,6 +2332,40 @@ func TestWaitForRuntimeStoppedReportsStructuredTimeout(t *testing.T) {
 	diagnostic := classifyRuntimeFailure(err, failureContext)
 	if diagnostic.Code != runtimeDiagnosticCodeStopTimeout || diagnostic.Details == nil || diagnostic.Details.TimeoutMs != 10 {
 		t.Fatalf("stop timeout diagnostic = %+v", diagnostic)
+	}
+}
+
+func TestWaitForRuntimeStoppedRequiresWindowsDesktopProxyPortToClose(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	port := listener.Addr().(*net.TCPAddr).Port
+	manager := NewRuntimeManager(&fakeRunner{t: t}, "local-runtime-manager")
+	manager.processScanner = func(RuntimePaths) ([]LocalProcessRecord, error) { return nil, nil }
+	manager.downTimeout = 100 * time.Millisecond
+	manager.pollInterval = 10 * time.Millisecond
+	cfg := RuntimeConfig{Profile: "desktop", LocalProxy: LocalProxyConfig{Address: "127.0.0.1", Port: port}}
+	paths := RuntimePaths{RuntimeRoot: t.TempDir()}
+	if err := manager.waitForRuntimeStopped(t.Context(), cfg, paths, false); err != nil {
+		t.Fatalf("proxy listener must not affect the supervisor stop phase: %v", err)
+	}
+	err = manager.waitForRuntimeStopped(t.Context(), cfg, paths, true)
+	failureContext, ok := runtimeFailureContextFromError(err)
+	if runtimeFailureFact(err) != runtimeFailureFactStopTimeout || !ok || !containsString(failureContext.BlockingServices, localProxyProcessName) {
+		t.Fatalf("the open proxy port must block shutdown, got context %+v, error %v", failureContext, err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := manager.waitForRuntimeStopped(canceled, cfg, paths, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled proxy check must not report shutdown success: %v", err)
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.waitForRuntimeStopped(t.Context(), cfg, paths, true); err != nil {
+		t.Fatalf("closed proxy port should allow shutdown: %v", err)
 	}
 }
 

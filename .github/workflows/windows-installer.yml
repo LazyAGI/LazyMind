@@ -270,6 +270,7 @@ jobs:
         shell: bash
         run: |
           node --test desktop/scripts/*.test.mjs
+          go -C local/local-runtime-manager test -mod=readonly . -run '^(TestWindowsCleanupProtectsBundledApp|TestWaitForRuntimeStoppedRequiresWindowsDesktopProxy)'
 
       - name: Check Windows build prerequisites
         shell: pwsh
@@ -846,6 +847,22 @@ jobs:
             --runtime-root (Join-Path $env:LOCALAPPDATA "LazyMind") `
             --platform win32 `
             --timeout-ms ${{ matrix.smoke_timeout_ms }}
+
+      - name: Record Local Proxy listeners before uninstall
+        if: steps.smoke.outcome == 'failure'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $statePath = Join-Path $env:LOCALAPPDATA "LazyMind\state\runtime-state.json"
+          if (-not (Test-Path -LiteralPath $statePath)) { return }
+          $port = (Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json).config.localProxy.port
+          if (-not $port) { return }
+          $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+          "Local Proxy port $port has $($listeners.Count) listener(s)"
+          foreach ($listener in $listeners) {
+            $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($listener.OwningProcess)"
+            "Listener $($listener.LocalAddress):$port PID=$($listener.OwningProcess) parentPID=$($process.ParentProcessId) executable=$($process.ExecutablePath)"
+          }
 
       - name: Uninstall
         id: uninstall
