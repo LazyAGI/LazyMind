@@ -7,6 +7,7 @@ import {
 import type { ChatSourceCollection } from "@/modules/chat/utils/sourceAdapter";
 import type { SendMessageParams } from "../ChatInput/types";
 import type { ChatMention } from "../ChatInput/MentionEditor";
+import type { AgentProfile } from "@/modules/chat/constants/agentProfile";
 import type { ChatConfig } from "../ChatConfigs";
 import type { ThinkingDepth } from "@/modules/chat/store/chatThink";
 import type { ChatModelOutput, ChatModelRoute, ChatModelSwitchRecord, ConversationHistoryItem } from "@/api/generated/core-client";
@@ -46,8 +47,11 @@ export interface ChatContainerProps {
   onFork?: (historyId: string) => void;
   forkPending?: boolean;
   canChat?: boolean;
+  /** Allows scoped actions that do not depend on the disabled composer's resource. */
+  canSendWithoutChat?: (documentContext?: Record<string, unknown>) => boolean;
   initialCard?: ReactNode;
   sessionId?: string;
+  launchAgentProfile?: AgentProfile;
   onOpenSSE: (
     input: any[],
     action: ChatConversationsRequestActionEnum,

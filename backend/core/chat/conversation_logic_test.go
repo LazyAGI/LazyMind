@@ -2511,3 +2511,147 @@ func TestRegeneratingPaperAnswerUsesOriginalPassage(t *testing.T) {
 		t.Fatalf("restored = %#v", document)
 	}
 }
+
+func TestRestoreReaderExplainerTurn(t *testing.T) {
+	saved := &orm.ChatHistory{Ext: json.RawMessage(`{"document_context":{"document_id":"doc","dataset_id":"ds","technical_explainer":"harness_draft","include_current_paper":true,"duration_minutes":15,"selected_text":"from-old-selection"}}`)}
+	conv := &orm.Conversation{SourceType: "pdf_preview", SourceDocumentID: "doc", SourceDatasetID: "ds"}
+	for _, tc := range []struct {
+		name    string
+		history *orm.ChatHistory
+		regen   bool
+		doc     string
+		want    string
+	}{
+		{"same paper retry", saved, true, "doc", "harness_draft"},
+		{"different paper", saved, true, "another", ""},
+		{"ordinary last turn", &orm.ChatHistory{Ext: json.RawMessage(`{}`)}, true, "doc", ""},
+		{"later chat", saved, false, "doc", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := map[string]any{"document_id": tc.doc, "dataset_id": "ds"}
+			raw := map[string]any{"surface": "knowledge_document_preview", "document_context": current}
+			restoreReaderExplainerTurn(raw, chatPersistTarget{Existing: tc.history, IsRegeneration: tc.regen}, conv)
+			current = raw["document_context"].(map[string]any)
+			got, _ := current["technical_explainer"].(string)
+			if got != tc.want || current["selected_text"] != nil || (got != "" && current["duration_minutes"] != 15) {
+				t.Fatalf("wrong restored document scope: %#v", current)
+			}
+		})
+	}
+}
+
+func TestTopicOnlyRegenerationDoesNotAttachCurrentPaper(t *testing.T) {
+	history := &orm.ChatHistory{Ext: json.RawMessage(`{"document_context":{"technical_explainer":"harness","duration_minutes":15}}`)}
+	raw := map[string]any{"surface": "knowledge_document_preview", "document_context": map[string]any{
+		"document_id": "doc", "dataset_id": "ds", "file_name": "irrelevant paper", "selected_text": "ignore me"}}
+	restoreReaderExplainerTurn(raw, chatPersistTarget{Existing: history, IsRegeneration: true},
+		&orm.Conversation{SourceType: "pdf_preview", SourceDocumentID: "doc", SourceDatasetID: "ds"})
+	current := raw["document_context"].(map[string]any)
+	if current["technical_explainer"] != "harness" || current["include_current_paper"] != false || len(current) != 3 {
+		t.Fatalf("topic-only turn inherited paper context: %#v", current)
+	}
+}
+
+func TestHistoryProjectsOnlyExplainerOptions(t *testing.T) {
+	h := orm.ChatHistory{Ext: json.RawMessage(`{"document_context":{"technical_explainer":"harness","include_current_paper":true,"duration_minutes":8,"document_id":"hidden","selected_text":"private","approved_script":"private notes"}}`)}
+	scope, ok := chatHistoryToResponseItem(h)["document_context"].(map[string]any)
+	if !ok || len(scope) != 3 || scope["technical_explainer"] != "harness" || scope["include_current_paper"] != true || scope["duration_minutes"] != 8 {
+		t.Fatalf("incorrect visible explainer context: %#v", scope)
+	}
+}
+
+func TestApprovedReaderScriptRestoredOnlyFromPersistedTurn(t *testing.T) {
+	raw := map[string]any{"surface": "knowledge_document_preview", "document_context": map[string]any{
+		"approved_script": "replacement", "selected_text": "unrelated"}}
+	h := &orm.ChatHistory{Ext: json.RawMessage(`{"document_context":{"technical_explainer":"harness_draft","approved_script":"## Approved\nExact notes."}}`)}
+	restoreReaderExplainerTurn(raw, chatPersistTarget{Existing: h, IsRegeneration: true}, &orm.Conversation{SourceType: "pdf_preview"})
+	current := raw["document_context"].(map[string]any)
+	if current["approved_script"] != "## Approved\nExact notes." || current["selected_text"] != nil {
+		t.Fatalf("incorrect approved script on regeneration: %#v", current)
+	}
+}
+
+func TestV2BriefDefaultPersistenceAndRegeneration(t *testing.T) {
+	const defaultLevel = "该专业大学本科已毕业水平"
+	for _, tc := range []struct{ name, audience, level string }{
+		{"missing audience", "", defaultLevel},
+		{"null audience", `,"audience":null`, defaultLevel},
+		{"missing knowledge level", `,"audience":{"background":"physics"}`, defaultLevel},
+		{"null knowledge level", `,"audience":{"knowledge_level":null}`, defaultLevel},
+		{"whitespace knowledge level", `,"audience":{"knowledge_level":" \t　"}`, defaultLevel},
+		{"explicit knowledge level", `,"audience":{"knowledge_level":"无相关基础"}`, "无相关基础"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var raw map[string]any
+			err := json.Unmarshal([]byte(`{"surface":"knowledge_document_preview","document_context":{"technical_explainer":"harness_v2","duration_minutes":9,"include_current_paper":false,"explainer_brief":{"topic":"cache","sources":[{"id":"s1","title":"design","text":"source body"}]`+tc.audience+`}}}`), &raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			normalizeReaderExplainerBrief(raw)
+			saved := orm.ChatHistory{Ext: buildChatHistoryExt(raw, "Generate")}
+			if !strings.Contains(string(saved.Ext), tc.level) {
+				t.Fatalf("knowledge level missing from stored request: %s", saved.Ext)
+			}
+			current := map[string]any{"surface": "knowledge_document_preview", "document_context": map[string]any{"explainer_brief": "forged", "explainer_revision": "forged", "selected_text": "unrelated"}}
+			restoreReaderExplainerTurn(current, chatPersistTarget{IsRegeneration: true, Existing: &saved}, &orm.Conversation{SourceType: "pdf_preview"})
+			got := current["document_context"].(map[string]any)
+			brief := got["explainer_brief"].(map[string]any)
+			audience := brief["audience"].(map[string]any)
+			if got["technical_explainer"] != "harness_v2" || got["explainer_revision"] != nil || got["selected_text"] != nil || brief["topic"] != "cache" || audience["knowledge_level"] != tc.level || brief["sources"].([]any)[0].(map[string]any)["text"] != "source body" {
+				t.Fatalf("wrong restored context: %+v", got)
+			}
+			projected := chatHistoryToResponseItem(saved)["document_context"].(map[string]any)
+			if projected["technical_explainer"] != "harness_v2" || projected["explainer_brief"] != nil {
+				t.Fatalf("unexpected history projection: %+v", projected)
+			}
+		})
+	}
+}
+
+func TestV2RevisionOnlyReplaysOriginalTarget(t *testing.T) {
+	history := orm.ChatHistory{Ext: json.RawMessage(`{"document_context":{"technical_explainer":"harness_v2","include_current_paper":false,"explainer_revision":{"run_id":"run-1","slide_id":"s03","instruction":"clarify the example"}}}`)}
+	raw := map[string]any{"surface": "knowledge_document_preview", "document_context": map[string]any{"explainer_revision": map[string]any{"slide_id": "wrong"}}}
+	restoreReaderExplainerTurn(raw, chatPersistTarget{IsRegeneration: true, Existing: &history}, &orm.Conversation{SourceType: "pdf_preview"})
+	normalizeReaderExplainerBrief(raw)
+	ctx := raw["document_context"].(map[string]any)
+	revision := ctx["explainer_revision"].(map[string]any)
+	if ctx["explainer_brief"] != nil || revision["run_id"] != "run-1" || revision["slide_id"] != "s03" || revision["instruction"] != "clarify the example" {
+		t.Fatalf("wrong revision replay: %+v", ctx)
+	}
+}
+
+func TestV2ResumeReplaysStoredRunOnly(t *testing.T) {
+	const id = "0d5c2bda221f4907b957dab920449832"
+	original := map[string]any{"document_context": map[string]any{"technical_explainer": "harness_v2", "explainer_resume_run_id": id, "include_current_paper": false}}
+	saved := orm.ChatHistory{Ext: buildChatHistoryExt(original, "Resume run")}
+	current := map[string]any{"surface": "knowledge_document_preview", "document_context": map[string]any{"explainer_revision": "forged", "explainer_resume_run_id": "wrong", "explainer_brief": "wrong"}}
+	restoreReaderExplainerTurn(current, chatPersistTarget{IsRegeneration: true, Existing: &saved}, &orm.Conversation{SourceType: "pdf_preview"})
+	scope := current["document_context"].(map[string]any)
+	if scope["explainer_resume_run_id"] != id || scope["explainer_brief"] != nil || scope["explainer_revision"] != nil {
+		t.Fatalf("wrong restored run: %+v", scope)
+	}
+}
+
+func TestPaperAssistantDefersToExplicitExplainers(t *testing.T) {
+	for _, tc := range []struct {
+		route, profile string
+		paper          bool
+	}{
+		{"", "", true},
+		{"harness", "", false},
+		{"harness_draft", "", false},
+		{"harness_v2", "", false},
+		{"", knowledgeExplainerProfile, false},
+	} {
+		request := map[string]any{
+			"surface": "knowledge_document_preview", "agent_profile": tc.profile,
+			"document_context": map[string]any{
+				"paper_assistant": true, "technical_explainer": tc.route,
+				"document_id": "paper", "dataset_id": "dataset",
+			},
+		}
+		if got := isPaperAssistantTurn(request); got != tc.paper {
+			t.Errorf("route %q, profile %q: paper assistant = %v, want %v", tc.route, tc.profile, got, tc.paper)
+		}
+	}
+}

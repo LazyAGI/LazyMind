@@ -383,6 +383,12 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, fmt.Sprintf("%s: %v", "failed to ensure conversation", err), http.StatusInternalServerError)
 		return
 	}
+	raw["agent_profile"] = conversationAgentProfile(*conversationRecord)
+	specialized := raw["agent_profile"] == knowledgeExplainerProfile
+	if specialized && workflowControl != nil {
+		common.ReplyErr(w, "knowledge explanation does not support workflow controls", http.StatusConflict)
+		return
+	}
 	applyForkRequestDefaults(raw, *conversationRecord, hasExplicitSearchConfig)
 	isSidechat := isSidechatConversation(*conversationRecord)
 	if isSidechat {
@@ -465,6 +471,8 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := resolvePersistTarget(histories, raw, seq)
+	restoreReaderExplainerTurn(raw, target, conversationRecord)
+	normalizeReaderExplainerBrief(raw)
 	if isPaperAssistantTurn(raw) {
 		document := raw["document_context"].(map[string]any)
 		if conversationRecord.SourceType != "pdf_preview" || isSidechat ||
@@ -475,10 +483,11 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		}
 		restorePaperSelectionForRegeneration(document, target)
 	}
+	paperTurn := isPaperAssistantTurn(raw)
 	upstreamHistories := historiesForUpstream(histories, target)
 	sessionID := upstreamSessionID(convID)
 	skillSelectionHandled := false
-	if !target.IsRegeneration {
+	if !specialized && !paperTurn && !target.IsRegeneration {
 		resolution, err := submitSkillAmbiguitySelection(r.Context(), db, histories, raw["ask_answers_structured"])
 		if err != nil {
 			common.ReplyErr(w, err.Error(), http.StatusConflict)
@@ -490,16 +499,17 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			skillSelectionHandled = true
 		}
 	}
-	paperTurn := isPaperAssistantTurn(raw)
 	var resourceContext *evolution.ChatResourceContext
-	var mentionedResources resolvedChatMentions
-	if !paperTurn {
+	if !specialized && !paperTurn {
 		resourceContext, err = evolution.BuildChatResourceContext(r.Context(), db, userID, userName, sessionID)
 		if err != nil {
 			common.ReplyErr(w, fmt.Sprintf("%s: %v", "build chat resource context failed", err), http.StatusInternalServerError)
 			return
 		}
 		restoreWorkflowClarificationKnowledgeBaseMentions(raw, histories)
+	}
+	var mentionedResources resolvedChatMentions
+	if !paperTurn {
 		query, mentionedResources, err = applyChatMentions(r.Context(), db, raw, userID, convID, sessionID, query, resourceContext)
 		if err != nil {
 			var earlyFlusher http.Flusher
@@ -521,6 +531,8 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			common.ReplyErr(w, err.Error(), http.StatusForbidden)
 			return
 		}
+	}
+	if !specialized && !paperTurn {
 		bindingCandidates := uniqueStrings(append(append([]string{}, resourceContext.AvailableSkills...), resourceContext.SearchableSkills...))
 		explicitSkillNames, err := resolveExplicitSkillBindings(raw, bindingCandidates, resourceContext.SkillAliases)
 		if err != nil {
@@ -565,10 +577,13 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reqBody := buildChatRequestBody(r.Context(), db, convID, sessionID, query, upstreamHistories, raw, resourceContext, userID, target.Seq)
-	if !target.IsRegeneration {
+	if !specialized && !paperTurn && !target.IsRegeneration {
 		if continuation := workflowAskContinuation(histories, askAnswersStructuredFromRaw(raw)); continuation != nil {
 			reqBody["workflow_clarification"] = continuation
 		}
+	}
+	if specialized {
+		conversationRecord.ChatExecutor = ChatExecutorLazyMind
 	}
 	executor, validExecutor := normalizeChatExecutor(conversationRecord.ChatExecutor)
 	if !validExecutor {
@@ -632,7 +647,7 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		reqBody["history"] = history
 	}
 
-	if !paperTurn {
+	if !specialized && !paperTurn {
 		if cnt, err := subagent.CountByConversation(r.Context(), db, convID); err == nil && cnt > 0 {
 			reqBody["has_subagents"] = true
 		}
@@ -683,7 +698,7 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, fmt.Sprintf("%s: %v", "load chat runtime config failed", err), http.StatusInternalServerError)
 		return
 	}
-	if !paperTurn {
+	if !specialized && !paperTurn {
 		applyMCPRuntimeConfig(r.Context(), db, userID, reqBody)
 		// Resolve persisted confirmation before loading credentials, so an unreadable
 		// variable can still be deleted and cannot be injected into this continuation.
@@ -704,7 +719,9 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if basicChatOnly || paperTurn {
+	if specialized {
+		applyKnowledgeExplainerPolicy(reqBody)
+	} else if basicChatOnly || paperTurn {
 		applyBasicChatOnlyPolicy(reqBody)
 	} else {
 		// resolveWorkflowModeWithFallback determines the effective workflow_mode for this request.
@@ -858,6 +875,12 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		}
 		context["synthetic_source"] = "adaptive_answer"
 		reqBody["workflow_context"] = context
+	}
+	if specialized {
+		if appErr := validateKnowledgeExplainerFiles(r.Context(), db, r, userID, reqBody); appErr != nil {
+			common.ReplyAppErr(w, appErr)
+			return
+		}
 	}
 	recordDatasetUsageForChat(r.Context(), raw, reqBody, userID, userName, target.IsRegeneration)
 	historyExt := buildChatHistoryExtWithTrail(raw, displayQuery, histories, target)
@@ -1897,6 +1920,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 	var input any
 	var mentions any
 	var mailConfirmation map[string]any
+	var explainerOptions map[string]any
 	var askPending any
 	var knowledgeConfirmations json.RawMessage
 	var askAnswered bool
@@ -1909,23 +1933,25 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 	var modelSwitches []ModelSwitchRecord
 	if len(h.Ext) > 0 {
 		var ext struct {
-			Input                  any                 `json:"input"`
-			Mentions               any                 `json:"mentions"`
-			KnowledgeOperations    []map[string]any    `json:"knowledge_operations"`
-			MailConfirmation       map[string]any      `json:"mail_confirmation"`
-			AskPending             any                 `json:"ask_pending"`
-			KnowledgeConfirmations json.RawMessage     `json:"knowledge_confirmations"`
-			AskAnswered            bool                `json:"ask_answered"`
-			AskSavedAnswers        any                 `json:"ask_saved_answers"`
-			EnvInputResult         any                 `json:"env_input_result"`
-			IntentUpdated          any                 `json:"intent_updated"`
-			ExternalAgentActivity  any                 `json:"external_agent_activity"`
-			ModelRoute             *chatModelRoute     `json:"model_route"`
-			ModelSwitches          []ModelSwitchRecord `json:"model_switches"`
-			FailedAttempts         []failedRunAttempt  `json:"failed_run_attempts"`
+			Input                  any                    `json:"input"`
+			DocumentContext        readerExplainerContext `json:"document_context"`
+			Mentions               any                    `json:"mentions"`
+			KnowledgeOperations    []map[string]any       `json:"knowledge_operations"`
+			MailConfirmation       map[string]any         `json:"mail_confirmation"`
+			AskPending             any                    `json:"ask_pending"`
+			KnowledgeConfirmations json.RawMessage        `json:"knowledge_confirmations"`
+			AskAnswered            bool                   `json:"ask_answered"`
+			AskSavedAnswers        any                    `json:"ask_saved_answers"`
+			EnvInputResult         any                    `json:"env_input_result"`
+			IntentUpdated          any                    `json:"intent_updated"`
+			ExternalAgentActivity  any                    `json:"external_agent_activity"`
+			ModelRoute             *chatModelRoute        `json:"model_route"`
+			ModelSwitches          []ModelSwitchRecord    `json:"model_switches"`
+			FailedAttempts         []failedRunAttempt     `json:"failed_run_attempts"`
 		}
 		if err := json.Unmarshal(h.Ext, &ext); err == nil {
 			input = ext.Input
+			explainerOptions = ext.DocumentContext.options()
 			mentions = ext.Mentions
 			mailConfirmation = mailConfirmationHistoryMetadata(ext.MailConfirmation)
 			askPending = ext.AskPending
@@ -1957,6 +1983,9 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 		"thinking_time_s":   h.ThinkingDurationS,
 		"run_id":            h.RunID,
 		"run_status":        h.RunStatus,
+	}
+	if explainerOptions != nil {
+		item["document_context"] = explainerOptions
 	}
 	hydrateSteeringTimeline(h, item)
 	if len(knowledgeConfirmations) > 0 {

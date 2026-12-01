@@ -39,6 +39,7 @@ const (
 
 var (
 	errSidechatNestingLimit       = errors.New("sidechat nesting limit reached")
+	errSidechatUnsupportedProfile = errors.New("sidechat is unavailable for knowledge explanation conversations")
 	errSidechatSourceMissing      = errors.New("sidechat source message not found")
 	errSidechatSourceUnsettled    = errors.New("sidechat source message is still generating")
 	errSidechatEmpty              = errors.New("sidechat has no completed user message to retain")
@@ -463,6 +464,9 @@ func createSidechatConversation(
 		).Take(&parent).Error; err != nil {
 			return err
 		}
+		if conversationAgentProfile(parent) == knowledgeExplainerProfile {
+			return errSidechatUnsupportedProfile
+		}
 		if !canParentSidechat(parent) {
 			return errSidechatNestingLimit
 		}
@@ -615,6 +619,7 @@ func conversationRelationMetadata(c orm.Conversation, parentDisplayName string, 
 }
 
 func mergeConversationRelationMetadata(item map[string]any, c orm.Conversation, parentDisplayName string, includeContext bool) {
+	item["agent_profile"] = conversationAgentProfile(c)
 	if c.SourceType == "academic" {
 		item["academic_task"] = true
 	}
@@ -678,7 +683,7 @@ func CreateSidechat(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, errSidechatSourceUnsettled):
 		common.ReplyErr(w, err.Error(), http.StatusConflict)
-	case errors.Is(err, errSidechatNestingLimit):
+	case errors.Is(err, errSidechatNestingLimit), errors.Is(err, errSidechatUnsupportedProfile):
 		common.ReplyErr(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, errChatModelUnavailable):
 		common.ReplyErr(w, err.Error(), http.StatusServiceUnavailable)

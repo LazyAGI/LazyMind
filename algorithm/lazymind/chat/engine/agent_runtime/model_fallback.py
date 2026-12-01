@@ -15,6 +15,7 @@ from lazyllm.module import ModuleBase
 from lazyllm.module.module import ModuleExecutionError
 from lazyllm.module.servermodule import LLMBase
 from lazyllm.module.llms.onlinemodule.base.model_outcome import ModelCallError
+from lazyllm.module.llms.onlinemodule.base.model_request import _ModelCallDeadlineExceeded
 
 from .budget import build_context_budget, parse_token_limit
 from .model_calls import (
@@ -140,12 +141,13 @@ def _request_timeout(candidate):
 
 
 class FallbackLLM(ModuleBase, LLMBase):
-    def __init__(self, state: FallbackRunState, *, cancel_check=None):
+    def __init__(self, state: FallbackRunState, *, cancel_check=None, attempt_timeout=None):
         ModuleBase.__init__(self)
         LLMBase.__init__(self, stream=getattr(state.raw_llm, 'stream', False), init_prompt=False,
                          type=getattr(state.raw_llm, 'type', 'LLM'))
         self.state = state
         self._cancel_check = cancel_check
+        self._attempt_timeout = attempt_timeout
         self._steering_interrupt_check = None
         self._prompt = _copy_prompt(state.raw_llm._prompt)
         self._formatter = copy.copy(state.raw_llm._formatter)
@@ -225,6 +227,8 @@ class FallbackLLM(ModuleBase, LLMBase):
         primary_model_error = None
         max_candidates = max(1, int(config['model_fallback_max_candidates']))
         sent_count = 0
+        retried_deadline = False
+        retrying_deadline = False
 
         def remaining_candidates():
             candidates = [item for item in _ordered_candidates(state, requires_vision=requires_vision)
@@ -281,7 +285,10 @@ class FallbackLLM(ModuleBase, LLMBase):
                 call_open = True
                 emit({'tag': 'model_output', 'model_output': {**output_metadata, 'phase': 'begin'}})
 
-            def check_request(request, current=current, budget=budget, begin_output=begin_output):
+            def check_request(
+                request, current=current, budget=budget,
+                begin_output=begin_output, retrying_deadline=retrying_deadline,
+            ):
                 nonlocal requires_vision, sent_count
                 control.check()
                 requires_vision = requires_vision or request.requires_vision
@@ -291,9 +298,10 @@ class FallbackLLM(ModuleBase, LLMBase):
                 if request_tokens(request) > budget.effective_input_budget:
                     raise ContextCapacityError('The complete request exceeds the configured input budget.')
                 control.check()
-                if time.monotonic() >= deadline:
+                if not retrying_deadline and time.monotonic() >= deadline:
                     raise _RecoveryBudgetExhausted('The model recovery budget is exhausted.')
-                sent_count += 1
+                if not retrying_deadline:
+                    sent_count += 1
                 begin_output()
 
             def commit_output(current=current, raw=raw, budget=budget, reason=reason, output_metadata=output_metadata):
@@ -320,10 +328,13 @@ class FallbackLLM(ModuleBase, LLMBase):
                     state.switch_index += 1
                     state.initial_model_switch = None
 
+            attempt_deadline = (None if self._attempt_timeout is None
+                                else time.monotonic() + self._attempt_timeout)
             try:
                 response = view(
                     input, llm_chat_history=history, lazyllm_files=files,
-                    call_control=ModelCallControl(cancel_check=self._check_cancel, request_check=check_request),
+                    call_control=ModelCallControl(cancel_check=self._check_cancel, request_check=check_request,
+                                                  deadline=attempt_deadline),
                     **call_kwargs)
                 # A cache hit has no transport or stream callbacks, but its returned
                 # value still belongs to a normal output commit boundary.
@@ -337,6 +348,14 @@ class FallbackLLM(ModuleBase, LLMBase):
                 raise
             except CancelledError:
                 rollback()
+                raise
+            except _ModelCallDeadlineExceeded:
+                rollback()
+                control.check()
+                if self._attempt_timeout is not None and not retried_deadline:
+                    # Replay only this model request. Its tool calls never reached the executor.
+                    retried_deadline = retrying_deadline = True
+                    continue
                 raise
             except ModuleExecutionError as exc:
                 rollback()
@@ -384,6 +403,7 @@ class FallbackLLM(ModuleBase, LLMBase):
                               'provider_rejected' if unsupported_call else failure.code.value)
                 only_context_failures = only_context_failures and capacity_rejection
                 candidates = remaining_candidates()
+                retrying_deadline = False
                 for candidate in candidates:
                     try:
                         raw = _make_llm(candidate)

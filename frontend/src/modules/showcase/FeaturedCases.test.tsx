@@ -96,8 +96,32 @@ describe("FeaturedCases", () => {
   it.each(["chat", "work"] as const)("shows paper reading first in the %s entry", (type) => {
     render(<MemoryRouter><FeaturedCases type={type} items={[
       ...cases,
-      { id: "paper-reading", title: "论文阅读", type: "page", featured: true, featured_order: 0 },
+      { id: "paper-reading", title: "论文阅读", type: "page", page_action: "open_paper_library", featured: true, featured_order: 0 },
     ] as ShowcaseCase[]} isLoading={false} /></MemoryRouter>);
     expect(screen.getByText("论文阅读").parentElement?.firstElementChild).toHaveTextContent("论文阅读");
+  });
+
+  it("shows knowledge explainer only in the chat entry and hides it in the work entry", () => {
+    const pageCases = [
+      ...cases,
+      { id: "paper-reading", title: "论文阅读", type: "page", page_action: "open_paper_library", featured: true, featured_order: 1 },
+      { id: "knowledge-explainer", title: "知识讲解", type: "page", page_action: "open_knowledge_explainer", featured: true, featured_order: 2 },
+    ] as ShowcaseCase[];
+
+    const view = render(
+      <MemoryRouter>
+        <FeaturedCases type="chat" items={pageCases} isLoading={false} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("论文阅读")).toBeInTheDocument();
+    expect(screen.getByText("知识讲解")).toBeInTheDocument();
+
+    view.rerender(
+      <MemoryRouter>
+        <FeaturedCases type="work" items={pageCases} isLoading={false} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("论文阅读")).toBeInTheDocument();
+    expect(screen.queryByText("知识讲解")).not.toBeInTheDocument();
   });
 });

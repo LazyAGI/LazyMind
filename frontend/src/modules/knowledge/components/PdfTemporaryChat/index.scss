@@ -236,8 +236,15 @@
   display: flex; align-items: center; gap: 7px; padding: 8px 16px;
   background: var(--reader-paper); color: var(--reader-secondary);
   font-size: 12px; border-bottom: 1px solid var(--reader-edge);
-  > span:first-child { width: 6px; height: 6px; border-radius: 50%; background: var(--reader-accent); }
+  flex-wrap: wrap;
+  [role="status"]::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-inline-end: 7px; border-radius: 50%; background: var(--reader-accent); }
   &__scope { margin-inline-start: auto; }
+}
+
+.paper-assistant-explainers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
 }
 
 .paper-assistant-welcome {

@@ -322,6 +322,12 @@ describe("citation helpers", () => {
 });
 
 describe("buildChatMessageListFromHistory", () => {
+  it("restores the explainer choice for retry after reload", () => {
+    const document_context = { technical_explainer: "harness", include_current_paper: false, duration_minutes: 15 };
+    const [user] = buildChatMessageListFromHistory([{ id: "h1", query: "Shortest job first", document_context }]);
+    expect(user.document_context).toEqual(document_context);
+  });
+
   it("uses a persisted image URI when imported history has no base64 payload", () => {
     const list = buildChatMessageListFromHistory([
       {

@@ -223,3 +223,11 @@ describe("ChatMessageContent thinking terminal", () => {
     expect(screen.getByText("KEPT ANSWER")).toBeInTheDocument();
   });
 });
+
+it("does not duplicate ordinary chat tool previews as knowledge activity", () => {
+  const call = '<tool_call>{"id":"ordinary","name":"calculator","arguments":{"expression":"2+2"}}</tool_call>';
+  const { container } = render(<ChatMessageContent item={{role:"assistant",raw_delta:call,reasoning_content:"正在计算 2+2",delta:"4",run_status:"completed"}}
+    isThinkingCollapsed={() => false} onToggleThinkingCollapse={vi.fn()} />);
+  expect(container.querySelector(".knowledge-tool-activity")).toBeNull();
+  expect(screen.getByText("正在计算 2+2")).toBeInTheDocument();
+});

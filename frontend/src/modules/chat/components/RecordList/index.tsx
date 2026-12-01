@@ -13,6 +13,7 @@ import { conversationDropPlacement, moveConversationItems, type ConversationPlac
 import ConversationRunningIndicator from "./ConversationRunningIndicator";
 import { useConversationRunningStore } from "@/modules/chat/store/conversationRunning";
 import { applyConversationOrder, isConversationPinned, sortConversationHistory, type SidebarConversation } from "./conversationHistory";
+import { readConversationAgentProfile } from "@/modules/chat/constants/agentProfile";
 import { readConversationSelection } from "./conversationSelection";
 import {
   CloudDownloadOutlined,
@@ -27,6 +28,7 @@ import {
   MoreOutlined,
   PushpinFilled,
   PushpinOutlined,
+  ReadOutlined,
   RightOutlined,
 } from "@ant-design/icons";
 import classnames from "classnames";
@@ -1170,6 +1172,11 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
           ) : null}
           <span className="title">{conversationTitle}</span>
           <ConversationRunningIndicator conversationId={conversationId} />
+          {readConversationAgentProfile(item) && (
+            <Tooltip title={t("chat.knowledgeExplainer.title")}>
+              <ReadOutlined className="record-source-icon" aria-label={t("chat.knowledgeExplainer.title")} />
+            </Tooltip>
+          )}
           {source.source_type === "pdf_preview" ? (
             <Tooltip title={source.source_display_name || t("knowledge.pdfChatSavedSource")}>
               <FilePdfOutlined className="record-source-icon" aria-label={t("knowledge.pdfChatSavedSource")} />

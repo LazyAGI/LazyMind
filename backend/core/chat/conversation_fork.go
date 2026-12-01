@@ -85,6 +85,10 @@ type forkResult struct {
 }
 
 func forkCapability(c orm.Conversation) string {
+	// Forks currently copy chat history without the knowledge explainer's draft.
+	if conversationAgentProfile(c) == knowledgeExplainerProfile {
+		return "FORK_UNSUPPORTED"
+	}
 	if c.IsEphemeral || c.IsTaskConv || c.ParentConversationID != nil || c.RelationType == conversationRelationSidechat || c.SourceType != "" || (c.ChatExecutor != "" && c.ChatExecutor != ChatExecutorLazyMind) {
 		return "FORK_UNSUPPORTED"
 	}

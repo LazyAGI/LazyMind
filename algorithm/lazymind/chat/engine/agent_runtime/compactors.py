@@ -325,7 +325,14 @@ def compact_file_result(tool_name: str, content: Any, observation: Any = None) -
                      'next_offset only reads later physical lines.')
     if next_offset is not None:
         reader, argument = ('read', 'file_path') if tool_name == 'read' else ('read_file_resource', 'target')
-        lines.append(f'Continue with {reader}({argument}={locator!r}, offset={next_offset}).')
+        payload = _result_payload(_structured_payload(content, observation))
+        view = ''
+        if tool_name == 'read' and isinstance(payload, dict):
+            if payload.get('read_argument') == 'path':
+                argument = 'path'
+            if payload.get('view') == 'text':
+                view = ", view='text'"
+        lines.append(f'Continue with {reader}({argument}={locator!r}, offset={next_offset}{view}).')
     lines.append('Content excerpt:')
     lines.append(_head_tail(body, head=500, tail=300))
     return '\n'.join(lines), 'file_locator' if locator else 'file'
@@ -364,6 +371,8 @@ def compact_search_result(tool_name: str, content: Any, observation: Any = None)
         for item in candidates[:5]:
             if isinstance(item, dict):
                 title = str(item.get('title') or item.get('name') or item.get('path') or '')
+                if tool_name == 'grep' and parsed.get('view') == 'text' and type(item.get('text_offset')) is int:
+                    title = f"read(path={title!r}, offset={item['text_offset']}, view='text')"
                 url = str(item.get('url') or item.get('link') or item.get('href') or '')
                 snippet = str(
                     item.get('snippet')

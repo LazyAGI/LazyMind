@@ -227,6 +227,21 @@ describe("ChatInput model switch save lock", () => {
     editorFocus.draftWithoutMentions.mockReset();
   });
 
+  it("previews the explainer prompt for a fresh draft, then uses only the saved conversation ID", () => {
+    const props = { value: "Explain eigenvectors", onChange: vi.fn(), isChatContent: false, showConversationConfig: false };
+    const view = render(<ChatInput {...props} launchAgentProfile="knowledge_explainer" />);
+    expect(contextPreview.build?.()).toMatchObject({
+      agent_profile: "knowledge_explainer",
+      input: [{ input_type: "text", text: "Explain eigenvectors" }],
+    });
+    expect(contextPreview.build?.()).not.toHaveProperty("conversation_id");
+    view.rerender(<ChatInput {...props} isChatContent sessionId="saved-explainer" launchAgentProfile="knowledge_explainer" />);
+    expect(contextPreview.build?.()).toMatchObject({ conversation_id: "saved-explainer" });
+    expect(contextPreview.build?.()).not.toHaveProperty("agent_profile");
+    view.rerender(<ChatInput {...props} />);
+    expect(contextPreview.build?.()).not.toHaveProperty("agent_profile");
+  });
+
   it.each(['remove', 'send'])('does not restore an attachment after %s when an old uploader finishes another file', async action => {
     uploadCompletion.deferred = true;
     onTestFinished(() => { uploadCompletion.deferred = false; uploadCompletion.finish = undefined; });

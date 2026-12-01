@@ -583,6 +583,15 @@ def test_create_skill_rendering_uses_single_segment_name_and_preserves_failure()
     assert '未能创建 **internal2/skill** 技能。' in result_text
 
 
+def test_html_edit_counts_in_default_tool_preview():
+    for name in ('write', 'edit'):
+        event = {'id': 'change', 'name': name, 'result': {'ok': True, 'value': json.dumps({
+            'path': '/work/article.html', 'lines_added': 3, 'lines_removed': 0,
+        })}}
+        preview = _tool_result_frame_text(event, language='zh', preview_value='/work/article.html').split('</trp>')[0]
+        assert '/work/article.html' in preview and '+3 −0' in preview
+
+
 def test_unified_grep_rendering_uses_target_and_distinguishes_zero_hits():
     call_text, preview = _tool_call_frame_text({
         'id': 'grep-1',

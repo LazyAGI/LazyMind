@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { Button, Checkbox, Input, Progress, Radio, Select, message } from "antd";
-import { LeftOutlined, RightOutlined, UploadOutlined, CloseOutlined } from "@ant-design/icons";
+import { ReadOutlined, LeftOutlined, RightOutlined, UploadOutlined, CloseOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import type { RcFile } from "antd/es/upload";
 import ImageUpload, { allowedImageTypes, type ImageUploadImperativeProps } from "../ImageUpload";
+import { PaperExplainerPreviewContext } from "../MarkdownViewer/PaperExplainerPreviewContext";
+import { KNOWLEDGE_EXPLAINER_PROFILE } from "../../constants/agentProfile";
+import { ExplainerPrompt, numberedOutline } from "./ExplainerPrompt";
 import "./index.scss";
+import "./explainer.scss";
 import { askDraftStore } from "@/modules/chat/store/askAnswerDraft";
 
 export interface AskQuestion {
@@ -278,6 +282,11 @@ function AskCardContent({
   onAnswerChange,
 }: AskCardProps) {
   const { t } = useTranslation();
+  const profile = useContext(PaperExplainerPreviewContext);
+  const editorial = profile === KNOWLEDGE_EXPLAINER_PROFILE && !askPending.workflow && !askPending.user_env_delete;
+  const questionLabel = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const summaryRef = useRef<HTMLButtonElement>(null);
   const otherOption = OTHER_OPTION;
   const otherOptionLabel = t("chat.askCardOtherOption");
   const displayChoice = (value: string) => {
@@ -309,12 +318,22 @@ function AskCardContent({
   }, [navigationKey, currentIndex]);
   const [submitted, setSubmitted] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [submitFailed, setSubmitFailed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [attachmentFiles, setAttachmentFiles] = useState<Record<number, AskAttachmentFile[]>>({});
   const attachmentRefs = useRef<Record<number, ImageUploadImperativeProps | null>>({});
   const submittingRef = useRef(false);
   const processed = answered || submitted;
-  const isReadOnly = disabled || processed || submitting;
+  const reviewing = disabled || processed;
+  const isReadOnly = reviewing || submitting;
+  const previousIndex = useRef(currentIndex);
+  useEffect(() => {
+    if (editorial && previousIndex.current !== currentIndex) headingRef.current?.focus();
+    previousIndex.current = currentIndex;
+  }, [editorial, currentIndex]);
+  useEffect(() => {
+    if (editorial && submitted) summaryRef.current?.focus();
+  }, [editorial, submitted]);
   const isConfirmation = !!askPending.user_env_delete;
   const decision = answers[0]?.type === "boolean" ? answers[0].value : null;
   const statusLabel = t(isConfirmation && decision === "__ask_user_yes__"
@@ -348,10 +367,44 @@ function AskCardContent({
   const showCurrentError = Boolean(currentError && (currentError !== "required" ||
     (currentAns.type === "single" && currentAns.value === OTHER_OPTION) ||
     (currentAns.type === "multiple" && currentAns.value.includes(OTHER_OPTION))));
+  const attachmentMissing = !attachmentRequirementSatisfied(currentQ, currentAns, attachmentFiles[currentIndex] ?? []);
+  const validationId = `${questionLabel}-error`;
+  const fieldMetaId = `${questionLabel}-meta`;
+  const reasonId = `${questionLabel}-reason`;
+  const exampleId = `${questionLabel}-example`;
+  const uploadHintId = `${questionLabel}-upload`;
+  const descriptionIds = editorial ? [
+    !reviewing && fieldMetaId, currentQ.reason && reasonId, currentQ.validation?.example && exampleId,
+    !isReadOnly && showCurrentError && validationId, !isReadOnly && attachmentMissing && uploadHintId,
+  ].filter(Boolean).join(" ") || undefined : undefined;
+  const longestChoice = editorial ? Math.max(0, ...currentChoices.map(choice =>
+    Array.from(displayChoice(choice)).reduce((width, char) => width + (char.codePointAt(0)! > 255 ? 2 : 1), 0),
+  )) : 0;
+  const choiceSize = longestChoice >= 60 ? "long" : longestChoice <= 28 ? "short" : "medium";
+  const choicesClassName = editorial ? `ask-wizard__choices explainer-ask__choices--${choiceSize}` : "ask-wizard__choices";
   const useSelect = currentQ.choice_policy === "fixed" && (currentQ.choices?.length ?? 0) > 6;
   const selectOptions = (currentQ.choices ?? []).map((value, index) => ({
     value, label: displayChoice(currentChoices[index] ?? value),
   }));
+
+  const currentRule = currentQ.validation;
+  function validationMessage() {
+    if (!editorial) return t(`chat.askCardValidation.${currentError}`);
+    if (currentError === "required") return t("chat.explainerAskOtherRequired");
+    if (currentError === "length") {
+      if (currentRule?.min_length && currentRule.max_length) {
+        return t("chat.explainerAskLengthRange", { min: currentRule.min_length, max: currentRule.max_length });
+      }
+      return currentRule?.min_length ? t("chat.explainerAskLengthMin", { min: currentRule.min_length })
+        : t("chat.explainerAskLengthMax", { max: currentRule?.max_length });
+    }
+    const min = currentRule?.format === "positive_integer" ? Math.max(currentRule.min ?? 1, 1) : currentRule?.min;
+    const max = currentRule?.max;
+    if (min !== undefined && max !== undefined) return t("chat.explainerAskIntegerRange", { min, max });
+    if (min !== undefined) return t("chat.explainerAskIntegerMin", { min });
+    if (max !== undefined) return t("chat.explainerAskIntegerMax", { max });
+    return t("chat.askCardValidation.integer");
+  }
 
   const progressPercent = Math.round(
     (answers.filter((answer, index) => questionIsComplete(
@@ -366,33 +419,33 @@ function AskCardContent({
     next: AnswerState,
     autoAdvance = false,
   ) => {
+    if (submitFailed) setSubmitFailed(false);
     setAnswers((prev) => prev.map((a, i) => (i === idx ? next : a)));
     onAnswerChange?.(idx, next);
-    if (autoAdvance && idx < total - 1) {
+    if (autoAdvance && !editorial && idx < total - 1) {
       setTimeout(() => setCurrentIndex(idx + 1), 180);
     }
   };
 
+  const firstInvalid = questions.findIndex((question, index) => answerError(question, answers[index]!) ||
+    !attachmentRequirementSatisfied(question, answers[index]!, attachmentFiles[index] ?? []));
   const handleSubmit = async () => {
     if (isReadOnly || submittingRef.current) return;
     const submittedAnswers = answers;
     if (isConfirmation && !hasConfirmationAnswer(submittedAnswers)) return;
-    const invalidIndex = questions.findIndex((question, index) => answerError(question, submittedAnswers[index]!));
-    if (invalidIndex >= 0) { setCurrentIndex(invalidIndex); return; }
-    if (questions.some((question, index) => !attachmentRequirementSatisfied(
-      question, submittedAnswers[index]!, attachmentFiles[index] ?? [],
-    ))) return;
-    const lines = questions.map((q, i) =>
-      formatAnswer(
-        q,
+    if (firstInvalid >= 0) { setCurrentIndex(firstInvalid); return; }
+    const lines = questions.map((q, i) => {
+      const outline = editorial ? numberedOutline(q.text) : null;
+      return formatAnswer(
+        outline ? { ...q, text: outline.lead || t("chat.explainerAskOutline") } : q,
         submittedAnswers[i]!,
         customChoices[i] ?? q.choices ?? [],
         otherOption,
         answerSeparator,
         t("chat.askCardUnanswered"),
         displayChoice,
-      ),
-    );
+      );
+    });
     const structured: AskAnswersStructured = {
       ask_id: askPending.ask_id,
       questions: questions.map((q, i) => ({
@@ -405,6 +458,7 @@ function AskCardContent({
       })),
     };
     submittingRef.current = true;
+    setSubmitFailed(false);
     setSubmitting(true);
     try {
       const files = questions.flatMap((question, index) => (
@@ -413,9 +467,10 @@ function AskCardContent({
           : []
       ));
       const accepted = await onSubmit({ text: lines.join("\n"), structured, files });
-      if (accepted !== false && !askPending.user_env_delete) setSubmitted(true);
+      if (accepted === false) setSubmitFailed(editorial);
+      else if (!askPending.user_env_delete) setSubmitted(true);
     } catch {
-      // Ordinary callers report their own request errors; keep the answer for retry.
+      setSubmitFailed(editorial);
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -423,7 +478,10 @@ function AskCardContent({
   };
 
   const goTo = (idx: number) => {
-    if (idx >= 0 && idx < total) setCurrentIndex(idx);
+    if (idx >= 0 && idx < total) {
+      setSubmitFailed(false);
+      setCurrentIndex(idx);
+    }
   };
 
   const canGoNext = currentIndex < total - 1;
@@ -431,12 +489,13 @@ function AskCardContent({
 
   return (
     <div
-      className={`ask-wizard${isReadOnly ? " ask-wizard--disabled" : ""}`}
+      className={`ask-wizard${editorial ? " explainer-ask" : ""}${isReadOnly ? " ask-wizard--disabled" : ""}`}
       aria-label={t("chat.askCardAria")}
     >
       {processed && (
         <button
           type="button"
+          ref={summaryRef}
           className="ask-wizard__summary"
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
@@ -448,8 +507,15 @@ function AskCardContent({
         </button>
       )}
       {(!processed || expanded) && <>
-      {/* Header */}
-      <div className="ask-wizard__header">
+      {editorial ? (
+        <header className="explainer-ask__header">
+          <span className="explainer-ask__book" aria-hidden="true"><ReadOutlined /></span>
+          <div>
+            <h3>{displayTitle || t("chat.explainerAskTitle")}</h3>
+            {displayDescription && <ExplainerPrompt className="explainer-ask__intro" text={displayDescription} />}
+          </div>
+        </header>
+      ) : <div className="ask-wizard__header">
         <div className="ask-wizard__header-top">
           <div className="ask-wizard__title-area">
             {displayTitle && (
@@ -476,18 +542,29 @@ function AskCardContent({
         <div className="ask-wizard__progress-label">
           {progressPercent}% {t("chat.askCardCompleted")}
         </div>
-      </div>
+      </div>}
 
       {/* Question body */}
       <div className="ask-wizard__body">
-        <div className="ask-wizard__question-label">
+        {editorial
+          ? <ExplainerPrompt className="explainer-ask__prompt" text={currentQ.text}
+              heading={{ id: questionLabel, fallback: t("chat.explainerAskOutline"), ref: headingRef }} />
+          : <div className="ask-wizard__question-label">
           <span className="ask-wizard__index-badge">{currentIndex + 1}</span>
           <span className="ask-wizard__question-text">{currentQ.text}</span>
-        </div>
-        {currentQ.reason && <p className="ask-wizard__description">{currentQ.reason}</p>}
-        {currentQ.validation?.example && <p className="ask-wizard__hint">{currentQ.validation.example}</p>}
+        </div>}
+        {currentQ.reason && <p id={editorial ? reasonId : undefined} className="ask-wizard__description">{currentQ.reason}</p>}
+        {currentQ.validation?.example && <p id={editorial ? exampleId : undefined} className="ask-wizard__hint">{currentQ.validation.example}</p>}
 
-        <div className="ask-wizard__answer-area">
+        {editorial && !reviewing && <p className="explainer-ask__field-meta" id={fieldMetaId}>
+          {[
+            t(currentQ.required ? "chat.explainerAskRequired" : "chat.explainerAskOptional"),
+            currentQ.type === "multiple" ? t("chat.explainerAskMultiple")
+              : currentQ.type === "single" || currentQ.type === "boolean" ? t("chat.explainerAskSingle") : null,
+          ].filter(Boolean).join(" · ")}
+        </p>}
+        <div className="ask-wizard__answer-area" role={editorial ? "group" : undefined}
+          aria-labelledby={editorial ? questionLabel : undefined} aria-describedby={descriptionIds}>
           {currentQ.type === "boolean" && (
             <div className="ask-wizard__boolean-buttons">
               {(currentChoices.length > 0
@@ -510,6 +587,7 @@ function AskCardContent({
                       true,
                     )
                   }
+                  aria-pressed={editorial ? currentAns.type === "boolean" && currentAns.value === (currentQ.choices?.[ci] ?? c) : undefined}
                   className="ask-wizard__bool-btn"
                 >
                   {ci === 0 ? currentQ.boolean_labels?.yes || displayChoice(c) : currentQ.boolean_labels?.no || displayChoice(c)}
@@ -519,9 +597,10 @@ function AskCardContent({
           )}
 
           {currentQ.type === "single" && (
-            <div className="ask-wizard__choices">
+            <div className={choicesClassName}>
               {useSelect ? <Select
-                aria-label={currentQ.text}
+                aria-label={editorial ? undefined : currentQ.text} aria-labelledby={editorial ? questionLabel : undefined}
+                aria-describedby={descriptionIds} aria-required={editorial ? Boolean(currentQ.required) : undefined}
                 showSearch optionFilterProp="label" listHeight={192} listItemHeight={32}
                 style={{ width: "100%" }} options={selectOptions}
                 value={currentAns.type === "single" ? currentAns.value : null}
@@ -585,6 +664,10 @@ function AskCardContent({
                     }
                     disabled={isReadOnly}
                     maxLength={maxLength}
+                    aria-label={editorial ? t("chat.askCardOtherPlaceholder") : undefined}
+                    aria-describedby={descriptionIds}
+                    aria-required={editorial || undefined}
+                    aria-invalid={editorial && !isReadOnly ? showCurrentError : undefined}
                     placeholder={t("chat.askCardOtherPlaceholder")}
                     className="ask-wizard__other-input"
                   />
@@ -627,10 +710,10 @@ function AskCardContent({
                       />
                     </div>
                   ))}
-                  {currentQ.attachment.required && !questionIsComplete(
+                  {(!editorial || !isReadOnly) && currentQ.attachment.required && !questionIsComplete(
                     currentQ, currentAns, attachmentFiles[currentIndex] ?? [], otherOption,
                   ) && (
-                    <span className="ask-wizard__attachment-hint">
+                    <span id={editorial ? uploadHintId : undefined} className="ask-wizard__attachment-hint">
                       {t("chat.askCardUploadRequired")}
                     </span>
                   )}
@@ -640,9 +723,11 @@ function AskCardContent({
           )}
 
           {currentQ.type === "multiple" && (
-            <div className="ask-wizard__choices">
+            <div className={choicesClassName}>
               {useSelect ? <Select
-                aria-label={currentQ.text} mode="multiple" showSearch optionFilterProp="label"
+                aria-label={editorial ? undefined : currentQ.text} aria-labelledby={editorial ? questionLabel : undefined}
+                aria-describedby={descriptionIds} aria-required={editorial ? Boolean(currentQ.required) : undefined}
+                mode="multiple" showSearch optionFilterProp="label"
                 listHeight={192} listItemHeight={32} style={{ width: "100%" }} options={selectOptions}
                 value={currentAns.type === "multiple" ? currentAns.value : []}
                 disabled={isReadOnly}
@@ -693,6 +778,10 @@ function AskCardContent({
                       })
                     }
                     disabled={isReadOnly}
+                    aria-label={editorial ? t("chat.askCardOtherPlaceholder") : undefined}
+                    aria-describedby={descriptionIds}
+                    aria-required={editorial || undefined}
+                    aria-invalid={editorial && !isReadOnly ? showCurrentError : undefined}
                     placeholder={t("chat.askCardOtherPlaceholder")}
                     maxLength={maxLength}
                     className="ask-wizard__other-input"
@@ -711,32 +800,46 @@ function AskCardContent({
                 })
               }
               disabled={isReadOnly}
-              status={showCurrentError ? "error" : undefined}
+              status={showCurrentError && (!editorial || !isReadOnly) ? "error" : undefined}
               maxLength={maxLength}
               showCount={Boolean(maxLength)}
               placeholder={t("chat.askCardInputPlaceholder")}
+              aria-labelledby={editorial ? questionLabel : undefined}
+              aria-describedby={descriptionIds}
+              aria-required={editorial ? Boolean(currentQ.required) : undefined}
+              aria-invalid={editorial && !isReadOnly ? showCurrentError : undefined}
               className="ask-wizard__text-input"
               autoSize={{ minRows: 2, maxRows: 5 }}
             />
           )}
-          {showCurrentError && <p role="alert">{t(`chat.askCardValidation.${currentError}`)}</p>}
+          {showCurrentError && (!editorial || !isReadOnly) && <p role="alert" id={editorial ? validationId : undefined}
+            className={editorial ? "explainer-ask__error" : undefined}>
+            {validationMessage()}
+          </p>}
+          {editorial && submitFailed && !isReadOnly && <p role="alert" className="explainer-ask__error">
+            {t("chat.explainerAskFailed")}
+          </p>}
         </div>
       </div>
 
       {/* Navigation + quick jump */}
       <div className="ask-wizard__footer">
+        {editorial && <span className="explainer-ask__position" aria-live="polite">
+          {t("chat.explainerAskPosition", { current: currentIndex + 1, total })}
+        </span>}
         <div className="ask-wizard__nav-buttons">
-          <Button
+          {(!editorial || canGoPrev) && <Button
             icon={<LeftOutlined />}
             disabled={!canGoPrev}
             onClick={() => goTo(currentIndex - 1)}
             className="ask-wizard__nav-btn"
           >
             {t("chat.askCardPrev")}
-          </Button>
+          </Button>}
           {canGoNext ? (
             <Button
               type="primary"
+              disabled={editorial && !isReadOnly && (Boolean(currentError) || attachmentMissing)}
               onClick={() => goTo(currentIndex + 1)}
               className="ask-wizard__nav-btn"
             >
@@ -748,21 +851,18 @@ function AskCardContent({
               <Button
                 type="primary"
                 onClick={() => handleSubmit()}
-                disabled={needsConfirmation || submitting || questions.some((question, index) =>
-                  Boolean(answerError(question, answers[index]!)) || !attachmentRequirementSatisfied(
-                    question, answers[index]!, attachmentFiles[index] ?? [],
-                  ))}
+                disabled={needsConfirmation || submitting || (editorial ? firstInvalid === currentIndex : firstInvalid >= 0)}
                 loading={submitting}
                 className="ask-wizard__submit-btn"
               >
-                {t("chat.askCardSubmit")}
+                {t(editorial ? "chat.explainerAskStart" : "chat.askCardSubmit")}
               </Button>
             )
           )}
         </div>
 
         {/* Quick-jump sidebar */}
-        <div className="ask-wizard__jump-list">
+        {!editorial && <div className="ask-wizard__jump-list">
           {questions.map((_, idx) => (
             <button
               key={idx}
@@ -774,10 +874,10 @@ function AskCardContent({
               {idx + 1}
             </button>
           ))}
-        </div>
+        </div>}
       </div>
 
-      {!isReadOnly && (
+      {!editorial && !isReadOnly && (
         <p className="ask-wizard__hint">{t("chat.askCardAutoSaveHint")}</p>
       )}
       </>}

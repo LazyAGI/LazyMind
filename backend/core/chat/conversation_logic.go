@@ -248,6 +248,9 @@ func ensureConversation(ctx context.Context, db *gorm.DB, convID, displayName st
 	var c orm.Conversation
 	err := db.Where("id = ? AND create_user_id = ?", convID, userID).First(&c).Error
 	if err == nil {
+		if _, appErr := resolveAgentProfile(conversationSettings, &c); appErr != nil {
+			return nil, 0, appErr
+		}
 		if c.DeletedAt != nil {
 			return nil, 0, errConversationInTrash
 		}
@@ -306,6 +309,10 @@ func ensureConversation(ctx context.Context, db *gorm.DB, convID, displayName st
 	if occupied > 0 {
 		return nil, 0, errConversationUnavailable
 	}
+	profile, appErr := resolveAgentProfile(conversationSettings, nil)
+	if appErr != nil {
+		return nil, 0, appErr
+	}
 	c = orm.Conversation{
 		ID:           convID,
 		DisplayName:  displayName,
@@ -345,6 +352,12 @@ func ensureConversation(ctx context.Context, db *gorm.DB, convID, displayName st
 	// All fields are written once so the conversation owns a stable execution
 	// policy without per-request fallback queries.
 	settings := resolveInitialConversationSettings(ctx, db, userID, runInBackground, requestedThinkingDepth, conversationSettings)
+	if profile == knowledgeExplainerProfile {
+		c.Ext, _ = json.Marshal(map[string]string{"agent_profile": profile})
+		settings.chatExecutor = ChatExecutorLazyMind
+		settings.enableWorkflow = false
+		settings.enableSubagent = false
+	}
 	c.EnableWorkflow = &settings.enableWorkflow
 	c.WorkflowMode = &settings.workflowMode
 	c.EnableSubagent = &settings.enableSubagent
@@ -927,6 +940,118 @@ func resolvePersistTarget(histories []orm.ChatHistory, raw map[string]any, nextS
 	target.IsRegeneration = true
 	target.Existing = &last
 	return target
+}
+
+type readerExplainerContext struct {
+	Document       string         `json:"document_id"`
+	Dataset        string         `json:"dataset_id"`
+	Route          string         `json:"technical_explainer"`
+	Minutes        int            `json:"duration_minutes"`
+	IncludePaper   bool           `json:"include_current_paper"`
+	ApprovedScript string         `json:"approved_script"`
+	Brief          map[string]any `json:"explainer_brief"`
+	Revision       map[string]any `json:"explainer_revision"`
+	ResumeRun      string         `json:"explainer_resume_run_id"`
+}
+
+func isReaderExplainerRoute(route string) bool {
+	return route == "harness" || route == "harness_draft" || route == "harness_v2"
+}
+
+// Only restore the generation options. Source excerpts and incidental selection
+// metadata belong to the previous reader view.
+func (saved readerExplainerContext) options() map[string]any {
+	if !isReaderExplainerRoute(saved.Route) {
+		return nil
+	}
+	scope := map[string]any{"technical_explainer": saved.Route, "include_current_paper": saved.IncludePaper}
+	if saved.Minutes > 0 {
+		scope["duration_minutes"] = saved.Minutes
+	}
+	return scope
+}
+
+func restoreReaderExplainerTurn(raw map[string]any, target chatPersistTarget, conversation *orm.Conversation) {
+	if !target.IsRegeneration || target.Existing == nil || raw["surface"] != "knowledge_document_preview" {
+		return
+	}
+	current, _ := raw["document_context"].(map[string]any)
+	if current == nil {
+		return
+	}
+	delete(current, "technical_explainer")
+	delete(current, "duration_minutes")
+	delete(current, "include_current_paper")
+	delete(current, "approved_script")
+	delete(current, "explainer_brief")
+	delete(current, "explainer_revision")
+	delete(current, "explainer_resume_run_id")
+	if conversation == nil || conversation.SourceType != "pdf_preview" {
+		return
+	}
+	if doc, present := current["document_id"]; present && doc != conversation.SourceDocumentID {
+		return
+	}
+	if dataset, present := current["dataset_id"]; present && dataset != conversation.SourceDatasetID {
+		return
+	}
+	var previous struct {
+		Context readerExplainerContext `json:"document_context"`
+	}
+	if json.Unmarshal(target.Existing.Ext, &previous) != nil {
+		return
+	}
+	saved := previous.Context
+	scope := saved.options()
+	if scope == nil {
+		return
+	}
+	if saved.Route == "harness_v2" {
+		if saved.ResumeRun != "" {
+			scope["explainer_resume_run_id"] = saved.ResumeRun
+		}
+		if saved.Brief != nil {
+			scope["explainer_brief"] = saved.Brief
+		}
+		if saved.Revision != nil {
+			scope["explainer_revision"] = saved.Revision
+		}
+	}
+	if saved.ApprovedScript != "" {
+		scope["approved_script"] = saved.ApprovedScript
+	}
+	if saved.IncludePaper {
+		if saved.Document == "" || saved.Dataset == "" ||
+			saved.Document != conversation.SourceDocumentID || saved.Dataset != conversation.SourceDatasetID {
+			return
+		}
+		scope["document_id"], scope["dataset_id"] = saved.Document, saved.Dataset
+	}
+	raw["document_context"] = scope
+}
+
+// Apply the same audience default to live and replayed requests before model
+// dispatch and before saving the turn. Revision-only calls use the original run.
+func normalizeReaderExplainerBrief(raw map[string]any) {
+	scope, _ := raw["document_context"].(map[string]any)
+	if raw["surface"] != "knowledge_document_preview" || scope["technical_explainer"] != "harness_v2" {
+		return
+	}
+	brief, _ := scope["explainer_brief"].(map[string]any)
+	if brief == nil {
+		return
+	}
+	audience, _ := brief["audience"].(map[string]any)
+	if brief["audience"] == nil {
+		audience = map[string]any{}
+		brief["audience"] = audience
+	}
+	if audience == nil {
+		return
+	}
+	if text, ok := audience["knowledge_level"].(string); audience["knowledge_level"] == nil || (ok && strings.TrimSpace(text) == "") {
+		audience["knowledge_level"] = "该专业大学本科已毕业水平"
+	}
 }
 
 func historiesForUpstream(histories []orm.ChatHistory, target chatPersistTarget) []orm.ChatHistory {
@@ -1575,6 +1700,10 @@ func restorePaperSelectionForRegeneration(document map[string]any, target chatPe
 // isPaperAssistantTurn identifies the reader's document-only question path.
 func isPaperAssistantTurn(body map[string]any) bool {
 	context, _ := body["document_context"].(map[string]any)
+	route, _ := context["technical_explainer"].(string)
+	if body["agent_profile"] == knowledgeExplainerProfile || isReaderExplainerRoute(route) {
+		return false
+	}
 	paper, _ := context["paper_assistant"].(bool)
 	dataset, _ := context["dataset_id"].(string)
 	document, _ := context["document_id"].(string)
@@ -1628,12 +1757,16 @@ func buildChatRequestBody(ctx context.Context, db *gorm.DB, convID, sessionID, q
 		ctx, db, convID, userID, histories, historyMessages,
 	)
 	historyMessages = prependConversationSourceContext(ctx, db, convID, historyMessages)
-	historyMessages = appendPersistedSkillInvocations(historyMessages, resourceContext)
+	specialized := raw["agent_profile"] == knowledgeExplainerProfile
+	if !specialized {
+		historyMessages = appendPersistedSkillInvocations(historyMessages, resourceContext)
+	}
 	body := map[string]any{
 		"query":            query,
 		"user_query":       query,
 		"session_id":       sessionID,
 		"conversation_id":  convID,
+		"agent_profile":    raw["agent_profile"],
 		"history":          historyMessages,
 		"filters":          raw["filters"],
 		"files":            filesMap,

@@ -20,7 +20,7 @@ export default function FeaturedCases({ type, items, isLoading, onTry }: Feature
 
   const featuredItems = useMemo(() => {
     return items
-      .filter((item) => item.featured && matchesShowcaseEntryType(item.type, type))
+      .filter((item) => item.featured && matchesShowcaseEntryType(item.type, type, item.page_action))
       .sort((left, right) => left.featured_order - right.featured_order)
       .slice(0, FEATURED_HOME_LIMIT);
   }, [items, type]);
