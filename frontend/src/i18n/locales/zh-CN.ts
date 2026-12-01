@@ -7110,6 +7110,8 @@ const zhCN = {
     dataSourceRecommendedPathsSelected: "已选 {{selected}} 个",
     dataSourceRecommendedPathsRefresh: "重新查找推荐目录",
     dataSourceRecommendedPathsLoading: "正在扫描允许访问的目录...",
+    importLocalFolderHint: "请先导入本地文件夹",
+    importLocalFolder: "导入本地文件夹",
     dataSourceRecommendedPathsEmpty:
       "当前服务器挂载范围内未找到推荐目录。可手动选择已挂载路径；如需扩大范围，请联系管理员调整部署挂载。",
     dataSourceDiscoveryChooseLocation: "选择更大的查找范围",

@@ -7255,6 +7255,8 @@ const enUS = {
     dataSourceRecommendedPathsSelected: "{{selected}} selected",
     dataSourceRecommendedPathsRefresh: "Find recommended folders again",
     dataSourceRecommendedPathsLoading: "Scanning accessible folders...",
+    importLocalFolderHint: "Import a local folder first",
+    importLocalFolder: "Import local folder",
     dataSourceRecommendedPathsEmpty:
       "No recommended folders were found in the server's mounted locations. Select an existing mounted path, or ask an administrator to update the deployment mounts.",
     dataSourceDiscoveryChooseLocation: "Choose a broader search location",
