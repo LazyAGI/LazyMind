@@ -26,13 +26,14 @@ import (
 const paperImportJobType = "academic.paper_import"
 
 type selectedImportItem struct {
-	Paper        *paperlibrary.Paper `json:"paper,omitempty"`
-	DocumentID   string              `json:"document_id,omitempty"`
-	Revision     int64               `json:"revision,omitempty"`
-	Confirmed    bool                `json:"confirmed,omitempty"`
-	WorkID       string              `json:"work_id"`
-	ReferenceIDs []string            `json:"reference_ids,omitempty"`
-	Candidate    FulltextCandidate   `json:"candidate"`
+	ReplaceAttachmentID string              `json:"replace_attachment_id,omitempty"`
+	Paper               *paperlibrary.Paper `json:"paper,omitempty"`
+	DocumentID          string              `json:"document_id,omitempty"`
+	Revision            int64               `json:"revision,omitempty"`
+	Confirmed           bool                `json:"confirmed,omitempty"`
+	WorkID              string              `json:"work_id"`
+	ReferenceIDs        []string            `json:"reference_ids,omitempty"`
+	Candidate           FulltextCandidate   `json:"candidate"`
 }
 
 type createImportRequest struct {

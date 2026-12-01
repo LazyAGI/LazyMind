@@ -441,6 +441,21 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     const selectedPapers = data.papers.filter((item) => selectedIds.has(item.id));
     const selectedVisibleCount = visible.filter((item) => selectedIds.has(item.id)).length;
     const exportPapers = selectedPapers.length ? selectedPapers : visible;
+    const withSavedPapers = async (selection: PaperRecord[], action: (papers: PaperRecord[], library: PaperLibraryData) => void | Promise<void>) => {
+        try {
+            const { data: library } = await loadPersistedPaperLibrary(datasetId);
+            if (!isCurrentScope()) return;
+            const byId = new Map(library.papers.map(paper => [paper.id, paper]));
+            const papers = selection.map(paper => {
+                const saved = byId.get(paper.id);
+                if (!saved) throw new Error(`《${paper.metadata.title}》已移出论文集，请刷新后重试`);
+                return saved;
+            });
+            await action(papers, library);
+        } catch (error) {
+            if (isCurrentScope()) Modal.warning({ title: '无法导出引用', content: error instanceof Error ? error.message : '读取已保存的题录失败，请重试' });
+        }
+    };
     const hasFilters = hasPaperFilters(filters);
     const confirmedDocument = (id: string) => {
         const identity = libraryIndex.identities.get(id);
@@ -688,8 +703,8 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         }} menu={{ items: [{
                     type: "group", label: `${selectedPapers.length ? "已选文献" : "当前结果"} · ${exportPapers.length} 篇`,
                     children: [...(["bib", "ris", "csv"] as const).map((exportFormat) => ({ key: exportFormat, label: exportFormat === "bib" ? "BibTeX（.bib）· LaTeX 写作" : exportFormat === "ris" ? "RIS（.ris）· 文献管理" : "CSV（.csv）· 表格整理",
-                        onClick: () => downloadPaperCitations({ papers: exportPapers, folders: data.folders }, exportFormat, title),
-                    })), { key: 'csl', label: 'CSL JSON（.json）', onClick: () => downloadLibraryJson({ ...data, papers: exportPapers }, title) }],
+                        onClick: () => withSavedPapers(exportPapers, (papers, library) => downloadPaperCitations({ papers, folders: library.folders }, exportFormat, title)),
+                    })), { key: 'csl', label: 'CSL JSON（.json）', onClick: () => withSavedPapers(exportPapers, (papers, library) => downloadLibraryJson({ ...library, papers }, title)) }],
                 }, { type: 'divider' }, { key: 'backup', label: '完整数据备份（JSON，不含 PDF 文件）', onClick: () => downloadLibraryJson(data, title, true, datasetId) }] }}>
             <Button type="text" className="paper-library-tool" icon={<ExportOutlined />} aria-label="导出" title="导出题录或包含笔记、批注与附件引用的数据备份" disabled={!snapshotReady}>导出</Button>
           </Dropdown>
@@ -782,8 +797,8 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
                 return status && status !== 'succeeded' ? <button type="button" className="paper-library-state" onClick={() => openDetail(item.id)}>{status === 'failed' ? '论文信息识别失败' : '论文信息识别中'}</button> : null;
             })()}
                 <div className="paper-library-meta">
-                  <span className="paper-library-year">{item.metadata.year || "—"}</span>
-                  <span className="paper-library-venue" title={venueName(item)}>{item.metadata.venue?.trim() ? venueName(item) : "—"}</span>
+                  <span className="paper-library-year">{item.metadata.year || "年份待补全"}</span>
+                  <span className="paper-library-venue" title={venueName(item)}>{venueName(item) || "期刊／会议待补全"}</span>
                   {item.incomplete && snapshotReady && <Tooltip title="论文题录信息不完整，点击补全"><button type="button" className="paper-library-state" disabled={disabled} onClick={() => {
                     openDetail(item.id);
                     setDetailEditing(true);
@@ -808,7 +823,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
                   <Dropdown menu={{ items: [
                     { key: "detail", label: "查看详情", onClick: () => openDetail(item.id) },
                     { key: "citation", label: "复制引用", children: (Object.keys(citationLabel) as CitationStyle[]).map(style => ({
-                            key: style, label: citationLabel[style], onClick: () => copyText(formatCitation(item, style), `${citationLabel[style]}引用`),
+                            key: style, label: citationLabel[style], onClick: () => withSavedPapers([item], ([saved]) => copyText(formatCitation(saved, style), `${citationLabel[style]}引用`)),
                         })) },
                     { key: "link", label: "打开原文", disabled: !originalUrl(item), onClick: () => {
                             const href = originalUrl(item);

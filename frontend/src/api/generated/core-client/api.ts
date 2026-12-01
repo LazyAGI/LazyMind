@@ -584,6 +584,7 @@ export interface AcademicImportItem {
     'document_id'?: string;
     'paper'?: PaperLibraryPaper;
     'reference_ids'?: Array<string>;
+    'replace_attachment_id'?: string;
     'revision'?: number;
     'work_id'?: string;
 }
@@ -1659,6 +1660,30 @@ export const ApiCoreAcademicPapersSearchPostRequestSourcesEnum = {
 
 export type ApiCoreAcademicPapersSearchPostRequestSourcesEnum = typeof ApiCoreAcademicPapersSearchPostRequestSourcesEnum[keyof typeof ApiCoreAcademicPapersSearchPostRequestSourcesEnum];
 
+export interface ApiCoreAcademicPdfMetadataRecognizePost200Response {
+    'abstract'?: string;
+    'arxiv_id'?: string;
+    'authors'?: Array<string>;
+    'doi'?: string;
+    'kind': ApiCoreAcademicPdfMetadataRecognizePost200ResponseKindEnum;
+    'title'?: string;
+    'venue'?: string;
+    'year'?: number;
+}
+
+export const ApiCoreAcademicPdfMetadataRecognizePost200ResponseKindEnum = {
+    Paper: 'paper',
+    Other: 'other',
+    Unknown: 'unknown'
+} as const;
+
+export type ApiCoreAcademicPdfMetadataRecognizePost200ResponseKindEnum = typeof ApiCoreAcademicPdfMetadataRecognizePost200ResponseKindEnum[keyof typeof ApiCoreAcademicPdfMetadataRecognizePost200ResponseKindEnum];
+
+export interface ApiCoreAcademicPdfMetadataRecognizePostRequest {
+    'dataset_id': string;
+    'page_images'?: Array<string>;
+    'text': string;
+}
 export interface ApiCoreAcademicReviewTopicGeneratePost200Response {
     'topic'?: string;
 }
@@ -12162,6 +12187,41 @@ export const AcademicWorkflowsApiAxiosParamCreator = function (configuration?: C
         },
         /**
          *
+         * @summary Recognize printed PDF bibliography before upload
+         * @param {ApiCoreAcademicPdfMetadataRecognizePostRequest} apiCoreAcademicPdfMetadataRecognizePostRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicPdfMetadataRecognizePost: async (apiCoreAcademicPdfMetadataRecognizePostRequest: ApiCoreAcademicPdfMetadataRecognizePostRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'apiCoreAcademicPdfMetadataRecognizePostRequest' is not null or undefined
+            assertParamExists('apiCoreAcademicPdfMetadataRecognizePost', 'apiCoreAcademicPdfMetadataRecognizePostRequest', apiCoreAcademicPdfMetadataRecognizePostRequest)
+            const localVarPath = `/api/core/academic/pdf-metadata:recognize`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(apiCoreAcademicPdfMetadataRecognizePostRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
          * @summary Suggest a review topic from accessible paper metadata without starting a workflow
          * @param {ApiCoreAcademicReviewTopicGeneratePostRequest} apiCoreAcademicReviewTopicGeneratePostRequest
          * @param {*} [options] Override http request option.
@@ -12738,6 +12798,19 @@ export const AcademicWorkflowsApiFp = function(configuration?: Configuration) {
         },
         /**
          *
+         * @summary Recognize printed PDF bibliography before upload
+         * @param {ApiCoreAcademicPdfMetadataRecognizePostRequest} apiCoreAcademicPdfMetadataRecognizePostRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreAcademicPdfMetadataRecognizePost(apiCoreAcademicPdfMetadataRecognizePostRequest: ApiCoreAcademicPdfMetadataRecognizePostRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreAcademicPdfMetadataRecognizePost200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAcademicPdfMetadataRecognizePost(apiCoreAcademicPdfMetadataRecognizePostRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AcademicWorkflowsApi.apiCoreAcademicPdfMetadataRecognizePost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
          * @summary Suggest a review topic from accessible paper metadata without starting a workflow
          * @param {ApiCoreAcademicReviewTopicGeneratePostRequest} apiCoreAcademicReviewTopicGeneratePostRequest
          * @param {*} [options] Override http request option.
@@ -13105,6 +13178,16 @@ export const AcademicWorkflowsApiFactory = function (configuration?: Configurati
         },
         /**
          *
+         * @summary Recognize printed PDF bibliography before upload
+         * @param {AcademicWorkflowsApiApiCoreAcademicPdfMetadataRecognizePostRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicPdfMetadataRecognizePost(requestParameters: AcademicWorkflowsApiApiCoreAcademicPdfMetadataRecognizePostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreAcademicPdfMetadataRecognizePost200Response> {
+            return localVarFp.apiCoreAcademicPdfMetadataRecognizePost(requestParameters.apiCoreAcademicPdfMetadataRecognizePostRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
          * @summary Suggest a review topic from accessible paper metadata without starting a workflow
          * @param {AcademicWorkflowsApiApiCoreAcademicReviewTopicGeneratePostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -13426,6 +13509,13 @@ export interface AcademicWorkflowsApiApiCoreAcademicPapersPaperIdImportancePutRe
  */
 export interface AcademicWorkflowsApiApiCoreAcademicPapersSearchPostRequest {
     readonly apiCoreAcademicPapersSearchPostRequest: ApiCoreAcademicPapersSearchPostRequest
+}
+
+/**
+ * Request parameters for apiCoreAcademicPdfMetadataRecognizePost operation in AcademicWorkflowsApi.
+ */
+export interface AcademicWorkflowsApiApiCoreAcademicPdfMetadataRecognizePostRequest {
+    readonly apiCoreAcademicPdfMetadataRecognizePostRequest: ApiCoreAcademicPdfMetadataRecognizePostRequest
 }
 
 /**
@@ -13803,6 +13893,17 @@ export class AcademicWorkflowsApi extends BaseAPI {
      */
     public apiCoreAcademicPapersSearchPost(requestParameters: AcademicWorkflowsApiApiCoreAcademicPapersSearchPostRequest, options?: RawAxiosRequestConfig) {
         return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicPapersSearchPost(requestParameters.apiCoreAcademicPapersSearchPostRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Recognize printed PDF bibliography before upload
+     * @param {AcademicWorkflowsApiApiCoreAcademicPdfMetadataRecognizePostRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreAcademicPdfMetadataRecognizePost(requestParameters: AcademicWorkflowsApiApiCoreAcademicPdfMetadataRecognizePostRequest, options?: RawAxiosRequestConfig) {
+        return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicPdfMetadataRecognizePost(requestParameters.apiCoreAcademicPdfMetadataRecognizePostRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

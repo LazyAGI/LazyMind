@@ -1,0 +1,104 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { message } from 'antd';
+import BatchPaperUpload from './BatchPaperUpload';
+import { libraryFixture, paperFixture } from './__tests__/fixtures';
+import { readDroppedFiles, type FileRow, type FileSelection } from './batchPaperFiles';
+
+vi.mock('./pdfMeta', () => ({ paperFromPdf: vi.fn() }));
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+const library = libraryFixture({ papers: ['old-a', 'old-b'].map(id => paperFixture({ id, metadata: { title: id } })) });
+function renderUploader() {
+    const save = vi.fn(async (row: FileRow) => {
+        if (row.key === 'bad') throw new Error('此 PDF 上传失败');
+        return {};
+    });
+    const recognize = vi.fn(async ({ file, path }: FileSelection): Promise<FileRow[]> => {
+        const key = file!.name.split('.')[0];
+        if (file!.name.endsWith('.txt')) return [{ key, path, file, state: 'skipped', reason: '不支持此文件格式' }];
+        const paper = paperFixture({ id: key, metadata: { title: key } });
+        const target = library.papers.find(p => p.id === key);
+        return [{ key, path, file, state: 'ready', paper, pdf: paper, hash: key, target, attachmentId: target?.attachmentIds[0] }];
+    });
+    const done = vi.fn();
+    render(<BatchPaperUpload data={library} disabled={false} fileDisabled={false} targetId={null} recognize={recognize} save={save} onSubmitting={vi.fn()} onSuccess={done}/>);
+    const pick = (files: string[], folder = false) => fireEvent.change(screen.getByLabelText(folder ? '选择文献文件夹' : '选择文献文件'), {
+        target: { files: files.map(name => new File(['PDF'], name)) },
+    });
+    return { save, recognize, done, pick };
+}
+describe('batch literature import', () => {
+    it('appends files, switches and collapses previews, and removes pending entries', async () => {
+        const { pick, save, done } = renderUploader();
+        const toast = vi.spyOn(message, 'success').mockImplementation(() => undefined as never);
+        pick(['one.pdf', 'two.pdf'], true);
+        await screen.findByText('可导入 2 篇文献');
+        expect(screen.getByLabelText('选择文献文件夹')).toHaveAttribute('webkitdirectory');
+        expect(screen.queryByRole('textbox', { name: '题名' })).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'one' }));
+        expect(screen.getByRole('textbox', { name: '题名' })).toHaveValue('one');
+        fireEvent.click(screen.getByRole('button', { name: 'two' }));
+        expect(screen.getByRole('textbox', { name: '题名' })).toHaveValue('two');
+        pick(['three.pdf']);
+        await screen.findByText('可导入 3 篇文献');
+        expect(screen.getByRole('button', { name: '继续添加' })).toBeEnabled();
+        fireEvent.click(within(screen.getByRole('button', { name: 'two' }).closest('li')!).getByRole('button', { name: '移除' }));
+        expect(screen.getByText('可导入 2 篇文献')).toBeVisible();
+        expect(save).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
+        await waitFor(() => expect(done).toHaveBeenCalledOnce());
+        expect(save.mock.calls.map(([row]) => row.key)).toEqual(['one', 'three']);
+        expect(toast).toHaveBeenCalledWith('2篇文献已导入成功');
+    });
+    it('applies replace and skip only to identified duplicates and shows individual failures', async () => {
+        const { pick, save, done } = renderUploader();
+        pick(['old-a.pdf', 'old-b.pdf', 'new.pdf', 'bad.pdf', 'image.txt']);
+        await screen.findByText('可导入 2 篇文献');
+        expect(screen.getAllByText('该文件已上传，是否覆盖？')).toHaveLength(2);
+        fireEvent.click(screen.getByRole('button', { name: '全部跳过' }));
+        fireEvent.click(screen.getByRole('button', { name: '全部替换' }));
+        expect(screen.getByText('可导入 4 篇文献')).toBeVisible();
+        fireEvent.click(within(screen.getByRole('button', { name: 'old-b' }).closest('li')!).getByRole('button', { name: '跳过' }));
+        expect(save).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
+        await screen.findByText('导入结果：成功 2 篇，失败 1 项，跳过 2 项');
+        expect(within(screen.getByRole('button', { name: 'bad' }).closest('li')!).getByRole('alert')).toHaveTextContent('此 PDF 上传失败');
+        expect(save.mock.calls.map(([row]) => [row.key, row.decision])).toEqual([['old-a', 'replace'], ['new', undefined], ['bad', undefined]]);
+        expect(done).not.toHaveBeenCalled();
+    });
+    it('confirms two different attachments of one paper using the revision returned by its first change', async () => {
+        const data = libraryFixture();
+        const target = data.papers[0];
+        target.attachmentIds = ['first', 'second'];
+        data.attachments = target.attachmentIds.map(id => ({ ...data.attachments[0], id }));
+        const recognize = async ({ file, path }: FileSelection): Promise<FileRow[]> => {
+            const id = file!.name.split('.')[0];
+            return [{ key: id, file, path, state: 'ready', paper: target, pdf: target, target, hash: id, attachmentId: id }];
+        };
+        const save = vi.fn(async (row: FileRow) => ({
+            updated: { ...row.target!, revision: row.target!.revision + 1,
+                attachmentIds: row.target!.attachmentIds.filter(id => id !== row.attachmentId) },
+        }));
+        const done = vi.fn();
+        vi.spyOn(message, 'success').mockImplementation(() => undefined as never);
+        render(<BatchPaperUpload data={data} disabled={false} fileDisabled={false} targetId={null} recognize={recognize} save={save} onSubmitting={vi.fn()} onSuccess={done}/>);
+        fireEvent.change(screen.getByLabelText('选择文献文件'), { target: { files: [new File(['a'], 'first.pdf'), new File(['b'], 'second.pdf')] } });
+        fireEvent.click(await screen.findByRole('button', { name: '全部替换' }));
+        fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
+        await waitFor(() => expect(done).toHaveBeenCalledOnce());
+        expect(save.mock.calls.map(([row]) => [row.attachmentId, row.target?.revision])).toEqual([['first', 1], ['second', 2]]);
+    });
+    it('drains every directory page and recursively includes unsupported files for reporting', async () => {
+        function leaf(fullPath: string) {
+            return { fullPath, isFile: true, file: (accept: (file: File) => void) => accept(new File([''], fullPath.split('/').pop()!)) };
+        }
+        function directory(fullPath: string, pages: unknown[][]) {
+            return { fullPath, isFile: false, createReader: () => ({ readEntries: (accept: (entries: unknown[]) => void) => accept(pages.shift() || []) }) };
+        }
+        const root = directory('/papers', [[leaf('/papers/a.pdf')], [directory('/papers/sub', [[leaf('/papers/sub/note.txt')]])]]);
+        const transfer = { items: [{ kind: 'file', webkitGetAsEntry: () => root, getAsFile: () => null }], files: [] };
+        expect((await readDroppedFiles(transfer as unknown as DataTransfer)).map(item => item.path)).toEqual(['papers/a.pdf', 'papers/sub/note.txt']);
+    });
+});

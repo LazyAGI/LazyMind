@@ -42,11 +42,6 @@ function libraryTools() { return within(screen.getByRole('toolbar', { name: '文
 function focusAfterIdle() { vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16_000); fireEvent.focus(window); }
 async function renderLibrary(props: Partial<React.ComponentProps<typeof PaperLibrary>> = {}) { let result!: ReturnType<typeof render>; await act(async () => { result = render(<ConfigProvider theme={{ token: { motion: false } }}><PaperLibrary datasetId={datasetId} {...props}/></ConfigProvider>); }); return result; }
 async function openImportDialog(method: string, title: string) { fireEvent.click(browse().getByRole('button', { name: /导入/ })); fireEvent.click(await screen.findByRole('menuitem', { name: new RegExp(method) })); return screen.findByRole('dialog', { name: title }); }
-async function confirmPdfOwnership(dialog: HTMLElement) {
-    const checkbox = within(dialog).queryByRole('checkbox', { name: /我已核对/ });
-    if (checkbox && !(checkbox as HTMLInputElement).checked)
-        fireEvent.click(checkbox);
-}
 beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(PaperTasks).mockImplementation(() => <></>);
@@ -82,7 +77,7 @@ function captureDownload() {
     });
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => { });
     return async () => {
-        expect(createObjectURL).toHaveBeenCalledOnce();
+        await waitFor(() => expect(createObjectURL).toHaveBeenCalledOnce());
         let content = "";
         await act(async () => {
             content = await new Promise<string>((resolve, reject) => {
@@ -270,7 +265,7 @@ describe('paper library behavior', () => {
         fireEvent.click(screen.getByRole('button', { name: /^展开导入记录/ }));
         fireEvent.click(await screen.findByRole('button', { name: '继续关联' }));
         const dialog = await screen.findByRole('dialog', { name: '上传文献' });
-        expect(within(dialog).getAllByText('DeepSeek-AI, Ke Xu, Ke Xu')).toHaveLength(2);
+        expect(within(dialog).getByRole('textbox', { name: '作者（分号分隔）' })).toHaveValue('DeepSeek-AI; Ke Xu; Ke Xu');
         fireEvent.click(within(dialog).getByRole('button', { name: '加入论文库' }));
         await waitFor(() => expect(screen.queryByRole('dialog', { name: '上传文献' })).not.toBeInTheDocument());
         expect(confirmLibraryPdf).toHaveBeenCalledWith(datasetId, expect.objectContaining({ metadata: expect.objectContaining({ authors: ['DeepSeek-AI', 'Ke Xu', 'Ke Xu'] }) }), 'original-pdf', 'upload-key', undefined);
@@ -631,10 +626,14 @@ describe('paper library behavior', () => {
         fireEvent.click(screen.getByRole("checkbox", { name: "选择 Folder paper" }));
         const bulkActions = within(screen.getByRole("region", { name: "已选论文" }));
         expect(bulkActions.queryByRole("button", { name: /更\s*多/ })).not.toBeInTheDocument();
+        const latest = readLibrary(datasetId);
+        latest.papers[0].metadata.title = 'Latest saved title';
+        writeLibrary(datasetId, latest);
         fireEvent.click(libraryTools().getByRole("button", { name: "导出" }));
         fireEvent.click(await screen.findByRole("menuitem", { name: new RegExp(format === "bib" ? "BibTeX" : format.toUpperCase()) }));
         const content = await readDownload();
-        expect(content).toContain("Folder paper");
+        expect(content).toContain("Latest saved title");
+        expect(content).not.toContain("Folder paper");
         expect(content).not.toContain("Other favorite");
         expect(content).not.toContain("Unfiled paper");
         if (format === "csv")
@@ -800,11 +799,12 @@ describe('paper library behavior', () => {
         expect(upload).not.toHaveBeenCalled();
         await act(async () => finishRefresh(refreshed));
         const confirm = await within(dialog).findByRole('button', { name: '添加 PDF' });
-        await confirmPdfOwnership(dialog);
+        expect(confirm).toBeDisabled();
+        fireEvent.click(within(dialog).getByRole('button', { name: '替换' }));
         fireEvent.click(confirm);
         await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
         expect(upload).toHaveBeenCalledOnce();
-        expect(confirmLibraryPdf).toHaveBeenLastCalledWith(datasetId, expect.objectContaining({ id: 'a' }), 'first-choice-document', expect.any(String), 'v2');
+        expect(confirmLibraryPdf).toHaveBeenLastCalledWith(datasetId, expect.objectContaining({ id: 'a' }), 'first-choice-document', expect.any(String), 'v2', 'attachment-a');
         expect(readLibrary(datasetId).papers).toHaveLength(3);
         expect(readLibrary(datasetId).papers[0].metadata.title).toBe('Updated shared paper');
         expect(readLibrary(datasetId).attachments.find(item => item.contentRef === 'first-choice-document')?.paperId).toBe('a');
@@ -870,7 +870,7 @@ describe('paper library behavior', () => {
         expect(await within(dialog).findByRole("alert")).toHaveTextContent("BibTeX 缺少闭合括号");
         expect(within(dialog).queryByRole("button", { name: "加入论文库" })).not.toBeInTheDocument();
     });
-    it("discards an earlier unconfirmed candidate when the next file cannot be read", async () => {
+    it("keeps an earlier candidate when an appended file cannot be read", async () => {
         vi.mocked(paperFromPdf)
             .mockResolvedValueOnce(makePaper("new", "Previous upload", null))
             .mockRejectedValueOnce(new Error("PDF 文件已损坏"));
@@ -882,8 +882,8 @@ describe('paper library behavior', () => {
         expect(await within(dialog).findByRole("button", { name: "加入论文库" })).toBeInTheDocument();
         fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["broken"], "broken.pdf", { type: "application/pdf" })] } });
         expect(await within(dialog).findByRole("alert")).toHaveTextContent("PDF 文件已损坏");
-        expect(within(dialog).queryByRole("button", { name: "加入论文库" })).not.toBeInTheDocument();
-        expect(within(dialog).queryByText("Previous upload")).not.toBeInTheDocument();
+        expect(within(dialog).getByRole("button", { name: "加入论文库" })).toBeEnabled();
+        expect(within(dialog).getByText("Previous upload")).toBeVisible();
         expect(readLibrary(datasetId)).toEqual(before);
     });
     it("cancels PDF confirmation without creating an upload, document or library record", async () => {
@@ -1139,6 +1139,8 @@ it('persists corrected PDF metadata from the confirmation form', async () => {
     fireEvent.change(title, { target: { value: '  Corrected system card  ' } });
     fireEvent.change(within(dialog).getByRole('textbox', { name: '作者（分号分隔）' }), { target: { value: 'OpenAI; Research' } });
     fireEvent.change(within(dialog).getByRole('spinbutton', { name: '年份' }), { target: { value: '2025' } });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: '期刊或会议' }), { target: { value: 'NeurIPS' } });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: '摘要' }), { target: { value: 'Printed abstract.' } });
     fireEvent.change(within(dialog).getByRole('textbox', { name: 'DOI' }), { target: { value: '10.1234/card' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '加入论文库' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -1146,7 +1148,7 @@ it('persists corrected PDF metadata from the confirmation form', async () => {
         title: 'Corrected system card',
         paper: expect.objectContaining({ metadata: expect.objectContaining({ title: 'Corrected system card' }) }),
     }));
-    expect(readLibrary(datasetId).papers.find(paper => paper.id === 'corrected-pdf')?.metadata).toMatchObject({ title: 'Corrected system card', authors: ['OpenAI', 'Research'], year: 2025, identifiers: { doi: '10.1234/card' } });
+    expect(readLibrary(datasetId).papers.find(paper => paper.id === 'corrected-pdf')?.metadata).toMatchObject({ title: 'Corrected system card', authors: ['OpenAI', 'Research'], venue: 'NeurIPS', abstract: 'Printed abstract.', year: 2025, identifiers: { doi: '10.1234/card' } });
 });
 
 it('does not let a corrected DOI bypass verified PDF identity', async () => {
