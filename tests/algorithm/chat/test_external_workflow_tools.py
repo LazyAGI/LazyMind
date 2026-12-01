@@ -163,7 +163,7 @@ def test_authenticated_route_uses_same_pinned_validation(monkeypatch):
 
 def test_every_builtin_has_one_shared_business_specification():
     packages = sorted((ROOT / 'workflows').glob('*/workflow.yaml'))
-    assert len(packages) == 14
+    assert len(packages) == 15
     count = 0
     for path in packages:
         workflow = yaml.safe_load(path.read_text())
@@ -179,7 +179,7 @@ def test_every_builtin_has_one_shared_business_specification():
             for skill in shared['skills'] + contract.get('skills', []):
                 assert (path.parent / skill).is_file()
             count += 1
-    assert count == 104
+    assert count == 108
 
 
 @pytest.mark.skipif(not os.environ.get('LAZYMIND_PPT_EXPORT_CLI'), reason='requires installed PPT exporter and Chromium')
