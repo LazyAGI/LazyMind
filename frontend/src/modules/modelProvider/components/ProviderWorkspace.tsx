@@ -10,7 +10,6 @@ import {
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
-  SettingOutlined,
 } from "@ant-design/icons";
 import {
   Alert,
@@ -385,7 +384,7 @@ export function ProviderWorkspace(props: Props) {
         await modelProvidersDefaultApi.apiCoreModelProvidersModelProviderIdGroupsGroupIdKeysPost(
           { modelProviderId: provider.id, groupId: group.id },
           withModelProviderJsonOptions({
-            data: { api_key: apiKey.trim() },
+            data: { api_key: apiKey.trim(), activate: true },
             timeout: 180000,
             silentError: true,
           }),
@@ -878,22 +877,28 @@ export function ProviderWorkspace(props: Props) {
                         checkSavedKey(provider, group.id, () => activeSupplierId.current === supplierId);
                       }
                     }}
-                    checkAction={
-                      <Button
-                        type="text"
-                        onClick={() => void withProviderModels(props.onCheck)}
-                        disabled={
-                          group?.credentialUnavailable ||
-                          endpointDirty ||
-                          endpointSaving ||
-                          keySaving ||
-                          Boolean(changingActiveKey)
-                        }
-                        loading={initializing || props.checking[groupKey]}
-                      >
-                        {label("checkConnection")}
+                    checkAction={<>
+                      <Tooltip title={label("testConnectionHint")}>
+                        <Button
+                          type="text"
+                          onClick={() => void withProviderModels(props.onCheck)}
+                          disabled={
+                            group?.credentialUnavailable ||
+                            endpointDirty ||
+                            endpointSaving ||
+                            keySaving ||
+                            Boolean(changingActiveKey)
+                          }
+                          loading={initializing || props.checking[groupKey]}
+                        >
+                          {label("checkConnection")}
+                        </Button>
+                      </Tooltip>
+                      <Button type="text" disabled={endpointSaving || Boolean(changingActiveKey)}
+                        onClick={() => confirmEndpointLeave(() => setRequestConfigOpen(true))}>
+                        {label("advancedSettings")}
                       </Button>
-                    }
+                    </>}
                   />
                 </section>
                 <Form
@@ -973,18 +978,6 @@ export function ProviderWorkspace(props: Props) {
                         {label("saveEndpoint")}
                       </Button>
                     ) : null}
-                    <Tooltip title={t("modelProvider.requestConfig.title")}>
-                      <Button
-                        type="text"
-                        className="provider-workspace-icon-button"
-                        aria-label={t("modelProvider.requestConfig.title")}
-                        icon={<SettingOutlined aria-hidden="true" />}
-                        disabled={endpointSaving || Boolean(changingActiveKey)}
-                        onClick={() =>
-                          confirmEndpointLeave(() => setRequestConfigOpen(true))
-                        }
-                      />
-                    </Tooltip>
                   </div>
                   {endpointDirty ? <p>{label("endpointHint")}</p> : null}
                 </Form>

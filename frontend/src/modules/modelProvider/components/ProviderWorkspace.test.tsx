@@ -336,7 +336,7 @@ it("clears an old probe result when only advanced request options are saved", as
   const callbacks = setup();
   fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.action" }));
   expect(await screen.findByRole("button", { name: "modelProvider.probe.passed" })).toHaveAttribute("data-probe-status", "passed");
-  fireEvent.click(screen.getByRole("button", { name: "modelProvider.requestConfig.title" }));
+  fireEvent.click(screen.getByRole("button", { name: "modelProvider.workspace.advancedSettings" }));
   await waitFor(() => expect(mocks.getRequestConfig).toHaveBeenCalledWith("openai"));
   fireEvent.click(await screen.findByText("modelProvider.requestConfig.advanced"));
   fireEvent.change(await screen.findByRole("textbox", { name: "modelProvider.requestConfig.query" }), { target: { value: '{"api-version":"preview"}' } });
@@ -1236,7 +1236,7 @@ describe("compact provider workspace", () => {
     await waitFor(() =>
       expect(mocks.addKey).toHaveBeenCalledWith(
         { modelProviderId: "openai", groupId: "primary" },
-        { data: { api_key: "secret-new-5678" }, timeout: 180000, silentError: true },
+        { data: { api_key: "secret-new-5678", activate: true }, timeout: 180000, silentError: true },
       ),
     );
     await waitFor(() =>
@@ -1262,7 +1262,7 @@ describe("compact provider workspace", () => {
       fireEvent.click(dialog.getByRole("button", { name: "modelProvider.workspace.addAndCheckKey" }));
       await waitFor(() => expect(mocks.addKey).toHaveBeenCalledWith(
         { modelProviderId: "openai", groupId: "primary" },
-        { data: { api_key: "already-saved-key" }, timeout: 180000, silentError: true },
+        { data: { api_key: "already-saved-key", activate: true }, timeout: 180000, silentError: true },
       ));
       await waitFor(() => expect(toast).toHaveBeenCalledOnce());
       expect(screen.getByRole("dialog")).toBeInTheDocument();
@@ -1331,7 +1331,7 @@ describe("compact provider workspace", () => {
     await waitFor(() => expect(mocks.addKey).toHaveBeenCalledTimes(1));
     fireEvent.click(navigation.getByRole("button", { name: "Other supplier" }));
     await act(async () => finish({ data: { success: true } }));
-    expect(mocks.addKey).toHaveBeenCalledWith({ modelProviderId: "openai", groupId: "primary" }, { data: { api_key: "fixture-original-key" }, timeout: 180000, silentError: true });
+    expect(mocks.addKey).toHaveBeenCalledWith({ modelProviderId: "openai", groupId: "primary" }, { data: { api_key: "fixture-original-key", activate: true }, timeout: 180000, silentError: true });
     expect(screen.getByLabelText("modelProvider.apiKeyLabel", { selector: "input" })).toHaveValue("");
     expect(mocks.createGroup).not.toHaveBeenCalled();
     expect(onKeySaved).not.toHaveBeenCalled();

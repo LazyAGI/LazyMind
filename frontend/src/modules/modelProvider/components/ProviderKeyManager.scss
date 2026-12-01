@@ -1,6 +1,6 @@
 .provider-key-field-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--provider-control-size, 32px);
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: 8px;
   .provider-workspace-keys {
@@ -9,6 +9,11 @@
   }
 }
 .provider-key-inline-create {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  .ant-input { flex: 1; min-width: 0; }
+  > p { flex-basis: 100%; }
   .ant-input { min-height: 38px; font-size: 12px; }
   > p { margin: 5px 0 0; color: var(--ant-color-error, #bd3e45); font-size: 12px; }
 }

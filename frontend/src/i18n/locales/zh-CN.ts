@@ -864,7 +864,7 @@ const zhCN = {
       "unknown": "尚未确认模型的实际任务类型，请先选择正确类型。",
     },
     apiAddressLabel: "API地址",
-    apiKeyLabel: "API秘钥",
+    apiKeyLabel: "API 密钥",
     editModelAria: "编辑 {{name}} 的模型配置",
     editor: {
       features: "模型能力",
@@ -945,6 +945,8 @@ const zhCN = {
       },
     },
     probe: {
+      confirmHint: "点击确定后，将发送最小请求测试模型可用性。",
+      confirm: "确定",
       embeddingDimensions: "向量维度：{{dimensions}}",
       action: "测试连接：{{name}}",
       running: "正在测试 {{name}}",
@@ -1074,7 +1076,7 @@ const zhCN = {
       "useKeyNumber": "使用秘钥 {{number}}",
       "keyActivated": "已切换当前供应商的秘钥",
       "keysDisabled": "已停用当前供应商的秘钥",
-      "addKey": "添加秘钥",
+      "addKey": "新增密钥",
       "addAndCheckKey": "保存秘钥",
       "deleteKey": "删除 API秘钥",
       "deleteKeyNumber": "删除秘钥 {{number}}",
@@ -1087,7 +1089,9 @@ const zhCN = {
       "searchModel": "搜索模型 ID",
       "modelType": "模型类型",
       "context": "上下文",
-      "checkConnection": "检查连接"
+      "advancedSettings": "高级设置",
+      "testConnectionHint": "测试当前已启用密钥的连接验证",
+      "checkConnection": "测试连接"
     },
     lazyMindCloudTitle: "LazyMind Cloud 公共模型",
     lazyMindCloudAvailable: "已登录 Cloud。你可以显式选择 Cloud 公共模型；未配置个人或共享模型时仍会自动补位。",

@@ -951,6 +951,8 @@ const enUS = {
       },
     },
     probe: {
+      confirmHint: "Confirm to send a minimal request to test model availability.",
+      confirm: "Confirm",
       embeddingDimensions: "Embedding dimensions: {{dimensions}}",
       action: "Test connection: {{name}}",
       running: "Testing {{name}}",
@@ -1093,7 +1095,9 @@ const enUS = {
       "searchModel": "Search model ID",
       "modelType": "Model type",
       "context": "Context",
-      "checkConnection": "Check connection"
+      "advancedSettings": "Advanced settings",
+      "testConnectionHint": "Test the connection using the currently enabled key",
+      "checkConnection": "Test connection"
     },
     lazyMindCloudTitle: "LazyMind Cloud public models",
     lazyMindCloudAvailable: "Cloud is signed in. You can select a Cloud model explicitly, and Cloud still fills capabilities without a personal or shared selection.",

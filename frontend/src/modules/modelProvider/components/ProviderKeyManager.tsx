@@ -12,6 +12,7 @@ import {
   Drawer,
   Form,
   Input,
+  type InputRef,
   Modal,
   Popconfirm,
   Switch,
@@ -55,6 +56,11 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
   const [inlineValue, setInlineValue] = useState("");
   const [inlineError, setInlineError] = useState("");
   const [inlineSaving, setInlineSaving] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const inputRef = useRef<InputRef>(null);
+  useEffect(() => {
+    if (adding) inputRef.current?.focus();
+  }, [adding]);
   const inlineErrorId = useId();
   const inlineRequest = useRef<{ context: string; promise: Promise<boolean> } | null>(null);
   const revealGeneration = useRef(0);
@@ -82,6 +88,7 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
     setSecrets({ context, values: {} });
     setPending("");
     setEditing(undefined);
+    setAdding(false);
     setInlineValue("");
     setInlineError("");
     form.resetFields();
@@ -122,7 +129,10 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
       promise: Promise.resolve().then(async () => {
         try {
           const saved = await props.onCreate!(value);
-          if (currentContext.current === context && saved !== false) setInlineValue("");
+          if (currentContext.current === context && saved !== false) {
+            setInlineValue("");
+            setAdding(false);
+          }
           return saved !== false;
         } catch (error) {
           if (currentContext.current === context) setInlineError(getLocalizedErrorMessage(error));
@@ -285,44 +295,6 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
         <h3>
           {t("modelProvider.apiKeyLabel")}
         </h3>
-        <div className="provider-workspace-key-actions" onClickCapture={(event) => {
-          if (inlineRequest.current) {
-            event.preventDefault();
-            event.stopPropagation();
-          }
-        }}>
-          {props.checkAction}
-        </div>
-      </div>
-      <div className="provider-key-field-row">
-        <div className="provider-workspace-keys">
-          {props.keys.length ? (
-            rows()
-          ) : (
-            props.onCreate ? <div className="provider-key-inline-create">
-              <Input
-                type="password"
-                aria-label={t("modelProvider.apiKeyLabel")}
-                aria-invalid={Boolean(inlineError)}
-                aria-describedby={inlineError ? inlineErrorId : undefined}
-                autoComplete="new-password"
-                placeholder={workspace("noKeys")}
-                value={inlineValue}
-                status={inlineError ? "error" : undefined}
-                disabled={busy}
-                maxLength={512}
-                onChange={(event) => { setInlineValue(event.target.value); setInlineError(""); }}
-                onPressEnter={(event) => {
-                  if (event.nativeEvent.isComposing) return;
-                  event.preventDefault();
-                  void saveInline();
-                }}
-                onBlur={() => void saveInline()}
-              />
-              {inlineError ? <p id={inlineErrorId} role="alert">{inlineError}</p> : null}
-            </div> : <p className="provider-workspace-key-empty">{workspace("noKeys")}</p>
-          )}
-        </div>
         <Tooltip title={text("manage")}>
           <Button
             type="text"
@@ -346,6 +318,7 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
               </svg>
             }
             onClick={() => {
+              if (adding) { setOpen(true); return; }
               const supplier = props.providerId;
               void saveInline().then((saved) => {
                 if (saved && currentContext.current.split("\0")[0] === supplier) setOpen(true);
@@ -353,6 +326,50 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
             }}
           />
         </Tooltip>
+        <div className="provider-workspace-key-actions" onClickCapture={(event) => {
+          if (inlineRequest.current) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }}>
+          {props.onCreate && <Button type="text" disabled={busy} onClick={() => {
+            setAdding(true);
+            inputRef.current?.focus();
+          }}>{workspace("addKey")}</Button>}
+          {props.checkAction}
+        </div>
+      </div>
+      <div className="provider-key-field-row">
+        <div className="provider-workspace-keys">
+          {rows()}
+          {(!props.keys.length || adding) && (
+            props.onCreate ? <div className="provider-key-inline-create">
+              <Input
+                ref={inputRef}
+                type="password"
+                aria-label={t("modelProvider.apiKeyLabel")}
+                aria-invalid={Boolean(inlineError)}
+                aria-describedby={inlineError ? inlineErrorId : undefined}
+                autoComplete="new-password"
+                placeholder={workspace("noKeys")}
+                value={inlineValue}
+                status={inlineError ? "error" : undefined}
+                disabled={busy}
+                maxLength={512}
+                onChange={(event) => { setInlineValue(event.target.value); setInlineError(""); }}
+                onPressEnter={(event) => {
+                  if (event.nativeEvent.isComposing) return;
+                  event.preventDefault();
+                  void saveInline();
+                }}
+                onBlur={() => { if (!adding) void saveInline(); }}
+              />
+              {adding && <Button type="primary" disabled={!inlineValue.trim() || busy} loading={inlineSaving}
+                onClick={() => void saveInline()}>{t("common.confirm")}</Button>}
+              {inlineError ? <p id={inlineErrorId} role="alert">{inlineError}</p> : null}
+            </div> : <p className="provider-workspace-key-empty">{workspace("noKeys")}</p>
+          )}
+        </div>
       </div>
       <Drawer
         rootClassName={`model-provider-focus-${focusModality}`}

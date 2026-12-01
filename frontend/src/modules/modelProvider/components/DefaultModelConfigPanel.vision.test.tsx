@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DefaultModelConfigPanel from "./DefaultModelConfigPanel";
 
 const mocks = vi.hoisted(() => ({
-  providers: vi.fn(), selections: vi.fn(), services: vi.fn(), models: vi.fn(), save: vi.fn(),
+  probe: vi.fn(), providers: vi.fn(), selections: vi.fn(), services: vi.fn(), models: vi.fn(), save: vi.fn(),
   translate: (key: string) => key,
 }));
 vi.mock("@/modules/knowledge/components/TextIndexManager", () => ({ default: () => null }));
@@ -18,6 +18,7 @@ vi.mock("@/runtime/cloud/session", () => ({
 }));
 vi.mock("../api", () => ({
   modelProvidersApi: {
+    apiCoreModelProvidersModelProviderIdGroupsGroupIdModelsModelIdProbePost: mocks.probe,
     apiCoreModelProvidersGet: mocks.providers,
     apiCoreModelProvidersSelectedModelsGet: mocks.selections,
     apiCoreModelProvidersSelectedProvidersGet: mocks.services,
@@ -52,6 +53,7 @@ function optionElement(name: string) {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.probe.mockResolvedValue({ data: { status: "passed", code: "ok", elapsed_ms: 5 } });
   mocks.providers.mockResolvedValue({ data: { providers: [provider] } });
   mocks.selections.mockResolvedValue({ data: { selections: [selection] } });
   mocks.services.mockResolvedValue({ data: { selections: [] } });
@@ -113,9 +115,31 @@ describe("compact default model options", () => {
       expect(within(optionElement(name)).queryByLabelText("modelProvider.modality.outputAria")).not.toBeInTheDocument();
     }
     fireEvent.click(screen.getByText("custom-vision", { selector: ".model-provider-select-copy strong" }));
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
     await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({ setSelectedModelsOpenAPIRequest: {
       selections: [{ model_key: "llm", model_id: "vision-uuid", source: "own" }],
     } }));
+  });
+
+  it("discards a cancelled choice and keeps the saved default when a confirmed probe fails", async () => {
+    mocks.models.mockResolvedValue({ data: { models: [{ ...identity, id: "candidate", name: "Candidate", model_type: "llm" }] } });
+    mocks.probe.mockResolvedValue({ data: { status: "failed", code: "authentication_failed", elapsed_ms: 2 } });
+    renderPanel();
+    await screen.findByText("catalog-vision · Private gateway");
+    await openLlm();
+    fireEvent.click(await screen.findByText("Candidate", { selector: "strong" }));
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    expect(mocks.probe).not.toHaveBeenCalled();
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(screen.getByText("catalog-vision · Private gateway")).toBeVisible();
+    await openLlm();
+    fireEvent.click(await screen.findByText("Candidate", { selector: "strong" }));
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
+    expect(await screen.findByText("modelProvider.probe.reason.authentication_failed")).toBeVisible();
+    expect(mocks.probe).toHaveBeenCalledWith({
+      modelProviderId: "supplier", groupId: "group", modelId: "candidate",
+    }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(mocks.save).not.toHaveBeenCalled();
   });
 
   it("retains VLM selection when its modality row is hidden", async () => {
@@ -128,6 +152,7 @@ describe("compact default model options", () => {
     expect(within(optionElement("private-vlm")).queryByLabelText("modelProvider.modality.inputAria")).not.toBeInTheDocument();
     expect(within(optionElement("private-vlm")).queryByLabelText("modelProvider.modality.outputAria")).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("private-vlm", { selector: ".model-provider-select-copy strong" }));
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
     await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({ setSelectedModelsOpenAPIRequest: {
       selections: [{ model_key: "vlm", model_id: "vlm-uuid", source: "own" }],
     } }));

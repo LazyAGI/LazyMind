@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
-import { Alert, Button, Select, Skeleton, Switch, Tag, Tooltip } from "antd";
+import { Alert, Button, message, Select, Skeleton, Switch, Tag, Tooltip } from "antd";
 import {
   CheckCircleOutlined,
   AudioOutlined,
@@ -37,6 +37,7 @@ import {
   type VerifiedCloudServiceResponse,
 } from "../hooks/useDefaultModelConfig";
 import { formatContextWindow } from "../maxInputTokens";
+import { probeModel, probeFailureCode } from "../modelProbe";
 import { probeHealthVersion, readModelProbeHealth, subscribeProbeHealth } from "../modelProbeHealth";
 import "./DefaultModelConfigPanel.scss";
 
@@ -281,6 +282,21 @@ export default function DefaultModelConfigPanel({
         ? current : [...current, highlightedGroup]);
     }
   }, [highlightedGroup, highlightTarget]);
+  const [draft, setDraft] = useState<{ capability: ModelCapability; value?: string }>();
+  const pendingProbe = useRef<AbortController>();
+  const [probing, setProbing] = useState(false);
+  const optionJustSelected = useRef(false);
+  const selectionFooter = useRef<HTMLDivElement>(null);
+  const closeSelection = () => {
+    if (draft && selectionFooter.current?.contains(document.activeElement)) {
+      document.getElementById(`model-provider-${draft.capability.toLowerCase()}`)?.focus({ preventScroll: true });
+    }
+    pendingProbe.current?.abort();
+    pendingProbe.current = undefined;
+    setProbing(false);
+    setDraft(undefined);
+  };
+  useEffect(() => () => pendingProbe.current?.abort(), []);
   const selectInteractionProps = {
     popupClassName: `model-provider-select-dropdown model-defaults-select-dropdown${keyboardNavigation ? " is-keyboard-navigation" : ""}`,
     onMouseDown: () => setKeyboardNavigation(false),
@@ -356,6 +372,37 @@ export default function DefaultModelConfigPanel({
     const selectedUnavailable = selectedOption && !usable &&
       (!selectedIsCloud || cloudSessionKnown || selectedOption.model.availability === "unavailable");
     const saving = savingCapabilities.has(module.key) || (module.key === "embed_main" && previewingEmbedding);
+    const editing = draft?.capability === module.key;
+    const candidate = options.find((item) => item.value === draft?.value);
+    const confirmSelection = async () => {
+      if (!editing || pendingProbe.current) return;
+      if (!candidate || !isSelectable(candidate)) return;
+      const controller = new AbortController();
+      pendingProbe.current = controller;
+      setProbing(true);
+      try {
+        const result = await probeModel({
+          providerId: candidate.provider.id,
+          groupId: candidate.group.id,
+          modelId: candidate.model.id,
+        }, controller.signal);
+        if (controller.signal.aborted) return;
+        if (result.status === "failed" || result.status === "unsupported") {
+          message.error(t(`modelProvider.probe.reason.${result.code}`));
+          return;
+        }
+        message.success(t(`modelProvider.probe.${result.status}`, { name: candidate.model.name }));
+        closeSelection();
+        if (candidate.value !== selectedValue) handleModelSelection(module.key, candidate.value);
+      } catch (error) {
+        if (!controller.signal.aborted) message.error(t(`modelProvider.probe.reason.${probeFailureCode(error)}`));
+      } finally {
+        if (pendingProbe.current === controller) {
+          pendingProbe.current = undefined;
+          setProbing(false);
+        }
+      }
+    };
     return { key: module.key, configured, node: (
       <div
         ref={module.key === highlightTarget ? highlightedRowRef : undefined}
@@ -499,8 +546,45 @@ export default function DefaultModelConfigPanel({
               <DownOutlined className="model-provider-select-caret" />
             </span>
           }
-          value={selectedValue}
-          onChange={(value) => handleModelSelection(module.key, value)}
+          open={editing}
+          value={editing ? draft.value : selectedValue}
+          onKeyDownCapture={(event: React.KeyboardEvent) => {
+            if (editing && event.key === "Tab" && !event.shiftKey && event.target instanceof HTMLInputElement) {
+              event.preventDefault();
+              event.stopPropagation();
+              selectionFooter.current?.querySelector("button")?.focus();
+            }
+          }}
+          onClear={() => {
+            closeSelection();
+            handleModelSelection(module.key, undefined);
+          }}
+          onSelect={(value: string) => {
+            if (probing) return;
+            // A single-select option requests closure immediately after onSelect.
+            optionJustSelected.current = true;
+            setDraft({ capability: module.key, value });
+            queueMicrotask(() => { optionJustSelected.current = false; });
+          }}
+          popupRender={(menu: ReactElement) => <>
+            {selectInteractionProps.popupRender(menu)}
+            <div ref={editing ? selectionFooter : undefined} className="model-provider-confirm-selection"
+              onMouseDown={(event) => event.preventDefault()}
+              onKeyDown={(event) => {
+                event.stopPropagation();
+                if (event.key === "Escape") closeSelection();
+              }}
+              onBlur={(event) => {
+                if (!event.currentTarget.contains(event.relatedTarget) &&
+                    event.relatedTarget?.id !== `model-provider-${module.key.toLowerCase()}`) closeSelection();
+              }}>
+              <span>{t("modelProvider.probe.confirmHint")}</span>
+              <Button size="small" onClick={closeSelection}>{t("common.cancel")}</Button>
+              <Button size="small" type="primary" loading={probing}
+                disabled={!candidate || !isSelectable(candidate)}
+                onClick={() => void confirmSelection()}>{t("modelProvider.probe.confirm")}</Button>
+            </div>
+          </>}
           onSearch={(value) => {
             if (value.trim()) {
               setCollapsedSuppliers((current) => ({ ...current, [module.key]: [] }));
@@ -512,8 +596,13 @@ export default function DefaultModelConfigPanel({
           }}
           onDropdownVisibleChange={(open) => {
             if (open) {
+              if (!editing) {
+                closeSelection();
+                setDraft({ capability: module.key, value: selectedValue });
+              }
               void loadModuleModels(module.key);
-            } else {
+            } else if (!optionJustSelected.current && editing && !selectionFooter.current?.contains(document.activeElement)) {
+              closeSelection();
               setKeyboardNavigation(false);
             }
           }}
@@ -564,7 +653,7 @@ export default function DefaultModelConfigPanel({
                     <Select.Option
                       key={value}
                       title={`${displayName} · ${supplierDisplayName}`}
-                      disabled={!isSelectable(option)}
+                      disabled={probing || !isSelectable(option)}
                       label={renderModelValue(option)}
                       value={value}
                     >

@@ -46,6 +46,7 @@ vi.mock("@/runtime/cloud/session", () => ({
 
 vi.mock("../api", () => ({
   modelProvidersApi: {
+    apiCoreModelProvidersModelProviderIdGroupsGroupIdModelsModelIdProbePost: vi.fn().mockResolvedValue({ data: { status: "passed", code: "ok", elapsed_ms: 5 } }),
     apiCoreModelProvidersGet: mocks.getProviders,
     apiCoreModelProvidersSelectedModelsGet: mocks.getSelectedModels,
     apiCoreModelProvidersSelectedProvidersGet: mocks.getSelectedProviders,
@@ -121,6 +122,7 @@ describe("Default model services with the LazyMind Cloud system provider", () =>
     fireEvent.mouseDown(llmSelect);
     const option = await screen.findByText("LazyMind Text");
     fireEvent.click(option);
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
 
     await waitFor(() =>
       expect(mocks.saveSelectedModels).toHaveBeenCalledWith({

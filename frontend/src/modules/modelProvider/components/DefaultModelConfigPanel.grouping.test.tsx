@@ -49,6 +49,7 @@ vi.mock("../api", () => ({
   previewEmbeddingSwitch: mocks.previewEmbeddingSwitch,
   clearEmbeddingChunks: mocks.clearEmbeddingChunks,
   modelProvidersApi: {
+    apiCoreModelProvidersModelProviderIdGroupsGroupIdModelsModelIdProbePost: async () => ({ data: { status: "passed", code: "ok", elapsed_ms: 5 } }),
     apiCoreModelProvidersGet: mocks.providers,
     apiCoreModelProvidersSelectedModelsGet: mocks.selections,
     apiCoreModelProvidersSelectedProvidersGet: mocks.services,
@@ -140,6 +141,7 @@ const chooseCandidateEmbedding = async () => {
   const select = await readyToSelect("modelProvider.module.embeddingTitle");
   fireEvent.mouseDown(select);
   fireEvent.click(await screen.findByText("New embedding", { selector: "strong" }));
+  fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
 };
 
 const expectLocalizedWarning = async (content: string) => {
@@ -651,6 +653,8 @@ describe("default capability configuration groups", () => {
       })));
       expect(mocks.clearEmbeddingChunks).not.toHaveBeenCalled();
       expect(mocks.saveModel).not.toHaveBeenCalled();
+      expect(success).toHaveBeenCalledWith("modelProvider.probe.passed");
+      success.mockClear();
       return confirm.mock.calls[0][0];
     };
 
@@ -950,6 +954,7 @@ describe("default capability configuration groups", () => {
     expect(within(group("modelProvider.module.llmChatTitle")).getByText("Demo model · Demo")).toBeInTheDocument();
     expect(screen.getByText("Other model", { selector: "strong" })).toBeInTheDocument();
     fireEvent.click(screen.getByText("Other model", { selector: "strong" }));
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
     await waitFor(() => expect(mocks.saveModel).toHaveBeenCalled());
     expect(mocks.saveModel.mock.calls[0][0].setSelectedModelsOpenAPIRequest.selections).toEqual(expect.arrayContaining([
       expect.objectContaining({ model_key: "llm", model_id: "other-model" }),
@@ -1200,6 +1205,7 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.ttsTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.ttsTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
     await waitFor(() => expect(mocks.saveModel).toHaveBeenCalled());
     expect(group("modelProvider.module.ttsTitle")).toHaveClass("is-pending");
     expect(categoryButton("voice")).toHaveTextContent("0/2");
@@ -1321,6 +1327,7 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.llmChatTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.llmChatTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
     await waitFor(() => expect(mocks.saveModel).toHaveBeenCalled());
     expect(group("modelProvider.module.llmChatTitle")).toHaveClass("is-pending");
     expect(mocks.changed).not.toHaveBeenCalled();
@@ -1334,6 +1341,7 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.ttsTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.ttsTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
     await waitFor(() => expect(mocks.changed).toHaveBeenCalled());
     expect(group("modelProvider.module.ttsTitle")).toHaveClass("is-pending");
   });
@@ -1370,6 +1378,7 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.ttsTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.ttsTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
     await waitFor(() => expect(group("modelProvider.module.ttsTitle")).not.toHaveClass("is-pending"));
     await act(async () => { resolveRefresh({ data: { selections: [] } }); });
     expect(group("modelProvider.module.ttsTitle")).not.toHaveClass("is-pending");

@@ -60867,7 +60867,7 @@ export const ModelProvidersApiAxiosParamCreator = function (configuration?: Conf
             };
         },
         /**
-         * Tests an owned model with its saved supplier protocol, shared API address and currently enabled key. No credential or metadata overrides are accepted. Does not modify verification, credentials, models or default selections. Media probes do not download output; accepted video tasks are distinct from completed inference.
+         * Tests an owned model with its saved supplier protocol, shared API address and currently enabled key, or a selectable LazyMind Cloud catalog model using the current Cloud session. No credential or metadata overrides are accepted. Does not modify verification, credentials, models or default selections. Media probes do not download output; accepted video tasks are distinct from completed inference.
          * @summary Test one saved model with a minimal inference request
          * @param {string} modelProviderId
          * @param {string} groupId
@@ -61847,7 +61847,7 @@ export const ModelProvidersApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Tests an owned model with its saved supplier protocol, shared API address and currently enabled key. No credential or metadata overrides are accepted. Does not modify verification, credentials, models or default selections. Media probes do not download output; accepted video tasks are distinct from completed inference.
+         * Tests an owned model with its saved supplier protocol, shared API address and currently enabled key, or a selectable LazyMind Cloud catalog model using the current Cloud session. No credential or metadata overrides are accepted. Does not modify verification, credentials, models or default selections. Media probes do not download output; accepted video tasks are distinct from completed inference.
          * @summary Test one saved model with a minimal inference request
          * @param {string} modelProviderId
          * @param {string} groupId
@@ -62293,7 +62293,7 @@ export const ModelProvidersApiFactory = function (configuration?: Configuration,
             return localVarFp.apiCoreModelProvidersModelProviderIdGroupsGroupIdModelsModelIdPatch(requestParameters.modelProviderId, requestParameters.groupId, requestParameters.modelId, requestParameters.updateModelProviderGroupModelOpenAPIRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Tests an owned model with its saved supplier protocol, shared API address and currently enabled key. No credential or metadata overrides are accepted. Does not modify verification, credentials, models or default selections. Media probes do not download output; accepted video tasks are distinct from completed inference.
+         * Tests an owned model with its saved supplier protocol, shared API address and currently enabled key, or a selectable LazyMind Cloud catalog model using the current Cloud session. No credential or metadata overrides are accepted. Does not modify verification, credentials, models or default selections. Media probes do not download output; accepted video tasks are distinct from completed inference.
          * @summary Test one saved model with a minimal inference request
          * @param {ModelProvidersApiApiCoreModelProvidersModelProviderIdGroupsGroupIdModelsModelIdProbePostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -62991,7 +62991,7 @@ export class ModelProvidersApi extends BaseAPI {
     }
 
     /**
-     * Tests an owned model with its saved supplier protocol, shared API address and currently enabled key. No credential or metadata overrides are accepted. Does not modify verification, credentials, models or default selections. Media probes do not download output; accepted video tasks are distinct from completed inference.
+     * Tests an owned model with its saved supplier protocol, shared API address and currently enabled key, or a selectable LazyMind Cloud catalog model using the current Cloud session. No credential or metadata overrides are accepted. Does not modify verification, credentials, models or default selections. Media probes do not download output; accepted video tasks are distinct from completed inference.
      * @summary Test one saved model with a minimal inference request
      * @param {ModelProvidersApiApiCoreModelProvidersModelProviderIdGroupsGroupIdModelsModelIdProbePostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.

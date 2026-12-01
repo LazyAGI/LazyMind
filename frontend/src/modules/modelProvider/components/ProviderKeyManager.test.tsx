@@ -59,6 +59,21 @@ describe("provider key controls", () => {
     expect(screen.getByText("****1234")).toBeInTheDocument();
   });
 
+  it("focuses an additional key below the saved key and waits for confirmation", async () => {
+    const current = { ...props(), onCreate: vi.fn().mockResolvedValue(true) };
+    render(<ProviderKeyManager {...current} />);
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.workspace.addKey" }));
+    const input = screen.getByLabelText("modelProvider.apiKeyLabel");
+    expect(input).toHaveFocus();
+    expect(screen.getByText("****1234")).toBeVisible();
+    fireEvent.change(input, { target: { value: "new-supplier-key" } });
+    fireEvent.blur(input);
+    expect(current.onCreate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
+    await waitFor(() => expect(input).not.toBeInTheDocument());
+    expect(current.onCreate).toHaveBeenCalledWith("new-supplier-key");
+  });
+
   it("opens management after inline creation gives an unconfigured supplier its first storage", async () => {
     const create = vi.fn().mockResolvedValue(true);
     function Harness() {

@@ -14,16 +14,6 @@ const mocks = vi.hoisted(() => ({
   getSelectedProviders: vi.fn(),
 }));
 
-vi.mock("antd", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("antd")>();
-  const Select = ({ id, onChange }: { id?: string; onChange: (value: string) => void }) => (
-    <button aria-label={id} onClick={() => onChange("own:provider:group:model")}>Select</button>
-  );
-  Select.Option = actual.Select.Option;
-  Select.OptGroup = actual.Select.OptGroup;
-  return { ...actual, Select };
-});
-
 vi.mock("@/modules/knowledge/components/TextIndexManager", () => ({ default: () => null }));
 
 vi.mock("react-i18next", () => ({
@@ -58,6 +48,7 @@ vi.mock("@/runtime/cloud/session", () => ({
 
 vi.mock("../api", () => ({
   modelProvidersApi: {
+    apiCoreModelProvidersModelProviderIdGroupsGroupIdModelsModelIdProbePost: async () => ({ data: { status: "passed", code: "ok", elapsed_ms: 1 } }),
     apiCoreModelProvidersGet: mocks.getProviders,
     apiCoreModelProvidersSelectedModelsPut: mocks.saveModels,
     apiCoreModelProvidersModelsGet: vi.fn().mockResolvedValue({ data: { models: [{
@@ -139,7 +130,10 @@ describe("DefaultModelConfigPanel collaboration visibility", () => {
     const resolved = vi.fn();
     renderPanel("image_generator", resolved);
     await waitFor(() => expect(mocks.getSelectedModels).toHaveBeenCalled());
-    fireEvent.click(await screen.findByRole("button", { name: "model-provider-image_generator" }));
+    fireEvent.mouseDown(await screen.findByRole("combobox", { name: "modelProvider.module.textToImageTitle" }));
+    fireEvent.click(await screen.findByText("Demo model", { selector: "strong" }));
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
+    await waitFor(() => expect(mocks.saveModels).toHaveBeenCalled());
     expect(resolved).not.toHaveBeenCalled();
     finishSave({ data: { selections: [{ model_key: "text2image", model_id: "model", availability: "available" }] } });
     await waitFor(() => expect(resolved).toHaveBeenCalledTimes(1));
@@ -150,7 +144,9 @@ describe("DefaultModelConfigPanel collaboration visibility", () => {
     const resolved = vi.fn();
     renderPanel("image_generator", resolved);
     await waitFor(() => expect(mocks.getSelectedModels).toHaveBeenCalled());
-    fireEvent.click(await screen.findByRole("button", { name: "model-provider-image_generator" }));
+    fireEvent.mouseDown(await screen.findByRole("combobox", { name: "modelProvider.module.textToImageTitle" }));
+    fireEvent.click(await screen.findByText("Demo model", { selector: "strong" }));
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
     await waitFor(() => expect(mocks.saveModels).toHaveBeenCalled());
     expect(resolved).not.toHaveBeenCalled();
   });
