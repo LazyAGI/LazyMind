@@ -2981,9 +2981,6 @@ const enUS = {
   showcase: {
     featuredTitle: "Featured capabilities",
     openPaperLibrary: "Open paper collections",
-    paperReadingTitle: "Paper reading",
-    paperReadingDescription: "Choose an accessible paper collection, then open a paper to read its full text.",
-    choosePaperLibrary: "Choose a paper collection",
     noPaperLibraries: "No accessible paper collections. Create one in Knowledge or ask its owner to share it.",
     noMatchingPaperLibraries: "No paper collections match these filters",
     featuredDescription: "Start with a real case and turn an idea into a deliverable result.",

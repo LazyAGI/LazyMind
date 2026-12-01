@@ -42,6 +42,9 @@ interface Props {
     onUploadPdf?: (file: File, importContext?: PaperUploadContext) => Promise<string | void>;
     title?: string;
     onBack?: () => void;
+    listLabel?: string;
+    listHref?: string;
+    backLabel?: string;
     onOpenAttachment?: (documentId: string) => void;
 }
 async function copyText(value: string, label: string) {
@@ -72,7 +75,7 @@ export default function PaperLibrary(props: Props) {
     }, []);
     return <PaperLibraryContent key={userId} {...props} userId={userId}/>;
 }
-function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文库", onBack, onOpenAttachment, canParse = true }: Props & { userId: string }) {
+function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文库", onBack, listLabel, listHref, backLabel = "返回知识库", onOpenAttachment, canParse = true }: Props & { userId: string }) {
     const sessionToken = AgentAppsAuth.getAccessToken();
     const cachedView = useMemo(() => readLibraryViewCache(sessionToken, datasetId), [sessionToken, datasetId]);
     const lastRefresh = useRef(0);
@@ -672,8 +675,8 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     <section className="paper-library">
       <header className="paper-library-head">
         <div className="paper-library-heading">
-          {onBack && <Button className="paper-library-back" type="text" icon={<ArrowLeftOutlined />} aria-label="返回知识库" onClick={onBack} />}
-          <PaperBreadcrumb libraryName={title} onKnowledgeClick={onBack} />
+          {onBack && <Button className="paper-library-back" type="text" icon={<ArrowLeftOutlined />} aria-label={backLabel} title={backLabel} onClick={onBack} />}
+          <PaperBreadcrumb libraryName={title} onKnowledgeClick={onBack} listHref={listHref} listLabel={listLabel} backLabel={backLabel} />
 
         </div>
         <div className="paper-library-tools" role="toolbar" aria-label="文献工具">

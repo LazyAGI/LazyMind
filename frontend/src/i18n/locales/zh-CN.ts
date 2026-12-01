@@ -2943,9 +2943,6 @@ const zhCN = {
   showcase: {
     featuredTitle: "精选能力",
     openPaperLibrary: "打开论文集",
-    paperReadingTitle: "论文阅读",
-    paperReadingDescription: "选择你有权访问的论文集，再选择论文打开全文阅读。",
-    choosePaperLibrary: "选择论文集",
     noPaperLibraries: "还没有可访问的论文集，可在知识库中新建或请拥有者共享。",
     noMatchingPaperLibraries: "没有符合筛选条件的论文集",
     featuredDescription: "从一个真实案例开始，让想法直接变成可交付的结果。",
