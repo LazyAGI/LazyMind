@@ -489,3 +489,30 @@ def test_preparation_tools_execute_with_normal_workspace_authorization(monkeypat
     assert diagnostic['candidate_names'] == ['retrieval']
     assert diagnostic['selected_directions'] == ['RAG']
     assert 'selected_directions must contain distinct exact names' in diagnostic['reason']
+
+
+def test_saved_bibliography_reads_original_without_parse_task(monkeypatch):
+    import base64
+    import fitz
+
+    document = fitz.open()
+    page = document.new_page()
+    page.insert_text((72, 72), 'An independently stored paper\nAda Lovelace\nAbstract: A result.')
+    raw = document.tobytes()
+    document.close()
+    monkeypatch.setattr(ar, 'require_internal_token', lambda token: token)
+    observed = {}
+
+    async def capture(payload, token):
+        observed['text'] = payload.text
+        observed['images'] = payload.page_images
+        observed['token'] = token
+        return {'kind': 'paper', 'title': 'An independently stored paper'}
+
+    monkeypatch.setattr(ar, 'extract_metadata', capture)
+    result = asyncio.run(ar.extract_saved_bibliography(
+        ar.BibliographyPdfRequest(pdf_base64=base64.b64encode(raw).decode()), 'internal'))
+    assert result['kind'] == 'paper'
+    assert 'An independently stored paper' in observed['text']
+    assert len(observed['images']) == 1
+    assert observed['token'] == 'internal'
