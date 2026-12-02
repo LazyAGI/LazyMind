@@ -35,6 +35,7 @@ export interface ChatImperativeProps {
     driverMessage: string,
   ) => void;
   focusInput?: () => void;
+  getLatestMessageText?: () => string | undefined;
 }
 
 export interface ChatContainerProps {

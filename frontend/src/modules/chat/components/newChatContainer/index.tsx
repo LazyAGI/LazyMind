@@ -303,6 +303,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
     }, [conversation.regenerate]);
 
     const chatContentRef = conversation.scroll.chatContentRef;
+    const visibleScroll = useRef<{ sessionId?: string; top: number }>();
     const hiddenScroll = useRef<{ sessionId?: string; top: number }>();
     const pauseFollowing = conversation.scroll.pauseFollowing;
     useLayoutEffect(() => {
@@ -310,7 +311,10 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       if (!container) return;
       if (paneHidden) {
         if (!hiddenScroll.current || hiddenScroll.current.sessionId !== sessionId) {
-          hiddenScroll.current = { sessionId, top: container.scrollTop };
+          // A floating composer removes the transcript from layout before this effect runs.
+          const lastVisible = visibleScroll.current;
+          hiddenScroll.current = lastVisible && lastVisible.sessionId === sessionId
+            ? lastVisible : { sessionId, top: container.scrollTop };
         }
       } else {
         const saved = hiddenScroll.current;
@@ -573,6 +577,12 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
     ]);
 
     useImperativeHandle(ref, () => ({
+      getLatestMessageText: () => {
+        const last = conversation.messageListRef.current.findLast(item =>
+          (item.role === RoleTypes.USER || item.role === RoleTypes.ASSISTANT) &&
+          !item.is_resumed && (item.display_delta || item.delta)?.trim());
+        return (last?.display_delta || last?.delta)?.trim().slice(0, 240);
+      },
       replaceMessageList: conversation.replaceMessageList,
       mergeHistoryPage: conversation.mergeHistoryPage,
       createNewChat: conversation.createNewChat,
@@ -682,7 +692,10 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
               updateAssistantMessage={conversation.updateAssistantMessage}
               onCiteMessage={handleAddCiteMessage}
               onOpenSideChat={onOpenSideChat}
-              onScroll={conversation.scroll.handleScroll}
+              onScroll={() => {
+                if (!paneHidden && chatContentRef.current) visibleScroll.current = { sessionId, top: chatContentRef.current.scrollTop };
+                conversation.scroll.handleScroll();
+              }}
               chatContentRef={conversation.scroll.chatContentRef}
               sessionId={sessionId}
               editingUserMessageIndex={userEdit.editingUserMessageIndex}
