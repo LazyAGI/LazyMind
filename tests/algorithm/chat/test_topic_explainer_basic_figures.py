@@ -62,7 +62,8 @@ def test_formula_labels_in_html_svg_and_interactive_states():
     assert [s['baseline-shift'] for s in soup.select('svg text tspan')] == ['sub', 'super']
     assert not soup.select('svg text math')
     assert soup.select_one('foreignobject div math mfrac')
-    assert soup.select_one('template math msub')
+    # A template's inert subtree has its own selector scope.
+    assert soup.select_one('template#next').select_one('math msub')
     assert '$20 to $30' in soup.figcaption.text
 
 
