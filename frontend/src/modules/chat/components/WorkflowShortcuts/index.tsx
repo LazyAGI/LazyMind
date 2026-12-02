@@ -45,8 +45,13 @@ export default function WorkflowShortcuts({ visible, selected, display, count, c
     document.addEventListener('keydown', dismiss);
     return () => document.removeEventListener('keydown', dismiss);
   }, [previewOpen]);
+  const wasChatExpanded = useRef(false);
   useLayoutEffect(() => {
-    if (visible && !chatExpanded) dock.current?.querySelector<HTMLButtonElement>(`[data-tab="${selected}"]:enabled`)?.focus({ preventScroll: true });
+    if (visible && !chatExpanded) {
+      const focusTab = wasChatExpanded.current ? 'chat' : selected;
+      dock.current?.querySelector<HTMLButtonElement>(`[data-tab="${focusTab}"]:enabled`)?.focus({ preventScroll: true });
+    }
+    wasChatExpanded.current = chatExpanded;
   }, [visible, selected, chatExpanded, dock]);
   if (!visible) return null;
 
