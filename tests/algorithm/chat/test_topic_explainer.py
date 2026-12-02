@@ -753,7 +753,8 @@ def test_visual_pdf_page_is_scoped_bounded_cached_and_cleaned(monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize('file_type', ['pdf', 'png'])
-@pytest.mark.parametrize(('dedicated_vision', 'backup_vision'), [(False, True), (True, True), (True, False), (False, False)])
+@pytest.mark.parametrize(('dedicated_vision', 'backup_vision'),
+                         [(False, True), (True, True), (True, False), (False, False)])
 def test_visual_reads_follow_committed_fallback_or_explicit_vision_role(
     file_type, dedicated_vision, backup_vision, provider, monkeypatch, tmp_path,
 ):
@@ -1038,7 +1039,7 @@ def test_native_sonnet_request_encodes_figure_as_anthropic_image_block(provider,
         model = ClaudeChat(api_key='test', model='sonnet', base_url=provider.url, stream=False, type='vlm')
         runner = CancellableLLM(model, cancel_check=lambda _: False,
                                 visual_tool_input=lambda current, view: with_source_images(current, workspace, view))
-        runner({"input": messages})
+        runner({'input': messages})
     sent, = provider.requests
     assert sent['messages'][-2]['content'][0]['type'] == 'tool_result'
     image = sent['messages'][-1]['content'][-1]
