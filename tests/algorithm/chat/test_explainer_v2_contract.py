@@ -173,6 +173,8 @@ def test_notes_duration_magnitude_controls_repair(words, severity):
 
 @pytest.mark.parametrize('termination', ['exit', 'kill'])
 def test_crashed_process_run_can_resume_saved_checkpoint(tmp_path, termination):
+    import os
+    import signal
     import subprocess
     import sys
     child = subprocess.run([sys.executable, '-c', '''
@@ -183,10 +185,11 @@ run = store.create('alice', {'topic': 'saved topic'}, [])
 store.save('alice', run, 'deck', {'checkpoint': True})
 print(run, flush=True)
 if sys.argv[2] == 'kill':
-    os.kill(os.getpid(), signal.SIGKILL)
+    os.kill(os.getpid(), signal.SIGTERM)
 os._exit(23)
 ''', str(tmp_path), termination], text=True, capture_output=True, timeout=30)
-    assert child.returncode == (23 if termination == 'exit' else -9), child.stderr
+    killed = signal.SIGTERM if os.name == 'nt' else -signal.SIGTERM
+    assert child.returncode == (23 if termination == 'exit' else killed), child.stderr
     run = child.stdout.strip()
     store = RunStore(tmp_path)
     retry = store.resume('alice', run)
@@ -241,7 +244,7 @@ def test_create_failure_releases_unpublished_execution_lease(tmp_path, monkeypat
     with pytest.raises(OSError):
         store.create('alice', {'topic': 'test'}, [])
     assert not store._leases
-    [path] = list(tmp_path.rglob('.execution.lock'))
-    assert not path.with_name('run.json').exists()
-    with FileLock(str(path)).acquire(timeout=0):
+    [brief] = list(tmp_path.rglob('brief.json'))
+    assert not brief.with_name('run.json').exists()
+    with FileLock(str(brief.with_name('.execution.lock'))).acquire(timeout=0):
         pass

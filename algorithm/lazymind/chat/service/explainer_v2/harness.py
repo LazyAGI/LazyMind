@@ -104,13 +104,13 @@ class StageModel:
             result = []
 
             @fc_register(host_file='NONE', exclusive=True)
-            def submit_result(payload: str) -> str:
+            def submit_result(payload: str, _result=result) -> str:
                 """Submit the complete JSON object for this stage, encoded as a JSON string."""
                 try:
                     parsed = schema.model_validate_json(payload)
                 except ValueError as exc:
                     raise ToolExecutionError(str(exc)[:1500]) from exc
-                result.append(parsed)
+                _result.append(parsed)
                 return 'Saved.'
 
             runtime = self.request.runtime
@@ -118,8 +118,10 @@ class StageModel:
             # An explicit account limit remains authoritative.
             stage_config = _stage_config(runtime.llm_config)
             role = stage_config['llm']
-            candidates = tuple({**candidate, 'llm_config': _stage_config(
-                candidate.get('llm_config'), role['max_output_tokens'])} for candidate in runtime.model_fallback_candidates)
+            candidates = tuple(
+                {**candidate, 'llm_config': _stage_config(candidate.get('llm_config'), role['max_output_tokens'])}
+                for candidate in runtime.model_fallback_candidates
+            )
             instruction = (
                 self.policy + '\nReturn one concise, complete JSON object using submit_result. '
                 'Never output HTML, CSS, JavaScript or a markdown fence. '
@@ -160,9 +162,8 @@ class StageModel:
                             if kind == 'event' and event.get('tag') == 'runtime_event':
                                 detail = event.get('runtime_event', event)
                                 data = detail.get('data', {})
-                                record['model_events'].append({k: data[k] for k in
-                                                               ('model_call_id', 'kind', 'finish', 'usage', 'duration_ms')
-                                                               if k in data})
+                                event_keys = ('model_call_id', 'kind', 'finish', 'usage', 'duration_ms')
+                                record['model_events'].append({k: data[k] for k in event_keys if k in data})
                                 await self.notify({'runtime_event': detail})
                 self.cancel(None)
                 if not result:
@@ -290,16 +291,20 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
         store.save(owner, run_id, 'implementation', versions)
         store.save(owner, run_id, 'request', {
             'conversation_id': request.conversation.conversation_id, 'revision': revision,
-            'policy_version': '1', 'max_repair_rounds': min(2, max(0, int(os.getenv('LAZYMIND_EXPLAINER_REPAIR_ROUNDS', '2')))),
+            'policy_version': '1',
+            'max_repair_rounds': min(2, max(0, int(os.getenv('LAZYMIND_EXPLAINER_REPAIR_ROUNDS', '2')))),
         })
         await notify({'think': f'讲解编号 {run_id}。正在整理讲解目标与材料。\n', 'text': None, 'sources': []})
         model = model_factory(request, store, run_id, notify)
-        store.save(owner, run_id, 'budgets', {'stage_attempts': 64, 'stage_timeout_seconds': 180,
-                                            'model_elapsed_seconds': getattr(model, 'budget_seconds', None)})
+        store.save(owner, run_id, 'budgets', {
+            'stage_attempts': 64, 'stage_timeout_seconds': 180,
+            'model_elapsed_seconds': getattr(model, 'budget_seconds', None),
+        })
         evidence_context = [{'source_id': s.source_id, 'title': s.title,
                              'text': '\n'.join(f'L{i}: {line}' for i, line in enumerate(s.text[:30000].splitlines(), 1)),
                              'truncated': len(s.text) > 30000} for s in sources]
         store.save(owner, run_id, 'source-windows', evidence_context)
+
         class VerifiedEvidence(EvidenceSet):
             @model_validator(mode='after')
             def check_sources(self):
@@ -324,23 +329,39 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
             if restored is not None:
                 evidence = [Evidence.model_validate(e) for e in restored]
             else:
-                facts = await model('evidence', 'Identify up to 12 useful claims for this talk. '
-                                    'Only supplied materials may be source_fact. Use inference for general knowledge; '
-                                    'mark invented examples teaching_example. Citation locators must resolve in supplied text. '
-                                    + compact({'brief': brief.model_dump(mode='json', exclude={'sources'}), 'sources': evidence_context}), VerifiedEvidence)
+                facts = await model(
+                    'evidence',
+                    'Identify up to 12 useful claims for this talk. '
+                    'Only supplied materials may be source_fact. Use inference for general knowledge; '
+                    'mark invented examples teaching_example. '
+                    'Citation locators must resolve in supplied text. '
+                    + compact({
+                        'brief': brief.model_dump(mode='json', exclude={'sources'}),
+                        'sources': evidence_context,
+                    }),
+                    VerifiedEvidence,
+                )
                 evidence = facts.evidence
                 store.save(owner, run_id, 'evidence', [dump(e) for e in evidence])
             restored = saved(run_id, 'outline') if resume_id else None
             if restored is not None:
                 outline = Outline.model_validate(restored)
             else:
-                outline = await model('outline', 'Plan the talk in 2–24 pages, usually one page per 60–100 seconds. '
-                                      'Allocate the requested duration across pages. Each page has one explanation task. '
-                                      'requires may only name concepts already in brief.audience.known or introduced on earlier pages. '
-                                      'Every page references registered claim_ids. '
-                                      'Use stable ids s1, s2, ... . Introduce prerequisites before using them. '
-                                      'Outline fields are brief; do not write narration yet. '
-                                      + compact({'brief': brief.model_dump(mode='json', exclude={'sources'}), 'evidence': [dump(e) for e in evidence]}), Outline)
+                outline = await model(
+                    'outline',
+                    'Plan the talk in 2–24 pages, usually one page per 60–100 seconds. '
+                    'Allocate the requested duration across pages. Each page has one explanation task. '
+                    'requires may only name concepts already in brief.audience.known '
+                    'or introduced on earlier pages. '
+                    'Every page references registered claim_ids. '
+                    'Use stable ids s1, s2, ... . Introduce prerequisites before using them. '
+                    'Outline fields are brief; do not write narration yet. '
+                    + compact({
+                        'brief': brief.model_dump(mode='json', exclude={'sources'}),
+                        'evidence': [dump(e) for e in evidence],
+                    }),
+                    Outline,
+                )
                 if brief.duration_minutes:
                     target = brief.duration_minutes * 60
                     total = sum(p.estimated_seconds for p in outline.slides)
@@ -359,8 +380,11 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
                 slide.estimated_seconds = page.estimated_seconds
             for page in outline.slides[len(slides):]:
                 await notify({'think': f'正在编写 {page.title}。\n', 'text': None, 'sources': []})
-                slide = await model('slide-' + page.id, _slide_task(brief, page, evidence, evidence_context, outline.slides, slides),
-                                    _timed_slide_schema(page.estimated_seconds))
+                slide = await model(
+                    'slide-' + page.id,
+                    _slide_task(brief, page, evidence, evidence_context, outline.slides, slides),
+                    _timed_slide_schema(page.estimated_seconds),
+                )
                 if slide.id != page.id:
                     raise ValueError('生成页的标识与大纲不一致。')
                 slide.estimated_seconds = page.estimated_seconds
@@ -411,6 +435,7 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
                 })
 
         review_slide_id = None
+
         class VerifiedReview(Review):
             @model_validator(mode='after')
             def check_evidence_targets(self):
@@ -442,36 +467,52 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
                     continue
                 review_slide_id = slide.id
                 await notify({'think': f'正在核对：{slide.title}。\n', 'text': None, 'sources': []})
-                review = await model('review-' + slide.id,
-                                     'Review this page as a presentation for the stated audience. '
-                                     'Check missing premises, inference links, examples, claim boundaries, '
-                                     'duration and consistency with neighboring pages. Compare adjacent speaker_notes: '
-                                     'flag repeated worked examples, a page doing the next page task, and incorrect previous/next-page transitions. '
-                                     'Check that every input needed to reconstruct a state appears as an incoming dependency in a process visual. '
-                                     'Return at most three located issues, '
-                                     'each field under 100 characters. Do not quote the whole slide. Return an empty issues list if valid. '
-                                     'Use the supplied narration_estimate for length checks; do not invent character counts. '
-                                     'It is an approximate speaking-time estimate, not an observed rehearsal. '
-                                     'Set target_kind=evidence ONLY if the registered claim itself is wrong; use its exact claim_id alone as target. '
-                                     'If the claim is correct but the slide treats an example as an observation, overstates it or misquotes it, '
-                                     'set target_kind=slide and target the page field (message, visual, steps or speaker_notes). '
-                                     'Never repair valid evidence to justify a page error. For evidence entries, identify the issue '
-                                     'with category evidence or evidence_consistency. For a page issue use its '
-                                     'actual slide field as target. Always set slide_id to the reviewed page, '
-                                     'including global evidence issues; never leave slide_id blank. '
-                                     'During a revision verify the new decision rule on every affected page, including '
-                                     'its notes and evidence. Flag unsupported stronger claims, repeated explanations and '
-                                     'contradictions with the requested change. General knowledge may be inference. '
-                                     + compact({'brief': brief.model_dump(mode='json', exclude={'sources'}), 'slide': dump(slide),
-                                                'narration_estimate': {'seconds': round(60 * estimated_minutes(slide.speaker_notes)),
-                                                                       'basis': '250 Chinese characters or 150 English words per minute'},
-                                                'revision_instruction': revision.get('instruction', ''),
-                                                'revision_target_id': revision.get('slide_id', ''),
-                                                'narrative_context': _narrative_context(deck.slides, slide.id, deck.slides),
-                                                'neighbors': [{'id': s.id, 'message': s.message,
-                                                               'introduces': s.introduces} for s in deck.slides if s.id != slide.id],
-                                                'evidence': [dump(e) for e in evidence],
-                                                'sources': evidence_context}), VerifiedReview)
+                review = await model(
+                    'review-' + slide.id,
+                    'Review this page as a presentation for the stated audience. '
+                    'Check missing premises, inference links, examples, claim boundaries, '
+                    'duration and consistency with neighboring pages. Compare adjacent speaker_notes: '
+                    'flag repeated worked examples, a page doing the next page task, '
+                    'and incorrect previous/next-page transitions. '
+                    'Check that every input needed to reconstruct a state appears as an incoming '
+                    'dependency in a process visual. '
+                    'Return at most three located issues, each field under 100 characters. '
+                    'Do not quote the whole slide. Return an empty issues list if valid. '
+                    'Use the supplied narration_estimate for length checks; do not invent character counts. '
+                    'It is an approximate speaking-time estimate, not an observed rehearsal. '
+                    'Set target_kind=evidence ONLY if the registered claim itself is wrong; '
+                    'use its exact claim_id alone as target. '
+                    'If the claim is correct but the slide treats an example as an observation, '
+                    'overstates it or misquotes it, set target_kind=slide and target the page field '
+                    '(message, visual, steps or speaker_notes). '
+                    'Never repair valid evidence to justify a page error. For evidence entries, '
+                    'identify the issue with category evidence or evidence_consistency. '
+                    'For a page issue use its actual slide field as target. '
+                    'Always set slide_id to the reviewed page, including global evidence issues; '
+                    'never leave slide_id blank. '
+                    'During a revision verify the new decision rule on every affected page, '
+                    'including its notes and evidence. Flag unsupported stronger claims, '
+                    'repeated explanations and contradictions with the requested change. '
+                    'General knowledge may be inference. '
+                    + compact({
+                        'brief': brief.model_dump(mode='json', exclude={'sources'}),
+                        'slide': dump(slide),
+                        'narration_estimate': {
+                            'seconds': round(60 * estimated_minutes(slide.speaker_notes)),
+                            'basis': '250 Chinese characters or 150 English words per minute',
+                        },
+                        'revision_instruction': revision.get('instruction', ''),
+                        'revision_target_id': revision.get('slide_id', ''),
+                        'narrative_context': _narrative_context(deck.slides, slide.id, deck.slides),
+                        'neighbors': [
+                            {'id': s.id, 'message': s.message, 'introduces': s.introduces}
+                            for s in deck.slides if s.id != slide.id
+                        ],
+                        'evidence': [dump(e) for e in evidence],
+                        'sources': evidence_context,
+                    }),
+                    VerifiedReview,
+                )
                 for issue in review.issues:
                     if issue.slide_id != slide.id:
                         raise ValueError('审查问题必须定位到正在审查的页面。')
@@ -480,7 +521,13 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
             rendered.update(run_id=run_id, delivery=dump(brief.delivery), evidence=[dump(e) for e in evidence],
                             sources=[{'source_id': s.source_id, 'title': s.title} for s in sources])
             model.cancel(None)
-            structural = [i for i in issues if i.get('severity') == 'error' and (i.get('category') in ('visual', 'structure', 'step') or str(i.get('target', '')).startswith('visual'))]
+            structural = [
+                i for i in issues
+                if i.get('severity') == 'error' and (
+                    i.get('category') in ('visual', 'structure', 'step')
+                    or str(i.get('target', '')).startswith('visual')
+                )
+            ]
             if structural:
                 browser_report = {'status': 'blocked', 'issues': [], 'screenshots': []}
             else:
@@ -497,6 +544,7 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
                 return {'run_id': run_id, 'html': html, 'issues': issues, 'status': 'completed'}
             if browser_report.get('status') == 'unavailable':
                 raise ValueError('内容已保存，但运行环境缺少可用浏览器，尚未完成页面验证。')
+
             def problem_summary(problems):
                 return '；'.join(f'{str(i.get("slide_id") or "全稿")[:32]} '
                                 + ' '.join(str(i.get('observation') or i.get('target') or '').split())[:96]
@@ -523,27 +571,37 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
                     # Validate the candidate against this exact pre-repair snapshot. Other
                     # entries may still have pending issues in the same repair round.
                     original = tuple(evidence)
+                    expected_claim_id = fact.claim_id
+                    patch_index = index
+
                     class VerifiedEvidenceRepair(Evidence):
                         @model_validator(mode='after')
-                        def verify_patch(self):
-                            if self.claim_id != fact.claim_id:
+                        def verify_patch(
+                            self, _claim_id=expected_claim_id, _original=original, _index=patch_index,
+                        ):
+                            if self.claim_id != _claim_id:
                                 raise ValueError('修复证据必须保留标识。')
                             candidate = Evidence.model_validate(self.model_dump())
-                            patched = [*original[:index], candidate, *original[index + 1:]]
+                            patched = [*_original[:_index], candidate, *_original[_index + 1:]]
                             errors = [dump(issue) for issue in validate_evidence(sources, patched)
                                       if issue.severity == 'error' and issue.target == self.claim_id]
                             if errors:
                                 raise ValueError(compact(errors)[:3000])
                             return self
 
-                    fixed = await model('repair-evidence-' + fact.claim_id,
-                                        'Correct this evidence entry against the original supplied materials. Retain claim_id. '
-                                        'Use registered claim IDs for based_on. Put source IDs and source lines in source_id '
-                                        'and locator, never in based_on. '
-                                        + compact({'claim': dump(fact), 'sources': evidence_context,
-                                                   'registered_claim_ids': [e.claim_id for e in original],
-                                                   'revision_instruction': revision.get('instruction', ''),
-                                                   'issues': claim_issues[fact.claim_id]}), VerifiedEvidenceRepair)
+                    fixed = await model(
+                        'repair-evidence-' + fact.claim_id,
+                        'Correct this evidence entry against the original supplied materials. Retain claim_id. '
+                        'Use registered claim IDs for based_on. Put source IDs and source lines in source_id '
+                        'and locator, never in based_on. '
+                        + compact({
+                            'claim': dump(fact), 'sources': evidence_context,
+                            'registered_claim_ids': [e.claim_id for e in original],
+                            'revision_instruction': revision.get('instruction', ''),
+                            'issues': claim_issues[fact.claim_id],
+                        }),
+                        VerifiedEvidenceRepair,
+                    )
                     evidence[index] = Evidence.model_validate(dump(fixed))
                     store.save(owner, run_id, 'evidence', [dump(e) for e in evidence])
             affected = set()
@@ -564,11 +622,14 @@ async def generate(request, *, notify, store=None, model_factory=StageModel, bro
                     continue
                 repairs = [i for i in remaining if i.get('slide_id') == slide.id]
                 await notify({'think': f'正在修订：{slide.title}。\n', 'text': None, 'sources': []})
-                replacement = await model('repair-' + slide.id,
-                                          _slide_task(brief, slide, evidence, evidence_context, deck.slides, deck.slides)
-                                          + '\nCorrect the listed issues by revising only this slide. Preserve its id and explanation goal.\n'
-                                          + compact({'issues': repairs, 'revision_instruction': revision.get('instruction', '')}),
-                                          _timed_slide_schema(slide.estimated_seconds))
+                replacement = await model(
+                    'repair-' + slide.id,
+                    _slide_task(brief, slide, evidence, evidence_context, deck.slides, deck.slides)
+                    + '\nCorrect the listed issues by revising only this slide. '
+                    'Preserve its id and explanation goal.\n'
+                    + compact({'issues': repairs, 'revision_instruction': revision.get('instruction', '')}),
+                    _timed_slide_schema(slide.estimated_seconds),
+                )
                 if replacement.id != slide.id:
                     raise ValueError('局部修复必须保留页面标识。')
                 replacement.estimated_seconds = slide.estimated_seconds
@@ -616,16 +677,25 @@ def _slide_task(brief, page, evidence, sources, plan, written):
         'Author exactly one slide. Preserve its id and timing. Put a readable core message on screen. '
         'Notes contain the actual spoken explanation, sized to estimated_seconds, approximately 250 Chinese '
         'characters or 150 English words per minute. Keep visuals concise; put details in speaker_notes. '
-        'Use narrative_context to keep this page distinct: reserve the next page worked example and explanation task for that page. '
-        'A brief bridge is fine; do not repeat adjacent narration to fill time. Previous/next-page references must match the sequence. '
-        'Do not put internal evidence_type labels such as teaching_example on screen or in narration; use natural audience-facing language. '
+        'Use narrative_context to keep this page distinct: reserve the next page worked example '
+        'and explanation task for that page. '
+        'A brief bridge is fine; do not repeat adjacent narration to fill time. '
+        'Previous/next-page references must match the sequence. '
+        'Do not put internal evidence_type labels such as teaching_example on screen or in narration; '
+        'use natural audience-facing language. '
         'Keep internal source/claim IDs and locators out of visible text; references belong in the appendix. '
         'Use only the visual contract below; identifiers in steps.highlight_ids refer to visual ids.\n'
         + Path(__file__).with_name('visual-contract.md').read_text()
-        + '\n' + compact({'brief': brief.model_dump(mode='json', exclude={'sources'}), 'page': dump(page),
-                           'narrative_context': _narrative_context(plan, page.id, written),
-                           'narration_budget': {'seconds': page.estimated_seconds,
-                                                'chinese_characters': round(page.estimated_seconds * 250 / 60),
-                                                'english_words': round(page.estimated_seconds * 150 / 60)},
-                           'evidence': [dump(e) for e in evidence], 'sources': sources})
+        + '\n' + compact({
+            'brief': brief.model_dump(mode='json', exclude={'sources'}),
+            'page': dump(page),
+            'narrative_context': _narrative_context(plan, page.id, written),
+            'narration_budget': {
+                'seconds': page.estimated_seconds,
+                'chinese_characters': round(page.estimated_seconds * 250 / 60),
+                'english_words': round(page.estimated_seconds * 150 / 60),
+            },
+            'evidence': [dump(e) for e in evidence],
+            'sources': sources,
+        })
     )

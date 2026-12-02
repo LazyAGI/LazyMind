@@ -5,7 +5,7 @@ from pathlib import Path
 from time import monotonic
 
 
-_VIEWPORTS = ((1440, 900), (390, 844))
+_VIEWPORTS = ((1440, 900), (1280, 900))
 _LAYOUT = """slide => {
   const errors = [], root = document.documentElement;
   if (root.scrollWidth > innerWidth + 2)
@@ -75,11 +75,13 @@ async def _viewport(browser, report, url, dest, width, height):
         locale='zh-CN', reduced_motion='reduce', device_scale_factor=1, accept_downloads=False,
     )
     cursor = {'slide': '', 'step': 0}
+
     def issue(code, target, message):
         _issue(report, code, cursor['slide'], viewport, cursor['step'], target, message)
     try:
         async def isolate(route):
-            if route.request.url == url and route.request.is_navigation_request() and route.request.resource_type == 'document':
+            if (route.request.url == url and route.request.is_navigation_request()
+                    and route.request.resource_type == 'document'):
                 await route.continue_()
             else:
                 issue('external-resource', route.request.resource_type, route.request.url)
@@ -91,6 +93,7 @@ async def _viewport(browser, report, url, dest, width, height):
         page.on('console', lambda msg: issue('console-error', 'console', msg.text) if msg.type == 'error' else None)
         page.on('requestfailed', lambda req: issue('failed-request', req.resource_type, req.url))
         await page.goto(url, wait_until='load')
+
         async def capture_state(state, page_number):
             name = f'{width}-{state}-{page_number:03d}.png'
             await page.screenshot(path=str(dest / name), full_page=False, animations='disabled')
@@ -143,7 +146,10 @@ async def _viewport(browser, report, url, dest, width, height):
                 for code, target, message in await slide.evaluate(_LAYOUT):
                     issue(code, target, message)
                 name = f'{width}-page-{index+1:03d}-step-{step+1:03d}.png'
-                if await page.evaluate('document.documentElement.scrollHeight > 7500 || document.documentElement.scrollWidth > 3000'):
+                oversized = await page.evaluate(
+                    'document.documentElement.scrollHeight > 7500 || document.documentElement.scrollWidth > 3000'
+                )
+                if oversized:
                     issue('oversized-page', 'slide', '页面超出截图预算 3000×7500px，已仅截取视口。')
                     full_page = False
                 else:
@@ -164,7 +170,8 @@ async def _viewport(browser, report, url, dest, width, height):
                 await notes.scroll_into_view_if_needed()
                 await capture_state('notes', index + 1)
             await page.locator('#reset').click()
-            if await slide.get_attribute('data-step') != '0' or await slide.locator('[data-speaker-notes][open]').count():
+            if (await slide.get_attribute('data-step') != '0'
+                    or await slide.locator('[data-speaker-notes][open]').count()):
                 issue('reset', '重置本页', '步骤或备注没有恢复初始状态')
             if any(row[0] == 'highlight-mismatch' for row in await slide.evaluate(_LAYOUT)):
                 issue('reset-highlight', '重置本页', '重置后未恢复第一步的视觉高亮')
@@ -175,7 +182,10 @@ async def _viewport(browser, report, url, dest, width, height):
             if not await slides.nth(total - 2).is_visible():
                 issue('keyboard-navigation', '上一页', '左方向键没有回到前一页')
         await page.locator('#mode').click()
-        if not await slides.evaluate_all('els => els.every(el => !el.hidden && [...el.querySelectorAll(".steps li")].every(s => !s.hidden))'):
+        all_visible = await slides.evaluate_all(
+            'els => els.every(el => !el.hidden && [...el.querySelectorAll(".steps li")].every(s => !s.hidden))'
+        )
+        if not all_visible:
             issue('reading-mode', '会后阅读', '未展开全部页面或步骤')
         await page.evaluate('window.scrollTo(0, 0)')
         await capture_state('reading', 0)

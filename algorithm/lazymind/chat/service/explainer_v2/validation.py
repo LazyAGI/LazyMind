@@ -61,16 +61,22 @@ class _Problems:
     def __init__(self):
         self.items = []
 
-    def add(self, category, target, observation, suggested_action, *, slide_id='', severity='error', evidence='', missing_link=''):
+    def add(
+        self, category, target, observation, suggested_action, *,
+        slide_id='', severity='error', evidence='', missing_link='',
+    ):
         identity = '\x1f'.join((category, slide_id, target, observation, missing_link, evidence))
-        self.items.append(Issue(issue_id='det-' + sha256(identity.encode()).hexdigest()[:16], slide_id=slide_id,
-                            severity=severity, category=category, target=target, observation=observation,
-                            missing_link=missing_link, evidence=evidence, suggested_action=suggested_action))
+        self.items.append(Issue(
+            issue_id='det-' + sha256(identity.encode()).hexdigest()[:16], slide_id=slide_id,
+            severity=severity, category=category, target=target, observation=observation,
+            missing_link=missing_link, evidence=evidence, suggested_action=suggested_action,
+        ))
 
     def duplicates(self, items, category, target, slide_id=''):
         for key, count in Counter(items).items():
             if count > 1:
                 self.add(category, target, f'Duplicate ID {key!r}.', 'Assign unique IDs.', slide_id=slide_id)
+
 
 def validate_evidence(sources, evidence, *, claim_slides=None):
     """Audit claims against the supplied original sources before planning or while reviewing slides."""
@@ -96,7 +102,8 @@ def validate_evidence(sources, evidence, *, claim_slides=None):
             passage = _locate(src, fact.locator)
             if not passage:
                 issue('evidence', fact.claim_id, 'Source locator does not resolve.',
-                      f'Source {src.source_id} has {len(src.text.splitlines())} line(s), starting at L1. Use an existing line range or heading.',
+                      f'Source {src.source_id} has {len(src.text.splitlines())} line(s), '
+                      'starting at L1. Use an existing line range or heading.',
                       missing_link=fact.locator or src.source_id, **position)
             elif fact.quote and fact.quote not in passage:
                 issue('evidence', fact.claim_id, 'Quote does not occur in the located passage.',
@@ -233,7 +240,8 @@ def validate_deck(deck, *, brief, sources, evidence):
                 short = narration * 60 < target
                 problem = max(deck.slides, key=lambda slide: (
                     slide.estimated_seconds - 60 * estimated_minutes(slide.speaker_notes)) * (1 if short else -1))
-                issue('duration', 'speaker_notes', f'Narration estimates {narration:.1f} minutes for a {brief.duration_minutes}-minute talk.',
+                issue('duration', 'speaker_notes',
+                      f'Narration estimates {narration:.1f} minutes for a {brief.duration_minutes}-minute talk.',
                       'Rehearse the duration; expand or tighten the narration around the largest timing gap.',
                       slide_id=problem.id, severity='error' if relative_gap > .2 else 'warning')
         if abs(seconds - target) > target * .1:

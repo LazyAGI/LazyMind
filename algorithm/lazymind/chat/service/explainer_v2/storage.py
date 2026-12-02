@@ -96,7 +96,7 @@ class RunStore:
         path = self._owner(owner) / run_id
         path.mkdir(mode=0o700, parents=True)
         # Hold the lease before publishing the manifest. OS locks disappear on
-        # process death; the file itself is intentionally never removed.
+        # process death regardless of whether the platform retains the lock file.
         lease = FileLock(str(path / '.execution.lock'), thread_local=False)
         lease.acquire(timeout=0)
         try:
