@@ -4462,6 +4462,8 @@ export interface Doc {
     'name': string;
     'p_id': string;
     'pdf_convert_result'?: string;
+    'prebuilt_source_path'?: string;
+    'prebuilt_source_url'?: string;
     'processing_error'?: ProcessingDiagnostic;
     'processing_status'?: string;
     'recursive_document_count'?: number;
@@ -5945,6 +5947,53 @@ export interface InitUploadResponse {
     'upload_scope'?: string;
     'upload_state': string;
 }
+export interface InstallIndexProgress {
+    'done': number;
+    'failed': number;
+    'pending': number;
+    'state': InstallIndexProgressStateEnum;
+    'total': number;
+    'unknown': number;
+}
+
+export const InstallIndexProgressStateEnum = {
+    Waiting: 'waiting',
+    Running: 'running',
+    Succeeded: 'succeeded',
+    PartialFailed: 'partial_failed',
+    Failed: 'failed',
+    Unknown: 'unknown',
+    Canceled: 'canceled'
+} as const;
+
+export type InstallIndexProgressStateEnum = typeof InstallIndexProgressStateEnum[keyof typeof InstallIndexProgressStateEnum];
+
+export interface InstallPreview {
+    'chunk_count': number;
+    'document_count': number;
+    'item_id': string;
+    'manifest_sha256': string;
+    'size_bytes': number;
+    'vector_index': InstallPreviewVectorIndex;
+    'version': string;
+}
+export interface InstallPreviewVectorIndex {
+    'available': boolean;
+    'confirmation_token'?: string;
+    'model_name'?: string;
+}
+export interface InstallRequest {
+    'confirmation_token'?: string;
+    'processing_level'?: InstallRequestProcessingLevelEnum;
+}
+
+export const InstallRequestProcessingLevelEnum = {
+    Chunked: 'chunked',
+    Indexed: 'indexed'
+} as const;
+
+export type InstallRequestProcessingLevelEnum = typeof InstallRequestProcessingLevelEnum[keyof typeof InstallRequestProcessingLevelEnum];
+
 export interface InternalSkillCreateOpenAPIRequest {
     'category': string;
     'content': string;
@@ -6004,7 +6053,16 @@ export type KnowledgeMarketFileFailureOpenAPIResponseReasonEnum = typeof Knowled
 
 export interface KnowledgeMarketInstallOpenAPIResponse {
     'job_id': string;
+    /**
+     * Public installation task to follow for an index retry. The job_id can identify an internal index job.
+     */
+    'parent_job_id'?: string;
     'state': string;
+}
+export interface KnowledgeMarketInstallPreviewOpenAPIResponse {
+    'code': number;
+    'data': InstallPreview;
+    'message': string;
 }
 export interface KnowledgeMarketInstallsOpenAPIResponse {
     'items'?: Array<KnowledgeMarketInstallsOpenAPIResponseItem>;
@@ -6020,6 +6078,7 @@ export interface KnowledgeMarketInstallsOpenAPIResponseItem {
     'installed_version': string;
     'market_item_id': string;
     'name': string;
+    'prebuilt_installed'?: boolean;
     'updated_at': string;
 }
 export interface KnowledgeMarketListItemOpenAPIResponse {
@@ -6043,6 +6102,11 @@ export interface KnowledgeMarketListOpenAPIResponse {
     'page_size': number;
     'total': number;
 }
+export interface KnowledgeMarketPrebuiltUpdatePreviewOpenAPIResponse {
+    'code': number;
+    'data': PrebuiltUpdatePreview;
+    'message': string;
+}
 export interface KnowledgeMarketTaskCancelOpenAPIResponse {
     'canceled': number;
     'job_id': string;
@@ -6056,6 +6120,7 @@ export interface KnowledgeMarketTaskDeletedOpenAPIResponse {
 export interface KnowledgeMarketTaskDetailOpenAPIResponse {
     'attempt_count': number;
     'can_cancel'?: boolean;
+    'can_cancel_index'?: boolean;
     'can_delete'?: boolean;
     'can_retry'?: boolean;
     'created_at': string;
@@ -6064,6 +6129,7 @@ export interface KnowledgeMarketTaskDetailOpenAPIResponse {
     'error_message': string;
     'finished_at'?: string;
     'icon': string;
+    'index_progress'?: InstallIndexProgress;
     'install_state': string;
     'job_id': string;
     'job_status': string;
@@ -6130,6 +6196,7 @@ export interface KnowledgeMarketTaskFilesOpenAPIResponse {
 }
 export interface KnowledgeMarketTaskListItemOpenAPIResponse {
     'can_cancel'?: boolean;
+    'can_cancel_index'?: boolean;
     'can_delete'?: boolean;
     'can_retry'?: boolean;
     'created_at': string;
@@ -6139,6 +6206,7 @@ export interface KnowledgeMarketTaskListItemOpenAPIResponse {
     'error_message': string;
     'finished_at'?: string;
     'icon': string;
+    'index_progress'?: InstallIndexProgress;
     'install_state': string;
     'job_id': string;
     'job_status': string;
@@ -7745,6 +7813,18 @@ export interface PolishSelectionRange {
 export interface PostStepCheckpoint {
     'result': Result;
     'workflow_revision': string;
+}
+export interface PrebuiltUpdatePreview {
+    'added': Array<string>;
+    'changed': Array<string>;
+    'document_titles'?: { [key: string]: string; };
+    'download_bytes': number;
+    'has_update': boolean;
+    'installed_version': string;
+    'preview_digest': string;
+    'removed': Array<string>;
+    'target_version': string;
+    'unchanged_count': number;
 }
 export interface PreferenceOrganizerPass {
     'after'?: PreferenceOrganizerState | null;
@@ -58263,13 +58343,14 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             };
         },
         /**
-         * Enqueues a background install job that downloads the package, creates a personal dataset and submits every file to the parsing/vectorizing pipeline. Returns the job id; progress is polled via GET /knowledge-market/tasks/{job_id}. Conflicts with an in-flight install/update of the same item return 409.
+         * Enqueues the install job. Prebuilt items default to text chunks. An indexed request requires a valid confirmation value from the install preview and records the confirmed model and release for the job. Prebuilt jobs currently import text chunks. An empty body preserves the existing original-source install behavior. Poll progress at GET /knowledge-market/tasks/{job_id}.
          * @summary Install an official knowledge base
          * @param {string} marketItemId
+         * @param {InstallRequest} [installRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreKnowledgeMarketItemsMarketItemIdInstallPost: async (marketItemId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreKnowledgeMarketItemsMarketItemIdInstallPost: async (marketItemId: string, installRequest?: InstallRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'marketItemId' is not null or undefined
             assertParamExists('apiCoreKnowledgeMarketItemsMarketItemIdInstallPost', 'marketItemId', marketItemId)
             const localVarPath = `/api/core/knowledge-market/items/{market_item_id}:install`
@@ -58285,6 +58366,42 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
 
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(installRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Returns verified release counts and embedding model availability. If the model is ready, the response includes a short-lived confirmation value for this user, release, and model. Previewing has no installation side effects.
+         * @summary Preview installation of a prebuilt knowledge base
+         * @param {string} marketItemId
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet: async (marketItemId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'marketItemId' is not null or undefined
+            assertParamExists('apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet', 'marketItemId', marketItemId)
+            const localVarPath = `/api/core/knowledge-market/items/{market_item_id}/install-preview`
+                .replace(`{${"market_item_id"}}`, encodeURIComponent(String(marketItemId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
             localVarHeaderParameter['Accept'] = 'application/json';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
@@ -58297,13 +58414,14 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             };
         },
         /**
-         * Enqueues a background update job (strategy A: clear old documents then import the new package). No-change updates finish with updated=false and write nothing. Conflicts with an in-flight install/update of the same item return 409; not-installed items return 404.
+         * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
          * @summary Update one installed official knowledge base
          * @param {string} marketItemId
+         * @param {string} [previewDigest] Require the same installed and target releases returned by the read-only update preview.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost: async (marketItemId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost: async (marketItemId: string, previewDigest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'marketItemId' is not null or undefined
             assertParamExists('apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost', 'marketItemId', marketItemId)
             const localVarPath = `/api/core/knowledge-market/items/{market_item_id}:update`
@@ -58316,6 +58434,44 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             }
 
             const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (previewDigest !== undefined) {
+                localVarQueryParameter['preview_digest'] = previewDigest;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Compares verified release manifests and reports changed source document IDs and the size of the required chunk objects. This read-only operation does not download chunk objects, enqueue tasks, or modify the installed knowledge base.
+         * @summary Preview changes to an installed prebuilt knowledge base
+         * @param {string} marketItemId
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet: async (marketItemId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'marketItemId' is not null or undefined
+            assertParamExists('apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet', 'marketItemId', marketItemId)
+            const localVarPath = `/api/core/knowledge-market/items/{market_item_id}/update-preview`
+                .replace(`{${"market_item_id"}}`, encodeURIComponent(String(marketItemId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
 
@@ -58386,13 +58542,14 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             };
         },
         /**
-         * Stops the current user\'s latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
-         * @summary Stop further submission and cancel waiting files
+         * Without a scope, stops the current user\'s latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
+         * @summary Stop further submission and cancel waiting processing or indexing
          * @param {string} jobId
+         * @param {ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum} [scope] Cancel only indexing started by this installation. Omit to stop file submission or cancel waiting files.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreKnowledgeMarketTasksJobIdCancelPost: async (jobId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreKnowledgeMarketTasksJobIdCancelPost: async (jobId: string, scope?: ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'jobId' is not null or undefined
             assertParamExists('apiCoreKnowledgeMarketTasksJobIdCancelPost', 'jobId', jobId)
             const localVarPath = `/api/core/knowledge-market/tasks/{job_id}:cancel`
@@ -58407,6 +58564,10 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
+
+            if (scope !== undefined) {
+                localVarQueryParameter['scope'] = scope;
+            }
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -58537,8 +58698,8 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             };
         },
         /**
-         * Enqueues new work for the current user\'s failed or partially failed task. Successful files are retained. Active or successful tasks return 409.
-         * @summary Retry a failed knowledge market task
+         * Retries failed file processing while retaining successful files. For an indexed prebuilt installation, resubmits only confirmed indexing failures or work that was never sent. The parent_job_id identifies the public task to follow. Recovering an already accepted receipt without submitting new work returns the original installation job_id with state succeeded. Active or ineligible work returns 409.
+         * @summary Retry knowledge market processing or indexing
          * @param {string} jobId
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -58664,29 +58825,57 @@ export const KnowledgeMarketApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Enqueues a background install job that downloads the package, creates a personal dataset and submits every file to the parsing/vectorizing pipeline. Returns the job id; progress is polled via GET /knowledge-market/tasks/{job_id}. Conflicts with an in-flight install/update of the same item return 409.
+         * Enqueues the install job. Prebuilt items default to text chunks. An indexed request requires a valid confirmation value from the install preview and records the confirmed model and release for the job. Prebuilt jobs currently import text chunks. An empty body preserves the existing original-source install behavior. Poll progress at GET /knowledge-market/tasks/{job_id}.
          * @summary Install an official knowledge base
          * @param {string} marketItemId
+         * @param {InstallRequest} [installRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(marketItemId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketInstallOpenAPIResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(marketItemId, options);
+        async apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(marketItemId: string, installRequest?: InstallRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketInstallOpenAPIResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(marketItemId, installRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['KnowledgeMarketApi.apiCoreKnowledgeMarketItemsMarketItemIdInstallPost']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Enqueues a background update job (strategy A: clear old documents then import the new package). No-change updates finish with updated=false and write nothing. Conflicts with an in-flight install/update of the same item return 409; not-installed items return 404.
-         * @summary Update one installed official knowledge base
+         * Returns verified release counts and embedding model availability. If the model is ready, the response includes a short-lived confirmation value for this user, release, and model. Previewing has no installation side effects.
+         * @summary Preview installation of a prebuilt knowledge base
          * @param {string} marketItemId
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(marketItemId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketInstallOpenAPIResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(marketItemId, options);
+        async apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet(marketItemId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketInstallPreviewOpenAPIResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet(marketItemId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['KnowledgeMarketApi.apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
+         * @summary Update one installed official knowledge base
+         * @param {string} marketItemId
+         * @param {string} [previewDigest] Require the same installed and target releases returned by the read-only update preview.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(marketItemId: string, previewDigest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketInstallOpenAPIResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(marketItemId, previewDigest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['KnowledgeMarketApi.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Compares verified release manifests and reports changed source document IDs and the size of the required chunk objects. This read-only operation does not download chunk objects, enqueue tasks, or modify the installed knowledge base.
+         * @summary Preview changes to an installed prebuilt knowledge base
+         * @param {string} marketItemId
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet(marketItemId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketPrebuiltUpdatePreviewOpenAPIResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet(marketItemId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['KnowledgeMarketApi.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -58707,14 +58896,15 @@ export const KnowledgeMarketApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Stops the current user\'s latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
-         * @summary Stop further submission and cancel waiting files
+         * Without a scope, stops the current user\'s latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
+         * @summary Stop further submission and cancel waiting processing or indexing
          * @param {string} jobId
+         * @param {ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum} [scope] Cancel only indexing started by this installation. Omit to stop file submission or cancel waiting files.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreKnowledgeMarketTasksJobIdCancelPost(jobId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketTaskCancelOpenAPIResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketTasksJobIdCancelPost(jobId, options);
+        async apiCoreKnowledgeMarketTasksJobIdCancelPost(jobId: string, scope?: ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketTaskCancelOpenAPIResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketTasksJobIdCancelPost(jobId, scope, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['KnowledgeMarketApi.apiCoreKnowledgeMarketTasksJobIdCancelPost']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -58762,8 +58952,8 @@ export const KnowledgeMarketApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Enqueues new work for the current user\'s failed or partially failed task. Successful files are retained. Active or successful tasks return 409.
-         * @summary Retry a failed knowledge market task
+         * Retries failed file processing while retaining successful files. For an indexed prebuilt installation, resubmits only confirmed indexing failures or work that was never sent. The parent_job_id identifies the public task to follow. Recovering an already accepted receipt without submitting new work returns the original installation job_id with state succeeded. Active or ineligible work returns 409.
+         * @summary Retry knowledge market processing or indexing
          * @param {string} jobId
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -58834,24 +59024,44 @@ export const KnowledgeMarketApiFactory = function (configuration?: Configuration
             return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdGet(requestParameters.marketItemId, options).then((request) => request(axios, basePath));
         },
         /**
-         * Enqueues a background install job that downloads the package, creates a personal dataset and submits every file to the parsing/vectorizing pipeline. Returns the job id; progress is polled via GET /knowledge-market/tasks/{job_id}. Conflicts with an in-flight install/update of the same item return 409.
+         * Enqueues the install job. Prebuilt items default to text chunks. An indexed request requires a valid confirmation value from the install preview and records the confirmed model and release for the job. Prebuilt jobs currently import text chunks. An empty body preserves the existing original-source install behavior. Poll progress at GET /knowledge-market/tasks/{job_id}.
          * @summary Install an official knowledge base
          * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<KnowledgeMarketInstallOpenAPIResponse> {
-            return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(requestParameters.marketItemId, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(requestParameters.marketItemId, requestParameters.installRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Enqueues a background update job (strategy A: clear old documents then import the new package). No-change updates finish with updated=false and write nothing. Conflicts with an in-flight install/update of the same item return 409; not-installed items return 404.
+         * Returns verified release counts and embedding model availability. If the model is ready, the response includes a short-lived confirmation value for this user, release, and model. Previewing has no installation side effects.
+         * @summary Preview installation of a prebuilt knowledge base
+         * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGetRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGetRequest, options?: RawAxiosRequestConfig): AxiosPromise<KnowledgeMarketInstallPreviewOpenAPIResponse> {
+            return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet(requestParameters.marketItemId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
          * @summary Update one installed official knowledge base
          * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest, options?: RawAxiosRequestConfig): AxiosPromise<KnowledgeMarketInstallOpenAPIResponse> {
-            return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters.marketItemId, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters.marketItemId, requestParameters.previewDigest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Compares verified release manifests and reports changed source document IDs and the size of the required chunk objects. This read-only operation does not download chunk objects, enqueue tasks, or modify the installed knowledge base.
+         * @summary Preview changes to an installed prebuilt knowledge base
+         * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGetRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGetRequest, options?: RawAxiosRequestConfig): AxiosPromise<KnowledgeMarketPrebuiltUpdatePreviewOpenAPIResponse> {
+            return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet(requestParameters.marketItemId, options).then((request) => request(axios, basePath));
         },
         /**
          * Returns the current user\'s knowledge market tasks (default job type knowledge_market_install; pass job_type for update/update-all) with market item info and install-state enrichment.
@@ -58864,14 +59074,14 @@ export const KnowledgeMarketApiFactory = function (configuration?: Configuration
             return localVarFp.apiCoreKnowledgeMarketTasksGet(requestParameters.page, requestParameters.pageSize, requestParameters.status, requestParameters.jobType, requestParameters.view, options).then((request) => request(axios, basePath));
         },
         /**
-         * Stops the current user\'s latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
-         * @summary Stop further submission and cancel waiting files
+         * Without a scope, stops the current user\'s latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
+         * @summary Stop further submission and cancel waiting processing or indexing
          * @param {KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<KnowledgeMarketTaskCancelOpenAPIResponse> {
-            return localVarFp.apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters.jobId, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters.jobId, requestParameters.scope, options).then((request) => request(axios, basePath));
         },
         /**
          * Deletes only the current user\'s terminal task record; keeps the knowledge base and documents. Active submissions or parsing return 409.
@@ -58904,8 +59114,8 @@ export const KnowledgeMarketApiFactory = function (configuration?: Configuration
             return localVarFp.apiCoreKnowledgeMarketTasksJobIdGet(requestParameters.jobId, options).then((request) => request(axios, basePath));
         },
         /**
-         * Enqueues new work for the current user\'s failed or partially failed task. Successful files are retained. Active or successful tasks return 409.
-         * @summary Retry a failed knowledge market task
+         * Retries failed file processing while retaining successful files. For an indexed prebuilt installation, resubmits only confirmed indexing failures or work that was never sent. The parent_job_id identifies the public task to follow. Recovering an already accepted receipt without submitting new work returns the original installation job_id with state succeeded. Active or ineligible work returns 409.
+         * @summary Retry knowledge market processing or indexing
          * @param {KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdRetryPostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -58961,12 +59171,33 @@ export interface KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdGetReq
  */
 export interface KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPostRequest {
     readonly marketItemId: string
+
+    readonly installRequest?: InstallRequest
+}
+
+/**
+ * Request parameters for apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet operation in KnowledgeMarketApi.
+ */
+export interface KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGetRequest {
+    readonly marketItemId: string
 }
 
 /**
  * Request parameters for apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost operation in KnowledgeMarketApi.
  */
 export interface KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest {
+    readonly marketItemId: string
+
+    /**
+     * Require the same installed and target releases returned by the read-only update preview.
+     */
+    readonly previewDigest?: string
+}
+
+/**
+ * Request parameters for apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet operation in KnowledgeMarketApi.
+ */
+export interface KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGetRequest {
     readonly marketItemId: string
 }
 
@@ -58999,6 +59230,11 @@ export interface KnowledgeMarketApiApiCoreKnowledgeMarketTasksGetRequest {
  */
 export interface KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest {
     readonly jobId: string
+
+    /**
+     * Cancel only indexing started by this installation. Omit to stop file submission or cancel waiting files.
+     */
+    readonly scope?: ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum
 }
 
 /**
@@ -59088,25 +59324,47 @@ export class KnowledgeMarketApi extends BaseAPI {
     }
 
     /**
-     * Enqueues a background install job that downloads the package, creates a personal dataset and submits every file to the parsing/vectorizing pipeline. Returns the job id; progress is polled via GET /knowledge-market/tasks/{job_id}. Conflicts with an in-flight install/update of the same item return 409.
+     * Enqueues the install job. Prebuilt items default to text chunks. An indexed request requires a valid confirmation value from the install preview and records the confirmed model and release for the job. Prebuilt jobs currently import text chunks. An empty body preserves the existing original-source install behavior. Poll progress at GET /knowledge-market/tasks/{job_id}.
      * @summary Install an official knowledge base
      * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
     public apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPostRequest, options?: RawAxiosRequestConfig) {
-        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(requestParameters.marketItemId, options).then((request) => request(this.axios, this.basePath));
+        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(requestParameters.marketItemId, requestParameters.installRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
-     * Enqueues a background update job (strategy A: clear old documents then import the new package). No-change updates finish with updated=false and write nothing. Conflicts with an in-flight install/update of the same item return 409; not-installed items return 404.
+     * Returns verified release counts and embedding model availability. If the model is ready, the response includes a short-lived confirmation value for this user, release, and model. Previewing has no installation side effects.
+     * @summary Preview installation of a prebuilt knowledge base
+     * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGetRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGetRequest, options?: RawAxiosRequestConfig) {
+        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet(requestParameters.marketItemId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
      * @summary Update one installed official knowledge base
      * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
     public apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest, options?: RawAxiosRequestConfig) {
-        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters.marketItemId, options).then((request) => request(this.axios, this.basePath));
+        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters.marketItemId, requestParameters.previewDigest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Compares verified release manifests and reports changed source document IDs and the size of the required chunk objects. This read-only operation does not download chunk objects, enqueue tasks, or modify the installed knowledge base.
+     * @summary Preview changes to an installed prebuilt knowledge base
+     * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGetRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGetRequest, options?: RawAxiosRequestConfig) {
+        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet(requestParameters.marketItemId, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -59121,14 +59379,14 @@ export class KnowledgeMarketApi extends BaseAPI {
     }
 
     /**
-     * Stops the current user\'s latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
-     * @summary Stop further submission and cancel waiting files
+     * Without a scope, stops the current user\'s latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
+     * @summary Stop further submission and cancel waiting processing or indexing
      * @param {KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
     public apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest, options?: RawAxiosRequestConfig) {
-        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters.jobId, options).then((request) => request(this.axios, this.basePath));
+        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters.jobId, requestParameters.scope, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -59165,8 +59423,8 @@ export class KnowledgeMarketApi extends BaseAPI {
     }
 
     /**
-     * Enqueues new work for the current user\'s failed or partially failed task. Successful files are retained. Active or successful tasks return 409.
-     * @summary Retry a failed knowledge market task
+     * Retries failed file processing while retaining successful files. For an indexed prebuilt installation, resubmits only confirmed indexing failures or work that was never sent. The parent_job_id identifies the public task to follow. Recovering an already accepted receipt without submitting new work returns the original installation job_id with state succeeded. Active or ineligible work returns 409.
+     * @summary Retry knowledge market processing or indexing
      * @param {KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdRetryPostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -59203,6 +59461,10 @@ export const ApiCoreKnowledgeMarketTasksGetViewEnum = {
     Summary: 'summary'
 } as const;
 export type ApiCoreKnowledgeMarketTasksGetViewEnum = typeof ApiCoreKnowledgeMarketTasksGetViewEnum[keyof typeof ApiCoreKnowledgeMarketTasksGetViewEnum];
+export const ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum = {
+    Index: 'index'
+} as const;
+export type ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum = typeof ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum[keyof typeof ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum];
 export const ApiCoreKnowledgeMarketTasksJobIdFilesGetStatusEnum = {
     Success: 'success',
     Failed: 'failed',

@@ -1,8 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { ConfigProvider } from "antd";
+import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { KnowledgeMarketTaskDetailOpenAPIResponse } from "@/api/generated/core-client";
+import type { InstallPreview, PrebuiltUpdatePreview } from "@/api/generated/core-client";
 
 import KnowledgePage from "./index";
 import * as marketApi from "@/modules/knowledge/api/knowledgeMarket";
@@ -22,6 +23,8 @@ vi.mock("@/modules/knowledge/api/knowledgeMarket", () => ({
   getKnowledgeMarketTask: vi.fn(),
   deleteKnowledgeMarketTask: vi.fn(),
   retryKnowledgeMarketTask: vi.fn(),
+  getKnowledgeMarketInstallPreview: vi.fn(),
+  getKnowledgeMarketUpdatePreview: vi.fn(),
   installKnowledgeMarketItem: vi.fn(),
   listKnowledgeMarket: vi.fn(),
   listKnowledgeMarketDomains: vi.fn(),
@@ -46,11 +49,21 @@ vi.mock("@/modules/knowledge/components/CreateKnowledgeBaseModal", async () => (
   default: (await import("react")).forwardRef(() => null),
 }));
 const tableRows = vi.hoisted(() => vi.fn());
-vi.mock("@/components/ui", () => ({ ListPageTable: (props: { dataSource?: unknown[] }) => { tableRows(props.dataSource); return null; } }));
+vi.mock("@/components/ui", () => ({ ListPageTable: (props: {
+  dataSource?: { id: string }[];
+  pagination?: unknown;
+  columns?: { key?: string; render?: (value: unknown, row: unknown, index: number) => ReactNode }[];
+}) => {
+  tableRows(props.dataSource);
+  if (props.pagination !== false) return null;
+  const actions = props.columns?.find((column) => column.key === "actions")?.render;
+  return <>{props.dataSource?.map((row, index) => <div key={row.id}>{actions?.(undefined, row, index)}</div>)}</>;
+} }));
 vi.mock("@/modules/knowledge/components/KnowledgeTag", () => ({ default: () => null }));
 vi.mock("@/components/auth", () => ({ AgentAppsAuth: { getUserInfo: () => ({}) } }));
 vi.mock("@/components/request", () => ({
   BASE_URL: "",
+  getLocalizedErrorMessage: () => "请求失败",
   axiosInstance: { get: vi.fn().mockResolvedValue({ data: { ready: true, items: [], total: 0, page: 1, page_size: 20, counts: {active: 0}, unfinished_count: 0 } }) },
 }));
 vi.mock("@/modules/knowledge/utils/request", () => ({
@@ -65,9 +78,9 @@ vi.mock("@/hooks/useModelFeatures", () => ({
   MODEL_FEATURES_CHANGED_EVENT: "features-changed",
 }));
 
-const jobs = new Map<string, KnowledgeMarketTaskDetailOpenAPIResponse>();
+const jobs = new Map<string, marketApi.KnowledgeMarketTaskDetail>();
 
-function task(id: string, overrides: Partial<KnowledgeMarketTaskDetailOpenAPIResponse> = {}) {
+function task(id: string, overrides: Partial<marketApi.KnowledgeMarketTaskDetail> = {}) {
   return {
     job_id: id,
     job_type: "knowledge_market_install",
@@ -91,9 +104,36 @@ function task(id: string, overrides: Partial<KnowledgeMarketTaskDetailOpenAPIRes
 }
 
 function unfinishedCount() {
-  return [...jobs.values()].filter((job) => job.display_state
+  return [...jobs.values()].filter((job) => ["waiting", "running"].includes(job.index_progress?.state || "") || (job.display_state
     ? ["pending", "processing", "blocked", "unknown"].includes(job.display_state)
-    : ["pending", "running"].includes(job.job_status) || (!["failed", "canceled"].includes(job.job_status) && !["done", "failed", "partial_failed"].includes(job.stage || "")) || (job.stage === "done" && (job.overall_percent || 0) < 100)).length;
+    : ["pending", "running"].includes(job.job_status) || (!["failed", "canceled"].includes(job.job_status) && !["done", "failed", "partial_failed"].includes(job.stage || "")) || (job.stage === "done" && (job.overall_percent || 0) < 100))).length;
+}
+
+function installPreview(vectorIndex: InstallPreview["vector_index"] = { available: false }): InstallPreview {
+  return { item_id: "install", version: "v1", manifest_sha256: "fixture-sha", document_count: 4, chunk_count: 21, size_bytes: 1536, vector_index: vectorIndex };
+}
+
+function marketHTTPError(status: number, data?: { reason: string }) {
+  return { isAxiosError: true, response: { status, data: { data } } };
+}
+
+function updatePreview(): PrebuiltUpdatePreview {
+  return {
+    installed_version: "v1", target_version: "v2", preview_digest: "digest-v2", has_update: true,
+    added: ["new.md"], changed: ["reading.md"], removed: ["shelf.md"], unchanged_count: 2, download_bytes: 1536,
+    document_titles: { "new.md": "开放通知", "reading.md": "阅览室", "shelf.md": "工具角" },
+  };
+}
+
+function mockPrebuiltInstall() {
+  vi.mocked(marketApi.listKnowledgeMarketInstalls).mockResolvedValue({
+    total: 1,
+    items: [{
+      market_item_id: "update", name: "知识库 update", active: false, prebuilt_installed: true,
+      dataset_id: "dataset", domain: "测试", icon: "", install_state: "done",
+      installed_version: "v1", updated_at: "2026-09-01",
+    }],
+  });
 }
 
 function taskEntry(count: number) {
@@ -130,6 +170,19 @@ async function click(element: HTMLElement) {
   if (element.getAttribute("aria-haspopup") === "dialog" && (element.getAttribute("aria-label") || "").startsWith("后台任务")) {
     await act(async () => { fireEvent.click(screen.getByRole("tab", { name: "安装与更新" })); });
   }
+}
+
+async function openSquareUpdate(entry: "card" | "detail" = "card") {
+  const card = screen.getByRole("button", { name: "查看知识库 update详情" });
+  if (entry === "detail") {
+    await click(card);
+    await click(within(screen.getByRole("dialog", { name: "知识库 update" })).getByRole("button", { name: "检查更新" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(screen.queryByRole("dialog", { name: "知识库 update" })).not.toBeInTheDocument();
+  } else {
+    await click(within(card).getByRole("button", { name: "检查更新" }));
+  }
+  return within(screen.getByRole("dialog", { name: "更新资料库 知识库 update" }));
 }
 
 beforeAll(() => {
@@ -175,6 +228,8 @@ beforeEach(() => {
     return {items, page, page_size: 10, total: items.length, counts: {success: parse?.done || 0, failed: parse?.failed || 0, canceled: parse?.canceled || 0, unfinished: (parse?.pending || 0)+(parse?.parsing || 0)}, file_details_available: true};
   });
   vi.mocked(marketApi.getKnowledgeMarketTask).mockImplementation(async (jobId) => jobs.get(jobId)!);
+  vi.mocked(marketApi.getKnowledgeMarketInstallPreview).mockRejectedValue(marketHTTPError(404));
+  vi.mocked(marketApi.getKnowledgeMarketUpdatePreview).mockResolvedValue(updatePreview());
   vi.mocked(marketApi.installKnowledgeMarketItem).mockImplementation(async (id) => {
     jobs.set(id, task(id));
     return { job_id: id, state: "pending" };
@@ -195,6 +250,234 @@ afterEach(() => {
 });
 
 describe("knowledge market background tasks", () => {
+  it.each(["card", "detail"])("confirms a text-only install from the %s and never submits on cancel", async (entry) => {
+    vi.mocked(marketApi.getKnowledgeMarketInstallPreview).mockResolvedValue(installPreview());
+    await mountPage();
+    await click(screen.getByRole("button", { name: /知识广场/ }));
+    const card = screen.getByRole("button", { name: "查看知识库 install详情" });
+    const open = async () => {
+      if (entry === "detail") {
+        await click(card);
+        await click(within(screen.getByRole("dialog", { name: "知识库 install" })).getByRole("button", { name: "安装" }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(screen.queryByRole("dialog", { name: "知识库 install" })).not.toBeInTheDocument();
+      } else {
+        await click(within(card).getByRole("button", { name: "安装" }));
+      }
+      return within(screen.getByRole("dialog", { name: "安装 知识库 install" }));
+    };
+    const dialog = await open();
+    expect(dialog.getByRole("radio", { name: "仅安装文本切片" })).toBeChecked();
+    expect(dialog.getByRole("radio", { name: "安装并启用向量检索" })).toBeDisabled();
+    expect(dialog.getByText("文档数")).toBeInTheDocument();
+    expect(dialog.getByText("21")).toBeInTheDocument();
+    expect(dialog.getByText("1.5 KB")).toBeInTheDocument();
+    await click(dialog.getByRole("button", { name: "取消" }));
+    expect(marketApi.installKnowledgeMarketItem).not.toHaveBeenCalled();
+
+    const reopened = await open();
+    await click(reopened.getByRole("button", { name: "安装" }));
+    expect(vi.mocked(marketApi.installKnowledgeMarketItem).mock.calls).toEqual([["install", { processing_level: "chunked" }, { silentError: true }]]);
+    expect(screen.getByText("已加入后台任务")).toBeInTheDocument();
+  });
+
+  it("refreshes a stale vector confirmation and waits for explicit confirmation again", async () => {
+    vi.mocked(marketApi.getKnowledgeMarketInstallPreview)
+      .mockResolvedValueOnce(installPreview({ available: true, model_name: "向量模型 A", confirmation_token: "token-a" }))
+      .mockResolvedValueOnce({ ...installPreview({ available: true, model_name: "向量模型 B", confirmation_token: "token-b" }), version: "v2" });
+    vi.mocked(marketApi.installKnowledgeMarketItem)
+      .mockRejectedValueOnce(marketHTTPError(409, { reason: "install_confirmation_stale" }));
+    await mountPage();
+    await click(screen.getByRole("button", { name: /知识广场/ }));
+    await click(screen.getByRole("button", { name: "安装" }));
+    const dialog = within(screen.getByRole("dialog", { name: "安装 知识库 install" }));
+    await click(dialog.getByRole("radio", { name: "安装并启用向量检索" }));
+    expect(dialog.getByText(/向量模型 A/)).toBeInTheDocument();
+    expect(dialog.getByText(/可能产生费用/)).toBeInTheDocument();
+    await click(dialog.getByRole("button", { name: "安装" }));
+    expect(marketApi.getKnowledgeMarketInstallPreview).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(marketApi.installKnowledgeMarketItem).mock.calls).toEqual([["install", { processing_level: "indexed", confirmation_token: "token-a" }, { silentError: true }]]);
+    expect(dialog.getByText(/重新确认/)).toBeInTheDocument();
+    expect(dialog.getByText("v2")).toBeInTheDocument();
+    expect(dialog.getByText(/向量模型 B/)).toBeInTheDocument();
+
+    await click(dialog.getByRole("button", { name: "安装" }));
+    expect(marketApi.installKnowledgeMarketItem).toHaveBeenNthCalledWith(2, "install", { processing_level: "indexed", confirmation_token: "token-b" }, { silentError: true });
+    expect(screen.getByText("已加入后台任务")).toBeInTheDocument();
+  });
+
+  it.each(["card", "detail"] as const)("previews a prebuilt update from the %s before queuing it", async (entry) => {
+    mockPrebuiltInstall();
+    await mountPage();
+    await click(screen.getByRole("button", { name: /知识广场/ }));
+
+    const dialog = await openSquareUpdate(entry);
+    expect(dialog.getByText("v1")).toBeInTheDocument();
+    expect(dialog.getByText("v2")).toBeInTheDocument();
+    expect(dialog.getByText("未变化 2 篇")).toBeInTheDocument();
+    expect(dialog.getByText("1.5 KB")).toBeInTheDocument();
+    expect(dialog.getByText("新增 1 篇")).toBeInTheDocument();
+    expect(dialog.getByText("开放通知")).toBeInTheDocument();
+    expect(dialog.getByText("修改 1 篇")).toBeInTheDocument();
+    expect(dialog.getByText("阅览室")).toBeInTheDocument();
+    expect(dialog.getByText("上游下架 1 篇，个人库保留")).toBeInTheDocument();
+    expect(dialog.getByText("工具角")).toBeInTheDocument();
+    expect(marketApi.getKnowledgeMarketUpdatePreview).toHaveBeenCalledWith("update", { signal: expect.any(AbortSignal), silentError: true });
+    expect(marketApi.updateKnowledgeMarketItem).not.toHaveBeenCalled();
+    await click(dialog.getByRole("button", { name: "取消" }));
+    expect(marketApi.updateKnowledgeMarketItem).not.toHaveBeenCalled();
+
+    const reopened = await openSquareUpdate(entry);
+    await click(reopened.getByRole("button", { name: "确认更新" }));
+    expect(vi.mocked(marketApi.updateKnowledgeMarketItem).mock.calls).toEqual([["update", "digest-v2", { silentError: true }]]);
+    expect(screen.getByText("已加入后台任务")).toBeInTheDocument();
+  });
+
+  it("previews a release with no download from the installed list when a document was removed upstream", async () => {
+    mockPrebuiltInstall();
+    let finish!: (preview: PrebuiltUpdatePreview) => void;
+    vi.mocked(marketApi.getKnowledgeMarketUpdatePreview).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await mountPage();
+    await click(screen.getByRole("tab", { name: "已安装的官方资料库" }));
+    await click(screen.getByRole("button", { name: "检查更新" }));
+
+    const dialog = within(screen.getByRole("dialog", { name: "更新资料库 知识库 update" }));
+    expect(dialog.getByRole("status")).toHaveTextContent("正在检查文档差异");
+    expect(dialog.getByRole("button", { name: "确认更新" })).toBeDisabled();
+    expect(marketApi.updateKnowledgeMarketItem).not.toHaveBeenCalled();
+    await act(async () => finish({ ...updatePreview(), added: [], changed: [], download_bytes: 0 }));
+    expect(dialog.getByText("0 B")).toBeInTheDocument();
+    expect(dialog.getByText("上游下架 1 篇，个人库保留")).toBeInTheDocument();
+    expect(dialog.queryByText("新增 0 篇")).not.toBeInTheDocument();
+    expect(dialog.queryByText("修改 0 篇")).not.toBeInTheDocument();
+    expect(dialog.getByRole("button", { name: "确认更新" })).toBeEnabled();
+  });
+
+  it("refreshes a stale update preview and waits for a second confirmation", async () => {
+    mockPrebuiltInstall();
+    let failRefresh!: (failure: unknown) => void;
+    vi.mocked(marketApi.getKnowledgeMarketUpdatePreview)
+      .mockResolvedValueOnce(updatePreview())
+      .mockReturnValueOnce(new Promise((_, reject) => { failRefresh = reject; }))
+      .mockResolvedValueOnce({ ...updatePreview(), target_version: "v3", preview_digest: "digest-v3" });
+    vi.mocked(marketApi.updateKnowledgeMarketItem)
+      .mockRejectedValueOnce(marketHTTPError(409, { reason: "KNOWLEDGE_MARKET_UPDATE_PREVIEW_STALE" }));
+    await mountPage();
+    await click(screen.getByRole("button", { name: /知识广场/ }));
+
+    const dialog = await openSquareUpdate();
+    await click(dialog.getByRole("button", { name: "确认更新" }));
+    expect(marketApi.getKnowledgeMarketUpdatePreview).toHaveBeenCalledTimes(2);
+    expect(marketApi.updateKnowledgeMarketItem).toHaveBeenCalledTimes(1);
+    expect(dialog.getByText("阅览室")).toBeInTheDocument();
+    expect(dialog.getByText("v2")).toBeInTheDocument();
+    expect(dialog.getByRole("button", { name: "确认更新" })).toBeDisabled();
+    await act(async () => failRefresh(marketHTTPError(500)));
+    expect(dialog.getByRole("alert")).toHaveTextContent("无法读取更新差异，请重试。");
+    expect(dialog.getByText("v2")).toBeInTheDocument();
+    expect(dialog.getByRole("button", { name: "确认更新" })).toBeDisabled();
+    await click(dialog.getByRole("button", { name: "重试" }));
+    expect(dialog.getByText("v3")).toBeInTheDocument();
+    expect(dialog.getByText(/重新确认/)).toBeInTheDocument();
+    expect(screen.queryByText("已加入后台任务")).not.toBeInTheDocument();
+    await click(dialog.getByRole("button", { name: "确认更新" }));
+    expect(vi.mocked(marketApi.updateKnowledgeMarketItem).mock.calls).toEqual([
+      ["update", "digest-v2", { silentError: true }], ["update", "digest-v3", { silentError: true }],
+    ]);
+  });
+
+  it("does not offer an update after a failed preview or for a newer release with unchanged chunks", async () => {
+    mockPrebuiltInstall();
+    vi.mocked(marketApi.getKnowledgeMarketUpdatePreview)
+      .mockRejectedValueOnce(marketHTTPError(409))
+      .mockResolvedValueOnce({ ...updatePreview(), target_version: "v2", has_update: false, preview_digest: "",
+        added: [], changed: [], removed: [], unchanged_count: 4, download_bytes: 0 });
+    await mountPage();
+    await click(screen.getByRole("button", { name: /知识广场/ }));
+
+    const dialog = await openSquareUpdate();
+    expect(dialog.getByText("无法读取更新差异，请重试。")).toBeInTheDocument();
+    expect(dialog.getByRole("button", { name: "确认更新" })).toBeDisabled();
+    expect(marketApi.updateKnowledgeMarketItem).not.toHaveBeenCalled();
+    await click(dialog.getByRole("button", { name: "重试" }));
+    expect(dialog.getByText("切片内容未变，无需更新。")).toBeInTheDocument();
+    expect(dialog.queryByRole("button", { name: "确认更新" })).not.toBeInTheDocument();
+    await click(dialog.getByRole("button", { name: /^关闭$/ }));
+    expect(marketApi.updateKnowledgeMarketItem).not.toHaveBeenCalled();
+  });
+
+  it("keeps an ordinary update conflict separate from a stale preview", async () => {
+    mockPrebuiltInstall();
+    vi.mocked(marketApi.updateKnowledgeMarketItem).mockRejectedValueOnce(marketHTTPError(409));
+    await mountPage();
+    await click(screen.getByRole("button", { name: /知识广场/ }));
+
+    const dialog = await openSquareUpdate();
+    const confirm = dialog.getByRole("button", { name: "确认更新" });
+    await click(confirm);
+    expect(within(confirm.closest(".ant-modal-footer")!).getByRole("alert")).toHaveTextContent("请求失败");
+    expect(dialog.getByText("阅览室")).toBeInTheDocument();
+    expect(dialog.queryByText(/重新确认/)).not.toBeInTheDocument();
+    expect(marketApi.getKnowledgeMarketUpdatePreview).toHaveBeenCalledTimes(1);
+    expect(marketApi.updateKnowledgeMarketItem).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows index failure independently and refreshes a recovered receipt without a retry notification", async () => {
+    const indexed = task("indexed", {
+      job_status: "succeeded", stage: "done", display_state: "done", overall_percent: 100, dataset_id: "reading-library",
+      index_progress: { state: "running", total: 2, done: 1, failed: 0, pending: 1, unknown: 0 },
+    });
+    jobs.set(indexed.job_id, indexed);
+    await mountPage();
+    await click(taskEntry(1));
+    const dialog = within(screen.getByRole("dialog", { name: "后台任务" }));
+    expect(dialog.getByRole("link", { name: indexed.name })).toHaveAttribute("href", "/lib/knowledge/detail/reading-library");
+    expect(dialog.getByText("文本安装")).toBeInTheDocument();
+    expect(dialog.getByText("100%")).toBeInTheDocument();
+    expect(dialog.getByText("正在建立索引")).toBeInTheDocument();
+    expect(dialog.getByText("已索引 1/2 篇")).toBeInTheDocument();
+
+    jobs.set(indexed.job_id, { ...indexed, can_retry: true, index_progress: { ...indexed.index_progress!, state: "partial_failed", failed: 1, pending: 0 } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(dialog.getByText("部分索引失败")).toBeInTheDocument();
+    expect(dialog.getByRole("link", { name: indexed.name })).toBeInTheDocument();
+    vi.mocked(marketApi.retryKnowledgeMarketTask).mockResolvedValue({ job_id: indexed.job_id, state: "succeeded" });
+    await click(dialog.getByRole("button", { name: "重试" }));
+    expect(vi.mocked(marketApi.retryKnowledgeMarketTask).mock.calls).toEqual([[indexed.job_id]]);
+    expect(screen.queryByText("已加入后台任务")).not.toBeInTheDocument();
+  });
+
+  it.each([true, false])("follows the public installation for an indexing retry (parent returned: %s)", async (parentReturned) => {
+    for (let i = 0; i < 10; i += 1) {
+      jobs.set(`recent-${i}`, task(`recent-${i}`, { job_status: "succeeded", display_state: "done" }));
+    }
+    const index = { state: "unknown" as const, total: 2, done: 1, failed: 0, pending: 0, unknown: 1 };
+    const parent = task("original-install", {
+      job_status: "succeeded", stage: "done", display_state: "done", overall_percent: 100,
+      parse: { state: "done", total: 2, done: 2, failed: 0, pending: 0, parsing: 0 },
+      index_progress: index, can_retry: true, created_at: "2026-09-01T08:00:00Z",
+    });
+    jobs.set(parent.job_id, parent);
+    vi.mocked(marketApi.retryKnowledgeMarketTask).mockImplementation(async () => {
+      jobs.set(parent.job_id, { ...parent, can_retry: false, index_progress: { ...index, state: "running", pending: 1, unknown: 0 } });
+      return { job_id: "internal-index-dispatch", state: "pending", ...(parentReturned ? { parent_job_id: parent.job_id } : {}) };
+    });
+
+    await mountPage();
+    await click(taskEntry(0));
+    const dialog = within(screen.getByRole("dialog", { name: "后台任务" }));
+    await click(dialog.getByRole("button", { name: "任务下一页" }));
+    expect(dialog.getByText("索引状态待确认")).toBeInTheDocument();
+    await click(dialog.getByRole("button", { name: "重试" }));
+
+    expect(vi.mocked(marketApi.retryKnowledgeMarketTask).mock.calls).toEqual([[parent.job_id]]);
+    expect(dialog.getByRole("button", { name: `收起任务详情 ${parent.name}` })).toHaveAttribute("aria-expanded", "true");
+    expect(dialog.getByText("正在建立索引")).toBeInTheDocument();
+    expect(screen.getByText(`${parent.name} 的索引重试已提交。`)).toBeInTheDocument();
+    expect(marketApi.listKnowledgeMarketTaskFiles).toHaveBeenCalledWith(parent.job_id, "success", 1, expect.anything());
+    expect(vi.mocked(marketApi.getKnowledgeMarketTask).mock.calls.every(([id]) => id !== "internal-index-dispatch")).toBe(true);
+  });
+
   it("keeps cached dataset names unlinked until the opened dialog gets its own response", async () => {
     const cached = task("cached", { dataset_id: "ds-old" });
     jobs.set("cached", cached);
@@ -287,6 +570,8 @@ describe("knowledge market background tasks", () => {
     await mountPage();
     await click(screen.getByRole("button", { name: /知识广场/ }));
     await click(screen.getByRole("button", { name: "检查更新" }));
+    expect(marketApi.getKnowledgeMarketUpdatePreview).not.toHaveBeenCalled();
+    expect(vi.mocked(marketApi.updateKnowledgeMarketItem).mock.calls).toEqual([["update"]]);
     expect(screen.getByText("已加入后台任务")).toBeInTheDocument();
     jobs.set("update", task("update", {
       job_type: "knowledge_market_update", job_status: "succeeded", stage: "done", overall_percent: 100,
@@ -439,6 +724,7 @@ describe("knowledge market background tasks", () => {
     expect(taskEntry(0).querySelector(".ant-badge-count")).toBeNull();
     await click(screen.getByRole("button", { name: /知识广场/ }));
     await click(screen.getByRole("button", { name: "安装" }));
+    expect(vi.mocked(marketApi.installKnowledgeMarketItem).mock.calls).toEqual([["install"]]);
     expect(taskEntry(1).querySelector(".ant-badge")).toHaveTextContent("1");
     expect(screen.getByText("已加入后台任务").closest(".ant-notification-bottomRight")).not.toBeNull();
     expect(document.querySelector(".ant-message-notice")).toBeNull();
