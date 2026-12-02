@@ -141,6 +141,26 @@ export async function localFontCss(html, { useFileUrls = false } = {}) {
   }).map(face => fontFaceRule(face, face.family, useFileUrls)).join('\n');
 }
 
+// Offline slides reuse a browser window. Retain the last trusted stylesheet
+// handle so repeated CJK font data URLs cross the browser protocol only once.
+const offlineFontStyles = new WeakMap();
+
+export async function installOfflineFontCss(page, css) {
+  const digest = createHash('sha256').update(css).digest('hex');
+  const cached = offlineFontStyles.get(page);
+  if (cached?.digest === digest) {
+    try {
+      await cached.style.evaluate(style => { document.head.appendChild(style); });
+      return;
+    } catch {
+      // A navigation destroys the old handle. Reinstall in the new document.
+    }
+  }
+  if (cached) await cached.style.dispose();
+  const style = await page.addStyleTag({ content: css });
+  offlineFontStyles.set(page, { digest, style });
+}
+
 /** Substitute only unavailable CJK families with the managed, embeddable font.
  * Install before DOM measurement so geometry and embedded font bytes agree.
  * Never alias a font that is already installed or supplied by the document.
