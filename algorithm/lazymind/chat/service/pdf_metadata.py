@@ -35,10 +35,14 @@ def printed_pdf_bibliography(document):
                 continue
             column = int(box[0] >= threshold)
             columns[column].append((box[1], value))
-        def paragraph(column):
+
+        def paragraph(column, columns=columns):
             parts = []
             for _, value in sorted(columns[column]):
-                if re.match(r'^(?:permission to |copyright|©|ccs concepts|keywords|conference acronym|https?://doi\.org/|\d+\s+introduction\b)', value, re.I):
+                if re.match(
+                    r'^(?:permission to |copyright|©|ccs concepts|keywords|conference acronym|'
+                    r'https?://doi\.org/|\d+\s+introduction\b)', value, re.I,
+                ):
                     break
                 if column == 0 and value.lower().startswith('abstract'):
                     continue

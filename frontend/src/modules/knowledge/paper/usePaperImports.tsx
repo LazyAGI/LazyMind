@@ -389,16 +389,18 @@ interface DialogProps {
 }
 export function PaperImportDialog({ imports, data, disabled, loading, saving, confirmingImport, fileImportDisabled }: DialogProps) {
     const { linkPhase, linkFailurePhase, pdfWarnings, importMethod, setImportMethod, clearImportResult, importError, selectedFile, pending, importFile, importTargetPaperId, searching, identifier, setIdentifier, importIdentifier, format, setFormat, fileRef, bibliography, setBibliography, importBibliography, pendingArxiv, linkPreview, commitArxiv, recoveredPdf, commit } = imports;
+    const [uploadDetailOpen, setUploadDetailOpen] = useState(false);
+    useEffect(() => { if (importMethod !== 'upload') setUploadDetailOpen(false); }, [importMethod]);
     return <Modal title={importMethod ? importTitles[importMethod] : "导入文献"} open={!!importMethod} onCancel={() => {
             if (!searching && !saving && !confirmingImport) {
                 setImportMethod(null);
                 clearImportResult();
             }
-        }} footer={null} width={importMethod === "upload" ? 1120 : 560} centered destroyOnHidden className="paper-library-import-modal" closable={!searching && !saving && !confirmingImport} maskClosable={!searching && !saving && !confirmingImport} keyboard={!searching && !saving && !confirmingImport}>
+        }} footer={null} width={importMethod === "upload" ? uploadDetailOpen ? 960 : 600 : 560} centered destroyOnHidden className={`paper-library-import-modal${importMethod === 'upload' ? ' paper-library-import-modal--upload' : ''}`} closable={!searching && !saving && !confirmingImport} maskClosable={!searching && !saving && !confirmingImport} keyboard={!searching && !saving && !confirmingImport}>
         <div className="paper-library-import-content">
           {importError && <Alert type="error" showIcon message="导入未完成" description={importError} action={selectedFile && !pending ? <Button size="small" disabled={loading || saving || confirmingImport || searching} onClick={() => void importFile(selectedFile)}>重试识别</Button> : undefined}/>}
           {(importMethod === 'bibliography') && (searching || pending || importError || confirmingImport) && <PaperBibliographyProgress phase={confirmingImport ? 'submitting' : searching ? 'metadata' : importError ? 'failed' : 'ready'} count={(pending?.fresh.length || 0) + (pending?.skipped.length || 0)} />}
-          {importMethod === 'upload' && <BatchPaperUpload initialRow={recoveredPdf} {...imports.batchUpload} data={data} disabled={disabled} fileDisabled={fileImportDisabled} targetId={importTargetPaperId}/>}
+          {importMethod === 'upload' && <BatchPaperUpload initialRow={recoveredPdf} {...imports.batchUpload} data={data} disabled={disabled} fileDisabled={fileImportDisabled} targetId={importTargetPaperId} onDetailOpenChange={setUploadDetailOpen}/>}
           {importMethod === "identifier" && <>
             <p>粘贴 arXiv 链接、编号或 DOI，先确认文献信息再导入。</p>
             {linkPhase && <PaperLinkProgress phase={linkPhase} failurePhase={linkFailurePhase} hasPDF={!!linkPreview?.fulltext_candidates.length} warnings={pdfWarnings} manualURLs={linkPreview?.manual_download_urls} doi={linkPreview?.doi} />}

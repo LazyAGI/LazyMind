@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Button, Checkbox, Select, message } from 'antd';
-import { FolderOpenOutlined, UploadOutlined } from '@ant-design/icons';
+import { FolderOpenOutlined, RightOutlined, UploadOutlined } from '@ant-design/icons';
 import { v4 as uuid } from 'uuid';
 import { getImportErrorMessage } from '../utils/importError';
 import { pdfIdentityMatch, pdfTargetCandidates } from './pdfAssociation';
@@ -20,6 +20,7 @@ interface Props {
     save: (row: FileRow, uploaded: (documentId: string) => void) => Promise<false | { updated?: PaperRecord }>;
     onSubmitting: (submitting: boolean) => void;
     onSuccess: () => void;
+    onDetailOpenChange?: (open: boolean) => void;
 }
 
 function isBatchRepeat(row: FileRow, previous: FileRow[]) {
@@ -29,9 +30,9 @@ function isBatchRepeat(row: FileRow, previous: FileRow[]) {
     ));
 }
 
-export default function BatchPaperUpload({ initialRow, data, disabled, fileDisabled, targetId, recognize, save, onSubmitting, onSuccess }: Props) {
+export default function BatchPaperUpload({ initialRow, data, disabled, fileDisabled, targetId, recognize, save, onSubmitting, onSuccess, onDetailOpenChange }: Props) {
     const [rows, setRows] = useState<FileRow[]>(initialRow ? [initialRow] : []);
-    const [expanded, setExpanded] = useState<string | undefined>(initialRow?.key);
+    const [expanded, setExpanded] = useState<string | undefined>();
     const [reading, setReading] = useState(false);
     const [progress, setProgress] = useState('');
     const [submitted, setSubmitted] = useState(false);
@@ -96,7 +97,7 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                 setRows(current => next.map(row => current.find(saved => saved.key === row.key) || row));
             }
             if (!mounted.current) return;
-            setExpanded(next[0]?.key);
+            setExpanded(undefined);
         } catch (error) {
             if (mounted.current) setDropError(getImportErrorMessage(error, '文件夹无法读取'));
         } finally {
@@ -183,6 +184,8 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
     };
     const single = rows.length === 1 ? rows[0] : undefined;
     const selected = entries.find(item => item.row.key === expanded);
+    const detailOpen = !!selected?.row.pdf;
+    useEffect(() => onDetailOpenChange?.(detailOpen), [detailOpen, onDetailOpenChange]);
     return <div className="paper-batch-upload">
         <div className="paper-batch-drop" onDragOver={event => event.preventDefault()} onDrop={drop}>
             <button type="button" className="paper-batch-picker" disabled={fileDisabled || reading}
@@ -214,14 +217,14 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                     }}>移除文件</Button>
                 </div>;
             })}
-            <div className="paper-batch-workspace"><ul className="paper-batch-list">
+            <div className={`paper-batch-workspace${detailOpen ? ' is-expanded' : ''}`}><ul className="paper-batch-list">
             {entries.map(({ row, repeated, conflict, uncertain, replay }) => {
                 const title = row.target?.metadata.title || row.paper?.metadata.title || row.path;
                 const inactive = fileDisabled || reading || row.state === 'success' || row.state === 'skipped';
                 const immutable = inactive || replay;
                 const open = row.key === expanded;
                 return <li key={row.key}>
-                    <div className="paper-batch-line"><Checkbox aria-label={`导入 ${title}`} checked={!row.excluded} disabled={inactive} onChange={(event: { target: { checked: boolean } }) => patch(row.key, { excluded: !event.target.checked })}/><button type="button" className="paper-batch-title" aria-expanded={open} disabled={!row.paper} onClick={() => setExpanded(row.key)}>{title}</button>
+                    <div className="paper-batch-line"><Checkbox aria-label={`导入 ${title}`} checked={!row.excluded} disabled={inactive} onChange={(event: { target: { checked: boolean } }) => patch(row.key, { excluded: !event.target.checked })}/><button type="button" className="paper-batch-title" aria-expanded={open} disabled={!row.paper} onClick={() => setExpanded(open ? undefined : row.key)}><span>{title}</span><RightOutlined aria-hidden="true" className="paper-batch-chevron"/></button>
                         <Button size="small" type="text" disabled={fileDisabled || reading} onClick={() => { setRows(current => current.filter(r => r.key !== row.key)); setSubmitted(false); }}>移除</Button>
                     </div>
                     {!!row.paper?.metadata.authors.length && <small>{row.paper.metadata.authors.join('、')}</small>}

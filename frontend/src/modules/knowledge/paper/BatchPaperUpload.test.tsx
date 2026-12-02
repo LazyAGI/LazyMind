@@ -36,8 +36,10 @@ describe('batch literature import', () => {
         pick(['one.pdf', 'two.pdf'], true);
         await screen.findByText('可导入 2 篇文献');
         expect(screen.getByLabelText('选择文献文件夹')).toHaveAttribute('webkitdirectory');
-        expect(screen.getByRole('textbox', { name: '题名' })).toHaveValue('one');
+        expect(screen.queryByRole('textbox', { name: '题名' })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'one' })).toHaveAttribute('aria-expanded', 'false');
         fireEvent.click(screen.getByRole('button', { name: 'one' }));
+        expect(screen.getByRole('button', { name: 'one' })).toHaveAttribute('aria-expanded', 'true');
         expect(screen.getByRole('textbox', { name: '题名' })).toHaveValue('one');
         fireEvent.click(screen.getByRole('button', { name: 'two' }));
         expect(screen.getByRole('textbox', { name: '题名' })).toHaveValue('two');
@@ -56,6 +58,8 @@ describe('batch literature import', () => {
         const { pick, save, done } = renderUploader();
         pick(['old-a.pdf', 'old-b.pdf', 'new.pdf', 'bad.pdf', 'image.txt']);
         await screen.findByText('可导入 2 篇文献');
+        expect(screen.queryByText('该文件已上传，是否覆盖？')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'old-a' }));
         expect(screen.getByText('该文件已上传，是否覆盖？')).toBeVisible();
         fireEvent.click(screen.getByRole('button', { name: '全部跳过' }));
         fireEvent.click(screen.getByRole('button', { name: '全部替换' }));
@@ -133,6 +137,7 @@ describe('batch literature import', () => {
         const initialRow = recovered ? { ...row, documentId: 'new-document' } : undefined;
         const { rerender } = render(<BatchPaperUpload {...props} initialRow={initialRow} data={data}/>);
         if (!recovered) fireEvent.change(screen.getByLabelText('选择文献文件'), { target: { files: [new File([], row.path)] } });
+        fireEvent.click(await screen.findByRole('button', { name: target.metadata.title }));
         fireEvent.click(await screen.findByRole('button', { name: '替换' }));
         fireEvent.click(screen.getByRole('button', { name: '添加 PDF' }));
         await screen.findByText('确认响应丢失');

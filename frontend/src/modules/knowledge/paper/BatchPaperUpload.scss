@@ -1,7 +1,10 @@
 .paper-batch-upload {
-    display: grid;
+    display: flex;
+    flex-direction: column;
     gap: 12px;
     min-width: 0;
+    min-height: 0;
+    flex: 1;
     h3, p { margin: 0; }
     small { color: #617083; overflow-wrap: anywhere; }
 }
@@ -49,7 +52,7 @@
     margin: 0;
     padding: 0;
     min-width: 0;
-    max-height: min(54vh, 640px);
+    max-height: 100%;
     overflow: auto;
     list-style: none;
     > li { display: grid; gap: 6px; min-width: 0; padding: 10px 12px; border: 1px solid #e0e5ed; border-radius: 6px; overflow-wrap: anywhere; }
@@ -58,36 +61,55 @@
     .ant-select-selection-item { overflow: hidden; text-overflow: ellipsis; }
 }
 .paper-batch-line { display: flex; align-items: flex-start; gap: 10px; }
-.paper-batch-title { flex: 1; min-width: 0; padding: 2px 0; border: none; background: none; text-align: left; color: #23559a; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.paper-batch-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex: 1; min-width: 0; padding: 2px 0; border: none; background: none; text-align: left; color: #23559a; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+.paper-batch-title > span:first-child { min-width: 0; }
+.paper-batch-chevron { flex: none; margin-top: 4px; color: #8593a7; font-size: 11px; transition: transform .16s ease; }
+.paper-batch-title[aria-expanded="true"] .paper-batch-chevron { transform: rotate(90deg); color: #2860a7; }
 .paper-batch-title:disabled { color: inherit; cursor: default; }
 .paper-batch-duplicate { display: grid; gap: 6px; }
 .paper-batch-controls { display: flex; flex-wrap: wrap; gap: 8px; }
-.paper-library-import-modal .ant-modal-body { max-height: calc(100vh - 120px); overflow: auto; }
+.paper-library-import-modal--upload .ant-modal-content { display: flex; flex-direction: column; max-height: calc(100dvh - 32px); overflow: hidden; padding-bottom: 0; }
+.paper-library-import-modal--upload .ant-modal-header { flex: none; }
+.paper-library-import-modal--upload .ant-modal-body { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+.paper-library-import-modal--upload .paper-library-import-content { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 12px; }
+.paper-library-import-modal--upload .paper-library-modal-actions { flex: none; margin-top: auto; padding: 12px 0 16px; border-top: 1px solid #eef1f5; background: #fff; }
 
 .paper-batch-workspace {
-    display: grid;
-    grid-template-columns: minmax(240px, 0.85fr) minmax(0, 1.15fr);
+    display: flex;
+    flex-direction: column;
     gap: 16px;
-    min-height: 320px;
+    flex: 1 1 auto;
+    min-height: 120px;
     min-width: 0;
+    max-height: min(50vh, 500px);
+    overflow: hidden;
 }
+.paper-batch-workspace.is-expanded { display: grid; grid-template-columns: minmax(240px, 0.85fr) minmax(0, 1.15fr); }
 .paper-batch-workspace .paper-batch-list {
-    max-height: min(58vh, 620px);
+    max-height: none;
+    min-height: 0;
     align-content: start;
 }
 .paper-batch-detail {
     min-width: 0;
-    max-height: min(58vh, 620px);
+    min-height: 0;
     overflow: auto;
-    padding: 16px;
-    border: 1px solid #e0e5ed;
-    border-radius: 8px;
+    padding: 2px 2px 8px 20px;
+    border-left: 1px solid #e8edf4;
     background: #fff;
 }
 .paper-batch-detail .paper-pdf-preview { min-height: 280px; }
+.paper-batch-detail .paper-library-import-label { color: #526176; }
+.paper-batch-detail .paper-pdf-metadata-editor { gap: 15px; }
+.paper-batch-detail .paper-pdf-metadata-editor h4 { font-size: 13px; color: #25344a; }
+.paper-batch-detail .paper-pdf-metadata-editor .ant-input,
+.paper-batch-detail .ant-select-selector { border: 0 !important; border-bottom: 1px solid #e3e8ef !important; border-radius: 0 !important; box-shadow: none !important; background: transparent !important; }
+.paper-batch-detail .paper-pdf-metadata-editor .ant-input { padding-inline: 0; }
+.paper-batch-detail .paper-pdf-metadata-editor .ant-input:focus-visible,
+.paper-batch-detail .ant-select-focused .ant-select-selector { border-bottom-color: #2860a7 !important; outline: 2px solid #a9c5e8; outline-offset: 2px; }
 @media (max-width: 700px) {
-    .paper-batch-workspace { grid-template-columns: minmax(0, 1fr); }
-    .paper-batch-detail { max-height: none; }
+    .paper-batch-workspace.is-expanded { display: flex; }
+    .paper-batch-detail { border-left: 0; border-top: 1px solid #e8edf4; padding: 14px 2px 8px; }
 }
 
 .paper-batch-list > li:has(.paper-batch-title[aria-expanded="true"]) {

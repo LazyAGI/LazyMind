@@ -155,7 +155,8 @@ async def extract_saved_bibliography(
         raise HTTPException(422, 'PDF could not be read') from None
 
     try:
-        result = await extract_metadata(MetadataRequest(text=text, page_images=images, llm_config=payload.llm_config), token)
+        request = MetadataRequest(text=text, page_images=images, llm_config=payload.llm_config)
+        result = await extract_metadata(request, token)
     except HTTPException:
         if not printed['abstract'] and not printed['year']:
             raise
@@ -164,12 +165,14 @@ async def extract_saved_bibliography(
         with fitz.open(stream=data, filetype='pdf') as document:
             fallback = []
             for index in range(min(len(document), 2)):
-                jpeg = base64.b64encode(document[index].get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False).tobytes('jpeg', jpg_quality=65)).decode()
+                pixmap = document[index].get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+                jpeg = base64.b64encode(pixmap.tobytes('jpeg', jpg_quality=65)).decode()
                 if len(jpeg) <= 800000:
                     fallback.append(jpeg)
         if fallback:
             try:
-                visual = await extract_metadata(MetadataRequest(text=text, page_images=fallback, llm_config=payload.llm_config), token)
+                request = MetadataRequest(text=text, page_images=fallback, llm_config=payload.llm_config)
+                visual = await extract_metadata(request, token)
                 result.update({key: value for key, value in visual.items() if value and not result.get(key)})
             except HTTPException:
                 pass
