@@ -278,7 +278,7 @@ def build_plan(request, query, document, cited_text='', *, vision_model=None, st
             history_compactor_wrapper=lambda base: make_explainer_history_compactor(
                 base_compactor=base, work_lines=document._lines),
             model_attempt_timeout_seconds=240,
-            visual_tool_input=lambda current: with_source_images(current, document),
+            visual_tool_input=lambda current, model: with_source_images(current, document, model),
             context_preview=runtime.context_usage_preview or runtime.context_prompt_export,
             extra_stop_condition=budget.check,
             max_retries=config['agentic_expanded_max_rounds'], allow_round_extension=False,

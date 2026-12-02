@@ -49,7 +49,7 @@ class AgentExecutionOptions:
     context_preview: bool = False
     before_model_request: Optional[Callable[[], None]] = None
     model_attempt_timeout_seconds: Optional[float] = None
-    visual_tool_input: Optional[Callable[[Any], Any]] = None
+    visual_tool_input: Optional[Callable[[Any, Any], Any]] = None
     model_context_provider: Optional[Callable[[], Optional[str]]] = None
     persist_model_context: bool = False
     configuration_runtime: Any = None

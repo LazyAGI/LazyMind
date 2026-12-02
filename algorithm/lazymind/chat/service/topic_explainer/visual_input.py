@@ -5,7 +5,7 @@ import re
 _IMAGE_RECEIPT = re.compile(r"""['"]author_image_id['"]\s*:\s*['"]([0-9a-f]{24})['"]""")
 
 
-def with_source_images(model_input, workspace):
+def with_source_images(model_input, workspace, model):
     messages = model_input.get('input') if isinstance(model_input, dict) else model_input
     if not isinstance(messages, list):
         return model_input
@@ -28,10 +28,10 @@ def with_source_images(model_input, workspace):
             break
         pixels = workspace.source_image(**ref)
         data = base64.b64encode(pixels).decode('ascii')
-        parts.extend([
-            {'type': 'text', 'text': f'Original source image from view_image {key}: {ref}'},
-            {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + data}},
-        ])
+        parts.append({'type': 'text', 'text': f'Original source image from view_image {key}: {ref}'})
+        # Prebuilt content blocks pass through the provider's message converter unchanged.
+        # Use the active adapter's own file encoding, including after a model switch.
+        parts.extend(model._format_vl_chat_image_url(data, 'image/png'))
     if not parts:
         return model_input
     projected = [*messages, {'role': 'user', 'content': parts}]

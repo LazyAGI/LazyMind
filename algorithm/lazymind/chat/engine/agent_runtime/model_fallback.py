@@ -291,7 +291,7 @@ class FallbackLLM(ModuleBase, LLMBase):
             candidate_input = input
             supports_images = raw.type == 'VLM' or (current.llm_config.get('llm') or {}).get('vision') is True
             if self._visual_tool_input and supports_images:
-                candidate_input = self._visual_tool_input(input)
+                candidate_input = self._visual_tool_input(input, view)
 
             def check_request(
                 request, current=current, budget=budget,

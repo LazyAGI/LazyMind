@@ -1010,3 +1010,39 @@ def test_generation_deadline_interrupts_waiting_model_without_retry(provider, mo
     assert frames[-1]['runtime_event']['data']['status'] == 'failed'
     assert '20 分钟' in ''.join(frame.get('text') or '' for frame in frames)
     assert len(provider.requests) == 1
+
+
+def test_native_sonnet_request_encodes_figure_as_anthropic_image_block(provider, tmp_path):
+    import base64
+    from PIL import Image
+    from lazyllm.common import new_session
+    from lazyllm.module.llms.onlinemodule.supplier.claude import ClaudeChat
+    from lazymind.chat.engine.agent_runtime.model_cancellation import CancellableLLM
+    from lazymind.chat.service.topic_explainer.visual_input import with_source_images
+    from types import SimpleNamespace
+
+    figure = tmp_path / 'figure.png'
+    Image.new('RGB', (13, 11), 'green').save(figure)
+    image_id = 'a' * 24
+    ref = {'path': '/sources/attachments/attachment-1', 'page': 0, 'pdf_region': None}
+    workspace = SimpleNamespace(author_image_refs={image_id: ref}, source_image=lambda **_: figure.read_bytes())
+    messages = [
+        {'role': 'user', 'content': 'Inspect the figure.'},
+        {'role': 'assistant', 'content': '', 'tool_calls': [
+            {'id': 'call-1', 'type': 'function', 'function': {'name': 'view_image', 'arguments': '{}'}}]},
+        {'role': 'tool', 'name': 'view_image', 'tool_call_id': 'call-1',
+         'content': json.dumps({'author_image_id': image_id})},
+    ]
+    provider.script['sonnet'] = [{'message': {'content': 'Received.'}}]
+    with new_session('native-sonnet-figure'):
+        model = ClaudeChat(api_key='test', model='sonnet', base_url=provider.url, stream=False, type='vlm')
+        runner = CancellableLLM(model, cancel_check=lambda _: False,
+                                visual_tool_input=lambda current, view: with_source_images(current, workspace, view))
+        runner({"input": messages})
+    sent, = provider.requests
+    assert sent['messages'][-2]['content'][0]['type'] == 'tool_result'
+    image = sent['messages'][-1]['content'][-1]
+    assert image == {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png',
+                                                 'data': base64.b64encode(figure.read_bytes()).decode('ascii')}}
+    assert 'image_url' not in json.dumps(sent)
+    assert len(messages) == 3  # The image is transient.
