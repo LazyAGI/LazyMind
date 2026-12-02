@@ -99,6 +99,21 @@ describe('batch literature import', () => {
         expect(save).toHaveBeenCalledOnce();
         expect(screen.queryByText(/导入结果：/)).not.toBeInTheDocument();
     });
+    it('retries only the failed PDF after a partial import and closes on success', async () => {
+        const { pick, save, done } = renderUploader();
+        pick(['good.pdf', 'bad.pdf']);
+        await screen.findByText('可导入 2 篇文献');
+        fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
+        await screen.findByText('成功 1 篇 · 失败 1 项 · 跳过 0 项');
+        expect(done).not.toHaveBeenCalled();
+        expect(save.mock.calls.map(([row]) => row.path)).toEqual(['good.pdf', 'bad.pdf']);
+
+        save.mockResolvedValueOnce({});
+        fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
+        await waitFor(() => expect(done).toHaveBeenCalledOnce());
+        expect(save.mock.calls.map(([row]) => row.path)).toEqual(['good.pdf', 'bad.pdf', 'bad.pdf']);
+        expect(screen.queryByText(/导入结果：/)).not.toBeInTheDocument();
+    });
     it('does not let an auto-skipped duplicate with conflicting identity block the rest of a generic import', async () => {
         const data = libraryFixture({ papers: [paperFixture({ id: 'existing', metadata: { title: 'Existing', identifiers: { doi: '10.1000/existing' } } })] });
         const target = data.papers[0];

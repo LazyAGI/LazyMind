@@ -15,4 +15,17 @@ describe('PDF import history', () => {
     expect(grouped[0].member_operations?.map(item => item.id)).toEqual(['a', 'b']);
     expect(grouped[1].id).toBe('old');
   });
+  it('keeps mixed outcomes in one record and totals every member status', () => {
+    const ready = receipt('ready', 'upload-2');
+    const failed = { ...receipt('failed', 'upload-2'), status: 'failed' as const,
+      summary: { ...ready.summary, ready: 0, failed: 1, retryable: 1, needs_action: 1 } };
+    const skipped = { ...receipt('skipped', 'upload-2'), status: 'skipped' as const,
+      summary: { ...ready.summary, ready: 0, skipped: 1 } };
+    const grouped = groupPdfImports([ready, failed, skipped]);
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]).toMatchObject({ status: 'failed', summary: {
+      total: 3, ready: 1, failed: 1, skipped: 1, retryable: 1, needs_action: 1,
+    } });
+    expect(grouped[0].member_operations?.map(item => item.id)).toEqual(['ready', 'failed', 'skipped']);
+  });
 });

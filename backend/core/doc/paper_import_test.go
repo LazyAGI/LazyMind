@@ -57,7 +57,9 @@ func TestPaperUploadRecordsOriginalTaskAndReplaysWithoutAnotherDocument(t *testi
 	if err := db.Where("id=?", batchID).Take(&batch).Error; err != nil {
 		t.Fatal(err)
 	}
-	var sourceContext struct { BatchGroupID string `json:"batch_group_id"` }
+	var sourceContext struct {
+		BatchGroupID string `json:"batch_group_id"`
+	}
 	if err := json.Unmarshal(batch.SourceContextJSON, &sourceContext); err != nil || sourceContext.BatchGroupID != "one-dialog" {
 		t.Fatalf("upload group lost: %+v %v", sourceContext, err)
 	}
