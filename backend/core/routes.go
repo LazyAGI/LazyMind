@@ -309,6 +309,8 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "POST", "/academic/mock-handoffs/{handoff_id}:submit", []string{"qa.write"}, academic.SubmitMockHandoff)
 	handleAPI(r, "GET", "/academic/chat-context", []string{"qa.read"}, academic.AcademicChatContext)
 	handleAPI(r, "PATCH", "/academic/documents/{document_id}/identity", []string{"document.write"}, academic.UpdateDocumentIdentity)
+	handleAPI(r, "GET", "/academic/library/{paper_id}/bibliography", []string{"document.read"}, academic.BibliographyCompletion)
+	handleAPI(r, "POST", "/academic/library/{paper_id}/bibliography", []string{"document.write"}, academic.BibliographyCompletion)
 	handleAPI(r, "PUT", "/academic/papers/{paper_id}/importance", []string{"document.read"}, academic.SetImportance)
 	handleAPI(r, "POST", "/academic/paper-selections:resolve", []string{"document.read"}, academic.ResolvePaperSelection)
 	handleAPI(r, "POST", "/academic/review-topic:generate", []string{"document.read"}, academic.GenerateReviewTopic)

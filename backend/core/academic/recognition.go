@@ -98,6 +98,15 @@ func runIdentify(ctx context.Context, job asyncjob.Job, _ asyncjob.Reporter) (as
 			return asyncjob.Result{}, err
 		}
 	}
+	// The batch importer owns this PDF's identity. Its bibliography task reads
+	// the saved original directly and must not trigger document parsing.
+	var awaiting int64
+	if err := db.Model(&orm.PaperImportItem{}).Where("document_id=? AND stage='awaiting_association'", row.ID).Count(&awaiting).Error; err != nil {
+		return asyncjob.Result{}, err
+	}
+	if awaiting > 0 {
+		return asyncjob.Result{}, nil
+	}
 	text, blocks, err := documentTextWithLayout(ctx, req, job.CreateUserID, row.DatasetID, row.ID)
 	if err != nil {
 		return identifyFailure(db, state, job, err)

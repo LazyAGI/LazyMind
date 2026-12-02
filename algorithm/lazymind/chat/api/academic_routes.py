@@ -114,6 +114,42 @@ async def extract_metadata(
         raise HTTPException(422, 'metadata extraction returned invalid JSON') from None
 
 
+class BibliographyPdfRequest(BaseModel):
+    pdf_base64: str = Field(min_length=1, max_length=45000000)
+    llm_config: dict = Field(default_factory=dict)
+
+
+@router.post('/internal/academic/bibliography:extract')
+async def extract_saved_bibliography(
+    payload: BibliographyPdfRequest,
+    token: Annotated[Optional[str], Header(alias=INTERNAL_TOKEN_HEADER)] = None,
+):
+    require_internal_token(token)
+    import base64
+    import fitz
+
+    try:
+        data = base64.b64decode(payload.pdf_base64, validate=True)
+        if len(data) > 32 << 20 or not data.startswith(b'%PDF-'):
+            raise ValueError('invalid PDF')
+        with fitz.open(stream=data, filetype='pdf') as document:
+            pages = [document[index].get_text('text', sort=True)[:7999] for index in range(min(len(document), 4))]
+            text = '\f'.join(pages)[:32000]
+            images = []
+            if sum(len(page.strip()) for page in pages) < 200:
+                for index in range(min(len(document), 2)):
+                    page = document[index]
+                    pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
+                    jpeg = base64.b64encode(pixmap.tobytes('jpeg', jpg_quality=65)).decode()
+                    if len(jpeg) <= 800000:
+                        images.append(jpeg)
+    except (ValueError, RuntimeError, fitz.FileDataError):
+        raise HTTPException(422, 'PDF could not be read') from None
+
+    result = await extract_metadata(MetadataRequest(text=text, page_images=images, llm_config=payload.llm_config), token)
+    return result
+
+
 class PreparationRequest(BaseModel):
     expansion_id: str = Field(min_length=1, max_length=36)
     user_id: str = Field(min_length=1, max_length=255)
