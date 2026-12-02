@@ -4433,6 +4433,8 @@ const enUS = {
     workflowSkipThisApprovalHint: "Continue and skip approvals for the rest of this run only",
     workflowSkipFollowingApprovals: "Never approve this workflow",
     workflowSkipFollowingApprovalsHint: "Continue; this user will skip every approval in future runs of this workflow in any chat",
+    paperSkipApprovalsTitle: "Skip paper writing approvals?",
+    paperSkipApprovalsDescription: "Skipping outline review may affect the quality of the final manuscript.",
     workflowApprovalPreferenceSaveFailed: "Failed to save the approval preference. Please retry.",
     workflowContinueWithLatestOutline: "Generate the final document from the latest outline",
     workflowSaveAndContinue: "Save and continue",
