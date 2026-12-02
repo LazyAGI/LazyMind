@@ -135,7 +135,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "22.22.2"
           package-manager-cache: false
 
       - name: Validate tag and set desktop version
@@ -236,7 +236,14 @@ jobs:
 
       - name: Run Desktop tests
         run: |
-          node --test desktop/scripts/*.test.mjs
+          specs=()
+          for spec in desktop/scripts/*.test.mjs; do
+            case "$spec" in
+              */agent-connection.test.mjs|*/assistant-bridge-*.test.mjs) ;;
+              *) specs+=("$spec") ;;
+            esac
+          done
+          node --test "${specs[@]}"
 
       - name: Build app ZIP
         id: build

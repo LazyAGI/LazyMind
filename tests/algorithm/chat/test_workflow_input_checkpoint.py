@@ -265,12 +265,16 @@ def test_invalid_or_model_fabricated_confirmation_fails_closed(fixture, invalid)
     assert events == []
 
 
-def test_approval_handoff_cannot_bypass_questions(fixture):
+def test_approval_handoff_cannot_bypass_questions(fixture, monkeypatch):
     toolkit, record, events = fixture
+    client = MagicMock()
+    client.get_ready_steps.return_value = toolkit.get_ready_steps.return_value
+    monkeypatch.setattr('lazymind.chat.workflow.workflow_manager._client', lambda: client)
     checkpoint = InputCheckpoint(toolkit, lambda: POLICY, [], '生成')
     result = json.loads(_handoff_tool('session-1', checkpoint=checkpoint)('build_outline'))
     assert result['status'] == 'waiting_for_input'
     toolkit.advance_step.assert_not_called()
+    client.advance.assert_not_called()
 
 
 def test_checkpoint_cannot_be_patched_by_model(fixture):

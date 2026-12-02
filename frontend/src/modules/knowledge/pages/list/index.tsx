@@ -27,7 +27,7 @@ import {
   Typography,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import moment from "moment";
 import {
   AppstoreOutlined,
@@ -273,17 +273,13 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
       },
     });
   }, [location, navigate]);
-  const readingEntryType = parseShowcaseEntryType(entryParams.get(SHOWCASE_ENTRY_QUERY_PARAM));
-  const fromPaperReading = readingEntryType !== null;
   const listState = useMemo(() => readKnowledgeListState(location.search), [location.search]);
   const {
-    view: requestedView, source: requestedSource, scene: mineScene, keyword: mineSearch,
+    view: activeView, source: sourceCategory, scene: mineScene, keyword: mineSearch,
     tag: mineLocalTag, officialTag: mineOfficialTag, sort: mineSort,
     cloudSource: mineCloudSource, page, pageSize,
   } = listState;
   const paperReading = isPaperLibrary(mineScene);
-  const activeView = fromPaperReading ? "mine" : requestedView;
-  const sourceCategory = fromPaperReading ? "local" : requestedSource;
   const updateListState = useCallback((patch: Partial<KnowledgeListState>, preserveScroll = false) => {
     const search = writeKnowledgeListState(location.search, patch);
     const savedScroll = location.state?.knowledgeListScroll;
@@ -334,7 +330,7 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
   const pagination = { current: page, pageSize, total };
-  const tableQueryKey = JSON.stringify([fromPaperReading, sourceCategory, mineScene, mineSearch, mineLocalTag, mineSort, mineCloudSource, page, pageSize]);
+  const tableQueryKey = JSON.stringify([sourceCategory, mineScene, mineSearch, mineLocalTag, mineSort, mineCloudSource, page, pageSize]);
   const [loadedTableQuery, setLoadedTableQuery] = useState("");
   const [tableError, setTableError] = useState(false);
   const [dataSource, setDataSource] = useState<Dataset[]>([]);
@@ -583,7 +579,7 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
   useEffect(() => {
     void getLocalTags();
     return () => { localTagsRequestSeqRef.current += 1; };
-  }, [fromPaperReading, mineScene]);
+  }, [mineScene]);
 
   async function checkEmbeddingReady() {
     const request = ++embeddingStatusRequestSeq.current;
@@ -656,7 +652,6 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
     mineLocalTag,
     mineSort,
     mineCloudSource,
-    fromPaperReading,
     mineScene,
     page,
     pageSize,
@@ -1694,7 +1689,7 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
       do {
         const response = await KnowledgeBaseServiceApi().datasetServiceListDatasets(
           { pageToken, pageSize: 100, scene: mineScene || undefined },
-          { params: { source: fromPaperReading ? undefined : "manual" } },
+          { params: { source: "manual" } },
         );
         if (localTagsRequestSeqRef.current !== requestSeq) return;
         (response.data.datasets || []).forEach((dataset) => {
@@ -1778,7 +1773,7 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
         tags: mineLocalTag !== ALL_TAGS ? [mineLocalTag] : [],
         scene: mineScene || undefined,
       }, {
-        params: { source: fromPaperReading ? undefined : "manual" },
+        params: { source: "manual" },
       })
       .then((res) => {
         if (mineTableRequestSeqRef.current !== requestSeq) return;
@@ -1892,6 +1887,10 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
     </Tooltip>
   );
 
+  const titleScene = activeView === "mine" && sourceCategory === "local" && mineScene
+    ? sceneOptions.find(option => option.value === mineScene)?.label
+    : undefined;
+
   const modelSettingsLink = isAdmin ? (
     <a href={modelSettingsPath} style={{ marginLeft: 8, fontWeight: 500 }} onClick={(event) => {
       event.preventDefault();
@@ -1920,24 +1919,17 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
               {t("knowledge.backToKnowledgeSettings")}
             </Button>
           ) : null}
-          {fromPaperReading ? (
-            <Button className="knowledge-settings-return" icon={<ArrowLeftOutlined aria-hidden />} type="text"
-              onClick={() => navigate(`/agent/chat/home?showcase_entry=${readingEntryType}`)}>
-              {t("showcase.backToHome")}
-            </Button>
-          ) : null}
-          <h1>{t(activeView === "square" ? "knowledge.knowledgeSquare" : fromPaperReading && paperReading ? "showcase.paperReadingTitle" : "layout.knowledgeBase")}</h1>
-          <p>{t(activeView === "square" ? "knowledge.knowledgeSquareDescription" : fromPaperReading && paperReading ? "showcase.paperReadingDescription" : "knowledge.pageDescription")}</p>
+          <h1>{t(activeView === "square" ? "knowledge.knowledgeSquare" : "layout.knowledgeBase")}{titleScene && ` - ${titleScene}`}</h1>
+          <p>{t(activeView === "square" ? "knowledge.knowledgeSquareDescription" : "knowledge.pageDescription")}</p>
         </div>
-        {!fromPaperReading && <Button className={`knowledge-square-entry${activeView === "square" ? " is-return" : ""}`} icon={activeView === "square" ? <ArrowLeftOutlined /> : <ArrowUpOutlined rotate={45} />} iconPosition={activeView === "square" ? "start" : "end"}
+        <Button className={`knowledge-square-entry${activeView === "square" ? " is-return" : ""}`} icon={activeView === "square" ? <ArrowLeftOutlined /> : <ArrowUpOutlined rotate={45} />} iconPosition={activeView === "square" ? "start" : "end"}
           onClick={() => { setMineFilterOpen(false); updateListState({ view: activeView === "square" ? "mine" : "square" }); }}>
           {activeView !== "square" && <svg className="knowledge-square-mark" width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
             <rect x="1" y="1" width="6.5" height="6.5" rx="1.5" /><rect x="10.5" y="1" width="6.5" height="6.5" rx="1.5" opacity=".6" />
             <rect x="1" y="10.5" width="6.5" height="6.5" rx="1.5" opacity=".6" /><rect x="10.5" y="10.5" width="6.5" height="6.5" rx="1.5" />
           </svg>}
           {t(activeView === "square" ? "knowledge.backToLibrary" : "knowledge.knowledgeSquare")}
-        </Button>}
-
+        </Button>
       </div>
 
       {(showEmbeddingNotice || multimodalEmbeddingReady === false) && <div className="knowledge-retrieval-status">
@@ -2036,7 +2028,7 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
       ) : (
         <div className="knowledge-mine-view">
           <div className="knowledge-source-tabs-row">
-            {!fromPaperReading ? <div className="knowledge-source-tabs" role="tablist" aria-label={t("knowledge.sourceCategory")}>
+            <div className="knowledge-source-tabs" role="tablist" aria-label={t("knowledge.sourceCategory")}>
               {([
                 ["local", t("knowledge.localUpload")],
                 ["cloudArchive", t("knowledge.cloudArchiveCreated")],
@@ -2063,7 +2055,7 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
                   {label}
                 </button>
               ))}
-            </div> : <strong>{t(paperReading ? "showcase.choosePaperLibrary" : "chat.selectKnowledgeBase")}</strong>}
+            </div>
             <div className="knowledge-source-actions" role="group" aria-label={t("knowledge.libraryActions")}>
               <TextIndexManager autoOpen={entryParams.get("index_management") === "open"} onAutoOpen={consumeIndexManagementEntry} />
               {backgroundTasksButton}
@@ -2250,4 +2242,13 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
   );
 };
 
-export default KnowledgePage;
+export default function KnowledgeListRoute(props: KnowledgePageProps) {
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  if (parseShowcaseEntryType(params.get(SHOWCASE_ENTRY_QUERY_PARAM))) {
+    params.delete(SHOWCASE_ENTRY_QUERY_PARAM);
+    if (!params.has("scene")) params.set("scene", "academic_papers");
+    return <Navigate replace to={{ pathname: location.pathname, search: params.toString(), hash: location.hash }} state={location.state} />;
+  }
+  return <KnowledgePage {...props} />;
+}

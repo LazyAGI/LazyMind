@@ -139,7 +139,7 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
   if (rpc && input.kind === 'interrupt') return {
     rejected: 'This Codex version cannot safely interrupt a Workflow turn. Stop the current response in Codex.',
   }
-  const capture = (state: any, stream: any, streaming: boolean) => {
+  const capture = (state: any, stream: any, streaming: boolean, historySubscribed = false) => {
     if (!state || state.id !== input.threadId) return { missing: true as const }
     const history = state?.turnHistory
     const records = history?.kind === 'canonical'
@@ -148,7 +148,8 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
     const turns = records.map((turn: any) => ({ id: turn.turnId ?? turn.id, status: turn.status,
       startedAt: turn.turnStartedAtMs ?? turn.startedAtMs, items: turn.items ?? [] }))
     const role = stream?.role
-    const ready = state.resumeState === 'resumed' && ['owner','follower'].includes(role) && streaming
+    const ready = state.resumeState === 'resumed'
+      && (historySubscribed || (streaming && ['owner', 'follower'].includes(role)))
     return { id: state.id, turns, ready, owner: role === 'owner', ownerScope: rpc ? 'host' as const : 'window' as const,
       active: state.threadRuntimeStatus?.type === 'active' || turns.some((turn: any) => turn.status === 'inProgress') }
   }
@@ -158,10 +159,15 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
     const state = await manager.getConversation(input.threadId)
     let stream: any
     try {
-      stream = await manager.getStreamRole(input.threadId)
-      // The RPC exposes getStreamRole, not isConversationStreaming. Both native
-      // methods use the same streamRoles map, so a live role proves membership.
-      return capture(state, stream, stream != null)
+      let historySubscribed = false
+      try {
+        stream = await manager.getStreamRole(input.threadId)
+      } catch (error) {
+        if ((error as Error | null)?.message !== "'getStreamRole' is not a function.") throw error
+        // Codex uses local history subscriptions to track streaming membership on these builds.
+        historySubscribed = await rpc.hasLocalHistorySubscription(input.threadId) === true
+      }
+      return capture(state, stream, stream != null, historySubscribed)
     } finally { dispose(stream); dispose(state) }
   }
   const current = await snapshot()
@@ -238,8 +244,8 @@ export class CodexNative {
   async read(threadId:string,signal:AbortSignal):Promise<NativeThread> {return (await this.locate(threadId,signal)).state}
   async visible(threadId:string,signal:AbortSignal):Promise<boolean> {
     const windows=await codexTargets(this.port,signal)
-    const results=await Promise.allSettled(windows.map(window=>windowCdp(this.port,window.id).evaluate<{session_id?:string}>(sessionExpression(),signal)))
-    return results.some(result=>result.status==='fulfilled'&&result.value?.session_id===threadId)
+    const results=await Promise.allSettled(windows.map(window=>windowCdp(this.port,window.id).evaluate<{session_id?:string;available?:boolean}>(sessionExpression(),signal)))
+    return results.some(result=>result.status==='fulfilled'&&result.value?.available!==false&&result.value?.session_id===threadId)
   }
   async presented(threadId:string,signal:AbortSignal):Promise<boolean> {
     const windows=await codexTargets(this.port,signal)

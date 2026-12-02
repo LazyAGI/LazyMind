@@ -274,7 +274,7 @@ export default function PaperImportStatus({ datasetId, page, currentPage, canWri
     </section>}>
     <Button type="text" className={`paper-library-tool paper-library-notification ${open ? 'is-active' : ''}`} aria-label={`通知：${summary}`} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? panelId : undefined} title={`通知：${summary}`}
       onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => { if (event.key === 'Escape') onOpenChange(false); }}>
-      <Badge count={pendingCount} dot={!pendingCount && page.notification.active > 0} color={pendingCount ? undefined : '#2858b8'} offset={[3, -2]}><BellOutlined /></Badge>
+      <Badge count={pendingCount} dot={!pendingCount && page.notification.active > 0} color={pendingCount ? undefined : '#2858b8'} offset={[2, 3]}><BellOutlined /></Badge>
     </Button>
   </Popover>;
 }

@@ -29,7 +29,7 @@ import (
 
 const Name = "lazymind-workflow"
 
-//go:embed all:assets/lazymind-workflow assets/dispatcher.mjs
+//go:embed all:assets/lazymind-workflow
 var assets embed.FS
 
 var marketplaceName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -102,6 +102,8 @@ func Registration(profile, marketplace string) (exists, enabled bool, err error)
 
 func FindNode(ctx context.Context) (string, error) { return findNode(ctx, "") }
 
+var discoverNodeExecutables = func() []string { return agentexec.FindExecutables([]string{"node"}) }
+
 func findNode(ctx context.Context, preferred string) (string, error) {
 	if override := connectorconfig.Value("LAZYMIND_NODE_BIN"); override != "" {
 		node, err := agentexec.CompatibleNode(ctx, override)
@@ -113,7 +115,7 @@ func findNode(ctx context.Context, preferred string) (string, error) {
 	candidates := []string{preferred}
 	// Validate every discovered installation: an old or broken Node earlier in
 	// PATH must not hide a compatible Homebrew or Windows installation.
-	candidates = append(candidates, agentexec.FindExecutables([]string{"node"})...)
+	candidates = append(candidates, discoverNodeExecutables()...)
 	if home, err := os.UserHomeDir(); err == nil {
 		if host := strings.TrimSpace(os.Getenv("LAZYMIND_HOST_HOME")); host != "" {
 			home = host

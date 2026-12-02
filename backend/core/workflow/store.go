@@ -322,6 +322,24 @@ func prepareContinuation(ctx context.Context, db *gorm.DB, sessionID string) (bo
 		}
 		// Dynamic hand-off can continue, but edited inputs still require an explicit user command.
 		inputsChanged := view.Status == "waiting" && view.Reason == "inputs_changed"
+		if inputsChanged {
+			projected, err := projectSession(ctx, tx, &session)
+			if err != nil {
+				return err
+			}
+			// Starting the controller is not a blanket execution grant. It needs
+			// at least one ready reserved target; dispatch checks every target again.
+			reserved, err := adaptiveContinuationTargets(tx, session)
+			if err != nil {
+				return err
+			}
+			for _, target := range projected.Projection.Ready {
+				if reserved[target] {
+					inputsChanged = false
+					break
+				}
+			}
+		}
 		if view.Status == "paused" || view.ApprovalRequired() || inputsChanged || session.Status == "pausing" || session.Status == SessionStatusCompleted {
 			return nil
 		}

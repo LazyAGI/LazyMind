@@ -64,48 +64,48 @@
 .paper-library-active-tags button { min-height: 24px; font-size: 12px; }
 .paper-library-active-tags button span:first-child { overflow-wrap: anywhere; }
 
-.paper-tag-popover .ant-popover-inner { padding: 14px 16px; }
+.paper-tag-popover.paper-library-tool-popover .ant-popover-inner {
+  padding: 16px;
+}
+
 .paper-tag-picker {
-  width: 294px;
-  max-width: calc(100vw - 58px);
+  width: min(304px, calc(100vw - 56px));
   color: var(--ink);
   font-size: 13px;
+
+  .ant-input-prefix { color: var(--muted); margin-inline-end: 6px; }
 }
 
 .paper-tag-picker-heading,
 .paper-tag-picker-footer,
-.paper-tag-picker-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.paper-tag-picker-heading .ant-btn { color: var(--muted); }
-.paper-tag-picker-title {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  margin: 2px 0 10px;
-  color: var(--muted);
-  font-size: 12px;
+.paper-tag-picker-actions { display: flex; align-items: center; gap: 8px; }
+
+.paper-tag-picker-heading {
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  .ant-btn { color: var(--muted); flex: none; }
 }
 
-.paper-tag-picker-count,
-.paper-tag-picker-empty,
-.paper-tag-picker-footer { color: var(--muted); font-size: 12px; }
-.paper-tag-picker-count { display: flex; justify-content: space-between; margin: 9px 0 4px; }
+.paper-tag-picker-context {
+  min-width: 0;
+  strong { font-size: 15px; }
+  p {
+    margin: 2px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
 .paper-tag-picker-scroll {
-  max-height: min(184px, 36dvh);
+  margin-top: 12px;
+  max-height: min(240px, 34dvh);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  scrollbar-color: #b7c9ed transparent;
-  scrollbar-gutter: stable;
-  padding: 5px 4px 3px 0;
-  border-top: 1px solid var(--line);
-  // The local backgrounds cover the shadows when the list reaches either end.
-  background:
-    linear-gradient(#fff, transparent) top / 100% 12px no-repeat local,
-    linear-gradient(transparent, #fff) bottom / 100% 12px no-repeat local,
-    linear-gradient(rgb(23 32 51 / 7%), transparent) top / 100% 8px no-repeat scroll,
-    linear-gradient(transparent, rgb(23 32 51 / 7%)) bottom / 100% 8px no-repeat scroll;
 }
 
 .paper-tag-picker-group {
@@ -114,29 +114,48 @@
   padding: 0;
   border: 0;
 
-  + .paper-tag-picker-group { margin-top: 8px; }
-  legend { padding: 0; margin-bottom: 3px; color: var(--muted); font-size: 11px; }
+  + .paper-tag-picker-group { margin-top: 12px; }
+  legend {
+    padding: 0;
+    margin-bottom: 4px;
+    font-size: 12px;
+    color: var(--muted);
+    span { margin-inline-start: 6px; font-variant-numeric: tabular-nums; }
+  }
 }
 
-.paper-tag-picker-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3px 6px;
+.paper-tag-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  border-radius: 6px;
+  padding-inline: 6px;
+  &:is(:hover, :focus-within) { background: var(--blue-soft); }
 
   .ant-checkbox-wrapper {
+    flex: 1;
     min-width: 0;
-    margin: 0;
-    padding: 3px 5px;
-    border-radius: 4px;
-    font-size: 12px;
+    align-items: center;
+    padding-block: 7px;
+    font-size: 13px;
     overflow-wrap: anywhere;
   }
-  .ant-checkbox-wrapper:not(.ant-checkbox-wrapper-disabled):hover { background: var(--blue-soft); }
-  .ant-checkbox-wrapper-checked.ant-checkbox-wrapper-disabled { background: #f5f7fa; }
-  .ant-checkbox-wrapper-checked.ant-checkbox-wrapper-disabled span:last-child { color: var(--muted); }
+  .ant-checkbox-wrapper-disabled .ant-checkbox-label { color: var(--ink); }
+  > .ant-btn {
+    flex: none;
+    color: var(--muted);
+    &:hover:not(:disabled) { color: #b42318; background: #fff1f0; }
+  }
 }
 
-.paper-tag-picker-empty { margin: 4px 0; }
+@media (hover: hover) {
+  .paper-tag-option:not(:hover, :focus-within) > .ant-btn { opacity: 0; }
+}
+
+.paper-tag-picker-empty,
+.paper-tag-picker-footer { color: var(--muted); font-size: 12px; }
+.paper-tag-picker-empty { margin: 8px 0; }
 .paper-tag-picker-create {
   padding: 5px 0;
   border: 0;
@@ -147,14 +166,16 @@
 }
 .paper-tag-picker-create:hover:not(:disabled) { text-decoration: underline; }
 .paper-tag-picker-error { margin: 5px 0 0; color: #b42318; font-size: 12px; }
-.paper-tag-picker-footer { margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.paper-tag-picker-footer { justify-content: flex-end; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.paper-tag-picker-footer > span { margin-inline-end: auto; }
 .paper-tag-picker-actions .ant-btn { height: 28px; padding-inline: 10px; font-size: 12px; }
 
 @media (hover: none) {
   .paper-row-tag-add,
   .paper-row-tag-more,
   .paper-library-active-tags button,
-  .paper-tag-picker-grid .ant-checkbox-wrapper { min-height: 44px; }
+  .paper-tag-option .ant-checkbox-wrapper,
+  .paper-tag-option > .ant-btn { min-height: 44px; }
   .paper-row-tag-remove { width: 44px; height: 44px; opacity: 1; pointer-events: auto; }
-  .paper-tag-picker-grid .ant-checkbox-wrapper { align-items: center; }
+  .paper-tag-option > .ant-btn { min-width: 44px; }
 }

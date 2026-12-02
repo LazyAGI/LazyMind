@@ -2,6 +2,7 @@ package mcpclient
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"lazymind/agentconnector/internal/credentials"
 	"lazymind/agentconnector/internal/mcpbridge"
 	"lazymind/agentconnector/internal/workbuddyhost"
+	"lazymind/agentconnector/internal/workflowconnector"
 )
 
 type workBuddyTestProbe struct{ err error }
@@ -108,7 +110,7 @@ func TestWorkBuddyConnectChecksAuthenticationBeforeConfigurationOrRestart(t *tes
 }
 
 func TestWorkBuddyRegistrationOnInstallFailure(t *testing.T) {
-	for _, registration := range []string{"first connection", "existing", "existing with old launcher"} {
+	for _, registration := range []string{"first connection", "existing", "existing with old launcher", "another deployment"} {
 		t.Run(registration, func(t *testing.T) {
 			root := t.TempDir()
 			setTestHome(t, root)
@@ -125,7 +127,7 @@ func TestWorkBuddyRegistrationOnInstallFailure(t *testing.T) {
 			t.Cleanup(func() { workBuddyAuthentication = previous })
 
 			adapter := testAdapter(WorkBuddy)
-			adapter.self, _ = os.Executable()
+			adapter.self = installWorkBuddyTestConnector(t, root)
 			adapter.home = home
 			adapter.bridge = workBuddyTestProbe{}
 			store, err := credentials.NewStore(home, "")
@@ -144,11 +146,15 @@ func TestWorkBuddyRegistrationOnInstallFailure(t *testing.T) {
 				if registration == "existing with old launcher" {
 					command = filepath.Join(root, "old-launcher.exe")
 				}
+				entryHome := home
+				if registration == "another deployment" {
+					entryHome = filepath.Join(root, "previous")
+				}
 				entry := struct {
 					stdioMCPDefinition
 					Disabled bool   `json:"disabled"`
 					Cwd      string `json:"cwd"`
-				}{legacyTestStdio(command, home, adapter.hostID, WorkBuddy), true, root}
+				}{legacyTestStdio(command, entryHome, adapter.hostID, WorkBuddy), true, root}
 				original, err = json.Marshal(map[string]any{"mcpServers": map[string]any{serverName: entry}})
 				if err != nil {
 					t.Fatal(err)
@@ -156,8 +162,11 @@ func TestWorkBuddyRegistrationOnInstallFailure(t *testing.T) {
 				writeTestFile(t, path, string(original))
 			}
 			status := adapter.Connect(t.Context())
-			if status.State != agentintegration.Failed || status.Issue == nil || status.Issue.Code != "runtime_unavailable" {
+			if status.State != agentintegration.Failed || status.Issue == nil || status.Issue.Code != "runtime_unavailable" || status.Issue.Stage != "pairing" {
 				t.Fatalf("expected a Node runtime failure, got %+v", status)
+			}
+			if _, err := workflowconnector.Resolve(home, string(WorkBuddy)); err != nil {
+				t.Fatalf("Node check never reached a prepared Connector: %v", err)
 			}
 			if original != nil {
 				got, err := os.ReadFile(path)
@@ -167,8 +176,8 @@ func TestWorkBuddyRegistrationOnInstallFailure(t *testing.T) {
 				return
 			}
 			state, err := readManagedConfig(WorkBuddy, path, adapter.self, home, adapter.hostID)
-			if err != nil || !state.owned || !status.CanDisconnect {
-				t.Fatalf("failed first install lost the registration or cleanup action: %+v, %v", state, err)
+			if err != nil || state.configured || status.CanDisconnect || status.RetryAction != "connect" {
+				t.Fatalf("failed Node preparation published shared state or lost retry: %+v, %+v, %v", state, status, err)
 			}
 		})
 	}
@@ -195,4 +204,29 @@ func installWorkBuddyAuthTestDesktop(t *testing.T, root string) {
 	copy(archive[16:], header)
 	archive = append(archive, manifest...)
 	writeTestFile(t, filepath.Join(root, "resources", "app.asar"), string(archive))
+}
+
+func installWorkBuddyTestConnector(t *testing.T, root string) string {
+	t.Helper()
+	executable := filepath.Join(root, "lazymind.exe")
+	writeTestFile(t, executable, "connector test executable")
+	dir := filepath.Join(root, "workflow-connectors", string(WorkBuddy))
+	files := []string{"main.mjs", "presentation.mjs", "control.mjs"}
+	digest := sha256.New()
+	for _, file := range files {
+		body := "export {}; // " + file
+		writeTestFile(t, filepath.Join(dir, file), body)
+		sum := sha256.Sum256([]byte(body))
+		digest.Write([]byte(file))
+		digest.Write([]byte{0})
+		digest.Write(sum[:])
+	}
+	manifest := workflowconnector.Manifest{Schema: 1, Host: string(WorkBuddy), Version: "1.0.0", Release: fmt.Sprintf("%x", digest.Sum(nil)),
+		Entry: files[0], Presentation: files[1], Control: files[2], Files: files}
+	body, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(dir, "connector.json"), string(body))
+	return executable
 }

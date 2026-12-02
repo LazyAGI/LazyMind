@@ -51,7 +51,7 @@ func handlePrebuiltInstall(ctx context.Context, db *gorm.DB, job asyncjob.Job, p
 		if err := resetInstallStateOnly(ctx, db, item.ID, payload.UserID, orm.InstallStateDone); err != nil {
 			return asyncjob.Result{}, err
 		}
-		return prebuiltImportResult(result), nil
+		return completePrebuiltMarketInstall(ctx, db, job, payload, cfg, result)
 	}
 	if datasetID != "" && len(cfg.TaskIDs) > 0 {
 		if payload.IndexConfirmation != nil && previous.InstallState == string(orm.InstallStateDone) {

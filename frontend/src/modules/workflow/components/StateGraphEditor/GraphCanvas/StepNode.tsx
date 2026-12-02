@@ -273,7 +273,7 @@ export function TerminalNode({ data }: NodeProps) {
 export function buildNodeErrorMap(errors: ValidationError[]): Map<string, string[]> {
   const map = new Map<string, string[]>();
   for (const err of errors) {
-    if (!err.nodeId) continue;
+    if (!err.nodeId || err.severity === 'warning') continue;
     if (!map.has(err.nodeId)) map.set(err.nodeId, []);
     map.get(err.nodeId)!.push(err.message);
   }

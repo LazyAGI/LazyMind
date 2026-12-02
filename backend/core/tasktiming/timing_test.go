@@ -89,7 +89,7 @@ func TestParallelAttemptsAndNewRoundRemainIndependent(t *testing.T) {
 }
 func ptr(t time.Time) *time.Time { return &t }
 
-func TestWorkflowBindingPreservesAcceptedTimeAndStartsNewRound(t *testing.T) {
+func TestWorkflowBindingPreservesAcceptedTimeAcrossReruns(t *testing.T) {
 	db := orm.MigrateTestDB(t, &orm.TaskExecutionTiming{}, &orm.TaskAttemptTiming{}, &orm.WorkflowSession{}, &orm.WorkflowSessionStep{}, &orm.ChatHistory{})
 	ctx := context.Background()
 	start := time.Now().UTC().Add(-time.Minute)
@@ -125,8 +125,8 @@ func TestWorkflowBindingPreservesAcceptedTimeAndStartsNewRound(t *testing.T) {
 	must(SyncWorkflow(ctx, db.DB, session.ID, start.Add(50*time.Second)))
 	run, err = Snapshot(ctx, db.DB, "owner", "conv", "workflow", start.Add(55*time.Second))
 	must(err)
-	if run.ExecutionID == "accepted" || *run.Timing.ElapsedMS != 5000 {
-		t.Fatal("rerun reused old timing")
+	if run.ExecutionID == "accepted" || *run.Timing.ElapsedMS != 45000 {
+		t.Fatal("rerun must open a new interval while retaining prior session duration")
 	}
 }
 

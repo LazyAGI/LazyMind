@@ -254,6 +254,9 @@ func PatchLibraryPaper(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if input.Tags != nil {
+			if err := rememberPaperTags(tx, dataset, *input.Tags, row.TagsJSON); err != nil {
+				return err
+			}
 			row.TagsJSON = marshal(*input.Tags)
 		}
 		if input.PrimaryAttachmentID != nil {
@@ -333,6 +336,7 @@ func mutateLibraryPapers(w http.ResponseWriter, r *http.Request, remove bool) {
 				return e
 			}
 		}
+		var removedTags []json.RawMessage
 		for _, item := range input.Items {
 			row, e := paperlibrary.Entry(tx, dataset, item.ID, item.Revision)
 			if e != nil {
@@ -340,6 +344,7 @@ func mutateLibraryPapers(w http.ResponseWriter, r *http.Request, remove bool) {
 			}
 			if remove {
 				now := time.Now().UTC()
+				removedTags = append(removedTags, row.TagsJSON)
 				row.RemovedAt = &now
 			} else {
 				row.FolderID = input.FolderID
@@ -356,7 +361,7 @@ func mutateLibraryPapers(w http.ResponseWriter, r *http.Request, remove bool) {
 			}
 			ids = append(ids, row.ID)
 		}
-		return nil
+		return rememberPaperTags(tx, dataset, nil, removedTags...)
 	})
 	if err != nil {
 		replyLibraryError(w, err)

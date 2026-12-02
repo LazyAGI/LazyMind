@@ -1577,6 +1577,9 @@ export interface ApiCoreAcademicLibraryPapersMovePostRequest {
 export interface ApiCoreAcademicLibraryPapersRemovePostRequest {
     'items': Array<PaperLibraryTarget>;
 }
+export interface ApiCoreAcademicLibraryTagsDeletePostRequest {
+    'tag': string;
+}
 export interface ApiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest {
     'reflection_markdown'?: string;
 }
@@ -7634,6 +7637,7 @@ export interface PaperLibraryChanges {
 }
 export interface PaperLibraryData {
     'attachments': Array<PaperLibraryAttachment>;
+    'collectionTags'?: Array<string>;
     'folders': Array<PaperLibraryFolder>;
     'notes': Array<PaperLibraryNote>;
     'papers': Array<PaperLibraryPaper>;
@@ -11960,6 +11964,48 @@ export const AcademicWorkflowsApiAxiosParamCreator = function (configuration?: C
         },
         /**
          *
+         * @summary Delete a library tag and its paper associations
+         * @param {string} targetDatasetId
+         * @param {ApiCoreAcademicLibraryTagsDeletePostRequest} apiCoreAcademicLibraryTagsDeletePostRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicLibraryTagsDeletePost: async (targetDatasetId: string, apiCoreAcademicLibraryTagsDeletePostRequest: ApiCoreAcademicLibraryTagsDeletePostRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'targetDatasetId' is not null or undefined
+            assertParamExists('apiCoreAcademicLibraryTagsDeletePost', 'targetDatasetId', targetDatasetId)
+            // verify required parameter 'apiCoreAcademicLibraryTagsDeletePostRequest' is not null or undefined
+            assertParamExists('apiCoreAcademicLibraryTagsDeletePost', 'apiCoreAcademicLibraryTagsDeletePostRequest', apiCoreAcademicLibraryTagsDeletePostRequest)
+            const localVarPath = `/api/core/academic/library/tags:delete`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (targetDatasetId !== undefined) {
+                localVarQueryParameter['target_dataset_id'] = targetDatasetId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(apiCoreAcademicLibraryTagsDeletePostRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
          * @summary Acknowledge the frozen downstream input; PPT relay reads its saved reflection
          * @param {string} handoffId
          * @param {ApiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest} apiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest
@@ -12713,6 +12759,20 @@ export const AcademicWorkflowsApiFp = function(configuration?: Configuration) {
         },
         /**
          *
+         * @summary Delete a library tag and its paper associations
+         * @param {string} targetDatasetId
+         * @param {ApiCoreAcademicLibraryTagsDeletePostRequest} apiCoreAcademicLibraryTagsDeletePostRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreAcademicLibraryTagsDeletePost(targetDatasetId: string, apiCoreAcademicLibraryTagsDeletePostRequest: ApiCoreAcademicLibraryTagsDeletePostRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PaperLibraryChanges>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAcademicLibraryTagsDeletePost(targetDatasetId, apiCoreAcademicLibraryTagsDeletePostRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AcademicWorkflowsApi.apiCoreAcademicLibraryTagsDeletePost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
          * @summary Acknowledge the frozen downstream input; PPT relay reads its saved reflection
          * @param {string} handoffId
          * @param {ApiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest} apiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest
@@ -13106,6 +13166,16 @@ export const AcademicWorkflowsApiFactory = function (configuration?: Configurati
         },
         /**
          *
+         * @summary Delete a library tag and its paper associations
+         * @param {AcademicWorkflowsApiApiCoreAcademicLibraryTagsDeletePostRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicLibraryTagsDeletePost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryTagsDeletePostRequest, options?: RawAxiosRequestConfig): AxiosPromise<PaperLibraryChanges> {
+            return localVarFp.apiCoreAcademicLibraryTagsDeletePost(requestParameters.targetDatasetId, requestParameters.apiCoreAcademicLibraryTagsDeletePostRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
          * @summary Acknowledge the frozen downstream input; PPT relay reads its saved reflection
          * @param {AcademicWorkflowsApiApiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -13456,6 +13526,15 @@ export interface AcademicWorkflowsApiApiCoreAcademicLibraryPapersRemovePostReque
 }
 
 /**
+ * Request parameters for apiCoreAcademicLibraryTagsDeletePost operation in AcademicWorkflowsApi.
+ */
+export interface AcademicWorkflowsApiApiCoreAcademicLibraryTagsDeletePostRequest {
+    readonly targetDatasetId: string
+
+    readonly apiCoreAcademicLibraryTagsDeletePostRequest: ApiCoreAcademicLibraryTagsDeletePostRequest
+}
+
+/**
  * Request parameters for apiCoreAcademicMockHandoffsHandoffIdSubmitPost operation in AcademicWorkflowsApi.
  */
 export interface AcademicWorkflowsApiApiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest {
@@ -13796,6 +13875,17 @@ export class AcademicWorkflowsApi extends BaseAPI {
      */
     public apiCoreAcademicLibraryPapersRemovePost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryPapersRemovePostRequest, options?: RawAxiosRequestConfig) {
         return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicLibraryPapersRemovePost(requestParameters.targetDatasetId, requestParameters.apiCoreAcademicLibraryPapersRemovePostRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Delete a library tag and its paper associations
+     * @param {AcademicWorkflowsApiApiCoreAcademicLibraryTagsDeletePostRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreAcademicLibraryTagsDeletePost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryTagsDeletePostRequest, options?: RawAxiosRequestConfig) {
+        return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicLibraryTagsDeletePost(requestParameters.targetDatasetId, requestParameters.apiCoreAcademicLibraryTagsDeletePostRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

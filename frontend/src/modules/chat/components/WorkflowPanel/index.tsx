@@ -1,3 +1,8 @@
+import WorkflowInputRequestCard from './WorkflowInputRequest';
+import { workflowToolbarTooltipProps } from './workflowToolbarTooltip';
+import { answerAdaptiveQuestion, getAdaptiveVersions } from '@/modules/workflow/workflowAdaptiveApi';
+import { WorkflowVersionsToolbar } from './WorkflowVersions';
+import { useWorkflowVersions } from './useWorkflowVersions';
 import { DEVELOPER_ACTIVE_EVENT, isDeveloperModeActive } from '@/utils/developerMode';
 import { hiddenUserSlots, workflowTabsForAudience, workflowUIForAudience } from './workflowAudience';
 import { WorkflowExtensions } from '../../extensions/WorkflowExtensions';
@@ -17,6 +22,7 @@ import { useSlotFooterActions } from './useSlotFooterActions';
 import { getLocalizedErrorMessage } from "@/components/request";
 import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAppVersion } from '@/runtime/useAppVersion';
 import { message as antdMessage, Popconfirm, Popover, Tooltip, Dropdown, Collapse, Alert } from 'antd';
@@ -123,14 +129,6 @@ function parseSelectedSlotText(session: WorkflowSession, slotKey: string, includ
   }
   return String(raw);
 }
-
-const workflowToolbarTooltipProps = {
-  mouseEnterDelay: 0.1,
-  mouseLeaveDelay: 0,
-  arrow: false,
-  placement: 'top' as const,
-  rootClassName: 'workflow-panel-tooltip',
-};
 
 /** IntentPopover shows global intent + per-step intent inside a floating popover. */
 function IntentPopover({
@@ -1880,7 +1878,12 @@ export function WorkflowPanel({
 }: WorkflowPanelProps) {
   const { t, i18n } = useTranslation();
   const appVersion = useAppVersion();
+  const navigate = useNavigate();
   const { session, loading, refresh: refreshConversation } = useWorkflowSession(conversationId, Boolean(onRefresh));
+  const versions = useWorkflowVersions(session?.session_id, session?.state_version);
+  const adaptiveQuestion = versions.state?.workflowMode !== 'auto'
+    ? versions.state?.versions.find(version => version.id === versions.state?.currentVersionId && version.question && !version.answer) : undefined;
+  const currentWorkflowVersion = versions.state?.versions.find(version => version.id === versions.state?.currentVersionId)?.displayVersion;
   const artifactPreview = useArtifactPreview();
   const previewTarget = artifactPreview?.target?.workflow && artifactPreview.target.workflow.sessionId === session?.session_id
     ? artifactPreview?.target : null;
@@ -2230,7 +2233,8 @@ export function WorkflowPanel({
     tabs[visibleActiveTabIdx],
   );
   const continueAction = resolveWorkflowContinueAction(session, displayStatus, tabs[visibleActiveTabIdx], controlAdapter?.continuationStep?.());
-  const showContinue = Boolean(continueAction);
+  const answerContinuation = versions.state?.answerContinuation;
+  const showContinue = Boolean(continueAction || answerContinuation);
   const isPpt = session.workflow_id === 'ppt-workflow';
   const selectedStage = tabs[visibleActiveTabIdx];
   const selectedStepId = selectedStage?.step_id ?? selectedStage?.id;
@@ -2268,7 +2272,7 @@ export function WorkflowPanel({
   const currentIds = session.projection?.current;
   const currentStep = currentIds?.length ? currentIds.map(stepLabel).join(i18n.language.startsWith("en") ? ", " : "、")
     : stepLabel(display?.input_step_id || approvalStepId || session.current_step_id || "");
-  const continueDisabled = (continueAction?.kind === 'advance' ? chatBusy || actionPending : buttonsDisabled) || currentStepStatus === 'failed';
+  const continueDisabled = (answerContinuation || continueAction?.kind === 'advance' ? chatBusy || actionPending : buttonsDisabled) || currentStepStatus === 'failed';
 
   const showSessionRetry = (displayStatus === 'failed' && !(isPpt && (controlAdapter || onSendMessage)
     && tabs.some(tab => pptStageRetryKind(session, tab.step_id ?? tab.id) === 'retry')))
@@ -2312,6 +2316,10 @@ export function WorkflowPanel({
   }
 
   function handleContinue() {
+    if (answerContinuation) {
+      if (!chatBusy && !actionPending) void continueAdaptiveAnswer(answerContinuation.session_id);
+      return;
+    }
     if (!session || !isContinuationCurrent()) return;
     const sessionId = session.session_id;
     const message = completedContinueStepId
@@ -2340,6 +2348,20 @@ export function WorkflowPanel({
               ? { session_id: sessionId, kind: 'continue', expected_state_version: latest?.state_version ?? 0 } : undefined);
       } catch (error) { antdMessage.error(getLocalizedErrorMessage(error)); }
     }, undefined, true, continueAction?.kind === 'advance');
+  }
+
+  async function continueAdaptiveAnswer(sessionId: string) {
+    setActionPending(true);
+    try {
+      // Read the durable pending command, not the version from the original answer.
+      // Another tab may already have admitted it; CAS rejects any remaining race.
+      const current = await getAdaptiveVersions(sessionId);
+      if (!current.answerContinuation) return;
+      if (chatBusy || !onSendMessage || await onSendMessage(t('chat.workflowAdaptiveAnswerContinue'), current.answerContinuation) === false) {
+        antdMessage.warning(t('chat.workflowAdaptiveAnswerUnsent'));
+      }
+    } catch (error) { antdMessage.error(getLocalizedErrorMessage(error)); }
+    finally { await versions.refresh(); setActionPending(false); }
   }
 
   // Saving edits is asynchronous: execution may have advanced since the click.
@@ -2478,11 +2500,11 @@ export function WorkflowPanel({
           <ApartmentOutlined className='workflow-panel__logo' aria-hidden />
           <div className='workflow-panel__heading'>
             <span className='workflow-panel__title'>{ui.name || session.workflow_id}</span>
-            {appVersion && (
+            {(currentWorkflowVersion || appVersion) && (
               <span className='workflow-panel__app-version'
-                title={t('settingsPage.appVersion', { version: appVersion })}
-                aria-label={t('settingsPage.appVersion', { version: appVersion })}>
-                v{appVersion}
+                title={currentWorkflowVersion ? t('chat.workflowCurrentRunVersion') : t('settingsPage.appVersion', { version: appVersion })}
+                aria-label={currentWorkflowVersion ? `${t('chat.workflowCurrentRunVersion')} ${currentWorkflowVersion}` : t('settingsPage.appVersion', { version: appVersion })}>
+                {currentWorkflowVersion || `v${appVersion}`}
               </span>
             )}
           </div>
@@ -2493,6 +2515,9 @@ export function WorkflowPanel({
           </span>
         </div>
           <div className='workflow-panel__header-tools'>
+          <WorkflowVersionsToolbar state={versions.state ?? { sessionId: session.session_id, enabled: false, currentVersionId: null, versions: [] }}
+            loading={versions.loading} error={versions.error} onRetry={() => void versions.refresh()}
+            onEnabledChange={versions.setEnabled} onSelect={version => navigate(`/memory-management/workflows/conversations/${encodeURIComponent(session.session_id)}/versions/${encodeURIComponent(version.id)}`)} />
           <button type='button' className='workflow-panel__tool' aria-pressed={graphVisible}
             onClick={() => { setGraphVisible(!graphVisible); if (collapsed) setCollapsed(false); }}>
             <WorkflowToolbarIcon name='graph' />{t('chat.workflowExecutionGraph')}
@@ -2696,6 +2721,21 @@ export function WorkflowPanel({
 
       </div>
 
+      {!collapsed && adaptiveQuestion && session && <div className='workflow-panel__input-request'>
+        <WorkflowInputRequestCard
+          request={{ artifact_id: adaptiveQuestion.id, revision: 1, slot: '', title: t('chat.workflowAdaptiveQuestionTitle'),
+            questions: [{ id: 'adaptive-help', text: adaptiveQuestion.question!, type: 'text' }] }}
+          onAnswer={async answer => {
+            try {
+              await answerAdaptiveQuestion(session.session_id, adaptiveQuestion.id, versions.state?.stateVersion ?? session.state_version ?? 0, answer);
+            } catch (error) { antdMessage.error(getLocalizedErrorMessage(error)); return false; }
+            await versions.refresh();
+            // The answer is durable; the existing Continue control retries only dispatch.
+            await continueAdaptiveAnswer(session.session_id);
+            return true;
+          }} />
+      </div>}
+
       {!collapsed && display?.status === 'failed'
         && ['execution_not_started', 'external_driver_failed'].includes(display.reason) && (
         <Alert className='workflow-panel__recovery-notice' type='error' showIcon
@@ -2742,6 +2782,7 @@ export function WorkflowPanel({
             const target = event.target as HTMLElement;
             if (target.closest('[contenteditable="true"], textarea:not([readonly]), input[type="text"]:not([readonly])')) enterBrowse();
           }}>
+          <div>
           <PageGroupContext.Provider value={{ tabs: ui.tabs ?? [], pages: groupPages, select: selectGroupPage }}>
           {previewTarget && <div className="workflow-panel__artifact-preview" ref={previewFocusRef} tabIndex={-1}
             onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); artifactPreview?.close(); } }}>
@@ -2795,6 +2836,7 @@ export function WorkflowPanel({
             />
           )}
           </PageGroupContext.Provider>
+          </div>
         </div>
       )}
 
@@ -2898,9 +2940,12 @@ export function WorkflowPanel({
         </div>
       )}
     {!collapsed && approvalStepId && (
-      <WorkflowApprovalActions disabled={continueDisabled} onContinue={scope => {
-        void handleContinueWithApprovalPreference(scope);
-      }} />
+      <WorkflowApprovalActions
+        key={`${session.session_id}:${approvalStepId}`}
+        disabled={continueDisabled}
+        confirmApprovalSkip={session.workflow_id === 'paper-writing'}
+        onContinue={handleContinueWithApprovalPreference}
+      />
     )}
     </div>
     </SlotEditingContext.Provider>
