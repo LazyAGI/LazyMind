@@ -8,7 +8,7 @@ import PaperTasks from '../components/PaperTasks';
 import { MemoryRouter } from 'react-router-dom';
 import { libraryFixture, paperFixture } from './__tests__/fixtures';
 import { emptyLibrary, type PaperLibraryData } from './libraryModel';
-import { writeLibraryViewCache } from './libraryViewCache';
+import { readLibraryViewCache, writeLibraryViewCache } from './libraryViewCache';
 import type { PaperRecord } from './model';
 import * as paperModel from './model';
 import { readSavedPaperLibrary, deleteLibraryTag, importLibraryPapers, loadPersistedPaperLibrary, previewLibraryPapers, patchLibraryPaper, confirmLibraryPdf, createLibraryFolder, moveLibraryPapers, deleteLibraryPapers, deleteLibraryFolder } from './store';
@@ -1172,7 +1172,12 @@ it('keeps the cached library visible while revalidating after returning from a r
   vi.spyOn(AgentAppsAuth, 'getAccessToken').mockReturnValue('navigation-test-session');
   const mounted = await renderLibrary();
   mounted.unmount();
+  // Earlier tests can finish an asynchronous library mutation after cleanup.
+  seedLibrary();
+  vi.spyOn(Date, 'now').mockReturnValue(2_000_000_000_000);
   writeLibraryViewCache('navigation-test-session', datasetId, snapshot(readLibrary(datasetId)));
+  expect(readLibraryViewCache('navigation-test-session', datasetId)?.data.papers.map(paper => paper.metadata.title)).toContain('Folder paper');
+  expect(AgentAppsAuth.getAccessToken()).toBe('navigation-test-session');
   let finish!: (value: ReturnType<typeof snapshot>) => void;
   vi.mocked(loadPersistedPaperLibrary).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await renderLibrary();
