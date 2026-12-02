@@ -441,9 +441,16 @@ test("legacy branch environment uses the existing signer, dataset and caller tok
     assert.equal(published.policyURL, new URL("in-place/branch/policy.json", seed.policyURL).href);
     assert.deepEqual(published.publicKeys, seed.publicKeys);
     if (!mac) {
+      const key = "WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY";
+      assert.equal(caller.secrets[key], "${{ secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY }}",
+        "the caller must pass the environment secret by name to the reusable publisher");
+      const signing = spec.jobs.publish.steps.find(s => s.name === "Assemble and sign explicit update policy");
+      ctx.secrets[key] = "environment-key-fixture";
+      assert.equal(value(signing.env.UPDATE_PRIVATE_KEY, ctx), ctx.secrets[key]);
       const other = { ...ctx, github: { ...ctx.github, ref: "refs/heads/other" } };
       assert.notEqual(value(spec.jobs.publish.environment, other), "desktop_updates_test");
       assert.equal(value(step.env.AUTHORIZED, other), false);
+      assert.equal(value(signing.env.UPDATE_PRIVATE_KEY, other), "");
     }
     ctx.inputs.update_track = "tag";
     assert.equal(enabled(step, ctx), false);
