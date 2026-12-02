@@ -4,7 +4,7 @@ import { useState } from 'react';
 import PdfImportReview from './PdfImportReview';
 import { paperFixture } from './__tests__/fixtures';
 import type { PaperMetadata } from './model';
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const paper = paperFixture({ metadata: { title: 'Recognized title', authors: [], year: 0 } });
 const defaults = { metadata: paper, papers: [], candidateIds: [], fixedTarget: false, conflict: false, requiresConfirmation: false, confirmed: false, disabled: false, onTargetChange: vi.fn(), onConfirmedChange: vi.fn() };
 it('allows correcting title and authors before saving while leaving other fields to background completion', () => {
@@ -25,4 +25,16 @@ it('allows correcting title and authors before saving while leaving other fields
 it('does not edit existing target metadata when associating an attachment', () => {
  render(<PdfImportReview {...defaults} target={paper} draftMetadata={paper.metadata} onMetadataChange={vi.fn()} />);
  expect(screen.queryByRole('textbox', { name: '题名' })).not.toBeInTheDocument();
+});
+it('loads the PDF preview only after the user opens it', () => {
+ const createObjectURL = vi.fn(() => 'blob:paper-preview');
+ const revokeObjectURL = vi.fn();
+ class PreviewURL extends URL {}
+ Object.assign(PreviewURL, { createObjectURL, revokeObjectURL });
+ vi.stubGlobal('URL', PreviewURL);
+ render(<PdfImportReview {...defaults} file={new File(['PDF'], 'paper.pdf', { type: 'application/pdf' })} />);
+ expect(screen.queryByTitle('PDF 首页预览')).not.toBeInTheDocument();
+ fireEvent.click(screen.getByRole('button', { name: '查看 PDF 首页' }));
+ expect(createObjectURL).toHaveBeenCalledOnce();
+ expect(screen.getByTitle('PDF 首页预览')).toBeInTheDocument();
 });

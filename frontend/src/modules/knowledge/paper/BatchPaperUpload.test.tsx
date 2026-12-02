@@ -30,28 +30,29 @@ function renderUploader() {
     return { save, recognize, done, pick };
 }
 describe('batch literature import', () => {
-    it('appends files, switches and collapses previews, and removes pending entries', async () => {
+    it('reviews one PDF without a duplicate list and can remove it', async () => {
+        const { pick } = renderUploader();
+        pick(['one.pdf']);
+        expect(await screen.findByRole('textbox', { name: '题名' })).toHaveValue('one');
+        fireEvent.click(screen.getByRole('button', { name: '移除当前文件' }));
+        expect(screen.getByText('把论文放进来')).toBeVisible();
+    });
+    it('opens the first paper for review, keeps the current selection while adding, and removes pending entries', async () => {
         const { pick, save, done } = renderUploader();
         const toast = vi.spyOn(message, 'success').mockImplementation(() => undefined as never);
         pick(['one.pdf', 'two.pdf'], true);
         await screen.findByText('可导入 2 篇文献');
         expect(screen.getByLabelText('选择文献文件夹')).toHaveAttribute('webkitdirectory');
-        expect(screen.queryByRole('textbox', { name: '题名' })).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'one' })).toHaveAttribute('aria-expanded', 'false');
-        expect(screen.getByRole('button', { name: '查看 one 详情' })).toHaveAttribute('aria-expanded', 'false');
-        fireEvent.click(screen.getByRole('button', { name: 'one' }));
-        expect(screen.getByRole('button', { name: 'one' })).toHaveAttribute('aria-expanded', 'true');
-        expect(screen.getByRole('button', { name: '查看 one 详情' })).toHaveAttribute('aria-expanded', 'true');
         expect(screen.getByRole('textbox', { name: '题名' })).toHaveValue('one');
         fireEvent.click(screen.getByRole('button', { name: 'two' }));
         expect(screen.getByRole('textbox', { name: '题名' })).toHaveValue('two');
-        fireEvent.click(screen.getByRole('button', { name: '查看 two 详情' }));
-        expect(screen.queryByRole('textbox', { name: '题名' })).not.toBeInTheDocument();
         pick(['three.pdf']);
         await screen.findByText('可导入 3 篇文献');
+        expect(screen.getByRole('textbox', { name: '题名' })).toHaveValue('two');
         expect(screen.getByRole('button', { name: /继续添加/ })).toBeEnabled();
         fireEvent.click(within(screen.getByRole('button', { name: 'two' }).closest('li')!).getByRole('button', { name: '移除 two' }));
         expect(screen.getByText('可导入 2 篇文献')).toBeVisible();
+        expect(screen.getByRole('textbox', { name: '题名' })).toHaveValue('one');
         expect(save).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
         await waitFor(() => expect(done).toHaveBeenCalledOnce());
@@ -62,7 +63,7 @@ describe('batch literature import', () => {
         const { pick, save, done } = renderUploader();
         pick(['old-a.pdf', 'old-b.pdf', 'new.pdf', 'bad.pdf', 'image.txt']);
         await screen.findByText('可导入 2 篇文献');
-        expect(screen.queryByText('该文件已上传，是否覆盖？')).not.toBeInTheDocument();
+        expect(screen.getByText('该文件已上传，是否覆盖？')).toBeVisible();
         fireEvent.click(screen.getByRole('button', { name: 'old-a' }));
         expect(screen.getByText('该文件已上传，是否覆盖？')).toBeVisible();
         fireEvent.click(screen.getByRole('button', { name: '全部跳过' }));
@@ -110,7 +111,7 @@ describe('batch literature import', () => {
         fireEvent.click(retry);
         await waitFor(() => expect(recognize).toHaveBeenCalledTimes(2));
         expect(screen.getByText('可导入 1 篇文献')).toBeVisible();
-        expect(screen.getByRole('button', { name: 'bad' })).toBeVisible();
+        expect(screen.getByRole('textbox', { name: '题名' })).toHaveValue('bad');
     });
     it('retains files from earlier directory pages when a later page cannot be read', async () => {
         const file = new File(['pdf'], 'a.pdf');
@@ -141,7 +142,6 @@ describe('batch literature import', () => {
         const initialRow = recovered ? { ...row, documentId: 'new-document' } : undefined;
         const { rerender } = render(<BatchPaperUpload {...props} initialRow={initialRow} data={data}/>);
         if (!recovered) fireEvent.change(screen.getByLabelText('选择文献文件'), { target: { files: [new File([], row.path)] } });
-        fireEvent.click(await screen.findByRole('button', { name: target.metadata.title }));
         fireEvent.click(await screen.findByRole('button', { name: '替换' }));
         fireEvent.click(screen.getByRole('button', { name: '添加 PDF' }));
         await screen.findByText('确认响应丢失');

@@ -43,7 +43,7 @@ function libraryTools() { return within(screen.getByRole('toolbar', { name: '文
 function focusAfterIdle() { vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16_000); fireEvent.focus(window); }
 async function renderLibrary(props: Partial<React.ComponentProps<typeof PaperLibrary>> = {}) { let result!: ReturnType<typeof render>; await act(async () => { result = render(<ConfigProvider theme={{ token: { motion: false } }}><PaperLibrary datasetId={datasetId} {...props}/></ConfigProvider>); }); return result; }
 async function openImportDialog(method: string, title: string) { fireEvent.click(browse().getByRole('button', { name: /导入/ })); fireEvent.click(await screen.findByRole('menuitem', { name: new RegExp(method) })); return screen.findByRole('dialog', { name: title }); }
-function openUploadDetail(dialog: HTMLElement) { fireEvent.click(dialog.querySelector('.paper-batch-title')!); }
+function openUploadDetail(dialog: HTMLElement) { expect(dialog.querySelector('.paper-batch-detail')).not.toBeNull(); }
 beforeEach(() => {
     vi.resetAllMocks();
     writeLibraryViewCache('', datasetId, null);
@@ -547,7 +547,7 @@ describe('paper library behavior', () => {
         fireEvent.click(await screen.findByRole('menuitem', { name: '添加 PDF' }));
         const dialog = await screen.findByRole('dialog', { name: '上传文献' });
         fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['pdf'], 'wrong.pdf')] } });
-        await waitFor(() => expect(dialog.querySelector('.paper-batch-title')).not.toBeNull());
+        await waitFor(() => expect(dialog.querySelector('.paper-batch-detail')).not.toBeNull());
         openUploadDetail(dialog);
         expect(await within(dialog).findByText('PDF 与当前论文身份不一致')).toBeInTheDocument();
         expect(within(dialog).getByRole('button', { name: '添加 PDF' })).toBeDisabled();
@@ -835,7 +835,7 @@ describe('paper library behavior', () => {
         fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['pdf'], 'retained.pdf')] } });
         await waitFor(() => expect(paperFromPdf).toHaveBeenCalledOnce());
         await act(async () => failRefresh(new Error('论文库刷新失败')));
-        expect(within(dialog).getByRole('button', { name: 'retained' })).toBeVisible();
+        expect(dialog.querySelector('.paper-pdf-review-intro strong')).toHaveTextContent('retained.pdf');
         expect(upload).not.toHaveBeenCalled();
         expect(confirmLibraryPdf).not.toHaveBeenCalled();
         expect(within(dialog).getByRole('button', { name: '加入论文库' })).toBeDisabled();
@@ -1203,7 +1203,7 @@ it('persists corrected PDF metadata from the confirmation form', async () => {
     await renderLibrary({ onUploadPdf: upload });
     const dialog = await openImportDialog('直接上传', '上传文献');
     fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['pdf'], 'corrected.pdf')] } });
-    await within(dialog).findByRole('button', { name: 'corrected' });
+    await within(dialog).findByRole('textbox', { name: '题名' });
     openUploadDetail(dialog);
     const title = await within(dialog).findByRole('textbox', { name: '题名' });
     fireEvent.change(title, { target: { value: '' } });
@@ -1226,7 +1226,7 @@ it('keeps PDF identifiers outside the title and author confirmation form', async
     fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, {
         target: { files: [new File(['pdf'], 'verified.pdf')] },
     });
-    await within(dialog).findByRole('button', { name: 'verified' });
+    await within(dialog).findByRole('textbox', { name: '题名' });
     openUploadDetail(dialog);
     await within(dialog).findByRole('textbox', { name: '题名' });
     expect(within(dialog).queryByRole('textbox', { name: 'DOI' })).not.toBeInTheDocument();
