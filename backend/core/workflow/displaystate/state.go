@@ -188,6 +188,16 @@ func readState(db *gorm.DB, session orm.WorkflowSession, completed bool) (View, 
 				return View{Status: "waiting", Reason: "next_step_required"}, nil
 			}
 		}
+		// Successful native steps also wait while their owning Chat turn selects
+		// the next step. Use that turn's durable state, just as for active runs;
+		// an internal scheduling gap is not evidence of an execution failure.
+		historyID, err := ChatHistoryID(session)
+		if err != nil {
+			return View{}, err
+		}
+		if historyID != "" {
+			return preparingState(db, session, current)
+		}
 	}
 	return View{Status: "failed", Reason: "no_advance"}, nil
 }

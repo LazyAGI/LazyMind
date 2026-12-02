@@ -183,6 +183,32 @@ def test_abnormal_interruption_remains_a_failure():
     assert result['failure_reasons'] == {'task-1': 'executor lost'}
 
 
+@pytest.mark.parametrize('status,reason', [('running', 'preparing'), ('waiting', 'next_step_required')])
+@pytest.mark.parametrize('language,notice', [('zh', '步骤已完成。'), ('en', 'Step completed.')])
+def test_successful_step_between_dispatches_renders_success(status, reason, language, notice):
+    from lazymind.chat.service.component.tool_rendering import _tool_result_preview
+    from lazymind.chat.workflow.workflow_manager import _with_terminal_agent_control
+
+    receipt = {
+        'attempt_status': 'succeeded', 'attempt_statuses': {'retry-task': 'succeeded'},
+        'projection': {'ready': ['finish']},
+        'workflow_state': {
+            'status': 'waiting', 'display': {'status': status, 'reason': reason},
+            'attempt_history': {'choose': [
+                {'attempt': 1, 'status': 'canceled', 'validity': 'stale',
+                 'input_required': {'question': '请选择通知配色'}},
+                {'attempt': 2, 'status': 'succeeded', 'validity': 'effective'},
+            ]},
+        },
+    }
+    result = _with_terminal_agent_control(HostWorkflowToolkit.execution_result(receipt))
+
+    assert result['outcome'] == 'step_succeeded'
+    assert result['ready_steps'] == ['finish']
+    assert '_agent_control' not in result
+    assert _tool_result_preview('advance_step', {'ok': True, 'value': result}, language=language).strip() == notice
+
+
 def test_advance_step_does_not_retry_missing_media_configuration():
     client = MagicMock()
     toolkit = HostWorkflowToolkit(lambda: client)
