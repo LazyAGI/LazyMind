@@ -84,6 +84,28 @@ class WindowsPolicyFormatEvidenceTest(unittest.TestCase):
         with mock.patch.object(recipe.sys, 'platform', 'win32'), mock.patch.object(recipe.platform, 'machine', return_value='AMD64'):
             return recipe.release_inputs(self.packaged, False)
 
+    def test_wait_diagnostics_report_blocking_state_without_dumping_private_fields(self):
+        runtime = self.root / 'state.json'
+        active = self.root / 'active.json'
+        details = lambda: smoke.upgrade_wait_state(runtime, active, 'target-b')
+        self.assertEqual(details()['runtimeReadError'], 'FileNotFoundError')
+        self.assertEqual(details()['transactionPhase'], 'no active transaction')
+        runtime.write_text(json.dumps({'profile': 'desktop', 'overallStatus': 'starting', 'ownerToken': 'private',
+                                       'config': {'maintenanceMode': 'update', 'nativeCommittedReleaseId': 'source-a'}}))
+        active.write_text(json.dumps({'phase': 'repair', 'reason': 'update_incomplete', 'packagePath': 'private'}))
+        report = details()
+        self.assertEqual((report['runtime'], report['maintenance'], report['committedRelease'], report['commitPresent']),
+                         ('starting', 'update', 'source-a', False))
+        self.assertEqual((report['transactionPhase'], report['transactionReason']), ('repair', 'update_incomplete'))
+        self.assertNotIn('private', json.dumps(report))
+        with mock.patch('sys.stderr', new_callable=io.StringIO) as log:
+            with self.assertRaisesRegex(RuntimeError, 'Timed out waiting for B'):
+                smoke.poll('B', lambda: False, timeout=0, details=details)
+        self.assertIn('B | failed', log.getvalue())
+        self.assertIn('"transactionReason": "update_incomplete"', log.getvalue())
+        active.write_text('{')
+        self.assertEqual(details()['transactionReadError'], 'JSONDecodeError')
+
     def test_windows_policy_requires_the_exact_staged_manifest(self):
         record, package, _, _ = self.release_inputs()
         self.assertEqual(record['config'], self.config)

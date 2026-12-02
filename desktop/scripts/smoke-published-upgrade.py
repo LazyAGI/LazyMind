@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import secrets
 import socket
@@ -36,13 +37,19 @@ def read_json(path):
 
 
 @contextmanager
-def progress(stage):
+def progress(stage, details=None):
     started = time.monotonic()
     finished = threading.Event()
 
     def log(status):
         timestamp = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-        print(f'{timestamp} [installed-upgrade] {stage} | {status} | {time.monotonic() - started:.0f}s',
+        detail = ''
+        if details and status != 'completed':
+            try:
+                detail = ' | ' + json.dumps(details())
+            except Exception as error:
+                detail = ' | diagnostics unavailable: ' + type(error).__name__
+        print(f'{timestamp} [installed-upgrade] {stage} | {status} | {time.monotonic() - started:.0f}s{detail}',
               file=sys.stderr, flush=True)
 
     def heartbeat():
@@ -62,8 +69,8 @@ def progress(stage):
         log(status)
 
 
-def poll(description, operation, timeout=300):
-    with progress(description):
+def poll(description, operation, timeout=300, *, details=None):
+    with progress(description, details):
         limit = time.monotonic() + timeout
         while time.monotonic() < limit:
             try:
@@ -157,8 +164,35 @@ def evaluate(ws, expression, timeout=60):
         reply = json.loads(ws.recv(timeout=max(0, limit - time.monotonic())))
         if reply.get('id') != request_id:
             continue
-        require('error' not in reply and 'exceptionDetails' not in reply.get('result', {}), 'Renderer rejected the product update action')
+        exception = reply.get('result', {}).get('exceptionDetails')
+        if exception or 'error' in reply:
+            description = (exception or {}).get('exception', {}).get('description', '')
+            # Electron IPC errors end the first line with the product's reason code.
+            reason = re.search(r'\b([a-z]+(?:_[a-z0-9]+)+)$', description.partition('\n')[0])
+            raise RuntimeError('Renderer rejected the product update action: ' + (reason[1] if reason else 'unknown'))
         return reply['result']['result'].get('value')
+
+
+def upgrade_wait_state(state_file, active_file, target):
+    """Report only the runtime and transaction fields used to diagnose handoff."""
+    result = {'target': target}
+    try:
+        state = read_json(state_file)
+        config = state.get('config', {})
+        result.update(runtime=state.get('overallStatus'), profile=state.get('profile'),
+                      maintenance=config.get('maintenanceMode'), committedRelease=config.get('nativeCommittedReleaseId'),
+                      commitPresent=len(config.get('nativeCommittedTx', '')) == 32,
+                      bootstrapRelease=(config.get('updateBootstrap') or {}).get('releaseId'))
+    except (OSError, ValueError, AttributeError, TypeError) as error:
+        result['runtimeReadError'] = type(error).__name__
+    try:
+        tx = read_json(active_file)
+        result.update(transactionPhase=tx.get('phase'), transactionReason=tx.get('reason'))
+    except FileNotFoundError:
+        result['transactionPhase'] = 'no active transaction'
+    except (OSError, ValueError, AttributeError) as error:
+        result['transactionReadError'] = type(error).__name__
+    return result
 
 
 def renderer(port, source_version):
@@ -307,13 +341,26 @@ def run(args):
             with files[0].open('rb') as package:
                 require(hashlib.file_digest(package, 'sha256').hexdigest() == digest, 'A cached bytes other than published B')
         # Dispatch the same renderer action as Install. A may exit before its promise settles.
-        from websockets.exceptions import ConnectionClosed
+        from websockets.exceptions import ConnectionClosed, WebSocketException
         with progress('Request installation of B'):
             try:
-                evaluate(ws, f'void window.lazymindDesktop.updateInstall({target_id})')
+                response = evaluate(ws, f'window.lazymindDesktop.updateInstall({target_id})')
+                print('Install response:', json.dumps({k: response.get(k) for k in ('phase', 'reason')}),
+                      file=sys.stderr, flush=True)
             except ConnectionClosed:
-                pass  # Only B's committed state and live data check below can pass the smoke.
-    state_b = poll('restarted B ready with its durable commit', lambda: ready(cb['releaseId']), 2400)
+                print('Source renderer disconnected during installation handoff', file=sys.stderr, flush=True)
+
+        def handoff_details():
+            result = upgrade_wait_state(state_file, root / 'LazyMindUpdater/native-v2/active.json', cb['releaseId'])
+            try:
+                source_state = evaluate(ws, 'window.lazymindDesktop.updateStatus()', timeout=3)
+                result['sourceUpdater'] = {k: source_state.get(k) for k in ('phase', 'reason')}
+            except (OSError, WebSocketException, RuntimeError, AttributeError) as error:
+                result['sourceRenderer'] = type(error).__name__
+            return result
+
+        state_b = poll('restarted B ready with its durable commit', lambda: ready(cb['releaseId']), 2400,
+                       details=handoff_details)
     with progress('Verify installed B identity'):
         installed(b)
     def recovered():

@@ -11,6 +11,9 @@ on:
         description: "Installer to publish (macos or windows)"
         required: true
         type: string
+      skip_installed_upgrade:
+        type: boolean
+        default: false
       unsigned_update_test:
         required: false
         type: boolean
@@ -205,6 +208,7 @@ jobs:
           cmp "${RUNNER_TEMP}/update-ci-plan/expected-policy-sha256" "verification/${PLATFORM}-policy-sha256"
       - name: Select the installed upgrade test
         id: select
+        if: ${{ !inputs.skip_installed_upgrade }}
         shell: bash
         env:
           PLATFORM: ${{ inputs.platform }}
@@ -302,7 +306,7 @@ jobs:
   test_installed_upgrade:
     name: Verify installed A upgrades to published B (${{ inputs.platform }})
     needs: publish
-    if: needs.publish.outputs.lanes != '' && needs.publish.outputs.lanes != '[]'
+    if: ${{ !inputs.skip_installed_upgrade && needs.publish.outputs.lanes != '' && needs.publish.outputs.lanes != '[]' }}
     runs-on: ${{ inputs.platform == 'macos' && 'macos-15' || 'windows-2025' }}
     timeout-minutes: 150
     permissions:

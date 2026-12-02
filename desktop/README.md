@@ -95,7 +95,10 @@ replaces them. Keep private signing keys and upload tokens out of this JSON and 
 Run the existing macOS or Windows installer workflow to build one platform. Leave
 `git_ref` empty to build the selected ref. Pushing a release tag still builds both
 installers and prepares the eligible GitHub draft. CI attaches update files to
-the same run. It reads the previous version from the selected signed policy. If the build fails before publication, run the installer workflow again. If only the installed upgrade test fails, use **Re-run failed jobs** on the original run.
+the same run. It reads the previous version from the selected signed policy.
+Manual builds with a published predecessor run the installed A-to-B upgrade test
+unless you check **Skip the installed A-to-B upgrade test after publishing**.
+Automatic tag releases skip this final test on both platforms. If the build fails before publication, run the installer workflow again. If only the installed upgrade test fails, use **Re-run failed jobs** on the original run.
 
 Ordinary branch builds share one history per platform. Their package version is
 `0.<run_number / 65536 rounded down>.<run_number modulo 65536>`; rerunning the

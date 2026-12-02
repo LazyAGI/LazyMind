@@ -98,7 +98,9 @@ for (const platform of platforms) {
   const other = platforms.find(p => p !== platform);
   const installer = workflow(platform + "-installer");
   test(`${platform} tag updates publish once when ${other} was never built or failed`, () => {
-    assert.deepEqual(Object.keys(installer.on.workflow_dispatch.inputs), ["git_ref"]);
+    assert.deepEqual(Object.keys(installer.on.workflow_dispatch.inputs).sort(), ["git_ref", "skip_installed_upgrade"]);
+    assert.equal(installer.on.workflow_dispatch.inputs.skip_installed_upgrade.type, "boolean");
+    assert.equal(installer.on.workflow_dispatch.inputs.skip_installed_upgrade.default, false);
     assert.equal(installer.on.workflow_dispatch.inputs.git_ref.required, false);
     assert.deepEqual(Object.keys(installer.jobs).sort(), [
       `build-${platform}-installer`, `test-${platform}-installer`, `mirror-${platform}-installer`, `publish-${platform}-rag`,
@@ -116,6 +118,25 @@ for (const platform of platforms) {
       publisherScope((direct[0] || nested[0])[1], tag);
       assert.equal(calls(release).some(([, j]) => needs(j).includes(platform) && needs(j).includes(other)), false,
         "a second joint publisher can overwrite or block an independently admitted release");
+    }
+  });
+
+  test(`${platform} manual builds can skip the installed upgrade and tag pushes always skip it`, () => {
+    const spec = workflow("desktop-update-publish");
+    const manual = calls(installer)[0][1];
+    const automatic = workflow("desktop-release").jobs[`publish_${platform}_update`];
+    const select = spec.jobs.publish.steps.find(step => step.id === "select");
+    for (const track of ["branch", "tag"]) {
+      const ctx = completedInstaller(platform, track, track === "tag" ? "v1.2.0" : "feat-a");
+      for (const [caller, skip, expected] of [[manual, false, true], [manual, true, false], [automatic, false, false]]) {
+        ctx.github.event_name = caller === manual ? "workflow_dispatch" : "push";
+        const inputs = calledInputs(spec, caller, { ...ctx, inputs: { skip_installed_upgrade: skip } });
+        const published = { ...ctx, inputs, needs: { publish: { outputs: { lanes: '[{"platform":"test"}]' } } } };
+        assert.equal(enabled(select, published), expected);
+        assert.equal(enabled(spec.jobs.test_installed_upgrade, published), expected);
+        published.needs.publish.outputs.lanes = "[]";
+        assert.equal(enabled(spec.jobs.test_installed_upgrade, published), false);
+      }
     }
   });
 

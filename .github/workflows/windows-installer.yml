@@ -38,6 +38,10 @@ on:
         value: ${{ jobs.build-windows-installer.outputs.release_tag }}
   workflow_dispatch:
     inputs:
+      skip_installed_upgrade:
+        description: "Skip the installed A-to-B upgrade test after publishing"
+        type: boolean
+        default: false
       git_ref:
         description: "Branch, tag, or commit SHA to build; leave empty to use the selected ref"
         required: false
@@ -560,6 +564,7 @@ jobs:
     uses: ./.github/workflows/desktop-update-publish.yml
     with:
       platform: windows
+      skip_installed_upgrade: ${{ inputs.skip_installed_upgrade }}
       update_track: branch
 
     secrets:
