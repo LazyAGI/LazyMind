@@ -53,6 +53,7 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 	if err := db.Where("dataset_id=? AND id=? AND removed_at IS NULL", input.DatasetID, input.PaperID).Take(&entry).Error; err != nil {
 		return asyncjob.Result{Permanent: true}, err
 	}
+	initialRevision := entry.Revision
 	var attachment orm.PaperLibraryAttachment
 	if err := db.Where("dataset_id=? AND paper_id=? AND document_id=? AND kind='pdf' AND detached_at IS NULL", input.DatasetID, input.PaperID, input.DocumentID).Take(&attachment).Error; err != nil {
 		return asyncjob.Result{Permanent: true}, err
@@ -128,6 +129,11 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 		var current orm.PaperLibraryEntry
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=? AND id=? AND removed_at IS NULL", input.DatasetID, input.PaperID).Take(&current).Error; err != nil {
 			return err
+		}
+		// A user may edit or deliberately clear metadata while extraction runs.
+		// Leave that edit untouched; a later manual retry can use the new revision.
+		if current.Revision != initialRevision {
+			return nil
 		}
 		var live int64
 		if err := tx.Model(&orm.PaperLibraryAttachment{}).Where("dataset_id=? AND paper_id=? AND document_id=? AND detached_at IS NULL", input.DatasetID, input.PaperID, input.DocumentID).Count(&live).Error; err != nil {
