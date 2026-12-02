@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { load } from 'js-yaml';
-import { workflowUIForAudience } from '../components/WorkflowPanel/workflowAudience';
+import { workflowTabsForAudience, workflowUIForAudience } from '../components/WorkflowPanel/workflowAudience';
 
 import {
   filterWorkflowTabs,
@@ -91,6 +91,21 @@ describe('runtime skipped tab visibility', () => {
 });
 
 describe('hydrateWorkflowUI', () => {
+  it('reveals upcoming stages in a pinned built-in paper session at literature approval', () => {
+    const ids = ['research_topic', 'literature_review', 'experiment', 'data_analysis', 'write_outline', 'peer_review'];
+    const spec = { id: 'paper-writing', source_type: 'builtin', ui: {
+      hide_unstarted_steps: true, hide_skipped_steps: true,
+      tabs: ids.map(id => ({ id, step_id: id, slots: [{ id: id + '_document' }] })),
+    } };
+    const visible = (source: string, past: string[], pruned: string[]) =>
+      workflowTabsForAudience(hydrateWorkflowUI({ ...spec, source_type: source }), { projection: { past, pruned } }, false)
+        .map(tab => tab.id);
+    expect(visible('builtin', ['literature_review'], ['research_topic'])).toEqual(ids.slice(1));
+    expect(visible('builtin', ['peer_review'], ['research_topic', 'literature_review', 'experiment', 'write_outline'])).toEqual(['peer_review']);
+    expect(visible('user', ['literature_review'], ['research_topic'])).toEqual(['literature_review']);
+    expect(spec.ui.hide_unstarted_steps).toBe(true);
+  });
+
   it('keeps two distinct step labels even when both steps use the same tab', () => {
     const panel = (label: string) => hydrateWorkflowUI({
       ui: { tabs: [{ id: 'draft', label: 'Draft' }] },

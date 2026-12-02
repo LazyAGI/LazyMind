@@ -8,6 +8,7 @@ import { message } from 'antd';
 import { setupAntdStaticCleanup } from '@/test/antdStatic';
 import i18n from '@/i18n';
 import { hydrateWorkflowUI, type SlotRevision, type TabDef, type WorkflowSession, type WorkflowUI } from '@/modules/chat/store/workflowPanel';
+import { taskStepProgress, workflowPlannedSteps } from '@/modules/taskCenter/useTaskSteps';
 import { SlotEditingContext, WorkflowPanelTabActiveContext, type SlotEditingContextValue } from './slotEditingContext';
 import { WorkflowPanel } from './index';
 import { controlActions, externalPanelAction, externalContinuationStep, type WorkflowActionIntent, type WorkflowPanelActionIntent, type WorkflowControlView } from '@/modules/chat/utils/workflowControl';
@@ -262,6 +263,49 @@ describe('shared workflow compact layout', () => {
     render(<WorkflowPanel conversationId='layout-test' />);
     fireEvent.click(await screen.findByRole('tab', { name: /可选步骤/ }));
     expect(within(screen.getByRole('tabpanel', { name: /可选步骤/ })).getByText('本次流程的分支决策跳过了此步骤，无需等待执行结果。')).toBeVisible();
+  });
+
+  it.each(['research_topic', 'peer_review'])('matches the paper stage list and task progress from %s', async entry => {
+    fixture.ui = hydrateWorkflowUI(load(readFileSync(resolve(process.cwd(), '../workflows/paper-writing/workflow.yaml'), 'utf8')));
+    const directReview = entry === 'peer_review';
+    const projection = {
+      display: { status: 'running' as const, reason: 'running', approval_step_id: '' }, current: [entry],
+      pruned: directReview ? ['research_topic', 'literature_review', 'experiment', 'write_outline', 'write_document', 'reading_reflection'] : [],
+    };
+    fixture.session = { ...fixture.session, workflow_id: 'paper-writing', status: 'active', current_step_id: entry,
+      steps: [], slots: [], projection };
+    const labels = directReview ? ['模拟审稿', '论文修订', '结束说明'] : [
+      '研究选题', '文献综述', '调整选题', '实验数据准备', '数据分析', '论文大纲', '论文写作', '模拟审稿', '论文修订', '阅读心得', '结束说明',
+    ];
+    render(<WorkflowPanel conversationId='layout-test' />);
+    await screen.findByRole('tab', { name: labels[0], selected: true });
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map(tab => tab.querySelector('.workflow-panel__tab-label')?.textContent)).toEqual(labels);
+    const planned = workflowPlannedSteps(fixture.ui, fixture.session, { projection }, false)!;
+    expect(planned.map(step => step.title)).toEqual(labels);
+    expect(planned.filter(step => step.current).map(step => step.step_id)).toEqual([entry]);
+    expect(taskStepProgress(planned)).toEqual({ done: 0, total: labels.length, percent: 0 });
+  });
+
+  it('browses a future paper stage without moving the outline approval', async () => {
+    fixture.ui = hydrateWorkflowUI(load(readFileSync(resolve(process.cwd(), '../workflows/paper-writing/workflow.yaml'), 'utf8')));
+    const node = { execution: 'none', branch: 'active', validity: 'effective', readiness: 'not_applicable',
+      reachability: 'unreachable', requires_approval: false };
+    fixture.session = { ...fixture.session, workflow_id: 'paper-writing', status: 'waiting',
+      current_step_id: 'write_outline', steps: [], slots: [], projection: {
+        display: { status: 'waiting', reason: 'approval_required', approval_step_id: 'write_outline' },
+        past: ['write_outline'], nodes: { write_outline: { ...node, execution: 'succeeded', requires_approval: true }, write_document: node },
+      } };
+    const send = vi.fn();
+    render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
+    const outline = await screen.findByRole('tab', { name: '论文大纲', selected: true });
+    fireEvent.click(screen.getByRole('tab', { name: '论文写作' }));
+    expect(within(screen.getByRole('tabpanel', { name: '论文写作' })).getByText('此步骤尚未开始')).toBeVisible();
+    expect(within(outline).getByRole('img', { name: '当前' })).toBeVisible();
+    fireEvent.click(outline);
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '继续执行' })));
+    expect(send).toHaveBeenCalledWith(i18n.t('chat.workflowContinue'), expect.objectContaining({ kind: 'approve', step_id: 'write_outline' }));
   });
 
   it('reveals the full Writer path only after preparation has a committed route', async () => {

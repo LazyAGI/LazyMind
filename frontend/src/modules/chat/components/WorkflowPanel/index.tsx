@@ -1803,9 +1803,12 @@ function TabSlotGrid({
       </div>;
     }
   }
-  if (compactEmptyStates && allHidden) return <div className='workflow-panel__empty' role='status'>
-    {t(workflowEmptyStateKey(session, resolveWorkflowTabStepId(tab, session.steps)))}
-  </div>;
+  if (allHidden) {
+    const emptyKey = workflowEmptyStateKey(session, resolveWorkflowTabStepId(tab, session.steps));
+    if (compactEmptyStates || emptyKey === 'chat.workflowEmptyNotStarted' || emptyKey === 'chat.workflowEmptyBlocked') {
+      return <div className='workflow-panel__empty' role='status'>{t(emptyKey)}</div>;
+    }
+  }
   const renderSlot = (slotDef: SlotDef) => {
     const artifactKey = slotDef.id;
     const scopedRevisions = getTabSlotRevisions(session, tab, artifactKey);
