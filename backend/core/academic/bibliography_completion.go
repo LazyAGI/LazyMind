@@ -145,6 +145,8 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 			return err
 		}
 		updated := fillBibliographyMetadata(m, recognized)
+		// The importer already presented these two fields to the user.
+		updated.Title, updated.Authors = m.Title, m.Authors
 		if err := validateLibraryMetadata(&updated); err != nil {
 			return err
 		}
@@ -198,8 +200,18 @@ func BibliographyCompletion(w http.ResponseWriter, r *http.Request) {
 	var latest orm.AsyncJob
 	err := store.DB().Where("job_type=? AND resource_type=? AND resource_id=?", bibliographyCompletionJob, "paper_library_entry", paper).Order("created_at DESC").Take(&latest).Error
 	if err != nil {
-		common.ReplyOK(w, map[string]string{"status": "idle"})
+		common.ReplyOK(w, map[string]string{"status": "idle", "task_name": "补充完整题录"})
 		return
 	}
-	common.ReplyOK(w, map[string]string{"status": latest.Status, "error": latest.ErrorMessage, "task_name": "补充完整题录"})
+	status := latest.Status
+	if status == "succeeded" {
+		var linked orm.AcademicWork
+		if store.DB().Where("id=?", entry.AcademicWorkID).Take(&linked).Error == nil {
+			metadata, err := paperlibrary.EffectiveMetadata(store.DB(), entry, linked)
+			if err == nil && (metadata.Year == 0 || metadata.Venue == "" || metadata.Abstract == "") {
+				status = "incomplete"
+			}
+		}
+	}
+	common.ReplyOK(w, map[string]string{"status": status, "error": latest.ErrorMessage, "task_name": "补充完整题录"})
 }
