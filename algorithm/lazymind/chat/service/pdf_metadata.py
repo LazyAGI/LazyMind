@@ -16,7 +16,8 @@ _PUBLICATION = re.compile(r'\b(?:journal|conference|proceedings|published|volume
 def printed_pdf_bibliography(document):
     """Read an abstract in column order and a dated arXiv stamp from PDF evidence."""
     fields = {'abstract': '', 'year': 0}
-    for page in list(document)[:2]:
+    for page_index in range(min(len(document), 2)):
+        page = document[page_index]
         blocks = [(box, value.strip()) for *box, value, _, _ in page.get_text('blocks') if value.strip()]
         for _, value in blocks:
             stamp = re.search(r'arXiv:(\d{2})\d{2}\.\d{4,5}(?:v\d+)?[^\n]{0,80}\b((?:19|20)\d{2})\b', value, re.I)
