@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Button, Checkbox, Select, message } from 'antd';
-import { FolderOpenOutlined, RightOutlined, UploadOutlined } from '@ant-design/icons';
+import { DeleteOutlined, FolderOpenOutlined, RightOutlined, UploadOutlined } from '@ant-design/icons';
 import { v4 as uuid } from 'uuid';
 import { getImportErrorMessage } from '../utils/importError';
 import { pdfIdentityMatch, pdfTargetCandidates } from './pdfAssociation';
@@ -224,19 +224,25 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                 const immutable = inactive || replay;
                 const open = row.key === expanded;
                 return <li key={row.key}>
-                    <div className="paper-batch-line"><Checkbox aria-label={`导入 ${title}`} checked={!row.excluded} disabled={inactive} onChange={(event: { target: { checked: boolean } }) => patch(row.key, { excluded: !event.target.checked })}/><button type="button" className="paper-batch-title" aria-expanded={open} disabled={!row.paper} onClick={() => setExpanded(open ? undefined : row.key)}><span>{title}</span><RightOutlined aria-hidden="true" className="paper-batch-chevron"/></button>
-                        <Button size="small" type="text" disabled={fileDisabled || reading} onClick={() => { setRows(current => current.filter(r => r.key !== row.key)); setSubmitted(false); }}>移除</Button>
+                    <div className="paper-batch-row">
+                        <Checkbox aria-label={`导入 ${title}`} checked={!row.excluded} disabled={inactive} onChange={(event: { target: { checked: boolean } }) => patch(row.key, { excluded: !event.target.checked })}/>
+                        <div className="paper-batch-info">
+                            <button type="button" className="paper-batch-title" aria-expanded={open} disabled={!row.paper} onClick={() => setExpanded(open ? undefined : row.key)}>{title}</button>
+                            {!!row.paper?.metadata.authors.length && <small>{row.paper.metadata.authors.join('、')}</small>}
+                            <div className="paper-batch-file-line"><small>{row.path}</small>
+                                <Button size="small" type="text" className="paper-batch-remove" icon={<DeleteOutlined aria-hidden="true"/>} aria-label={`移除 ${title}`} title="移除文件" disabled={fileDisabled || reading} onClick={() => { setRows(current => current.filter(r => r.key !== row.key)); setSubmitted(false); }}/>
+                            </div>
+                            {!open && conflict && <small>PDF 与当前论文身份不一致，请展开核对</small>}
+                            {!open && uncertain && !row.confirmed && <small>请展开预览，确认论文归属</small>}
+                            {!open && row.paper && !row.target && !row.paper.metadata.title.trim() && <small>将使用文件名作为题名</small>}
+                            {row.reason && <div role={row.state === 'failed' || row.state === 'needs_review' ? 'alert' : 'status'}>{row.reason}
+                                {row.state === 'failed' && row.file && !row.documentId && (!row.paper || row.reason?.includes('重新识别')) && <Button type="link" size="small" disabled={fileDisabled || reading} onClick={() => void append([{ file: row.file, path: row.path }], row.key)}>重试识别</Button>}
+                            </div>}
+                            {repeated && row.state !== 'skipped' && <small>本次列表中已有相同文献，将跳过</small>}
+                            {row.state === 'success' && <small>已导入</small>}
+                        </div>
+                        <button type="button" className="paper-batch-disclosure" aria-label={`查看 ${title} 详情`} aria-expanded={open} disabled={!row.paper} onClick={() => setExpanded(open ? undefined : row.key)}><RightOutlined aria-hidden="true"/></button>
                     </div>
-                    {!!row.paper?.metadata.authors.length && <small>{row.paper.metadata.authors.join('、')}</small>}
-                    {row.paper && row.path !== title && <small>{row.path}</small>}
-                    {!open && conflict && <small>PDF 与当前论文身份不一致，请展开核对</small>}
-                    {!open && uncertain && !row.confirmed && <small>请展开预览，确认论文归属</small>}
-                    {!open && row.paper && !row.target && !row.paper.metadata.title.trim() && <small>将使用文件名作为题名</small>}
-                    {row.reason && <div role={row.state === 'failed' || row.state === 'needs_review' ? 'alert' : 'status'}>{row.reason}
-                        {row.state === 'failed' && row.file && !row.documentId && (!row.paper || row.reason?.includes('重新识别')) && <Button type="link" size="small" disabled={fileDisabled || reading} onClick={() => void append([{ file: row.file, path: row.path }], row.key)}>重试识别</Button>}
-                    </div>}
-                    {repeated && row.state !== 'skipped' && <small>本次列表中已有相同文献，将跳过</small>}
-                    {row.state === 'success' && <small>已导入</small>}
 
                     {open && conflict && targetId && <Button disabled={immutable} onClick={() => patch(row.key, { ...selectTarget(row, data), selectedNew: true })}>作为新论文导入</Button>}
                     {open && row.format && row.paper && <p>{[row.paper.metadata.authors.join(', '), row.paper.metadata.year || '', row.paper.metadata.venue, row.paper.metadata.abstract].filter(Boolean).join(' · ') || '其他题录信息待补全'}</p>}
