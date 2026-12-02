@@ -5,9 +5,10 @@ import json
 import re
 from pathlib import Path
 
-_REFERENCE = re.compile(r'(?:\bTable\s+|表\s*)(\d+)(?!\d|\.\d)', re.I)
-_CAPTION = re.compile(r'^\s*(?:Table\s+|表\s*)(\d+)\s*[:：.．]\s*\S', re.I)
-_NEXT_CAPTION = re.compile(r'^\s*(?:Table|Figure|Fig\.|图|表)\s*\d+\s*[:：.．]', re.I)
+_TABLE_ID = r'\d+(?:[.．]\d+)*(?![\dA-Za-z_]|[.．]\d)'
+_REFERENCE = re.compile(rf'(?:\bTable\s+|表\s*)({_TABLE_ID})', re.I)
+_CAPTION = re.compile(rf'^\s*(?:Table\s+|表\s*)({_TABLE_ID})\s*[:：.．]\s*\S', re.I)
+_NEXT_CAPTION = re.compile(rf'^\s*(?:Table|Figure|Fig\.|图|表)\s*{_TABLE_ID}\s*[:：.．]', re.I)
 
 _SECTION = re.compile(r'^\s*\d+(?:\.\d+)*\s+[A-Z][A-Z .-]{3,}\s*$')
 _NUMBER = re.compile(r'(?<!\w)[−+-]?\d+(?:[.,]\d+)*(?:%|‰)?(?!\w)')
@@ -15,29 +16,38 @@ _TABLE_NOTE = re.compile(r'^\s*(?:notes?\b|source\s*:|[注＊*†‡])', re.I)
 
 
 def extracted_documents(info_pack: dict, cited_by: str) -> list[dict]:
-    if not _REFERENCE.search(cited_by):
-        return []
+    return read_extracted_documents(info_pack) if _REFERENCE.search(cited_by) else []
+
+
+def read_extracted_documents(info_pack: dict) -> list[dict]:
     source = info_pack.get('raw_document_excerpts') or {}
     if not source.get('enabled') or not source.get('path'):
         return []
-    path = Path(source['path'])
-    if not path.is_file():
+    try:
+        raw = json.loads(Path(source['path']).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
         return []
-    return json.loads(path.read_text(encoding='utf-8')).get('documents') or []
+    documents = raw.get('documents') if isinstance(raw, dict) else None
+    return [doc for doc in documents if isinstance(doc, dict)] if isinstance(documents, list) else []
 
 
 def cited_table_excerpts(page_text: str, documents: list[dict], *, budget: int = 5000) -> list[dict]:
     """Return bounded verbatim evidence only when a numbered caption is unambiguous."""
-    numbers = list(dict.fromkeys(_REFERENCE.findall(page_text)))
+    numbers = list(dict.fromkeys(number.replace('．', '.') for number in _REFERENCE.findall(page_text)))
     if not numbers:
         return []
     matches = {number: [] for number in numbers}
     for document in documents:
-        lines = (document.get('text') or '').splitlines()
+        text = document.get('text')
+        if not isinstance(text, str):
+            continue
+        lines = text.splitlines()
         for index, line in enumerate(lines):
             caption = _CAPTION.match(line)
-            if caption and caption[1] in matches:
-                matches[caption[1]].append((Path(document.get('path') or '').name, lines, index))
+            if caption:
+                number = caption[1].replace('．', '.')
+                if number in matches:
+                    matches[number].append((Path(document.get('path') or '').name, lines, index))
     evidence = []
     for number in numbers:
         if len(matches[number]) != 1 or budget <= 0:

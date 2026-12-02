@@ -66,7 +66,7 @@ if str(LIB_DIR) not in sys.path:
 from model_client import ModelClientError, llm, vlm  # noqa: E402
 from presentation_assets import InvalidNamedIcon, prompt_catalog, resolve_html as resolve_asset_html  # noqa: E402
 import template_html  # noqa: E402
-from source_tables import cited_table_excerpts, extracted_documents  # noqa: E402
+from source_tables import cited_table_excerpts, extracted_documents, read_extracted_documents  # noqa: E402
 from material_images import (bind_prompt_materials, foreground_image_sources, missing_material_images,
                              normalize_material_sources)  # noqa: E402
 
@@ -726,20 +726,8 @@ def _repair_style_triple(data: dict, dims: dict) -> tuple[dict, list[str]]:
     return data, notes
 
 
-def _raw_doc_excerpts(info_pack: dict, max_chars: int = 4000) -> list[tuple[str, str]]:
-    """Pull raw document text (if enabled) and clip to max_chars total."""
-    rde = info_pack.get("raw_document_excerpts") or {}
-    if not rde.get("enabled"):
-        return []
-    path = Path(rde.get("path") or "")
-    if not path.exists():
-        return []
-    try:
-        raw = _load_json(path)
-    except Exception:
-        return []
-    docs = [(doc.get("path") or "?", doc["text"]) for doc in raw.get("documents", [])
-            if isinstance(doc.get("text"), str) and doc["text"]]
+def _raw_doc_excerpts(docs: list[tuple[str, str]], max_chars: int = 4000) -> list[tuple[str, str]]:
+    """Clip raw document text to the prompt's total character budget."""
     # A lengthy early attachment must not consume the entire evidence budget
     # before a short later update is reached. Give short records their full
     # text, share the remainder among longer records, and preserve source order.
@@ -751,13 +739,11 @@ def _raw_doc_excerpts(info_pack: dict, max_chars: int = 4000) -> list[tuple[str,
         remaining -= length
     return [(name, text[:length]) for (name, text), length in zip(docs, lengths) if length]
 
-
-
-def _validate_decision_evidence(pages: list[dict], excerpts: list[tuple[str, str]]) -> list[dict]:
+def _validate_decision_evidence(pages: list[dict], documents: list[tuple[str, str]]) -> list[dict]:
     """Verify attribution and keep the complete source statement around a quote."""
     verified = {}
     sources = []
-    for name, text in excerpts:
+    for name, text in documents:
         cuts = [0]
         cuts.extend(match.end() for match in re.finditer(r"[。！？\n]|(?<=[.!?])\s+", text))
         cuts.append(len(text))
@@ -1322,10 +1308,19 @@ def _outline_reference_image_mentions(
     from prose, so retain names explicitly given in its visual brief.
     """
     page_text = str(page.get("visual_hints") or "").lower()
-    # Explicit bindings still apply when the layout also excludes other
-    # assets. Do not interpret a negative instruction as an image placement.
-    if re.search(r"不要|禁止|排除|不使用|不展示|\b(?:omit|exclude|without|do not|don['’]t)\b", page_text):
-        return []
+    # Scope exclusions to the rest of their clause. A negative instruction
+    # about cropping or styling an image still allows the image itself.
+    exclusion = (
+        r"(?:不(?:要|得|应)?|禁止)\s*(?:使用|用|放置?|展示|插入|添加|包含)|排除|"
+        r"\b(?:omit|exclude)\b|\bwithout\b(?!\s+(?:cropping|stretching|distorting|resizing)\b)|"
+        r"\b(?:do not|don['’]t)\s+(?:use|show|place|insert|add|include)\b"
+    )
+    clauses = re.split(
+        r"[。;；!?！？\n]|\.(?=\s)|"
+        r"(?:[,，]|\band\b)\s*(?=\b(?:use|show|place|insert|add|include)\b|使用|放置|展示|插入|添加)",
+        page_text,
+    )
+    page_text = " ".join(re.split(exclusion, clause, maxsplit=1)[0] for clause in clauses)
     matches: dict[str, list[int]] = {}
     for entry in available_reference_images:
         index = entry.get("reference_image_index")
@@ -1416,7 +1411,9 @@ def cmd_outline(
             "=== style_spec requirements ===\n" + _load_prompt("style_spec.md")
             + "\n=== outline requirements ===\n" + system_prompt
         )
-    excerpts = _raw_doc_excerpts(ip, max_chars=4000)
+    source_documents = [(doc.get("path") or "?", doc["text"]) for doc in read_extracted_documents(ip)
+                        if isinstance(doc.get("text"), str) and doc["text"]]
+    excerpts = _raw_doc_excerpts(source_documents)
     raw_docs = "\n\n".join(f"## {name}\n{text}" for name, text in excerpts)
 
     # Surface standalone user-uploaded / collect_materials reference images as
@@ -1533,7 +1530,7 @@ def cmd_outline(
                     f"not production metadata (fields: {leaking_fields})"
                 )
             pages = _normalize_outline_pages(pages)
-            verified = _validate_decision_evidence(pages, excerpts)
+            verified = _validate_decision_evidence(pages, source_documents)
             # Only carry forward individually verified, deduplicated statements.
             # A status or risk page may need an exception recorded on a later decision page.
             if verified:
@@ -1849,15 +1846,10 @@ def _resolve_inherited_image(ip: dict, ref: dict, deck: Path, page_no: int, posi
         else:
             src = entry or ""
             alt = ""
-        # Derive a reasonable alt from the filename when caption missing
+        # Prefer the collection caption to a filename-based alt.
         if src and not alt:
-            stem = Path(src).stem
-            alt = stem.replace("_", " ")
-            # Prefer collect_materials caption map when available
             captions = ua.get("reference_image_captions") or {}
-            cap = (captions.get(src) or "").strip()
-            if cap:
-                alt = cap
+            alt = (captions.get(src) or "").strip()
     # Pool A — doc_index / image_index
     elif "doc_index" in ref and "image_index" in ref:
         rde = ip.get("raw_document_excerpts") or {}
@@ -1884,7 +1876,6 @@ def _resolve_inherited_image(ip: dict, ref: dict, deck: Path, page_no: int, posi
             alt = img.get("alt", "") or ""
         elif isinstance(img, str):
             src = img
-            alt = Path(img).stem.replace("_", " ") if img else ""
         else:
             return None
     else:
@@ -1893,8 +1884,15 @@ def _resolve_inherited_image(ip: dict, ref: dict, deck: Path, page_no: int, posi
 
     if not src:
         return None
-    if src.startswith(("http://", "https://", "data:")):
-        return {"path": src, "alt": alt}
+    original_src = src
+    if src.lower().startswith(("http:", "https:", "data:", "//")):
+        aliases = (ip.get("user_assets") or {}).get("reference_image_aliases") or {}
+        local_path = aliases.get(src)
+        if (not isinstance(local_path, str) or not local_path
+                or local_path.lower().startswith(("http:", "https:", "data:", "//"))
+                or not (deck / local_path).resolve().is_relative_to(deck.resolve())):
+            raise ValueError(f"page {page_no}: download and register bound image {position} before generating")
+        src = local_path
 
     src_path = deck / src
     if not src_path.is_file():
@@ -1915,8 +1913,13 @@ def _resolve_inherited_image(ip: dict, ref: dict, deck: Path, page_no: int, posi
             ua.get("reference_image_captions") or {}).get(src)
     else:
         caption = img.get("vlm_caption") if isinstance(img, dict) else None
+    caption = caption or hint
+    if src != original_src:
+        alt = alt.replace(original_src, "")
+        if caption:
+            caption = caption.replace(original_src, "")
     return {"path": _page_relative_asset_path(dst_rel), "size": _read_image_size(dst),
-            "alt": alt, "caption_hint": caption or hint}
+            "alt": alt or src_path.stem.replace("_", " "), "caption_hint": caption}
 
 
 def _resolve_inherited_images(ip: dict, page: dict, deck: Path, page_no: int) -> list[dict]:
@@ -2222,10 +2225,7 @@ def _write_page_html_from_query(
     extra_paths: list[str] = []
     if inherited_image and inherited_image.get('local_path'):
         extra_paths.append(inherited_image['local_path'])
-    for image in inherited_images or []:
-        if image["path"].startswith("../"):
-            extra_paths.append(image["path"][3:])
-    remote_images = [image["path"] for image in inherited_images or [] if not image["path"].startswith("../")]
+    extra_paths.extend(image["path"][3:] for image in inherited_images or [])
     html = normalize_material_sources(html, deck)
     html, fixed = _normalize_img_srcs(html, page_plan, extra_paths=extra_paths)
     image_error = ''
@@ -2239,7 +2239,6 @@ def _write_page_html_from_query(
     html, background_restored = _restore_background_image(html, deck, required_background_path)
     required_materials = list(dict.fromkeys([*(material_images or []), *extra_paths]))
     missing_materials = missing_material_images(html, deck, required_materials)
-    missing_remote = [src for src in remote_images if src not in foreground_image_sources(html)]
     missing_foreground = bool(
         required_image_path
         and not _html_has_foreground_image(html, required_image_path)
@@ -2249,7 +2248,7 @@ def _write_page_html_from_query(
         and not _html_has_background_image(html, required_background_path)
     )
     invalid_document = not bool(_HTML_DOC_RE.fullmatch(html.strip()))
-    if (missing_foreground or missing_background or missing_materials or missing_remote or image_error
+    if (missing_foreground or missing_background or missing_materials or image_error
             or invalid_document or named_asset_error):
         corrections: list[str] = []
         if named_asset_error:
@@ -2271,8 +2270,6 @@ def _write_page_html_from_query(
             )
         for path in missing_materials:
             corrections.append(f'Include a visible foreground <img src="{_page_relative_asset_path(path)}"> for this required uploaded material.')
-        for src in missing_remote:
-            corrections.append(f'Include a foreground <img> using the exact source: {src}')
         if missing_background:
             background_src = _page_relative_asset_path(required_background_path)
             corrections.append(
@@ -2313,7 +2310,6 @@ def _write_page_html_from_query(
         html, retry_background_restored = _restore_background_image(html, deck, required_background_path)
         background_restored = background_restored or retry_background_restored
         missing_materials = missing_material_images(html, deck, required_materials)
-        missing_materials.extend(src for src in remote_images if src not in foreground_image_sources(html))
         if missing_materials:
             return _fail(f'page-html p{page_no}: missing or invalid material images after one repair attempt: '
                          + ', '.join(missing_materials), page_no=page_no)

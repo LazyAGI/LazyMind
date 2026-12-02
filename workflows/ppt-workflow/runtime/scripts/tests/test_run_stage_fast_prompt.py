@@ -253,17 +253,11 @@ class StyleRenderingRecipeTest(unittest.TestCase):
 
 class DecisionEvidenceTest(unittest.TestCase):
     def test_long_attachments_leave_room_for_later_decisions(self):
-        with tempfile.TemporaryDirectory() as temp:
-            raw = Path(temp) / 'raw.json'
-            raw.write_text(json.dumps({'documents': [
-                {'path': 'history', 'text': 'a' * 1000}, {'path': 'notes', 'text': 'b' * 200},
-                {'path': 'decision', 'text': 'Confirmed.'},
-            ]}))
-            info = {'raw_document_excerpts': {'enabled': True, 'path': str(raw)}}
-            self.assertEqual(run_stage._raw_doc_excerpts(info, max_chars=20),
-                             [('history', 'a' * 7), ('notes', 'b' * 7), ('decision', 'Confir')])
-            self.assertEqual(run_stage._raw_doc_excerpts(info, max_chars=100),
-                             [('history', 'a' * 45), ('notes', 'b' * 45), ('decision', 'Confirmed.')])
+        documents = [('history', 'a' * 1000), ('notes', 'b' * 200), ('decision', 'Confirmed.')]
+        self.assertEqual(run_stage._raw_doc_excerpts(documents, max_chars=20),
+                         [('history', 'a' * 7), ('notes', 'b' * 7), ('decision', 'Confir')])
+        self.assertEqual(run_stage._raw_doc_excerpts(documents, max_chars=100),
+                         [('history', 'a' * 45), ('notes', 'b' * 45), ('decision', 'Confirmed.')])
 
     def test_misattributed_decision_is_retried_and_correct_page_evidence_is_retained(self):
         with tempfile.TemporaryDirectory() as temp:
