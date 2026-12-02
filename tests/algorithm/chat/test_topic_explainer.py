@@ -1036,8 +1036,8 @@ def test_native_sonnet_request_encodes_figure_as_anthropic_image_block(provider,
          'content': json.dumps({'author_image_id': image_id})},
     ]
     provider.script['sonnet'] = [{'message': {'content': 'Received.'}}]
-    with new_session('native-sonnet-figure'), dynamic_chat_config(source='claude', model='sonnet',
-                                                                 url=provider.url, skip_auth=True):
+    route = dynamic_chat_config(source='claude', model='sonnet', url=provider.url, skip_auth=True)
+    with new_session('native-sonnet-figure'), route:
         model = OnlineChatModule(source='dynamic', stream=False, type='vlm').prompt('')
         runner = CancellableLLM(model, cancel_check=lambda _: False,
                                 visual_tool_input=lambda current, view: with_source_images(current, workspace, view))
