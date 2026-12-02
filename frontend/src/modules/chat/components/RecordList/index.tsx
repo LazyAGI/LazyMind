@@ -1173,8 +1173,8 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
           <span className="title">{conversationTitle}</span>
           <ConversationRunningIndicator conversationId={conversationId} />
           {readConversationAgentProfile(item) && (
-            <Tooltip title={t("chat.knowledgeExplainer.title")}>
-              <ReadOutlined className="record-source-icon" aria-label={t("chat.knowledgeExplainer.title")} />
+            <Tooltip title={t("chat.topicExplainer.title")}>
+              <ReadOutlined className="record-source-icon" aria-label={t("chat.topicExplainer.title")} />
             </Tooltip>
           )}
           {source.source_type === "pdf_preview" ? (

@@ -3,7 +3,7 @@ import { forwardRef, useContext, useEffect, useImperativeHandle, useState } from
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import ChatLayout from "./index";
-import { PaperExplainerPreviewContext } from "../../components/MarkdownViewer/PaperExplainerPreviewContext";
+import { TopicExplainerPreviewContext } from "../../components/MarkdownViewer/TopicExplainerPreviewContext";
 import type { WorkflowUI } from '@/modules/chat/store/workflowPanel';
 import { workflowUICacheKey } from '@/modules/chat/utils/workflowUIIdentity';
 import { readChatConversationFilters, selectChatConversationSources } from "../../constants/chat";
@@ -148,7 +148,7 @@ vi.mock("@/modules/chat/components/newChatContainer", () => ({
       createNewChat: mocks.createNewChat,
       sendMessage: mocks.sendMessage,
     }));
-    const preview = useContext(PaperExplainerPreviewContext);
+    const preview = useContext(TopicExplainerPreviewContext);
     return <div data-testid="chat-container" data-session-id={props.sessionId} data-explainer-preview={Boolean(preview)} />;
   }),
 }));
@@ -504,22 +504,22 @@ describe("ChatLayout conversation loading", () => {
     expect(JSON.parse(mocks.sseConstructor.mock.calls[0][1].payload)).toMatchObject({ input, ...extras });
   });
 
-  it("sends the knowledge explainer profile during creation and omits it after the ID is acknowledged", async () => {
-    mocks.getConversationDetail.mockResolvedValue({ data: { conversation: { agent_profile: "knowledge_explainer" } } });
-    render(<ChatLayout launchAgentProfile="knowledge_explainer" setIsChatContent={vi.fn()} initchatConfig={{}} setChatConfigFn={vi.fn()} canChat />);
-    expect(screen.getByText("chat.knowledgeExplainer.title")).toBeVisible();
+  it("sends the topic explainer profile during creation and omits it after the ID is acknowledged", async () => {
+    mocks.getConversationDetail.mockResolvedValue({ data: { conversation: { agent_profile: "topic_explainer" } } });
+    render(<ChatLayout launchAgentProfile="topic_explainer" setIsChatContent={vi.fn()} initchatConfig={{}} setChatConfigFn={vi.fn()} canChat />);
+    expect(screen.getByText("chat.topicExplainer.title")).toBeVisible();
     expect(screen.getByTestId("chat-container")).toHaveAttribute("data-explainer-preview", "true");
     await act(async () => {
       await mocks.latestChatContainerProps.onOpenSSE([], "chat_action_next", {}, {});
     });
     const firstPayload = JSON.parse(mocks.sseConstructor.mock.calls[0][1].payload);
-    expect(firstPayload.agent_profile).toBe("knowledge_explainer");
+    expect(firstPayload.agent_profile).toBe("topic_explainer");
     await act(async () => {
       await mocks.latestChatContainerProps.onOpenSSE([], "CHAT_ACTION_NEXT", {}, {});
     });
     expect(JSON.parse(mocks.sseConstructor.mock.calls[1][1].payload)).toMatchObject({
       conversation_id: firstPayload.conversation_id,
-      agent_profile: "knowledge_explainer",
+      agent_profile: "topic_explainer",
     });
     await act(async () => {
       mocks.latestChatContainerProps.onConversationIdChange(firstPayload.conversation_id);
@@ -536,13 +536,13 @@ describe("ChatLayout conversation loading", () => {
     }));
     const props = { setIsChatContent: vi.fn(), initchatConfig: {}, setChatConfigFn: vi.fn(), canChat: true };
     const view = render(<ChatLayout {...props} conversationId="explainer" />);
-    expect(await screen.findByText("chat.knowledgeExplainer.title")).toBeVisible();
+    expect(await screen.findByText("chat.topicExplainer.title")).toBeVisible();
     expect(mocks.latestChatContainerProps.onOpenSideChat).toBeUndefined();
     expect(screen.queryByTestId("conversation-menu-sidechat")).not.toBeInTheDocument();
     expect(screen.getByTestId("chat-container")).toHaveAttribute("data-explainer-preview", "true");
     view.rerender(<ChatLayout {...props} conversationId="ordinary" />);
     await waitFor(() => expect(screen.getByTestId("chat-container")).toHaveAttribute("data-session-id", "ordinary"));
-    expect(screen.queryByText("chat.knowledgeExplainer.title")).not.toBeInTheDocument();
+    expect(screen.queryByText("chat.topicExplainer.title")).not.toBeInTheDocument();
     expect(screen.getByTestId("chat-container")).toHaveAttribute("data-explainer-preview", "false");
     await act(async () => {
       await mocks.latestChatContainerProps.onOpenSSE([], "chat_action_next", {}, {});

@@ -14,8 +14,9 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import { downloadStream } from "@/modules/chat/utils/download";
-import { PaperExplainerPreviewContext } from "./PaperExplainerPreviewContext";
-import { buildInteractiveExplainerPreview, explainerSourceLinks } from "./interactiveExplainerPreview";
+import { TOPIC_EXPLAINER_PROFILE } from "../../constants/agentProfile";
+import { TopicExplainerPreviewContext } from "./TopicExplainerPreviewContext";
+import { buildTopicExplainerPreview, explainerSourceLinks } from "./topicExplainerPreview";
 import { highlightCode } from "./syntaxHighlight";
 
 type HtmlView = "preview" | "source";
@@ -255,14 +256,12 @@ const HtmlBlockComponent = ({
   isStreaming = false,
   allowDownload = true,
   filename: suppliedFilename,
-  technicalExplainerArtifact = false,
   format = "html",
 }: {
   code: string;
   isStreaming?: boolean;
   allowDownload?: boolean;
   filename?: string;
-  technicalExplainerArtifact?: boolean;
   format?: "html" | "svg";
 }) => {
   const { t } = useTranslation();
@@ -278,17 +277,23 @@ const HtmlBlockComponent = ({
   const canShowPreview = hasRenderableHtml(code);
   const canCopySource = Boolean(code.trim());
   const canDownload = canCopySource && !isStreaming && allowDownload;
-  const paperReader = useContext(PaperExplainerPreviewContext);
-  const interactive = !isStreaming && format === "html" && (technicalExplainerArtifact || (paperReader &&
-    /^\s*(?:<!doctype html>\s*)?<html\s+[^>]*\bdata-lazymind-technical-explainer(?=[\s=>])/i.test(code)));
+  const profile = useContext(TopicExplainerPreviewContext);
+  const interactive = useMemo(() => {
+    if (isStreaming || format !== "html" || profile !== TOPIC_EXPLAINER_PROFILE) return false;
+    // Inspect only the root tag so preview selection never loads embedded resources.
+    const rootTag = /^\s*(?:<!doctype html>\s*)?(<html\b(?:[^>"']|"[^"]*"|'[^']*')*>)/i.exec(code)?.[1];
+    if (!rootTag) return false;
+    const root = new DOMParser().parseFromString(rootTag, "text/html").documentElement;
+    return root.hasAttribute("data-lazymind-topic-explainer") || root.hasAttribute("data-lazymind-technical-explainer");
+  }, [code, format, isStreaming, profile]);
   const documentHtml = useMemo(() => buildPreviewDocument(code, format), [code, format]);
   const previewDocument = useMemo(() => interactive
-    ? buildInteractiveExplainerPreview(documentHtml, "thumbnail") : documentHtml, [documentHtml, interactive]);
+    ? buildTopicExplainerPreview(documentHtml, "thumbnail") : documentHtml, [documentHtml, interactive]);
   const expandedDocument = useMemo(() => interactive && workspaceHost
-    ? buildInteractiveExplainerPreview(documentHtml) : documentHtml, [documentHtml, interactive, workspaceHost]);
+    ? buildTopicExplainerPreview(documentHtml) : documentHtml, [documentHtml, interactive, workspaceHost]);
   const sourceLinks = useMemo(() => interactive && !isStreaming ? explainerSourceLinks(code) : [], [code, interactive, isStreaming]);
   const renderSourceLinks = () => sourceLinks.length > 0 && <details style={{ padding: "8px 16px" }}>
-    <summary>{t("chat.knowledgeExplainer.sourceLinks", { defaultValue: "Sources" })} ({sourceLinks.length})</summary>
+    <summary>{t("chat.topicExplainer.sourceLinks", { defaultValue: "Sources" })} ({sourceLinks.length})</summary>
     <ul>{sourceLinks.map(({ url, title }) => <li key={url}>
       <a href={url} target="_blank" rel="noopener noreferrer">{title} · {new URL(url).hostname}</a>
     </li>)}</ul>

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { message } from "antd";
 import { StrictMode } from "react";
 
-import { PaperExplainerPreviewContext } from "../MarkdownViewer/PaperExplainerPreviewContext";
+import { TopicExplainerPreviewContext } from "../MarkdownViewer/TopicExplainerPreviewContext";
 import AskCard, { type AskPending } from "./index";
 
 import { askDraftStore } from "@/modules/chat/store/askAnswerDraft";
@@ -204,6 +204,23 @@ describe("AskCard read-only history", () => {
     expect(screen.getByRole("button", { name: "chat.askCardSubmit" })).toBeDisabled();
     fireEvent.change(input, { target: { value: "A paragraph".slice(0, 10) } });
     expect(screen.getByRole("button", { name: "chat.askCardSubmit" })).toBeEnabled();
+  });
+
+  it("keeps the custom lesson duration in its option and restores it after switching", () => {
+    render(<TopicExplainerPreviewContext.Provider value="topic_explainer">
+      <AskCard onSubmit={vi.fn()} askPending={{ ask_id: "duration", questions: [{
+        text: "预计讲解时间", type: "single", choices: ["约 5 分钟", "__ask_user_other__"],
+      }] }} />
+    </TopicExplainerPreviewContext.Provider>);
+    const other = screen.getByRole("radio", { name: "chat.askCardOtherOption" });
+    fireEvent.click(other);
+    const input = screen.getByRole("textbox");
+    expect(other.closest(".explainer-ask__custom-choice")).toContainElement(input);
+    fireEvent.change(input, { target: { value: "12分钟" } });
+    fireEvent.click(screen.getByRole("radio", { name: "约 5 分钟" }));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(other);
+    expect(screen.getByRole("textbox")).toHaveValue("12分钟");
   });
 
   it("allows one multiple selection and inline Other with the selected options", async () => {
@@ -476,7 +493,7 @@ describe("AskCard read-only history", () => {
   });
 });
 
-describe("knowledge explainer planning card", () => {
+describe("topic explainer planning card", () => {
   const outline = "建议的讲解顺序如下，是否接受？① 从稠密 FFN 到 MoE → ② 路由：softmax、top-k → ③ 用新案例自测。";
   const pending: AskPending = { ask_id: "explainer", title: "MoE 路由与训练损失", questions: [
     { id: "outline", text: outline, type: "single", required: true, choices: ["接受这个顺序"] },
@@ -485,9 +502,9 @@ describe("knowledge explainer planning card", () => {
 
   it("typesets the outline, preserves answers and submits the original questions", async () => {
     const onSubmit = vi.fn();
-    const view = render(<PaperExplainerPreviewContext.Provider value="knowledge_explainer">
+    const view = render(<TopicExplainerPreviewContext.Provider value="topic_explainer">
       <AskCard askPending={pending} onSubmit={onSubmit} />
-    </PaperExplainerPreviewContext.Provider>);
+    </TopicExplainerPreviewContext.Provider>);
     expect(screen.getAllByRole("listitem").map(item => item.textContent)).toEqual([
       "从稠密 FFN 到 MoE", "路由：softmax、top-k", "用新案例自测。",
     ]);
@@ -518,9 +535,9 @@ describe("knowledge explainer planning card", () => {
     if (mode === "rejected") onSubmit.mockResolvedValueOnce(false);
     else onSubmit.mockRejectedValueOnce(new Error("offline"));
     onSubmit.mockResolvedValueOnce(true);
-    render(<PaperExplainerPreviewContext.Provider value="knowledge_explainer">
+    render(<TopicExplainerPreviewContext.Provider value="topic_explainer">
       <AskCard askPending={{ ask_id: "retry", questions: [{ text: "Example?", type: "text" }] }} onSubmit={onSubmit} />
-    </PaperExplainerPreviewContext.Provider>);
+    </TopicExplainerPreviewContext.Provider>);
     const field = screen.getByRole("textbox", { name: "Example?" });
     fireEvent.change(field, { target: { value: "Three tokens" } });
     const start = screen.getByRole("button", { name: /chat.explainerAskStart/ });
@@ -539,16 +556,16 @@ describe("knowledge explainer planning card", () => {
         validation: { format: "integer" as const, min: 2, max: 4 } },
       { text: "Optional note?", type: "text" as const },
     ] }, onSubmit: vi.fn() };
-    const view = render(<PaperExplainerPreviewContext.Provider value="knowledge_explainer"><AskCard {...props} />
-    </PaperExplainerPreviewContext.Provider>);
+    const view = render(<TopicExplainerPreviewContext.Provider value="topic_explainer"><AskCard {...props} />
+    </TopicExplainerPreviewContext.Provider>);
     const size = screen.getByRole("textbox", { name: "Group size?" });
     fireEvent.change(size, { target: { value: "5" } });
     expect(size).toHaveAttribute("aria-invalid", "true");
     expect(size).toHaveAccessibleDescription(/Used for the example.*chat.explainerAskIntegerRange/);
     expect(screen.getByRole("button", { name: /chat.askCardNext/ })).toBeDisabled();
-    view.rerender(<PaperExplainerPreviewContext.Provider value="knowledge_explainer">
+    view.rerender(<TopicExplainerPreviewContext.Provider value="topic_explainer">
       <AskCard {...props} answered />
-    </PaperExplainerPreviewContext.Provider>);
+    </TopicExplainerPreviewContext.Provider>);
     fireEvent.click(screen.getByRole("button", { name: /chat.askCardExpand/ }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /chat.askCardNext/ }));
@@ -558,14 +575,14 @@ describe("knowledge explainer planning card", () => {
 
   it("waits for required uploads on their question and allows an optional final answer to be skipped", async () => {
     const onSubmit = vi.fn();
-    const { container } = render(<PaperExplainerPreviewContext.Provider value="knowledge_explainer">
+    const { container } = render(<TopicExplainerPreviewContext.Provider value="topic_explainer">
       <AskCard askPending={{ ask_id: "sources", questions: [
         { text: "Source?", type: "single", choices: ["Upload"], attachment: {
           when_choice: "Upload", material_id: "source", accept: [".pptx"], required: true,
         } },
         { text: "Notes?", type: "text" },
       ] }} onSubmit={onSubmit} />
-    </PaperExplainerPreviewContext.Provider>);
+    </TopicExplainerPreviewContext.Provider>);
     fireEvent.click(screen.getByRole("radio", { name: "Upload" }));
     const next = screen.getByRole("button", { name: /chat.askCardNext/ });
     expect(next).toBeDisabled();
@@ -581,23 +598,22 @@ describe("knowledge explainer planning card", () => {
     expect(onSubmit.mock.calls[0][0].structured.questions[1].answer).toBeNull();
   });
 
-  it("keeps ordinary paper-reader and workflow cards in their original layout", () => {
+  it("keeps ordinary chat and workflow cards in their original layout", () => {
     const props = { askPending: pending, onSubmit: vi.fn() };
-    const view = render(<PaperExplainerPreviewContext.Provider value="paper_reader"><AskCard {...props} />
-    </PaperExplainerPreviewContext.Provider>);
+    const view = render(<AskCard {...props} />);
     expect(screen.getByText(outline)).toBeVisible();
-    view.rerender(<PaperExplainerPreviewContext.Provider value="knowledge_explainer">
+    view.rerender(<TopicExplainerPreviewContext.Provider value="topic_explainer">
       <AskCard {...props} askPending={{ ...pending, workflow: { workflow_ref: "test", startup_request_id: "1" } }} />
-    </PaperExplainerPreviewContext.Provider>);
+    </TopicExplainerPreviewContext.Provider>);
     expect(screen.getByText(outline)).toBeVisible();
     expect(screen.getByRole("button", { name: "Go to question 2" })).toBeVisible();
   });
 
   it("preserves decimals and mathematical expressions inside a numbered outline", () => {
     const text = "Reading order: 1. Baseline 0.1 → 1.0 2. Compare N·Σ fᵢPᵢ";
-    render(<PaperExplainerPreviewContext.Provider value="knowledge_explainer">
+    render(<TopicExplainerPreviewContext.Provider value="topic_explainer">
       <AskCard askPending={{ ask_id: "numbered", questions: [{ text, type: "text" }] }} onSubmit={vi.fn()} />
-    </PaperExplainerPreviewContext.Provider>);
+    </TopicExplainerPreviewContext.Provider>);
     expect(screen.getAllByRole("listitem").map(item => item.textContent)).toEqual([
       "Baseline 0.1 → 1.0", "Compare N·Σ fᵢPᵢ",
     ]);

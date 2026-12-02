@@ -21,14 +21,14 @@ func TestAgentProfileConversationLifecycle(t *testing.T) {
 	db := newConversationTestDB(t).DB
 	store.Init(db, nil, nil)
 	t.Cleanup(func() { store.Init(nil, nil, nil) })
-	const profile = "knowledge_explainer"
+	const profile = "topic_explainer"
 	settings := map[string]any{"chat_executor": "codex", "enable_workflow": true, "enable_subagent": true}
 	ensure := func(id string, raw map[string]any) (*orm.Conversation, error) {
 		c, _, err := ensureConversationWithWorkspace(t.Context(), db, id, "Question", nil, nil, "u1", "User", false, "", settings, nil, raw)
 		return c, err
 	}
 
-	_, err := ensure("specialized", map[string]any{"agent_profile": profile})
+	_, err := ensure("specialized", map[string]any{"agent_profile": "knowledge_explainer"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,6 +43,13 @@ func TestAgentProfileConversationLifecycle(t *testing.T) {
 	if reloaded.ChatExecutor != "lazymind" || reloaded.EnableWorkflow == nil || *reloaded.EnableWorkflow ||
 		reloaded.EnableSubagent == nil || *reloaded.EnableSubagent {
 		t.Fatalf("unexpected saved execution policy: %+v", reloaded)
+	}
+	// Existing conversations may still store the profile under its original name.
+	if err := db.Model(reloaded).Update("ext", json.RawMessage(`{"agent_profile":"knowledge_explainer"}`)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensure("specialized", map[string]any{"agent_profile": profile}); err != nil {
+		t.Fatalf("resume existing conversation with the current profile: %v", err)
 	}
 
 	for _, tt := range []struct {
@@ -78,7 +85,7 @@ func TestAgentProfileConversationLifecycle(t *testing.T) {
 
 		w := httptest.NewRecorder()
 		handler(w, r)
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"agent_profile":"knowledge_explainer"`) {
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"agent_profile":"topic_explainer"`) {
 			t.Errorf("%s returned status %d, body %s", path, w.Code, w.Body.String())
 		}
 	}
@@ -86,7 +93,7 @@ func TestAgentProfileConversationLifecycle(t *testing.T) {
 
 func TestAgentProfileForwardedWithHistoryAndFiles(t *testing.T) {
 	req := buildLazyChatRequest(map[string]any{
-		"agent_profile": "knowledge_explainer",
+		"agent_profile": "topic_explainer",
 		"query":         "Continue",
 		"history":       []map[string]any{{"role": "user", "content": "Original question"}},
 		"files":         map[string][]string{"1": {"/uploads/reference.pdf"}},
@@ -98,7 +105,7 @@ func TestAgentProfileForwardedWithHistoryAndFiles(t *testing.T) {
 	var body struct {
 		Conversation map[string]any `json:"conversation"`
 	}
-	if err := json.Unmarshal(encoded, &body); err != nil || body.Conversation["agent_profile"] != "knowledge_explainer" {
+	if err := json.Unmarshal(encoded, &body); err != nil || body.Conversation["agent_profile"] != "topic_explainer" {
 		t.Fatalf("missing nested profile: %s, error = %v", encoded, err)
 	}
 	if len(req.Message.History) != 1 || req.Message.History[0].Content != "Original question" || len(req.Message.Files["1"]) != 1 {
@@ -179,7 +186,7 @@ func TestAgentProfileChatAndContextUseSavedPolicy(t *testing.T) {
 		}
 		select {
 		case req := <-requests:
-			if req.Conversation.AgentProfile != "knowledge_explainer" || req.Conversation.UserID != "u1" ||
+			if req.Conversation.AgentProfile != "topic_explainer" || req.Conversation.UserID != "u1" ||
 				req.Conversation.ConversationID != "profile-chat" {
 				t.Fatalf("incorrect upstream profile or identity: %+v", req.Conversation)
 			}
@@ -205,7 +212,7 @@ func TestAgentProfileChatAndContextUseSavedPolicy(t *testing.T) {
 
 	chatPath := "/api/core/conversations:chat"
 	assertForwarded(send(ChatConversations, chatPath, map[string]any{
-		"agent_profile": "knowledge_explainer", "action": "next",
+		"agent_profile": "topic_explainer", "action": "next",
 		"input": []map[string]any{
 			{"input_type": "text", "text": "Explain eigenvectors"},
 			{"input_type": "file", "uri": owned},

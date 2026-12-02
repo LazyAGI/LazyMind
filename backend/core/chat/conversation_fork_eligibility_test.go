@@ -144,11 +144,11 @@ func TestForkLegacyTargetRequiresPersistedAnswerWithoutTrackedRun(t *testing.T) 
 	}
 }
 
-func TestKnowledgeExplainerForkEndpointsAndCapabilityRejectBranching(t *testing.T) {
+func TestTopicExplainerForkEndpointsAndCapabilityRejectBranching(t *testing.T) {
 	db, conversation, histories, create := forkFixture(t, 1)
 	store.Init(db, nil, nil)
 	t.Cleanup(func() { store.Init(nil, nil, nil) })
-	conversation.Ext = json.RawMessage(`{"agent_profile":"knowledge_explainer"}`)
+	conversation.Ext = json.RawMessage(`{"agent_profile":"topic_explainer"}`)
 	if err := db.Model(&conversation).Update("ext", conversation.Ext).Error; err != nil {
 		t.Fatal(err)
 	}

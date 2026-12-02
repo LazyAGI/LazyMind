@@ -42,8 +42,8 @@ import { askDraftStore } from "@/modules/chat/store/askAnswerDraft";
 import { WorkflowPanel } from "@/modules/chat/components/WorkflowPanel";
 import MultiAnswerDisplay, { type PreferenceType } from "../MultiAnswerDisplay";
 import FeedbackModal from "../FeedbackModal";
-import { PaperExplainerPreviewContext } from "../MarkdownViewer/PaperExplainerPreviewContext";
-import { KNOWLEDGE_EXPLAINER_PROFILE } from "../../constants/agentProfile";
+import { TopicExplainerPreviewContext } from "../MarkdownViewer/TopicExplainerPreviewContext";
+import { TOPIC_EXPLAINER_PROFILE } from "../../constants/agentProfile";
 import AskCard from "@/modules/chat/components/AskCard";
 import EnvInputCard from "@/modules/chat/components/EnvInputCard";
 import MailDraftCard, { type MailDraftPreview } from "@/modules/chat/components/MailDraftCard";
@@ -304,7 +304,7 @@ const AssistantMessage = (props: any) => {
     onOpenSideChat,
     hasLaterUserMessage,
   } = props;
-  const profile = useContext(PaperExplainerPreviewContext);
+  const profile = useContext(TopicExplainerPreviewContext);
   const currentItemRef = useRef(item);
   currentItemRef.current = item;
   const askDraftKey = JSON.stringify([sessionId, item.history_id || item.id, item.ask_pending?.ask_id]);
@@ -1549,7 +1549,7 @@ const AssistantMessage = (props: any) => {
     );
   }
 
-  const inlineQuestions = profile === KNOWLEDGE_EXPLAINER_PROFILE && Boolean(item.ask_pending?.questions?.length);
+  const inlineQuestions = profile === TOPIC_EXPLAINER_PROFILE && Boolean(item.ask_pending?.questions?.length);
   const bottomControls = !item.fork_read_only && (item.ask_pending || index === length - 1) && (
     <MessagePartBoundary fallback={<span>{t("chat.messageRenderFailed")}</span>}>
       <MessagePart render={() => renderBottom()} />

@@ -1,9 +1,9 @@
 import {
-  KNOWLEDGE_EXPLAINER_PROFILE,
+  TOPIC_EXPLAINER_PROFILE,
   readConversationAgentProfile,
   type AgentProfile,
 } from "@/modules/chat/constants/agentProfile";
-import { PaperExplainerPreviewContext } from "@/modules/chat/components/MarkdownViewer/PaperExplainerPreviewContext";
+import { TopicExplainerPreviewContext } from "@/modules/chat/components/MarkdownViewer/TopicExplainerPreviewContext";
 import AcademicChatBanner from "@/modules/knowledge/components/PaperTasks/ChatBanner";
 import WorkflowShortcuts from "../../components/WorkflowShortcuts";
 import { FC, type ReactNode, type CSSProperties, useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from "react";
@@ -163,7 +163,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const activeAgentProfile = activeConversationId
     ? (conversationProfile?.id === activeConversationId ? conversationProfile.profile : undefined)
     : launchAgentProfile;
-  const isKnowledgeExplainer = activeAgentProfile === KNOWLEDGE_EXPLAINER_PROFILE;
+  const isTopicExplainer = activeAgentProfile === TOPIC_EXPLAINER_PROFILE;
   const [academicTask, setAcademicTask] = useState(false);
   const [waitingForAcademicLaunch, setWaitingForAcademicLaunch] = useState(false);
   const artifactPreview = useArtifactPreviewController(routeConversationId || sessionId);
@@ -1033,7 +1033,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     conversationRelation?.relationType === CONVERSATION_RELATION_SIDECHAT;
   const canOpenSideChat =
     canChat &&
-    !isKnowledgeExplainer &&
+    !isTopicExplainer &&
     Boolean(sessionId) &&
     !isRestoringConversation &&
     canStartSidechat(conversationRelation);
@@ -1091,9 +1091,9 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         </>
       )}
       <div id="workflow-conversation-pane" className={`chat-conversation-pane${chatPaneHidden ? " chat-conversation-pane--hidden" : ""}${isTaskPanelRestoreVisible ? " chat-conversation-pane--task-restore-visible" : ""}`}>
-        {isKnowledgeExplainer && (
-          <header className="knowledge-explainer-conversation-header">
-            {t("chat.knowledgeExplainer.title")}
+        {isTopicExplainer && (
+          <header className="topic-explainer-conversation-header">
+            {t("chat.topicExplainer.title")}
           </header>
         )}
         <ForkStatus fork={fork} source={sessionId} />
@@ -1104,7 +1104,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
           {historyWindow.older && <Button loading={windowLoading} onClick={() => loadWindowPage("older")}>{t("chat.fork.older")}</Button>}
           {historyWindow.newer && <Button loading={windowLoading} onClick={() => loadWindowPage("newer")}>{t("chat.fork.newer")}</Button>}
         </Space>}
-        <PaperExplainerPreviewContext.Provider value={activeAgentProfile}>
+        <TopicExplainerPreviewContext.Provider value={activeAgentProfile}>
           <ChatContainerComponent
             ref={chatRef}
             canChat={chatEnabled && !(anchorHistoryId && historyWindow.newer)}
@@ -1121,10 +1121,10 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
             parseErrorData={parseErrorData}
             showHistoryButton={false}
             runInBackground={isTaskConversation}
-            allowMentions={!isKnowledgeExplainer}
-            allowLocalWorkspace={!isKnowledgeExplainer}
-            showConversationConfig={!isRetainedSidechat && !isKnowledgeExplainer}
-            showSkillDeposit={!isRetainedSidechat && !isKnowledgeExplainer}
+            allowMentions={!isTopicExplainer}
+            allowLocalWorkspace={!isTopicExplainer}
+            showConversationConfig={!isRetainedSidechat && !isTopicExplainer}
+            showSkillDeposit={!isRetainedSidechat && !isTopicExplainer}
             allowKnowledgeBaseSelection={!isRetainedSidechat}
             onOpenSideChat={canOpenSideChat ? handleOpenSideChat : undefined}
             onIntentChange={setConversationIntent}
@@ -1166,7 +1166,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
                 : chatDisabledAction
             }
           />
-        </PaperExplainerPreviewContext.Provider>
+        </TopicExplainerPreviewContext.Provider>
       </div>
       {sessionId && !workflowPanelExpanded && !sidebarPreview && (
         <button

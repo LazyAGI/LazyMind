@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from lazymind.chat.config import DEFAULT_CHAT_DATASET
 
 
-KNOWLEDGE_EXPLAINER_PROFILE = 'knowledge_explainer'
+TOPIC_EXPLAINER_PROFILE = 'topic_explainer'
 
 
 class ChatMessageOptions(BaseModel):
@@ -29,6 +29,11 @@ class ChatConversationOptions(BaseModel):
     agent_profile: str = ''
     surface: Optional[str] = None
     intent_context: Optional[Dict[str, Any]] = None
+
+    @field_validator('agent_profile')
+    @classmethod
+    def normalize_agent_profile(cls, value: str) -> str:
+        return TOPIC_EXPLAINER_PROFILE if value == 'knowledge_explainer' else value
 
 
 class ChatRetrievalOptions(BaseModel):

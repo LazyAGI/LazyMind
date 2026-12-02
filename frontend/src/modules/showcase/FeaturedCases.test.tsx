@@ -101,11 +101,11 @@ describe("FeaturedCases", () => {
     expect(screen.getByText("论文阅读").parentElement?.firstElementChild).toHaveTextContent("论文阅读");
   });
 
-  it("shows knowledge explainer only in the chat entry and hides it in the work entry", () => {
+  it("shows topic explainer only in the chat entry and hides it in the work entry", () => {
     const pageCases = [
       ...cases,
       { id: "paper-reading", title: "论文阅读", type: "page", page_action: "open_paper_library", featured: true, featured_order: 1 },
-      { id: "knowledge-explainer", title: "知识讲解", type: "page", page_action: "open_knowledge_explainer", featured: true, featured_order: 2 },
+      { id: "topic-explainer", title: "知识讲解", type: "page", page_action: "open_topic_explainer", featured: true, featured_order: 2 },
     ] as ShowcaseCase[];
 
     const view = render(

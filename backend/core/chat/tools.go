@@ -188,7 +188,7 @@ func applyChatRuntimeConfigs(ctx context.Context, db *gorm.DB, userID string, bo
 	if err := applyConversationChatModelConfig(ctx, db, userID, body); err != nil {
 		return err
 	}
-	if body["agent_profile"] != knowledgeExplainerProfile {
+	if body["agent_profile"] != topicExplainerProfile {
 		toolConfig, err := loadChatToolConfig(ctx, db, userID)
 		if err != nil {
 			return err
@@ -221,7 +221,7 @@ func applyChatRuntimeConfigs(ctx context.Context, db *gorm.DB, userID string, bo
 	if err := applyConversationSourceRuntimeContext(ctx, db, userID, body); err != nil {
 		return err
 	}
-	if body["agent_profile"] == knowledgeExplainerProfile {
+	if body["agent_profile"] == topicExplainerProfile {
 		return nil
 	}
 	return applySystemMCPConfig(userID, body)

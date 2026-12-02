@@ -152,7 +152,7 @@ func applyChatMentions(ctx context.Context, db *gorm.DB, raw map[string]any, use
 	resolved := resolvedChatMentions{}
 	var datasetIDs, conversationIDs []string
 	for _, mention := range mentions {
-		if raw["agent_profile"] == knowledgeExplainerProfile && !explainerSupportsMention(mention) {
+		if raw["agent_profile"] == topicExplainerProfile && !explainerSupportsMention(mention) {
 			continue
 		}
 		denied := (mention.Type == "tool" || mention.Type == "workflow") && mentionIsDenied(query, mention)
@@ -584,7 +584,7 @@ func writeConversationWorkflowBinding(ctx context.Context, db *gorm.DB, conversa
 func buildMentionResourceContext(ctx context.Context, db *gorm.DB, userID string, histories []orm.ChatHistory, raw map[string]any) string {
 	current, _ := parseChatMentions(raw)
 	recent := recentHistoryMentions(histories, recentMentionTurnLimit)
-	if raw["agent_profile"] == knowledgeExplainerProfile {
+	if raw["agent_profile"] == topicExplainerProfile {
 		current = slices.DeleteFunc(current, func(m chatMention) bool { return !explainerSupportsMention(m) })
 		recent = slices.DeleteFunc(recent, func(m chatMention) bool { return !explainerSupportsMention(m) })
 	}

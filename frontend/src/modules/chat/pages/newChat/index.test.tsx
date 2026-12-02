@@ -248,16 +248,16 @@ describe("NewChatPage featured templates", () => {
     mocks.latestChatLayoutProps = null;
   });
 
-  it("keeps the specialized profile when advancing from the welcome composer", async () => {
+  it.each(["topic_explainer", "knowledge_explainer"])("keeps the canonical profile when opening %s", async profile => {
     window.sessionStorage.setItem("chat_new_run_in_background", "1");
-    render(<MemoryRouter initialEntries={["/agent/chat/home?agent_profile=knowledge_explainer"]}><NewChatPage /></MemoryRouter>);
-    expect(screen.getByRole("heading", { name: "chat.knowledgeExplainer.title" })).toBeVisible();
-    expect(screen.getByText("chat.knowledgeExplainer.welcome")).toBeVisible();
-    expect(mocks.latestChatInputProps).toMatchObject({ runInBackground: false, allowMentions: false, launchAgentProfile: "knowledge_explainer" });
+    render(<MemoryRouter initialEntries={[`/agent/chat/home?agent_profile=${profile}`]}><NewChatPage /></MemoryRouter>);
+    expect(screen.getByRole("heading", { name: "chat.topicExplainer.title" })).toBeVisible();
+    expect(screen.getByText("chat.topicExplainer.welcome")).toBeVisible();
+    expect(mocks.latestChatInputProps).toMatchObject({ runInBackground: false, allowMentions: false, launchAgentProfile: "topic_explainer" });
     expect(screen.queryByLabelText("featured-cases")).not.toBeInTheDocument();
 
     await act(async () => mocks.latestChatInputProps.setIsChatContent(true));
-    expect(mocks.latestChatLayoutProps.launchAgentProfile).toBe("knowledge_explainer");
+    expect(mocks.latestChatLayoutProps.launchAgentProfile).toBe("topic_explainer");
   });
 
   it('opens workflow launches in task mode, waits for defaults and never auto-submits', async () => {
@@ -924,11 +924,11 @@ describe("NewChatPage featured templates", () => {
     expect(mocks.latestChatInputProps.value).not.toContain("论文阅读");
   });
 
-  it("shows knowledge explainer in chat quick selection, hides it in work, and offers a back-to-chat exit", async () => {
+  it("shows topic explainer in chat quick selection, hides it in work, and offers a back-to-chat exit", async () => {
     mocks.listShowcaseCases.mockResolvedValue({
       cases: [
         { ...featuredCase, id: "paper-reading", title: "论文阅读", type: "page", page_action: "open_paper_library", featured_order: 1, tasks: [] },
-        { ...featuredCase, id: "knowledge-explainer", title: "知识讲解", type: "page", page_action: "open_knowledge_explainer", featured_order: 2, tasks: [] },
+        { ...featuredCase, id: "topic-explainer", title: "知识讲解", type: "page", page_action: "open_topic_explainer", featured_order: 2, tasks: [] },
       ],
       categories: [],
     });
@@ -950,16 +950,16 @@ describe("NewChatPage featured templates", () => {
     await waitFor(() => {
       expect(mocks.latestChatInputProps.showcaseSelection.skill.options.map((option: { value: string }) => option.value)).toEqual([
         "paper-reading",
-        "knowledge-explainer",
+        "topic-explainer",
       ]);
     });
-    act(() => mocks.latestChatInputProps.showcaseSelection.skill.onChange("knowledge-explainer"));
-    const exitButton = await screen.findByRole("button", { name: "chat.knowledgeExplainer.backToChat" });
-    expect(screen.getByRole("heading", { name: "chat.knowledgeExplainer.title" })).toBeInTheDocument();
+    act(() => mocks.latestChatInputProps.showcaseSelection.skill.onChange("topic-explainer"));
+    const exitButton = await screen.findByRole("button", { name: "chat.topicExplainer.backToChat" });
+    expect(screen.getByRole("heading", { name: "chat.topicExplainer.title" })).toBeInTheDocument();
 
     fireEvent.click(exitButton);
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "chat.knowledgeExplainer.backToChat" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "chat.topicExplainer.backToChat" })).not.toBeInTheDocument();
     });
     expect(mocks.latestChatInputProps.runInBackground).toBe(false);
   });

@@ -1477,10 +1477,10 @@ func TestForkSidechatUsesCopiedHistoryIDs(t *testing.T) {
 	}
 }
 
-func TestKnowledgeExplainerParentRejectsSidechatCreation(t *testing.T) {
+func TestTopicExplainerParentRejectsSidechatCreation(t *testing.T) {
 	db := newSidechatTestDB(t)
 	parent := sidechatTestConversation(t, db, "explainer-parent", "user-1", "Parent")
-	parent.Ext = json.RawMessage(`{"agent_profile":"knowledge_explainer"}`)
+	parent.Ext = json.RawMessage(`{"agent_profile":"topic_explainer"}`)
 	if err := db.Model(&parent).Update("ext", parent.Ext).Error; err != nil {
 		t.Fatal(err)
 	}

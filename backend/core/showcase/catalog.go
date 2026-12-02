@@ -40,8 +40,8 @@ const (
 	TypeWorkflow    = "workflow"
 	TypePage        = "page"
 
-	PageActionOpenPaperLibrary       = "open_paper_library"
-	PageActionOpenKnowledgeExplainer = "open_knowledge_explainer"
+	PageActionOpenPaperLibrary   = "open_paper_library"
+	PageActionOpenTopicExplainer = "open_topic_explainer"
 
 	ResultTemplateGeneric = "generic_report_v1"
 	ResultTemplateProduct = "product_report_v1"
@@ -62,7 +62,7 @@ var (
 
 	allowedAssetRoles      = map[string]struct{}{"cover": {}, "result": {}}
 	allowedFeaturedTypes   = map[string]struct{}{TypeChat: {}, TypeWork: {}, TypeWorkflow: {}, TypePage: {}}
-	allowedPageActions     = map[string]struct{}{PageActionOpenPaperLibrary: {}, PageActionOpenKnowledgeExplainer: {}}
+	allowedPageActions     = map[string]struct{}{PageActionOpenPaperLibrary: {}, PageActionOpenTopicExplainer: {}}
 	allowedImageAssetMIMEs = map[string]struct{}{"image/gif": {}, "image/jpeg": {}, "image/png": {}, "image/webp": {}}
 	allowedAssetMIMEs      = map[string]struct{}{"image/gif": {}, "image/jpeg": {}, "image/png": {}, "image/webp": {}, htmlAssetMIME: {}}
 	assetMIMEByExtension   = map[string]string{".gif": "image/gif", ".jpeg": "image/jpeg", ".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".html": htmlAssetMIME}
@@ -306,7 +306,7 @@ func applyFeaturedOrdering(definitions []FeaturedDefinition, ordering featuredOr
 		return definition.Type == TypeChat || definition.Type == TypePage
 	})
 	applyFeaturedOrderLane(definitions, ordering.Home.Work, func(definition FeaturedDefinition) bool {
-		return definition.Type == TypeWork || definition.Type == TypeWorkflow || (definition.Type == TypePage && definition.PageAction != PageActionOpenKnowledgeExplainer)
+		return definition.Type == TypeWork || definition.Type == TypeWorkflow || (definition.Type == TypePage && definition.PageAction != PageActionOpenTopicExplainer)
 	})
 }
 

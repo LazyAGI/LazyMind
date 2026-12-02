@@ -2981,10 +2981,7 @@ const enUS = {
   showcase: {
     featuredTitle: "Featured capabilities",
     openPaperLibrary: "Open paper collections",
-    startKnowledgeExplainer: "Start explaining",
-    paperReadingTitle: "Paper reading",
-    paperReadingDescription: "Choose an accessible paper collection, then open a paper to read its full text.",
-    choosePaperLibrary: "Choose a paper collection",
+    startTopicExplainer: "Start explaining",
     noPaperLibraries: "No accessible paper collections. Create one in Knowledge or ask its owner to share it.",
     noMatchingPaperLibraries: "No paper collections match these filters",
     featuredDescription: "Start with a real case and turn an idea into a deliverable result.",
@@ -5377,7 +5374,7 @@ const enUS = {
     // Greeting
     greetingMorning: "Good morning",
     greetingAfternoon: "Good afternoon",
-    knowledgeExplainer: {
+    topicExplainer: {
       sourceLinks: "Article source links",
       backToChat: "Back to chat",
       tools: {
@@ -5501,7 +5498,7 @@ const enUS = {
         "unfinished": "No result was received for this call.",
         "noContent": "No content returned."
       },
-      title: "Knowledge Explainer",
+      title: "Topic Explainer",
       welcome: "Enter a topic or question, or upload reference material. You can specify the level of detail or ask follow-up questions.",
       placeholder: "What would you like to understand?",
     },

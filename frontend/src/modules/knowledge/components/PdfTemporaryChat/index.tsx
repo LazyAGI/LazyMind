@@ -17,15 +17,11 @@ import { axiosInstance, BASE_URL, getLocalizedErrorMessage } from "@/components/
 import { emitConversationActivity } from "@/modules/chat/utils/conversationActivity";
 import { buildChatMessageListFromHistory } from "@/modules/chat/utils/message";
 import "./index.scss";
-import { PaperExplainerPreviewContext } from "@/modules/chat/components/MarkdownViewer/PaperExplainerPreviewContext";
-import ExplainerV2Brief, { type V2DocumentOptions } from "./ExplainerV2Brief";
-import ExplainerBrief, { type ExplainerRoute } from "./ExplainerBrief";
 import type { DocumentChatSelection } from "./types";
 import type { ChatConfig } from "@/modules/chat/components/ChatConfigs";
 import type { DocumentTranslationRequest } from "./types";
 import { touchCachedPdfChat } from "./cache";
 import { getDocumentParseStatus, ensureDocumentParsed, retryDocumentParsed, type DocumentParseResult } from "@/modules/knowledge/api/pdfArtifacts";
-import { toChatModelSelectionRequest, useModelSelectionStore } from "@/modules/chat/store/modelSelection";
 import { useChatModelProviderGuard } from "@/modules/chat/hooks/useChatModelProviderGuard";
 
 interface PdfTemporaryChatProps {
@@ -76,14 +72,6 @@ export function documentContextForSelection(
   };
 }
 
-function isExplainerRoute(route: unknown) {
-  return route === "harness" || route === "harness_draft" || route === "harness_v2";
-}
-
-function isIndependentExplainer(context?: Record<string, unknown>) {
-  return isExplainerRoute(context?.technical_explainer) && context?.include_current_paper === false;
-}
-
 function scopedDocumentContext(
   datasetId: string,
   documentId: string,
@@ -91,25 +79,6 @@ function scopedDocumentContext(
   selection: DocumentChatSelection | undefined,
   snapshot: unknown,
 ) {
-  if (snapshot && typeof snapshot === "object") {
-    const context = snapshot as Record<string, unknown>;
-    const { technical_explainer, duration_minutes, include_current_paper } = context;
-    const options = {
-      ...(typeof context.approved_script === "string" && { approved_script: context.approved_script }),
-      ...(technical_explainer === "harness_v2" && context.explainer_brief ? { explainer_brief: context.explainer_brief } : {}),
-      ...(technical_explainer === "harness_v2" && context.explainer_revision ? { explainer_revision: context.explainer_revision } : {}),
-      ...(technical_explainer === "harness_v2" && context.explainer_resume_run_id ? { explainer_resume_run_id: context.explainer_resume_run_id } : {}),
-    };
-    if (isIndependentExplainer(context)) {
-      return { technical_explainer, duration_minutes, include_current_paper: false, ...options };
-    }
-    // Restored history contains the choice to reference the paper, but no file
-    // identifiers. Re-bind it to the current reader before replaying the turn.
-    if (include_current_paper === true && !context.dataset_id && !context.document_id &&
-      isExplainerRoute(technical_explainer)) {
-      return { technical_explainer, duration_minutes, include_current_paper, ...options, dataset_id: datasetId, document_id: documentId, file_name: fileName };
-    }
-  }
   if (
     snapshot && typeof snapshot === "object" && !Array.isArray(snapshot) &&
     (snapshot as Record<string, unknown>).dataset_id === datasetId &&
@@ -169,7 +138,6 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
   const pendingTranslationRef = useRef<(DocumentTranslationRequest & { conversationId: string }) | null>(null);
   const [conversationId, setConversationId] = useState(initialConversationIdRef.current);
   const [conversationCreated, setConversationCreated] = useState(false);
-  const [streaming, setStreaming] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [restartKey, setRestartKey] = useState(0);
@@ -346,30 +314,6 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     return () => window.clearTimeout(timer);
   }, [activeSelection, parseState, restartKey, datasetId, documentId, fileName, onClearSelection, t]);
 
-  const sendExplainer = async (text: string, includePaper: boolean, options: V2DocumentOptions | {
-    technical_explainer: ExplainerRoute; duration_minutes: number; approved_script?: string;
-  }) => {
-    const chat = chatRef.current;
-    if (!chat) return false;
-    return chat.sendMessage({
-      text,
-      fileList: [],
-      citeMessages: [],
-      clearInput: false,
-      initial_model_selection: conversationCreated
-        ? undefined
-        : toChatModelSelectionRequest(useModelSelectionStore.getState().selections[conversationId]),
-      document_context: {
-        ...(includePaper ? { dataset_id: datasetId, document_id: documentId, file_name: fileName } : {}),
-        include_current_paper: includePaper,
-        ...options,
-      },
-    });
-  };
-
-  const generateExplainer = (route: ExplainerRoute, text: string, minutes: number, includePaper: boolean, approvedScript?: string) =>
-    sendExplainer(text, includePaper, { technical_explainer: route, duration_minutes: minutes, approved_script: approvedScript });
-
   const openSSE = (
     input: Query[],
     action: ChatConversationsRequestActionEnum,
@@ -389,7 +333,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       conversation_id: conversationId,
       conversation: {
         display_name: t("knowledge.pdfChatTitle", { fileName }),
-        ...(!isIndependentExplainer(extras?.document_context as Record<string, unknown>) && { search_config: { dataset_list: [{ id: datasetId }] } }),
+        search_config: { dataset_list: [{ id: datasetId }] },
       },
       models: [t("chat.lazyMindModel")],
       surface: "knowledge_document_preview",
@@ -512,13 +456,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
         {isPaper && !newConversationInToolbar && <Button type="text" icon={<PlusOutlined />} aria-label={t("knowledge.pdfChatNew")} title={t("knowledge.pdfChatNew")} onClick={() => void startNewConversation()} />}
         <Button type="text" icon={<CloseOutlined />} aria-label={t("common.close")} onClick={onClose} />
       </header>
-      {isPaper && <div className="paper-assistant-ready">
-        {parseState === "parsed" && <span role="status" title={copy.scope}>{copy.ready}</span>}
-        <div className="paper-assistant-explainers">
-          <ExplainerBrief key={`v1-${conversationId}`} zh={zh} paperReady={parseState === "parsed"} disabled={streaming} onGenerate={generateExplainer} />
-          <ExplainerV2Brief key={`v2-${conversationId}`} zh={zh} paperReady={parseState === "parsed"} disabled={streaming} onGenerate={sendExplainer} />
-        </div>
-      </div>}
+      {isPaper && parseState === "parsed" && <div className="paper-assistant-ready" role="status"><span />{copy.ready}<span className="paper-assistant-ready__scope">{copy.scope}</span></div>}
       {!isPaper && <div className="pdf-temporary-chat__actions">
         {!newConversationInToolbar && <Button size="small" icon={<PlusOutlined />} onClick={() => void startNewConversation()}>
           {t("knowledge.pdfChatNew")}
@@ -566,7 +504,6 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
           description={parseErrorDescription}
           action={parseState !== "loading" ? <Space><Button size="small" onClick={() => setParseAttempt(value => value + 1)}>{t("knowledge.pdfChatRefreshStatus")}</Button><Button size="small" loading={retrying} onClick={() => void requestParse(false)}>{i18n.language.startsWith("zh") ? '准备文档' : 'Prepare document'}</Button></Space> : undefined}
         />}
-        <PaperExplainerPreviewContext.Provider value={isPaper ? "paper_reader" : undefined}>
         <ChatContainerComponent
           ref={chatRef}
           initialCard={isPaper ? <section className="paper-assistant-welcome">
@@ -578,8 +515,6 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
               </button>)}
             </div>
           </section> : undefined}
-          canSendWithoutChat={isPaper ? isIndependentExplainer : undefined}
-          onStreamingChange={setStreaming}
           canChat={parseState === "parsed"}
           disabledReason={parseState === "parsed" ? undefined : t(parseState === "failed" ? "knowledge.pdfChatParseFailed" : parseState === "parsing" ? "knowledge.pdfChatParsing" : parseState === "loading" ? "knowledge.pdfChatChecking" : "knowledge.pdfChatUnknown")}
           sessionId={conversationId}
@@ -610,7 +545,6 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
           allowLocalWorkspace={false}
           fixedThinkingDepth="low"
         />
-        </PaperExplainerPreviewContext.Provider>
       </div>
     </aside>
   );

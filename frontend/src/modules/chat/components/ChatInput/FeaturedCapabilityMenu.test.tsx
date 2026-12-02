@@ -81,11 +81,11 @@ describe('featured capability two-level menu', () => {
     expect(onPromptChange).not.toHaveBeenCalled();
   });
 
-  it('shows knowledge explainer only in normal chat selector and opens its dedicated entry', async () => {
+  it('shows topic explainer only in normal chat selector and opens its dedicated entry', async () => {
     list.mockResolvedValue({
       cases: [
         { id: 'paper-reading', title: '论文阅读', type: 'page', page_action: 'open_paper_library', featured: true, featured_order: 1, tasks: [] },
-        { id: 'knowledge-explainer', title: '知识讲解', type: 'page', page_action: 'open_knowledge_explainer', featured: true, featured_order: 2, tasks: [] },
+        { id: 'topic-explainer', title: '知识讲解', type: 'page', page_action: 'open_topic_explainer', featured: true, featured_order: 2, tasks: [] },
       ],
     });
     const onOpenChange = vi.fn();
@@ -98,7 +98,7 @@ describe('featured capability two-level menu', () => {
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByRole('option', { name: '知识讲解' }));
-    expect(screen.getByText('/agent/chat/home?agent_profile=knowledge_explainer')).toBeInTheDocument();
+    expect(screen.getByText('/agent/chat/home?agent_profile=topic_explainer')).toBeInTheDocument();
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(onPromptChange).not.toHaveBeenCalled();
 

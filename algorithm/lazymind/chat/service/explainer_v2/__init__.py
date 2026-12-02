@@ -1,1 +1,0 @@
-"""Structured technical talk generation."""

@@ -157,6 +157,37 @@
       box-shadow: none;
       outline: none;
     }
+    .explainer-ask__custom-choice { min-width: 0; display: flex; }
+    .explainer-ask__custom-choice:has(.ask-wizard__other-input) {
+      align-items: center;
+      gap: 8px;
+      padding: 0 10px;
+      border: 1px solid var(--ask-accent);
+      border-radius: 6px;
+      background: #eaf4ec;
+
+      .ant-radio-wrapper {
+        width: auto;
+        min-height: 38px;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        white-space: nowrap;
+      }
+      .ask-wizard__other-input {
+        flex: 1;
+        min-width: 0;
+        margin: 0;
+        padding: 2px 3px;
+        border: 0;
+        border-bottom: 1px solid #92aa9d;
+        border-radius: 0 !important;
+        background: transparent;
+        box-shadow: none;
+        &:focus { outline: none; border-bottom: 2px solid var(--ask-accent); }
+        &[aria-invalid="true"] { border-bottom-color: #a02d26; }
+      }
+    }
     .ask-wizard__choice-label { display: inline; cursor: inherit; text-wrap: pretty; }
     &.explainer-ask__choices--short :is(.ant-radio-group, .ant-checkbox-group) {
       grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));

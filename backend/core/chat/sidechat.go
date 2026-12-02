@@ -39,7 +39,7 @@ const (
 
 var (
 	errSidechatNestingLimit       = errors.New("sidechat nesting limit reached")
-	errSidechatUnsupportedProfile = errors.New("sidechat is unavailable for knowledge explanation conversations")
+	errSidechatUnsupportedProfile = errors.New("sidechat is unavailable for topic explanation conversations")
 	errSidechatSourceMissing      = errors.New("sidechat source message not found")
 	errSidechatSourceUnsettled    = errors.New("sidechat source message is still generating")
 	errSidechatEmpty              = errors.New("sidechat has no completed user message to retain")
@@ -464,7 +464,7 @@ func createSidechatConversation(
 		).Take(&parent).Error; err != nil {
 			return err
 		}
-		if conversationAgentProfile(parent) == knowledgeExplainerProfile {
+		if conversationAgentProfile(parent) == topicExplainerProfile {
 			return errSidechatUnsupportedProfile
 		}
 		if !canParentSidechat(parent) {

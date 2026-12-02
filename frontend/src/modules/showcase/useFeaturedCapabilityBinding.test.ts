@@ -55,8 +55,8 @@ describe("useFeaturedCapabilityBinding", () => {
     expect(enableBuiltinSkillMock).not.toHaveBeenCalled();
   });
 
-  it("opens knowledge explainer without preparing a Skill or Workflow", () => {
-    const { result } = renderHook(() => useFeaturedCapabilityBinding({ type: "page", title: "知识讲解", page_action: "open_knowledge_explainer" }));
+  it("opens topic explainer without preparing a Skill or Workflow", () => {
+    const { result } = renderHook(() => useFeaturedCapabilityBinding({ type: "page", title: "知识讲解", page_action: "open_topic_explainer" }));
     expect(result.current.status).toBe("ready");
     expect(result.current.mentions).toEqual([]);
     expect(enableBuiltinSkillMock).not.toHaveBeenCalled();

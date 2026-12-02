@@ -36,7 +36,7 @@ describe("GalleryPage", () => {
         { id: "work-skill", title: "Work skill", type: "work", category: "信息分析", gallery: true, tasks: [] },
         { id: "workflow", title: "Workflow", type: "workflow", category: "内容创作", gallery: true, tasks: [] },
         { id: "paper-reading", title: "论文阅读", type: "page", page_action: "open_paper_library", category: "信息分析", gallery: true, tasks: [], featured_order: 0 },
-        { id: "knowledge-explainer", title: "知识讲解", type: "page", page_action: "open_knowledge_explainer", category: "信息分析", gallery: true, tasks: [], featured_order: 1 },
+        { id: "topic-explainer", title: "知识讲解", type: "page", page_action: "open_topic_explainer", category: "信息分析", gallery: true, tasks: [], featured_order: 1 },
       ],
       categories: ["全部", "内容创作", "信息分析"],
       total: 3,

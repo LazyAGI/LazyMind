@@ -11,7 +11,7 @@ import ChatApp from "@/modules/chat/ChatApp";
 import Home from "@/modules/chat/pages/home";
 import {
   AGENT_PROFILE_PARAM,
-  KNOWLEDGE_EXPLAINER_PATH,
+  TOPIC_EXPLAINER_PATH,
   parseAgentProfile,
 } from "@/modules/chat/constants/agentProfile";
 import { getAntdLocale } from "@/i18n/antdLocale";
@@ -97,7 +97,7 @@ const ConversationGroupPage = lazy(() => import("@/modules/chat/conversationOrga
 function ChatHomeRedirect() {
   const { search } = useLocation();
   const agentProfile = parseAgentProfile(new URLSearchParams(search).get(AGENT_PROFILE_PARAM));
-  return <Navigate to={agentProfile ? KNOWLEDGE_EXPLAINER_PATH : "home"} replace />;
+  return <Navigate to={agentProfile ? TOPIC_EXPLAINER_PATH : "home"} replace />;
 }
 
 export default function AppRouter() {
@@ -191,6 +191,7 @@ export default function AppRouter() {
             <Route path="home/:conversationId" element={<Home />} />
             <Route path="groups/:groupId" element={<ConversationGroupPage />} />
             <Route path="cases" element={<ShowcaseGalleryPage />} />
+            <Route path="cases/knowledge-explainer" element={<Navigate to={TOPIC_EXPLAINER_PATH} replace />} />
             <Route path="cases/:caseId" element={<ShowcaseDetailPage />} />
           </Route>
           <Route path="lib/knowledge" element={<KnowledgeApp />}>

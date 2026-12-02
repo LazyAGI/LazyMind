@@ -102,10 +102,10 @@ const NewChatPage = () => {
   const launchAgentProfile = routeConversationId
     ? undefined
     : parseAgentProfile(searchParams.get(AGENT_PROFILE_PARAM));
-  const isKnowledgeExplainer = Boolean(launchAgentProfile);
-  const showcaseCaseId = isKnowledgeExplainer ? null : searchParams.get("showcase_case");
-  const showcaseTaskId = isKnowledgeExplainer ? null : searchParams.get("showcase_task");
-  const officialKnowledgeId = isKnowledgeExplainer ? null : searchParams.get("officialKnowledge");
+  const isTopicExplainer = Boolean(launchAgentProfile);
+  const showcaseCaseId = isTopicExplainer ? null : searchParams.get("showcase_case");
+  const showcaseTaskId = isTopicExplainer ? null : searchParams.get("showcase_task");
+  const officialKnowledgeId = isTopicExplainer ? null : searchParams.get("officialKnowledge");
   const modelProviderGuard = useChatModelProviderGuard();
   const getGreeting = () => {
     const currentHour = new Date().getHours();
@@ -116,7 +116,7 @@ const NewChatPage = () => {
   const [pendingConversationPrompt] = useState(() => {
     const prompt = sessionStorage.getItem(CHAT_PENDING_CONVERSATION_PROMPT_KEY) || "";
     sessionStorage.removeItem(CHAT_PENDING_CONVERSATION_PROMPT_KEY);
-    return isKnowledgeExplainer ? "" : prompt;
+    return isTopicExplainer ? "" : prompt;
   });
   const savedWelcomeDraft = useRef(
     useChatInputStore.getState().getInputContent(NEW_CHAT_INPUT_DRAFT_KEY),
@@ -142,7 +142,7 @@ const NewChatPage = () => {
     return () => window.clearTimeout(timer);
   }, []);
   const [chatConfig, setChatConfig] = useState<ChatConfig>({});
-  const requestedShowcaseEntry = isKnowledgeExplainer ? undefined : parseShowcaseEntryType(
+  const requestedShowcaseEntry = isTopicExplainer ? undefined : parseShowcaseEntryType(
     searchParams.get(SHOWCASE_ENTRY_QUERY_PARAM),
   );
   const [chatLayoutMounted, setChatLayoutMounted] = useState(
@@ -153,7 +153,7 @@ const NewChatPage = () => {
       ? requestedShowcaseEntry === "work"
       : readRunInBackgroundMode,
   );
-  const runInBackground = !isKnowledgeExplainer && storedRunInBackground;
+  const runInBackground = !isTopicExplainer && storedRunInBackground;
   const [entryDefaults, setEntryDefaults] = useState<ChatEntryDefaults>(
     FALLBACK_CHAT_ENTRY_DEFAULTS,
   );
@@ -737,7 +737,7 @@ const NewChatPage = () => {
         }
       : undefined,
   };
-  const shouldShowFeaturedCases = !isKnowledgeExplainer &&
+  const shouldShowFeaturedCases = !isTopicExplainer &&
     (inputValue.trim().length === 0 || Boolean(showcaseCase));
 
   return (
@@ -787,13 +787,13 @@ const NewChatPage = () => {
               <div className="chat-content">
                 <div className="greeting-section">
                   <h1 className="greeting-text">
-                    {isKnowledgeExplainer
-                      ? t("chat.knowledgeExplainer.title")
+                    {isTopicExplainer
+                      ? t("chat.topicExplainer.title")
                       : `${getGreeting()}${t(runInBackground ? "chat.taskGreetingSuffix" : "chat.greetingSuffix")}`}
                   </h1>
-                  {isKnowledgeExplainer && (
+                  {isTopicExplainer && (
                     <>
-                      <p className="explainer-welcome-description">{t("chat.knowledgeExplainer.welcome")}</p>
+                      <p className="explainer-welcome-description">{t("chat.topicExplainer.welcome")}</p>
                       <button
                         type="button"
                         className="explainer-exit-button"
@@ -803,7 +803,7 @@ const NewChatPage = () => {
                         }}
                       >
                         <ArrowLeftOutlined aria-hidden="true" />
-                        <span>{t("chat.knowledgeExplainer.backToChat")}</span>
+                        <span>{t("chat.topicExplainer.backToChat")}</span>
                       </button>
                     </>
                   )}
@@ -892,11 +892,11 @@ const NewChatPage = () => {
                   <ChatInput
                     draftKey={NEW_CHAT_INPUT_DRAFT_KEY}
                     launchAgentProfile={launchAgentProfile}
-                    placeholder={isKnowledgeExplainer ? t("chat.knowledgeExplainer.placeholder") : undefined}
-                    allowMentions={!isKnowledgeExplainer}
-                    allowLocalWorkspace={!isKnowledgeExplainer}
-                    showConversationConfig={!isKnowledgeExplainer}
-                    showSkillDeposit={!isKnowledgeExplainer}
+                    placeholder={isTopicExplainer ? t("chat.topicExplainer.placeholder") : undefined}
+                    allowMentions={!isTopicExplainer}
+                    allowLocalWorkspace={!isTopicExplainer}
+                    showConversationConfig={!isTopicExplainer}
+                    showSkillDeposit={!isTopicExplainer}
                     transferredDraft={transferredDraft}
                     conversationFiles={transferredDraft?.files}
                     ref={newChatInputRef}
@@ -916,7 +916,7 @@ const NewChatPage = () => {
                         useChatInputStore.getState().setModeDraft();
                         setTransferredDraft(undefined);
                         setInputValue("");
-                        if (!isKnowledgeExplainer) setSearchParams({}, { replace: true });
+                        if (!isTopicExplainer) setSearchParams({}, { replace: true });
                       }
                       handleSetIsChatContent(value);
                     }}
@@ -936,9 +936,9 @@ const NewChatPage = () => {
                     }}
                     initialConversationSettings={pendingConversationSettings}
                     runInBackground={runInBackground}
-                    showcaseSelection={isKnowledgeExplainer || (!showcaseCase && transferredDraft?.featuredSelection) ? undefined : showcaseSelection}
+                    showcaseSelection={isTopicExplainer || (!showcaseCase && transferredDraft?.featuredSelection) ? undefined : showcaseSelection}
                     boundMentions={showcaseBoundMentions}
-                    showPromptSuggestions={!isKnowledgeExplainer && !showcaseCase}
+                    showPromptSuggestions={!isTopicExplainer && !showcaseCase}
                   />
                   {shouldShowFeaturedCases ? (
                     <FeaturedCases

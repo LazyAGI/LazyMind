@@ -47,8 +47,6 @@ export interface ChatContainerProps {
   onFork?: (historyId: string) => void;
   forkPending?: boolean;
   canChat?: boolean;
-  /** Allows scoped actions that do not depend on the disabled composer's resource. */
-  canSendWithoutChat?: (documentContext?: Record<string, unknown>) => boolean;
   initialCard?: ReactNode;
   sessionId?: string;
   launchAgentProfile?: AgentProfile;

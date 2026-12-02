@@ -129,7 +129,6 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
     const { t } = useTranslation();
     const {
       canChat = true,
-      canSendWithoutChat,
       initialCard,
       sessionId = "",
       onOpenSSE,
@@ -252,7 +251,6 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
 
     const conversation = useChatConversation({
       canChat,
-      canSendWithoutChat,
       disabledReason,
       onOpenSSE,
       onOpenResumeSSE,
@@ -671,7 +669,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
               }}
               regenerate={handleRegenerate}
               regenerateDisabled={
-                (!canChat && !canSendWithoutChat?.(conversation.messageList.findLast(item => item.role === RoleTypes.USER)?.document_context)) ||
+                !canChat ||
                 conversation.loading ||
                 conversation.isStreaming ||
                 conversation.runtimeWaiting ||

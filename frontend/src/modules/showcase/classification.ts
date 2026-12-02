@@ -1,11 +1,11 @@
-import { KNOWLEDGE_EXPLAINER_PATH } from "@/modules/chat/constants/agentProfile";
+import { TOPIC_EXPLAINER_PATH } from "@/modules/chat/constants/agentProfile";
 
 export type ShowcaseEntryType = "chat" | "work";
 export type ShowcaseTechnologyType = "skill" | "workflow" | "page";
 
 export const SHOWCASE_ENTRY_QUERY_PARAM = "showcase_entry";
 export const PAGE_ACTION_OPEN_PAPER_LIBRARY = "open_paper_library";
-export const PAGE_ACTION_OPEN_KNOWLEDGE_EXPLAINER = "open_knowledge_explainer";
+export const PAGE_ACTION_OPEN_TOPIC_EXPLAINER = "open_topic_explainer";
 
 export function showcaseEntryType(capabilityType: string, preferred: ShowcaseEntryType = "chat"): ShowcaseEntryType {
   if (capabilityType === "page") return preferred;
@@ -18,12 +18,12 @@ export function showcaseTechnologyType(capabilityType: string): ShowcaseTechnolo
 }
 
 export function isSupportedShowcasePageAction(pageAction: string | undefined): boolean {
-  return pageAction === PAGE_ACTION_OPEN_PAPER_LIBRARY || pageAction === PAGE_ACTION_OPEN_KNOWLEDGE_EXPLAINER;
+  return pageAction === PAGE_ACTION_OPEN_PAPER_LIBRARY || pageAction === PAGE_ACTION_OPEN_TOPIC_EXPLAINER;
 }
 
 export function showcasePageActionLabelKey(pageAction: string | undefined): string | undefined {
   if (pageAction === PAGE_ACTION_OPEN_PAPER_LIBRARY) return "showcase.openPaperLibrary";
-  if (pageAction === PAGE_ACTION_OPEN_KNOWLEDGE_EXPLAINER) return "showcase.startKnowledgeExplainer";
+  if (pageAction === PAGE_ACTION_OPEN_TOPIC_EXPLAINER) return "showcase.startTopicExplainer";
   return undefined;
 }
 
@@ -31,8 +31,8 @@ export function showcasePagePath(pageAction: string | undefined) {
   if (pageAction === PAGE_ACTION_OPEN_PAPER_LIBRARY) {
     return "/lib/knowledge/list?scene=academic_papers";
   }
-  if (pageAction === PAGE_ACTION_OPEN_KNOWLEDGE_EXPLAINER) {
-    return KNOWLEDGE_EXPLAINER_PATH;
+  if (pageAction === PAGE_ACTION_OPEN_TOPIC_EXPLAINER) {
+    return TOPIC_EXPLAINER_PATH;
   }
   return undefined;
 }
@@ -71,7 +71,7 @@ export function matchesShowcaseEntryType(
   pageAction?: string,
 ) {
   if (capabilityType === "page") {
-    if (pageAction === PAGE_ACTION_OPEN_KNOWLEDGE_EXPLAINER) {
+    if (pageAction === PAGE_ACTION_OPEN_TOPIC_EXPLAINER) {
       return entryType === "chat";
     }
     return true;

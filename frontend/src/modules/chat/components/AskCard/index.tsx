@@ -1,11 +1,11 @@
 import { useContext, useEffect, useId, useRef, useState } from "react";
-import { Button, Checkbox, Input, Progress, Radio, Select, message } from "antd";
+import { Button, Checkbox, Input, Progress, Radio, Select, message, type InputRef } from "antd";
 import { ReadOutlined, LeftOutlined, RightOutlined, UploadOutlined, CloseOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import type { RcFile } from "antd/es/upload";
 import ImageUpload, { allowedImageTypes, type ImageUploadImperativeProps } from "../ImageUpload";
-import { PaperExplainerPreviewContext } from "../MarkdownViewer/PaperExplainerPreviewContext";
-import { KNOWLEDGE_EXPLAINER_PROFILE } from "../../constants/agentProfile";
+import { TopicExplainerPreviewContext } from "../MarkdownViewer/TopicExplainerPreviewContext";
+import { TOPIC_EXPLAINER_PROFILE } from "../../constants/agentProfile";
 import { ExplainerPrompt, numberedOutline } from "./ExplainerPrompt";
 import "./index.scss";
 import "./explainer.scss";
@@ -282,9 +282,10 @@ function AskCardContent({
   onAnswerChange,
 }: AskCardProps) {
   const { t } = useTranslation();
-  const profile = useContext(PaperExplainerPreviewContext);
-  const editorial = profile === KNOWLEDGE_EXPLAINER_PROFILE && !askPending.workflow && !askPending.user_env_delete;
+  const profile = useContext(TopicExplainerPreviewContext);
+  const editorial = profile === TOPIC_EXPLAINER_PROFILE && !askPending.workflow && !askPending.user_env_delete;
   const questionLabel = useId();
+  const otherInputRef = useRef<InputRef>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const summaryRef = useRef<HTMLButtonElement>(null);
   const otherOption = OTHER_OPTION;
@@ -484,6 +485,28 @@ function AskCardContent({
     }
   };
 
+  const singleOtherInput = currentAns.type === "single" && currentAns.value === otherOption && (
+    <Input
+      ref={otherInputRef}
+      value={currentAns.otherText}
+      onChange={(e) =>
+        updateAnswer(currentIndex, {
+          type: "single",
+          value: otherOption,
+          otherText: e.target.value,
+        })
+      }
+      disabled={isReadOnly}
+      maxLength={maxLength}
+      aria-label={editorial ? t("chat.askCardOtherPlaceholder") : undefined}
+      aria-describedby={descriptionIds}
+      aria-required={editorial || undefined}
+      aria-invalid={editorial && !isReadOnly ? showCurrentError : undefined}
+      placeholder={t("chat.askCardOtherPlaceholder")}
+      className="ask-wizard__other-input"
+    />
+  );
+
   const canGoNext = currentIndex < total - 1;
   const canGoPrev = currentIndex > 0;
 
@@ -618,6 +641,7 @@ function AskCardContent({
                 value={currentAns.type === "single" ? currentAns.value : null}
                 onChange={(e) => {
                   const chosen = e.target.value as string;
+                  if (editorial && chosen === otherOption) requestAnimationFrame(() => otherInputRef.current?.focus());
                   const activatesAttachment = currentQ.attachment?.when_choice === chosen;
                   if (!activatesAttachment && attachmentFiles[currentIndex]?.length) {
                     attachmentRefs.current[currentIndex]?.clear();
@@ -638,40 +662,23 @@ function AskCardContent({
                 }}
                 disabled={isReadOnly}
               >
-                {(currentQ.choices ?? []).map((origVal, ci) => (
-                  <Radio
-                    key={ci}
-                    value={origVal}
-                    className="ask-wizard__choice"
-                  >
-                    <ChoiceLabel
-                      value={displayChoice(currentChoices[ci] ?? origVal)}
-                    />
-                  </Radio>
-                ))}
+                {(currentQ.choices ?? []).map((origVal, ci) => {
+                  const radio = (
+                    <Radio key={origVal} value={origVal} className="ask-wizard__choice">
+                      <ChoiceLabel value={displayChoice(currentChoices[ci] ?? origVal)} />
+                    </Radio>
+                  );
+                  if (!editorial || origVal !== otherOption) return radio;
+                  return (
+                    <div key={origVal} className="explainer-ask__custom-choice">
+                      {radio}
+                      {singleOtherInput}
+                    </div>
+                  );
+                })}
               </Radio.Group>
               </>}
-              {currentAns.type === "single" &&
-                currentAns.value === otherOption && (
-                  <Input
-                    value={currentAns.otherText}
-                    onChange={(e) =>
-                      updateAnswer(currentIndex, {
-                        type: "single",
-                        value: otherOption,
-                        otherText: e.target.value,
-                      })
-                    }
-                    disabled={isReadOnly}
-                    maxLength={maxLength}
-                    aria-label={editorial ? t("chat.askCardOtherPlaceholder") : undefined}
-                    aria-describedby={descriptionIds}
-                    aria-required={editorial || undefined}
-                    aria-invalid={editorial && !isReadOnly ? showCurrentError : undefined}
-                    placeholder={t("chat.askCardOtherPlaceholder")}
-                    className="ask-wizard__other-input"
-                  />
-                )}
+              {(!editorial || useSelect) && singleOtherInput}
               {attachmentIsActive(currentQ, currentAns) && currentQ.attachment && (
                 <div className="ask-wizard__attachment">
                   <ImageUpload

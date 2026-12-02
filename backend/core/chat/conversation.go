@@ -384,9 +384,9 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw["agent_profile"] = conversationAgentProfile(*conversationRecord)
-	specialized := raw["agent_profile"] == knowledgeExplainerProfile
+	specialized := raw["agent_profile"] == topicExplainerProfile
 	if specialized && workflowControl != nil {
-		common.ReplyErr(w, "knowledge explanation does not support workflow controls", http.StatusConflict)
+		common.ReplyErr(w, "topic explanation does not support workflow controls", http.StatusConflict)
 		return
 	}
 	applyForkRequestDefaults(raw, *conversationRecord, hasExplicitSearchConfig)
@@ -471,8 +471,6 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := resolvePersistTarget(histories, raw, seq)
-	restoreReaderExplainerTurn(raw, target, conversationRecord)
-	normalizeReaderExplainerBrief(raw)
 	upstreamHistories := historiesForUpstream(histories, target)
 	sessionID := upstreamSessionID(convID)
 	skillSelectionHandled := false
@@ -706,7 +704,7 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if specialized {
-		applyKnowledgeExplainerPolicy(reqBody)
+		applyTopicExplainerPolicy(reqBody)
 	} else if basicChatOnly {
 		applyBasicChatOnlyPolicy(reqBody)
 	} else {
@@ -855,7 +853,7 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if specialized {
-		if appErr := validateKnowledgeExplainerFiles(r.Context(), db, r, userID, reqBody); appErr != nil {
+		if appErr := validateTopicExplainerFiles(r.Context(), db, r, userID, reqBody); appErr != nil {
 			common.ReplyAppErr(w, appErr)
 			return
 		}
@@ -1906,7 +1904,6 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 	var input any
 	var mentions any
 	var mailConfirmation map[string]any
-	var explainerOptions map[string]any
 	var askPending any
 	var knowledgeConfirmations json.RawMessage
 	var askAnswered bool
@@ -1919,25 +1916,23 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 	var modelSwitches []ModelSwitchRecord
 	if len(h.Ext) > 0 {
 		var ext struct {
-			Input                  any                    `json:"input"`
-			DocumentContext        readerExplainerContext `json:"document_context"`
-			Mentions               any                    `json:"mentions"`
-			KnowledgeOperations    []map[string]any       `json:"knowledge_operations"`
-			MailConfirmation       map[string]any         `json:"mail_confirmation"`
-			AskPending             any                    `json:"ask_pending"`
-			KnowledgeConfirmations json.RawMessage        `json:"knowledge_confirmations"`
-			AskAnswered            bool                   `json:"ask_answered"`
-			AskSavedAnswers        any                    `json:"ask_saved_answers"`
-			EnvInputResult         any                    `json:"env_input_result"`
-			IntentUpdated          any                    `json:"intent_updated"`
-			ExternalAgentActivity  any                    `json:"external_agent_activity"`
-			ModelRoute             *chatModelRoute        `json:"model_route"`
-			ModelSwitches          []ModelSwitchRecord    `json:"model_switches"`
-			FailedAttempts         []failedRunAttempt     `json:"failed_run_attempts"`
+			Input                  any                 `json:"input"`
+			Mentions               any                 `json:"mentions"`
+			KnowledgeOperations    []map[string]any    `json:"knowledge_operations"`
+			MailConfirmation       map[string]any      `json:"mail_confirmation"`
+			AskPending             any                 `json:"ask_pending"`
+			KnowledgeConfirmations json.RawMessage     `json:"knowledge_confirmations"`
+			AskAnswered            bool                `json:"ask_answered"`
+			AskSavedAnswers        any                 `json:"ask_saved_answers"`
+			EnvInputResult         any                 `json:"env_input_result"`
+			IntentUpdated          any                 `json:"intent_updated"`
+			ExternalAgentActivity  any                 `json:"external_agent_activity"`
+			ModelRoute             *chatModelRoute     `json:"model_route"`
+			ModelSwitches          []ModelSwitchRecord `json:"model_switches"`
+			FailedAttempts         []failedRunAttempt  `json:"failed_run_attempts"`
 		}
 		if err := json.Unmarshal(h.Ext, &ext); err == nil {
 			input = ext.Input
-			explainerOptions = ext.DocumentContext.options()
 			mentions = ext.Mentions
 			mailConfirmation = mailConfirmationHistoryMetadata(ext.MailConfirmation)
 			askPending = ext.AskPending
@@ -1969,9 +1964,6 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 		"thinking_time_s":   h.ThinkingDurationS,
 		"run_id":            h.RunID,
 		"run_status":        h.RunStatus,
-	}
-	if explainerOptions != nil {
-		item["document_context"] = explainerOptions
 	}
 	hydrateSteeringTimeline(h, item)
 	if len(knowledgeConfirmations) > 0 {

@@ -5372,8 +5372,7 @@ function SlotHtmlFilePreview({
   revisionCount,
   onRefresh,
   readOnly,
-  technicalExplainer,
-}: SlotFileProps & { technicalExplainer: boolean }) {
+}: SlotFileProps) {
   const raw = slot.artifact_value;
   const record = raw && typeof raw === 'object'
     ? raw as Record<string, unknown>
@@ -5439,7 +5438,7 @@ function SlotHtmlFilePreview({
   return (
     <div className='workflow-slot workflow-slot--html-preview'>
       <ArtifactSourceButton value={html} />
-      <HtmlBlock code={html} technicalExplainerArtifact={technicalExplainer} />
+      <HtmlBlock code={html} />
       {showVersionBadge && (
         <div className='workflow-slot__artifact-footer'>
           <div className='workflow-slot__artifact-footer-left'>
@@ -5634,8 +5633,6 @@ export function SlotRenderer({
   if (widget?.widgetType === 'html-preview') {
     return (
       <SlotHtmlFilePreview
-        technicalExplainer={workflowSession?.workflow_id === 'technical-explainer'
-          && ['draft_html', 'explainer_html'].includes(artifactSlotKey)}
         slot={slot}
         sessionId={sessionId}
         slotId={slotId}

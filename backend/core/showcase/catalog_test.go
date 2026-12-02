@@ -291,24 +291,24 @@ func TestCompileCatalogBuildsSharedPaperReadingPage(t *testing.T) {
 	}
 }
 
-func TestCompileCatalogBuildsKnowledgeExplainerPageAndPreservesChatOrder(t *testing.T) {
+func TestCompileCatalogBuildsTopicExplainerPageAndPreservesChatOrder(t *testing.T) {
 	root := t.TempDir()
 	paperBody := strings.Replace(validFeaturedYAML("paper-reading", false), "type: chat", "type: page\npage_action: open_paper_library", 1)
 	paperBody = strings.Replace(paperBody, "skill:\n  source_url: https://example.test/paper-reading.zip\n", "", 1)
 	paperBody = strings.Split(paperBody, "tasks:\n")[0]
 	writeFeaturedSource(t, root, "paper-reading", paperBody)
 
-	explainerBody := strings.Replace(validFeaturedYAML("knowledge-explainer", false), "type: chat", "type: page\npage_action: open_knowledge_explainer", 1)
+	explainerBody := strings.Replace(validFeaturedYAML("topic-explainer", false), "type: chat", "type: page\npage_action: open_topic_explainer", 1)
 	explainerBody = strings.Replace(explainerBody, "order: 1", "order: 2", 1)
-	explainerBody = strings.Replace(explainerBody, "skill:\n  source_url: https://example.test/knowledge-explainer.zip\n", "", 1)
+	explainerBody = strings.Replace(explainerBody, "skill:\n  source_url: https://example.test/topic-explainer.zip\n", "", 1)
 	explainerBody = strings.Split(explainerBody, "tasks:\n")[0]
-	writeFeaturedSource(t, root, "knowledge-explainer", explainerBody)
+	writeFeaturedSource(t, root, "topic-explainer", explainerBody)
 
 	workBody := strings.Replace(validFeaturedYAML("work-item", false), "type: chat", "type: workflow", 1)
 	workBody = strings.Replace(workBody, "skill:\n  source_url: https://example.test/work-item.zip\n", "workflow:\n  workflow_ref: builtin:test-workflow\n", 1)
 	writeFeaturedSource(t, root, "work-item", workBody)
 
-	ordering := "schema_version: 1\nhome:\n  chat: [paper-reading, knowledge-explainer]\n  work: [paper-reading, work-item]\n"
+	ordering := "schema_version: 1\nhome:\n  chat: [paper-reading, topic-explainer]\n  work: [paper-reading, work-item]\n"
 	if err := os.WriteFile(filepath.Join(root, orderingFilename), []byte(ordering), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -324,12 +324,12 @@ func TestCompileCatalogBuildsKnowledgeExplainerPageAndPreservesChatOrder(t *test
 	cases := catalog.ShowcaseCases("zh-CN")
 	var explainer *ShowcaseCase
 	for i := range cases {
-		if cases[i].ID == "knowledge-explainer" {
+		if cases[i].ID == "topic-explainer" {
 			explainer = &cases[i]
 			break
 		}
 	}
-	if explainer == nil || explainer.Type != TypePage || explainer.PageAction != PageActionOpenKnowledgeExplainer || explainer.FeaturedOrder != 2 || len(explainer.Tasks) != 0 || explainer.BuiltinSkillUID != "" || explainer.WorkflowRef != "" {
+	if explainer == nil || explainer.Type != TypePage || explainer.PageAction != PageActionOpenTopicExplainer || explainer.FeaturedOrder != 2 || len(explainer.Tasks) != 0 || explainer.BuiltinSkillUID != "" || explainer.WorkflowRef != "" {
 		t.Fatalf("explainer case = %#v", explainer)
 	}
 	for _, invalid := range []string{
@@ -337,14 +337,14 @@ func TestCompileCatalogBuildsKnowledgeExplainerPageAndPreservesChatOrder(t *test
 		explainerBody + "workflow:\n  workflow_ref: builtin:test-workflow\n",
 		explainerBody + "tasks:\n" + validTaskYAML("explain"),
 	} {
-		writeFeaturedSource(t, root, "knowledge-explainer", invalid)
+		writeFeaturedSource(t, root, "topic-explainer", invalid)
 		if _, err := LoadSourceDirectory(root); err == nil {
-			t.Fatal("knowledge-explainer page accepted an executable binding or tasks")
+			t.Fatal("topic-explainer page accepted an executable binding or tasks")
 		}
 	}
 }
 
-func TestLoadRepoFeaturedSkillsIncludesKnowledgeExplainerSecondInChat(t *testing.T) {
+func TestLoadRepoFeaturedSkillsIncludesTopicExplainerSecondInChat(t *testing.T) {
 	repoFeaturedDir := filepath.Join("..", "..", "..", "skills", "featured")
 	if _, err := os.Stat(repoFeaturedDir); err != nil {
 		t.Skipf("repo featured dir not found: %v", err)
@@ -361,12 +361,12 @@ func TestLoadRepoFeaturedSkillsIncludesKnowledgeExplainerSecondInChat(t *testing
 	if !ok || paper.Placement.Order != 1 {
 		t.Fatalf("paper-reading = %#v (ok=%v)", paper.Placement, ok)
 	}
-	explainer, ok := byID["knowledge-explainer"]
-	if !ok || explainer.Type != TypePage || explainer.PageAction != PageActionOpenKnowledgeExplainer || explainer.Placement.Order != 2 || !explainer.Placement.Home || !explainer.Placement.Gallery {
-		t.Fatalf("knowledge-explainer = %#v (ok=%v)", explainer, ok)
+	explainer, ok := byID["topic-explainer"]
+	if !ok || explainer.Type != TypePage || explainer.PageAction != PageActionOpenTopicExplainer || explainer.Placement.Order != 2 || !explainer.Placement.Home || !explainer.Placement.Gallery {
+		t.Fatalf("topic-explainer = %#v (ok=%v)", explainer, ok)
 	}
 	if _, hasEN := explainer.Locales["en-US"]; !hasEN {
-		t.Fatalf("knowledge-explainer missing en-US locale")
+		t.Fatalf("topic-explainer missing en-US locale")
 	}
 }
 

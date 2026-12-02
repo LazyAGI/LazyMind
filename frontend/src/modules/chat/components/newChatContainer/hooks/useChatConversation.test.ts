@@ -174,23 +174,6 @@ describe("useChatConversation regeneration recovery", () => {
     expect(onOpenSSE).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), expect.objectContaining({ document_context: selection }));
   });
 
-  it("can dispatch a standalone topic while ordinary paper questions are disabled", async () => {
-    const { stream } = createMockStream();
-    const onOpenSSE = vi.fn(() => stream);
-    const independent = { technical_explainer: "harness", include_current_paper: false };
-    const { result } = renderConversation({
-      onOpenSSE,
-      canChat: false,
-      canSendWithoutChat: context => context?.include_current_paper === false,
-    });
-    await act(async () => {
-      expect(await result.current.sendMessage({ text: "Read this paper" })).toBe(false);
-      expect(await result.current.sendMessage({ text: "Explain shortest job first", document_context: independent })).toBe(true);
-    });
-    expect(onOpenSSE).toHaveBeenCalledOnce();
-    expect(onOpenSSE).toHaveBeenCalledWith(expect.anything(), expect.anything(), {}, expect.objectContaining({ document_context: independent }));
-  });
-
   it("keeps reused attachment URLs in the live message and request", async () => {
     const { stream } = createMockStream();
     const onOpenSSE = vi.fn(() => stream);
@@ -2455,7 +2438,6 @@ describe("useChatConversation regeneration recovery", () => {
     const mentions = [{ type: "tool" as const, mention_id: "mention-1", resource_id: "test-tool", display_name: "test tool" }];
     await act(async () => { await result.current.sendMessage({
       text: "new question", mentions, citeHistoryIds: ["cited-history"],
-      document_context: { document_id: "paper", technical_explainer: "harness" },
     }); });
     const reject = () => listeners.get("error")?.({ type: "error", status: 500, data: JSON.stringify({
       code: 2000000, message: "Internal error", data: { detail: { reason: "user_env_unavailable" } },
@@ -2467,7 +2449,7 @@ describe("useChatConversation regeneration recovery", () => {
         [{ input_type: "text", text: "new question" }],
         ChatConversationsRequestActionEnum.ChatActionNext,
         {},
-        expect.objectContaining({ mentions, cite_history_ids: ["cited-history"], document_context: { document_id: "paper", technical_explainer: "harness" } }),
+        expect.objectContaining({ mentions, cite_history_ids: ["cited-history"] }),
       ]);
       expect(result.current.messageList.slice(0, 2)).toEqual(oldMessages);
     }

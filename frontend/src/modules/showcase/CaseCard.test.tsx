@@ -13,7 +13,7 @@ vi.mock("react-i18next", () => ({
       "showcase.try": "试一试",
       "showcase.experienceNow": "立即体验",
       "showcase.openPaperLibrary": "打开论文集",
-      "showcase.startKnowledgeExplainer": "开始讲解",
+      "showcase.startTopicExplainer": "开始讲解",
       "showcase.cardTagsLabel": "能力标签",
       "showcase.filters.capability.chat": "聊天",
       "showcase.filters.capability.work": "任务",
@@ -262,10 +262,10 @@ describe("CaseCard", () => {
         <CaseCard
           item={{
             ...item,
-            id: "knowledge-explainer",
+            id: "topic-explainer",
             title: "知识讲解",
             type: "page",
-            page_action: "open_knowledge_explainer",
+            page_action: "open_topic_explainer",
             tasks: [],
           }}
           entryType="chat"
@@ -279,7 +279,7 @@ describe("CaseCard", () => {
     );
     expect(screen.getByRole("link", { name: /开始讲解/ })).toHaveAttribute(
       "href",
-      "/agent/chat/home?agent_profile=knowledge_explainer",
+      "/agent/chat/home?agent_profile=topic_explainer",
     );
   });
 });

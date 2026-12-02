@@ -414,7 +414,7 @@ func (c *ChatService) StreamChat(ctx context.Context, req *LazyChatRequest) (<-c
 		return nil, "", err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	if req.Conversation.AgentProfile == knowledgeExplainerProfile {
+	if req.Conversation.AgentProfile == topicExplainerProfile {
 		setChatInternalToken(httpReq)
 	}
 

@@ -83,7 +83,7 @@ func (c *ChatService) ContextUsage(ctx context.Context, req *LazyChatRequest) (*
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	if req.Conversation.AgentProfile == knowledgeExplainerProfile {
+	if req.Conversation.AgentProfile == topicExplainerProfile {
 		setChatInternalToken(httpReq)
 	}
 	resp, err := c.client.Do(httpReq)
@@ -112,7 +112,7 @@ func (c *ChatService) ContextPrompt(ctx context.Context, req *LazyChatRequest) (
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	if req.Conversation.AgentProfile == knowledgeExplainerProfile {
+	if req.Conversation.AgentProfile == topicExplainerProfile {
 		setChatInternalToken(httpReq)
 	}
 	resp, err := c.client.Do(httpReq)
@@ -248,7 +248,7 @@ func estimateContext(w http.ResponseWriter, r *http.Request, exportPrompt bool) 
 		return
 	}
 	raw["agent_profile"] = profile
-	specialized := profile == knowledgeExplainerProfile
+	specialized := profile == topicExplainerProfile
 	sessionID := upstreamSessionID(convID)
 	var resourceContext *evolution.ChatResourceContext
 	if !specialized {
@@ -315,8 +315,8 @@ func estimateContext(w http.ResponseWriter, r *http.Request, exportPrompt bool) 
 		reqBody["context_preview_allow_llm_routing"] = value
 	}
 	if specialized {
-		applyKnowledgeExplainerPolicy(reqBody)
-		if appErr := validateKnowledgeExplainerFiles(r.Context(), db, r, userID, reqBody); appErr != nil {
+		applyTopicExplainerPolicy(reqBody)
+		if appErr := validateTopicExplainerFiles(r.Context(), db, r, userID, reqBody); appErr != nil {
 			common.ReplyAppErr(w, appErr)
 			return
 		}

@@ -345,12 +345,12 @@ func PatchConversationSettings(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "conversation not found", http.StatusNotFound)
 		return
 	}
-	if conversationAgentProfile(conversation) == knowledgeExplainerProfile {
+	if conversationAgentProfile(conversation) == topicExplainerProfile {
 		if _, present := body["workflow_mode"]; present ||
 			(body["enable_workflow"] != nil && body["enable_workflow"] != false) ||
 			(body["enable_subagent"] != nil && body["enable_subagent"] != false) ||
 			(requestedExecutor != "" && requestedExecutor != ChatExecutorLazyMind) {
-			common.ReplyErr(w, "knowledge explanation has a fixed execution policy", http.StatusConflict)
+			common.ReplyErr(w, "topic explanation has a fixed execution policy", http.StatusConflict)
 			return
 		}
 		delete(updates, "enable_plugin")
