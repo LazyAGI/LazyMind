@@ -12,7 +12,10 @@ for (const workflow of ["ci", "macos-installer", "windows-installer"]) {
     assert.ok(setup >= 0 && prepare > setup && tests > prepare, "Go setup and dependency preparation must precede offline helper compilation");
     const step = source.slice(prepare, source.indexOf("\n      - ", prepare + 1));
     assert.match(step, /working-directory: local\/local-runtime-manager\s*\n\s*run: go list -mod=readonly -deps \.\/cmd\/update-helper > \/dev\/null/);
-    assert.doesNotMatch(step, /\n\s*if:|continue-on-error:|GOPROXY:\s*["']?off/);
+    const conditions = step.split(/\r?\n/).map(line => line.trim()).filter(line => line.startsWith("if:"));
+    const macOSHelperCondition = "if: github.event_name != 'workflow_dispatch' || !inputs.git_ref || hashFiles('local/local-runtime-manager/cmd/update-helper/main.go') != ''";
+    assert.deepEqual(conditions, workflow === "macos-installer" ? [macOSHelperCondition] : []);
+    assert.doesNotMatch(step, /continue-on-error:|GOPROXY:\s*["']?off/);
     if (workflow === "ci") {
       const go = source.slice(setup, source.indexOf("\n      - ", setup + 1));
       assert.doesNotMatch(go, /\n\s*if:/, "every desktop matrix platform needs Go for the offline fixture");
