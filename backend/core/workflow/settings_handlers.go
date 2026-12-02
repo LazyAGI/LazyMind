@@ -112,13 +112,11 @@ func ListUserWorkflowSettings(w http.ResponseWriter, r *http.Request) {
 		Manifest []byte  `gorm:"column:manifest"`
 	}
 	var rows []row
-	// The featured names apply to these installed identities, including the V2 image workflow.
-	featuredRefs := []string{"builtin:ppt-workflow", "builtin:image-workflow-v2", "builtin:writer-workflow"}
 	err := store.DB().WithContext(r.Context()).Table("plugins p").
 		Select("p.*, ups.enabled, ups.call_mode, b.content AS manifest").
 		Joins("LEFT JOIN user_plugin_settings ups ON ups.plugin_ref = p.plugin_ref AND ups.user_id = ?", userID).
 		Joins(`LEFT JOIN plugin_revision_entries e ON e.revision_id = p.head_revision_id AND e.path = ?
-			AND p.source_type = 'builtin' AND p.owner_user_id = '' AND p.plugin_ref IN ?`, "workflow.yaml", featuredRefs).
+			AND p.source_type = 'builtin' AND p.owner_user_id = ''`, "workflow.yaml").
 		Joins("LEFT JOIN plugin_blobs b ON b.hash = e.blob_hash").
 		Where("p.status = 'active' AND (p.owner_user_id = ? OR p.owner_user_id = '')", userID).
 		Order("p.name ASC").Scan(&rows).Error
@@ -126,19 +124,22 @@ func ListUserWorkflowSettings(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	language := r.Header.Get("Accept-Language")
 	locale := common.LocaleEnUS
-	if language := r.Header.Get("Accept-Language"); language != "" {
+	if language != "" {
 		locale = common.NormalizeLocale(language)
 	}
 	common.SetLanguageResponseHeaders(w, locale)
 	items := make([]map[string]any, 0, len(rows))
 	for _, v := range rows {
-		if len(v.Manifest) > 0 {
+		if language != "" && len(v.Manifest) > 0 {
 			var metadata struct {
 				I18n map[string]struct{ Name string } `yaml:"i18n"`
 			}
-			if yaml.Unmarshal(v.Manifest, &metadata) == nil && metadata.I18n[locale].Name != "" {
-				v.Name = metadata.I18n[locale].Name
+			if yaml.Unmarshal(v.Manifest, &metadata) == nil {
+				if translated := workflowTranslation(metadata.I18n, language); translated.Name != "" {
+					v.Name = translated.Name
+				}
 			}
 		}
 		callMode := WorkflowCallModeDisabled

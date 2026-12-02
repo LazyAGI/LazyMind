@@ -702,13 +702,21 @@ func TestListUserWorkflowSettings_ReturnsWorkflowContract(t *testing.T) {
 	}
 }
 
-func TestListUserWorkflowSettings_FeaturedNamesByLocale(t *testing.T) {
+func TestBuiltinWorkflowNamesByLocale(t *testing.T) {
 	db := newHandlerTestDB(t)
 	names := []struct{ id, english, chinese string }{
+		{"paper-writing", "Paper Writing", "论文写作"},
+		{"academic_research_pipeline", "Academic research and paper writing", "学术研究与论文写作"},
+		{"paper_ppt_with_reflection_mock", "Presentation from reading notes", "阅读心得接续汇报 PPT"},
+		{"product_solution_delivery", "Product solution and engineering handoff", "产品方案与交付"},
+		{"bid_tech_proposal_writer", "Technical bid proposal writer", "投标技术方案编写"},
+		{"paper_workflow_mock", "Paper task handoff", "论文任务交接"},
+		{"paper_expansion", "Automatic paper expansion", "论文自动拓展"},
 		{"ppt-workflow", "AI presentation planner", "AI PPT 规划与生成"},
 		{"image-workflow-v2", "Creative images and meme generation", "创意图片与表情包生成"},
 		{"writer-workflow", "AI Writer", "AI 写作"},
-		{"image-workflow", "AI Image Generation", "AI Image Generation"},
+		{"image-workflow", "AI Image Generation", "AI 图片生成"},
+		{"superpowers-brief-showcase", "Superpowers Brief Gate Showcase", "Superpowers Brief Gate Showcase"},
 	}
 	for _, workflow := range names {
 		root := filepath.Join("..", "..", "..", "workflows", workflow.id)
@@ -735,14 +743,33 @@ func TestListUserWorkflowSettings_FeaturedNamesByLocale(t *testing.T) {
 			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resp) != nil {
 				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 			}
+			// The management list and the chat menu must agree on the display name.
+			listRec := httptest.NewRecorder()
+			ListWorkflows(listRec, req)
+			var catalog struct {
+				Workflows []struct{ ID, Name string }
+			}
+			if listRec.Code != http.StatusOK || json.Unmarshal(listRec.Body.Bytes(), &catalog) != nil {
+				t.Fatalf("list status=%d body=%s", listRec.Code, listRec.Body.String())
+			}
+			catalogNames := map[string]string{}
+			for _, item := range catalog.Workflows {
+				catalogNames[item.ID] = item.Name
+			}
 			got := map[string]string{}
 			for _, item := range resp.Data.Workflows {
 				got[item.Ref] = item.Name
 			}
 			for _, workflow := range names {
 				want := workflow.english
-				if language == "zh-CN" {
+				switch language {
+				case "zh-CN":
 					want = workflow.chinese
+				case "":
+					want = catalogNames[workflow.id]
+				}
+				if name := catalogNames[workflow.id]; name != want {
+					t.Errorf("catalog %s name=%q want=%q", workflow.id, name, want)
 				}
 				if name := got["builtin:"+workflow.id]; name != want {
 					t.Errorf("builtin:%s name=%q want=%q", workflow.id, name, want)

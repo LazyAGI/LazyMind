@@ -92,20 +92,21 @@ func workflowScriptsRaw(files map[string][]byte) string {
 	return string(body)
 }
 
-func applyWorkflowCatalogLocale(spec workflowCatalogSpec, acceptLanguage string) {
-	locales := catalogStringMap(spec["i18n"])
-	if len(locales) == 0 {
-		return
-	}
+// workflowTranslation selects presentation metadata for the requested UI language.
+func workflowTranslation[T any](locales map[string]T, acceptLanguage string) T {
 	language := strings.ToLower(strings.TrimSpace(strings.Split(acceptLanguage, ",")[0]))
-	var selected map[string]any
 	for key, value := range locales {
 		keyLower := strings.ToLower(key)
 		if language == keyLower || (len(language) >= 2 && strings.HasPrefix(keyLower, language[:2])) {
-			selected = catalogStringMap(value)
-			break
+			return value
 		}
 	}
+	var zero T
+	return zero
+}
+
+func applyWorkflowCatalogLocale(spec workflowCatalogSpec, acceptLanguage string) {
+	selected := catalogStringMap(workflowTranslation(catalogStringMap(spec["i18n"]), acceptLanguage))
 	if selected == nil {
 		return
 	}

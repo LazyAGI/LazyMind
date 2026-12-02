@@ -227,28 +227,31 @@ describe("MessageList resource references", () => {
     expect(screen.getByText(query)).toBeInTheDocument();
   });
 
-  it("localizes historical workflow references by ID while retaining the original question and custom workflow", () => {
-    const ref = "builtin:ppt-workflow";
-    const saved = "AI PPT Planner";
-    rememberWorkflowMentionNames("zh-CN", [{ workflow_ref: ref, name: "AI PPT 规划与生成" }]);
-    rememberWorkflowMentionNames("en-US", [{ workflow_ref: ref, name: "AI presentation planner" }]);
-    const messages = buildChatMessageListFromHistory([{
-      id: "old", query: `Use ${saved} alongside ${saved} today`, result: "answer",
-      mentions: [
-        { mention_id: "official", type: "workflow", resource_id: ref, display_name: saved, start: 4, end: 18 },
-        { mention_id: "custom", type: "workflow", resource_id: "user:owner:ppt-workflow", display_name: saved, start: 29, end: 43 },
-      ],
-    }] as any);
+  it.each([
+    ["ppt-workflow", "AI PPT Planner", "AI PPT 规划与生成", "AI presentation planner"],
+    ["paper-writing", "论文写作", "论文写作", "Paper Writing"],
+  ])("localizes historical references to %s while retaining the original question and custom workflow", (id, saved, chinese, english) => {
+    const ref = `builtin:${id}`;
+    const customRef = `user:owner:${id}`;
+    const question = `Use ${saved} alongside ${saved} today`;
+    const custom = { workflow_ref: customRef, name: "My renamed workflow" };
+    rememberWorkflowMentionNames("zh-CN", [{ workflow_ref: ref, name: chinese }, custom]);
+    rememberWorkflowMentionNames("en-US", [{ workflow_ref: ref, name: english }, custom]);
+    const mentions = [
+      { mention_id: "official", resource_id: ref, start: question.indexOf(saved) },
+      { mention_id: "custom", resource_id: customRef, start: question.lastIndexOf(saved) },
+    ].map(mention => ({ ...mention, type: "workflow", display_name: saved, end: mention.start + saved.length }));
+    const messages = buildChatMessageListFromHistory([{ id: "old", query: question, result: "answer", mentions }] as any);
     const props = { messageList: messages, sendMessage: vi.fn(), regenerate: vi.fn(), stopGeneration: vi.fn(),
       updateAssistantMessage: vi.fn(), renderText: (item: any) => <span>{item.delta}</span> };
     const view = render(<MessageList {...props} />);
     const userMessage = view.container.querySelector('[data-chat-role="user"]');
-    expect(userMessage).toHaveTextContent("Use AI PPT 规划与生成 alongside AI PPT Planner today");
+    expect(userMessage).toHaveTextContent(`Use ${chinese} alongside ${saved} today`);
     workflowFixture.locale = "en-US";
     view.rerender(<MessageList {...props} />);
-    expect(userMessage).toHaveTextContent("Use AI presentation planner alongside AI PPT Planner today");
-    expect(screen.getByRole("link", { name: /AI presentation planner/ })).toHaveAttribute("href", "/memory-management/workflows/builtin/ppt-workflow");
-    expect(screen.getByRole("link", { name: /AI PPT Planner/ })).toHaveAttribute("href", "/memory-management/workflows/user%3Aowner%3Appt-workflow");
+    expect(userMessage).toHaveTextContent(`Use ${english} alongside ${saved} today`);
+    expect(screen.getByRole("link", { name: new RegExp(english) })).toHaveAttribute("href", `/memory-management/workflows/builtin/${id}`);
+    expect(screen.getByRole("link", { name: new RegExp(saved) })).toHaveAttribute("href", `/memory-management/workflows/${encodeURIComponent(customRef)}`);
   });
 
   it("does not infer a resource reference from ordinary message text", () => {

@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 
-const localizedRefs = new Set(['builtin:ppt-workflow', 'builtin:image-workflow-v2', 'builtin:writer-workflow']);
 type WorkflowNames = ReadonlyMap<string, string>;
 const emptyNames: WorkflowNames = new Map();
 const useNamesByLocale = create<Record<string, WorkflowNames>>(() => ({}));
@@ -9,8 +8,9 @@ const useNamesByLocale = create<Record<string, WorkflowNames>>(() => ({}));
 export function rememberWorkflowMentionNames(locale: string, workflows: Array<Record<string, unknown>>) {
   const names = new Map<string, string>();
   for (const item of workflows) {
-    if (typeof item.workflow_ref === 'string' && localizedRefs.has(item.workflow_ref) && typeof item.name === 'string' && item.name) {
-      names.set(item.workflow_ref, item.name);
+    const { workflow_ref: ref, name } = item;
+    if (typeof ref === 'string' && ref.startsWith('builtin:') && typeof name === 'string' && name) {
+      names.set(ref, name);
     }
   }
   useNamesByLocale.setState({ [locale]: names });
