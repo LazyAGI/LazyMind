@@ -6,15 +6,42 @@
     small { color: #617083; overflow-wrap: anywhere; }
 }
 .paper-batch-drop {
+    position: relative;
+    button { font-family: inherit; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; }
+    button:focus-visible { outline: 2px solid #407ac0; outline-offset: -3px; }
+}
+.paper-batch-picker {
     display: grid;
     justify-items: center;
-    gap: 8px;
-    padding: 16px;
+    align-content: center;
+    gap: 6px;
+    width: 100%;
+    padding: 34px 12px 20px;
+    font-size: 14px;
+    color: #39485b;
     border: 1px dashed #b9c8dd;
     border-radius: 8px;
     background: #f8faff;
-    > div, .paper-batch-controls { display: flex; gap: 8px; }
-    > span { color: #627084; font-size: 13px; }
+    &:hover:enabled { border-color: #749bc9; background: #f3f7fd; }
+    > .anticon { font-size: 21px; color: #6688af; }
+    strong { color: #285c98; font-weight: 500; }
+    small { font-size: 12px; }
+}
+.paper-batch-folder {
+    position: absolute;
+    top: 5px;
+    right: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 7px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: #54677e;
+    font-size: 12px;
+    &:hover:enabled { background: #e9eff7; color: #285c98; }
 }
 .paper-batch-list {
     display: grid;

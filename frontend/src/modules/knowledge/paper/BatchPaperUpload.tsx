@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Button, Select, message } from 'antd';
+import { FolderOpenOutlined, UploadOutlined } from '@ant-design/icons';
 import { v4 as uuid } from 'uuid';
 import { getImportErrorMessage } from '../utils/importError';
 import { pdfIdentityMatch, pdfTargetCandidates } from './pdfAssociation';
@@ -153,9 +154,14 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
     const single = rows.length === 1 ? rows[0] : undefined;
     return <div className="paper-batch-upload">
         <div className="paper-batch-drop" onDragOver={event => event.preventDefault()} onDrop={drop}>
-            <div><Button disabled={fileDisabled || reading} onClick={() => files.current?.click()}>{rows.length ? '继续添加' : '点击选择'}</Button>
-            <Button disabled={fileDisabled || reading} onClick={() => folder.current?.click()}>选择文件夹</Button></div>
-            <span>{reading ? `正在识别文献…${progress}` : `也可将文件或文件夹拖到这里 · ${targetId ? 'PDF' : 'PDF、BibTeX、RIS、CSV'}`}</span>
+            <button type="button" className="paper-batch-picker" disabled={fileDisabled || reading}
+                onClick={() => files.current?.click()}>
+                <UploadOutlined aria-hidden="true" />
+                <span>{reading ? `正在识别文献…${progress}` : <>拖拽 PDF 到这里，或<strong>{rows.length ? '继续添加' : '点击选择'}</strong></>}</span>
+                {!targetId && <small>支持 PDF、BibTeX、RIS、CSV</small>}
+            </button>
+            <button type="button" className="paper-batch-folder" disabled={fileDisabled || reading}
+                onClick={() => folder.current?.click()}><FolderOpenOutlined aria-hidden="true" />选择文件夹</button>
             <input hidden type="file" ref={files} aria-label="选择文献文件" multiple disabled={fileDisabled || reading} accept={targetId ? '.pdf' : '.pdf,.bib,.ris,.csv'} onChange={choose}/>
             <input hidden type="file" ref={el => { folder.current = el; el?.setAttribute('webkitdirectory', ''); }} aria-label="选择文献文件夹" multiple disabled={fileDisabled || reading} onChange={choose}/>
         </div>

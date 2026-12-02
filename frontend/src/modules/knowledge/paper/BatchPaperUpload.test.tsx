@@ -43,7 +43,7 @@ describe('batch literature import', () => {
         expect(screen.getByRole('textbox', { name: '题名' })).toHaveValue('two');
         pick(['three.pdf']);
         await screen.findByText('可导入 3 篇文献');
-        expect(screen.getByRole('button', { name: '继续添加' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: /继续添加/ })).toBeEnabled();
         fireEvent.click(within(screen.getByRole('button', { name: 'two' }).closest('li')!).getByRole('button', { name: '移除' }));
         expect(screen.getByText('可导入 2 篇文献')).toBeVisible();
         expect(save).not.toHaveBeenCalled();

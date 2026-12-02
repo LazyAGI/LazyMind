@@ -146,6 +146,10 @@ export function readPrintedFields(pages: string[], title = ''): RecognizedPdfMet
                 break;
             }
         }
+        // Some journal mastheads encode every digit and CJK character as a separate text run.
+        const masthead = page.slice(0, 400).normalize('NFKC').replace(/\s+/g, '');
+        const issueDate = masthead.match(/^第\d+卷第\d+期((?:18|19|20)\d{2})年(?:1[0-2]|0?[1-9])月/u);
+        if (issueDate && !year) year = Number(issueDate[1]);
         const citation = page.match(/^\s*Cite (?:This|as)\s*:\s*([^\n]{2,100}?)\s+((?:18|19|20)\d{2}),\s*\d+/im);
         if (citation) {
             venue = citation[1].trim();

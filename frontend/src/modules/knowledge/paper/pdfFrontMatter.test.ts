@@ -47,3 +47,7 @@ it('reads a mixed-language byline and a translated abstract in the left column',
         run('这是摘要。', 55, 650, 80), run('正文右栏。', 315, 650, 90), run('一、简介', 55, 620, 50)];
     expect(readFirstPageLayout(items, [0, 0, 612, 792], ['王明'])).toEqual({ authors: ['王明', 'Ada Bell'], abstract: '这是摘要。' });
 });
+
+it('reads the publication month from a full-width journal masthead with fragmented digits', () => {
+    expect(readPrintedFields(['第４２卷 第７期\n２\n０\n１\n９年７月 计算机学报\n收稿日期：2018年9月']).year).toBe(2019);
+});
