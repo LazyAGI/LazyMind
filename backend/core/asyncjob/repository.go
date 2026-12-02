@@ -95,7 +95,9 @@ func enqueue(ctx context.Context, db *gorm.DB, req EnqueueRequest, inTransaction
 					return err
 				}
 				if retired != nil {
-					newKey := req.IdempotencyKey + ":done:" + retired.ID
+					// PostgreSQL stores this in varchar(128). The request key may
+					// already fill that column, so archive by the unique job ID.
+					newKey := "completed-job:" + retired.ID
 					if err := tx.Model(&orm.AsyncJob{}).
 						Where("id = ?", retired.ID).
 						Update("idempotency_key", newKey).Error; err != nil {
