@@ -239,7 +239,7 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
             <dl><dt>标题</dt><dd>{current.metadata.title}</dd><dt>年份</dt><dd>{current.metadata.year || '待补全'}</dd><dt>会议／期刊</dt><dd>{current.metadata.venue || '待补全'}</dd><dt>DOI</dt><dd>{current.metadata.identifiers.doi || '未填写'}</dd><dt>arXiv</dt><dd>{current.metadata.identifiers.arxiv ? `${current.metadata.identifiers.arxiv}${current.arxivVersion || ''}` : '未填写'}</dd><dt>摘要</dt><dd>{current.metadata.abstract || '待补全'}</dd></dl>
             <div className="paper-detail-tags">{getPaperTags(current.tags).map(tag => <Tag key={tag}>{tag}</Tag>)}</div>
           </>}
-          <div className="paper-detail-section-head"><h3>全文附件</h3></div>
+          <div className="paper-detail-section-head"><h3>全文附件</h3>{onAddPdf && <Button type="text" size="small" icon={<PlusOutlined aria-hidden="true"/>} disabled={disabled || saving || editing} onClick={onAddPdf}>添加 PDF</Button>}</div>
           <p className="paper-detail-muted">{pdfs.length ? <button type="button" className="paper-detail-tab-link" onClick={() => changeTab('attachments')}>PDF · {pdfs.length} 份，查看附件与版本</button> : attachments.length ? '尚未添加入库 PDF，可在附件页查看其他材料。' : '仅题录，尚未添加 PDF。'}</p>
           <div className="paper-detail-section-head"><h3>导入信息</h3></div>
           <dl aria-label="论文导入信息"><dt>导入方式</dt><dd>{paperImportMethodName(current.importMethod)}</dd><dt>导入来源</dt><dd>{sourceLabel[current.source] || '未记录'}</dd><dt>原始链接</dt><dd>{sourceUrl ? <ExternalLink href={sourceUrl} target="_blank" rel="noopener noreferrer">{sourceUrl}</ExternalLink> : '未记录'}</dd></dl>

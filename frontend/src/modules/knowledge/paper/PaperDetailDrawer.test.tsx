@@ -11,6 +11,13 @@ vi.mock('./PaperAttachmentPreview', () => ({ default: ({ attachment }: { attachm
 const fixture=()=>libraryFixture({papers:[paperFixture({metadata:{year:2026}})]});
 afterEach(cleanup);
 describe('durable paper notes', () => {
+    it('offers PDF association from the paper details', () => {
+        const data = fixture(), onAddPdf = vi.fn();
+        render(<PaperDetailDrawer datasetId="library" paper={data.papers[0]} data={data} onAddPdf={onAddPdf} onClose={vi.fn()} onAddNote={vi.fn()}/>);
+        const section = screen.getByRole('heading', {name:'全文附件'}).parentElement!;
+        fireEvent.click(within(section).getByRole('button', {name:'添加 PDF'}));
+        expect(onAddPdf).toHaveBeenCalledOnce();
+    });
     it('shows bibliography failure separately and refreshes the record after retry completes', async () => {
         const data = fixture(), onBibliographyUpdated = vi.fn();
         data.attachments[0].contentRef = 'stored';

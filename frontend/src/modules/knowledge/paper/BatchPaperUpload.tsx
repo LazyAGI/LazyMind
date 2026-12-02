@@ -3,7 +3,7 @@ import { Button, Checkbox, Select, message } from 'antd';
 import { CloseOutlined, FilePdfOutlined, FileTextOutlined, FolderOpenOutlined, PlusOutlined, RightOutlined, UploadOutlined } from '@ant-design/icons';
 import { v4 as uuid } from 'uuid';
 import { getImportErrorMessage } from '../utils/importError';
-import { pdfIdentityMatch, pdfTargetCandidates } from './pdfAssociation';
+import { pdfIdentityMatch } from './pdfAssociation';
 import { createPaperRecord, type PaperLibraryData, type PaperRecord } from './model';
 import { duplicateOf } from './model';
 import { PdfRevisionConflict, pdfAttachments, readDroppedFiles, selectTarget, type FileRow, type FileSelection } from './batchPaperFiles';
@@ -237,7 +237,7 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                 const inactive = fileDisabled || reading || row.state === 'success' || row.state === 'skipped';
                 const immutable = inactive || replay;
                 const open = row.key === expanded;
-                const duplicateStatus = duplicate || repeated || (row.state === 'skipped' && row.reason === '库中已有此题录');
+                const duplicateStatus = duplicate || repeated || (row.state === 'skipped' && (row.reason === '库中已有此题录' || row.reason?.includes('文献详情')));
                 const bibliographySummary = row.paper ? [row.paper.metadata.authors.join(', '), row.paper.metadata.year || '', row.paper.metadata.venue, row.paper.metadata.abstract].filter(Boolean).join(' · ') : '';
                 return <li key={row.key} className={[open && 'is-current', duplicateStatus && 'is-duplicate'].filter(Boolean).join(' ')}>
                     <div className="paper-batch-row">
@@ -264,7 +264,6 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                             {row.state === 'success' && <small>已导入</small>}
                     </div>}
 
-                    {open && conflict && targetId && <Button disabled={immutable} onClick={() => patch(row.key, { ...selectTarget(row, data), selectedNew: true })}>作为新论文导入</Button>}
                     {open && row.format && bibliographySummary && <p>{bibliographySummary}</p>}
                 </li>;
             })}
@@ -272,15 +271,12 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
             {selected?.row.pdf && <aside className="paper-batch-detail" aria-label="当前 PDF 详情">
                 <div className="paper-batch-detail-heading"><span>核对这篇论文</span>{singleReview ? <Button type="text" className="paper-batch-detail-remove" icon={<CloseOutlined aria-hidden="true"/>} aria-label="移除当前文件" title="移除文件" disabled={fileDisabled || reading} onClick={() => removeRow(selected.row.key)}/> : <small>{entries.findIndex(item => item.row.key === selected.row.key) + 1} / {rows.length}</small>}</div>
                 <PdfImportReview key={selected.row.key} metadata={selected.row.pdf} draftMetadata={selected.row.paper?.metadata} file={selected.row.file}
-                    target={selected.row.target} papers={data.papers}
-                    candidateIds={pdfTargetCandidates(data.papers, selected.row.pdf).map(p => p.id)}
-                    fixedTarget={!!targetId || !!selected.row.documentId}
+                    target={selected.row.target}
                     conflict={selected.conflict && (!!targetId || !selected.skipped)} requiresConfirmation={selected.uncertain}
                     confirmed={!!selected.row.confirmed}
                     disabled={fileDisabled || reading || selected.replay || selected.row.state === 'success' || selected.row.state === 'skipped'}
                     metadataReadOnly={!!selected.row.documentId}
                     onConfirmedChange={confirmed => patch(selected.row.key, { confirmed })}
-                    onTargetChange={id => patch(selected.row.key, { ...selectTarget(selected.row, data, data.papers.find(p => p.id === id)), selectedNew: !id })}
                     onMetadataChange={metadata => selected.row.paper && patch(selected.row.key, { paper: { ...selected.row.paper, metadata } })}/>
                 {selected.duplicate && <div className="paper-batch-duplicate">
                         <div><strong>{selected.row.decision === 'replace' ? '准备替换已有 PDF' : '这份 PDF 已存在'}</strong><span>{selected.row.decision === 'replace' ? '确认要更新的附件，然后继续导入。' : '导入时会自动跳过，不影响其他论文。'}</span></div>

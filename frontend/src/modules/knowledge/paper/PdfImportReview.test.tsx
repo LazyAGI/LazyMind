@@ -6,7 +6,7 @@ import { paperFixture } from './__tests__/fixtures';
 import type { PaperMetadata } from './model';
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 const paper = paperFixture({ metadata: { title: 'Recognized title', authors: [], year: 0 } });
-const defaults = { metadata: paper, papers: [], candidateIds: [], fixedTarget: false, conflict: false, requiresConfirmation: false, confirmed: false, disabled: false, onTargetChange: vi.fn(), onConfirmedChange: vi.fn() };
+const defaults = { metadata: paper, conflict: false, requiresConfirmation: false, confirmed: false, disabled: false, onConfirmedChange: vi.fn() };
 it('allows correcting title and authors before saving while leaving other fields to background completion', () => {
  function Review() {
   const [metadata, setMetadata] = useState<PaperMetadata>(paper.metadata);
@@ -21,6 +21,8 @@ it('allows correcting title and authors before saving while leaving other fields
  expect(screen.queryByRole('textbox', { name: 'DOI' })).not.toBeInTheDocument();
  expect(paper.metadata.title).toBe('Recognized title');
  expect(screen.queryByText('文件识别结果')).not.toBeInTheDocument();
+ expect(screen.queryByText('保存到')).not.toBeInTheDocument();
+ expect(screen.queryByRole('combobox', { name: 'PDF 关联论文' })).not.toBeInTheDocument();
 });
 it('does not edit existing target metadata when associating an attachment', () => {
  render(<PdfImportReview {...defaults} target={paper} draftMetadata={paper.metadata} onMetadataChange={vi.fn()} />);

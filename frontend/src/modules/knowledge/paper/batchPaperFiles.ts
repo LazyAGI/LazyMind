@@ -21,7 +21,6 @@ export type FileRow = FileSelection & {
     decision?: 'replace' | 'skip';
     excluded?: boolean;
     confirmed?: boolean;
-    selectedNew?: boolean;
     documentId?: string;
     confirmationStarted?: boolean;
     state: 'pending' | 'ready' | 'failed' | 'needs_review' | 'skipped' | 'success';
@@ -92,8 +91,10 @@ export async function recognizeFile(selection: FileSelection, datasetId: string,
         const owner = data.attachments.find(a => hash && a.contentHash === hash && a.available !== false && a.kind === 'pdf');
         const selectedId = targetId || owner?.paperId;
         const candidates = pdfTargetCandidates(data.papers, pdf);
-        const target = selectedId ? data.papers.find(p => p.id === selectedId) : candidates.length === 1 ? candidates[0] : undefined;
+        const target = selectedId ? data.papers.find(p => p.id === selectedId) : undefined;
         if (targetId && !target) throw new Error('目标论文已移除，请重新打开后添加 PDF');
+        if (!targetId && !owner && candidates.length)
+            return [{ ...row, pdf, hash, paper: { ...pdf, folderId }, state: 'skipped', reason: '库中已有匹配论文；请在该文献详情中添加 PDF' }];
         return [selectTarget({ ...row, pdf, hash, paper: { ...pdf, folderId } }, data, target)];
     }
     if (targetId || (extension !== 'bib' && extension !== 'csv' && extension !== 'ris'))
@@ -133,8 +134,8 @@ export async function savePdfRow(row: FileRow, datasetId: string, data: PaperLib
     if (pdfIdentityMatch(target, row.pdf) === 'conflict') throw new Error('PDF 与目标论文身份冲突，未添加附件');
     const owner = row.hash && data.attachments.find(a => a.contentHash === row.hash && a.available !== false);
     if (owner && owner.paperId !== target.id) throw new Error('这份 PDF 已存在于其他论文，请重新核对归属');
-    if (!row.documentId && !row.target && !row.selectedNew && pdfTargetCandidates(data.papers, row.pdf).length === 1)
-        throw new Error('当前库中出现了匹配的论文，请重新识别后选择导入方式');
+    if (!row.documentId && !row.target && pdfTargetCandidates(data.papers, row.pdf).length)
+        throw new Error('库中已有匹配论文；请在该文献详情中添加 PDF');
     let documentId = row.documentId;
     if (!documentId) {
         if (!upload || !row.file) throw new Error('PDF 上传不可用');

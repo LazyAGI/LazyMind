@@ -10,7 +10,7 @@ import BatchPaperUpload from './BatchPaperUpload';
 import { recognizeFile, savePdfRow, selectTarget, type FileSelection, type FileRow } from './batchPaperFiles';
 import { getImportErrorMessage } from '../utils/importError';
 import { isArxivInput } from './arxivImport';
-import type { PdfPaper } from './pdfAssociation';
+import { pdfTargetCandidates, type PdfPaper } from './pdfAssociation';
 import PaperLinkProgress, { PaperBibliographyProgress, type PaperLinkPhase } from './PaperLinkProgress';
 import type { PaperNotification } from './usePaperNotifications';
 type ImportMethod = 'upload' | 'identifier' | 'bibliography';
@@ -366,6 +366,10 @@ export function usePaperImports(options: ImportOptions) {
                 batchBibliographyRequests.current.delete(row.key);
                 return {};
             }
+            // Recognition may finish after submit starts. Recheck before upload so
+            // a normal import never silently attaches to an existing paper.
+            if (!row.target && row.pdf && pdfTargetCandidates(dataRef.current.papers, row.pdf).length)
+                return false as const;
             await mutate(() => savePdfRow(row, datasetId, dataRef.current, onUploadPdf, onUploaded, isCurrentScope), notice);
             return { updated: dataRef.current.papers.find(p => p.id === row.target?.id) };
         },
