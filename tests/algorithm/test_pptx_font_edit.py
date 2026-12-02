@@ -577,3 +577,28 @@ def test_published_legacy_font_resource_is_required_for_native_export(html_tools
     assert '/static-files/presentation-fonts/' in html
     assert '/*lazymind-font:' in html
     assert 'data:font/' not in html
+
+
+def test_external_native_build_preserves_order_notes_and_subsets_each_face_once(deck, monkeypatch):
+    import base64
+    import io
+    from lazymind.chat.engine.tools.file_resources import pptx_font_embedding as embedding
+    from lazymind.chat.workflow.external_ppt_tools import ppt_build_native_text
+    subset = Mock(wraps=embedding.eot_data)
+    monkeypatch.setattr(embedding, 'eot_data', subset)
+    slides = [{'title': 'Title 2', 'bullets': ['正文', 'Body'], 'notes': 'Keep notes'},
+              {'title': 'Title 1', 'bullets': ['text']}]
+    result = ppt_build_native_text(slides, 'Test Font')
+    assert result['page_count'] == 2
+    assert subset.call_count == 1
+    output = result['files'][0]
+    raw = base64.b64decode(output['content_base64'], validate=True)
+    prs = Presentation(io.BytesIO(raw))
+    for slide, spec in zip(prs.slides, slides):
+        assert slide.shapes.title.text == spec['title']
+        assert slide.placeholders[1].text_frame.text.splitlines() == spec['bullets']
+    assert prs.slides[0].notes_slide.notes_text_frame.text == 'Keep notes'
+    assert not prs.slides[1].has_notes_slide
+    with ZipFile(io.BytesIO(raw)) as archive:
+        assert archive.testzip() is None
+        assert len([part for part in archive.namelist() if part.startswith('ppt/fonts/')]) == 1
