@@ -65,7 +65,9 @@ if str(LIB_DIR) not in sys.path:
 from model_client import ModelClientError, llm, vlm  # noqa: E402
 from presentation_assets import InvalidNamedIcon, prompt_catalog, resolve_html as resolve_asset_html  # noqa: E402
 import template_html  # noqa: E402
-from material_images import bind_prompt_materials, normalize_material_sources, missing_material_images  # noqa: E402
+from source_tables import cited_table_excerpts, extracted_documents  # noqa: E402
+from material_images import (bind_prompt_materials, foreground_image_sources, missing_material_images,
+                             normalize_material_sources)  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -399,19 +401,8 @@ def _build_deterministic_page_query(payload: dict) -> str:
             json.dumps(inherited_table, ensure_ascii=False, indent=2),
         ])
 
-    inherited_path = payload.get("inherited_image_local_path")
-    if inherited_path:
-        image_contract = {
-            "path": _page_relative_asset_path(inherited_path),
-            "size": payload.get("inherited_image_size"),
-            "alt": payload.get("inherited_image_alt"),
-            "caption_hint": payload.get("inherited_image_caption_hint"),
-        }
-        lines.extend([
-            "",
-            "INHERITED FOREGROUND IMAGE — use this exact relative path and preserve its aspect ratio (JSON):",
-            json.dumps(image_contract, ensure_ascii=False, indent=2),
-        ])
+    lines.extend(_source_table_prompt(payload.get("source_table_excerpts") or []))
+    lines.extend(_foreground_image_prompt(payload.get("inherited_images") or []))
 
     background_path = payload.get("background_image_local_path")
     if background_path:
@@ -443,12 +434,30 @@ def _page_relative_asset_path(path: str) -> str:
     return f"../{normalized.lstrip('./')}"
 
 
+def _source_table_prompt(excerpts: list[dict]) -> list[str]:
+    if not excerpts:
+        return []
+    return ["", "SOURCE TABLE EXCERPTS (verbatim evidence; preserve row, column, units and qualifiers). "
+            "Only display values supported by the supplied cells; omit unavailable rows or values.",
+            json.dumps(excerpts, ensure_ascii=False, indent=2)]
+
+
+def _foreground_image_prompt(images: list[dict]) -> list[str]:
+    if not images:
+        return []
+    return [
+        "", "INHERITED FOREGROUND IMAGES — place every listed image on this slide. "
+        "Use the exact path for each foreground <img>, preserve aspect ratio and match its caption.",
+        json.dumps(images, ensure_ascii=False, indent=2),
+    ]
+
+
 def _build_brief_page_query(
     brief: str,
     style: dict,
     *,
-    inherited_image: dict | None = None,
-    inherited_image_size: dict | None = None,
+    inherited_images: list[dict] | None = None,
+    source_tables: list[dict] | None = None,
     background_image: dict | None = None,
     page_outline: dict | None = None,
 ) -> str:
@@ -475,19 +484,8 @@ def _build_brief_page_query(
                         if page_outline.get(key)}, ensure_ascii=False, indent=2),
             "Use these hints when compatible with the edited brief; do not restore superseded content or layouts.",
         ])
-    inherited_path = (inherited_image or {}).get('local_path')
-    if inherited_path:
-        lines.extend([
-            "",
-            "INHERITED FOREGROUND IMAGE — this material image is mandatory on the slide (JSON):",
-            json.dumps({
-                "path": _page_relative_asset_path(inherited_path),
-                "size": inherited_image_size,
-                "alt": (inherited_image or {}).get('alt') or None,
-            }, ensure_ascii=False, indent=2),
-            "Insert exactly one foreground <img> whose src is the exact path above. "
-            "Do not leave an empty image container and do not use the image as a CSS background.",
-        ])
+    lines.extend(_source_table_prompt(source_tables or []))
+    lines.extend(_foreground_image_prompt(inherited_images or []))
     background_path = (background_image or {}).get('local_path')
     if background_path:
         lines.extend([
@@ -1265,93 +1263,78 @@ def _outline_reference_image_mentions(
 
     Some models put ``material_03`` in ``visual_hints`` but omit the
     structured ``use_image`` field.  The page renderer cannot infer an image
-    from prose, so retain that intent here before applying a sequential
-    fallback.
+    from prose, so retain names explicitly given in its visual brief.
     """
-    page_text = json.dumps(page, ensure_ascii=False).lower()
-    mentions: list[tuple[int, int]] = []
+    page_text = str(page.get("visual_hints") or "").lower()
+    # Explicit bindings still apply when the layout also excludes other
+    # assets. Do not interpret a negative instruction as an image placement.
+    if re.search(r"不要|禁止|排除|不使用|不展示|\b(?:omit|exclude|without|do not|don['’]t)\b", page_text):
+        return []
+    matches: dict[str, list[int]] = {}
     for entry in available_reference_images:
         index = entry.get("reference_image_index")
-        if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+        if type(index) is not int or index < 0:
             continue
         basename = str(entry.get("basename") or "").strip().lower()
-        candidates = [basename, Path(basename).stem] if basename else []
-        material_match = re.match(r"material[_\s-]*0*(\d+)", basename)
-        if material_match:
-            number = int(material_match.group(1))
-            candidates.extend((f"material_{number:02d}", f"material_{number}"))
-        positions = [page_text.find(candidate) for candidate in candidates if candidate]
-        positions = [position for position in positions if position >= 0]
-        if positions:
-            mentions.append((min(positions), index))
-    return [index for _, index in sorted(mentions)]
+        if not basename:
+            continue
+        names = {basename, Path(basename).stem}
+        material = re.match(r"material[_ -]*0*(\d+)", basename)
+        if material:
+            number = int(material[1])
+            names.update((f"material_{number:02d}", f"material_{number}"))
+        for name in names:
+            matches.setdefault(name, []).append(index)
+    # Gallery briefs often name each image as a separate caption and describe
+    # only their arrangement in visual_hints. An exact list of filenames on an
+    # explicitly image-bound page is stronger evidence than a prose mention.
+    if page.get("use_image"):
+        labels = [str(bullet.get("head") or "").strip().lower() for bullet in page.get("bullets", [])
+                  if isinstance(bullet, dict)]
+        basenames = {str(item.get("basename") or "").lower() for item in available_reference_images}
+        if labels and all(label in basenames and len(matches.get(label, [])) == 1 for label in labels):
+            page_text += " " + " ".join(labels)
+    positions = []
+    for name, indices in matches.items():
+        if len(indices) != 1:
+            continue
+        match = re.search(r"(?<![a-z0-9_-])" + re.escape(name) + r"(?![a-z0-9_-])", page_text)
+        if match:
+            positions.append((match.start(), indices[0]))
+    return list(dict.fromkeys(index for _, index in sorted(positions)))
 
 
-def _ensure_outline_reference_images(
-    pages: list[dict],
-    available_reference_images: list[dict],
-) -> int:
-    """Repair missing/invalid Pool-B image bindings in an LLM outline.
-
-    Valid document-embedded (Pool-A) bindings are left untouched.  Valid
-    Pool-B bindings are de-duplicated, then empty pages first receive images
-    named in their own prose and finally the remaining images in source order.
-    """
-    available_indices = [
-        entry.get("reference_image_index")
-        for entry in available_reference_images
-        if isinstance(entry.get("reference_image_index"), int)
-        and not isinstance(entry.get("reference_image_index"), bool)
-        and entry.get("reference_image_index") >= 0
-    ]
-    available_set = set(available_indices)
-    used: set[int] = set()
+def _ensure_outline_reference_images(pages: list[dict], available_reference_images: list[dict]) -> int:
+    """Keep page-owned image bindings and recover filenames in its visual brief."""
+    available = {item["reference_image_index"] for item in available_reference_images
+                 if type(item.get("reference_image_index")) is int and item["reference_image_index"] >= 0}
     repaired = 0
-
     for page in pages:
         original = page.get("use_image")
-        if original is None:
-            continue
-        candidates = original if isinstance(original, list) else [original]
-        selected: dict | None = None
-        for candidate in candidates:
-            if not isinstance(candidate, dict):
+        refs = original if isinstance(original, list) else [original]
+        selected = []
+        for ref in refs:
+            if not isinstance(ref, dict):
                 continue
-            if "reference_image_index" in candidate:
-                index = candidate.get("reference_image_index")
-                if (
-                    isinstance(index, int)
-                    and not isinstance(index, bool)
-                    and index in available_set
-                    and index not in used
-                ):
-                    selected = {"reference_image_index": index}
-                    used.add(index)
-                    break
+            if "reference_image_index" in ref:
+                index = ref["reference_image_index"]
+                if type(index) is not int or index not in available:
+                    continue
+                binding = {"reference_image_index": index}
+            elif all(type(ref.get(key)) is int and ref[key] >= 0 for key in ("doc_index", "image_index")):
+                binding = {"doc_index": ref["doc_index"], "image_index": ref["image_index"]}
+            else:
                 continue
-            if "doc_index" in candidate and "image_index" in candidate:
-                selected = candidate
-                break
-        if selected is None:
-            page["use_image"] = None
+            if binding not in selected:
+                selected.append(binding)
+        for index in _outline_reference_image_mentions(page, available_reference_images):
+            binding = {"reference_image_index": index}
+            if binding not in selected:
+                selected.append(binding)
+        result = selected if len(selected) > 1 else next(iter(selected), None)
+        if result != original:
+            page["use_image"] = result
             repaired += 1
-        elif isinstance(original, list) or selected != original:
-            page["use_image"] = selected
-            repaired += 1
-
-    for page in pages:
-        if page.get("use_image") is not None:
-            continue
-        mentioned = _outline_reference_image_mentions(page, available_reference_images)
-        index = next((item for item in mentioned if item not in used), None)
-        if index is None:
-            index = next((item for item in available_indices if item not in used), None)
-        if index is None:
-            break
-        page["use_image"] = {"reference_image_index": index}
-        used.add(index)
-        repaired += 1
-
     return repaired
 
 
@@ -1612,12 +1595,8 @@ def _html_has_foreground_image(html: str, expected_path: str) -> bool:
     expected_basename = str(expected_path or '').replace('\\', '/').rsplit('/', 1)[-1]
     if not expected_basename:
         return False
-    for tag_match in re.finditer(r'<img\b[^>]*>', html or '', re.IGNORECASE):
-        tag = tag_match.group(0)
-        src_match = re.search(r'\bsrc\s*=\s*(["\'])(.*?)\1', tag, re.IGNORECASE)
-        if not src_match:
-            continue
-        src = src_match.group(2).strip().replace('\\', '/')
+    for source in foreground_image_sources(html):
+        src = source.strip().replace('\\', '/')
         if src.rsplit('/', 1)[-1].split('?', 1)[0] == expected_basename:
             return True
     return False
@@ -1784,21 +1763,8 @@ def _resolve_inherited_table(ip: dict, page_outline: dict) -> dict | None:
         return None
 
 
-def _resolve_inherited_image(ip: dict, page_outline: dict, deck: Path, page_no: int) -> dict | None:
-    """Resolve `page_outline.use_image` into a concrete image.
-
-    Two variants are supported:
-      - Pool A (doc-embedded): `{"doc_index": D, "image_index": I}` — looks up
-        raw_documents.json → `documents[D].inherited_images[I].path`.
-      - Pool B (standalone user uploads): `{"reference_image_index": N}` —
-        looks up `info_pack.user_assets.reference_images[N]`.
-    Either way, copy the image into `<deck_dir>/images/page_XXX_inherited.<ext>`
-    and return its relative path + alt text.
-    """
-    ref = page_outline.get("use_image")
-    if not isinstance(ref, dict) or not ref:
-        return None
-
+def _resolve_inherited_image(ip: dict, ref: dict, deck: Path, page_no: int, position: int) -> dict | None:
+    """Stage one bound source image and recover its original caption and dimensions."""
     src = ""
     alt = ""
 
@@ -1863,21 +1829,41 @@ def _resolve_inherited_image(ip: dict, page_outline: dict, deck: Path, page_no: 
 
     if not src:
         return None
-    # Remote URL: pass through as-is (page_html may embed it directly)
     if src.startswith(("http://", "https://", "data:")):
-        return {"remote_url": src, "local_path": None, "alt": alt}
+        return {"path": src, "alt": alt}
 
-    src_path = Path(src)
-    if not src_path.exists() or not src_path.is_file():
+    src_path = deck / src
+    if not src_path.is_file():
         return None
+    # Preserve existing file paths for the first image and distinguish siblings
+    # with the same extension (e.g. an ordered three-image comparison).
+    suffix = "" if position == 1 else f"_{position}"
+    dst_rel = f"images/page_{page_no:03d}_inherited{suffix}{src_path.suffix.lower() or '.png'}"
+    dst = deck / dst_rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(src_path.read_bytes())
+    digest = ip.get("document_digest")
+    inherited = digest.get("inherited_images", []) if isinstance(digest, dict) else []
+    hint = next((item.get("caption_hint") for item in inherited if isinstance(item, dict)
+                 and all(item.get(key) == value for key, value in ref.items())), None)
+    if "reference_image_index" in ref:
+        caption = (entry.get("caption") if isinstance(entry, dict) else None) or (
+            ua.get("reference_image_captions") or {}).get(src)
+    else:
+        caption = img.get("vlm_caption") if isinstance(img, dict) else None
+    return {"path": _page_relative_asset_path(dst_rel), "size": _read_image_size(dst),
+            "alt": alt, "caption_hint": caption or hint}
 
-    # Copy into <deck_dir>/images/page_XXX_inherited.<ext> (preserve ext)
-    ext = src_path.suffix.lower() or ".png"
-    dst_rel = f"images/page_{page_no:03d}_inherited{ext}"
-    dst_abs = deck / dst_rel
-    dst_abs.parent.mkdir(parents=True, exist_ok=True)
-    dst_abs.write_bytes(src_path.read_bytes())
-    return {"remote_url": None, "local_path": dst_rel, "alt": alt}
+
+def _resolve_inherited_images(ip: dict, page: dict, deck: Path, page_no: int) -> list[dict]:
+    refs = page.get("use_image") or []
+    images = []
+    for position, ref in enumerate(refs if isinstance(refs, list) else [refs], 1):
+        image = _resolve_inherited_image(ip, ref, deck, page_no, position) if isinstance(ref, dict) else None
+        if not image:
+            raise ValueError(f"page {page_no}: cannot resolve bound image {ref!r}")
+        images.append(image)
+    return images
 
 
 def _resolve_background_image(deck: Path, page_no: int) -> dict | None:
@@ -1935,80 +1921,11 @@ def cmd_page_html(deck: Path, page_no: int, *, llm_call=None, edit_instruction: 
         return _fail(f"asset_plan missing page {page_no}")
 
     inherited_table = _resolve_inherited_table(ip, page_outline)
-    inherited_image = _resolve_inherited_image(ip, page_outline, deck, page_no)
+    try:
+        inherited_images = _resolve_inherited_images(ip, page_outline, deck, page_no)
+    except (OSError, ValueError) as exc:
+        return _fail(str(exc), page_no=page_no)
     background_image = _resolve_background_image(deck, page_no)
-
-    # Inherited image: collect every textual hint the upstream pipeline
-    # already produced. Resolution order (best → worst):
-    #   1. ppt-entry's `caption_images.py` (VLM, actual image content)
-    #      Pool A → raw_documents.json[doc_index].inherited_images[image_index].vlm_caption
-    #      Pool B → info_pack.user_assets.reference_image_captions[abs_path]
-    #   2. document_digest LLM's caption_hint (text-only guess; legacy)
-    #   3. alt text from doc parser / filename
-    # Cached fields are read directly — we never re-caption here ("single source
-    # of truth": ppt-entry/scripts/caption_images.py owns image captioning).
-    inherited_image_size = None
-    inherited_image_caption_hint = None
-    if inherited_image and inherited_image.get("local_path"):
-        inherited_image_size = _read_image_size(deck / inherited_image["local_path"])
-        ref = page_outline.get("use_image") or {}
-        digest = ip.get("document_digest") or {}
-        ua = ip.get("user_assets") or {}
-
-        # Pool B (reference_image_index): look up the absolute upload path,
-        # then check the `reference_image_captions` map (or inline caption).
-        if "reference_image_index" in ref:
-            try:
-                idx = int(ref["reference_image_index"])
-                ref_imgs = ua.get("reference_images") or []
-                if 0 <= idx < len(ref_imgs):
-                    entry = ref_imgs[idx]
-                    if isinstance(entry, dict):
-                        abs_path = entry.get("path") or entry.get("local_path") or ""
-                        cap = (entry.get("caption") or entry.get("alt") or "").strip()
-                    else:
-                        abs_path = entry or ""
-                        cap = ""
-                    if not cap and abs_path:
-                        captions = ua.get("reference_image_captions") or {}
-                        cap = (captions.get(abs_path) or "").strip()
-                    if cap:
-                        inherited_image_caption_hint = cap
-            except (TypeError, ValueError):
-                pass
-
-        # Pool A (doc_index / image_index): prefer raw_documents.json's
-        # `vlm_caption` over the digest's `caption_hint`.
-        if inherited_image_caption_hint is None and "doc_index" in ref and "image_index" in ref:
-            rde = ip.get("raw_document_excerpts") or {}
-            raw_path = rde.get("path")
-            if raw_path and Path(raw_path).exists():
-                try:
-                    raw = _load_json(Path(raw_path))
-                    di = int(ref["doc_index"])
-                    ii = int(ref["image_index"])
-                    img_entry = raw["documents"][di]["inherited_images"][ii]
-                    if isinstance(img_entry, dict):
-                        cap = (img_entry.get("vlm_caption") or "").strip()
-                        if cap:
-                            inherited_image_caption_hint = cap
-                except (KeyError, IndexError, TypeError, json.JSONDecodeError):
-                    pass
-
-        # Fallback: digest's caption_hint (LLM guess based on doc text only).
-        if inherited_image_caption_hint is None:
-            for entry in digest.get("inherited_images") or []:
-                if not isinstance(entry, dict):
-                    continue
-                if "reference_image_index" in ref and "reference_image_index" in entry:
-                    if entry["reference_image_index"] == ref["reference_image_index"]:
-                        inherited_image_caption_hint = entry.get("caption_hint")
-                        break
-                elif "doc_index" in ref and "image_index" in ref:
-                    if (entry.get("doc_index") == ref["doc_index"]
-                            and entry.get("image_index") == ref["image_index"]):
-                        inherited_image_caption_hint = entry.get("caption_hint")
-                        break
 
     # Decorative T2I slots were removed; keep outline without asset_slots noise.
     outline_for_rewrite = dict(page_outline)
@@ -2020,15 +1937,15 @@ def cmd_page_html(deck: Path, page_no: int, *, llm_call=None, edit_instruction: 
     # --- Step 1: assemble the page-generator query ---
     # Default fast path is deterministic and removes one LLM call per page.
     # Set PPT_PAGE_PROMPT_MODE=llm-rewrite to restore the legacy two-call path.
+    page_text = json.dumps(page_outline, ensure_ascii=False)
     rewrite_user_payload = {
         "style_spec": style,
         "page_outline": outline_for_rewrite,
         "page_no": page_no,
         "inherited_table": inherited_table,
-        "inherited_image_local_path": (inherited_image or {}).get("local_path"),
-        "inherited_image_size": inherited_image_size,
-        "inherited_image_alt": (inherited_image or {}).get("alt") or None,
-        "inherited_image_caption_hint": inherited_image_caption_hint,
+        "inherited_images": inherited_images,
+        "source_table_excerpts": [] if inherited_table else cited_table_excerpts(
+            page_text, extracted_documents(ip, page_text)),
         "background_image_local_path": (background_image or {}).get("local_path"),
         "background_image_size": (background_image or {}).get("size"),
         "language": _resolve_language(tp, ip),
@@ -2068,7 +1985,7 @@ def cmd_page_html(deck: Path, page_no: int, *, llm_call=None, edit_instruction: 
         page_no,
         rewritten_query,
         page_plan=page_plan,
-        inherited_image=inherited_image,
+        inherited_images=inherited_images,
         background_image=background_image,
         prompt_mode=prompt_mode,
         language=_resolve_language(tp, ip),
@@ -2125,16 +2042,16 @@ def cmd_page_html_from_brief(
     if page_plan is None:
         return _fail(f'asset_plan missing page {page_no}')
 
-    inherited_image = _resolve_inherited_image(ip, page_outline, deck, page_no)
+    try:
+        inherited_images = _resolve_inherited_images(ip, page_outline, deck, page_no)
+    except (OSError, ValueError) as exc:
+        return _fail(str(exc), page_no=page_no)
     background_image = _resolve_background_image(deck, page_no)
-    inherited_image_size = None
-    if inherited_image and inherited_image.get('local_path'):
-        inherited_image_size = _read_image_size(deck / inherited_image['local_path'])
     page_query = _build_brief_page_query(
         brief_text,
         style,
-        inherited_image=inherited_image,
-        inherited_image_size=inherited_image_size,
+        inherited_images=inherited_images,
+        source_tables=cited_table_excerpts(brief_text, extracted_documents(ip, brief_text)),
         background_image=background_image,
         page_outline=page_outline,
     )
@@ -2143,7 +2060,7 @@ def cmd_page_html_from_brief(
         page_no,
         page_query,
         page_plan=page_plan,
-        inherited_image=inherited_image,
+        inherited_images=inherited_images,
         background_image=background_image,
         prompt_mode='slide-outline-brief',
         language=_resolve_language(tp, ip),
@@ -2158,7 +2075,8 @@ def _write_page_html_from_query(
     rewritten_query: str,
     *,
     page_plan: dict,
-    inherited_image: dict | None,
+    inherited_image: dict | None = None,
+    inherited_images: list[dict] | None = None,
     background_image: dict | None,
     prompt_mode: str,
     language: str,
@@ -2238,6 +2156,10 @@ def _write_page_html_from_query(
     extra_paths: list[str] = []
     if inherited_image and inherited_image.get('local_path'):
         extra_paths.append(inherited_image['local_path'])
+    for image in inherited_images or []:
+        if image["path"].startswith("../"):
+            extra_paths.append(image["path"][3:])
+    remote_images = [image["path"] for image in inherited_images or [] if not image["path"].startswith("../")]
     html = normalize_material_sources(html, deck)
     html, fixed = _normalize_img_srcs(html, page_plan, extra_paths=extra_paths)
     image_error = ''
@@ -2251,6 +2173,7 @@ def _write_page_html_from_query(
     html, background_restored = _restore_background_image(html, deck, required_background_path)
     required_materials = list(dict.fromkeys([*(material_images or []), *extra_paths]))
     missing_materials = missing_material_images(html, deck, required_materials)
+    missing_remote = [src for src in remote_images if src not in foreground_image_sources(html)]
     missing_foreground = bool(
         required_image_path
         and not _html_has_foreground_image(html, required_image_path)
@@ -2260,7 +2183,7 @@ def _write_page_html_from_query(
         and not _html_has_background_image(html, required_background_path)
     )
     invalid_document = not bool(_HTML_DOC_RE.fullmatch(html.strip()))
-    if (missing_foreground or missing_background or missing_materials or image_error
+    if (missing_foreground or missing_background or missing_materials or missing_remote or image_error
             or invalid_document or named_asset_error):
         corrections: list[str] = []
         if named_asset_error:
@@ -2282,6 +2205,8 @@ def _write_page_html_from_query(
             )
         for path in missing_materials:
             corrections.append(f'Include a visible foreground <img src="{_page_relative_asset_path(path)}"> for this required uploaded material.')
+        for src in missing_remote:
+            corrections.append(f'Include a foreground <img> using the exact source: {src}')
         if missing_background:
             background_src = _page_relative_asset_path(required_background_path)
             corrections.append(
@@ -2322,6 +2247,7 @@ def _write_page_html_from_query(
         html, retry_background_restored = _restore_background_image(html, deck, required_background_path)
         background_restored = background_restored or retry_background_restored
         missing_materials = missing_material_images(html, deck, required_materials)
+        missing_materials.extend(src for src in remote_images if src not in foreground_image_sources(html))
         if missing_materials:
             return _fail(f'page-html p{page_no}: missing or invalid material images after one repair attempt: '
                          + ', '.join(missing_materials), page_no=page_no)

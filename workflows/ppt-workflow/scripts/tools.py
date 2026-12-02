@@ -2241,6 +2241,8 @@ def _parse_inserted_outline_page(page_json: Union[str, dict, None]) -> dict[str,
     # iterable`` while resolving reference_image_index/doc_index. A boolean
     # carries no usable binding, so normalize it to no inherited asset.
     for field in ('use_image', 'use_table'):
+        if field == 'use_image' and isinstance(page.get(field), list):
+            continue
         if page.get(field) is not None and not isinstance(page.get(field), dict):
             page[field] = None
     return page
@@ -3371,7 +3373,7 @@ def _format_slide_outline_brief(page: dict) -> str:
             lines.append(f'{p["index"]}. ' + ' · '.join(x for x in bits if x))
 
     use_image = view.get('use_image')
-    if isinstance(use_image, dict) and use_image:
+    if isinstance(use_image, (dict, list)) and use_image:
         lines.append('')
         lines.append(f'配图：{json.dumps(use_image, ensure_ascii=False)}')
     use_table = view.get('use_table')
@@ -7229,8 +7231,8 @@ def ppt_replace_page_material_image(
 
     Register or generate the desired material first with
     ``ppt_register_material_images`` / ``ppt_generate_material_images``. This
-    tool attaches the current material pool to the existing deck, binds exactly
-    one Pool-B image to ``outline.pages[N].use_image``, republishes only that
+    tool attaches the current material pool to the existing deck, replaces the first
+    foreground figure (preserving other figures on a gallery page), republishes that
     page prompt, and regenerates only page N's HTML.
 
     Args:
@@ -7310,7 +7312,12 @@ def ppt_replace_page_material_image(
         )
 
     old_binding = page_outline.get('use_image')
-    page_outline['use_image'] = {'reference_image_index': selected_ref}
+    replacement = {'reference_image_index': selected_ref}
+    if isinstance(old_binding, list) and len(old_binding) > 1:
+        preserved = [ref for ref in old_binding[1:] if ref != replacement]
+        page_outline['use_image'] = [replacement, *preserved] if preserved else replacement
+    else:
+        page_outline['use_image'] = replacement
     try:
         _write_outline(deck, outline)
     except OSError as exc:
@@ -8980,7 +8987,8 @@ def ppt_plan_page_prompts(global_style: str, output_format: str = 'auto') -> dic
     timings = (json.loads(evidence['presentation_timing']).get('pages', [])
                if evidence['presentation_timing'] else [])
     _load_sn_ppt_modules()
-    from material_images import record_material_aliases
+    from material_images import bind_prompt_materials, record_material_aliases
+    from source_tables import cited_table_excerpts, extracted_documents
 
     workspace = getattr(ctx, 'workspace_path', '')
     record_material_aliases(deck, [], Path(workspace) / 'inputs' / 'material_images' if workspace else None)
@@ -8988,7 +8996,22 @@ def ppt_plan_page_prompts(global_style: str, output_format: str = 'auto') -> dic
     shared = {'output_format': output_format, 'evidence': evidence, 'reference_images': assets,
               'page_count': len(pages), 'background_pages': _deck_background_pages(deck),
               'launch_request': (ctx.params or {}).get('launch_user_input', '')}
-    fingerprint = hashlib.sha256(json.dumps([pages, shared], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    info_path = deck / 'info_pack.json'
+    info = json.loads(info_path.read_text(encoding='utf-8')) if info_path.is_file() else {}
+    documents = extracted_documents(info, "\n".join(pages))
+    page_sources = []
+    for page in pages:
+        # Only explicit image placements are binding. A filename in a citation
+        # or a quoted instruction to omit a figure is not a placement.
+        placements = re.findall(r'!\[[^\]\n]*\]\((?:<([^>]+)>|([^()\n]+))\)', page)
+        targets = '\n'.join((angle or plain).strip() for angle, plain in placements)
+        _, required = bind_prompt_materials(deck, targets) if targets else ('', [])
+        page_sources.append({'images': ['../' + path for path in required],
+                             'tables': cited_table_excerpts(page, documents)})
+    inputs = [pages, shared]
+    if any(source['images'] or source['tables'] for source in page_sources):
+        inputs.append(page_sources)
+    fingerprint = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     progress_path = deck / '.page_prompt_progress.json'
     complete_path = deck / 'complete_page_prompts.json'
     try:
@@ -9015,7 +9038,14 @@ def ppt_plan_page_prompts(global_style: str, output_format: str = 'auto') -> dic
                 _ppt_progress(f'正在规划第 {page_no} 页提示词，共 {len(pages)} 页',
                               10 + 70 * (page_no - 1) // len(pages))
                 try:
-                    saved[key] = _plan_one_page_prompt(shared, page_no, page, timing)
+                    sources = page_sources[page_no - 1]
+                    page_context = {**shared, 'approved_page_sources': sources}
+                    item = _plan_one_page_prompt(page_context, page_no, page, timing)
+                    if sources['images']:
+                        item['brief'] += '\n\nRequired foreground images in approved order:\n' + '\n'.join(sources['images'])
+                    if sources['tables']:
+                        item['brief'] += '\n\nVerbatim source table excerpts for checking figures, units and row labels:\n' + json.dumps(sources['tables'], ensure_ascii=False)
+                    saved[key] = item
                 except Exception as exc:
                     _page_attempt_guard(deck, {'page': page_no, 'error': str(exc)},
                                         tool_name='ppt_plan_page_prompts')

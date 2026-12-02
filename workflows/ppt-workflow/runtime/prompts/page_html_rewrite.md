@@ -23,10 +23,8 @@
 - `page_outline` —— 本页结构化大纲。`title` / `subtitle` / `bullets` / `narrative` / `data_points` 是观众可见内容；`slide_intent` / `visual_hints` / `page_kind` 是内部生成指令，不是页面文案。
 - `page_no` —— 当前是第几页。
 - `inherited_table` —— 若非空，是来自用户文档的一张表格的原始行数据，**必须完整体现在页面上**。
-- `inherited_image_local_path` —— 若非空，是来自用户文档的一张图片的相对路径，**必须作为页面前景图片使用**（不得当背景）。
-- `inherited_image_size` —— 若非空，给出该图片的原生像素尺寸 `{w, h, aspect}`。aspect = 宽/高。query 里要把这个尺寸 / 长宽比讲给生成器，让它给图片容器选合适的 width / height（保持长宽比，不压扁不拉长）。
-- `inherited_image_alt` —— 若非空，是该图片的简短 alt 文本（来自原文档的 alt 属性或文件名派生，例 `"fig3 dram market share"`）—— 兜底用，质量参差。
-- `inherited_image_caption_hint` —— **优先使用这条**作为图的内容描述基准。来源解析顺序（最优 → 兜底）：(1) ppt-entry 的 `caption_images.py` 用 VLM 真看图后写的中文 caption（最准）；(2) digest LLM 基于文档文字猜的 caption_hint（次之）；(3) 都没有就靠 `inherited_image_alt` 兜底。**必须在 query 里明文把这条写出来**，并据此引导生成器写贴合图片内容的 caption / 副标题 / 配文，而不是只放一张图不解释。
+- `inherited_images` 为本页有序的前景素材；每项含 path、size、alt、caption_hint。逐一保留准确路径、图注、比例及相互对应关系。
+- `source_table_excerpts` 含原材料文件名、表号及原文片段。若重绘数据表或图表，仅使用能对应到原文行、列与单位的数值。
 - `background_image_local_path` —— 若非空，是用户在启动询问中启用后按页生成的专用 AI 底图。query 必须保留其精确 `../images/page_XXX_background.*` 路径，并要求仅作为 `#bg` 背景使用。
 - `background_image_size` —— AI 底图的原始像素尺寸；背景使用 cover + center，不得当作前景素材图。
 - `language` —— zh / en。
@@ -45,14 +43,8 @@
 5. **继承 style_spec**：把 deck 的整体风格用一两句自然语言带出来（例："风格专业清新，主色是宝石蓝，辅以浅灰和小范围的琥珀色点缀；字体以黑体为主"），不要只说 "现代、简洁、专业" 这种套话。具体 hex 值、字体名可以写进去。
 6. **不要在 query 里重复 HTML 机械规范**：`.wrapper` 结构、`#bg` / `#ct` 分层、1600×900 画布、ECharts 容器 id 命名、`{renderer:'svg'}`、`__pptxChartsReady` 计数器、`../assets/echarts.min.js` script 路径、伪元素 `<span>` 包裹、单层背景、图片 `../images/` 前缀 —— 这些统一由下游生成器的 system prompt 管理，rewriter 只负责**内容、版面、风格指引**。忽略这条规则的唯一例外是 inherited_image 的具体相对路径（见下条），那个必须在 query 里显式写出来让生成器知道用哪张图。
 7. **处理 inherited_table**：如果输入里有 `inherited_table`，query 里必须明确说出 "这一页的核心是一张表格，包含以下几列……第一行是表头，内容如下……"，并把所有单元格原样列出（可以写成"第 1 行 X 列 Y，值为 …"这样的自然语言描述，或者直接用句子把每行写清楚）。同时主动规划语义分组：同列连续多行确实共享同一状态、类别或阶段时，在版面指引里写明列名、正文起止行（不含表头）、共享文字和垂直居中要求，由生成器合并展示；分组表头可横向合并。保留每行的原始信息和对应关系，不因数字或文字偶然相同就合并，不跨分组或表头/正文合并，遵从用户和原表明确的合并约束。
-8. **处理 inherited_image（硬性要求，不得忽略）**：如果输入里有 `inherited_image_local_path`，query 里必须**明确、显著、不可省略地**写出：
-   - 路径：`../<那个路径>`（精确引用，前缀 `../` 不能丢）。
-   - **图的内容描述**：取 `inherited_image_caption_hint`（首选）或 `inherited_image_alt`（备选）作为这张图"画的是什么"的语义说明，明文写进 query。例："这张图是 DRAM 市场份额饼图，三大原厂占比对比"。**没有这一条，生成器只能瞎猜，写出的配文会跑题**。
-   - **图的尺寸**：若 `inherited_image_size` 非空，把宽高 + aspect 也明文写出（例："原生 1280×720，aspect 约 1.78"），并给生成器一个具体的 width / height 建议（例："建议在版面里占 800px 宽，按原生比例算高约 450px"），保持图片不失真、不留黑边。
-   - PDF/知识库证据图：明确要求 `object-fit: contain`，完整保留坐标轴、图例和标注；将素材描述中的文件名与页码作为来源 caption 传下去。不能裁剪成装饰，不能从未核对的图形猜测数值。
-   - 摆放：作为前景 `<img>` 放在版面中显著位置（建议占页面 30-50% 视觉面积）。**不能当成背景（background-image）、不能放在蒙版下、不能用遮罩/渐变压暗覆盖文字**。
-   - 如果页面还有要点和数据，应该与这张图形成“图 + 文”的并列布局。技术/科研页必须保留关键机制、条件和结果；先去重、去装饰并调整图文分区，不能为放大图片删掉技术解释。
-9. **无配图时**：如果没有 `inherited_image_local_path`，query 要明说"这页没有可用的配图，请用纯文字 + CSS / SVG / ECharts 装饰把版面填满，不要留大片空白"。不要编造图片路径。
+8. **处理已有配图**：依次将 `inherited_images` 的每项 path 原样传给生成器，用可见的前景 img 展示。按 size 保留比例；描述优先采用 caption_hint，再采用 alt。保留配图和技术解释之间的对应关系。
+9. **无配图时**：当 `inherited_images` 为空，使用文字、CSS 或 SVG 排版。不要编造图片路径。
    `background_image_local_path` 不算前景配图；即使有底图，没有 inherited image 时仍不得编造前景 `<img>`。
 10. **处理 AI 底图（硬性）**：若 `background_image_local_path` 非空，query 必须写出精确相对路径，并要求生成器设置 `#bg { background-image: url(<精确路径>); background-size: cover; background-position: center; }`。不得将它输出为前景 `<img>`，也不得替换成自选颜色或虚构路径。
 11. **图表防遮挡（硬性）**：如果本页要用 ECharts（bar/line/pie 等），query 必须明确要求"图表区域内不要有任何覆盖元素"：禁止把说明卡、渐变遮罩、半透明蒙层、装饰线、悬浮标签、绝对定位文字压在图表上；图表说明文字放在图表外部并留出间距，确保图表完整可见，避免导出后只显示一半。
