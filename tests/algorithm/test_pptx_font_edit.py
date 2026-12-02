@@ -602,3 +602,26 @@ def test_external_native_build_preserves_order_notes_and_subsets_each_face_once(
     with ZipFile(io.BytesIO(raw)) as archive:
         assert archive.testzip() is None
         assert len([part for part in archive.namelist() if part.startswith('ppt/fonts/')]) == 1
+
+
+def test_external_native_build_uses_an_embeddable_default_font(deck, tmp_path, monkeypatch):
+    import base64
+    import io
+    from lazymind.chat.engine.tools.file_resources import font_library, presentation_edit
+    from lazymind.chat.workflow.external_ppt_tools import ExternalToolError, ppt_build_native_text
+
+    family = 'Noto Sans CJK SC'
+    font_library.register_font(make_font(tmp_path, family=family))
+    monkeypatch.setattr(presentation_edit, 'available_font_families', lambda: {family})
+    slides = [{'title': 'Title', 'bullets': ['正文'], 'notes': 'Keep notes'}]
+    result = ppt_build_native_text(slides)
+    raw = base64.b64decode(result['files'][0]['content_base64'], validate=True)
+    slide = Presentation(io.BytesIO(raw)).slides[0]
+    assert slide.shapes.title.text_frame.paragraphs[0].runs[0].font.name == family
+    assert slide.notes_slide.notes_text_frame.text == 'Keep notes'
+    with ZipFile(io.BytesIO(raw)) as archive:
+        assert any(part.startswith('ppt/fonts/') for part in archive.namelist())
+
+    with pytest.raises(ExternalToolError) as error:
+        ppt_build_native_text(slides, 'Songti SC')
+    assert error.value.code == 'FONT_UNAVAILABLE'

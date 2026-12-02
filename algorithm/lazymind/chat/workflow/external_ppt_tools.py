@@ -279,18 +279,20 @@ class NativeTextSlide(TypedDict):
 
 def ppt_build_native_text(
     slides: Annotated[list[NativeTextSlide], Field(min_length=1, max_length=100)],
-    font_family: Annotated[str, Field(min_length=1, max_length=128)] = 'Songti SC',
+    font_family: Annotated[str, Field(min_length=1, max_length=128)] | None = None,
 ) -> dict[str, Any]:
     """Build an editable, template-free title-and-bullets PPTX in one call.
 
     Pass the approved slides in order, including each slide's exact notes.
+    Omit font_family unless the brief requires a specific font.
     Use only for plain native text decks. Templates, figures, backgrounds,
     charts, tables and custom layouts require another authoring capability.
     Returns a downloadable file and a checked page count. Review before publishing.
     """
+    from lazymind.chat.engine.tools.file_resources.font_library import FontUnavailableError
     from lazymind.chat.engine.tools.file_resources.native_presentation import build_native_pptx
 
-    if any(not slide['title'].strip() for slide in slides) or not font_family.strip():
+    if any(not slide['title'].strip() for slide in slides) or (font_family is not None and not font_family.strip()):
         raise ExternalToolError('INVALID_ARGUMENT', 'Provide a visible title and a font family.', public=True)
     size = 0
     for slide in slides:
@@ -305,9 +307,14 @@ def ppt_build_native_text(
         output = Path(directory) / 'presentation.pptx'
         try:
             build_native_pptx(slides, output, font_family=font_family)
+        except FontUnavailableError as exc:
+            message = ('The requested font is unavailable for editable embedding. Install it in LazyMind or choose '
+                       'an available font.' if font_family is not None else
+                       'Install an embeddable default CJK font such as Noto Sans CJK SC in LazyMind.')
+            raise ExternalToolError('FONT_UNAVAILABLE', message, public=True) from exc
         except ValueError as exc:
             raise ExternalToolError('TOOL_EXECUTION_FAILED',
-                                    'Check the slide text and availability of an editable, embeddable font.',
+                                    'The native PPTX could not be built from the supplied slides.',
                                     public=True) from exc
         file = _file(output.read_bytes(), output.name,
                      'application/vnd.openxmlformats-officedocument.presentationml.presentation')
