@@ -2,14 +2,17 @@
 """Publish verified desktop update files, then one signed policy. No private key is needed."""
 import argparse
 import hashlib
+from http.client import IncompleteRead
 import json
 import logging
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import tempfile
-from urllib.error import HTTPError
+import time
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, unquote
 from urllib.request import HTTPRedirectHandler, build_opener
 
@@ -17,6 +20,10 @@ from urllib.request import HTTPRedirectHandler, build_opener
 MAX_POLICY_BYTES = 1024 * 1024
 MAX_INSTALLED_MANIFEST_BYTES = 4 * 1024 * 1024
 log = logging.getLogger('desktop-update-publication')
+
+
+class VerificationError(ValueError):
+    """A verification failure with a locally defined, safe-to-log message."""
 
 
 class PinnedRedirects(HTTPRedirectHandler):
@@ -27,7 +34,7 @@ class PinnedRedirects(HTTPRedirectHandler):
         parsed = urlsplit(newurl)
         if (parsed.scheme != 'https' or parsed.username or parsed.password or parsed.fragment
                 or f'{parsed.scheme}://{parsed.netloc}' not in self.origins):
-            raise ValueError('Untrusted update download redirect')
+            raise VerificationError('Untrusted update download redirect')
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -42,15 +49,24 @@ def destination(url, base):
     return relative
 
 
-def read_remote_policy(fetch, url):
+def check_transfer_complete(stream):
+    # HTTPResponse.read(n) can return EOF without raising on a truncated transfer.
+    remaining = getattr(stream, 'length', None)
+    if remaining is not None and remaining > 0:
+        raise IncompleteRead(b'', remaining)
+
+
+def read_remote_policy(fetch, url, *, missing_ok=True):
     try:
         with fetch(url) as stream:
             data = stream.read(MAX_POLICY_BYTES + 1)
             if len(data) > MAX_POLICY_BYTES:
                 raise ValueError('Remote policy too large')
+            check_transfer_complete(stream)
             return data
     except HTTPError as error:
-        if error.code == 404:
+        if missing_ok and error.code == 404:
+            error.close()
             return None
         raise
 
@@ -60,10 +76,35 @@ def digest(stream, expected):
     while chunk := stream.read(min(1024 * 1024, expected['size'] - size + 1)):
         size += len(chunk)
         if size > expected['size']:
-            raise ValueError('Artifact size mismatch')
+            raise VerificationError('Artifact size mismatch')
         hashed.update(chunk)
-    if size != expected['size'] or hashed.hexdigest() != expected['sha256']:
-        raise ValueError('Artifact size/hash mismatch; immutable files cannot be replaced')
+    check_transfer_complete(stream)
+    if size != expected['size']:
+        raise VerificationError('Artifact size mismatch')
+    if hashed.hexdigest() != expected['sha256']:
+        raise VerificationError('Artifact SHA-256 hash mismatch')
+
+
+def verified_read(read, filename):
+    for attempt in range(1, 4):
+        try:
+            return read()
+        except Exception as error:
+            # urllib errors can contain signed URLs. Log only trusted descriptions.
+            cause = error.reason if isinstance(error, URLError) and not isinstance(error, HTTPError) else error
+            if isinstance(error, HTTPError):
+                reason = f'HTTP {error.code}'
+                retry = error.code in (404, 408, 429, 500, 502, 503, 504)
+                error.close()
+            else:
+                reason = str(error) if isinstance(error, VerificationError) else type(cause).__name__
+                retry = isinstance(cause, (TimeoutError, ConnectionError, IncompleteRead)) or (
+                    isinstance(cause, socket.gaierror) and cause.errno == socket.EAI_AGAIN)
+            if not retry or attempt == 3:
+                log.error('Read of %s failed (attempt %d/3): %s', filename, attempt, reason)
+                raise
+        log.warning('Retrying read of %s after attempt %d/3: %s', filename, attempt, reason)
+        time.sleep(2 ** (attempt - 1))
 
 
 def check_legacy_windows_history(policy, previous):
@@ -137,13 +178,14 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
     if fetch is None:
         opener = build_opener(PinnedRedirects(config['allowedOrigins']))
         fetch = lambda url: opener.open(url, timeout=60)
-    def remote_exists(artifact):
+    def verify_remote_artifact(artifact, *, missing_ok=False):
         try:
             with fetch(artifact['url']) as stream:
                 digest(stream, artifact)
             return True
         except HTTPError as error:
-            if error.code == 404:
+            if missing_ok and error.code == 404:
+                error.close()
                 return False
             raise
     log.info('Checking the published policy')
@@ -152,6 +194,8 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
         actual = 'absent' if old is None else hashlib.sha256(old).hexdigest()
         if expected_policy_sha256 != actual:
             raise ValueError('Remote policy does not match the publication plan')
+    if old is None:
+        log.info('No existing policy; starting the first publication')
     previous = validate_history(old) if old is not None else None
     if config.get('mode') != 'windows-policy':
         check_legacy_windows_history(policy, previous)
@@ -199,7 +243,7 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
     log.info('Verifying existing remote release artifacts')
     missing = []
     for artifact, target, local in items:
-        if not remote_exists(artifact):
+        if not verified_read(lambda: verify_remote_artifact(artifact, missing_ok=True), target.rsplit('/', 1)[-1]):
             if local is None:
                 raise ValueError('Historical artifact missing remotely and locally')
             missing.append((artifact, target, local))
@@ -216,8 +260,7 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
         log.info('Uploading immutable %s', local.name)
         upload(local, target)
         log.info('Reading back immutable %s', local.name)
-        if not remote_exists(artifact):
-            raise ValueError('Uploaded artifact is not publicly downloadable')
+        verified_read(lambda: verify_remote_artifact(artifact), local.name)
     # Workflows serialize this operation. Detect intervening external publishers too.
     log.info('Rechecking the previous policy')
     if read_remote_policy(fetch, policy_url) != old:
@@ -230,7 +273,8 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
         log.info('Uploading signed policy')
         upload(snapshot, policy_destination)
     log.info('Reading back signed policy')
-    if read_remote_policy(fetch, policy_url) != envelope:
+    if verified_read(lambda: read_remote_policy(fetch, policy_url, missing_ok=False), 'policy.json') != envelope:
+        log.error('Read of policy.json failed: signed policy content mismatch')
         raise ValueError('Published policy readback mismatch')
 
 

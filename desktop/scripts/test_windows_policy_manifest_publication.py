@@ -1,13 +1,15 @@
 """Exercise the ModelScope publisher after signed-policy validation."""
 import copy
 import hashlib
+from http.client import HTTPResponse
 import importlib.util
 import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
+from unittest.mock import Mock, patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -101,6 +103,130 @@ class WindowsPolicyManifestPublicationTests(unittest.TestCase):
         self.assertIn(('fetch', self.manifest_url), self.events[uploaded + 1:pointer])
         self.assertEqual(self.remote[self.manifest_url], self.manifest_file.read_bytes())
         self.assertIn(('fetch', self.config['policyURL']), self.events[pointer + 1:])
+
+    def test_empty_repository_publishes_without_retry(self):
+        self.remote.clear()
+        self.policy['policySequence'] = 1
+        with patch('time.sleep') as sleep:
+            self.publish()
+        sleep.assert_not_called()
+        for kind in ('package', 'feed', 'components', 'installedManifest'):
+            url = self.release[kind]['url']
+            path = url.removeprefix(self.base)
+            self.assertEqual([action for action, target in self.events if target in (url, path)],
+                             ['fetch', 'upload', 'fetch'])
+        # The second policy lookup checks for a concurrent publication before writing.
+        policy_url = self.config['policyURL']
+        self.assertEqual([action for action, target in self.events if target in (policy_url, self.pointer)],
+                         ['fetch', 'fetch', 'upload', 'fetch'])
+        self.assertEqual(self.remote[policy_url], self.envelope)
+
+    def test_first_publication_retries_interrupted_package_read_before_policy(self):
+        self.remote.clear()
+        package = self.release['package']['url']
+        original_fetch = self.fetch
+        reads = []
+
+        class InterruptedDownload(io.BytesIO):
+            def read(self, limit):
+                if self.tell():
+                    raise TimeoutError('secret-signed-url')
+                return super().read(4)
+
+        def fetch(url):
+            stream = original_fetch(url)
+            if url == package:
+                reads.append(url)
+                if len(reads) == 1:
+                    with stream:
+                        return InterruptedDownload(stream.getvalue())
+            return stream
+
+        self.fetch = fetch
+        with patch('time.sleep'), self.assertLogs('desktop-update-publication', level='WARNING') as logs:
+            self.publish()
+        self.assertEqual(len(reads), 2)
+        self.assertIn('timeout', ' '.join(logs.output).lower())
+        self.assertNotIn('secret-signed-url', ' '.join(logs.output))
+        uploads = [path for action, path in self.events if action == 'upload']
+        self.assertEqual(uploads.count(package.removeprefix(self.base)), 1)
+        self.assertEqual(uploads[-1], self.pointer)
+
+    def test_temporary_404_on_published_policy_retries_only_the_read(self):
+        self.remote.clear()
+        original_fetch = self.fetch
+        pointer_url = self.config['policyURL']
+        reads = []
+
+        def fetch(url):
+            if url == pointer_url and url in self.remote:
+                reads.append(url)
+                if len(reads) == 1:
+                    raise HTTPError(url, 404, 'not yet visible', {}, None)
+            return original_fetch(url)
+
+        self.fetch = fetch
+        with patch('time.sleep'), self.assertLogs('desktop-update-publication', level='WARNING'):
+            self.publish()
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(self.events.count(('upload', self.pointer)), 1)
+
+    def test_truncated_http_response_is_retried_even_when_its_prefix_matches(self):
+        original_fetch = self.fetch
+        for url in (self.release['package']['url'], self.config['policyURL']):
+            with self.subTest(url=url):
+                self.remote.clear()
+                reads = []
+
+                def fetch(target):
+                    if target == url and target in self.remote:
+                        reads.append(target)
+                        if len(reads) == 1:
+                            body = self.remote[target]
+                            header = f'HTTP/1.1 200 OK\r\nContent-Length: {len(body) + 1}\r\n\r\n'
+                            sock = Mock()
+                            sock.makefile.return_value = io.BytesIO(header.encode('ascii') + body)
+                            response = HTTPResponse(sock)
+                            response.begin()
+                            return response
+                    return original_fetch(target)
+
+                self.fetch = fetch
+                with patch('time.sleep'):
+                    self.publish()
+                self.assertEqual(len(reads), 2)
+
+    def test_failed_package_reads_leave_first_policy_unpublished(self):
+        package = self.release['package']['url']
+        raw = (self.root / self.release['releaseId'] / 'package.exe').read_bytes()
+        original_fetch = self.fetch
+        cases = [
+            (URLError(TimeoutError('secret-signed-url')), 3, 'timeout'),
+            (HTTPError(package, 403, 'secret-signed-url', {}, None), 1, '403'),
+            (b'!' + raw[1:], 1, 'sha-256'),
+        ]
+        for failure, expected_reads, reason in cases:
+            with self.subTest(reason=reason):
+                self.remote.clear()
+                reads = []
+
+                def fetch(url):
+                    if url == package and url in self.remote:
+                        reads.append(url)
+                        if isinstance(failure, bytes):
+                            return io.BytesIO(failure)
+                        raise failure
+                    return original_fetch(url)
+
+                self.fetch = fetch
+                with patch('time.sleep'), self.assertLogs('desktop-update-publication', level='WARNING') as logs:
+                    with self.assertRaises((OSError, ValueError)):
+                        self.publish()
+                self.assertEqual(len(reads), expected_reads)
+                self.assertNotIn(self.config['policyURL'], self.remote)
+                diagnostic = ' '.join(logs.output).lower()
+                self.assertIn(reason, diagnostic)
+                self.assertNotIn('secret-signed-url', diagnostic)
 
     def test_each_release_requires_its_own_manifest_descriptor(self):
         self.policy['releases'].append(self.write_release('windows-amd64-1.2.2', include_manifest=False))
