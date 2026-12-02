@@ -30,8 +30,8 @@ func BindWorkflow(ctx context.Context, db *gorm.DB, session orm.WorkflowSession,
 	if terminal(session.Status) {
 		if err == nil {
 			// Accepting a final review can finish without another active interval.
-			// Preserve its frozen duration, but close the continuation boundary so
-			// a later, genuine rerun does not inherit this execution's time.
+			// Preserve the frozen interval so review wait is not counted. Later
+			// reruns open new intervals within the same workflow session.
 			if current.FinishedAt != nil && workflowWait(current.Status) && !workflowWait(session.Status) {
 				return db.WithContext(ctx).Model(&current).Updates(map[string]any{
 					"status": session.Status, "revision": gorm.Expr("revision + 1"),

@@ -1,6 +1,57 @@
 package graphengine
 
-import "sort"
+import (
+	"fmt"
+	"sort"
+)
+
+// ResolveRouteTarget preserves a tool's destination while entering the inserted
+// chain first. Only an explicit, unique alias through unconditional edges is valid;
+// arbitrary reachability must never let a tool jump over required work.
+func ResolveRouteTarget(graph *CompiledStateGraph, from, target string) (string, error) {
+	var matches []CompiledEdge
+	direct := false
+	for _, edge := range graph.ControlEdges {
+		if edge.From != from {
+			continue
+		}
+		direct = direct || edge.To == target
+		for _, alias := range edge.TargetAliases {
+			if alias == target {
+				matches = append(matches, edge)
+			}
+		}
+	}
+	if len(matches) == 0 {
+		return target, nil
+	}
+	if len(matches) != 1 || direct {
+		return "", fmt.Errorf("ambiguous route target alias %q from %q", target, from)
+	}
+	if _, ok := graph.Nodes[target]; !ok {
+		return "", fmt.Errorf("route target alias %q is not a task step", target)
+	}
+	entry := matches[0].To
+	seen := map[string]bool{}
+	for current := entry; current != target; {
+		node, exists := graph.Nodes[current]
+		if !exists || seen[current] || node.SkipIf != nil {
+			return "", fmt.Errorf("route target alias %q has no unconditional insertion chain", target)
+		}
+		seen[current] = true
+		var next []CompiledEdge
+		for _, edge := range graph.ControlEdges {
+			if edge.From == current {
+				next = append(next, edge)
+			}
+		}
+		if len(next) != 1 || next[0].When != "" || next[0].Legacy != "" || next[0].Condition != nil {
+			return "", fmt.Errorf("route target alias %q crosses a conditional or branching step", target)
+		}
+		current = next[0].To
+	}
+	return entry, nil
+}
 
 func DecideRoute(graph *CompiledStateGraph, from string, materials []MaterialValue) RouteDecision {
 	decision := RouteDecision{}

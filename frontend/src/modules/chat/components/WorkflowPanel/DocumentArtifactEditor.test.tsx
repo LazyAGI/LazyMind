@@ -42,6 +42,38 @@ vi.mock('./WriterDownloadFormat', () => ({
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); api.getPublicationTargets.mockReset().mockResolvedValue({ data: { data: { current_hash: 'fixture', preferred_providers: [], targets: [] } } }); availability.refresh.mockReset(); availability.states = { feishu: 'ready', github: 'ready', wechat: 'ready', obsidian: 'ready', notion: 'ready' }; });
 
+it.each(['initial load', 'version refresh'] as const)('recovers from a failed paper body read on %s without saving', async phase => {
+  await i18n.changeLanguage('zh-CN');
+  const fetchBody = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response('', { status: 503 }))
+    .mockResolvedValueOnce(new Response('Recovered paper'));
+  try {
+    const slot = { artifact_id: 'paper', slot_id: 'write_document_document', revision: 1,
+      artifact_value: { text: 'Previous paper' }, document: { representation: 'markdown', editable: true, capabilities: ['save'] } } as SlotRevision;
+    const fileSlot = { ...slot, revision: 2, artifact_value: { url: '/paper.md' } };
+    const editor = (current: SlotRevision) => <DocumentArtifactEditor sessionId='paper-session' slot={current} paperDocument />;
+    const view = render(editor(phase === 'initial load' ? fileSlot : slot));
+    if (phase === 'version refresh') {
+      await screen.findByText('Previous paper');
+      view.rerender(editor(fileSlot));
+    }
+    expect(await screen.findByRole('alert')).toHaveTextContent('正文加载失败');
+    expect(screen.queryByText('保存失败，请重试')).not.toBeInTheDocument();
+    if (phase === 'initial load') {
+      fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    } else {
+      expect(screen.getByText('Previous paper')).toBeVisible();
+      view.rerender(editor({ ...fileSlot, selection_version: 2 }));
+    }
+    expect(await screen.findByText('Recovered paper')).toBeVisible();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(fetchBody).toHaveBeenCalledTimes(2);
+    expect(api.saveDocumentArtifact).not.toHaveBeenCalled();
+  } finally {
+    fetchBody.mockRestore();
+  }
+});
+
 it.each([false, true])('preserves the WeChat image-group choice before multi-platform publication (continue: %s)', async proceed => {
   await i18n.changeLanguage('en-US');
   api.listDocumentProviders.mockResolvedValue({ data: { data: { providers: [{ id: 'wechat' }, { id: 'notion' }] } } });

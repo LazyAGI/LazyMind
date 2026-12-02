@@ -17,22 +17,58 @@ import (
 
 // NativeChatRecovery fences automatic takeover against a newer dispatch or stop.
 type NativeChatRecovery struct {
+	Token                string `json:"token"`
+	HistoryID            string `json:"history_id"`
 	SessionID            string `json:"session_id"`
 	AttemptID            string `json:"attempt_id"`
 	ExpectedStateVersion int64  `json:"expected_state_version"`
 }
 
 func inlineChatNeedsRecovery(ctx context.Context, db *gorm.DB, session orm.WorkflowSession) (bool, error) {
-	if session.ControllerHost != "lazymind" || session.Dismissed || session.Status != SessionStatusActive {
+	if session.ControllerHost != "lazymind" || session.Dismissed || !nativeRecoverySessionOpen(session) {
 		return false, nil
 	}
 	view, err := displaystate.Read(db.WithContext(ctx), session)
 	if err != nil {
 		return false, err
 	}
-	if view.Status != "failed" || view.Reason != "controller_failed" {
+	if view.Status != "failed" || (view.Reason != "controller_failed" && view.Reason != "failed" && view.Reason != "execution_failed") {
 		return false, nil
 	}
+	historyID, err := displaystate.ChatHistoryID(session)
+	if err != nil {
+		return false, err
+	}
+	var owner orm.ChatHistory
+	if err := db.WithContext(ctx).Select("run_status").Where("id=? AND conversation_id=?", historyID, session.ConversationID).Take(&owner).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if owner.RunStatus != "failed" {
+		return false, nil
+	}
+	if view.Reason != "controller_failed" {
+		if session.WorkflowMode != "auto" {
+			return false, nil
+		}
+		projected, err := projectSession(ctx, db, &session)
+		if err != nil {
+			return false, err
+		}
+		ready := false
+		for _, target := range projected.Projection.Ready {
+			if !projected.Projection.Nodes[target].RequiresApproval {
+				ready = true
+				break
+			}
+		}
+		if !ready {
+			return false, nil
+		}
+	}
+
 	var active int64
 	if err := db.WithContext(ctx).Model(&orm.ChatHistory{}).Where("conversation_id = ? AND run_status = ?", session.ConversationID, "generating").Count(&active).Error; err != nil {
 		return false, err
@@ -40,8 +76,8 @@ func inlineChatNeedsRecovery(ctx context.Context, db *gorm.DB, session orm.Workf
 	return active == 0, nil
 }
 
-// Both terminal events call this admission point. The completed attempt can
-// replace its failed Chat only once, regardless of which event arrived first.
+// Both terminal events register through this point. A terminal attempt has at
+// most one outstanding recovery delivery, regardless of callback ordering.
 func startNativeChatRecovery(ctx context.Context, db *gorm.DB, cache state.Store, sessionID string, onSSE func(string, map[string]any)) (bool, error) {
 	var recovery NativeChatRecovery
 	var pctx *WorkflowChatContext
@@ -63,7 +99,7 @@ func startNativeChatRecovery(ctx context.Context, db *gorm.DB, cache state.Store
 		if err != nil {
 			return err
 		}
-		if step.Status != "succeeded" {
+		if step.Status != "succeeded" && step.Status != "failed" {
 			return nil
 		}
 		var binding nativeTurnBinding
@@ -72,7 +108,7 @@ func startNativeChatRecovery(ctx context.Context, db *gorm.DB, cache state.Store
 				return err
 			}
 		}
-		if binding.RecoveredAttemptID == step.ID {
+		if (binding.RecoveryDelivery != nil && binding.RecoveryDelivery.StateVersion == session.StateVersion) || binding.RecoveredAttemptID == step.ID {
 			return nil
 		}
 		var task orm.SubAgentTask
@@ -87,35 +123,19 @@ func startNativeChatRecovery(ctx context.Context, db *gorm.DB, cache state.Store
 			return nil
 		}
 		pctx = &WorkflowChatContext{SessionID: sessionID, ConvID: session.ConversationID, WorkflowID: session.WorkflowID, StepID: step.StepID, WorkflowMode: session.WorkflowMode, UserID: session.CreateUserID}
-		binding.RecoveredAttemptID = step.ID
-		encoded, err := json.Marshal(binding)
-		if err != nil {
+		delivery := newNativeRecoveryDelivery(session, step.ID)
+		binding.RecoveryDelivery = &delivery
+		if err := saveNativeRecoveryBinding(tx, session.ID, binding); err != nil {
 			return err
 		}
-		session.StateVersion++
-		if err := tx.Model(&session).Updates(map[string]any{"control_binding_json": string(encoded), "state_version": session.StateVersion}).Error; err != nil {
-			return err
-		}
-		recovery = NativeChatRecovery{SessionID: sessionID, AttemptID: step.ID, ExpectedStateVersion: session.StateVersion}
+		recovery = delivery.request(session.ID)
+
 		return nil
 	})
 	if err != nil || pctx == nil {
 		return false, err
 	}
-	go func() {
-		finish := beginDriverActivity(cache, pctx.ConvID, sessionID)
-		defer finish()
-		triggerNextChatTurn(pctx.ConvID, sessionID, pctx.WorkflowID, pctx.StepID, pctx.WorkflowMode, pctx.UserID,
-			"上一次回复意外中断，已恢复的步骤已成功完成。请保留已有结果，从当前工作流的下一可执行步骤继续，并遵守现有审批和用户输入要求。", func() {
-				finish()
-				onSSE("auto_chat_started", map[string]any{"session_id": sessionID, "conversation_id": pctx.ConvID})
-			}, "auto_continue", recovery)
-		// A rejected delivery still owns only its reservation version. Once
-		// adopted, the Chat handler owns cleanup; never fail a newer controller.
-		if err := FinishNativeControlTurn(context.Background(), db, sessionID, recovery.ExpectedStateVersion); err != nil {
-			onSSE("workflow_error", map[string]any{"session_id": sessionID, "message": err.Error()})
-		}
-	}()
+	launchNativeRecovery(cache, pctx, recovery, onSSE)
 	return true, nil
 }
 
@@ -128,7 +148,7 @@ func AdmitNativeChatRecovery(ctx context.Context, db *gorm.DB, owner, convID, hi
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND conversation_id = ? AND create_user_id = ?", recovery.SessionID, convID, owner).First(&session).Error; err != nil {
 			return err
 		}
-		if session.Dismissed || session.ControllerHost != "lazymind" || controlstore.Controlled(session) || session.Status != SessionStatusActive || session.StateVersion != recovery.ExpectedStateVersion {
+		if session.Dismissed || session.ControllerHost != "lazymind" || controlstore.Controlled(session) || !nativeRecoverySessionOpen(session) || session.StateVersion != recovery.ExpectedStateVersion {
 			return controlstore.Reject("STATE_VERSION_CONFLICT", "workflow changed before Chat recovery")
 		}
 		var binding nativeTurnBinding
@@ -137,13 +157,22 @@ func AdmitNativeChatRecovery(ctx context.Context, db *gorm.DB, owner, convID, hi
 				return err
 			}
 		}
-		view, err := displaystate.Read(tx, session)
+		delivery := binding.RecoveryDelivery
+		if !nativeRecoveryRequestMatches(session, delivery, recovery) || historyID != recovery.HistoryID {
+			return controlstore.Reject("INVALID_RECOVERY", "no matching pending Chat recovery")
+		}
+		bound, err := displaystate.ChatHistoryID(session)
 		if err != nil {
 			return err
 		}
-		if recovery.AttemptID == "" || binding.RecoveredAttemptID != recovery.AttemptID || view.Status != "failed" || view.Reason != "controller_failed" {
-			return controlstore.Reject("INVALID_RECOVERY", "no matching interrupted Chat to replace")
+		var previous orm.ChatHistory
+		if err := tx.Where("id=? AND conversation_id=?", bound, convID).Take(&previous).Error; err != nil {
+			return err
 		}
+		if previous.RunStatus != "failed" {
+			return controlstore.Reject("INVALID_RECOVERY", "previous controller is not failed")
+		}
+
 		var active int64
 		if err := tx.Model(&orm.ChatHistory{}).Where("conversation_id = ? AND run_status = ? AND id <> ?", convID, "generating", historyID).Count(&active).Error; err != nil {
 			return err
@@ -157,14 +186,17 @@ func AdmitNativeChatRecovery(ctx context.Context, db *gorm.DB, owner, convID, hi
 		if active != 1 {
 			return controlstore.Reject("INVALID_RECOVERY", "replacement Chat has not been admitted")
 		}
-		binding.HistoryID = historyID
+		binding.HistoryID, binding.RecoveredAttemptID = historyID, recovery.AttemptID
+		binding.RecoveryDelivery.Admitted = true
+		binding.RecoveryDelivery.StateVersion = session.StateVersion + 1
 		encoded, err := json.Marshal(binding)
 		if err != nil {
 			return err
 		}
 		session.StateVersion++
+		session.Status = SessionStatusActive
 		session.ControlBindingJSON = string(encoded)
-		if err := tx.Model(&session).Updates(map[string]any{"control_binding_json": session.ControlBindingJSON, "state_version": session.StateVersion}).Error; err != nil {
+		if err := tx.Model(&session).Updates(map[string]any{"control_binding_json": session.ControlBindingJSON, "state_version": session.StateVersion, "status": session.Status}).Error; err != nil {
 			return err
 		}
 		version = session.StateVersion
@@ -177,7 +209,7 @@ func AdmitNativeChatRecovery(ctx context.Context, db *gorm.DB, owner, convID, hi
 // the Chat terminal path closes that ordering gap without polling or retries.
 func RecoverNativeChatAfterFailure(ctx context.Context, db *gorm.DB, cache state.Store, convID, historyID string) error {
 	var sessions []orm.WorkflowSession
-	if err := db.WithContext(ctx).Where("conversation_id = ? AND controller_host = ? AND status = ? AND dismissed = false", convID, "lazymind", SessionStatusActive).Find(&sessions).Error; err != nil {
+	if err := db.WithContext(ctx).Where("conversation_id = ? AND controller_host = ? AND status IN ? AND dismissed = false", convID, "lazymind", []string{SessionStatusActive, SessionStatusFailed}).Find(&sessions).Error; err != nil {
 		return err
 	}
 	for _, session := range sessions {

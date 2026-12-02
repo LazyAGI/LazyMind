@@ -131,10 +131,10 @@ func TestRecoveredInlineStepStartsContinuationChat(t *testing.T) {
 				if err := json.Unmarshal(encoded, &recovery); err != nil {
 					t.Error(err)
 				}
-				if err := db.Create(&orm.ChatHistory{ID: "replacement", ConversationID: "conversation", RunStatus: "generating"}).Error; err != nil {
+				if err := db.Create(&orm.ChatHistory{ID: recovery.HistoryID, ConversationID: "conversation", RunStatus: "generating"}).Error; err != nil {
 					t.Error(err)
 				}
-				version, err := AdmitNativeChatRecovery(r.Context(), db.DB, "user", "conversation", "replacement", recovery)
+				version, err := AdmitNativeChatRecovery(r.Context(), db.DB, "user", "conversation", recovery.HistoryID, recovery)
 				if err != nil {
 					t.Error(err)
 				}
@@ -149,7 +149,7 @@ func TestRecoveredInlineStepStartsContinuationChat(t *testing.T) {
 					return
 				}
 				view, err := displaystate.Read(db.DB, *session)
-				if err != nil || view.ChatHistoryID != "replacement" || view.Status != "running" {
+				if err != nil || view.ChatHistoryID != recovery.HistoryID || view.Status != "running" {
 					t.Errorf("replacement ownership: %+v error=%v", view, err)
 				}
 				requests <- body
@@ -203,6 +203,10 @@ func TestNativeRecoveryAdmissionFences(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			db := newTestDB(t)
 			session := orm.WorkflowSession{ID: "session", ConversationID: "conversation", CreateUserID: "user", ControllerHost: "lazymind", Status: "active", StateVersion: 1, TriggerHistoryID: "owner", ControlBindingJSON: `{"recovered_attempt_id":"attempt"}`}
+			delivery := newNativeRecoveryDelivery(session, "attempt")
+			delivery.HistoryID = "replacement"
+			binding, _ := json.Marshal(nativeTurnBinding{RecoveryDelivery: &delivery})
+			session.ControlBindingJSON = string(binding)
 			if name == "stopped" {
 				session.Status = "stopped"
 			}
@@ -225,7 +229,7 @@ func TestNativeRecoveryAdmissionFences(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			recovery := NativeChatRecovery{SessionID: "session", AttemptID: "attempt", ExpectedStateVersion: 1}
+			recovery := delivery.request(session.ID)
 			_, err := AdmitNativeChatRecovery(t.Context(), db.DB, "user", "conversation", "replacement", recovery)
 			if (err == nil) != (name == "accepted") {
 				t.Fatalf("admission error=%v", err)

@@ -8,6 +8,7 @@ from lazymind.chat.engine.tools.intent_writer import (
     append_intentwrite_guidance,
     build_intentwrite_tool,
     enable_workflow_intent_scopes,
+    intent_query_is_user_input,
     normalize_intent_document,
     render_intent_section,
 )
@@ -207,3 +208,40 @@ def test_selected_library_import_filter_preserves_editing_and_durable_changes(qu
     from lazymind.chat.engine.tools.intent_writer import intent_tools_for_query
     tool = object()
     assert intent_tools_for_query(tool, query, has_selected_library=True) == ([] if omitted else [tool])
+
+
+@pytest.mark.parametrize('source', ['driver', 'adaptive_answer'])
+def test_workflow_driver_cannot_turn_control_feedback_into_user_intent(source):
+    control = '继续就绪步骤或已获准的重跑'
+    tool = build_intentwrite_tool(conversation_id='c', current_query=control,
+                                  query_is_user_input=intent_query_is_user_input({
+                                      'session_id': 's', 'synthetic_source': source,
+                                  }))
+    enable_workflow_intent_scopes(tool, session_id='s', workflow_id='image', valid_step_ids=['generate'])
+    with patch('lazymind.chat.engine.tools.intent_writer._write_agent_data') as write:
+        for scope in ['conversation', 'workflow_session', 'workflow_step']:
+            with pytest.raises(ToolExecutionError, match='current user request'):
+                tool(scope, [_operation(op='add', field='constraints', value=control, evidence=control)],
+                     step_id='generate' if scope == 'workflow_step' else None)
+        write.assert_not_called()
+        # A real user steering the same ongoing run retains authority to edit.
+        append_intentwrite_guidance(tool, ['背景改为绿色'])
+        tool('workflow_session', [_operation(op='add', field='constraints',
+                                             value='背景改为绿色', evidence='背景改为绿色')])
+        write.assert_called_once()
+        with pytest.raises(ToolExecutionError, match='current user request'):
+            tool('workflow_session', [_operation(evidence=control)])
+
+
+def test_real_user_change_after_clarification_remains_intent_evidence():
+    query = '已补充信息，请继续执行；但活动时间改为15:00。'
+    tool = build_intentwrite_tool(
+        conversation_id='c', current_query=query,
+        query_is_user_input=intent_query_is_user_input({'session_id': 's'}),
+    )
+    enable_workflow_intent_scopes(tool, session_id='s', workflow_id='notice', valid_step_ids=['write'])
+    with patch('lazymind.chat.engine.tools.intent_writer._write_agent_data') as write:
+        tool('workflow_session', [_operation(op='add', field='corrections',
+                                             value='活动时间改为15:00', evidence='活动时间改为15:00')])
+        write.assert_called_once()
+        assert write.call_args.kwargs['operations'][0]['value'] == '活动时间改为15:00'

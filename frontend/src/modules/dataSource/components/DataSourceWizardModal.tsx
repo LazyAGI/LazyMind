@@ -181,6 +181,7 @@ export default function DataSourceWizardModal({
         {wizardStep === 1 ? (
           selectedType ? (
             <WizardConnectionStep
+              showFolderImport={!allowTypeSelection && !isEditMode}
               t={t}
               form={form}
               selectedType={selectedType}

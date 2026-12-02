@@ -16,10 +16,11 @@ class StopReceiptRuntime:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('prior_outputs', [False, True])
 @pytest.mark.parametrize('compact_objective', [False, True])
 @pytest.mark.parametrize('paper_contract', [False, True])
 async def test_native_executor_consumes_pinned_shared_skills_and_constraints(
-        monkeypatch, tmp_path, compact_objective, paper_contract):
+        monkeypatch, tmp_path, compact_objective, paper_contract, prior_outputs):
     from unittest.mock import AsyncMock
     from lazymind.chat.engine.subagent import runner
 
@@ -27,6 +28,7 @@ async def test_native_executor_consumes_pinned_shared_skills_and_constraints(
     runtime = AsyncMock()
     runtime.context.return_value = {
         'metadata': {'task_id': 'shared-task'}, 'inputs': {},
+        'instruction': 'User confirmed East. Use this answer once; do not ask again.',
         'execution': {
             'version': '1', 'constraints': ['Keep the exact requested page count.'],
             'skill_files': [{'path': 'scenario/execution.md', 'content': 'Inspect the actual output.'}],
@@ -50,6 +52,8 @@ async def test_native_executor_consumes_pinned_shared_skills_and_constraints(
             'user_request': 'Current paper request', 'knowledge_scope': {'dataset_ids': ['selected']},
         })
         runtime.context.return_value['execution']['output_validator'] = 'paper-agent-v1'
+    if prior_outputs:
+        runtime.context.return_value['prior_outputs'] = {'adaptive_source__image': 'image'}
     worker.runtime = runtime
 
     async def stream(**kwargs):
@@ -58,8 +62,14 @@ async def test_native_executor_consumes_pinned_shared_skills_and_constraints(
         if compact_objective:
             assert 'Runtime objective:\nPreserve the supplied source facts.' in task['objective']
         assert 'Keep the exact requested page count.' in task['objective']
+        assert task['objective'].count('User confirmed East. Use this answer once; do not ask again.') == 1
         assert 'Pinned workflow Skill (scenario/execution.md):\nInspect the actual output.' in task['objective']
         assert task['params']['tools_only'] is True
+        if prior_outputs:
+            assert 'adaptive_source__image' in task['input_slots']
+            assert 'Read-only sources from BEFORE' in task['objective']
+            assert 'get_artifact' in task['objective']
+            assert 'adaptive_source__image' not in task['output_slots']
         if paper_contract:
             import hashlib
             identity = task['params']['_paper_execution']
@@ -948,7 +958,8 @@ async def test_remote_executor_materializes_scalar_artifacts_when_transport_is_p
 
 
 @pytest.mark.asyncio
-async def test_remote_executor_materializes_binary_image_inputs(tmp_path):
+@pytest.mark.parametrize("prior_output", [False, True])
+async def test_remote_executor_materializes_binary_image_inputs(tmp_path, prior_output):
     worker = RemoteWorkflowExecutor()
 
     class Runtime(StopReceiptRuntime):
@@ -964,6 +975,10 @@ async def test_remote_executor_materializes_binary_image_inputs(tmp_path):
         'declared_input_types': {'source_image': 'image'},
         'inputs': {'source_image': {'source_type': 'input_resource'}},
     }
+    if prior_output:
+        context['inputs']['source_image'] = {'source_type': 'artifact', 'source_revision_id': 'frozen-before-trial'}
+        context['declared_input_transports'] = {'source_image': 'path'}
+        context['prior_outputs'] = {'source_image': 'image'}
     values = await worker._resolve_inputs(
         object(), 'attempt-1', 'lease-1', context, str(tmp_path),
     )

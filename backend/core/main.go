@@ -965,6 +965,12 @@ func run(ctx context.Context) error {
 		backgroundDone = append(backgroundDone, resourceupdate.StartIdle(runtimeCtx, store.DB(), store.State(), resourceupdate.DefaultConfig(), resourceupdate.EnabledFromEnv()))
 		backgroundDone = append(backgroundDone, workflow.StartExternalWorkflowTaskRecovery(runtimeCtx, store.DB()))
 		backgroundDone = append(backgroundDone, workflow.StartWorkflowRepairRecovery(runtimeCtx, store.DB()))
+		reconcileController := func(ctx context.Context, session orm.WorkflowSession) error {
+			return chat.ReconcileNativeWorkflowController(ctx, store.DB(), store.State(), session)
+		}
+		backgroundDone = append(backgroundDone,
+			workflow.StartAdaptiveAssessmentRecovery(runtimeCtx, store.DB(), store.State(), reconcileController),
+			workflow.StartNativeRecoveryDelivery(runtimeCtx, store.DB(), store.State(), reconcileController))
 		backgroundDone = append(backgroundDone, workflow.StartNativeWorkflowStopRecovery(runtimeCtx, store.DB(), store.State()))
 		backgroundDone = append(backgroundDone, conversationgroup.StartTerminalJobReconciler(runtimeCtx, store.DB(), 2*time.Second))
 		backgroundDone = append(backgroundDone, chat.StartConversationTitle(runtimeCtx, store.DB())...)
