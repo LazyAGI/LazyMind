@@ -86,7 +86,8 @@ vi.mock("react-router-dom", () => ({
   ),
 }));
 
-vi.mock("antd", () => ({
+vi.mock("antd", async () => ({
+  Popover: (await vi.importActual<typeof import("antd/es/popover")>("antd/es/popover")).default,
   Badge: ({ children }: any) => <span>{children}</span>,
   Button: ({ children, loading, ...props }: any) => <button {...props} disabled={loading || props.disabled}>{children}</button>,
   Dropdown: ({ children, menu }: any) => (
@@ -114,6 +115,7 @@ vi.mock("antd", () => ({
 
 vi.mock("@ant-design/icons", () => ({
   MessageOutlined: () => null,
+  MinusOutlined: () => null,
   CloseOutlined: () => null,
   UnorderedListOutlined: () => null,
   FileTextOutlined: () => null,
@@ -141,6 +143,7 @@ vi.mock("@/modules/chat/components/newChatContainer", () => ({
       props.onIntentChange?.(mocks.restoredIntent);
     }, [props.sessionId, props.onIntentChange]);
     useImperativeHandle(ref, () => ({
+      getLatestMessageText: () => "最近一步已保存",
       replaceMessageList: mocks.replaceMessageList,
       mergeHistoryPage: mocks.mergeHistoryPage,
       openResumeSSE: mocks.openResumeSSE,
@@ -1272,6 +1275,7 @@ describe("ChatLayout conversation loading", () => {
   });
 
   it("preserves the expanded workflow conversation and task views", async () => {
+    mocks.getConversationDetail.mockResolvedValue({ data: { conversation: { conversation_id: "source", display_name: "论文写作验收" } } });
     mocks.workflowSessions.source = { session_id: "wf-1", status: "active", steps: [] };
     render(<ChatLayout {...sidebarProps} />);
     await screen.findByTestId("task-center");
@@ -1286,9 +1290,39 @@ describe("ChatLayout conversation loading", () => {
     const toggle = screen.getByRole("button", { name: "chat.workflowRailHide" });
     fireEvent.click(toggle);
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
-    const chatShortcut = screen.getByRole("button", { name: "chat.workflowRailShow" });
-    expect(screen.getByRole("button", { name: "chat.workflowRailShowTasks" })).toHaveFocus();
+    const chatShortcut = screen.getByRole("button", { name: "chat.expandWorkflowTranscript" });
+    const taskShortcut = screen.getByRole("button", { name: "chat.workflowRailShowTasks" });
+    expect(taskShortcut).toHaveFocus();
+    fireEvent.mouseEnter(chatShortcut);
+    const preview = await screen.findByRole("tooltip");
+    expect(preview).toHaveTextContent("论文写作验收");
+    expect(preview).toHaveTextContent("最近一步已保存");
+    expect(chatShortcut).toHaveClass("ant-popover-open");
+    fireEvent.pointerDown(chatShortcut);
+    expect(chatShortcut).not.toHaveClass("ant-popover-open");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     fireEvent.click(chatShortcut);
+    expect(screen.getByRole("dialog", { name: "chat.workflowTranscript" })).toHaveFocus();
+    expect(mocks.latestChatContainerProps.paneHidden).toBe(false);
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(screen.getByRole("tab", { name: "taskCenter.panelTitle" }));
+    expect(dialog).toContainElement(taskCenter);
+    expect(taskCenter.closest("[hidden]")).toBeNull();
+    expect(mocks.latestChatContainerProps.paneHidden).toBe(true);
+    fireEvent.click(screen.getByRole("tab", { name: "chat.workflowRailConversation" }));
+    expect(taskCenter.closest("[hidden]")).not.toBeNull();
+    expect(mocks.latestChatContainerProps.paneHidden).toBe(false);
+    expect(screen.queryByRole("button", { name: "chat.workflowRailShowTasks" })).not.toBeInTheDocument();
+    expect(taskShortcut.tabIndex).toBe(-1);
+    fireEvent.keyDown(screen.getByRole("button", { name: "chat.minimizeWorkflowTranscript" }), { key: "Escape" });
+    expect(chatShortcut).toHaveFocus();
+    expect(screen.getByRole("button", { name: "chat.workflowRailShowTasks" })).toBe(taskShortcut);
+    fireEvent.click(chatShortcut);
+    fireEvent.click(screen.getByRole("button", { name: "chat.minimizeWorkflowTranscript" }));
+    expect(screen.getByRole("button", { name: "chat.expandWorkflowTranscript" })).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByRole("button", { name: "chat.expandWorkflowTranscript" }));
+    fireEvent.click(screen.getByRole("button", { name: "chat.workflowRailShow" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "chat.workflowRailConversation" })).toHaveAttribute("aria-selected", "true");
     fireEvent.click(screen.getByRole("button", { name: "chat.workflowRailHide" }));
     fireEvent.click(screen.getByRole("button", { name: "chat.workflowRailShowTasks" }));
