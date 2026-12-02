@@ -5,7 +5,7 @@
   --paper-accent: #285fc7;
   max-width: calc(100vw - 24px);
 }
-.paper-library-import-modal--upload .ant-modal-content {
+.paper-library-import-modal.paper-library-import-modal--upload .ant-modal-content {
   display: flex; flex-direction: column; max-height: calc(100dvh - 32px);
   overflow: hidden; padding: 0; border-radius: 18px;
   box-shadow: 0 20px 64px rgb(22 35 57 / 18%);
