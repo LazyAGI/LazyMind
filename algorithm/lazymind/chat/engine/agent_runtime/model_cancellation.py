@@ -14,18 +14,19 @@ from .model_calls import enable_tool_call_stream
 
 
 class CancellableLLM(ModuleBase, LLMBase):
-    def __init__(self, llm, *, cancel_check, attempt_timeout=None):
+    def __init__(self, llm, *, cancel_check, attempt_timeout=None, visual_tool_input=None):
         ModuleBase.__init__(self)
         LLMBase.__init__(self, stream=llm.stream, init_prompt=False, type=llm.type,
                          static_params=copy.deepcopy(llm._static_params))
         self._llm = llm
         self._cancel_check = cancel_check
         self._attempt_timeout = attempt_timeout
+        self._visual_tool_input = visual_tool_input
         self._steering_interrupt_check = None
         self._prompt = copy.copy(llm._prompt)
         self._formatter = copy.copy(llm._formatter)
 
-    def forward(self, *args, call_control=None, **kwargs):
+    def forward(self, input=None, *args, call_control=None, **kwargs):
         def check_cancel():
             if self._cancel_check(None):
                 raise UserCancelledError('stopped during a model request')
@@ -44,6 +45,8 @@ class CancellableLLM(ModuleBase, LLMBase):
         view._static_params = self._static_params
         view.used_by(self._used_by_moduleid or self._module_id)
         enable_tool_call_stream(view)
-        result = view(*args, call_control=control, **kwargs)
+        if self._visual_tool_input and view.type == 'VLM':
+            input = self._visual_tool_input(input)
+        result = view(input, *args, call_control=control, **kwargs)
         control.check()
         return result

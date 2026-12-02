@@ -1,5 +1,5 @@
 """Compile explicit TeX delimiters to offline, browser-native MathML."""
-from html import unescape
+from html import escape, unescape
 from html.parser import HTMLParser
 import re
 from xml.etree import ElementTree
@@ -9,16 +9,26 @@ from lazyllm.tools.agent import ToolExecutionError
 
 
 _FORMULA = re.compile(r'\\\[(.*?)\\\]|\\\((.*?)\\\)|\$\$(.*?)\$\$', re.S)
-_SKIP = {'script', 'style', 'pre', 'code', 'svg', 'math', 'textarea'}
+_SKIP = {'script', 'style', 'pre', 'code', 'math', 'textarea', 'title', 'option', 'desc'}
+# Generated SVG commonly uses x_{l+1}, H_res and A^k without delimiters.
+# Restrict implicit recognition to a one-letter base, preserving code-like identifiers.
+_SVG_SYMBOL = re.compile(r'(?<![\w_])([A-Za-z])([_^])(\{[^{}_^\\\n]+\}|[A-Za-z0-9]+)(?![A-Za-z0-9_])', re.ASCII)
+_FIGURE_FORMULA = re.compile(_FORMULA.pattern + r'|(?<![\\$])\$(?![\s$])([^$\n]*?[^\s$])\$(?![\d$])', re.S)
+_LABEL_TOKEN = re.compile(_FIGURE_FORMULA.pattern + '|' + _SVG_SYMBOL.pattern + '|.', re.S | re.ASCII)
+_CONTEXT = _SKIP | {'figure', 'svg', 'text', 'tspan', 'textpath', 'foreignobject'}
 _SIZED_FENCE = re.compile(r'(\\(?:big|Big|bigg|Bigg)[lmr]?\s*)\\(lceil|rceil|lfloor|rfloor|langle|rangle)\b')
 _FENCES = {'lceil': '⌈', 'rceil': '⌉', 'lfloor': '⌊', 'rfloor': '⌋', 'langle': '⟨', 'rangle': '⟩'}
 _ARG_EXTREMUM = re.compile(r'(?<!\\)\\arg(?:\s*\\)?(min|max)(?![a-zA-Z])')
 _MAX_DIAGNOSTICS = 5
 
 
-def _typeset(match):
-    source = unescape(next(value for value in match.groups() if value is not None)).strip()
-    display = 'inline' if match.group(2) is not None else 'block'
+def label_tokens(text):
+    """Keep mathematical groups together when wrapping graph labels into SVG text nodes."""
+    return (match.group() for match in _LABEL_TOKEN.finditer(text or ''))
+
+
+def _typeset(source, display):
+    source = unescape(source).strip()
     if not source:
         raise ValueError('Empty formula')
     # aligned is an unnumbered alignment; the library names that environment align*.
@@ -35,7 +45,22 @@ def _typeset(match):
                     if (match := re.search(r'\\[a-zA-Z]+', text))), None)
     if unknown:
         raise ValueError(f'Unsupported TeX command {unknown.group()}')
-    return result
+    return result, root
+
+
+def _svg_math(node):
+    """SVG text can contain tspans, but cannot lay out MathML children."""
+    tag = node.tag.rsplit('}', 1)[-1]
+    if tag in ('math', 'mrow'):
+        return ''.join(_svg_math(child) for child in node)
+    if tag in ('mo', 'mi', 'mn', 'mtext'):
+        return escape(node.text or '')
+    if tag in ('msup', 'msub'):
+        shift = 'super' if tag == 'msup' else 'sub'
+        return (_svg_math(node[0]) + f'<tspan baseline-shift="{shift}" font-size="75%">'
+                + _svg_math(node[1]) + '</tspan>')
+    raise ValueError('For a two-dimensional SVG formula, place the TeX in an HTML div '
+                     'inside a positioned foreignObject with width and height')
 
 
 class _TextRanges(HTMLParser):
@@ -45,7 +70,7 @@ class _TextRanges(HTMLParser):
         self.lines = [0]
         self.lines.extend(match.end() for match in re.finditer('\n', html))
         self.start = None
-        self.ignored = []
+        self.context = []
         self.replacements = []
         self.diagnostics = []
         self.feed(html)
@@ -59,11 +84,14 @@ class _TextRanges(HTMLParser):
         if len(self.diagnostics) < _MAX_DIAGNOSTICS and message not in self.diagnostics:
             self.diagnostics.append(message)
 
-    def typeset(self, match):
+    def typeset(self, match, svg=False):
         if len(self.diagnostics) == _MAX_DIAGNOSTICS:
             return match.group(0)
         try:
-            return _typeset(match)
+            source = next(value for value in match.groups() if value is not None)
+            display = 'block' if match[1] is not None or match[3] is not None else 'inline'
+            markup, root = _typeset(source, display)
+            return _svg_math(root) if svg else markup
         except Exception as exc:
             source = unescape(match.group(0)).strip()
             detail = str(exc).strip()
@@ -74,9 +102,19 @@ class _TextRanges(HTMLParser):
     def flush(self, end):
         if self.start is not None:
             raw = self.html[self.start:end]
-            rendered = _FORMULA.sub(self.typeset, raw)
-            remaining = _FORMULA.sub('', raw)
-            unclosed = re.search(r'\\[\[(]', remaining)
+            svg = bool(self.context and self.context[-1] in ('text', 'tspan', 'textpath'))
+            pattern = _FIGURE_FORMULA if svg or 'figure' in self.context else _FORMULA
+            pieces, offset = [], 0
+            for match in pattern.finditer(raw):
+                literal = raw[offset:match.start()]
+                pieces.append(self.svg_literal(literal) if svg else literal)
+                pieces.append(self.typeset(match, svg))
+                offset = match.end()
+            tail = raw[offset:]
+            pieces.append(self.svg_literal(tail) if svg else tail)
+            rendered = ''.join(pieces)
+            remaining = pattern.sub('', raw)
+            unclosed = re.search(r'\\[\[(]|\$\$', remaining)
             if unclosed:
                 snippet = unescape(remaining[unclosed.start():unclosed.start() + 160])
                 self.diagnostic(f'Unclosed TeX delimiter near {snippet}. Keep the formula in one text node.')
@@ -84,24 +122,40 @@ class _TextRanges(HTMLParser):
                 self.replacements.append((self.start, end, rendered))
             self.start = None
 
+    def svg_literal(self, fragment):
+        if re.search(r'\\[A-Za-z]+', fragment):
+            self.diagnostic(f'Undelimited TeX in SVG label {unescape(fragment)[:160]}. '
+                            r'Use \(…\) for a formula.')
+
+        def symbol(match):
+            base, sign, value = match.groups()
+            shift = 'sub' if sign == '_' else 'super'
+            return f'{base}<tspan baseline-shift="{shift}" font-size="75%">{value.strip("{}")}</tspan>'
+        rendered = _SVG_SYMBOL.sub(symbol, fragment)
+        if re.search(r'[_^]\{', rendered):
+            self.diagnostic(f'Complex script in SVG label {unescape(fragment)[:160]}. '
+                            r'Wrap the expression in \(…\) to typeset its structure.')
+        return rendered
+
     def handle_starttag(self, tag, attrs):
         self.flush(self.absolute_offset())
-        if tag in _SKIP:
-            self.ignored.append(tag)
+        if tag in _CONTEXT:
+            self.context.append(tag)
 
     def handle_startendtag(self, tag, attrs):
         self.flush(self.absolute_offset())
 
     def handle_endtag(self, tag):
         self.flush(self.absolute_offset())
-        if self.ignored and tag == self.ignored[-1]:
-            self.ignored.pop()
+        if self.context and tag == self.context[-1]:
+            self.context.pop()
 
     def handle_comment(self, data):
         self.flush(self.absolute_offset())
 
     def handle_data(self, data):
-        if not self.ignored and self.start is None:
+        if (not any(tag in _SKIP for tag in self.context)
+                and (not self.context or self.context[-1] != 'svg') and self.start is None):
             self.start = self.absolute_offset()
 
     def handle_entityref(self, name):

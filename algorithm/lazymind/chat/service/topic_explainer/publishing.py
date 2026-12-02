@@ -1,4 +1,5 @@
 """Publish an ordinary workspace HTML file; authoring has no chapter schema."""
+import base64
 from pathlib import PurePosixPath
 import posixpath
 
@@ -18,7 +19,29 @@ def section_headings(root):
     return [tag for tag in headings if tag.name != 'h1'] or headings
 
 
-def prepare_html(content, path, read_file, title='', language='zh-CN'):
+def _embed_source_images(soup, source_image):
+    total = 0
+    for image in soup.select('img[data-source-path]'):
+        path = image['data-source-path']
+        if source_image is None:
+            raise ToolExecutionError('Source images require a conversation workspace.')
+        try:
+            page = int(image.get('data-page', 0))
+            region = ([float(point) for point in image['data-pdf-region'].split(',')]
+                      if image.has_attr('data-pdf-region') else None)
+        except ValueError as exc:
+            raise ToolExecutionError('Use an integer data-page and four comma-separated PDF points.') from exc
+        pixels = source_image(path, page=page, pdf_region=region)
+        total += len(pixels)
+        if total > 12 * 1024**2:
+            raise ToolExecutionError('Original figures exceed 12 MiB. Crop to the relevant regions.')
+        image['src'] = 'data:image/png;base64,' + base64.b64encode(pixels).decode('ascii')
+        image.attrs.pop('srcset', None)
+        for attr in ('data-source-path', 'data-page', 'data-pdf-region'):
+            image.attrs.pop(attr, None)
+
+
+def prepare_html(content, path, read_file, title='', language='zh-CN', *, source_image=None):
     soup = BeautifulSoup(content, 'html.parser')
     if not soup.get_text(strip=True):
         raise ToolExecutionError('The HTML file has no readable content.')
@@ -85,6 +108,7 @@ def prepare_html(content, path, read_file, title='', language='zh-CN'):
             soup.body.append(inline)
         else:
             tag.replace_with(inline)
+    _embed_source_images(soup, source_image)
     compile_figures(soup, path, read_file)
     items = []
     headings = section_headings(main)

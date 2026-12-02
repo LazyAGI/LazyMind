@@ -183,3 +183,12 @@ def test_moe_signals_do_not_share_a_segment():
     for (a, d1, pos1, i1), (b, d2, pos2, i2) in combinations(segments, 2):
         if a != b and d1 == d2 and pos1 == pos2:
             assert min(i1[1], i2[1]) <= max(i1[0], i2[0]), (a, b)
+
+
+def test_wrapped_graph_label_keeps_tex_in_one_svg_text_node():
+    graph = {'nodes': {'mix': {'label': r'Residual state \(H_{\mathrm{res}}\)'}}, 'edges': {},
+             'views': {'forward': {'title': 'Forward'}}}
+    source = '<h1>Forward</h1><figure data-lm-diagram="graph.json" data-views="forward"></figure>'
+    _, html = prepare_html(source, '/work/flow.html', lambda _: json.dumps(graph))
+    soup = BeautifulSoup(html, 'html.parser')
+    assert soup.select_one('[data-node="mix"] text tspan[baseline-shift=sub]').text == 'res'

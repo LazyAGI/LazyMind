@@ -80,11 +80,11 @@ def matrix(spec, zh):
     b = [[decimal(x) for x in r] for r in b]
     c = [[sum(x * y for x, y in zip(r, s)) for s in zip(*b)] for r in a]
 
-    def formula(i, j):
+    def calculation(i, j):
         def operand(x):
             return '(' + number(x) + ')' if x < 0 else number(x)
         terms = [f'{operand(x)} × {operand(y)}' for x, y in zip(a[i], (r[j] for r in b))]
-        return f'{escape(spec.output)}[{i + 1}, {j + 1}] = ' + ' + '.join(terms) + ' = ' + number(c[i][j])
+        return f'[{i + 1}, {j + 1}] = ' + ' + '.join(terms) + ' = ' + number(c[i][j])
 
     grids = []
     for role, name, values in [('a', a_name, a), ('b', b_name, b), ('c', spec.output, c)]:
@@ -96,7 +96,7 @@ def matrix(spec, zh):
                 attr = ' class="lm-selected"' if active else ''
                 content = number(value)
                 if role == 'c':
-                    content = (f'<button type="button" data-formula="{formula(i, j)}" '
+                    content = (f'<button type="button" data-formula="{calculation(i, j)}" '
                                f'aria-label="{escape(name)}[{i + 1}, {j + 1}] = {content}" '
                                f'aria-pressed="{str(active).lower()}">{content}</button>')
                 cells.append(f'<td data-i="{i}" data-j="{j}"{attr}>{content}</td>')
@@ -106,7 +106,8 @@ def matrix(spec, zh):
     hint = ('点选输出矩阵中的数，查看它对应的行、列和乘积。' if zh else
             'Select an output cell to trace its row and column.')
     return (f'<div class="lm-grids">{grids[0]}<b>×</b>{grids[1]}<b>=</b>{grids[2]}</div>'
-            f'<output aria-live="polite">{formula(row, col)}</output><small>{hint}</small>')
+            f'<output aria-live="polite">{escape(spec.output)}'
+            f'<span data-calculation>{calculation(row, col)}</span></output><small>{hint}</small>')
 
 
 def timeline(spec, zh):

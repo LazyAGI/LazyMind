@@ -11,7 +11,7 @@ document.addEventListener('click', event => {
     cell.classList.toggle('lm-selected', selected);
     cell.querySelector('button')?.setAttribute('aria-pressed', String(selected));
   }
-  figure.querySelector('output').textContent = button.dataset.formula;
+  figure.querySelector('[data-calculation]').textContent = button.dataset.formula;
 });
 
 document.addEventListener('change', event => {

@@ -14,6 +14,7 @@ from lazyllm.tools.agent import ToolExecutionError
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from .basic_figures import add_assets, render_basic
+from .math_rendering import label_tokens
 
 
 Key = Annotated[str, StringConstraints(pattern=r'^[a-zA-Z][a-zA-Z0-9_-]{0,63}$')]
@@ -66,21 +67,21 @@ def units(text):
 
 
 def wrap(text, width):
-    lines, line = [], ''
-    for char in text or '':
-        if line and (char == '\n' or units(line + char) > width):
-            # Keep ordinary words whole when a recent space is available.
-            head, sep, tail = line.rpartition(' ')
-            if char != '\n' and sep and units(head) > width / 2 and char != ' ':
-                lines.append(head)
-                line = tail
+    lines, line = [], []
+    for token in label_tokens(text):
+        if line and (token == '\n' or units(''.join(line) + token) > width):
+            # Split on a real space between words, never inside a TeX group.
+            split = max((i for i, part in enumerate(line) if part == ' '), default=0)
+            if token != '\n' and token != ' ' and units(''.join(line[:split])) > width / 2:
+                lines.append(''.join(line[:split]).strip())
+                line = line[split + 1:]
             else:
-                lines.append(line.strip())
-                line = ''
-        if char != '\n':
-            line += char
-    if line.strip():
-        lines.append(line.strip())
+                lines.append(''.join(line).strip())
+                line = []
+        if token != '\n':
+            line.append(token)
+    if ''.join(line).strip():
+        lines.append(''.join(line).strip())
     return lines
 
 

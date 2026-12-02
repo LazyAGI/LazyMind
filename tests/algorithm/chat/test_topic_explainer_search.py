@@ -273,5 +273,91 @@ def test_pdf_state_region_returns_local_labels_and_vector_rectangles(tmp_path, m
     assert 'rectangles' not in full
     with pytest.raises(ToolExecutionError, match='inside the PDF page'):
         preview(path, page=1, mode='state', pdf_region=[15, 15, 300, 75])
-    with pytest.raises(ToolExecutionError, match='PDF state'):
-        preview(path, page=1, mode='image', pdf_region=[15, 15, 145, 75])
+    import base64
+    from io import BytesIO
+    from PIL import Image
+    from bs4 import BeautifulSoup
+
+    workspace.author_can_view = lambda: True
+    result = preview(path, page=1, mode='image', pdf_region=[15, 15, 145, 75])
+    ref = workspace.author_image_refs[result['author_image_id']]
+    png = workspace.source_image(**ref)
+    with Image.open(BytesIO(png)) as crop:
+        assert crop.width < crop.height  # selection rotates with the displayed page
+        assert crop.getpixel((120, 120)) == (0, 255, 0)
+    workspace.write('/work/article.html', f'<h1>Timeline</h1><figure><img data-source-path="{path}" '
+                    'data-page="1" data-pdf-region="15,15,145,75" alt="Receive">'
+                    '<figcaption>Figure 1. Receive</figcaption></figure>')
+    workspace.publish('/work/article.html')
+    html = BeautifulSoup(workspace.commit(), 'html.parser')
+    assert base64.b64decode(html.img['src'].split(',')[1]) == png
+    assert html.img['alt'] == 'Receive' and html.figcaption.text == 'Figure 1. Receive'
+    assert 'data-source-path' not in html.img.attrs
+
+
+def test_knowledge_figure_uses_only_selected_document_download(tmp_path, monkeypatch):
+    import fitz
+    from lazymind.chat.service.topic_explainer import workspace as module
+
+    req = request()
+    req.retrieval.filters = {'kb_id': ['selected']}
+    workspace = ExplainerWorkspace(DocumentStore(tmp_path), 'alice', 'thread', req)
+    with fitz.open() as pdf:
+        pdf.new_page()
+        document = pdf.tobytes()
+    calls = []
+
+    def download(dataset, doc, destination, *, user_id, max_bytes):
+        calls.append((dataset, doc, user_id))
+        destination.write(document)
+
+    monkeypatch.setattr(module, 'download_document_file', download)
+    workspace.author_can_view = lambda: True
+    path = '/sources/knowledge/selected/doc1'
+    assert workspace.view(path, page=1)['source_kind'] == 'original_image'
+    checks = []
+    monkeypatch.setattr(module, 'get_core_api', lambda path, *, user_id: checks.append((path, user_id)))
+    assert workspace.source_image(path, page=1).startswith(b'\x89PNG')
+    assert workspace.view(path, page=1, mode='state')['page_size_points'] == [595, 842]
+    with pytest.raises(ToolExecutionError, match='not selected'):
+        workspace.source_image('/sources/knowledge/unselected/doc1', page=1)
+    assert calls == [('selected', 'doc1', 'alice')]
+    assert checks == [('/datasets/selected/documents/doc1', 'alice')] * 2
+
+    def revoked(*args, **kwargs):
+        raise PermissionError('access revoked')
+
+    monkeypatch.setattr(module, 'get_core_api', revoked)
+    with pytest.raises(ToolExecutionError, match='unavailable'):
+        workspace.source_image(path, page=1)
+
+
+def test_html_figure_authorization_and_persistent_offline_pixels(tmp_path, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+    from bs4 import BeautifulSoup
+    from lazymind.chat.engine.tools.infra.web_search_support import _paper_figure_links
+    from lazymind.chat.service.topic_explainer import workspace as module
+
+    url = 'https://example.org/paper'
+    figure = url + '/f1.png'
+    soup = BeautifulSoup('<figure><img src="f1.png"><img src="http://127.0.0.1/private.png">'
+                         '<figcaption>Figure 1</figcaption></figure>', 'html.parser')
+    links = _paper_figure_links(soup, url, '/paper/')
+    assert links == [{'kind': 'figure', 'text': 'Figure 1', 'target_url': figure}]
+    monkeypatch.setattr(module, 'fetch_web_url', lambda *a, **k: {'content': 'paper', 'links': links,
+                                                                  'content_read': {'offset': 0}})
+    content = BytesIO()
+    Image.new('RGB', (27, 16), 'red').save(content, 'PNG')
+    monkeypatch.setattr(module, 'fetch_paper_figure', lambda target: content.getvalue() if target == figure else None)
+    workspace = ExplainerWorkspace(DocumentStore(tmp_path), 'alice', 'thread', request())
+    assert workspace.fetch(url)['links'] == links
+    result = workspace.fetch(figure)
+    path = result['path']
+    fresh = ExplainerWorkspace(DocumentStore(tmp_path), 'alice', 'thread', request())
+    fresh.author_can_view = lambda: True
+    assert fresh.view(path)['source_image']['path'] == path
+    assert Image.open(BytesIO(fresh.source_image(path))).size == (27, 16)
+    other = ExplainerWorkspace(DocumentStore(tmp_path), 'alice', 'other', request())
+    with pytest.raises(ToolExecutionError, match='unavailable in this conversation'):
+        other.source_image(path)

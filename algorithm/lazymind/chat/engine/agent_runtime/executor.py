@@ -180,12 +180,14 @@ class AgentExecutor:
             from .model_fallback import FallbackLLM, create_fallback_state
             fallback_state = create_fallback_state(llm, options)
             llm = FallbackLLM(fallback_state, cancel_check=options.extra_stop_condition,
-                              attempt_timeout=options.model_attempt_timeout_seconds)
+                              attempt_timeout=options.model_attempt_timeout_seconds,
+                              visual_tool_input=options.visual_tool_input)
         elif (options.extra_stop_condition is not None and not options.context_preview
               and isinstance(llm, lazyllm.OnlineChatModule)):
             from .model_cancellation import CancellableLLM
             llm = CancellableLLM(llm, cancel_check=options.extra_stop_condition,
-                                 attempt_timeout=options.model_attempt_timeout_seconds)
+                                 attempt_timeout=options.model_attempt_timeout_seconds,
+                                 visual_tool_input=options.visual_tool_input)
         keep_full_turns = options.keep_full_turns
         if keep_full_turns is None:
             keep_full_turns = int(_cfg['agentic_keep_full_turns'])

@@ -1,10 +1,14 @@
 """Conversation-owned files and read-only source mounts for a generic authoring agent."""
 from bisect import bisect_right
+from collections import OrderedDict
+from contextlib import contextmanager
+from io import BytesIO
+from tempfile import TemporaryDirectory, NamedTemporaryFile
 from difflib import SequenceMatcher
 from itertools import accumulate
 from pathlib import Path, PurePosixPath
 from typing import List
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 import re
 import json
 import time
@@ -28,6 +32,9 @@ from lazymind.chat.engine.tools.file_resources.tools import _read_file
 from .architecture import compile_figures
 from .publishing import prepare_html, section_headings
 from .sources import build_source_tools, _visual_observation, _read_pdf_visual, _read_pdf_text_layout
+from .sources import render_pdf_image, pdf_region_tuple, raster_png
+from lazymind.chat.engine.tools.infra.web_search_support import fetch_paper_figure
+from lazymind.chat.engine.tools.infra.core_api_client import download_document_file, get_core_api
 from .reading import WORK_SOURCE_WINDOW_BYTES, html_prose, serialized_text_window
 from .html_preview import inspect_work_html, render_html, validate_controls, validate_measure
 from lazymind.chat.service.utils.file_validation import validate_and_resolve_files
@@ -191,7 +198,14 @@ class ExplainerWorkspace:
         self.catalog = self.source_tools['list_sources']()
         self.source_cache, self.visual_cache = {}, {}
         self.prose_cache = {}
+        self.author_can_view = None
+        self.author_image_refs = {}
+        self._source_pixels = OrderedDict()
+        self._source_pixels_lock = threading.Lock()
+        self._knowledge_directory = None
+        self._knowledge_lock = threading.Lock()
         self.web_content_cache = {}
+        self._html_figure_urls = set()
         self._unavailable_arxiv_html = set()
         self._web_fetch_locks, self._web_fetch_lock_guard = {}, threading.Lock()
         self.request, self.vision_model = request, vision_model
@@ -212,6 +226,12 @@ class ExplainerWorkspace:
             if self.state.get('plan'):
                 files['/work/legacy-plan.txt'] = self.state['plan']
             self.state = store.update(self.path, self.state, files=files)
+
+    def close(self):
+        if self._knowledge_directory is not None:
+            self._knowledge_directory.cleanup()
+            self._knowledge_directory = None
+        self._source_pixels.clear()
 
     @staticmethod
     def normalize(path):
@@ -250,6 +270,23 @@ class ExplainerWorkspace:
         if representation not in ('auto', 'requested'):
             raise ToolExecutionError('representation must be auto or requested.')
         requested = absolute_url(url)
+        if requested in self._html_figure_urls:
+            try:
+                pixels = raster_png(BytesIO(fetch_paper_figure(requested)))
+            except (ValueError, OSError) as exc:
+                raise ToolExecutionError('Could not load this original figure. Use the corresponding PDF.') from exc
+            name = hashlib.sha256(pixels).hexdigest() + '.png'
+            folder = self.path.parent / 'source-figures'
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with NamedTemporaryFile(dir=folder, delete=False) as image:
+                temporary = Path(image.name)
+            try:
+                temporary.write_bytes(pixels)
+                temporary.replace(folder / name)
+            finally:
+                temporary.unlink(missing_ok=True)
+            return {'path': '/sources/figures/' + name, 'source_url': requested,
+                    'read_hint': 'Use view_image with page=0 or embed with img data-source-path.'}
         try:
             paper = _arxiv_paper_id(requested, 'abs|pdf') if representation == 'auto' else None
             candidate = f'https://arxiv.org/html/{paper}' if paper else None
@@ -288,7 +325,11 @@ class ExplainerWorkspace:
             else:
                 read_hint = 'Use view_image(path, page) to inspect a page of the original PDF.'
             result = {**result, 'path': path, 'read_hint': read_hint}
-        return _bounded_web_page(result, links_offset)
+        bounded = _bounded_web_page(result, links_offset)
+        self._html_figure_urls.update(
+            link['target_url'] for link in bounded.get('links', []) if link.get('kind') == 'figure'
+        )
+        return bounded
 
     def _source(self, path):
         parts = PurePosixPath(path).parts
@@ -319,7 +360,11 @@ class ExplainerWorkspace:
         elif path == _TEMPLATE_ROOT:
             entries = [{'path': f'{path}/{name}', 'kind': 'file'} for name in _TEMPLATE_FILES]
         elif path == '/sources':
-            entries = [{'path': '/sources/' + p, 'kind': 'directory'} for p in ['attachments', 'knowledge', 'web']]
+            entries = [{'path': '/sources/' + p, 'kind': 'directory'}
+                       for p in ['attachments', 'knowledge', 'web', 'figures']]
+        elif path == '/sources/figures':
+            entries = [{'path': path + '/' + file.name, 'kind': 'file'}
+                       for file in sorted((self.path.parent / 'source-figures').glob('*.png'))]
         elif path == '/sources/web':
             store = self._web_store()
             manifests = (store.load_manifest(item['file_id']) or {} for item in store.load_index())
@@ -592,6 +637,88 @@ class ExplainerWorkspace:
         result = {**self.write(path, content), 'replacements': replacements}
         return {**result, 'edits': len(edits)} if batch else result
 
+    @contextmanager
+    def _source_original(self, path):
+        if path.startswith('/sources/figures/'):
+            name = path.removeprefix('/sources/figures/')
+            if not re.fullmatch(r'[0-9a-f]{64}\.png', name):
+                raise ToolExecutionError('Unknown original figure.')
+            original = self.path.parent / 'source-figures' / name
+            if not original.is_file() or original.is_symlink():
+                raise ToolExecutionError('This figure is unavailable in this conversation.')
+            yield original, {}
+            return
+        if path.startswith('/sources/web/'):
+            manifest = self._web_resource(path)
+            root = Path(self._web_store().workspace).resolve()
+            original = (root / str(manifest.get('original_path') or '')).resolve()
+            if not original.is_relative_to(root) or not original.is_file() or original.suffix.lower() != '.pdf':
+                raise ToolExecutionError('The original PDF is unavailable in this conversation.')
+            yield original, {'name': manifest.get('display_name'), 'source_url': manifest['source_url']}
+            return
+        source, document = self._source(path)
+        if document:
+            with self._knowledge_lock:
+                if self._knowledge_directory is None:
+                    self._knowledge_directory = TemporaryDirectory(prefix='lazymind-source-')
+                name = hashlib.sha256(path.encode()).hexdigest()
+                original = Path(self._knowledge_directory.name) / name
+                try:
+                    if original.exists():
+                        # Recheck the caller's current ACL before reusing the stable source snapshot.
+                        get_core_api(f'/datasets/{quote(source, safe="")}/documents/{quote(document, safe="")}',
+                                     user_id=self.owner)
+                    else:
+                        try:
+                            with original.open('wb') as output:
+                                download_document_file(source, document, output, user_id=self.owner,
+                                                       max_bytes=64 * 1024**2)
+                        except Exception:
+                            original.unlink(missing_ok=True)
+                            raise
+                except Exception as exc:
+                    raise ToolExecutionError('The original knowledge-base document is unavailable.') from exc
+            yield original, {'document_id': document}
+            return
+        attachment = self.attachments[int(source.removeprefix('attachment-')) - 1]
+        local, = validate_and_resolve_files([attachment])
+        yield Path(local), {'name': Path(attachment).name}
+
+    def source_image(self, path, page=0, pdf_region=None):
+        """Rasterize only a conversation-authorized source for the model or the publication."""
+        path = self.normalize(path)
+        region = pdf_region_tuple(pdf_region)
+        if type(page) is not int or page < 0 or (region is not None and not page):
+            raise ToolExecutionError('PDF figures need a positive physical page number.')
+        with self._source_original(path) as (original, _):
+            stamp = original.stat()
+            key = (path, stamp.st_ino, stamp.st_size, stamp.st_mtime_ns, page, region)
+            with self._source_pixels_lock:
+                if key in self._source_pixels:
+                    self._source_pixels.move_to_end(key)
+                    return self._source_pixels[key]
+            try:
+                if page:
+                    pixels = render_pdf_image(original, page, region)
+                elif path.startswith('/sources/figures/'):
+                    pixels = original.read_bytes()
+                else:
+                    pixels = raster_png(original)
+            except ToolExecutionError:
+                raise
+            except (ValueError, RuntimeError, OSError) as exc:
+                raise ToolExecutionError('Use a readable source image or specify the physical PDF page.') from exc
+            with self._source_pixels_lock:
+                self._source_pixels[key] = pixels
+                while sum(map(len, self._source_pixels.values())) > 16 * 1024**2:
+                    self._source_pixels.popitem(last=False)
+            return pixels
+
+    def _image_receipt(self, ref):
+        key = hashlib.sha256(json.dumps(ref, sort_keys=True).encode()).hexdigest()[:24]
+        self.author_image_refs[key] = ref
+        return {'author_image_id': key, 'source_image': ref}
+
     def _pdf_layout(self, local_path, path, page, offset, region=None):
         if type(page) is not int or page <= 0:
             raise ToolExecutionError('PDF state preview needs a positive physical page number.')
@@ -620,15 +747,9 @@ class ExplainerWorkspace:
         measure = validate_measure(measure)
         if mode not in ('auto', 'image', 'state'):
             raise ToolExecutionError('mode must be auto, image or state.')
-        if pdf_region is not None:
-            if mode != 'state' or not path.startswith('/sources/'):
-                raise ToolExecutionError('pdf_region is only supported in PDF state previews.')
-            if (not isinstance(pdf_region, (list, tuple)) or len(pdf_region) != 4
-                    or any(type(value) not in (float, int) or not 0 <= value < float('inf')
-                           for value in pdf_region)
-                    or pdf_region[0] >= pdf_region[2] or pdf_region[1] >= pdf_region[3]):
-                raise ToolExecutionError('pdf_region must be [left, top, right, bottom] with positive area.')
-            pdf_region = tuple(pdf_region)
+        pdf_region = pdf_region_tuple(pdf_region)
+        if pdf_region is not None and (not path.startswith('/sources/') or not page):
+            raise ToolExecutionError('pdf_region is only supported on a source PDF page.')
         if measure and (mode != 'state' or not path.startswith('/work/')):
             raise ToolExecutionError('measure is only supported in HTML state previews.')
         if path.startswith('/work/'):
@@ -640,7 +761,7 @@ class ExplainerWorkspace:
                 raise ToolExecutionError('HTML state preview needs a selector.')
             if len(question) > 400 or len(selector) > 500:
                 raise ToolExecutionError('Use a question of at most 400 characters and selector of at most 500.')
-            _, html = prepare_html(self._file(path), path, self._file)
+            _, html = prepare_html(self._file(path), path, self._file, source_image=self.source_image)
             key = ('html', mode, hashlib.sha256(html.encode()).hexdigest(), selector, question.strip(),
                    json.dumps(controls, sort_keys=True), tuple(measure))
             if mode == 'state':
@@ -673,69 +794,58 @@ class ExplainerWorkspace:
             raise ToolExecutionError('controls are only supported for /work HTML previews.')
         if selector:
             raise ToolExecutionError('selector is only supported for /work HTML previews.')
-        if path.startswith('/sources/web/'):
-            manifest = self._web_resource(path)
-            question = question.strip()
-            if type(page) is not int or page <= 0:
-                raise ToolExecutionError('Visual reading needs a positive physical page number.')
-            if len(question) > 400:
-                raise ToolExecutionError('Use a visual question of at most 400 characters.')
-            store = self._web_store()
-            root = Path(store.workspace).resolve()
-            original = (root / str(manifest.get('original_path') or '')).resolve()
-            if not original.is_relative_to(root) or not original.is_file() or original.suffix.lower() != '.pdf':
-                raise ToolExecutionError('The original PDF is unavailable in this conversation.')
-            if mode == 'state':
-                return {**self._pdf_layout(original, path, page, offset, pdf_region),
-                        'name': manifest.get('display_name'), 'source_url': manifest['source_url']}
-            key = path, page, question
-            if key not in self.visual_cache:
-                try:
-                    self.visual_cache[key] = _read_pdf_visual(
-                        str(original), page, question, self.request.runtime.priority or 0,
-                        vision_model=self.vision_model,
-                    )
-                except ToolExecutionError as exc:
-                    if mode == 'auto' and isinstance(exc.__cause__, VisionModelUnavailable):
-                        return {**self._pdf_layout(original, path, page, offset),
-                                'name': manifest.get('display_name'), 'source_url': manifest['source_url']}
-                    raise
-                except Exception as exc:
-                    raise ToolExecutionError('The requested PDF page could not be inspected visually.') from exc
-            observation, next_offset = serialized_text_window(self.visual_cache[key], max(1, offset) - 1)
-            return {'path': path, 'name': manifest.get('display_name'), 'source_url': manifest['source_url'],
-                    'physical_page': page, 'source_kind': 'vision_model_observation', 'observation': observation,
-                    'next_offset': next_offset + 1 if next_offset is not None else None,
-                    'source_note': 'Check the original figure when precision matters. This is a model observation.'}
-        source, document = self._source(path)
-        if document:
-            raise ToolExecutionError('Visual reading currently supports attached images and PDFs.')
-        image_path = self.attachments[int(source.removeprefix('attachment-')) - 1]
-        if mode == 'state':
-            if Path(image_path).suffix.lower() != '.pdf':
-                raise ToolExecutionError('Source state preview needs a PDF.')
-            local, = validate_and_resolve_files([image_path])
-            return self._pdf_layout(local, path, page, offset, pdf_region)
-        if page:
-            return {'path': path, **self.source_tools['read_source'](
-                source, visual_page=page, visual_question=question, offset=offset)}
-        if not is_chat_image_file(image_path):
-            raise ToolExecutionError('For an attached PDF, specify a positive page number.')
+        question = question.strip()
         if len(question) > 400:
             raise ToolExecutionError('Use a visual question of at most 400 characters.')
-        key = path, question
-        if key not in self.visual_cache:
-            local, = validate_and_resolve_files([image_path])
-            self.visual_cache[key] = _visual_observation(
-                local, self.request.runtime.priority or 0, self.vision_model, instruction=question or None)
-        observation, next_offset = serialized_text_window(self.visual_cache[key], max(1, offset) - 1)
-        return {'path': path, 'source_kind': 'vision_model_observation', 'observation': observation,
-                'next_offset': next_offset + 1 if next_offset is not None else None,
-                'source_note': 'This is a fallible model observation; check the original when precision matters.'}
+        if type(page) is not int or page < 0 or (not page and (mode == 'state' or path.startswith('/sources/web/'))):
+            raise ToolExecutionError('Visual reading needs a positive physical page number.')
+        image_ref = {'path': path, 'page': page, 'pdf_region': list(pdf_region) if pdf_region else None}
+        if mode != 'state' and self.author_can_view and self.author_can_view():
+            self.source_image(**image_ref)
+            return {'path': path, 'source_kind': 'original_image', **self._image_receipt(image_ref),
+                    'physical_page': page or None,
+                    'source_note': 'Original figure requested. If the pixels are missing, call view_image again '
+                                   'for an observation or use mode=state for PDF labels.'}
+        with self._source_original(path) as (original, metadata):
+            if mode == 'state':
+                return {**self._pdf_layout(original, path, page, offset, pdf_region), **metadata}
+            key = path, page, pdf_region, question
+            if key not in self.visual_cache:
+                try:
+                    if page:
+                        self.visual_cache[key] = _read_pdf_visual(
+                            str(original), page, question, self.request.runtime.priority or 0,
+                            vision_model=self.vision_model, region=pdf_region,
+                        )
+                    elif original.suffix and is_chat_image_file(str(original)):
+                        self.visual_cache[key] = _visual_observation(
+                            str(original), self.request.runtime.priority or 0, self.vision_model,
+                            instruction=question or None)
+                    elif metadata.get('document_id'):
+                        with TemporaryDirectory(prefix='lazymind-source-image-') as temp:
+                            image = Path(temp) / 'source.png'
+                            image.write_bytes(raster_png(original))
+                            self.visual_cache[key] = _visual_observation(
+                                str(image), self.request.runtime.priority or 0, self.vision_model,
+                                instruction=question or None)
+                    else:
+                        raise ToolExecutionError('For an attached PDF, specify a positive page number.')
+                except ToolExecutionError as exc:
+                    if page and mode == 'auto' and isinstance(exc.__cause__, VisionModelUnavailable):
+                        return {**self._pdf_layout(original, path, page, offset, pdf_region), **metadata}
+                    raise
+                except (ValueError, RuntimeError, OSError) as exc:
+                    raise ToolExecutionError('The requested source could not be inspected visually.') from exc
+            observation, next_offset = serialized_text_window(self.visual_cache[key], max(1, offset) - 1)
+            return {'path': path, **metadata, 'physical_page': page or None,
+                    'source_kind': 'vision_model_observation', **self._image_receipt(image_ref),
+                    'observation': observation,
+                    'next_offset': next_offset + 1 if next_offset is not None else None,
+                    'source_note': 'Check the original figure when precision matters. This is a model observation.'}
 
     def publish(self, path, title='', language='zh-CN'):
         path = self.normalize(path)
-        title, html = prepare_html(self._file(path), path, self._file, title, language)
+        title, html = prepare_html(self._file(path), path, self._file, title, language, source_image=self.source_image)
         self.pending = {'version': (self.state.get('published') or {}).get('version', 0) + 1,
                         'path': path, 'title': title, 'language': language, 'html': html}
         return 'Publication prepared.'
@@ -820,9 +930,10 @@ class ExplainerWorkspace:
         def view_image(path: str, page: int = 0, question: str = '', offset: int = 1, selector: str = '',
                        controls: List[dict] | None = None, mode: str = 'auto',
                        measure: List[str] | None = None, pdf_region: List[float] | None = None) -> dict:
-            """Inspect an attached image or one attached/fetched PDF page using a vision model.
+            """Inspect an attached or selected KB original image, or an attached, selected KB or fetched PDF page.
             For PDFs, specify a 1-based page.
-            Returns a fallible textual observation. offset/next_offset are 1-based observation characters.
+            Supplies original pixels to a visual author or returns a fallible vision-model observation.
+            offset/next_offset are 1-based observation characters.
             Use page=0 for an image or /work HTML file. For HTML, selector is a CSS selector matching one
             diagram/region (empty shows the first viewport). Renders with publication styles and math at
             1440x1000, then inspects the screenshot. Large regions are clipped: choose a smaller selector.
@@ -837,8 +948,10 @@ class ExplainerWorkspace:
             For a source PDF, mode="state" with page=N returns native text labels and page coordinates
             without vision; use read/grep to locate a page. For a fetched PDF, the default auto mode returns
             this layout if no vision model is configured. Use mode="image" to require visual inspection.
-            In PDF state mode, pdf_region=[left,top,right,bottom] in unrotated PDF points limits the
-            text and lists up to 40 explicit vector rectangles wholly inside that region.
+            In PDF image or state mode, pdf_region=[left,top,right,bottom] in unrotated PDF points limits the
+            visible region. State lists up to 40 explicit rectangles. Embed the same original offline with
+            <img data-source-path="/sources/..." data-page="2" data-pdf-region="20,30,400,350" alt="...">.
+            Omit the region for a whole page and both numeric attributes for a standalone image.
             No buttons, navigation or remote resources. One observed state does not validate all behavior.
             """
             return self.view(path, page, question, offset, selector, controls, mode, measure, pdf_region)
@@ -861,7 +974,8 @@ class ExplainerWorkspace:
             serialized-byte budget may return fewer. Always use the returned next_offset. Links page separately:
             pass links_read.next_offset as links_offset to continue the complete returned link inventory.
             Pages use a stable snapshot for this request. A PDF returns a /sources/web path with native text
-            when available and the original pages accessible to view_image.
+            when available and the original pages accessible to view_image. HTML links with kind=figure
+            identify embedded images. Fetch their target_url for a reusable /sources/figures path.
             Official arXiv PDF and abstract URLs try the same paper's HTML first in auto mode. The arXiv HTML
             result includes a pdf_url for its paper. For the exact
             linked file, such as a PDF needed for figures, set representation="requested". The resolved

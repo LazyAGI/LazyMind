@@ -211,6 +211,44 @@ def _extract_page_links(soup: BeautifulSoup, base_url: str) -> List[Dict[str, An
     return links
 
 
+def _paper_figure_links(root, page_url, base_href):
+    page = urlparse(page_url)
+    base = urljoin(page_url, base_href or '')
+    links, seen = [], set()
+    for figure in root.find_all('figure'):
+        caption = figure.find('figcaption')
+        for image in figure.select('img[src]'):
+            target = urlparse(urljoin(base, image['src']))
+            if (target.scheme != page.scheme or target.netloc != page.netloc
+                    or target.username or target.password or target.fragment):
+                continue
+            url = target.geturl()
+            if url == page_url or url in seen or len(url) > 2048:
+                continue
+            seen.add(url)
+            links.append({'kind': 'figure', 'target_url': url,
+                          'text': (caption.get_text(' ', strip=True) if caption else image.get('alt', ''))[:200]})
+            if len(links) >= _MAX_PAGE_LINKS:
+                return links
+    return links
+
+
+def fetch_paper_figure(url):
+    """Fetch a discovered figure without redirects, credentials, or unbounded responses."""
+    url = validate_public_http_url(url)
+    with requests.Session() as session:
+        session.trust_env = False
+        with session.get(url, allow_redirects=False, timeout=coerce_web_int(_cfg['web_search_timeout'], 10),
+                         stream=True) as response:
+            if response.status_code != 200 or _response_media_type(response) not in {
+                    'image/jpeg', 'image/png', 'image/webp', 'image/gif'}:
+                raise ValueError('The figure has no supported raster image. Use the corresponding PDF.')
+            read_limited_response(response, 8 * 1024**2)
+            if response._lazymind_response_truncated:
+                raise ValueError('The figure exceeds 8 MiB. Use the corresponding PDF.')
+            return response.content
+
+
 def _page_content(content: str, max_chars: int, offset: int, response_truncated: bool) -> Dict[str, Any]:
     page = content[offset:offset + max_chars]
     next_offset = offset + len(page)
@@ -361,6 +399,9 @@ def fetch_url_content(url: str, offset: int = 0, limit: int | None = None, *,
                     navigation.decompose()
             _preserve_math_sources(root)
         links = _extract_page_links(root, final_url)
+        if prefer_main_content:
+            base = soup.find('base', href=True)
+            links += _paper_figure_links(root, final_url, base.get('href') if base else None)
         text = _extract_readable_text(root)
     else:
         title, links, text = '', [], response_text.strip()

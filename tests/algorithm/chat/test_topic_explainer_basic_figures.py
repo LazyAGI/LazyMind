@@ -49,3 +49,33 @@ def test_amounts_preserve_shared_scale_and_component_order():
     del spec['rows']['B']['temp']
     with pytest.raises(ToolExecutionError, match='same nonnegative components'):
         render(spec)
+
+
+def test_formula_labels_in_html_svg_and_interactive_states():
+    article = r'''<h1>Residual flow</h1><figure><svg>
+    <text x="40" y="20" text-anchor="middle">发送 x_{l+1}，$\alpha^k$</text>
+    <foreignObject x="0" y="25" width="100" height="60"><div>\(\frac{1}{2}\)</div></foreignObject>
+    </svg><template id="next"><span>$H_{res}$</span></template>
+    <figcaption>Cost $20 to $30.</figcaption></figure>'''
+    soup = BeautifulSoup(prepare_html(article, '/work/a.html', lambda _: '')[1], 'html.parser')
+    assert '发送 xl+1，αk' in soup.svg.get_text()
+    assert [s['baseline-shift'] for s in soup.select('svg text tspan')] == ['sub', 'super']
+    assert not soup.select('svg text math')
+    assert soup.select_one('foreignobject div math mfrac')
+    assert soup.select_one('template math msub')
+    assert '$20 to $30' in soup.figcaption.text
+
+
+def test_two_dimensional_svg_text_has_actionable_diagnostic():
+    article = r'<h1>Test</h1><svg><text>\(\frac{1}{2}\)</text></svg>'
+    with pytest.raises(ToolExecutionError, match='foreignObject'):
+        prepare_html(article, '/work/a.html', lambda _: '')
+
+
+def test_matrix_interaction_only_replaces_numeric_terms():
+    spec = {'type': 'matrix', 'operation': 'matmul', 'output': r'\(H_{res}\)',
+            'inputs': [{'name': 'X', 'values': [[1]]}, {'name': 'Y', 'values': [[2, 3]]}]}
+    soup = render(spec)
+    assert soup.select_one('output > math msub')
+    assert soup.select_one('output > [data-calculation]').text == '[1, 1] = 1 × 2 = 2'
+    assert soup.select('[data-formula]')[1]['data-formula'] == '[1, 2] = 1 × 3 = 3'

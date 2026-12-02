@@ -200,6 +200,7 @@ def test_workspace_control_previews_are_isolated_cached_and_html_only(tmp_path, 
     w.publish('/work/a.html')
     before, pending = w._file('/work/a.html'), w.pending.copy()
     calls = []
+
     def inspect(*args, **kwargs):
         calls.append(kwargs.get('controls'))
         return {'observation': 'state', 'clipped': False}
@@ -279,3 +280,22 @@ def test_preview_state_reports_svg_text_clipping_and_overlap_warnings():
     </div>'''
     clean_res = render_html(clean_html, '#fig', None)
     assert 'layout_warnings' not in clean_res
+
+
+def test_preview_flags_raw_math_introduced_by_control_and_recognizes_typeset_state(tmp_path):
+    w = workspace(tmp_path)
+    path = '/work/states.html'
+    w.write(path, r'''<figure id="fig"><select id="state"><option>original</option><option>raw</option>
+      <option>fixed</option></select><output>Initial</output>
+      <template id="next">\(\frac{1}{2}\)</template><code>\(source\)</code>
+      <span hidden>\(hidden\)</span></figure>
+      <script>document.querySelector('select').onchange = ev => {
+        const out = document.querySelector('output');
+        if (ev.target.value === 'raw') out.textContent = String.raw`\(\frac{1}{2}\)`;
+        else out.replaceChildren(document.querySelector('#next').content.cloneNode(true));
+      }</script>''')
+
+    def inspect(value):
+        return w.view(path, selector='#fig', mode='state', controls=[{'selector': '#state', 'value': value}])
+    assert inspect('raw')['unrendered_math'] == [r'\(\frac{1}{2}\)']
+    assert 'unrendered_math' not in inspect('fixed')

@@ -141,13 +141,14 @@ def _request_timeout(candidate):
 
 
 class FallbackLLM(ModuleBase, LLMBase):
-    def __init__(self, state: FallbackRunState, *, cancel_check=None, attempt_timeout=None):
+    def __init__(self, state: FallbackRunState, *, cancel_check=None, attempt_timeout=None, visual_tool_input=None):
         ModuleBase.__init__(self)
         LLMBase.__init__(self, stream=getattr(state.raw_llm, 'stream', False), init_prompt=False,
                          type=getattr(state.raw_llm, 'type', 'LLM'))
         self.state = state
         self._cancel_check = cancel_check
         self._attempt_timeout = attempt_timeout
+        self._visual_tool_input = visual_tool_input
         self._steering_interrupt_check = None
         self._prompt = _copy_prompt(state.raw_llm._prompt)
         self._formatter = copy.copy(state.raw_llm._formatter)
@@ -285,15 +286,23 @@ class FallbackLLM(ModuleBase, LLMBase):
                 call_open = True
                 emit({'tag': 'model_output', 'model_output': {**output_metadata, 'phase': 'begin'}})
 
+            # Optional tool images are reconstructed per candidate. A text-only fallback
+            # can still receive the original tool result and its source reference.
+            candidate_input = input
+            supports_images = raw.type == 'VLM' or (current.llm_config.get('llm') or {}).get('vision') is True
+            if self._visual_tool_input and supports_images:
+                candidate_input = self._visual_tool_input(input)
+
             def check_request(
                 request, current=current, budget=budget,
                 begin_output=begin_output, retrying_deadline=retrying_deadline,
+                optional_image=candidate_input is not input,
             ):
                 nonlocal requires_vision, sent_count
                 control.check()
-                requires_vision = requires_vision or request.requires_vision
+                requires_vision = requires_vision or (request.requires_vision and not optional_image)
                 role_config = current.llm_config.get('llm') or {}
-                if requires_vision and request.model_type != 'VLM' and role_config.get('vision') is not True:
+                if request.requires_vision and request.model_type != 'VLM' and role_config.get('vision') is not True:
                     raise UnsupportedModelInput('The configured model does not support this image input.')
                 if request_tokens(request) > budget.effective_input_budget:
                     raise ContextCapacityError('The complete request exceeds the configured input budget.')
@@ -332,7 +341,7 @@ class FallbackLLM(ModuleBase, LLMBase):
                                 else time.monotonic() + self._attempt_timeout)
             try:
                 response = view(
-                    input, llm_chat_history=history, lazyllm_files=files,
+                    candidate_input, llm_chat_history=history, lazyllm_files=files,
                     call_control=ModelCallControl(cancel_check=self._check_cancel, request_check=check_request,
                                                   deadline=attempt_deadline),
                     **call_kwargs)

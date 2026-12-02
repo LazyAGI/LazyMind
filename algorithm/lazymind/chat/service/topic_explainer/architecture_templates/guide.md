@@ -58,3 +58,16 @@ one scale. Totals are calculated from the components; use a single component for
 ```json
 {"type":"amounts","unit":"MiB","rows":{"Baseline":{"Persistent":100,"Temporary":20},"Chunked":{"Persistent":100,"Temporary":10}}}
 ```
+
+## Formulas in figures
+SVG text supports short symbols such as `x_{l+1}`, `A^k`, and delimited expressions
+such as `\(\alpha_i\)`. Escape backslashes in JSON (`"label":"\\(\\alpha_i\\)"`).
+For fractions, matrices or radicals in a custom SVG, give MathML its own HTML layout area:
+```html
+<foreignObject x="24" y="40" width="120" height="64">
+  <div xmlns="http://www.w3.org/1999/xhtml">\(\frac{a}{b}\)</div>
+</foreignObject>
+```
+For an interactive equation, author its states inside HTML templates and switch the
+rendered nodes with `output.replaceChildren(template.content.cloneNode(true))`.
+For changing numbers, keep the typeset symbols in place and update a separate span.

@@ -239,7 +239,7 @@ def _render_worker():
             if output:
                 page.screenshot(path=output, clip=clip, animations='disabled', timeout=5000)
             else:
-                result.update(region.evaluate('''el => {
+                result.update(region.evaluate(r'''el => {
                     const text = (el.innerText ?? '').trim();
                     const nodes = el.matches('svg text') ? [el] : [...el.querySelectorAll('svg text')];
                     const visible = nodes.slice(0, 200)
@@ -275,6 +275,20 @@ def _render_worker():
                         text_truncated:text.length > 4000,
                         svg_labels_truncated:nodes.length > 200 || labels.length > 16
                             || labels.some(s => s.length > 160)};
+                    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+                    const rawTex = /\\[([\])]|\\(?:frac|sqrt|sum|alpha|beta|theta)\b|\$\$|[A-Za-z][_^]\{[^}]+\}/;
+                    const dollarTex = /(?<![\\$])\$(?![\s$])[^$\n]*?[^\s$]\$(?![\d$])/;
+                    const mathWarnings = [];
+                    while (walker.nextNode() && mathWarnings.length < 5) {
+                        const node = walker.currentNode;
+                        const label = node.parentElement;
+                        if (!(rawTex.test(node.data) || dollarTex.test(node.data))
+                            || !label.closest('figure, svg, [role="figure"]')
+                            || label.closest('math, pre, code, script, style, textarea, title, desc')
+                            || !label.checkVisibility({opacityProperty:true, visibilityProperty:true})) continue;
+                        mathWarnings.push(node.data.trim().slice(0, 120));
+                    }
+                    if (mathWarnings.length) out.unrendered_math = mathWarnings;
                     if (warnings.length) out.layout_warnings = warnings.slice(0, 8);
                     return out;
                 }'''))

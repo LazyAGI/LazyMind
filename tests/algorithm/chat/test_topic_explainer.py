@@ -753,7 +753,7 @@ def test_visual_pdf_page_is_scoped_bounded_cached_and_cleaned(monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize('file_type', ['pdf', 'png'])
-@pytest.mark.parametrize(('dedicated_vision', 'backup_vision'), [(False, True), (True, True), (False, False)])
+@pytest.mark.parametrize(('dedicated_vision', 'backup_vision'), [(False, True), (True, True), (True, False), (False, False)])
 def test_visual_reads_follow_committed_fallback_or_explicit_vision_role(
     file_type, dedicated_vision, backup_vision, provider, monkeypatch, tmp_path,
 ):
@@ -798,9 +798,7 @@ def test_visual_reads_follow_committed_fallback_or_explicit_vision_role(
     }]}}
     observation = {'message': {'role': 'assistant', 'content': 'Observed measurement.'}}
     answer = {'message': {'role': 'assistant', 'content': 'Finished visual verification.'}}
-    provider.script['model-b'] = [visual_call, observation, answer] if backup_vision and not dedicated_vision else [
-        visual_call, answer,
-    ]
+    provider.script['model-b'] = [visual_call, answer]
     provider.script['model-v'] = [observation]
     request = request_for(agent_profile='topic_explainer', session_id='topic-explainer-vision-fallback')
     request.message.files = {'1': [str(path)]}
@@ -818,15 +816,27 @@ def test_visual_reads_follow_committed_fallback_or_explicit_vision_role(
     frames = asyncio.run(stream())
     assert frames[-1]['runtime_event']['data']['status'] == 'completed'
     assert any((frame.get('runtime_event') or {}).get('type') == 'model_switched' for frame in frames)
-    if backup_vision or dedicated_vision:
-        visual_model = 'model-v' if dedicated_vision else 'model-b'
+    if backup_vision:
+        assert [payload['model'] for payload in provider.requests] == ['model-a', 'model-b', 'model-b']
+        last = provider.requests[-1]['messages'][-1]
+        assert last['role'] == 'user'
+        pixels = next(block['image_url']['url'] for block in last['content'] if block['type'] == 'image_url')
+        assert pixels.startswith('data:image/png;base64,iVBOR')
+        assert 'data:image/png;base64' not in json.dumps(frames)
+    elif dedicated_vision:
+        visual_model = 'model-v'
         assert [payload['model'] for payload in provider.requests] == ['model-a', 'model-b', visual_model, 'model-b']
         assert 'image_url' in json.dumps(provider.requests[2]['messages'])
         assert 'Observed measurement.' in json.dumps(provider.requests[3]['messages'])
         assert 'model observation' in json.dumps(provider.requests[3]['messages'])
     else:
         assert [payload['model'] for payload in provider.requests] == ['model-a', 'model-b', 'model-b']
-        assert 'The active fallback model does not support vision.' in json.dumps(provider.requests[2]['messages'])
+        messages = json.dumps(provider.requests[2]['messages'])
+        if file_type == 'pdf':
+            assert 'pdf_text_layout' in messages
+        else:
+            assert 'The active fallback model does not support vision.' in messages
+        assert 'data:image/' not in messages
 
 
 def test_long_visual_observation_is_recoverable_without_repeating_vision(monkeypatch):
