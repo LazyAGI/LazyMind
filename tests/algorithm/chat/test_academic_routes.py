@@ -516,3 +516,39 @@ def test_saved_bibliography_reads_original_without_parse_task(monkeypatch):
     assert 'An independently stored paper' in observed['text']
     assert len(observed['images']) == 1
     assert observed['token'] == 'internal'
+
+
+def test_saved_bibliography_recovers_column_abstract_and_dated_preprint(monkeypatch):
+    import base64
+    import fitz
+
+    document = fitz.open()
+    page = document.new_page(width=600, height=800)
+    page.insert_text((50, 75), 'Example Research Paper')
+    page.insert_text((10, 200), 'arXiv:2604.25806v1  [cs.CL]  28 Apr 2026')
+    page.insert_text((50, 400), 'ABSTRACT')
+    page.insert_textbox(fitz.Rect(50, 410, 285, 550),
+                        'Creating interactive courseware requires careful design. '
+                        'This paper presents a system that helps teachers create and edit', fontsize=10)
+    page.insert_textbox(fitz.Rect(315, 400, 555, 550),
+                        'interactive lessons using structured analysis and direct manipulation. '
+                        'The classroom study reports stronger learning outcomes.', fontsize=10)
+    page.insert_text((50, 700), "Conference acronym 'XX, June 2018. © 2018 ACM")
+    page.insert_text((50, 720), 'https://doi.org/XXXXXXX.XXXXXXX')
+    raw = document.tobytes()
+    document.close()
+    monkeypatch.setattr(ar, 'require_internal_token', lambda token: token)
+
+    async def empty_metadata(payload, token):
+        return {'kind': 'paper', 'abstract': '', 'year': 2018,
+                'venue': "Conference acronym 'XX", 'doi': 'XXXXXXX.XXXXXXX'}
+
+    monkeypatch.setattr(ar, 'extract_metadata', empty_metadata)
+    result = asyncio.run(ar.extract_saved_bibliography(
+        ar.BibliographyPdfRequest(pdf_base64=base64.b64encode(raw).decode()), 'internal'))
+    assert result['year'] == 2026
+    assert result['venue'] == ''
+    assert result['doi'] == ''
+    assert result['abstract'].startswith('Creating interactive courseware')
+    assert 'edit interactive lessons' in result['abstract']
+    assert result['abstract'].endswith('stronger learning outcomes.')

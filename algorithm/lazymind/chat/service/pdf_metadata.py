@@ -13,6 +13,45 @@ _PUBLICATION = re.compile(r'\b(?:journal|conference|proceedings|published|volume
                           r'学报|期刊|出版|年\s*第?\s*\d+\s*期', re.I)
 
 
+def printed_pdf_bibliography(document):
+    """Read an abstract in column order and a dated arXiv stamp from PDF evidence."""
+    fields = {'abstract': '', 'year': 0}
+    for page in list(document)[:2]:
+        blocks = [(box, value.strip()) for *box, value, _, _ in page.get_text('blocks') if value.strip()]
+        for _, value in blocks:
+            stamp = re.search(r'arXiv:(\d{2})\d{2}\.\d{4,5}(?:v\d+)?[^\n]{0,80}\b((?:19|20)\d{2})\b', value, re.I)
+            if stamp and int(stamp.group(2)) % 100 == int(stamp.group(1)):
+                fields['year'] = int(stamp.group(2))
+        if fields['abstract']:
+            continue
+        heading = next(((box, value) for box, value in blocks if re.fullmatch(r'abstract\s*[:：]?', value, re.I)), None)
+        if heading is None:
+            continue
+        threshold = page.rect.width / 2
+        columns = [[], []]
+        for box, value in blocks:
+            if box[1] <= heading[0][1] or box[0] < 0 or box[2] - box[0] > page.rect.width * .7:
+                continue
+            column = int(box[0] >= threshold)
+            columns[column].append((box[1], value))
+        def paragraph(column):
+            parts = []
+            for _, value in sorted(columns[column]):
+                if re.match(r'^(?:permission to |copyright|©|ccs concepts|keywords|conference acronym|https?://doi\.org/|\d+\s+introduction\b)', value, re.I):
+                    break
+                if column == 0 and value.lower().startswith('abstract'):
+                    continue
+                parts.append(value)
+            return ' '.join(parts)
+        left = paragraph(0)
+        right = paragraph(1) if left and not re.search(r'[.!?。！？]\s*$', left) else ''
+        abstract = re.sub(r'(?<=\w)-\s+(?=\w)', '', left + ' ' + right)
+        abstract = re.sub(r'\s+', ' ', abstract).strip()
+        if 80 <= len(abstract) <= 5000:
+            fields['abstract'] = abstract
+    return fields
+
+
 def parse_metadata_reply(text):
     """Parse a prompted JSON object from either model protocol."""
     text = re.sub(r'^\s*(?:<think>.*?</think>\s*)+', '', text, flags=re.S).strip()

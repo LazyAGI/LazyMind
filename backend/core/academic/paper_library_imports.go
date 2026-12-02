@@ -692,9 +692,12 @@ func confirmLibraryUpload(ctx context.Context, tx *gorm.DB, batch *orm.PaperImpo
 	if err = tx.Model(&item).Updates(itemUpdates).Error; err != nil {
 		return "", err
 	}
-	if err = enqueueBibliographyCompletion(ctx, tx, batch.TargetDatasetID, entry.ID, document.ID, batch.CreatedBy, batch.CreatedBy); err != nil {
-		return "", err
-	}
+	// Keep the PDF confirmation durable even if the independent bibliography
+	// queue is unavailable. The nested transaction rolls a failed enqueue back
+	// to its savepoint without discarding the paper or attachment.
+	_ = tx.Transaction(func(jobTx *gorm.DB) error {
+		return enqueueBibliographyCompletion(ctx, jobTx, batch.TargetDatasetID, entry.ID, document.ID, batch.CreatedBy, batch.CreatedBy)
+	})
 	err = tx.Model(batch).Updates(map[string]any{"status": "succeeded", "completed_items": 1, "needs_action_items": 0, "policy_snapshot_json": marshal(map[string]any{"confirmation_paper_id": selected.Paper.ID, "replace_attachment_id": selected.ReplaceAttachmentID}), "updated_at": time.Now().UTC()}).Error
 	return entry.ID, err
 }

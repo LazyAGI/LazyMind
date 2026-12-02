@@ -127,6 +127,7 @@ async def extract_saved_bibliography(
     require_internal_token(token)
     import base64
     import fitz
+    from lazymind.chat.service.pdf_metadata import printed_pdf_bibliography
 
     try:
         data = base64.b64decode(payload.pdf_base64, validate=True)
@@ -135,18 +136,53 @@ async def extract_saved_bibliography(
         with fitz.open(stream=data, filetype='pdf') as document:
             pages = [document[index].get_text('text', sort=True)[:7999] for index in range(min(len(document), 4))]
             text = '\f'.join(pages)[:32000]
-            images = []
-            if sum(len(page.strip()) for page in pages) < 200:
+            printed = printed_pdf_bibliography(document)
+
+            def page_images():
+                images = []
                 for index in range(min(len(document), 2)):
                     page = document[index]
                     pixmap = page.get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False)
                     jpeg = base64.b64encode(pixmap.tobytes('jpeg', jpg_quality=65)).decode()
                     if len(jpeg) <= 800000:
                         images.append(jpeg)
+                return images
+
+            images = page_images() if sum(len(page.strip()) for page in pages) < 200 else []
+            if printed['abstract']:
+                text += '\n\nPRINTED ABSTRACT IN COLUMN ORDER:\n' + printed['abstract']
     except (ValueError, RuntimeError, fitz.FileDataError):
         raise HTTPException(422, 'PDF could not be read') from None
 
-    result = await extract_metadata(MetadataRequest(text=text, page_images=images, llm_config=payload.llm_config), token)
+    try:
+        result = await extract_metadata(MetadataRequest(text=text, page_images=images, llm_config=payload.llm_config), token)
+    except HTTPException:
+        if not printed['abstract'] and not printed['year']:
+            raise
+        result = {'kind': 'paper'}
+    if not result.get('abstract') and not printed['abstract'] and not images:
+        with fitz.open(stream=data, filetype='pdf') as document:
+            fallback = []
+            for index in range(min(len(document), 2)):
+                jpeg = base64.b64encode(document[index].get_pixmap(matrix=fitz.Matrix(1.5, 1.5), alpha=False).tobytes('jpeg', jpg_quality=65)).decode()
+                if len(jpeg) <= 800000:
+                    fallback.append(jpeg)
+        if fallback:
+            try:
+                visual = await extract_metadata(MetadataRequest(text=text, page_images=fallback, llm_config=payload.llm_config), token)
+                result.update({key: value for key, value in visual.items() if value and not result.get(key)})
+            except HTTPException:
+                pass
+    if result.get('venue') and ('XXXX' in result['venue'].upper() or 'ACRONYM' in result['venue'].upper()):
+        result['venue'] = ''
+    if result.get('doi') and ('XXXX' in result['doi'].upper() or not any(char.isdigit() for char in result['doi'])):
+        result['doi'] = ''
+    if printed['abstract']:
+        result['abstract'] = printed['abstract']
+        result['kind'] = 'paper'
+    template_year = result.get('year') == 2018 and 'Conference acronym' in text and '©' in text
+    if printed['year'] and (not result.get('year') or template_year):
+        result['year'] = printed['year']
     return result
 
 

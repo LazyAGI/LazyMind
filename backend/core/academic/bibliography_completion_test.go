@@ -29,3 +29,17 @@ func TestPdfConfirmationQueuesIndependentBibliographyCompletionOnce(t *testing.T
 		t.Fatal("bibliography submission started a parse task")
 	}
 }
+
+func TestPdfConfirmationSurvivesBibliographyQueueFailure(t *testing.T) {
+	db := paperLibraryTestDB(t)
+	paper := libraryDraft("paper", "Confirmed title", "")
+	uploadReceipt(t, db, "papers", "pdf", "upload", "paper", "hash")
+	if err := db.Migrator().DropTable(&orm.AsyncJob{}); err != nil {
+		t.Fatal(err)
+	}
+	confirmUpload(t, *paper, "pdf", "upload", true)
+	var attachment orm.PaperLibraryAttachment
+	if err := db.Where("dataset_id=? AND paper_id=? AND document_id=? AND detached_at IS NULL", "papers", "paper", "pdf").Take(&attachment).Error; err != nil {
+		t.Fatalf("confirmed PDF was rolled back after queue failure: %v", err)
+	}
+}
