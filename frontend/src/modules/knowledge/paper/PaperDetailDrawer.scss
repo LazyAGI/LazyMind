@@ -4,6 +4,17 @@
 .paper-detail-attachment-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-right: 14px; }
 .paper-detail-summary [role="status"] { display: inline-flex; align-items: center; gap: 5px; }
 .paper-detail-identification { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-left: auto; color: #64748b; font-size: 12px; }
+.paper-detail-bibliography { display: flex; align-items: flex-start; gap: 11px; padding: 12px 14px; border-radius: 9px; background: #f5f7fb; color: #44546b; }
+.paper-detail-bibliography-icon { flex: none; display: grid; place-items: center; width: 24px; height: 24px; color: #5d7295; font-size: 17px; }
+.paper-detail-bibliography-copy { display: grid; gap: 2px; flex: 1; min-width: 0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.paper-detail-bibliography-copy strong { color: #26364e; font-size: 13px; font-weight: 600; }
+.paper-detail-bibliography--succeeded .paper-detail-bibliography-icon { color: #28805e; }
+.paper-detail-bibliography--failed { background: #fff7f4; }
+.paper-detail-bibliography--failed .paper-detail-bibliography-icon { color: #b95d40; }
+.paper-detail-bibliography--incomplete { background: #fffaf0; }
+.paper-detail-bibliography--incomplete .paper-detail-bibliography-icon { color: #aa781d; }
+.paper-detail-bibliography-retry.ant-btn { flex: none; align-self: center; padding-inline: 8px; color: #2858b8; font-size: 12px; font-weight: 500; }
+@media (max-width: 520px) { .paper-detail-bibliography { flex-wrap: wrap; } .paper-detail-bibliography-retry.ant-btn { margin-left: 35px; } }
 .paper-detail-status-failed { color: #ff4d4f; }
 @media (max-width: 440px) {
   .paper-detail-attachment-summary { width: 100%; padding-right: 0; }

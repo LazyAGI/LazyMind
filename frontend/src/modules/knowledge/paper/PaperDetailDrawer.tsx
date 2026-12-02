@@ -6,7 +6,7 @@ import PaperAuthors from './PaperAuthors';
 import {v4 as uuidv4} from 'uuid';
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { Alert, Button, Dropdown, Input, message, Modal, Select, Tabs, Tag, Tooltip } from 'antd';
-import { EditOutlined, ArrowLeftOutlined, CloseOutlined, DownOutlined, EllipsisOutlined, FilePdfOutlined, InfoCircleOutlined, PlusOutlined, PushpinOutlined, ReadOutlined } from '@ant-design/icons';
+import { EditOutlined, ArrowLeftOutlined, CheckCircleOutlined, CloseOutlined, ClockCircleOutlined, DownOutlined, EllipsisOutlined, ExclamationCircleOutlined, FilePdfOutlined, InfoCircleOutlined, LoadingOutlined, PlusOutlined, PushpinOutlined, ReadOutlined } from '@ant-design/icons';
 import type { PaperLibraryData, PaperRecord, Attachment } from './libraryModel';
 import { readingSummary } from './libraryModel';
 import { getPaperTags, paperImportMethodName, paperSourceProviderLabels, safePaperUrl, sourceLabel, statusLabel, type PaperEdits } from './model';
@@ -43,6 +43,7 @@ interface Props {
     onSave?: (edits: PaperEdits) => Promise<boolean>;
     editError?: string | null;
     onRetryIdentification?: () => Promise<void>;
+    onBibliographyUpdated?: () => void;
     onReparse?: (document: string, force: boolean) => Promise<PdfIRState>;
     reparseDisabledReason?: (document: string) => string | undefined;
     onAddPdf?: () => void;
@@ -62,16 +63,24 @@ function sourceName(attachment?: Attachment) {
         return new URL(url).hostname;
     return '未记录';
 }
-export default function PaperDetailDrawer({ datasetId, paper, data, initialTab = 'overview', initialEditing = false, mode = 'drawer', importanceControl, onStatusChange, onSetPrimaryAttachment, academic, onClose, onAddNote, onOpenAttachment, onOpenPaper, onEdit, onSave, editError, onRetryIdentification, onReparse, reparseDisabledReason, onAddPdf, onDetachAttachment, onNotification, onNotificationResolved, disabled = false, personalDisabled = disabled }: Props) {
+export default function PaperDetailDrawer({ datasetId, paper, data, initialTab = 'overview', initialEditing = false, mode = 'drawer', importanceControl, onStatusChange, onSetPrimaryAttachment, academic, onClose, onAddNote, onOpenAttachment, onOpenPaper, onEdit, onSave, editError, onRetryIdentification, onBibliographyUpdated, onReparse, reparseDisabledReason, onAddPdf, onDetachAttachment, onNotification, onNotificationResolved, disabled = false, personalDisabled = disabled }: Props) {
     const [tab, setTab] = useState<PaperDetailTab>(initialEditing ? 'overview' : initialTab);
     const [editing, setEditing] = useState(initialEditing);
     const [recognized, setRecognized] = useState<PaperMetadata>();
     const [recognizing, setRecognizing] = useState(false);
     const [bibliography, setBibliography] = useState<BibliographyCompletionState>();
+    const refreshedBibliography = useRef(false);
+    const bibliographyUpdated = useRef(onBibliographyUpdated);
+    bibliographyUpdated.current = onBibliographyUpdated;
     useEffect(() => {
         let active = true;
         const load = () => { void getBibliographyCompletion(datasetId, paper.id).then(state => {
-            if (active) setBibliography(state);
+            if (!active) return;
+            setBibliography(state);
+            if ((state.status === 'succeeded' || state.status === 'incomplete') && !refreshedBibliography.current) {
+                refreshedBibliography.current = true;
+                bibliographyUpdated.current?.();
+            }
         }).catch(() => {}); };
         load();
         const timer = window.setInterval(load, 5000);
@@ -204,15 +213,19 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
                     setRecognizing(false);
                 }
               }}>从 PDF 重新识别</Button>}
-              {primaryPdf && bibliography && <span role="status" aria-label="补充完整题录">
-                补充完整题录 · {{ idle: '待启动', pending: '等待中', running: '进行中', succeeded: '已完成', failed: '失败', incomplete: '部分完成' }[bibliography.status]}
-                {(bibliography.status === 'idle' || bibliography.status === 'failed' || bibliography.status === 'incomplete') && <Button size="small" disabled={disabled || saving}
-                    onClick={() => void run(async () => { setBibliography(await retryBibliographyCompletion(datasetId, paper.id)); }, '补充完整题录重试失败')}>重试</Button>}
-              </span>}
               {academic && <span className={academic.state.status === 'failed' && !academic.state.manual ? 'paper-detail-status-failed' : undefined} role="status" aria-label="论文信息自动识别">{identifyStatus}</span>}
               {academic?.state.status === 'failed' && onRetryIdentification && <Button size="small" aria-label="重试自动识别" disabled={disabled || saving || editing} loading={saving} onClick={() => void run(onRetryIdentification, '自动识别重试失败，请稍后重试')}>重试自动识别</Button>}
             </div>
           </div>
+          {primaryPdf && bibliography && <div className={`paper-detail-bibliography paper-detail-bibliography--${bibliography.status}`} role="status" aria-label="补充完整题录">
+            <span className="paper-detail-bibliography-icon" aria-hidden="true">{{ idle: <ClockCircleOutlined />, pending: <ClockCircleOutlined />, running: <LoadingOutlined spin />, succeeded: <CheckCircleOutlined />, failed: <ExclamationCircleOutlined />, incomplete: <InfoCircleOutlined /> }[bibliography.status]}</span>
+            <div className="paper-detail-bibliography-copy">
+              <strong>{{ idle: '等待补全题录', pending: '等待补全题录', running: '正在补全题录', succeeded: '题录已补全', failed: '补全未完成', incomplete: '题录已部分补全' }[bibliography.status]}</strong>
+              <span>{bibliography.status === 'failed' ? bibliography.error || '在线检索或 PDF 提取未完成，已保存的文献不受影响。' : bibliography.status === 'incomplete' ? '已保留识别到的信息；缺少的内容可稍后重试。' : bibliography.status === 'succeeded' ? '已自动补充可确认的信息。' : '后台查找公开题录并提取 PDF 信息，不影响阅读。'}</span>
+            </div>
+            {(bibliography.status === 'idle' || bibliography.status === 'failed' || bibliography.status === 'incomplete') && <Button type="text" size="small" className="paper-detail-bibliography-retry" disabled={disabled || saving}
+              onClick={() => void run(async () => { const state = await retryBibliographyCompletion(datasetId, paper.id); setBibliography(state); if (state.status === 'succeeded' || state.status === 'incomplete') { refreshedBibliography.current = true; bibliographyUpdated.current?.(); } else { refreshedBibliography.current = false; } }, '补充完整题录重试失败')}>重新补全题录</Button>}
+          </div>}
           {editing ? <>
             {editError && (onNotification ? <p role="status">{editError}</p> : <Alert type="error" showIcon message="文献信息尚未保存" description={editError}/>)}
             {recognized && <p role="status">已从主 PDF 读取题录，请核对后保存。未识别出的字段保留原值。</p>}

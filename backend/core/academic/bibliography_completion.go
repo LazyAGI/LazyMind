@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm/clause"
 	"lazymind/core/acl"
 	"lazymind/core/asyncjob"
+	"lazymind/core/capability"
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/doc"
@@ -81,6 +82,19 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 		cancel()
 		if err == nil && paperlibrary.IdentityConflict(metadata.Identifiers, paperlibrary.Identifiers{DOI: recognized.DOI, Arxiv: recognized.ArxivID}) {
 			recognized = WorkInput{}
+		}
+	}
+	// The importer has already confirmed the title and authors. Use the same
+	// conservative online resolver as title import when the PDF has no usable ID.
+	// An ambiguous or unavailable lookup must never prevent PDF extraction.
+	if recognized.Title == "" && strings.TrimSpace(metadata.Title) != "" && len(metadata.Authors) > 0 {
+		lookupCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		matched, lookupErr := resolveSelectedTitle(lookupCtx, job.CreateUserID, capability.PaperSelection{
+			Title: metadata.Title, Authors: metadata.Authors, Year: metadata.Year, Venue: metadata.Venue,
+		})
+		cancel()
+		if lookupErr == nil && !paperlibrary.IdentityConflict(metadata.Identifiers, paperlibrary.Identifiers{DOI: matched.DOI, Arxiv: matched.ArxivID}) {
+			recognized = matched
 		}
 	}
 	if recognized.Year == 0 || recognized.Venue == "" || recognized.Abstract == "" {

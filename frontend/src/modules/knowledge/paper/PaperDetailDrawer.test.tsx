@@ -4,11 +4,25 @@ import { ConfigProvider } from 'antd';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PaperDetailDrawer from './PaperDetailDrawer';
 import { recognizeAttachment } from './attachmentPdf';
+import { getBibliographyCompletion, retryBibliographyCompletion } from '../api/academicReferences';
 vi.mock('./attachmentPdf', () => ({ recognizeAttachment: vi.fn() }));
+vi.mock('../api/academicReferences', () => ({ getBibliographyCompletion: vi.fn().mockResolvedValue({status:'idle',task_name:'补充完整题录'}), retryBibliographyCompletion: vi.fn() }));
 vi.mock('./PaperAttachmentPreview', () => ({ default: ({ attachment }: { attachment: { name: string } }) => <div aria-label="附件预览">{attachment.name}</div> }));
 const fixture=()=>libraryFixture({papers:[paperFixture({metadata:{year:2026}})]});
 afterEach(cleanup);
 describe('durable paper notes', () => {
+    it('shows bibliography failure separately and refreshes the record after retry completes', async () => {
+        const data = fixture(), onBibliographyUpdated = vi.fn();
+        data.attachments[0].contentRef = 'stored';
+        vi.mocked(getBibliographyCompletion).mockResolvedValueOnce({status:'failed',task_name:'补充完整题录',error:'检索超时'});
+        vi.mocked(retryBibliographyCompletion).mockResolvedValueOnce({status:'succeeded',task_name:'补充完整题录'});
+        render(<PaperDetailDrawer datasetId="library" paper={data.papers[0]} data={data} onBibliographyUpdated={onBibliographyUpdated} onClose={vi.fn()} onAddNote={vi.fn()}/>);
+        expect(await screen.findByRole('status', {name:'补充完整题录'})).toHaveTextContent('补全未完成');
+        expect(screen.getByRole('status', {name:'补充完整题录'})).toHaveTextContent('检索超时');
+        expect(screen.getByRole('heading', {name:'论文信息'})).toBeVisible();
+        fireEvent.click(screen.getByRole('button', {name:'重新补全题录'}));
+        await waitFor(() => expect(onBibliographyUpdated).toHaveBeenCalledOnce());
+    });
     it('reviews PDF recognition before saving corrections to an existing record', async () => {
         const data = fixture(), current = data.papers[0], onSave = vi.fn().mockResolvedValue(true);
         data.attachments[0].contentRef = 'stored';
