@@ -202,6 +202,10 @@ func ordinaryAttemptStatus(row orm.WorkflowSessionStep) string {
 	if row.Validity != "" && row.Validity != "effective" {
 		return row.Validity
 	}
+	if (row.Status == "interrupted" || row.Status == "canceled") &&
+		(row.TerminalCode == "WORKFLOW_STOP_REQUESTED" || row.TerminalCode == "WORKFLOW_STOPPED") {
+		return "paused"
+	}
 	switch row.Status {
 	case "queued", "claimed":
 		// Admission starts user-visible execution, including queueing and setup.

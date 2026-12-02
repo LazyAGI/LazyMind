@@ -58,3 +58,11 @@ it('never applies the current pause to another workflow or an older retry', () =
   steps[1].validity = 'stale';
   expect(taskBelongsToWorkflow({ task_id: 'task-2' }, session)).toBe(false);
 });
+
+
+it.each(['interrupted', 'canceled'])('retains a confirmed user stop while the workflow resumes (%s)', status => {
+  expect(workflowTaskDisplayStatus(status, 'running', 'WORKFLOW_STOPPED')).toBe('paused');
+  expect(workflowTaskDisplayStatus(status, 'running', 'WORKFLOW_STOP_REQUESTED')).toBe('paused');
+  expect(workflowTaskDisplayStatus(status, 'running', 'EXECUTOR_FAILED')).not.toBe('paused');
+  expect(workflowTaskDisplayStatus('running', 'running', 'WORKFLOW_STOPPED')).toBe('running');
+});

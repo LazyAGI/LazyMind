@@ -145,3 +145,15 @@ it('shows the input checkpoint as waiting while keeping its successful attempt h
     status: 'waiting_input', is_current: true, step_attempts: [{ attempt: 1, status: 'succeeded' }],
   });
 });
+
+it.each([true, false])('preserves a user-paused node during resume preparation (inline: %s)', async inline => {
+  vi.mocked(axiosInstance.get).mockResolvedValue({ data: {
+    display: { status: 'running', reason: 'preparing' },
+    projection: { nodes: { write: { execution: 'interrupted', validity: 'effective' } } },
+    graph: { static_order: ['write'] },
+    attempt_history: { write: [{ attempt: 1, status: 'interrupted', validity: 'effective', terminal_code: 'WORKFLOW_STOPPED' }] },
+  } });
+  render(<StateGraphModal open inline={inline} onClose={vi.fn()} sessionId='session' workflowId='workflow' stepLabels={{}} />);
+  const graph: StateGraphData = JSON.parse((await screen.findByTestId('graph')).textContent!);
+  expect(graph.nodes.find(node => node.id === 'write')?.status).toBe('paused');
+});

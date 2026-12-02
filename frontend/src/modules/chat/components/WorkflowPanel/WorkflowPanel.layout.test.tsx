@@ -179,6 +179,25 @@ async function waitForCompletedContinueButton() {
 }
 
 describe('shared workflow compact layout', () => {
+  it.each(['tabs', 'auto-grid'] as const)('preserves the body flex sizing chain for %s in compact and expanded modes', async layout => {
+    if (layout === 'auto-grid') fixture.ui.tabs = [];
+    render(<WorkflowPanel conversationId='layout-test' />);
+    await screen.findByText('正文 document');
+
+    const assertBodyLayout = () => {
+      const body = document.querySelector('.workflow-panel__body')!;
+      const content = body.querySelector(layout === 'tabs' ? '[role="tabpanel"]:not([hidden])' : '.workflow-panel__auto-grid');
+      // The bounded scroll viewport selectors require a direct flex child.
+      // An unstyled wrapper breaks height propagation and clips long documents.
+      expect(content).not.toBeNull();
+      expect(content!.parentElement).toBe(body);
+    };
+    assertBodyLayout();
+    fireEvent.click(screen.getByRole('button', { name: '展开工作流面板' }));
+    expect(document.querySelector('.workflow-panel--expanded')).not.toBeNull();
+    assertBodyLayout();
+  });
+
   it.each(['list', 'composite'] as const)('keeps an executed zero-artifact %s stage visible with an empty result message', async layout => {
     fixture.ui = { name: '示例工作流', slotDefinitions: [{ id: 'internal', label: '内部数据', type: 'text', user_visible: false }],
       tabs: [{ id: 'prepare', step_id: 'prepare', label: '写作准备', layout,

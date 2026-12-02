@@ -6,17 +6,18 @@ export function normalizeWorkflowExecutionStatus(status: string): string {
   return status === 'cancelled' ? 'canceled' : status;
 }
 
-/** The backend display state confirms a user stop; other interruptions are failures.
+/** The attempt stop receipt or backend display state confirms a user stop; other interruptions are failures.
  * Callers must only pass the owning workflow state for its current, effective attempt.
  * Keep persisted execution statuses unchanged so retries and history retain their meaning.
  */
-export function workflowTaskDisplayStatus(status: string, workflowStatus?: string): string {
+export function workflowTaskDisplayStatus(status: string, workflowStatus?: string, terminalCode?: string): string {
   status = normalizeWorkflowExecutionStatus(status);
   // Queueing and claiming are internal phases of an admitted execution.
   if (status === 'queued' || status === 'claimed') return 'running';
   // Stop revokes hosted executions as canceled and interrupts native ones.
-  // Both represent a pause only when the owning workflow confirms a user stop.
-  if (workflowStatus === 'paused' && (status === 'canceled' || status === 'interrupted')) return 'paused';
+  // The receipt keeps that pause meaningful while a replacement is being prepared.
+  if ((workflowStatus === 'paused' || terminalCode === 'WORKFLOW_STOPPED' || terminalCode === 'WORKFLOW_STOP_REQUESTED')
+    && (status === 'canceled' || status === 'interrupted')) return 'paused';
   if (status !== 'interrupted') return status;
   return 'failed';
 }

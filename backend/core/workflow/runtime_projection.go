@@ -213,6 +213,7 @@ type attemptHistoryDTO struct {
 	Attempt           int             `json:"attempt"`
 	TaskID            string          `json:"task_id"`
 	Status            string          `json:"status"`
+	TerminalCode      string          `json:"terminal_code,omitempty"`
 	Validity          string          `json:"validity"`
 	DurationSec       float64         `json:"duration_sec"`
 	ArtifactCount     int64           `json:"artifact_count"`
@@ -263,7 +264,7 @@ func projectSession(ctx context.Context, db *gorm.DB, session *orm.WorkflowSessi
 			_ = json.Unmarshal([]byte(attempt.ResultJSON), &pending)
 		}
 		attemptHistory[attempt.StepID] = append(attemptHistory[attempt.StepID], attemptHistoryDTO{
-			FencingGeneration: attempt.FencingGeneration, ExecutorHost: attempt.ExecutorHost, AttemptID: attempt.ID, Attempt: attempt.Attempt, TaskID: attempt.TaskID, Status: attempt.Status, Validity: validity,
+			FencingGeneration: attempt.FencingGeneration, ExecutorHost: attempt.ExecutorHost, AttemptID: attempt.ID, Attempt: attempt.Attempt, TaskID: attempt.TaskID, Status: attempt.Status, TerminalCode: attempt.TerminalCode, Validity: validity,
 			IntentContext: intentMap[attempt.StepID],
 			InputRequired: pending.InputRequired,
 			DurationSec:   duration, ArtifactCount: int64(len(artifacts)), StartedAt: attempt.CreatedAt.UTC().Format(time.RFC3339), UpdatedAt: attempt.UpdatedAt.UTC().Format(time.RFC3339Nano),

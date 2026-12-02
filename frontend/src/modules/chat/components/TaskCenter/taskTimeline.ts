@@ -108,7 +108,7 @@ function taskState(
   const rawStatus = step?.ordinary?.status || step?.status || task?.ordinary?.status || task?.status;
   const workflowPaused = pausedWorkflowSessionId && (step?.session_id === pausedWorkflowSessionId
     || task?.ordinary?.session_id === pausedWorkflowSessionId);
-  const status = workflowTaskDisplayStatus(rawStatus ?? '', workflowPaused ? 'paused' : undefined);
+  const status = workflowTaskDisplayStatus(rawStatus ?? '', workflowPaused ? 'paused' : undefined, step?.terminal_code);
   if (status === "succeeded") return "complete";
   if (status === "running") return "running";
   if (status === "paused") return "paused";

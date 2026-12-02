@@ -25,9 +25,9 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useAppVersion } from '@/runtime/useAppVersion';
+import WorkflowIcon from '@/modules/workflow/components/WorkflowIcon';
 import { message as antdMessage, Popconfirm, Popover, Tooltip, Dropdown, Collapse, Alert } from 'antd';
 import {
-  ApartmentOutlined,
   ArrowLeftOutlined,
   MoreOutlined,
   InfoCircleOutlined,
@@ -2497,7 +2497,7 @@ export function WorkflowPanel({
       <div className='workflow-panel__header'>
         <div className='workflow-panel__header-main'>
         <div className='workflow-panel__header-left'>
-          <ApartmentOutlined className='workflow-panel__logo' aria-hidden />
+          <span className='workflow-panel__logo'><WorkflowIcon name='workflow' size={18} /></span>
           <div className='workflow-panel__heading'>
             <span className='workflow-panel__title'>{ui.name || session.workflow_id}</span>
             {(currentWorkflowVersion || appVersion) && (
@@ -2782,7 +2782,6 @@ export function WorkflowPanel({
             const target = event.target as HTMLElement;
             if (target.closest('[contenteditable="true"], textarea:not([readonly]), input[type="text"]:not([readonly])')) enterBrowse();
           }}>
-          <div>
           <PageGroupContext.Provider value={{ tabs: ui.tabs ?? [], pages: groupPages, select: selectGroupPage }}>
           {previewTarget && <div className="workflow-panel__artifact-preview" ref={previewFocusRef} tabIndex={-1}
             onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); artifactPreview?.close(); } }}>
@@ -2836,7 +2835,6 @@ export function WorkflowPanel({
             />
           )}
           </PageGroupContext.Provider>
-          </div>
         </div>
       )}
 

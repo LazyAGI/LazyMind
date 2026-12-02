@@ -476,3 +476,22 @@ func TestOrdinaryWorkflowHidesInternalSlotsFromPinnedPackage(t *testing.T) {
 		}
 	}
 }
+
+func TestOrdinaryAttemptStatusPreservesUserPauseReason(t *testing.T) {
+	for _, status := range []string{"interrupted", "canceled"} {
+		for _, code := range []string{"WORKFLOW_STOP_REQUESTED", "WORKFLOW_STOPPED"} {
+			row := orm.WorkflowSessionStep{Status: status, TerminalCode: code, Validity: "effective"}
+			if got := ordinaryAttemptStatus(row); got != "paused" {
+				t.Fatalf("%s/%s: got %s", status, code, got)
+			}
+			row.Validity = "stale"
+			if got := ordinaryAttemptStatus(row); got != "stale" {
+				t.Fatalf("old attempt revived: %s", got)
+			}
+		}
+		row := orm.WorkflowSessionStep{Status: status, TerminalCode: "EXECUTOR_FAILED", Validity: "effective"}
+		if got := ordinaryAttemptStatus(row); got != status {
+			t.Fatalf("failure hidden: %s", got)
+		}
+	}
+}

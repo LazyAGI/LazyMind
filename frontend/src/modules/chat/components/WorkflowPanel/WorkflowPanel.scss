@@ -284,6 +284,7 @@
 
   &--active  { border-color: #d0e4ff; }
   &--completed { border-color: #d0f0e0; }
+  &--stopped { border-color: status.$paused-border; }
   &--waiting { border-color: #ffe8c0; }
   &--waiting_input { border-color: status.$input-border; }
   &--failed { border-color: #fecaca; }
@@ -5185,7 +5186,7 @@
 }
 
 // Quiet text controls share one height; color communicates the active view/mode.
-.workflow-panel__logo { color: #475569; font-size: 18px; flex-shrink: 0; }
+.workflow-panel__logo { display: inline-flex; color: #475569; font-size: 18px; flex-shrink: 0; }
 .workflow-panel__tool {
   display: inline-flex;
   align-items: center;

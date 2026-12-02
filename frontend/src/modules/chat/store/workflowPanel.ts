@@ -325,6 +325,7 @@ export interface WorkflowSession {
 /** A single step execution record from workflow_session_steps. */
 export interface WorkflowSessionStep {
   fencing_generation?: number;
+  terminal_code?: string;
   executor_host?: string;
   id: string;
   session_id: string;
@@ -388,7 +389,7 @@ export interface WorkflowRuntimeProjection {
   display?: WorkflowDisplayState;
   status?: string;
   current_step_id?: string;
-  attempt_history?: Record<string, Array<{ attempt: number; fencing_generation?: number; executor_host?: string; attempt_id?: string; task_id: string; status: string; validity: string; started_at: string; updated_at?: string; intent_context?: string }>>;
+  attempt_history?: Record<string, Array<{ attempt: number; terminal_code?: string; fencing_generation?: number; executor_host?: string; attempt_id?: string; task_id: string; status: string; validity: string; started_at: string; updated_at?: string; intent_context?: string }>>;
   completed?: boolean;
   past?: string[];
   current?: string[];
@@ -413,7 +414,7 @@ export function workflowSnapshotSteps(sessionId: string, history: WorkflowRuntim
   if (!history) return undefined;
   return Object.entries(history).flatMap(([stepId, attempts]) => stepId === '__end__' ? [] : attempts.map((attempt) => ({
     fencing_generation: attempt.fencing_generation, executor_host: attempt.executor_host, id: attempt.attempt_id ?? attempt.task_id, session_id: sessionId, step_id: stepId, task_id: attempt.task_id,
-    attempt: attempt.attempt, status: attempt.status, validity: attempt.validity === "stale" ? "stale" as const : "effective" as const,
+    attempt: attempt.attempt, status: attempt.status, terminal_code: attempt.terminal_code, validity: attempt.validity === "stale" ? "stale" as const : "effective" as const,
     created_at: attempt.started_at, updated_at: attempt.updated_at ?? attempt.started_at,
     intent_context: attempt.intent_context,
   })));

@@ -21,6 +21,7 @@ import (
 	"lazymind/core/subagent"
 	"lazymind/core/workflow/attempt"
 	"lazymind/core/workflow/controlstore"
+	"lazymind/core/workflow/displaystate"
 	"lazymind/core/workflow/executor"
 	"lazymind/core/workflow/graphengine"
 	workflowstore "lazymind/core/workflow/store"
@@ -467,15 +468,17 @@ type transitionError struct {
 }
 
 type transitionCommandResponse struct {
-	Accepted     bool                     `json:"accepted"`
-	CommandID    string                   `json:"command_id"`
-	SessionID    string                   `json:"session_id,omitempty"`
-	TaskID       string                   `json:"task_id,omitempty"`
-	StateVersion int64                    `json:"state_version"`
-	StepState    string                   `json:"step_state,omitempty"`
-	Tasks        []transitionTaskResponse `json:"tasks,omitempty"`
-	Error        *transitionError         `json:"error,omitempty"`
-	Projection   graphengine.Projection   `json:"projection"`
+	Accepted       bool                           `json:"accepted"`
+	CommandID      string                         `json:"command_id"`
+	SessionID      string                         `json:"session_id,omitempty"`
+	TaskID         string                         `json:"task_id,omitempty"`
+	StateVersion   int64                          `json:"state_version"`
+	StepState      string                         `json:"step_state,omitempty"`
+	Tasks          []transitionTaskResponse       `json:"tasks,omitempty"`
+	Error          *transitionError               `json:"error,omitempty"`
+	Projection     graphengine.Projection         `json:"projection"`
+	AttemptHistory map[string][]attemptHistoryDTO `json:"attempt_history,omitempty"`
+	Display        *displaystate.View             `json:"display,omitempty"`
 }
 
 type transitionRejection struct {
@@ -1046,7 +1049,7 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 		if err != nil {
 			return err
 		}
-		response = transitionCommandResponse{Accepted: true, CommandID: req.CommandID, SessionID: session.ID, TaskID: taskIDs[0], StateVersion: reservedVersion, StepState: "pending", Tasks: responseTasks, Projection: projected.Projection}
+		response = transitionCommandResponse{Accepted: true, CommandID: req.CommandID, SessionID: session.ID, TaskID: taskIDs[0], StateVersion: reservedVersion, StepState: "pending", Tasks: responseTasks, Projection: projected.Projection, AttemptHistory: projected.AttemptHistory, Display: &projected.Display}
 		return persistTransitionCommand(tx, req, response, "accepted")
 	}()
 	return response, session, taskIDs, err

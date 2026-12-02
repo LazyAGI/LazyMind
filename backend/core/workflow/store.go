@@ -516,7 +516,7 @@ func UpdateStepStatus(ctx context.Context, db *gorm.DB, taskID, status string) e
 			if updated.RowsAffected == 0 {
 				continue
 			}
-			payload, _ := json.Marshal(map[string]any{"attempt_id": row.ID, "status": status})
+			payload, _ := json.Marshal(map[string]any{"attempt_id": row.ID, "status": status, "terminal_code": row.TerminalCode})
 			if err := tasktiming.PersistWorkflowEvent(tx, &orm.WorkflowEvent{SessionID: row.SessionID, OwnerUserID: session.CreateUserID, ContractVersion: "workflow.v1", EventType: "attempt.patch", EntityID: row.ID, StateVersion: session.StateVersion, PayloadJSON: payload, CreatedAt: now}); err != nil {
 				return err
 			}
