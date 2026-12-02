@@ -424,7 +424,7 @@ const NewChatPage = () => {
       return;
     }
     const resolvedEntryType = resolveShowcaseEntryType(showcaseCase.type, requestedShowcaseEntry ?? (entryModeRef.current ? "work" : "chat"));
-    const pagePath = showcasePagePath(showcaseCase.page_action, resolvedEntryType);
+    const pagePath = showcasePagePath(showcaseCase.page_action);
     if (pagePath) {
       navigate(pagePath, { replace: true });
       return;
@@ -481,7 +481,7 @@ const NewChatPage = () => {
   }, [locale, officialKnowledgeId, showcaseCaseId, t]);
 
   const selectShowcaseTask = (item: ShowcaseCase, taskId?: string | null) => {
-    const pagePath = showcasePagePath(item.page_action, activeShowcaseEntryType);
+    const pagePath = showcasePagePath(item.page_action);
     if (pagePath) {
       navigate(pagePath);
       return;

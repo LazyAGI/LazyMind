@@ -100,6 +100,28 @@ describe("knowledge creation capability submission", () => {
     fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
     await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ tags: [] })));
   });
+  it("initializes a configured paper default with the paper capabilities and a parseable processing level", async () => {
+    vi.mocked(getKnowledgeOptions).mockResolvedValue({ ...options, default_scene: "academic_papers", processing_levels: ["stored", "parsed"],
+      scenes: [...catalog.profiles, { ...catalog.profiles[0], key: "academic_papers", name_i18n_key: "Papers", capabilities: englishKeys }] });
+    const { onCreate } = await mountModal();
+    expect(screen.getByRole("radio", { name: /Papers$/ })).toBeChecked();
+    await fillRequiredFields();
+    fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({
+      scene: "academic_papers", processing_level: "parsed", tags: [],
+      reading_capabilities: englishKeys.map((key, i) => ({ key, version: 1, enabled: true, display_order: i + 1, settings: {} })),
+    })));
+  });
+
+  it("requires an explicit alternative when the paper preset is unavailable", async () => {
+    vi.mocked(getKnowledgeOptions).mockResolvedValue({ ...options, default_scene: "academic_papers" });
+    await mountModal();
+    const confirm = screen.getByRole("button", { name: "common.confirm" });
+    expect(confirm).toBeDisabled();
+    await selectEnglishProfile();
+    expect(confirm).toBeEnabled();
+  });
+
   it("keeps the settings of a selected custom preset", async () => {
     vi.mocked(getKnowledgeOptions).mockResolvedValue({
       ...options,

@@ -103,7 +103,7 @@ export default function Editor({ value, onChange, errors, language = 'yaml', rea
       if (!model) return;
 
       const markers: monacoType.editor.IMarkerData[] = errors.map((err) => ({
-        severity: monaco.MarkerSeverity.Error,
+        severity: err.severity === 'warning' ? monaco.MarkerSeverity.Warning : monaco.MarkerSeverity.Error,
         message: err.message,
         startLineNumber: err.line ?? 1,
         startColumn: 1,

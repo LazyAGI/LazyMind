@@ -162,7 +162,8 @@ export function useSyncKnowledgeBaseCreation(options: UseSyncKnowledgeBaseCreati
     form,
     getPreferredLocalAgentId,
     recommendationsEnabled: wizardOpen && selectedType === "local",
-    autoPromptDiscovery: wizardMode === "create",
+    autoPromptDiscovery: false,
+    includeDiscoveryRoots: wizardMode === "create",
   });
 
   const getActiveFeishuAuthConnectionId = () => {

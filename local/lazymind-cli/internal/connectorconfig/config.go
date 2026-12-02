@@ -54,6 +54,13 @@ func Path(home, provider, profile string) string {
 	return filepath.Join(home, "connections", provider+"-"+hex.EncodeToString(hash[:8])+".json")
 }
 
+// Revision identifies the exact settings a runtime resolved.
+func (c Config) Revision() string {
+	body, _ := json.Marshal(c)
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
 func Load(path string) (Config, error) {
 	var c Config
 	if !filepath.IsAbs(path) {
@@ -301,6 +308,28 @@ func (c Config) URL(name, fallback string) (string, error) {
 func BridgeAddress() (string, error) {
 	value, err := URL("LAZYMIND_ASSISTANT_BRIDGE_URL", DefaultBridgeURL)
 	if err != nil {
+		return "", err
+	}
+	u, _ := url.Parse(value)
+	return u.Host, nil
+}
+
+// DeveloperBridgeAddress reads only the legacy/explicit Bridge registration.
+// The Desktop endpoint belongs to its Electron parent even when its receipt is offline.
+func DeveloperBridgeAddress() (string, error) {
+	const name = "LAZYMIND_ASSISTANT_BRIDGE_URL"
+	home, err := Home()
+	if err != nil {
+		return "", err
+	}
+	value := Value(name)
+	if value == "" {
+		value, err = developerBridgeURL(home, DefaultBridgeURL)
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := ValidateURL(name, value); err != nil {
 		return "", err
 	}
 	u, _ := url.Parse(value)

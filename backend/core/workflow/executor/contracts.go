@@ -10,6 +10,7 @@ import (
 // trusted Executor boundaries. It never contains a model configuration, API
 // credential or Host-local path. Public adapters must redact Metadata.
 type AttemptContext struct {
+	PriorOutputs            map[string]string   `json:"prior_outputs,omitempty"` // read-only checkpoint input alias -> original output
 	Execution               *ExecutionContract  `json:"execution,omitempty"`
 	KnowledgeScope          *KnowledgeScope     `json:"knowledge_scope,omitempty"`
 	LaunchRequest           string              `json:"launch_request,omitempty"`

@@ -7,6 +7,7 @@ import { getLocalizedErrorMessage } from '@/components/request';
 import type { WorkflowSession } from '../../store/workflowPanel';
 import { applyWorkflowApprovalSettings, workflowApprovalErrorMessage, type SendWorkflowMessage } from '../../utils/workflowApprovalSettings';
 import { WorkflowSessionApi } from '../../utils/request';
+import { PaperApprovalSkipDialog } from './WorkflowApprovalActions';
 
 export function WorkflowApprovalSettings({ session, onRefresh, disabled, onSendMessage }: {
   session: WorkflowSession;
@@ -20,8 +21,14 @@ export function WorkflowApprovalSettings({ session, onRefresh, disabled, onSendM
   const [remember, setRemember] = useState(Boolean(session.saved_approval_mode));
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [confirmAutomatic, setConfirmAutomatic] = useState(false);
+  const isPaperWriting = session.workflow_id === 'paper-writing';
+  const settingsVisible = open && !confirmAutomatic;
   const currentMode = session.approval_mode || session.workflow_mode;
-  useEffect(() => { setOpen(false); }, [session.session_id]);
+  useEffect(() => {
+    setOpen(false);
+    setConfirmAutomatic(false);
+  }, [session.session_id]);
   async function save() {
     setSaving(true);
     try {
@@ -35,8 +42,15 @@ export function WorkflowApprovalSettings({ session, onRefresh, disabled, onSendM
       message.error(await workflowApprovalErrorMessage(error, onRefresh));
     } finally { setSaving(false); }
   }
+  function requestSave() {
+    if (isPaperWriting && mode === 'auto') {
+      setConfirmAutomatic(true);
+      return;
+    }
+    void save();
+  }
   async function changeOpen(next: boolean) {
-    if (saving || loading) return;
+    if (saving || loading || confirmAutomatic) return;
     setOpen(next);
     if (!next) return;
     setMode(currentMode);
@@ -49,7 +63,7 @@ export function WorkflowApprovalSettings({ session, onRefresh, disabled, onSendM
       message.error(getLocalizedErrorMessage(error));
     } finally { setLoading(false); }
   }
-  return <Popover trigger='click' placement='bottomRight' open={open} rootClassName='workflow-approval-popover'
+  const settings = <Popover trigger='click' placement='bottomRight' open={settingsVisible} rootClassName='workflow-approval-popover'
     onOpenChange={(next: boolean) => void changeOpen(next)}
     content={<div className='workflow-approval-settings'>
       <Radio.Group value={mode} onChange={(event: RadioChangeEvent) => setMode(event.target.value)} disabled={saving || loading}>
@@ -67,13 +81,30 @@ export function WorkflowApprovalSettings({ session, onRefresh, disabled, onSendM
           </Checkbox>
         </Tooltip>
         <Button className='workflow-approval-settings__apply' type='text' size='small' autoInsertSpace={false}
-          onClick={() => void save()} loading={saving} disabled={loading}>{t('chat.workflowApprovalApply')}</Button>
+          onClick={requestSave} loading={saving} disabled={loading}>{t('chat.workflowApprovalApply')}</Button>
       </div>
     </div>}>
     <button type='button' className='workflow-panel__tool' disabled={disabled || saving}
-      aria-expanded={open} aria-label={t('chat.workflowApprovalSettings')}>
+      aria-expanded={settingsVisible} aria-label={t('chat.workflowApprovalSettings')}>
       <WorkflowToolbarIcon name='approval' />{t(currentMode === 'auto' ? 'chat.workflowApprovalAutomatic' : 'chat.workflowApprovalOnDemand')}
       <WorkflowToolbarIcon name='chevron' />
     </button>
   </Popover>;
+
+  return (
+    <>
+      {settings}
+      {isPaperWriting && (
+        <PaperApprovalSkipDialog open={confirmAutomatic}
+          disabled={disabled || loading || saving}
+          onOk={() => {
+            if (disabled || loading || saving) return;
+            setConfirmAutomatic(false);
+            void save();
+          }}
+          onCancel={() => setConfirmAutomatic(false)}
+        />
+      )}
+    </>
+  );
 }

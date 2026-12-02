@@ -52,6 +52,13 @@
     .ant-alert-message { font-size: 13px; line-height: 1.6; }
   }
 
+  // Questions are panel content, not a cell in the compact toolbar grid.
+  &__input-request {
+    flex-shrink: 0;
+    min-width: 0;
+    padding: 8px 12px;
+  }
+
   &__trust-notice {
     display: flex;
     flex-shrink: 0;
@@ -370,6 +377,12 @@
     align-items: center;
     gap: 2px;
     min-height: 48px;
+  }
+
+  &__logo {
+    color: #475569;
+    font-size: 18px;
+    flex-shrink: 0;
   }
 
   &__heading {

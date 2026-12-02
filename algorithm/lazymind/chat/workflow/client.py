@@ -88,9 +88,19 @@ class RemoteExecutorClient:
     async def task_event(self, client: httpx.AsyncClient, task: str, lease: str,
                          event: Dict[str, Any]) -> httpx.Response:
         url = f'{self.base_url}/internal/subagent/tasks/{task}/events'
+        options = {}
+        if event.get('type') in {'done', 'error'}:
+            # Core commits the terminal event, then synchronously evaluates the
+            # adaptive boundary before acknowledging it. That boundary can contain
+            # multiple model calls, each bounded by Core's existing evaluation
+            # timeout and budgets. The ordinary 30s event read timeout must not
+            # cancel that work halfway through. Keep connect/write/pool limits.
+            timeout = httpx.Timeout(client.timeout)
+            timeout.read = None
+            options['timeout'] = timeout
         for attempt in range(6):
             response = await client.post(
-                url, headers=self.headers(lease), json=event,
+                url, headers=self.headers(lease), json=event, **options,
             )
             if response.status_code != 503 or attempt == 5:
                 response.raise_for_status()

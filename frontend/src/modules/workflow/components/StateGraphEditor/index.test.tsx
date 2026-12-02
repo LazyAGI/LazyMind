@@ -489,6 +489,12 @@ describe('StateGraphEditor workspace navigation', () => {
     const onValidate = vi.fn().mockResolvedValue([]);
     render(<StateGraphEditor {...initialProps} readonly onSave={onSave} onValidate={onValidate} onRepair={vi.fn()} />);
 
+    const readonlyBadge = screen.getByText('selfEvolutionRun.sgeReadonlyBadge');
+    expect(readonlyBadge.closest('.sge-topbar-right')).toBe(
+      button('sgeWorkflowConfigBtn').closest('.sge-topbar-right'),
+    );
+    expect(readonlyBadge.closest('.sge-topbar-left')).toBeNull();
+
     expect(screen.queryByRole('button', { name: /selfEvolutionRun.sgeAddStepBtn$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /selfEvolutionRun.sgeAiRepairBtn$/ })).not.toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'Graph canvas' })).toHaveAttribute('data-readonly', 'true');

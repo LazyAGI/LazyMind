@@ -6,7 +6,7 @@ transitions:
     - {to: literature_review, when: "Literature retrieval or review is the earliest unfinished requested work, including a new paper requiring literature search and analysis of supplied results"}
     - {to: experiment, when: "Data preparation, experimental research or analysis is the earliest unfinished requested work; requested literature retrieval is already complete or out of scope"}
     - {to: write_outline, when: "The user requests only an outline, or earlier requested literature retrieval and data analysis are complete or explicitly out of scope"}
-    - {to: write_document, when: "The user continues drafting from the confirmed outline"}
+    - {to: write_document, when: "The user continues drafting from an existing outline selected by Runtime"}
     - {to: revise_document, when: "The user requests direct edits to an existing manuscript without peer review"}
     - {to: peer_review, when: "The user explicitly selects peer review"}
     - {to: reading_reflection, when: "The user explicitly selects reading reflection"}
@@ -18,7 +18,7 @@ transitions:
     - {to: refine_topic, when: "The user explicitly selects topic refinement"}
     - {to: experiment, when: "The user explicitly selects experimental research"}
     - {to: write_outline, when: "The user requests a new manuscript or an outline before drafting"}
-    - {to: write_document, when: "The user continues drafting from the confirmed outline"}
+    - {to: write_document, when: "The user continues drafting from an existing outline selected by Runtime"}
     - {to: revise_document, when: "The user requests direct edits to an existing manuscript without peer review"}
     - {to: reading_reflection, when: "The user explicitly selects reading reflection"}
     - {to: finish, when: "The user explicitly chooses to finish this workflow"}
@@ -30,11 +30,11 @@ transitions:
     - {to: finish, when: "The user explicitly chooses to finish this workflow"}
   data_analysis:
     - {to: write_outline, when: "The user requests a new manuscript or an outline before drafting"}
-    - {to: write_document, when: "The user continues drafting from the confirmed outline"}
+    - {to: write_document, when: "The user continues drafting from an existing outline selected by Runtime"}
     - {to: revise_document, when: "The user requests direct edits to an existing manuscript without peer review"}
     - {to: finish, when: "The user explicitly chooses to finish this workflow"}
   write_outline:
-    - {to: write_document, when: "Continue drafting from the confirmed outline"}
+    - {to: write_document, when: "The user has requested a manuscript or asks to continue from the outline, and Runtime permits drafting from the published outline"}
   write_document:
     - {to: revise_document, when: "The user requests direct edits to the manuscript"}
     - {to: peer_review, when: "The user explicitly selects peer review"}
@@ -294,16 +294,15 @@ steps:
     prompt: |
       Plan an editable paper outline from the actual research evidence and current request. State a coherent
       contribution, argument, methods, evaluation, results and limitations as applicable. Honor language, total
-      word budget and required sections, allocate section budgets and chart ownership. Do not write the full
-      manuscript. Submit the outline, then stop for genuine user confirmation.  Read the complete pinned
+      word budget and required sections, allocate section budgets and chart ownership. Submit only the outline.
+      The controller handles approval and continuation after publication. Read the complete pinned
       scenario/execution.md and this step method before acting. Call paper_prepare_inputs to read actual inputs,
       output fields and schemas; use paper_read_material for full source pages. You are the executing Agent:
       perform the reasoning, generation, checking and finite repair yourself. Do not call run_paper_step or ask
       LazyMind for model responses. Keep source and computation receipts. Native execution finishes through
       paper_submit_candidate; external execution uses paper_prepare_candidate and returns its exact artifact
       bundle to the controller for publication and completion. Never substitute a source filename or a summary for
-      its content. Program validation does not establish scientific correctness. Stop at the current user-review
-      boundary and do not claim approval.
+      its content. Program validation does not establish scientific correctness. Report only actual approvals.
     tools: [paper_prepare_inputs, paper_read_material, paper_knowledge_documents, paper_knowledge_read, paper_submit_candidate, paper_read_result]
     terminal_tools: [paper_submit_candidate]
     inputs:
@@ -338,10 +337,10 @@ steps:
     route: choice
     tools_only: true
     prompt: |
-      Draft only from the confirmed outline and bound evidence. Preserve required sections, requested
-      language/length, real citations, exact measurements, units, source conditions and figure bindings. Explain
+      Draft from the outline revision selected by Runtime and the bound evidence. Preserve required sections,
+      requested language/length, real citations, exact measurements, units, source conditions and figure bindings. Explain
       gaps where they matter; no fabricated results. Check the actual complete manuscript and repair before
-      submission. Do not bypass the confirmed outline. Output manuscript text.  Read the complete pinned
+      submission. Output manuscript text. Read the complete pinned
       scenario/execution.md and this step method before acting. Call paper_prepare_inputs to read actual inputs,
       output fields and schemas; use paper_read_material for full source pages. You are the executing Agent:
       perform the reasoning, generation, checking and finite repair yourself. Do not call run_paper_step or ask
