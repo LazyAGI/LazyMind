@@ -25,6 +25,15 @@ type environmentMarker struct {
 	Identity string `json:"identity"`
 }
 
+const ComposeBridgeProfile = "compose-bridge"
+
+var ErrDesktopBridgeUnavailable = errors.New("Desktop Agent service is unavailable; open LazyMind Desktop, then reconnect")
+
+type DesktopBridgeEndpoint struct {
+	URL string `json:"url,omitempty"`
+	PID int    `json:"pid,omitempty"`
+}
+
 type BridgeEndpoint struct {
 	URL    string `json:"url"`
 	Broker string `json:"broker"`
@@ -34,6 +43,9 @@ func Home() (string, error) {
 	if c, err := Current(); err != nil {
 		return "", err
 	} else if c != nil {
+		if os.Getenv("LAZYMIND_RUNTIME_PROFILE") == ComposeBridgeProfile {
+			return "", errors.New("Compose Assistant Bridge requires its own connector home")
+		}
 		return c.Home, nil
 	}
 	home := strings.TrimSpace(os.Getenv("LAZYMIND_HOME"))
@@ -48,7 +60,10 @@ func Home() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if os.Getenv("LAZYMIND_RUNTIME_PROFILE") == "desktop" {
+	switch os.Getenv("LAZYMIND_RUNTIME_PROFILE") {
+	case ComposeBridgeProfile:
+		return filepath.Join(home, ComposeBridgeProfile), nil
+	case "desktop":
 		if root, err := RootHome(home); err != nil {
 			return "", err
 		} else if root != home {
@@ -224,7 +239,64 @@ func WriteBridgeEndpoint(home string, endpoint BridgeEndpoint) error {
 	return localfile.Write(filepath.Join(home, "bridge-endpoint.json"), body, 0600)
 }
 
+const desktopBridgeEndpointFile = "desktop-bridge-endpoint.json"
+
+func ReadDesktopBridgeEndpoint(home string) (DesktopBridgeEndpoint, error) {
+	var endpoint DesktopBridgeEndpoint
+	body, err := os.ReadFile(filepath.Join(home, desktopBridgeEndpointFile))
+	if err != nil {
+		return endpoint, err
+	}
+	if err := json.Unmarshal(body, &endpoint); err != nil {
+		return endpoint, err
+	}
+	if endpoint.PID <= 0 || ValidateURL("LAZYMIND_ASSISTANT_BRIDGE_URL", endpoint.URL) != nil {
+		return endpoint, ErrDesktopBridgeUnavailable
+	}
+	return endpoint, nil
+}
+
+func WriteDesktopBridgeEndpoint(home string, endpoint DesktopBridgeEndpoint) error {
+	if endpoint.URL != "" || endpoint.PID != 0 {
+		if endpoint.PID <= 0 {
+			return errors.New("Desktop Agent service requires an owner process")
+		}
+		if err := ValidateURL("LAZYMIND_ASSISTANT_BRIDGE_URL", endpoint.URL); err != nil {
+			return err
+		}
+	}
+	body, err := json.Marshal(endpoint)
+	if err != nil {
+		return err
+	}
+	return localfile.Write(filepath.Join(home, desktopBridgeEndpointFile), body, 0600)
+}
+
 func bridgeFallback(home, fallback string) (string, error) {
+	desktop, err := ReadDesktopBridgeEndpoint(home)
+	if err == nil {
+		return desktop.URL, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	if os.Getenv("LAZYMIND_DESKTOP_OWNER_PID") != "" {
+		return "", ErrDesktopBridgeUnavailable
+	}
+	return developerBridgeURL(home, fallback)
+}
+
+// DesktopBridgeRecorded distinguishes a Desktop installation even while its
+// service is offline. Its old endpoint is never a developer Bridge candidate.
+func DesktopBridgeRecorded(home string) (bool, error) {
+	_, err := os.Stat(filepath.Join(home, desktopBridgeEndpointFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func developerBridgeURL(home, fallback string) (string, error) {
 	endpoint, err := ReadBridgeEndpoint(home)
 	if errors.Is(err, os.ErrNotExist) {
 		return fallback, nil

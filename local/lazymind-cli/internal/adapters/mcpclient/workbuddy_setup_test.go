@@ -71,3 +71,30 @@ func TestWorkBuddySetupMissingOrMalformedConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkBuddyConnectPreservesRevokedOrRejectedApproval(t *testing.T) {
+	for _, tc := range []struct{ name, source, destination string }{
+		{"revoked source clears stale destination", "null", "123"},
+		{"rejected destination stays rejected", "123", "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "mcp.json")
+			before := legacyTestStdio(filepath.Join(dir, "old"), dir, "host", WorkBuddy)
+			after := managedStdio(filepath.Join(dir, "new"), dir, "host", WorkBuddy)
+			source := workbuddyApprovalKey(before, dir)
+			target := workbuddyApprovalKey(after, dir)
+			approvalsPath := filepath.Join(dir, "mcp-approvals.json")
+			writeTestFile(t, approvalsPath, `{"`+source+`":`+tc.source+`,"`+target+`":`+tc.destination+`}`)
+			if _, err := updateWorkBuddyApproval(t.Context(), path, before, after, dir, true); err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(approvalsPath)
+			var approvals map[string]json.RawMessage
+			if err != nil || json.Unmarshal(body, &approvals) != nil ||
+				string(approvals[source]) != tc.source || string(approvals[target]) != "null" {
+				t.Fatalf("changed WorkBuddy trust choices: %s, %v", body, err)
+			}
+		})
+	}
+}
