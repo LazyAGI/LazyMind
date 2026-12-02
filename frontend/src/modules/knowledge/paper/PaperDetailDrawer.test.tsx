@@ -14,8 +14,8 @@ describe('durable paper notes', () => {
     it('offers PDF association from the paper details', () => {
         const data = fixture(), onAddPdf = vi.fn();
         render(<PaperDetailDrawer datasetId="library" paper={data.papers[0]} data={data} onAddPdf={onAddPdf} onClose={vi.fn()} onAddNote={vi.fn()}/>);
-        const section = screen.getByRole('heading', {name:'全文附件'}).parentElement!;
-        fireEvent.click(within(section).getByRole('button', {name:'添加 PDF'}));
+        const actions = screen.getByRole('dialog', {name:'文献详情'}).querySelector('.paper-detail-actions')!;
+        fireEvent.click(within(actions).getByRole('button', {name:'添加 PDF'}));
         expect(onAddPdf).toHaveBeenCalledOnce();
     });
     it('shows bibliography failure separately and refreshes the record after retry completes', async () => {
