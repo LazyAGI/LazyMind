@@ -211,7 +211,7 @@ def _authoring_candidates(runtime):
     selected = tuple(candidate for candidate in candidates if candidate.get('candidate_id') == pinned)
     if runtime.model_fallback_current_id != pinned or runtime.model_fallback_initial_switch is not None \
             or len(selected) != 1:
-        raise _RunError('主题讲解测试已锁定模型，请先选择指定的模型。')
+        raise _RunError('知识讲解测试已锁定模型，请先选择指定的模型。')
     return selected
 
 
@@ -303,7 +303,7 @@ def _prepare(request, query, cited_text, run_id, *, started_at=None):
     from lazyllm.tools.rag.readers.reader_config_inject import inject_reader_config
     inject_reader_config(ocr_config=runtime.ocr_config)
     if not feature_is_enabled('tool_calling', runtime.llm_config):
-        raise _RunError('主题讲解需要支持工具调用的模型。')
+        raise _RunError('知识讲解需要支持工具调用的模型。')
     agent = None
 
     def vision_model():
