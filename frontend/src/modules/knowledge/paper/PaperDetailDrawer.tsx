@@ -4,7 +4,7 @@ import DocumentPdfParseStatus from './DocumentPdfParseStatus';
 import type { PdfIRState } from '../api/pdfIR';
 import PaperAuthors from './PaperAuthors';
 import {v4 as uuidv4} from 'uuid';
-import { useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import { Alert, Button, Dropdown, Input, message, Modal, Select, Tabs, Tag, Tooltip } from 'antd';
 import { EditOutlined, ArrowLeftOutlined, CloseOutlined, DownOutlined, EllipsisOutlined, FilePdfOutlined, InfoCircleOutlined, PlusOutlined, PushpinOutlined, ReadOutlined } from '@ant-design/icons';
 import type { PaperLibraryData, PaperRecord, Attachment } from './libraryModel';
@@ -12,6 +12,7 @@ import { readingSummary } from './libraryModel';
 import { getPaperTags, paperImportMethodName, paperSourceProviderLabels, safePaperUrl, sourceLabel, statusLabel, type PaperEdits } from './model';
 import type { PdfViewPosition } from '@/components/ui/RenderPdf';
 import { recognizeAttachment } from './attachmentPdf';
+import { getBibliographyCompletion, retryBibliographyCompletion, type BibliographyCompletionState } from '../api/academicReferences';
 import type { PaperMetadata } from './model';
 import PaperAttachmentPreview from './PaperAttachmentPreview';
 import type { DocumentAcademic } from '../api/paperWorkflows';
@@ -66,6 +67,16 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
     const [editing, setEditing] = useState(initialEditing);
     const [recognized, setRecognized] = useState<PaperMetadata>();
     const [recognizing, setRecognizing] = useState(false);
+    const [bibliography, setBibliography] = useState<BibliographyCompletionState>();
+    useEffect(() => {
+        let active = true;
+        const load = () => { void getBibliographyCompletion(datasetId, paper.id).then(state => {
+            if (active) setBibliography(state);
+        }).catch(() => {}); };
+        load();
+        const timer = window.setInterval(load, 5000);
+        return () => { active = false; window.clearInterval(timer); };
+    }, [datasetId, paper.id]);
     const [messageApi, messageHolder] = message.useMessage();
     const [note, setNote] = useState('');
  const noteDraft=useRef<{id:string;content:string}|null>(null);
@@ -193,6 +204,11 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
                     setRecognizing(false);
                 }
               }}>从 PDF 重新识别</Button>}
+              {primaryPdf && bibliography && <span role="status" aria-label="补充完整题录">
+                补充完整题录 · {{ idle: '待启动', pending: '等待中', running: '进行中', succeeded: '已完成', failed: '失败', incomplete: '部分完成' }[bibliography.status]}
+                {(bibliography.status === 'idle' || bibliography.status === 'failed' || bibliography.status === 'incomplete') && <Button size="small" disabled={disabled || saving}
+                    onClick={() => void run(async () => { setBibliography(await retryBibliographyCompletion(datasetId, paper.id)); }, '补充完整题录重试失败')}>重试</Button>}
+              </span>}
               {academic && <span className={academic.state.status === 'failed' && !academic.state.manual ? 'paper-detail-status-failed' : undefined} role="status" aria-label="论文信息自动识别">{identifyStatus}</span>}
               {academic?.state.status === 'failed' && onRetryIdentification && <Button size="small" aria-label="重试自动识别" disabled={disabled || saving || editing} loading={saving} onClick={() => void run(onRetryIdentification, '自动识别重试失败，请稍后重试')}>重试自动识别</Button>}
             </div>

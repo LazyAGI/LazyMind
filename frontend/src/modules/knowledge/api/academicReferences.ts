@@ -304,3 +304,21 @@ export async function getAcademicImportBatch(batchId: string, cursor?: string): 
   const response = await axiosInstance.get(`${core}/imports/${encodeURIComponent(batchId)}`, { params: { cursor, view: 'operations' }, silentError: true } as never);
   return unwrap<ImportBatchDetail>(response.data);
 }
+
+export interface BibliographyCompletionState {
+  status: 'idle' | 'pending' | 'running' | 'succeeded' | 'failed' | 'incomplete';
+  error?: string;
+  task_name: string;
+}
+export async function getBibliographyCompletion(datasetId: string, paperId: string): Promise<BibliographyCompletionState> {
+  const response = await axiosInstance.get(`${core}/library/${encodeURIComponent(paperId)}/bibliography`, {
+    params: { target_dataset_id: datasetId }, silentError: true,
+  } as never);
+  return (response.data as Envelope<BibliographyCompletionState>).data;
+}
+export async function retryBibliographyCompletion(datasetId: string, paperId: string): Promise<BibliographyCompletionState> {
+  const response = await axiosInstance.post(`${core}/library/${encodeURIComponent(paperId)}/bibliography`, null, {
+    params: { target_dataset_id: datasetId },
+  });
+  return (response.data as Envelope<BibliographyCompletionState>).data;
+}

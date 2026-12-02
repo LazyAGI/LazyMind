@@ -63,3 +63,36 @@
 .paper-batch-duplicate { display: grid; gap: 6px; }
 .paper-batch-controls { display: flex; flex-wrap: wrap; gap: 8px; }
 .paper-library-import-modal .ant-modal-body { max-height: calc(100vh - 120px); overflow: auto; }
+
+.paper-batch-workspace {
+    display: grid;
+    grid-template-columns: minmax(240px, 0.85fr) minmax(0, 1.15fr);
+    gap: 16px;
+    min-height: 320px;
+    min-width: 0;
+}
+.paper-batch-workspace .paper-batch-list {
+    max-height: min(58vh, 620px);
+    align-content: start;
+}
+.paper-batch-detail {
+    min-width: 0;
+    max-height: min(58vh, 620px);
+    overflow: auto;
+    padding: 16px;
+    border: 1px solid #e0e5ed;
+    border-radius: 8px;
+    background: #fff;
+}
+.paper-batch-detail .paper-pdf-preview { min-height: 280px; }
+@media (max-width: 700px) {
+    .paper-batch-workspace { grid-template-columns: minmax(0, 1fr); }
+    .paper-batch-detail { max-height: none; }
+}
+
+.paper-batch-list > li:has(.paper-batch-title[aria-expanded="true"]) {
+    border-color: #9ab8e1;
+    background: #f7faff;
+}
+.paper-batch-selection-count { color: #627084; font-size: 13px; }
+.paper-batch-list .paper-batch-line .ant-checkbox-wrapper { padding-top: 3px; }

@@ -8,6 +8,7 @@ import PaperTasks from '../components/PaperTasks';
 import { MemoryRouter } from 'react-router-dom';
 import { libraryFixture, paperFixture } from './__tests__/fixtures';
 import { emptyLibrary, type PaperLibraryData } from './libraryModel';
+import { writeLibraryViewCache } from './libraryViewCache';
 import type { PaperRecord } from './model';
 import * as paperModel from './model';
 import { readSavedPaperLibrary, deleteLibraryTag, importLibraryPapers, loadPersistedPaperLibrary, previewLibraryPapers, patchLibraryPaper, confirmLibraryPdf, createLibraryFolder, moveLibraryPapers, deleteLibraryPapers, deleteLibraryFolder } from './store';
@@ -44,6 +45,7 @@ async function renderLibrary(props: Partial<React.ComponentProps<typeof PaperLib
 async function openImportDialog(method: string, title: string) { fireEvent.click(browse().getByRole('button', { name: /导入/ })); fireEvent.click(await screen.findByRole('menuitem', { name: new RegExp(method) })); return screen.findByRole('dialog', { name: title }); }
 beforeEach(() => {
     vi.resetAllMocks();
+    writeLibraryViewCache('', datasetId, null);
     vi.mocked(PaperTasks).mockImplementation(() => <></>);
     localStorage.clear();
     libraries.clear();
@@ -803,8 +805,7 @@ describe('paper library behavior', () => {
         }
         await waitFor(() => expect(paperFromPdf).toHaveBeenCalledOnce());
         await act(async () => finishRecognition({...makePaper('incoming', 'Updated shared paper', null),arxivVersion:'v2'}));
-        expect(within(dialog).getByText('正在识别文献…')).toBeInTheDocument();
-        expect(within(dialog).queryByRole('region', { name: '导入确认' })).not.toBeInTheDocument();
+        expect(within(dialog).getByRole('button', { name: '加入论文库' })).toBeEnabled();
         expect(upload).not.toHaveBeenCalled();
         await act(async () => finishRefresh(refreshed));
         const confirm = await within(dialog).findByRole('button', { name: '添加 PDF' });
@@ -829,14 +830,12 @@ describe('paper library behavior', () => {
         fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['pdf'], 'retained.pdf')] } });
         await waitFor(() => expect(paperFromPdf).toHaveBeenCalledOnce());
         await act(async () => failRefresh(new Error('论文库刷新失败')));
-        expect(within(dialog).getByRole('alert')).toHaveTextContent('论文库尚未就绪');
+        expect(within(dialog).getByRole('button', { name: 'retained' })).toBeVisible();
         expect(upload).not.toHaveBeenCalled();
         expect(confirmLibraryPdf).not.toHaveBeenCalled();
-        fireEvent.click(within(dialog).getByRole('button', { name: '重试识别' }));
-        expect(await within(dialog).findByRole('button', { name: '加入论文库' })).toBeEnabled();
-        expect(paperFromPdf).toHaveBeenCalledTimes(2);
-        expect(vi.mocked(paperFromPdf).mock.calls[1][0].name).toBe('retained.pdf');
-        expect(upload).not.toHaveBeenCalled();
+        expect(within(dialog).getByRole('button', { name: '加入论文库' })).toBeDisabled();
+        await act(async () => focusAfterIdle());
+        await waitFor(() => expect(within(dialog).getByRole('button', { name: '加入论文库' })).toBeEnabled());
     });
     it("exposes Zotero and backup restore alongside standard imports", async () => {
         await renderLibrary();
@@ -890,7 +889,7 @@ describe('paper library behavior', () => {
         fireEvent.change(input, { target: { files: [new File(["%PDF-first"], "first.pdf", { type: "application/pdf" })] } });
         expect(await within(dialog).findByRole("button", { name: "加入论文库" })).toBeInTheDocument();
         fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["broken"], "broken.pdf", { type: "application/pdf" })] } });
-        expect(await within(dialog).findByRole("alert")).toHaveTextContent("PDF 文件已损坏");
+        expect(await within(dialog).findByRole("button", { name: "broken" })).toBeVisible();
         expect(within(dialog).getByRole("button", { name: "加入论文库" })).toBeEnabled();
         expect(within(dialog).getByText("Previous upload")).toBeVisible();
         expect(readLibrary(datasetId)).toEqual(before);
@@ -916,9 +915,10 @@ describe('paper library behavior', () => {
         Object.defineProperty(file, 'text', { value: async () => '题名,作者\nOffline paper,Author' });
         fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [file] } });
         const submit = await within(dialog).findByRole('button', { name: '加入论文库' });
-        vi.mocked(loadPersistedPaperLibrary).mockRejectedValueOnce(new Error('offline'));
-        focusAfterIdle();
+        vi.mocked(loadPersistedPaperLibrary).mockRejectedValue(new Error('offline'));
+        fireEvent(window, new Event('online'));
         await waitFor(() => expect(submit).toBeDisabled());
+        vi.mocked(loadPersistedPaperLibrary).mockImplementation(async (id) => snapshot(readLibrary(id)));
         fireEvent(window, new Event('online'));
         await waitFor(() => expect(submit).toBeEnabled());
         expect(within(dialog).getByText('Offline paper')).toBeInTheDocument();
@@ -1149,7 +1149,7 @@ it('keeps import enabled while a background refresh is pending', async () => {
   await renderLibrary();
   let finish!: (value: ReturnType<typeof snapshot>) => void;
   vi.mocked(loadPersistedPaperLibrary).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-  await act(async () => focusAfterIdle());
+  await act(async () => fireEvent(window, new Event('online')));
   expect(browse().getByRole('button', { name: /导入/ })).toBeEnabled();
   fireEvent.click(browse().getByRole('button', { name: /导入/ }));
   expect(await screen.findByRole('menuitem', { name: /直接上传/ })).toBeInTheDocument();
@@ -1172,6 +1172,7 @@ it('keeps the cached library visible while revalidating after returning from a r
   vi.spyOn(AgentAppsAuth, 'getAccessToken').mockReturnValue('navigation-test-session');
   const mounted = await renderLibrary();
   mounted.unmount();
+  writeLibraryViewCache('navigation-test-session', datasetId, snapshot(readLibrary(datasetId)));
   let finish!: (value: ReturnType<typeof snapshot>) => void;
   vi.mocked(loadPersistedPaperLibrary).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await renderLibrary();
@@ -1189,33 +1190,25 @@ it('persists corrected PDF metadata from the confirmation form', async () => {
     fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['pdf'], 'corrected.pdf')] } });
     const title = await within(dialog).findByRole('textbox', { name: '题名' });
     fireEvent.change(title, { target: { value: '' } });
-    expect(within(dialog).getByRole('button', { name: '加入论文库' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '加入论文库' })).toBeEnabled();
     fireEvent.change(title, { target: { value: '  Corrected system card  ' } });
     fireEvent.change(within(dialog).getByRole('textbox', { name: '作者（分号分隔）' }), { target: { value: 'OpenAI; Research' } });
-    fireEvent.change(within(dialog).getByRole('spinbutton', { name: '年份' }), { target: { value: '2025' } });
-    fireEvent.change(within(dialog).getByRole('textbox', { name: '期刊或会议' }), { target: { value: 'NeurIPS' } });
-    fireEvent.change(within(dialog).getByRole('textbox', { name: '摘要' }), { target: { value: 'Printed abstract.' } });
-    fireEvent.change(within(dialog).getByRole('textbox', { name: 'DOI' }), { target: { value: '10.1234/card' } });
     fireEvent.click(within(dialog).getByRole('button', { name: '加入论文库' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(upload).toHaveBeenCalledWith(expect.any(File), expect.objectContaining({
         title: 'Corrected system card',
         paper: expect.objectContaining({ metadata: expect.objectContaining({ title: 'Corrected system card' }) }),
     }));
-    expect(readLibrary(datasetId).papers.find(paper => paper.id === 'corrected-pdf')?.metadata).toMatchObject({ title: 'Corrected system card', authors: ['OpenAI', 'Research'], venue: 'NeurIPS', abstract: 'Printed abstract.', year: 2025, identifiers: { doi: '10.1234/card' } });
+    expect(readLibrary(datasetId).papers.find(paper => paper.id === 'corrected-pdf')?.metadata).toMatchObject({ title: 'Corrected system card', authors: ['OpenAI', 'Research'] });
 });
 
-it('does not let a corrected DOI bypass verified PDF identity', async () => {
-    const upload = vi.fn();
-    const recognized = makePaper('verified-pdf', 'Verified PDF', null);
-    recognized.metadata.identifiers = { doi: '10.1234/original' };
-    vi.mocked(paperFromPdf).mockResolvedValueOnce({ ...recognized, identityVerified: true });
-    await renderLibrary({ onUploadPdf: upload });
+it('keeps PDF identifiers outside the title and author confirmation form', async () => {
+    vi.mocked(paperFromPdf).mockResolvedValueOnce(makePaper('verified-pdf', 'Verified PDF', null));
+    await renderLibrary();
     const dialog = await openImportDialog('直接上传', '上传文献');
-    fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['pdf'], 'verified.pdf')] } });
-    fireEvent.change(await within(dialog).findByRole('textbox', { name: 'DOI' }), { target: { value: '10.1234/other' } });
-    fireEvent.click(within(dialog).getByRole('button', { name: '加入论文库' }));
-    expect(await within(dialog).findByText('PDF 与目标论文身份冲突，未添加附件')).toBeVisible();
-    expect(upload).not.toHaveBeenCalled();
-    expect(confirmLibraryPdf).not.toHaveBeenCalled();
+    fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, {
+        target: { files: [new File(['pdf'], 'verified.pdf')] },
+    });
+    await within(dialog).findByRole('textbox', { name: '题名' });
+    expect(within(dialog).queryByRole('textbox', { name: 'DOI' })).not.toBeInTheDocument();
 });

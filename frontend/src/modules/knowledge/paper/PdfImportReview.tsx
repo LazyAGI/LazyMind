@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Checkbox, Input, InputNumber, Select, type CheckboxChangeEvent } from 'antd';
+import { Alert, Checkbox, Input, Select, type CheckboxChangeEvent } from 'antd';
 import { parseAuthorInput, type PaperMetadata, type PaperRecord } from './model';
 import type { PdfPaper } from './pdfAssociation';
 interface Props {
@@ -24,6 +24,7 @@ export default function PdfImportReview(props: Props) {
     const metadataDisabled = props.disabled || props.metadataReadOnly;
     const [authorsText, setAuthorsText] = useState(draft.authors.join('; '));
     const [preview, setPreview] = useState<string>();
+    useEffect(() => setAuthorsText(draft.authors.join('; ')), [draft.authors]);
     useEffect(() => {
         if (!props.file || typeof URL.createObjectURL !== 'function')
             return;
@@ -39,13 +40,9 @@ export default function PdfImportReview(props: Props) {
     <label className="paper-library-import-label">导入位置<Select aria-label="PDF 关联论文" value={props.target?.id || 'new'} options={options} disabled={props.disabled || props.fixedTarget} showSearch optionFilterProp="label" onChange={(value: string) => props.onTargetChange(value === 'new' ? null : value)}/></label>
     {!props.target && props.onMetadataChange && <section className="paper-pdf-metadata-editor" aria-label="修正导入题录">
       <h4>确认题录</h4>
-      <label className="paper-library-import-label">题名<Input aria-label="题名" placeholder="待补全" value={draft.title} disabled={metadataDisabled} onChange={event => props.onMetadataChange?.({ ...draft, title: event.target.value })}/></label>
-      <label className="paper-library-import-label">作者（分号分隔）<Input aria-label="作者（分号分隔）" placeholder="待补全" value={authorsText} disabled={metadataDisabled} onChange={event => { setAuthorsText(event.target.value); props.onMetadataChange?.({ ...draft, authors: parseAuthorInput(event.target.value) }); }}/></label>
-      <label className="paper-library-import-label">年份<InputNumber aria-label="年份" placeholder="待补全" value={draft.year || null} min={1000} max={9999} precision={0} disabled={metadataDisabled} onChange={year => props.onMetadataChange?.({ ...draft, year: year || 0 })}/></label>
-      <label className="paper-library-import-label">期刊或会议<Input aria-label="期刊或会议" placeholder="待补全" value={draft.venue} disabled={metadataDisabled} onChange={event => props.onMetadataChange?.({ ...draft, venue: event.target.value })}/></label>
-      <label className="paper-library-import-label">摘要<Input.TextArea aria-label="摘要" placeholder="待补全" autoSize={{ minRows: 2, maxRows: 6 }} value={draft.abstract || ''} disabled={metadataDisabled} onChange={event => props.onMetadataChange?.({ ...draft, abstract: event.target.value })}/></label>
-      <label className="paper-library-import-label">DOI<Input aria-label="DOI" value={draft.identifiers.doi || ''} disabled={metadataDisabled} onChange={event => props.onMetadataChange?.({ ...draft, identifiers: { ...draft.identifiers, doi: event.target.value } })}/></label>
-      {!draft.title.trim() && <Alert type="warning" message="请填写题名后确认导入"/>}
+      <label className="paper-library-import-label">题名<Input aria-label="题名" placeholder="待补全" value={draft.title} disabled={metadataDisabled} onChange={(event: { target: { value: string } }) => props.onMetadataChange?.({ ...draft, title: event.target.value })}/></label>
+      <label className="paper-library-import-label">作者（分号分隔）<Input aria-label="作者（分号分隔）" placeholder="待补全" value={authorsText} disabled={metadataDisabled} onChange={(event: { target: { value: string } }) => { setAuthorsText(event.target.value); props.onMetadataChange?.({ ...draft, authors: parseAuthorInput(event.target.value) }); }}/></label>
+      {!draft.title.trim() && <Alert type="warning" message="题名为空时将使用文件名"/>}
     </section>}
     {props.metadata.identificationError && <Alert type="warning" showIcon message="题录验证暂未完成，请核对 PDF" description={props.metadata.identificationError}/>}
     {props.conflict ? <Alert type="error" showIcon message="PDF 与当前论文身份不一致" description="请更换文件，或将这份 PDF 作为新论文导入。"/> : props.requiresConfirmation && <Alert type="warning" showIcon message="无法自动确认归属，请核对论文与 PDF"/>}

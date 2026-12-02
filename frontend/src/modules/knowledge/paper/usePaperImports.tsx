@@ -394,7 +394,7 @@ export function PaperImportDialog({ imports, data, disabled, loading, saving, co
                 setImportMethod(null);
                 clearImportResult();
             }
-        }} footer={null} width={560} centered destroyOnHidden className="paper-library-import-modal" closable={!searching && !saving && !confirmingImport} maskClosable={!searching && !saving && !confirmingImport} keyboard={!searching && !saving && !confirmingImport}>
+        }} footer={null} width={importMethod === "upload" ? 1120 : 560} centered destroyOnHidden className="paper-library-import-modal" closable={!searching && !saving && !confirmingImport} maskClosable={!searching && !saving && !confirmingImport} keyboard={!searching && !saving && !confirmingImport}>
         <div className="paper-library-import-content">
           {importError && <Alert type="error" showIcon message="导入未完成" description={importError} action={selectedFile && !pending ? <Button size="small" disabled={loading || saving || confirmingImport || searching} onClick={() => void importFile(selectedFile)}>重试识别</Button> : undefined}/>}
           {(importMethod === 'bibliography') && (searching || pending || importError || confirmingImport) && <PaperBibliographyProgress phase={confirmingImport ? 'submitting' : searching ? 'metadata' : importError ? 'failed' : 'ready'} count={(pending?.fresh.length || 0) + (pending?.skipped.length || 0)} />}

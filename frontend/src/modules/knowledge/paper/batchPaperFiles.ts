@@ -3,7 +3,7 @@ import { isAxiosError } from 'axios';
 import { computeFileSha256 } from '../utils/fileHash';
 import { getImportErrorMessage } from '../utils/importError';
 import type { PaperUploadContext } from '../api/academicReferences';
-import { duplicateOf, parseBibTeX, parseCSV, parseRIS, type PaperLibraryData, type PaperRecord } from './model';
+import { createPaperRecord, duplicateOf, parseBibTeX, parseCSV, parseRIS, type PaperLibraryData, type PaperRecord } from './model';
 import { pdfIdentityMatch, pdfTargetCandidates, type PdfPaper } from './pdfAssociation';
 import { paperFromPdf } from './pdfMeta';
 import { confirmLibraryPdf, previewLibraryPapers } from './store';
@@ -19,6 +19,7 @@ export type FileRow = FileSelection & {
     target?: PaperRecord;
     attachmentId?: string;
     decision?: 'replace' | 'skip';
+    excluded?: boolean;
     confirmed?: boolean;
     selectedNew?: boolean;
     documentId?: string;
@@ -80,7 +81,13 @@ export async function recognizeFile(selection: FileSelection, datasetId: string,
     if (!file) return [{ ...row, state: 'failed', reason: selection.error || '文件不可用' }];
     const extension = file.name.split('.').pop()?.toLowerCase();
     if (extension === 'pdf') {
-        const [pdf, hash] = await Promise.all([paperFromPdf(file, datasetId), computeFileSha256(file)]);
+        const [pdf, hash] = await Promise.all([
+            paperFromPdf(file).catch(() => ({ ...createPaperRecord({ title: file.name.replace(/\.pdf$/i, ''), authors: [], venue: '', year: 0 }, { source: 'local', importMethod: 'upload', incomplete: true }), identityVerified: false })),
+            computeFileSha256(file),
+        ]);
+        pdf.metadata = {
+            ...pdf.metadata, title: pdf.metadata.title || file.name.replace(/\.pdf$/i, ''), year: 0, venue: '', abstract: undefined,
+        };
         const data = await ready();
         const owner = data.attachments.find(a => hash && a.contentHash === hash && a.available !== false && a.kind === 'pdf');
         const selectedId = targetId || owner?.paperId;

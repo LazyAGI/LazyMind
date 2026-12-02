@@ -26,7 +26,7 @@ export async function paperFromPdf(file: File, datasetId?: string): Promise<PdfP
         let layout: ReturnType<typeof readFirstPageLayout> | undefined;
         let found = identifiersInText('');
         const pages: string[] = [];
-        for (let i = 1; i <= Math.min(document.numPages || 1, 4); i++) {
+        for (let i = 1; i <= Math.min(document.numPages || 1, datasetId ? 4 : 1); i++) {
             const page = i === 1 ? await document.getPage(i) : await document.getPage(i).catch(() => null);
             if (!page) {
                 pages.push('');
@@ -67,6 +67,11 @@ export async function paperFromPdf(file: File, datasetId?: string): Promise<PdfP
             }
         }
         const printed = readPrintedFields(pages, printedTitle);
+        if (!datasetId) {
+            const author = (embedded.info as { Author?: string }).Author || embedded.metadata?.get('dc:creator');
+            const names = Array.isArray(author) ? author : typeof author === 'string' ? author.split(/[;；]/) : [];
+            if (names.length > (printed.authors?.length || 0)) printed.authors = names.map(name => String(name).trim()).filter(Boolean);
+        }
         if (layout?.abstract) printed.abstract = layout.abstract;
         if (layout?.authors.length) printed.authors = layout.authors;
         let fields = recognized?.kind === 'other' ? recognized : fillMissing(recognized || printed, printed);

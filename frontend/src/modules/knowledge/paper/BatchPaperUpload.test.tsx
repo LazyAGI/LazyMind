@@ -12,7 +12,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const library = libraryFixture({ papers: ['old-a', 'old-b'].map(id => paperFixture({ id, metadata: { title: id } })) });
 function renderUploader() {
     const save = vi.fn(async (row: FileRow) => {
-        if (row.key === 'bad') throw new Error('此 PDF 上传失败');
+        if (row.path === 'bad.pdf') throw new Error('此 PDF 上传失败');
         return {};
     });
     const recognize = vi.fn(async ({ file, path }: FileSelection): Promise<FileRow[]> => {
@@ -36,7 +36,7 @@ describe('batch literature import', () => {
         pick(['one.pdf', 'two.pdf'], true);
         await screen.findByText('可导入 2 篇文献');
         expect(screen.getByLabelText('选择文献文件夹')).toHaveAttribute('webkitdirectory');
-        expect(screen.queryByRole('textbox', { name: '题名' })).not.toBeInTheDocument();
+        expect(screen.getByRole('textbox', { name: '题名' })).toHaveValue('one');
         fireEvent.click(screen.getByRole('button', { name: 'one' }));
         expect(screen.getByRole('textbox', { name: '题名' })).toHaveValue('one');
         fireEvent.click(screen.getByRole('button', { name: 'two' }));
@@ -49,23 +49,24 @@ describe('batch literature import', () => {
         expect(save).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
         await waitFor(() => expect(done).toHaveBeenCalledOnce());
-        expect(save.mock.calls.map(([row]) => row.key)).toEqual(['one', 'three']);
+        expect(save.mock.calls.map(([row]) => row.path)).toEqual(['one.pdf', 'three.pdf']);
         expect(toast).toHaveBeenCalledWith('2篇文献已导入成功');
     });
     it('applies replace and skip only to identified duplicates and shows individual failures', async () => {
         const { pick, save, done } = renderUploader();
         pick(['old-a.pdf', 'old-b.pdf', 'new.pdf', 'bad.pdf', 'image.txt']);
         await screen.findByText('可导入 2 篇文献');
-        expect(screen.getAllByText('该文件已上传，是否覆盖？')).toHaveLength(2);
+        expect(screen.getByText('该文件已上传，是否覆盖？')).toBeVisible();
         fireEvent.click(screen.getByRole('button', { name: '全部跳过' }));
         fireEvent.click(screen.getByRole('button', { name: '全部替换' }));
         expect(screen.getByText('可导入 4 篇文献')).toBeVisible();
-        fireEvent.click(within(screen.getByRole('button', { name: 'old-b' }).closest('li')!).getByRole('button', { name: '跳过' }));
+        fireEvent.click(screen.getByRole('button', { name: 'old-b' }));
+        fireEvent.click(screen.getByRole('button', { name: '跳过' }));
         expect(save).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
         await screen.findByText('导入结果：成功 2 篇，失败 1 项，跳过 2 项');
         expect(within(screen.getByRole('button', { name: 'bad' }).closest('li')!).getByRole('alert')).toHaveTextContent('此 PDF 上传失败');
-        expect(save.mock.calls.map(([row]) => [row.key, row.decision])).toEqual([['old-a', 'replace'], ['new', undefined], ['bad', undefined]]);
+        expect(save.mock.calls.map(([row]) => [row.path, row.decision])).toEqual([['old-a.pdf', 'replace'], ['new.pdf', undefined], ['bad.pdf', undefined]]);
         expect(done).not.toHaveBeenCalled();
     });
     it('confirms two different attachments of one paper using the revision returned by its first change', async () => {
@@ -99,9 +100,9 @@ describe('batch literature import', () => {
         const retry = await screen.findByRole('button', { name: '重试识别' });
         recognize.mockRejectedValueOnce(new Error('无法读取当前文件'));
         fireEvent.click(retry);
-        await screen.findByText('无法读取当前文件');
-        expect(screen.getByText('可导入 0 篇文献')).toBeVisible();
-        expect(screen.queryByRole('button', { name: 'bad' })).not.toBeInTheDocument();
+        await waitFor(() => expect(recognize).toHaveBeenCalledTimes(2));
+        expect(screen.getByText('可导入 1 篇文献')).toBeVisible();
+        expect(screen.getByRole('button', { name: 'bad' })).toBeVisible();
     });
     it('retains files from earlier directory pages when a later page cannot be read', async () => {
         const file = new File(['pdf'], 'a.pdf');
@@ -153,4 +154,19 @@ describe('batch literature import', () => {
         const transfer = { items: [{ kind: 'file', webkitGetAsEntry: () => root, getAsFile: () => null }], files: [] };
         expect((await readDroppedFiles(transfer as unknown as DataTransfer)).map(item => item.path)).toEqual(['papers/a.pdf', 'papers/sub/note.txt']);
     });
+});
+
+it('can submit a PDF while local metadata reading is still pending', async () => {
+    const recognize = vi.fn(() => new Promise<FileRow[]>(() => undefined));
+    const save = vi.fn(async (_row: FileRow) => ({}));
+    render(<BatchPaperUpload data={library} disabled={false} fileDisabled={false} targetId={null}
+        recognize={recognize} save={save} onSubmitting={vi.fn()} onSuccess={vi.fn()}/>);
+    fireEvent.change(screen.getByLabelText('选择文献文件'), {
+        target: { files: [new File(['PDF'], 'unread.pdf', { type: 'application/pdf' })] },
+    });
+    const submit = await screen.findByRole('button', { name: '加入论文库' });
+    expect(submit).toBeEnabled();
+    fireEvent.click(submit);
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0]?.[0]?.paper?.metadata.title).toBe('unread');
 });
