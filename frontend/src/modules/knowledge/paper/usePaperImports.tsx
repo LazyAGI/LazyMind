@@ -348,7 +348,7 @@ export function usePaperImports(options: ImportOptions) {
                 return dataRef.current;
             }, uploadFolder, importTargetPaperId);
         },
-        save: async (row: FileRow, onUploaded: (id: string) => void) => {
+        save: async (row: FileRow, onUploaded: (id: string) => void, batchGroupId: string) => {
             const notice = { id: 'import-submit', title: '文献导入保存失败' };
             if (row.format && row.paper) {
                 const current = dataRef.current;
@@ -370,7 +370,7 @@ export function usePaperImports(options: ImportOptions) {
             // a normal import never silently attaches to an existing paper.
             if (!row.target && row.pdf && pdfTargetCandidates(dataRef.current.papers, row.pdf).length)
                 return false as const;
-            await mutate(() => savePdfRow(row, datasetId, dataRef.current, onUploadPdf, onUploaded, isCurrentScope), notice);
+            await mutate(() => savePdfRow(row, datasetId, dataRef.current, onUploadPdf, onUploaded, isCurrentScope, batchGroupId), notice);
             return { updated: dataRef.current.papers.find(p => p.id === row.target?.id) };
         },
         onSubmitting: (active: boolean) => { setConfirmingImport(active); if (!active) setSyncRevision(value => value + 1); },

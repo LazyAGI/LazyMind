@@ -73,37 +73,48 @@ describe('batch literature import', () => {
         expect(screen.getByText('可导入 3 篇文献')).toBeVisible();
         expect(save).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
-        await screen.findByText('导入结果：成功 2 篇，失败 1 项，跳过 2 项');
+        await screen.findByText('成功 2 篇 · 失败 1 项 · 跳过 2 项');
         expect(within(screen.getByRole('button', { name: 'bad' }).closest('li')!).getByRole('alert')).toHaveTextContent('此 PDF 上传失败');
         expect(save.mock.calls.map(([row]) => [row.path, row.decision])).toEqual([['old-a.pdf', 'replace'], ['new.pdf', undefined], ['bad.pdf', undefined]]);
         expect(done).not.toHaveBeenCalled();
     });
     it('keeps the import action available when every file is already present', async () => {
-        const { pick, save } = renderUploader();
+        const { pick, save, done } = renderUploader();
         pick(['old-a.pdf']);
         expect(await screen.findByText('这份 PDF 已存在')).toBeVisible();
         expect(document.querySelector('.paper-batch-list > li')).toHaveClass('is-duplicate');
         const submit = screen.getByRole('button', { name: '添加 PDF' });
         expect(submit).toBeEnabled();
         fireEvent.click(submit);
-        await screen.findByText('导入结果：成功 0 篇，失败 0 项，跳过 1 项');
+        await waitFor(() => expect(done).toHaveBeenCalledOnce());
+        expect(screen.queryByText(/导入结果：/)).not.toBeInTheDocument();
         expect(save).not.toHaveBeenCalled();
+    });
+    it('closes after importing the selected PDF while skipping another', async () => {
+        const { pick, save, done } = renderUploader();
+        pick(['old-a.pdf', 'new.pdf']);
+        await screen.findByText('可导入 1 篇文献');
+        fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
+        await waitFor(() => expect(done).toHaveBeenCalledOnce());
+        expect(save).toHaveBeenCalledOnce();
+        expect(screen.queryByText(/导入结果：/)).not.toBeInTheDocument();
     });
     it('does not let an auto-skipped duplicate with conflicting identity block the rest of a generic import', async () => {
         const data = libraryFixture({ papers: [paperFixture({ id: 'existing', metadata: { title: 'Existing', identifiers: { doi: '10.1000/existing' } } })] });
         const target = data.papers[0];
         const incoming = paperFixture({ id: 'incoming', metadata: { title: 'Different', identifiers: { doi: '10.1000/other' } } });
         const save = vi.fn(async () => ({}));
+        const done = vi.fn();
         render(<BatchPaperUpload initialRow={{ key: 'duplicate', path: 'other.pdf', file: new File(['pdf'], 'other.pdf'), state: 'ready',
             paper: incoming, pdf: { ...incoming, identityVerified: true }, target, attachmentId: target.attachmentIds[0] }}
             data={data} disabled={false} fileDisabled={false} targetId={null} recognize={async () => []} save={save}
-            onSubmitting={vi.fn()} onSuccess={vi.fn()}/>);
+            onSubmitting={vi.fn()} onSuccess={done}/>);
         expect(screen.getByText('这份 PDF 已存在')).toBeVisible();
         expect(screen.queryByText('PDF 与当前论文身份不一致')).not.toBeInTheDocument();
         const submit = screen.getByRole('button', { name: '添加 PDF' });
         expect(submit).toBeEnabled();
         fireEvent.click(submit);
-        await screen.findByText('导入结果：成功 0 篇，失败 0 项，跳过 1 项');
+        await waitFor(() => expect(done).toHaveBeenCalledOnce());
         expect(save).not.toHaveBeenCalled();
     });
     it('confirms two different attachments of one paper using the revision returned by its first change', async () => {

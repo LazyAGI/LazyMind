@@ -17,7 +17,7 @@ interface Props {
     fileDisabled: boolean;
     targetId: string | null;
     recognize: (selection: FileSelection) => Promise<FileRow[]>;
-    save: (row: FileRow, uploaded: (documentId: string) => void) => Promise<false | { updated?: PaperRecord }>;
+    save: (row: FileRow, uploaded: (documentId: string) => void, batchGroupId: string) => Promise<false | { updated?: PaperRecord }>;
     onSubmitting: (submitting: boolean) => void;
     onSuccess: () => void;
     onDetailOpenChange?: (open: boolean) => void;
@@ -42,6 +42,7 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
     const folder = useRef<HTMLInputElement | null>(null);
     const locked = useRef(false);
     const mounted = useRef(true);
+    const batchGroupId = useRef(uuid());
     useEffect(() => {
         mounted.current = true;
         return () => { mounted.current = false; };
@@ -147,6 +148,7 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
         locked.current = true;
         onSubmitting(true);
         let imported = success;
+        let failed = 0;
         const revisions = new Map<string, { initial: number; updated: PaperRecord }>();
         try {
             for (const { row, skipped, replay } of entries) {
@@ -165,7 +167,7 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                     const confirmed = current.paper && !current.paper.metadata.title.trim() && current.file
                         ? { ...current, paper: { ...current.paper, metadata: { ...current.paper.metadata,
                             title: current.file.name.replace(/\.pdf$/i, '') } } } : current;
-                    const saved = await save(confirmed, confirmUpload);
+                    const saved = await save(confirmed, confirmUpload, batchGroupId.current);
                     if (!mounted.current) return;
                     if (saved) {
                         imported++;
@@ -173,12 +175,13 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                     }
                     patch(row.key, { state: saved ? 'success' : 'skipped', reason: saved ? undefined : '库中已有此题录' });
                 } catch (error) {
+                    failed++;
                     if (mounted.current) patch(row.key, { state: error instanceof PdfRevisionConflict ? 'needs_review' : 'failed', reason: getImportErrorMessage(error) });
                 }
             }
             if (!mounted.current) return;
-            if (imported === rows.length) {
-                message.success(`${imported}篇文献已导入成功`);
+            if (!failed && !entries.some(item => item.row.state === 'needs_review' && !item.skipped)) {
+                if (imported) message.success(`${imported}篇文献已导入成功`);
                 onSuccess();
             } else setSubmitted(true);
         } finally {
@@ -232,10 +235,9 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                 </div>;
             })}
             <div className={`paper-batch-workspace${detailOpen ? ' is-expanded' : ''}${singleReview ? ' is-single' : ''}`}><div className="paper-batch-list-pane"><div className="paper-batch-list-heading"><span>待导入文件</span><span>{rows.length} 篇</span></div><ul className="paper-batch-list">
-            {entries.map(({ row, repeated, duplicate, skipped, conflict, uncertain, replay }) => {
+            {entries.map(({ row, repeated, duplicate, skipped, conflict, uncertain }) => {
                 const title = row.target?.metadata.title || row.paper?.metadata.title || row.path;
                 const inactive = fileDisabled || reading || row.state === 'success' || row.state === 'skipped';
-                const immutable = inactive || replay;
                 const open = row.key === expanded;
                 const duplicateStatus = duplicate || repeated || (row.state === 'skipped' && (row.reason === '库中已有此题录' || row.reason?.includes('文献详情')));
                 const bibliographySummary = row.paper ? [row.paper.metadata.authors.join(', '), row.paper.metadata.year || '', row.paper.metadata.venue, row.paper.metadata.abstract].filter(Boolean).join(' · ') : '';
@@ -288,8 +290,7 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                 </div>}
             </aside>}
             </div>
-            {submitted && <div role="status">导入结果：成功 {success} 篇，失败 {failures} 项，跳过 {skips} 项</div>}
-            <div className="paper-batch-footer"><div className="paper-batch-selection-count">已选择 <strong>{entries.filter(item => !item.skipped && item.row.state !== 'success').length}</strong> / {rows.length} 篇</div><div className="paper-library-modal-actions"><Button type="primary" loading={fileDisabled} disabled={disabled || entries.some(item => item.blocked) || finished}
+            <div className="paper-batch-footer"><div className="paper-batch-selection-count">{submitted ? <span role="status">成功 {success} 篇 · 失败 {failures} 项 · 跳过 {skips} 项</span> : <>已选择 <strong>{entries.filter(item => !item.skipped && item.row.state !== 'success').length}</strong> / {rows.length} 篇</>}</div><div className="paper-library-modal-actions"><Button type="primary" loading={fileDisabled} disabled={disabled || entries.some(item => item.blocked) || finished}
                 onClick={() => void commit()}>{single?.target ? '添加 PDF' : '加入论文库'}</Button></div>
             </div>
         </>}

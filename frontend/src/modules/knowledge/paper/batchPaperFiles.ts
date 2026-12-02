@@ -122,7 +122,7 @@ export class PdfRevisionConflict extends Error {
 
 export async function savePdfRow(row: FileRow, datasetId: string, data: PaperLibraryData,
     upload: ((file: File, context: PaperUploadContext) => Promise<string | void>) | undefined,
-    onUploaded: (documentId: string) => void, isCurrentScope: () => boolean) {
+    onUploaded: (documentId: string) => void, isCurrentScope: () => boolean, batchGroupId?: string) {
     if (!row.paper || (!row.file && !row.documentId)) throw new Error('请先识别文件');
     if (!row.pdf) throw new Error('PDF 文件不可用');
     // After upload, replay the original confirmation. A lost success response can
@@ -139,7 +139,7 @@ export async function savePdfRow(row: FileRow, datasetId: string, data: PaperLib
     let documentId = row.documentId;
     if (!documentId) {
         if (!upload || !row.file) throw new Error('PDF 上传不可用');
-        const result = await upload(row.file, { idempotency_key: row.key, library_paper_id: target.id, title: target.metadata.title, paper: target, source_version: row.pdf.arxivVersion });
+        const result = await upload(row.file, { idempotency_key: row.key, library_paper_id: target.id, title: target.metadata.title, paper: target, source_version: row.pdf.arxivVersion, batch_group_id: batchGroupId });
         if (!result?.trim()) throw new Error('PDF 上传未返回有效文档 ID');
         documentId = result.trim();
         onUploaded(documentId);

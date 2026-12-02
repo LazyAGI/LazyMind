@@ -259,6 +259,7 @@ export async function retryAcademicImport(batchId: string, silentError = false, 
 
 export interface PaperUploadContext {
  source_version?: string;
+  batch_group_id?: string;
   idempotency_key: string;
   library_paper_id: string;
   title: string;
@@ -279,10 +280,11 @@ export interface ImportOperation {
   id: string;
   entry_type: string;
   target_dataset_id: string;
-  source: { title?: string; expansion_id?: string; expansion_version?: number; file_name?: string; format?: string };
+  source: { title?: string; expansion_id?: string; expansion_version?: number; file_name?: string; format?: string; batch_group_id?: string };
   status: string;
   created_at: string;
   summary: { total: number; ready: number; metadata_only: number; skipped: number; active: number; failed: number; canceled: number; deleted: number; removed: number; resolved_later: number; retryable: number; needs_action: number };
+  member_operations?: ImportOperation[];
 }
 export interface ImportBatchPage {
   items: ImportOperation[];
