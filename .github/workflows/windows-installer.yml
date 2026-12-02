@@ -67,7 +67,7 @@ env:
   LAZYMIND_PYTHON_COMPONENT_BASE_URL: ${{ format('https://modelscope.cn/datasets/{0}/resolve/master/RAG/', vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst') }}
   LAZYMIND_MS_COMPONENT_REPO: ${{ vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst' }}
   LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER: >-
-    ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.repository == 'sunjh2222/LazyMind' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
+    ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
         (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) }}
   LAZYMIND_WINDOWS_UPDATE_ENABLED: ${{ inputs.enable_updates || github.event_name == 'workflow_dispatch' }}
   LAZYMIND_UPDATE_BUILD_CONFIG_JSON: ${{ inputs.enable_updates && vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '' }}
@@ -82,7 +82,7 @@ jobs:
     timeout-minutes: 120
     environment: >-
       ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && 'desktop_windows_tag_build' ||
-          github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && github.repository == 'sunjh2222/LazyMind' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
+          github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
           (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) && 'desktop_updates_test' || 'desktop_windows_branch_build' }}
     outputs:
       package_version: ${{ steps.version.outputs.package_version }}

@@ -251,15 +251,19 @@ test("configured branch builds select only the branch key", () => {
   assert.equal(envValue(sign.env.WINDOWS_POLICY_UPDATE_PRIVATE_KEY, ctx), "branch fixture");
 });
 
-test("existing Windows test signer only seals this fork's dispatched checkout", () => {
+test("existing Windows test signer seals the dispatched commit in each configured repository", () => {
   const job = windowsWorkflow.jobs[normalBuild];
   const checkout = job.steps.find(s => s.name === "Checkout");
   const sign = job.steps.find(s => s.name === "Sign the final Windows installed manifest");
-  const base = branchSignerContext();
+  const base = branchSignerContext({ ref: "refs/heads/feature/desktop", ref_name: "feature/desktop",
+    actor: "collaborator", triggering_actor: "other-collaborator" });
   base.vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON = JSON.stringify({ mode: "official" });
   base.steps.release.outputs.is_tag = "false";
-  for (const [ref, repository, allowed] of [["", "sunjh2222/LazyMind", true], [base.github.sha, "sunjh2222/LazyMind", true],
-    ["refs/heads/unrelated", "sunjh2222/LazyMind", false], ["", "fixture/LazyMind", false]]) {
+  for (const [ref, repository, allowed] of [
+    ["", "sunjh2222/LazyMind", true], ["", "LazyAGI/LazyMind", true],
+    [base.github.sha, "LazyAGI/LazyMind", true], [base.github.ref_name, "LazyAGI/LazyMind", true],
+    [base.github.ref, "LazyAGI/LazyMind", true], ["refs/heads/unrelated", "LazyAGI/LazyMind", false],
+  ]) {
     const ctx = { ...base, inputs: { ...base.inputs, git_ref: ref }, github: { ...base.github, repository } };
     ctx.env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER = String(evaluate(windowsWorkflow.env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER, ctx));
     assert.equal(evaluate(job.environment, ctx) === "desktop_updates_test", allowed);

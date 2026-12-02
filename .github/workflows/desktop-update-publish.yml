@@ -133,8 +133,7 @@ jobs:
     outputs:
       lanes: ${{ steps.select.outputs.lanes }}
     environment: >-
-      ${{ inputs.update_track == 'branch' && !vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON'] && vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON'] &&
-          (inputs.platform != 'windows' || (github.repository == 'sunjh2222/LazyMind' && github.ref == 'refs/heads/feat-v05-1019' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner)) && 'desktop_updates_test' ||
+      ${{ inputs.update_track == 'branch' && !vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON'] && vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON'] && 'desktop_updates_test' ||
           inputs.update_track == 'branch' && 'desktop_updates_branch' || 'desktop_updates' }}
     runs-on: ${{ inputs.unsigned_update_test && 'macos-15' || 'ubuntu-latest' }}
     timeout-minutes: 120
@@ -147,7 +146,6 @@ jobs:
         if: inputs.update_track == 'branch' && !vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON'] && vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON']
         shell: bash
         env:
-          AUTHORIZED: ${{ (inputs.platform != 'windows' || (github.repository == 'sunjh2222/LazyMind' && github.ref == 'refs/heads/feat-v05-1019' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner)) }}
           PLATFORM: ${{ inputs.platform }}
           BRANCH_TEMPLATE: ${{ vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON'] }}
           UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
@@ -155,7 +153,6 @@ jobs:
           IS_TAG: 'false'
         run: |
           set -euo pipefail
-          [[ "${AUTHORIZED}" == true ]]
           config="$(node desktop/scripts/select-installer-update-config.mjs)"
           jq -e --arg id "${BRANCH_KEY_ID}" '.publicKeys | has($id)' <<< "${config}" >/dev/null
           echo "config=${config}" >> "${GITHUB_OUTPUT}"
@@ -219,7 +216,7 @@ jobs:
         env:
           UPDATE_PRIVATE_KEY: ${{
             (inputs.update_track == 'branch' && inputs.platform == 'windows' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
-             github.repository == 'sunjh2222/LazyMind' && github.ref == 'refs/heads/feat-v05-1019' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY) ||
+             secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY) ||
             (inputs.update_track == 'branch' && inputs.platform == 'windows' && secrets.WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY) ||
             (inputs.platform == 'windows' && !inputs.unsigned_update_test &&
              fromJSON(vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '{}').mode == 'windows-policy' &&

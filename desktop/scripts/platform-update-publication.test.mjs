@@ -435,9 +435,14 @@ test("legacy branch environment uses the existing signer, dataset and caller tok
   const updateRepo = "fixture/updates";
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lm-existing-branch-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  for (const platform of platforms) {
-    const ctx = completedInstaller(platform, "branch", "feat-v05-1019");
-    Object.assign(ctx.github, { repository: "sunjh2222/LazyMind", actor: "sunjh2222", repository_owner: "sunjh2222", triggering_actor: "sunjh2222" });
+  for (const [platform, actor, triggeringActor] of [
+    ["macos", "fixture", "fixture"],
+    ["windows", "fixture", "fixture"],
+    ["windows", "collaborator", "collaborator"],
+    ["windows", "collaborator", "other-collaborator"],
+  ]) {
+    const ctx = completedInstaller(platform, "branch", "feature/desktop");
+    Object.assign(ctx.github, { actor, triggering_actor: triggeringActor });
     const mac = platform === "macos", name = mac ? "LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON" : "LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON";
     const keyId = mac ? "existing-mac" : "existing-win";
     const seed = { mode: mac ? "unsigned-test" : "official", trustDomain: "prior", audience: mac ? "test" : "official",
@@ -449,12 +454,14 @@ test("legacy branch environment uses the existing signer, dataset and caller tok
     ctx.secrets = { MODELSCOPE_API_TOKEN: "caller-token-fixture" };
     const installer = workflow(platform + "-installer");
     const caller = installer.jobs[mac ? "publish_macos_update" : "publish-windows-branch"];
+    assert.ok(enabled(caller, ctx));
     assert.equal(value(caller.secrets.MODELSCOPE_UPDATE_TOKEN, ctx), "caller-token-fixture");
     ctx.inputs = calledInputs(spec, caller, ctx);
+    assert.ok(enabled(spec.jobs.publish, ctx));
     assert.equal(value(spec.jobs.publish.environment, ctx), "desktop_updates_test");
     const step = spec.jobs.publish.steps.find(s => s.id === "existing_branch");
     assert.equal(enabled(step, ctx), true);
-    const env = { PATH: process.env.PATH, GITHUB_OUTPUT: path.join(dir, platform) };
+    const env = { PATH: process.env.PATH, GITHUB_OUTPUT: path.join(dir, platform + "-" + triggeringActor) };
     for (const [k, setting] of Object.entries(step.env)) env[k] = String(value(setting, ctx));
     const run = spawnSync("bash", ["-euc", step.run], { cwd: root, env, encoding: "utf8" });
     assert.equal(run.status, 0, run.stderr);
@@ -468,10 +475,10 @@ test("legacy branch environment uses the existing signer, dataset and caller tok
       const signing = spec.jobs.publish.steps.find(s => s.name === "Assemble and sign explicit update policy");
       ctx.secrets[key] = "environment-key-fixture";
       assert.equal(value(signing.env.UPDATE_PRIVATE_KEY, ctx), ctx.secrets[key]);
-      const other = { ...ctx, github: { ...ctx.github, ref: "refs/heads/other" } };
-      assert.notEqual(value(spec.jobs.publish.environment, other), "desktop_updates_test");
-      assert.equal(value(step.env.AUTHORIZED, other), false);
-      assert.equal(value(signing.env.UPDATE_PRIVATE_KEY, other), "");
+      const unconfigured = { ...ctx, vars: { ...ctx.vars, [name]: "" } };
+      assert.notEqual(value(spec.jobs.publish.environment, unconfigured), "desktop_updates_test");
+      assert.equal(enabled(step, unconfigured), false);
+      assert.equal(value(signing.env.UPDATE_PRIVATE_KEY, unconfigured), "");
     }
     ctx.inputs.update_track = "tag";
     assert.equal(enabled(step, ctx), false);
