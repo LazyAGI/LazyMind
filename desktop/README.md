@@ -95,14 +95,7 @@ replaces them. Keep private signing keys and upload tokens out of this JSON and 
 Run the existing macOS or Windows installer workflow to build one platform. Leave
 `git_ref` empty to build the selected ref. Pushing a release tag still builds both
 installers and prepares the eligible GitHub draft. CI attaches update files to
-the same run. It reads the previous version from the selected signed policy.
-
-The normal path needs no run ID. For a configured branch, `version` (Windows) or
-`test_version` (macOS) can pin a package version. A Windows recovery can pass
-`publish_run_id` to reuse a successful same-repository installer run, or
-`publish_from_version` to require a particular signed predecessor. For macOS,
-`source_build_run_id` is an optional source artifact hint. The signed history
-remains authoritative.
+the same run. It reads the previous version from the selected signed policy. If the build fails before publication, run the installer workflow again. If only the installed upgrade test fails, use **Re-run failed jobs** on the original run.
 
 Ordinary branch builds share one history per platform. Their package version is
 `0.<run_number / 65536 rounded down>.<run_number modulo 65536>`; rerunning the
@@ -163,42 +156,6 @@ already on ModelScope, CI verifies the public policy, downloads that release's
 package and component catalog and checks their hashes before extending its history.
 A public 404 permits the first channel publication. A transport or signature error
 stops the publication.
-The separate **Publish desktop update policy** manual workflow can renew previously signed Developer ID macOS releases on a protected tag. Fork ad-hoc tags use the ordinary tag release workflow. Supply the existing plan and successful tag release run IDs, including the run for that tag and commit. First publication uses the ordinary installer workflow. Configure its
-`desktop_updates` environment with approval/branch protection appropriate to the publisher:
-
-| Setting | Kind |
-| --- | --- |
-| `LAZYMIND_UPDATE_POLICY_PRIVATE_KEY` (PKCS8 Ed25519 PEM) | Secret |
-| `MODELSCOPE_UPDATE_TOKEN` (write access to the target Dataset) | Secret |
-| `LAZYMIND_UPDATE_POLICY_KEY_ID` (must match the embedded public key) | Variable |
-| `LAZYMIND_UPDATE_MODELSCOPE_REPO` (`OWNER/REPO`) | Variable |
-
-Pass comma-separated build run IDs and a JSON plan. The first publication can contain
-only A with no edges. Subsequent plans retain the supported history. Example v1 manual plan:
-
-```json
-{
-  "policySequence": 2,
-  "issuedAt": "REPLACE_WITH_CURRENT_RFC3339_UTC_TIME",
-  "expiresAt": "REPLACE_WITH_FUTURE_RFC3339_UTC_TIME",
-  "releaseIds": ["darwin-arm64-1.0.0", "darwin-arm64-1.1.0"],
-  "edges": [{
-    "sourceReleaseId": "darwin-arm64-1.0.0",
-    "targetReleaseId": "darwin-arm64-1.1.0",
-    "priority": 0,
-    "dataProfile": "REPLACE_WITH_VERIFIED_SAME_V1_PROFILE",
-    "requiredComponents": {}
-  }],
-  "revoked": []
-}
-```
-
-For a manual v2 plan, include the successful build runs for its releases.
-Each upgrade or repair needs the native report for that source and target
-from the **target build run**, in its macOS or Windows evidence artifact.
-The workflow resolves the report paths before signing. The offline signer
-still accepts local report paths when you invoke it directly.
-
 A data profile is measured from the actual supported runtime state, not inferred from
 version numbers or a build manifest. Authorize an edge only after verifying compatible
 data and components. Different profiles, downgrades, same-version edges, different native
@@ -233,44 +190,6 @@ go test ./internal/desktopupdate ./cmd/update-publisher -run 'TestPublication|Te
 
 Real signing/notarization, ModelScope download redirects and A→B installation are release
 acceptance checks, not established by these unit tests.
-
-### In-place macOS ad-hoc update test
-
-Configure the `desktop_updates_test` environment with its own `MODELSCOPE_UPDATE_TOKEN`,
-`LAZYMIND_UPDATE_POLICY_PRIVATE_KEY`, and `LAZYMIND_UPDATE_POLICY_KEY_ID`. The test App
-uses the corresponding public key. Set `LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON`
-to a public v2 configuration with `mode` set to `unsigned-test`, a non-official audience,
-`channel` set to `personal-test`, and `signingIdentity` set to `adhoc`. Omit the version,
-release ID, platform and architecture. Pin the HTTPS ModelScope and CDN origins used
-by the test policy, installer and components. Set `LAZYMIND_UNSIGNED_UPDATE_TEST_BASE_URL`
-under the dataset's `/resolve/master/updates/unsigned-test/` and set
-`LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_MINIMUM_SYSTEM_VERSION` to the minimum macOS version
-for this test, using `major.minor.patch`.
-
-In **macOS Desktop Installer**, enable `enable_unsigned_update_test`, leave
-`enable_updates` unchecked, and enter the version for build A. Choose **new**
-for `test_round` and leave `source_build_run_id` empty. CI creates an
-`in-place/round-<A-run-id>/` directory under the test base and prints the
-policy URL and trust domain in the build summary.
-
-To test an existing 0.5 installation, open the old app, create an identifiable
-knowledge base or document, record its data location, and quit. Unzip A's
-`package.zip` and replace that copy of `LazyMind.app` in `~/Applications` or
-a writable `/Applications`. Open A from that same location and confirm the old
-data and settings are available. A uses the ordinary Desktop data directories
-and honors the existing runtime and SQLite directory settings.
-
-To build B, choose **continue**, enter A's successful run ID and set a higher
-`test_version`. After publication, check for updates in A and install B. Verify
-the app reopened at the same path and can read and write the same data. To build
-C, continue from B's successful run ID. Keep the test keys, origins and identity
-settings stable throughout the round.
-
-If the latest successful source artifact is unavailable, choose **continue** and
-set `source_build_run_id` to `published:<first-run-id>` for this in-place round.
-The workflow verifies its public policy and source artifacts. Historical
-`LazyMind Test.app` builds (including 0.5.225–0.5.228) use a different layout
-and trust domain. Start a new round to switch to `LazyMind.app`.
 
 ### Component compatibility during updates
 
@@ -403,10 +322,6 @@ credentials. `.github/workflows/macos-installer.yml` maps them from
 `APPLE_APP_SPECIFIC_PASSWORD`, and `APPLE_TEAM_ID` environment secrets. They
 submit a ZIP first, staple the accepted app ticket, then package, submit, and
 staple the DMG. Either notarization stage fails after its bounded timeout.
-
-When `signing_mode` is `auto`, tag builds use Developer ID in both the upstream
-repository and forks. Manual development builds can select `adhoc` to produce an
-unnotarized DMG. The in-place ad-hoc update option tests v2 upgrades with the existing Desktop data.
 
 Desktop release tags containing a prerelease suffix, such as `v0.3.0-a0` or
 `v0.3.0-rc.1`, run the complete platform build and installer test workflows but

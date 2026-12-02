@@ -324,12 +324,11 @@ jobs:
         if: runner.os == 'Linux'
         with:
           python-version: '3.11'
-      - name: Test signed update history and manual publication
+      - name: Test signed update history
         if: runner.os == 'Linux'
         run: >-
           python -m unittest -v
           desktop/scripts/test_update_public_baseline.py
-          desktop/scripts/test_published_test_baseline.py
       - name: Test LazyMind Agent Connector
         if: runner.os != 'Windows'
         working-directory: local/lazymind-cli

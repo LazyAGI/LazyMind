@@ -44,7 +44,6 @@ jobs:
       contents: read
     uses: ./.github/workflows/desktop-update-publish.yml
     with:
-      use_current_run: true
       update_track: tag
       platform: macos
       unsigned_update_test: ${{ needs.macos && needs.macos.outputs && needs.macos.outputs.official_release == 'false' || false }}
@@ -61,7 +60,6 @@ jobs:
       contents: read
     uses: ./.github/workflows/desktop-update-publish.yml
     with:
-      use_current_run: true
       update_track: tag
       platform: windows
     secrets:

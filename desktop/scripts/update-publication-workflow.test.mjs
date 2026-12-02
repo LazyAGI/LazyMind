@@ -54,27 +54,15 @@ test("macOS auto signing follows main and explicit signing modes remain availabl
   assert.doesNotMatch(script, /LazyAGI|github.repository/);
 });
 
-test("update build inputs are opt-in, public and injected only into packaging", () => {
+test("update configuration is injected into packaging when enabled", () => {
   for (const platform of ["macos", "windows"]) {
     const source = read(`${platform}-installer`);
-    assert.match(source, /enable_updates:[\s\S]*type: boolean\s*\n\s*default: false/);
+    assert.match(source, /enable_updates:/);
     if (platform === "macos") {
-      assert.match(source, /LAZYMIND_UPDATE_BUILD_CONFIG_JSON: \$\{\{ inputs.enable_updates && vars\./);
+      assert.match(source, /echo "LAZYMIND_UPDATE_BUILD_CONFIG_JSON=\$\{config\}" >> "\$\{GITHUB_ENV\}"/);
       assert.match(source, /LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON: \$\{\{ env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON \}\}/);
-      assert.match(source, /name: Prepare immutable update artifacts\s*\n\s*if: inputs.enable_updates/);
-      assert.match(source, /name: Upload immutable update artifacts\s*\n\s*if: inputs.enable_updates/);
-      const publishJob = source.match(/^  publish_unsigned_update_test:\n[\s\S]*?(?=^  [a-z][a-z_-]*:|$(?![\s\S]))/m)?.[0];
-      const wiring = publishJob?.match(/^    secrets:\n(?: {6}[^\n]+\n)+/m)?.[0];
-      assert.equal(wiring, [
-        "    secrets:",
-        "      LAZYMIND_UPDATE_POLICY_PRIVATE_KEY: ${{ secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY }}",
-        "      MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN }}",
-        "",
-      ].join("\n"), "the macOS test publisher must receive only its two environment secrets by name");
-      const callable = source.slice(0, source.indexOf("  workflow_dispatch:"));
-      const buildSource = source.replace(publishJob, publishJob.replace(wiring, ""))
-        .replace(callable, callable.replace("\n      LAZYMIND_UPDATE_POLICY_PRIVATE_KEY:\n        required: false\n", "\n"));
-      assert.doesNotMatch(buildSource, /UPDATE_POLICY_PRIVATE_KEY|sunjh2222/);
+      assert.match(source, /name: Prepare immutable update artifacts\s*\n\s*if: steps.update_config.outcome == 'success'/);
+      assert.match(source, /name: Upload immutable update artifacts\s*\n\s*if: steps.update_config.outcome == 'success'/);
     } else {
       assert.match(source, /vars\.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON/);
       assert.match(source, /LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON: \$\{\{ env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON \}\}/);
@@ -88,17 +76,13 @@ test("update build inputs are opt-in, public and injected only into packaging", 
   assert.match(windows, /name: Build Windows installer\s*\n\s*if:[^\n]*env\.LAZYMIND_WINDOWS_UPDATE_ENABLED[^\n]*\n\s*env:\s*\n\s*WIN_CSC_LINK:/);
 });
 
-test("manual publication remains serialized and scoped to the release environment", () => {
+test("publication is callable only from a workflow and remains serialized", () => {
   const source = read("desktop-update-publish");
-  assert.match(source, /on:\s*\n\s*workflow_dispatch:/);
+  assert.match(source, /on:\s*\n\s*workflow_call:/);
+  assert.doesNotMatch(source, /workflow_dispatch:/);
   assert.doesNotMatch(source, /pull_request_target:|\n  push:/);
   assert.match(source, /group: desktop-update-publication\s*\n\s*cancel-in-progress: false/);
   assert.match(source, /environment:\s*(?:>-\s*)?\$\{\{[^}]*\bdesktop_updates\b/);
-  assert.match(source, /--json conclusion --jq .conclusion\)" = success/);
-  const manual = source.slice(source.indexOf('name: Download successful build artifacts'), source.indexOf('name: Build the offline update publisher'));
-  assert.match(manual, /desktop-update-macos-\$\{run_id\}/);
-  assert.match(manual, /desktop-format-evidence-macos-\$\{run_id\}/);
-  assert.doesNotMatch(manual, /sunjh2222|desktop-(?:update|format-evidence)-windows-/);
   assert.ok(source.indexOf('update-publisher" sign') < source.indexOf('python desktop/scripts/publish-desktop-update.py'));
   assert.match(source, /trap 'rm -f "\$\{key_path\}"' EXIT/);
   assert.match(source, /name: Remove signing material\s*\n\s*if: always\(\)/);
@@ -126,69 +110,4 @@ test("enabled Desktop Release gates each platform publication on its own verifie
   }
   assert.match(reusable, /uses: actions\/download-artifact@/);
   assert.match(reusable, /environment:\s*(?:>-\s*)?\$\{\{[^}]*\bdesktop_updates\b/);
-});
-
-test("the same macOS Installer exposes a separate opt-in unsigned update test", () => {
-  const installer = read("macos-installer");
-  const dispatch = installer.match(/^  workflow_dispatch:\n([\s\S]*?)(?=^[a-z])/m)?.[1];
-  assert.ok(dispatch, "testers need the existing manual Installer entry");
-  assert.match(dispatch, /enable_unsigned_update_test:\s*\n(?:\s+[a-z]+: [^\n]*\n)*\s+default: false/);
-  const reusableInputs = installer.slice(installer.indexOf("  workflow_call:"), installer.indexOf("  workflow_dispatch:"));
-  assert.doesNotMatch(reusableInputs, /enable_unsigned_update_test/,
-    "formal release callers cannot request the unsigned test build");
-  const testBuild = installer.match(/^  build_unsigned_update_test:\n([\s\S]*?)(?=^  [a-z][a-z_-]*:|$(?![\s\S]))/m)?.[1];
-  assert.ok(testBuild, "the isolated test app has an independent build job");
-  assert.match(testBuild, /LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION: \$\{\{ vars\.LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_MINIMUM_SYSTEM_VERSION \}\}/);
-  const testPublication = installer.match(/^  publish_unsigned_update_test:\n([\s\S]*?)(?=^  [a-z][a-z_-]*:|$(?![\s\S]))/m)?.[1];
-  assert.ok(testPublication, "a successful explicitly selected test build must have a publication path");
-  assertConjunctiveGate(testPublication, ["github.event_name == 'workflow_dispatch'",
-    "inputs.enable_unsigned_update_test", "!inputs.enable_updates"]);
-  assert.match(testPublication, /uses: \.\/\.github\/workflows\/desktop-update-publish\.yml/);
-  assert.match(testPublication, /unsigned_update_test: true/);
-  const taggedRelease = read("desktop-release");
-  assert.doesNotMatch(taggedRelease, /enable_unsigned_update_test|desktop_updates_test/);
-  const caller = taggedRelease.match(/^  macos:\n([\s\S]*?)(?=^  [a-z][a-z_-]*:|$(?![\s\S]))/m)?.[1];
-  assert.ok(caller, "the macOS Installer remains callable from the tag workflow");
-  assert.match(caller, /permissions:\s*\n\s*contents: read\s*\n\s*actions: read/,
-    "the nested release workflow must be allowed to read action artifacts");
-});
-
-test("a legacy template at the new URL cannot resume or receive components with its old trust domain", t => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lm-nested-legacy-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const repo = "fixture/updates", prefix = "updates/unsigned-test/demo/";
-  const base = `https://modelscope.cn/datasets/${repo}/resolve/master/${prefix}`;
-  const template = { mode: "unsigned-test", audience: "personal", channel: "personal-test", updaterProtocol: 2,
-    signingIdentity: "adhoc", trustDomain: "existing", policyURL: base + "in-place/round-41/policy.json",
-    publicKeys: { key: Buffer.alloc(32, 3).toString("base64") }, allowedOrigins: ["https://modelscope.cn"] };
-  const script = fileURLToPath(new URL("./resolve-unsigned-test-round.mjs", import.meta.url));
-  const env = { PATH: process.env.PATH, RUNNER_TEMP: dir, GITHUB_RUN_ID: "41", TEST_VERSION: "0.5.225",
-    TEST_BASE_URL: base, UPDATE_REPO: repo, LAZYMIND_UPDATE_BASE_URL: base,
-    LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON: JSON.stringify(template) };
-  const invoke = (args, extraEnv = {}) => execFileSync(process.execPath, [script, ...args],
-    { encoding: "utf8", env: { ...env, ...extraEnv } });
-  const fresh = JSON.parse(invoke([]));
-  assert.equal(fresh.config.policyURL, template.policyURL);
-  assert.notEqual(fresh.config.trustDomain, template.trustDomain);
-  for (const [config, releaseBase] of [[template, base], [fresh.config, fresh.baseURL]]) {
-    const releaseId = "darwin-arm64-0.5.224";
-    const built = { ...config, releaseId, version: "0.5.224", platform: "darwin", arch: "arm64" };
-    const release = { releaseId, version: built.version, platform: built.platform, arch: built.arch,
-      updaterProtocol: built.updaterProtocol, signingIdentity: built.signingIdentity };
-    for (const [kind, file] of [["package", "package.zip"], ["components", "components.json"], ["feed", "feed.json"]]) {
-      release[kind] = { url: releaseBase + `releases/${releaseId}/${file}` };
-    }
-    const folder = path.join(dir, "unsigned-test-source", releaseId);
-    fs.mkdirSync(folder, { recursive: true });
-    fs.writeFileSync(path.join(folder, "release.json"), JSON.stringify({ release, config: built }));
-    const signedConfig = path.join(dir, "update-config.json");
-    fs.writeFileSync(signedConfig, JSON.stringify(built));
-    if (config === template) {
-      assert.throws(() => invoke([], { TEST_SOURCE_RUN: "40", GITHUB_RUN_ID: "42" }));
-      assert.throws(() => invoke(["--component-prefix", signedConfig]));
-      continue;
-    }
-    assert.deepEqual(JSON.parse(invoke([], { TEST_SOURCE_RUN: "40", GITHUB_RUN_ID: "42" })), { config, baseURL: releaseBase });
-    assert.equal(invoke(["--component-prefix", signedConfig]), prefix + releaseBase.slice(base.length) + "RAG");
-  }
 });

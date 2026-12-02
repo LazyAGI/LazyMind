@@ -13,11 +13,10 @@ const { jobs } = yaml.load(fs.readFileSync(new URL("../../.github/workflows/desk
 
 // These publication gates use boolean/string comparisons and Actions status
 // functions. Evaluate those exact expressions with the caller's actual inputs.
-function enabled(condition, sourceRun, verification = "success", platform = "macos") {
+function enabled(condition, verification = "success", platform = "macos") {
   if (condition === undefined) return true;
   return vm.runInNewContext(condition.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
-    inputs: { platform, update_track: "tag", target_build_run_id: "", source_version: "", use_current_run: true, unsigned_update_test: false, source_build_run_id: sourceRun,
-      windows_v3_run_id: "", windows_v3_from_version: "" },
+    inputs: { platform, update_track: "tag", unsigned_update_test: false },
     github: { event_name: "push", ref_type: "tag", ref_protected: true },
     matrix: { platform }, vars: { LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON: '{"mode":"windows-policy"}' }, fromJSON: JSON.parse,
     needs: { verify: { result: verification } }, cancelled: () => false, failure: () => verification === "failure",
@@ -90,8 +89,7 @@ for (const [platform, scenario] of [
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lm-baseline-flow-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const state = scenario.includes("404") ? "absent" : "1".repeat(64);
-    const ctx = { steps: { existing_branch: { outputs: {} } }, inputs: { platform, update_track: "tag", target_build_run_id: "", source_version: "", use_current_run: true, unsigned_update_test: false, source_build_run_id: "",
-      windows_v3_run_id: "", windows_v3_from_version: "" },
+    const ctx = { steps: { existing_branch: { outputs: {} } }, inputs: { platform, update_track: "tag", unsigned_update_test: false },
       github: { event_name: "push", ref_type: "tag", ref_protected: true, run_id: "45142962799" },
       vars: { LAZYMIND_PUBLISH_MAC_CONFIG_JSON: '{"mode":"official"}', LAZYMIND_PUBLISH_WINDOWS_CONFIG_JSON: '{"mode":"windows-policy"}', LAZYMIND_MAC_UPDATE_CONFIG_JSON: '{"mode":"official"}', LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON: '{"mode":"windows-policy"}', LAZYMIND_UPDATE_MODELSCOPE_REPO: "fixture/updates" } };
     const archives = new Map();
@@ -99,7 +97,7 @@ for (const [platform, scenario] of [
     fs.mkdirSync(path.join(worker, "local/local-runtime-manager"), { recursive: true });
     const verifyContext = { ...ctx, runner: { temp: worker }, matrix: { platform } };
     for (const step of jobs.verify.steps) {
-      if (!enabled(step.if, "", "success", platform)) continue;
+      if (!enabled(step.if, "success", platform)) continue;
       if (step.run?.includes("prepare-update-ci-plan.py")) {
         const r = runShell(step, verifyContext, worker, state);
         assert.equal(r.status, 0, r.stderr);
@@ -114,12 +112,12 @@ for (const [platform, scenario] of [
     let planning;
     for (const step of jobs.publish.steps) {
       if (step.uses?.startsWith("actions/download-artifact@") && step.with?.name?.includes("desktop-format-evidence")) {
-        if (!enabled(step.if, "", "success", platform)) continue;
+        if (!enabled(step.if, "success", platform)) continue;
         const name = expand(step.with.name, context);
         assert.ok(archives.has(name), `publication requested another run's artifact: ${name}`);
         fs.cpSync(archives.get(name), path.join(work, expand(step.with.path, context)), { recursive: true });
       }
-      if (step.run?.includes("prepare-update-ci-plan.py") && enabled(step.if, "", "success", platform)) {
+      if (step.run?.includes("prepare-update-ci-plan.py") && enabled(step.if, "success", platform)) {
         planning = runShell(step, context, work, state);
         break;
       }
@@ -131,36 +129,11 @@ for (const [platform, scenario] of [
 }
 
 test("a current official build still verifies signed history when no GitHub run is available", () => {
-  assert.ok(enabled(jobs.verify.if, ""), "when a public policy exists, the native job must verify its latest release");
+  assert.ok(enabled(jobs.verify.if), "when a public policy exists, the native job must verify its latest release");
 });
 
 test("automatic promotion never skips the native baseline gate for an existing channel", () => {
-  for (const run of ["", "45142962628"]) {
-    assert.ok(enabled(jobs.publish.if, run, "success"));
-    assert.equal(enabled(jobs.publish.if, run, "failure"), false);
-    assert.equal(enabled(jobs.publish.if, run, "skipped"), false, "skipped verification cannot authorize an existing policy");
-  }
+  assert.ok(enabled(jobs.publish.if, "success"));
+  assert.equal(enabled(jobs.publish.if, "failure"), false);
+  assert.equal(enabled(jobs.publish.if, "skipped"), false, "skipped verification cannot authorize an existing policy");
 });
-
-for (const conclusion of ["failure", "success"]) {
-  const situation = conclusion === "failure" ? "failed source run" : "expired source artifact";
-  test(`the ${situation} does not prevent verification of the public baseline`, { skip: process.platform === "win32" }, t => {
-    const run = "45142962628", current = "45142962999";
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "lm-public-source-"));
-    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
-    const step = jobs.verify.steps.find(item => item.run?.includes("gh run download"));
-    if (!step || !enabled(step.if, run)) return; // An entirely public source needs no GH artifact.
-    const gh = `gh() {
-      [[ "$1" == run && "$3" == "$SOURCE_RUN" ]] || return 90
-      case "$2" in
-        view) printf '%s\\n' "$CONCLUSION" ;;
-        download) return 1 ;; # GH has no usable build artifact.
-        *) return 91 ;;
-      esac
-    }`;
-    const result = spawnSync("bash", ["-euc", gh + "\n" + step.run], { cwd: directory, encoding: "utf8",
-      env: { PATH: process.env.PATH, SOURCE_RUN: run, GITHUB_RUN_ID: current, PLATFORM: "macos", CONCLUSION: conclusion,
-        RUNNER_TEMP: directory, GITHUB_STEP_SUMMARY: path.join(directory, "summary") } });
-    assert.equal(result.status, 0, "source artifact lookup blocked the job before signed public history could be verified");
-  });
-}

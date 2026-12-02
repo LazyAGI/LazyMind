@@ -19,10 +19,6 @@ MAX_INSTALLED_MANIFEST_BYTES = 4 * 1024 * 1024
 log = logging.getLogger('desktop-update-publication')
 
 
-class ManualPublicationError(ValueError):
-    """A local policy guard whose message is safe to show in CI."""
-
-
 class PinnedRedirects(HTTPRedirectHandler):
     def __init__(self, origins):
         self.origins = {origin.rstrip('/') for origin in origins}
@@ -92,7 +88,7 @@ def check_legacy_windows_history(policy, previous):
 
 
 def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, validate=None, validator=None,
-            expected_policy_sha256=None, verified_source_records=None, macos_only=False):
+            expected_policy_sha256=None, verified_source_records=None):
     log.info('Validating publication inputs')
     directory = Path(directory).resolve()
     config = json.loads(Path(config_path).read_text())
@@ -126,8 +122,6 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
     else:
         validate_history = validate
     policy = validate(envelope)
-    if macos_only and any(release.get('platform') != 'darwin' for release in policy['releases']):
-        raise ManualPublicationError('Manual update policy publication only accepts macOS releases')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*', repo):
         raise ValueError('Invalid ModelScope repository')
     base = f'https://modelscope.cn/datasets/{repo}/resolve/master/'
@@ -162,9 +156,6 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
     if config.get('mode') != 'windows-policy':
         check_legacy_windows_history(policy, previous)
     if previous is not None:
-        if macos_only and any(release.get('platform') == 'windows' for release in previous['releases']):
-            raise ManualPublicationError('Manual macOS publication cannot replace a shared policy with Windows history. '
-                                         'Use the macOS Desktop Installer update publication to retain that history.')
         platforms = {r.get('platform') for p in (previous, policy) for r in p['releases']}
         if len(platforms) > 1:
             next_key = json.loads(envelope)['keyId']
@@ -252,16 +243,12 @@ if __name__ == '__main__':
     parser.add_argument('--validator', type=Path, required=True)
     parser.add_argument('--verified-source-records', type=Path, help='Current native verification records for shared key rotation')
     parser.add_argument('--expected-policy-sha256', help="Required prior policy SHA-256, or 'absent' for the first release")
-    parser.add_argument('--macos-only', action='store_true', help='Require a macOS-only policy and channel for manual publication')
     args = parser.parse_args()
     log.setLevel(logging.INFO)
     log.addHandler(logging.StreamHandler())
     try:
         publish(args.directory, args.policy, args.config, args.repo, validator=args.validator.resolve(),
-                expected_policy_sha256=args.expected_policy_sha256, verified_source_records=args.verified_source_records,
-                macos_only=args.macos_only)
-    except ManualPublicationError as error:
-        raise SystemExit(str(error)) from None
+                expected_policy_sha256=args.expected_policy_sha256, verified_source_records=args.verified_source_records)
     except Exception:
         # SDK/network errors may contain temporary signed URLs or credentials.
         raise SystemExit('Desktop update publication failed; policy must not be assumed published. Reconcile remote state before retrying.') from None

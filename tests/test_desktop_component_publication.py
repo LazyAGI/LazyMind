@@ -6,18 +6,14 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
-from urllib.error import HTTPError
 import zipfile
+from unittest.mock import Mock, patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'desktop/scripts/publish-python-components.py'
 spec = importlib.util.spec_from_file_location('publish_components', SCRIPT)
 publish = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(publish)
 verify = publish.verify
-V3_REPO = 'sunjh2222/lazymind-updates'
-V3_BASE = f'https://modelscope.cn/datasets/{V3_REPO}/resolve/master/'
-V3_PREFIX = 'updates/windows-policy-validation/v3/RAG'
 
 
 def entry_fixture():
@@ -110,34 +106,6 @@ class PublicationTests(unittest.TestCase):
                 publish.publish(root, 'test/repo', python=Path('/python'), api=api, signing_mode='adhoc')
             self.assertEqual(signatures.call_args.kwargs, {'adhoc': True})
 
-    def test_isolated_adhoc_components_are_confined_to_the_test_prefix(self):
-        prefix = 'updates/unsigned-test/fork/RAG'
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            entry = self.fixture(root, 'darwin')
-            old = entry['filename']
-            entry.update(filename='rag-adhoc-test.zip', signingMode='adhoc')
-            entry['url'] = entry['url'].replace('/RAG/', f'/{prefix}/').replace(old, entry['filename'])
-            entry['catalogUrl'] = entry['catalogUrl'].replace('/RAG/', f'/{prefix}/')
-            (root / old).rename(root / entry['filename'])
-            (root / 'python-components.json').write_text(json.dumps(catalog_for(entry)))
-            api = Mock()
-            for invalid in ('updates/official/RAG', 'updates/unsigned-test/../RAG'):
-                with self.subTest(prefix=invalid), self.assertRaisesRegex(RuntimeError, 'isolated'):
-                    publish.publish(root, 'test/repo', api=api, signing_mode='adhoc', prefix=invalid)
-            with self.assertRaisesRegex(RuntimeError, 'isolated'):
-                publish.publish(root, 'test/repo', api=api, prefix=prefix)
-            api.upload_file.assert_not_called()
-            with patch.object(verify, 'verify_macos_overlay_identity') as signatures, \
-                    patch.object(verify, 'resolve_catalog_entry', return_value=entry), \
-                    patch.object(verify, 'acquire_bundle'):
-                publish.publish(root, 'test/repo', api=api, signing_mode='adhoc', prefix=prefix)
-            self.assertEqual(signatures.call_args.args[1], 'adhoc')
-            self.assertEqual([call.kwargs['path_in_repo'] for call in api.upload_file.call_args_list], [
-                f'{prefix}/tags/{entry["tag"]}/{name}'
-                for name in (entry['filename'], 'SHA256SUMS', 'python-components.json')
-            ])
-
     def fixture(self, directory, platform='windows', component='rag'):
         entry = entry_fixture()
         entry['platform'] = platform
@@ -223,110 +191,6 @@ class PublicationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'upload failed'):
                 publish.publish(root, 'test/repo', api=api)
             self.assertEqual(api.upload_file.call_count, 1)
-
-    def windows_v3_fixture(self, directory):
-        entries = {component: self.fixture(directory, component=component) for component in ('rag', 'cluster')}
-        for entry in entries.values():
-            base = f'{V3_BASE}{V3_PREFIX}/tags/{entry["tag"]}/'
-            entry.update(url=base + entry['filename'], catalogUrl=base + 'python-components.json')
-        catalog = {**catalog_for(entries['rag']), 'components': entries}
-        (directory / 'python-components.json').write_text(json.dumps(catalog))
-        return catalog
-
-    def windows_v3_remote(self, objects, events):
-        def read(url, **options):
-            events.append(('read', url))
-            if url not in objects:
-                raise HTTPError(url, 404, 'Missing test object', {}, None)
-            return io.BytesIO(objects[url])
-
-        def upload(**kwargs):
-            self.assertEqual(kwargs['repo_id'], V3_REPO)
-            self.assertEqual(kwargs['revision'], 'master')
-            url = V3_BASE + kwargs['path_in_repo']
-            self.assertNotIn(url, objects)
-            events.append(('upload', url))
-            objects[url] = Path(kwargs['path_or_fileobj']).read_bytes()
-
-        return Mock(open=Mock(side_effect=read)), Mock(upload_file=Mock(side_effect=upload))
-
-    def test_windows_v3_adds_exact_zips_and_keeps_existing_tag_catalogs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            catalog = self.windows_v3_fixture(root)
-            entries = catalog['components']
-            old = json.loads(json.dumps(catalog))
-            for entry in old['components'].values():
-                filename = 'prior-' + entry['filename']
-                entry.update(url=entry['url'].replace(entry['filename'], filename), filename=filename)
-            old_raw = json.dumps(old).encode()
-            remote = {}
-            for name, entry in old['components'].items():
-                remote[entry['catalogUrl']] = old_raw
-                remote[entry['url']] = (root / entries[name]['filename']).read_bytes()
-            old_sums_url = entries['rag']['catalogUrl'].replace('python-components.json', 'SHA256SUMS')
-            remote[old_sums_url] = f'{entries["rag"]["sha256"]}  prior-rag.zip\n'.encode()
-            originals = remote.copy()
-            events = []
-            opener, api = self.windows_v3_remote(remote, events)
-            with patch.object(publish, 'build_opener', return_value=opener):
-                publish.publish(root, V3_REPO, api=api, windows_v3=True)
-                publish.publish(root, V3_REPO, api=api, windows_v3=True)
-            self.assertEqual([url for action, url in events if action == 'upload'],
-                             [entry['url'] for entry in entries.values()])
-            for entry in old['components'].values():
-                self.assertIn(('read', entry['url']), events)
-            for entry in entries.values():
-                url = entry['url']
-                self.assertIn(('read', url), events[events.index(('upload', url)) + 1:])
-            self.assertEqual({url: remote[url] for url in originals}, originals)
-
-    def test_windows_v3_rejects_different_existing_zip_before_any_upload(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            cluster = self.windows_v3_fixture(root)['components']['cluster']
-            payload = (root / cluster['filename']).read_bytes()
-            remote = {cluster['url']: b'x' + payload[1:]}
-            opener, api = self.windows_v3_remote(remote, [])
-            with patch.object(publish, 'build_opener', return_value=opener), \
-                    self.assertRaisesRegex(ValueError, 'hash mismatch'):
-                publish.publish(root, V3_REPO, api=api, windows_v3=True)
-            api.upload_file.assert_not_called()
-
-    def test_windows_v3_reads_back_new_zips_before_publishing_new_tag_indexes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            entries = self.windows_v3_fixture(root)['components'].values()
-            events, objects = [], {}
-            opener, api = self.windows_v3_remote(objects, events)
-            with patch.object(publish, 'build_opener', return_value=opener):
-                publish.publish(root, V3_REPO, api=api, windows_v3=True)
-            writes = [url for action, url in events if action == 'upload']
-            self.assertEqual(writes[:2], [entry['url'] for entry in entries])
-            first_index_write = events.index(('upload', writes[2]))
-            for url in writes[:2]:
-                self.assertIn(('read', url), events[events.index(('upload', url)) + 1:first_index_write])
-            for entry in entries:
-                self.assertEqual(objects[entry['catalogUrl']], (root / 'python-components.json').read_bytes())
-            for url in writes[2:]:
-                self.assertIn(('read', url), events[events.index(('upload', url)) + 1:])
-
-    def test_windows_v3_rejects_mirrors_and_misplaced_catalogs_before_contacting_remote(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            catalog = self.windows_v3_fixture(root)
-            rag = catalog['components']['rag']
-            api = Mock()
-            with patch.object(publish, 'build_opener') as opener:
-                for field, value in [('fallbackUrl', rag['url']), ('platform', 'darwin'),
-                                     ('url', rag['url'].replace('/v3/', '/v2/'))]:
-                    with self.subTest(field=field), self.assertRaisesRegex(RuntimeError, 'destination or identity'):
-                        catalog['components']['rag'] = {**rag, field: value}
-                        (root / 'python-components.json').write_text(json.dumps(catalog))
-                        publish.publish(root, V3_REPO, api=api, windows_v3=True)
-            opener.assert_not_called()
-            api.upload_file.assert_not_called()
-
 
 if __name__ == '__main__':
     unittest.main()

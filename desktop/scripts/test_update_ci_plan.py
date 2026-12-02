@@ -162,7 +162,7 @@ class HistoricalReleasePlanTests(unittest.TestCase):
         self.report(self.b, incompatible='component_removed')
         self.assert_plan_rejected()
 
-    def seed_windows_v3(self):
+    def seed_windows_policy(self):
         self.root /= 'windows-v3'
         base = ('https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/'
                 'updates/windows-policy-validation/v3/')
@@ -184,22 +184,8 @@ class HistoricalReleasePlanTests(unittest.TestCase):
                                       targetReleaseId=self.b['release']['releaseId'])
         self.report(self.b)
 
-    def test_windows_v3_plans_only_the_requested_latest_source_and_passes_signed_history_to_signer(self):
-        self.seed_windows_v3()
-        options = {'windows_v3_source_version': '0.5.406', 'repo': 'sunjh2222/lazymind-updates'}
-        b, c = (record['release'] for record in (self.b, self.c))
-        pairs = self.prepare(verify_source_only=True, use_history=False, output_name='discovery', **options)
-        self.assertEqual(pairs, [{'sourceReleaseId': b['releaseId'], 'targetReleaseId': c['releaseId'],
-                                 'sourceRelease': b, 'dataProfile': PROFILE, 'baseline': True}])
-        plan = self.prepare(**options)
-        self.assertEqual(plan['policySequence'], 4)
-        self.assertCountEqual(plan['releaseIds'], [b['releaseId'], c['releaseId']])
-        self.assertEqual([(e['sourceReleaseId'], e['targetReleaseId']) for e in plan['edges']],
-                         [(b['releaseId'], c['releaseId'])])
-        self.assertEqual((self.root / 'plan/previous-envelope.json').read_bytes(), b'signed history')
-
     def test_windows_file_manifest_size_is_independent_of_policy_metadata(self):
-        self.seed_windows_v3()
+        self.seed_windows_policy()
         filename = self.root / 'current' / self.c['release']['releaseId'] / 'release.json'
         for size in (4 * 1024 * 1024, 4 * 1024 * 1024 + 1):
             self.c['release']['installedManifest']['size'] = size
@@ -210,58 +196,6 @@ class HistoricalReleasePlanTests(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(ci_plan.PlanError, 'signed installed manifest'):
                         self.prepare(verify_source_only=True, use_history=False, output_name='too-large')
-
-    def test_windows_v3_rejects_unverified_or_unexpected_source(self):
-        self.seed_windows_v3()
-        for version, error in [('0.5.0406', 'stable version'), ('0.5.405', 'latest signed Windows v3')]:
-            with self.subTest(version=version), self.assertRaisesRegex(ci_plan.PlanError, error):
-                self.prepare(verify_source_only=True, windows_v3_source_version=version)
-
-        def missing(url):
-            raise HTTPError(url, 404, 'missing published policy', {}, None)
-
-        with self.assertRaisesRegex(ci_plan.PlanError, 'No published policy'):
-            self.prepare(verify_source_only=True, use_history=False, windows_v3_source_version='0.5.406', fetch=missing)
-        self.assertFalse((self.root / 'plan/plan.json').exists())
-
-    def test_windows_v3_omitted_predecessor_uses_only_the_signed_latest(self):
-        self.seed_windows_v3()
-        options = {'windows_v3_source_version': '', 'repo': 'sunjh2222/lazymind-updates'}
-        latest = self.b['release']['releaseId']
-        target = self.c['release']['releaseId']
-        pairs = self.prepare(verify_source_only=True, use_history=False, output_name='discovery', **options)
-        self.assertEqual([(p['sourceReleaseId'], p['targetReleaseId'], p['baseline']) for p in pairs],
-                         [(latest, target, True)])
-        plan = self.prepare(**options)
-        self.assertEqual([(edge['sourceReleaseId'], edge['targetReleaseId']) for edge in plan['edges']],
-                         [(latest, target)])
-
-        def missing(url):
-            raise HTTPError(url, 404, 'missing published policy', {}, None)
-
-        with self.assertRaisesRegex(ci_plan.PlanError, 'No published policy'):
-            self.prepare(verify_source_only=True, use_history=False, output_name='missing', fetch=missing, **options)
-
-    def test_windows_v3_rejects_foreign_target_and_different_reconstructed_source_trust(self):
-        with self.assertRaisesRegex(ci_plan.PlanError, 'pinned Windows v3'):
-            self.prepare(verify_source_only=True, windows_v3_source_version='0.5.406')
-        self.seed_windows_v3()
-        options = {'windows_v3_source_version': '0.5.406'}
-        config = self.c['config']
-        target = self.root / 'current' / config['releaseId'] / 'release.json'
-        for field, wrong_value in [('policyURL', config['policyURL'].replace('/v3/', '/v2/')), ('publicKeys', {})]:
-            with self.subTest(target_field=field):
-                write_json(target, {**self.c, 'config': {**config, field: wrong_value}})
-                with self.assertRaisesRegex(ci_plan.PlanError, 'pinned Windows v3'):
-                    self.prepare(verify_source_only=True, **options)
-        write_json(target, self.c)
-        for field, wrong_value in [('allowedOrigins', ['https://modelscope.cn']), ('publicKeys', {})]:
-            with self.subTest(field=field):
-                changed = {**self.b, 'config': {**self.b['config'], field: wrong_value}}
-                write_json(self.root / 'history' / self.b['release']['releaseId'] / 'release.json', changed)
-                with self.assertRaisesRegex(ci_plan.PlanError, 'previous Windows v3.*trust'):
-                    self.prepare(**options)
-
 
 if __name__ == '__main__':
     unittest.main()

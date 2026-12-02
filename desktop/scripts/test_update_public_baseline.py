@@ -6,7 +6,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import runpy
 import shutil
 import subprocess
@@ -157,7 +156,7 @@ class PublicBaselineTests(unittest.TestCase):
             write_json(args('--source-record-output'), self.a)
             write_json(args('--output'), self.report)
         with patch.object(subprocess, 'run', side_effect=native):
-            PAIRS['verify_pairs'](discovery, self.root / 'current', self.root / 'expired', evidence, 'macos', False)
+            PAIRS['verify_pairs'](discovery, self.root / 'current', evidence, 'macos', False)
         def prepare(output):
             PLAN.prepare(self.root / 'current', evidence / 'records', evidence / 'evidence', self.validator,
                          self.root / output, fetch=self.fetch)
@@ -273,157 +272,6 @@ class PublicBaselineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.object(OpenerDirector, 'open', side_effect=self.fetch):
             with self.assertRaisesRegex(ValueError, 'SHA-256'):
                 PROBE['download_source'](self.a['release'], self.b, Path(directory))
-
-    @unittest.skipIf(os.name == 'nt', 'manual publication runs on Ubuntu')
-    def test_manual_renewal_binds_downloaded_report_before_signing(self):
-        workflow = (ROOT / '.github/workflows/desktop-update-publish.yml').read_text()
-        steps = re.split(r'^      - ', workflow.split('\n  publish:\n', 1)[1], flags=re.M)[1:]
-        start = next(i for i, step in enumerate(steps) if step.startswith('name: Download successful build artifacts'))
-        end = next(i for i, step in enumerate(steps) if step.startswith('name: Assemble and sign explicit update policy'))
-        # The manual dispatch uses neither current-run nor Windows v3 evidence.
-        # Preserve step order and invoke each applicable shell in a fresh process.
-        scripts = []
-        for step in steps[start:end + 1]:
-            condition = re.search(r'^        if: (.+)$', step, re.M)
-            if condition:
-                gate = condition[1].strip("'")
-                if gate == 'inputs.use_current_run || inputs.windows_v3_run_id':
-                    continue
-                self.assertEqual(gate, '!inputs.use_current_run && !inputs.windows_v3_run_id', 'unknown manual step gate')
-            if step.startswith('name: Build the offline update publisher'):
-                continue
-            self.assertIn('        run: |\n', step, 'unexpected manual publication step')
-            header, shell = step.split('        run: |\n', 1)
-            bindings = re.findall(r'^          (\w+): \$\{\{\s*([\w.]+)\s*\}\}$', header, re.M)
-            if step.startswith('name: Assemble and sign explicit update policy'):
-                # A manual renewal does not pass the reusable workflow's platform input.
-                self.assertIn("!inputs.windows_v3_run_id && inputs.platform != 'windows' && secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY",
-                              header)
-                self.assertIn("|| 'LAZYMIND_UPDATE_POLICY_KEY_ID'", header)
-                bindings.extend([('UPDATE_PRIVATE_KEY', 'secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY'),
-                                 ('UPDATE_KEY_ID', 'vars.LAZYMIND_UPDATE_POLICY_KEY_ID')])
-            scripts.append((bindings, '\n'.join(line.removeprefix('          ') for line in shell.splitlines())))
-
-        source_run, target_run = '45142962628', '45142962629'
-        archives = self.root / 'artifacts'
-        for run, record in [(source_run, self.a), (target_run, self.b)]:
-            rid = record['release']['releaseId']
-            write_json(archives / run / f'desktop-update-macos-{run}' / rid / 'release.json', record)
-        proof = archives / target_run / f'desktop-format-evidence-macos-{target_run}'
-        # The archived native verification also contains a baseline record. It must
-        # not become a duplicate of the input build record when signing.
-        write_json(proof / 'records/macos' / self.a_id / 'release.json', self.a)
-        report = proof / 'evidence/macos' / (self.a_id + '.json')
-        edge = {'sourceReleaseId': self.a_id, 'targetReleaseId': self.b_id, 'dataProfile': self.report['dataProfile'],
-                'priority': 0, 'componentTransitions': {'rag': {'sourceClasses': self.report['sourceClasses'],
-                'targetComponentsSHA256': self.report['targetComponentsSHA256']}}}
-        gh = self.root / 'gh'
-        gh.write_text('#!' + sys.executable + '\n' + '''import argparse, os, shutil, sys
-from pathlib import Path
-action = sys.argv[1:3]
-assert action in (['run', 'view'], ['run', 'download'])
-run = sys.argv[3]
-source = Path(os.environ['ARCHIVES']) / run
-assert source.is_dir()
-if action[-1] == 'view':
-    print('success')
-else:
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--dir', '-D', required=True, type=Path)
-    matching = parser.add_mutually_exclusive_group(required=True)
-    matching.add_argument('--name', '-n')
-    matching.add_argument('--pattern', '-p', action='append')
-    args = parser.parse_args(sys.argv[4:])
-    files = [source / args.name] if args.name else [f for f in source.iterdir() if any(f.match(p) for p in args.pattern)]
-    if not files or any(not f.is_dir() for f in files):
-        sys.exit(1)
-    for folder in files:
-        shutil.copytree(folder, args.dir if args.name else args.dir / folder.name, dirs_exist_ok=True)
-''')
-        gh.chmod(0o700)
-        # Create the previously published A→B at sequence 2 through the real signer.
-        records = self.root / 'previous-releases'
-        for record in (self.a, self.b):
-            write_json(records / record['release']['releaseId'] / 'release.json', record)
-        prior_report = self.root / 'prior-evidence.json'
-        write_json(prior_report, self.report)
-        prior_plan = {**validity(2), 'releaseIds': [self.a_id, self.b_id], 'revoked': [],
-                      'edges': [{**edge, 'formatEvidence': str(prior_report)}]}
-        write_json(self.root / 'previous.json', prior_plan)
-        subprocess.run([str(self.validator), 'sign', '--records', str(records), '--plan', 'previous.json',
-                        '--key-id', 'fixture', '--key-file', 'key.pem', '--output', 'prior-envelope.json',
-                        '--config-output', 'prior-config.json'], cwd=self.root, check=True)
-        # Substitute only the public HTTPS read, leaving the compiled verifier and signer real.
-        (self.root / 'sitecustomize.py').write_text("""import io, os, urllib.request
-from pathlib import Path
-def read_policy(self, url, **kwargs):
-    assert url == os.environ['FIXTURE_POLICY_URL']
-    return io.BytesIO(Path(os.environ['FIXTURE_POLICY']).read_bytes())
-urllib.request.OpenerDirector.open = read_policy
-""")
-        for case in ('matching', 'missing', 'wrong platform archive', 'source run archive', 'wrong target', 'wrong catalog',
-                     'wrong environment', 'missing trust', 'unpublished releases', 'ambiguous identity'):
-            with self.subTest(case=case):
-                work = self.root / case
-                work.mkdir()
-                (work / 'desktop').symlink_to(ROOT / 'desktop', target_is_directory=True)
-                shutil.copy2(self.validator, work / 'update-publisher')
-                plan = {**prior_plan, **validity(3), 'edges': [dict(edge)]}
-                report.unlink(missing_ok=True)
-                extra_archive = None
-                if case == 'missing':
-                    # A dispatcher's arbitrary local path cannot replace CI evidence.
-                    plan['edges'][0]['formatEvidence'] = str(prior_report)
-                elif case in ('wrong platform archive', 'source run archive'):
-                    run, platform = (target_run, 'windows') if case == 'wrong platform archive' else (source_run, 'macos')
-                    extra_archive = archives / run / f'desktop-format-evidence-{platform}-{run}'
-                    write_json(extra_archive / 'evidence/macos' / report.name, self.report)
-                else:
-                    value = dict(self.report)
-                    if case == 'wrong target':
-                        value['targetReleaseId'] = self.a_id
-                    if case == 'wrong catalog':
-                        value['targetComponentsSHA256'] = 'f' * 64
-                    write_json(report, value)
-                context = {'inputs.build_run_ids': source_run + ',' + target_run, 'inputs.plan': json.dumps(plan),
-                           'secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY': PRIVATE, 'vars.LAZYMIND_UPDATE_POLICY_KEY_ID': 'fixture',
-                           'inputs.use_current_run': 'false', 'inputs.windows_v3_run_id': '',
-                           'github.repository': 'fixture/repository', 'github.token': 'fixture',
-                           'vars.LAZYMIND_PUBLISH_MAC_CONFIG_JSON': json.dumps(self.a['config'])}
-                if case == 'missing trust':
-                    context['vars.LAZYMIND_PUBLISH_MAC_CONFIG_JSON'] = ''
-                if case == 'wrong environment':
-                    context['vars.LAZYMIND_PUBLISH_MAC_CONFIG_JSON'] = json.dumps({**self.a['config'], 'trustDomain': 'another-channel'})
-                archive_record = archives / target_run / f'desktop-update-macos-{target_run}' / self.b_id / 'release.json'
-                if case == 'ambiguous identity':
-                    write_json(archive_record, {**self.b, 'Config': {**self.b['config'], 'trustDomain': 'other'}})
-                else:
-                    write_json(archive_record, self.b)
-                public_file = 'policy.json' if case == 'unpublished releases' else 'prior-envelope.json'
-                for bindings, shell in scripts:
-                    env = dict(PATH=str(self.root) + os.pathsep + os.environ['PATH'], ARCHIVES=str(archives), RUNNER_TEMP=str(work),
-                               PYTHONPATH=str(self.root), FIXTURE_POLICY_URL=self.policy_url,
-                               FIXTURE_POLICY=str(self.root / public_file))
-                    env.update({name: context[reference] for name, reference in bindings})
-                    result = subprocess.run(['bash', '-euc', shell], cwd=work, env=env, capture_output=True, text=True)
-                    if result.returncode:
-                        break
-                if extra_archive:
-                    shutil.rmtree(extra_archive)
-                envelope = work / 'update-policy.json'
-                if case == 'matching':
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    def verify(filename, config):
-                        return json.loads(subprocess.check_output([str(self.validator), 'verify', '--envelope',
-                                          str(filename), '--config', str(config)]))
-                    renewed = verify(envelope, work / 'update-config.json')
-                    prior = verify(self.root / 'prior-envelope.json', self.root / 'prior-config.json')
-                    self.assertEqual(renewed['edges'], prior['edges'])
-                    self.assertEqual(renewed['policySequence'], 3)
-                else:
-                    self.assertNotEqual(result.returncode, 0, 'unexpected manual signature: ' + case)
-                    self.assertFalse(envelope.exists())
-
 
 if __name__ == '__main__':
     unittest.main()

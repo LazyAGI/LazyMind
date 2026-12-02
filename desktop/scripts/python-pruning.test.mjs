@@ -119,8 +119,7 @@ test("Installer mirrors and RAG publication cannot block artifact download or in
     assert.doesNotMatch(JSON.stringify(build), /publish-python-components\.py|publish-installer-mirror\.py|MODELSCOPE_(?:API|UPDATE)_TOKEN/);
     assert.ok(build.steps.some(step => step.uses?.startsWith("actions/upload-artifact@") && step.with.archive === false));
     const testJob = jobs[`test-${platform}-installer`];
-    assert.deepEqual([testJob.needs].flat(), platform === "windows"
-      ? ["build-windows-installer", "build-windows-v3-installer"] : ["build-macos-installer"]);
+    assert.deepEqual([testJob.needs].flat(), [`build-${platform}-installer`]);
     const mirror = jobs[`mirror-${platform}-installer`];
     assert.deepEqual(mirror.strategy.matrix.host, ["ms", "hf"]);
     assert.equal(mirror.strategy["fail-fast"], false);

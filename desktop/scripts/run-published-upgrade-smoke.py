@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import runpy
 import subprocess
 import tempfile
@@ -48,14 +47,6 @@ def matrix(verification, platforms):
     return result
 
 
-def verify_test_round(config_file, template, base):
-    dataset = re.fullmatch(rf"https://modelscope\.cn/datasets/({PLAN['REPOSITORY']})/resolve/master/.+", base)
-    require(dataset is not None, 'Expected the configured public ModelScope test base')
-    env = dict(os.environ, TEST_BASE_URL=base, LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON=json.dumps(template), UPDATE_REPO=dataset[1])
-    subprocess.run(['node', str(HERE / 'resolve-unsigned-test-round.mjs'), '--component-prefix', str(config_file)],
-                   env=env, check=True, capture_output=True)
-
-
 def run_native(args):
     require(os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and os.environ.get('GITHUB_ACTIONS') == 'true',
             'Native replacement requires a disposable GitHub-hosted runner')
@@ -70,11 +61,7 @@ def run_native(args):
         work = Path(temp).resolve()
         config = work / 'config.json'
         config.write_text(json.dumps(actual), encoding='utf-8')
-        if actual['mode'] == 'unsigned-test' and not os.environ.get('UPDATE_TRACK'):
-            # Derive and check the trust domain and physical policy URL with the trusted template.
-            verify_test_round(config, template, os.environ['TEST_BASE_URL'])
-        else:
-            require(all(actual[k] == template[k] for k in ('trustDomain', 'audience', 'channel', 'policyURL')), 'Unexpected official channel')
+        require(all(actual[k] == template[k] for k in ('trustDomain', 'audience', 'channel', 'policyURL')), 'Unexpected update channel')
         publisher = PLAN['publisher']
         origins = {origin.rstrip('/') for origin in actual['allowedOrigins']}
         opener = build_opener(publisher.PinnedRedirects(origins))

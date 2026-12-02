@@ -435,10 +435,10 @@ test("Windows CI treats branches as non-tags without leaking git probe failures"
     source,
     /name:\s*\$\{\{ needs\.build-windows-installer\.outputs\.artifact_name \}\}/,
   );
-  assert.match(source, /name: Checkout\s*\n\s*uses: actions\/checkout@v\d+\s*\n\s*with:\s*\n\s*ref: \$\{\{ \(env\.LAZYMIND_WINDOWS_V3_BUILD == 'true' \|\| env\.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true'\) && github\.sha \|\| inputs\.git_ref \|\| github\.ref \}\}/);
+  assert.match(source, /name: Checkout\s*\n\s*uses: actions\/checkout@v\d+\s*\n\s*with:\s*\n\s*ref: \$\{\{ env\.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && github\.sha \|\| inputs\.git_ref \|\| github\.ref \}\}/);
   assert.match(
     source,
-    /test-windows-installer:[\s\S]*name: Checkout smoke test scripts[\s\S]*ref: \$\{\{ \(env\.LAZYMIND_WINDOWS_V3_BUILD == 'true' \|\| env\.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true'\) && github\.sha \|\| inputs\.git_ref \|\| github\.ref \}\}[\s\S]*name: Download the exact installer built above/,
+    /test-windows-installer:[\s\S]*name: Checkout smoke test scripts[\s\S]*ref: \$\{\{ env\.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && github\.sha \|\| inputs\.git_ref \|\| github\.ref \}\}[\s\S]*name: Download the exact installer built above/,
   );
   assert.match(source, /Start-Process -FilePath \$env:INSTALLER_PATH -ArgumentList \$env:INSTALL_ARGUMENTS -Wait/);
   assert.match(source, /!matrix\.verify_installer_warmup \|\| steps\.installer_warmup\.outcome == 'success'/);

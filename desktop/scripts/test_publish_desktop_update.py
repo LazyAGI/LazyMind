@@ -144,22 +144,6 @@ class PublicationTests(unittest.TestCase):
             self.publish()
         self.assertFalse(any(action == 'upload' for action, _ in self.events))
 
-    def test_manual_macos_publication_cannot_replace_shared_windows_history(self):
-        self.remote[self.config['policyURL']] = b'old signed envelope'
-        original = self.validate
-
-        def validate(raw):
-            policy = original(raw)
-            if raw == b'old signed envelope':
-                policy['releases'] = [{'platform': 'darwin'}, {'platform': 'windows'}]
-            return policy
-
-        self.validate = validate
-        with self.assertRaisesRegex(ValueError, 'macOS Desktop Installer'):
-            self.publish(macos_only=True)
-        self.assertEqual(self.remote[self.config['policyURL']], b'old signed envelope')
-        self.assertFalse(any(action == 'upload' for action, _ in self.events))
-
     def test_final_policy_readback_corruption_is_reported(self):
         original = self.upload_file
         def upload(**kwargs):
