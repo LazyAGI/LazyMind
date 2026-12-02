@@ -75,7 +75,7 @@ func TestMacCodexPrefersBundledCLIOverBrokenNpm(t *testing.T) {
 	npm := filepath.Join(root, "npm")
 	runtimeFixture(t, npm, "codex", "spawn vendor/codex ENOENT", "")
 	t.Setenv("PATH", npm)
-	got, err := findBinary("")
+	got, err := findBinary(t.Context(), "")
 	if err != nil || !agentexec.SameExecutable(got, bundled) {
 		t.Fatalf("got %q, %v; want desktop CLI %q", got, err, bundled)
 	}
@@ -221,8 +221,11 @@ func TestCodexManagedRuntimeIgnoresStaleEnvironmentAndReloadsBinding(t *testing.
 				if _, err := agentexec.SetExecutableBinding(agentexec.CodexCLI, want); err != nil {
 					t.Fatal(err)
 				}
-				for _, discover := range []func(string) (string, error){findBinary, FindBinary} {
-					got, err := discover("")
+				for _, discover := range []func() (string, error){
+					func() (string, error) { return findBinary(t.Context(), "") },
+					func() (string, error) { return FindBinary("") },
+				} {
+					got, err := discover()
 					if err != nil || !agentexec.SameExecutable(got, want) {
 						t.Fatalf("%s binding: got %q, %v; want %q", name, got, err, want)
 					}
