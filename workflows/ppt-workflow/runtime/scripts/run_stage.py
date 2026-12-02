@@ -32,6 +32,7 @@ import argparse
 import ast
 import hashlib
 import tempfile
+from bisect import bisect_left, bisect_right
 from contextvars import ContextVar
 import json
 import os
@@ -380,6 +381,8 @@ def _build_deterministic_page_query(payload: dict) -> str:
     """Build the page generator query without another model round trip."""
     page = _strip_production_meta_copy(dict(payload.get("page_outline") or {}))
     page.pop("slide_intent", None)
+    local_decisions = page.pop("decision_evidence", [])
+    decision_evidence = payload.get("source_decisions") or local_decisions
     style = payload.get("style_spec") or {}
     lines = [
         f"Create slide {payload.get('page_no')} from the exact content brief below.",
@@ -401,6 +404,7 @@ def _build_deterministic_page_query(payload: dict) -> str:
             json.dumps(inherited_table, ensure_ascii=False, indent=2),
         ])
 
+    lines.extend(_decision_prompt(decision_evidence))
     lines.extend(_source_table_prompt(payload.get("source_table_excerpts") or []))
     lines.extend(_foreground_image_prompt(payload.get("inherited_images") or []))
 
@@ -434,6 +438,16 @@ def _page_relative_asset_path(path: str) -> str:
     return f"../{normalized.lstrip('./')}"
 
 
+def _decision_prompt(decisions: list[dict]) -> list[str]:
+    if not decisions:
+        return []
+    return ["", "SOURCE DECISIONS (verified context for the whole deck; never add unrelated material). "
+            "Apply only relevant statements to this page. Keep the subject and scope of each commitment. "
+            "A shared status or a project milestone does not give each item its own deadline. "
+            "Where draft copy overstates a commitment, use only the scope supported by the source.",
+            json.dumps(decisions, ensure_ascii=False, indent=2)]
+
+
 def _source_table_prompt(excerpts: list[dict]) -> list[str]:
     if not excerpts:
         return []
@@ -458,6 +472,7 @@ def _build_brief_page_query(
     *,
     inherited_images: list[dict] | None = None,
     source_tables: list[dict] | None = None,
+    source_decisions: list[dict] | None = None,
     background_image: dict | None = None,
     page_outline: dict | None = None,
 ) -> str:
@@ -484,6 +499,7 @@ def _build_brief_page_query(
                         if page_outline.get(key)}, ensure_ascii=False, indent=2),
             "Use these hints when compatible with the edited brief; do not restore superseded content or layouts.",
         ])
+    lines.extend(_decision_prompt(source_decisions or []))
     lines.extend(_source_table_prompt(source_tables or []))
     lines.extend(_foreground_image_prompt(inherited_images or []))
     background_path = (background_image or {}).get('local_path')
@@ -710,30 +726,70 @@ def _repair_style_triple(data: dict, dims: dict) -> tuple[dict, list[str]]:
     return data, notes
 
 
-def _excerpt_raw_docs(info_pack: dict, max_chars: int = 4000) -> str:
+def _raw_doc_excerpts(info_pack: dict, max_chars: int = 4000) -> list[tuple[str, str]]:
     """Pull raw document text (if enabled) and clip to max_chars total."""
     rde = info_pack.get("raw_document_excerpts") or {}
     if not rde.get("enabled"):
-        return ""
+        return []
     path = Path(rde.get("path") or "")
     if not path.exists():
-        return ""
+        return []
     try:
         raw = _load_json(path)
     except Exception:
-        return ""
-    parts: list[str] = []
+        return []
+    docs = [(doc.get("path") or "?", doc["text"]) for doc in raw.get("documents", [])
+            if isinstance(doc.get("text"), str) and doc["text"]]
+    # A lengthy early attachment must not consume the entire evidence budget
+    # before a short later update is reached. Give short records their full
+    # text, share the remainder among longer records, and preserve source order.
+    lengths = [0] * len(docs)
     remaining = max_chars
-    for doc in raw.get("documents", []):
-        chunk = doc.get("text") or ""
-        if not chunk:
+    for position, index in enumerate(sorted(range(len(docs)), key=lambda i: len(docs[i][1]))):
+        length = min(len(docs[index][1]), remaining // (len(docs) - position))
+        lengths[index] = length
+        remaining -= length
+    return [(name, text[:length]) for (name, text), length in zip(docs, lengths) if length]
+
+
+
+def _validate_decision_evidence(pages: list[dict], excerpts: list[tuple[str, str]]) -> list[dict]:
+    """Verify attribution and keep the complete source statement around a quote."""
+    verified = {}
+    sources = []
+    for name, text in excerpts:
+        cuts = [0]
+        cuts.extend(match.end() for match in re.finditer(r"[。！？\n]|(?<=[.!?])\s+", text))
+        cuts.append(len(text))
+        sources.append((name, text, cuts))
+    for index, page in enumerate(pages, 1):
+        items = page.get("decision_evidence")
+        if items is None:
             continue
-        clipped = chunk[:remaining]
-        parts.append(f"## {doc.get('path', '?')}\n{clipped}")
-        remaining -= len(clipped)
-        if remaining <= 0:
-            break
-    return "\n\n".join(parts)
+        if not isinstance(items, list):
+            raise ValueError(f"page {index}: decision_evidence must be a list")
+        for item in items:
+            if not isinstance(item, dict):
+                raise ValueError(f"page {index}: decision_evidence requires a source and verbatim quote")
+            source, quote = item.get("source"), item.get("quote")
+            if not isinstance(source, str) or not isinstance(quote, str) or not quote.strip():
+                raise ValueError(f"page {index}: decision evidence needs a source name and non-empty verbatim quote")
+            contexts = set()
+            for name, text, cuts in sources:
+                if name != source:
+                    continue
+                for match in re.finditer(re.escape(quote.strip()), text):
+                    left = cuts[bisect_right(cuts, match.start()) - 1]
+                    right = cuts[bisect_left(cuts, match.end())]
+                    contexts.add(text[left:right].strip())
+            if len(contexts) != 1:
+                raise ValueError(f"page {index}: decision quote must identify one verbatim statement "
+                                 "in the named raw source")
+            # A valid substring can still omit a negation, a condition or a
+            # deadline. Keep the full original sentence or CSV row for rendering.
+            item["quote"] = contexts.pop()
+            verified[(source, item["quote"])] = {"source": source, "quote": item["quote"]}
+    return list(verified.values())
 
 
 def _normalize_style_sample(sample: dict, index: int, dims: dict | None) -> tuple[dict, list[str]]:
@@ -1360,7 +1416,8 @@ def cmd_outline(
             "=== style_spec requirements ===\n" + _load_prompt("style_spec.md")
             + "\n=== outline requirements ===\n" + system_prompt
         )
-    raw_docs = _excerpt_raw_docs(ip, max_chars=4000)
+    excerpts = _raw_doc_excerpts(ip, max_chars=4000)
+    raw_docs = "\n\n".join(f"## {name}\n{text}" for name, text in excerpts)
 
     # Surface standalone user-uploaded / collect_materials reference images as
     # a Pool-B source for `use_image`. Paths live in
@@ -1476,6 +1533,13 @@ def cmd_outline(
                     f"not production metadata (fields: {leaking_fields})"
                 )
             pages = _normalize_outline_pages(pages)
+            verified = _validate_decision_evidence(pages, excerpts)
+            # Only carry forward individually verified, deduplicated statements.
+            # A status or risk page may need an exception recorded on a later decision page.
+            if verified:
+                data["source_decisions"] = verified
+            else:
+                data.pop("source_decisions", None)
             data['pages'] = pages
             break
         except (json.JSONDecodeError, ValueError) as exc:
@@ -1944,6 +2008,7 @@ def cmd_page_html(deck: Path, page_no: int, *, llm_call=None, edit_instruction: 
         "page_no": page_no,
         "inherited_table": inherited_table,
         "inherited_images": inherited_images,
+        "source_decisions": outline.get("source_decisions") or [],
         "source_table_excerpts": [] if inherited_table else cited_table_excerpts(
             page_text, extracted_documents(ip, page_text)),
         "background_image_local_path": (background_image or {}).get("local_path"),
@@ -2052,6 +2117,7 @@ def cmd_page_html_from_brief(
         style,
         inherited_images=inherited_images,
         source_tables=cited_table_excerpts(brief_text, extracted_documents(ip, brief_text)),
+        source_decisions=outline.get("source_decisions"),
         background_image=background_image,
         page_outline=page_outline,
     )

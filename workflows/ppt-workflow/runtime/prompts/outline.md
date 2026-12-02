@@ -67,6 +67,27 @@ All reader-visible text fields (`title`, `subtitle`, every `bullets[].head`/`det
 - Do **not** invent decorative AI image slots. Slide visuals are CSS / SVG / ECharts and/or Pool A/B `use_image` only.
 - JSON only, no markdown fences, no commentary.
 
+## Preserve operational decisions across pages
+
+For a status review, handoff or decision brief, distinguish each item's observed
+status from its authorized next action. An incomplete item has no implied owner
+or deadline. An approval for one item does not apply to its neighbors in a list.
+Before returning the outline, check that every summary, risk, action and closing
+page preserves the same item-level scope, timing, conditions and approval status.
+Keep a later confirmed decision distinct from an earlier proposal. An explicitly
+deferred item remains deferred on progress pages too. If the sources leave an
+action or date open, omit the commitment or identify it as pending.
+
+When a page discusses a sourced commitment, exception or change and numbered
+or named raw document excerpts are supplied, include `decision_evidence` on
+that page. Each entry is `{"source":"exact document name from the ## heading",
+"quote":"short verbatim passage"}`. Include enough of the sentence to preserve
+the affected item, its timing, condition or negation. Use multiple entries
+when a status list and a separate decision record qualify each other. Check
+the page's actual bullets and narrative against these passages. Leave out this
+field on pages without such claims or attributable raw excerpts. These records
+support verification and are not presentation copy.
+
 ## Work reviews and historical presentation sources
 
 For internship/probation defenses and engineering work reviews, prefer a compact

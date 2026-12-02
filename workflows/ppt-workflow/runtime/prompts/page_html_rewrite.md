@@ -24,6 +24,7 @@
 - `page_no` —— 当前是第几页。
 - `inherited_table` —— 若非空，是来自用户文档的一张表格的原始行数据，**必须完整体现在页面上**。
 - `inherited_images` 为本页有序的前景素材；每项含 path、size、alt、caption_hint。逐一保留准确路径、图注、比例及相互对应关系。
+- `source_decisions` 是跨页去重、已核对的决议原文；`page_outline.decision_evidence` 为本页的来源。只采用与当前页有关的原句。保留每项决定的对象、条件、时间与审批状态；不要把未完成状态改写成行动期限。
 - `source_table_excerpts` 含原材料文件名、表号及原文片段。若重绘数据表或图表，仅使用能对应到原文行、列与单位的数值。
 - `background_image_local_path` —— 若非空，是用户在启动询问中启用后按页生成的专用 AI 底图。query 必须保留其精确 `../images/page_XXX_background.*` 路径，并要求仅作为 `#bg` 背景使用。
 - `background_image_size` —— AI 底图的原始像素尺寸；背景使用 cover + center，不得当作前景素材图。

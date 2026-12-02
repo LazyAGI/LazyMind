@@ -251,6 +251,69 @@ class StyleRenderingRecipeTest(unittest.TestCase):
         self.assertFalse(slots['generate_background_images']['exposed'])
 
 
+class DecisionEvidenceTest(unittest.TestCase):
+    def test_long_attachments_leave_room_for_later_decisions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            raw = Path(temp) / 'raw.json'
+            raw.write_text(json.dumps({'documents': [
+                {'path': 'history', 'text': 'a' * 1000}, {'path': 'notes', 'text': 'b' * 200},
+                {'path': 'decision', 'text': 'Confirmed.'},
+            ]}))
+            info = {'raw_document_excerpts': {'enabled': True, 'path': str(raw)}}
+            self.assertEqual(run_stage._raw_doc_excerpts(info, max_chars=20),
+                             [('history', 'a' * 7), ('notes', 'b' * 7), ('decision', 'Confir')])
+            self.assertEqual(run_stage._raw_doc_excerpts(info, max_chars=100),
+                             [('history', 'a' * 45), ('notes', 'b' * 45), ('decision', 'Confirmed.')])
+
+    def test_misattributed_decision_is_retried_and_correct_page_evidence_is_retained(self):
+        with tempfile.TemporaryDirectory() as temp:
+            deck = Path(temp)
+            raw = deck / 'raw.json'
+            raw.write_text(json.dumps({'documents': [
+                {'path': 'status.csv', 'text': 'Alpha,open\nBeta,open'},
+                {'path': 'decisions.txt', 'text': 'Beta is deferred until the review.'},
+            ]}))
+            (deck / 'info_pack.json').write_text(json.dumps({'raw_document_excerpts': {
+                'enabled': True, 'path': str(raw)}}))
+            (deck / 'task_pack.json').write_text('{"params":{"page_count":1}}')
+            quote = 'Beta is deferred until the review.'
+            def reply(source):
+                return json.dumps({'pages': [{'title': 'Pending items', 'decision_evidence': [
+                    {'source': source, 'quote': quote}]}]})
+            with patch.object(run_stage, 'llm', side_effect=[reply('status.csv'), reply('decisions.txt')]) as model:
+                code, _ = run_stage._capture_cmd(run_stage.cmd_outline, deck, content_only=True)
+            self.assertEqual(code, 0)
+            self.assertEqual(model.call_count, 2)
+            self.assertIn('decision quote', json.loads(model.call_args.args[1])['validation_error'])
+            outline = json.loads((deck / 'outline.json').read_text())
+            page = outline['pages'][0]
+            self.assertEqual(outline['source_decisions'], [{'source': 'decisions.txt', 'quote': quote}])
+            query = run_stage._build_deterministic_page_query({'page_outline': page, 'page_no': 1})
+            # A summary without its own citations must still see the exception
+            # verified on the decision page.
+            summary = run_stage._build_deterministic_page_query(
+                {'page_outline': {'title': 'Summary'}, 'page_no': 2, 'source_decisions': outline['source_decisions']})
+            self.assertIn(quote, summary)
+            self.assertIn('SOURCE DECISIONS', query)
+            self.assertIn(quote, query)
+            self.assertNotIn('decision_evidence', query)
+
+    def test_unsupported_rewording_and_missing_negation_are_rejected(self):
+        excerpts = [('decision.txt', 'The expansion is not approved.')]
+        page = {'decision_evidence': [{'source': 'decision.txt', 'quote': 'The expansion is approved.'}]}
+        with self.assertRaisesRegex(ValueError, 'verbatim'):
+            run_stage._validate_decision_evidence([page], excerpts)
+        # A verbatim substring alone does not carry its approval polarity.
+        clipped = {'decision_evidence': [{'source': 'decision.txt', 'quote': 'approved'}]}
+        run_stage._validate_decision_evidence([clipped], excerpts)
+        self.assertEqual(clipped['decision_evidence'][0]['quote'], 'The expansion is not approved.')
+        with self.assertRaisesRegex(ValueError, 'one verbatim statement'):
+            run_stage._validate_decision_evidence(
+                [{'decision_evidence': [{'source': 'd', 'quote': 'approval'}]}],
+                [('d', 'A needs approval. B has approval.')])
+        run_stage._validate_decision_evidence([{}, {'decision_evidence': None}], [])
+
+
 class SourceTableEvidenceTest(unittest.TestCase):
     def test_only_unambiguous_cited_table_is_forwarded_with_its_rows(self):
         from source_tables import cited_table_excerpts
