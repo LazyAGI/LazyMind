@@ -197,6 +197,23 @@ it('clears a failed authentication/read warning after a successful resynchroniza
   expect(screen.queryByText('401 Unauthorized')).not.toBeInTheDocument();
 });
 
+it('keeps the task-center panel in its column and refreshes from the page header', async () => {
+  render(<WorkflowRunPage />);
+  await screen.findByRole('button', { name: '确认测试审核' });
+  const header = screen.getByRole('heading', { name: '工作流面板' }).closest('header')!;
+  expect(header).not.toBeNull();
+  fireEvent.click(within(header).getByRole('button', { name: /刷\s*新/ }));
+  await waitFor(() => expect(fixture.load).toHaveBeenCalledTimes(2));
+  expect(fixture.control).not.toHaveBeenCalled();
+  const props = () => fixture.panel.mock.lastCall![0];
+  expect(props()).toMatchObject({ embedded: true, externalPresentation: { expanded: false, collapsed: false } });
+  act(() => props().externalPresentation.onToggleExpand());
+  expect(screen.getByRole('button', { name: '展开对话面板' })).toBeVisible();
+  expect(props().externalPresentation.expanded).toBe(true);
+  act(() => props().externalPresentation.onToggleExpand());
+  expect(screen.getByRole('tab', { name: '对话' })).toBeVisible();
+});
+
 it.each([true, false])('opens both shortcuts in the run workbench (resultsOnly=%s)', async resultsOnly => {
   const baseline = await fixture.load();
   baseline.session.steps = [{ id: 'step-1', step_id: 'generate_ppt', status: 'failed', attempt: 1 }];
