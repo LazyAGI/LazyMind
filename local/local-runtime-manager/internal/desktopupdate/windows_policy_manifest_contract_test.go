@@ -40,6 +40,28 @@ func newWindowsPolicyManifestFixture(t *testing.T) *policyFixture {
 	return f
 }
 
+func TestWindowsManifestAndPolicySizeLimits(t *testing.T) {
+	f := newWindowsPolicyManifestFixture(t)
+	target := f.policy["releases"].([]any)[1].(map[string]any)
+	descriptor := windowsPolicyManifestArtifact("r2")
+	descriptor.Size = 4 << 20
+	target["installedManifest"] = descriptor
+	raw := f.envelope(t)
+	if _, err := ValidatePublication(raw, f.config, policyTime); err != nil {
+		t.Fatalf("descriptor of a four MiB signed file list rejected: %v", err)
+	}
+	policyAtLimit := append(raw, []byte(strings.Repeat(" ", (1<<20)-len(raw)))...)
+	if _, err := ValidatePublication(policyAtLimit, f.config, policyTime); err != nil {
+		t.Fatalf("policy at one MiB rejected: %v", err)
+	}
+	if _, err := ValidatePublication(append(policyAtLimit, ' '), f.config, policyTime); err == nil {
+		t.Fatal("oversized update policy accepted")
+	}
+	descriptor.Size++
+	target["installedManifest"] = descriptor
+	assertWindowsPolicyManifestRejected(t, f)
+}
+
 func TestWindowsPolicyManifestRetainsTargetBinding(t *testing.T) {
 	f := newWindowsPolicyManifestFixture(t)
 	policy, err := ValidatePublication(f.envelope(t), f.config, policyTime)

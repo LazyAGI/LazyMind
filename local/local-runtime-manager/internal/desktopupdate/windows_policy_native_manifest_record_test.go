@@ -18,7 +18,7 @@ func newWindowsPolicyNativeManifestRecordFixture(t *testing.T) *nativeStateFixtu
 	f.record["platform"], f.record["arch"] = "windows", "amd64"
 	f.record["signingIdentity"] = "FIXTURE_WINDOWS_RELEASE"
 	f.record["installedManifestSHA256"] = strings.Repeat("e", 64)
-	f.record["installedManifestSize"] = MaxEnvelopeBytes
+	f.record["installedManifestSize"] = 4 << 20
 	// The state store records accepted facts. Prepare and the launch guard own
 	// artifact verification, so this fixture deliberately supplies no file.
 	f.record["installedManifestPath"] = filepath.Join(f.root, "downloads", "installed-manifest.json")
@@ -78,7 +78,7 @@ func TestWindowsPolicyNativeManifestRecordRejectsInvalidBinding(t *testing.T) {
 		{"size omitted", func(r map[string]any) { delete(r, "installedManifestSize") }},
 		{"zero size", func(r map[string]any) { r["installedManifestSize"] = 0 }},
 		{"negative size", func(r map[string]any) { r["installedManifestSize"] = -1 }},
-		{"size exceeds signed envelope limit", func(r map[string]any) { r["installedManifestSize"] = MaxEnvelopeBytes + 1 }},
+		{"size exceeds installed manifest limit", func(r map[string]any) { r["installedManifestSize"] = (4 << 20) + 1 }},
 		{"macOS platform", func(r map[string]any) { r["platform"] = "darwin" }},
 		{"Windows arm64", func(r map[string]any) { r["arch"] = "arm64" }},
 		{"test audience", func(r map[string]any) { r["audience"] = "fork-test" }},

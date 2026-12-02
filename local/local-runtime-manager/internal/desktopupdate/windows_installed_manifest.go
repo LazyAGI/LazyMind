@@ -12,6 +12,9 @@ import (
 	"strings"
 )
 
+// MaxInstalledManifestBytes bounds the signed file list of a packaged Windows application.
+const MaxInstalledManifestBytes = 4 << 20
+
 type installedManifestEntry struct {
 	Path   string `json:"path"`
 	Size   int64  `json:"size"`
@@ -47,7 +50,7 @@ func VerifyWindowsInstalledManifest(ctx context.Context, root string, raw []byte
 	if c.Mode != "windows-policy" {
 		return failure("configuration_invalid", nil)
 	}
-	payload, err := decodeSignedPayload(raw, c)
+	payload, err := decodeSignedPayload(raw, c, MaxInstalledManifestBytes)
 	if err != nil {
 		return failure("installed_manifest_invalid", err)
 	}

@@ -170,6 +170,27 @@ class PublicBaselineTests(unittest.TestCase):
             prepare('failed')
         self.assertFalse((self.root / 'failed/plan.json').exists())
 
+    def test_historical_windows_download_checks_manifest_and_catalog_bounds_separately(self):
+        record = FIXTURE['release_record']('0.5.1', 'windows')
+        release = record['release']
+        record['config']['mode'] = 'windows-policy'
+        release['installedManifest'] = dict(release['components'], url=FIXTURE['BASE'] + 'installed-manifest.json')
+        for field, size, ok in [('installedManifest', 4 << 20, True), ('installedManifest', (4 << 20) + 1, False),
+                                ('components', (1 << 20) + 1, False)]:
+            data = {key: b'x' * (size if key == field else 3) for key in ('package', 'components', 'installedManifest')}
+            for key, raw in data.items():
+                artifact = release[key]
+                artifact.update(size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+                self.remote[artifact['url']] = raw
+            with self.subTest(field=field, size=size), tempfile.TemporaryDirectory() as tmp, patch.object(OpenerDirector, 'open', side_effect=self.fetch):
+                directory = Path(tmp)
+                if ok:
+                    PROBE['download_source'](release, record, directory)
+                    self.assertEqual(PROBE['verified_installed_manifest'](directory, release).stat().st_size, size)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'size limit'):
+                        PROBE['download_source'](release, record, directory)
+
     def test_public_recovery_requires_a_verified_signature(self):
         envelope = json.loads(self.remote[self.policy_url])
         envelope['signature'] = 'AA=='  # Other well-formed record fields must not bypass the signature check.

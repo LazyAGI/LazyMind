@@ -7,7 +7,8 @@ import { isDeepStrictEqual } from "node:util";
 import { prepareUpdateBuildConfig } from "./prepare-update-build-config.mjs";
 
 const manifestName = "resources/installed-manifest.json";
-const maxEnvelope = 1024 * 1024;
+const maxHelperConfigBytes = 1024 * 1024;
+const maxInstalledManifestBytes = 4 * 1024 * 1024;
 const ed25519Prefix = Buffer.from("302a300506032b6570032100", "hex");
 const requiredFiles = [
   "LazyMind.exe", "LazyMindApp.exe", "resources/app.asar", "resources/app-update.yml",
@@ -115,7 +116,9 @@ export async function writeWindowsInstalledManifest({ appRoot, configuration, ke
   const envelope = Buffer.from(JSON.stringify({
     keyId, payload: raw.toString("base64"), signature: sign(null, raw, key).toString("base64"),
   }));
-  if (envelope.length > maxEnvelope) throw new Error("The installed manifest exceeds the updater size limit");
+  if (envelope.length > maxInstalledManifestBytes) {
+    throw new Error(`The installed manifest exceeds the updater size limit (${envelope.length} bytes for ${files.length} files, maximum ${maxInstalledManifestBytes})`);
+  }
   const filename = path.join(appRoot, manifestName);
   try {
     await fs.writeFile(filename, envelope, { flag: "wx" });
@@ -131,7 +134,7 @@ export async function readSignedWindowsInstalledManifest(appRoot, configuration)
   await checkAppRoot(appRoot, configuration);
   const filename = path.join(appRoot, manifestName);
   const info = await fs.lstat(filename);
-  if (!info.isFile() || info.nlink !== 1 || info.size > maxEnvelope) throw new Error("Invalid installed manifest file");
+  if (!info.isFile() || info.nlink !== 1 || info.size > maxInstalledManifestBytes) throw new Error("Invalid installed manifest file");
   const envelope = await fs.readFile(filename);
   if (envelope.length !== info.size) throw new Error("The installed manifest changed while reading");
   const { keyId, payload, signature } = JSON.parse(envelope);
@@ -165,7 +168,7 @@ async function cli(args) {
   }
   const helper = path.join(args[1], "resources", "runtime", "bin", "lazymind-update-helper.exe");
   const { WINDOWS_POLICY_UPDATE_PRIVATE_KEY: privateKey, ...env } = process.env;
-  const { status, config } = JSON.parse(execFileSync(helper, ["config"], { encoding: "utf8", windowsHide: true, timeout: 35_000, maxBuffer: maxEnvelope, env }));
+  const { status, config } = JSON.parse(execFileSync(helper, ["config"], { encoding: "utf8", windowsHide: true, timeout: 35_000, maxBuffer: maxHelperConfigBytes, env }));
   if (status !== "enabled") throw new Error("The staged Windows update helper has no enabled configuration");
   if (verifying) await readVerifiedWindowsInstalledManifest(args[1], config);
   else await writeWindowsInstalledManifest({ appRoot: args[1], configuration: config, keyId: args[3], privateKey });

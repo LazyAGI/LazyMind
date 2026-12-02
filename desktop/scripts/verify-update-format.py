@@ -174,7 +174,7 @@ def release_catalog(catalog_file, release):
 
 def verified_installed_manifest(resources, release):
     artifact = release.get('installedManifest')
-    require(isinstance(artifact, dict) and type(artifact.get('size')) is int and 0 < artifact['size'] <= MAX_METADATA,
+    require(isinstance(artifact, dict) and type(artifact.get('size')) is int and 0 < artifact['size'] <= load_script('publish-desktop-update.py').MAX_INSTALLED_MANIFEST_BYTES,
             'Windows policy requires an installed-manifest.json artifact')
     return verified_file(resources, 'installed-manifest.json', artifact)
 
@@ -499,7 +499,8 @@ def download_source(release, target, directory):
         publisher.destination(url, origin + '/')
         limit = artifact['size']
         require(type(limit) is int and limit > 0 and SHA256.fullmatch(artifact['sha256']), 'Invalid artifact size or SHA-256')
-        require(path == package or limit <= MAX_METADATA, path.name + ' exceeds the size limit')
+        metadata_limit = publisher.MAX_INSTALLED_MANIFEST_BYTES if path.name == 'installed-manifest.json' else MAX_METADATA
+        require(path == package or limit <= metadata_limit, path.name + ' exceeds the size limit')
         digest = hashlib.sha256()
         size = 0
         with opener.open(url, timeout=60) as stream, path.open('xb') as file:

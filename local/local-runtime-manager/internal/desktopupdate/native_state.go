@@ -208,7 +208,7 @@ func validateNativeRecord(r *NativeRecord) error {
 	case "windows-policy":
 		if r.Platform != "windows" || r.Arch != "amd64" || r.Audience != "official" || (r.Channel != "stable" && r.Channel != "tag") ||
 			!filepath.IsAbs(r.InstalledManifestPath) || !digestPattern.MatchString(r.InstalledManifestSHA256) ||
-			r.InstalledManifestSize <= 0 || r.InstalledManifestSize > MaxEnvelopeBytes {
+			r.InstalledManifestSize <= 0 || r.InstalledManifestSize > MaxInstalledManifestBytes {
 			return bad()
 		}
 		if r.Phase == "activated" && !r.WindowsInstallVerified ||
@@ -217,7 +217,7 @@ func validateNativeRecord(r *NativeRecord) error {
 		}
 		if repair := r.RepairTarget; r.WindowsInstallVerified && repair != nil &&
 			(!digestPattern.MatchString(repair.InstalledManifestSHA256) || !digestPattern.MatchString(repair.AcceptanceDigest) ||
-				repair.InstalledManifestSize <= 0 || repair.InstalledManifestSize > MaxEnvelopeBytes) {
+				repair.InstalledManifestSize <= 0 || repair.InstalledManifestSize > MaxInstalledManifestBytes) {
 			return bad()
 		}
 	default:

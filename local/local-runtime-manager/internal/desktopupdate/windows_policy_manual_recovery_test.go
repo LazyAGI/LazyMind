@@ -68,6 +68,7 @@ func addWindowsRecoverySelection(t *testing.T, f windowsPolicyInstallProofFixtur
 	edge := f.policy.policy["edges"].([]any)[0].(map[string]any)
 	edge["componentTransitions"].(map[string]any)["rag"].(map[string]any)["targetComponentsSHA256"] = catalog.SHA256
 	manifest := f.disk.envelope(t, f.policy.private)
+	manifest = append(manifest, bytes.Repeat([]byte(" "), (1<<20)+1-len(manifest))...)
 	f.disk.writeFile(t, "resources/installed-manifest.json", manifest)
 	artifact := windowsPolicyManifestArtifact(r.TargetReleaseID)
 	artifact.SHA256 = fileManifestEntry("installed-manifest.json", manifest)["sha256"].(string)
@@ -102,6 +103,7 @@ func windowsRecoveryForwardBundle(t *testing.T, f windowsPolicyInstallProofFixtu
 		windowsRecoveryCatalog(t, f, forward, target)
 	}
 	manifest := f.disk.envelope(t, f.policy.private)
+	manifest = append(manifest, bytes.Repeat([]byte(" "), (1<<20)+1-len(manifest))...)
 	f.disk.writeFile(t, "resources/installed-manifest.json", manifest)
 	entry := windowsPolicyManifestArtifact(config.ReleaseID)
 	entry.SHA256 = fileManifestEntry("installed-manifest.json", manifest)["sha256"].(string)

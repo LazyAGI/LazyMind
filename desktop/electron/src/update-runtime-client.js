@@ -1,11 +1,12 @@
 const path = require("node:path");
 const failure = code => Object.assign(new Error(code), { code });
 const v1HandoffTimeoutMs = 180_000;
+const maxInstalledManifestBytes = 4 * 1024 * 1024;
 
 function validInstalledManifest(artifact) {
   return typeof artifact?.url === "string" && artifact.url.length > 0
     && /^[a-f0-9]{64}$/.test(artifact.sha256 || "")
-    && Number.isSafeInteger(artifact.size) && artifact.size > 0 && artifact.size <= 1024 * 1024;
+    && Number.isSafeInteger(artifact.size) && artifact.size > 0 && artifact.size <= maxInstalledManifestBytes;
 }
 
 function validInstalledManifestPath(filename) {

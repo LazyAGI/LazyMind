@@ -98,6 +98,26 @@ function stage(f) {
   });
 }
 
+test("a branch-sized Windows tree is fully signed and has a bounded installed manifest", async t => {
+  const f = fixture(t);
+  const { readSignedWindowsInstalledManifest, readVerifiedWindowsInstalledManifest } = await import("./windows-policy-release.mjs");
+  const name = i => `resources/app/${String(i).padStart(4, "0")}-${"x".repeat(90)}.js`;
+  for (let i = 0; i < 4096; i++) f.write(name(i), "a");
+  await writeInstalledManifest(f);
+  const file = path.join(f.appRoot, manifestFile);
+  const { envelope, files } = await readSignedWindowsInstalledManifest(f.appRoot, f.configuration);
+  assert.ok(envelope.length > 1024 * 1024 && envelope.length < 4 * 1024 * 1024);
+  assert.equal(files.length, f.files.size + 4096);
+  f.write(name(4095), "b");
+  await assert.rejects(readVerifiedWindowsInstalledManifest(f.appRoot, f.configuration), /does not match/);
+
+  // JSON whitespace preserves the signed payload, so these probe only the envelope byte cap.
+  fs.appendFileSync(file, Buffer.alloc(4 * 1024 * 1024 - envelope.length, 0x20));
+  assert.equal((await readSignedWindowsInstalledManifest(f.appRoot, f.configuration)).envelope.length, 4 * 1024 * 1024);
+  fs.appendFileSync(file, " ");
+  await assert.rejects(readSignedWindowsInstalledManifest(f.appRoot, f.configuration), /Invalid installed manifest file/);
+});
+
 test("the final Windows installed manifest binds the staged executable, Python archive and component bytes", async t => {
   const f = fixture(t);
   await writeInstalledManifest(f);

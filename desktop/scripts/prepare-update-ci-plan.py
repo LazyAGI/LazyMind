@@ -203,7 +203,7 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
             manifest = record['release'].get('installedManifest')
             if (platform != ('windows', 'amd64') or build['audience'] != 'official' or build['channel'] not in ('stable', 'tag')
                     or not isinstance(manifest, dict) or type(manifest.get('size')) is not int
-                    or not 0 < manifest['size'] <= publisher.MAX_POLICY_BYTES
+                    or not 0 < manifest['size'] <= publisher.MAX_INSTALLED_MANIFEST_BYTES
                     or not re.fullmatch(r'[0-9a-f]{64}', manifest.get('sha256', ''))):
                 raise PlanError('Windows policy requires a signed installed manifest')
             artifacts.append('installedManifest')

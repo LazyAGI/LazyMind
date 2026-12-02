@@ -624,7 +624,7 @@ func verifyPreparedInstalledManifest(ctx context.Context, root string, identity 
 		}
 		return nil
 	}
-	if artifact == nil || artifact.Size > desktopupdate.MaxEnvelopeBytes {
+	if artifact == nil || artifact.Size > desktopupdate.MaxInstalledManifestBytes {
 		return updateStateFailure("offer_changed")
 	}
 	if record != nil && (record.InstalledManifestPath != path || record.InstalledManifestSHA256 != artifact.SHA256 || record.InstalledManifestSize != artifact.Size) {

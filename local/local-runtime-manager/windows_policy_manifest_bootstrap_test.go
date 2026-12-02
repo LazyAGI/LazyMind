@@ -71,7 +71,7 @@ func main() {
 		"schemaVersion": 1, "platform": runtime.GOOS, "arch": runtime.GOARCH, "components": map[string]any{},
 	})
 	pkg := []byte("synthetic Windows installer bytes for target")
-	manifest := []byte("synthetic installed manifest bytes for target")
+	manifest := bytes.Repeat([]byte("m"), (1<<20)+1)
 	partition := hexDigest([]byte(configuration.TrustDomain + "\x00" + configuration.Audience + "\x00" + configuration.Channel))
 	cache := filepath.Join(root, "downloads", partition)
 	fixture := windowsManifestBootstrapFixture{

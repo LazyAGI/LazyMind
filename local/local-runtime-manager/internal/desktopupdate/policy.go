@@ -133,13 +133,13 @@ func ResolveURL(c Config, raw string) (string, error) {
 	return "", failure("source_not_allowed", nil)
 }
 
-func decodeSignedPayload(raw []byte, c Config) ([]byte, error) {
+func decodeSignedPayload(raw []byte, c Config, maxBytes int) ([]byte, error) {
 	var envelope struct {
 		KeyID     string `json:"keyId"`
 		Payload   string `json:"payload"`
 		Signature string `json:"signature"`
 	}
-	if len(raw) > MaxEnvelopeBytes || decodeStrict(raw, &envelope) != nil {
+	if len(raw) > maxBytes || decodeStrict(raw, &envelope) != nil {
 		return nil, failure("policy_invalid", nil)
 	}
 	key, err := base64.StdEncoding.DecodeString(c.PublicKeys[envelope.KeyID])
@@ -165,7 +165,7 @@ func (*forbiddenManifestField) UnmarshalJSON([]byte) error {
 
 func decodeSigned(raw []byte, c Config) (Policy, []byte, error) {
 	var policy Policy
-	payload, err := decodeSignedPayload(raw, c)
+	payload, err := decodeSignedPayload(raw, c, MaxEnvelopeBytes)
 	if err != nil {
 		return policy, nil, err
 	}
@@ -237,7 +237,7 @@ func validatePolicy(p *Policy, c Config, now time.Time) error {
 		if c.Mode == "windows-policy" {
 			if r.Platform != "windows" || r.Arch != "amd64" || !channelAllows(c.Channel, r.Version) ||
 				r.UpdaterProtocol != c.UpdaterProtocol || r.MinUpdaterProtocol > c.UpdaterProtocol ||
-				r.InstalledManifest == nil || r.InstalledManifest.Size > MaxEnvelopeBytes {
+				r.InstalledManifest == nil || r.InstalledManifest.Size > MaxInstalledManifestBytes {
 				return failure("policy_invalid", nil)
 			}
 			artifacts = append(artifacts, r.InstalledManifest)

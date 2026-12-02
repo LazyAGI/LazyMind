@@ -15,6 +15,7 @@ from urllib.request import HTTPRedirectHandler, build_opener
 
 
 MAX_POLICY_BYTES = 1024 * 1024
+MAX_INSTALLED_MANIFEST_BYTES = 4 * 1024 * 1024
 log = logging.getLogger('desktop-update-publication')
 
 

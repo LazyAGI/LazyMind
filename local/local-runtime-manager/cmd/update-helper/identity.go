@@ -75,7 +75,7 @@ func verifyWindowsPolicyInstalledIdentity(ctx context.Context, executable string
 	defer root.Close()
 	name := filepath.Join("resources", "installed-manifest.json")
 	info, err := root.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > update.MaxEnvelopeBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > update.MaxInstalledManifestBytes {
 		return errors.New("build_identity_mismatch")
 	}
 	file, err := root.Open(name)
@@ -87,7 +87,7 @@ func verifyWindowsPolicyInstalledIdentity(ctx context.Context, executable string
 	if err != nil || !os.SameFile(info, opened) {
 		return errors.New("build_identity_mismatch")
 	}
-	manifest, err := io.ReadAll(io.LimitReader(file, update.MaxEnvelopeBytes+1))
+	manifest, err := io.ReadAll(io.LimitReader(file, update.MaxInstalledManifestBytes+1))
 	if err != nil || int64(len(manifest)) != info.Size() {
 		return errors.New("build_identity_mismatch")
 	}

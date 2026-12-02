@@ -25,6 +25,9 @@ func newWindowsManifestDownloadFixture(t *testing.T) *transferFixture {
 		id := release["releaseId"].(string)
 		path := "/releases/" + id + "/installed-manifest.json"
 		body := []byte("synthetic installed manifest for " + id)
+		if id == "r2" {
+			body = bytes.Repeat([]byte("m"), (1<<20)+1)
+		}
 		f.files[path] = body
 		digest := sha256.Sum256(body)
 		release["installedManifest"] = Artifact{

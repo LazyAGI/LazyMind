@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -108,6 +109,24 @@ func TestWindowsPolicyInstalledIdentityFixtureVerifies(t *testing.T) {
 	}
 	if err := desktopupdate.VerifyWindowsInstalledManifest(t.Context(), f.root, manifest, f.config, nil); err != nil {
 		t.Fatalf("invalid signed fixture: %v", err)
+	}
+}
+
+func TestWindowsPolicyIdentityReadsLargeManifest(t *testing.T) {
+	f := newWindowsPolicyIdentityFixture(t)
+	f.sign(t, f.config.ReleaseID, f.config.Version, f.key)
+	raw, err := os.ReadFile(f.manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = append(raw, bytes.Repeat([]byte(" "), (4<<20)-len(raw))...)
+	writeWindowsIdentityTestFile(t, f.manifest, raw)
+	if err := verifyWindowsPolicyInstalledIdentity(t.Context(), f.helper, f.config); err != nil {
+		t.Fatalf("offline installed helper rejected the valid manifest: %v", err)
+	}
+	writeWindowsIdentityTestFile(t, f.manifest, append(raw, ' '))
+	if verifyWindowsPolicyInstalledIdentity(t.Context(), f.helper, f.config) == nil {
+		t.Fatal("offline installed helper accepted an oversized manifest")
 	}
 }
 

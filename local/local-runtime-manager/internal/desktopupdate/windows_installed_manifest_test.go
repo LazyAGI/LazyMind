@@ -119,6 +119,25 @@ func TestWindowsInstalledManifestAcceptsTargetAndOfflineInstallation(t *testing.
 	}
 }
 
+func TestWindowsInstalledManifestEnvelopeBounds(t *testing.T) {
+	f := newInstalledManifestFixture(t)
+	raw := f.envelope(t, f.policy.private)
+	raw = append(raw, bytes.Repeat([]byte(" "), (4<<20)-len(raw))...)
+	target := f.target(t, raw)
+	if err := VerifyWindowsInstalledManifest(t.Context(), f.root, raw, f.policy.config, &target); err != nil {
+		t.Fatalf("valid four MiB manifest rejected: %v", err)
+	}
+	tooLarge := append(raw, ' ')
+	oversized := f.target(t, tooLarge)
+	if err := VerifyWindowsInstalledManifest(t.Context(), f.root, tooLarge, f.policy.config, &oversized); err == nil {
+		t.Fatal("oversized manifest accepted")
+	}
+	f.writeFile(t, "resources/app.asar", []byte("INVALID!! fixture: resources/app.asar"))
+	if err := VerifyWindowsInstalledManifest(t.Context(), f.root, raw, f.policy.config, &target); err == nil {
+		t.Fatal("large signed file list accepted a changed installed file")
+	}
+}
+
 func TestWindowsInstalledManifestOfflineVerificationRejectsWrongKeyAndChangedFile(t *testing.T) {
 	f := newInstalledManifestFixture(t)
 	installed := f.policy.config

@@ -198,6 +198,19 @@ class HistoricalReleasePlanTests(unittest.TestCase):
                          [(b['releaseId'], c['releaseId'])])
         self.assertEqual((self.root / 'plan/previous-envelope.json').read_bytes(), b'signed history')
 
+    def test_windows_file_manifest_size_is_independent_of_policy_metadata(self):
+        self.seed_windows_v3()
+        filename = self.root / 'current' / self.c['release']['releaseId'] / 'release.json'
+        for size in (4 * 1024 * 1024, 4 * 1024 * 1024 + 1):
+            self.c['release']['installedManifest']['size'] = size
+            write_json(filename, self.c)
+            with self.subTest(size=size):
+                if size == 4 * 1024 * 1024:
+                    self.prepare(verify_source_only=True, use_history=False, output_name='at-limit')
+                else:
+                    with self.assertRaisesRegex(ci_plan.PlanError, 'signed installed manifest'):
+                        self.prepare(verify_source_only=True, use_history=False, output_name='too-large')
+
     def test_windows_v3_rejects_unverified_or_unexpected_source(self):
         self.seed_windows_v3()
         for version, error in [('0.5.0406', 'stable version'), ('0.5.405', 'latest signed Windows v3')]:

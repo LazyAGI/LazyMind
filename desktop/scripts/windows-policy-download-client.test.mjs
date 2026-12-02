@@ -15,7 +15,7 @@ const release = {
   components: { size: 19, sha256: "b".repeat(64) },
   installedManifest: {
     url: "https://updates.example.invalid/releases/windows-amd64-1.1.0/installed-manifest.json",
-    size: 11,
+    size: 4 * 1024 * 1024,
     sha256: "c".repeat(64),
   },
 };
@@ -106,4 +106,10 @@ test("existing V2 preparation keeps its original arguments for a release without
   await runtime.prepareComponents(existingRelease, { packagePath: receipt.packagePath, componentsPath: receipt.componentsPath });
   assert.deepEqual(calls, [["--action", "prepare-components", "--release-id", release.releaseId,
     "--package", receipt.packagePath, "--components", receipt.componentsPath, "--control-stdin"]]);
+});
+
+
+test("Windows client rejects an installed manifest above four MiB", () => {
+  const { validInstalledManifest } = require("../electron/src/update-runtime-client");
+  assert.equal(validInstalledManifest({ ...release.installedManifest, size: 4 * 1024 * 1024 + 1 }), false);
 });
