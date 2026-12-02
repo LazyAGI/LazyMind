@@ -813,7 +813,8 @@ describe('paper library behavior', () => {
         expect(upload).not.toHaveBeenCalled();
         await act(async () => finishRefresh(refreshed));
         const confirm = await within(dialog).findByRole('button', { name: '添加 PDF' });
-        expect(confirm).toBeDisabled();
+        expect(confirm).toBeEnabled();
+        expect(within(dialog).getByText('这份 PDF 已存在')).toBeVisible();
         openUploadDetail(dialog);
         fireEvent.click(within(dialog).getByRole('button', { name: '替换' }));
         fireEvent.click(confirm);

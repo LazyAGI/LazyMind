@@ -129,24 +129,19 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
         const replay = !!row.confirmationStarted;
         const attachments = row.pdf ? pdfAttachments(data, row.target) : [];
         const duplicate = !!attachments.length && !repeated && row.state !== 'success' && row.state !== 'skipped';
-        const skipped = repeated || row.excluded || row.state === 'skipped' || row.decision === 'skip';
+        const skipped = repeated || row.excluded || row.state === 'skipped' || row.decision === 'skip' || (duplicate && row.decision !== 'replace' && !replay);
         const conflict = !!row.pdf && !!row.target && pdfIdentityMatch(row.target, row.pdf) === 'conflict';
         const uncertain = !replay && !!row.pdf && !!row.target && pdfIdentityMatch(row.target, row.pdf) === 'uncertain' && !duplicate;
-        const blocked = !replay && !skipped && !!row.paper && row.state !== 'success' && (
-            conflict || (duplicate && (!row.decision || !row.attachmentId)) || (uncertain && !row.confirmed)
+        const blocked = !replay && !row.excluded && !!row.paper && row.state !== 'success' && row.state !== 'skipped' && (
+            (conflict && (!!targetId || !skipped)) || (!skipped && ((duplicate && row.decision === 'replace' && !row.attachmentId) || (uncertain && !row.confirmed)))
         );
         return { row, repeated, attachments, duplicate, skipped, conflict, uncertain, blocked, replay };
     });
-    const duplicates = entries.filter(item => item.duplicate && !item.replay);
     const pending = entries.filter(({ row, skipped }) => row.paper && !skipped && row.state !== 'success' && row.state !== 'needs_review');
     const success = rows.filter(row => row.state === 'success').length;
     const failures = entries.filter(({ row, skipped }) => (row.state === 'failed' || row.state === 'needs_review') && !skipped).length;
     const skips = entries.filter(item => item.skipped).length;
     const finished = success === rows.length || (submitted && !pending.length);
-    const changeAll = (decision: FileRow['decision']) => {
-        const keys = new Set(duplicates.map(({ row }) => row.key));
-        setRows(current => current.map(row => keys.has(row.key) ? { ...row, decision } : row));
-    };
     const commit = async () => {
         if (locked.current || disabled || entries.some(item => item.blocked)) return;
         locked.current = true;
@@ -224,10 +219,6 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                     <Button type="text" icon={<FolderOpenOutlined aria-hidden="true"/>} disabled={fileDisabled || reading} onClick={() => folder.current?.click()}>文件夹</Button>
                 </div>
             </div>
-            {duplicates.length > 1 && <div className="paper-batch-controls">
-                <Button size="small" disabled={fileDisabled || reading} onClick={() => changeAll('replace')}>全部替换</Button>
-                <Button size="small" disabled={fileDisabled || reading} onClick={() => changeAll('skip')}>全部跳过</Button>
-            </div>}
             {Array.from(new Set(rows.filter(row => row.format).map(row => row.file))).map(file => {
                 const group = rows.filter(row => row.file === file);
                 if (!file || group.length < 2) return null;
@@ -241,19 +232,21 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                 </div>;
             })}
             <div className={`paper-batch-workspace${detailOpen ? ' is-expanded' : ''}${singleReview ? ' is-single' : ''}`}><div className="paper-batch-list-pane"><div className="paper-batch-list-heading"><span>待导入文件</span><span>{rows.length} 篇</span></div><ul className="paper-batch-list">
-            {entries.map(({ row, repeated, conflict, uncertain, replay }) => {
+            {entries.map(({ row, repeated, duplicate, skipped, conflict, uncertain, replay }) => {
                 const title = row.target?.metadata.title || row.paper?.metadata.title || row.path;
                 const inactive = fileDisabled || reading || row.state === 'success' || row.state === 'skipped';
                 const immutable = inactive || replay;
                 const open = row.key === expanded;
+                const duplicateStatus = duplicate || repeated || (row.state === 'skipped' && row.reason === '库中已有此题录');
                 const bibliographySummary = row.paper ? [row.paper.metadata.authors.join(', '), row.paper.metadata.year || '', row.paper.metadata.venue, row.paper.metadata.abstract].filter(Boolean).join(' · ') : '';
-                return <li key={row.key} className={open ? 'is-current' : undefined}>
+                return <li key={row.key} className={[open && 'is-current', duplicateStatus && 'is-duplicate'].filter(Boolean).join(' ')}>
                     <div className="paper-batch-row">
-                        <Checkbox aria-label={`导入 ${title}`} checked={!row.excluded} disabled={inactive} onChange={(event: { target: { checked: boolean } }) => patch(row.key, { excluded: !event.target.checked })}/>
+                        <Checkbox aria-label={`导入 ${title}`} checked={!skipped} disabled={inactive || duplicate && row.decision !== 'replace' || repeated} onChange={(event: { target: { checked: boolean } }) => patch(row.key, { excluded: !event.target.checked })}/>
                         <button type="button" className="paper-batch-entry" aria-label={title} aria-pressed={open} disabled={!row.paper} onClick={() => setExpanded(row.key)}>
                             <span className="paper-batch-entry-icon" aria-hidden="true">{row.format ? <FileTextOutlined/> : <FilePdfOutlined/>}</span>
                             <span className="paper-batch-entry-copy">
                                 <strong>{title}</strong>
+                                {duplicateStatus && <small className="paper-batch-entry-status">{row.decision === 'replace' ? '已存在 · 将替换' : row.state === 'skipped' ? '已存在 · 已跳过' : '已存在 · 将跳过'}</small>}
                                 {!!row.paper?.metadata.authors.length && <small className="paper-batch-entry-authors">{row.paper.metadata.authors.join('、')}</small>}
                                 <small className="paper-batch-entry-file" title={row.path}>{row.path}</small>
                             </span>
@@ -262,13 +255,12 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                         <Button type="text" className="paper-batch-remove" icon={<CloseOutlined aria-hidden="true"/>} aria-label={`移除 ${title}`} title="移除文件" disabled={fileDisabled || reading} onClick={() => removeRow(row.key)}/>
                     </div>
                     {!singleReview && <div className="paper-batch-row-notes">
-                            {!open && conflict && <small>PDF 与当前论文身份不一致，请核对</small>}
+                            {!open && conflict && (targetId || !skipped) && <small>PDF 与当前论文身份不一致，请核对</small>}
                             {!open && uncertain && !row.confirmed && <small>请核对论文归属</small>}
                             {!open && row.paper && !row.target && !row.paper.metadata.title.trim() && <small>将使用文件名作为题名</small>}
                             {row.reason && <div role={row.state === 'failed' || row.state === 'needs_review' ? 'alert' : 'status'}>{row.reason}
                                 {row.state === 'failed' && row.file && !row.documentId && (!row.paper || row.reason?.includes('重新识别')) && <Button type="link" size="small" disabled={fileDisabled || reading} onClick={() => void append([{ file: row.file, path: row.path }], row.key)}>重试识别</Button>}
                             </div>}
-                            {repeated && row.state !== 'skipped' && <small>本次列表中已有相同文献，将跳过</small>}
                             {row.state === 'success' && <small>已导入</small>}
                     </div>}
 
@@ -283,17 +275,17 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                     target={selected.row.target} papers={data.papers}
                     candidateIds={pdfTargetCandidates(data.papers, selected.row.pdf).map(p => p.id)}
                     fixedTarget={!!targetId || !!selected.row.documentId}
-                    conflict={selected.conflict} requiresConfirmation={selected.uncertain}
+                    conflict={selected.conflict && (!!targetId || !selected.skipped)} requiresConfirmation={selected.uncertain}
                     confirmed={!!selected.row.confirmed}
                     disabled={fileDisabled || reading || selected.replay || selected.row.state === 'success' || selected.row.state === 'skipped'}
                     metadataReadOnly={!!selected.row.documentId}
                     onConfirmedChange={confirmed => patch(selected.row.key, { confirmed })}
                     onTargetChange={id => patch(selected.row.key, { ...selectTarget(selected.row, data, data.papers.find(p => p.id === id)), selectedNew: !id })}
                     onMetadataChange={metadata => selected.row.paper && patch(selected.row.key, { paper: { ...selected.row.paper, metadata } })}/>
-                {selected.duplicate && <div className="paper-batch-duplicate"><span>该文件已上传，是否覆盖？</span>
-                        {selected.attachments.length > 1 && <Select aria-label="待替换的 PDF 附件" value={selected.row.attachmentId} placeholder="选择要替换的附件" options={selected.attachments.map(a => ({ value: a.id, label: a.name }))} disabled={fileDisabled || reading || selected.replay} onChange={(attachmentId: string) => patch(selected.row.key, { attachmentId })}/>}
-                        <div className="paper-batch-controls">{(['replace', 'skip'] as const).map(decision =>
-                            <Button size="small" aria-label={decision === 'replace' ? '替换' : '跳过'} key={decision} disabled={fileDisabled || reading || selected.replay} aria-pressed={selected.row.decision === decision} type={selected.row.decision === decision ? 'primary' : 'default'} onClick={() => patch(selected.row.key, { decision })}>{decision === 'replace' ? '替换' : '跳过'}</Button>)}</div>
+                {selected.duplicate && <div className="paper-batch-duplicate">
+                        <div><strong>{selected.row.decision === 'replace' ? '准备替换已有 PDF' : '这份 PDF 已存在'}</strong><span>{selected.row.decision === 'replace' ? '确认要更新的附件，然后继续导入。' : '导入时会自动跳过，不影响其他论文。'}</span></div>
+                        {selected.attachments.length > 1 && selected.row.decision === 'replace' && <Select aria-label="待替换的 PDF 附件" value={selected.row.attachmentId} placeholder="选择要替换的附件" options={selected.attachments.map(a => ({ value: a.id, label: a.name }))} disabled={fileDisabled || reading || selected.replay} onChange={(attachmentId: string) => patch(selected.row.key, { attachmentId })}/>}
+                        <Button type="link" aria-label={selected.row.decision === 'replace' ? '跳过' : '替换'} disabled={fileDisabled || reading || selected.replay} onClick={() => patch(selected.row.key, { decision: selected.row.decision === 'replace' ? 'skip' : 'replace' })}>{selected.row.decision === 'replace' ? '仍然跳过' : '替换此附件'}</Button>
                     </div>}
                 {singleReview && selected.row.reason && <div className="paper-batch-single-status" role={selected.row.state === 'failed' || selected.row.state === 'needs_review' ? 'alert' : 'status'}>{selected.row.reason}
                     {selected.row.state === 'failed' && selected.row.file && !selected.row.documentId && (!selected.row.paper || selected.row.reason.includes('重新识别')) && <Button type="link" size="small" disabled={fileDisabled || reading} onClick={() => void append([{ file: selected.row.file, path: selected.row.path }], selected.row.key)}>重试识别</Button>}
@@ -301,8 +293,8 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
             </aside>}
             </div>
             {submitted && <div role="status">导入结果：成功 {success} 篇，失败 {failures} 项，跳过 {skips} 项</div>}
-            <div className="paper-batch-footer"><div className="paper-batch-selection-count">已选择 <strong>{entries.filter(item => !item.row.excluded && item.row.state !== 'skipped').length}</strong> / {rows.length} 篇</div><div className="paper-library-modal-actions"><Button type="primary" loading={fileDisabled} disabled={disabled || entries.some(item => item.blocked) || finished}
-                onClick={() => void commit()}>{single?.target ? '添加 PDF' : pending.length ? '加入论文库' : '确认导入'}</Button></div>
+            <div className="paper-batch-footer"><div className="paper-batch-selection-count">已选择 <strong>{entries.filter(item => !item.skipped && item.row.state !== 'success').length}</strong> / {rows.length} 篇</div><div className="paper-library-modal-actions"><Button type="primary" loading={fileDisabled} disabled={disabled || entries.some(item => item.blocked) || finished}
+                onClick={() => void commit()}>{single?.target ? '添加 PDF' : '加入论文库'}</Button></div>
             </div>
         </>}
     </div>;

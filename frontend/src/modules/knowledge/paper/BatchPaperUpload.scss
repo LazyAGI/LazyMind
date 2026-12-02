@@ -91,6 +91,12 @@
 .paper-batch-list > li.is-current {
   border-color: #a9c1ec; background: #fbfdff; box-shadow: 0 3px 12px rgb(49 91 170 / 8%);
 }
+.paper-batch-list > li.is-duplicate {
+  border-color: #ecd9b9; background: #fffcf7;
+}
+.paper-batch-list > li.is-current.is-duplicate {
+  border-color: #d9b979; box-shadow: 0 3px 12px rgb(133 94 32 / 9%);
+}
 .paper-batch-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; gap: 2px; min-width: 0; }
 .paper-batch-row > .ant-checkbox-wrapper { display: grid; place-items: center; width: 44px; height: 44px; margin: 0; }
 .paper-batch-entry {
@@ -108,6 +114,10 @@
 .paper-batch-entry-copy strong {
   display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   color: #253752; font-size: 13px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere;
+}
+.paper-batch-entry-status {
+  align-self: flex-start; padding: 1px 6px; border-radius: 4px;
+  background: #fff0d7; color: #855b17 !important; font-size: 11px; line-height: 1.5;
 }
 .paper-batch-entry-authors, .paper-batch-entry-file {
   display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -171,10 +181,12 @@
 .paper-pdf-preview-section > button:hover { color: var(--paper-accent); }
 .paper-pdf-preview { display: block; width: 100%; height: 340px; margin-top: 6px; border: 1px solid #e1e7ee; border-radius: 8px; background: #fafafa; }
 .paper-batch-duplicate {
-  display: grid; gap: 10px; margin-top: 18px; padding: 14px;
-  border: 1px solid #e6d8bf; border-radius: 9px; background: #fffbf3; font-size: 13px;
+  display: grid; gap: 10px; margin-top: 18px; padding: 14px 16px;
+  border: 1px solid #ecd9b9; border-radius: 9px; background: #fffbf4; font-size: 12px;
 }
-.paper-batch-duplicate .paper-batch-controls { padding: 0; }
+.paper-batch-duplicate strong { display: block; color: #6f501e; font-size: 13px; font-weight: 600; }
+.paper-batch-duplicate > div > span { display: block; margin-top: 4px; color: #856c48; }
+.paper-batch-duplicate .ant-btn { justify-self: start; height: 32px; padding: 0; }
 .paper-batch-single-status { display: flex; align-items: center; gap: 8px; margin-top: 16px; color: #9b5d37; font-size: 12px; }
 .paper-batch-footer {
   display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px;
