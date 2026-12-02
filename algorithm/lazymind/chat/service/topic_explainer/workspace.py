@@ -804,8 +804,9 @@ class ExplainerWorkspace:
             self.source_image(**image_ref)
             return {'path': path, 'source_kind': 'original_image', **self._image_receipt(image_ref),
                     'physical_page': page or None,
-                    'source_note': 'Original figure requested. If the pixels are missing, call view_image again '
-                                   'for an observation or use mode=state for PDF labels.'}
+                    'source_note': 'The original pixels accompany this tool result in a separate image block. '
+                                   'Read that image now and retain relevant visual details for the draft. '
+                                   'For precise PDF label coordinates, use mode=state.'}
         with self._source_original(path) as (original, metadata):
             if mode == 'state':
                 return {**self._pdf_layout(original, path, page, offset, pdf_region), **metadata}
