@@ -1805,7 +1805,7 @@ function TabSlotGrid({
       </div>;
     }
   }
-  if (compactEmptyStates && allHidden) return <div className='workflow-panel__empty' role='status'>
+  if ((compactEmptyStates || tab.slots.length === 0) && allHidden) return <div className='workflow-panel__empty' role='status'>
     {t(workflowEmptyStateKey(session, resolveWorkflowTabStepId(tab, session.steps)))}
   </div>;
   const renderSlot = (slotDef: SlotDef) => {
@@ -1911,7 +1911,7 @@ export function WorkflowPanel({
     window.addEventListener(DEVELOPER_ACTIVE_EVENT, update);
     return () => window.removeEventListener(DEVELOPER_ACTIVE_EVENT, update);
   }, []);
-  const ui = useMemo(() => workflowUIForAudience(rawUI ?? EMPTY_WORKFLOW_UI, developerMode), [rawUI, developerMode]);
+  const ui = useMemo(() => workflowUIForAudience(rawUI ?? EMPTY_WORKFLOW_UI, developerMode, session?.projection), [rawUI, developerMode, session?.projection]);
   const hiddenSlots = useMemo(() => developerMode ? new Set<string>() : hiddenUserSlots(rawUI ?? {}), [rawUI, developerMode]);
   const { view, update: updateView, key: viewKey } = useWorkflowViewState(session, ui, uiReady);
   const expanded = view.expanded;

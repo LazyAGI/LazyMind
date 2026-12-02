@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"lazymind/core/common/executionstatus"
 	"lazymind/core/workflow/publication"
 	"os"
 	"sort"
@@ -465,6 +466,7 @@ func CreateSessionStep(ctx context.Context, db *gorm.DB, sessionID, stepID, task
 // Terminal states are first-writer-wins: once a step has been interrupted by the
 // user, delayed start/done/error frames from the SubAgent stream cannot revive it.
 func UpdateStepStatus(ctx context.Context, db *gorm.DB, taskID, status string) error {
+	status = executionstatus.Normalize(status)
 	return common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
 		var rows []orm.WorkflowSessionStep
 		if err := tx.Where("task_id = ?", taskID).Find(&rows).Error; err != nil {
@@ -472,7 +474,7 @@ func UpdateStepStatus(ctx context.Context, db *gorm.DB, taskID, status string) e
 		}
 		for _, row := range rows {
 			if row.Status == status || row.Validity == "stale" || row.Status == "succeeded" || row.Status == "failed" ||
-				row.Status == "interrupted" || row.Status == "cancelled" || row.Status == "canceled" {
+				row.Status == "interrupted" || row.Status == "canceled" {
 				continue
 			}
 			var session orm.WorkflowSession
@@ -484,7 +486,7 @@ func UpdateStepStatus(ctx context.Context, db *gorm.DB, taskID, status string) e
 			}
 			q := tx.Model(&orm.WorkflowSessionStep{}).Where("id = ? AND status <> ?", row.ID, status).
 				Where("NOT (status = ? AND terminal_code = ?)", StepStatusInterrupted, "WORKFLOW_STOPPED")
-			terminal := []string{StepStatusSucceeded, StepStatusFailed, StepStatusInterrupted, "cancelled", "canceled"}
+			terminal := []string{StepStatusSucceeded, StepStatusFailed, StepStatusInterrupted, "canceled", "cancelled"}
 			if status == StepStatusRunning || status == StepStatusSucceeded || status == StepStatusFailed || status == StepStatusInterrupted {
 				q = q.Where("status NOT IN ?", terminal)
 			}

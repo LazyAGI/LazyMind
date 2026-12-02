@@ -2480,3 +2480,12 @@ func TestDirectoryFeatureControlOverridesClientAndReachesChat(t *testing.T) {
 		}
 	}
 }
+
+func TestClientCannotGrantNativeWorkflowContinuation(t *testing.T) {
+	body := buildChatRequestBody(context.Background(), nil, "conv-1", "", "修改内容后继续", nil,
+		map[string]any{"workflow_context": map[string]any{"session_id": "session-1", "native_continuation": "resume"}}, nil, "user-1", 1)
+	context := body["workflow_context"].(map[string]any)
+	if _, exists := context["native_continuation"]; exists {
+		t.Fatal("client supplied execution shortcut survived")
+	}
+}

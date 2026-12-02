@@ -40,6 +40,29 @@ func ordinaryFixture(t *testing.T) (*orm.DB, orm.WorkflowSession, time.Time) {
 	return db, session, now
 }
 
+func TestHostedHumanArtifactWithSequenceRemainsVisible(t *testing.T) {
+	db, session, now := ordinaryFixture(t)
+	row := orm.WorkflowSessionStep{ID: "hosted-attempt", SessionID: session.ID, StepID: "write", TaskID: "hosted-task", ExecutorHost: "external-agent", Attempt: 1, Status: "succeeded", Validity: "effective", CreatedAt: now, UpdatedAt: now}
+	if err := db.Create(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	humanID, seq := "hosted-output", 1
+	if err := db.Create(&orm.WorkflowHumanArtifact{ID: humanID, SessionID: session.ID, Slot: "report", ContentType: "text", Value: json.RawMessage(`{"text":"hosted report"}`), CreatedAt: now}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.WorkflowSlotRevision{ID: "hosted-revision", SessionID: session.ID, SlotID: "report", Slot: "report", StepID: "write", Attempt: 1, ProducerAttemptID: row.ID, HumanArtifactID: &humanID, ArtifactSeq: &seq, Revision: 1, Selected: true, Validity: "effective", CreatedAt: now}).Error; err != nil {
+		t.Fatal(err)
+	}
+	view, err := projectOrdinarySession(t.Context(), db.DB, &session)
+	if err != nil || len(view.Tasks[0].StageArtifacts) != 1 || view.Tasks[0].StageArtifacts[0].InlineContent != "hosted report" {
+		t.Fatalf("hosted output was lost: %+v %v", view.Tasks, err)
+	}
+	graph, err := projectSession(t.Context(), db.DB, &session)
+	if err != nil || graph.AttemptHistory["write"][0].ArtifactCount != 1 {
+		t.Fatalf("hosted graph count: %+v %v", graph, err)
+	}
+}
+
 func TestOrdinaryWorkflowAdmittedAttemptsDisplayRunning(t *testing.T) {
 	for _, status := range []string{"queued", "claimed"} {
 		t.Run(status, func(t *testing.T) {
@@ -67,6 +90,58 @@ func TestOrdinaryWorkflowAdmittedAttemptsDisplayRunning(t *testing.T) {
 				t.Fatalf("display projection changed execution state: %s", stored.Status)
 			}
 		})
+	}
+}
+
+func TestOrdinaryWorkflowRewindUsesCurrentAttemptsOnly(t *testing.T) {
+	db, session, now := ordinaryFixture(t)
+	for _, row := range []orm.WorkflowSessionStep{
+		{ID: "write-old", SessionID: session.ID, StepID: "write", Attempt: 1, Status: "succeeded", Validity: "stale", CreatedAt: now, UpdatedAt: now},
+		{ID: "write-retry", SessionID: session.ID, StepID: "write", Attempt: 2, Status: "running", Validity: "effective", CreatedAt: now, UpdatedAt: now},
+		{ID: "review-old", SessionID: session.ID, StepID: "review", Attempt: 1, Status: "succeeded", Validity: "stale", CreatedAt: now, UpdatedAt: now},
+	} {
+		if err := db.Create(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	view, err := projectOrdinarySession(t.Context(), db.DB, &session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Tasks[0].Status != "running" || view.Tasks[0].AttemptID == nil || *view.Tasks[0].AttemptID != "write-retry" {
+		t.Fatalf("retry must replace stale history: %+v", view.Tasks[0])
+	}
+	downstream := view.Tasks[1]
+	if downstream.Status != "pending" || downstream.AttemptID != nil || downstream.TaskID != nil || downstream.ExecutionID != "" || downstream.DisplayKey != "workflow:ordinary-session:review:pending" {
+		t.Fatalf("invalidated downstream step must await a new attempt: %+v", downstream)
+	}
+	if len(downstream.StageArtifacts) != 0 || len(downstream.ProcessSteps) != 0 || downstream.Timing.StartedAt != nil {
+		t.Fatalf("pending step must not reuse historical details: %+v", downstream)
+	}
+	var old orm.WorkflowSessionStep
+	if err := db.First(&old, "id = ?", "review-old").Error; err != nil || old.Validity != "stale" {
+		t.Fatalf("historical validity must remain unchanged: %+v, %v", old, err)
+	}
+	retry := orm.WorkflowSessionStep{ID: "review-retry", SessionID: session.ID, StepID: "review", Attempt: 2,
+		Status: "queued", Validity: "effective", CreatedAt: now, UpdatedAt: now}
+	if err := db.Create(&retry).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"queued", "running", "succeeded"} {
+		if err := db.Model(&retry).Update("status", status).Error; err != nil {
+			t.Fatal(err)
+		}
+		view, err := projectOrdinarySession(t.Context(), db.DB, &session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := status
+		if status == "queued" {
+			want = "running"
+		}
+		if got := view.Tasks[1]; got.Status != want || got.AttemptID == nil || *got.AttemptID != retry.ID {
+			t.Fatalf("downstream retry must supersede stale history: %+v", got)
+		}
 	}
 }
 
@@ -376,6 +451,13 @@ func TestOrdinaryWorkflowHidesInternalSlotsFromPinnedPackage(t *testing.T) {
 				}
 				if view.Tasks[0].Pages.StageArtifacts.Total != 3 || len(view.Tasks[0].StageArtifacts) != 2 || len(view.Runs[0].FinalArtifacts) != 3 {
 					t.Fatalf("visible output counts: stage=%d final=%d", len(view.Tasks[0].StageArtifacts), len(view.Runs[0].FinalArtifacts))
+				}
+				projection, err := projectSession(t.Context(), db.DB, &session)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := projection.AttemptHistory["write"][0].ArtifactCount; got != int64(view.Tasks[0].Pages.StageArtifacts.Total) {
+					t.Fatalf("graph count=%d, public task count=%d", got, view.Tasks[0].Pages.StageArtifacts.Total)
 				}
 				for _, artifact := range view.Tasks[0].StageArtifacts {
 					if artifact.ArtifactID == "edited-report" && (artifact.InlineContent != "edited" || artifact.Name != "文献综述.md") {

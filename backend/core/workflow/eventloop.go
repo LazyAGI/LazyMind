@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"lazymind/core/common/executionstatus"
 	"net/http"
 	"strings"
 	"time"
@@ -784,6 +785,7 @@ func OnSubAgentDone(
 	onSSE func(eventType string, payload map[string]any),
 	pctx *WorkflowChatContext,
 ) {
+	status = executionstatus.Normalize(status)
 	if observed, err := observeControlledTaskCompletion(ctx, db, taskID, status, summary, onSSE, pctx); err != nil {
 		// A failed notification read is not a failed execution. Recovery can
 		// replay it; never publish an unfenced workflow failure as a fallback.
@@ -810,7 +812,7 @@ func OnSubAgentDone(
 		if step.Validity == "stale" {
 			return
 		}
-		if step.Status != status && (step.Status == "succeeded" || step.Status == "failed" || step.Status == "interrupted" || step.Status == "cancelled" || step.Status == "canceled") {
+		if step.Status != status && (step.Status == "succeeded" || step.Status == "failed" || step.Status == "interrupted" || step.Status == "canceled") {
 			return
 		}
 	}

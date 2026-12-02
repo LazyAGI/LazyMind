@@ -2,6 +2,17 @@ import { expect, it } from 'vitest';
 import { reconcileWorkflowTasks, taskBelongsToWorkflow, workflowTaskDisplayStatus } from './workflowTaskStatus';
 import type { WorkflowSessionStep } from '../store/workflowPanel';
 
+it.each(['canceled', 'cancelled'])('normalizes %s without treating cancellation alone as a user pause', status => {
+  expect(workflowTaskDisplayStatus(status)).toBe('canceled');
+  expect(workflowTaskDisplayStatus(status, 'failed')).toBe('canceled');
+  expect(workflowTaskDisplayStatus(status, 'running')).toBe('canceled');
+  expect(workflowTaskDisplayStatus(status, 'paused')).toBe('paused');
+});
+
+it.each(['succeeded', 'failed', 'pending', 'skipped'])('preserves %s steps when their workflow is paused', status => {
+  expect(workflowTaskDisplayStatus(status, 'paused')).toBe(status);
+});
+
 it.each(['queued', 'claimed', 'running'])('displays the internal %s execution phase as running', status => {
   expect(workflowTaskDisplayStatus(status)).toBe('running');
 });

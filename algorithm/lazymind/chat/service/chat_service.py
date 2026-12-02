@@ -2427,6 +2427,7 @@ async def _handle_chat_impl(
                 current_plan = plan
                 current_query = query
                 pending_ask = workflow_contribution.pending_ask
+                continuation_tools = workflow_contribution.continuation_tools
                 while True:
                     invocation_result: Any = None
                     response_text: list[str] = []
@@ -2437,27 +2438,34 @@ async def _handle_chat_impl(
                             yield 'final', None
                         guarded_agent_stream = pending_question_stream()
                     else:
-                        # runtime_llm builds ReactAgent's FunctionCall first, then
-                        # returns the configured model copy carrying this agent's
-                        # prompt, formatter, tools, and complete chat history.
-                        install_stream_interrupt_hook(executor.runtime_llm(react_agent))
-                        initial_agent_stream = AgentInvocation(executor, react_agent, current_plan).stream(
-                            # Turns and their workflow tasks share the conversation trace.
-                            trace_id=conversation_id or conversation.session_id,
-                            session_id=conversation_id or conversation.session_id,
-                            request_tags=['handle_chat', 'agent'],
-                        )
-                        guarded_agent_stream = guard_workflow_agent_stream(
-                            initial_agent_stream,
-                            all_tools=all_tools,
-                            query=current_query,
-                            runtime_prompt=prompt_bundle.system_prompt,
-                            agent=agent,
-                            runtime_config=_cfg,
-                            fs=FS,
-                            stop_tools=stop_tools,
-                            history=current_plan.history,
-                        )
+                        def model_stream(current_plan=current_plan, current_query=current_query):
+                            # runtime_llm builds ReactAgent's FunctionCall first, then
+                            # returns the configured model copy carrying this agent's
+                            # prompt, formatter, tools, and complete chat history.
+                            install_stream_interrupt_hook(executor.runtime_llm(react_agent))
+                            initial_agent_stream = AgentInvocation(executor, react_agent, current_plan).stream(
+                                # Turns and their workflow tasks share the conversation trace.
+                                trace_id=conversation_id or conversation.session_id,
+                                session_id=conversation_id or conversation.session_id,
+                                request_tags=['handle_chat', 'agent'],
+                            )
+                            return guard_workflow_agent_stream(
+                                initial_agent_stream,
+                                all_tools=all_tools,
+                                query=current_query,
+                                runtime_prompt=prompt_bundle.system_prompt,
+                                agent=agent,
+                                runtime_config=_cfg,
+                                fs=FS,
+                                stop_tools=stop_tools,
+                                history=current_plan.history,
+                            )
+                        if continuation_tools is not None:
+                            from lazymind.chat.workflow.native_continuation import continue_workflow
+                            guarded_agent_stream = continue_workflow(continuation_tools, model_stream)
+                            continuation_tools = None
+                        else:
+                            guarded_agent_stream = model_stream()
                     try:
                         async with aclosing(guarded_agent_stream):
                             async for kind, payload in guarded_agent_stream:

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"lazymind/core/common/executionstatus"
 	"lazymind/core/common/orm"
 	"lazymind/core/workflow/graphengine"
 )
@@ -108,6 +109,8 @@ func readState(db *gorm.DB, session orm.WorkflowSession, completed bool) (View, 
 	if running {
 		return View{Status: "running", Reason: "executing"}, nil
 	}
+	// A historical stop cannot override a new controller failure after resume.
+	// Recognize cancellation's stop evidence while preserving the run lifecycle.
 	paused := session.Status == "stopped" || (session.Status == "waiting" && !stoppedAt.IsZero())
 	for _, step := range current {
 		if step.CreatedAt.After(stoppedAt) && session.Status != "stopped" {
@@ -216,7 +219,8 @@ func legacyUserStoppedAt(db *gorm.DB, current []orm.WorkflowSessionStep) (time.T
 	stepByTask := map[string]orm.WorkflowSessionStep{}
 	ids := make([]string, 0)
 	for _, step := range current {
-		if step.Status != "interrupted" || step.TerminalCode != "" || step.TaskID == "" {
+		status := executionstatus.Normalize(step.Status)
+		if (status != "interrupted" && status != executionstatus.Canceled) || step.TerminalCode != "" || step.TaskID == "" {
 			continue
 		}
 		stepByTask[step.TaskID] = step
@@ -227,7 +231,7 @@ func legacyUserStoppedAt(db *gorm.DB, current []orm.WorkflowSessionStep) (time.T
 	}
 	var tasks []struct{ ID string }
 	if err := db.Model(&orm.SubAgentTask{}).Select("id").
-		Where("id IN ? AND status = ? AND summary = ?", ids, "interrupted", legacyUserStopSummary).
+		Where("id IN ? AND status IN ? AND summary = ?", ids, []string{"interrupted", "canceled", "cancelled"}, legacyUserStopSummary).
 		Find(&tasks).Error; err != nil {
 		return time.Time{}, err
 	}

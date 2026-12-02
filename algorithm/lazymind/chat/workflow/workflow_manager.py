@@ -115,6 +115,8 @@ class WorkflowAgentContribution:
     # This callback is never exposed as a model tool.
     bind_successor: Optional[Callable[[Dict[str, Any]], None]] = None
     pending_ask: Optional[Dict[str, Any]] = None
+    # Only Core-admitted, exact lifecycle controls can use this host path.
+    continuation_tools: Optional[List[Any]] = None
 
     @property
     def required_tool_names(self) -> tuple[str, ...]:
@@ -144,7 +146,7 @@ def _step_request_input(bound_input: Optional[str], session_id: str, request_quo
 
     cfg = _agentic_config()
     current_input = str(
-        bound_input or cfg.get('workflow_current_query') or cfg.get('query') or ''
+        bound_input if bound_input is not None else cfg.get('workflow_current_query') or cfg.get('query') or ''
     ).strip()
     if request_quote:
         if not request_quote.strip() or request_quote not in current_input:
@@ -643,6 +645,7 @@ def _safe_session_tools(
     user_input: Optional[Union[str, Callable[[], str]]] = None,
     checkpoint: Optional[InputCheckpoint] = None,
     workflow_context: Optional[Dict[str, Any]] = None,
+    retry_origin: Optional[str] = None,
 ) -> List[Any]:
     """Model tools whose protocol and concurrency parameters are Host-injected."""
     capability = (
@@ -748,7 +751,7 @@ def _safe_session_tools(
                         )
                         for value in requested
                     ],
-                    retry_origin=(
+                    retry_origin=retry_origin or (
                         'user' if bool(cfg.get('user_authorized_workflow_retry'))
                         else 'automatic'
                     ),
@@ -2721,6 +2724,11 @@ def resolve_workflow_injection(
             # through its accepted structured result, never merely by tool name.
             tools, [action.tool.__name__ for action in completed_actions],
             patch, runtime_context, runtime_policy, bind_successor,
+            continuation_tools=(
+                _safe_session_tools(toolkit, selected_session_id, user_input='',
+                                    checkpoint=checkpoint, workflow_context=session_holder, retry_origin='user')
+                if context.get('native_continuation') in {'resume', 'approve'} else None
+            ),
         )
 
     del disabled_builtin_workflows

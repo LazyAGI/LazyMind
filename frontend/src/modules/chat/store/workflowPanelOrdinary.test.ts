@@ -37,6 +37,21 @@ describe('ordinary workflow recovery', () => {
     expect(applyOrdinaryWorkflowSnapshot(restored, { ...snapshot(5), session_id: 'different' })).toBe(restored);
   });
 
+  it('does not attach the previous hosted attempt snapshot to a newly admitted retry', () => {
+    const restored = applyOrdinaryWorkflowSnapshot(session(), snapshot(4, 'attempt-1'));
+    expect(restored.steps?.[0].ordinary?.attempt_id).toBe('attempt-1');
+    expect(restored.steps?.[1].ordinary).toBeUndefined();
+  });
+
+  it('attaches a pending logical step only while it has no effective attempt', () => {
+    const pending = snapshot(4);
+    pending.tasks[0] = { ...pending.tasks[0], display_key: 'workflow:session:write:pending',
+      attempt_id: null, execution_id: '', status: 'pending' };
+    const stale = { ...session(), steps: session().steps!.map(step => ({ ...step, validity: 'stale' as const })) };
+    expect(applyOrdinaryWorkflowSnapshot(stale, pending).steps?.[1].ordinary?.status).toBe('pending');
+    expect(applyOrdinaryWorkflowSnapshot(session(), pending).steps?.[1].ordinary).toBeUndefined();
+  });
+
   it('updates legacy run outputs by revision without fabricating timing', () => {
     const current = applyOrdinaryWorkflowSnapshot(session(), snapshot(1));
     const next = snapshot(2);

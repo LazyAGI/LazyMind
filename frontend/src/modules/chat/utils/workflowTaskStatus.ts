@@ -1,15 +1,24 @@
 import type { TaskStatus } from '../store/taskCenter';
 import type { WorkflowSessionStep } from '../store/workflowPanel';
 
+/** Accept old snapshots at the boundary; all display logic uses the American spelling. */
+export function normalizeWorkflowExecutionStatus(status: string): string {
+  return status === 'cancelled' ? 'canceled' : status;
+}
+
 /** The backend display state confirms a user stop; other interruptions are failures.
  * Callers must only pass the owning workflow state for its current, effective attempt.
  * Keep persisted execution statuses unchanged so retries and history retain their meaning.
  */
 export function workflowTaskDisplayStatus(status: string, workflowStatus?: string): string {
+  status = normalizeWorkflowExecutionStatus(status);
   // Queueing and claiming are internal phases of an admitted execution.
   if (status === 'queued' || status === 'claimed') return 'running';
+  // Stop revokes hosted executions as canceled and interrupts native ones.
+  // Both represent a pause only when the owning workflow confirms a user stop.
+  if (workflowStatus === 'paused' && (status === 'canceled' || status === 'interrupted')) return 'paused';
   if (status !== 'interrupted') return status;
-  return workflowStatus === 'paused' ? 'paused' : 'failed';
+  return 'failed';
 }
 
 /** Workflow attempt status is shared with the main panel; logs and artifacts remain task-owned. */
@@ -23,7 +32,7 @@ export function reconcileWorkflowTasks<T extends { task_id: string; status: Task
     const attempt = attempts.get(task.task_id);
     if (!attempt) return task;
     const normalized = attempt.status === 'queued' || attempt.status === 'claimed' ? 'running'
-      : attempt.status === 'cancelled' ? 'canceled' : attempt.status;
+      : normalizeWorkflowExecutionStatus(attempt.status);
     if (!['pending', 'running', 'succeeded', 'failed', 'interrupted', 'canceled'].includes(normalized)) return task;
     return normalized === task.status ? task : { ...task, status: normalized as TaskStatus };
   });
