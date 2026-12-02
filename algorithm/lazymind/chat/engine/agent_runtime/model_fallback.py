@@ -268,7 +268,7 @@ class FallbackLLM(ModuleBase, LLMBase):
             selected_stream = {**(stream if isinstance(stream, dict) else {}), '_stream_sink': sink} if stream else False
             view = raw.share(prompt=_copy_prompt(self._prompt), format=lambda message: message,
                              stream=selected_stream, copy_static_params=True)
-            enable_tool_call_stream(view)
+            supplier = enable_tool_call_stream(view)
             usage_module_id = self._used_by_moduleid or self._module_id
             view.used_by(usage_module_id)
             budget = build_context_budget(current.max_input_tokens)
@@ -291,7 +291,7 @@ class FallbackLLM(ModuleBase, LLMBase):
             candidate_input = input
             supports_images = raw.type == 'VLM' or (current.llm_config.get('llm') or {}).get('vision') is True
             if self._visual_tool_input and supports_images:
-                candidate_input = self._visual_tool_input(input, view)
+                candidate_input = self._visual_tool_input(input, supplier)
 
             def check_request(
                 request, current=current, budget=budget,

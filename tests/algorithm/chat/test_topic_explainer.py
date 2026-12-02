@@ -1017,7 +1017,8 @@ def test_native_sonnet_request_encodes_figure_as_anthropic_image_block(provider,
     import base64
     from PIL import Image
     from lazyllm.common import new_session
-    from lazyllm.module.llms.onlinemodule.supplier.claude import ClaudeChat
+    from lazyllm import OnlineChatModule
+    from lazyllm.module.llms.onlinemodule.chat import dynamic_chat_config
     from lazymind.chat.engine.agent_runtime.model_cancellation import CancellableLLM
     from lazymind.chat.service.topic_explainer.visual_input import with_source_images
     from types import SimpleNamespace
@@ -1035,8 +1036,9 @@ def test_native_sonnet_request_encodes_figure_as_anthropic_image_block(provider,
          'content': json.dumps({'author_image_id': image_id})},
     ]
     provider.script['sonnet'] = [{'message': {'content': 'Received.'}}]
-    with new_session('native-sonnet-figure'):
-        model = ClaudeChat(api_key='test', model='sonnet', base_url=provider.url, stream=False, type='vlm')
+    with new_session('native-sonnet-figure'), dynamic_chat_config(source='claude', model='sonnet',
+                                                                 url=provider.url, skip_auth=True):
+        model = OnlineChatModule(source='dynamic', stream=False, type='vlm').prompt('')
         runner = CancellableLLM(model, cancel_check=lambda _: False,
                                 visual_tool_input=lambda current, view: with_source_images(current, workspace, view))
         runner({'input': messages})

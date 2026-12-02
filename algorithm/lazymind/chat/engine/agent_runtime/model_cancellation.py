@@ -44,9 +44,9 @@ class CancellableLLM(ModuleBase, LLMBase):
         view = self._llm.share(prompt=self._prompt, format=self._formatter, stream=self._stream)
         view._static_params = self._static_params
         view.used_by(self._used_by_moduleid or self._module_id)
-        enable_tool_call_stream(view)
+        supplier = enable_tool_call_stream(view)
         if self._visual_tool_input and view.type == 'VLM':
-            input = self._visual_tool_input(input, view)
+            input = self._visual_tool_input(input, supplier)
         result = view(input, *args, call_control=control, **kwargs)
         control.check()
         return result
