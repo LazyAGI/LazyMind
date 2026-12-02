@@ -384,6 +384,8 @@ describe('shared workflow compact layout', () => {
     }, slots: [{ slot_id: slotId, slot: slotId, step_id: stepId, selected: true, revision: 1, artifact_value: { text: '正文' } }] as WorkflowSession['slots'] };
     view.rerender(<WorkflowPanel conversationId='layout-test' />);
     const panel = screen.getByRole('tabpanel', { name: new RegExp(resultTab.label) });
+    // The body sizes the active tab as a direct flex child so the editor has a viewport.
+    expect(panel.parentElement).toHaveClass('workflow-panel__body');
     expect(within(panel).getByText(`正文 ${slotId}`)).toBeVisible();
     expect(screen.queryByRole('tab', { name: new RegExp(otherTab.label) })).not.toBeInTheDocument();
   });
