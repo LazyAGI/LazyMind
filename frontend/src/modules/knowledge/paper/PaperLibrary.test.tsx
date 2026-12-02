@@ -1066,16 +1066,21 @@ describe('paper library behavior', () => {
     });
 });
 
-it('describes missing authors as incomplete bibliography', async () => {
+it('does not show missing bibliography prompts in the paper list', async () => {
     const data = readLibrary(datasetId);
     data.papers[0].metadata.authors = [];
+    data.papers[0].metadata.year = 0;
+    data.papers[0].metadata.venue = '';
     data.papers[0].incomplete = true;
     writeLibrary(datasetId, data);
     await renderLibrary();
     const row = (await screen.findByRole('heading', { name: 'Folder paper' })).closest('tr')!;
     expect(within(row).getByText('作者待补全')).toBeInTheDocument();
     expect(within(row).queryByRole('button', { name: '待补全论文题名' })).not.toBeInTheDocument();
-    expect(within(row).getByRole('button', { name: '题录待补全' })).toBeInTheDocument();
+    expect(within(row).queryByText('年份待补全')).not.toBeInTheDocument();
+    expect(within(row).queryByText('期刊／会议待补全')).not.toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: '题录待补全' })).not.toBeInTheDocument();
+    expect(row.querySelector('.paper-library-meta')).not.toBeInTheDocument();
 });
 
 describe('DOI import workflow', () => {

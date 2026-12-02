@@ -449,7 +449,7 @@ export function PaperImportDialog({ imports, data, disabled, loading, saving, co
           {pending && <section className="paper-library-import-confirm" aria-label="导入确认">
             <h3>{pending.fresh.length ? `可导入 ${pending.fresh.length} 篇文献` : "文献已在库中"}</h3>
             <div className="paper-library-import-preview">
-              {pending.fresh.map((item) => <p key={item.id}>{item.metadata.title}{item.incomplete && <small>题录待补全</small>}</p>)}
+              {pending.fresh.map((item) => <p key={item.id}>{item.metadata.title}</p>)}
               {pending.skipped.map((item, index) => <p key={`${item.id}-${index}`} className="paper-library-import-skipped">已跳过重复：{item.metadata.title}</p>)}
             </div>
             <div className="paper-library-modal-actions"><Button type="primary" loading={saving || confirmingImport} disabled={disabled || searching} onClick={commit}>{pending.fresh.length ? "加入论文库" : "确认导入"}</Button></div>

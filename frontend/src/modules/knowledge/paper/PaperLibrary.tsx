@@ -809,18 +809,11 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
                 const status = identity?.state.status;
                 return status && status !== 'succeeded' ? <button type="button" className="paper-library-state" onClick={() => openDetail(item.id)}>{status === 'failed' ? '论文信息识别失败' : '论文信息识别中'}</button> : null;
             })()}
-                <div className="paper-library-meta">
-                  <span className="paper-library-year">{item.metadata.year || "年份待补全"}</span>
-                  <span className="paper-library-venue" title={venueName(item)}>{venueName(item) || "期刊／会议待补全"}</span>
-                  {item.incomplete && snapshotReady && <Tooltip title="论文题录信息不完整，点击补全"><button type="button" className="paper-library-state" disabled={disabled} onClick={() => {
-                    openDetail(item.id);
-                    setDetailEditing(true);
-                    editingRevisionRef.current = item.revision;
-                    setEditing(item);
-                    setEditError(null);
-                }}>题录待补全</button></Tooltip>}
+                {(item.metadata.year || venueName(item) || item.associationConflict) && <div className="paper-library-meta">
+                  {!!item.metadata.year && <span className="paper-library-year">{item.metadata.year}</span>}
+                  {!!venueName(item) && <span className="paper-library-venue" title={venueName(item)}>{venueName(item)}</span>}
                   {item.associationConflict && <button type="button" className="paper-library-warn" onClick={() => openDetail(item.id, 'attachments')}>附件归属待核对</button>}
-                </div>
+                </div>}
                 <div className="paper-library-materials">
                   <button type="button" className="paper-library-material" onClick={() => openDetail(item.id, "attachments")}>{materialByPaper.get(item.id)?.pdfs.length ? `PDF · ${materialByPaper.get(item.id)!.pdfs.length} 份` : materialByPaper.get(item.id)?.links.length ? '原文链接' : materialByPaper.get(item.id)?.supplements.length ? '无 PDF' : '暂无 PDF'}</button>
                   {primaryDocument(item.id) && <DocumentPdfParseStatus dataset={datasetId} document={primaryDocument(item.id)!} observeOnMount={false}

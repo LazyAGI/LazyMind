@@ -223,6 +223,7 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                 const inactive = fileDisabled || reading || row.state === 'success' || row.state === 'skipped';
                 const immutable = inactive || replay;
                 const open = row.key === expanded;
+                const bibliographySummary = row.paper ? [row.paper.metadata.authors.join(', '), row.paper.metadata.year || '', row.paper.metadata.venue, row.paper.metadata.abstract].filter(Boolean).join(' · ') : '';
                 return <li key={row.key}>
                     <div className="paper-batch-row">
                         <Checkbox aria-label={`导入 ${title}`} checked={!row.excluded} disabled={inactive} onChange={(event: { target: { checked: boolean } }) => patch(row.key, { excluded: !event.target.checked })}/>
@@ -245,7 +246,7 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                     </div>
 
                     {open && conflict && targetId && <Button disabled={immutable} onClick={() => patch(row.key, { ...selectTarget(row, data), selectedNew: true })}>作为新论文导入</Button>}
-                    {open && row.format && row.paper && <p>{[row.paper.metadata.authors.join(', '), row.paper.metadata.year || '', row.paper.metadata.venue, row.paper.metadata.abstract].filter(Boolean).join(' · ') || '其他题录信息待补全'}</p>}
+                    {open && row.format && bibliographySummary && <p>{bibliographySummary}</p>}
                 </li>;
             })}
             </ul>
