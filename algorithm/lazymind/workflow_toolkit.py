@@ -423,7 +423,7 @@ class HostWorkflowToolkit:
         if isinstance(statuses, dict):
             failed = {
                 str(task_id): str(status) for task_id, status in statuses.items()
-                if str(status) in {'failed', 'cancelled', 'interrupted'}
+                if str(status) in {'failed', 'canceled', 'interrupted'}
             }
             if failed:
                 projection = result.get('projection') if isinstance(result.get('projection'), dict) else {}

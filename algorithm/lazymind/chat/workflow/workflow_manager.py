@@ -626,7 +626,7 @@ def _input_required_result(
             continue
         latest = max(effective, key=lambda item: item.get('attempt', 0))
         pending = latest.get('input_required')
-        if latest.get('status') != 'cancelled' or not isinstance(pending, dict) or not pending.get('question'):
+        if latest.get('status') != 'canceled' or not isinstance(pending, dict) or not pending.get('question'):
             continue
         text = str(current_input or '').strip()
         retry_only = text.rstrip('。.!！').lower() in {'重试', '重新执行', 'retry', 're-run', 'rerun', 'try again'}
