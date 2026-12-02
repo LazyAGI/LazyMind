@@ -72,7 +72,7 @@ async def extract_metadata(
 
     def run():
         from lazymind.chat.service.llm_task import LLMTaskInput, LLMTaskRequest, run_llm_task
-        from lazymind.chat.service.pdf_metadata import extract_front_matter
+        from lazymind.chat.service.pdf_metadata import extract_front_matter, parse_metadata_reply
 
         if payload.page_images:
             from lazymind.chat.service.pdf_metadata import recognize_page_images
@@ -94,14 +94,18 @@ async def extract_metadata(
             result = run_llm_task(LLMTaskRequest(
                 task_type='academic.metadata', instruction=instruction,
                 input=LLMTaskInput(text=text), llm_config=payload.llm_config,
-                response_format={'type': 'json_object'},
-                options={'max_retries': 1, 'model_retry_attempts': 0, 'timeout_seconds': 90},
+                options={'stream_output': False, 'model_retry_attempts': 0, 'timeout_seconds': 90},
             ))
             if result.status != 'succeeded':
                 if missing:
                     return {}
                 raise ValueError('metadata extraction failed')
-            return result.output
+            try:
+                return parse_metadata_reply(result.text)
+            except ValueError:
+                if missing:
+                    return {}
+                raise
 
         return extract_front_matter(payload.text, recognize)
     try:

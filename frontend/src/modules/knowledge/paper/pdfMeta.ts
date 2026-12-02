@@ -2,7 +2,7 @@ import { pdfDocumentOptions } from '@/components/ui/pdfDocumentOptions';
 import { pdfjs } from 'react-pdf';
 import { createPaperRecord, identifiersInText } from './model';
 import { unresolvedPageImages } from './pdfPageImages';
-import { beforeReferences, readPrintedFields } from './pdfFrontMatter';
+import { beforeReferences, readFirstPageLayout, readPrintedFields } from './pdfFrontMatter';
 import { extractPdfTitle, pdfTitlesMatch, textLines } from './pdfTitle';
 import { previewPaperLink, recognizePdfMetadata, type RecognizedPdfMetadata } from '../api/academicReferences';
 import type { PdfPaper } from './pdfAssociation';
@@ -23,6 +23,7 @@ export async function paperFromPdf(file: File, datasetId?: string): Promise<PdfP
     try {
         const embedded = await document.getMetadata().catch(() => ({ info: {}, metadata: null }));
         let printedTitle: string | undefined;
+        let layout: ReturnType<typeof readFirstPageLayout> | undefined;
         let found = identifiersInText('');
         const pages: string[] = [];
         for (let i = 1; i <= Math.min(document.numPages || 1, 4); i++) {
@@ -42,6 +43,8 @@ export async function paperFromPdf(file: File, datasetId?: string): Promise<PdfP
                 printedTitle = extractPdfTitle(content.items, page.view, [
                     (embedded.info as {Title?: string}).Title, embedded.metadata?.get('dc:title'),
                 ]);
+                const printed = readPrintedFields([beforeReferences(text).slice(0, 7999)], printedTitle);
+                layout = readFirstPageLayout(runs, page.view, printed.authors || []);
                 // Identity stamps may be rotated and therefore absent from the horizontal text lines.
                 const raw = content.items.map(item => 'str' in item ? item.str : '').join('\n');
                 found = identifiersInText(beforeReferences(raw));
@@ -64,7 +67,14 @@ export async function paperFromPdf(file: File, datasetId?: string): Promise<PdfP
             }
         }
         const printed = readPrintedFields(pages, printedTitle);
-        let fields = recognized?.kind === 'paper' ? fillMissing(recognized, printed) : recognized || printed;
+        if (layout?.abstract) printed.abstract = layout.abstract;
+        if (layout?.authors.length) printed.authors = layout.authors;
+        let fields = recognized?.kind === 'other' ? recognized : fillMissing(recognized || printed, printed);
+        // Prefer a longer byline reconstructed from the PDF when it includes
+        // every model-confirmed author in printed order.
+        const names = printed.authors || [];
+        if (fields.kind === 'paper' && names.length > (fields.authors?.length || 0)
+            && fields.authors?.every(name => names.includes(name))) fields.authors = names;
         const missing = !(fields.title && fields.authors?.length && fields.abstract && fields.venue && fields.year);
         if (datasetId && missing && fields.kind !== 'other') {
             try {

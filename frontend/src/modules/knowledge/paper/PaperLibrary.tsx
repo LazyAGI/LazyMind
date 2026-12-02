@@ -229,11 +229,18 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         void reload();
         const onFocus = () => { if (Date.now() - lastRefresh.current > 15_000) void reload(); };
         const onVisibility = () => { if (document.visibilityState === "visible") onFocus(); };
+        const onOnline = async () => {
+            // An offline refresh may still be clearing permissions when connectivity returns.
+            if (reloadPromiseRef.current) await reloadPromiseRef.current;
+            void reload();
+        };
+        window.addEventListener("online", onOnline);
         window.addEventListener("focus", onFocus);
         document.addEventListener("visibilitychange", onVisibility);
         return () => {
             datasetScope.active = false;
             syncGeneration.current += 1;
+            window.removeEventListener("online", onOnline);
             window.removeEventListener("focus", onFocus);
             document.removeEventListener("visibilitychange", onVisibility);
         };

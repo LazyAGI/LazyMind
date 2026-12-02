@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { readPrintedFields } from './pdfFrontMatter';
+import type { TextItem } from 'pdfjs-dist/types/src/display/api';
+import { readFirstPageLayout, readPrintedFields } from './pdfFrontMatter';
 
 describe('printed PDF fields without a recognition service', () => {
     it('uses the journal and issue on page two instead of the year discussed in the introduction', () => {
@@ -31,4 +32,18 @@ describe('printed PDF fields without a recognition service', () => {
             .toMatchObject({ authors: ['Ada Lovelace', 'Sam Bell'], year: 2011, venue: 'Journal of Machine Learning Research', abstract: 'A new method.' });
         expect(readPrintedFields([header + 'CNKI' + body], 'A Test of Methods').authors).toEqual([]);
     });
+});
+
+it('extracts the citation year and stops the abstract at a decorated section heading', () => {
+    const page = 'Header\nCite This: Anal. Chem. 2025, 97, 854–861 Read Online\nABSTRACT: Results from the aerosol study.\n■ INTRODUCTION\nAn earlier study from 1980.';
+    expect(readPrintedFields([page], 'Header')).toMatchObject({ year: 2025, venue: 'Anal. Chem.', abstract: 'Results from the aerosol study.' });
+});
+
+it('reads a mixed-language byline and a translated abstract in the left column', () => {
+    const run = (str: string, x: number, y: number, width: number) => ({
+        str, transform: [10, 0, 0, 10, x, y], width, height: 10, dir: 'ltr', fontName: 'body', hasEOL: true,
+    }) as TextItem;
+    const items = [run('Ada Bell', 120, 710, 45), run('王明1*', 55, 712, 30), run('抽象的', 130, 670, 30),
+        run('这是摘要。', 55, 650, 80), run('正文右栏。', 315, 650, 90), run('一、简介', 55, 620, 50)];
+    expect(readFirstPageLayout(items, [0, 0, 612, 792], ['王明'])).toEqual({ authors: ['王明', 'Ada Bell'], abstract: '这是摘要。' });
 });

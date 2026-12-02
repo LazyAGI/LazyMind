@@ -909,6 +909,20 @@ describe('paper library behavior', () => {
         expect(confirmLibraryPdf).not.toHaveBeenCalled();
         expect(readLibrary(datasetId)).toEqual(before);
     });
+    it('restores the open import dialog after connectivity returns', async () => {
+        await renderLibrary();
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const file = new File([], 'offline.csv');
+        Object.defineProperty(file, 'text', { value: async () => '题名,作者\nOffline paper,Author' });
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [file] } });
+        const submit = await within(dialog).findByRole('button', { name: '加入论文库' });
+        vi.mocked(loadPersistedPaperLibrary).mockRejectedValueOnce(new Error('offline'));
+        focusAfterIdle();
+        await waitFor(() => expect(submit).toBeDisabled());
+        fireEvent(window, new Event('online'));
+        await waitFor(() => expect(submit).toBeEnabled());
+        expect(within(dialog).getByText('Offline paper')).toBeInTheDocument();
+    });
     it('replays the original CSV folder IDs after a failed submission', async () => {
         await renderLibrary();
         const dialog = await openImportDialog('直接上传', '上传文献');

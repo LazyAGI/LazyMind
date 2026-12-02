@@ -177,6 +177,7 @@ const KnowledgeDocumentContent = () => {
   const [developerActive, setDeveloperActive] = useState(isDeveloperModeActive);
   const fileViewerRef = useRef<FileViewerRef>(null);
   const [guideMode, setGuideMode] = useState(false);
+  const [documentActionsOpen, setDocumentActionsOpen] = useState(false);
   const [guidePreviousPdfPosition,setGuidePreviousPdfPosition]=useState<{page:number;progress:number}>();
   useEffect(()=>setGuidePreviousPdfPosition(undefined),[knowledgeBaseId,knowledgeId]);
   const [sourceMounted, setSourceMounted] = useState(false);
@@ -1042,9 +1043,14 @@ const KnowledgeDocumentContent = () => {
 
   const readerBackButton = <button className="paper-library-back" type="button" onClick={()=>navigate(`/lib/knowledge/detail/${knowledgeBaseId}${["aiwrite","aireview","chat"].includes(searchParams.get("from")||"")?"?from=aiwrite":""}`)}><ArrowLeftOutlined/><span>{isPaperDocument ? (i18n.language.startsWith("zh")?"论文集":"Paper collection") : (getKbDetail()?.display_name || t("layout.knowledgeBase"))}</span></button>;
   const readerDocumentActions = (readingTools?: React.ReactNode) => <div className="paper-workspace-header-actions">
-    <Popover trigger="click" placement="bottomRight" overlayClassName="paper-document-actions-popover" content={<div className="paper-document-actions">
+    <Popover open={documentActionsOpen} onOpenChange={setDocumentActionsOpen} trigger="click" placement="bottomRight" overlayClassName="paper-document-actions-popover" content={<div className="paper-document-actions">
       <strong>{knowledgeDetail?.display_name}</strong>
       <div>{pageTitle}</div>
+      {isPaperDocument && !guideMode && <Button type="text" icon={<InfoCircleOutlined/>} onClick={() => {
+        setDocumentActionsOpen(false);
+        setPreviewSideTab("info");
+        setPreviewSideCollapsed(false);
+      }}>{t("paperTasks.paperInfo")}</Button>}
       {readingTools}
       {!isPaperDocument && <dl className="paper-document-metadata">{documentMetadata.filter(item=>!item.hidden).map(item=><div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>}
       {developerActive && <div><code>{knowledgeId}</code><Button type="text" icon={<CopyOutlined/>} aria-label={t("common.copy")} onClick={async()=>{try{await writeTextToClipboard(knowledgeId);message.success(t("knowledge.copySuccess"));}catch{message.error(t("knowledge.copyFailedManual"));}}}/></div>}

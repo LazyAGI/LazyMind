@@ -105,3 +105,24 @@ def test_retry_byline_cannot_leave_the_first_pass_title_contaminated_with_the_au
     result = extract_front_matter('Early Results\nAda Example', recognize)
     assert result['title'] == ''
     assert result['authors'] == ['Ada Example']
+
+
+def test_text_route_accepts_prompted_json_without_native_protocol_options(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from lazymind.chat.api import academic_routes
+    from lazymind.chat.service import llm_task
+
+    config = {'llm': {'source': 'claude', 'model': 'user-selected'}}
+
+    def run(request):
+        assert request.llm_config == config
+        assert not request.response_format
+        assert request.options['stream_output'] is False
+        return SimpleNamespace(status='succeeded', text='<think>reasoning</think>\n```json\n{"kind":"other"}\n```')
+
+    monkeypatch.setattr(academic_routes, 'require_internal_token', lambda token: None)
+    monkeypatch.setattr(llm_task, 'run_llm_task', run)
+    payload = academic_routes.MetadataRequest(text='Contents of an invoice', llm_config=config)
+    assert asyncio.run(academic_routes.extract_metadata(payload)) == {'kind': 'other'}

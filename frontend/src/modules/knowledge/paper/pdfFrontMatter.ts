@@ -1,3 +1,5 @@
+import type { TextItem } from 'pdfjs-dist/types/src/display/api';
+import { textLines } from './pdfTitle';
 import type { RecognizedPdfMetadata } from '../api/academicReferences';
 
 const referencesHeading = /^[^\S\n]*(?:references|bibliography|参考文献)[^\S\n]*[:：]?[^\S\n]*$/im;
@@ -20,8 +22,8 @@ function frontMatterPages(pages: string[]): string[] {
     return front;
 }
 
-const abstractLabel = /^\s*[【\[［]?(?:摘\s*要|内容提要|本文提要|abstract)\s*[】\]］:：.．—-]?\s*/im;
-const endAbstract = /^\s*(?:[【\[［]?(?:关键词|关键字|key\s*words|index terms|CCS concepts|ACM reference format)|(?:[一1](?:[、.．]\s*|\s+))?(?:引言|绪论|introduction)(?:\s|$))/im;
+const abstractLabel = /^\s*[【\[［]?(?:摘\s*要|内容提要|本文提要|抽象的(?=\s*$)|abstract\b)\s*[】\]］:：.．—-]?\s*/im;
+const endAbstract = /^\s*[■▪]?\s*(?:[【\[［]?(?:关键词|关键字|key\s*words|index terms|CCS concepts|ACM reference format)|(?:[一1](?:[、.．]\s*|\s+))?(?:引言|绪论|简介|introduction)(?:\s|$))/im;
 const platform = /^(?:CNKI(?: Scholar)?|China National Knowledge Infrastructure|中国知网|知网|维普|万方(?:数据)?|arxiv|springerlink|sciencedirect|ieee xplore|jstor)$/i;
 const compact = (value: string) => value.normalize('NFKC').replace(/\s/g, '').toLowerCase();
 
@@ -74,6 +76,40 @@ function printedTitleNearByline(lines: string[]): string {
     return '';
 }
 
+// Some bilingual PDFs store the Latin byline, the translated author and the two
+// columns in separate content streams. Use positions only when the page itself
+// supplies a byline anchor or a standalone abstract heading.
+export function readFirstPageLayout(items: TextItem[], view: readonly number[], authors: string[]) {
+    const runs = items.filter(item => item.str.trim() && item.transform);
+    const anchor = authors.length ? runs.find(item => printedNames(item.str).some(name => authors.includes(name))) : undefined;
+    let byline = authors;
+    if (anchor) {
+        const names = runs.filter(item => Math.abs(item.transform[5] - anchor.transform[5]) <= 3)
+            .sort((a, b) => a.transform[4] - b.transform[4]).flatMap(item => printedNames(item.str));
+        if (names.length > authors.length && authors.every(name => names.includes(name))) byline = [...new Set(names)];
+    }
+    const heading = runs.find(item => /^(?:abstract|摘要|内容提要|本文提要|抽象的)[:：]?$/i.test(item.str.trim()));
+    if (!heading) return { authors: byline, abstract: '' };
+    const middle = (view[0] + view[2]) / 2;
+    const left = heading.transform[4] + heading.width < middle;
+    const right = heading.transform[4] > middle;
+    if (!left && !right) return { authors: byline, abstract: '' };
+    const column = runs.filter(item => item.transform[5] <= heading.transform[5] &&
+        (left ? item.transform[4] + item.width <= middle : item.transform[4] >= middle));
+    const text = textLines(column, view).map(line => line.text).join('\n');
+    return { authors: byline, abstract: readAbstract(text) };
+}
+
+function readAbstract(text: string) {
+    const start = abstractLabel.exec(text);
+    if (!start) return '';
+    const rest = text.slice(start.index + start[0].length);
+    const stop = endAbstract.exec(rest);
+    if (!stop) return '';
+    return rest.slice(0, stop.index).trim().replace(/(\p{Script=Han})\s*\n\s*(?=\p{Script=Han}|[。，、])/gu, '$1')
+        .replace(/(\p{L})[-‐]\n(?=\p{Ll})/gu, '$1').replace(/\s+/g, ' ').trim();
+}
+
 // Conservative fallback for an unavailable model. Read only labelled abstracts,
 // publication lines, and a byline immediately following the printed title.
 export function readPrintedFields(pages: string[], title = ''): RecognizedPdfMetadata {
@@ -98,14 +134,7 @@ export function readPrintedFields(pages: string[], title = ''): RecognizedPdfMet
         }
     }
     const text = front.join('\n');
-    const start = abstractLabel.exec(text);
-    let abstract = '';
-    if (start) {
-        const rest = text.slice(start.index + start[0].length);
-        const stop = endAbstract.exec(rest);
-        if (stop) abstract = rest.slice(0, stop.index).trim().replace(/(\p{Script=Han})\s*\n\s*(?=\p{Script=Han}|[。，、])/gu, '$1')
-            .replace(/(\p{L})[-‐]\n(?=\p{Ll})/gu, '$1').replace(/\s+/g, ' ').trim();
-    }
+    const abstract = readAbstract(text);
     let venue = '', year = 0;
     for (const page of front) {
         const issue = page.match(/(?:^|\n)(?:《([^》\n]{2,64})》|([\p{Script=Han}·]{2,32})\s*\n)?\s*(\d{4})\s*年\s*第?\s*\d+\s*[期卷]/u);
@@ -116,6 +145,12 @@ export function readPrintedFields(pages: string[], title = ''): RecognizedPdfMet
                 venue = masthead;
                 break;
             }
+        }
+        const citation = page.match(/^\s*Cite (?:This|as)\s*:\s*([^\n]{2,100}?)\s+((?:18|19|20)\d{2}),\s*\d+/im);
+        if (citation) {
+            venue = citation[1].trim();
+            year = Number(citation[2]);
+            break;
         }
         const journal = page.match(/^(Journal of [A-Za-z &-]+?)\s*(?:,\s*|\d+\s*\()(\d{4})\b/im);
         if (journal) {
