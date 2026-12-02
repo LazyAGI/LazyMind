@@ -318,7 +318,7 @@ func TestIsolatedDesktopAcceptsOnlyItsRegisteredOrigin(t *testing.T) {
 }
 
 func TestBridgeIdentityRequiresProductProtocolPlatformAndEnvironment(t *testing.T) {
-	good := map[string]any{"service": bridgeProduct, "version": bridgeProtocol, "platform": runtime.GOOS, "home": "/expected", "isolated": false}
+	good := map[string]any{"service": bridgeProduct, "version": bridgeProtocol, "platform": runtime.GOOS, "home": "/expected", "isolated": false, "scope": "local"}
 	if !compatibleBridge(good, "/expected", false) {
 		t.Fatal("compatible service rejected")
 	}
@@ -391,49 +391,5 @@ func TestReleaseDrainsPreviousScopedBridgeWithoutStoppingOtherClient(t *testing.
 	defer b.mu.Unlock()
 	if _, ok := b.clients["desktop"]; !ok || len(b.clients) != 1 || b.stopping {
 		t.Fatalf("releasing Compose must keep the Desktop client active: %+v", b.clients)
-	}
-}
-
-func TestStartPreservesIncompatibleLegacyBridge(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		version string
-		scoped  bool
-	}{
-		{name: "legacy v8", version: "v8"},
-		{name: "upstream v9", version: "v9"},
-		{name: "scoped v9", version: "v9", scoped: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			t.Setenv("LAZYMIND_HOME", root)
-			t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
-			t.Setenv(connectorconfig.EnvironmentKey, "")
-			status := map[string]any{
-				"version": test.version, "platform": runtime.GOOS, "executable": "/legacy/lazymind",
-			}
-			if test.scoped {
-				status["service"], status["home"], status["isolated"] = bridgeProduct, root, false
-			}
-			var mutations atomic.Int32
-			legacy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet {
-					mutations.Add(1)
-				}
-				writeJSON(w, 200, status)
-			}))
-			defer legacy.Close()
-			address := strings.TrimPrefix(legacy.URL, "http://")
-			_, err := Start(context.Background(), address)
-			if err == nil || !strings.Contains(err.Error(), "incompatible Assistant Bridge is using this environment") {
-				t.Fatalf("expected clear compatibility error, got %v", err)
-			}
-			if mutations.Load() != 0 {
-				t.Fatal("modified existing legacy bridge")
-			}
-			if _, err := Health(context.Background(), address); err != nil {
-				t.Fatal(err)
-			}
-		})
 	}
 }

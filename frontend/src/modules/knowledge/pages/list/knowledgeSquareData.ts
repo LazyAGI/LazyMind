@@ -26,6 +26,7 @@ export interface OfficialKnowledgeBase {
   questions: string[];
   onlineAccessUrl: string;
   installed: boolean;
+  prebuiltInstalled?: boolean;
   latestVersion: string;
   installedVersion: string;
   updateAvailable: boolean;
@@ -83,6 +84,7 @@ export function mergeKnowledgeMarketItems(
       questions: [],
       onlineAccessUrl: item.online_access_url,
       installed,
+      prebuiltInstalled: install?.prebuilt_installed === true,
       latestVersion,
       installedVersion,
       updateAvailable,

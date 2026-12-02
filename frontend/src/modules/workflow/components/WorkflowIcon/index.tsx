@@ -1,6 +1,20 @@
 // Selected Lucide icons (ISC). See LICENSE in this directory.
 // Keep the approved icon shapes local; rendering does not require a CDN.
 const shapes = {
+  'flag': <><path d="M4 22V3s1-1 4-1 5 2 8 2 4-1 4-1v12s-1 1-4 1-5-2-8-2-4 1-4 1" /></>,
+  'corner-up-right': <><path d="m15 4 5 5-5 5" /><path d="M4 20v-7a4 4 0 0 1 4-4h12" /></>,
+  'circle-check': <><circle cx="12" cy="12" r="10" /><path d="m9 12 2 2 4-4" /></>,
+  'circle-dashed': <circle cx="12" cy="12" r="10" strokeDasharray="3 4" />,
+  'sliders-horizontal': <><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3" />
+  <path d="M14 2v4M8 10v4M16 18v4" /></>,
+  'blocks': <><rect width="7" height="7" x="14" y="3" rx="1" />
+  <path d="M4 7a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6H3M10 7v14M4 7h6" /></>,
+  'messages-square': <><path d="M16 3H4a2 2 0 0 0-2 2v13l4-4h10a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2Z" />
+  <path d="M22 9v13l-4-4H8" /></>,
+  'bot': <><path d="M12 8V4H8" /><rect width="16" height="12" x="4" y="8" rx="2" />
+  <path d="M2 14h2m16 0h2M9 13v2m6-2v2" /></>,
+  'app-window': <><rect width="20" height="16" x="2" y="4" rx="2" />
+  <path d="M6 8h.01M10 8h.01" /></>,
   'orbit': <><path d="M20.341 6.484A10 10 0 0 1 10.266 21.85" /><path d="M3.659 17.516A10 10 0 0 1 13.74 2.152" />
   <circle cx="12" cy="12" r="3" /><circle cx="19" cy="5" r="2" /><circle cx="5" cy="19" r="2" /></>,
   'folder-tree': <><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z" />
@@ -80,7 +94,7 @@ const shapes = {
 };
 
 export type WorkflowIconName = keyof typeof shapes;
-export default function WorkflowIcon({ name, size = 20 }: { name: WorkflowIconName; size?: number }) {
+export default function WorkflowIcon({ name, size = 20 }: { name: WorkflowIconName; size?: number | string }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
     strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" data-workflow-icon={name}>
     {shapes[name]}

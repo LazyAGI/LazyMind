@@ -103,6 +103,29 @@ func NormalizeProfile(content []byte) (ProfileDocument, []byte, error) {
 	return document, stored, nil
 }
 
+// ProfileConfigured checks the same editable fields shown by the profile editor.
+func ProfileConfigured(content []byte) bool {
+	document, _ := profileTemplate.normalizeForRead(content)
+	for _, section := range profileTemplate.Presentation.Sections {
+		for _, field := range section.Fields {
+			value, _ := nestedValue(document, field.Path)
+			switch v := value.(type) {
+			case string:
+				if strings.TrimSpace(v) != "" {
+					return true
+				}
+			case []any:
+				for _, item := range v {
+					if text, ok := item.(string); ok && strings.TrimSpace(text) != "" {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 func ParsePreferences(content []byte) (PreferenceDocument, error) {
 	root, err := decodeYAMLMapping(content, "preference")
 	if err != nil {

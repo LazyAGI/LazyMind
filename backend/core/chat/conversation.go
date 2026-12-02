@@ -832,6 +832,14 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if isAdaptiveAnswerRegeneration(raw, displayQuery, target) {
+		context, _ := reqBody["workflow_context"].(map[string]any)
+		if context == nil {
+			context = map[string]any{}
+		}
+		context["synthetic_source"] = "adaptive_answer"
+		reqBody["workflow_context"] = context
+	}
 	recordDatasetUsageForChat(r.Context(), raw, reqBody, userID, userName, target.IsRegeneration)
 	historyExt := buildChatHistoryExtWithTrail(raw, displayQuery, histories, target)
 	historyExt = mergeChatModelRouteIntoExt(historyExt, reqBody)
@@ -1030,7 +1038,7 @@ func userExplicitlyRequestedWorkflowRetry(query string) bool {
 			return false
 		}
 	}
-	for _, prefix := range []string{"重试", "再试", "重新执行", "请重试", "帮我重试", "retry", "try again", "rerun"} {
+	for _, prefix := range []string{"重试", "再试", "重新执行", "请重新执行步骤 ", "请重试", "帮我重试", "retry", "try again", "rerun", "please re-run step "} {
 		if strings.HasPrefix(value, prefix) {
 			return true
 		}
@@ -2555,11 +2563,11 @@ func ListConversations(w http.ResponseWriter, r *http.Request) {
 	q = q.Where("conversations.id IN (?)", sourceIDs)
 	assistantFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("assistant")))
 	if assistantFilter != "" {
-		if normalized, valid := normalizeChatExecutor(assistantFilter); !valid || normalized != assistantFilter {
-			common.ReplyErr(w, "assistant must be 'lazymind', 'codex', 'cursor', or 'workbuddy'", http.StatusBadRequest)
+		sourceIDs, err := common.ConversationSourceIDs(db, userID, assistantFilter)
+		if err != nil || strings.Contains(assistantFilter, ",") {
+			common.ReplyErr(w, "assistant must be a supported conversation source", http.StatusBadRequest)
 			return
 		}
-		sourceIDs, _ := common.ConversationSourceIDs(db, userID, assistantFilter)
 		q = q.Where("conversations.id IN (?)", sourceIDs)
 	}
 	if keyword != "" {
@@ -2758,12 +2766,13 @@ func conversationSources(ctx context.Context, db *gorm.DB, owner string, convers
 		Select("bindings.conversation_id, bindings.provider, sessions.project_key, sessions.project_name").
 		Joins("LEFT JOIN external_agent_sessions AS sessions ON sessions.owner_user_id = bindings.created_by_user_id AND sessions.provider = bindings.provider AND sessions.host_id = bindings.host_id AND sessions.provider_thread_id = bindings.provider_thread_id AND sessions.active = ?", true).
 		Where("bindings.created_by_user_id = ? AND bindings.conversation_id IN ?", owner, conversationIDs).
+		Where("(bindings.provider <> ? OR bindings.managed_by_lazymind = ?)", ChatExecutorDSH, false).
 		Order("bindings.created_at ASC, bindings.id ASC").
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
-		if !isExternalChatProvider(row.Provider) {
+		if !common.ExternalConversationSource(row.Provider) {
 			continue
 		}
 		if values[row.ConversationID].Assistant == ChatExecutorLazyMind {

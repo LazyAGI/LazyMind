@@ -12,6 +12,7 @@ import { ChatConfig } from "@/modules/chat/components/ChatConfigs";
 import { Button, Tooltip, message } from "antd";
 import {
   CHAT_HOME_PATH,
+  CHAT_ENTRY_DEFAULTS_CHANGED_EVENT,
   readChatConversationFilters,
   CHAT_SELECT_CONVERSATION_EVENT,
   selectChatConversationFilter,
@@ -255,7 +256,9 @@ const NewChatPage = () => {
   useEffect(() => {
     const controller = new AbortController();
     void loadEntryDefaults(controller.signal);
-    return () => controller.abort();
+    const refreshDefaults = () => { void loadEntryDefaults(controller.signal); };
+    window.addEventListener(CHAT_ENTRY_DEFAULTS_CHANGED_EVENT, refreshDefaults);
+    return () => { controller.abort(); window.removeEventListener(CHAT_ENTRY_DEFAULTS_CHANGED_EVENT, refreshDefaults); };
   }, [loadEntryDefaults]);
 
   useEffect(() => {
@@ -410,7 +413,7 @@ const NewChatPage = () => {
       return;
     }
     const resolvedEntryType = resolveShowcaseEntryType(showcaseCase.type, requestedShowcaseEntry ?? (entryModeRef.current ? "work" : "chat"));
-    const pagePath = showcasePagePath(showcaseCase.page_action, resolvedEntryType);
+    const pagePath = showcasePagePath(showcaseCase.page_action);
     if (pagePath) {
       navigate(pagePath, { replace: true });
       return;
@@ -467,7 +470,7 @@ const NewChatPage = () => {
   }, [locale, officialKnowledgeId, showcaseCaseId, t]);
 
   const selectShowcaseTask = (item: ShowcaseCase, taskId?: string | null) => {
-    const pagePath = showcasePagePath(item.page_action, activeShowcaseEntryType);
+    const pagePath = showcasePagePath(item.page_action);
     if (pagePath) {
       navigate(pagePath);
       return;
@@ -542,18 +545,6 @@ const NewChatPage = () => {
       const modeDraft = detail?.runInBackground !== undefined ? useChatInputStore.getState().modeDraft : undefined;
       const manualModeSwitch = !conversationId && detail?.source === 'sidebar'
         && detail.runInBackground !== undefined && detail.runInBackground !== entryModeRef.current;
-      if (manualModeSwitch) {
-        preservingModeDraft.current = false;
-        useChatInputStore.getState().setModeDraft();
-        useChatInputStore.getState().clearInputContent(NEW_CHAT_INPUT_DRAFT_KEY);
-        useFeaturedSelectionStore.getState().setSelection('new');
-        setTransferredDraft(undefined);
-        setInputValue('');
-        newChatInputRef.current?.clearFiles();
-        persistRunInBackgroundMode(detail.runInBackground);
-        handleSetIsChatContent(false);
-        return;
-      }
       const hasModeDraftContent = Boolean(
         modeDraft
         && (
@@ -562,7 +553,9 @@ const NewChatPage = () => {
           || modeDraft.files.length > 0
         ),
       );
-      if (!conversationId && modeDraft && hasModeDraftContent) {
+      if (!conversationId && modeDraft && (manualModeSwitch || hasModeDraftContent)) {
+        freshEntryRef.current = true;
+        if (!routeConversationId) useChatInputStore.getState().setModeDraft();
         preservingModeDraft.current = true;
         setTransferredDraft({ mentions: modeDraft.mentions, files: modeDraft.files, featuredSelection: modeDraft.featuredSelection });
         useFeaturedSelectionStore.getState().setSelection("new", modeDraft.featuredSelection);
@@ -575,7 +568,7 @@ const NewChatPage = () => {
         setSearchParams({}, { replace: true });
         return;
       }
-      if (!conversationId && !routeConversationId && detail?.runInBackground !== undefined && detail.runInBackground !== entryModeRef.current) {
+      if (!conversationId && !manualModeSwitch && !routeConversationId && detail?.runInBackground !== undefined && detail.runInBackground !== entryModeRef.current) {
         setRunInBackground(detail.runInBackground);
         persistRunInBackgroundMode(detail.runInBackground);
         setWelcomeKnowledgeRefreshKey(key => key + 1);

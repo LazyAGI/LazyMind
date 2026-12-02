@@ -1,9 +1,13 @@
 import { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import { Session, type SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { type ToolDefinition, type ToolResult, type ToolExecutionInput } from '@deepseek-ai/dsh-tools'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { interaction, presentationRun, workflowOperation } from '../src/protocol'
 import { workflowTool } from '../src/tool'
+import { managedThreadId } from '../src/conversation'
+import { observeChatReviews } from '../src/outbound-chat'
 
 type ToolCallId = ToolExecutionInput['callId']
 const cleanup: Array<() => Promise<void>> = []
@@ -43,8 +47,15 @@ describe('released DSH tool contract', () => {
     const finalize = vi.fn(() => [{ type: 'text' as const, text: 'original rich content' }])
     original.finalizeContent = finalize
     ctx.tools.register(workflowTool(original, {}))
+    const pairing = { connector_id: 'dsh', token: 'local-pair' }
+    const session = Session.create(managedThreadId('run', pairing) as SessionId)
+    const stop = observeChatReviews(ctx, pairing, 'lazymind')
     const result = await ctx.tools.execute({ callId: 'call-1' as ToolCallId,
-      name: original.name, arguments: {}, signal: new AbortController().signal })
+      name: original.name, arguments: {}, agent: { session, ctx } as Agent, signal: new AbortController().signal })
+    stop()
+    expect(session.ownEvents()).toContainEqual(expect.objectContaining({
+      type: 'lazymind/workflow-awaiting-user', data: { rootCallId: 'call-1' },
+    }))
     expect(result.isError).toBe(false)
     expect(result).toMatchObject({ concludesTurn: true, content: [{ type: 'text', text: 'original rich content' }] })
     expect(finalize).toHaveBeenCalledOnce()
@@ -102,4 +113,23 @@ it('keeps opaque execution handles out of call titles and forwards original pres
   expect(JSON.stringify(wrapped.presentCall?.({execution_handle: 'private-handle', session_id: 'run-1'}))).not.toContain('private-handle')
   wrapped.presentResult?.({}, {content: [], isError: false, meta: {lazymind_workflow: {}, original: {rich: true}}})
   expect(presenter.mock.calls[0][1].meta).toEqual({rich: true})
+})
+
+it('uses the issuing DSH session and stable retry identity, then reports the confirmed binding', async () => {
+  const original = definition('binding_required')
+  const execute = vi.fn(original.execute)
+  const wrapped = workflowTool({ ...original, execute }, {
+    operation: 'start', hostSessionId: 'native-chat-A',
+    afterResult: async () => ({
+      protocol: 'workflow.control.v1', session_id: 'run-1', state_version: 4, continuation: 'continue',
+      admission: { can_begin: true }, active_execution_ids: [],
+      binding: { bound: true, driver_session_id: 'native-chat-A' },
+    }),
+  })
+  const exec = { callId: 'call-1' as ToolCallId } as Parameters<typeof wrapped.execute>[1]
+  const value = await wrapped.execute({ workflow_id: 'workflow-A', driver_session_id: 'model-supplied-chat-B' }, exec)
+  await wrapped.execute({ workflow_id: 'workflow-A' }, exec)
+  expect(execute.mock.calls[0][0]).toMatchObject({ driver_session_id: 'native-chat-A', idempotency_key: expect.stringMatching(/^dsh-[a-f0-9]{64}$/) })
+  expect(execute.mock.calls[0][0]).toEqual(execute.mock.calls[1][0])
+  expect(value).toMatchObject({ structuredContent: { session_id: 'run-1', binding_status: 'confirmed' } })
 })

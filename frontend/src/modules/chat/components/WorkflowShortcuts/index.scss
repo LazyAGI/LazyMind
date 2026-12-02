@@ -1,0 +1,54 @@
+.workflow-rail-shortcuts {
+  position: absolute;
+  z-index: 101;
+  --shortcut-size: 52px;
+  --shortcut-gap: 10px;
+  right: clamp(8px, var(--shortcut-right, 30px), calc(100% - var(--shortcut-size) - 8px));
+  bottom: clamp(8px, var(--shortcut-bottom, 30px), calc(100% - 2 * var(--shortcut-size) - var(--shortcut-gap) - 8px));
+  display: grid;
+  gap: var(--shortcut-gap);
+  pointer-events: none;
+
+  button {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: var(--shortcut-size);
+    height: var(--shortcut-size);
+    padding: 0;
+    border: 1px solid var(--color-border, #dfe6ef);
+    border-radius: 50%;
+    background: #fff;
+    box-shadow: 0 2px 8px #1f293714;
+    color: var(--color-text-secondary, #5f6b7e);
+    font-size: 21px;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+
+    &:active { cursor: grabbing; }
+    pointer-events: auto;
+
+    &:hover { color: var(--color-primary, #006ae6); background: var(--color-primary-bg, #e8f3fd); }
+    &:focus-visible { outline: 2px solid var(--color-primary, #006ae6); outline-offset: 2px; }
+  }
+
+  &__status {
+    position: absolute;
+    inset: auto 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border: 2px solid #fff;
+    border-radius: 50%;
+    background: #667085;
+    color: #fff;
+    font-size: 11px;
+
+    &[data-status='running'] { background: #2563eb; }
+    &[data-status='completed'] { background: #14804a; }
+    &[data-status='waiting'], &[data-status='waiting_input'] { background: #a35c00; }
+    &[data-status='failed'] { background: #bf3232; }
+  }
+}

@@ -26,6 +26,7 @@ const { createRecordingHelper } = require("./recording-helper");
 const { resolveWindowsDesktopPaths } = require("./desktop-paths");
 const { resolveRuntimeLocalFile } = require("./runtime-local-file");
 const { localFileAction, openChatExternal } = require("./chat-link-actions");
+const { collectMarkdownImages } = require('./markdown-images');
 const { revealDirectoryFile } = require("./directory-file");
 const {
   desktopRuntimeReady,
@@ -412,7 +413,7 @@ function sidecarEnv() {
     LAZYMIND_CLIENT_INSTANCE_ID: clientInstanceId,
     LAZYMIND_CLOUD_BASE_URL: cloudBaseURL,
     LAZYMIND_DESKTOP_APP_VERSION: app.getVersion(),
-    LAZYMIND_DESKTOP_OWNER_PID: String(process.pid),
+    LAZYMIND_DESKTOP_OWNER_PID: isExternalRuntimeDev ? "" : String(process.pid),
     LAZYMIND_DESKTOP_OWNER_ORIGIN: isExternalRuntimeDev ? "" : desktopFrontendOrigin(agentHostFrontendPort),
     LAZYMIND_RUNTIME_RESOURCES_ROOT: runtimeResourcesRoot,
     LAZYMIND_LOCAL_NETWORK_PROFILE: "localhost",
@@ -784,9 +785,12 @@ function runAgentConnector(agent, action, refreshInstallations = false) {
       : agent === "codex" ? agentConnectorCodexInstallTimeoutMs : agentConnectorInstallTimeoutMs)
       : agent === "deepseek-harness" && action === "disconnect" ? agentConnectorDisconnectTimeoutMs
       : action === "status" ? agentConnectorStatusTimeoutMs : agentConnectorActionTimeoutMs,
+    undefined,
+    { hardTimeout: action === "status" },
   );
   if (installWorkflow) {
-    return runConnectorJSON(["assistant", "start"], agentConnectorActionTimeoutMs).then(run).then(result => {
+    startAgentHost();
+    return run().then(result => {
       if (agent === "codex") agentRecovery.start();
       return result;
     });
@@ -899,6 +903,7 @@ async function runExecutorConnector(provider, action) {
     codex: new Set(["status", "enable", "disable"]),
     cursor: new Set(["status", "enable", "disable"]),
     workbuddy: new Set(["status", "enable", "disable"]),
+    "deepseek-harness": new Set(["status", "enable", "disable"]),
   };
   if (!allowedActions[provider]?.has(action)) {
     throw new Error(`Unsupported external executor action: ${provider}/${action}`);
@@ -907,7 +912,7 @@ async function runExecutorConnector(provider, action) {
     ["internal", "executor", provider, action],
     agentConnectorActionTimeoutMs,
   );
-  if (action !== "status") {
+  if (action !== "status" && provider !== "deepseek-harness") {
     restartAgentHost();
   }
   return result;
@@ -945,7 +950,7 @@ function readAgentBindings() {
 function restartAgentHost() {
   agentHostRestartAttempts = 0;
   if (agentHostProcess) {
-    agentHostProcess.kill();
+    agentHostProcess.stdin.end();
   } else {
     startAgentHost();
   }
@@ -955,10 +960,17 @@ function runConnectorJSON(args, timeout, input, options = {}) {
   return new Promise((resolve, reject) => {
     const child = execFile(agentConnectorPath, args, {
       env: sidecarEnv(),
-      timeout,
+      // Go can intercept SIGTERM while a synchronous filesystem read is blocked.
+      // Abort settles the call independently of the child exit.
+      timeout: options.hardTimeout ? undefined : timeout,
       windowsHide: isWindows,
-      signal: options.signal,
+      signal: options.hardTimeout ? AbortSignal.timeout(timeout) : options.signal,
     }, (error, stdout, stderr) => {
+      if (options.hardTimeout && error?.code === "ABORT_ERR") {
+        child.kill("SIGKILL");
+        resolve({ reason: "agent_status_timeout" });
+        return;
+      }
       if (error) {
         error.message = String(stderr || stdout || error.message).trim();
         reject(error);
@@ -1006,22 +1018,25 @@ function scheduleAgentHostRestart() {
 
 function startAgentHost(frontendPort = agentHostFrontendPort) {
   agentHostFrontendPort = frontendPort;
-  if (runtimeStopping || agentHostProcess || isQuitting || isInstallerWarmup || !fs.existsSync(agentConnectorPath)) {
+  if (runtimeStopping || agentHostProcess || isQuitting || isInstallerWarmup || isExternalRuntimeDev || !fs.existsSync(agentConnectorPath)) {
     return;
   }
-  if (!isExternalRuntimeDev && !desktopFrontendOrigin(frontendPort)) return;
+  if (!desktopFrontendOrigin(frontendPort)) return;
   clearTimeout(agentHostRestartTimer);
   agentRecovery.start();
   agentHostRestartTimer = undefined;
   const child = spawn(agentConnectorPath, [
-    "agent", "host", "run", "--provider", "all", "--owner-pid", String(process.pid),
+    "assistant", "serve", "--desktop", "--owner-pid", String(process.pid),
   ], {
     env: sidecarEnv(),
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: ["pipe", "ignore", "pipe"],
     detached: false,
     windowsHide: isWindows,
   });
   agentHostProcess = child;
+  // EOF requests a graceful shutdown. The pipe may already be closed when
+  // Desktop is handling the exit of a failed child.
+  child.stdin.on("error", () => {});
   clearTimeout(agentHostStableTimer);
   agentHostStableTimer = setTimeout(() => {
     agentHostRestartAttempts = 0;
@@ -1455,7 +1470,7 @@ function restartRuntimeAfterFolderAccessChange({ reload = true } = {}) {
     clearTimeout(agentHostStableTimer);
     agentHostRestartTimer = undefined;
     agentHostStableTimer = undefined;
-    agentHostProcess?.kill();
+    agentHostProcess?.stdin.end();
     appendStartupLog("desktop", "runtime restart: stopping services and auxiliary processes");
     const monitor = runtimeProcess;
     let monitorClosed = Promise.resolve();
@@ -1579,7 +1594,7 @@ function beginFastQuit(reason = "quit") {
   clearTimeout(agentHostStableTimer);
   agentHostRestartTimer = undefined;
   agentHostStableTimer = undefined;
-  agentHostProcess?.kill();
+  agentHostProcess?.stdin.end();
   agentHostProcess = undefined;
   cloudOAuthCallbackRelay?.close();
   cloudOAuthCallbackRelay = null;
@@ -2505,10 +2520,9 @@ async function createWindow() {
   broadcastStartupDiagnostics();
   try {
     const status = await waitForDesktopHomeReady();
-    if (isQuitting || windowHiddenByUser || nextStartupWindow.isDestroyed()) {
-      return;
-    }
+    if (isQuitting) return;
     startAgentHost(status.config.frontendPort);
+    if (windowHiddenByUser || nextStartupWindow.isDestroyed()) return;
     const runtimeReadyPromise = waitForRuntimeReady();
     const readyRendererAttempt = await waitForRendererWithRuntimeRecovery({
       startAttempt: async () => {
@@ -2575,6 +2589,19 @@ ipcMain.on("lazymind:renderer-ready", (event) => {
   }
   startupMetricsRecorder.mark("rendererReady");
   rendererReadyWait.notify();
+});
+
+ipcMain.handle('lazymind:collectMarkdownImages', async (event, payload) => {
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  if (isQuitting || !isTrustedNotificationSender(event, owner, notificationFrontendOrigin())
+    || typeof payload?.filename !== 'string' || payload.filename.length > 4096
+    || !Array.isArray(payload.references) || payload.references.length > 32) {
+    return { images: [], warnings: ['无法读取引用图片。'] };
+  }
+  try {
+    const access = loadAccessState(localFolderAccessStatePath);
+    return await collectMarkdownImages(payload.filename, payload.references, access.allowedRoots);
+  } catch { return { images: [], warnings: ['引用图片读取失败，正文仍可使用。'] }; }
 });
 
 ipcMain.handle("lazymind:runtimeStatus", () => readStatus());

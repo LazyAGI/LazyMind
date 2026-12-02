@@ -46,33 +46,38 @@ func claimRunDecision(
 		strings.TrimSpace(historyID) == "" || strings.TrimSpace(runID) == "" {
 		return candidate, true, nil
 	}
+	var winner runDecision
+	var won bool
+	err := withChatRunUpdate(ctx, conversationID, func() error {
+		var err error
+		winner, won, err = claimRunDecisionLocked(ctx, stateStore, conversationID, historyID, runID, candidate)
+		return err
+	})
+	return winner, won, err
+}
+
+// Caller owns the conversation checkpoint, including lease renewal/revocation.
+func claimRunDecisionLocked(ctx context.Context, stateStore state.Store, conversationID, historyID, runID string, candidate runDecision) (runDecision, bool, error) {
 	candidate.DecidedAtMS = time.Now().UnixMilli()
 	payload, err := json.Marshal(candidate)
 	if err != nil {
 		return runDecision{}, false, err
 	}
 	key := runDecisionKey(conversationID, historyID, runID)
-	var winner runDecision
-	var won bool
-	err = withChatRunUpdate(ctx, conversationID, func() error {
-		var claimErr error
-		won, claimErr = stateStore.SetNX(ctx, key, payload, runDecisionTTL)
-		if claimErr != nil {
-			return claimErr
-		}
-		if !won {
-			existing, err := stateStore.Get(ctx, key)
-			if err != nil {
-				return err
-			}
-			// Omitted winner fields must not inherit values from the losing candidate.
-			return json.Unmarshal(existing, &winner)
-		}
-		winner = candidate
-		return nil
-	})
+	won, err := stateStore.SetNX(ctx, key, payload, runDecisionTTL)
 	if err != nil {
 		return runDecision{}, false, err
+	}
+	winner := candidate
+	if !won {
+		existing, err := stateStore.Get(ctx, key)
+		if err != nil {
+			return runDecision{}, false, err
+		}
+		winner = runDecision{}
+		if err := json.Unmarshal(existing, &winner); err != nil {
+			return runDecision{}, false, err
+		}
 	}
 	logRunDecision("chat run decision resolved", conversationID, historyID, runID, winner, candidate.Source)
 	return winner, won, nil

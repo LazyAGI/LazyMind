@@ -331,6 +331,12 @@ describe("RecordList conversation pinning", () => {
     fireEvent.contextMenu(title.closest(".record")!);
     const menu = await screen.findByRole("menu");
     await waitFor(() => expect(menu).toBeVisible());
+    const actions = within(menu).getAllByRole("menuitem");
+    expect(actions.map(action => action.textContent)).toEqual([
+      "conversationOrganizer.renameConversation", "置顶", "conversationOrganizer.groups",
+      "归档", "common.delete",
+    ]);
+    expect(actions.every(action => action.querySelector(".anticon"))).toBe(true);
     vi.useFakeTimers();
     fireEvent.pointerMove(document.body);
     await act(async () => vi.advanceTimersByTimeAsync(50));
@@ -338,10 +344,10 @@ describe("RecordList conversation pinning", () => {
     await act(async () => vi.advanceTimersByTimeAsync(200));
     expect(menu).toBeVisible();
     vi.useRealTimers();
-    fireEvent.mouseEnter(within(menu).getByRole("menuitem", { name: /conversationOrganizer.moveToGroup/ }));
+    fireEvent.mouseEnter(within(menu).getByRole("menuitem", { name: /conversationOrganizer.groups/ }));
     const search = await screen.findByPlaceholderText("conversationOrganizer.searchGroups");
     await waitFor(() => expect(search).toBeVisible());
-    fireEvent.click(within(menu).getByRole("menuitem", { name: /conversationOrganizer.moveToGroup/ }));
+    fireEvent.click(within(menu).getByRole("menuitem", { name: /conversationOrganizer.groups/ }));
     expect(onSelected).not.toHaveBeenCalled();
     vi.useFakeTimers();
     fireEvent.pointerMove(document.body);
@@ -660,7 +666,7 @@ describe("RecordList conversation pinning", () => {
     fireEvent.click(screen.getByText("批量"));
     const groupedRow = await screen.findByRole("checkbox", { name: member.display_name });
     expect(screen.getAllByText(pinned.display_name)).toHaveLength(1);
-    expect(within(screen.getByTitle(group.name).closest('.conversation-group') as HTMLElement).getByRole('checkbox', { name: member.display_name })).toBe(groupedRow);
+    expect(within(screen.getByRole("button", { name: group.name }).closest('.conversation-group') as HTMLElement).getByRole('checkbox', { name: member.display_name })).toBe(groupedRow);
     fireEvent.click(groupedRow);
     fireEvent.click(screen.getByRole('checkbox', { name: new RegExp(newerConversation.display_name) }));
     expect(groupedRow).toBeChecked();
@@ -1301,6 +1307,7 @@ describe("RecordList conversation pinning", () => {
   });
 
   beforeEach(() => {
+    localStorage.clear();
     sessionStorage.clear();
     Object.values(mocks).forEach((mock) => mock.mockReset());
     mocks.localizedError.mockReturnValue("请求失败");
@@ -1351,7 +1358,7 @@ describe("RecordList conversation pinning", () => {
     render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter><RecordList compact showBatchActions onSelected={vi.fn()}
       groupSection={(batchSelection) => <SidebarGroups groups={groups} batchSelection={batchSelection} onEdit={vi.fn()} onRemove={vi.fn()} />} /></MemoryRouter></ConfigProvider>);
     await screen.findByText(newerConversation.display_name);
-    await screen.findByTitle('目标组');
+    await screen.findByRole("button", { name: '目标组' });
     const event = { active: { id: 'newer' }, over: { id: 'group:destination', data: { current: { kind: 'conversation-group', groupId: 'destination', isTaskConv: mode === 'task' } } } } as unknown as DragEndEvent;
     await act(async () => drag.end(event));
     expect(assignConversation).toHaveBeenCalledWith('destination', 'newer');
@@ -1393,7 +1400,7 @@ describe("RecordList conversation pinning", () => {
     const view = renderRecordList();
     await screen.findByText("较早的会话");
     expect(mocks.listConversations).toHaveBeenCalledWith(expect.anything(), {
-      params: mode === "task" ? { is_task_conv: "true" } : { is_task_conv: "false", assistants: "lazymind" },
+      params: { is_task_conv: String(mode === "task"), assistants: "lazymind" },
     });
     const event = { active: { id: "older" }, over: { id: "newer" } } as DragEndEvent;
     await act(async () => { void drag.end(event); void drag.end(event); });
@@ -1507,14 +1514,54 @@ describe("RecordList conversation pinning", () => {
     expect(within(pinnedSection as HTMLElement).queryByText("普通会话")).not.toBeInTheDocument();
   });
 
-  it("defaults to all sources while retaining non-task scope", async () => {
+  it("defaults to LazyMind conversations while retaining non-task scope", async () => {
     renderRecordList();
 
     await screen.findByText("较早的会话");
     expect(mocks.listConversations).toHaveBeenCalledWith(
       expect.anything(),
-      { params: { is_task_conv: "false" } },
+      { params: { is_task_conv: "false", assistants: "lazymind" } },
     );
+  });
+
+  it("offers DSH independently of active executors and searches only selected sources", async () => {
+    const view = (searchText: string) => <MemoryRouter>
+      <RecordList compact showBatchActions currentSessionId="" searchText={searchText} onSelected={vi.fn()} onRemove={vi.fn()} />
+    </MemoryRouter>;
+    const { rerender } = render(view(""));
+    await screen.findByText(newerConversation.display_name);
+    fireEvent.click(screen.getByRole("button", { name: "chat.filterConversationType" }));
+    const dsh = await screen.findByRole("checkbox", { name: "DeepSeek Harness (DSH)" });
+    expect(dsh).not.toBeChecked();
+    fireEvent.click(dsh);
+    fireEvent.click(screen.getByRole("checkbox", { name: "chat.lazyMindConversation" }));
+    rerender(view("DSH QA"));
+    await waitFor(() => expect(mocks.listConversations).toHaveBeenLastCalledWith(
+      { keyword: "DSH QA", pageToken: "", pageSize: 50 },
+      { params: { is_task_conv: "false", assistants: "deepseek-harness" } },
+    ));
+  });
+
+  it("discovers a newly connected source when the filter reopens without changing the selection", async () => {
+    mocks.listChatExecutors.mockRejectedValueOnce(new Error("offline"));
+    render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter>
+      <RecordList compact showBatchActions currentSessionId="" onSelected={vi.fn()} onRemove={vi.fn()} />
+    </MemoryRouter></ConfigProvider>);
+    await screen.findByText(newerConversation.display_name);
+    const trigger = screen.getByRole("button", { name: "chat.filterConversationType" });
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("checkbox", { name: "chat.lazyMindConversation" })).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "Codex CLI" })).toBeNull();
+    fireEvent.click(trigger);
+    mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [
+      { id: "codex", display_name: "Codex CLI", connected: true },
+    ] } } });
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("checkbox", { name: "Codex CLI" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "chat.lazyMindConversation" })).toBeChecked();
+    expect(mocks.listConversations).toHaveBeenLastCalledWith(expect.anything(), {
+      params: { is_task_conv: "false", assistants: "lazymind" },
+    });
   });
 
   it("keeps task scope when restoring a provider-only filter", async () => {
@@ -1548,13 +1595,14 @@ describe("RecordList conversation pinning", () => {
       <RecordList compact showBatchActions currentSessionId="" onSelected={vi.fn()} onRemove={vi.fn()} />
     </MemoryRouter></ConfigProvider>);
     const prefix = mode === "task" ? "任务" : "问答";
-    await screen.findByText(`${prefix}-codex`);
+    await screen.findByText(`${prefix}-lazymind`);
+    expect(screen.queryByText(`${prefix}-codex`)).not.toBeInTheDocument();
     expect(screen.queryByText(`${mode === "task" ? "问答" : "任务"}-codex`)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "chat.filterConversationType" }));
     expect(await screen.findByRole("checkbox", { name: "chat.lazyMindConversation" })).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "chat.taskConversation" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Codex CLI" }));
     fireEvent.click(screen.getByRole("checkbox", { name: "chat.lazyMindConversation" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "WorkBuddy" }));
     await waitFor(() => {
       expect(screen.getByText(`${prefix}-codex`)).toBeInTheDocument();
       expect(screen.queryByText(`${prefix}-lazymind`)).not.toBeInTheDocument();
@@ -1570,7 +1618,7 @@ describe("RecordList conversation pinning", () => {
     await screen.findByText(`${nextPrefix}-codex`);
     expect(screen.getByText(`${nextPrefix}-workbuddy`)).toBeInTheDocument();
     expect(screen.queryByText(`${prefix}-codex`)).not.toBeInTheDocument();
-    expect(sessionStorage.getItem(CHAT_CONVERSATION_SOURCES_KEY)).toBe('["codex","workbuddy"]');
+    sessionStorage.clear();
     view.unmount();
     renderRecordList();
     await screen.findByText(`${nextPrefix}-codex`);
@@ -1622,6 +1670,7 @@ describe("RecordList conversation pinning", () => {
   });
 
   it("keeps a discovered disconnected source selectable after deselection, mode changes and reload", async () => {
+    sessionStorage.setItem(CHAT_CONVERSATION_SOURCES_KEY, '["lazymind","codex"]');
     const codexConversation = { ...newerConversation, assistant: "codex" };
     mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [
       { id: "codex", display_name: "Codex CLI", kind: "external", connected: false },

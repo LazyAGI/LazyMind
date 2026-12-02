@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import type { ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ComponentRef, ReactNode } from "react";
 import {
   Button,
   Checkbox,
@@ -56,6 +56,7 @@ import WizardSchedulePanel from "./WizardSchedulePanel";
 const { Text } = Typography;
 
 export interface WizardConnectionStepProps {
+  showFolderImport?: boolean;
   t: TFunction;
   form: FormInstance<SourceFormValues>;
   selectedType: SourceType;
@@ -81,6 +82,7 @@ export interface WizardConnectionStepProps {
 }
 
 export default function WizardConnectionStep({
+  showFolderImport = false,
   t,
   form,
   selectedType,
@@ -104,6 +106,8 @@ export default function WizardConnectionStep({
   onSearchFeishuTargetOptions,
   onLoadFeishuTargetChildren,
 }: WizardConnectionStepProps) {
+  const localPathSelect = useRef<ComponentRef<typeof TreeSelect>>(null);
+  const [localPathOpen, setLocalPathOpen] = useState(false);
   const [localPathSearchValue, setLocalPathSearchValue] = useState("");
   const [localPathExpandedKeys, setLocalPathExpandedKeys] = useState<
     Array<string | number>
@@ -200,6 +204,19 @@ export default function WizardConnectionStep({
       return merged;
     });
   }, [feishuTargetTreeData]);
+
+  const importFolderEmpty = showFolderImport && !localPathRecommendationsLoading &&
+    !localPathRecommendationsError && localPathRecommendations.length === 0;
+
+  function openImportFolderPicker() {
+    if (canChooseLocalDiscoveryLocations && onChooseLocalDiscoveryLocations) {
+      onChooseLocalDiscoveryLocations();
+    } else {
+      localPathSelect.current?.focus();
+      setLocalPathOpen(true);
+      onLoadLocalPathOptions?.("");
+    }
+  }
 
   const localPathValue = Form.useWatch("path", form);
   const selectedLocalPathValues = normalizeTreeSelectValues(localPathValue);
@@ -436,7 +453,7 @@ export default function WizardConnectionStep({
                         : t("common.selectAll")}
                     </Button>
                   ) : null}
-                  {canChooseLocalDiscoveryLocations ? (
+                  {canChooseLocalDiscoveryLocations && !importFolderEmpty ? (
                     <Tooltip
                       title={
                         hasLocalDiscoveryLocations
@@ -488,7 +505,7 @@ export default function WizardConnectionStep({
                   className="data-source-local-recommendations-empty"
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
                   description={
-                    hasLocalDiscoveryLocations
+                    importFolderEmpty ? t("admin.importLocalFolderHint") : hasLocalDiscoveryLocations
                       ? t("admin.dataSourceDiscoveryEmptyAuthorized", {
                           count: localDiscoveryAccess?.discoveryRoots.length || 0,
                         })
@@ -496,7 +513,11 @@ export default function WizardConnectionStep({
                         ? t("admin.dataSourceDiscoveryPermissionHint")
                         : t("admin.dataSourceRecommendedPathsEmpty")
                   }
-                />
+                >
+                  {importFolderEmpty && <Button icon={<FolderAddOutlined />} loading={localDiscoveryChoosing} onClick={openImportFolderPicker}>
+                    {t("admin.importLocalFolder")}
+                  </Button>}
+                </Empty>
               ) : (
                 <>
                   <div className="data-source-local-recommendations-list">
@@ -565,6 +586,8 @@ export default function WizardConnectionStep({
               ]}
             >
               <TreeSelect
+                ref={localPathSelect}
+                open={localPathOpen}
                 key={`local-path-browse-${localPathBrowseKey}`}
                 multiple
                 allowClear
@@ -587,6 +610,7 @@ export default function WizardConnectionStep({
                   popup: { root: { maxHeight: 360, overflow: "auto" } },
                 }}
                 onOpenChange={(open) => {
+                  setLocalPathOpen(open);
                   if (!open) {
                     setLocalPathSearchValue("");
                     setLocalPathExpandedKeys([]);

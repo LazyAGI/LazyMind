@@ -82,6 +82,7 @@ const SelfEvolutionDetailPage = lazy(() => import("@/modules/selfEvolution").the
 const SelfEvolutionObservationPage = lazy(() => import("@/modules/selfEvolution").then((module) => ({
   default: module.SelfEvolutionObservationPage,
 })));
+const WorkflowConversationVersionPage = lazy(() => import("@/modules/workflow/pages/conversation-version"));
 const WorkflowDetailPage = lazy(() => import("@/modules/workflow/pages/detail"));
 const BuiltinWorkflowDetailPage = lazy(() => import("@/modules/workflow/pages/builtin-detail"));
 const CloudResourceDetailPage = lazy(() => import("@/modules/memory/pages/cloudResourceDetail"));
@@ -281,6 +282,7 @@ export default function AppRouter() {
           <Route path="memory-management/workflows/builtin/:workflowId" element={<BuiltinWorkflowDetailPage />} />
           <Route path="memory-management/workflows/cloud/:resourceId" element={<CloudResourceDetailPage resourceType="workflow" />} />
           <Route path="memory-management/workflows/published/:workflowRef" element={<PublishedWorkflowDetailPage />} />
+          <Route path="memory-management/workflows/conversations/:sessionId/versions/:versionId" element={<WorkflowConversationVersionPage />} />
           <Route path="memory-management/workflows/:workflowId" element={<WorkflowDetailPage />} />
           {runtimeFeatures.hideEvo ? (
             <Route

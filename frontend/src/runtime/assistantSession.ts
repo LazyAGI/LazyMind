@@ -1,3 +1,5 @@
+import { resolveRuntimeMode } from "./mode";
+
 export const LOCAL_ASSISTANT_BRIDGE = `${(import.meta.env.VITE_LAZYMIND_ASSISTANT_BRIDGE_URL || "http://127.0.0.1:19091").replace(/\/$/, "")}/v1`;
 let discoveredBridge: string | undefined;
 let bridgeDiscovery: Promise<string> | undefined;
@@ -39,6 +41,8 @@ async function discoverAssistantBridge(): Promise<string> {
   if (bridgeDiscovery) return bridgeDiscovery;
   bridgeDiscovery = (async () => {
     const platform = browserClientPlatform();
+    const mode = resolveRuntimeMode({ VITE_LAZYMIND_MODE: import.meta.env.VITE_LAZYMIND_MODE });
+    const scope = mode === "local" ? "local" : "compose";
     const candidates = Array.from({ length: 10 }, (_, index) => `http://127.0.0.1:${19091 + index}/v1`);
     const results = await Promise.all(candidates.map(async (base) => {
       const controller = new AbortController();
@@ -46,17 +50,24 @@ async function discoverAssistantBridge(): Promise<string> {
       try {
         const response = await fetch(`${base}/health`, { signal: controller.signal });
         if (!response.ok) return undefined;
-        const health = await response.json() as { service?: string; version?: string; platform?: string; isolated?: boolean };
-        if (health.service !== "lazymind-assistant-bridge" || health.version !== "v11" || health.isolated !== false) return undefined;
+        const health = await response.json() as {
+          service?: string;
+          version?: string;
+          platform?: string;
+          isolated?: boolean;
+          scope?: string;
+        };
+        if (health.service !== "lazymind-assistant-bridge" || health.version !== "v12" || health.isolated !== false) return undefined;
+        if (health.scope !== scope) return undefined;
         if (platform && health.platform !== platform) return undefined;
         return base;
       } catch { return undefined; }
       finally { window.clearTimeout(timeout); }
     }));
-    const base = results.find((value) => value !== undefined);
-    if (!base) throw new AssistantBridgeRequestError("未找到兼容的本机助理桥接服务。请启动当前版本的 Assistant Bridge 后重试；已有服务不会被停止。", "bridge_unavailable");
-    discoveredBridge = base;
-    return base;
+    const bridge = results.find(value => value !== undefined);
+    if (!bridge) throw new AssistantBridgeRequestError("未找到本机助理桥接服务。开发环境可运行 make assistant-bridge-start 后重试。", "bridge_unavailable");
+    discoveredBridge = bridge;
+    return bridge;
   })();
   try { return await bridgeDiscovery; }
   finally { bridgeDiscovery = undefined; }

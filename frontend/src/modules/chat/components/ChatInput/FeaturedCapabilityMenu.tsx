@@ -1,3 +1,4 @@
+import { composerMenuPlacement } from "./composerMenuLayout";
 import { useEffect, useState, useRef } from 'react';
 import { AppstoreOutlined, ArrowRightOutlined, CheckOutlined, DownOutlined, FileTextOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { Popover, Spin } from 'antd';
@@ -78,7 +79,7 @@ export default function FeaturedCapabilityMenu({ menuHeight, selectionKey, contr
     triggerRef.current?.focus();
   };
 
-  return <Popover styles={{ body: { height: menuHeight } }} arrow={false} trigger='click' placement='topLeft' open={open && !disabled} onOpenChange={onOpenChange}
+  return <Popover styles={{ body: { height: menuHeight } }} trigger='click' {...composerMenuPlacement} open={open && !disabled} onOpenChange={onOpenChange}
     overlayClassName='chat-composer-menu chat-featured-popover' content={<div ref={menuRef} className='chat-featured-menu'>
       <div className='chat-featured-heading'>
         {level === 'task' ? <button className='chat-featured-back' type='button' onClick={() => setLevel('case')} aria-label={t('chat.featuredBack')}><LeftOutlined aria-hidden /></button> : null}
@@ -91,7 +92,7 @@ export default function FeaturedCapabilityMenu({ menuHeight, selectionKey, contr
         <div className='chat-featured-options' role='listbox' aria-label={level === 'case' ? t('chat.featuredCapabilities') : t('showcase.chooseTask')}>
           {(level === 'case' ? options : taskOptions).map(option => {
             const pagePath = level === 'case'
-              ? showcasePagePath(option.pageAction, runInBackground ? 'work' : 'chat') : undefined;
+              ? showcasePagePath(option.pageAction) : undefined;
             const content = <>
               <span className='chat-featured-option-icon' aria-hidden>{level === 'case' ? <AppstoreOutlined /> : <FileTextOutlined />}</span>
               <span className='chat-featured-option-copy'><strong>{option.label}</strong>{option.description ? <small title={option.description}>{option.description}</small> : null}</span>

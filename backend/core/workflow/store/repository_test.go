@@ -27,7 +27,7 @@ func testRepo(t *testing.T) *Repository {
 	if err := repo.AutoMigrate(); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.db.AutoMigrate(&orm.WorkflowAttemptInputBinding{}, &orm.WorkflowRouteDecision{}); err != nil {
+	if err := repo.db.AutoMigrate(&orm.WorkflowAttemptInputBinding{}, &orm.WorkflowRouteDecision{}, &orm.WorkflowApprovalPreference{}); err != nil {
 		t.Fatal(err)
 	}
 	return repo
@@ -164,7 +164,7 @@ func TestDeleteArtifactCreatesTombstoneAndPreservesHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := repo.db.Create(&orm.WorkflowSession{ID: "s1", CreateUserID: "u1",
-		WorkflowID: "wf", Status: "active", StateVersion: 1, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+		WorkflowID: "wf", Status: "active", StateVersion: 8, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
 		t.Fatal(err)
 	}
 	caption := "original"
@@ -179,15 +179,19 @@ func TestDeleteArtifactCreatesTombstoneAndPreservesHistory(t *testing.T) {
 		Validity: "effective", ChangeSource: "agent", CreatedAt: now}).Error; err != nil {
 		t.Fatal(err)
 	}
+	current, err := repo.ReadArtifact(ctx, "u1", "a1")
+	if err != nil || !current.Selected || current.SelectionVersion != 8 {
+		t.Fatalf("selected artifact lost its session clock: %#v err=%v", current, err)
+	}
 	deleted, err := repo.DeleteArtifact(ctx, "u1", "a1", 1, "cmd-delete")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !deleted.Deleted || deleted.Revision != 2 || deleted.Validity != "deleted" || !deleted.Selected {
+	if !deleted.Deleted || deleted.Revision != 2 || deleted.Validity != "deleted" || !deleted.Selected || deleted.SelectionVersion != 9 {
 		t.Fatalf("unexpected tombstone: %#v", deleted)
 	}
 	original, err := repo.ReadArtifact(ctx, "u1", "a1")
-	if err != nil || original.Selected || original.Deleted || string(original.Value) != `{"text":"kept"}` {
+	if err != nil || original.Selected || original.SelectionVersion != 0 || original.Deleted || string(original.Value) != `{"text":"kept"}` {
 		t.Fatalf("history was not preserved: %#v err=%v", original, err)
 	}
 	if _, err := repo.DeleteArtifact(ctx, "u1", deleted.ID, 2, "cmd-again"); !errors.Is(err, ErrIdempotencyConflict) {
@@ -981,6 +985,7 @@ func TestAutomaticArgumentBudgetUsesTerminalCodeInsteadOfDisplayText(t *testing.
 		limit              int
 	}{
 		{"structured", "TOOL_ARGUMENT_RETRY_EXHAUSTED", `{"error":"参数修复次数已耗尽"}`, 2},
+		{"non_retryable_tool", "WORKFLOW_TOOL_NON_RETRYABLE", `{"error":"image size is invalid"}`, 0},
 		{"ordinary_failure", "LAZYMIND_EXECUTION_FAILED", `{"error":"network failure","debug":"TOOL_ARGUMENT_RETRY_EXHAUSTED: quoted example"}`, MaxAutomaticWorkflowStepAttempts},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -994,6 +999,31 @@ func TestAutomaticArgumentBudgetUsesTerminalCodeInsteadOfDisplayText(t *testing.
 			limit, err := repo.AutomaticAttemptLimit(context.Background(), "session", "draft")
 			if err != nil || limit != test.limit {
 				t.Fatal(limit, err)
+			}
+		})
+	}
+}
+
+func TestWaitTaskStatusesWaitsForAdaptiveBoundary(t *testing.T) {
+	for _, validity := range []string{"effective", "stale"} {
+		t.Run(validity, func(t *testing.T) {
+			db := orm.MigrateTestDB(t, &orm.WorkflowSessionStep{}, &orm.SubAgentTask{}, &orm.SubAgentStep{}).DB
+			repo := New(db)
+			step := orm.WorkflowSessionStep{ID: "attempt", TaskID: "task", SessionID: "session", StepID: "draft", Attempt: 1, Status: "succeeded", Validity: validity, AdaptiveBoundaryPending: true}
+			if err := db.Create(&step).Error; err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+			defer cancel()
+			if _, err := repo.WaitTaskStatuses(ctx, "session", []string{"task"}); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Chat was released before adaptive processing: %v", err)
+			}
+			if err := db.Model(&step).Update("adaptive_boundary_pending", false).Error; err != nil {
+				t.Fatal(err)
+			}
+			statuses, err := repo.WaitTaskStatuses(t.Context(), "session", []string{"task"})
+			if err != nil || statuses["task"].Validity != validity {
+				t.Fatalf("finished boundary not released: %+v %v", statuses, err)
 			}
 		})
 	}

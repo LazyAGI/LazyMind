@@ -88,6 +88,9 @@ func loadSessionGraph(ctx context.Context, db *gorm.DB, session *orm.WorkflowSes
 }
 
 func decodeSessionRevisionGraph(session *orm.WorkflowSession, revision *orm.WorkflowRevision) (*graphengine.CompiledStateGraph, error) {
+	if revision.ConversationSessionID != "" && revision.ConversationSessionID != session.ID {
+		return nil, fmt.Errorf("conversation workflow revision belongs to another session")
+	}
 	if len(revision.CompiledGraph) == 0 {
 		return nil, fmt.Errorf("plugin revision %s has no compiled graph", revision.ID)
 	}
@@ -120,6 +123,7 @@ func loadRuntimeSnapshot(ctx context.Context, db *gorm.DB, sessionID string, gra
 }
 
 type projectionResponse struct {
+	AdaptiveRun      map[string]string                        `json:"adaptive_run,omitempty"`
 	ArtifactPreviews map[string]workflowstore.ArtifactPreview `json:"artifact_previews,omitempty"`
 	Display          displaystate.View                        `json:"display"`
 	Control          *controlstore.Snapshot                   `json:"control,omitempty"`
@@ -288,13 +292,9 @@ func projectSession(ctx context.Context, db *gorm.DB, session *orm.WorkflowSessi
 			}
 		}
 	}
-	display, err := displaystate.Read(db.WithContext(ctx), *session)
+	display, err := displaystate.ReadProjected(db.WithContext(ctx), *session, projection.Completed)
 	if err != nil {
 		return projectionResponse{}, err
-	}
-	// A normal Chat handoff cannot turn a proven graph end back into waiting.
-	if projection.Completed && (display.Reason == "next_step_required" || display.Reason == "preparing" || display.Reason == "no_advance") {
-		display.Status, display.Reason = "completed", "completed"
 	}
 	if display.Status == "waiting" || display.Status == "waiting_input" || display.Status == "paused" {
 		projection.Completed = false
@@ -315,7 +315,19 @@ func projectSession(ctx context.Context, db *gorm.DB, session *orm.WorkflowSessi
 			}
 		}
 	}
+	var adaptive map[string]string
+	if session.AdaptiveVersionID != "" {
+		var run orm.WorkflowAdaptiveRun
+		err := db.First(&run, "session_id=?", session.ID).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return projectionResponse{}, err
+		}
+		if err == nil {
+			adaptive = map[string]string{"result": run.Result, "acceptance": run.Acceptance, "reason": run.StopReason}
+		}
+	}
 	return projectionResponse{
+		AdaptiveRun:      adaptive,
 		ArtifactPreviews: previews,
 		Display:          display,
 		Control:          control,
@@ -419,6 +431,10 @@ func freezeRouteDecision(ctx context.Context, db *gorm.DB, sessionID, from, task
 		}
 		if result.Control != nil && strings.TrimSpace(result.Control.NextStep) != "" {
 			target := strings.TrimSpace(result.Control.NextStep)
+			target, err = graphengine.ResolveRouteTarget(graph, from, target)
+			if err != nil {
+				return err
+			}
 			selected := graphengine.SelectRouteTarget(graph, from, target, decision)
 			if len(selected.Activated) != 1 || selected.Activated[0] != target {
 				return fmt.Errorf("control.next_step %q is not a reachable choice from %q", target, from)

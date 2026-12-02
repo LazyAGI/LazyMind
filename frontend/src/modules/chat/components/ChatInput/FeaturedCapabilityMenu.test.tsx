@@ -62,7 +62,7 @@ describe('featured capability two-level menu', () => {
     render(<MemoryRouter><FeaturedCapabilityMenu selectionKey='reading' open onOpenChange={onOpenChange} disabled={false}
       runInBackground={runInBackground} onBindingChange={vi.fn()} onPromptChange={onPromptChange} /><LocationProbe /></MemoryRouter>);
     fireEvent.click(await screen.findByRole('option', { name: '论文阅读' }));
-    expect(screen.getByText(`/lib/knowledge/list?scene=academic_papers&showcase_entry=${runInBackground ? 'work' : 'chat'}`)).toBeInTheDocument();
+    expect(screen.getByText('/lib/knowledge/list?scene=academic_papers')).toBeInTheDocument();
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(useFeaturedSelectionStore.getState().selections.reading).toBeUndefined();
     expect(onPromptChange).not.toHaveBeenCalled();
@@ -75,7 +75,7 @@ describe('featured capability two-level menu', () => {
       controls={{ skill: { value: 'writer', options: [{ value: 'paper-reading', label: '论文阅读', pageAction: 'open_paper_library' }], ariaLabel: 'capability', heading: 'capabilities', disabled: false, onChange } }}
       runInBackground onBindingChange={vi.fn()} onPromptChange={onPromptChange} /><LocationProbe /></MemoryRouter>);
     fireEvent.click(screen.getByRole('option', { name: '论文阅读' }));
-    expect(screen.getByText('/lib/knowledge/list?scene=academic_papers&showcase_entry=work')).toBeInTheDocument();
+    expect(screen.getByText('/lib/knowledge/list?scene=academic_papers')).toBeInTheDocument();
     expect(useFeaturedSelectionStore.getState().selections.new).toEqual({ caseId: 'writer' });
     expect(onChange).not.toHaveBeenCalled();
     expect(onPromptChange).not.toHaveBeenCalled();

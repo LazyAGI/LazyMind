@@ -34,6 +34,7 @@ import { matchPath, Navigate, Outlet, useLocation, useNavigate } from "react-rou
 import type { UserDetailResponse } from "@/api/generated/auth-client";
 import type { Conversation } from "@/api/generated/chatbot-client";
 import { AUTH_USER_CHANGE_EVENT, AgentAppsAuth } from "@/components/auth";
+import { AUTH_USER_STORAGE_KEY, principalFor } from "@/components/authPrincipal";
 import {
   changeCurrentUserPassword,
   fetchCurrentUser,
@@ -142,6 +143,7 @@ export default function MainLayout() {
       .conversationId || "";
 
   const [userInfo, setUserInfo] = useState(() => AgentAppsAuth.getUserInfo());
+  const conversationPrincipal = principalFor(userInfo);
   const appVersion = useAppVersion();
   const isLoggedIn = Boolean(userInfo?.token);
   const datasetUserKey = JSON.stringify([
@@ -406,7 +408,7 @@ export default function MainLayout() {
       void refreshCloudSession();
     };
     const handleStorage = (event: StorageEvent) => {
-      if (event.key === "lazymind:user") {
+      if (!event.key || event.key === AUTH_USER_STORAGE_KEY) {
         setUserInfo(AgentAppsAuth.getUserInfo());
       }
     };
@@ -454,6 +456,7 @@ export default function MainLayout() {
   }, [isMenuCollapsed, sidebarFocusTarget]);
 
   useEffect(() => {
+    setChatConversationMode(readChatConversationMode());
     const handleFilterChange = (event: Event) => {
       const filter = (
         event as CustomEvent<{ filter?: ChatConversationFilter }>
@@ -474,7 +477,7 @@ export default function MainLayout() {
         handleFilterChange,
       );
     };
-  }, []);
+  }, [conversationPrincipal]);
 
   useEffect(() => {
     const handleConversationListRefresh = () => {
@@ -1025,26 +1028,30 @@ export default function MainLayout() {
               </Dropdown>
             ) : (
               <>
-                <Button
-                  type="text"
-                  className={`sider-new-chat-button${!isTaskMode ? " is-active" : ""}`}
-                  icon={<PlusOutlined />}
-                  onClick={() => handleNewChat(false)}
-                  aria-pressed={!isTaskMode}
-                  aria-label={t("layout.newChat")}
-                >
-                  {t("layout.newChat")}
-                </Button>
-                <Button
-                  type="text"
-                  className={`sider-new-chat-button${isTaskMode ? " is-active" : ""}`}
-                  icon={<PlusOutlined />}
-                  onClick={() => handleNewChat(true)}
-                  aria-pressed={isTaskMode}
-                  aria-label={t("layout.newTask")}
-                >
-                  {t("layout.newTask")}
-                </Button>
+                <Tooltip title={t("layout.newChat")} mouseEnterDelay={SIDEBAR_HOVER_DELAY}>
+                  <Button
+                    type="text"
+                    className={`sider-new-chat-button${!isTaskMode ? " is-active" : ""}`}
+                    icon={<PlusOutlined />}
+                    onClick={() => handleNewChat(false)}
+                    aria-pressed={!isTaskMode}
+                    aria-label={t("layout.newChat")}
+                  >
+                    {t("layout.newChat")}
+                  </Button>
+                </Tooltip>
+                <Tooltip title={t("layout.newTask")} mouseEnterDelay={SIDEBAR_HOVER_DELAY}>
+                  <Button
+                    type="text"
+                    className={`sider-new-chat-button${isTaskMode ? " is-active" : ""}`}
+                    icon={<PlusOutlined />}
+                    onClick={() => handleNewChat(true)}
+                    aria-pressed={isTaskMode}
+                    aria-label={t("layout.newTask")}
+                  >
+                    {t("layout.newTask")}
+                  </Button>
+                </Tooltip>
               </>
             )}
           </div>
@@ -1130,6 +1137,7 @@ export default function MainLayout() {
           </div>
           <div className="sider-history" ref={sidebarHistoryRef} tabIndex={-1} aria-label={t("layout.conversationHistory")} hidden={isMenuCollapsed}>
             <RecordList
+              key={conversationPrincipal}
               ref={recordListRef}
               groupSection={(batchSelection, filters, assistants) => {
                 const types = filters.filter(value => value === "normal" || value === "task");

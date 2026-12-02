@@ -52,7 +52,7 @@ export default function CaseCard({
   const entryTypeLabel = t(`showcase.filters.capability.${entryType}`);
   const technologyTypeLabel = t(`showcase.filters.technology.${technologyType}`);
   const detailPath = `/agent/chat/cases/${encodeURIComponent(item.id)}`;
-  const pagePath = showcasePagePath(item.page_action, entryType);
+  const pagePath = showcasePagePath(item.page_action);
   const launchPath = pagePath || buildShowcaseLaunchPath(item.id, item.type, undefined, entryType);
   const isDetailPrimary = !pagePath && primaryAction === "details";
   const primaryPath = isDetailPrimary ? detailPath : launchPath;

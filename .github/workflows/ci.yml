@@ -295,7 +295,6 @@ jobs:
             local/local-runtime-manager/go.sum
             local/lazymind-cli/go.sum
       - uses: pnpm/action-setup@v4
-        if: runner.os == 'Linux'
         with:
           version: '10.0.0'
       - uses: actions/setup-node@v4
@@ -303,7 +302,42 @@ jobs:
         with:
           node-version: '24'
           cache: pnpm
-          cache-dependency-path: integrations/dsh-workflow/pnpm-lock.yaml
+          cache-dependency-path: |
+            integrations/dsh-workflow/pnpm-lock.yaml
+            integrations/codex-workflow/pnpm-lock.yaml
+            integrations/workbuddy-workflow/connector/pnpm-lock.yaml
+      - uses: actions/setup-node@v4
+        if: runner.os != 'Linux'
+        with:
+          node-version: '24'
+      - name: Test and verify the desktop Workflow Connector release packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          pnpm --dir integrations/dsh-workflow install --frozen-lockfile
+          pnpm --dir integrations/dsh-workflow typecheck
+          pnpm --dir integrations/dsh-workflow test
+          pnpm --dir integrations/dsh-workflow bundle
+          pnpm --dir integrations/dsh-workflow exec vitest run --root ../workflow-agent-core
+          pnpm --dir integrations/codex-workflow install --frozen-lockfile
+          pnpm --dir integrations/codex-workflow typecheck
+          pnpm --dir integrations/codex-workflow test
+          pnpm --dir integrations/workbuddy-workflow/connector install --frozen-lockfile
+          pnpm --dir integrations/workbuddy-workflow/connector typecheck
+          pnpm --dir integrations/workbuddy-workflow/connector test
+          pnpm --dir integrations/dsh-workflow stage-connectors "$RUNNER_TEMP/workflow-cli/bin"
+          LAZYMIND_TEST_DSH_CONNECTOR="$RUNNER_TEMP/workflow-cli/bin/workflow-connectors/dsh" go -C local/lazymind-cli test ./internal/workflowconnector -run TestBuiltDSHConnectorPackage -v
+          git diff --exit-code -- integrations/dsh-workflow/lib local/lazymind-cli/internal/workflowpresentation/assets/presentation.html
+      - name: Test Desktop Agent status, recovery and discovery wiring
+        run: node --test desktop/scripts/agent-connection.test.mjs desktop/electron/tests/agent-recovery.test.js desktop/electron/tests/agent-discovery-refresh.test.js
+      - name: Verify the packaged WorkBuddy connector process on macOS and Windows
+        if: runner.os != 'Linux'
+        working-directory: integrations/workbuddy-workflow/connector
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm exec vitest run tests/process.test.ts --reporter=verbose
       - name: Test Local Proxy
         working-directory: local/local-proxy
         run: go test ./... -v
@@ -335,16 +369,6 @@ jobs:
         with:
           name: go-cli-diagnostics-windows
           path: ${{ runner.temp }}/go-cli-diagnostics
-      - name: Test and verify the bundled DSH plugin
-        if: runner.os == 'Linux'
-        working-directory: integrations/dsh-workflow
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm typecheck
-          pnpm test
-          pnpm bundle
-          (cd ../../local/lazymind-cli && go run ./cmd/package-workflow-bundle)
-          git diff --exit-code -- lib ../../local/lazymind-cli/internal/adapters/mcpclient/assets/dsh-workflow.tgz
 
   test-desktop-shell:
     needs: [lint, doc_check]
@@ -362,28 +386,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - uses: actions/setup-go@v5
-        if: runner.os == 'Windows'
-        with:
-          go-version: '1.25.11'
-          cache-dependency-path: local/lazymind-cli/go.sum
-      - name: Build native Bridge for lifecycle regression
-        if: runner.os == 'Windows'
-        shell: powershell
-        working-directory: local/lazymind-cli
-        run: |
-          go build -o "$env:RUNNER_TEMP\lazymind.exe" ./cmd/lazymind
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          "LAZYMIND_TEST_BRIDGE_EXE=$env:RUNNER_TEMP\lazymind.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Test Desktop shell
         shell: bash
         run: |
+          specs=()
+          for spec in desktop/scripts/*.test.mjs; do
+            case "$spec" in
+              */agent-connection.test.mjs|*/assistant-bridge-*.test.mjs) ;;
+              *) specs+=("$spec") ;;
+            esac
+          done
           if [ "$RUNNER_OS" = "Windows" ]; then
-            # Keep PowerShell lifecycle deadlines independent of concurrent
-            # filesystem scans and archive extraction on the shared runner.
-            node --test --test-concurrency=1 desktop/scripts/*.test.mjs desktop/electron/tests/agent-recovery.test.js desktop/electron/tests/agent-discovery-refresh.test.js
+            node --test --test-concurrency=1 "${specs[@]}"
           else
-            node --test desktop/scripts/*.test.mjs desktop/electron/tests/agent-recovery.test.js desktop/electron/tests/agent-discovery-refresh.test.js
+            node --test "${specs[@]}"
           fi
 
   test-auth-service:

@@ -85,13 +85,18 @@ func DeleteLibraryPapers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		now := time.Now().UTC()
+		var removedTags []json.RawMessage
 		for _, entry := range entries {
+			removedTags = append(removedTags, entry.TagsJSON)
 			entry.RemovedAt = &now
 			entry.FolderID = ""
 			entry.TagsJSON = json.RawMessage(`[]`)
 			if e := paperlibrary.SaveEntry(tx, &entry); e != nil {
 				return e
 			}
+		}
+		if err := rememberPaperTags(tx, dataset, nil, removedTags...); err != nil {
+			return err
 		}
 		workIDs := make([]string, 0, len(entries))
 		for _, entry := range entries {

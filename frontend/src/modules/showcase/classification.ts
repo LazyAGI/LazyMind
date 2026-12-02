@@ -13,9 +13,9 @@ export function showcaseTechnologyType(capabilityType: string): ShowcaseTechnolo
   return capabilityType === "workflow" ? "workflow" : "skill";
 }
 
-export function showcasePagePath(pageAction: string | undefined, entryType: ShowcaseEntryType) {
+export function showcasePagePath(pageAction: string | undefined) {
   return pageAction === "open_paper_library"
-    ? `/lib/knowledge/list?scene=academic_papers&${SHOWCASE_ENTRY_QUERY_PARAM}=${entryType}`
+    ? "/lib/knowledge/list?scene=academic_papers"
     : undefined;
 }
 

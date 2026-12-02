@@ -39,7 +39,8 @@ type authoringDiagnostics struct {
 }
 
 type authoringDiagnosticsOptions struct {
-	AllowUnauditedScripts bool
+	AllowUnauditedScripts     bool
+	PublishedScriptsUnchanged bool
 	// Capabilities reuses a resolution already performed by draft finalization so a
 	// single request rescans the pinned Skill snapshot at most once.
 	Capabilities *draftCapabilityMappings
@@ -51,7 +52,7 @@ func authoringDiagnosticsForDraft(ctx context.Context, db *gorm.DB, draft orm.Wo
 
 func authoringDiagnosticsForRequest(db *gorm.DB, draft orm.WorkflowDraft, r *http.Request, capabilities *draftCapabilityMappings) authoringDiagnostics {
 	allowUnauditedScripts := false
-	if files, err := workflowFiles(draft); err == nil && len(files) > 3 {
+	if files, err := workflowFiles(draft); err == nil && workflowContainsScripts(files) {
 		allowUnauditedScripts = common.RequestUserIsAdmin(r)
 	}
 	return authoringDiagnosticsForDraftWithOptions(r.Context(), db, draft, authoringDiagnosticsOptions{
@@ -100,8 +101,9 @@ func authoringDiagnosticsForDraftWithOptions(ctx context.Context, db *gorm.DB, d
 	}
 	out.Diagnostics = append(out.Diagnostics, requiredCapabilityPublishDiagnostics(*capabilities, compiled)...)
 	files, _ := workflowFiles(draft)
-	if len(files) > 3 {
+	if workflowContainsScripts(files) {
 		switch {
+		case options.PublishedScriptsUnchanged:
 		case scriptsApprovedForPublish(db, draft):
 		case options.AllowUnauditedScripts:
 			out.Diagnostics = append(out.Diagnostics, authoringDiagnostic{Code: "SCRIPT_ADMIN_APPROVED", Severity: "warning", Message: "custom scripts will be published with administrator permission"})
@@ -330,7 +332,7 @@ func publishAuthoringWorkflow(ctx context.Context, db *gorm.DB, userID, draftID 
 		return nil, nil, &workflowServiceError{http.StatusInternalServerError, "finalize draft failed: " + err.Error()}
 	}
 	options := authoringDiagnosticsOptions{Capabilities: &final.Capabilities}
-	if files, err := workflowFiles(draft); err == nil && len(files) > 3 && allowScripts != nil {
+	if files, err := workflowFiles(draft); err == nil && workflowContainsScripts(files) && allowScripts != nil {
 		options.AllowUnauditedScripts = allowScripts()
 	}
 	diagnostics := authoringDiagnosticsForDraftWithOptions(ctx, db, draft, options)
