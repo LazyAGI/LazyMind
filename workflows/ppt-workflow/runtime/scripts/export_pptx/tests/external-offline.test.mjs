@@ -101,6 +101,7 @@ test('offline font styles are reused only for identical font CSS in the same win
     await installOfflineFontCss(page, regular);
     await page.locator('style').evaluate(style => { style.dataset.reuse = 'first-page'; });
     await page.setContent('<body>two</body>');
+    assert.deepEqual(await families(), [], 'a slide without managed CSS must not inherit the previous font');
     await installOfflineFontCss(page, regular);
     assert.equal(await page.locator('style').getAttribute('data-reuse'), 'first-page');
     assert.deepEqual(await families(), ['First']);
