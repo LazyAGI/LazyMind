@@ -68,8 +68,9 @@ export function reconcileWorkflowSessionStatus(
 
 export interface NativeWorkflowControl {
   session_id: string;
-  kind: 'approve' | 'resume' | 'retry' | 'rewind' | 'continue';
+  kind: 'approve' | 'resume' | 'retry' | 'rewind' | 'continue' | 'adaptive_answer';
   expected_state_version: number;
+  question_version_id?: string;
   step_id?: string;
   preference_scope?: 'step' | 'session' | 'following';
 }

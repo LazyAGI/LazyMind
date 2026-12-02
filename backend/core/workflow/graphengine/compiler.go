@@ -31,9 +31,10 @@ type rawState struct {
 }
 
 type rawTransition struct {
-	To        string `yaml:"to"`
-	When      string `yaml:"when"`
-	Condition any    `yaml:"condition"`
+	To            string   `yaml:"to"`
+	When          string   `yaml:"when"`
+	Condition     any      `yaml:"condition"`
+	TargetAliases []string `yaml:"target_aliases"`
 }
 
 type uiMaterialSpec struct {
@@ -601,7 +602,7 @@ func Compile(workflowYAML, stateYAML, scenario string, profile Profile) CompileR
 				result.Diagnostics = append(result.Diagnostics, Diagnostic{Code: "E_EDGE_DUPLICATE", Severity: "error", Path: path, EdgeID: id, Message: "duplicate control edge: " + id, Fixable: true})
 			}
 			seenEdges[id] = true
-			compiled := CompiledEdge{ID: id, From: from, To: edge.To, When: strings.TrimSpace(edge.When)}
+			compiled := CompiledEdge{ID: id, From: from, To: edge.To, When: strings.TrimSpace(edge.When), TargetAliases: edge.TargetAliases}
 			switch value := edge.Condition.(type) {
 			case nil:
 			case string:
@@ -626,6 +627,13 @@ func Compile(workflowYAML, stateYAML, scenario string, profile Profile) CompileR
 		}
 	}
 
+	for _, edge := range graph.ControlEdges {
+		for _, alias := range edge.TargetAliases {
+			if _, err := ResolveRouteTarget(graph, edge.From, alias); err != nil {
+				result.Diagnostics = append(result.Diagnostics, Diagnostic{Code: "E_ROUTE_ALIAS_INVALID", Severity: "error", Path: "scenario/state.yml.transitions." + edge.From, EdgeID: edge.ID, Message: err.Error()})
+			}
+		}
+	}
 	adj, reverse := adjacency(graph.ControlEdges, allNodes)
 	dominators := computeDominators("__start__", allNodes, reverse)
 	guaranteedMaterials := map[string]bool{}

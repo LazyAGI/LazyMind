@@ -5,7 +5,7 @@ import {
 
 /** Bump when the legal text changes so users must re-accept. */
 export const USER_AGREEMENT_VERSION =
-  import.meta.env.VITE_USER_AGREEMENT_VERSION?.trim() || 'v0.5.0';
+  import.meta.env.VITE_USER_AGREEMENT_VERSION?.trim() || 'v0.5.1';
 const USER_AGREEMENT_READ_SESSION_KEY = 'lazymind:user-agreement-read';
 
 export function isAcceptedUserAgreementVersion(version?: string | null): boolean {

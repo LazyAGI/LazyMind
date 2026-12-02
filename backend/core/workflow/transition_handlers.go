@@ -590,6 +590,16 @@ func transitionWorkflowSession(ctx context.Context, db *gorm.DB, sessionID strin
 		response, session, taskIDs, err = applyWorkflowTransition(ctx, tx, sessionID, req)
 		return err
 	})
+	if errors.Is(err, errAdaptiveBudget) {
+		if _, finishErr := finishAdaptiveRunIfBlocked(ctx, db, sessionID, adaptiveBudgetReason(err)); finishErr != nil {
+			return transitionCommandResponse{CommandID: req.CommandID, Error: &transitionError{Code: "ADAPTIVE_SETTLEMENT_FAILED", Message: finishErr.Error()}}, http.StatusServiceUnavailable
+		}
+		response = transitionCommandResponse{Accepted: false, CommandID: req.CommandID, SessionID: sessionID, Error: &transitionError{Code: "ADAPTIVE_BUDGET_EXHAUSTED", Message: err.Error(), Retryable: false}}
+		if persistErr := persistTransitionCommand(db, req, response, "rejected"); persistErr != nil {
+			return transitionCommandResponse{CommandID: req.CommandID, Error: &transitionError{Code: "TRANSITION_PERSIST_FAILED", Message: persistErr.Error()}}, http.StatusServiceUnavailable
+		}
+		return response, http.StatusConflict
+	}
 	if err != nil {
 		if errors.As(err, &rejection) {
 			_ = persistTransitionCommand(db, req, rejection.response, "rejected")
@@ -701,6 +711,9 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			}
 		}
 		recovery := runAdvanceRecovery{replacesInput: replacesInputCheckpoint(graph, req)}
+		for _, target := range targets {
+			recovery.targets = append(recovery.targets, target.TargetStepID)
+		}
 		if !req.ResumeForRerun && req.Operation == "rewind" && req.RetryOrigin == "user" && len(targets) == 1 {
 			recovery.replacesReviewStep = req.TargetStepID
 		}
@@ -895,6 +908,18 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 				"BATCH_TRANSITION_REJECTED", "one or more batch targets are not currently Ready; no target was started", false,
 				map[string]any{"targets": invalidTargets, "ready": projection.Ready, "blocked": projection.Blocked})
 		}
+		adaptiveTargets := make([]string, 0, len(targets))
+		for _, target := range targets {
+			adaptiveTargets = append(adaptiveTargets, target.TargetStepID)
+		}
+		if req.RetryOrigin == "user" && (req.Operation == "retry" || req.Operation == "rewind") {
+			if err := beginAdaptiveUserRecovery(ctx, tx, session); err != nil {
+				return err
+			}
+		}
+		if err := reserveAdaptiveExecutions(tx, session, adaptiveTargets); err != nil {
+			return err
+		}
 		if choiceErr := selectLLMChoiceRoutes(ctx, tx, session.ID, graph, targets); choiceErr != nil {
 			return rejectTransition(req.CommandID, &session, projection, http.StatusConflict,
 				"BATCH_CHOICE_CONFLICT", choiceErr.Error(), false, map[string]any{"ready": projection.Ready})
@@ -970,6 +995,11 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			if err := tx.Where("task_id = ?", taskID).First(&attempt).Error; err != nil {
 				return err
 			}
+			if session.AdaptiveVersionID != "" && !controlstore.Controlled(session) {
+				if err := tx.Model(&attempt).Update("adaptive_boundary_pending", true).Error; err != nil {
+					return err
+				}
+			}
 			if postStepCheckpoint != nil {
 				var outbox orm.WorkflowOutbox
 				if err := tx.Where("attempt_id = ?", attempt.ID).First(&outbox).Error; err != nil {
@@ -1034,6 +1064,7 @@ func sessionExecutionMode(value string) string {
 
 func sessionIntentText(value string) string {
 	var intent struct {
+		Version          int      `json:"version"`
 		Text             string   `json:"text"`
 		Goal             string   `json:"goal"`
 		Deliverable      string   `json:"deliverable"`
@@ -1044,7 +1075,7 @@ func sessionIntentText(value string) string {
 	if json.Unmarshal([]byte(value), &intent) != nil {
 		return ""
 	}
-	if text := strings.TrimSpace(intent.Text); text != "" {
+	if text := strings.TrimSpace(intent.Text); intent.Version != 2 && text != "" {
 		return text
 	}
 	// Upgrading legacy text to a structured intent must preserve request identity.

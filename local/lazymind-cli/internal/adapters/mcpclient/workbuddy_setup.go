@@ -1,6 +1,7 @@
 package mcpclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -76,75 +77,81 @@ func workbuddyApprovalKey(entry stdioMCPDefinition, cwd string) string {
 	return hex.EncodeToString(hash[:]) + "::" + serverName
 }
 
-// Carry only an existing approval for this verified managed invocation across
-// its command relocation. The current invocation's missing/revoked approval
-// also invalidates a grant left at the destination by an interrupted migration.
-// An existing destination rejection always remains authoritative.
-func migrateWorkBuddyApproval(ctx context.Context, path string, before, after stdioMCPDefinition, cwd string) error {
+// WorkBuddy approval keys exclude environment values. Clear a destination grant
+// on deployment changes even when the two registrations share an approval key.
+func updateWorkBuddyApproval(ctx context.Context, path string, before, after stdioMCPDefinition, cwd string, sameDeployment bool) (func(context.Context) error, error) {
 	oldKey, newKey := workbuddyApprovalKey(before, cwd), workbuddyApprovalKey(after, cwd)
-	if oldKey == newKey {
-		return nil
+	if sameDeployment && oldKey == newKey {
+		return nil, nil
 	}
 	path = filepath.Join(filepath.Dir(path), "mcp-approvals.json")
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	unlock, err := localfile.LockContext(ctx, path+".lazymind-lock")
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	body, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var approvals map[string]json.RawMessage
-	if err := json.Unmarshal(body, &approvals); err != nil {
-		return err
-	}
-	if approvals == nil {
-		return errors.New("invalid WorkBuddy approval store")
-	}
-	approval := approvals[oldKey]
-	var approvedAt *float64
-	if len(approval) > 0 {
-		if err := json.Unmarshal(approval, &approvedAt); err != nil {
+	var original, update json.RawMessage
+	edit := func(ctx context.Context, mutate func(map[string]json.RawMessage) bool) error {
+		unlock, err := localfile.LockContext(ctx, path+".lazymind-lock")
+		if err != nil {
 			return err
 		}
-	}
-	if approvedAt == nil {
-		// The command may still be old after an approval write succeeded but
-		// configuration publication failed. Do not revive a revoked old entry
-		// from that leftover grant when retrying the relocation.
-		destination, exists := approvals[newKey]
-		if !exists {
+		defer unlock()
+		body, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
-		var destinationApproval *float64
-		if err := json.Unmarshal(destination, &destinationApproval); err != nil {
+		if err != nil {
 			return err
 		}
-		if destinationApproval == nil {
+		var approvals map[string]json.RawMessage
+		if err := json.Unmarshal(body, &approvals); err != nil {
+			return err
+		}
+		if approvals == nil {
+			return errors.New("invalid WorkBuddy approval store")
+		}
+		if !mutate(approvals) {
 			return nil
 		}
-		approvals[newKey] = json.RawMessage("null")
-	} else {
-		if _, exists := approvals[newKey]; exists {
-			return nil
+		body, err = json.MarshalIndent(approvals, "", "  ")
+		if err != nil {
+			return err
 		}
-		approvals[newKey] = append(json.RawMessage(nil), approval...)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return writeConfigFile(path, append(body, '\n'))
 	}
-	body, err = json.MarshalIndent(approvals, "", "  ")
-	if err != nil {
-		return err
+	var approvalErr error
+	err := edit(ctx, func(approvals map[string]json.RawMessage) bool {
+		original = approvals[newKey]
+		var approvedAt *float64
+		if source := approvals[oldKey]; sameDeployment && len(source) != 0 {
+			approvalErr = json.Unmarshal(source, &approvedAt)
+			if approvalErr != nil {
+				return false
+			}
+		}
+		if approvedAt != nil && original == nil {
+			update = approvals[oldKey]
+		} else if approvedAt == nil && original != nil && !bytes.Equal(original, []byte("null")) {
+			update = json.RawMessage("null")
+		} else {
+			return false
+		}
+		approvals[newKey] = update
+		return true
+	})
+	if err != nil || approvalErr != nil || update == nil {
+		return nil, errors.Join(err, approvalErr)
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return writeConfigFile(path, append(body, '\n'))
+	return func(ctx context.Context) error {
+		return edit(ctx, func(approvals map[string]json.RawMessage) bool {
+			if !bytes.Equal(approvals[newKey], update) {
+				return false
+			}
+			if original == nil {
+				delete(approvals, newKey)
+			} else {
+				approvals[newKey] = original
+			}
+			return true
+		})
+	}, nil
 }

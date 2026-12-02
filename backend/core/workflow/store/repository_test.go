@@ -1003,3 +1003,28 @@ func TestAutomaticArgumentBudgetUsesTerminalCodeInsteadOfDisplayText(t *testing.
 		})
 	}
 }
+
+func TestWaitTaskStatusesWaitsForAdaptiveBoundary(t *testing.T) {
+	for _, validity := range []string{"effective", "stale"} {
+		t.Run(validity, func(t *testing.T) {
+			db := orm.MigrateTestDB(t, &orm.WorkflowSessionStep{}, &orm.SubAgentTask{}, &orm.SubAgentStep{}).DB
+			repo := New(db)
+			step := orm.WorkflowSessionStep{ID: "attempt", TaskID: "task", SessionID: "session", StepID: "draft", Attempt: 1, Status: "succeeded", Validity: validity, AdaptiveBoundaryPending: true}
+			if err := db.Create(&step).Error; err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+			defer cancel()
+			if _, err := repo.WaitTaskStatuses(ctx, "session", []string{"task"}); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Chat was released before adaptive processing: %v", err)
+			}
+			if err := db.Model(&step).Update("adaptive_boundary_pending", false).Error; err != nil {
+				t.Fatal(err)
+			}
+			statuses, err := repo.WaitTaskStatuses(t.Context(), "session", []string{"task"})
+			if err != nil || statuses["task"].Validity != validity {
+				t.Fatalf("finished boundary not released: %+v %v", statuses, err)
+			}
+		})
+	}
+}

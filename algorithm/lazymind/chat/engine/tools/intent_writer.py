@@ -20,6 +20,14 @@ VALID_OPERATIONS = {'set', 'add', 'remove', 'supersede'}
 FIELD_ALIASES = {'constraint': 'constraints'}
 
 
+def intent_query_is_user_input(workflow_context: Any) -> bool:
+    """Classify server-admitted control input without matching user wording."""
+    return not (
+        isinstance(workflow_context, dict)
+        and workflow_context.get('synthetic_source') in ('driver', 'adaptive_answer')
+    )
+
+
 def intent_tools_for_query(
     tool: Any, query: str, *, has_selected_library: bool = False,
 ) -> List[Any]:
@@ -131,10 +139,13 @@ Returns:
 
 def build_intentwrite_tool(
     *, conversation_id: str, current_query: str, current_intent: Any = None,
+    query_is_user_input: bool = True,
 ) -> Any:
     config: Dict[str, Any] = {
         'conversation_id': conversation_id,
-        'current_query': current_query,
+        # Host continuation instructions are not new user requirements. Actual
+        # late user guidance can still be appended through the steering path.
+        'current_query': current_query if query_is_user_input else '',
         'current_intent': normalize_intent_document(current_intent),
         'workflow_session_id': '',
         'workflow_id': '',

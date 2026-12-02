@@ -550,6 +550,9 @@ const Detail = () => {
             key={id}
             datasetId={id}
             title={detail.display_name || "论文库"}
+            listHref={listUrl}
+            listLabel={t("layout.knowledgeBase")}
+            backLabel={t("knowledge.backToLibrary")}
             onOpenAttachment={documentId => navigate(`/lib/knowledge/knowledge/${encodeURIComponent(id)}/${encodeURIComponent(documentId)}`)}
             onBack={() => returnToList()}
             onUploadPdf={uploadPaperPdf}

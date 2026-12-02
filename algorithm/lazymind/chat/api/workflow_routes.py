@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Literal, Optional
 import httpx
 import yaml
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from lazymind.chat.engine.tool_auth import inject_tool_config
 from lazyllm.tools.writer.data_models import WriterDocument
@@ -735,3 +735,51 @@ async def export_ppt_from_html(req: PptExportRequest):
         filename=filename,
         background=BackgroundTask(cleanup, str(temp_path)),
     )
+
+
+class WorkflowOptimizeRequest(BaseModel):
+    mechanism_version: int = 0
+    experiments: List[Dict[str, Any]] = Field(default_factory=list)
+    execution: Optional[Dict[str, Any]] = None
+    references: List[Dict[str, Any]] = Field(default_factory=list)
+    requirements: List[Dict[str, str]] = Field(default_factory=list)
+    comparison: Optional[Dict[str, Any]] = None
+    criteria: List[Dict[str, str]] = Field(default_factory=list)
+    workflow_mode: str = 'dynamic'
+    runtime: str = ''
+    session_id: str
+    step_id: str
+    result: str
+    intent: str
+    workflow_yaml: str
+    state_yaml: str
+    artifacts: str
+    history: List[str] = Field(default_factory=list)
+    llm_config: Optional[Dict[str, Any]] = None
+
+
+@router.post('/api/workflow/optimize', summary='Evaluate a conversation workflow amendment')
+async def workflow_optimize(req: WorkflowOptimizeRequest):
+    import asyncio
+    from lazymind.chat.workflow.adaptive_optimizer import optimize_workflow
+    from lazymind.chat.workflow.adaptive_evidence import AdaptiveEvidenceUnavailable
+    from lazymind.vision_model import VisionModelUnavailable
+    try:
+        return await asyncio.to_thread(optimize_workflow, req.model_dump())
+    except (AdaptiveEvidenceUnavailable, VisionModelUnavailable) as exc:
+        logger.warning('Workflow evidence could not be inspected for %s: %s', req.session_id, exc)
+        raise HTTPException(status_code=422, detail={
+            'code': 'WORKFLOW_OPTIMIZER_EVIDENCE_UNAVAILABLE',
+            'message': str(exc),
+        }) from exc
+    except ValidationError as exc:
+        failures = [{'path': error['loc'], 'type': error['type'], 'message': error['msg']}
+                    for error in exc.errors(include_input=False, include_context=False, include_url=False)]
+        logger.warning('Workflow optimization returned invalid output for %s: %s', req.session_id, failures)
+        raise HTTPException(status_code=422, detail={
+            'code': 'WORKFLOW_OPTIMIZER_INVALID_OUTPUT',
+            'message': 'Optimizer output did not satisfy the workflow schema',
+        }) from exc
+    except Exception as exc:
+        logger.exception('Workflow optimization failed for %s', req.session_id)
+        raise HTTPException(status_code=503, detail='Workflow optimization failed') from exc

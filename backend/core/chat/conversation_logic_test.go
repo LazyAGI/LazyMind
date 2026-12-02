@@ -2449,12 +2449,12 @@ func TestResolveWorkflowModeWithFallback(t *testing.T) {
 }
 
 func TestUserExplicitlyRequestedWorkflowRetry(t *testing.T) {
-	for _, query := range []string{"重试", "帮我重试这个失败步骤", "retry the failed step", "try again"} {
+	for _, query := range []string{"重试", "帮我重试这个失败步骤", "retry the failed step", "try again", "请重新执行步骤 Enhance Image", "Please re-run step Enhance Image"} {
 		if !userExplicitlyRequestedWorkflowRetry(query) {
 			t.Errorf("expected explicit retry for %q", query)
 		}
 	}
-	for _, query := range []string{"继续", "不要重试", "do not retry", "分析为什么重试失败"} {
+	for _, query := range []string{"继续", "不要重试", "do not retry", "分析为什么重试失败", "说明按钮“请重新执行步骤 Enhance Image”的含义", "不要执行 Please re-run step Enhance Image"} {
 		if userExplicitlyRequestedWorkflowRetry(query) {
 			t.Errorf("unexpected retry authorization for %q", query)
 		}

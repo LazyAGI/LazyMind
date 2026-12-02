@@ -13,7 +13,7 @@ for (const reload of [true, false]) test(`restart stops before starting, coalesc
   const context = vm.createContext({ runtimeRestartPromise: undefined, runtimeStopping: false,
     agentHostRestartTimer: undefined, agentHostStableTimer: undefined,
     runtimeProcess: monitor, runtimeOwnershipHandoffTimeoutMs: 1000, setTimeout, sidecarShutdownEnv: () => ({}), activeWindow: () => ({ isDestroyed: () => false, webContents: { reload() { events.push('reload'); } } }),
-    agentHostProcess: { kill() { events.push('agent-stop'); } }, clearTimeout,
+    agentHostProcess: { stdin: { end() { events.push('agent-stop'); } } }, clearTimeout,
     appendStartupLog() {}, serializeError: String,
     runSidecar: async () => { assert.equal(context.runtimeStopping, true); events.push('down'); await down; },
     detachRuntimeMonitor() { events.push('detach'); },
