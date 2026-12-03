@@ -9,6 +9,8 @@ import {
   InfoCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
+  ApiOutlined,
+  SettingOutlined,
   SearchOutlined,
 } from "@ant-design/icons";
 import {
@@ -165,7 +167,6 @@ export function ProviderWorkspace(props: Props) {
   const navigationFocus = useRef<"detail" | "list" | null>(null);
   const [endpointSaving, setEndpointSaving] = useState(false);
   const [savedEndpoint, setSavedEndpoint] = useState<{ providerId: string; baseUrl: string }>();
-  const [keyOpen, setKeyOpen] = useState(false);
   const [keySaving, setKeySaving] = useState(false);
   const [removingKey, setRemovingKey] = useState("");
   const [changingActiveKey, setChangingActiveKey] = useState("");
@@ -196,8 +197,6 @@ export function ProviderWorkspace(props: Props) {
   const activeKeyRequestPending = useRef(false);
   const addKeyRequestPending = useRef(false);
   const [endpointForm] = Form.useForm<{ baseUrl: string }>();
-  const [keyForm] = Form.useForm<{ apiKey: string }>();
-  const keyDraft = useSettingsFormDraft(keyForm, keyOpen, keySaving);
   const endpointValue = Form.useWatch("baseUrl", endpointForm);
   const sourceTemplateId = Form.useWatch("sourceProviderId", providerForm);
   const loadedGroups = useRef(new Set<string>());
@@ -347,11 +346,6 @@ export function ProviderWorkspace(props: Props) {
       setEndpointSaving(false);
     }
   };
-  const openAddKey = () => {
-    keyForm.resetFields();
-    setKeyOpen(true);
-    keyDraft.captureSavedValues();
-  };
   const checkSavedKey = (supplier: AddedProvider, groupId: string, isCurrent: () => boolean) => {
     void (async () => {
       try {
@@ -405,11 +399,6 @@ export function ProviderWorkspace(props: Props) {
         savedGroupId = created.id;
       }
       saved = true;
-      if (activeSupplierId.current === supplierId) {
-        keyDraft.acceptSaved();
-        keyForm.resetFields();
-        setKeyOpen(false);
-      }
       await props.onReload();
       if (activeSupplierId.current === supplierId) message.success(label("keyAdded"));
       if (savedGroupId && activeSupplierId.current === supplierId) {
@@ -859,14 +848,12 @@ export function ProviderWorkspace(props: Props) {
                   /> : null}
                   <ProviderKeyManager
                     providerId={provider.id}
-                    providerName={providerDisplayName}
                     groupId={group?.id || ""}
                     keys={group?.keys || []}
                     disabled={endpointDirty || endpointSaving || keySaving}
                     changingKey={changingActiveKey}
                     removingKey={removingKey}
                     removesModelsOnDelete={!provider.isCustom && !["vLLM", "LMDeploy"].includes(getSupplierBrandKey(provider) || "")}
-                    onAdd={openAddKey}
                     onCreate={(apiKey) => addKey({ apiKey })}
                     onDelete={deleteKey}
                     onToggle={changeActiveKey}
@@ -880,7 +867,8 @@ export function ProviderWorkspace(props: Props) {
                     checkAction={<>
                       <Tooltip title={label("testConnectionHint")}>
                         <Button
-                          type="text"
+                          className="provider-workspace-action"
+                          icon={<ApiOutlined aria-hidden="true" />}
                           onClick={() => void withProviderModels(props.onCheck)}
                           disabled={
                             group?.credentialUnavailable ||
@@ -894,7 +882,7 @@ export function ProviderWorkspace(props: Props) {
                           {label("checkConnection")}
                         </Button>
                       </Tooltip>
-                      <Button type="text" disabled={endpointSaving || Boolean(changingActiveKey)}
+                      <Button className="provider-workspace-action" icon={<SettingOutlined aria-hidden="true" />} disabled={endpointSaving || Boolean(changingActiveKey)}
                         onClick={() => confirmEndpointLeave(() => setRequestConfigOpen(true))}>
                         {label("advancedSettings")}
                       </Button>
@@ -1003,7 +991,7 @@ export function ProviderWorkspace(props: Props) {
                       />
                       <Tooltip title={label("syncModels")}>
                         <Button
-                          className="provider-workspace-fetch-models"
+                          className="provider-workspace-action provider-workspace-fetch-models"
                           aria-label={label("getModelList")}
                           icon={<ReloadOutlined aria-hidden="true" />}
                           loading={props.modelsLoading[groupKey]}
@@ -1241,53 +1229,6 @@ export function ProviderWorkspace(props: Props) {
               </Form.Item>
             </>
           ) : null}
-        </Form>
-      </Modal>
-      <Modal
-        rootClassName={`model-provider-focus-${focusModality}`}
-        title={label("addKey")}
-        open={keyOpen}
-        centered
-        confirmLoading={keySaving}
-        maskClosable={!keySaving}
-        okText={label("addAndCheckKey")}
-        onCancel={() =>
-          keyDraft.confirmClose(() => {
-            setKeyOpen(false);
-            keyForm.resetFields();
-          })
-        }
-        onOk={() => keyForm.submit()}
-        destroyOnHidden
-      >
-        <Form
-          name="supplier-key"
-          form={keyForm}
-          layout="vertical"
-          onFinish={addKey}
-        >
-          <Form.Item
-            label={t("modelProvider.apiKeyLabel")}
-            name="apiKey"
-            rules={[
-              {
-                required: true,
-                whitespace: true,
-                message: t("modelProvider.validation.apiKeyRequired"),
-              },
-              { max: 512, message: t("modelProvider.validation.apiKeyMax") },
-              {
-                pattern: /^\S+$/,
-                message: t("modelProvider.validation.apiKeyNoSpaces"),
-              },
-            ]}
-          >
-            <Input.Password
-              autoComplete="new-password"
-              maxLength={512}
-              visibilityToggle={false}
-            />
-          </Form.Item>
         </Form>
       </Modal>
     </section>

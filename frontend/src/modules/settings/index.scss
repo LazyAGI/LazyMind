@@ -1649,17 +1649,18 @@
   h1 { margin: 0; font-size: 24px; font-weight: 600; line-height: 1.4; letter-spacing: -.02em; }
 }
 .settings-integrated-surface.is-models .provider-workspace-detail {
+  --provider-detail-width: 960px;
   --provider-detail-gutter: 32px;
   container: provider-detail / inline-size;
 }
 .settings-integrated-surface.is-models .provider-workspace-supplier-header {
-  width: calc(100% - 2 * var(--provider-detail-gutter));
+  width: min(calc(100% - 2 * var(--provider-detail-gutter)), var(--provider-detail-width));
   min-height: 104px;
   margin-inline: auto;
   padding: 32px 0 24px;
 }
 .settings-integrated-surface.is-models .provider-workspace-scroll {
-  padding: 4px var(--provider-detail-gutter) 40px;
+  padding: 4px max(var(--provider-detail-gutter), calc((100% - var(--provider-detail-width)) / 2)) 40px;
 }
 @container provider-detail (max-width: 560px) {
   .provider-workspace-model-toolbar {

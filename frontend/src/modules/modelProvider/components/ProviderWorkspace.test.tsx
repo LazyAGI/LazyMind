@@ -185,15 +185,8 @@ function setup(
     );
   return callbacks;
 }
-async function openAddKeyDialog() {
-  fireEvent.click(
-    screen.getByRole("button", { name: "modelProvider.keyManager.manage" }),
-  );
-  const manager = within(await screen.findByRole("dialog"));
-  fireEvent.click(
-    manager.getByRole("button", { name: "modelProvider.workspace.addKey" }),
-  );
-  return within(await screen.findByRole("dialog"));
+function openInlineKeyForm() {
+  fireEvent.click(screen.getByRole("button", { name: "modelProvider.workspace.addKey" }));
 }
 beforeEach(() => {
   vi.clearAllMocks();
@@ -1224,13 +1217,13 @@ describe("compact provider workspace", () => {
   it("adds a supplier key and clears the secret after success", async () => {
     const onKeySaved = vi.fn().mockResolvedValue(undefined);
     const callbacks = setup({ onKeySaved });
-    const dialog = await openAddKeyDialog();
-    fireEvent.change(dialog.getByLabelText("modelProvider.apiKeyLabel"), {
+    openInlineKeyForm();
+    fireEvent.change(screen.getByLabelText("modelProvider.apiKeyLabel", { selector: "input" }), {
       target: { value: "secret-new-5678" },
     });
     fireEvent.click(
-      dialog.getByRole("button", {
-        name: "modelProvider.workspace.addAndCheckKey",
+      screen.getByRole("button", {
+        name: "common.confirm",
       }),
     );
     await waitFor(() =>
@@ -1239,9 +1232,7 @@ describe("compact provider workspace", () => {
         { data: { api_key: "secret-new-5678", activate: true }, timeout: 180000, silentError: true },
       ),
     );
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.queryByDisplayValue("secret-new-5678")).not.toBeInTheDocument());
     expect(callbacks.onReload).toHaveBeenCalled();
     await waitFor(() => expect(onKeySaved).toHaveBeenCalledWith(provider, "primary", expect.any(Function)));
     expect(onKeySaved.mock.calls[0][2]()).toBe(true);
@@ -1255,17 +1246,17 @@ describe("compact provider workspace", () => {
     try {
       mocks.addKey.mockRejectedValueOnce(new Error("api_key already exists"));
       setup();
-      const dialog = await openAddKeyDialog();
-      fireEvent.change(dialog.getByLabelText("modelProvider.apiKeyLabel"), {
+      openInlineKeyForm();
+      fireEvent.change(screen.getByLabelText("modelProvider.apiKeyLabel", { selector: "input" }), {
         target: { value: "already-saved-key" },
       });
-      fireEvent.click(dialog.getByRole("button", { name: "modelProvider.workspace.addAndCheckKey" }));
+      fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
       await waitFor(() => expect(mocks.addKey).toHaveBeenCalledWith(
         { modelProviderId: "openai", groupId: "primary" },
         { data: { api_key: "already-saved-key", activate: true }, timeout: 180000, silentError: true },
       ));
       await waitFor(() => expect(toast).toHaveBeenCalledOnce());
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(screen.getByDisplayValue("already-saved-key")).toBeVisible();
     } finally {
       toast.mockRestore();
     }
@@ -1355,23 +1346,21 @@ describe("compact provider workspace", () => {
     expect(callbacks.onReload).not.toHaveBeenCalled();
   });
   it.each([
-    ["", "apiKeyRequired"],
-    ["   ", "apiKeyRequired"],
     ["secret with spaces", "apiKeyNoSpaces"],
     ["x".repeat(513), "apiKeyMax"],
   ])("blocks an invalid supplier key before submitting: %s", async (apiKey, error) => {
     setup();
-    const dialog = await openAddKeyDialog();
-    fireEvent.change(dialog.getByLabelText("modelProvider.apiKeyLabel"), {
+    openInlineKeyForm();
+    fireEvent.change(screen.getByLabelText("modelProvider.apiKeyLabel", { selector: "input" }), {
       target: { value: apiKey },
     });
     fireEvent.click(
-      dialog.getByRole("button", {
-        name: "modelProvider.workspace.addAndCheckKey",
+      screen.getByRole("button", {
+        name: "common.confirm",
       }),
     );
     expect(
-      (await dialog.findAllByText(`modelProvider.validation.${error}`)).length,
+      (await screen.findAllByText(`modelProvider.validation.${error}`)).length,
     ).toBeGreaterThan(0);
     expect(mocks.addKey).not.toHaveBeenCalled();
     expect(mocks.createGroup).not.toHaveBeenCalled();
@@ -1646,18 +1635,18 @@ describe("compact provider workspace", () => {
     expect(mocks.deleteProvider).not.toHaveBeenCalled();
     await waitFor(() => expect(callbacks.onReload).toHaveBeenCalled());
   });
-  it("configures the first key through management for an unconfigured supplier", async () => {
+  it("configures the first key inline for an unconfigured supplier", async () => {
     const callbacks = setup({ configuredProviders: [] });
-    const dialog = await openAddKeyDialog();
+    openInlineKeyForm();
     expect(
-      dialog.queryByLabelText("modelProvider.groupName"),
+      screen.queryByLabelText("modelProvider.groupName"),
     ).not.toBeInTheDocument();
-    fireEvent.change(dialog.getByLabelText("modelProvider.apiKeyLabel"), {
+    fireEvent.change(screen.getByLabelText("modelProvider.apiKeyLabel", { selector: "input" }), {
       target: { value: "first-key" },
     });
     fireEvent.click(
-      dialog.getByRole("button", {
-        name: "modelProvider.workspace.addAndCheckKey",
+      screen.getByRole("button", {
+        name: "common.confirm",
       }),
     );
     await waitFor(() =>

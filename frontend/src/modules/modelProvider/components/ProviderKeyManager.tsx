@@ -9,7 +9,6 @@ import {
 } from "@ant-design/icons";
 import {
   Button,
-  Drawer,
   Form,
   Input,
   type InputRef,
@@ -28,14 +27,12 @@ import "./ProviderKeyManager.scss";
 
 export interface ProviderKeyManagerProps {
   providerId: string;
-  providerName: string;
   groupId: string;
   keys: Array<{ id: string; masked: string; enabled?: boolean }>;
   disabled?: boolean;
   changingKey?: string;
   removingKey?: string;
   removesModelsOnDelete?: boolean;
-  onAdd: () => void;
   onCreate?: (apiKey: string) => Promise<boolean | void>;
   onDelete: (id: string) => Promise<void>;
   onToggle: (id: string, enabled: boolean) => Promise<void>;
@@ -50,7 +47,6 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
     t(`modelProvider.keyManager.${key}`, { number });
   const workspace = (key: string, number?: number) =>
     t(`modelProvider.workspace.${key}`, { number });
-  const [open, setOpen] = useState(false);
   const [pending, setPending] = useState("");
   const [saving, setSaving] = useState(false);
   const [inlineValue, setInlineValue] = useState("");
@@ -97,20 +93,12 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
     };
   }, [context, form]);
   useEffect(() => {
-    setOpen(false);
-  }, [props.providerId, props.groupId]);
-  useEffect(() => {
     currentContext.current = context;
     return () => {
       currentContext.current = "";
     };
   }, [context]);
 
-  const close = () => {
-    revealGeneration.current += 1;
-    setOpen(false);
-    setSecrets({ context, values: {} });
-  };
   const saveInline = (): Promise<boolean> => {
     if (inlineRequest.current)
       return inlineRequest.current.context === context ? inlineRequest.current.promise : Promise.resolve(false);
@@ -207,10 +195,10 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
       setSaving(false);
     }
   };
-  const rows = (inDrawer = false) =>
+  const rows =
     props.keys.map((key, index) => (
       <div
-        className={`provider-workspace-key provider-key-row${inDrawer ? " in-drawer" : ""}${visibleSecrets[key.id] ? " is-revealed" : ""}`}
+        className={`provider-workspace-key provider-key-row${visibleSecrets[key.id] ? " is-revealed" : ""}`}
         key={key.id}
       >
         <code>{visibleSecrets[key.id] || `****${key.masked.replace(/^\*+(?:\.\.\.)?/, "").slice(-4)}`}</code>
@@ -295,44 +283,13 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
         <h3>
           {t("modelProvider.apiKeyLabel")}
         </h3>
-        <Tooltip title={text("manage")}>
-          <Button
-            type="text"
-            className="provider-workspace-icon-button"
-            aria-label={text("manage")}
-            icon={
-              <svg
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-                focusable="false"
-              >
-                <circle cx="7" cy="12" r="4.5" />
-                <path d="M11.5 12H22m-5 0v5m4-5v5" />
-              </svg>
-            }
-            onClick={() => {
-              if (adding) { setOpen(true); return; }
-              const supplier = props.providerId;
-              void saveInline().then((saved) => {
-                if (saved && currentContext.current.split("\0")[0] === supplier) setOpen(true);
-              });
-            }}
-          />
-        </Tooltip>
         <div className="provider-workspace-key-actions" onClickCapture={(event) => {
           if (inlineRequest.current) {
             event.preventDefault();
             event.stopPropagation();
           }
         }}>
-          {props.onCreate && <Button type="text" disabled={busy} onClick={() => {
+          {props.onCreate && <Button className="provider-workspace-action" icon={<PlusOutlined aria-hidden="true" />} disabled={busy} onClick={() => {
             setAdding(true);
             inputRef.current?.focus();
           }}>{workspace("addKey")}</Button>}
@@ -341,7 +298,7 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
       </div>
       <div className="provider-key-field-row">
         <div className="provider-workspace-keys">
-          {rows()}
+          {rows}
           {(!props.keys.length || adding) && (
             props.onCreate ? <div className="provider-key-inline-create">
               <Input
@@ -371,30 +328,6 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
           )}
         </div>
       </div>
-      <Drawer
-        rootClassName={`model-provider-focus-${focusModality}`}
-        title={`${props.providerName} · ${text("manage")}`}
-        open={open}
-        width={580}
-        onClose={close}
-        className="provider-key-manager-drawer"
-        destroyOnHidden
-        footer={
-          <Button
-            icon={<PlusOutlined aria-hidden="true" />}
-            onClick={() => {
-              close();
-              props.onAdd();
-            }}
-            disabled={busy}
-          >
-            {workspace("addKey")}
-          </Button>
-        }
-      >
-        <p className="provider-key-manager-hint">{text("singleActiveHint")}</p>
-        {props.keys.length ? rows(true) : <p>{workspace("noKeys")}</p>}
-      </Drawer>
       <Modal
         rootClassName={`model-provider-focus-${focusModality}`}
         title={text("edit", editing?.number)}

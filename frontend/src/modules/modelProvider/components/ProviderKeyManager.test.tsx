@@ -32,10 +32,8 @@ vi.mock("@/components/request", () => ({
 function props(): ProviderKeyManagerProps {
   return {
     providerId: "supplier",
-    providerName: "Supplier",
     groupId: "storage",
     keys: [{ id: "key", masked: "********1234", enabled: true }],
-    onAdd: vi.fn(),
     onDelete: vi.fn().mockResolvedValue(undefined),
     onToggle: vi.fn().mockResolvedValue(undefined),
     onReload: vi.fn().mockResolvedValue(undefined),
@@ -74,7 +72,7 @@ describe("provider key controls", () => {
     expect(current.onCreate).toHaveBeenCalledWith("new-supplier-key");
   });
 
-  it("opens management after inline creation gives an unconfigured supplier its first storage", async () => {
+  it("shows the saved key after inline creation gives an unconfigured supplier its first storage", async () => {
     const create = vi.fn().mockResolvedValue(true);
     function Harness() {
       const [groupId, setGroupId] = useState("");
@@ -90,11 +88,8 @@ describe("provider key controls", () => {
     const input = screen.getByLabelText("modelProvider.apiKeyLabel");
     fireEvent.change(input, { target: { value: "fixture-first-key" } });
     fireEvent.blur(input);
-    fireEvent.click(screen.getByRole("button", { name: "modelProvider.keyManager.manage" }));
-    const drawer = within(await screen.findByRole("dialog"));
-    expect(await drawer.findByText("****5678")).toBeVisible();
-    await act(async () => {});
-    expect(document.querySelector(".provider-key-manager-drawer")?.closest(".ant-drawer")).toHaveClass("ant-drawer-open");
+    expect(await screen.findByText("****5678")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "modelProvider.keyManager.manage" })).toBeNull();
     expect(create).toHaveBeenCalledTimes(1);
   });
   it.each(["enter", "blur"])("saves a trimmed first key directly on %s without opening management", async (action) => {
@@ -183,21 +178,6 @@ describe("provider key controls", () => {
     expect(screen.queryByText("modelProvider.workspace.keyNumber")).not.toBeInTheDocument();
     expect(mocks.reveal).not.toHaveBeenCalled();
   });
-  it("adds keys through a single management entry, including an empty supplier", async () => {
-    const current = { ...props(), keys: [] };
-    render(<ProviderKeyManager {...current} />);
-    expect(
-      screen.queryByRole("button", { name: "modelProvider.workspace.addKey" }),
-    ).not.toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", { name: "modelProvider.keyManager.manage" }),
-    );
-    const drawer = within(await screen.findByRole("dialog"));
-    fireEvent.click(
-      drawer.getByRole("button", { name: "modelProvider.workspace.addKey" }),
-    );
-    expect(current.onAdd).toHaveBeenCalledTimes(1);
-  });
   it("only reveals on explicit action and hides on a supplier change", async () => {
     const initial = props();
     const view = render(<ProviderKeyManager {...initial} />);
@@ -261,32 +241,14 @@ describe("provider key controls", () => {
     await waitFor(() => expect(current.onReload).toHaveBeenCalled());
     expect(current.onToggle).not.toHaveBeenCalled();
   });
-  it("opens management and routes a saved key selection through the single-key callback", async () => {
+  it("routes a saved key selection through the single-key callback", async () => {
     const current = props();
     current.keys.push({ id: "other", masked: "********5678", enabled: false });
     render(<ProviderKeyManager {...current} />);
-    fireEvent.click(
-      screen.getByRole("button", { name: "modelProvider.keyManager.manage" }),
-    );
-    const drawer = within(await screen.findByRole("dialog"));
-    fireEvent.click(drawer.getAllByRole("switch")[1]);
+    fireEvent.click(screen.getAllByRole("switch")[1]);
     await waitFor(() =>
       expect(current.onToggle).toHaveBeenCalledWith("other", true),
     );
-  });
-  it("drops an in-flight reveal when the key drawer closes", async () => {
-    let resolve!: (value: string) => void;
-    mocks.reveal.mockReturnValue(new Promise<string>((done) => { resolve = done; }));
-    render(<ProviderKeyManager {...props()} />);
-    fireEvent.click(screen.getByRole("button", { name: "modelProvider.keyManager.manage" }));
-    const drawer = within(await screen.findByRole("dialog"));
-    fireEvent.click(drawer.getByRole("button", { name: "modelProvider.keyManager.reveal" }));
-    fireEvent.click(drawer.getByRole("button", { name: "Close" }));
-    await act(async () => resolve("late-drawer-secret"));
-    expect(screen.queryByText("late-drawer-secret")).not.toBeInTheDocument();
-    mocks.reveal.mockResolvedValueOnce("main-page-secret");
-    fireEvent.click(screen.getByRole("button", { name: "modelProvider.keyManager.reveal" }));
-    expect(await screen.findByText("main-page-secret")).toBeInTheDocument();
   });
   it("does not expose a stale reveal response after switching suppliers", async () => {
     let resolve!: (value: string) => void;

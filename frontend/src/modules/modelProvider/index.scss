@@ -4378,7 +4378,7 @@
   align-items: center;
   gap: 4px;
 }
-.provider-workspace-key-actions { margin-left: auto; }
+.provider-workspace-key-actions { margin-left: auto; flex-wrap: wrap; gap: 8px; }
 .provider-workspace-api-keys { padding-block: 12px 8px; }
 .provider-workspace-detail {
   display: flex;
@@ -4553,6 +4553,7 @@
 }
 .provider-workspace-key-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   margin-top: 12px;
@@ -4629,6 +4630,11 @@
   flex-wrap: wrap;
   padding-block: 10px;
 }
+.provider-workspace-action.ant-btn {
+  flex-shrink: 0;
+  height: var(--provider-control-size);
+  white-space: nowrap;
+}
 .provider-workspace-model-toolbar {
   display: flex;
   align-items: center;
@@ -4641,11 +4647,6 @@
     width: 180px;
     min-width: 100px;
     min-height: var(--provider-control-size);
-  }
-  .provider-workspace-fetch-models.ant-btn {
-    flex-shrink: 0;
-    height: var(--provider-control-size);
-    white-space: nowrap;
   }
 }
 .provider-workspace-models-error {
