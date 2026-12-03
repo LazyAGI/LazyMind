@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
@@ -96,6 +97,20 @@ type startupVerification struct {
 	unchanged func() bool
 }
 
+// Emit only fixed stage/outcome labels and the numeric OS error. Socket paths,
+// transaction owners and the untrusted request never go into service logs.
+func windowsIdentityDiagnostic(stage, outcome string, err error) {
+	if runtime.GOOS != "windows" {
+		return
+	}
+	var code syscall.Errno
+	if errors.As(err, &code) {
+		fmt.Fprintf(os.Stderr, "Windows startup identity: phase=%s outcome=%s win32=%d\n", stage, outcome, uint32(code))
+		return
+	}
+	fmt.Fprintf(os.Stderr, "Windows startup identity: phase=%s outcome=%s\n", stage, outcome)
+}
+
 func newStartupIdentityServer(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) *startupIdentityServer {
 	bootstrap := cfg.UpdateBootstrap
 	if cfg.Profile != "desktop" || bootstrap == nil || cfg.MaintenanceMode != "" {
@@ -128,6 +143,7 @@ func newStartupIdentityServer(ctx context.Context, cfg RuntimeConfig, paths Runt
 	}
 	listener, address, err := listenIdentityPeer()
 	if err != nil {
+		windowsIdentityDiagnostic("peer_listen", "unavailable", err)
 		return nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -194,11 +210,21 @@ func (s *startupIdentityServer) handle(conn net.Conn) {
 	defer stop()
 	_ = conn.SetDeadline(time.Now().Add(nativeIdentityTimeout))
 	actor, err := identityPeerProcess(conn)
-	if err != nil || !identityPeerDescends(s.ctx, actor, s.supervisor) || !processIsManager(actor, s.image) {
+	if err != nil {
+		windowsIdentityDiagnostic("server_peer_pid", "rejected", err)
+		return
+	}
+	if !identityPeerDescends(s.ctx, actor, s.supervisor) {
+		windowsIdentityDiagnostic("server_peer_ancestry", "rejected", nil)
+		return
+	}
+	if !processIsManager(actor, s.image) {
+		windowsIdentityDiagnostic("server_peer_image", "rejected", nil)
 		return
 	}
 	var binding [sha256.Size]byte
 	if _, err := io.ReadFull(conn, binding[:]); err != nil || binding != s.binding {
+		windowsIdentityDiagnostic("server_peer_binding", "rejected", err)
 		return
 	}
 	flight := s.join()
@@ -276,19 +302,22 @@ func (s *startupIdentityServer) leave(flight *startupVerification) {
 func (s *startupIdentityServer) verify(ctx context.Context, flight *startupVerification) {
 	if s.manifestDigest != "" {
 		started := time.Now()
+		flight.reply = startupIdentityReply{Status: "verification-failed"}
 		release, err := pinStartupManifest(ctx, s.paths, s.manifestDigest)
 		if err == nil {
-			cfg, verifyErr := readNativeConfiguration(ctx, s.paths)
+			cfg, verifyErr := readInstalledUpdateConfiguration(ctx, s.paths, "verify-identity", s.manifestDigest)
 			if verifyErr == nil && cfg.Mode == "windows-policy" && ctx.Err() == nil {
 				flight.reply = startupIdentityReply{Status: "verified", Config: &cfg}
+			} else {
+				windowsIdentityDiagnostic("shared_verify", "failed", verifyErr)
 			}
 			_, _ = fmt.Fprintf(os.Stderr, "Windows startup identity: shared manifest verification completed (verified=%t, elapsed=%s)\n", flight.reply.Config != nil, time.Since(started).Round(time.Millisecond))
 		} else if errors.Is(err, os.ErrPermission) || startupManifestBusy(err) {
 			// No shared proof is issued when the OS cannot protect every input.
 			flight.reply = startupIdentityReply{Status: "verify-independently"}
-			fmt.Fprintln(os.Stderr, "Windows startup identity: installed files busy, using independent verification")
+			windowsIdentityDiagnostic("shared_pin", "busy", err)
 		} else {
-			_, _ = fmt.Fprintln(os.Stderr, "Windows startup identity: could not pin the installed manifest")
+			windowsIdentityDiagnostic("shared_pin", "failed", err)
 		}
 		close(flight.done)
 		<-flight.drained
@@ -354,27 +383,26 @@ func (s *startupIdentityServer) verify(ctx context.Context, flight *startupVerif
 func readServiceStartupIdentity(ctx context.Context, paths RuntimePaths, record *desktopupdate.NativeRecord) (desktopupdate.Config, error) {
 	bounded, cancel := context.WithTimeout(ctx, nativeIdentityTimeout)
 	defer cancel()
-	verifyIndependently := func() (desktopupdate.Config, error) {
+	verifyIndependently := func(reason string) (desktopupdate.Config, error) {
 		if runtime.GOOS == "windows" && record.Mode == "windows-policy" {
-			digest := startupManifestDigest(record)
-			if len(digest) != sha256.Size*2 {
-				return desktopupdate.Config{}, updateStateFailure("native_install_unavailable")
-			}
-			return readInstalledUpdateConfiguration(bounded, paths, "verify-identity", digest)
+			// Waiting for another process is bounded by the caller's startup
+			// context. The verifier gets its own timeout only once it can run.
+			return verifyWindowsStartupIndependently(ctx, paths, startupManifestDigest(record), reason)
 		}
 		return readNativeConfiguration(bounded, paths)
 	}
 	if (runtime.GOOS == "windows") != (record.Mode == "windows-policy") {
-		return verifyIndependently()
+		return verifyIndependently("platform")
 	}
 	var hint startupIdentityLocator
 	locator := os.Getenv(startupIdentityEnv)
 	if len(locator) == 0 || len(locator) > 4096 || json.Unmarshal([]byte(locator), &hint) != nil || hint.Address == "" || hint.Manager.PID <= 0 || hint.Manager.StartID == 0 {
-		return verifyIndependently()
+		return verifyIndependently("locator")
 	}
 	conn, err := dialIdentityPeer(bounded, hint.Address)
 	if err != nil {
-		return verifyIndependently()
+		windowsIdentityDiagnostic("peer_dial", "unavailable", err)
+		return verifyIndependently("dial")
 	}
 	defer conn.Close()
 	// Close on the caller's context itself. A separate socket deadline can
@@ -386,15 +414,32 @@ func readServiceStartupIdentity(ctx context.Context, paths RuntimePaths, record 
 	image, imageErr := installedManagerImage(paths)
 	if peerErr != nil || server != hint.Manager || selfErr != nil || imageErr != nil ||
 		!processIsManager(server, image) || !processIsManager(self, image) || !identityPeerDescends(bounded, self, server) {
-		return verifyIndependently()
+		if runtime.GOOS == "windows" {
+			windowsIdentityDiagnostic("client_peer", "rejected", errors.Join(peerErr, selfErr, imageErr))
+			_ = conn.Close()
+		}
+		return verifyIndependently("peer")
 	}
-	binding := startupIdentityBinding(record)
-	var reply startupIdentityReply
-	if _, err := conn.Write(binding[:]); err != nil || json.NewDecoder(io.LimitReader(conn, 1<<20)).Decode(&reply) != nil || bounded.Err() != nil {
+	reply, interrupted, err := exchangeStartupIdentity(conn, startupIdentityBinding(record))
+	if runtime.GOOS == "windows" {
+		if callerErr := ctx.Err(); callerErr != nil {
+			return desktopupdate.Config{}, callerErr
+		}
+		if interrupted {
+			_ = conn.Close()
+			windowsIdentityDiagnostic("peer_exchange", "interrupted", err)
+			return verifyIndependently("peer_interrupted")
+		}
+	}
+	if err != nil || bounded.Err() != nil {
+		windowsIdentityDiagnostic("peer_reply", "invalid", err)
 		return desktopupdate.Config{}, updateStateFailure("native_install_unavailable")
 	}
 	if reply.Status == "verify-independently" && reply.Config == nil {
-		return verifyIndependently()
+		if runtime.GOOS == "windows" {
+			_ = conn.Close()
+		}
+		return verifyIndependently("pin_or_retired")
 	}
 	if reply.Status != "verified" || reply.Config == nil || desktopupdate.ValidateConfig(*reply.Config) != nil {
 		return desktopupdate.Config{}, updateStateFailure("native_install_unavailable")
@@ -405,4 +450,27 @@ func readServiceStartupIdentity(ctx context.Context, paths RuntimePaths, record 
 		return desktopupdate.Config{}, updateStateFailure("native_install_unavailable")
 	}
 	return *reply.Config, nil
+}
+
+// Called only after OS peer authentication. Transport loss before a complete
+// reply supplies no verdict. Invalid JSON, schema errors and an exhausted
+// input limit are protocol failures, not reasons to retry verification.
+func exchangeStartupIdentity(conn net.Conn, binding [sha256.Size]byte) (startupIdentityReply, bool, error) {
+	var reply startupIdentityReply
+	n, err := conn.Write(binding[:])
+	if err != nil {
+		return reply, true, err
+	}
+	if n != len(binding) {
+		return reply, true, io.ErrShortWrite
+	}
+	limited := &io.LimitedReader{R: conn, N: 1 << 20}
+	err = json.NewDecoder(limited).Decode(&reply)
+	if err == nil || limited.N == 0 {
+		return reply, false, err
+	}
+	var op *net.OpError
+	var timed net.Error
+	interrupted := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.ErrClosedPipe) || errors.Is(err, net.ErrClosed) || errors.As(err, &op) || (errors.As(err, &timed) && timed.Timeout())
+	return reply, interrupted, err
 }

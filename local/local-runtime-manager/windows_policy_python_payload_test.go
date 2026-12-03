@@ -36,9 +36,14 @@ func installPythonPayloadIdentityProbe(t *testing.T, resources string, config de
 	marker := filepath.Join(root, "verified-identity")
 	source := filepath.Join(root, "identity.go")
 	code := `package main
-import "os"
+import ("os";"crypto/sha256";"encoding/hex")
 func main() {
-	if len(os.Args) != 2 || os.Args[1] != "verify-identity" { os.Exit(1) }
+	if (len(os.Args)!=2 && len(os.Args)!=3) || os.Args[1]!="verify-identity" { os.Exit(1) }
+	if len(os.Args)==3{
+		raw,err:=os.ReadFile(` + strconv.Quote(filepath.Join(filepath.Dir(resources), "installed-manifest.json")) + `)
+		digest:=sha256.Sum256(raw)
+		if err!=nil || hex.EncodeToString(digest[:])!=os.Args[2]{os.Exit(1)}
+	}
 	if os.WriteFile(` + strconv.Quote(marker) + `, []byte("verified"), 0600) != nil { os.Exit(1) }
 	os.Stdout.Write([]byte(` + strconv.Quote(string(output)) + `))
 }`

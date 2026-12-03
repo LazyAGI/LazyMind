@@ -573,6 +573,12 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Configuration and Python setup have consumed this CLI's verified files.
+	// The supervisor authenticates service callers and pins its own inputs.
+	if err := checkActionRecord(ctx); err != nil {
+		return err
+	}
+	releaseActionPins(ctx)
 	for attempt := 1; attempt <= maxAutomaticPortStartupAttempts; attempt++ {
 		attemptCfg, attemptPaths, configErr := NewRuntimeConfigWithOptions(RuntimeConfigOptions{
 			Profile:         cfg.Profile,

@@ -115,6 +115,7 @@ const unsignedTestProfile = isPackaged && require("../package.json").lazymindUns
   ? require("./unsigned-test-profile").initializeTestProfile(app, { allowPortableLaunch: require("../package.json").lazymindSharedAdhoc === true }) : null;
 const currentVersion = app.getVersion();
 let currentReleaseId;
+let committedStartupTransaction;
 let runtimePrestarted = false;
 const desktopDevURL = !isPackaged
   ? normalizeLoopbackURL(process.env.LAZYMIND_DESKTOP_DEV_URL, "LAZYMIND_DESKTOP_DEV_URL")
@@ -525,6 +526,10 @@ function finishStartupMetrics(outcome, failureCode) {
   const metrics = startupMetricsRecorder.finish(outcome, failureCode);
   if (!metrics) {
     return;
+  }
+  if (committedStartupTransaction) {
+    metrics.updateTransactionId = committedStartupTransaction;
+    metrics.appPid = process.pid;
   }
   try {
     writeStartupMetrics(startupMetricsHistoryPath, metrics);
@@ -3625,7 +3630,9 @@ if (!hasSingleInstanceLock) {
       onBootstrapStep(action) {
         if (isInstallerWarmup) return;
         const zh = app.getLocale().toLowerCase().startsWith("zh");
-        const phase = action === "activate"
+        const phase = action === "inspect"
+          ? (zh ? "正在检查已安装的版本" : "Checking the installed version")
+          : action === "activate"
           ? (zh ? "正在准备更新" : "Preparing the update")
           : action === "up"
             ? (zh ? "正在启动更新后的版本" : "Starting the updated version")
@@ -3668,7 +3675,10 @@ if (!hasSingleInstanceLock) {
       }
       if (startup.runtimeRoot && path.isAbsolute(startup.runtimeRoot)) explicitRuntimeRoot = startup.runtimeRoot;
       runtimePrestarted = startup.runtimeStarted;
-      if (startup.transactionId) desktopUpdater.completeNativeStartup(startup.transactionId);
+      if (startup.transactionId) {
+        if (isWindows) committedStartupTransaction = startup.transactionId;
+        desktopUpdater.completeNativeStartup(startup.transactionId);
+      }
       if (isWindows && startup.stoppedUpdate && desktopUpdater.consumeStoppedWindowsUpdate(startup.stoppedUpdate, currentReleaseId)) {
         const zh = app.getLocale().toLowerCase().startsWith("zh");
         void dialog.showMessageBox({ type: "info", title: zh ? "已停止更新" : "Update stopped",
@@ -3678,7 +3688,10 @@ if (!hasSingleInstanceLock) {
       }
     } catch (error) {
       let message = "The installed version could not be verified. Reopen the app or install a supported repair version.";
-      if (isWindows && error?.code === "update_service_start_failed" && error.service) {
+      if (isWindows && error?.code === "update_service_identity_failed" && error.service) {
+        message = app.getLocale().toLowerCase().startsWith("zh") ? `本地服务 ${error.service} 启动前的安装身份校验失败。请查看更新启动日志。`
+          : `Installation identity verification failed before ${error.service} could start. Check the update startup log.`;
+      } else if (isWindows && error?.code === "update_service_start_failed" && error.service) {
         message = app.getLocale().toLowerCase().startsWith("zh") ? `本地服务 ${error.service} 未能启动。请查看该服务的启动日志。`
           : `The local service ${error.service} could not start. Check its startup log.`;
       } else if (isWindows && error?.code === "update_service_exited" && error.service && Number.isSafeInteger(error.exitCode)) {

@@ -106,5 +106,28 @@ func verifyWindowsPolicyManifestDigest(ctx context.Context, executable string, c
 			return errors.New("build_identity_mismatch")
 		}
 	}
+	if runtime.GOOS == "windows" {
+		logInstalledManifestCheck(app, c)
+	}
 	return update.VerifyWindowsInstalledManifest(ctx, app, manifest, c, nil)
+}
+
+// Count actual verifier entries, including a process that is later timed out.
+// Builds and unpacked fixtures do not write to the installed desktop's log.
+func logInstalledManifestCheck(app string, c update.Config) {
+	base, err := update.RecoveryBase()
+	if err != nil || !strings.EqualFold(app, filepath.Join(base, "Programs", "LazyMind")) {
+		return
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	f, err := root.OpenFile(filepath.Join("LazyMind", "Logs", "desktop", "desktop-update-recovery.log"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_ = json.NewEncoder(f).Encode(map[string]any{"time": time.Now().UTC(), "action": "verify-installed-manifest", "releaseId": c.ReleaseID, "pid": os.Getpid()})
 }

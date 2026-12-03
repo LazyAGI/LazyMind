@@ -12,12 +12,16 @@ import (
 )
 
 type bootstrapServiceExit struct {
-	Service     string
-	ExitCode    int
-	StartFailed bool
+	Service        string
+	ExitCode       int
+	StartFailed    bool
+	IdentityFailed bool
 }
 
 func (e *bootstrapServiceExit) Error() string {
+	if e.IdentityFailed {
+		return fmt.Sprintf("%s installed identity verification failed", e.Service)
+	}
 	if e.StartFailed {
 		return fmt.Sprintf("%s failed to start", e.Service)
 	}

@@ -191,6 +191,27 @@ test("macOS cold target import can exceed fifteen seconds without starting busin
   assert.equal(progressSteps, 0);
 });
 
+test("slow Windows startup inspection reports its phase while the native check is still running", async t => {
+  let release;
+  const inspecting = new Promise(resolve => { release = resolve; });
+  const f = fixture({ intercept: action => action === "inspect" ? inspecting : undefined });
+  f.parameters.platform = "win32";
+  const progress = [];
+  f.parameters.onBootstrapStep = action => progress.push(action);
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const attempt = prepare(f);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(30_000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(f.calls.map(call => call.action), ["inspect"]);
+    assert.ok(progress.includes("inspect"), "no feedback during a slow installed identity check");
+  } finally {
+    release({ status: "allowed" });
+    await attempt;
+  }
+});
+
 test("Windows update progress precedes each verified startup step and allows slow Python preparation", async () => {
   const steps = [];
   const f = fixture();

@@ -101,6 +101,7 @@ test("Windows distinguishes an exited service from a command that never started"
     ["update_service_exited", { exitCode: 17 }, /sqlite-server.*退出码 17/],
     ["update_service_exited", { exitCode: 0 }, /sqlite-server.*退出码 0/],
     ["update_service_start_failed", {}, /sqlite-server 未能启动/],
+    ["update_service_identity_failed", {}, /(?=.*sqlite-server)(?=.*(?:签名|校验|验证|身份))/],
   ]) {
     let ready, message, status;
     vm.runInNewContext(entry, {
@@ -112,7 +113,7 @@ test("Windows distinguishes an exited service from a command that never started"
     });
     await ready();
     assert.match(message, expected);
-    if (code === "update_service_start_failed") assert.doesNotMatch(message, /退出码/);
+    if (code !== "update_service_exited") assert.doesNotMatch(message, /退出码/);
     assert.equal(status, 1);
   }
 });

@@ -55,7 +55,7 @@ async function runUpdateBootstrap(parameters, adopt, observe) {
     try { value = JSON.parse(raw); } catch { throw startupFailure("update_record_read"); }
     if (value?.status === "blocked") {
       const error = startupFailure(/^[a-z_]{1,64}$/.test(value.reason || "") ? value.reason : "update_incomplete");
-      if (windows && action === "up" && ["update_service_exited", "update_service_start_failed"].includes(error.code)
+      if (windows && action === "up" && ["update_service_exited", "update_service_start_failed", "update_service_identity_failed"].includes(error.code)
         && typeof value.service === "string" && /^[a-z][a-z0-9_-]{0,63}$/.test(value.service)) {
         error.service = value.service;
         if (error.code === "update_service_exited" && Number.isSafeInteger(value.exitCode)) error.exitCode = value.exitCode;
@@ -64,7 +64,13 @@ async function runUpdateBootstrap(parameters, adopt, observe) {
     }
     return value;
   };
-  let record = await call("inspect");
+  const slowInspection = windows && parameters.onBootstrapStep ? setTimeout(() => {
+    try { parameters.onBootstrapStep("inspect"); }
+    catch { /* Progress reporting is independent of startup admission. */ }
+  }, 1000) : undefined;
+  let record;
+  try { record = await call("inspect"); }
+  finally { if (slowInspection) clearTimeout(slowInspection); }
   observe("inspect", record);
   if (record.status === "allowed") return { allowed: true, runtimeStarted: false, ...(record.runtimeRoot ? { runtimeRoot: record.runtimeRoot } : {}),
     ...(windows && record.stoppedUpdate ? { stoppedUpdate: record.stoppedUpdate } : {}) };

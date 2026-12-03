@@ -49,6 +49,7 @@ type RuntimeDiagnostic struct {
 	Details   *RuntimeDiagnosticDetails `json:"details,omitempty"`
 }
 type RuntimeDiagnosticDetails struct {
+	IdentityFailed   bool                           `json:"identityFailed,omitempty"`
 	StartFailed      bool                           `json:"startFailed,omitempty"`
 	ExitCode         *int                           `json:"exitCode,omitempty"`
 	Worker           *desktopupdate.ProcessIdentity `json:"worker,omitempty"`
@@ -102,6 +103,10 @@ func attachRuntimeDiagnostic(err error, ctx runtimeFailureContext) error {
 		}
 		if exit.StartFailed {
 			diagnostic.Details.StartFailed = true
+			diagnostic.Details.IdentityFailed = exit.IdentityFailed
+			if exit.IdentityFailed {
+				diagnostic.Message = exit.Error()
+			}
 		} else {
 			diagnostic.Details.ExitCode = &exit.ExitCode
 		}

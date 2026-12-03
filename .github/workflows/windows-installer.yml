@@ -295,7 +295,7 @@ jobs:
         shell: bash
         run: |
           node --test desktop/scripts/*.test.mjs
-          go -C local/local-runtime-manager test -mod=readonly . -run '^(TestWindowsCleanupProtectsBundledApp|TestWaitForRuntimeStoppedRequiresWindowsDesktopProxy)'
+          go -C local/local-runtime-manager test -mod=readonly . -run '^(TestWindowsCleanupProtectsBundledApp|TestWaitForRuntimeStoppedRequiresWindowsDesktopProxy|TestWindowsStartupIdentity|TestWindowsStartupSharesPinnedManifest|TestWindowsBootstrapSerialActionProof|TestWindowsBootstrapProofLifetime|TestWindowsBootstrapServiceIdentityDiagnostic)' -count=1 -v
 
       - name: Verify Windows delta stage directory publication
         if: inputs.artifact_only

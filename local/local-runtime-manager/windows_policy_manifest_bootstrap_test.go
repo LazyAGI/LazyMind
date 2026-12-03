@@ -26,9 +26,21 @@ type windowsManifestBootstrapFixture struct {
 	manifest                               []byte
 }
 
-func newWindowsManifestBootstrapFixture(t *testing.T, mode string) windowsManifestBootstrapFixture {
+func newWindowsManifestBootstrapFixture(t *testing.T, mode string, target ...func(string, desktopupdate.Config, ed25519.PrivateKey) []byte) windowsManifestBootstrapFixture {
 	t.Helper()
 	f := actualUpdateFormatFixture(t, 2)
+	if len(target) != 0 {
+		f.paths.ResourcesRoot = filepath.Join(f.paths.ResourcesRoot, "resources", "runtime")
+		f.cfg.ResourcesRoot = f.paths.ResourcesRoot
+		state, err := readRuntimeState(f.paths.StateFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state.ResourcesRoot = f.paths.ResourcesRoot
+		if err := writeRuntimeState(f.paths.StateFile, state); err != nil {
+			t.Fatal(err)
+		}
+	}
 	replacementFile(t, filepath.Join(f.paths.ResourcesRoot, "config", "update-format-v2.json"), updateFormatRecipe)
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -73,6 +85,11 @@ func main() {
 	})
 	pkg := []byte("synthetic Windows installer bytes for target")
 	manifest := bytes.Repeat([]byte("m"), (1<<20)+1)
+	if len(target) != 0 {
+		dest := configuration
+		dest.ReleaseID, dest.Version = "target", "1.1.0"
+		manifest = target[0](f.paths.ResourcesRoot, dest, privateKey)
+	}
 	partition := hexDigest([]byte(configuration.TrustDomain + "\x00" + configuration.Audience + "\x00" + configuration.Channel))
 	cache := filepath.Join(root, "downloads", partition)
 	fixture := windowsManifestBootstrapFixture{

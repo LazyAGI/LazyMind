@@ -95,6 +95,31 @@ class PublishedDelivery(unittest.TestCase):
             file.unlink()
         self.assertEqual(seen[tx['transactionId']], tx)
 
+    def test_counts_only_B_startup_checks_and_requires_a_visible_ready_window(self):
+        config = {'version': '1.2.0', 'releaseId': 'B'}
+        metrics = {'appVersion': '1.2.0', 'appPid': 42, 'updateTransactionId': 'tx', 'startedAt': '2025-01-01T00:00:00Z', 'outcome': 'success',
+                   'milestones': {'rendererReadyMs': 4200}}
+        latest = self.cache / 'startup-metrics-latest.json'
+        latest.write_text(json.dumps(metrics))
+        start = 1735689600
+        def read():
+            return smoke['windows_startup_measurements'](self.cache, config, start - 30, start + 3, 'tx',
+                    {'installing': start - 20, 'firstTargetActor': {'pid': 42, 'startId': '12345'}})
+        self.assertIsNone(read())
+        metrics['milestones']['mainWindowVisibleMs'] = 4300
+        latest.write_text(json.dumps(metrics))
+        self.assertIsNone(read()['startupFullVerificationsObserved'])
+        rows = [{'action': 'verify-installed-manifest', 'releaseId': rid, 'time': '2025-01-01T00:00:0' + sec + 'Z'}
+                for rid, sec in [('A', '1'), ('B', '2'), ('B', '5')]]
+        (self.cache / 'desktop-update-recovery.log').write_text('\n'.join(map(json.dumps, rows)))
+        result = read()
+        self.assertEqual(result['startupFullVerificationsObserved'], 1)
+        self.assertEqual(result['timingsMs']['targetProcessToMainWindowVisible'], 4300)
+        self.assertEqual(result['timingsMs']['installingObservedToTargetProcess'], 20000)
+        for change in [{'startedAt': '2025-01-01T00:00:09Z'}, {'appPid': 43}, {'updateTransactionId': 'other'}]:
+            latest.write_text(json.dumps({**metrics, **change}))
+            self.assertIsNone(read())
+
 
 if __name__ == '__main__':
     unittest.main()

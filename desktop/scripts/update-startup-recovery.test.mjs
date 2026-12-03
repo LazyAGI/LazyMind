@@ -19,6 +19,7 @@ for (const [reason, details] of [
   ["update_service_exited", { exitCode: 17 }],
   ["update_service_exited", { exitCode: 0 }],
   ["update_service_start_failed", {}],
+  ["update_service_identity_failed", {}],
 ]) test(`Windows startup reports the service for ${reason}`, async () => {
   const transactionId = "a".repeat(32), owner = "fixture-owner";
   const answers = {

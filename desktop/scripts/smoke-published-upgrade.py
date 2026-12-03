@@ -9,6 +9,7 @@ and websockets>=15.
 
 import argparse
 from contextlib import contextmanager
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -245,7 +246,7 @@ def pinned_feed(path, release):
 
 
 @contextmanager
-def capture_handoffs(active_file):
+def capture_handoffs(active_file, observations=None):
     # Commit removes active.json. The source renderer can also exit before its
     # install promise returns, so start observing before invoking that promise.
     seen = {}
@@ -256,6 +257,12 @@ def capture_handoffs(active_file):
                 record = read_active_record(active_file)
                 if record.get('phase') in ('installing', 'activated'):
                     seen[record['transactionId']] = record
+                    if observations is not None:
+                        seen_tx = observations.setdefault(record['transactionId'], {})
+                        if record['phase'] == 'installing':
+                            seen_tx.setdefault('installing', time.time())
+                        if record['phase'] == 'activated' and record.get('targetActor'):
+                            seen_tx.setdefault('firstTargetActor', record['targetActor'])
             except (FileNotFoundError, PermissionError, json.JSONDecodeError):
                 pass
             stop.wait(0.1)
@@ -328,6 +335,49 @@ def committed_delivery(candidates, source, target, transaction):
     path = Path(transaction['packagePath'])
     require(path in candidates, 'Committed handoff did not use a verified file in the selected update cache')
     return candidates[path]
+
+
+def windows_startup_measurements(logs, config, requested, committed, tx, observation):
+    metrics = read_json(logs / 'startup-metrics-latest.json')
+    if metrics.get('appVersion') != config['version'] or metrics.get('outcome') != 'success':
+        return None
+    started = datetime.fromisoformat(metrics['startedAt'].replace('Z', '+00:00')).timestamp()
+    milestones = metrics.get('milestones', {})
+    actor = observation.get('firstTargetActor') or {}
+    if not requested <= started <= committed or not actor.get('pid') or not actor.get('startId'):
+        return None
+    if 'mainWindowVisibleMs' not in milestones or 'rendererReadyMs' not in milestones:
+        return None
+    if 'updateTransactionId' in metrics or 'appPid' in metrics:
+        if metrics.get('updateTransactionId') != tx or metrics.get('appPid') != actor['pid']:
+            return None
+    else:
+        # Older B metrics do not identify their process. Require the original
+        # activated process (PID and kernel creation time) to still own a window.
+        env = dict(os.environ, LM_SMOKE_ACTOR_PID=str(actor['pid']), LM_SMOKE_ACTOR_START=str(actor['startId']))
+        check = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+                                '$p = Get-Process -Id ([int]$env:LM_SMOKE_ACTOR_PID) -ErrorAction Stop; '
+                                'if ($p.StartTime.ToFileTimeUtc() -ne [long]$env:LM_SMOKE_ACTOR_START -or '
+                                '$p.MainWindowHandle -eq 0) { exit 1 }'], env=env, capture_output=True, timeout=15)
+        if check.returncode:
+            return None
+    installing = observation.get('installing')
+    timings = {'installRequestToTargetProcess': round((started - requested) * 1000),
+               'targetProcessToCommitObserved': round((committed - started) * 1000),
+               'targetProcessToMainWindowVisible': milestones['mainWindowVisibleMs']}
+    if installing is not None and installing <= started:
+        timings['installingObservedToTargetProcess'] = round((started - installing) * 1000)
+    trace = logs / 'desktop-update-recovery.log'
+    checks = 0
+    if trace.is_file():
+        for line in trace.read_text(encoding='utf-8').splitlines():
+            event = json.loads(line)
+            if event.get('action') == 'verify-installed-manifest' and event.get('releaseId') == config['releaseId']:
+                ts = datetime.fromisoformat(event['time'].replace('Z', '+00:00')).timestamp()
+                if started <= ts <= committed:
+                    checks += 1
+    # Older releases have no verifier markers. Absence is not evidence of zero scans.
+    return {'timingsMs': timings, 'startupFullVerificationsObserved': checks or None}
 
 
 def run(args):
@@ -461,15 +511,19 @@ def run(args):
             require(offered['currentVersion'] == ca['version'] and offered['phase'] == 'available' and offered['releaseId'] == cb['releaseId'],
                     'Installed A did not discover B as its next release')
         with progress('Download B through A'):
+            download_started = time.monotonic()
             downloaded = evaluate(ws, f'window.lazymindDesktop.updateDownload({target_id})', 3600)
+            download_ms = round((time.monotonic() - download_started) * 1000)
             require(downloaded['phase'] == 'downloaded' and downloaded['releaseId'] == cb['releaseId'], 'A did not finish downloading B')
         with progress('Measure fresh B delivery artifacts'):
             target_feed = pinned_feed(cache / (b['release']['feed']['sha256'] + '.feed.json'), b['release'])
             candidates = verified_downloads(cache, target_feed, a['release'], b['release'], windows_capability)
         # Dispatch the same renderer action as Install. A may exit before its promise settles.
         from websockets.exceptions import ConnectionClosed, WebSocketException
-        with capture_handoffs(root / 'LazyMindUpdater/native-v2/active.json') as handoffs:
+        observations = {}
+        with capture_handoffs(root / 'LazyMindUpdater/native-v2/active.json', observations) as handoffs:
             with progress('Request installation of B'):
+                install_requested = time.time()
                 try:
                     response = evaluate(ws, f'window.lazymindDesktop.updateInstall({target_id})')
                     print('Install response:', json.dumps({k: response.get(k) for k in ('phase', 'reason')}),
@@ -488,8 +542,15 @@ def run(args):
 
             state_b = poll('restarted B ready with its durable commit', lambda: ready(cb['releaseId']), 2400,
                            details=handoff_details)
+            commit_observed = time.time()
         committed = state_b['config']['nativeCommittedTx']
         delivery = committed_delivery(candidates, a['release'], b['release'], handoffs.get(committed))
+    if expected_platform == 'windows':
+        logs = root / 'LazyMind/Logs/desktop'
+        launch = poll('B renderer ready and main window visible', lambda: windows_startup_measurements(
+            logs, cb, install_requested, commit_observed, committed, observations.get(committed, {})), 300)
+        delivery.update(launch)
+        delivery['timingsMs']['downloadAndStage'] = download_ms
     with progress('Verify installed B identity'):
         installed(b)
     def recovered():

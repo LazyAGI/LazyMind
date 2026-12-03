@@ -10,7 +10,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
 )
+
+const bootstrapServiceIdentityFailed = "update_service_identity_failed"
+
+var errBootstrapServiceIdentity = &desktopupdate.Failure{Code: bootstrapServiceIdentityFailed}
 
 const bootstrapResultsEnv = "LAZYMIND_UPDATE_SERVICE_RESULTS"
 const bootstrapResultsPrefix = "startup-results-"
@@ -38,9 +44,10 @@ func observedServiceCommandError(err error) error {
 func waitForServiceCommand(cmd *exec.Cmd) error { return observedServiceCommandError(cmd.Wait()) }
 
 type bootstrapServiceResult struct {
-	Service     string `json:"service"`
-	WrapperCode int    `json:"wrapperCode"`
-	ChildCode   *int   `json:"childCode,omitempty"`
+	Service        string `json:"service"`
+	WrapperCode    int    `json:"wrapperCode"`
+	ChildCode      *int   `json:"childCode,omitempty"`
+	IdentityFailed bool   `json:"identityFailed,omitempty"`
 }
 
 func writeBootstrapServiceResult(paths RuntimePaths, service string, wrapperPID int, runErr error) error {
@@ -63,6 +70,7 @@ func writeBootstrapServiceResult(paths RuntimePaths, service string, wrapperPID 
 		case errors.As(runErr, &early): // Keep the observed zero exit code.
 		default:
 			result.ChildCode = nil
+			result.IdentityFailed = errors.Is(runErr, errBootstrapServiceIdentity)
 		}
 	}
 	root, err := os.OpenRoot(paths.RunDir)
@@ -92,7 +100,14 @@ func completedBootstrapService(directory, name string, pid, wrapperCode int) *bo
 	defer file.Close()
 	var result bootstrapServiceResult
 	if err = json.NewDecoder(io.LimitReader(file, 2048)).Decode(&result); err != nil || result.Service != name ||
-		result.WrapperCode != wrapperCode || result.ChildCode == nil {
+		result.WrapperCode != wrapperCode {
+		return failure
+	}
+	if result.IdentityFailed && result.ChildCode != nil {
+		return failure
+	}
+	if result.ChildCode == nil {
+		failure.IdentityFailed = result.IdentityFailed && wrapperCode != 0
 		return failure
 	}
 	return &bootstrapServiceExit{Service: name, ExitCode: *result.ChildCode}

@@ -90,6 +90,8 @@ func (c *CLI) Run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		ctx, releaseProof := withBootstrapActionProof(ctx)
+		defer releaseProof()
 		opts, err = nativeRuntimeOptions(ctx, opts)
 		if err != nil {
 			return err
@@ -161,6 +163,8 @@ func (c *CLI) Run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		ctx, releaseProof := withBootstrapActionProof(ctx)
+		defer releaseProof()
 		opts, err = nativeRuntimeOptions(ctx, opts)
 		if err != nil {
 			return err

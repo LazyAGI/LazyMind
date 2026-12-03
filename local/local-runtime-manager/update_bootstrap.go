@@ -52,6 +52,11 @@ func updateBootstrapEnvironment(cfg RuntimeConfig) []string {
 	return []string{"LAZYMIND_UPDATE_BOOTSTRAP_TRANSACTION=" + cfg.UpdateBootstrap.TransactionID, "LAZYMIND_UPDATE_BOOTSTRAP_OWNER=" + cfg.UpdateBootstrap.Owner, "LAZYMIND_UPDATE_BOOTSTRAP_STORAGE=" + string(raw)}
 }
 func readNativeConfiguration(ctx context.Context, paths RuntimePaths) (desktopupdate.Config, error) {
+	// Nested consumers such as Python payload retention may use only the same
+	// live installation's proof and must recheck its current transaction.
+	if p := actionProof(ctx); p != nil && !p.retired && p.record != nil {
+		return readBootstrapRecordIdentity(ctx, p.root, paths, p.record)
+	}
 	return readInstalledUpdateConfiguration(ctx, paths, "verify-identity")
 }
 
@@ -195,8 +200,11 @@ func bindStartup(ctx context.Context, cfg *RuntimeConfig, paths *RuntimePaths, t
 	var identity desktopupdate.Config
 	if service && cfg.UpdateBootstrap != nil && record.Phase == "activated" && record.TransactionID == tx && owner != "" && record.Owner == owner {
 		identity, err = readServiceStartupIdentity(ctx, *paths, record)
+		if err != nil && record.Mode == "windows-policy" && ctx.Err() == nil && desktopupdate.ErrorCode(err) == "native_install_unavailable" {
+			return errBootstrapServiceIdentity
+		}
 	} else {
-		identity, err = readNativeConfiguration(ctx, *paths)
+		identity, err = readBootstrapRecordIdentity(ctx, root, *paths, record)
 	}
 	if err != nil {
 		return err
@@ -220,7 +228,8 @@ func bindStartup(ctx context.Context, cfg *RuntimeConfig, paths *RuntimePaths, t
 	}
 	// The record may have changed during signature verification. Use the
 	// record whose component selection and startup permission were checked.
-	if service && startupIdentityBinding(record) != startupIdentityBinding(admitted) {
+	if (service && startupIdentityBinding(record) != startupIdentityBinding(admitted)) ||
+		(record.Mode == "windows-policy" && !reflect.DeepEqual(record, admitted)) {
 		return updateStateFailure("update_transaction_conflict")
 	}
 	record = admitted
@@ -264,7 +273,7 @@ func nativeShellStartup(ctx context.Context, cfg RuntimeConfig, paths RuntimePat
 	if !nativeScopeIntersects(cfg, paths, record) {
 		return nil
 	}
-	identity, err := readNativeConfiguration(ctx, paths)
+	identity, err := readBootstrapRecordIdentity(ctx, root, paths, record)
 	if err != nil {
 		return err
 	}
@@ -632,6 +641,9 @@ func activateVerifiedTarget(ctx context.Context, manager *RuntimeManager, cfg Ru
 }
 
 func nativeCommand(ctx context.Context, root, action string, value any) error {
+	if err := checkActionRecord(ctx); err != nil {
+		return err
+	}
 	raw, _ := json.Marshal(value)
 	return nativeCommandError(desktopupdate.NativeUpdateStateCommand(ctx, root, action, raw))
 }
@@ -938,6 +950,9 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 	blocked := func(err error) error {
 		var exit *bootstrapServiceExit
 		if errors.As(err, &exit) {
+			if exit.IdentityFailed {
+				return emit(map[string]any{"status": "blocked", "reason": bootstrapServiceIdentityFailed, "service": exit.Service})
+			}
 			if exit.StartFailed {
 				return emit(map[string]any{"status": "blocked", "reason": "update_service_start_failed", "service": exit.Service})
 			}
@@ -959,6 +974,12 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		defer cancel()
 		ctx = controlled
 		go func() { var one [1]byte; _, _ = os.Stdin.Read(one[:]); cancel() }()
+	}
+	switch *action {
+	case "inspect", "inspect-store", "activate", "up", "verify", "complete":
+		var release func()
+		ctx, release = withBootstrapActionProof(ctx)
+		defer release()
 	}
 	opts := options()
 	if *action == "repair" && opts.Profile == "desktop" {
@@ -985,6 +1006,9 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 	if err != nil {
 		return blocked(err)
 	}
+	if err := checkActionRecord(ctx); err != nil {
+		return blocked(err)
+	}
 	if *action == "inspect" || *action == "inspect-store" {
 		if record == nil {
 			if err := recoverCommittedBootstrap(ctx, manager, &cfg, &paths); err != nil {
@@ -1002,7 +1026,7 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		if !nativeScopeIntersects(cfg, paths, record) {
 			return emit(map[string]any{"status": "allowed"})
 		}
-		identity, err := readNativeConfiguration(ctx, paths)
+		identity, err := readBootstrapRecordIdentity(ctx, root, paths, record)
 		if err != nil {
 			return blocked(err)
 		}
@@ -1021,7 +1045,7 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		view["currentReleaseId"] = identity.ReleaseID
 		return emit(view)
 	}
-	identity, err := readNativeConfiguration(ctx, paths)
+	identity, err := readBootstrapRecordIdentity(ctx, root, paths, record)
 	if err != nil {
 		return blocked(err)
 	}
@@ -1195,15 +1219,18 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		if err := c.startSealedRuntime(ctx, cfg, paths, *tx); err != nil {
 			return blocked(err)
 		}
+		if err := checkActionRecord(ctx); err != nil {
+			return blocked(err)
+		}
 		return emit(map[string]any{"status": "ready", "transactionId": *tx, "owner": cfg.OwnerToken, "bootstrap": true})
 	case "verify":
-		proof, err := verifyNativeStartup(ctx, cfg, paths, record)
+		proof, err := verifyNativeStartup(ctx, root, cfg, paths, record)
 		if err != nil {
 			return blocked(err)
 		}
 		return emit(proof)
 	case "complete":
-		proof, err := verifyNativeStartup(ctx, cfg, paths, record)
+		proof, err := verifyNativeStartup(ctx, root, cfg, paths, record)
 		if err != nil {
 			return blocked(err)
 		}
@@ -1318,8 +1345,8 @@ func bootstrapPeerRequest(ctx context.Context, cfg RuntimeConfig, name, action, 
 	}
 	return proof, nil
 }
-func verifyNativeStartup(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths, record *desktopupdate.NativeRecord) (map[string]any, error) {
-	identity, err := readNativeConfiguration(ctx, paths)
+func verifyNativeStartup(ctx context.Context, root string, cfg RuntimeConfig, paths RuntimePaths, record *desktopupdate.NativeRecord) (map[string]any, error) {
+	identity, err := readBootstrapRecordIdentity(ctx, root, paths, record)
 	if err != nil {
 		return nil, err
 	}
@@ -1381,6 +1408,9 @@ func verifyNativeStartup(ctx context.Context, cfg RuntimeConfig, paths RuntimePa
 			return nil, err
 		}
 		peers[name] = proof
+	}
+	if err := checkActionRecord(ctx); err != nil {
+		return nil, err
 	}
 	return map[string]any{"status": "ready", "transactionId": record.TransactionID, "owner": cfg.OwnerToken, "releaseId": target, "version": version, "dataProfile": profile, "dirty": false, "components": components, "pendingComponents": proof.PendingComponents, "unavailableComponents": proof.UnavailableComponents, "peers": peers}, nil
 }
@@ -1677,6 +1707,7 @@ func (c *CLI) startSealedRuntime(ctx context.Context, cfg RuntimeConfig, paths R
 		log.Close()
 		return updateStateFailure("update_startup_failed")
 	}
+	releaseActionPins(ctx)
 	worker, workerErr := desktopupdate.IdentifyProcess(command.Process.Pid)
 	done := make(chan error, 1)
 	go func() { done <- command.Wait(); log.Close() }()
@@ -1700,6 +1731,9 @@ func (c *CLI) startSealedRuntime(ctx context.Context, cfg RuntimeConfig, paths R
 				if err == nil && runtimeMatchesBootstrap(state, paths, cfg.UpdateBootstrap) && state.OverallStatus == "failed" &&
 					d != nil && d.Code == runtimeDiagnosticCodeProcessExited && d.Details != nil && d.Details.Worker != nil &&
 					*d.Details.Worker == worker && buildRuntimeProcessPlan(cfg).includes(d.Service) {
+					if d.Details.IdentityFailed && d.Details.StartFailed && d.Details.ExitCode == nil {
+						return &bootstrapServiceExit{Service: d.Service, StartFailed: true, IdentityFailed: true}
+					}
 					if d.Details.StartFailed {
 						return &bootstrapServiceExit{Service: d.Service, StartFailed: true}
 					}
@@ -1932,7 +1966,7 @@ func nativeRuntimeOptions(ctx context.Context, options RuntimeConfigOptions) (Ru
 	if !sameRuntimePath(resources, record.InstallationRoot) {
 		return options, nil
 	}
-	identity, err := readNativeConfiguration(ctx, RuntimePaths{ResourcesRoot: resources})
+	identity, err := readBootstrapRecordIdentity(ctx, root, RuntimePaths{ResourcesRoot: resources}, record)
 	if err != nil {
 		return options, err
 	}
