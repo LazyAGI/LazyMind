@@ -1907,6 +1907,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 	var modelRoute *chatModelRoute
 	var failedAttempts []failedRunAttempt
 	var modelSwitches []ModelSwitchRecord
+	var promptQuestions []string
 	if len(h.Ext) > 0 {
 		var ext struct {
 			Input                  any                 `json:"input"`
@@ -1923,6 +1924,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 			ModelRoute             *chatModelRoute     `json:"model_route"`
 			ModelSwitches          []ModelSwitchRecord `json:"model_switches"`
 			FailedAttempts         []failedRunAttempt  `json:"failed_run_attempts"`
+			PromptQuestions        []string            `json:"prompt_questions"`
 		}
 		if err := json.Unmarshal(h.Ext, &ext); err == nil {
 			input = ext.Input
@@ -1938,6 +1940,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 			modelRoute = ext.ModelRoute
 			modelSwitches = ext.ModelSwitches
 			failedAttempts = ext.FailedAttempts
+			promptQuestions = ext.PromptQuestions
 		}
 	}
 	item := map[string]any{
@@ -1957,6 +1960,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 		"thinking_time_s":   h.ThinkingDurationS,
 		"run_id":            h.RunID,
 		"run_status":        h.RunStatus,
+		"prompt_questions":  promptQuestions,
 	}
 	hydrateSteeringTimeline(h, item)
 	if len(knowledgeConfirmations) > 0 {

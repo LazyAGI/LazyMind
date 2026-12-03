@@ -559,6 +559,7 @@ export function buildChatMessageListFromHistory(
       execution: record.execution,
       run_id: record.run_id,
       run_status: isActuallyGenerating ? undefined : record.run_status,
+      prompt_questions: (record as any).prompt_questions,
       run_terminal: isActuallyGenerating ? undefined : record.run_terminal,
       performance_metrics: (record as any).performance_metrics,
       model_route: record.model_route,

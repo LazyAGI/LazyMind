@@ -569,6 +569,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
           vlmReady={vlmReady}
           showModelSelector={isPaper}
           composerVariant={isPaper ? "paper" : "default"}
+          paperFollowUps={isPaper}
           modelSelectionDraft={isPaper && !conversationCreated}
           allowLocalWorkspace={false}
           fixedThinkingDepth="low"

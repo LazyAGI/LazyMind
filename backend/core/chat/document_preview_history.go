@@ -21,7 +21,7 @@ var historyHTMLTag = regexp.MustCompile(`<[^>]+>`)
 var historyMarkdownLink = regexp.MustCompile(`!?\[([^]]+)\]\([^)]*\)`)
 var historyMarkdownMarks = regexp.MustCompile("(?m)^\\s{0,3}(?:#{1,6}\\s+|[-*+]\\s+|\\d+\\.\\s+)|[*_`~]")
 
-func documentHistorySummary(answer, question string) string {
+func documentHistoryReadableText(answer, question string, limit int) string {
 	text := conversationTitleText(answer)
 	text = historyToolStatus.ReplaceAllString(text, " ")
 	text = historyToolParagraph.ReplaceAllString(text, " ")
@@ -38,10 +38,14 @@ func documentHistorySummary(answer, question string) string {
 		text = strings.Join(strings.Fields(strings.SplitN(displayChatHistoryContent(question), "\n", 2)[0]), " ")
 	}
 	chars := []rune(text)
-	if len(chars) > 160 {
-		chars = append(chars[:160], '…')
+	if len(chars) > limit {
+		chars = append(chars[:limit], '…')
 	}
 	return string(chars)
+}
+
+func documentHistorySummary(answer, question string) string {
+	return documentHistoryReadableText(answer, question, 160)
 }
 
 type documentHistoryRow struct {

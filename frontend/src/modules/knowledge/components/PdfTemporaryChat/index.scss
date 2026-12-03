@@ -279,6 +279,27 @@
   &__scope { margin-inline-start: auto; }
 }
 
+.pdf-temporary-chat--paper .paper-follow-ups {
+  width: min(calc(100% - 32px), 600px); margin: 8px 0 18px 32px; padding-right: 10px;
+  box-sizing: border-box; color: var(--reader-ink);
+  &__heading { margin-bottom: 9px; color: var(--reader-secondary); font-size: 13px; line-height: 1.5; }
+  &__list { display: grid; gap: 7px; }
+  &__list button {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    width: 100%; min-height: 44px; padding: 10px 14px;
+    border: 1px solid var(--reader-edge); border-radius: 16px;
+    background: #f5f5f3; color: var(--reader-ink); text-align: start; cursor: pointer;
+    font: inherit; font-size: 13px; line-height: 1.5;
+    transition: background-color .16s ease, border-color .16s ease;
+    span { min-width: 0; overflow-wrap: anywhere; }
+    .anticon { flex: none; color: var(--reader-secondary); font-size: 12px; }
+    &:hover { background: var(--reader-tint); border-color: var(--reader-accent); }
+    &:disabled { cursor: default; opacity: .55; }
+  }
+  &__status, &__retry { color: var(--reader-secondary); font-size: 12px; }
+  &__retry { padding: 6px 0; border: 0; background: none; cursor: pointer; }
+}
+
 .paper-assistant-welcome {
   padding: 20px 12px 14px; width: 100%; max-width: 660px; margin: 0 auto;
   text-align: start; container-type: inline-size; box-sizing: border-box; color: var(--reader-ink);
