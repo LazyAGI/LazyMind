@@ -241,3 +241,44 @@ func TestWindowsBootstrapActivationAndUpKeepOneOwner(t *testing.T) {
 		t.Fatalf("a rejected operation changed the winning owner: %q %v", saved, err)
 	}
 }
+
+func TestWindowsDeltaSourceStateRequiresStoppedOriginalStorage(t *testing.T) {
+	f := newWindowsManifestBootstrapFixture(t, "windows-policy")
+	replacementFile(t, f.path, f.manifest)
+	if result := f.prepare(t, "--installed-manifest", f.path); result["status"] != "prepared" {
+		t.Fatalf("prepare: %v", result)
+	}
+	r, err := desktopupdate.ReadNativeRecord(f.root)
+	if err != nil || r == nil {
+		t.Fatalf("record: %v", err)
+	}
+	r.Phase = "installing"
+	original, err := readRuntimeState(f.state.paths.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original.OverallStatus = "stopped"
+	requireOwnerFixture(t, writeRuntimeState(f.state.paths.StateFile, original))
+	exe := filepath.Join(r.InstallationRoot, "bin", "local-runtime-manager.exe")
+	before, err := os.ReadFile(f.state.paths.StateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{".delta.zip", ".guarded.exe"} {
+		r.PackagePath = filepath.Join(filepath.Dir(r.PackagePath), r.PackageSHA256+suffix)
+		replacementFile(t, desktopupdate.NativeRecordPath(f.root), replacementJSON(t, r))
+		measured, err := windowsDeltaSourceState(t.Context(), f.root, exe, r.TransactionID)
+		if err != nil || measured.Dirty || measured.DataProfile != r.SourceDataProfile {
+			t.Fatalf("source measurement: %+v %v", measured, err)
+		}
+	}
+	after, err := os.ReadFile(f.state.paths.StateFile)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("measurement changed runtime state", err)
+	}
+	original.Config.UpdateStorage.Databases["core"] = filepath.Join(t.TempDir(), "different-core.db")
+	requireOwnerFixture(t, writeRuntimeState(f.state.paths.StateFile, original))
+	if _, err := windowsDeltaSourceState(t.Context(), f.root, exe, r.TransactionID); desktopupdate.ErrorCode(err) != "update_storage_mismatch" {
+		t.Fatalf("changed storage: %v", err)
+	}
+}

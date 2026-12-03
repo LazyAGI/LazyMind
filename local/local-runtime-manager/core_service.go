@@ -82,7 +82,7 @@ func (m *CoreServiceManager) Run(ctx context.Context, cfg RuntimeConfig, paths R
 
 	waitErr := make(chan error, 1)
 	go func() {
-		waitErr <- cmd.Wait()
+		waitErr <- waitForServiceCommand(cmd)
 	}()
 
 	if err := waitForCoreServiceHealth(ctx, cfg.LocalProxy.CoreHostPort, coreServiceHealthTimeout, waitErr); err != nil {
@@ -347,7 +347,7 @@ func waitForCoreServiceHealth(ctx context.Context, port int, timeout time.Durati
 		select {
 		case err := <-waitErr:
 			if err == nil {
-				return fmt.Errorf("core exited before becoming healthy")
+				return cleanPreReadyExit("core exited before becoming healthy")
 			}
 			return fmt.Errorf("core exited before becoming healthy: %w", err)
 		case <-ctx.Done():

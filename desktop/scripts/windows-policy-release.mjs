@@ -130,13 +130,17 @@ export async function writeWindowsInstalledManifest({ appRoot, configuration, ke
 }
 
 export async function readSignedWindowsInstalledManifest(appRoot, configuration) {
-  const identity = manifestIdentity(configuration);
   await checkAppRoot(appRoot, configuration);
   const filename = path.join(appRoot, manifestName);
   const info = await fs.lstat(filename);
   if (!info.isFile() || info.nlink !== 1 || info.size > maxInstalledManifestBytes) throw new Error("Invalid installed manifest file");
   const envelope = await fs.readFile(filename);
   if (envelope.length !== info.size) throw new Error("The installed manifest changed while reading");
+  return decodeWindowsInstalledManifest(envelope, configuration);
+}
+
+export function decodeWindowsInstalledManifest(envelope, configuration) {
+  const identity = manifestIdentity(configuration);
   const { keyId, payload, signature } = JSON.parse(envelope);
   const expected = configuration.publicKeys[keyId];
   if (!expected) throw new Error("The installed manifest uses an unknown key");

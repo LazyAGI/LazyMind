@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -54,6 +55,16 @@ func VerifyAndRecordWindowsPolicyInstallation(ctx context.Context, root string, 
 	}
 	if err := verifyWindowsInstallProofFiles(ctx, root, c, r, target); err != nil {
 		return err
+	}
+	if strings.HasSuffix(r.PackagePath, ".delta.zip") {
+		if err := verifyWindowsDeltaResult(ctx, root, c, r, envelope, now); err != nil {
+			return err
+		}
+		ledger, err := lockPolicyLedger(ctx, policyLedgerDirectory(root, c))
+		if err != nil {
+			return err
+		}
+		defer releaseLock(ledger)
 	}
 	current, err := ReadAcceptedEnvelope(c, root)
 	if err != nil || !bytes.Equal(current, envelope) {

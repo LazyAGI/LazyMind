@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,16 +20,25 @@ type Progress struct {
 	TotalBytes      int64  `json:"totalBytes"`
 }
 
+// NetworkBytes counts artifact response bodies actually read, including retries
+// and the optional feed. Cache hits, policy requests and HTTP headers are excluded.
+type DownloadStats struct {
+	NetworkBytes int64 `json:"networkBytes"`
+	ElapsedMs    int64 `json:"elapsedMs"`
+}
+
 type DownloadReceipt struct {
-	Status                string `json:"status"`
-	ReleaseID             string `json:"releaseId"`
-	Version               string `json:"version"`
-	PolicySequence        uint64 `json:"policySequence"`
-	PolicyDigest          string `json:"policyDigest"`
-	PackagePath           string `json:"packagePath"`
-	FeedPath              string `json:"feedPath"`
-	ComponentsPath        string `json:"componentsPath"`
-	InstalledManifestPath string `json:"installedManifestPath,omitempty"`
+	TransferStats         *DownloadStats    `json:"transferStats,omitempty"`
+	Status                string            `json:"status"`
+	ReleaseID             string            `json:"releaseId"`
+	Version               string            `json:"version"`
+	PolicySequence        uint64            `json:"policySequence"`
+	PolicyDigest          string            `json:"policyDigest"`
+	PackagePath           string            `json:"packagePath,omitempty"`
+	FileDelta             *FileDeltaReceipt `json:"fileDelta,omitempty"`
+	FeedPath              string            `json:"feedPath"`
+	ComponentsPath        string            `json:"componentsPath"`
+	InstalledManifestPath string            `json:"installedManifestPath,omitempty"`
 }
 
 func Discover(ctx context.Context, c Config, state LocalState, root string, client *http.Client, now time.Time) (Decision, error) {
@@ -68,6 +78,22 @@ func DownloadCacheDirectory(root string, c Config) string {
 }
 
 func Download(ctx context.Context, c Config, state LocalState, root, expectedReleaseID string, client *http.Client, now time.Time, progress func(Progress)) (DownloadReceipt, error) {
+	return DownloadForInstallation(ctx, c, state, root, expectedReleaseID, client, now, progress, false)
+}
+
+// DownloadForInstallation selects a file delta only for an installer that can consume it.
+func DownloadForInstallation(ctx context.Context, c Config, state LocalState, root, expectedReleaseID string, client *http.Client, now time.Time, progress func(Progress), supportsDelta bool) (DownloadReceipt, error) {
+	return downloadWithStage(ctx, c, state, root, expectedReleaseID, client, now, progress, supportsDelta, "")
+}
+
+// DownloadForDesktop additionally prepares a platform-installable payload using
+// this signed client's packaged runtime resources while the old app is running.
+func DownloadForDesktop(ctx context.Context, c Config, state LocalState, root, releaseID string, client *http.Client, now time.Time, progress func(Progress), supportsDelta bool, runtimeResources string) (DownloadReceipt, error) {
+	return downloadWithStage(ctx, c, state, root, releaseID, client, now, progress, supportsDelta, runtimeResources)
+}
+
+func downloadWithStage(ctx context.Context, c Config, state LocalState, root, expectedReleaseID string, client *http.Client, now time.Time, progress func(Progress), supportsDelta bool, runtimeResources string) (DownloadReceipt, error) {
+	started := time.Now()
 	if err := ValidateWindowsPolicyDownloadCache(root, c); err != nil {
 		return DownloadReceipt{}, err
 	}
@@ -101,6 +127,13 @@ func Download(ctx context.Context, c Config, state LocalState, root, expectedRel
 		return DownloadReceipt{}, failure("cache_read", err)
 	}
 	for _, entry := range entries {
+		if c.Platform == "darwin" && entry.IsDir() && strings.HasPrefix(entry.Name(), ".verify-app-") {
+			// All Mac staging uses the same cache lock, including signature checking.
+			if err := removeMacVerificationDir(filepath.Join(dir, entry.Name())); err != nil {
+				return DownloadReceipt{}, failure("cache_write", err)
+			}
+			continue
+		}
 		if strings.HasPrefix(entry.Name(), ".download-") && strings.HasSuffix(entry.Name(), ".part") && !entry.IsDir() {
 			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
 				return DownloadReceipt{}, failure("cache_write", err)
@@ -112,12 +145,20 @@ func Download(ctx context.Context, c Config, state LocalState, root, expectedRel
 	if target.Platform == "windows" {
 		packageExtension = ".exe"
 	}
-	type downloadArtifact struct {
-		Artifact
-		extension string
-		path      *string
+	full := downloadArtifact{target.Package, packageExtension, &receipt.PackagePath}
+	artifacts := []downloadArtifact{full}
+	if supportsDelta && c.UpdaterProtocol == 2 {
+		receipt.TransferStats = &DownloadStats{}
+		delta, feedPath, err := selectFileDelta(ctx, c, decision, dir, client, receipt.TransferStats)
+		if err != nil {
+			return DownloadReceipt{}, err
+		}
+		if delta != nil && (runtimeResources == "" || (c.Platform == "windows" && delta.WindowsInstall) || (c.Platform == "darwin" && delta.MacPackage != nil)) {
+			receipt.FileDelta = delta
+			receipt.FeedPath = feedPath
+			artifacts[0] = downloadArtifact{delta.Artifact, ".delta.zip", &delta.Path}
+		}
 	}
-	artifacts := []downloadArtifact{{target.Package, packageExtension, &receipt.PackagePath}}
 	// V2 Electron builds generate their feed locally from the verified package.
 	if c.UpdaterProtocol == 1 {
 		artifacts = append(artifacts, downloadArtifact{target.Feed, ".yml", &receipt.FeedPath})
@@ -126,12 +167,134 @@ func Download(ctx context.Context, c Config, state LocalState, root, expectedRel
 	if c.Mode == "windows-policy" {
 		artifacts = append(artifacts, downloadArtifact{*target.InstalledManifest, ".json", &receipt.InstalledManifestPath})
 	}
+	retainStage := false
+	if runtimeResources != "" && c.Mode == "windows-policy" {
+		keep := ""
+		if receipt.FileDelta != nil {
+			keep = filepath.Join(dir, receipt.FileDelta.Artifact.SHA256+".delta.zip")
+		}
+		if err := pruneWindowsDeltaStages(root, c, keep); err != nil {
+			return DownloadReceipt{}, err
+		}
+		// The download lock is still held during cleanup; a prepared native
+		// transaction keeps its workspace even when this request is cancelled.
+		defer func() {
+			if keep != "" && (!retainStage || ctx.Err() != nil) {
+				_ = pruneWindowsDeltaStages(root, c, "")
+			}
+		}()
+	}
+	failed, err := downloadArtifacts(ctx, c, dir, client, artifacts, progress, receipt.TransferStats)
+	if err != nil && receipt.FileDelta != nil && failed == 0 && ErrorCode(err) == "release_missing" {
+		// Keep the source, target and policy of this exact admitted hop.
+		receipt.FileDelta = nil
+		receipt.FeedPath = ""
+		artifacts[0] = full
+		_, err = downloadArtifacts(ctx, c, dir, client, artifacts, progress, receipt.TransferStats)
+	}
+	if err != nil {
+		return DownloadReceipt{}, err
+	}
+	if receipt.FileDelta != nil {
+		if err := verifyDeltaHeader(ctx, receipt.FileDelta, target); err != nil {
+			return DownloadReceipt{}, err
+		}
+	}
+	if receipt.FileDelta != nil && runtimeResources != "" {
+		if c.Mode == "windows-policy" {
+			// Empty directories have no entries in the signed file manifest.
+			// The source release's own pinned feed carries their ownership proof.
+			// Fetch it only for an actual delta, before any fallback decision
+			// based on the types of installed paths.
+			sourceFeed := decision.Source.Feed
+			if sourceFeed.Size <= 0 || sourceFeed.Size > MaxEnvelopeBytes {
+				return DownloadReceipt{}, failure("windows_source_inventory_unknown", nil)
+			}
+			_, err = cacheDownloadArtifact(ctx, c, client, dir, sourceFeed, ".feed.json", func(int64) {}, receipt.TransferStats)
+			if ErrorCode(err) == "release_missing" {
+				return DownloadReceipt{}, failure("windows_source_inventory_unknown", err)
+			}
+			if err != nil {
+				return DownloadReceipt{}, err
+			}
+		}
+		receipt.PackagePath, err = stagePlatformFileDelta(ctx, c, decision, dir, runtimeResources, receipt)
+		reason := ErrorCode(err)
+		guardedFull := c.Mode == "windows-policy" && reason == "delta_guarded_full"
+		fullMac := c.Platform == "darwin" && (reason == "delta_base_unavailable" || reason == "native_space_insufficient")
+		if err != nil && ctx.Err() == nil && (fullMac || guardedFull) {
+			// Incompatible installed baseline: use the full artifact of this same authorized hop.
+			receipt.FileDelta = nil
+			receipt.FeedPath = ""
+			if guardedFull {
+				// These complete installer bytes still need the signed path-ownership
+				// check at handoff, in case additional contents appeared meanwhile.
+				full.extension = ".guarded.exe"
+			}
+			artifacts[0] = full
+			if guardedFull {
+				keep := filepath.Join(dir, full.SHA256+full.extension)
+				if e := pruneWindowsDeltaStages(root, c, keep); e != nil {
+					return DownloadReceipt{}, e
+				}
+			}
+			_, err = downloadArtifacts(ctx, c, dir, client, artifacts, progress, receipt.TransferStats)
+		}
+		if err != nil {
+			return DownloadReceipt{}, err
+		}
+	}
+	if receipt.TransferStats != nil {
+		receipt.TransferStats.ElapsedMs = time.Since(started).Milliseconds()
+	}
+	if err := ctx.Err(); err != nil {
+		return DownloadReceipt{}, err
+	}
+	retainStage = receipt.FileDelta != nil || strings.HasSuffix(receipt.PackagePath, ".guarded.exe")
+	return receipt, nil
+}
+
+// A signed bundle may contain nonempty 0555 directories. Grant the owner
+// traversal/removal rights only inside our disposable tree, never through
+// bundle symlinks. This also handles a verification interrupted on last launch.
+func removeMacVerificationDir(name string) error {
+	err := os.RemoveAll(name)
+	if !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	root, err := os.OpenRoot(name)
+	if err != nil {
+		return err
+	}
+	err = fs.WalkDir(root.FS(), ".", func(relative string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return root.Chmod(relative, 0700)
+		}
+		return nil
+	})
+	closeErr := root.Close()
+	if err != nil || closeErr != nil {
+		return errors.Join(err, closeErr)
+	}
+	return os.RemoveAll(name)
+}
+
+type downloadArtifact struct {
+	Artifact
+	extension string
+	path      *string
+}
+
+func downloadArtifacts(ctx context.Context, c Config, dir string, client *http.Client, artifacts []downloadArtifact, progress func(Progress), stats *DownloadStats) (int, error) {
 	var total, completed, reported int64
 	var lastSent time.Time
 	var lastDelivered int64
 	for _, a := range artifacts {
 		if a.Size > 9007199254740991-total {
-			return DownloadReceipt{}, failure("artifact_size", nil)
+			return -1, failure("artifact_size", nil)
 		}
 		total += a.Size
 	}
@@ -154,35 +317,45 @@ func Download(ctx context.Context, c Config, state LocalState, root, expectedRel
 		}
 	}
 	report(0)
-	for _, a := range artifacts {
+	for i, a := range artifacts {
 		if err := ctx.Err(); err != nil {
-			return DownloadReceipt{}, err
+			return i, err
 		}
-		destination := filepath.Join(dir, a.SHA256+a.extension)
-		*a.path = destination
-		valid, err := verifyCachedArtifact(ctx, destination, a.Artifact)
+		destination, err := cacheDownloadArtifact(ctx, c, client, dir, a.Artifact, a.extension, report, stats)
 		if err != nil {
-			return DownloadReceipt{}, failure("cache_read", err)
+			return i, err
 		}
-		if !valid {
-			// Unlink only the deterministic cache entry, never a referenced target.
-			if err := os.Remove(destination); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return DownloadReceipt{}, failure("cache_write", err)
-			}
-			err := withHTTP(ctx, c, client, a.URL, func(attemptCtx context.Context, response *http.Response) error {
-				return writeArtifact(attemptCtx, response, a.Artifact, destination, report)
-			})
-			if err != nil {
-				return DownloadReceipt{}, err
-			}
-		}
+		*a.path = destination
 		completed += a.Size
 		report(0)
 	}
-	if err := ctx.Err(); err != nil {
-		return DownloadReceipt{}, err
+	return -1, ctx.Err()
+}
+
+func cacheDownloadArtifact(ctx context.Context, c Config, client *http.Client, dir string, a Artifact, extension string, report func(int64), stats *DownloadStats) (string, error) {
+	destination := filepath.Join(dir, a.SHA256+extension)
+	valid, err := verifyCachedArtifact(ctx, destination, a)
+	if err != nil {
+		return "", failure("cache_read", err)
 	}
-	return receipt, nil
+	if !valid {
+		if err := os.Remove(destination); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", failure("cache_write", err)
+		}
+		free, err := downloadSpaceAvailable(dir)
+		if err != nil {
+			return "", failure("native_space_unknown", err)
+		}
+		if free < uint64(a.Size) {
+			return "", failure("native_space_insufficient", nil)
+		}
+		if err := withHTTP(ctx, c, client, a.URL, func(attempt context.Context, r *http.Response) error {
+			return writeArtifact(attempt, r, a, destination, report, stats)
+		}); err != nil {
+			return "", err
+		}
+	}
+	return destination, nil
 }
 
 func verifyCachedArtifact(ctx context.Context, name string, a Artifact) (bool, error) {
@@ -221,7 +394,7 @@ func (r contextReader) Read(buffer []byte) (int, error) {
 	return r.reader.Read(buffer)
 }
 
-func writeArtifact(ctx context.Context, response *http.Response, a Artifact, destination string, progress func(int64)) error {
+func writeArtifact(ctx context.Context, response *http.Response, a Artifact, destination string, progress func(int64), stats *DownloadStats) error {
 	if response.ContentLength >= 0 && response.ContentLength != a.Size {
 		return failure("artifact_size", nil)
 	}
@@ -240,6 +413,9 @@ func writeArtifact(ctx context.Context, response *http.Response, a Artifact, des
 		n, readErr := reader.Read(buffer)
 		if n > 0 {
 			received += int64(n)
+			if stats != nil {
+				stats.NetworkBytes += int64(n)
+			}
 			if received > a.Size {
 				return failure("artifact_size", nil)
 			}

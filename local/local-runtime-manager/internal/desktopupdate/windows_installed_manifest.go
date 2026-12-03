@@ -44,15 +44,26 @@ type windowsInstalledManifest struct {
 // when checking an offline installation without a pending update. The caller
 // is responsible for binding root to the selected installation.
 func VerifyWindowsInstalledManifest(ctx context.Context, root string, raw []byte, c Config, target *Release) error {
-	if err := ValidateConfig(c); err != nil {
+	files, err := windowsManifestFiles(raw, c, target)
+	if err != nil {
 		return err
 	}
+	if err := verifyWindowsInstalledFiles(ctx, root, files); err != nil {
+		return failure("installed_manifest_file", err)
+	}
+	return nil
+}
+
+func windowsManifestFiles(raw []byte, c Config, target *Release) ([]installedManifestEntry, error) {
+	if err := ValidateConfig(c); err != nil {
+		return nil, err
+	}
 	if c.Mode != "windows-policy" {
-		return failure("configuration_invalid", nil)
+		return nil, failure("configuration_invalid", nil)
 	}
 	payload, err := decodeSignedPayload(raw, c, MaxInstalledManifestBytes)
 	if err != nil {
-		return failure("installed_manifest_invalid", err)
+		return nil, failure("installed_manifest_invalid", err)
 	}
 	releaseID, version := c.ReleaseID, c.Version
 	if target != nil {
@@ -61,26 +72,26 @@ func VerifyWindowsInstalledManifest(ctx context.Context, root string, raw []byte
 		if artifact == nil || artifact.Size != int64(len(raw)) || artifact.SHA256 != hex.EncodeToString(hash[:]) ||
 			target.Platform != c.Platform || target.Arch != c.Arch || target.SigningIdentity != c.SigningIdentity ||
 			target.UpdaterProtocol != c.UpdaterProtocol || !identifier.MatchString(target.ID) {
-			return failure("installed_manifest_invalid", nil)
+			return nil, failure("installed_manifest_invalid", nil)
 		}
 		releaseID, version = target.ID, target.Version
 	}
 	var manifest windowsInstalledManifest
 	if err := decodeStrict(payload, &manifest); err != nil {
-		return failure("installed_manifest_invalid", err)
+		return nil, failure("installed_manifest_invalid", err)
 	}
 	if manifest.SchemaVersion != 1 || manifest.Kind != "windows-installed-manifest" ||
 		manifest.TrustDomain != c.TrustDomain || manifest.Audience != c.Audience || manifest.Channel != c.Channel ||
 		manifest.Platform != c.Platform || manifest.Arch != c.Arch || manifest.ReleaseID != releaseID || manifest.Version != version {
-		return failure("installed_manifest_invalid", nil)
+		return nil, failure("installed_manifest_invalid", nil)
 	}
-	if err := verifyWindowsInstalledFiles(ctx, root, manifest.Files); err != nil {
-		return failure("installed_manifest_file", err)
+	if err := validateWindowsFileList(manifest.Files); err != nil {
+		return nil, failure("installed_manifest_file", err)
 	}
-	return nil
+	return manifest.Files, nil
 }
 
-func verifyWindowsInstalledFiles(ctx context.Context, directory string, files []installedManifestEntry) error {
+func validateWindowsFileList(files []installedManifestEntry) error {
 	seen := make(map[string]bool, len(files))
 	for _, entry := range files {
 		if !fs.ValidPath(entry.Path) || entry.Path == "." || strings.ContainsAny(entry.Path, "\\:<>\"|?*\x00") ||
@@ -108,6 +119,10 @@ func verifyWindowsInstalledFiles(ctx context.Context, directory string, files []
 			return errors.New("required installed file entry is missing")
 		}
 	}
+	return nil
+}
+
+func verifyWindowsInstalledFiles(ctx context.Context, directory string, files []installedManifestEntry) error {
 	if !filepath.IsAbs(directory) || filepath.Clean(directory) != directory {
 		return errors.New("invalid installation directory")
 	}
@@ -129,49 +144,60 @@ func verifyWindowsInstalledFiles(ctx context.Context, directory string, files []
 }
 
 func verifyWindowsInstalledFile(ctx context.Context, root *os.Root, entry installedManifestEntry, identities map[installedFileIdentity]bool) error {
-	name, err := filepath.Localize(entry.Path)
+	hash, err := hashWindowsInstalledFile(ctx, root, entry.Path, entry.Size, identities)
 	if err != nil {
 		return err
+	}
+	if hash != entry.SHA256 {
+		return errors.New("installed file does not match its signed entry")
+	}
+	return nil
+}
+
+func hashWindowsInstalledFile(ctx context.Context, root *os.Root, path string, size int64, identities map[installedFileIdentity]bool) (string, error) {
+	name, err := filepath.Localize(path)
+	if err != nil {
+		return "", err
 	}
 	for parent := filepath.Dir(name); parent != "."; parent = filepath.Dir(parent) {
 		if info, err := root.Lstat(parent); err != nil || !info.IsDir() {
-			return errors.New("installed file parent is unavailable or aliased")
+			return "", errors.New("installed file parent is unavailable or aliased")
 		}
 	}
 	info, err := root.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != entry.Size {
-		return errors.New("installed file is unavailable or has an unexpected size or type")
+	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+		return "", errors.New("installed file is unavailable or has an unexpected size or type")
 	}
 	file, err := root.Open(name)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer file.Close()
 	opened, err := file.Stat()
-	if err != nil || !os.SameFile(info, opened) || opened.Size() != entry.Size {
-		return errors.New("installed file changed before verification")
+	if err != nil || !os.SameFile(info, opened) || opened.Size() != size {
+		return "", errors.New("installed file changed before verification")
 	}
 	identity, err := readInstalledFileIdentity(file, opened)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if identities[identity] {
-		return errors.New("installed file aliases another signed entry")
+		return "", errors.New("installed file aliases another signed entry")
 	}
 	identities[identity] = true
 	hash := sha256.New()
 	reader := contextReader{ctx: ctx, reader: file}
-	n, err := io.Copy(hash, io.LimitReader(reader, entry.Size))
+	n, err := io.Copy(hash, io.LimitReader(reader, size))
 	if err != nil {
-		return err
+		return "", err
 	}
 	var extra [1]byte
 	_, end := reader.Read(extra[:])
 	if end != nil && !errors.Is(end, io.EOF) {
-		return end
+		return "", end
 	}
-	if end == nil || n != entry.Size || hex.EncodeToString(hash.Sum(nil)) != entry.SHA256 {
-		return errors.New("installed file does not match its signed entry")
+	if end == nil || n != size {
+		return "", errors.New("installed file does not match its signed entry")
 	}
-	return nil
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }

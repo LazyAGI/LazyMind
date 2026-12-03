@@ -272,3 +272,39 @@ test("preload exposes only fixed update commands and cleans event listeners", as
   listeners.get("lazymind:update:state")({ sender: "must not escape" }, { phase: "available" });
   assert.deepEqual(received, { phase: "available" }); unsubscribe(); assert.equal(listeners.size, 0);
 });
+
+test("an unavailable installer advertising file deltas still downloads the full package", async () => {
+  const calls = [];
+  const updater = createDesktopUpdater({
+    currentVersion: "1.0.0", readLocalState: async () => ({}),
+    installIntent: { read: () => undefined }, runtime: {},
+    nativeInstaller: { capability: () => ({ supported: false, fileDelta: true }) },
+    invokeHelper: async (command, request) => {
+      if (command === "config") return { status: "enabled", config: { updaterProtocol: 2, releaseId: "r1" } };
+      if (command === "discover") return available();
+      calls.push(request);
+      return { status: "downloaded", releaseId: "r2", packagePath: "/cache/full.zip" };
+    },
+  });
+  await updater.check();
+  const result = await updater.download("r2");
+  assert.equal(result.canInstall, false);
+  assert.equal(result.phase, "downloaded");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].fileDelta, undefined);
+});
+
+test("a preserved Windows source dismisses only its matching download reminder", () => {
+  const saved = { version: 1, transactionId: "c".repeat(32), sourceVersion: "1.0.0", nextVersion: "1.1.0", releaseId: "target" };
+  let cleared = 0;
+  const updater = createDesktopUpdater({ currentVersion: saved.sourceVersion, downloadIntent: { read: () => saved, clear: () => cleared++ } });
+  const stop = { transactionId: saved.transactionId, sourceVersion: saved.sourceVersion, sourceReleaseId: "source",
+    targetVersion: saved.nextVersion, targetReleaseId: saved.releaseId, reason: "windows_delta_unowned_content" };
+  assert.equal(updater.consumeStoppedWindowsUpdate({ ...stop, transactionId: "d".repeat(32) }, "source"), false);
+  assert.equal(cleared, 0);
+  assert.equal(updater.consumeStoppedWindowsUpdate(stop, "source"), true);
+  assert.equal(updater.consumeStoppedWindowsUpdate(stop, "source"), false);
+  assert.equal(cleared, 1);
+  assert.equal(updater.getState().pendingDownload, false);
+  assert.equal(updater.getState().reason, stop.reason);
+});

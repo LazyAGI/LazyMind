@@ -53,12 +53,21 @@ async function runUpdateBootstrap(parameters, adopt, observe) {
     if (typeof raw !== "string" || Buffer.byteLength(raw) > 1024 * 1024) throw startupFailure("update_record_read");
     let value;
     try { value = JSON.parse(raw); } catch { throw startupFailure("update_record_read"); }
-    if (value?.status === "blocked") throw startupFailure(/^[a-z_]{1,64}$/.test(value.reason || "") ? value.reason : "update_incomplete");
+    if (value?.status === "blocked") {
+      const error = startupFailure(/^[a-z_]{1,64}$/.test(value.reason || "") ? value.reason : "update_incomplete");
+      if (windows && action === "up" && ["update_service_exited", "update_service_start_failed"].includes(error.code)
+        && typeof value.service === "string" && /^[a-z][a-z0-9_-]{0,63}$/.test(value.service)) {
+        error.service = value.service;
+        if (error.code === "update_service_exited" && Number.isSafeInteger(value.exitCode)) error.exitCode = value.exitCode;
+      }
+      throw error;
+    }
     return value;
   };
   let record = await call("inspect");
   observe("inspect", record);
-  if (record.status === "allowed") return { allowed: true, runtimeStarted: false, ...(record.runtimeRoot ? { runtimeRoot: record.runtimeRoot } : {}) };
+  if (record.status === "allowed") return { allowed: true, runtimeStarted: false, ...(record.runtimeRoot ? { runtimeRoot: record.runtimeRoot } : {}),
+    ...(windows && record.stoppedUpdate ? { stoppedUpdate: record.stoppedUpdate } : {}) };
   const tx = record.transactionId;
   if (!/^[a-f0-9]{32}$/.test(tx || "") || record.owner !== ownerToken) throw startupFailure("update_incomplete");
   const currentRelease = parameters.currentReleaseId || record.currentReleaseId;

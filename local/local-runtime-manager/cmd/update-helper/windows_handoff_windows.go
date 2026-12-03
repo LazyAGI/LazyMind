@@ -87,6 +87,41 @@ func runWindowsHandoff(ctx context.Context, args []string, output io.Writer, c d
 	if err != nil {
 		return err
 	}
+	if args[0] == "windows-delta-resume" {
+		if record == nil || record.TransactionID != args[1] {
+			return windowsHandoffError("update_transaction_conflict", nil)
+		}
+		if err := checkWindowsInstallDestination(root, record.InstallationRoot); err != nil {
+			return err
+		}
+		actor, err := desktopupdate.CurrentProcessIdentity()
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if result != nil && !desktopupdate.WindowsDeltaSourceReleased(result) {
+				message, _ := windows.UTF16PtrFromString("LazyMind could not finish restoring the update (" + desktopupdate.ErrorCode(result) + "). Close any running LazyMind processes, then start LazyMind again.")
+				title, _ := windows.UTF16PtrFromString("LazyMind update recovery")
+				_, _ = windows.MessageBox(0, message, title, windows.MB_OK|windows.MB_ICONERROR)
+			}
+		}()
+		if err := installWindowsDelta(ctx, root, c, record, actor, true); err != nil {
+			if desktopupdate.WindowsDeltaSourceReleased(err) {
+				return err
+			}
+			return errors.Join(err, desktopupdate.MarkWindowsPolicyHandoffInterrupted(context.WithoutCancel(ctx), root, record.TransactionID, actor, desktopupdate.ErrorCode(err)))
+		}
+		target := filepath.Join(filepath.Dir(filepath.Dir(record.InstallationRoot)), "LazyMind.exe")
+		pin, err := desktopupdate.PinWindowsUpdatePath(target, false)
+		if err != nil {
+			return err
+		}
+		defer pin()
+		if err := desktopupdate.VerifyAndRecordWindowsPolicyInstallation(ctx, root, c, record.TransactionID, time.Now()); err != nil {
+			return err
+		}
+		return launchWindowsHandoffTarget(target)
+	}
 	if record == nil || record.TransactionID != args[1] || record.Mode != c.Mode || record.Phase != "installing" || record.SourceActor == nil ||
 		record.SourceReleaseID != c.ReleaseID || record.SourceVersion != c.Version || record.HandoffActor != nil || record.WindowsInstallVerified {
 		return windowsHandoffError("update_transaction_conflict", nil)
@@ -165,7 +200,7 @@ func runWindowsHandoff(ctx context.Context, args []string, output io.Writer, c d
 			// Keep the public launcher stable from the installed-file proof
 			// until Windows has created the target process.
 			var err error
-			releaseTarget, err = pinWindowsHandoffPath(filepath.Join(app, "LazyMind.exe"), false)
+			releaseTarget, err = desktopupdate.PinWindowsUpdatePath(filepath.Join(app, "LazyMind.exe"), false)
 			return err
 		},
 		launchWindowsHandoffTarget,
@@ -211,7 +246,7 @@ func waitWindowsHandoffProcess(ctx context.Context, handle windows.Handle) error
 }
 
 func startWindowsHandoffWorker(ctx context.Context, output io.Writer, c desktopupdate.Config, root, helper, worker, tx string) (result error) {
-	stageRoot, err := pinWindowsHandoffPath(root, true)
+	stageRoot, err := desktopupdate.PinWindowsUpdatePath(root, true)
 	if err != nil {
 		return err
 	}
@@ -220,7 +255,7 @@ func startWindowsHandoffWorker(ctx context.Context, output io.Writer, c desktopu
 	if err != nil {
 		return err
 	}
-	staged, err := pinWindowsHandoffPath(worker, false)
+	staged, err := desktopupdate.PinWindowsUpdatePath(worker, false)
 	if err != nil {
 		return err
 	}
@@ -287,7 +322,7 @@ func startWindowsHandoffWorker(ctx context.Context, output io.Writer, c desktopu
 
 func stageWindowsHandoffWorker(ctx context.Context, c desktopupdate.Config, helper, worker string) (desktopupdate.Artifact, error) {
 	var artifact desktopupdate.Artifact
-	keepSource, err := pinWindowsHandoffPath(helper, false)
+	keepSource, err := desktopupdate.PinWindowsUpdatePath(helper, false)
 	if err != nil {
 		return artifact, err
 	}
@@ -321,7 +356,10 @@ func runWindowsHandoffInstaller(ctx context.Context, root string, c desktopupdat
 	if filename != record.PackagePath {
 		return windowsHandoffError("update_transaction_conflict", nil)
 	}
-	keepPackage, err := pinWindowsHandoffPath(filename, false)
+	if strings.HasSuffix(filename, ".delta.zip") || strings.HasSuffix(filename, ".guarded.exe") {
+		return installWindowsDelta(ctx, root, c, record, worker, false)
+	}
+	keepPackage, err := desktopupdate.PinWindowsUpdatePath(filename, false)
 	if err != nil {
 		return err
 	}
@@ -343,6 +381,10 @@ func runWindowsHandoffInstaller(ctx context.Context, root string, c desktopupdat
 	}); err != nil {
 		return err
 	}
+	return waitForWindowsHandoffCommand(ctx, root, record, worker, command)
+}
+
+func waitForWindowsHandoffCommand(ctx context.Context, root string, record *desktopupdate.NativeRecord, worker desktopupdate.ProcessIdentity, command *exec.Cmd) error {
 	wait, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
 	return waitForWindowsPolicyInstaller(wait, command.Wait, func(persist context.Context) error {
@@ -361,48 +403,51 @@ func launchWindowsHandoffTarget(executable string) error {
 	return nil
 }
 
-// Pin every directory and the leaf through the checked process creation. The
-// share mode permits reads but prevents leaf updates and path redirection.
-func pinWindowsHandoffPath(filename string, directory bool) (release func(), err error) {
-	if !filepath.IsAbs(filename) || filepath.Clean(filename) != filename {
-		return nil, windowsHandoffError("path_invalid", nil)
+func installWindowsDelta(ctx context.Context, root string, c desktopupdate.Config, record *desktopupdate.NativeRecord, actor desktopupdate.ProcessIdentity, resume bool) error {
+	if err := checkWindowsInstallDestination(root, record.InstallationRoot); err != nil {
+		return err
 	}
-	var handles []windows.Handle
-	cleanup := func() {
-		for _, handle := range handles {
-			_ = windows.CloseHandle(handle)
+	var register, startInstaller func() error
+	var command *exec.Cmd
+	if strings.HasSuffix(record.PackagePath, ".guarded.exe") {
+		command = exec.Command(record.PackagePath, "--updated", "/S", "--simple-install", "/currentuser")
+		command.Dir = filepath.Dir(record.PackagePath)
+		command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		startInstaller = func() error {
+			if err := checkWindowsInstallDestination(root, record.InstallationRoot); err != nil {
+				return err
+			}
+			return command.Start()
 		}
-	}
-	defer func() {
+	} else {
+		app := filepath.Dir(filepath.Dir(record.InstallationRoot))
+		writeVersion, closeKey, err := desktopupdate.WindowsDeltaRegistration(app, record.SourceVersion, record.TargetVersion)
 		if err != nil {
-			cleanup()
+			return windowsHandoffError("native_install_registration", err)
 		}
-	}()
-	paths := []string{filename}
-	for parent := filepath.Dir(filename); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
-		paths = append(paths, parent)
+		defer closeKey()
+		register = writeVersion
 	}
-	for i := len(paths) - 1; i >= 0; i-- {
-		name, err := windows.UTF16PtrFromString(paths[i])
-		if err != nil {
-			return nil, windowsHandoffError("path_invalid", err)
+	measureSource := func() (desktopupdate.LocalState, error) {
+		var state desktopupdate.LocalState
+		exe := filepath.Join(record.InstallationRoot, "bin", "local-runtime-manager.exe")
+		command := exec.CommandContext(ctx, exe, "windows-delta-source-state", record.TransactionID)
+		command.Dir = filepath.Dir(exe)
+		command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+		raw, err := command.Output()
+		if err != nil || len(raw) > desktopupdate.MaxEnvelopeBytes {
+			return state, windowsHandoffError("update_storage_mismatch", err)
 		}
-		isDir := i > 0 || directory
-		access, share := uint32(windows.GENERIC_READ), uint32(windows.FILE_SHARE_READ)
-		if isDir {
-			access, share = windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE
+		if err := json.Unmarshal(raw, &state); err != nil {
+			return state, windowsHandoffError("update_storage_mismatch", err)
 		}
-		handle, err := windows.CreateFile(name, access, share, nil, windows.OPEN_EXISTING,
-			windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
-		if err != nil {
-			return nil, windowsHandoffError("path_invalid", err)
-		}
-		handles = append(handles, handle)
-		var info windows.ByHandleFileInformation
-		if err := windows.GetFileInformationByHandle(handle, &info); err != nil ||
-			info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 || (info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0) != isDir {
-			return nil, windowsHandoffError("path_invalid", err)
-		}
+		return state, nil
 	}
-	return cleanup, nil
+	if err := desktopupdate.ApplyWindowsDelta(ctx, root, c, record, actor, resume, register, measureSource, launchWindowsHandoffTarget, startInstaller); err != nil {
+		return err
+	}
+	if command != nil {
+		return waitForWindowsHandoffCommand(ctx, root, record, actor, command)
+	}
+	return nil
 }

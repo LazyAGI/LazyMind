@@ -5,20 +5,21 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
 import { prepareRelease, fingerprint } from "./prepare-update-release.mjs";
+import { archivedTree, checkArchives, checkDelta } from "./delta-release-test-helpers.mjs";
 
 const signatureFixture = () => ({ status: 0, stderr: "TeamIdentifier=fixture\nAuthority=Developer ID Application: Fixture\n" });
 const prepare = options => prepareRelease(options, signatureFixture);
 
-function fixture(t, origin = "https://fixture.invalid", updaterProtocol = 1) {
+function fixture(t, origin = "https://fixture.invalid", updaterProtocol = 1, releaseId = "r1", version = "1.0.0") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "lm-release-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const resources = path.join(root, "LazyMind.app/Contents/Resources"), runtime = path.join(resources, "runtime");
   fs.mkdirSync(path.join(runtime, "bin"), { recursive: true }); fs.mkdirSync(path.join(runtime, "config"));
-  const config = { trustDomain: "fixture", audience: "official", channel: "stable", mode: "official", releaseId: "r1", version: "1.0.0",
+  const config = { trustDomain: "fixture", audience: "official", channel: "stable", mode: "official", releaseId, version,
     platform: "darwin", arch: "arm64", signingIdentity: "fixture", updaterProtocol, allowedOrigins: [origin] };
   const helper = path.join(runtime, "bin", "lazymind-update-helper");
   fs.writeFileSync(helper, `#!${process.execPath}\nconsole.log(${JSON.stringify(JSON.stringify({ status: "enabled", config }))});\n`, { mode: 0o755 });
-  fs.writeFileSync(path.join(resources, "app-update.yml"), JSON.stringify({ lazymind: { protocol: updaterProtocol, releaseId: "r1", version: "1.0.0", mode: "official", platform: config.platform, arch: "arm64", signingIdentity: "fixture" } }));
+  fs.writeFileSync(path.join(resources, "app-update.yml"), JSON.stringify({ lazymind: { protocol: updaterProtocol, releaseId, version, mode: "official", platform: config.platform, arch: "arm64", signingIdentity: "fixture" } }));
   fs.writeFileSync(path.join(runtime, "manifest.json"), '{"version":1}');
   fs.writeFileSync(path.join(runtime, "config/python-components.json"), JSON.stringify({ schemaVersion: 1, platform: config.platform, arch: "arm64", components: {} }));
   const packagePath = path.join(root, "app.zip");
@@ -36,6 +37,61 @@ test("release metadata hashes the staged package and exact built component catal
   assert.equal(JSON.parse(fs.readFileSync(path.join(staged, "feed.json"))).sha512, (await fingerprint(f.packagePath)).sha512);
   assert.equal(record.manifestSHA256, (await fingerprint(path.join(f.runtime, "manifest.json"))).sha256);
   await assert.rejects(prepare(f), /already exists/);
+});
+
+function macDeltaFixture(t, id, version, current) {
+  const f = fixture(t, "https://fixture.invalid", 2, id, version);
+  fs.writeFileSync(path.join(f.runtime, "config/python-components.json"), JSON.stringify({
+    schemaVersion: 1, platform: "darwin", arch: "arm64", components: { rag: { revision: "a".repeat(64) } },
+  }));
+  fs.copyFileSync(new URL("../../local/local-runtime-manager/update-format-v2.json", import.meta.url),
+    path.join(f.runtime, "config/update-format-v2.json"));
+  fs.mkdirSync(path.join(f.resources, current ? "new-empty" : "old-empty"));
+  fs.writeFileSync(path.join(f.resources, "tool"), "stable bytes");
+  fs.chmodSync(path.join(f.resources, "tool"), current ? 0o755 : 0o644);
+  fs.writeFileSync(path.join(f.resources, current ? "new-name" : "old-name"), version);
+  fs.symlinkSync(current ? "new-name" : "old-name", path.join(f.resources, "current"));
+  fs.rmSync(f.packagePath);
+  const app = path.resolve(f.resources, "../..");
+  execFileSync("/usr/bin/zip", ["-qry", f.packagePath, "LazyMind.app"], { cwd: path.dirname(app) });
+  return f;
+}
+
+test("Mac delta reproduces the bundle across releases including link, mode and removal changes", { skip: process.platform === "win32" }, async t => {
+  const old = macDeltaFixture(t, "r1", "1.0.0", false);
+  const previous = macDeltaFixture(t, "r5", "1.4.0", false);
+  const next = macDeltaFixture(t, "r6", "1.5.0", true);
+  await prepare(old);
+  await prepare(previous);
+  const deltaSources = [path.join(old.output, "r1"), path.join(previous.output, "r5")];
+  const record = await prepare({ ...next, deltaSources });
+  const directory = path.join(next.output, "r6");
+  const full = path.join(directory, "package.zip");
+  assert.deepEqual(fs.readFileSync(full), fs.readFileSync(next.packagePath));
+  assert.equal(record.release.package.sha256, (await fingerprint(full)).sha256);
+  const tree = archive => archivedTree(t, archive, "LazyMind.app", "darwin");
+  for (const source of deltaSources) {
+    checkDelta(directory, source, tree(path.join(source, "package.zip")), tree(full), "darwin");
+  }
+  const repeat = next.output + "-repeat";
+  await prepare({ ...next, output: repeat, deltaSources: [...deltaSources].reverse() });
+  assert.deepEqual(checkArchives(directory, ["r1", "r5"]), checkArchives(path.join(repeat, "r6"), ["r1", "r5"]));
+});
+
+test("Mac delta inputs must agree with both complete release archives", { skip: process.platform === "win32" }, async t => {
+  for (const change of ["replaced source package", "target resource changed after packing", "different release with same version"]) {
+    await t.test(change, async t => {
+      const a = macDeltaFixture(t, "r1", "1.0.0", false);
+      const b = macDeltaFixture(t, "r6", change === "different release with same version" ? "1.0.0" : "1.5.0", true);
+      await prepare(a);
+      const source = path.join(a.output, "r1");
+      if (change === "replaced source package") fs.copyFileSync(b.packagePath, path.join(source, "package.zip"));
+      if (change === "target resource changed after packing") fs.writeFileSync(path.join(b.resources, "new-name"), "different from packaged target");
+      await assert.rejects(prepare({ ...b, deltaSources: [source] }), /package|archive|bundle|digest|hash|mismatch|release|version|source/i);
+      assert.ok(!fs.existsSync(path.join(b.output, "r6", "release.json")));
+      assert.ok(!fs.existsSync(path.join(b.output, "r6", "deltas", "r1.zip")));
+    });
+  }
 });
 
 test("wrong native identity, package format and unpinned sources cannot be staged", { skip: process.platform === "win32" }, async t => {

@@ -32,8 +32,9 @@ func (l *identityPeerListener) Close() error {
 const abstractIdentityPrefix = "@lm-id-"
 
 func listenIdentityPeer() (net.Listener, string, error) {
-	// Abstract AF_UNIX addresses are automatically released by the kernel.
-	if runtime.GOOS == "linux" {
+	// Abstract AF_UNIX addresses are automatically released by the kernel
+	// and fit even when Windows TEMP contains a long profile or Unicode path.
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
 		var nonce [16]byte
 		if _, err := rand.Read(nonce[:]); err != nil {
 			return nil, "", err
@@ -64,7 +65,7 @@ func dialIdentityPeer(ctx context.Context, address string) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if runtime.GOOS == "linux" {
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
 		nonce, ok := strings.CutPrefix(address, abstractIdentityPrefix)
 		if !ok || len(nonce) != 32 {
 			return nil, os.ErrInvalid
@@ -102,7 +103,7 @@ func identityPeerProcess(conn net.Conn) (desktopupdate.ProcessIdentity, error) {
 
 func identityPeerDescends(ctx context.Context, child, ancestor desktopupdate.ProcessIdentity) bool {
 	current := child
-	// Allow the shells process-compose starts. Reused
+	// Allow the shells process-compose starts on Windows and macOS. Reused
 	// parent PIDs cannot denote an instance that started after its child.
 	for depth := 0; depth < 64 && ctx.Err() == nil; depth++ {
 		if current.PID == ancestor.PID || current.StartID < ancestor.StartID {

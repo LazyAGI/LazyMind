@@ -71,7 +71,7 @@ func (m *ScanControlPlaneManager) Run(ctx context.Context, cfg RuntimeConfig, pa
 
 	waitErr := make(chan error, 1)
 	go func() {
-		waitErr <- cmd.Wait()
+		waitErr <- waitForServiceCommand(cmd)
 	}()
 	if err := waitForHTTPHealth(ctx, cfg.LocalProxy.ScanHostPort, "/healthz", scanControlPlaneProcessName, scanControlPlaneHealthTimeout, waitErr); err != nil {
 		_ = cmd.Process.Kill()
@@ -186,7 +186,7 @@ func (m *FileWatcherManager) Run(ctx context.Context, cfg RuntimeConfig, paths R
 
 	waitErr := make(chan error, 1)
 	go func() {
-		waitErr <- cmd.Wait()
+		waitErr <- waitForServiceCommand(cmd)
 	}()
 	if err := waitForHTTPHealth(ctx, cfg.FileWatcher.Port, "/healthz", fileWatcherProcessName, fileWatcherHealthTimeout, waitErr); err != nil {
 		_ = cmd.Process.Kill()

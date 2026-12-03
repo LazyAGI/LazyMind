@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -23,8 +25,20 @@ func main() {
 	cli := NewCLI(os.Stdout, os.Stderr, &ExecRunner{}, execPath)
 	if err := cli.Run(context.Background(), os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if runtime.GOOS == "windows" && len(os.Args) > 1 {
+			os.Exit(serviceCommandExitCode(os.Args[1], err))
+		}
 		os.Exit(1)
 	}
+}
+
+// process-compose starts a shell wrapper which in turn runs the internal service.
+func serviceCommandExitCode(command string, err error) int {
+	var child *exec.ExitError
+	if (command == "internal" || command == "shell") && errors.As(err, &child) && child.ExitCode() > 0 {
+		return child.ExitCode()
+	}
+	return 1
 }
 
 type CLI struct {
@@ -51,6 +65,19 @@ func (c *CLI) Run(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "install-component":
 		return c.installComponentCommand(ctx, args[1:])
+	case "windows-delta-source-state":
+		if runtime.GOOS != "windows" || len(args) != 2 {
+			return updateStateFailure("update_request_invalid")
+		}
+		root, err := resolveRuntimeRecoveryRoot()
+		if err != nil {
+			return err
+		}
+		state, err := windowsDeltaSourceState(ctx, root, c.execPath, args[1])
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(c.out).Encode(state)
 	case "update-bootstrap":
 		manager.SetOutput(c.errOut, c.errOut)
 		return c.updateBootstrapCommand(ctx, manager, args[1:])
@@ -237,7 +264,7 @@ func (c *CLI) Run(ctx context.Context, args []string) error {
 	}
 }
 
-func (c *CLI) runInternal(ctx context.Context, manager *RuntimeManager, args []string) error {
+func (c *CLI) runInternal(ctx context.Context, manager *RuntimeManager, args []string) (runErr error) {
 	if len(args) == 0 {
 		c.usage()
 		return fmt.Errorf("internal command required")
@@ -255,6 +282,9 @@ func (c *CLI) runInternal(ctx context.Context, manager *RuntimeManager, args []s
 			return err
 		}
 		if sub == "algorithm-run" {
+			if runtime.GOOS == "windows" && cfg.UpdateBootstrap != nil {
+				defer func() { reportBootstrapServiceResult(paths, service, runErr) }()
+			}
 			if err := bindServiceStartup(ctx, &cfg, &paths); err != nil {
 				return err
 			}
@@ -271,6 +301,9 @@ func (c *CLI) runInternal(ctx context.Context, manager *RuntimeManager, args []s
 		return err
 	}
 	if strings.HasSuffix(sub, "-run") {
+		if runtime.GOOS == "windows" && cfg.UpdateBootstrap != nil {
+			defer func() { reportBootstrapServiceResult(paths, strings.TrimSuffix(sub, "-run"), runErr) }()
+		}
 		if err := bindServiceStartup(ctx, &cfg, &paths); err != nil {
 			return err
 		}

@@ -567,7 +567,15 @@ func inPlaceBundle(t *testing.T, root string, c update.Config, name, id string) 
 			t.Fatal(err)
 		}
 	}
-	exe, err := os.ReadFile("/bin/sleep")
+	// A copied Apple arm64e platform binary can be killed before its process
+	// identity is observable. Build an ordinary native process for the fixture.
+	scratch := t.TempDir()
+	source, binary := filepath.Join(scratch, "wait.c"), filepath.Join(scratch, "wait")
+	if err := os.WriteFile(source, []byte("#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runInPlaceFixture(t, "/usr/bin/cc", "-o", binary, source)
+	exe, err := os.ReadFile(binary)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,6 @@
 package main
 
 import (
-	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -160,8 +159,11 @@ func stagePath(p update.UnsignedTestPaths, r *update.NativeRecord) string {
 	return filepath.Join(p.Updater, "installs", r.TransactionID)
 }
 
-func packageArtifact(r *update.NativeRecord) update.Artifact {
-	return update.Artifact{Size: r.PackageSize, SHA256: r.PackageSHA256}
+func packageArtifact(ctx context.Context, p update.UnsignedTestPaths, cfg update.Config, r *update.NativeRecord) (update.Artifact, error) {
+	if strings.HasSuffix(r.PackagePath, ".mac.zip") {
+		return update.UnsignedDeliveryArtifact(ctx, cfg, p.Updater, r)
+	}
+	return update.Artifact{Size: r.PackageSize, SHA256: r.PackageSHA256}, nil
 }
 
 func prepare(ctx context.Context, p update.UnsignedTestPaths, cfg update.Config, r *update.NativeRecord) error {
@@ -192,7 +194,11 @@ func prepare(ctx context.Context, p update.UnsignedTestPaths, cfg update.Config,
 	if err := update.NoUnsignedPathAliases(bundle); err != nil {
 		return err
 	}
-	if err := copyVerifiedPackage(ctx, r.PackagePath, bundle, packageArtifact(r)); err != nil {
+	artifact, err := packageArtifact(ctx, p, cfg, r)
+	if err != nil {
+		return err
+	}
+	if err := copyVerifiedPackage(ctx, r.PackagePath, bundle, artifact); err != nil {
 		return err
 	}
 	_, err = candidate(ctx, p, cfg, r, filepath.Join(workspace.Directory, "target"))
@@ -239,7 +245,11 @@ func candidate(ctx context.Context, p update.UnsignedTestPaths, cfg update.Confi
 	if err := update.NoUnsignedPathAliases(archive); err != nil {
 		return "", err
 	}
-	if err := update.VerifyArtifact(ctx, archive, packageArtifact(r)); err != nil {
+	artifact, err := packageArtifact(ctx, p, cfg, r)
+	if err != nil {
+		return "", err
+	}
+	if err := update.VerifyArtifact(ctx, archive, artifact); err != nil {
 		return "", err
 	}
 	if err := update.NoUnsignedPathAliases(destination); err != nil {
@@ -251,7 +261,7 @@ func candidate(ctx context.Context, p update.UnsignedTestPaths, cfg update.Confi
 	if err := os.Mkdir(destination, 0700); err != nil {
 		return "", err
 	}
-	if err := extract(ctx, archive, destination, r.PackageUnpackedBytes); err != nil {
+	if err := extract(ctx, archive, destination, r.PackageUnpackedBytes+update.MacArchiveMetadataAllowance); err != nil {
 		return "", err
 	}
 	app := filepath.Join(destination, update.TestAppName+".app")
@@ -289,88 +299,5 @@ func candidate(ctx context.Context, p update.UnsignedTestPaths, cfg update.Confi
 // macOS metadata. All paths and the complete link graph must stay within the
 // one signed application bundle.
 func extract(ctx context.Context, archive, destination string, limit int64) error {
-	invalid := errors.New("unsigned_test_zip")
-	z, err := zip.OpenReader(archive)
-	if err != nil {
-		return err
-	}
-	defer z.Close()
-	if limit <= 0 {
-		return invalid
-	}
-	root := update.TestAppName + ".app"
-	seen := map[string]bool{}
-	links := map[string]string{}
-	var size uint64
-	for _, entry := range z.File {
-		name := strings.TrimSuffix(entry.Name, "/")
-		key := strings.ToLower(name)
-		if filepath.Clean(name) != name || strings.ContainsAny(name, "\\\x00") ||
-			(name != root && !strings.HasPrefix(name, root+"/")) || seen[key] || entry.UncompressedSize64 > uint64(limit)-size {
-			return invalid
-		}
-		seen[key] = true
-		size += entry.UncompressedSize64
-		if entry.Mode()&os.ModeSymlink != 0 {
-			r, err := entry.Open()
-			if err != nil {
-				return err
-			}
-			raw, err := io.ReadAll(io.LimitReader(r, 4097))
-			_ = r.Close()
-			target := string(raw)
-			if err != nil || target == "" || len(raw) > 4096 || filepath.IsAbs(target) || strings.ContainsAny(target, "\\\x00") {
-				return invalid
-			}
-			links[key] = strings.ToLower(target)
-		} else if !entry.FileInfo().IsDir() && !entry.Mode().IsRegular() {
-			return invalid
-		}
-	}
-	for name := range seen {
-		for parent := filepath.Dir(name); parent != "."; parent = filepath.Dir(parent) {
-			if _, isLink := links[parent]; isLink {
-				return invalid
-			}
-		}
-	}
-	for name := range links {
-		if !internalLink(name, strings.ToLower(root), links) {
-			return invalid
-		}
-	}
-	return exec.CommandContext(ctx, "/usr/bin/ditto", "-x", "-k", archive, destination).Run()
-}
-
-func internalLink(name, root string, links map[string]string) bool {
-	pending := strings.Split(name, "/")
-	var stack []string
-	hops := 0
-	for len(pending) > 0 {
-		part := pending[0]
-		pending = pending[1:]
-		switch part {
-		case "", ".":
-			continue
-		case "..":
-			if len(stack) <= 1 {
-				return false
-			}
-			stack = stack[:len(stack)-1]
-			continue
-		}
-		stack = append(stack, part)
-		if stack[0] != root {
-			return false
-		}
-		if target, ok := links[strings.Join(stack, "/")]; ok {
-			hops++
-			if hops > 64 {
-				return false
-			}
-			stack = stack[:len(stack)-1]
-			pending = append(strings.Split(target, "/"), pending...)
-		}
-	}
-	return len(stack) != 0
+	return update.ExtractMacInstallZIP(ctx, archive, destination, limit)
 }

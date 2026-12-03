@@ -4,7 +4,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { prepareRelease } from "./prepare-update-release.mjs";
+import { archivedTree, checkArchives, checkDelta } from "./delta-release-test-helpers.mjs";
 
 const origin = "https://modelscope.cn";
 const base = `${origin}/datasets/fixture/updates/resolve/master/updates/windows/stable/`;
@@ -92,11 +95,128 @@ async function writeInstalledManifest(f, privateKey = f.privateKey) {
   return writeWindowsInstalledManifest({ appRoot: f.appRoot, configuration: f.configuration, keyId, privateKey });
 }
 
-function stage(f) {
+function stage(f, deltaSources) {
   return prepareRelease({
-    resources: f.resources, packagePath: f.packagePath, output: f.output, baseURL: base, minimumSystemVersion: "10.0.19045",
+    resources: f.resources, packagePath: f.packagePath, output: f.output, baseURL: base, minimumSystemVersion: "10.0.19045", deltaSources, packagingProof: f.packagingProof,
   });
 }
+
+// Model the packaging step with an inspectable archive in place of the opaque
+// NSIS container. The local build receipt binds those exact package bytes to
+// the signed manifest inside it. Neither the receipt nor the fixture is a
+// client trust credential.
+function packFixture(f) {
+  const bytes = execFileSync("/usr/bin/zip", ["-qry", "-", "."], { cwd: f.appRoot });
+  fs.writeFileSync(f.packagePath, bytes);
+  const embedded = execFileSync("/usr/bin/unzip", ["-p", f.packagePath, manifestFile]);
+  f.packagingProof = f.packagePath + ".build.json";
+  fs.writeFileSync(f.packagingProof, JSON.stringify({ releaseId: f.configuration.releaseId,
+    packageSHA256: hashed(bytes), installedManifestSHA256: hashed(embedded) }));
+}
+
+async function windowsDeltaPair(t) {
+  const f = fixture(t);
+  addReleaseHelperFixture(f);
+  f.write("resources/retired.js", "old resource");
+  await writeInstalledManifest(f);
+  packFixture(f);
+  const sourceId = f.configuration.releaseId;
+  await stage(f);
+  const sourceDirectory = path.join(f.output, sourceId);
+  const targetId = "windows-amd64-1.2.8";
+  f.configuration.releaseId = targetId;
+  f.configuration.version = "1.2.8";
+  const metadata = JSON.parse(fs.readFileSync(path.join(f.resources, "app-update.yml")));
+  Object.assign(metadata.lazymind, { releaseId: targetId, version: "1.2.8" });
+  f.write("resources/app-update.yml", JSON.stringify(metadata));
+  addReleaseHelperFixture(f);
+  f.write("resources/app.asar", "new desktop code");
+  f.write("resources/new.js", "new resource");
+  fs.unlinkSync(path.join(f.resources, "retired.js"));
+  fs.unlinkSync(path.join(f.appRoot, manifestFile));
+  await writeInstalledManifest(f);
+  packFixture(f);
+  return { f, sourceId, targetId, sourceDirectory };
+}
+
+test("Windows delta restores the archived signed file set and reuses identical runtime bytes", { skip: process.platform === "win32" }, async t => {
+  const { f, sourceId, targetId, sourceDirectory } = await windowsDeltaPair(t);
+  const record = await stage(f, [sourceDirectory]);
+  const directory = path.join(f.output, targetId), full = path.join(directory, "package.exe");
+  assert.deepEqual(fs.readFileSync(full), fs.readFileSync(f.packagePath));
+  assert.equal(record.release.package.sha256, hashed(fs.readFileSync(full)));
+  const manifest = execFileSync("/usr/bin/unzip", ["-p", full, manifestFile]);
+  assert.deepEqual(fs.readFileSync(path.join(directory, "installed-manifest.json")), manifest);
+  const tree = archive => archivedTree(t, archive, "", "windows");
+  checkDelta(directory, sourceDirectory, tree(path.join(sourceDirectory, "package.exe")), tree(full), "windows");
+  const repeatedOutput = f.output + "-repeat";
+  await stage({ ...f, output: repeatedOutput }, [sourceDirectory]);
+  assert.deepEqual(checkArchives(directory, [sourceId]), checkArchives(path.join(repeatedOutput, targetId), [sourceId]));
+});
+
+test("release command accepts an explicitly selected delta source", { skip: process.platform === "win32" }, async t => {
+  const { f, sourceId, sourceDirectory, targetId } = await windowsDeltaPair(t);
+  execFileSync(process.execPath, [fileURLToPath(new URL("./prepare-update-release.mjs", import.meta.url)),
+    "--resources", f.resources, "--package", f.packagePath, "--output", f.output, "--base-url", base,
+    "--minimum-system-version", "10.0.19045", "--delta-source", sourceDirectory, "--packaging-proof", f.packagingProof],
+    { stdio: "pipe" });
+  checkArchives(path.join(f.output, targetId), [sourceId]);
+});
+
+test("Windows delta rejects a changed sealed tree or inconsistent packaging inputs", { skip: process.platform === "win32" }, async t => {
+  const { f, sourceDirectory, sourceId, targetId } = await windowsDeltaPair(t);
+  const original = fs.readFileSync(f.packagePath);
+  const originalManifest = fs.readFileSync(path.join(f.appRoot, manifestFile));
+  const item = "resources/new.js";
+  for (const defect of ["changed", "added", "missing", "different package", "case collision"]) {
+    await t.test(defect, async () => {
+      const output = f.output + "-" + defect;
+      f.write(item, "new resource");
+      f.write(manifestFile, originalManifest);
+      fs.writeFileSync(f.packagePath, original);
+      fs.rmSync(path.join(f.resources, "unexpected.js"), { force: true });
+      if (defect === "changed") f.write(item, "changed after signing");
+      if (defect === "added") f.write("resources/unexpected.js", "absent from sealed tree");
+      if (defect === "missing") fs.unlinkSync(path.join(f.appRoot, item));
+      if (defect === "different package") fs.copyFileSync(path.join(sourceDirectory, "package.exe"), f.packagePath);
+      if (defect === "case collision") {
+        const envelope = JSON.parse(originalManifest);
+        const payload = JSON.parse(Buffer.from(envelope.payload, "base64"));
+        const entry = payload.files.find(file => file.path === item);
+        payload.files.push({ ...entry, path: "resources/New.js" });
+        const raw = Buffer.from(JSON.stringify(payload));
+        f.write(manifestFile, JSON.stringify({ keyId, payload: raw.toString("base64"), signature: sign(null, raw, f.keys.privateKey).toString("base64") }));
+        packFixture(f);
+      }
+      await assert.rejects(stage({ ...f, output }, [sourceDirectory]), /signed|manifest|digest|hash|package|file|duplicate|proof/i);
+      assert.ok(!fs.existsSync(path.join(output, targetId, "release.json")));
+      assert.ok(!fs.existsSync(path.join(output, targetId, "deltas", sourceId + ".zip")));
+    });
+  }
+});
+
+test("Windows delta rejects a different valid signed build of the same release paired with the original package", { skip: process.platform === "win32" }, async t => {
+  const { f, sourceDirectory, targetId } = await windowsDeltaPair(t);
+  const { readVerifiedWindowsInstalledManifest } = await import("./windows-policy-release.mjs");
+  const manifestA = execFileSync("/usr/bin/unzip", ["-p", f.packagePath, manifestFile]);
+  assert.deepEqual(await readVerifiedWindowsInstalledManifest(f.appRoot, f.configuration), manifestA);
+
+  f.write("resources/new.js", "rebuilt resource");
+  fs.unlinkSync(path.join(f.appRoot, manifestFile));
+  await writeInstalledManifest(f);
+  const manifestB = await readVerifiedWindowsInstalledManifest(f.appRoot, f.configuration);
+  const receiptA = JSON.parse(fs.readFileSync(f.packagingProof, "utf8"));
+  assert.equal(receiptA.releaseId, targetId);
+  assert.equal(receiptA.packageSHA256, hashed(fs.readFileSync(f.packagePath)));
+  assert.equal(receiptA.installedManifestSHA256, hashed(manifestA));
+  assert.notEqual(hashed(manifestB), receiptA.installedManifestSHA256);
+
+  await assert.rejects(stage(f, [sourceDirectory]), /manifest|digest|hash|package|proof/i);
+  const target = path.join(f.output, targetId);
+  assert.ok(!fs.existsSync(path.join(target, "release.json")));
+  const deltas = path.join(target, "deltas");
+  assert.deepEqual(fs.existsSync(deltas) ? fs.readdirSync(deltas) : [], []);
+});
 
 test("a branch-sized Windows tree is fully signed and has a bounded installed manifest", async t => {
   const f = fixture(t);

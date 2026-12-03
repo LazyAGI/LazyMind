@@ -59,13 +59,18 @@ func AcceptedUnsignedHandoff(ctx context.Context, c Config, p UnsignedTestPaths,
 // Recheck the accepted envelope after preparation and immediately before
 // replacement. A later signed renewal must still offer the identical target.
 func CheckUnsignedHandoffOffer(ctx context.Context, c Config, root string, r *NativeRecord) error {
+	_, err := UnsignedDeliveryArtifact(ctx, c, root, r)
+	return err
+}
+
+func UnsignedDeliveryArtifact(ctx context.Context, c Config, root string, r *NativeRecord) (Artifact, error) {
 	envelope, err := ReadAcceptedEnvelope(c, root)
 	if err != nil {
-		return err
+		return Artifact{}, err
 	}
 	osVersion, err := exec.CommandContext(ctx, "/usr/bin/sw_vers", "-productVersion").Output()
 	if err != nil {
-		return err
+		return Artifact{}, err
 	}
 	version := strings.TrimSpace(string(osVersion))
 	if strings.Count(version, ".") == 1 {
@@ -82,15 +87,15 @@ func CheckUnsignedHandoffOffer(ctx context.Context, c Config, root string, r *Na
 		decision.PolicySequence < r.PolicySequence || (decision.PolicySequence == r.PolicySequence && decision.PolicyDigest != r.PolicyDigest) || decision.Edge.TargetDataProfile != r.TargetDataProfile ||
 		t.ID != r.TargetReleaseID || t.Version != r.TargetVersion || t.Package.SHA256 != r.PackageSHA256 || t.Package.Size != r.PackageSize ||
 		t.Package.UnpackedBytes <= 0 || t.Package.UnpackedBytes != r.PackageUnpackedBytes || t.Components.SHA256 != r.ComponentsSHA256 || t.Components.Size != r.ComponentsSize {
-		return failure("offer_changed", err)
+		return Artifact{}, failure("offer_changed", err)
 	}
 	if filepath.Dir(r.ComponentsPath) != filepath.Dir(r.PackagePath) || NoUnsignedPathAliases(r.ComponentsPath) != nil {
-		return failure("update_transaction_conflict", nil)
+		return Artifact{}, failure("update_transaction_conflict", nil)
 	}
 	if err := VerifyArtifact(ctx, r.ComponentsPath, t.Components); err != nil {
-		return err
+		return Artifact{}, err
 	}
-	return nil
+	return DeliveryArtifact(root, c, decision, r.PackagePath)
 }
 
 // A slow prepare cannot reopen a workspace after another process cancels the

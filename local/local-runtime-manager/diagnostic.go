@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"os/exec"
 	"sort"
+
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
 )
 
 const (
@@ -47,15 +49,18 @@ type RuntimeDiagnostic struct {
 	Details   *RuntimeDiagnosticDetails `json:"details,omitempty"`
 }
 type RuntimeDiagnosticDetails struct {
-	HealthURL        string   `json:"healthUrl,omitempty"`
-	TimeoutMs        int64    `json:"timeoutMs,omitempty"`
-	Address          string   `json:"address,omitempty"`
-	Port             int      `json:"port,omitempty"`
-	Path             string   `json:"path,omitempty"`
-	Dependency       string   `json:"dependency,omitempty"`
-	Attempt          int      `json:"attempt,omitempty"`
-	MaxAttempts      int      `json:"maxAttempts,omitempty"`
-	BlockingServices []string `json:"blockingServices,omitempty"`
+	StartFailed      bool                           `json:"startFailed,omitempty"`
+	ExitCode         *int                           `json:"exitCode,omitempty"`
+	Worker           *desktopupdate.ProcessIdentity `json:"worker,omitempty"`
+	HealthURL        string                         `json:"healthUrl,omitempty"`
+	TimeoutMs        int64                          `json:"timeoutMs,omitempty"`
+	Address          string                         `json:"address,omitempty"`
+	Port             int                            `json:"port,omitempty"`
+	Path             string                         `json:"path,omitempty"`
+	Dependency       string                         `json:"dependency,omitempty"`
+	Attempt          int                            `json:"attempt,omitempty"`
+	MaxAttempts      int                            `json:"maxAttempts,omitempty"`
+	BlockingServices []string                       `json:"blockingServices,omitempty"`
 }
 type runtimeFailureContext struct {
 	Operation        string
@@ -90,6 +95,20 @@ func attachRuntimeDiagnostic(err error, ctx runtimeFailureContext) error {
 		return err
 	}
 	diagnostic := classifyRuntimeFailure(err, ctx)
+	var exit *bootstrapServiceExit
+	if errors.As(err, &exit) {
+		if diagnostic.Details == nil {
+			diagnostic.Details = &RuntimeDiagnosticDetails{}
+		}
+		if exit.StartFailed {
+			diagnostic.Details.StartFailed = true
+		} else {
+			diagnostic.Details.ExitCode = &exit.ExitCode
+		}
+		if worker, e := desktopupdate.CurrentProcessIdentity(); e == nil {
+			diagnostic.Details.Worker = &worker
+		}
+	}
 	return &runtimeDiagnosticError{Cause: err, Diagnostic: &diagnostic}
 }
 

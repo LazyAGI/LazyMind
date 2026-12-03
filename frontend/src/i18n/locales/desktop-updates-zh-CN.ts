@@ -79,6 +79,8 @@ export default {
     rate_limited: "更新服务请求过多，请稍后重试。",
     artifact_hash: "下载文件校验失败，请重新下载。",
     artifact_size: "下载文件大小不符，请重新下载。",
+    windows_delta_unowned_content: "安装目录中有不属于此版本的文件。更新已停止，原文件已保留。",
+    windows_source_inventory_unknown: "无法核实旧版本的目录清单。更新已停止，原文件已保留。",
     offer_changed: "可用更新已发生变化，请重新检查。",
     download_busy: "另一个更新正在处理文件，请稍后重试。",
     cache_write: "无法保存更新文件，请检查磁盘空间和目录权限。",

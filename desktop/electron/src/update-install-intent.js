@@ -78,9 +78,10 @@ function createCLIInstallIntentStore(filename, { invokeSync, invoke }) {
         if (result?.status !== record.phase) throw new Error("update_record_write");
       });
     },
-    clear(version) {
+    clear(version, expectedTransaction) {
       if (version === 1) return legacy.clear();
       const active = readBackend();
+      if (expectedTransaction && active?.transactionId !== expectedTransaction) throw new Error("update_transaction_conflict");
       if (active?.transactionId) {
         const result = JSON.parse(invokeSync("cancel", active.transactionId));
         if (result.status !== "cancelled") throw new Error("update_record_write");

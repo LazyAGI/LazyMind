@@ -99,6 +99,7 @@ function Initialize-Environment {
     $env:UV_PYTHON_INSTALL_DIR = Join-Path $runtimeRoot 'runtimes\python'
     $env:LAZYMIND_DESKTOP_RUNTIME_STAGE = $runtimeRoot
     $env:LAZYMIND_DESKTOP_OUTPUT_DIR = $distRoot
+    $env:LAZYMIND_NSIS_CAPTURE_UNINSTALLER = '0'
     $env:LAZYMIND_DESKTOP_WINDOWS_ICON = Join-Path $targetRoot 'LazyMind.ico'
     $env:LAZYMIND_DESKTOP_WINDOWS_LAUNCHER = $desktopLauncherPath
     $env:LAZYMIND_DESKTOP_INSTALLER_RESOURCES = $installerResourcesRoot
@@ -221,7 +222,10 @@ function Invoke-WindowsPackagingWithRetry([ValidateSet('zip', 'nsis', 'dir')][st
             if (-not $Prepackaged) {
                 Remove-GeneratedPath (Join-Path $distRoot 'win-unpacked')
             }
-            Remove-GeneratedPath (Join-Path $distRoot 'LazyMind-windows-x64-installer.exe')
+            Remove-GeneratedPath (Join-Path $env:LAZYMIND_DESKTOP_OUTPUT_DIR 'LazyMind-windows-x64-installer.exe')
+            if ($Prepackaged) {
+                Remove-GeneratedPath (Join-Path $env:LAZYMIND_DESKTOP_OUTPUT_DIR 'embedded-uninstaller.exe')
+            }
             Start-Sleep -Seconds $delaySeconds
         }
     }
@@ -383,15 +387,22 @@ function New-DeferredPythonRuntimeStage {
             if (-not (Test-Path -LiteralPath $source.Root -PathType Container)) {
                 throw "Bundled Python source directory is missing: $($source.Root)"
             }
-            foreach ($file in Get-ChildItem -LiteralPath $source.Root -Recurse -File -Force) {
-                $relativePath = $file.FullName.Substring($source.Root.Length).TrimStart('\').Replace('\', '/')
-                $entryName = "$($source.Prefix)/$relativePath"
-                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                    $archive,
-                    $file.FullName,
-                    $entryName,
-                    [IO.Compression.CompressionLevel]::NoCompression
-                ) | Out-Null
+            # Compare release payloads by bytes. Directory enumeration order and
+            # source mtimes vary across clean Windows builds of identical dependencies.
+            [string[]]$relativePaths = @(Get-ChildItem -LiteralPath $source.Root -Recurse -File -Force | ForEach-Object {
+                $_.FullName.Substring($source.Root.Length).TrimStart('\').Replace('\', '/')
+            })
+            [Array]::Sort($relativePaths, [StringComparer]::Ordinal)
+            foreach ($relativePath in $relativePaths) {
+                $entry = $archive.CreateEntry("$($source.Prefix)/$relativePath", [IO.Compression.CompressionLevel]::NoCompression)
+                $entry.LastWriteTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+                $inputFile = [IO.File]::OpenRead((Join-Path $source.Root $relativePath))
+                try {
+                    $entryStream = $entry.Open()
+                    try { $inputFile.CopyTo($entryStream) } finally { $entryStream.Dispose() }
+                } finally {
+                    $inputFile.Dispose()
+                }
             }
         }
     } finally {
@@ -444,8 +455,72 @@ function Pack-SealedWindowsInstaller([string]$Prepackaged) {
         throw 'Expected the sealed Windows policy application and no Authenticode inputs'
     }
     Invoke-Native 'node.exe' @((Join-Path $repoRoot 'desktop\scripts\windows-policy-release.mjs'), '--app-root', $Prepackaged, '--verify')
-    Invoke-WindowsPackagingWithRetry 'nsis' -Prepackaged $Prepackaged
-    Move-FinalWindowsInstaller
+    $manifestPath = Join-Path $Prepackaged 'resources\installed-manifest.json'
+    $manifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash
+    $identity = & (Join-Path $Prepackaged 'resources\runtime\bin\lazymind-update-helper.exe') config | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $identity.status -ne 'enabled' -or $identity.config.mode -ne 'windows-policy') {
+        throw 'Expected a sealed Windows release identity'
+    }
+    # An older prepackaged helper can still produce an ordinary full installer.
+    $supportsFileDelta = $false
+    $capabilityRaw = & (Join-Path $Prepackaged 'resources\runtime\bin\lazymind-update-helper.exe') file-delta-capability
+    if ($LASTEXITCODE -eq 0) {
+        $capability = $capabilityRaw | ConvertFrom-Json
+        if ($capability.releaseId -cne $identity.config.releaseId -or $capability.windowsFileDelta -ne 1) {
+            throw 'File-delta capability differs from the sealed Windows release'
+        }
+        $supportsFileDelta = $true
+    }
+    $emptyDirectories = @(
+        foreach ($dir in [IO.Directory]::EnumerateDirectories($expected, '*', [IO.SearchOption]::AllDirectories)) {
+            if ([IO.Directory]::GetFileSystemEntries($dir).Length -eq 0) {
+                $dir.Substring($expected.Length + 1).Replace('\', '/')
+            }
+        }
+    )
+    # Keep electron-builder's intermediate uninstaller, NSIS output, and receipt
+    # in one private build directory, including when two packers run concurrently.
+    $packDir = Join-Path $targetRoot ('policy-pack-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $packDir | Out-Null
+    try {
+        $env:LAZYMIND_DESKTOP_OUTPUT_DIR = $packDir
+        $env:LAZYMIND_NSIS_CAPTURE_UNINSTALLER = '1'
+        Invoke-WindowsPackagingWithRetry 'nsis' -Prepackaged $Prepackaged
+        if ((Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash -ne $manifestHash) {
+            throw 'Installed manifest changed during packaging'
+        }
+        $uninstaller = Get-Item -LiteralPath (Join-Path $packDir 'embedded-uninstaller.exe')
+        if ($uninstaller.Length -le 0 -or ($uninstaller.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Missing regular NSIS uninstaller in the sealed build'
+        }
+        $installer = Join-Path $packDir 'LazyMind-windows-x64-installer.exe'
+        $proof = @{
+            releaseId = $identity.config.releaseId
+            packageSHA256 = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+            installedManifestSHA256 = $manifestHash.ToLowerInvariant()
+            emptyDirectories = $emptyDirectories
+            windowsUninstaller = @{
+                size = $uninstaller.Length
+                sha256 = (Get-FileHash -LiteralPath $uninstaller.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+        }
+        if ($supportsFileDelta) { $proof['windowsFileDelta'] = 1 }
+        $proof | ConvertTo-Json -Compress | Set-Content -LiteralPath "$installer.build.json" -Encoding utf8
+        $finalPath = Join-Path $distRoot (New-WindowsInstallerFileName)
+        # The EXE appears in dist only after the matching receipt is in place.
+        # File.Move never overwrites another packer's output.
+        [IO.File]::Move("$installer.build.json", "$finalPath.build.json")
+        try { [IO.File]::Move($installer, $finalPath) }
+        catch {
+            [IO.File]::Delete("$finalPath.build.json")
+            throw
+        }
+        Write-Host "Windows installer: $finalPath"
+    } finally {
+        $env:LAZYMIND_DESKTOP_OUTPUT_DIR = $distRoot
+        $env:LAZYMIND_NSIS_CAPTURE_UNINSTALLER = '0'
+        Remove-GeneratedPath $packDir
+    }
 }
 
 function Finalize-Desktop([ValidateSet('zip', 'installer', 'policy-stage')][string]$PackageKind = 'zip') {

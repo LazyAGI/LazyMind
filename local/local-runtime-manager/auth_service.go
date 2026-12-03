@@ -86,7 +86,7 @@ func (m *AuthServiceManager) Run(ctx context.Context, cfg RuntimeConfig, paths R
 
 	waitErr := make(chan error, 1)
 	go func() {
-		waitErr <- cmd.Wait()
+		waitErr <- waitForServiceCommand(cmd)
 	}()
 
 	if err := waitForAuthServiceHealth(ctx, cfg.AuthService.Port, authServiceHealthTimeout, waitErr); err != nil {
@@ -365,7 +365,7 @@ func waitForAuthServiceHealth(ctx context.Context, port int, timeout time.Durati
 		select {
 		case err := <-waitErr:
 			if err == nil {
-				return fmt.Errorf("auth-service exited before becoming healthy")
+				return cleanPreReadyExit("auth-service exited before becoming healthy")
 			}
 			return fmt.Errorf("auth-service exited before becoming healthy: %w", err)
 		case <-ctx.Done():

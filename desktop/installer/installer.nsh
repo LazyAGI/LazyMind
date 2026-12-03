@@ -8,6 +8,13 @@
 !macro customHeader
   Var InstallerHelper
   !ifndef BUILD_UNINSTALLER
+    !if "$%LAZYMIND_NSIS_CAPTURE_UNINSTALLER%" == "1"
+      ; The final Windows compiler receives the completed uninstaller. Both File
+      ; directives must embed the exact copy retained for the packaging receipt.
+      ; !execute uses CreateProcess on Windows, without a command shell.
+      !execute `node.exe -e "require('fs').copyFileSync(process.argv[1],require('path').join(process.env.LAZYMIND_DESKTOP_OUTPUT_DIR,'embedded-uninstaller.exe'))" -- "${UNINSTALLER_OUT_FILE}"` = 0
+      !define /redef UNINSTALLER_OUT_FILE "$%LAZYMIND_DESKTOP_OUTPUT_DIR%\embedded-uninstaller.exe"
+    !endif
     Var InstallDataChoice
     Var InstallTypeChoice
     Var InstallSimpleRadio

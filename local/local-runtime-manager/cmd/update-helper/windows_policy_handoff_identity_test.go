@@ -208,3 +208,25 @@ func TestWindowsPolicyVerifyIdentityCLI(t *testing.T) {
 		t.Fatalf("packaged verify-identity accepted a replaced app.asar: %s", output)
 	}
 }
+
+func TestIndependentStartupVerificationBindsSameReleaseManifest(t *testing.T) {
+	f := newWindowsPolicyIdentityFixture(t)
+	f.sign(t, f.config.ReleaseID, f.config.Version, f.key)
+	raw, err := os.ReadFile(f.manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256(raw)
+	expected := hex.EncodeToString(hash[:])
+	if err := verifyWindowsPolicyManifestDigest(t.Context(), f.helper, f.config, expected); err != nil {
+		t.Fatal(err)
+	}
+	writeWindowsIdentityTestFile(t, filepath.Join(f.root, "resources", "app.asar"), []byte("second build"))
+	f.sign(t, f.config.ReleaseID, f.config.Version, f.key)
+	if err := verifyWindowsPolicyInstalledIdentity(t.Context(), f.helper, f.config); err != nil {
+		t.Fatalf("valid second build: %v", err)
+	}
+	if err := verifyWindowsPolicyManifestDigest(t.Context(), f.helper, f.config, expected); err == nil {
+		t.Fatal("accepted valid same-version build from a different transaction")
+	}
+}

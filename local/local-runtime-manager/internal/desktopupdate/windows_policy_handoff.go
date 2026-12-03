@@ -51,7 +51,7 @@ func runWindowsPolicyHandoff(ctx context.Context, root string, c Config, tx stri
 		return err
 	}
 	defer func() {
-		if result != nil {
+		if result != nil && !WindowsDeltaSourceReleased(result) {
 			// A timeout or cancellation after claiming the transaction must
 			// still leave a diagnostic for the next startup.
 			err := recordWindowsPolicyHandoffFailure(context.WithoutCancel(ctx), root, tx, worker, ErrorCode(result))
@@ -71,6 +71,9 @@ func runWindowsPolicyHandoff(ctx context.Context, root string, c Config, tx stri
 		return err
 	}
 	if err := processes.install(ctx, record.PackagePath, []string{"--updated", "/S", "--simple-install", "/currentuser"}); err != nil {
+		if ErrorCode(err) == windowsUnownedContent {
+			return err
+		}
 		return failure("native_install_failed", err)
 	}
 	if err := VerifyAndRecordWindowsPolicyInstallation(ctx, root, c, tx, now()); err != nil {
@@ -208,11 +211,26 @@ func checkWindowsPolicyHandoffArtifacts(ctx context.Context, root string, c Conf
 		return err
 	}
 	cache := DownloadCacheDirectory(root, c)
+	packageArtifact, extension := target.Package, ".exe"
+	if isWindowsDeltaHandoff(record.PackagePath) {
+		d, err := windowsDeltaDecision(envelope, c, record, now)
+		if err != nil {
+			return err
+		}
+		packageArtifact, err = DeliveryArtifact(root, c, d, record.PackagePath)
+		if err != nil {
+			return err
+		}
+		extension = ".delta.zip"
+		if strings.HasSuffix(record.PackagePath, ".guarded.exe") {
+			extension = ".guarded.exe"
+		}
+	}
 	for _, file := range []struct {
 		path, extension string
 		artifact        Artifact
 	}{
-		{record.PackagePath, ".exe", target.Package},
+		{record.PackagePath, extension, packageArtifact},
 		{record.ComponentsPath, ".json", target.Components},
 		{record.InstalledManifestPath, ".json", *target.InstalledManifest},
 	} {
@@ -261,4 +279,8 @@ func markWindowsPolicyHandoffRepair(root string, record *NativeRecord, reason st
 		return failure("update_record_write", err)
 	}
 	return nil
+}
+
+func isWindowsDeltaHandoff(name string) bool {
+	return strings.HasSuffix(name, ".delta.zip") || strings.HasSuffix(name, ".guarded.exe")
 }

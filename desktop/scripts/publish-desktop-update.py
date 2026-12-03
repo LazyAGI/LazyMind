@@ -128,6 +128,46 @@ def check_legacy_windows_history(policy, previous):
         raise ValueError('Legacy Windows revocations must come unchanged from the signed publication history')
 
 
+def delta_items(feed_path, release, policy, base):
+    # The signed feed hash authenticates the index; addressing is derived from
+    # the signed feed directory and release IDs, never from a local filename in it.
+    if release.get('updaterProtocol') != 2:
+        return []
+    feed = release['feed']
+    if feed['size'] > 1024 * 1024:
+        return []  # Legacy opaque feed, outside the optional delta index budget.
+    raw = feed_path.read_bytes()
+    if len(raw) > 1024 * 1024 or len(raw) != feed['size'] or hashlib.sha256(raw).hexdigest() != feed['sha256']:
+        raise ValueError('Invalid delta feed bytes')
+    if not raw.lstrip().startswith(b'{'):
+        return []  # Older feeds can be YAML.
+    index = json.loads(raw).get('fileDelta')
+    if index is None:
+        return []
+    rid = release['releaseId']
+    if (index['version'] != 1 or index['targetReleaseId'] != rid
+            or index['targetPackageSHA256'] != release['package']['sha256']):
+        raise ValueError('Delta feed target mismatch')
+    eligible = {e['sourceReleaseId'] for e in policy['edges'] if e['targetReleaseId'] == rid}
+    releases = {r['releaseId']: r for r in policy['releases']}
+    result = []
+    for sid, entry in index['sources'].items():
+        if (sid not in eligible or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', sid)
+                or entry['sourcePackageSHA256'] != releases[sid]['package']['sha256']
+                or not re.fullmatch(r'[0-9a-f]{64}', entry['sha256'])
+                or type(entry['size']) is not int or not 0 < entry['size'] < release['package']['size']):
+            raise ValueError('Delta outside signed upgrade edge')
+        local = feed_path.parent / 'deltas' / (sid + '.zip')
+        if local.is_symlink() or local.parent.is_symlink() or not local.is_file():
+            raise ValueError('Missing or unsafe local delta')
+        artifact = {'url': feed['url'].rsplit('/', 1)[0] + '/deltas/' + sid + '.zip',
+                    'sha256': entry['sha256'], 'size': entry['size']}
+        with local.open('rb') as stream:
+            digest(stream, artifact)
+        result.append((artifact, destination(artifact['url'], base), local))
+    return result
+
+
 def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, validate=None, validator=None,
             expected_policy_sha256=None, verified_source_records=None):
     log.info('Validating publication inputs')
@@ -239,6 +279,12 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
                     raise ValueError('Unsafe local artifact path')
                 with local.open('rb') as stream:
                     digest(stream, artifact)
+            if kind == 'feed' and local is not None:
+                for patch, dest, file in delta_items(local, release, policy, base):
+                    if dest in seen:
+                        raise ValueError('Duplicate delta destination')
+                    seen.add(dest)
+                    items.append((patch, dest, file))
             items.append((artifact, target, local))
     log.info('Verifying existing remote release artifacts')
     missing = []

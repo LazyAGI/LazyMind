@@ -79,6 +79,8 @@ export default {
     rate_limited: "The update service is limiting requests. Try again later.",
     artifact_hash: "The downloaded file failed verification. Download it again.",
     artifact_size: "The downloaded file has an unexpected size. Download it again.",
+    windows_delta_unowned_content: "The installation contains files outside this release. The update has stopped to preserve them.",
+    windows_source_inventory_unknown: "The installed version’s directory list could not be verified. The update has stopped to preserve your files.",
     offer_changed: "The available update has changed. Check again.",
     download_busy: "Another update is processing files. Try again later.",
     cache_write: "Update files could not be saved. Check free disk space and directory permissions.",

@@ -89,18 +89,36 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
         publish({ phase: "downloading", reason: undefined, downloadedBytes: 0, pendingDownload: false });
         const local = await readLocalState();
         if (operation.cancelled || disposed) return;
-        const result = await invokeHelper("download", { releaseId, state: local }, { signal: operation.abort.signal,
+        const useDelta = config.config.updaterProtocol === 2 && installFlow?.supported(config.config, true) === true;
+        const result = await invokeHelper("download", { releaseId, state: local, ...(useDelta ? { fileDelta: true } : {}) }, { signal: operation.abort.signal,
           onProgress: (progress) => { if (!disposed && active === operation && !operation.cancelled) publish({ phase: "downloading", downloadedBytes: progress.downloadedBytes, totalBytes: progress.totalBytes }); } });
         if (operation.cancelled || disposed) return;
-        if (result.status !== "downloaded" || result.releaseId !== releaseId || typeof result.packagePath !== "string" || !result.packagePath) throw failure("helper_protocol");
+        if (result.status !== "downloaded" || result.releaseId !== releaseId) throw failure("helper_protocol");
+        if (result.fileDelta) {
+          const delta = result.fileDelta;
+          if (!useDelta || !installFlow?.supported(config.config, true) || typeof result.packagePath !== "string" || !result.packagePath || result.policyDigest !== offer.policyDigest || result.policySequence !== offer.policySequence
+            || delta.sourceReleaseId !== config.config.releaseId
+            || delta.sourcePackageSHA256 !== offer.source?.package?.sha256 || delta.targetPackageSHA256 !== offer.next.package.sha256
+            || typeof delta.path !== "string" || !delta.path || typeof result.feedPath !== "string" || !result.feedPath) throw failure("helper_protocol");
+        } else if (typeof result.packagePath !== "string" || !result.packagePath) throw failure("helper_protocol");
         if (config.config.mode === "windows-policy" && !validInstalledManifestPath(result.installedManifestPath)) throw failure("helper_protocol");
         // Keep the measured source profile with the private receipt so even a
         // pre-install recovery failure can later confirm a manual repair.
         receipt = { ...result, dataProfile: local.dataProfile };
+        if (useDelta && Number.isSafeInteger(result.transferStats?.networkBytes) && Number.isSafeInteger(result.transferStats?.elapsedMs)) {
+          report(`downloaded ${result.fileDelta ? "file delta" : "full package"}: ${result.transferStats.networkBytes} network bytes, ready in ${result.transferStats.elapsedMs} ms`);
+        }
         publish({ phase: "downloaded", reason: undefined, downloadedBytes: state.totalBytes });
       } catch (error) {
         if (!disposed && !operation.cancelled) {
           const reason = reasonFor(error);
+          if (reason === "windows_delta_unowned_content") {
+            try { clearDownloadIntent(); }
+            catch { recordFailure = "update_record_write"; }
+            publish({ ...clearOffer(), phase: "blocked", reason: recordFailure || reason, pendingDownload: false });
+            report(reason);
+            return;
+          }
           if (reason === "offer_changed" || reason === "policy_replay" || reason === "policy_signature") clearOffer();
           publish({ ...(offer ? {} : clearOffer()), phase: "error", reason }); report(reason);
         }
@@ -179,8 +197,10 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
       publish({ phase: "interrupted", pendingDownload: true, releaseId: saved.releaseId, nextVersion: saved.nextVersion });
     } else if (saved) downloadIntent.clear();
   } catch { recordFailure = "update_record_read"; publish({ phase: "error", reason: recordFailure }); }
-  if (installIntent) installFlow = createUpdateInstallFlow({ currentVersion, store: installIntent, nativeInstaller, runtime, clock,
+  if (installIntent) installFlow = createUpdateInstallFlow({ currentVersion, store: installIntent, nativeInstaller, runtime, clock, report,
     context: () => ({ configuration: config?.config, offer, receipt }), download, cancelDownload: cancel,
+    bindDownloadTransaction: (release, transactionId) => downloadIntent?.write({ version: 1, sourceVersion: currentVersion,
+      nextVersion: release.version, releaseId: release.releaseId, transactionId }),
     rediscover: async () => { const local = await readLocalState(); return { local, decision: await invokeHelper("discover", { state: local }) }; },
     publish, getState, revealPackage, clearDownloadIntent, invalidateOffer: clearOffer,
   });
@@ -206,6 +226,15 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
     },
     async later() { return installFlow ? installFlow.later() : cancel(); },
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    consumeStoppedWindowsUpdate(stop, sourceReleaseId) {
+      const saved = interrupted;
+      if (!saved?.transactionId || stop?.reason !== "windows_delta_unowned_content" || stop.transactionId !== saved.transactionId
+        || stop.sourceReleaseId !== sourceReleaseId || stop.sourceVersion !== currentVersion
+        || stop.targetReleaseId !== saved.releaseId || stop.targetVersion !== saved.nextVersion) return false;
+      try { clearDownloadIntent(); } catch { recordFailure = "update_record_write"; }
+      publish({ ...clearOffer(), phase: "blocked", reason: recordFailure || stop.reason, pendingDownload: false });
+      return true;
+    },
     completeNativeStartup: transactionId => installFlow?.completeNativeStartup(transactionId),
     start() { if (!started) started = Promise.resolve(installFlow?.startup()).then(result => result === "cancelled" ? getState() : check()).then(() => { schedule(); return getState(); }); return started; },
     async revealDownloaded() { if (receipt) await revealPackage(receipt.packagePath); else if (installFlow) await installFlow.reveal(); else throw failure("download_not_ready"); },

@@ -21,6 +21,9 @@ func main() {
 		failLaunch("resolve the LazyMind launcher path", err)
 	}
 	if err = checkWindowsDesktopStartup(launcherPath); err != nil {
+		if errors.Is(err, errWindowsResumeStarted) {
+			return
+		}
 		failLaunch("check pending desktop update", err)
 	}
 	electronPath := electronExecutablePath(launcherPath, electronExecutableName)

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, existsSync, renameSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -170,4 +170,80 @@ test("a release or receipt outside the selected identity cannot be handed off", 
     await assert.rejects(f.installer.prepare({ configuration: f.configuration, release: f.release, receipt: f.receipt, ...change }));
   }
   assert.equal(f.calls.length, 0);
+});
+
+function squirrelFixture(t, full = false) {
+  const f = fixture(t);
+  const directory = path.dirname(f.receipt.packagePath);
+  f.configuration.updaterProtocol = 2;
+  const native = metadata(f.configuration);
+  native.lazymind.protocol = 2;
+  writeFileSync(path.join(directory, "app-update.yml"), JSON.stringify(native));
+  const fullSHA = hash(Buffer.from("published full ZIP"));
+  f.release.package = { sha256: fullSHA, size: 1024, unpackedBytes: 2048 };
+  const deltaSHA = hash(Buffer.from("transport patch"));
+  f.receipt.fileDelta = {
+    sourceReleaseId: f.configuration.releaseId, targetPackageSHA256: fullSHA,
+    path: path.join(directory, deltaSHA + ".delta.zip"), artifact: { sha256: deltaSHA },
+    macPackage: { sha256: hash(bytes), size: bytes.length },
+  };
+  f.receipt.packagePath = path.join(directory, hash(bytes) + ".mac.zip");
+  writeFileSync(f.receipt.packagePath, bytes);
+  if (full) {
+    delete f.receipt.fileDelta;
+    f.receipt.packagePath = f.packagePath;
+    f.release.package = { sha256: hash(bytes), size: bytes.length, unpackedBytes: 2048 };
+  }
+  assert.equal(f.installer.capability(f.configuration).fileDelta, true);
+  let feed;
+  let checking;
+  const checked = new Promise(resolve => { checking = resolve; });
+  f.native.setFeedURL = value => { feed = value; };
+  f.native.checkForUpdates = () => checking(feed);
+  f.native.quitAndInstall = () => { f.calls.push("squirrel-install"); f.native.emit("before-quit-for-update"); };
+  return { f, checked };
+}
+
+for (const full of [false, true]) test(`Squirrel consumes the prepared ${full ? "full" : "reconstructed"} ZIP after its pathname and inode change`, async t => {
+  const { f, checked } = squirrelFixture(t, full);
+  const stage = await f.installer.prepare(f);
+  assert.deepEqual(f.calls, []);
+  const changed = Buffer.alloc(bytes.length, 42);
+  writeFileSync(f.receipt.packagePath, changed);
+  renameSync(f.receipt.packagePath, f.receipt.packagePath + ".moved");
+  writeFileSync(f.receipt.packagePath, changed);
+  const done = stage.install();
+  const feed = await checked;
+  assert.equal((await fetch(feed.url)).status, 401);
+  const { url } = await (await fetch(feed.url, { headers: feed.headers })).json();
+  assert.equal((await fetch(new URL("/other.zip", url))).status, 404);
+  assert.deepEqual(Buffer.from(await (await fetch(url)).arrayBuffer()), bytes);
+  f.native.emit("update-downloaded", {}, "", "", new Date(), "http://127.0.0.1/stale.zip");
+  assert.deepEqual(f.calls, []);
+  f.native.emit("update-downloaded", {}, "", "", new Date(), url);
+  assert.deepEqual(await done, { handoff: true });
+  assert.deepEqual(f.calls, ["squirrel-install"]);
+  await assert.rejects(fetch(url));
+  assert.ok(!readdirSync(f.directory).some(name => name.startsWith(".mac-handoff-")));
+});
+
+test("disposing an authorized Squirrel check closes the private feed and ignores late downloads", async t => {
+  const { f, checked } = squirrelFixture(t);
+  const stage = await f.installer.prepare(f);
+  const done = stage.install();
+  const feed = await checked;
+  const { url } = await (await fetch(feed.url, { headers: feed.headers })).json();
+  f.installer.dispose();
+  await assert.rejects(done);
+  f.native.emit("update-downloaded", {}, "", "", new Date(), url);
+  assert.deepEqual(f.calls, []);
+  await assert.rejects(fetch(url));
+});
+
+test("a prepared snapshot can be discarded before authorizing Squirrel", async t => {
+  const { f } = squirrelFixture(t);
+  const stage = await f.installer.prepare(f);
+  await Promise.all([stage.dispose(), stage.dispose()]);
+  await assert.rejects(stage.install(), { code: "native_install_unavailable" });
+  assert.deepEqual(f.calls, []);
 });

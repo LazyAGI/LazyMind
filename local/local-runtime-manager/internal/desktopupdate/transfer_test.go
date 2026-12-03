@@ -1,11 +1,14 @@
 package desktopupdate
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -569,6 +572,101 @@ func TestHTTPPermanentErrorsAreClassifiedAndRecoverableErrorsStopAfterThreeAttem
 						t.Fatalf("status=%d err=%v attempts=%d; want %s/%d", tc.status, err, attempts.Load(), tc.code, tc.attempts)
 					}
 				})
+			}
+		})
+	}
+}
+
+func setDeltaOffer(t *testing.T, f *transferFixture, scenario string) (large, patch, feed []byte) {
+	t.Helper()
+	releases := f.policy["releases"].([]any)
+	target := releases[1].(map[string]any)
+	sourceSHA := sha256.Sum256(f.files["/r1/package"])
+	large = bytes.Repeat([]byte("full release bytes"), 1000)
+	f.files["/r2/package"] = large
+	targetSHA := sha256.Sum256(large)
+	pkg := target["package"].(map[string]any)
+	pkg["sha256"], pkg["size"] = hex.EncodeToString(targetSHA[:]), len(large)
+	var payload bytes.Buffer
+	archive := zip.NewWriter(&payload)
+	member, err := archive.Create("delta.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(member).Encode(map[string]any{"schemaVersion": 1, "sourceReleaseId": "r1", "targetReleaseId": "r2", "sourcePackageSHA256": hex.EncodeToString(sourceSHA[:]), "targetPackageSHA256": hex.EncodeToString(targetSHA[:]), "platform": target["platform"], "arch": target["arch"]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	patch = payload.Bytes()
+	digest := sha256.Sum256(patch)
+	sid := "r1"
+	if scenario == "different source" {
+		sid = "other"
+	}
+	index := map[string]any{"version": 1, "targetReleaseId": "r2", "targetPackageSHA256": hex.EncodeToString(targetSHA[:]), "sources": map[string]any{sid: map[string]any{"sourcePackageSHA256": hex.EncodeToString(sourceSHA[:]), "size": len(patch), "sha256": hex.EncodeToString(digest[:])}}}
+	if f.config.Mode == "windows-policy" {
+		index["windowsFileDelta"] = 1
+	}
+	feed, _ = json.Marshal(map[string]any{"fileDelta": index})
+	feedPath := "/releases/r2/feed.json"
+	f.files[feedPath] = feed
+	feedDigest := sha256.Sum256(feed)
+	target["feed"] = map[string]any{"url": f.server.URL + feedPath, "size": len(feed), "sha256": hex.EncodeToString(feedDigest[:])}
+	if scenario != "missing" {
+		f.files["/releases/r2/deltas/r1.zip"] = patch
+	}
+	if scenario == "corrupt bytes" {
+		f.files["/releases/r2/deltas/r1.zip"] = bytes.Repeat([]byte("!"), len(patch))
+	}
+	return large, patch, feed
+}
+
+func TestFileDeltaDownloadUsesOnlyAdmittedSourceAndTarget(t *testing.T) {
+	for _, scenario := range []string{"selected", "missing", "different source", "corrupt bytes"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newTransferFixtureForPolicy(t, newV2PolicyFixture(t, false))
+			large, patch, feed := setDeltaOffer(t, f, scenario)
+			receipt, err := DownloadForInstallation(t.Context(), f.config, f.state, f.root, "r2", f.server.Client(), policyTime, nil, true)
+			if scenario == "corrupt bytes" {
+				if ErrorCode(err) != "artifact_hash" || f.packageRequests.Load() != 0 {
+					t.Fatalf("corrupt delta was not rejected: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantBytes := len(feed) + len(f.files["/r2/components"])
+			kind := "full"
+			if scenario == "selected" {
+				wantBytes += len(patch)
+				kind = "delta"
+			} else {
+				wantBytes += len(large)
+			}
+			if receipt.TransferStats == nil || receipt.TransferStats.NetworkBytes != int64(wantBytes) {
+				t.Fatalf("network bytes: got %+v, want %d", receipt.TransferStats, wantBytes)
+			}
+			t.Logf("%s: %d artifact body bytes, %d ms to verified receipt", kind, receipt.TransferStats.NetworkBytes, receipt.TransferStats.ElapsedMs)
+			if scenario == "selected" {
+				warm, err := DownloadForInstallation(t.Context(), f.config, f.state, f.root, "r2", f.server.Client(), policyTime, nil, true)
+				if err != nil || warm.FileDelta == nil || warm.TransferStats.NetworkBytes != 0 {
+					t.Fatalf("cached delta: %+v %v", warm, err)
+				}
+				t.Logf("cached delta: %d artifact body bytes, %d ms to verified receipt", warm.TransferStats.NetworkBytes, warm.TransferStats.ElapsedMs)
+			}
+			if scenario == "selected" {
+				if receipt.FileDelta == nil || receipt.PackagePath != "" || receipt.FeedPath == "" || f.packageRequests.Load() != 0 {
+					t.Fatalf("expected only delta: %+v", receipt)
+				}
+				got, err := os.ReadFile(receipt.FileDelta.Path)
+				if err != nil || string(got) != string(patch) {
+					t.Fatal("staged delta mismatch", err)
+				}
+			} else if receipt.FileDelta != nil || receipt.PackagePath == "" || f.packageRequests.Load() != 1 {
+				t.Fatalf("expected full package for same hop: %+v", receipt)
 			}
 		})
 	}

@@ -62,7 +62,7 @@ func (m *MilvusLiteManager) Run(ctx context.Context, cfg RuntimeConfig, paths Ru
 
 	waitErr := make(chan error, 1)
 	go func() {
-		waitErr <- cmd.Wait()
+		waitErr <- waitForServiceCommand(cmd)
 	}()
 	if err := waitForMilvusLiteReady(ctx, cfg.ModeProfile.VectorStore.Port, waitErr); err != nil {
 		_ = killAlgorithmProcess(cmd.Process)
@@ -149,7 +149,7 @@ func waitForMilvusLiteReady(ctx context.Context, port int, waitErr <-chan error)
 		select {
 		case err := <-waitErr:
 			if err == nil {
-				return fmt.Errorf("%s exited before becoming ready", milvusLiteProcessName)
+				return cleanPreReadyExit(milvusLiteProcessName + " exited before becoming ready")
 			}
 			return fmt.Errorf("%s exited before becoming ready: %w", milvusLiteProcessName, err)
 		case <-ctx.Done():

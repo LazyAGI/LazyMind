@@ -21,6 +21,8 @@ type ProcessComposeManager struct {
 	execPath string
 }
 
+const processComposeStatesPath = "/processes"
+
 const processComposePackage = "github.com/f1bonacc1/process-compose@v1.116.0"
 
 func NewProcessComposeManager(r CommandRunner, execPath string) *ProcessComposeManager {
@@ -344,10 +346,10 @@ func withEnvOverrides(env []string, overrides ...string) []string {
 }
 
 func (m *ProcessComposeManager) Up(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) error {
-	return m.startSupervisor(ctx, cfg, paths, nil)
+	return m.startSupervisor(ctx, cfg, paths, nil, "")
 }
 
-func (m *ProcessComposeManager) startSupervisor(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths, server *startupIdentityServer) error {
+func (m *ProcessComposeManager) startSupervisor(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths, server *startupIdentityServer, resultsDir string) error {
 	if err := m.EnsureBinary(ctx, paths); err != nil {
 		return err
 	}
@@ -371,7 +373,11 @@ func (m *ProcessComposeManager) startSupervisor(ctx context.Context, cfg Runtime
 			locator = server.locator
 		}
 		cmd.Env = append(os.Environ(), processComposeRuntimeEnv(paths)...)
-		cmd.Env = append(cmd.Env, startupIdentityEnv+"="+locator)
+		attempt := ""
+		if resultsDir != "" {
+			attempt = filepath.Base(resultsDir)
+		}
+		cmd.Env = append(cmd.Env, startupIdentityEnv+"="+locator, bootstrapResultsEnv+"="+attempt)
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
 		configureChildProcess(cmd, true)
@@ -439,7 +445,7 @@ func (m *ProcessComposeManager) Down(ctx context.Context, cfg RuntimeConfig, pat
 }
 
 func (m *ProcessComposeManager) ProbeAPI(port int, timeout time.Duration) bool {
-	url := "http://127.0.0.1:" + strconv.Itoa(port) + "/api/v1/processes"
+	url := "http://127.0.0.1:" + strconv.Itoa(port) + processComposeStatesPath
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return false

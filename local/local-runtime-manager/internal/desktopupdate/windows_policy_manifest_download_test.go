@@ -130,3 +130,13 @@ func TestWindowsPolicyManifestDownloadRejectsUnverifiedBytes(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsFileDeltaMissingSourceInventoryStopsBeforeFallback(t *testing.T) {
+	f := newWindowsManifestDownloadFixture(t)
+	delete(f.files, "/r1/feed")
+	setDeltaOffer(t, f, "selected")
+	_, err := DownloadForDesktop(t.Context(), f.config, f.state, f.root, "r2", f.server.Client(), policyTime, nil, true, t.TempDir())
+	if ErrorCode(err) != "windows_source_inventory_unknown" || f.packageRequests.Load() != 0 {
+		t.Fatalf("unproven ownership selected a full package or staged files: %v; requests=%d", err, f.packageRequests.Load())
+	}
+}

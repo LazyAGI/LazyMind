@@ -94,3 +94,25 @@ test("Windows progress is followed while waiting in both activate and up", async
   }
   assert.deepEqual(progress, ["activate", "up"]);
 });
+
+test("Windows distinguishes an exited service from a command that never started", async () => {
+  const entry = main.slice(main.indexOf("app.whenReady().then"), main.indexOf('  app.on("window-all-closed"'));
+  for (const [code, details, expected] of [
+    ["update_service_exited", { exitCode: 17 }, /sqlite-server.*退出码 17/],
+    ["update_service_exited", { exitCode: 0 }, /sqlite-server.*退出码 0/],
+    ["update_service_start_failed", {}, /sqlite-server 未能启动/],
+  ]) {
+    let ready, message, status;
+    vm.runInNewContext(entry, {
+      app: { whenReady: () => ({ then(fn) { ready = fn; } }), getLocale: () => "zh-CN", exit(value) { status = value; } },
+      isWindows: true, isPackaged: true, isInstallerWarmup: false, currentVersion: "1.1.0", currentReleaseId: "target",
+      ownerToken: "owner", runSidecar() {}, appendStartupLog() {}, serializeError: String,
+      async prepareDesktopStartup() { throw Object.assign(new Error(code), { code, service: "sqlite-server", ...details }); },
+      dialog: { showErrorBox(_title, text) { message = text; } },
+    });
+    await ready();
+    assert.match(message, expected);
+    if (code === "update_service_start_failed") assert.doesNotMatch(message, /退出码/);
+    assert.equal(status, 1);
+  }
+});

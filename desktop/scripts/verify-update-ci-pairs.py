@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -28,7 +29,8 @@ def verify_pairs(plan, current, output, platform, unsigned_test, target_componen
                 command.extend(['--target-components-dir', str(target_components_dir)])
             published = Path(scratch) / 'source.json'
             published.write_text(json.dumps(pair['sourceRelease']), encoding='utf-8')
-            command.extend(['--published-source', str(published), '--source-record-output', str(source_record)])
+            command.extend(['--published-source', str(published), '--source-record-output', str(source_record),
+                            '--delta-output', str(output / 'delta' / target / 'deltas')])
             print(f'Verifying {source} -> {target}', flush=True)
             subprocess.run(command, check=True)
             if pair['baseline'] and json.loads((reports / (source + '.json')).read_text(encoding='utf-8')).get('passed') is not True:
@@ -37,7 +39,9 @@ def verify_pairs(plan, current, output, platform, unsigned_test, target_componen
     targets = list(current.glob('*/release.json'))
     if len(targets) != 1:
         raise ValueError('Expected exactly one current native release for the installed upgrade smoke')
-    shutil.copyfile(targets[0], output / (platform + '-target.json'))
+    finalize = runpy.run_path(str(Path(__file__).with_name('desktop_delta_feed.py')))['finalize']
+    target_record = finalize(current, output, platform)
+    (output / (platform + '-target.json')).write_text(json.dumps(target_record), encoding='utf-8')
     baseline_pairs = [pair for pair in pairs if pair['baseline']]
     if len(baseline_pairs) > 1 or (pairs and not baseline_pairs):
         raise ValueError('Expected exactly one verified baseline for this platform')

@@ -20,16 +20,21 @@ func VerifyUnsignedMacBundle(ctx context.Context, bundle string, cfg Config) err
 		filepath.Base(bundle) != TestAppName+".app" || NoUnsignedPathAliases(bundle) != nil {
 		return invalid
 	}
-	plist := filepath.Join(bundle, "Contents", "Info.plist")
-	metadata := filepath.Join(bundle, "Contents", "Resources", "app-update.yml")
-	if NoUnsignedPathAliases(plist) != nil || NoUnsignedPathAliases(metadata) != nil {
-		return invalid
-	}
 	if err := exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "--deep", "--strict", bundle).Run(); err != nil {
 		return invalid
 	}
 	display, err := exec.CommandContext(ctx, "/usr/bin/codesign", "-dv", "--verbose=4", bundle).CombinedOutput()
 	if err != nil || !strings.Contains(string(display), "\nSignature=adhoc\n") {
+		return invalid
+	}
+	return verifyMacBundleMetadata(ctx, bundle, cfg)
+}
+
+func verifyMacBundleMetadata(ctx context.Context, bundle string, cfg Config) error {
+	invalid := failure("native_identity_mismatch", nil)
+	plist := filepath.Join(bundle, "Contents", "Info.plist")
+	metadata := filepath.Join(bundle, "Contents", "Resources", "app-update.yml")
+	if NoUnsignedPathAliases(plist) != nil || NoUnsignedPathAliases(metadata) != nil {
 		return invalid
 	}
 	raw, err := exec.CommandContext(ctx, "/usr/bin/plutil", "-convert", "json", "-o", "-", plist).Output()

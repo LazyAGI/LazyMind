@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -30,8 +31,15 @@ func startupIdentityBinding(record *desktopupdate.NativeRecord) [sha256.Size]byt
 	release, version, _, _ := record.EffectiveTarget()
 	raw, _ := json.Marshal([]string{record.TransactionID, record.Owner, release, version,
 		record.InstallationRoot, record.RuntimeRoot, record.TrustDomain, record.Audience,
-		record.Channel, record.SigningIdentity, record.Platform, record.Arch, record.PolicyDigest})
+		record.Channel, record.SigningIdentity, record.Platform, record.Arch, record.PolicyDigest, startupManifestDigest(record)})
 	return sha256.Sum256(raw)
+}
+
+func startupManifestDigest(record *desktopupdate.NativeRecord) string {
+	if record.RepairTarget != nil {
+		return record.RepairTarget.InstalledManifestSHA256
+	}
+	return record.InstalledManifestSHA256
 }
 
 func processIsManager(actor desktopupdate.ProcessIdentity, image os.FileInfo) bool {
@@ -57,18 +65,20 @@ func installedManagerImage(paths RuntimePaths) (os.FileInfo, error) {
 }
 
 type startupIdentityServer struct {
-	ctx           context.Context
-	cancel        context.CancelFunc
-	listener      net.Listener
-	closeListener sync.Once
-	image         os.FileInfo
-	paths         RuntimePaths
-	locator       string
-	binding       [sha256.Size]byte
-	supervisor    desktopupdate.ProcessIdentity
-	mu            sync.Mutex
-	current       *startupVerification
-	retired       bool
+	ctx            context.Context
+	cancel         context.CancelFunc
+	listener       net.Listener
+	closeListener  sync.Once
+	image          os.FileInfo
+	paths          RuntimePaths
+	locator        string
+	binding        [sha256.Size]byte
+	supervisor     desktopupdate.ProcessIdentity
+	mu             sync.Mutex
+	current        *startupVerification
+	retired        bool
+	manifestDigest string
+	ready          chan struct{}
 }
 
 type startupIdentityReply struct {
@@ -88,7 +98,7 @@ type startupVerification struct {
 
 func newStartupIdentityServer(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) *startupIdentityServer {
 	bootstrap := cfg.UpdateBootstrap
-	if runtime.GOOS == "windows" || cfg.Profile != "desktop" || bootstrap == nil || cfg.MaintenanceMode != "" {
+	if cfg.Profile != "desktop" || bootstrap == nil || cfg.MaintenanceMode != "" {
 		return nil
 	}
 	root, err := resolveRuntimeRecoveryRoot()
@@ -103,6 +113,9 @@ func newStartupIdentityServer(ctx context.Context, cfg RuntimeConfig, paths Runt
 	}
 	release, _, _, _ := record.EffectiveTarget()
 	if release != bootstrap.ReleaseID {
+		return nil
+	}
+	if runtime.GOOS == "windows" && (record.Mode != "windows-policy" || !record.WindowsInstallVerified || startupManifestDigest(record) == "") {
 		return nil
 	}
 	actor, err := desktopupdate.CurrentProcessIdentity()
@@ -120,6 +133,10 @@ func newStartupIdentityServer(ctx context.Context, cfg RuntimeConfig, paths Runt
 	ctx, cancel := context.WithCancel(ctx)
 	s := &startupIdentityServer{ctx: ctx, cancel: cancel, listener: listener, image: image, paths: paths, binding: startupIdentityBinding(record)}
 	context.AfterFunc(ctx, s.closeEndpoint)
+	if runtime.GOOS == "windows" {
+		s.manifestDigest = startupManifestDigest(record)
+		s.ready = make(chan struct{})
+	}
 	hint, _ := json.Marshal(startupIdentityLocator{Address: address, Manager: actor})
 	s.locator = string(hint)
 	return s
@@ -129,6 +146,9 @@ func newStartupIdentityServer(ctx context.Context, cfg RuntimeConfig, paths Runt
 // admitted to the batch retain their bounded verification until they finish.
 func (s *startupIdentityServer) stopAccepting() {
 	s.mu.Lock()
+	if !s.retired && s.ready != nil {
+		close(s.ready)
+	}
 	s.retired = true
 	s.mu.Unlock()
 	s.closeEndpoint()
@@ -222,6 +242,18 @@ func (s *startupIdentityServer) join() *startupVerification {
 	if s.current == nil {
 		ctx, cancel := context.WithTimeout(s.ctx, nativeIdentityTimeout)
 		s.current = &startupVerification{ctx: ctx, done: make(chan struct{}), drained: make(chan struct{}), cancel: cancel}
+		if s.manifestDigest != "" {
+			// Keep the bounded result available to staggered services in this startup.
+			flight := s.current
+			flight.waiters++
+			go func() {
+				select {
+				case <-ctx.Done():
+				case <-s.ready:
+				}
+				s.leave(flight)
+			}()
+		}
 		go s.verify(ctx, s.current)
 	}
 	s.current.waiters++
@@ -242,6 +274,29 @@ func (s *startupIdentityServer) leave(flight *startupVerification) {
 }
 
 func (s *startupIdentityServer) verify(ctx context.Context, flight *startupVerification) {
+	if s.manifestDigest != "" {
+		started := time.Now()
+		release, err := pinStartupManifest(ctx, s.paths, s.manifestDigest)
+		if err == nil {
+			cfg, verifyErr := readNativeConfiguration(ctx, s.paths)
+			if verifyErr == nil && cfg.Mode == "windows-policy" && ctx.Err() == nil {
+				flight.reply = startupIdentityReply{Status: "verified", Config: &cfg}
+			}
+			_, _ = fmt.Fprintf(os.Stderr, "Windows startup identity: shared manifest verification completed (verified=%t, elapsed=%s)\n", flight.reply.Config != nil, time.Since(started).Round(time.Millisecond))
+		} else if errors.Is(err, os.ErrPermission) || startupManifestBusy(err) {
+			// No shared proof is issued when the OS cannot protect every input.
+			flight.reply = startupIdentityReply{Status: "verify-independently"}
+			fmt.Fprintln(os.Stderr, "Windows startup identity: installed files busy, using independent verification")
+		} else {
+			_, _ = fmt.Fprintln(os.Stderr, "Windows startup identity: could not pin the installed manifest")
+		}
+		close(flight.done)
+		<-flight.drained
+		if release != nil {
+			release()
+		}
+		return
+	}
 	unchanged, release, watchErr := watchStartupIdentityInputs(s.paths)
 	if release != nil {
 		defer release()
@@ -299,18 +354,27 @@ func (s *startupIdentityServer) verify(ctx context.Context, flight *startupVerif
 func readServiceStartupIdentity(ctx context.Context, paths RuntimePaths, record *desktopupdate.NativeRecord) (desktopupdate.Config, error) {
 	bounded, cancel := context.WithTimeout(ctx, nativeIdentityTimeout)
 	defer cancel()
-	if runtime.GOOS == "windows" || record.Mode == "windows-policy" {
-		// Windows verifies the complete installed file manifest independently.
+	verifyIndependently := func() (desktopupdate.Config, error) {
+		if runtime.GOOS == "windows" && record.Mode == "windows-policy" {
+			digest := startupManifestDigest(record)
+			if len(digest) != sha256.Size*2 {
+				return desktopupdate.Config{}, updateStateFailure("native_install_unavailable")
+			}
+			return readInstalledUpdateConfiguration(bounded, paths, "verify-identity", digest)
+		}
 		return readNativeConfiguration(bounded, paths)
+	}
+	if (runtime.GOOS == "windows") != (record.Mode == "windows-policy") {
+		return verifyIndependently()
 	}
 	var hint startupIdentityLocator
 	locator := os.Getenv(startupIdentityEnv)
 	if len(locator) == 0 || len(locator) > 4096 || json.Unmarshal([]byte(locator), &hint) != nil || hint.Address == "" || hint.Manager.PID <= 0 || hint.Manager.StartID == 0 {
-		return readNativeConfiguration(bounded, paths)
+		return verifyIndependently()
 	}
 	conn, err := dialIdentityPeer(bounded, hint.Address)
 	if err != nil {
-		return readNativeConfiguration(bounded, paths)
+		return verifyIndependently()
 	}
 	defer conn.Close()
 	// Close on the caller's context itself. A separate socket deadline can
@@ -322,7 +386,7 @@ func readServiceStartupIdentity(ctx context.Context, paths RuntimePaths, record 
 	image, imageErr := installedManagerImage(paths)
 	if peerErr != nil || server != hint.Manager || selfErr != nil || imageErr != nil ||
 		!processIsManager(server, image) || !processIsManager(self, image) || !identityPeerDescends(bounded, self, server) {
-		return readNativeConfiguration(bounded, paths)
+		return verifyIndependently()
 	}
 	binding := startupIdentityBinding(record)
 	var reply startupIdentityReply
@@ -330,7 +394,7 @@ func readServiceStartupIdentity(ctx context.Context, paths RuntimePaths, record 
 		return desktopupdate.Config{}, updateStateFailure("native_install_unavailable")
 	}
 	if reply.Status == "verify-independently" && reply.Config == nil {
-		return readNativeConfiguration(bounded, paths)
+		return verifyIndependently()
 	}
 	if reply.Status != "verified" || reply.Config == nil || desktopupdate.ValidateConfig(*reply.Config) != nil {
 		return desktopupdate.Config{}, updateStateFailure("native_install_unavailable")

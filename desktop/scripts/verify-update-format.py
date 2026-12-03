@@ -12,11 +12,13 @@ import platform
 import plistlib
 import posixpath
 import re
+import shutil
 import site
 import stat
 import subprocess
 import sys
 import tempfile
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import build_opener
 import zipfile
@@ -476,7 +478,7 @@ def index_worker(python, command, fixture, overlay, runtime, abi):
     return row['id'] == EXPECTED_ID
 
 
-def download_source(release, target, directory):
+def download_source(release, target, directory, *, include_feed=False):
     config = target['config']
     require(all(release[key] == config[key] for key in ('platform', 'arch', 'signingIdentity', 'updaterProtocol')),
             'Historical release is not for the target platform, signer and updater')
@@ -488,6 +490,8 @@ def download_source(release, target, directory):
     package = directory / ('package.zip' if release['platform'] == 'darwin' else 'package.exe')
     catalog = directory / 'components.json'
     downloads = [(catalog, release['components']), (package, release['package'])]
+    if include_feed and release['feed']['size'] <= MAX_METADATA:
+        downloads.append((directory / 'feed.json', release['feed']))
     if config['mode'] == 'windows-policy':
         downloads.append((directory / 'installed-manifest.json', release['installedManifest']))
     for path, artifact in downloads:
@@ -503,7 +507,14 @@ def download_source(release, target, directory):
         require(path == package or limit <= metadata_limit, path.name + ' exceeds the size limit')
         digest = hashlib.sha256()
         size = 0
-        with opener.open(url, timeout=60) as stream, path.open('xb') as file:
+        try:
+            response = opener.open(url, timeout=60)
+        except HTTPError as error:
+            if path.name == 'feed.json' and error.code == 404:
+                error.close()
+                continue  # A missing optional delta baseline still allows a full upgrade.
+            raise
+        with response as stream, path.open('xb') as file:
             while chunk := stream.read(min(1024 * 1024, limit - size + 1)):
                 size += len(chunk)
                 require(size <= limit, path.name + ' exceeds signed size')
@@ -532,6 +543,58 @@ def write_json(path, value):
         stream.write('\n')
 
 
+def build_pair_delta(output_dir, old_package, source, new_package, target, resources, target_dir):
+    """Both complete packages have been opened by the native evidence runner."""
+    import base64
+    delta = load_script('desktop-update-delta.py')
+    old, new = source['release'], target['release']
+    windows = new['platform'] == 'windows'
+    with ExitStack() as files:
+        before_meta, after_meta = {}, {}
+        root_mode = open_metadata = None
+        if windows:
+            if not (old_package.parent / 'feed.json').exists():
+                return
+            old_bytes = verified_file(old_package.parent, 'feed.json', old['feed']).read_bytes()
+            if not old_bytes.lstrip().startswith(b'{'):
+                return
+            old_feed = json.loads(old_bytes)
+            index = old_feed.get('fileDelta')
+            proof_path = target_dir / 'delta-build.json'
+            if not index or 'emptyDirectories' not in index or not proof_path.is_file():
+                return  # This Windows baseline predates sealed empty-directory evidence.
+            require(index['version'] == 1 and index['targetReleaseId'] == old['releaseId']
+                    and index['targetPackageSHA256'] == old['package']['sha256'], 'Foreign historical delta index')
+            proof = load_json(proof_path)
+            delta.check_proof(proof, new)
+
+            def inventory(root, release, empty):
+                envelope = json.loads(verified_installed_manifest(root, release).read_bytes())
+                body = json.loads(base64.b64decode(envelope['payload'], validate=True))
+                return delta.windows_tree(body['files'], release, empty)
+
+            before = inventory(old_package.parent, old, index['emptyDirectories'])
+            after = inventory(resources, new, proof['emptyDirectories'])
+
+            def open_file(name):
+                return read_plain_file(resources.parent, name).open('rb')
+        else:
+            old_zip = files.enter_context(zipfile.ZipFile(old_package))
+            new_zip = files.enter_context(zipfile.ZipFile(new_package))
+            before, before_meta, _, _ = delta.mac_tree(old_zip, old)
+            after, after_meta, root_mode, members = delta.mac_tree(new_zip, new)
+
+            def open_file(name):
+                return new_zip.open(members['LazyMind.app/' + name])
+
+            def open_metadata(name):
+                return new_zip.open(members[name])
+        require(delta.semver(old['version']) < delta.semver(new['version']), 'Invalid delta upgrade order')
+        output_dir.mkdir(parents=True, exist_ok=True)
+        delta.write_delta(output_dir / (old['releaseId'] + '.zip'), old, new, before, after,
+                          open_file, before_meta, after_meta, open_metadata, root_mode)
+
+
 def generate_evidence(args):
     require(not args.output.exists(), 'Format evidence output already exists')
     if args.source_record_output:
@@ -545,12 +608,14 @@ def generate_evidence(args):
         staging = Path(temp).resolve()
         fixture = staging / 'old-index'
         before = None
+        delta_output = getattr(args, 'delta_output', None)
         with ExitStack() as old_app:
             if args.source:
                 source, old_package, old_catalog, old_components = probe('source.validate-artifacts', release_inputs, args.source, args.unsigned_test)
             else:
                 release = load_json(args.published_source)
-                old_package, old_catalog = probe('source.download', download_source, release, target, staging)
+                old_package, old_catalog = probe('source.download', download_source, release, target, staging,
+                                                 **({'include_feed': True} if delta_output and mode else {}))
                 old_components, descriptor = release_catalog(old_catalog, release)
                 resources = old_app.enter_context(materialized_app(old_package, release, staging / 'source-app', args.unsigned_test, **mode))
                 source, runtime, python = probe('source.inspect-runtime', inspect_runtime, resources, release, old_catalog, descriptor, **mode)
@@ -579,8 +644,18 @@ def generate_evidence(args):
                                                   python, target['config'], tools)
                         probe('target.cluster-worker', output, [str(python), '-I', '-B', '-X', 'utf8', str(Path(__file__).with_name('verify-python-components.py')),
                                 '--worker', 'cluster', '--overlay', str(cluster), '--runtime', str(runtime)], timeout=180)
+                    if not reason and delta_output:
+                        probe('target.build-file-delta', build_pair_delta, staging / 'delta', old_package, source,
+                              new_package, target, resources, args.target)
         if before is not None and fixture_fingerprint(fixture) != before:
             reason = 'index_incompatible'
+
+        if delta_output and not reason:
+            candidate = staging / 'delta' / (source['release']['releaseId'] + '.zip')
+            if candidate.exists() and candidate.stat().st_size < target['release']['package']['size']:
+                delta_output.mkdir(parents=True, exist_ok=True)
+                with candidate.open('rb') as src, (delta_output / candidate.name).open('xb') as dst:
+                    shutil.copyfileobj(src, dst)
 
     evidence = {'sourceReleaseId': source['config']['releaseId'], 'targetReleaseId': target['config']['releaseId']}
     if reason:
@@ -613,6 +688,7 @@ def main():
     parser.add_argument('--output', type=Path, help='New, immutable format evidence JSON')
     parser.add_argument('--source-components-dir', type=Path, help='Local source component bundle directory')
     parser.add_argument('--target-components-dir', type=Path, help='Local target component bundle directory')
+    parser.add_argument('--delta-output', type=Path, help='Stage a delta for a compatible native pair')
     parser.add_argument('--unsigned-test', action='store_true', help='Verify ad-hoc macOS in-place test packages')
     args = parser.parse_args()
     if args.worker:

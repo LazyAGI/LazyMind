@@ -3666,9 +3666,23 @@ if (!hasSingleInstanceLock) {
       if (startup.runtimeRoot && path.isAbsolute(startup.runtimeRoot)) explicitRuntimeRoot = startup.runtimeRoot;
       runtimePrestarted = startup.runtimeStarted;
       if (startup.transactionId) desktopUpdater.completeNativeStartup(startup.transactionId);
+      if (isWindows && startup.stoppedUpdate && desktopUpdater.consumeStoppedWindowsUpdate(startup.stoppedUpdate, currentReleaseId)) {
+        const zh = app.getLocale().toLowerCase().startsWith("zh");
+        void dialog.showMessageBox({ type: "info", title: zh ? "已停止更新" : "Update stopped",
+          message: zh ? "安装目录中有不属于此版本的文件。文件已保留，你可以继续使用当前版本。"
+            : "The installation contains files outside this release. They have been kept and you can continue using this version." })
+          .catch(() => appendStartupLog("update", "windows_delta_unowned_content"));
+      }
     } catch (error) {
       let message = "The installed version could not be verified. Reopen the app or install a supported repair version.";
-      if (error?.code === "handoff_restart_required") {
+      if (isWindows && error?.code === "update_service_start_failed" && error.service) {
+        message = app.getLocale().toLowerCase().startsWith("zh") ? `本地服务 ${error.service} 未能启动。请查看该服务的启动日志。`
+          : `The local service ${error.service} could not start. Check its startup log.`;
+      } else if (isWindows && error?.code === "update_service_exited" && error.service && Number.isSafeInteger(error.exitCode)) {
+        const zh = app.getLocale().toLowerCase().startsWith("zh");
+        message = zh ? `本地服务 ${error.service} 在启动完成前退出（退出码 ${error.exitCode}）。请查看该服务的启动日志。`
+          : `The local service ${error.service} exited before startup completed (exit code ${error.exitCode}). Check its startup log.`;
+      } else if (error?.code === "handoff_restart_required") {
         message = 'Restart your computer, then reopen LazyMind and choose "Verify this version".';
       } else if (error?.code === "update_original_target_required") {
         const target = error.targetVersion ? `version ${error.targetVersion}` : "the version from the interrupted update";

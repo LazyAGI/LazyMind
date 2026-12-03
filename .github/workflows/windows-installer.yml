@@ -421,6 +421,7 @@ jobs:
           $hash = Get-FileHash -LiteralPath $outputPath -Algorithm SHA256
           $signature = Get-AuthenticodeSignature -LiteralPath $outputPath
           if ($env:LAZYMIND_WINDOWS_UPDATE_ENABLED -eq 'true') {
+            "installer_proof=$($sourceInstaller.FullName).build.json" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
             $helperConfig = & 'desktop/dist/win-unpacked/resources/runtime/bin/lazymind-update-helper.exe' config | ConvertFrom-Json
             if ($LASTEXITCODE -ne 0 -or $helperConfig.status -ne 'enabled' -or $helperConfig.config.mode -cne 'windows-policy') {
               throw 'Invalid built Windows policy update helper'
@@ -469,10 +470,12 @@ jobs:
         shell: pwsh
         env:
           UPDATE_INSTALLER: ${{ steps.package.outputs.installer_path }}
+          UPDATE_PACKAGING_PROOF: ${{ steps.package.outputs.installer_proof }}
         run: |
           node desktop/scripts/prepare-update-release.mjs `
             --resources desktop/dist/win-unpacked/resources `
             --package $env:UPDATE_INSTALLER `
+            --packaging-proof $env:UPDATE_PACKAGING_PROOF `
             --base-url $env:LAZYMIND_UPDATE_BASE_URL `
             --minimum-system-version $env:LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION `
             --output desktop/dist/update-publication

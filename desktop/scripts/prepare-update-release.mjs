@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import testBuild from "./unsigned-update-build.cjs";
-import { readSignedWindowsInstalledManifest } from "./windows-policy-release.mjs";
+import { decodeWindowsInstalledManifest, readSignedWindowsInstalledManifest } from "./windows-policy-release.mjs";
 
 export async function fingerprint(filename) {
   const stat = fs.lstatSync(filename);
@@ -19,7 +19,7 @@ export async function fingerprint(filename) {
   return { size, sha256: sha256.digest("hex"), sha512: sha512.digest("base64") };
 }
 
-export async function prepareRelease({ resources, packagePath, baseURL, minimumSystemVersion, output }, inspectSignature = spawnSync) {
+export async function prepareRelease({ resources, packagePath, baseURL, minimumSystemVersion, output, deltaSources = [], packagingProof }, inspectSignature = spawnSync) {
   const runtime = path.join(resources, "runtime");
   const helper = path.join(runtime, "bin", `lazymind-update-helper${process.platform === "win32" ? ".exe" : ""}`);
   const status = JSON.parse(execFileSync(helper, ["config"], { encoding: "utf8", timeout: 35000, maxBuffer: 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }));
@@ -80,7 +80,19 @@ export async function prepareRelease({ resources, packagePath, baseURL, minimumS
   const directory = path.join(output, config.releaseId);
   if (fs.existsSync(directory)) throw new Error("Release output already exists");
   fs.mkdirSync(output, { recursive: true });
-  fs.mkdirSync(directory);
+  const staging = fs.mkdtempSync(path.join(output, ".release-"));
+  try {
+    const record = await stageRelease(staging, { resources, packagePath, minimumSystemVersion, config, base, extension,
+      components, installed, manifestHash, runtime, catalog, deltaSources, packagingProof });
+    fs.renameSync(staging, directory);
+    return record;
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+async function stageRelease(directory, { resources, packagePath, minimumSystemVersion, config, base, extension,
+  components, installed, manifestHash, runtime, catalog, deltaSources, packagingProof }) {
   fs.copyFileSync(packagePath, path.join(directory, `package${extension}`), fs.constants.COPYFILE_EXCL);
   fs.copyFileSync(components, path.join(directory, "components.json"), fs.constants.COPYFILE_EXCL);
   if (installed) fs.writeFileSync(path.join(directory, "installed-manifest.json"), installed.envelope, { flag: "wx" });
@@ -121,17 +133,58 @@ export async function prepareRelease({ resources, packagePath, baseURL, minimumS
     delete record.componentDescriptor.signingMode;
     if (!record.componentDescriptor || !/^[a-f0-9]{64}$/.test(record.componentDescriptor.revision || "")) throw new Error("Final target component descriptor is required");
   }
+  if (deltaSources.length || packagingProof) {
+    const sources = [];
+    for (const sourceDirectory of deltaSources) {
+      const source = JSON.parse(fs.readFileSync(path.join(sourceDirectory, "release.json"), "utf8"));
+      for (const key of ["platform", "arch", "mode", "audience", "channel", "trustDomain", "signingIdentity", "policyURL", "updaterProtocol"]) {
+        if (source.config[key] !== config[key]) throw new Error("Delta source has incompatible " + key);
+      }
+      for (const key of ["platform", "arch", "releaseId", "version", "signingIdentity", "updaterProtocol"]) {
+        if (source.release[key] !== source.config[key]) throw new Error("Delta source release identity mismatch");
+      }
+      const input = { directory: sourceDirectory, release: source.release, mode: source.config.mode };
+      if (installed) {
+        const filename = path.join(sourceDirectory, "installed-manifest.json");
+        const descriptor = source.release.installedManifest;
+        const info = fs.lstatSync(filename);
+        if (!info.isFile() || info.size !== descriptor?.size || info.size > 4 * 1024 * 1024) {
+          throw new Error("Source installed manifest size mismatch");
+        }
+        const envelope = fs.readFileSync(filename);
+        if (envelope.length !== info.size || createHash("sha256").update(envelope).digest("hex") !== descriptor.sha256) {
+          throw new Error("Source installed manifest digest mismatch");
+        }
+        input.files = decodeWindowsInstalledManifest(envelope, { ...source.config, publicKeys: config.publicKeys }).files;
+      }
+      sources.push(input);
+    }
+    const request = { directory, release, sources, packagingProof, files: installed?.files,
+      app: config.platform === "darwin" ? path.resolve(resources, "../..") : path.resolve(resources, "..") };
+    const script = fileURLToPath(new URL("./desktop-update-delta.py", import.meta.url));
+    execFileSync(process.platform === "win32" ? "python" : "python3", [script], {
+      input: JSON.stringify(request), stdio: ["pipe", "ignore", "pipe"],
+    });
+    if (config.updaterProtocol === 2) {
+      const { size, sha256 } = await fingerprint(path.join(directory, "feed.json"));
+      Object.assign(release.feed, { size, sha256 });
+    }
+  }
   fs.writeFileSync(path.join(directory, "release.json"), JSON.stringify(record, null, 2) + "\n", { flag: "wx" });
   return record;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const options = {};
+    const options = { deltaSources: [] };
     const names = { "--resources": "resources", "--package": "packagePath", "--base-url": "baseURL", "--minimum-system-version": "minimumSystemVersion", "--output": "output" };
     for (let i = 2; i < process.argv.length; i += 2) {
-      if (!names[process.argv[i]] || !process.argv[i + 1]) throw new Error("Invalid release arguments");
-      options[names[process.argv[i]]] = process.argv[i + 1];
+      const name = process.argv[i], value = process.argv[i + 1];
+      if (!value) throw new Error("Invalid release arguments");
+      if (name === "--delta-source") options.deltaSources.push(value);
+      else if (name === "--packaging-proof") options.packagingProof = value;
+      else if (Object.hasOwn(names, name)) options[names[name]] = value;
+      else throw new Error("Invalid release arguments");
     }
     if (Object.values(names).some(name => !options[name])) throw new Error("Missing release arguments");
     await prepareRelease(options);

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"maps"
@@ -56,7 +57,7 @@ func readNativeConfiguration(ctx context.Context, paths RuntimePaths) (desktopup
 
 // A config query reads the packaged mode only. A verified identity requires
 // verify-identity, which never accepts a disabled configuration.
-func readInstalledUpdateConfiguration(ctx context.Context, paths RuntimePaths, action string) (desktopupdate.Config, error) {
+func readInstalledUpdateConfiguration(ctx context.Context, paths RuntimePaths, action string, arguments ...string) (desktopupdate.Config, error) {
 	var result struct {
 		Status string
 		Config desktopupdate.Config
@@ -68,7 +69,7 @@ func readInstalledUpdateConfiguration(ctx context.Context, paths RuntimePaths, a
 	// Allow the helper's bounded 60-second signature verification to finish.
 	bounded, cancel := context.WithTimeout(ctx, nativeIdentityTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(bounded, filepath.Join(paths.ResourcesRoot, "bin", executableName("lazymind-update-helper")), action)
+	cmd := exec.CommandContext(bounded, filepath.Join(paths.ResourcesRoot, "bin", executableName("lazymind-update-helper")), append([]string{action}, arguments...)...)
 	configureRunnerProcess(cmd)
 	var output bytes.Buffer
 	cmd.Stdout = &output
@@ -310,6 +311,62 @@ func sourceUpdateState(ctx context.Context, cfg RuntimeConfig, paths RuntimePath
 	state.SystemVersion, err = localUpdateSystemVersion(ctx)
 	return state, err
 }
+
+// The handoff worker holds the native state lock and pins the signed source manager
+// through this read-only measurement. Starting another identity helper here would
+// re-enter the installation fence.
+func windowsDeltaSourceState(ctx context.Context, root, executable, tx string) (desktopupdate.LocalState, error) {
+	empty := desktopupdate.LocalState{}
+	r, err := desktopupdate.ReadNativeRecord(root)
+	if err != nil {
+		return empty, err
+	}
+	if r == nil || r.Mode != "windows-policy" || r.TransactionID != tx ||
+		(r.Phase != "installing" && r.Phase != "repair") || !(strings.HasSuffix(r.PackagePath, ".delta.zip") || strings.HasSuffix(r.PackagePath, ".guarded.exe")) ||
+		r.SourceActor == nil || r.RepairTarget != nil || r.TargetActor != nil || r.WindowsInstallVerified || len(r.Activation) != 0 ||
+		!sameRuntimePath(executable, filepath.Join(r.InstallationRoot, "bin", "local-runtime-manager.exe")) {
+		return empty, updateStateFailure("update_transaction_conflict")
+	}
+	stateFile := filepath.Join(r.RuntimeRoot, "state", stateFileName)
+	before, err := readUpdateStateBytes(stateFile)
+	if err != nil {
+		return empty, err
+	}
+	var persisted RuntimeState
+	if json.Unmarshal(before, &persisted) != nil || persisted.Profile != "desktop" || persisted.OverallStatus != "stopped" ||
+		persisted.OwnerToken == "" || digestOwner(persisted.OwnerToken) != r.SourceOwnerDigest ||
+		persisted.Config.UpdateBootstrap != nil || persisted.Config.NativeCommittedTx == tx || persisted.Config.MaintenanceMode != "" ||
+		!sameRuntimePath(persisted.RuntimeRoot, r.RuntimeRoot) || !sameRuntimePath(persisted.ResourcesRoot, r.InstallationRoot) ||
+		!filepath.IsAbs(persisted.RepoRoot) || persisted.Config.UpdateStorage == nil || persisted.Config.UpdateStorage.Version != 2 {
+		return empty, updateStateFailure("runtime_owner_mismatch")
+	}
+	cfg, paths, err := newRuntimeConfigWithOptions(RuntimeConfigOptions{Profile: "desktop", RepoRoot: persisted.RepoRoot,
+		ResourcesRoot: r.InstallationRoot, BuildRoot: r.InstallationRoot, RuntimeRoot: r.RuntimeRoot, OwnerToken: persisted.OwnerToken}, true)
+	if err != nil {
+		return empty, err
+	}
+	cfg = applyStateConfig(cfg, persisted)
+	if err := compareNativeStorage(cfg, r); err != nil {
+		return empty, err
+	}
+	if err := restoreRuntimeStorage(&cfg, &paths, nativeStorageSnapshot(r)); err != nil {
+		return empty, err
+	}
+	measured, err := measureDesktopUpdateStateForRelease(ctx, cfg, paths, r.SourceReleaseID)
+	if err != nil {
+		return empty, err
+	}
+	after, err := readUpdateStateBytes(stateFile)
+	if err != nil || !bytes.Equal(before, after) {
+		return empty, updateStateFailure("data_unknown")
+	}
+	current, err := desktopupdate.ReadNativeRecord(root)
+	if err != nil || !reflect.DeepEqual(current, r) {
+		return empty, updateStateFailure("update_transaction_conflict")
+	}
+	return measured, ctx.Err()
+}
+
 func readTargetCatalog(ctx context.Context, filename string, artifact desktopupdate.Artifact) ([]byte, map[string]desktopupdate.ComponentDescriptor, error) {
 	if artifact.Size > 1024*1024 {
 		return nil, nil, updateStateFailure("artifact_size")
@@ -688,6 +745,8 @@ func (c *CLI) prepareNativeComponents(ctx context.Context, cfg RuntimeConfig, pa
 		}
 		if packagePath == "" {
 			packagePath = record.PackagePath
+		} else if packagePath != record.PackagePath && (desktopupdate.IsFileDeltaDelivery(packagePath) || desktopupdate.IsFileDeltaDelivery(record.PackagePath)) {
+			return nil, updateStateFailure("update_transaction_conflict")
 		}
 		if componentsPath == "" {
 			componentsPath = record.ComponentsPath
@@ -718,7 +777,7 @@ func (c *CLI) prepareNativeComponents(ctx context.Context, cfg RuntimeConfig, pa
 	if record == nil && target.Package.UnpackedBytes <= 0 {
 		return nil, updateStateFailure("native_space_unknown")
 	}
-	if err := desktopupdate.VerifyArtifact(ctx, packagePath, target.Package); err != nil {
+	if err := desktopupdate.VerifyDelivery(ctx, root, identity, decision, packagePath); err != nil {
 		return nil, err
 	}
 	if err := verifyPreparedInstalledManifest(ctx, root, identity, manifestPath, target.InstalledManifest, record); err != nil {
@@ -877,6 +936,13 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 	}
 	emit := func(value any) error { return json.NewEncoder(c.out).Encode(value) }
 	blocked := func(err error) error {
+		var exit *bootstrapServiceExit
+		if errors.As(err, &exit) {
+			if exit.StartFailed {
+				return emit(map[string]any{"status": "blocked", "reason": "update_service_start_failed", "service": exit.Service})
+			}
+			return emit(map[string]any{"status": "blocked", "reason": "update_service_exited", "service": exit.Service, "exitCode": exit.ExitCode})
+		}
 		return emit(map[string]string{"status": "blocked", "reason": desktopupdate.ErrorCode(err)})
 	}
 	var manifestSupplied bool
@@ -924,7 +990,14 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 			if err := recoverCommittedBootstrap(ctx, manager, &cfg, &paths); err != nil {
 				return blocked(err)
 			}
-			return emit(map[string]any{"status": "allowed", "runtimeRoot": paths.RuntimeRoot})
+			view := map[string]any{"status": "allowed", "runtimeRoot": paths.RuntimeRoot}
+			if runtime.GOOS == "windows" && *action == "inspect" {
+				// Informational only. An unreadable old notification cannot prevent startup.
+				if stop, e := desktopupdate.ReadWindowsDeltaStop(root); e == nil && stop != nil {
+					view["stoppedUpdate"] = stop
+				}
+			}
+			return emit(view)
 		}
 		if !nativeScopeIntersects(cfg, paths, record) {
 			return emit(map[string]any{"status": "allowed"})
@@ -995,7 +1068,7 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		if decision.Next == nil || decision.Next.ID != record.TargetReleaseID || decision.Next.Package.SHA256 != record.PackageSHA256 || decision.Next.Components.SHA256 != record.ComponentsSHA256 {
 			return blocked(updateStateFailure("offer_changed"))
 		}
-		if err := desktopupdate.VerifyArtifact(ctx, record.PackagePath, decision.Next.Package); err != nil {
+		if err := desktopupdate.VerifyDelivery(ctx, root, identity, decision, record.PackagePath); err != nil {
 			return blocked(err)
 		}
 		if err := verifyPreparedInstalledManifest(ctx, root, identity, record.InstalledManifestPath, decision.Next.InstalledManifest, record); err != nil {
@@ -1604,6 +1677,7 @@ func (c *CLI) startSealedRuntime(ctx context.Context, cfg RuntimeConfig, paths R
 		log.Close()
 		return updateStateFailure("update_startup_failed")
 	}
+	worker, workerErr := desktopupdate.IdentifyProcess(command.Process.Pid)
 	done := make(chan error, 1)
 	go func() { done <- command.Wait(); log.Close() }()
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -1620,6 +1694,20 @@ func (c *CLI) startSealedRuntime(ctx context.Context, cfg RuntimeConfig, paths R
 			_ = command.Process.Kill()
 			return ctx.Err()
 		case <-done:
+			if runtime.GOOS == "windows" && workerErr == nil {
+				state, err := readRuntimeState(paths.StateFile)
+				d := state.Diagnostic
+				if err == nil && runtimeMatchesBootstrap(state, paths, cfg.UpdateBootstrap) && state.OverallStatus == "failed" &&
+					d != nil && d.Code == runtimeDiagnosticCodeProcessExited && d.Details != nil && d.Details.Worker != nil &&
+					*d.Details.Worker == worker && buildRuntimeProcessPlan(cfg).includes(d.Service) {
+					if d.Details.StartFailed {
+						return &bootstrapServiceExit{Service: d.Service, StartFailed: true}
+					}
+					if d.Details.ExitCode != nil {
+						return &bootstrapServiceExit{Service: d.Service, ExitCode: *d.Details.ExitCode}
+					}
+				}
+			}
 			return updateStateFailure("update_startup_failed")
 		case <-ticker.C:
 		}

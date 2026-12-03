@@ -620,7 +620,7 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 	return errors.New("local runtime exhausted automatic port allocation attempts")
 }
 
-func (m *RuntimeManager) startRuntimeAttempt(ctx context.Context, attempt int, cfg RuntimeConfig, paths RuntimePaths, state *RuntimeState) error {
+func (m *RuntimeManager) startRuntimeAttempt(ctx context.Context, attempt int, cfg RuntimeConfig, paths RuntimePaths, state *RuntimeState) (resultErr error) {
 	plan := buildRuntimeProcessPlan(cfg)
 	m.printPortResolutionSummary(cfg)
 	if err := writeServiceEndpointFiles(paths, serviceEndpointsFromConfig(cfg)); err != nil {
@@ -702,7 +702,21 @@ func (m *RuntimeManager) startRuntimeAttempt(ctx context.Context, attempt int, c
 	if identityServer != nil {
 		defer identityServer.cancel()
 	}
-	if err := m.processCompose.startSupervisor(ctx, cfg, paths, identityServer); err != nil {
+	resultsDir := ""
+	cleanupResults := func() {
+		if resultsDir != "" {
+			_ = os.RemoveAll(resultsDir)
+			resultsDir = ""
+		}
+	}
+	if runtime.GOOS == "windows" && cfg.UpdateBootstrap != nil {
+		resultsDir, err = os.MkdirTemp(paths.RunDir, bootstrapResultsPrefix)
+		if err != nil {
+			return err
+		}
+		defer cleanupResults()
+	}
+	if err := m.processCompose.startSupervisor(ctx, cfg, paths, identityServer, resultsDir); err != nil {
 		failureCtx := attemptContext(runtimeDiagnosticPhaseSupervisorStart, processComposeServiceName, "127.0.0.1", "", cfg.ProcessComposePort, 15*time.Second)
 		return fail(classifyPortFailure(err, failureCtx, processComposeServiceName, "127.0.0.1", cfg.ProcessComposePort), failureCtx)
 	}
@@ -731,6 +745,20 @@ func (m *RuntimeManager) startRuntimeAttempt(ctx context.Context, attempt int, c
 			return fail(logErr, attemptContext(runtimeDiagnosticPhaseSupervisorStart, processComposeServiceName, "127.0.0.1", "", cfg.ProcessComposePort, 0))
 		}
 	default:
+	}
+	startupCtx := ctx
+	var stopMonitor func()
+	if runtime.GOOS == "windows" && cfg.UpdateBootstrap != nil {
+		ctx, stopMonitor = monitorBootstrapServices(ctx, cfg.ProcessComposePort, token, plan, resultsDir)
+		defer func() {
+			stopMonitor()
+			var exit *bootstrapServiceExit
+			if errors.As(context.Cause(ctx), &exit) {
+				details := attemptContext(runtimeDiagnosticPhaseServiceReadiness, exit.Service, "", "", 0, m.upTimeout)
+				details.Fact = runtimeFailureFactProcessExited
+				resultErr = fail(exit, details)
+			}
+		}()
 	}
 	if plan.includes(sqliteServerProcessName) {
 		if err := m.waitForSQLiteServerHealthy(ctx, cfg.SQLiteServerPort, m.upTimeout); err != nil {
@@ -825,6 +853,14 @@ func (m *RuntimeManager) startRuntimeAttempt(ctx context.Context, attempt int, c
 		}
 	}
 
+	if stopMonitor != nil {
+		stopMonitor()
+		cleanupResults()
+		var exit *bootstrapServiceExit
+		if errors.As(context.Cause(ctx), &exit) {
+			return exit
+		}
+	}
 	*state = newStateWithServiceStatus(*state, cfg, "running")
 	state.OverallStatus = "ready"
 	state.Diagnostic = nil
@@ -840,7 +876,7 @@ func (m *RuntimeManager) startRuntimeAttempt(ctx context.Context, attempt int, c
 		return nil
 	}
 	if cfg.Profile == "desktop" {
-		return m.waitForDesktopRuntimeStop(ctx, paths)
+		return m.waitForDesktopRuntimeStop(startupCtx, paths)
 	}
 	return nil
 }

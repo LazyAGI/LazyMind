@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from urllib.error import HTTPError
 
 HERE = Path(__file__).resolve().parent
@@ -143,6 +144,70 @@ class PerPlatformPublication(unittest.TestCase):
                 self.publish(self.prepare(family + '-A', a))
                 self.publish(self.prepare(family + '-B', b, a))
                 self.client_check(a, b)
+
+    def test_approved_delta_is_uploaded_and_read_back_before_signed_policy(self):
+        sidecar = runpy.run_path(str(HERE / 'desktop_delta_feed.py'))
+        url = BASE + 'updates/darwin/policy.json'
+        old, target = [self.build(v, 'darwin', url) for v in ('1.0.0', '1.4.0')]
+        self.publish(self.prepare('old', old))
+        source, release = old['release'], target['release']
+        sid, rid = source['releaseId'], release['releaseId']
+        directory = self.root / 'builds' / rid
+        package = directory / 'package.zip'
+        package.write_bytes(b'full-package' * 2048)
+        release['package'].update(size=package.stat().st_size, sha256=hashlib.sha256(package.read_bytes()).hexdigest())
+        feed = directory / 'feed.json'
+        feed.write_bytes(json.dumps({'version': release['version']}).encode())
+        release['feed'].update(size=feed.stat().st_size, sha256=hashlib.sha256(feed.read_bytes()).hexdigest())
+        WRITE(directory / 'release.json', target)
+        stage = self.root / 'native'
+        archive = stage / 'delta' / rid / 'deltas' / (sid + '.zip')
+        archive.parent.mkdir(parents=True)
+        with zipfile.ZipFile(archive, 'w') as output:
+            output.writestr('delta.json', json.dumps(dict(schemaVersion=1, platform='darwin', arch=release['arch'],
+                sourceReleaseId=sid, targetReleaseId=rid, sourcePackageSHA256=source['package']['sha256'],
+                targetPackageSHA256=release['package']['sha256'])))
+        WRITE(stage / 'records/macos' / sid / 'release.json', old)
+        WRITE(stage / 'evidence/macos' / (sid + '.json'), dict(passed=True, sourceReleaseId=sid, targetReleaseId=rid))
+        current = self.root / 'current'
+        shutil.copytree(directory, current / rid)
+        updated = sidecar['finalize'](current, stage, 'macos')
+        WRITE(stage / 'macos-target.json', updated)
+        sidecar['overlay'](current, stage, 'macos')
+        shutil.copytree(current / rid, directory, dirs_exist_ok=True)
+        self.publish(self.prepare('next', updated, old))
+        delta_url = release['feed']['url'].rsplit('/', 1)[0] + '/deltas/' + sid + '.zip'
+        self.assertEqual(self.remote[delta_url], archive.read_bytes())
+        self.assertIn(('read', delta_url), self.events)
+        self.client_check(old, updated)
+
+    def test_windows_publication_retains_the_original_sealed_directories(self):
+        delta = runpy.run_path(str(HERE / 'desktop_delta_feed.py'))
+        record = self.build('1.0.0', 'windows', BASE + 'updates/windows/policy.json')
+        release = record['release']
+        rid = release['releaseId']
+        current = self.root / 'builds'
+        folder = current / rid
+        stage = self.root / 'verification'
+        proof = dict(releaseId=rid, packageSHA256=release['package']['sha256'],
+                     installedManifestSHA256=release['installedManifest']['sha256'], emptyDirectories=['sealed'])
+        index = delta['make_index'](release, {}, folder, proof)
+        feed = delta['feed_bytes']({'version': release['version']}, index)
+        (folder / 'feed.json').write_bytes(feed)
+        release['feed'].update(size=len(feed), sha256=hashlib.sha256(feed).hexdigest())
+        WRITE(folder / 'release.json', record)
+        WRITE(folder / 'delta-build.json', {**proof, 'emptyDirectories': ['changed']})
+        with self.assertRaisesRegex(ValueError, 'immutable delta build metadata'):
+            delta['finalize'](current, stage, 'windows')
+        WRITE(folder / 'delta-build.json', proof)
+        updated = delta['finalize'](current, stage, 'windows')
+        altered = delta['feed_bytes']({'version': release['version']}, {**index, 'emptyDirectories': ['changed']})
+        (stage / 'delta' / rid / 'feed.json').write_bytes(altered)
+        updated['release']['feed'].update(size=len(altered), sha256=hashlib.sha256(altered).hexdigest())
+        WRITE(stage / 'windows-target.json', updated)
+        with self.assertRaisesRegex(ValueError, 'immutable delta build metadata'):
+            delta['overlay'](current, stage, 'windows')
+        self.assertEqual((folder / 'feed.json').read_bytes(), feed)
 
     def test_shared_pointer_rejects_a_new_legacy_windows_release(self):
         url = BASE + 'updates/shared/policy.json'

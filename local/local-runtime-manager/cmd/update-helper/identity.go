@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,10 +20,13 @@ import (
 
 // Build tooling may inspect config before packaging. Runtime authorization uses
 // this separate command and checks the installed app's actual signing identity.
-func verifyInstalledIdentity(ctx context.Context, encoded string) error {
+func verifyInstalledIdentity(ctx context.Context, encoded, expectedDigest string) error {
 	raw, err := base64.StdEncoding.DecodeString(encoded)
 	var c update.Config
 	if err != nil || json.Unmarshal(raw, &c) != nil || update.ValidateConfig(c) != nil {
+		return errors.New("build_identity_mismatch")
+	}
+	if expectedDigest != "" && (runtime.GOOS != "windows" || c.Mode != "windows-policy") {
 		return errors.New("build_identity_mismatch")
 	}
 	executable, err := os.Executable()
@@ -55,12 +60,16 @@ func verifyInstalledIdentity(ctx context.Context, encoded string) error {
 		return nil
 	}
 	if runtime.GOOS == "windows" && c.Mode == "windows-policy" {
-		return verifyWindowsPolicyInstalledIdentity(bounded, executable, c)
+		return verifyWindowsPolicyManifestDigest(bounded, executable, c, expectedDigest)
 	}
 	return errors.New("build_identity_mismatch")
 }
 
 func verifyWindowsPolicyInstalledIdentity(ctx context.Context, executable string, c update.Config) error {
+	return verifyWindowsPolicyManifestDigest(ctx, executable, c, "")
+}
+
+func verifyWindowsPolicyManifestDigest(ctx context.Context, executable string, c update.Config, expectedDigest string) error {
 	bin := filepath.Dir(executable)
 	resources := filepath.Dir(filepath.Dir(bin))
 	app := filepath.Dir(resources)
@@ -90,6 +99,12 @@ func verifyWindowsPolicyInstalledIdentity(ctx context.Context, executable string
 	manifest, err := io.ReadAll(io.LimitReader(file, update.MaxInstalledManifestBytes+1))
 	if err != nil || int64(len(manifest)) != info.Size() {
 		return errors.New("build_identity_mismatch")
+	}
+	if expectedDigest != "" {
+		sum := sha256.Sum256(manifest)
+		if hex.EncodeToString(sum[:]) != expectedDigest {
+			return errors.New("build_identity_mismatch")
+		}
 	}
 	return update.VerifyWindowsInstalledManifest(ctx, app, manifest, c, nil)
 }

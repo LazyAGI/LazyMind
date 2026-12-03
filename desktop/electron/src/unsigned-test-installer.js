@@ -28,7 +28,7 @@ function createUnsignedTestInstaller({ profile, currentVersion, resourcesPath, s
       const { lazymind, updaterCacheDirName } = JSON.parse(fs.readFileSync(metadata, "utf8"));
       if (lazymind?.protocol !== 2 || updaterCacheDirName !== `LazyMind-${config.trustDomain}-${config.audience}-${config.channel}` ||
         ["mode", "version", "releaseId", "platform", "arch", "signingIdentity"].some(key => lazymind[key] !== config[key])) throw new Error();
-      return { supported: true };
+      return { supported: true, fileDelta: true };
     } catch { return { supported: false, reason: "native_install_unavailable" }; }
   };
   return {

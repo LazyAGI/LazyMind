@@ -564,6 +564,11 @@ func runNativeUpdateState(ctx context.Context, root, action string, input []byte
 		if removeBootObservation(root, candidate.TransactionID) != nil {
 			return blocked("update_record_write")
 		}
+		releaseStage, err := claimWindowsDeltaStage(ctx, root, &candidate.NativeRecord)
+		if err != nil {
+			return blocked(ErrorCode(err))
+		}
+		defer releaseStage()
 		if writeNativeRecord(root, &candidate.NativeRecord) != nil {
 			return blocked("update_record_write")
 		}
@@ -605,6 +610,7 @@ func runNativeUpdateState(ctx context.Context, root, action string, input []byte
 			return blocked("update_record_write")
 		}
 		releaseNativeComponentFiles(r, nil)
+		releaseWindowsDeltaStage(ctx, root, r)
 		return result("cancelled", "")
 	case "prepared":
 		if (r.Phase != "pending" && r.Phase != "repair") || req.Stage == nil || req.Stage.Status != "prepared" {
@@ -720,6 +726,7 @@ func runNativeUpdateState(ctx context.Context, root, action string, input []byte
 			return blocked("update_record_write")
 		}
 		releaseNativeComponentFiles(r, targets)
+		releaseWindowsDeltaStage(ctx, root, r)
 		return result("completed", "")
 	default:
 		return blocked("update_request_invalid")

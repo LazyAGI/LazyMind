@@ -3,7 +3,9 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 
 function valid(record) {
-  return record && record.version === 1 && Object.keys(record).length === 4
+  return record && record.version === 1
+    && Object.keys(record).every(key => ["version", "sourceVersion", "nextVersion", "releaseId", "transactionId"].includes(key))
+    && (record.transactionId === undefined || (typeof record.transactionId === "string" && /^[a-f0-9]{32}$/.test(record.transactionId)))
     && typeof record.releaseId === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(record.releaseId)
     && [record.sourceVersion, record.nextVersion].every(value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$/.test(value));
 }
