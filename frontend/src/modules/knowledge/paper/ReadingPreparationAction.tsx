@@ -15,7 +15,7 @@ function StudyExample() {
   const [kind, setKind] = useState('图');
   return <section className="study-example"><div className="study-example-heading"><strong>解读示例</strong><span>示意内容 · 实际解读以本篇论文为准</span></div>
     <Segmented aria-label="选择解读示例" options={['图', '表', '公式']} value={kind} onChange={(value: string | number) => setKind(String(value))}/>
-    {kind === '图' && <><figure className="study-example-diagram" aria-label="检索增强问答流程图"><span>读者提问</span><i>↓</i><span>检索原文段落</span><i>↓</i><span>结合原文生成回答</span></figure><p>中间的检索步骤找出与问题相关的段落。生成回答时，模型可以直接引用这些段落中的证据。</p></>}
+    {kind === '图' && <><figure className="study-example-diagram" aria-label="检索增强问答流程图"><span>提出问题</span><i>→</i><span>定位证据</span><i>→</i><span>生成解读</span></figure><p>先找到与问题相关的原文，再依据这些段落生成可追溯的解读。</p></>}
     {kind === '表' && <><table><caption>测试准确率示例</caption><thead><tr><th>方法</th><th>准确率</th></tr></thead><tbody><tr><td>完整方法</td><td>82%</td></tr><tr><td>移除策略库</td><td>76%</td></tr></tbody></table><p>移除策略库后，准确率下降了 6 个百分点。这组对照衡量了策略库在该任务中的贡献。</p></>}
     {kind === '公式' && <><div className="study-example-equation">F₁ = 2PR / (P + R)</div><p>P 表示精确率，R 表示召回率。F₁ 取两者的调和平均值，任一项较低都会拉低得分。</p></>}
   </section>;
