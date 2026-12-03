@@ -194,7 +194,14 @@
   white-space: nowrap;
 }
 
-.writer-image-drag-indicator[data-label]:not([data-label=''])[data-position='merge-after']::after {
-  left: auto;
-  right: 4px;
+// Keep the merge hint below the image controls and on the image side of the drop line.
+.writer-image-drag-indicator[data-label]:not([data-label='']) {
+  &[data-position^='merge-']::after {
+    top: min(40px, 100%);
+  }
+
+  &[data-position='merge-after']::after {
+    left: auto;
+    right: 4px;
+  }
 }
