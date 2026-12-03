@@ -49,7 +49,8 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
       try {
         const result = await getReadingPreparation(target.dataset, target.document);
         if (stale) return;
-        setState(result); setError(''); callbacks.current.onState?.(result); callbacks.current.onStatusError?.('');
+        setState(result); setError('');
+        if (resultsOpen) { callbacks.current.onState?.(result); callbacks.current.onStatusError?.(''); }
         if (studyRunning(result)) {
           activeJob.current = result.job_id;
           if (result.parse_status === 'ready' && result.job_id && parseReadyJob.current !== result.job_id) {
@@ -64,7 +65,8 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
         if (studyRunning(result) || open) timer = setTimeout(poll, studyRunning(result) ? 1500 : 4000);
       } catch (err) {
         if (stale) return;
-        setError(getLocalizedErrorMessage(err)); callbacks.current.onStatusError?.(getLocalizedErrorMessage(err));
+        setError(getLocalizedErrorMessage(err));
+        if (resultsOpen) callbacks.current.onStatusError?.(getLocalizedErrorMessage(err));
         if (open || resultsOpen || activeJob.current) timer = setTimeout(poll, 4000);
       }
     }
@@ -79,6 +81,10 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
   const completed = state?.status === 'succeeded' && !partial;
   const setup = restart || (!running && !paused && !completed);
   const hasResults = state?.capabilities?.some(cap => cap.completed > 0);
+  const studyTotal = state?.capabilities?.reduce((sum, cap) => sum + cap.total, 0) ?? 0;
+  const studyCompleted = state?.capabilities?.reduce((sum, cap) => sum + (state.round_completed?.[cap.id] ?? cap.completed), 0) ?? 0;
+  const hasStudyCount = state?.parse_status === 'ready' || studyTotal > 0;
+  const studyProgress = <div className="study-progress" role="status"><strong>公式图表 {hasStudyCount ? `${studyCompleted} / ${studyTotal}` : state ? '解析后统计' : '读取中…'}</strong></div>;
   async function submit() {
     if (!state || running || target.canWrite === false || submittingRef.current) return;
     const parse = paused && !restart ? parseOnly : scope === 'pdf_parse';
@@ -105,17 +111,12 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
     </Space>}>
       {error && <Alert type="error" message={error}/>}
       {target.canWrite === false && <Alert type="info" message="当前论文为只读，可查看已有解读。"/>}
-      {setup ? <><div className="study-setup"><section><h3>选择研读内容</h3><Radio.Group name="reading-preparation-scope" value={scope} onChange={(event: RadioChangeEvent) => setScope(event.target.value)}>
+      {setup ? <>{studyProgress}<div className="study-setup"><section><h3>选择研读内容</h3><Radio.Group name="reading-preparation-scope" value={scope} onChange={(event: RadioChangeEvent) => setScope(event.target.value)}>
         <Radio value="ai_study"><strong>生成本篇解读</strong><small>解析 PDF，解读图、表和公式</small></Radio>
         <Radio value="pdf_parse"><strong>仅解析 PDF</strong><small>识别正文、图表和公式的位置</small></Radio>
-      </Radio.Group></section><StudyExample/></div><p>可能产生少量费用。</p></> : <div className="study-coverage" role="status">
+      </Radio.Group></section><StudyExample/></div><p>可能产生少量费用。</p></> : <div className="study-coverage">
         <div><strong>PDF 解析</strong><span>{parseLabels[state?.parse_status || ''] || (completed ? '已解析' : '等待解析')}</span></div>
-        {!parseOnly && studyKinds.map(({ id, name }) => {
-          const cap = state?.capabilities?.find(item => item.id === id);
-          const done = state?.round_completed?.[id] ?? cap?.completed ?? 0;
-          return <section key={id}><div><strong>{name}解读</strong><span>{completed ? `已生成 ${cap?.completed ?? 0} 项` : cap ? `${done} / ${cap.total} 项` : '等待读取'}{paused && cap && cap.total > done && ` · 待补齐 ${cap.total - done} 项`}</span></div>
-            {completed && cap?.results?.[0] && <p>{cap.results[0].summary}</p>}</section>;
-        })}
+        {!parseOnly && studyProgress}
         {running && <p>收起后继续在后台生成，已完成的解读可以先阅读。</p>}
         {paused && <Alert type="warning" message={state?.error_message || (partial ? '上次研读仅完成部分内容，可继续生成剩余解读。' : '任务已中断，可继续生成剩余内容。')}/>}
       </div>}

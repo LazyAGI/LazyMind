@@ -30,6 +30,47 @@ it('opens without paid work, explicitly submits chosen scopes, and polls to term
   expect(api.prepare).toHaveBeenCalledOnce();
 });
 
+it('shows the parsed formula and visual total before generation starts', async () => {
+  api.get.mockResolvedValue({
+    status: 'not_requested', parse_status: 'ready',
+    capabilities: [
+      { id: 'formula', total: 2, completed: 0, status: 'not_requested' },
+      { id: 'figure', total: 3, completed: 0, status: 'not_requested' },
+      { id: 'table', total: 1, completed: 0, status: 'not_requested' },
+    ],
+  });
+  render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}}/></ConfigProvider>);
+  fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
+  await waitFor(() => expect(screen.getByText('公式图表 0 / 6')).toBeVisible());
+  expect(api.prepare).not.toHaveBeenCalled();
+});
+
+it('keeps the completed dialog compact and shows only aggregate progress', async () => {
+  api.get.mockResolvedValue({
+    status: 'succeeded', parse_status: 'ready', scopes: ['ai_study'],
+    capabilities: [
+      {id:'formula',total:0,completed:0,status:'empty'},
+      {id:'figure',total:3,completed:3,status:'succeeded',results:[{block_id:'img',summary:'很长的图表解读摘要'}]},
+      {id:'table',total:1,completed:1,status:'succeeded',results:[{block_id:'tbl',summary:'很长的表格解读摘要'}]},
+    ],
+  });
+  render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}}/></ConfigProvider>);
+  fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
+  await waitFor(() => expect(screen.getByText('公式图表 4 / 4')).toBeVisible());
+  expect(screen.queryByText('很长的图表解读摘要')).not.toBeInTheDocument();
+  expect(screen.queryByText('很长的表格解读摘要')).not.toBeInTheDocument();
+});
+
+it('does not update the PDF reader for status changes while results are closed', async () => {
+  const onState = vi.fn();
+  api.get.mockResolvedValue({status:'not_requested',parse_status:'ready',capabilities:[]});
+  const view = render(<ReadingPreparationAction target={{dataset:'ds',document:'doc'}} observe onState={onState} />);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  expect(onState).not.toHaveBeenCalled();
+  view.rerender(<ReadingPreparationAction target={{dataset:'ds',document:'doc'}} observe resultsOpen onState={onState} />);
+  await waitFor(() => expect(onState).toHaveBeenCalledOnce());
+});
+
 it('refreshes observed artifacts once after preparation succeeds without generation or remount', async () => {
   vi.useFakeTimers();
   http.get.mockResolvedValueOnce({ data: { data: { status: 'not_requested' } } }).mockResolvedValue({ data: { data: { status: 'ready' } } });
@@ -167,8 +208,7 @@ it('opens actual completed results and submits a fresh reading only after confir
  api.prepare.mockResolvedValueOnce({status:'pending',job_id:'again'});
  render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}} onRead={read}/></ConfigProvider>);
  fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
- await waitFor(() => expect(screen.getByText('图中显示实际结果')).toBeVisible());
- expect(screen.getByText('已生成 2 项')).toBeVisible();
+  await waitFor(() => expect(screen.getByText('公式图表 2 / 2')).toBeVisible());
  fireEvent.click(screen.getByRole('button',{name:'开始阅读'}));
  expect(read).toHaveBeenCalledOnce();
  fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
