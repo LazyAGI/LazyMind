@@ -91,6 +91,7 @@ interface Props {
   onSyncModels: (
     provider: AddedProvider,
     group: ProviderConnectionGroup,
+    isCurrent: () => boolean,
   ) => void;
   onEditModel: (
     provider: AddedProvider,
@@ -104,6 +105,7 @@ interface Props {
   ) => void | Promise<boolean>;
   onCheck: (provider: AddedProvider, group: ProviderConnectionGroup) => void;
   checking: Record<string, boolean>;
+  pendingKeyChecks?: Record<string, boolean>;
   onReload: () => Promise<void>;
   onKeySaved?: (
     provider: AddedProvider,
@@ -233,6 +235,7 @@ export function ProviderWorkspace(props: Props) {
   // One private compatibility record belongs to each supplier.
   const group = provider?.groups[0];
   const groupKey = provider && group ? `${provider.id}:${group.id}` : "";
+  const keyCheckPending = Boolean(props.checking[groupKey] || props.pendingKeyChecks?.[groupKey]);
   const hasSavedKeys = Boolean(group?.keys.length || group?.apiKeyConfigured);
   const hasEnabledKey = group?.keys.length ? group.keys.some((key) => key.enabled) : Boolean(group?.apiKeyConfigured);
   const keylessCustom = provider ? canDiscoverWithoutApiKey(provider, group) : false;
@@ -442,6 +445,7 @@ export function ProviderWorkspace(props: Props) {
       );
       await props.onReload();
       message.success(label(enabled ? "keyActivated" : "keysDisabled"));
+      if (enabled) props.onCheck(provider, group);
     } catch (error) {
       message.error(getLocalizedErrorMessage(error));
     } finally {
@@ -850,7 +854,7 @@ export function ProviderWorkspace(props: Props) {
                     providerId={provider.id}
                     groupId={group?.id || ""}
                     keys={group?.keys || []}
-                    disabled={endpointDirty || endpointSaving || keySaving}
+                    disabled={endpointDirty || endpointSaving || keySaving || keyCheckPending}
                     changingKey={changingActiveKey}
                     removingKey={removingKey}
                     removesModelsOnDelete={!provider.isCustom && !["vLLM", "LMDeploy"].includes(getSupplierBrandKey(provider) || "")}
@@ -871,6 +875,7 @@ export function ProviderWorkspace(props: Props) {
                           icon={<ApiOutlined aria-hidden="true" />}
                           onClick={() => void withProviderModels(props.onCheck)}
                           disabled={
+                            keyCheckPending ||
                             group?.credentialUnavailable ||
                             endpointDirty ||
                             endpointSaving ||
@@ -995,9 +1000,9 @@ export function ProviderWorkspace(props: Props) {
                           aria-label={label("getModelList")}
                           icon={<ReloadOutlined aria-hidden="true" />}
                           loading={props.modelsLoading[groupKey]}
-                          disabled={initializing || endpointDirty || endpointSaving || props.modelsLoading[groupKey]}
+                          disabled={initializing || endpointDirty || endpointSaving || keySaving || Boolean(changingActiveKey) || keyCheckPending || props.modelsLoading[groupKey]}
                           onClick={() =>
-                            void withProviderModels(props.onSyncModels)
+                            void withProviderModels((supplier, selectedGroup) => props.onSyncModels(supplier, selectedGroup, () => activeSupplierId.current === supplier.id))
                           }
                         >
                           {label("getModelList")}
@@ -1009,7 +1014,7 @@ export function ProviderWorkspace(props: Props) {
                           className="provider-workspace-icon-button"
                           aria-label={t("modelProvider.customModel")}
                           icon={<PlusOutlined aria-hidden="true" />}
-                          disabled={initializing || endpointDirty || endpointSaving || props.modelsLoading[groupKey]}
+                          disabled={initializing || endpointDirty || endpointSaving || keySaving || Boolean(changingActiveKey) || keyCheckPending || props.modelsLoading[groupKey]}
                           onClick={() =>
                             void withProviderModels(props.onAddModel)
                           }

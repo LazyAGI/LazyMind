@@ -818,7 +818,7 @@ describe("compact provider workspace", () => {
     expect(add).toHaveTextContent(/^$/);
     fireEvent.click(sync);
     expect(onSyncModels).toHaveBeenCalledTimes(1);
-    expect(onSyncModels).toHaveBeenCalledWith(provider, provider.groups[0]);
+    expect(onSyncModels).toHaveBeenCalledWith(provider, provider.groups[0], expect.any(Function));
     fireEvent.click(add);
     expect(onAddModel).toHaveBeenCalledTimes(1);
     expect(onAddModel).toHaveBeenCalledWith(provider, provider.groups[0]);
@@ -1113,7 +1113,8 @@ describe("compact provider workspace", () => {
     ).toBeInTheDocument();
   });
   it("switches the single enabled key while retaining other saved keys", async () => {
-    const callbacks = setup();
+    const onCheck = vi.fn();
+    const callbacks = setup({ onCheck });
     const next = {
       ...provider,
       groups: [
@@ -1139,6 +1140,7 @@ describe("compact provider workspace", () => {
       ),
     );
     await waitFor(() => expect(callbacks.onReload).toHaveBeenCalled());
+    await waitFor(() => expect(onCheck).toHaveBeenCalledWith(next, next.groups[0]));
     await act(async () =>
       callbacks.setProvider({
         ...next,
