@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
-  CheckOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -324,8 +323,9 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
               />
               {adding && (
                 <Button
-                  className="provider-workspace-action"
-                  icon={<CheckOutlined aria-hidden="true" />}
+                  type="text"
+                  autoInsertSpace={false}
+                  className="provider-key-confirm"
                   disabled={!inlineValue.trim() || busy}
                   loading={inlineSaving}
                   onClick={() => void saveInline()}

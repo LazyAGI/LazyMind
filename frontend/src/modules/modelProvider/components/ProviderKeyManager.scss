@@ -18,6 +18,17 @@
   .ant-input { min-height: 38px; font-size: 12px; }
   > p { margin: 5px 0 0; color: var(--ant-color-error, #bd3e45); font-size: 12px; }
 }
+.provider-key-inline-create .provider-key-confirm.ant-btn {
+  padding-inline: 8px;
+  min-width: 44px;
+  font-size: 10px;
+  font-weight: 400;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  &:not(:disabled) { color: var(--provider-green, #168057); }
+  &:not(:disabled):hover { text-decoration: underline; }
+}
 .provider-key-row {
   gap: 10px;
   code {
