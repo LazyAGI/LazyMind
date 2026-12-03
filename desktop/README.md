@@ -192,34 +192,28 @@ uploads and knowledge stores remain independent. Desktop prefers frontend port
 8091, leaving Compose's default 8090 available even when Desktop starts first;
 explicit port settings and Desktop's automatic port fallback remain supported.
 
-The local Assistant Bridge is reused when its protocol and platform are
-compatible. Each deployment keeps its own backend credentials, Agent pairings
-and requests. Existing connector state stays in its original directory; another
-deployment receives a private context beneath `~/.lazymind/environments/`.
-Signing out of one deployment does not clear the other's login. Business data
-is neither shared nor migrated.
+Desktop starts a loopback Agent service under Electron. It serves Workflow
+control and presentation, supervises the Codex and WorkBuddy connectors, and
+runs the external Chat executors. Manage installations, login and connection
+status in Settings → External Agent Integration. Closing the window keeps the
+service available in the background. When Electron exits, its service shuts
+down. Reopen Desktop to restore the connection after an exit.
 
-WorkBuddy has one registration per operating-system user. Disconnect it from
-the owning LazyMind deployment before connecting it to another deployment.
+Desktop upgrades retain the connector home, pairings and native registrations.
+When a bundled connector changes, a healthy release can replace the selected
+release for that host. WorkBuddy has one registration per operating-system
+user. Disconnect it in the owning deployment before connecting it elsewhere.
 
-`make up` acquires a deployment reference to the shared bridge; `make down`
-releases that reference. Desktop's Agent Host similarly releases its reference
-when it exits. Closing a Desktop window still uses the existing background mode.
-`make local-up` / `make local-down` retain Local's existing automatic login and
-use the Local/Desktop connector context, with a separate Local client reference.
-The bridge survives while another deployment uses it, and its executable is
-staged outside the application installation so an upgrade does not replace a
-running shared binary. WSL uses the same protocol through the native Windows
-launcher. Direct `docker compose` commands leave the host bridge independent;
-use `make assistant-bridge-stop` from the matching checkout and frontend-port
-configuration to release that deployment's host integration.
+For optional Docker development, run `make assistant-bridge-start` after
+starting Compose. The developer Bridge uses its own connector home and the
+frontend port of that checkout. Use `make assistant-bridge-stop` from the
+matching checkout and port to stop it. Compose startup and shutdown leave the
+host integration independent. WSL runs the native Windows launcher.
 
-Unrelated occupied ports are skipped; browser clients discover compatible
-bridges on loopback ports 19091–19100. An explicitly configured bridge URL is
-preserved. An incompatible legacy bridge that uses the same credential directory
-is not stopped or silently replaced: stop its owning deployment before updating
-that bridge, then retry. Connection errors report the affected service instead
-of switching databases or terminating another deployment.
+The Local source runtime can use its existing developer Bridge with a
+separate `LAZYMIND_HOME` if Desktop already owns the default connector home.
+Developer Bridge startup chooses an available loopback address when another
+listener is incompatible. Browser clients discover it on ports 19091–19100.
 
 Desktop stages the PPT export scripts into a content-addressed directory under
 the user runtime's `deps/editable-ppt/export-runtime` before linking Node

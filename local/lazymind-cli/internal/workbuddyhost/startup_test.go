@@ -1,6 +1,7 @@
 package workbuddyhost
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -154,5 +155,31 @@ func TestStartupEnvironmentRetriesFailedConfiguration(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, "workbuddy-workflow", "startup-environment.json")); !os.IsNotExist(err) {
 		t.Fatal("ownership was not removed", err)
+	}
+}
+
+func TestStartupEnvironmentHandoffUsesLocalSettings(t *testing.T) {
+	for _, nextPort := range []int{9333, 9555} {
+		env := &fakeStartupEnvironment{value: "9444"}
+		home := t.TempDir()
+		if err := updateStartupEnvironment(home, 9222, true, env); err != nil {
+			t.Fatal(err)
+		}
+		env.value = "9333"
+		restoreEnv := func(context.Context) startupEnvironment { return env }
+		restore, err := prepareStartupEnvironment(home, true, nextPort, env, restoreEnv, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := restore(t.Context()); err != nil || env.value != "9333" {
+			t.Fatalf("rollback did not restore the actual setting: %v, port=%s", err, env.value)
+		}
+		if _, err := prepareStartupEnvironment(home, true, nextPort, env, restoreEnv, 0); err != nil {
+			t.Fatal(err)
+		}
+		// This deployment can reuse its already recorded baseline.
+		if err := updateStartupEnvironment(home, 0, false, env); err != nil || env.value != "9444" {
+			t.Fatalf("disconnect did not restore the known baseline: %v, port=%s", err, env.value)
+		}
 	}
 }

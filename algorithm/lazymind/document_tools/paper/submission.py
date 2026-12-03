@@ -13,7 +13,7 @@ def submission_contract(step, source_registration=False):
                                        'summary': 'supported interpretation', 'limitations': 'list of strings'},
                           'charts': 'list of actual paper_plot receipt objects'},
         'write_outline': {'outline': 'one Markdown string; no manuscript or Writer plan'},
-        'write_document': {'manuscript': 'one complete Markdown string using the confirmed outline'},
+        'write_document': {'manuscript': 'one complete Markdown string using the bound outline'},
         'peer_review': {'review_result': 'ReviewResult matching the bound manuscript'},
         'revise_document': {'modify_plan': 'MarkdownModifyPlan', 'replacements': 'StringReplaceSet',
                             'review_result': 'ReviewResult for the resulting manuscript'},
@@ -30,9 +30,9 @@ def submission_contract(step, source_registration=False):
             'Raw observations can be plotted from bound data; derived values stay frozen.'),
         'write_outline': (
             'Read bound evidence/constraints -> allocate sections and figure ownership -> '
-            'write and check the outline once -> prepare candidate -> wait for user approval.'),
+            'write and check the outline once -> prepare candidate for publication by the controller.'),
         'write_document': (
-            'Use confirmed outline and bound facts -> draft sections into one file -> '
+            'Use the bound outline and facts -> draft sections into one file -> '
             'check the complete manuscript once -> prepare candidate. Do not rerun research '
             'or analysis, regenerate charts, or rewrite merely to remove advisory warnings.'),
     }

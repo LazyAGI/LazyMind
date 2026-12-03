@@ -3,6 +3,7 @@
 package agentexec
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,14 +14,14 @@ func platformDesktopInstalled(spec DesktopApplication, _ bool) bool {
 }
 
 func platformDesktopApplication(spec DesktopApplication) string {
-	paths := platformDesktopApplications(spec)
+	paths := platformDesktopApplications(context.Background(), spec)
 	if len(paths) > 0 {
 		return paths[0]
 	}
 	return ""
 }
 
-func platformDesktopApplications(spec DesktopApplication) []string {
+func platformDesktopApplications(_ context.Context, spec DesktopApplication) []string {
 	var paths []string
 	wanted := make(map[string]struct{}, len(spec.DisplayNames))
 	for _, name := range spec.DisplayNames {

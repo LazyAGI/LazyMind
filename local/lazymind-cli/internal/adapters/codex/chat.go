@@ -25,10 +25,17 @@ type ChatRunner struct {
 }
 
 func NewChatRunner(binary string) (*ChatRunner, error) {
+	return NewChatRunnerWithContext(context.Background(), binary)
+}
+
+func NewChatRunnerWithContext(ctx context.Context, binary string) (*ChatRunner, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := CleanupLegacyControl(); err != nil {
 		return nil, fmt.Errorf("clean up legacy Codex control configuration: %w", err)
 	}
-	if _, err := FindBinary(binary); err != nil {
+	if _, err := findRunnableBinary(ctx, binary); err != nil {
 		return nil, err
 	}
 	self, home, err := agentexec.ConnectorRuntime()
