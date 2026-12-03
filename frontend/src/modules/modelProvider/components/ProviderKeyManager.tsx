@@ -223,7 +223,10 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
           </Tooltip>
           <Popconfirm
             title={workspace("deleteKey")}
-            description={workspace(props.removesModelsOnDelete ? "deleteKeyModelsHint" : "deleteKeyHint")}
+            description={<>
+              {workspace(props.removesModelsOnDelete ? "deleteKeyModelsHint" : "deleteKeyHint")}
+              {key.enabled && props.keys.length > 1 && <> {workspace("enableAnotherKeyHint")}</>}
+            </>}
             okText={t("common.delete")}
             cancelText={t("common.cancel")}
             okButtonProps={{ danger: true }}
