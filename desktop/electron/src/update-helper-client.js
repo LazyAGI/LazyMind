@@ -3,7 +3,7 @@ const MAX_LINE_BYTES = 2 * 1024 * 1024;
 const errorFor = (code) => Object.assign(new Error(code), { code });
 const abortError = () => Object.assign(errorFor("cancelled"), { name: "AbortError" });
 
-function createUpdateHelperClient({ helperPath, spawn = spawnProcess, clock = { setTimeout, clearTimeout } }) {
+function createUpdateHelperClient({ helperPath, spawn = spawnProcess, clock = { setTimeout, clearTimeout }, report = () => {} }) {
   return function invoke(command, request = {}, { signal, onProgress = () => {} } = {}) {
     if (!["config", "discover", "download"].includes(command)) return Promise.reject(errorFor("helper_command"));
     if (signal?.aborted) return Promise.reject(abortError());
@@ -62,6 +62,13 @@ function createUpdateHelperClient({ helperPath, spawn = spawnProcess, clock = { 
         if (pendingError) { reject(pendingError); return; }
         if (code !== 0 || !result || result.status === "check_failed") {
           const reason = /^[a-z_]{1,64}$/.test(result?.reason || "") ? result.reason : "helper_failed";
+          const detail = result?.diagnostic;
+          if (command === "download" && reason === "cache_write" && detail?.stage === "publish_delta_stage"
+            && Number.isInteger(detail.win32Code) && detail.win32Code > 0 && detail.win32Code <= 0xffffffff
+            && Number.isSafeInteger(detail.retries) && detail.retries >= 0) {
+            try { report(`cache_write stage=publish_delta_stage win32=${detail.win32Code} retries=${detail.retries}`); }
+            catch { /* A diagnostic sink cannot prevent the download failure from reaching its caller. */ }
+          }
           reject(errorFor(reason)); return;
         }
         resolve(result);

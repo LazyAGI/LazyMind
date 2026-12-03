@@ -2,6 +2,7 @@ package desktopupdate
 
 import (
 	"golang.org/x/sys/windows"
+	"os"
 	"path/filepath"
 )
 
@@ -49,4 +50,40 @@ func PinWindowsUpdatePath(filename string, directory bool) (release func(), err 
 		}
 	}
 	return cleanup, nil
+}
+
+// Stat an open, non-following directory handle. Windows path-based Lstat can
+// defer the file-ID lookup until SameFile, by which time the name may be reused.
+func windowsStageInfo(path string) (os.FileInfo, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(h), path)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || policyCacheDirectoryIsReparsePoint(info) {
+		return nil, failure("path_invalid", nil)
+	}
+	return info, nil
+}
+
+func sameWindowsStage(path string, original os.FileInfo) error {
+	current, err := windowsStageInfo(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(original, current) {
+		return failure("path_invalid", nil)
+	}
+	return nil
 }

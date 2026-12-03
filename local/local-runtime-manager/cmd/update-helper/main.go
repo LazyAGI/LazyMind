@@ -66,7 +66,12 @@ func main() {
 		err = run(ctx, os.Args[1:], os.Stdin, os.Stdout, embeddedConfig, root, time.Now().UTC())
 	}
 	if err != nil {
-		_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"status": "check_failed", "reason": desktopupdate.ErrorCode(err)})
+		response := map[string]any{"status": "check_failed", "reason": desktopupdate.ErrorCode(err)}
+		var publishErr *desktopupdate.StagePublishError
+		if errors.As(err, &publishErr) {
+			response["diagnostic"] = map[string]any{"stage": "publish_delta_stage", "win32Code": publishErr.Win32Code, "retries": publishErr.Retries}
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(response)
 		os.Exit(1)
 	}
 }

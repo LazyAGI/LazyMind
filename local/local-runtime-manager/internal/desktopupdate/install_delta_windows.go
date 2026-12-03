@@ -231,7 +231,12 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	if err := os.Mkdir(stage, 0700); err != nil {
 		return "", failure("cache_write", err)
 	}
-	defer removeWindowsDeltaStage(cache, stage)
+	var original os.FileInfo
+	defer func() {
+		if original == nil || sameWindowsStage(stage, original) == nil {
+			_ = removeWindowsDeltaStage(cache, stage)
+		}
+	}()
 	pin, err := PinWindowsUpdatePath(stage, true)
 	if err != nil {
 		return "", err
@@ -267,12 +272,28 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	// Keep the parent chain pinned when the preparing directory itself must
+	// be released for MoveFileEx. Bind all attempts to its verified identity.
+	cachePin, err := PinWindowsUpdatePath(cache, true)
+	if err != nil {
+		return "", err
+	}
+	defer cachePin()
+	original, err = windowsStageInfo(stage)
+	if err != nil {
+		return "", failure("cache_write", err)
+	}
 	pin()
 	pin = func() {}
 	if err := removeWindowsDeltaStage(cache, canonical); err != nil {
 		return "", err
 	}
-	if err := moveWindowsFile(stage, canonical, windows.MOVEFILE_WRITE_THROUGH); err != nil {
+	if err := publishDeltaStage(ctx, func() error { return sameWindowsStage(stage, original) }, func() error {
+		return moveWindowsFile(stage, canonical, windows.MOVEFILE_WRITE_THROUGH)
+	}); err != nil {
+		return "", failure("cache_write", err)
+	}
+	if err := sameWindowsStage(canonical, original); err != nil {
 		return "", failure("cache_write", err)
 	}
 	return delivery, nil

@@ -34,6 +34,19 @@ test("helper failure remains a failure even when it emitted a JSON result", asyn
   await assert.rejects(empty);
 });
 
+test("download logs only the numeric stage publication failure from the helper", async () => {
+  const logs = [];
+  for (const win32Code of [5, "private path"]) {
+    const f = fixture({ report: line => logs.push(line) });
+    const pending = f.invoke("download", {});
+    f.child.stdout.write(JSON.stringify({ status: "check_failed", reason: "cache_write",
+      diagnostic: { stage: "publish_delta_stage", win32Code, retries: 3, path: "private path" } }) + "\n");
+    f.child.emit("close", 1);
+    await assert.rejects(pending, { code: "cache_write" });
+  }
+  assert.deepEqual(logs, ["cache_write stage=publish_delta_stage win32=5 retries=3"]);
+});
+
 test("cancellation first uses the helper control stream so Windows can clean partial files", async () => {
   const f = fixture(); const controller = new AbortController();
   let input = ""; f.child.stdin.on("data", (chunk) => { input += chunk; });

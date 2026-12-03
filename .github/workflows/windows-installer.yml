@@ -38,6 +38,10 @@ on:
         value: ${{ jobs.build-windows-installer.outputs.release_tag }}
   workflow_dispatch:
     inputs:
+      artifact_only:
+        description: "Build, sign and test the installer as a GitHub artifact without publishing updates or mirrors"
+        type: boolean
+        default: false
       skip_installed_upgrade:
         description: "Skip the installed A-to-B upgrade test after publishing"
         type: boolean
@@ -51,7 +55,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-installer-${{ inputs.git_ref || github.ref }}
+  group: ${{ format('{0}-{1}', inputs.artifact_only && 'windows-artifact-only' || 'windows-installer', inputs.git_ref || github.ref) }}
   cancel-in-progress: true
 
 env:
@@ -292,6 +296,18 @@ jobs:
         run: |
           node --test desktop/scripts/*.test.mjs
           go -C local/local-runtime-manager test -mod=readonly . -run '^(TestWindowsCleanupProtectsBundledApp|TestWaitForRuntimeStoppedRequiresWindowsDesktopProxy)'
+
+      - name: Verify Windows delta stage directory publication
+        if: inputs.artifact_only
+        working-directory: local/local-runtime-manager
+        shell: pwsh
+        run: |
+          $lines = @(go test -mod=readonly ./internal/desktopupdate -run '^TestWindowsDeltaStageRename' -count=1 -v)
+          $exitCode = $LASTEXITCODE
+          $lines | Write-Output
+          if ($exitCode -ne 0 -or -not ($lines -match '^--- PASS: TestWindowsDeltaStageRenameWaitsForDirectoryHandle \(')) {
+            throw 'The native Windows directory-handle rename regression did not pass on this checkout.'
+          }
 
       - name: Check Windows build prerequisites
         shell: pwsh
@@ -568,7 +584,7 @@ jobs:
 
   publish-windows-branch:
     name: Publish Windows branch update
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && needs['build-windows-installer'] && needs['build-windows-installer'].result == 'success' && needs['build-windows-installer'].outputs.is_release == 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false'
+    if: github.event_name == 'workflow_dispatch' && !inputs.artifact_only && github.ref_type == 'branch' && needs['build-windows-installer'] && needs['build-windows-installer'].result == 'success' && needs['build-windows-installer'].outputs.is_release == 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false'
     needs: [build-windows-installer, test-windows-installer, publish-windows-rag]
     permissions:
       actions: read
@@ -584,6 +600,7 @@ jobs:
       MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
 
   mirror-windows-installer:
+    if: ${{ !inputs.artifact_only }}
     name: Mirror windows installer to ${{ matrix.host }} (non-blocking)
     needs: build-windows-installer
     runs-on: ubuntu-latest
@@ -628,6 +645,7 @@ jobs:
             --file "installer-mirror/${INSTALLER_NAME}"
 
   publish-windows-rag:
+    if: ${{ !inputs.artifact_only }}
     name: Publish verified windows RAG (independent of installation tests)
     needs: build-windows-installer
     strategy:

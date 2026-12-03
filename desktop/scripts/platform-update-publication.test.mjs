@@ -98,7 +98,8 @@ for (const platform of platforms) {
   const other = platforms.find(p => p !== platform);
   const installer = workflow(platform + "-installer");
   test(`${platform} tag updates publish once when ${other} was never built or failed`, () => {
-    assert.deepEqual(Object.keys(installer.on.workflow_dispatch.inputs).sort(), ["git_ref", "skip_installed_upgrade"]);
+    assert.deepEqual(Object.keys(installer.on.workflow_dispatch.inputs).sort(), platform === "windows"
+      ? ["artifact_only", "git_ref", "skip_installed_upgrade"] : ["git_ref", "skip_installed_upgrade"]);
     assert.equal(installer.on.workflow_dispatch.inputs.skip_installed_upgrade.type, "boolean");
     assert.equal(installer.on.workflow_dispatch.inputs.skip_installed_upgrade.default, false);
     assert.equal(installer.on.workflow_dispatch.inputs.git_ref.required, false);
@@ -261,6 +262,37 @@ function completedInstaller(platform, track, ref) {
   dispatch.needs[platform] = { result: "success", outputs: callOutputs };
   return dispatch;
 }
+
+test("artifact-only Windows dispatch builds, signs and tests the installer without publishing it", () => {
+  const wf = workflow("windows-installer");
+  const mode = wf.on.workflow_dispatch.inputs.artifact_only;
+  assert.equal(mode?.type, "boolean");
+  assert.equal(mode.default, false);
+  assert.equal(wf.on.workflow_call.inputs.artifact_only, undefined);
+  const ctx = completedInstaller("windows", "branch", "feat-a");
+  ctx.env = { LAZYMIND_WINDOWS_UPDATE_ENABLED: "true", LAZYMIND_UPDATE_BUILD_CONFIG_JSON: '{"mode":"windows-policy"}' };
+  const build = wf.jobs["build-windows-installer"];
+  const rename = build.steps.find(s => s.name === "Verify Windows delta stage directory publication");
+  const signing = build.steps.find(s => s.name === "Sign the final Windows installed manifest");
+  const packaging = build.steps.find(s => s.name === "Package the sealed Windows policy NSIS installer");
+  assert.ok(rename && signing && packaging && build.steps.indexOf(rename) < build.steps.indexOf(signing));
+  assert.match(rename.run, /go test .*\^TestWindowsDeltaStageRename/);
+  assert.match(rename.run, /TestWindowsDeltaStageRenameWaitsForDirectoryHandle/);
+  assert.match(rename.run, /throw/);
+  const groups = [];
+  for (const selected of [false, true]) {
+    ctx.inputs.artifact_only = selected;
+    groups.push(value(wf.concurrency.group, ctx));
+    assert.equal(enabled(rename, ctx), selected);
+    for (const step of [build, signing, packaging, build.steps.find(s => s.id === "upload"), wf.jobs["test-windows-installer"]]) {
+      assert.equal(enabled(step, ctx), true);
+    }
+    for (const name of ["mirror-windows-installer", "publish-windows-rag", "publish-windows-branch"]) {
+      assert.equal(enabled(wf.jobs[name], ctx), !selected, name);
+    }
+  }
+  assert.notEqual(...groups, "a CI-only dispatch must not cancel a normal publisher");
+});
 
 test("macOS RAG signature failure leaves the installer and mirror available but blocks signed updates", () => {
   const jobs = workflow("macos-installer").jobs;

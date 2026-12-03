@@ -2829,7 +2829,10 @@ function assertBrowserIPC(event) {
     throw new Error("Browser control is only available from the LazyMind main window");
   }
 }
-const invokeUpdateHelper = createUpdateHelperClient({ helperPath: path.join(runtimeResourcesRoot, "bin", isWindows ? "lazymind-update-helper.exe" : "lazymind-update-helper") });
+const invokeUpdateHelper = createUpdateHelperClient({
+  helperPath: path.join(runtimeResourcesRoot, "bin", isWindows ? "lazymind-update-helper.exe" : "lazymind-update-helper"),
+  report: message => appendStartupLog("update", message),
+});
 const updateInstallerOptions = { currentVersion: app.getVersion(), isPackaged: app.isPackaged,
   resourcesPath: process.resourcesPath, setQuitting: (value) => { isQuitting = value; allowWindowClose = value; }, quit: () => app.quit() };
 const nativeUpdateInstaller = unsignedTestProfile
