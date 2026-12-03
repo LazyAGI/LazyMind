@@ -150,7 +150,6 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const [sessionId, setSessionId] = useState("");
   const [academicConversation, setAcademicConversation] = useState("");
   const activeConversation = routeConversationId || sessionId;
-  const academicSummary = useAcademicChatSummary(activeConversation === academicConversation ? activeConversation : "");
   const [waitingForAcademicLaunch, setWaitingForAcademicLaunch] = useState(false);
   const artifactPreview = useArtifactPreviewController(routeConversationId || sessionId);
   const fork = useForkConversation(routeConversationId || sessionId);
@@ -316,6 +315,10 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   );
   const workflowSession = useWorkflowStore((s) =>
     sessionId ? s.sessionByConversation[sessionId] ?? null : null,
+  );
+  const academicSummary = useAcademicChatSummary(
+    activeConversation === academicConversation ? activeConversation : "",
+    sessionId === activeConversation && workflowSession?.workflow_id === "paper_expansion" && workflowSession.status === "completed",
   );
   useLayoutEffect(() => {
     setExpandedRailTab("chat");

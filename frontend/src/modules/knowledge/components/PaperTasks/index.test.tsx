@@ -172,6 +172,14 @@ describe('paper task startup routes', () => {
         expect(screen.queryByText(/货币成本|模型与上游用量记录/)).not.toBeInTheDocument();
     });
 
+    it('puts the delivered reading list before the process for a completed fast expansion', async () => {
+        vi.mocked(getExpansion).mockResolvedValue({ ...detail, record: { ...record, budget_mode: 'fast' } });
+        mount(undefined, '?expansion_id=r');
+        const table = await screen.findByRole('table');
+        const progress = screen.getByRole('region', { name: '拓展进展' });
+        expect(table.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
     it('shows the original request in the research context above supplementary questions', async () => {
         vi.mocked(getExpansion).mockResolvedValue({ ...detail, record: { ...record, status: 'awaiting_info', version: 0,
             preparation: { original_instruction: '原始研究目标', user_instruction: '原始研究目标', summary: '', selected_directions: [], directions: [],

@@ -588,6 +588,11 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
         : !canImport ? t('paperTasks.importForbidden') : !confirmationEligible.length ? t('paperTasks.noImportableSelection') : '';
     const activeTask = launch?.kind;
     const reviewDetail = detail?.record.goal === 'review';
+    const papersFirst = resultReady && !reviewDetail && detail?.record.budget_mode === 'fast';
+    const researchDetails = detail && <>
+        <ExpansionDetails key={`details-${detail.record.id}`} detail={detail} onRefresh={() => openDetail(detail.record.id)} onStart={id => goChat(id, detail.record.goal === 'review')} />
+        {resultReady && <GeneratedContents key={detail.record.id} items={detail.handoffs} onOpen={goChat} onReview={openReviewRecord} />}
+    </>;
     const actions = <div className="paper-library-task-actions" role="group" aria-label="论文工具">
             <Tooltip title={openTaskMenu === 'expansion' ? undefined : t('paperTasks.expansionHint')} trigger={['hover', 'focus']}>
                 <span><Dropdown onOpenChange={open => setOpenTaskMenu(open ? 'expansion' : undefined)} trigger={['click']} placement="bottomLeft" menu={{ items: [
@@ -690,8 +695,7 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
                     <div className="paper-expansion-navigation">
                         <Button type="link" disabled={detail.chat_status !== 'available'} onClick={() => goChat(detail.record.conversation_id, reviewDetail)}>{t(reviewDetail ? 'paperTasks.reviewFlow.openChat' : 'paperTasks.overview.openChat')}</Button>
                     </div>
-                    <ExpansionDetails key={`details-${detail.record.id}`} detail={detail} onRefresh={() => openDetail(detail.record.id)} onStart={id => goChat(id, detail.record.goal === 'review')} />
-                    {resultReady && <GeneratedContents key={detail.record.id} items={detail.handoffs} onOpen={goChat} onReview={openReviewRecord} />}
+                    {!papersFirst && researchDetails}
                     {resultReady && source && <>
                     <div className="paper-expansion-papers-summary"><Typography.Text strong>{t('paperTasks.paperCount', { count: papers.length })}</Typography.Text><Typography.Text type="secondary">{t('paperTasks.downloadedCount', { count: papers.filter(item => source.contents.some(content => content.paper_id === item.paper.paper_id && content.quality?.downloaded)).length })} · {t('paperTasks.availableCount', { count: available })}{processing > 0 && <> · {t('paperTasks.processingFulltextCount', { count: processing })}</>}</Typography.Text></div>
                     <div className="paper-expansion-result-toolbar">
@@ -812,6 +816,7 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
                         } },
                     ]} />
                     </>}
+                    {papersFirst && researchDetails}
                 </>}
                 <Modal open={resultReady && !!confirmation} width={640} className="paper-expansion-confirmation" title={t(confirmation?.kind === 'review' ? 'paperTasks.reviewConfirmTitle' : 'paperTasks.bulkImportTitle')}
                     onCancel={() => !busy && !topicBusy && setConfirmation(undefined)} onOk={() => confirmation?.kind === 'review' ? void submitReview() : confirmation && void submitImport(confirmation.source, confirmationEligible, confirmation.requestKey)}

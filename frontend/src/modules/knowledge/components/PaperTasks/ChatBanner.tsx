@@ -1,4 +1,4 @@
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { ArrowRightOutlined, CheckCircleOutlined } from '@ant-design/icons';
 import './ChatBanner.scss';
 import { Alert, Button, Space } from 'antd';
@@ -11,17 +11,21 @@ import type { AcademicChatSummary } from '@/api/generated/core-client';
 import ReviewFlow from './ReviewFlow';
 import { AcademicSummaryContext } from './academicSummaryContext';
 
-export function useAcademicChatSummary(conversation: string) {
+export function useAcademicChatSummary(conversation: string, workflowCompleted = false) {
     const navigate = useNavigate();
     const { search } = useLocation();
     const [loaded, setLoaded] = useState<{ conversation: string; summary: AcademicChatSummary }>();
     const context = loaded?.conversation === conversation ? loaded.summary : undefined;
+    const refreshOnCompletion = useRef<() => void>();
     const auto = new URLSearchParams(search).get('paper_auto_review') === '1';
     useEffect(() => {
         if (!conversation)
             return;
+        const controller = new AbortController();
         let active = true;
         let pending = false;
+        let lastStatus: string | undefined;
+        let completionPending = false;
         let timer: number | undefined;
         const schedule = () => {
             window.clearTimeout(timer);
@@ -33,10 +37,11 @@ export function useAcademicChatSummary(conversation: string) {
             window.clearTimeout(timer);
             pending = true;
             try {
-                const res = await axiosInstance.get(`${BASE_URL}/api/core/academic/chat-context`, { params: { conversation_id: conversation, view: 'summary' }, silentError: true } as never);
+                const res = await axiosInstance.get(`${BASE_URL}/api/core/academic/chat-context`, { params: { conversation_id: conversation, view: 'summary' }, signal: controller.signal, silentError: true } as never);
                 if (!active)
                     return;
                 const next: AcademicChatSummary = res.data.data || res.data;
+                lastStatus = next.status;
                 setLoaded({ conversation, summary: next });
                 const awaitingFulltext = (next.processing_count ?? 0) > 0;
                 const awaitingReview = next.goal === 'review' && next.research_complete !== false;
@@ -51,18 +56,31 @@ export function useAcademicChatSummary(conversation: string) {
             }
             finally {
                 pending = false;
+                const followUp = active && completionPending && lastStatus !== 'completed';
+                completionPending = false;
+                if (followUp) void refresh();
             }
         };
         const onFocus = () => void refresh();
+        refreshOnCompletion.current = () => {
+            if (lastStatus === 'completed') return;
+            if (pending) completionPending = true;
+            else void refresh();
+        };
         setLoaded(undefined);
         void refresh();
         window.addEventListener('focus', onFocus);
         return () => {
             active = false;
+            controller.abort();
+            refreshOnCompletion.current = undefined;
             window.clearTimeout(timer);
             window.removeEventListener('focus', onFocus);
         };
-    }, [conversation, auto]);
+    }, [conversation]);
+    useEffect(() => {
+        if (workflowCompleted) refreshOnCompletion.current?.();
+    }, [conversation, workflowCompleted]);
     useEffect(() => {
         if (auto && context?.goal === 'review' && context.next_conversation_id) {
             window.dispatchEvent(new Event(CHAT_CONVERSATION_LIST_REFRESH_EVENT));
@@ -70,6 +88,11 @@ export function useAcademicChatSummary(conversation: string) {
         }
     }, [auto, context?.goal, context?.next_conversation_id, navigate]);
     return context;
+}
+
+// Warm the destination on navigation intent. Paper data is still read under the active account.
+function preloadResultsPage() {
+    void import('@/modules/knowledge/pages/detail').catch(() => {});
 }
 
 export default function AcademicChatBanner({ placement = 'header' }: { placement?: 'header' | 'footer' }) {
@@ -90,7 +113,7 @@ export default function AcademicChatBanner({ placement = 'header' }: { placement
                 <CheckCircleOutlined className="paper-chat-result__icon" aria-hidden="true" />
                 {t('paperTasks.expansionCompleted', { count: context.paper_count ?? 0 })}
             </span>
-            {resultUrl && <Link className="paper-chat-result__link" to={resultUrl}>
+            {resultUrl && <Link className="paper-chat-result__link" to={resultUrl} onPointerEnter={preloadResultsPage} onFocus={preloadResultsPage}>
                 {t('paperTasks.viewResult')}<ArrowRightOutlined aria-hidden="true" />
             </Link>}
         </div>;

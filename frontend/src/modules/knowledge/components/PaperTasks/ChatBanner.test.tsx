@@ -20,8 +20,8 @@ function CurrentLocation() {
     return <div data-testid="location">{location.pathname + location.search}</div>;
 }
 
-function Page({ conversation }: { conversation: string }) {
-    const summary = useAcademicChatSummary(conversation);
+function Page({ conversation, completed = false }: { conversation: string; completed?: boolean }) {
+    const summary = useAcademicChatSummary(conversation, completed);
     return <I18nextProvider i18n={i18n}><AcademicSummaryContext.Provider value={summary}>
         <header><AcademicChatBanner /></header><footer><AcademicChatBanner placement="footer" /></footer>
     </AcademicSummaryContext.Provider><CurrentLocation /></I18nextProvider>;
@@ -126,6 +126,38 @@ describe('paper Chat navigation', () => {
         await tick(9000);
         expect(get).toHaveBeenCalledTimes(2);
         expect(screen.queryByRole('region', { name: '综述流程' })).not.toBeInTheDocument();
+    });
+
+    it('reads the final count on workflow completion without waiting for the scheduled poll', async () => {
+        get.mockResolvedValueOnce({ data: { ...summary, kind: 'expansion', status: 'running' } })
+            .mockResolvedValueOnce({ data: { ...summary, kind: 'expansion', status: 'completed', paper_count: 4 } });
+        const view = render(<MemoryRouter><Page conversation="expand" /></MemoryRouter>);
+        await tick();
+        view.rerender(<MemoryRouter><Page conversation="expand" completed /></MemoryRouter>);
+        await tick();
+        expect(screen.getByText('论文拓展已完成，共找到 4 篇相关文献')).toBeVisible();
+        await tick(3000);
+        expect(get).toHaveBeenCalledTimes(2);
+    });
+
+    it('refetches once if an in-flight running summary arrives after the completion signal', async () => {
+        let resolveRunning!: (value: { data: typeof summary }) => void;
+        get.mockImplementationOnce(() => new Promise(resolve => { resolveRunning = resolve; }))
+            .mockResolvedValueOnce({ data: { ...summary, kind: 'expansion', status: 'completed', paper_count: 7 } });
+        const view = render(<MemoryRouter><Page conversation="slow" /></MemoryRouter>);
+        view.rerender(<MemoryRouter><Page conversation="slow" completed /></MemoryRouter>);
+        expect(get).toHaveBeenCalledTimes(1);
+        await act(async () => { resolveRunning({ data: { ...summary, kind: 'expansion', status: 'running' } }); });
+        expect(screen.getByText('论文拓展已完成，共找到 7 篇相关文献')).toBeVisible();
+        expect(get).toHaveBeenCalledTimes(2);
+    });
+
+    it('reuses the in-flight completed summary when opening history', async () => {
+        get.mockResolvedValue({ data: { ...summary, kind: 'expansion', status: 'completed', paper_count: 2 } });
+        render(<MemoryRouter><Page conversation="history" completed /></MemoryRouter>);
+        await tick();
+        expect(screen.getByText('论文拓展已完成，共找到 2 篇相关文献')).toBeVisible();
+        expect(get).toHaveBeenCalledTimes(1);
     });
 
     it('refreshes a failed expansion through retry and completion without focus or navigation', async () => {
