@@ -38,6 +38,10 @@ on:
         value: ${{ jobs.build-windows-installer.outputs.release_tag }}
   workflow_dispatch:
     inputs:
+      reissue_windows_policy:
+        description: "Recovery only: re-sign the existing Windows 0.0.57 to 0.0.58 policy at sequence 4 (no build)"
+        type: boolean
+        default: false
       skip_installed_upgrade:
         description: "Skip the installed A-to-B upgrade test after publishing"
         type: boolean
@@ -51,8 +55,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-installer-${{ inputs.git_ref || github.ref }}
-  cancel-in-progress: true
+  group: ${{ inputs.reissue_windows_policy && 'windows-policy-reissue-4' || format('windows-installer-{0}', inputs.git_ref || github.ref) }}
+  cancel-in-progress: ${{ !inputs.reissue_windows_policy }}
 
 env:
   CI: "true"
@@ -76,7 +80,111 @@ env:
   LAZYMIND_DESKTOP_PRUNE_PYTHON: "true"
 
 jobs:
+  reissue-windows-policy:
+    name: Reissue signed Windows branch policy 2 to 4
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && inputs.reissue_windows_policy && !inputs.git_ref &&
+          github.repository == 'sunjh2222/LazyMind' && github.ref == 'refs/heads/feat-v05-1019' &&
+          github.actor == 'sunjh2222' && github.triggering_actor == 'sunjh2222' &&
+          !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON }}
+    environment: desktop_updates_test
+    concurrency:
+      group: desktop-update-publication
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      POLICY_PATH: updates/windows-test/trial-1/in-place/branch/policy.json
+      OLD_SHA: e35174699a0f2cdd50013fee78686e9d685cbc1f2947d03ffba609c69acf61ea
+      PAYLOAD_SHA: b8182c76e258aa3ed33ef89c95aaa841eb953f5a8bc26edb40717d347a5fbf4c
+      POLICY_URL: https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/updates/windows-test/trial-1/in-place/branch/policy.json
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Pin the current dataset commit and public policy
+        env:
+          CONFIGURED_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+          CONFIGURED_KEY: ${{ vars.LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID }}
+        run: |
+          set -euo pipefail
+          test "${CONFIGURED_REPO}" = sunjh2222/lazymind-updates
+          test "${CONFIGURED_KEY}" = windows-qa-1
+          git clone --bare --filter=blob:none --depth=1 --single-branch --branch master --no-tags https://www.modelscope.cn/datasets/sunjh2222/lazymind-updates.git dataset.git
+          git --git-dir=dataset.git show "HEAD:${POLICY_PATH}" > previous.json
+          echo "${OLD_SHA}  previous.json" | sha256sum --check
+          curl --fail --silent --show-error --location --max-time 30 "${POLICY_URL}" -o public-before.json
+          cmp previous.json public-before.json
+      - name: Sign only the pinned sequence-four payload
+        env:
+          RELEASE_KEY: ${{ secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY }}
+        run: |
+          node <<'JS'
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const assert = require('node:assert/strict');
+          const envelope = JSON.parse(fs.readFileSync('previous.json'));
+          const before = Buffer.from(envelope.payload, 'base64');
+          const key = crypto.createPublicKey({ format: 'der', type: 'spki', key: Buffer.concat([
+            Buffer.from('302a300506032b6570032100', 'hex'),
+            Buffer.from('ao5zM7JmdJR8sVdBQJ/V0eOqlOpZVO+KpLXVBusKXU8=', 'base64')
+          ]) });
+          assert.equal(envelope.keyId, 'windows-qa-1');
+          assert.ok(crypto.verify(null, before, key, Buffer.from(envelope.signature, 'base64')));
+          const prior = JSON.parse(before);
+          assert.equal(prior.policySequence, 2);
+          const after = Buffer.from(before.toString('utf8').replace('"policySequence":2,', '"policySequence":4,'));
+          assert.deepEqual(JSON.parse(after), { ...prior, policySequence: 4 });
+          assert.equal(crypto.createHash('sha256').update(after).digest('hex'), process.env.PAYLOAD_SHA);
+          const signature = crypto.sign(null, after, crypto.createPrivateKey(process.env.RELEASE_KEY));
+          assert.ok(crypto.verify(null, after, key, signature));
+          fs.writeFileSync('signed.json', JSON.stringify({ ...envelope, payload: after.toString('base64'), signature: signature.toString('base64') }), { flag: 'wx' });
+          JS
+      - name: Commit only policy.json and fast-forward the pinned dataset head
+        env:
+          MS_WRITE: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "${MS_WRITE}"
+          export GIT_DIR="$PWD/dataset.git"
+          parent="$(git rev-parse HEAD)"
+          git read-tree "${parent}"
+          blob="$(git hash-object -w signed.json)"
+          git update-index --cacheinfo "100644,${blob},${POLICY_PATH}"
+          tree="$(git write-tree)"
+          commit="$(git -c user.name='LazyMind release' -c user.email='sunjh2222@users.noreply.github.com' commit-tree "${tree}" -p "${parent}" -m 'Reissue Windows branch update policy at sequence 4')"
+          test "$(git diff-tree --no-commit-id --name-only -r "${commit}")" = "${POLICY_PATH}"
+          export GIT_ASKPASS="${RUNNER_TEMP}/modelscope-policy-askpass"
+          trap 'rm -f "${GIT_ASKPASS}"' EXIT
+          cat > "${GIT_ASKPASS}" <<'SH'
+          #!/bin/sh
+          case "$1" in
+            *Username*) echo oauth2 ;;
+            *Password*) printf '%s\n' "${MS_WRITE}" ;;
+            *) exit 1 ;;
+          esac
+          SH
+          chmod 700 "${GIT_ASKPASS}"
+          git -c credential.helper= push origin "${commit}:refs/heads/master"
+          echo "Policy commit: ${commit}" >> "${GITHUB_STEP_SUMMARY}"
+      - name: Verify the signed public policy
+        run: |
+          set -euo pipefail
+          for delay in 0 1 2 4 8 16 32; do
+            sleep "${delay}"
+            status=0
+            http="$(curl --silent --show-error --location --max-time 20 --write-out '%{http_code}' "${POLICY_URL}" -o public.json)" || status=$?
+            case "${status}" in 0) ;; 6|7|18|28|52|55|56) continue ;; *) exit "${status}" ;; esac
+            case "${http}" in 200) ;; 404|408|429|500|502|503|504) continue ;; *) echo "Public read returned HTTP ${http}" >&2; exit 1 ;; esac
+            if cmp -s signed.json public.json; then
+              echo 'Public Windows sequence 4 verified.' >> "${GITHUB_STEP_SUMMARY}"
+              exit 0
+            fi
+            cmp -s previous.json public.json || { echo 'Unexpected public policy; reconcile the remote state.' >&2; exit 1; }
+          done
+          exit 1
+
   build-windows-installer:
+    if: ${{ !inputs.reissue_windows_policy }}
     name: Build Windows x64 installer
     runs-on: windows-2025
     timeout-minutes: 120
