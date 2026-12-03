@@ -1088,12 +1088,26 @@
   z-index: 2;
   display: flex;
   align-items: center;
-  padding-left: 4px;
+  padding: 4px;
+  gap: 4px;
   background: var(--baseBase, #fff);
   border-bottom-left-radius: 6px;
 
   > div {
     position: static;
+    align-items: center;
+    padding: 0;
+    gap: 4px;
+  }
+
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 28px;
+    height: 28px;
+    padding: 0;
   }
 }
 

@@ -254,7 +254,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
     conversationFiltersRef.current = conversationFilters;
     const [knownSources, setKnownSources] = useState(readKnownConversationSources);
     const visibleSources = [...new Set([
-      "lazymind", "deepseek-harness",
+      "lazymind",
       ...knownSources,
       ...(conversationFilters.sources ?? []),
     ])];
@@ -1386,15 +1386,14 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
                 </div>
               }
             >
-              <Tooltip title={!filterPopoverOpen && t("chat.filterConversationType")}>
-                <Button
-                  size="small"
-                  type="text"
-                  icon={<FilterOutlined />}
-                  aria-label={t("chat.filterConversationType")}
-                  style={{ padding: '0 4px' }}
-                />
-              </Tooltip>
+              <Button
+                size="small"
+                type="text"
+                icon={<FilterOutlined />}
+                aria-label={t("chat.filterConversationType")}
+                title={filterPopoverOpen ? undefined : t("chat.filterConversationType")}
+                style={{ padding: '0 4px' }}
+              />
             </Popover>
             <Tooltip title={t("settingsPage.recovery.viewArchived")}>
               <Button size="small" type="text" icon={<InboxOutlined />}

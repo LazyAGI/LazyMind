@@ -5179,6 +5179,7 @@ const zhCN = {
     workflowStatusInputsChanged: "等待重新生成",
     workflowRegenerate: "重新生成",
     workflowStatusWaiting: "等待审批",
+    workflowReplyNeeded: "待回复",
     workflowStatusWaitingInput: "等待用户输入",
     workflowStatusNextStep: "等待下一步",
     workflowStatusStartFailed: "启动失败",

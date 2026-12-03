@@ -5411,6 +5411,7 @@ const enUS = {
     workflowStatusInputsChanged: "Waiting to regenerate",
     workflowRegenerate: "Regenerate",
     workflowStatusWaiting: "Waiting for approval",
+    workflowReplyNeeded: "Reply needed",
     workflowStatusWaitingInput: "Waiting for user input",
     workflowStatusNextStep: "Waiting for next step",
     workflowStatusStartFailed: "Failed to start",

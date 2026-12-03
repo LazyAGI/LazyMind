@@ -1,6 +1,6 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { createRef, useState } from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   createRootEditorSubscription$, headingsPlugin, imagePlugin, linkPlugin, MDXEditor,
   realmPlugin, type MDXEditorMethods,
@@ -8,7 +8,8 @@ import {
 import { REDO_COMMAND, UNDO_COMMAND, type LexicalEditor } from 'lexical';
 import i18n from '@/i18n';
 import { WriterImageGroupContext, writerImageGroupPlugin } from './writerImageGroupPlugin';
-import type { WriterImageGroup } from './writerImageGroups';
+import { imageGroupMarkdown, markdownImageCandidates, type WriterImageGroup } from './writerImageGroups';
+import { MarkdownArtifactEditor } from './MarkdownArtifactEditor';
 
 const originalHitTest = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
 afterEach(() => {
@@ -17,8 +18,7 @@ afterEach(() => {
   else Reflect.deleteProperty(document, 'elementFromPoint');
 });
 
-it.each([null, '', 'Original text '])('reorders images, retaining links, dimensions and undo history (%s)', async prefix => {
-  await i18n.changeLanguage('en-US');
+beforeEach(() => {
   vi.stubGlobal('Image', function () {
     const image = document.createElement('img');
     Object.defineProperty(image, 'src', {
@@ -27,6 +27,10 @@ it.each([null, '', 'Original text '])('reorders images, retaining links, dimensi
     });
     return image;
   });
+});
+
+it.each([null, '', 'Original text '])('reorders images, retaining links, dimensions and undo history (%s)', async prefix => {
+  await i18n.changeLanguage('en-US');
   let editor!: LexicalEditor;
   const captureEditor = realmPlugin({ init(realm) {
     realm.pub(createRootEditorSubscription$, value => { editor = value; return () => {}; });
@@ -127,4 +131,19 @@ it.each([null, '', 'Original text '])('reorders images, retaining links, dimensi
   fireEvent.keyDown(window, { key: 'Escape' });
   await act(async () => fireEvent.mouseUp(window, { clientX: 100, clientY: 95 }));
   expect(methods.current!.getMarkdown()).toBe(unchanged);
+});
+
+it('keeps the surviving images in their sliding gallery after deleting the middle image', async () => {
+  await i18n.changeLanguage('en-US');
+  const content = ['First', 'Second', 'Third'].map(name => `![${name}](https://example.com/${name}.png)`).join('\n\n');
+  const images = markdownImageCandidates(content)[0].images;
+  const markdown = imageGroupMarkdown(content, [{ images, layout: 'sliding' }]);
+  const view = render(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1} onSave={async () => 2} />);
+  const image = await view.findByAltText('Second');
+  const remove = image.closest('[data-editor-block-type="image"]')?.querySelector<HTMLButtonElement>('button[title="Delete image"]');
+  expect(remove).toBeTruthy();
+  await act(async () => fireEvent.click(remove!));
+  await waitFor(() => expect(view.container.querySelector('.writer-image-group')).toHaveAttribute('data-image-count', '2'));
+  expect(view.container.querySelector('.writer-image-group')).toHaveAttribute('data-layout', 'sliding');
+  expect(view.queryByAltText('Second')).toBeNull();
 });

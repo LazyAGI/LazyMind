@@ -4,6 +4,7 @@ import i18n from '@/i18n';
 import * as downloads from '@/modules/chat/utils/workflowDownload';
 import type { SlotRevision } from '@/modules/chat/store/workflowPanel';
 import { SlotRenderer, SlotVersionPopover } from '../SlotComponents';
+import { createHistoryQueue, HistorySnapshotPreview } from '../HistorySnapshotPreview';
 import * as rasterCache from './slideRasterCache';
 
 const api = vi.hoisted(() => ({ getSlotItemVersions: vi.fn(), rollbackSlotItem: vi.fn() }));
@@ -131,4 +132,13 @@ it('shows each visible HTML thumbnail and the selected detail while raster captu
   } finally {
     capture.mockRestore();
   }
+});
+
+it('renders a saved page prompt as Markdown and hides its format marker', async () => {
+  const snapshot = { text: '<!-- ppt-page-prompt:v1 -->\n\n## Visual style\n\n- **Canvas**' };
+  const view = render(<HistorySnapshotPreview kind='markdown' snapshot={snapshot} detail
+    session='history' label='Revision 1' schedule={createHistoryQueue()} allowDownload={false} />);
+  await screen.findByRole('heading', { name: 'Visual style' });
+  expect(screen.getByText('Canvas').tagName).toBe('STRONG');
+  expect(view.container).not.toHaveTextContent('ppt-page-prompt:v1');
 });

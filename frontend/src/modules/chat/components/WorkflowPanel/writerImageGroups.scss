@@ -194,7 +194,7 @@
   white-space: nowrap;
 }
 
-.writer-image-drag-indicator[data-position='merge-after']::after {
+.writer-image-drag-indicator[data-label]:not([data-label=''])[data-position='merge-after']::after {
   left: auto;
   right: 4px;
 }

@@ -1524,7 +1524,10 @@ describe("RecordList conversation pinning", () => {
     );
   });
 
-  it("offers DSH independently of active executors and searches only selected sources", async () => {
+  it("offers connected DSH and searches only selected sources", async () => {
+    mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [
+      { id: "deepseek-harness", connected: true },
+    ] } } });
     const view = (searchText: string) => <MemoryRouter>
       <RecordList compact showBatchActions currentSessionId="" searchText={searchText} onSelected={vi.fn()} onRemove={vi.fn()} />
     </MemoryRouter>;
@@ -1551,6 +1554,7 @@ describe("RecordList conversation pinning", () => {
     const trigger = screen.getByRole("button", { name: "chat.filterConversationType" });
     fireEvent.click(trigger);
     expect(await screen.findByRole("checkbox", { name: "chat.lazyMindConversation" })).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "DeepSeek Harness (DSH)" })).toBeNull();
     expect(screen.queryByRole("checkbox", { name: "Codex CLI" })).toBeNull();
     fireEvent.click(trigger);
     mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [
