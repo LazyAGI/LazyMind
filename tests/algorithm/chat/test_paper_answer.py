@@ -167,6 +167,7 @@ def test_reader_can_search_by_source_language_without_refetching(monkeypatch, pr
     assert target in str(provider.requests[1]['messages'])
     assert 'For a Chinese question, write all explanatory prose, headings, and conclusions in Chinese' in str(
         provider.requests[0]['messages'])
+    assert 'Do not include English source quotations by default' in str(provider.requests[0]['messages'])
     assert '#paper-page-8' in ''.join(e.get('text') or '' for e in events)
     assert calls == [('/datasets/kb%2F1/documents/active/pdf-ir', 'reader')]
 
@@ -482,7 +483,19 @@ def test_missing_or_invented_link_gets_separate_source_without_repeating_answer(
     text = ''.join(frame.get('text') or '' for frame in frames)
     assert text.count('这是最后一句。') == 1 and text.count('耗时四秒。') == 1
     assert '29' not in text
-    assert '相关原文 · “The measured latency was four seconds.” [p. 3](#paper-page-3)' in text
+    assert '相关原文 · [p. 3](#paper-page-3)' in text
+    assert 'The measured latency was four seconds.' not in text
+
+
+def test_valid_page_link_needs_no_extra_english_excerpt():
+    from lazymind.chat.service.paper_answer import Passage
+    from lazymind.chat.service.paper_citations import PaperAnswerTranslator
+
+    translator = PaperAnswerTranslator(query='速度提升了多少？')
+    translator.passages.append(Passage('The measured latency fell by 10%.', 3))
+    answer = '延迟下降了 10%。[p. 3](#paper-page-3)'
+    frames = translator.finish(answer)
+    assert ''.join(frame.get('text') or '' for frame in frames) == answer
 
 
 def test_valid_fragmented_link_and_quote_survive_without_an_extra_footer():

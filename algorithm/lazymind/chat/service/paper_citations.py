@@ -94,14 +94,13 @@ class PaperAnswerTranslator(AgentEventFrameTranslator):
             return ''
         cited = [p for p in self.passages if p.link in answer]
         quotes = [next(filter(None, match)) for match in _QUOTED.findall(answer)]
-        if any(words in p.text and p.link_for(words) in answer for words in quotes for p in self.passages):
+        if cited or any(words in p.text and p.link_for(words) in answer for words in quotes for p in self.passages):
             return ''
-        # Expose an actual passage separately when the model omitted its source.
-        # This excerpt is a reading aid, never a verification of the generated claim.
-        passage = next(iter(cited), self.passages[0])
-        excerpt = next((line.strip() for line in passage.text.splitlines() if len(line.strip()) > 15), passage.text)
+        # Preserve a jump to the source without repeating English text in a
+        # Chinese answer. The link is related context, not claim verification.
+        passage = self.passages[0]
         label = '相关原文' if self.language == 'zh' else 'Related passage'
-        return f'\n\n{label} · “{excerpt[:110]}” {passage.link}'
+        return f'\n\n{label} · {passage.link}'
 
     def finish(self, final_result):
         frames = super().finish(final_result) + self._flush_tail()
