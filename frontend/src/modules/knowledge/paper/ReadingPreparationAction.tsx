@@ -119,7 +119,7 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
   function read() { setOpen(false); onRead?.(); }
   const title = setup ? '论文研读' : running ? '研读生成中' : paused ? '研读待补齐' : parseOnly ? 'PDF 解析完成' : '本篇研读已完成';
   return <><button className="paper-preparation-trigger pdf-study-ai-button" type="button" aria-label="研读论文" onClick={() => {setRestart(false); setOpen(true);}}><StudySparkle/><span>研读论文</span></button>
-    <Modal title={title} centered open={open} width={800} className="paper-preparation-modal" onCancel={() => setOpen(false)} footer={<Space wrap>
+    <Modal title={title} centered open={open} width={800} className="paper-preparation-modal" transitionName="" maskTransitionName="" onCancel={() => setOpen(false)} footer={<Space wrap>
       <Button onClick={() => setOpen(false)}>{running || paused ? '收起' : '关闭'}</Button>
       {completed && !setup && target.canWrite !== false && <Button onClick={() => {setScope('ai_study');setRestart(true);}}>{parseOnly ? '生成本篇解读' : '我不满意，重新研读'}</Button>}
       {!setup && (hasResults || completed && !parseOnly) && onRead && <Button type="primary" onClick={read}>{completed ? '开始阅读' : '阅读已有解读'}</Button>}
