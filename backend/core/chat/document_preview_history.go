@@ -14,6 +14,7 @@ import (
 )
 
 var historyToolParagraph = regexp.MustCompile(`(?is)<p\b[^>]*\bid=["']call_[^"']+["'][^>]*>.*?</p>`)
+var historyToolStatus = regexp.MustCompile(`(?is)<(?:tp|trp)\b[^>]*>.*?</(?:tp|trp)>`)
 var historyCodeFence = regexp.MustCompile("(?ms)^\\s*```[^\\n]*\\n.*?^\\s*```")
 var historyHTMLDocument = regexp.MustCompile(`(?is)<!doctype\s+html[^>]*>|<html\b[^>]*>`)
 var historyHTMLTag = regexp.MustCompile(`<[^>]+>`)
@@ -22,6 +23,7 @@ var historyMarkdownMarks = regexp.MustCompile("(?m)^\\s{0,3}(?:#{1,6}\\s+|[-*+]\
 
 func documentHistorySummary(answer, question string) string {
 	text := conversationTitleText(answer)
+	text = historyToolStatus.ReplaceAllString(text, " ")
 	text = historyToolParagraph.ReplaceAllString(text, " ")
 	text = historyCodeFence.ReplaceAllString(text, " ")
 	if start := historyHTMLDocument.FindStringIndex(text); start != nil {
