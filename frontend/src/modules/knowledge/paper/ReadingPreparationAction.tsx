@@ -1,7 +1,7 @@
 import { StudySparkle } from '@/components/ui/PdfStudyActivation';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { Alert, Button, Radio, type RadioChangeEvent, Segmented, Space, Spin } from 'antd';
+import { Alert, Button, Radio, type RadioChangeEvent, Space, Spin } from 'antd';
 import { getLocalizedErrorMessage } from '@/components/request';
 import type { PdfIRTarget } from '../api/pdfIR';
 import { getReadingPreparation, prepareReading, type ReadingPreparation, type ReadingScope } from '../api/readingPreparation';
@@ -15,7 +15,9 @@ export function studyRunning(state?: ReadingPreparation) {
 function StudyExample() {
   const [kind, setKind] = useState('图');
   return <section className="study-example"><div className="study-example-heading"><strong>解读示例</strong><span>示意内容 · 实际解读以本篇论文为准</span></div>
-    <Segmented aria-label="选择解读示例" options={['图', '表', '公式']} value={kind} onChange={(value: string | number) => setKind(String(value))}/>
+    <div className="study-example-switch" role="group" aria-label="选择解读示例">{['图', '表', '公式'].map(option =>
+      <button key={option} type="button" aria-pressed={kind === option} onClick={() => setKind(option)}>{option}</button>
+    )}</div>
     {kind === '图' && <><figure className="study-example-diagram" aria-label="检索增强问答流程图"><span>提出问题</span><i>→</i><span>定位证据</span><i>→</i><span>生成解读</span></figure><p>先找到与问题相关的原文，再依据这些段落生成可追溯的解读。</p></>}
     {kind === '表' && <><table><caption>测试准确率示例</caption><thead><tr><th>方法</th><th>准确率</th></tr></thead><tbody><tr><td>完整方法</td><td>82%</td></tr><tr><td>移除策略库</td><td>76%</td></tr></tbody></table><p>移除策略库后，准确率下降了 6 个百分点。这组对照衡量了策略库在该任务中的贡献。</p></>}
     {kind === '公式' && <><div className="study-example-equation">F₁ = 2PR / (P + R)</div><p>P 表示精确率，R 表示召回率。F₁ 取两者的调和平均值，任一项较低都会拉低得分。</p></>}

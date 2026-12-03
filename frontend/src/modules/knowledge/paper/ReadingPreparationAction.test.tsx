@@ -220,8 +220,13 @@ it('switches labeled examples and explicitly submits parse alone', async () => {
  render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}}/></ConfigProvider>);
  fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
  await waitFor(() => expect(screen.getByText('解读示例')).toBeVisible());
- fireEvent.click(screen.getByText('公式',{selector:'.ant-segmented-item-label'}));
+ fireEvent.click(screen.getByRole('button',{name:'公式'}));
  expect(screen.getByText(/F₁ =/)).toBeVisible();
+ expect(screen.getByRole('button',{name:'公式'})).toHaveAttribute('aria-pressed','true');
+ fireEvent.click(screen.getByRole('button',{name:'表'}));
+ expect(screen.getByText('测试准确率示例')).toBeVisible();
+ fireEvent.click(screen.getByRole('button',{name:'图'}));
+ expect(screen.getByLabelText('检索增强问答流程图')).toBeVisible();
  fireEvent.click(screen.getByRole('radio',{name:/仅解析 PDF/}));
  await act(async()=>fireEvent.click(screen.getByRole('button',{name:/开始生成/})));
  expect(api.prepare).toHaveBeenCalledWith('ds','doc',['pdf_parse'],undefined);
