@@ -1693,7 +1693,7 @@
     min-height: 0;
     overflow: visible;
     width: 100%;
-    max-width: none;
+    max-width: 864px;
     margin-inline: auto;
     padding-block: 40px 48px;
   }
@@ -1714,10 +1714,6 @@
     background: transparent;
     box-shadow: none;
     backdrop-filter: none;
-
-    .model-provider-default-row:not(.model-provider-cloud-service-row) .model-provider-default-input {
-      max-width: none;
-    }
   }
   .model-provider-section-title { display: none; }
   .model-provider-section-subtitle { margin-top: 0; }

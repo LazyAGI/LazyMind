@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
+  CheckOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -321,8 +322,17 @@ export function ProviderKeyManager(props: ProviderKeyManagerProps) {
                 }}
                 onBlur={() => { if (!adding) void saveInline(); }}
               />
-              {adding && <Button type="primary" disabled={!inlineValue.trim() || busy} loading={inlineSaving}
-                onClick={() => void saveInline()}>{t("common.confirm")}</Button>}
+              {adding && (
+                <Button
+                  className="provider-workspace-action"
+                  icon={<CheckOutlined aria-hidden="true" />}
+                  disabled={!inlineValue.trim() || busy}
+                  loading={inlineSaving}
+                  onClick={() => void saveInline()}
+                >
+                  {t("common.confirm")}
+                </Button>
+              )}
               {inlineError ? <p id={inlineErrorId} role="alert">{inlineError}</p> : null}
             </div> : <p className="provider-workspace-key-empty">{workspace("noKeys")}</p>
           )}
