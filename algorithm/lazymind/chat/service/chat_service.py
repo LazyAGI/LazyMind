@@ -1427,6 +1427,7 @@ async def _handle_chat_impl(
         lazyllm.globals._init_sid(sid=lazyllm_session_id)
         lazyllm.locals._init_sid(sid=lazyllm_session_id)
     inject_model_config(runtime.llm_config)
+    inject_tool_config(runtime.tool_config)
     if paper_answer:
         agentic_config['enable_tool_retrieval'] = False
         lazyllm.globals['agentic_config'] = agentic_config
@@ -1443,7 +1444,7 @@ async def _handle_chat_impl(
                 role=AgentRole.CHAT, prompt=prompt, history=agent_history, tools=paper_tools,
                 execution_options=AgentExecutionOptions(
                     allow_tools=bool(paper_tools), enable_builtin_tools=False, skills=False,
-                    context_preview=is_context_inspection, max_retries=2,
+                    context_preview=is_context_inspection, max_retries=4,
                     llm_config=runtime.llm_config or {},
                     current_model_candidate_id=runtime.model_fallback_current_id,
                     model_candidates=tuple(runtime.model_fallback_candidates),
@@ -1481,7 +1482,6 @@ async def _handle_chat_impl(
         update_intentwriter,
     )
 
-    inject_tool_config(runtime.tool_config)
     env_scope_key = conversation_id or conversation.session_id
     conversation_env_vars, conversation_env_lease = _conversation_env_store.snapshot(env_scope_key)
     inject_runtime_env(runtime.user_env_vars, conversation_env_vars)
