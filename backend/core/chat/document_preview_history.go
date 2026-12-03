@@ -31,10 +31,11 @@ func documentHistorySummary(answer, question string) string {
 	}
 	text = historyMarkdownLink.ReplaceAllString(text, "$1")
 	text = html.UnescapeString(historyHTMLTag.ReplaceAllString(text, " "))
+	text = strings.TrimSpace(text)
 	text = historyMarkdownMarks.ReplaceAllString(text, "")
 	text = strings.Join(strings.Fields(text), " ")
 	if text == "" {
-		text = strings.Join(strings.Fields(displayChatHistoryContent(question)), " ")
+		text = strings.Join(strings.Fields(strings.SplitN(displayChatHistoryContent(question), "\n", 2)[0]), " ")
 	}
 	chars := []rune(text)
 	if len(chars) > 160 {
