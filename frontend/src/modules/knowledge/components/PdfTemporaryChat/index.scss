@@ -280,8 +280,8 @@
     align-items: center; gap: 10px; min-height: 62px; padding: 10px 12px;
     text-align: start; border: 1px solid var(--reader-edge); border-radius: 10px;
     background: #fff; color: var(--reader-ink); cursor: pointer; font: inherit;
-    transition: background-color .15s, border-color .15s;
-    &:hover, &:focus-visible { background: var(--reader-paper); border-color: var(--reader-accent); }
+    contain: paint;
+    &:hover, &:focus-visible { background: var(--reader-tint); border-color: var(--reader-accent); }
     &:focus-visible { outline: 2px solid var(--reader-accent); outline-offset: 2px; }
   }
 }
@@ -310,8 +310,6 @@
   &__heading > button:disabled { cursor: default; }
   blockquote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin: 4px 0; color: var(--reader-secondary); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
 }
-
-@media (prefers-reduced-motion: reduce) { .paper-assistant-prompts > button { transition: none; } }
 
 .pdf-temporary-chat:has(.paper-assistant-quote) .paper-assistant-welcome { display: none; }
 
