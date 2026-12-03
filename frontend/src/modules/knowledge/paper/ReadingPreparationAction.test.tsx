@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { usePdfIR } from '../api/pdfIR';
 import { ConfigProvider } from 'antd';
@@ -41,7 +41,13 @@ it('shows the parsed formula and visual total before generation starts', async (
   });
   render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}}/></ConfigProvider>);
   fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
-  await waitFor(() => expect(screen.getByText('公式图表 0 / 6')).toBeVisible());
+  await waitFor(() => expect(screen.getByRole('list', {name:'研读进度'})).toBeVisible());
+  const rows = within(screen.getByRole('list', {name:'研读进度'})).getAllByRole('listitem');
+  expect(rows.map(row => row.textContent)).toEqual([
+    expect.stringContaining('公式0 / 2'),
+    expect.stringContaining('图0 / 3'),
+    expect.stringContaining('表0 / 1'),
+  ]);
   expect(api.prepare).not.toHaveBeenCalled();
 });
 
@@ -56,7 +62,13 @@ it('keeps the completed dialog compact and shows only aggregate progress', async
   });
   render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}}/></ConfigProvider>);
   fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
-  await waitFor(() => expect(screen.getByText('公式图表 4 / 4')).toBeVisible());
+  await waitFor(() => expect(screen.getByRole('list', {name:'研读进度'})).toBeVisible());
+  const rows = within(screen.getByRole('list', {name:'研读进度'})).getAllByRole('listitem');
+  expect(rows.map(row => row.textContent)).toEqual([
+    expect.stringContaining('公式0 / 0'),
+    expect.stringContaining('图3 / 3'),
+    expect.stringContaining('表1 / 1'),
+  ]);
   expect(screen.queryByText('很长的图表解读摘要')).not.toBeInTheDocument();
   expect(screen.queryByText('很长的表格解读摘要')).not.toBeInTheDocument();
 });
@@ -152,13 +164,13 @@ it.each(['target change', 'unmount'])('stops closed-dialog observation on %s', a
   expect(api.prepare).not.toHaveBeenCalled();
 });
 
-it('shows preparation choices without an expansion step', async () => {
+it('shows preparation choices immediately and keeps the example collapsed', async () => {
  api.get.mockReset().mockResolvedValue({status:'not_requested'});
  const view=render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}}/></ConfigProvider>);
  fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
  await act(async()=>{});
  await waitFor(() => expect(screen.getByText('生成本篇解读')).toBeVisible());
- expect(view.baseElement.querySelector('details:not([open])')).toBeNull();
+ expect(view.baseElement.querySelector('.study-example-disclosure:not([open])')).not.toBeNull();
 });
 
 it('ignores a delayed response from a different document while the dialog stays open', async () => {
@@ -194,7 +206,8 @@ it('switches labeled examples and explicitly submits parse alone', async () => {
  api.prepare.mockResolvedValueOnce({status:'pending',job_id:'parse'});
  render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}}/></ConfigProvider>);
  fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
- await waitFor(() => expect(screen.getByText('解读示例')).toBeVisible());
+ await waitFor(() => expect(screen.getByText('查看解读示例')).toBeVisible());
+ fireEvent.click(screen.getByText('查看解读示例'));
  fireEvent.click(screen.getByText('公式',{selector:'.ant-segmented-item-label'}));
  expect(screen.getByText(/F₁ =/)).toBeVisible();
  fireEvent.click(screen.getByRole('radio',{name:/仅解析 PDF/}));
@@ -208,7 +221,7 @@ it('opens actual completed results and submits a fresh reading only after confir
  api.prepare.mockResolvedValueOnce({status:'pending',job_id:'again'});
  render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}} onRead={read}/></ConfigProvider>);
  fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
-  await waitFor(() => expect(screen.getByText('公式图表 2 / 2')).toBeVisible());
+  await waitFor(() => expect(screen.getByRole('list', {name:'研读进度'})).toBeVisible());
  fireEvent.click(screen.getByRole('button',{name:'开始阅读'}));
  expect(read).toHaveBeenCalledOnce();
  fireEvent.click(screen.getByRole('button',{name:'研读论文'}));

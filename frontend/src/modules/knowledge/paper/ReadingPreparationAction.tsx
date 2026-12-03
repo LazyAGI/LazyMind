@@ -1,12 +1,12 @@
 import { StudySparkle } from '@/components/ui/PdfStudyActivation';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Alert, Button, Modal, Radio, type RadioChangeEvent, Segmented, Space, Spin } from 'antd';
 import { getLocalizedErrorMessage } from '@/components/request';
 import type { PdfIRTarget } from '../api/pdfIR';
 import { getReadingPreparation, prepareReading, type ReadingPreparation, type ReadingScope } from '../api/readingPreparation';
 import './PaperPreparationStatus.css';
 
-export const studyKinds = [{ id: 'figure', name: '图' }, { id: 'table', name: '表' }, { id: 'formula', name: '公式' }] as const;
+export const studyKinds = [{ id: 'formula', name: '公式' }, { id: 'figure', name: '图' }, { id: 'table', name: '表' }] as const;
 const parseLabels: Record<string, string> = { not_requested: '等待解析', queued: '排队中', running: '解析中', ready: '已解析', failed: '解析失败', unavailable: '解析服务不可用' };
 export function studyRunning(state?: ReadingPreparation) {
   return state?.status === 'running' || (state?.status === 'pending' && !['reading_quota_exhausted', 'reading_structure_required'].includes(state.error_code || ''));
@@ -18,6 +18,26 @@ function StudyExample() {
     {kind === '图' && <><figure className="study-example-diagram" aria-label="检索增强问答流程图"><span>读者提问</span><i>↓</i><span>检索原文段落</span><i>↓</i><span>结合原文生成回答</span></figure><p>中间的检索步骤找出与问题相关的段落。生成回答时，模型可以直接引用这些段落中的证据。</p></>}
     {kind === '表' && <><table><caption>测试准确率示例</caption><thead><tr><th>方法</th><th>准确率</th></tr></thead><tbody><tr><td>完整方法</td><td>82%</td></tr><tr><td>移除策略库</td><td>76%</td></tr></tbody></table><p>移除策略库后，准确率下降了 6 个百分点。这组对照衡量了策略库在该任务中的贡献。</p></>}
     {kind === '公式' && <><div className="study-example-equation">F₁ = 2PR / (P + R)</div><p>P 表示精确率，R 表示召回率。F₁ 取两者的调和平均值，任一项较低都会拉低得分。</p></>}
+  </section>;
+}
+
+function StudyProgress({ state }: { state?: ReadingPreparation }) {
+  const total = state?.capabilities?.reduce((sum, cap) => sum + cap.total, 0) ?? 0;
+  const known = state?.parse_status === 'ready' || total > 0;
+  const completed = state?.capabilities?.reduce((sum, cap) => sum + (state.round_completed?.[cap.id] ?? cap.completed), 0) ?? 0;
+  return <section className="study-progress-panel" aria-label="本篇研读进度">
+    <div className="study-progress-head"><span>本篇进度</span><span className="study-parse-state">PDF {parseLabels[state?.parse_status || ''] || '读取中'}</span></div>
+    <div className="study-progress-list" role="list" aria-label="研读进度">{studyKinds.map(({ id, name }) => {
+      const cap = state?.capabilities?.find(item => item.id === id);
+      const done = state?.round_completed?.[id] ?? cap?.completed ?? 0;
+      const count = known ? `${done} / ${cap?.total ?? 0}` : '— / —';
+      const percent = cap?.total ? Math.min(100, Math.max(0, done / cap.total * 100)) : 0;
+      return <div className="study-progress-row" role="listitem" key={id}>
+        <div className="study-progress-row-main"><span className={`study-progress-mark study-progress-mark--${id}`} aria-hidden="true"/><strong>{name}</strong><span className="study-progress-count">{count}</span></div>
+        <div className="study-progress-track" aria-hidden="true"><span style={{ width: `${percent}%` } as CSSProperties}/></div>
+      </div>;
+    })}</div>
+    <span className="study-progress-announcement" role="status" aria-atomic="true">{known ? `公式、图和表已研读 ${completed} 项，共 ${total} 项` : 'PDF 解析后显示研读数量'}</span>
   </section>;
 }
 
@@ -81,10 +101,6 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
   const completed = state?.status === 'succeeded' && !partial;
   const setup = restart || (!running && !paused && !completed);
   const hasResults = state?.capabilities?.some(cap => cap.completed > 0);
-  const studyTotal = state?.capabilities?.reduce((sum, cap) => sum + cap.total, 0) ?? 0;
-  const studyCompleted = state?.capabilities?.reduce((sum, cap) => sum + (state.round_completed?.[cap.id] ?? cap.completed), 0) ?? 0;
-  const hasStudyCount = state?.parse_status === 'ready' || studyTotal > 0;
-  const studyProgress = <div className="study-progress" role="status"><strong>公式图表 {hasStudyCount ? `${studyCompleted} / ${studyTotal}` : state ? '解析后统计' : '读取中…'}</strong></div>;
   async function submit() {
     if (!state || running || target.canWrite === false || submittingRef.current) return;
     const parse = paused && !restart ? parseOnly : scope === 'pdf_parse';
@@ -111,12 +127,11 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
     </Space>}>
       {error && <Alert type="error" message={error}/>}
       {target.canWrite === false && <Alert type="info" message="当前论文为只读，可查看已有解读。"/>}
-      {setup ? <>{studyProgress}<div className="study-setup"><section><h3>选择研读内容</h3><Radio.Group name="reading-preparation-scope" value={scope} onChange={(event: RadioChangeEvent) => setScope(event.target.value)}>
+      <StudyProgress state={state}/>
+      {setup ? <><div className="study-setup"><h3>选择研读内容</h3><Radio.Group name="reading-preparation-scope" value={scope} onChange={(event: RadioChangeEvent) => setScope(event.target.value)}>
         <Radio value="ai_study"><strong>生成本篇解读</strong><small>解析 PDF，解读图、表和公式</small></Radio>
         <Radio value="pdf_parse"><strong>仅解析 PDF</strong><small>识别正文、图表和公式的位置</small></Radio>
-      </Radio.Group></section><StudyExample/></div><p>可能产生少量费用。</p></> : <div className="study-coverage">
-        <div><strong>PDF 解析</strong><span>{parseLabels[state?.parse_status || ''] || (completed ? '已解析' : '等待解析')}</span></div>
-        {!parseOnly && studyProgress}
+      </Radio.Group></div><details className="study-example-disclosure"><summary>查看解读示例</summary><StudyExample/></details><p className="study-cost-note">生成解读可能产生少量费用。</p></> : <div className="study-coverage">
         {running && <p>收起后继续在后台生成，已完成的解读可以先阅读。</p>}
         {paused && <Alert type="warning" message={state?.error_message || (partial ? '上次研读仅完成部分内容，可继续生成剩余解读。' : '任务已中断，可继续生成剩余内容。')}/>}
       </div>}
