@@ -105,19 +105,6 @@
 .pdf-note-highlight-marker:focus-visible{opacity:1;pointer-events:auto;outline:2px solid var(--color-primary,#006ae6);outline-offset:-2px}
 
 .pdf-reader-header .pdf-reader-header-end>.pdf-reader-tools{display:flex;align-items:center;gap:1px;white-space:nowrap;flex-wrap:nowrap}
-.pdf-file-search{position:relative;display:flex;align-items:center;flex:none}
-.pdf-reader-header .pdf-file-search__trigger{display:grid;place-items:center;min-width:40px;min-height:40px;padding:8px;color:#687482;border-radius:8px}
-.pdf-reader-header .pdf-file-search__trigger[aria-expanded=true]{color:var(--paper-accent,var(--color-primary,#006ae6));background:#edf5ff}
-.pdf-file-search__panel{position:absolute;right:0;top:calc(100% + 9px);z-index:60;width:min(350px,calc(100vw - 24px));padding:10px;border:1px solid #dfe7ef;border-radius:12px;background:#fff;box-shadow:0 12px 34px #1e31401f;box-sizing:border-box}
-.pdf-file-search__field{display:flex;align-items:center;gap:8px;padding:0 4px 0 10px;border:1px solid #cddae8;border-radius:8px;color:#687482;background:#fff}
-.pdf-file-search__field:focus-within{border-color:var(--paper-accent,var(--color-primary,#006ae6))}
-.pdf-file-search__field input{flex:1;min-width:0;width:100%;height:38px;border:0;outline:0;background:transparent;color:#263547;font-size:13px;line-height:1.4;font-family:inherit}
-.pdf-file-search__field input:focus-visible{outline:0}
-.pdf-file-search__field button,.pdf-file-search__paging button{display:grid;place-items:center;min-width:32px;min-height:32px;padding:5px}
-.pdf-file-search__results{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:34px;margin-top:6px;color:#617084;font-size:12px}
-.pdf-file-search__paging{display:flex;align-items:center;gap:2px}
-.pdf-file-search__panel small{display:block;color:#8792a0;font-size:11px;line-height:1.4}
-@media(max-width:600px){.pdf-file-search__panel{right:-8px}}
 .pdf-reader-workspace .pdf-reader-header button{font-size:14px}
 .pdf-reader-page-input{font-size:14px}
 .pdf-reader-page-total{font-size:13px}

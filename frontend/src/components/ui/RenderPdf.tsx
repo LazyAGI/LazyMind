@@ -9,7 +9,6 @@ import type { ReadingPreparation } from '@/modules/knowledge/api/readingPreparat
 import ReadingPreparationAction from "@/modules/knowledge/paper/ReadingPreparationAction";
 import {PdfPageControl} from "./PdfPageControl";
 import {PdfZoomControl} from "./PdfZoomControl";
-import {PdfFileSearch} from "./PdfFileSearch";
 import {PdfPinnedRegion} from "./PdfPinnedRegion";
 import {PdfPinDock} from "./PdfPinDock";
 import {usePdfPinBoard} from "./usePdfPinBoard";
@@ -1370,9 +1369,8 @@ export default function RenderPdf({
       <div className="pdf-reader-header-start">{pdfHeaderStart}</div>
       {pdfHeaderCenter && <div className="paper-mode-switch-slot">{pdfHeaderCenter}</div>}
       <div className="pdf-reader-header-end">
-        {pdfToolbarMode === "navigation" ? <>{typeof pdfHeaderEnd === "function" ? pdfHeaderEnd(null) : pdfHeaderEnd}{pageControls}<PdfFileSearch pdf={pdfLoaded ? getCitationDocument() : undefined} onJump={jumpPage}/></> : <>
+        {pdfToolbarMode === "navigation" ? <>{typeof pdfHeaderEnd === "function" ? pdfHeaderEnd(null) : pdfHeaderEnd}{pageControls}</> : <>
         {pageControls}
-        <PdfFileSearch pdf={pdfLoaded ? getCitationDocument() : undefined} onJump={jumpPage}/>
         <button type="button" className="pdf-reader-hand-trigger" aria-label={readerLabel("panPaper")} title={readerLabel("panPaper")} aria-pressed={handPan.active} disabled={!pdfLoaded} onClick={toggleHandPan}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 13.5V7a1.5 1.5 0 0 1 3 0v4.5-7a1.5 1.5 0 0 1 3 0v7-5a1.5 1.5 0 0 1 3 0v5-3a1.5 1.5 0 0 1 3 0V16a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-5-2.7l-3.3-4.8a1.6 1.6 0 0 1 2.6-1.8L8 13.5Z"/></svg></button>
         <button type="button" className="pdf-reader-pin-trigger" aria-label={readerLabel("captureRegion")} title={readerLabel("captureRegion")} aria-pressed={pinCaptureActive} disabled={!pdfLoaded||!pinBoardReady} onClick={()=>{handPan.disable();setPinCaptureActive(active=>!active);}}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 3v12a3 3 0 0 0 3 3h12"/><path d="M18 21V9a3 3 0 0 0-3-3H3"/></svg></button>
         {pdfIRTarget && <ReadingPreparationAction key={JSON.stringify([readerSession,pdfIRTarget.dataset,pdfIRTarget.document])} target={pdfIRTarget} onPrepared={pdfIR.refresh}

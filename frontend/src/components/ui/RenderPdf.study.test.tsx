@@ -458,32 +458,15 @@ it('keeps the captured quote while typing, never offers reference import, and us
  expect(view.container.querySelector('.pdf-reader-with-study')?.firstElementChild).toHaveStyle({backgroundColor:'#ffffff'});
 });
 
-it('keeps page and zoom controls in the header with search initially closed',async()=>{
+it('keeps page and zoom controls in the header without search or download',async()=>{
  const view=renderView(<RenderPdf fileData="tools.pdf" pdfIRTarget={target} pdfSourceHash="hash" pdfHeaderStart={<button>Library</button>} pdfHeaderEnd={<button>Document actions</button>}/>);
  const header=view.container.querySelector('.pdf-reader-header');
  expect(header).toContainElement(pageButton(1));
  expect(header).toContainElement(screen.getByRole('button',{name:'pdfReader.zoomIn'}));
- expect(header).toContainElement(screen.getByRole('button',{name:'pdfReader.search'}));
  expect(screen.queryByRole('searchbox')).toBeNull();
  expect(screen.queryByRole('button',{name:'pdfReader.download'})).toBeNull();
  expect(view.container.querySelector('.pdf-reader-workspace > .pdf-reader-toolbar')).toBeNull();
  await act(async()=>{});
-});
-
-it('searches this PDF from the top toolbar and jumps to a matching page',async()=>{
- const view=renderView(<RenderPdf fileData="search.pdf" paperMode pdfIRTarget={target} pdfSourceHash="hash"/>);
- await act(async()=>{});
- const trigger=screen.getByRole('button',{name:'pdfReader.search'});
- expect(view.container.querySelector('.pdf-reader-header')).toContainElement(trigger);
- fireEvent.click(trigger);
- const input=screen.getByRole('searchbox',{name:'pdfReader.search'});
- fireEvent.change(input,{target:{value:'needle'}});
- await waitFor(()=>expect(screen.getByRole('status')).toHaveTextContent('1 / 1'));
- fireEvent.keyDown(input,{key:'Enter'});
- await waitFor(()=>expectPage(3));
- fireEvent.keyDown(input,{key:'Escape'});
- expect(screen.queryByRole('searchbox')).toBeNull();
- expect(trigger).toHaveFocus();
 });
 it('sends reading progress to the outer page after scrolling settles',async()=>{
  const onViewPositionChange=vi.fn();
