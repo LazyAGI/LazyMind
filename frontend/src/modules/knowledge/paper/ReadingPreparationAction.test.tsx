@@ -252,3 +252,18 @@ it('preserves previously saved explanations when starting study after a parse-on
   await act(async () => fireEvent.click(screen.getByRole('button',{name:'开始生成'})));
   expect(api.prepare).toHaveBeenCalledWith('ds','doc',['pdf_parse','ai_study'],undefined);
 });
+
+it('shows the study panel and backdrop together and restores focus after closing', async () => {
+  api.get.mockReset().mockResolvedValue({status:'succeeded'});
+  render(<ReadingPreparationAction target={{dataset:'ds',document:'doc'}}/>);
+  const trigger = screen.getByRole('button',{name:'研读论文'});
+  trigger.focus();
+  fireEvent.click(trigger);
+  const dialog = screen.getByRole('dialog',{name:'论文研读'});
+  expect(dialog.tagName).toBe('DIALOG');
+  expect(dialog).toHaveAttribute('open');
+  expect(document.querySelector('.ant-modal-mask')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'退出研读窗口'}));
+  expect(dialog).not.toHaveAttribute('open');
+  expect(trigger).toHaveFocus();
+});

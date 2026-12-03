@@ -24,9 +24,17 @@
   .paper-preparation-stage .ant-tag { white-space: normal; text-align: center; max-width: 100px; }
 }
 .paper-preparation-modal { --reader-ink: #243046; --reader-secondary: #617086; --reader-accent: #246df4; --reader-tint: #f2f6fe; --reader-edge: #e1e7f0; --reader-paper: #fff; }
+.paper-preparation-native-dialog { box-sizing: border-box; width: min(800px, calc(100vw - 32px)); max-width: 800px; max-height: calc(100dvh - 32px); margin: auto; padding: 0; border: 0; border-radius: 18px; background: transparent; color: var(--reader-ink); overflow-y: auto; }
+.paper-preparation-native-dialog::backdrop { background: rgba(18, 27, 45, .42); }
 .paper-preparation-modal .ant-modal-content { padding: 26px 28px 22px; border: 1px solid #e1e7f0; box-shadow: 0 20px 64px #1f344026; }
 .paper-preparation-modal .ant-modal-header { margin-bottom: 18px; }
 .paper-preparation-modal .ant-modal-title { font-size: 19px; font-weight: 600; letter-spacing: -.01em; color: var(--reader-ink); }
+.paper-preparation-native-dialog .ant-modal-content { position: relative; background: #fff; }
+.paper-preparation-native-dialog .ant-modal-title { margin: 0; line-height: 1.4; }
+.paper-preparation-native-dialog .ant-modal-footer { display: flex; justify-content: flex-end; margin-top: 20px; }
+.paper-preparation-dialog-close { position: absolute; top: 18px; right: 20px; display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: #77859a; cursor: pointer; }
+.paper-preparation-dialog-close:hover { background: #f2f6fe; color: var(--reader-ink); }
+.paper-preparation-dialog-close:focus-visible { outline: 2px solid var(--reader-accent); outline-offset: 2px; }
 .study-dialog-main { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.08fr); gap: 16px; align-items: stretch; }
 .study-progress-panel,.study-example { min-width: 0; padding: 18px 20px; border: 1px solid var(--reader-edge); border-radius: 12px; background: #fff; color: var(--reader-ink); }
 .study-progress-head,.study-example-heading { display: flex; flex-direction: column; gap: 4px; min-height: 46px; font-size: 14px; font-weight: 600; }

@@ -1,6 +1,7 @@
 import { StudySparkle } from '@/components/ui/PdfStudyActivation';
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Alert, Button, Modal, Radio, type RadioChangeEvent, Segmented, Space, Spin } from 'antd';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
+import { Alert, Button, Radio, type RadioChangeEvent, Segmented, Space, Spin } from 'antd';
 import { getLocalizedErrorMessage } from '@/components/request';
 import type { PdfIRTarget } from '../api/pdfIR';
 import { getReadingPreparation, prepareReading, type ReadingPreparation, type ReadingScope } from '../api/readingPreparation';
@@ -53,6 +54,13 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
   const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const titleId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const perfEnabled = typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('paperStudyPerf');
+  const pendingPaint = useRef<{ kind: 'open' | 'close'; at: number }>();
+  const paintSequence = useRef(0);
   const callbacks = useRef({ onPrepared, onState, onStatusError, key });
   callbacks.current = { onPrepared, onState, onStatusError, key };
   const activeJob = useRef<string>();
@@ -61,6 +69,32 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
   useEffect(() => {
     setState(undefined); setError(''); setRestart(false); activeJob.current = undefined;
   }, [key]);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (open && !dialog.open) {
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      else dialog.setAttribute('open', '');
+      closeRef.current?.focus({ preventScroll: true });
+    } else if (!open && dialog.open) {
+      if (typeof dialog.close === 'function') dialog.close();
+      else dialog.removeAttribute('open');
+      triggerRef.current?.focus({ preventScroll: true });
+    }
+    const pending = pendingPaint.current;
+    if (pending?.kind === (open ? 'open' : 'close')) {
+      const sequence = ++paintSequence.current;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (sequence !== paintSequence.current) return;
+        dialog.dataset[open ? 'openMs' : 'closeMs'] = String(Math.round(performance.now() - pending.at));
+      }));
+      pendingPaint.current = undefined;
+    }
+  }, [open]);
+  useEffect(() => () => {
+    const dialog = dialogRef.current;
+    if (dialog?.open && typeof dialog.close === 'function') dialog.close();
+  }, []);
   useEffect(() => {
     if (!open && !observe && !activeJob.current) return;
     let stale = false;
@@ -116,15 +150,25 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
     } catch (err) { if (callbacks.current.key === key) setError(getLocalizedErrorMessage(err)); }
     finally { submittingRef.current = false; setSubmitting(false); }
   }
-  function read() { setOpen(false); onRead?.(); }
+  function toggleDialog(next: boolean, eventTime?: number) {
+    if (next === open) return;
+    if (perfEnabled) {
+      const now = performance.now();
+      pendingPaint.current = { kind: next ? 'open' : 'close', at: eventTime && eventTime > 0 && eventTime <= now ? eventTime : now };
+    }
+    setOpen(next);
+  }
+  function read(eventTime?: number) { toggleDialog(false, eventTime); onRead?.(); }
   const title = setup ? '论文研读' : running ? '研读生成中' : paused ? '研读待补齐' : parseOnly ? 'PDF 解析完成' : '本篇研读已完成';
-  return <><button className="paper-preparation-trigger pdf-study-ai-button" type="button" aria-label="研读论文" onClick={() => {setRestart(false); setOpen(true);}}><StudySparkle/><span>研读论文</span></button>
-    <Modal title={title} centered open={open} width={800} className="paper-preparation-modal" transitionName="" maskTransitionName="" onCancel={() => setOpen(false)} footer={<Space wrap>
-      <Button onClick={() => setOpen(false)}>{running || paused ? '收起' : '关闭'}</Button>
-      {completed && !setup && target.canWrite !== false && <Button onClick={() => {setScope('ai_study');setRestart(true);}}>{parseOnly ? '生成本篇解读' : '我不满意，重新研读'}</Button>}
-      {!setup && (hasResults || completed && !parseOnly) && onRead && <Button type="primary" onClick={read}>{completed ? '开始阅读' : '阅读已有解读'}</Button>}
-      {(setup || paused) && <Button type="primary" onClick={submit} loading={submitting} disabled={!state || target.canWrite === false}>{paused && !setup ? '继续生成' : '开始生成'}</Button>}
-    </Space>}>
+  return <><button ref={triggerRef} className="paper-preparation-trigger pdf-study-ai-button" type="button" aria-label="研读论文" onClick={event => {setRestart(false); toggleDialog(true, event.timeStamp);}}><StudySparkle/><span>研读论文</span></button>
+    {typeof document !== 'undefined' && createPortal(<dialog ref={dialogRef} className="paper-preparation-modal paper-preparation-native-dialog" aria-labelledby={titleId} aria-modal="true" onCancel={event => {event.preventDefault();toggleDialog(false, event.timeStamp);}} onClick={event => {
+      if (event.target !== event.currentTarget) return;
+      const bounds = event.currentTarget.getBoundingClientRect();
+      if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) toggleDialog(false, event.timeStamp);
+    }}>
+      <div className="ant-modal-content"><div className="ant-modal-header"><h2 id={titleId} className="ant-modal-title">{title}</h2></div>
+      <button ref={closeRef} className="paper-preparation-dialog-close" type="button" aria-label="退出研读窗口" onClick={event => toggleDialog(false, event.timeStamp)}><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg></button>
+      <div className="ant-modal-body">
       {error && <Alert type="error" message={error}/>}
       {target.canWrite === false && <Alert type="info" message="当前论文为只读，可查看已有解读。"/>}
       <div className="study-dialog-main"><StudyProgress state={state}/><StudyExample/></div>
@@ -136,5 +180,12 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
         {paused && <Alert type="warning" message={state?.error_message || (partial ? '上次研读仅完成部分内容，可继续生成剩余解读。' : '任务已中断，可继续生成剩余内容。')}/>}
       </div>}
       {!state && !error && <Spin size="small"/>}
-    </Modal></>;
+      </div>
+      <div className="ant-modal-footer"><Space wrap>
+      <Button onClick={event => toggleDialog(false, event.timeStamp)}>{running || paused ? '收起' : '关闭'}</Button>
+      {completed && !setup && target.canWrite !== false && <Button onClick={() => {setScope('ai_study');setRestart(true);}}>{parseOnly ? '生成本篇解读' : '我不满意，重新研读'}</Button>}
+      {!setup && (hasResults || completed && !parseOnly) && onRead && <Button type="primary" onClick={event => read(event.timeStamp)}>{completed ? '开始阅读' : '阅读已有解读'}</Button>}
+      {(setup || paused) && <Button type="primary" onClick={submit} loading={submitting} disabled={!state || target.canWrite === false}>{paused && !setup ? '继续生成' : '开始生成'}</Button>}
+      </Space></div>
+    </div></dialog>, document.body)}</>;
 }
