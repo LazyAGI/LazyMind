@@ -307,16 +307,11 @@
   .model-defaults-panel .model-provider-cloud-service-row .model-provider-default-input:has(.ant-select) { flex-wrap: wrap; }
 }
 
-.model-provider-confirm-selection {
+.model-provider-probe-option {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 6px;
-  padding: 8px;
-  border-top: 1px solid var(--ant-color-border-secondary, #eee);
-  > span {
-    flex: 1 0 100%;
-    font-size: 12px;
-  }
-  .ant-btn:first-of-type { margin-left: auto; }
+
+  > .model-provider-select-option { flex: 1; min-width: 0; }
+  .model-probe-control .ant-btn { width: 28px; height: 28px; padding: 0; }
 }

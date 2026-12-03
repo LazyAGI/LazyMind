@@ -945,8 +945,7 @@ const zhCN = {
       },
     },
     probe: {
-      confirmHint: "点击确定后，将发送最小请求测试模型可用性。",
-      confirm: "确定",
+      apply: "测试并使用 {{name}}",
       embeddingDimensions: "向量维度：{{dimensions}}",
       action: "测试连接：{{name}}",
       running: "正在测试 {{name}}",

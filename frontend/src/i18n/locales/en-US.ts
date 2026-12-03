@@ -951,8 +951,7 @@ const enUS = {
       },
     },
     probe: {
-      confirmHint: "Confirm to send a minimal request to test model availability.",
-      confirm: "Confirm",
+      apply: "Test and use {{name}}",
       embeddingDimensions: "Embedding dimensions: {{dimensions}}",
       action: "Test connection: {{name}}",
       running: "Testing {{name}}",

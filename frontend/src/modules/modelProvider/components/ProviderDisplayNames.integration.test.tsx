@@ -200,7 +200,7 @@ describe("localized supplier names in real configuration components", () => {
     fireEvent.change(select, { target: { value: "深度求索" } });
     expect(await screen.findByText("other-chat")).toBeInTheDocument();
     fireEvent.click(screen.getByText("other-chat"));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModels).toHaveBeenCalledWith({
       setSelectedModelsOpenAPIRequest: { selections: [{ model_key: "llm", model_id: "chat-2", source: "own" }] },
     }));
@@ -232,9 +232,9 @@ describe("localized supplier names in real configuration components", () => {
     const llmRow = screen.getByRole("group", { name: zhCN.modelProvider.module.llmChatTitle });
     fireEvent.mouseDown(within(llmRow).getByRole("combobox"));
     const model = await screen.findByText("refreshed-private", { selector: ".model-provider-select-copy strong" });
-    expect(model.closest(".model-provider-select-copy")?.querySelector("small")).toHaveTextContent(displayName);
+    expect(screen.getByRole("button", { name: new RegExp(displayName) })).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(model);
-    fireEvent.click(screen.getByRole("button", { name: /确\s*定/ }));
+    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModels).toHaveBeenCalledWith({ setSelectedModelsOpenAPIRequest: {
       selections: [{ model_key: "llm", model_id: "refreshed-private", source: "own" }],
     } }));

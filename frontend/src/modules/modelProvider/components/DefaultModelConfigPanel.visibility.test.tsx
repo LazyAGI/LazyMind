@@ -132,7 +132,7 @@ describe("DefaultModelConfigPanel collaboration visibility", () => {
     await waitFor(() => expect(mocks.getSelectedModels).toHaveBeenCalled());
     fireEvent.mouseDown(await screen.findByRole("combobox", { name: "modelProvider.module.textToImageTitle" }));
     fireEvent.click(await screen.findByText("Demo model", { selector: "strong" }));
-    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
+    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModels).toHaveBeenCalled());
     expect(resolved).not.toHaveBeenCalled();
     finishSave({ data: { selections: [{ model_key: "text2image", model_id: "model", availability: "available" }] } });
@@ -146,7 +146,7 @@ describe("DefaultModelConfigPanel collaboration visibility", () => {
     await waitFor(() => expect(mocks.getSelectedModels).toHaveBeenCalled());
     fireEvent.mouseDown(await screen.findByRole("combobox", { name: "modelProvider.module.textToImageTitle" }));
     fireEvent.click(await screen.findByText("Demo model", { selector: "strong" }));
-    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
+    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModels).toHaveBeenCalled());
     expect(resolved).not.toHaveBeenCalled();
   });

@@ -96,7 +96,7 @@ describe("compact default model options", () => {
     expect(within(option).queryByLabelText("modelProvider.modality.inputAria")).not.toBeInTheDocument();
     expect(within(option).queryByLabelText("modelProvider.modality.outputAria")).not.toBeInTheDocument();
     expect(option.querySelector(".model-provider-logo img")).toBeInTheDocument();
-    expect(option.querySelector("small")).toHaveTextContent("Private gateway");
+    expect(option).not.toHaveTextContent("Private gateway");
     expect(option).not.toHaveTextContent("modelProvider.customModelSuffix");
     expect(option).not.toHaveTextContent("modelProvider.builtInModelSuffix");
   });
@@ -115,7 +115,7 @@ describe("compact default model options", () => {
       expect(within(optionElement(name)).queryByLabelText("modelProvider.modality.outputAria")).not.toBeInTheDocument();
     }
     fireEvent.click(screen.getByText("custom-vision", { selector: ".model-provider-select-copy strong" }));
-    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
+    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({ setSelectedModelsOpenAPIRequest: {
       selections: [{ model_key: "llm", model_id: "vision-uuid", source: "own" }],
     } }));
@@ -128,14 +128,14 @@ describe("compact default model options", () => {
     await screen.findByText("catalog-vision · Private gateway");
     await openLlm();
     fireEvent.click(await screen.findByText("Candidate", { selector: "strong" }));
-    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(mocks.probe).not.toHaveBeenCalled();
     expect(mocks.save).not.toHaveBeenCalled();
     expect(screen.getByText("catalog-vision · Private gateway")).toBeVisible();
     await openLlm();
     fireEvent.click(await screen.findByText("Candidate", { selector: "strong" }));
-    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
-    expect(await screen.findByText("modelProvider.probe.reason.authentication_failed")).toBeVisible();
+    fireEvent.click(within(optionElement("Candidate").closest<HTMLElement>(".model-provider-probe-option")!).getByRole("button"));
+    expect(await screen.findByRole("button", { name: "modelProvider.probe.failed" })).toHaveAttribute("data-probe-status", "failed");
     expect(mocks.probe).toHaveBeenCalledWith({
       modelProviderId: "supplier", groupId: "group", modelId: "candidate",
     }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
@@ -152,7 +152,7 @@ describe("compact default model options", () => {
     expect(within(optionElement("private-vlm")).queryByLabelText("modelProvider.modality.inputAria")).not.toBeInTheDocument();
     expect(within(optionElement("private-vlm")).queryByLabelText("modelProvider.modality.outputAria")).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("private-vlm", { selector: ".model-provider-select-copy strong" }));
-    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.confirm" }));
+    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({ setSelectedModelsOpenAPIRequest: {
       selections: [{ model_key: "vlm", model_id: "vlm-uuid", source: "own" }],
     } }));
