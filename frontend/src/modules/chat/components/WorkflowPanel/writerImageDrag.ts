@@ -22,6 +22,7 @@ export function startWriterImageDrag(
   let x = event.clientX, y = event.clientY;
   let preview: HTMLImageElement | undefined;
   let indicator: HTMLDivElement | undefined;
+  let mergeHost: HTMLElement | null = null;
   let frame = 0;
   let offsetX = 0, offsetY = 0;
   let finished = false;
@@ -47,6 +48,7 @@ export function startWriterImageDrag(
     image.classList.remove('writer-image-drag-source');
     document.documentElement.classList.remove('writer-image-dragging');
     preview?.remove(); indicator?.remove();
+    mergeHost?.classList.remove('writer-image-merge-host');
   };
 
   const update = (time?: number) => {
@@ -80,16 +82,35 @@ export function startWriterImageDrag(
       }
     }
     const target = resolveTarget(x, y);
+    const merge = target?.position.startsWith('merge-');
+    const host = target && merge ? target.element.closest<HTMLElement>('[data-editor-block-type="image"], .writer-ir__image') : null;
+    if (host !== mergeHost) {
+      mergeHost?.classList.remove('writer-image-merge-host');
+      mergeHost = host;
+      host?.classList.add('writer-image-merge-host');
+      (host ?? document.body).append(indicator!);
+    }
     indicator!.hidden = !target;
     if (target) {
       const rect = target.element.getBoundingClientRect();
-      const horizontal = target.position.startsWith('merge-') || Boolean(target.element.parentElement?.closest('.writer-image-group[data-layout="sliding"]'));
+      const horizontal = merge || Boolean(target.element.parentElement?.closest('.writer-image-group[data-layout="sliding"]'));
       const child = target.position === 'child', after = target.position === 'after' || target.position === 'merge-after';
       indicator!.dataset.label = target.label ?? '';
       indicator!.dataset.position = target.position;
+      // A merge marker lives with the image, so scroll containers and sticky toolbars
+      // clip it exactly like the target. Other drop markers use viewport coordinates.
+      let left = horizontal && after && !child ? rect.right : rect.left;
+      let top = !horizontal && after && !child ? rect.bottom : rect.top;
+      if (host) {
+        const origin = host.getBoundingClientRect();
+        left -= origin.left + host.clientLeft - host.scrollLeft;
+        top -= origin.top + host.clientTop - host.scrollTop;
+        if (after) left -= 3; // Keep the line inside the last pixel of the image.
+        indicator!.style.setProperty('--writer-merge-pointer-y', `${y - rect.top}px`);
+      }
       Object.assign(indicator!.style, {
-        left: `${horizontal && after && !child ? rect.right : rect.left}px`,
-        top: `${!horizontal && after && !child ? rect.bottom : rect.top}px`,
+        left: `${left}px`,
+        top: `${top}px`,
         width: `${child || !horizontal ? rect.width : 3}px`,
         height: `${child || horizontal ? rect.height : 3}px`,
       });

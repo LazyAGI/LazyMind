@@ -194,10 +194,19 @@
   white-space: nowrap;
 }
 
-// Keep the merge hint below the image controls and on the image side of the drop line.
+.writer-image-merge-host {
+  position: relative;
+  isolation: isolate;
+}
+
+.writer-image-merge-host > .writer-image-drag-indicator {
+  position: absolute;
+}
+
+// Put the label beside the pointer, inside the target and clear of its image controls.
 .writer-image-drag-indicator[data-label]:not([data-label='']) {
   &[data-position^='merge-']::after {
-    top: min(40px, 100%);
+    top: clamp(min(40px, 50%), calc(var(--writer-merge-pointer-y) - 12px), max(0px, calc(100% - 24px)));
   }
 
   &[data-position='merge-after']::after {
