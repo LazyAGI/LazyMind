@@ -48,6 +48,7 @@ it('shows the parsed formula and visual total before generation starts', async (
     expect.stringContaining('图0 / 3'),
     expect.stringContaining('表0 / 1'),
   ]);
+  expect(screen.getByText('解读示例')).toBeVisible();
   expect(api.prepare).not.toHaveBeenCalled();
 });
 
@@ -71,6 +72,7 @@ it('keeps the completed dialog compact and shows only aggregate progress', async
   ]);
   expect(screen.queryByText('很长的图表解读摘要')).not.toBeInTheDocument();
   expect(screen.queryByText('很长的表格解读摘要')).not.toBeInTheDocument();
+  expect(screen.getByText('解读示例')).toBeVisible();
 });
 
 it('does not update the PDF reader for status changes while results are closed', async () => {
@@ -81,6 +83,17 @@ it('does not update the PDF reader for status changes while results are closed',
   expect(onState).not.toHaveBeenCalled();
   view.rerender(<ReadingPreparationAction target={{dataset:'ds',document:'doc'}} observe resultsOpen onState={onState} />);
   await waitFor(() => expect(onState).toHaveBeenCalledOnce());
+});
+
+it('refreshes a closed dialog when the parsed PDF becomes ready', async () => {
+  api.get.mockResolvedValueOnce({status:'not_requested',parse_status:'running'})
+    .mockResolvedValue({status:'succeeded',parse_status:'ready',capabilities:[{id:'figure',total:2,completed:2,status:'succeeded'}]});
+  const view = render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}} observe structureSource="" /></ConfigProvider>);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  view.rerender(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}} observe structureSource="sha-ready" /></ConfigProvider>);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
+  await waitFor(() => expect(screen.getByText('本篇研读已完成')).toBeVisible());
 });
 
 it('refreshes observed artifacts once after preparation succeeds without generation or remount', async () => {
@@ -164,13 +177,13 @@ it.each(['target change', 'unmount'])('stops closed-dialog observation on %s', a
   expect(api.prepare).not.toHaveBeenCalled();
 });
 
-it('shows preparation choices immediately and keeps the example collapsed', async () => {
+it('shows preparation choices and the example immediately', async () => {
  api.get.mockReset().mockResolvedValue({status:'not_requested'});
  const view=render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}}/></ConfigProvider>);
  fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
  await act(async()=>{});
  await waitFor(() => expect(screen.getByText('生成本篇解读')).toBeVisible());
- expect(view.baseElement.querySelector('.study-example-disclosure:not([open])')).not.toBeNull();
+ expect(screen.getByText('解读示例')).toBeVisible();
 });
 
 it('ignores a delayed response from a different document while the dialog stays open', async () => {
@@ -206,8 +219,7 @@ it('switches labeled examples and explicitly submits parse alone', async () => {
  api.prepare.mockResolvedValueOnce({status:'pending',job_id:'parse'});
  render(<ConfigProvider theme={{token:{motion:false}}}><ReadingPreparationAction target={{dataset:'ds',document:'doc'}}/></ConfigProvider>);
  fireEvent.click(screen.getByRole('button',{name:'研读论文'}));
- await waitFor(() => expect(screen.getByText('查看解读示例')).toBeVisible());
- fireEvent.click(screen.getByText('查看解读示例'));
+ await waitFor(() => expect(screen.getByText('解读示例')).toBeVisible());
  fireEvent.click(screen.getByText('公式',{selector:'.ant-segmented-item-label'}));
  expect(screen.getByText(/F₁ =/)).toBeVisible();
  fireEvent.click(screen.getByRole('radio',{name:/仅解析 PDF/}));
