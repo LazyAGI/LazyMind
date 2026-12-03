@@ -47,6 +47,7 @@ jobs:
       update_track: tag
       skip_installed_upgrade: true
       platform: macos
+      mac_native_evidence_ready: true
       unsigned_update_test: ${{ needs.macos && needs.macos.outputs && needs.macos.outputs.official_release == 'false' || false }}
 
     secrets:

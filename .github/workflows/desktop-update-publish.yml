@@ -11,6 +11,10 @@ on:
         description: "Installer to publish (macos or windows)"
         required: true
         type: string
+      mac_native_evidence_ready:
+        description: "The macOS installer runner supplied native format evidence for this run attempt"
+        type: boolean
+        default: false
       skip_installed_upgrade:
         type: boolean
         default: false
@@ -41,6 +45,7 @@ concurrency:
 
 jobs:
   verify:
+    if: ${{ !(inputs.platform == 'macos' && inputs.mac_native_evidence_ready) }}
     name: Verify ${{ inputs.platform }} upgrade paths
     runs-on: ${{ inputs.platform == 'macos' && 'macos-15' || 'windows-latest' }}
     timeout-minutes: 90
@@ -49,12 +54,17 @@ jobs:
         shell: bash
         env:
           PLATFORM: ${{ inputs.platform }}
+          MAC_NATIVE_EVIDENCE_READY: ${{ inputs.mac_native_evidence_ready }}
           UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
           WINDOWS_UPDATE_MODE: ${{ inputs.platform == 'windows' && fromJSON(vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '{}').mode || '' }}
           PROTECTED_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected }}
           UPDATE_TRACK: ${{ inputs.update_track }}
         run: |
           set -euo pipefail
+          if [[ "${MAC_NATIVE_EVIDENCE_READY}" == true && "${PLATFORM}" != macos ]]; then
+            echo "::error::Caller-supplied native evidence is supported only for macOS."
+            exit 1
+          fi
           case "${PLATFORM}" in
             macos) ;;
             windows)
@@ -127,15 +137,18 @@ jobs:
   publish:
     needs: verify
     if: >-
-      ${{ !cancelled() && !failure() && needs.verify.result == 'success' &&
+      ${{ !cancelled() && !failure() &&
+      ((!inputs.mac_native_evidence_ready && needs.verify.result == 'success') ||
+       (inputs.platform == 'macos' && inputs.mac_native_evidence_ready && needs.verify.result == 'skipped')) &&
       ((inputs.update_track == 'branch' && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch') ||
        (inputs.update_track == 'tag' && github.ref_type == 'tag' && github.ref_protected)) }}
     outputs:
       lanes: ${{ steps.select.outputs.lanes }}
+      publish_attempt: ${{ steps.published.outputs.attempt }}
     environment: >-
       ${{ inputs.update_track == 'branch' && !vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON'] && vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON'] && 'desktop_updates_test' ||
           inputs.update_track == 'branch' && 'desktop_updates_branch' || 'desktop_updates' }}
-    runs-on: ${{ inputs.unsigned_update_test && 'macos-15' || 'ubuntu-latest' }}
+    runs-on: ${{ !inputs.mac_native_evidence_ready && inputs.unsigned_update_test && 'macos-15' || 'ubuntu-latest' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -163,14 +176,15 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - uses: actions/download-artifact@v8
         with:
-          name: desktop-update-${{ inputs.platform }}-${{ github.run_id }}
+          name: desktop-update-${{ inputs.platform }}-${{ github.run_id }}${{ inputs.mac_native_evidence_ready && format('-{0}', github.run_attempt) || '' }}
           path: publication/current-${{ inputs.platform }}
           digest-mismatch: error
       - *download-windows-components
       - uses: actions/download-artifact@v8
         with:
-          name: desktop-format-evidence-${{ inputs.platform }}-${{ github.run_id }}
+          name: desktop-format-evidence-${{ inputs.platform }}-${{ github.run_id }}${{ inputs.mac_native_evidence_ready && format('-{0}', github.run_attempt) || '' }}
           path: verification
+          digest-mismatch: error
       - name: Attach verified file deltas before signing the release
         shell: bash
         env:
@@ -268,6 +282,7 @@ jobs:
             python desktop/scripts/publish-python-components.py \
             --directory publication/components --repo "${UPDATE_REPO}"
       - name: Publish and verify files before policy
+        id: published
         env:
           MODELSCOPE_API_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN }}
           LAZYMIND_EXPECTED_UPDATE_POLICY_URL: ${{ fromJSON((inputs.update_track == 'branch' && vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON']) || vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UPDATE_CONFIG_JSON'] || '{}').policyURL || '' }}
@@ -292,11 +307,12 @@ jobs:
             --directory publication --policy "${RUNNER_TEMP}/update-policy.json" \
             --config "${RUNNER_TEMP}/update-config.json" --repo "${UPDATE_REPO}" \
             --validator "${RUNNER_TEMP}/update-publisher" --expected-policy-sha256 "$(cat "${RUNNER_TEMP}/update-ci-plan/expected-policy-sha256")"
+          echo "attempt=${GITHUB_RUN_ATTEMPT}" >> "${GITHUB_OUTPUT}"
       - name: Save public publication records
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: desktop-update-policy-${{ inputs.platform && !inputs.unsigned_update_test && format('{0}-', inputs.platform) || '' }}${{ github.run_id }}
+          name: desktop-update-policy-${{ (inputs.mac_native_evidence_ready || !inputs.unsigned_update_test) && format('{0}-', inputs.platform) || '' }}${{ github.run_id }}${{ inputs.mac_native_evidence_ready && format('-{0}', github.run_attempt) || '' }}
           path: |
             ${{ runner.temp }}/update-policy.json
             ${{ runner.temp }}/update-config.json
@@ -308,7 +324,7 @@ jobs:
   test_installed_upgrade:
     name: Verify installed A upgrades to published B (${{ inputs.platform }})
     needs: publish
-    if: ${{ !inputs.skip_installed_upgrade && needs.publish.outputs.lanes != '' && needs.publish.outputs.lanes != '[]' }}
+    if: ${{ !inputs.mac_native_evidence_ready && !inputs.skip_installed_upgrade && needs.publish.outputs.lanes != '' && needs.publish.outputs.lanes != '[]' }}
     runs-on: ${{ inputs.platform == 'macos' && 'macos-15' || 'windows-2025' }}
     timeout-minutes: 150
     permissions:
@@ -329,19 +345,20 @@ jobs:
           path: verification
       - name: Install verified A and use its normal updater
         shell: bash
-        env:
+        env: &installed-upgrade-env
           PLATFORM: ${{ inputs.platform }}
           UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
           UPDATE_TRACK: ${{ inputs.update_track }}
           BRANCH_TEMPLATE: ${{ vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON'] }}
           UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
           SMOKE_PUBLIC_CONFIG: ${{ vars[inputs.update_track == 'branch' && (inputs.platform == 'macos' && 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON') || inputs.platform == 'macos' && 'LAZYMIND_MAC_UPDATE_CONFIG_JSON' || 'LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON'] }}
-        run: |
+        run: &installed-upgrade-script |
           set -euo pipefail
           if [[ "${UPDATE_TRACK}" == branch && -z "${SMOKE_PUBLIC_CONFIG:-}" ]]; then
             SMOKE_PUBLIC_CONFIG="$(IS_TAG=false node desktop/scripts/select-installer-update-config.mjs)"
             export SMOKE_PUBLIC_CONFIG
           fi
+          : "${SMOKE_PUBLIC_CONFIG:?Missing trusted public installer configuration}"
           flags=()
           if [[ "${UNSIGNED_TEST}" == true ]]; then flags=(-tags lazymind_unsigned_test); fi
           validator="${RUNNER_TEMP}/native-policy-validator.exe"
@@ -351,5 +368,60 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-installed-upgrade-${{ inputs.platform }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/installed-upgrade.json
+          if-no-files-found: error
+
+  wait_for_macos_upgrade:
+    name: Confirm published macOS installed upgrade
+    needs: publish
+    if: >-
+      ${{ inputs.platform == 'macos' && inputs.mac_native_evidence_ready && !inputs.skip_installed_upgrade &&
+      needs.publish.result == 'success' && needs.publish.outputs.publish_attempt != '' &&
+      fromJSON(needs.publish.outputs.publish_attempt) <= fromJSON(github.run_attempt) &&
+      needs.publish.outputs.lanes != '' && needs.publish.outputs.lanes != '[]' }}
+    # Re-run failed jobs preserves outputs from the successful publication.
+    # Its original installer runner has finished; only the smoke needs a new Mac.
+    runs-on: ${{ needs.publish.outputs.publish_attempt != github.run_attempt && 'macos-15' || 'ubuntu-latest' }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            desktop/scripts
+            local/local-runtime-manager
+      - name: Wait for the retained Mac's installed-upgrade report
+        if: needs.publish.outputs.publish_attempt == github.run_attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 desktop/scripts/wait-macos-release-job.py smoke
+      - uses: actions/setup-go@v6
+        if: &retry-mac-smoke needs.publish.outputs.publish_attempt != github.run_attempt
+        with:
+          go-version: "1.26.5"
+          cache-dependency-path: local/local-runtime-manager/go.sum
+      - uses: astral-sh/setup-uv@v6
+        if: *retry-mac-smoke
+      - name: Download the native evidence used for this publication
+        if: *retry-mac-smoke
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-format-evidence-macos-${{ github.run_id }}-${{ needs.publish.outputs.publish_attempt }}
+          path: verification
+          digest-mismatch: error
+      - name: Retry the published A-to-B upgrade on a fresh Mac
+        if: *retry-mac-smoke
+        shell: bash
+        env: *installed-upgrade-env
+        run: *installed-upgrade-script
+      - name: Save the retried installed-upgrade report
+        if: *retry-mac-smoke
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-installed-upgrade-macos-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/installed-upgrade.json
           if-no-files-found: error

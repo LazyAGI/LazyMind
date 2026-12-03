@@ -98,6 +98,9 @@ installers and prepares the eligible GitHub draft. CI attaches update files to
 the same run. It reads the previous version from the selected signed policy.
 Manual builds with a published predecessor run the installed A-to-B upgrade test
 unless you check **Skip the installed A-to-B upgrade test after publishing**.
+On macOS, the build runner installs the uploaded DMG and verifies the upgrade paths.
+When A-to-B testing is enabled, that runner waits for the Ubuntu publisher to finish and tests the public release.
+The publication lock stays held until the installed-upgrade report is available.
 Automatic tag releases skip this final test on both platforms. If the build fails before publication, run the installer workflow again. If only the installed upgrade test fails, use **Re-run failed jobs** on the original run.
 
 Ordinary branch builds share one history per platform. Their package version is

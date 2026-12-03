@@ -672,12 +672,12 @@ test("macOS CI notarizes ZIP then DMG and fails when notarization times out", ()
   assert.match(buildWorkflow, /retry_stapler validate "\$\{app_path\}"/);
   assert.match(buildWorkflow, /stapler staple "\$\{final_path\}"/);
   assert.match(buildWorkflow, /stapler validate "\$\{final_path\}"/);
-  assert.match(buildWorkflow, /test-macos-installer:/);
+  assert.doesNotMatch(buildWorkflow, /^  test-macos-installer:/m);
   assert.match(buildWorkflow, /name:\s*Install application from DMG/);
   assert.match(buildWorkflow, /name:\s*Run installed application smoke/);
   assert.match(
     buildWorkflow,
-    /name:\s*Run installed application smoke[\s\S]*LAZYMIND_DESKTOP_RUNTIME_ROOT="\$\{smoke_root\}" node desktop\/scripts\/packaged-app-smoke\.mjs/,
+    /name:\s*Run installed application smoke[\s\S]*LAZYMIND_DESKTOP_RUNTIME_ROOT="\$\{smoke_root\}" node \.ci-tools\/desktop\/scripts\/packaged-app-smoke\.mjs/,
   );
   assert.doesNotMatch(buildWorkflow, /gh release (?:create|upload)/);
   assert.match(buildWorkflow, /name:\s*Verify packaged runtime cleanup after artifact upload/);

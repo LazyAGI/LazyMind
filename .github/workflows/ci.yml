@@ -430,6 +430,7 @@ jobs:
           desktop/scripts/test_publish_desktop_update.py
           desktop/scripts/test_update_publication_transport.py
           desktop/scripts/test_platform_update_publication.py
+          desktop/scripts/test_macos_release_coordination.py
           desktop/scripts/test_shared_update_signing_key.py
           desktop/scripts/test_update_ci_plan.py
           desktop/scripts/test_core_schema_line_endings.py
