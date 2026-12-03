@@ -61,7 +61,9 @@ def test_pending_ir_falls_back_to_verbatim_quote(monkeypatch):
     monkeypatch.setattr(paper_answer, 'get_core_api', get)
     evidence, tools = prepare_paper_answer(DOC, 'why?', 'reader', [])
     href = evidence.split('#paper-quote-')[1].split(')')[0]
-    assert unquote(href) == text and not tools
+    assert unquote(href) == text
+    assert 'search_external_web' in {tool.__name__ for tool in tools}
+    assert 'search_open_paper' not in {tool.__name__ for tool in tools}
     assert calls[-1].endswith(':read')
 
 
@@ -73,7 +75,12 @@ def test_missing_access_does_not_read_document(monkeypatch, user):
 
     monkeypatch.setattr(paper_answer, 'get_core_api', denied)
     evidence, tools = prepare_paper_answer(DOC, 'summarize', user, [])
-    assert 'No source passages' in evidence and not tools
+    assert 'No source passages' in evidence
+    if user:
+        assert 'search_open_paper' not in {tool.__name__ for tool in tools}
+        assert 'search_external_web' in {tool.__name__ for tool in tools}
+    else:
+        assert not tools
 
 
 def test_reader_stream_carries_history_citations_and_model_fallback(monkeypatch, provider):
@@ -106,7 +113,9 @@ def test_reader_stream_carries_history_citations_and_model_fallback(monkeypatch,
 
     events = asyncio.run(collect())
     assert [req['model'] for req in provider.requests] == ['paper-a', 'paper-b']
-    assert all(not req.get('tools') for req in provider.requests)
+    assert all({tool['function']['name'] for tool in req['tools']} == {
+        'inspect_open_paper_visual', 'calculate_paper_numbers', 'search_external_web',
+    } for req in provider.requests)
     messages = json.dumps(provider.requests[-1]['messages'])
     assert all(x in messages for x in ('Earlier question', 'source words', 'Give the original wording.'))
     assert 'paper-page-3' in json.dumps(events)
@@ -151,7 +160,8 @@ def test_reader_can_search_by_source_language_without_refetching(monkeypatch, pr
     events = asyncio.run(collect())
     assert len(provider.requests) == 2
     assert [t['function']['name'] for t in provider.requests[0]['tools']] == [
-        'search_open_paper', 'read_open_paper_context',
+        'search_open_paper', 'read_open_paper_context', 'inspect_open_paper_visual',
+        'calculate_paper_numbers', 'search_external_web',
     ]
     assert target not in str(provider.requests[0]['messages'])
     assert target in str(provider.requests[1]['messages'])
@@ -250,7 +260,10 @@ def test_external_search_uses_existing_provider_only_on_request(monkeypatch):
     monkeypatch.setattr(paper_answer, 'search_with_lazymind_provider',
                         lambda query: calls.append(query) or [{'title': 'Follow-up', 'url': 'https://example.org/a'}])
     _, ordinary = prepare_paper_answer(DOC, 'What is the method?', 'reader', [])
-    assert 'search_external_web' not in {tool.__name__ for tool in ordinary}
+    assert {tool.__name__ for tool in ordinary} == {
+        'inspect_open_paper_visual', 'calculate_paper_numbers', 'search_external_web',
+    }
+    assert calls == []
     _, external = prepare_paper_answer(DOC, '后来有哪些论文复现了它？请网页搜索', 'reader', [])
     result = {tool.__name__: tool for tool in external}['search_external_web']('method replication')
     assert 'https://example.org/a' in result and 'External web' in result
@@ -310,7 +323,58 @@ def test_cross_paper_comparison_exposes_external_search_without_running_it(monke
     _, tools = prepare_paper_answer(DOC, '与 Smith 2025 的论文相比有什么区别？', 'reader', [])
     names = {tool.__name__ for tool in tools}
     assert 'search_external_web' in names
-    assert 'calculate_paper_numbers' not in names
+    assert 'calculate_paper_numbers' in names
+
+
+@pytest.mark.parametrize('query', [
+    '搜索一下相似论文',
+    '找几篇类似的论文',
+    'Find similar papers to this one',
+])
+def test_similar_paper_request_exposes_web_search(monkeypatch, query):
+    monkeypatch.setattr(paper_answer, 'get_core_api', lambda *args, **kwargs: {
+        'document': {'blocks': [{'page': 0, 'text': 'MAIC-UI makes interactive courseware.'}]},
+    })
+    _, tools = prepare_paper_answer(DOC, query, 'reader', [])
+    assert 'search_external_web' in {tool.__name__ for tool in tools}
+
+
+def test_similar_paper_request_reaches_web_provider_through_reader_chat(monkeypatch, provider):
+    from fallback_test_support import candidate
+
+    model = candidate(provider, 'paper-web')
+    monkeypatch.setattr(paper_answer, 'get_core_api', lambda *args, **kwargs: {
+        'document': {'blocks': [{'page': 0, 'text': 'MAIC-UI makes interactive courseware.'}]},
+    })
+    searches = []
+    monkeypatch.setattr(paper_answer, 'search_with_lazymind_provider',
+                        lambda query: searches.append(query) or [
+                            {'title': 'Related paper', 'url': 'https://example.org/related'},
+                        ])
+    provider.script[model.model_id] = [
+        {'message': {'role': 'assistant', 'content': '', 'tool_calls': [
+            {'id': 'web', 'index': 0, 'type': 'function',
+             'function': {'name': 'search_external_web', 'arguments': '{"query":"MAIC-UI similar papers"}'}},
+        ]}, 'finish': 'tool_calls'},
+        {'message': {'role': 'assistant', 'content': '找到一篇相关论文：https://example.org/related'}},
+    ]
+    request = ChatRequest.model_validate({
+        'message': {'query': '搜索一下相似论文'},
+        'conversation': {'surface': 'knowledge_document_preview', 'user_id': 'reader',
+                         'session_id': uuid4().hex, 'run_id': uuid4().hex},
+        'document_context': dict(DOC, paper_assistant=True),
+        'runtime': {'llm_config': model.llm_config},
+    })
+
+    async def collect():
+        response = await chat_service.handle_chat(request)
+        return [json.loads(chunk)['data'] async for chunk in response.body_iterator]
+
+    events = asyncio.run(collect())
+    assert 'search_external_web' in {tool['function']['name'] for tool in provider.requests[0]['tools']}
+    assert searches == ['MAIC-UI similar papers']
+    assert 'https://example.org/related' in str(provider.requests[1]['messages'])
+    assert 'https://example.org/related' in ''.join(event.get('text') or '' for event in events)
 
 
 def test_visual_tool_crops_only_authorized_current_pdf(monkeypatch):
