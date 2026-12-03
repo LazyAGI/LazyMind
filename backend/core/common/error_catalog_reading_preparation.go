@@ -28,6 +28,13 @@ func init() {
 		{2005414, http.StatusBadRequest, "The open paper does not match this conversation", []string{"paper assistant source does not match this conversation"}},
 		{2005415, http.StatusConflict, "The previous study task is unavailable. Start a new study.", []string{"原任务不可用，请重新研读"}},
 		{2005416, http.StatusInternalServerError, "Unable to save the study result. Check storage and resume generation.", []string{"研读结果未能保存，请检查存储后继续生成"}},
+		{2005417, http.StatusNotFound, "Paper conversation not found", []string{"paper conversation not found"}},
+		{2005418, http.StatusNotFound, "Paper answer not found", []string{"paper answer not found"}},
+		{2005419, http.StatusConflict, "Paper answer is not complete", []string{"paper answer is not complete"}},
+		{2005420, http.StatusConflict, "Paper answer has no readable text", []string{"paper answer has no readable text"}},
+		{2005421, http.StatusServiceUnavailable, "Question model unavailable", []string{"question model unavailable"}},
+		{2005422, http.StatusServiceUnavailable, "Could not generate follow-up questions", []string{"could not generate follow-up questions"}},
+		{2005423, http.StatusInternalServerError, "Could not save follow-up questions", []string{"could not save follow-up questions"}},
 	} {
 		for _, source := range group.sources {
 			if strings.Contains(source, "%") {
