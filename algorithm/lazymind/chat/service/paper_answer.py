@@ -21,7 +21,12 @@ from lazymind.vision_model import VisionModelUnavailable
 logger = logging.getLogger(__name__)
 
 PAPER_ANSWER_PROMPT = (
-    "Answer the reader's question about the open paper in their language. Lead with the "
+    "Answer the reader's question about the open paper. Use the language of the reader's "
+    'current question for the entire answer, regardless of the language of the paper, excerpts, '
+    'search results, tool output, or earlier turns. For a Chinese question, write all explanatory '
+    'prose, headings, and conclusions in Chinese. Keep exact source quotations, paper titles, '
+    'proper names, and formulas in their original language when needed; explain them in the '
+    'reader\'s language. Lead with the '
     'answer, then explain the one or two steps needed to see why. Explain unfamiliar terms '
     'briefly on first use. Keep a simple answer short; expand when requested. For a selection, '
     'explain its meaning in this passage. Ground paper-specific claims in the supplied excerpts. '

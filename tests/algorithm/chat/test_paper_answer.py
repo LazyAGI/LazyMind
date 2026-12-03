@@ -155,6 +155,8 @@ def test_reader_can_search_by_source_language_without_refetching(monkeypatch, pr
     ]
     assert target not in str(provider.requests[0]['messages'])
     assert target in str(provider.requests[1]['messages'])
+    assert 'For a Chinese question, write all explanatory prose, headings, and conclusions in Chinese' in str(
+        provider.requests[0]['messages'])
     assert '#paper-page-8' in ''.join(e.get('text') or '' for e in events)
     assert calls == [('/datasets/kb%2F1/documents/active/pdf-ir', 'reader')]
 
