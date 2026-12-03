@@ -1111,7 +1111,7 @@ export function ChatServiceApi() {
       const options = { signal, silentError: true };
       return coreDefaultClient.apiCoreConversationsGet({
         view: "document_preview_history", sourceDatasetId: dataset, sourceDocumentId: document,
-        conversationId, pageToken, pageSize: 100,
+        conversationId, pageToken, pageSize: 25,
       }, options);
     },
     conversationServiceListConversations(

@@ -9,18 +9,22 @@ export interface DocumentConversation {
   update_time: string;
 }
 
+export async function getDocumentConversationsPage(dataset: string, document: string, signal: AbortSignal, pageToken?: string, id?: string) {
+  const response = await ChatServiceApi().listDocumentPreviewHistory(dataset, document, pageToken, signal, id);
+  const rows = (response.data.conversations || []).filter(row => row.conversation_id).map(row => ({
+    conversation_id: row.conversation_id!, display_name: row.display_name || "",
+    summary: row.summary || "", update_time: row.update_time || "",
+  }));
+  return { rows, nextPageToken: response.data.next_page_token || undefined };
+}
+
 export async function getDocumentConversations(dataset: string, document: string, signal: AbortSignal, id?: string) {
   const records = new Map<string, DocumentConversation>();
   let pageToken: string | undefined;
   do {
-    const response = await ChatServiceApi().listDocumentPreviewHistory(dataset, document, pageToken, signal, id);
-    for (const row of response.data.conversations || []) {
-      if (row.conversation_id) records.set(row.conversation_id, {
-        conversation_id: row.conversation_id, display_name: row.display_name || "",
-        summary: row.summary || "", update_time: row.update_time || "",
-      });
-    }
-    pageToken = response.data.next_page_token || undefined;
+    const page = await getDocumentConversationsPage(dataset, document, signal, pageToken, id);
+    for (const row of page.rows) records.set(row.conversation_id, row);
+    pageToken = page.nextPageToken;
   } while (pageToken && !signal.aborted);
   return [...records.values()];
 }

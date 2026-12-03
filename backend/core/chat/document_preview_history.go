@@ -1,7 +1,9 @@
 package chat
 
 import (
+	"html"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -10,6 +12,34 @@ import (
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 )
+
+var historyToolParagraph = regexp.MustCompile(`(?is)<p\b[^>]*\bid=["']call_[^"']+["'][^>]*>.*?</p>`)
+var historyCodeFence = regexp.MustCompile("(?ms)^\\s*```[^\\n]*\\n.*?^\\s*```")
+var historyHTMLDocument = regexp.MustCompile(`(?is)<!doctype\s+html[^>]*>|<html\b[^>]*>`)
+var historyHTMLTag = regexp.MustCompile(`<[^>]+>`)
+var historyMarkdownLink = regexp.MustCompile(`!?\[([^]]+)\]\([^)]*\)`)
+var historyMarkdownMarks = regexp.MustCompile("(?m)^\\s{0,3}(?:#{1,6}\\s+|[-*+]\\s+|\\d+\\.\\s+)|[*_`~]")
+
+func documentHistorySummary(answer, question string) string {
+	text := conversationTitleText(answer)
+	text = historyToolParagraph.ReplaceAllString(text, " ")
+	text = historyCodeFence.ReplaceAllString(text, " ")
+	if start := historyHTMLDocument.FindStringIndex(text); start != nil {
+		text = text[:start[0]]
+	}
+	text = historyMarkdownLink.ReplaceAllString(text, "$1")
+	text = html.UnescapeString(historyHTMLTag.ReplaceAllString(text, " "))
+	text = historyMarkdownMarks.ReplaceAllString(text, "")
+	text = strings.Join(strings.Fields(text), " ")
+	if text == "" {
+		text = strings.Join(strings.Fields(displayChatHistoryContent(question)), " ")
+	}
+	chars := []rune(text)
+	if len(chars) > 160 {
+		chars = append(chars[:160], '…')
+	}
+	return string(chars)
+}
 
 type documentHistoryRow struct {
 	ID                string    `json:"conversation_id"`
@@ -56,15 +86,7 @@ func listDocumentPreviewHistory(w http.ResponseWriter, r *http.Request, db *gorm
 		if question := strings.TrimSpace(displayChatHistoryContent(row.FirstQuestion)); question != "" && row.TitleSource != "auto" && (row.TitleSource != "user" || row.DisplayName == "PDF 对话："+row.SourceDisplayName || row.DisplayName == "PDF chat: "+row.SourceDisplayName) {
 			row.DisplayName = question
 		}
-		text := conversationTitleText(row.LastAnswer)
-		if text == "" {
-			text = displayChatHistoryContent(row.LastQuestion)
-		}
-		chars := []rune(strings.Join(strings.Fields(text), " "))
-		if len(chars) > 160 {
-			chars = append(chars[:160], '…')
-		}
-		row.Summary = string(chars)
+		row.Summary = documentHistorySummary(row.LastAnswer, row.LastQuestion)
 	}
 	writeConversationJSON(w, http.StatusOK, map[string]any{"conversations": rows, "next_page_token": next})
 }

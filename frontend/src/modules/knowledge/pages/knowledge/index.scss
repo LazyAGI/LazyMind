@@ -573,12 +573,11 @@
 }
 .document-chat-history {
   width: min(354px, calc(100vw - 56px)); color: var(--reader-ink);
-  .ant-input-affix-wrapper { min-height: 36px; border-radius: 8px; }
   p { margin: 14px 4px 4px; color: var(--reader-secondary); }
   [role=alert] { color: #963e30; }
 }
 .document-chat-history__list {
-  max-height: min(390px, 55dvh); overflow-y: auto; margin-top: 10px;
+  max-height: min(390px, 55dvh); overflow-y: auto;
   overscroll-behavior: contain; scrollbar-width: thin; padding: 2px;
   button {
     position: relative; display: grid; gap: 3px; width: 100%; padding: 10px 12px;

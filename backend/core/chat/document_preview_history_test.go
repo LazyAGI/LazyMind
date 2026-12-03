@@ -63,3 +63,21 @@ func TestDocumentPreviewHistoryScopesOrdersAndSummarizes(t *testing.T) {
 		t.Fatalf("%+v %q", rows, next)
 	}
 }
+
+func TestDocumentHistorySummaryUsesReadableAnswer(t *testing.T) {
+	tests := []struct {
+		name, answer, question, want string
+	}{
+		{"tool status", `<p id="call_00_XECN">正在调用工具 **search_open_paper**...</p><p>这篇论文提出了新的教学流程。</p>`, "搜索论文", "这篇论文提出了新的教学流程。"},
+		{"html artifact", "```html\n<!doctype html><html><body>code</body></html>\n```", "请生成解释页面", "请生成解释页面"},
+		{"raw html artifact", "<!doctype html><html><body>code</body></html>", "请生成解释页面", "请生成解释页面"},
+		{"markdown", "## 结论\n**核心发现**：见[实验结果](https://example.com)。", "问题", "结论 核心发现：见实验结果。"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := documentHistorySummary(tt.answer, tt.question); got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
