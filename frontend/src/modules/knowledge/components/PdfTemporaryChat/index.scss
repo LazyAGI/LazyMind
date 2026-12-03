@@ -162,6 +162,29 @@
     overflow-wrap: anywhere;
   }
 
+  .chat-bot .rag-markdown {
+    color: var(--reader-ink);
+    font-size: 15px;
+    line-height: 1.75;
+
+    p { margin-bottom: 14px; }
+    > :last-child { margin-bottom: 0; }
+
+    h1, h2, h3, h4, h5, h6 {
+      margin: 20px 0 9px;
+      line-height: 1.45;
+      color: var(--reader-ink);
+    }
+    h1, h2 { font-size: 1.12em; }
+    h3, h4, h5, h6 { font-size: 1em; }
+    > :first-child { margin-top: 0; }
+
+    ul, ol { gap: 7px; margin-bottom: 15px; padding-left: 1.45em; }
+    li { padding-left: 2px; }
+    li > p { margin-bottom: 7px; }
+    blockquote { margin: 4px 0 15px; padding: 2px 0 2px 12px; }
+  }
+
   .writer-markdown-editor--chat .writer-markdown-editor__surface .mdxeditor-root-contenteditable {
     // Retain the block-control gutter without the full document's double inset.
     padding: 12px 12px 12px 44px;
