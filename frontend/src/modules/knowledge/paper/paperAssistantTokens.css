@@ -1,5 +1,14 @@
 .pdf-temporary-chat--paper, .paper-assistant-welcome, .paper-chat-toolbar--assistant,
-.document-chat-history, .paper-preparation-modal, .study-result-panel {
+.document-chat-history {
+  --reader-ink: #283441;
+  --reader-secondary: #5d6c7b;
+  --reader-accent: #3f668d;
+  --reader-tint: #eef3f8;
+  --reader-edge: #dce4ec;
+  --reader-paper: #fff;
+}
+
+.paper-preparation-modal, .study-result-panel {
   --reader-ink: #25352f;
   --reader-secondary: #52665d;
   --reader-accent: #256451;

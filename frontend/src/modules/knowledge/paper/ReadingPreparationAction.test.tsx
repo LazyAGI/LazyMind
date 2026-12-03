@@ -16,6 +16,7 @@ it('opens without paid work, explicitly submits chosen scopes, and polls to term
   render(<ReadingPreparationAction target={{ dataset: 'ds', document: 'doc', canWrite: true }} />);
   fireEvent.click(screen.getByRole('button', { name: '研读论文' }));
   await act(async () => { await Promise.resolve(); });
+  expect(screen.queryByRole('region',{name:'论文解析状态'})).not.toBeInTheDocument();
   expect(api.prepare).not.toHaveBeenCalled();
   expect(screen.getByRole('radio', {name:/生成本篇解读/})).toBeChecked();
   fireEvent.click(screen.getByRole('button', { name: /开始生成/ }));

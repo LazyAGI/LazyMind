@@ -256,7 +256,6 @@ export default function RenderPdf({
   const [studySelection, setStudySelection] = useState<{block: PdfIRBlock; explain: boolean}>();
   const [readingState, setReadingState] = useState<ReadingPreparation>();
   const [studyStatusError,setStudyStatusError] = useState('');
-  const [selectedResult, setSelectedResult] = useState<string>();
   const previouslyViewingResults = useRef(false);
   const [studyHighlight, setStudyHighlight] = useState<FormulaEvidence>();
   const [studyReturn, setStudyReturn] = useState<PdfViewPosition>();
@@ -1102,22 +1101,16 @@ export default function RenderPdf({
     }, 100);
     return () => window.clearTimeout(timer);
   }, [pendingStudyNavigation,pageTops,pageHeightsPx,pageSizesMap]);
-  useEffect(() => {setReadingState(undefined);setSelectedResult(undefined);setStudyStatusError('');}, [pdfIRTarget?.dataset, pdfIRTarget?.document, readerSession]);
+  useEffect(() => {setReadingState(undefined);setStudyStatusError('');}, [pdfIRTarget?.dataset, pdfIRTarget?.document, readerSession]);
   const visibleReadingState = readingState?.source_sha256 === pdfSourceHash ? readingState : undefined;
-  const selectReadingResult = (block?: PdfIRBlock) => {
-    setSelectedResult(block?.id);
-    if (block) navigateStudyEvidence({id:block.id,text:block.text || block.latex || '',page:block.page,bbox:block.bbox});
-    else {setStudyHighlight(undefined);cancelStudyNavigation();setStudyReturn(undefined);}
-  };
-  const showSavedResult = (block:PdfIRBlock, fallback:(b:PdfIRBlock)=>void) => {
-    if (onOpenStudyResults && visibleReadingState?.capabilities?.some(cap => cap.results?.some(item=>item.block_id===block.id))) {
-      onOpenStudyResults();
-      selectReadingResult(block);
-    } else fallback(block);
+  const selectReadingResult = (block: PdfIRBlock) => {
+    if (block.type === 'formula') explainFormula(block);
+    else openVisualStudy(block);
+    navigateStudyEvidence({id:block.id,text:block.text || block.latex || '',page:block.page,bbox:block.bbox});
   };
   useEffect(() => {
     if (!studyResultsHost && previouslyViewingResults.current) {
-      setSelectedResult(undefined);setStudyHighlight(undefined);cancelStudyNavigation();setStudyReturn(undefined);
+      setStudyHighlight(undefined);cancelStudyNavigation();setStudyReturn(undefined);
     }
     previouslyViewingResults.current = !!studyResultsHost;
   }, [studyResultsHost]);
@@ -1343,9 +1336,9 @@ export default function RenderPdf({
           return valid ? {left:`${box[0]*100}%`,top:`${box[1]*100}%`,width:`${(box[2]-box[0])*100}%`,height:`${(box[3]-box[1])*100}%`} : {inset:3,background:"transparent"};
         })()} />}
         {citationTargets.length > 0 && citationPreview?.source === fileData && <PdfCitationLayer targets={citationTargets} getDocument={getCitationDocument} previewCache={citationPreview.cache} onNavigate={navigateCitation} onAddToLibrary={canAddCitationToLibrary ? addCitation : undefined} sourceKey={fileData}/>}
-        {formulasEnabled && formulaDocument && formulaPages.has(index) && <PdfFormulaLayer key={`${formulaDocument.source_sha256}:${formulaDocument.version}`} blocks={formulaPages.get(index)!} onExplain={block => showSavedResult(block, explainFormula)} />}
-        {formulaDocument && <PdfFigureLayer blocks={imageBlocks.filter(block=>block.page===index)} allBlocks={formulaDocument.blocks} onSelect={block => showSavedResult(block, openVisualStudy)}/> }
-        {tablesEnabled && formulaDocument && tablePages.has(index) && <PdfTableLayer key={`tables:${studySourceKey}`} blocks={tablePages.get(index)!} onSelect={block => showSavedResult(block,pdfIRTarget?openVisualStudy:openTableStudy)} />}
+        {formulasEnabled && formulaDocument && formulaPages.has(index) && <PdfFormulaLayer key={`${formulaDocument.source_sha256}:${formulaDocument.version}`} blocks={formulaPages.get(index)!} onExplain={explainFormula} />}
+        {formulaDocument && <PdfFigureLayer blocks={imageBlocks.filter(block=>block.page===index)} allBlocks={formulaDocument.blocks} onSelect={openVisualStudy}/> }
+        {tablesEnabled && formulaDocument && tablePages.has(index) && <PdfTableLayer key={`tables:${studySourceKey}`} blocks={tablePages.get(index)!} onSelect={pdfIRTarget?openVisualStudy:openTableStudy} />}
       </div>
     );
   };
@@ -1435,7 +1428,7 @@ export default function RenderPdf({
       const top=(pageTops[page-1]||0)+(pageHeightsPx[page-1]||0)*noteReturn.progress;
       containerRef.current?.scrollTo({top,behavior:'auto'});setScrollTop(top);onViewPositionChange?.(noteReturn);setNoteReturn(undefined);
     }}>← {t('pdfReader.returnPosition')}</button>}
-    {studyResultsHost && pdfIRTarget && createPortal(<ReadingStudyResults target={pdfIRTarget} statusError={studyStatusError} state={visibleReadingState} ir={formulaDocument} pdf={getCitationDocument()} selected={selectedResult} onSelect={selectReadingResult}/>, studyResultsHost)}
+    {studyResultsHost && pdfIRTarget && createPortal(<ReadingStudyResults statusError={studyStatusError} state={visibleReadingState} ir={formulaDocument} pdf={getCitationDocument()} onSelect={selectReadingResult}/>, studyResultsHost)}
     <div ref={studyReaderRef} data-study-layout={studyLayout} className="pdf-reader-with-study" style={{height:"100%",width:"100%",display:"flex"}}>
     <div
       className={[className,handPan.active?'pdf-reader-hand-active':'',handPan.dragging?'is-dragging':''].filter(Boolean).join(' ')}
@@ -1583,7 +1576,7 @@ export default function RenderPdf({
     </div>
     {(studyOpen||tableStudyOpen||!!visualSelection)&&formulaDocument&&<PdfStudyDialog key={activeStudyPinId||'current-study'} onClose={closeStudy} onPinChange={handleStudyPinChange} onMinimize={minimizeStudy} onGeometryChange={handleStudyGeometryChange} initialPinned={!!activeStudyPinId} initialGeometry={activeStudyPinId?pinBoard.records.find(item=>item.id===activeStudyPinId)?.geometry:undefined}>
       {studyOpen && pdfIRTarget && <PdfFormulaStudy key={studySourceKey} target={pdfIRTarget} sourceKey={studySourceKey} blocks={studyBlocks} selected={studySelection?.block} autoExplain={studySelection?.explain} initialExplanation={activeStoredStudyPin?.kind==='formula'&&activeStoredStudyPin.blockId===studySelection?.block?.id?activeStoredStudyPin.explanation as FormulaExplanation:undefined} onExplanationChange={data=>{if(studySelection?.block)rememberStudyExplanation('formula',studySelection.block.id,data);}} compact onSelect={block=>setStudySelection({block,explain:false})} onNavigate={navigateFromStudy} canReturn={!!studyReturn} onReturn={returnFromStudy} onClose={closeStudy} />}
-      {tableStudyOpen && <PdfTableStudy key={`tables:${studySourceKey}`} sourceKey={studySourceKey} blocks={tableBlocks} allBlocks={formulaDocument.blocks} selected={tableSelection} onSelect={openTableStudy} onNavigate={navigateFromStudy} onExplainVisual={openVisualStudy} canReturn={!!studyReturn} onReturn={returnFromStudy} onClose={closeStudy} />}
+      {tableStudyOpen && <PdfTableStudy key={`tables:${studySourceKey}`} compact sourceKey={studySourceKey} blocks={tableBlocks} allBlocks={formulaDocument.blocks} selected={tableSelection} onSelect={openTableStudy} onNavigate={navigateFromStudy} onExplainVisual={openVisualStudy} canReturn={!!studyReturn} onReturn={returnFromStudy} onClose={closeStudy} />}
       {visualSelection&&pdfIRTarget&&<PdfVisualStudy key={`${studySourceKey}:${visualSelection.id}`} target={pdfIRTarget} document={formulaDocument} block={visualSelection} sourcePreview={visualPreview} autoExplain={!hasRestoredVisualSnapshot} initialExplanation={activeStoredStudyPin?.kind===visualSelection.type&&activeStoredStudyPin.blockId===visualSelection.id?activeStoredStudyPin.explanation as VisualExplanation:undefined} onExplanationChange={data=>rememberStudyExplanation(visualSelection.type==='table'?'table':'image',visualSelection.id,data)} onNavigate={id=>{navigateSourceBlock(id);if(!studyPinned)setVisualSelection(undefined);}} onInspectTable={openTableStudy} onClose={closeStudy} onReturn={returnFromStudy} canReturn={!!studyReturn}/>}
     </PdfStudyDialog>}
     </div>

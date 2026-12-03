@@ -297,12 +297,12 @@
   display: inline;
   padding: 0 .4em;
   margin-inline: .12em;
-  border: 1px solid #bfddd7;
+  border: 1px solid #cbdbe9;
   border-radius: .4em;
-  background: #edf6f3;
-  color: #235f55;
+  background: #f0f5fa;
+  color: #315a80;
   font: inherit;
   font-size: .84em;
   cursor: pointer;
-  &:hover, &:focus-visible { background: #d9ede6; }
+  &:hover, &:focus-visible { background: #e3eef8; }
 }
