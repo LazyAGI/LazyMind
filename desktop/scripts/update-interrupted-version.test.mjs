@@ -19,7 +19,7 @@ test("an interrupted activated target explains which version can resume, without
     transactionId: "1".repeat(32), owner: "private-fixture-owner" };
   vm.runInNewContext(entry, {
     app: { whenReady: () => ({ then(fn) { callback = fn; } }), getPath: () => logs, exit(value) { code = value; } },
-    isPackaged: true, currentVersion: "0.5.228", currentReleaseId: state.currentReleaseId, ownerToken: state.owner,
+    isWindows: false, isPackaged: true, currentVersion: "0.5.228", currentReleaseId: state.currentReleaseId, ownerToken: state.owner,
     prepareDesktopStartup: startup.prepareDesktopStartup, adoptDesktopRepair: startup.adoptDesktopRepair,
     async runSidecar(command, args) { actions.push(args[1]); return JSON.stringify(state); },
     dialog: { showMessageBox: async options => { offered = options.buttons; return { response: 1 }; },
