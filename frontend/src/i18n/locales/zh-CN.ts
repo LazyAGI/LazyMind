@@ -4490,6 +4490,9 @@ const zhCN = {
       invalid: "请输入有效的 HEX、RGB 或 RGBA 颜色值。",
     },
     writerImageGroups: {
+      insertBefore: "在此之前插入图片",
+      insertAfter: "在此之后插入图片",
+      insertInside: "插入到此区块内",
       merge: "合并为滑动图组",
       title: "图片展示方式",
       setSliding: "设为滑动图组",

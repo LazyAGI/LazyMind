@@ -181,17 +181,18 @@
   background: #3370ff0f;
 }
 
-.writer-image-drag-indicator[data-label]:not([data-label=''])::after {
-  content: attr(data-label);
-  position: absolute;
-  top: 4px;
-  left: 4px;
+.writer-image-drag-hint {
+  position: fixed;
+  z-index: 10001;
+  pointer-events: none;
+  box-sizing: border-box;
+  width: max-content;
   padding: 3px 7px;
   border-radius: 4px;
   background: #245acf;
   color: white;
   font: 12px/1.5 sans-serif;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .writer-image-merge-host {
@@ -201,16 +202,4 @@
 
 .writer-image-merge-host > .writer-image-drag-indicator {
   position: absolute;
-}
-
-// Put the label beside the pointer, inside the target and clear of its image controls.
-.writer-image-drag-indicator[data-label]:not([data-label='']) {
-  &[data-position^='merge-']::after {
-    top: clamp(min(40px, 50%), calc(var(--writer-merge-pointer-y) - 12px), max(0px, calc(100% - 24px)));
-  }
-
-  &[data-position='merge-after']::after {
-    left: auto;
-    right: 4px;
-  }
 }

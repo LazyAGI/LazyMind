@@ -133,24 +133,36 @@ it.each([null, '', 'Original text '])('reorders images, retaining links, dimensi
   expect(methods.current!.getMarkdown()).toBe(unchanged);
 });
 
-it('keeps the merge marker inside a scrolled image and removes it on cancel', async () => {
+it('labels insertion and merge zones on a scrolled image and clears feedback on cancel', async () => {
+  await i18n.changeLanguage('en-US');
   const markdown = '![Source](https://example.com/a.png)\n\nBody\n\n![Target](https://example.com/b.png)';
   const view = render(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1} onSave={async () => 2} />);
   const source = await view.findByAltText('Source');
   const target = await view.findByAltText('Target');
   const host = target.closest<HTMLElement>('[data-editor-block-type="image"]')!;
+  vi.spyOn(target.closest('p')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, -80, 300, 600));
   vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, -80, 300, 600));
   vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, -80, 300, 600));
   Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => target });
   fireEvent.mouseDown(source, { button: 0, clientX: 20, clientY: 20 });
+  let nextFrame!: FrameRequestCallback;
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => { nextFrame = callback; return 1; });
+  fireEvent.mouseMove(window, { clientX: 250, clientY: 40 });
+  const hint = document.querySelector('.writer-image-drag-hint')!;
+  expect(hint).toHaveTextContent('Insert image before');
   fireEvent.mouseMove(window, { clientX: 250, clientY: 200 });
+  nextFrame(16);
   const marker = host.querySelector<HTMLElement>(':scope > .writer-image-drag-indicator')!;
   expect(marker).toHaveAttribute('data-position', 'merge-after');
   expect(marker.style.top).toBe('0px');
-  expect(marker.style.getPropertyValue('--writer-merge-pointer-y')).toBe('280px');
+  expect(hint).toHaveTextContent('Merge into sliding gallery');
+  fireEvent.mouseMove(window, { clientX: 250, clientY: 495 });
+  nextFrame(32);
+  expect(hint).toHaveTextContent('Insert image after');
   fireEvent.keyDown(window, { key: 'Escape' });
   expect(host).not.toHaveClass('writer-image-merge-host');
   expect(marker).not.toBeInTheDocument();
+  expect(hint).not.toBeInTheDocument();
 });
 
 it('keeps the surviving images in their sliding gallery after deleting the middle image', async () => {
