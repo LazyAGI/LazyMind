@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -83,16 +84,28 @@ func Download(ctx context.Context, c Config, state LocalState, root, expectedRel
 
 // DownloadForInstallation selects a file delta only for an installer that can consume it.
 func DownloadForInstallation(ctx context.Context, c Config, state LocalState, root, expectedReleaseID string, client *http.Client, now time.Time, progress func(Progress), supportsDelta bool) (DownloadReceipt, error) {
-	return downloadWithStage(ctx, c, state, root, expectedReleaseID, client, now, progress, supportsDelta, "")
+	return downloadWithStage(ctx, c, state, root, expectedReleaseID, client, now, progress, supportsDelta, "", nil)
 }
 
 // DownloadForDesktop additionally prepares a platform-installable payload using
 // this signed client's packaged runtime resources while the old app is running.
 func DownloadForDesktop(ctx context.Context, c Config, state LocalState, root, releaseID string, client *http.Client, now time.Time, progress func(Progress), supportsDelta bool, runtimeResources string) (DownloadReceipt, error) {
-	return downloadWithStage(ctx, c, state, root, releaseID, client, now, progress, supportsDelta, runtimeResources)
+	if c.Mode == "windows-policy" && runtimeResources == "" {
+		return DownloadReceipt{}, failure("windows_source_inventory_unknown", nil)
+	}
+	return downloadWithStage(ctx, c, state, root, releaseID, client, now, progress, supportsDelta, runtimeResources, stageDesktopDelivery)
 }
 
-func downloadWithStage(ctx context.Context, c Config, state LocalState, root, expectedReleaseID string, client *http.Client, now time.Time, progress func(Progress), supportsDelta bool, runtimeResources string) (DownloadReceipt, error) {
+type desktopDeliveryPreparer func(context.Context, Config, Decision, string, string, DownloadReceipt) (string, error)
+
+func stageDesktopDelivery(ctx context.Context, c Config, d Decision, cache, installation string, receipt DownloadReceipt) (string, error) {
+	if c.Mode == "windows-policy" && runtime.GOOS != "windows" {
+		return "", failure("native_install_unavailable", nil)
+	}
+	return stagePlatformFileDelta(ctx, c, d, cache, installation, receipt)
+}
+
+func downloadWithStage(ctx context.Context, c Config, state LocalState, root, expectedReleaseID string, client *http.Client, now time.Time, progress func(Progress), supportsDelta bool, runtimeResources string, prepare desktopDeliveryPreparer) (DownloadReceipt, error) {
 	started := time.Now()
 	if err := ValidateWindowsPolicyDownloadCache(root, c); err != nil {
 		return DownloadReceipt{}, err
@@ -145,6 +158,10 @@ func downloadWithStage(ctx context.Context, c Config, state LocalState, root, ex
 	if target.Platform == "windows" {
 		packageExtension = ".exe"
 	}
+	guardWindows := c.Mode == "windows-policy" && runtimeResources != ""
+	if guardWindows {
+		packageExtension = ".guarded.exe"
+	}
 	full := downloadArtifact{target.Package, packageExtension, &receipt.PackagePath}
 	artifacts := []downloadArtifact{full}
 	if supportsDelta && c.UpdaterProtocol == 2 {
@@ -167,28 +184,63 @@ func downloadWithStage(ctx context.Context, c Config, state LocalState, root, ex
 	if c.Mode == "windows-policy" {
 		artifacts = append(artifacts, downloadArtifact{*target.InstalledManifest, ".json", &receipt.InstalledManifestPath})
 	}
+	guardedPath := filepath.Join(dir, target.Package.SHA256+".guarded.exe")
 	retainStage := false
-	if runtimeResources != "" && c.Mode == "windows-policy" {
-		keep := ""
+	if guardWindows {
+		keep := guardedPath
 		if receipt.FileDelta != nil {
 			keep = filepath.Join(dir, receipt.FileDelta.Artifact.SHA256+".delta.zip")
 		}
 		if err := pruneWindowsDeltaStages(root, c, keep); err != nil {
 			return DownloadReceipt{}, err
 		}
-		// The download lock is still held during cleanup; a prepared native
-		// transaction keeps its workspace even when this request is cancelled.
 		defer func() {
-			if keep != "" && (!retainStage || ctx.Err() != nil) {
+			if !retainStage || ctx.Err() != nil {
 				_ = pruneWindowsDeltaStages(root, c, "")
 			}
 		}()
+		if decision.Source == nil || decision.Source.InstalledManifest == nil {
+			return DownloadReceipt{}, failure("windows_source_inventory_unknown", nil)
+		}
+		feed := decision.Source.Feed
+		if feed.Size <= 0 || feed.Size > MaxEnvelopeBytes {
+			return DownloadReceipt{}, failure("windows_source_inventory_unknown", nil)
+		}
+		_, err := cacheDownloadArtifact(ctx, c, client, dir, feed, ".feed.json", func(int64) {}, receipt.TransferStats)
+		if ErrorCode(err) == "release_missing" {
+			return DownloadReceipt{}, failure("windows_source_inventory_unknown", err)
+		}
+		if err != nil {
+			return DownloadReceipt{}, err
+		}
+	}
+	// NSIS owns the complete old installation even when there is no usable
+	// target feed, delta index, or archive. Prove the source before requesting
+	// installer bytes and keep the native stage for the same admitted hop.
+	prepareGuardedFull := func() error {
+		path, err := prepare(ctx, c, decision, dir, runtimeResources, receipt)
+		if err != nil {
+			return err
+		}
+		if path != guardedPath {
+			return failure("windows_source_inventory_unknown", nil)
+		}
+		receipt.PackagePath = path
+		return nil
+	}
+	if guardWindows && receipt.FileDelta == nil {
+		if err := prepareGuardedFull(); err != nil {
+			return DownloadReceipt{}, err
+		}
 	}
 	failed, err := downloadArtifacts(ctx, c, dir, client, artifacts, progress, receipt.TransferStats)
 	if err != nil && receipt.FileDelta != nil && failed == 0 && ErrorCode(err) == "release_missing" {
-		// Keep the source, target and policy of this exact admitted hop.
-		receipt.FileDelta = nil
-		receipt.FeedPath = ""
+		receipt.FileDelta, receipt.FeedPath = nil, ""
+		if guardWindows {
+			if err := prepareGuardedFull(); err != nil {
+				return DownloadReceipt{}, err
+			}
+		}
 		artifacts[0] = full
 		_, err = downloadArtifacts(ctx, c, dir, client, artifacts, progress, receipt.TransferStats)
 	}
@@ -201,40 +253,14 @@ func downloadWithStage(ctx context.Context, c Config, state LocalState, root, ex
 		}
 	}
 	if receipt.FileDelta != nil && runtimeResources != "" {
-		if c.Mode == "windows-policy" {
-			// Empty directories have no entries in the signed file manifest.
-			// The source release's own pinned feed carries their ownership proof.
-			// Fetch it only for an actual delta, before any fallback decision
-			// based on the types of installed paths.
-			sourceFeed := decision.Source.Feed
-			if sourceFeed.Size <= 0 || sourceFeed.Size > MaxEnvelopeBytes {
-				return DownloadReceipt{}, failure("windows_source_inventory_unknown", nil)
-			}
-			_, err = cacheDownloadArtifact(ctx, c, client, dir, sourceFeed, ".feed.json", func(int64) {}, receipt.TransferStats)
-			if ErrorCode(err) == "release_missing" {
-				return DownloadReceipt{}, failure("windows_source_inventory_unknown", err)
-			}
-			if err != nil {
-				return DownloadReceipt{}, err
-			}
-		}
-		receipt.PackagePath, err = stagePlatformFileDelta(ctx, c, decision, dir, runtimeResources, receipt)
-		reason := ErrorCode(err)
-		guardedFull := c.Mode == "windows-policy" && reason == "delta_guarded_full"
-		fullMac := c.Platform == "darwin" && (reason == "delta_base_unavailable" || reason == "native_space_insufficient")
-		if err != nil && ctx.Err() == nil && (fullMac || guardedFull) {
-			// Incompatible installed baseline: use the full artifact of this same authorized hop.
-			receipt.FileDelta = nil
-			receipt.FeedPath = ""
-			if guardedFull {
-				// These complete installer bytes still need the signed path-ownership
-				// check at handoff, in case additional contents appeared meanwhile.
-				full.extension = ".guarded.exe"
-			}
+		receipt.PackagePath, err = prepare(ctx, c, decision, dir, runtimeResources, receipt)
+		guardedFull := guardWindows && err == nil && receipt.PackagePath == guardedPath
+		macFull := c.Platform == "darwin" && err != nil && (ErrorCode(err) == "delta_base_unavailable" || ErrorCode(err) == "native_space_insufficient")
+		if ctx.Err() == nil && (guardedFull || macFull) {
+			receipt.FileDelta, receipt.FeedPath = nil, ""
 			artifacts[0] = full
 			if guardedFull {
-				keep := filepath.Join(dir, full.SHA256+full.extension)
-				if e := pruneWindowsDeltaStages(root, c, keep); e != nil {
+				if e := pruneWindowsDeltaStages(root, c, guardedPath); e != nil {
 					return DownloadReceipt{}, e
 				}
 			}

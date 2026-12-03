@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,6 +80,14 @@ func main() {
 		packagePath: filepath.Join(cache, hexDigest(pkg)+".exe"), componentPath: filepath.Join(cache, hexDigest(catalog)+".json"),
 		path: filepath.Join(cache, hexDigest(manifest)+".json"),
 	}
+	if mode == "windows-policy" {
+		fixture.packagePath = filepath.Join(cache, hexDigest(pkg)+".guarded.exe")
+		// The CLI consumes the complete source stage published by the download
+		// helper. This fixture exercises preparation, not worker execution.
+		stage := fixture.packagePath + ".stage"
+		replacementFile(t, filepath.Join(stage, "source.json"), []byte("fixture source manifest"))
+		replacementFile(t, filepath.Join(stage, "worker.exe"), []byte("fixture source worker"))
+	}
 	replacementFile(t, fixture.packagePath, pkg)
 	replacementFile(t, fixture.componentPath, catalog)
 	local := bootstrapPolicyLocalState(f.measure(t))
@@ -137,6 +146,23 @@ func TestWindowsPolicyManifestBootstrapCLI(t *testing.T) {
 		f := newWindowsManifestBootstrapFixture(t, "official")
 		if result := f.prepare(t); result["status"] != "prepared" {
 			t.Fatalf("legacy fixture preparation failed: %v", result)
+		}
+	})
+	t.Run("plain installer cannot start a new Windows transaction", func(t *testing.T) {
+		f := newWindowsManifestBootstrapFixture(t, "windows-policy")
+		replacementFile(t, f.path, f.manifest)
+		plain := strings.TrimSuffix(f.packagePath, ".guarded.exe") + ".exe"
+		raw, err := os.ReadFile(f.packagePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		replacementFile(t, plain, raw)
+		f.packagePath = plain
+		if result := f.prepare(t, "--installed-manifest", f.path); result["status"] != "blocked" || result["reason"] != "windows_source_inventory_unknown" {
+			t.Fatalf("unguarded full installer accepted: %v", result)
+		}
+		if record, err := desktopupdate.ReadNativeRecord(f.root); err != nil || record != nil {
+			t.Fatalf("new unguarded transaction: %+v %v", record, err)
 		}
 	})
 	t.Run("binds and rechecks exact manifest bytes", func(t *testing.T) {

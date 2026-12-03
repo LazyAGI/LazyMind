@@ -84,7 +84,7 @@ def run_native(args):
         source_dir.mkdir()
         target_dir.mkdir()
         with progress('Download published A package and component catalog'):
-            PROBE['download_source'](source['release'], target, source_dir)
+            PROBE['download_source'](source['release'], target, source_dir, include_feed=args.platform == 'windows')
         (source_dir / 'release.json').write_text(json.dumps(source), encoding='utf-8')
         (target_dir / 'release.json').write_text(json.dumps(target), encoding='utf-8')
         # Older releases expose only RAG. Exercise the optional capabilities A

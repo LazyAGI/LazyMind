@@ -105,6 +105,7 @@ jobs:
     outputs:
       installer_artifact_name: ${{ steps.test_artifact.outputs.name }}
       installer_available: ${{ steps.test_artifact.outputs.available }}
+      verified_component_catalog: ${{ steps.package.outputs.verified_component_catalog }}
       release_tag: ${{ steps.release.outputs.tag }}
       source_sha: ${{ steps.checkout.outputs.commit }}
       update_config_result: ${{ steps.update_config.outcome }}
@@ -326,6 +327,9 @@ jobs:
       - name: Run Desktop tests
         run: |
           node --test desktop/scripts/*.test.mjs
+          if [[ -f desktop/scripts/test_published_upgrade_delivery.py ]]; then
+            uv run --no-project --python 3.11 python -B -m unittest discover -s desktop/scripts -p test_published_upgrade_delivery.py
+          fi
 
       - name: Build app ZIP
         id: build
@@ -620,6 +624,17 @@ jobs:
           if [[ "${IS_OFFICIAL_RELEASE}" == "true" ]]; then
             node desktop/scripts/verify-macos-privacy-identity.cjs \
               "${mount_dir}/LazyMind.app" "${LAZYMIND_MACOS_TEAM_ID}"
+          fi
+          if [[ -f desktop/scripts/verify-macos-publication.py ]]; then
+            if ! catalog_sha="$(python3 desktop/scripts/verify-macos-publication.py \
+              --runtime "${mount_dir}/LazyMind.app/Contents/Resources/runtime" \
+              --directory desktop/dist/python-components/darwin-arm64 \
+              --signing-mode "${LAZYMIND_DESKTOP_SIGNING_MODE}")"; then
+              # Keep the installer available for testing; block component publication.
+              catalog_sha=failed
+              echo "::warning::macOS component verification failed."
+            fi
+            echo "verified_component_catalog=${catalog_sha}" >> "${GITHUB_OUTPUT}"
           fi
           hdiutil detach "${mount_dir}"
           trap - EXIT
@@ -967,7 +982,8 @@ jobs:
       matrix:
         host: [ms, hf]
     environment: mac_dev
-    runs-on: macos-15
+    # Older refs still perform native signature checks in the upload job.
+    runs-on: ${{ needs.build-macos-installer.outputs.verified_component_catalog && 'ubuntu-latest' || 'macos-15' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
@@ -979,6 +995,7 @@ jobs:
           name: macos-rag-components-${{ github.run_id }}
           path: desktop/dist/python-components/
       - uses: actions/download-artifact@v8
+        if: needs.build-macos-installer.outputs.verified_component_catalog == ''
         with:
           name: ${{ needs.build-macos-installer.outputs.installer_artifact_name }}
           path: installer-for-signatures
@@ -992,6 +1009,7 @@ jobs:
           REQUIRE_COMPONENTS: ${{ needs.build-macos-installer.outputs.update_config_result == 'success' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' }}
           OFFICIAL_RELEASE: ${{ needs.build-macos-installer.outputs.official_release }}
           INSTALLER_NAME: ${{ needs.build-macos-installer.outputs.installer_artifact_name }}
+          VERIFIED_COMPONENT_CATALOG: ${{ needs.build-macos-installer.outputs.verified_component_catalog }}
         run: |
           set -euo pipefail
           if [[ -z "${UPLOAD_TOKEN:-}" ]]; then
@@ -1011,13 +1029,22 @@ jobs:
             repo="${HF_REPO}"
             export HF_TOKEN="${UPLOAD_TOKEN}"
           fi
-          mount_dir="$(mktemp -d "${RUNNER_TEMP}/rag-signatures.XXXXXX")"
-          hdiutil attach "installer-for-signatures/${INSTALLER_NAME}" -readonly -nobrowse -mountpoint "${mount_dir}"
-          trap 'hdiutil detach "${mount_dir}" >/dev/null 2>&1 || true' EXIT
+          if [[ -n "${VERIFIED_COMPONENT_CATALOG}" ]]; then
+            if [[ ! "${VERIFIED_COMPONENT_CATALOG}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::No verified macOS component catalog for this DMG."
+              exit 1
+            fi
+            verification_args=(--verified-macos-catalog-sha256 "${VERIFIED_COMPONENT_CATALOG}")
+          else
+            mount_dir="$(mktemp -d "${RUNNER_TEMP}/rag-signatures.XXXXXX")"
+            hdiutil attach "installer-for-signatures/${INSTALLER_NAME}" -readonly -nobrowse -mountpoint "${mount_dir}"
+            trap 'hdiutil detach "${mount_dir}" >/dev/null 2>&1 || true' EXIT
+            verification_args=(--python "${mount_dir}/LazyMind.app/Contents/Resources/runtime/deps/python/algorithm/bin/python")
+          fi
           uv run --no-project --python 3.11 --with modelscope-hub==0.4.6 --with huggingface-hub python desktop/scripts/publish-python-components.py \
             --directory desktop/dist/python-components/darwin-arm64 \
             --host "${MIRROR_HOST}" --repo "${repo}" --signing-mode "${signing_mode}" \
-            --python "${mount_dir}/LazyMind.app/Contents/Resources/runtime/deps/python/algorithm/bin/python"
+            "${verification_args[@]}"
           echo 'RAG uploaded to its existing path; public download SHA-256 verified.' >> "${GITHUB_STEP_SUMMARY}"
 
   test-macos-installer:

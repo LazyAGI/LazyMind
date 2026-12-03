@@ -45,7 +45,8 @@ function nativeFixture(t, { host = {}, config = {} } = {}) {
     writeFileSync(filename, bytes);
     return { filename, descriptor: { url: `https://updates.example.invalid/${name}`, size: bytes.length, sha256: hash(bytes) } };
   };
-  const pkg = fixtureArtifact("package.exe", "synthetic installer, never executed");
+  const contents = "synthetic installer, never executed";
+  const pkg = fixtureArtifact(hash(contents) + ".guarded.exe", contents);
   const catalog = fixtureArtifact("components.json", "synthetic component catalog");
   const manifest = fixtureArtifact("installed-manifest.json", "synthetic installed manifest");
   const release = { releaseId: "target", version: "1.1.0", platform: configuration.platform, arch: configuration.arch,
@@ -97,6 +98,8 @@ test("Windows policy eligibility is limited to packaged Windows x64 official sta
   }
   await assert.rejects(valid.installer.prepare({ ...valid.input, transactionId: undefined }));
   await assert.rejects(valid.installer.prepare({ ...valid.input, transactionId: "../foreign" }));
+  await assert.rejects(valid.installer.prepare({ ...valid.input, receipt: { ...valid.input.receipt,
+    packagePath: valid.input.receipt.packagePath.replace(".guarded.exe", ".exe") } }), { code: "native_identity_mismatch" });
   assert.deepEqual(valid.spawns, []);
 });
 

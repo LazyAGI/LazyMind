@@ -205,7 +205,8 @@ function Invoke-WindowsPackagingWithRetry([ValidateSet('zip', 'nsis', 'dir')][st
             # native rebuilder tries to execute as a Windows binary. pnpm exec
             # launches the same CLI without that lifecycle-script environment.
             if ($Prepackaged) {
-                Invoke-Native 'pnpm.cmd' @('exec', 'electron-builder', '--config', 'electron-builder.config.cjs', '--win', 'nsis', '--x64', '--prepackaged', $Prepackaged, '--publish', 'never') $electronRoot
+                # The per-user installer must not add resources/elevate.exe after manifest signing.
+                Invoke-Native 'pnpm.cmd' @('exec', 'electron-builder', '--config', 'electron-builder.config.cjs', '-c.nsis.packElevateHelper=false', '--win', 'nsis', '--x64', '--prepackaged', $Prepackaged, '--publish', 'never') $electronRoot
             } elseif ($Target -eq 'dir') {
                 Invoke-Native 'pnpm.cmd' @('exec', 'electron-builder', '--config', 'electron-builder.config.cjs', '--win', '--x64', '--dir', '--publish', 'never') $electronRoot
             } else {

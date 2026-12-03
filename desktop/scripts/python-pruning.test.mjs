@@ -93,6 +93,13 @@ test("RAG publication uses ModelScope without advertising an unpublished HF mirr
     if (platform === "windows") assert.equal(select("ms", { MODELSCOPE_UPDATE_TOKEN: "update-test" }), "update-test");
     assert.match(upload.run, /--host "\$\{MIRROR_HOST\}"/);
     if (platform === "macos") {
+      assert.match(rag["runs-on"], /verified_component_catalog && 'ubuntu-latest' \|\| 'macos-15'/);
+      const build = workflow.jobs["build-macos-installer"];
+      assert.match(build.outputs.verified_component_catalog, /steps\.package\.outputs\.verified_component_catalog/);
+      assert.match(build.steps.find(s => s.id === "package").run, /verify-macos-publication\.py/);
+      const dmg = rag.steps.find(s => s.with?.path === "installer-for-signatures");
+      assert.match(dmg.if, /verified_component_catalog == ''/);
+      assert.match(upload.run, /--verified-macos-catalog-sha256/);
       assert.match(upload.run, /signing_mode=adhoc/);
       assert.doesNotMatch(rag.if, /official_release == 'true'/);
     }

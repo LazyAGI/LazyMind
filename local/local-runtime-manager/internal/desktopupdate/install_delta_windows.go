@@ -44,14 +44,41 @@ func windowsDeltaManifest(ctx context.Context, dir, name string, c Config, relea
 	return windowsManifestFiles(raw, c, release)
 }
 
+// A complete NSIS updater needs only independently authenticated source
+// ownership. Its target package is already pinned by the admitted edge.
+func windowsFullSourcePlan(ctx context.Context, c Config, d Decision, cache, sourceDir, sourceName string) (*windowsDeltaPlan, error) {
+	if d.Source == nil || d.Next == nil || d.Source.InstalledManifest == nil {
+		return nil, failure("windows_source_inventory_unknown", nil)
+	}
+	old, err := windowsDeltaManifest(ctx, sourceDir, sourceName, c, d.Source)
+	if err != nil {
+		return nil, err
+	}
+	inventory, err := signedWindowsDeltaInventory(ctx, cache, d.Source)
+	if err != nil {
+		if ErrorCode(err) == "delta_index_invalid" || errors.Is(err, os.ErrNotExist) {
+			return nil, failure("windows_source_inventory_unknown", err)
+		}
+		return nil, err
+	}
+	before, err := windowsDeltaTreeFor(old, *d.Source.InstalledManifest, inventory.directories)
+	if err != nil {
+		return nil, err
+	}
+	return &windowsDeltaPlan{before: before, requiresFull: true, sourceVersion: d.Source.Version, uninstaller: inventory.uninstaller,
+		registeredUninstaller: pinRegisteredWindowsUninstaller, historicalUninstaller: func(ctx context.Context, actual installedManifestEntry) (bool, error) {
+			return authorizedHistoricalWindowsUninstaller(ctx, cache, c, d, actual, time.Now())
+		}}, nil
+}
+
 func loadWindowsDelta(ctx context.Context, c Config, d Decision, cache, archive, sourceDir, sourceName string) (*windowsDeltaPlan, *zip.ReadCloser, error) {
-	if d.Source == nil || d.Next == nil || d.Source.InstalledManifest == nil || d.Next.InstalledManifest == nil {
+	if d.Source == nil || d.Next == nil || d.Next.InstalledManifest == nil {
 		return nil, nil, failure("offer_changed", nil)
 	}
 	if err := verifyDeltaHeader(ctx, &FileDeltaReceipt{Path: archive, SourceReleaseID: d.Source.ID, SourcePackageSHA256: d.Source.Package.SHA256}, d.Next); err != nil {
 		return nil, nil, err
 	}
-	old, err := windowsDeltaManifest(ctx, sourceDir, sourceName, c, d.Source)
+	source, err := windowsFullSourcePlan(ctx, c, d, cache, sourceDir, sourceName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -59,22 +86,11 @@ func loadWindowsDelta(ctx context.Context, c Config, d Decision, cache, archive,
 	if err != nil {
 		return nil, nil, err
 	}
-	targetInventory, err := signedWindowsDeltaInventory(ctx, cache, d.Next)
+	target, err := signedWindowsDeltaInventory(ctx, cache, d.Next)
 	if err != nil {
 		return nil, nil, err
 	}
-	sourceInventory, err := signedWindowsDeltaInventory(ctx, cache, d.Source)
-	if err != nil {
-		if ErrorCode(err) == "delta_index_invalid" || errors.Is(err, os.ErrNotExist) {
-			return nil, nil, failure("windows_source_inventory_unknown", err)
-		}
-		return nil, nil, err
-	}
-	before, err := windowsDeltaTreeFor(old, *d.Source.InstalledManifest, sourceInventory.directories)
-	if err != nil {
-		return nil, nil, err
-	}
-	after, err := windowsDeltaTreeFor(newFiles, *d.Next.InstalledManifest, targetInventory.directories)
+	after, err := windowsDeltaTreeFor(newFiles, *d.Next.InstalledManifest, target.directories)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -82,19 +98,14 @@ func loadWindowsDelta(ctx context.Context, c Config, d Decision, cache, archive,
 	if err != nil {
 		return nil, nil, failure("delta_archive_invalid", err)
 	}
-	p, err := readWindowsDeltaPlan(ctx, z, before, after)
+	plan, err := readWindowsDeltaPlan(ctx, z, source.before, after)
 	if err != nil {
 		z.Close()
 		return nil, nil, err
 	}
-	p.sourceVersion, p.uninstaller = d.Source.Version, sourceInventory.uninstaller
-	if p.requiresFull {
-		p.registeredUninstaller = pinRegisteredWindowsUninstaller
-		p.historicalUninstaller = func(ctx context.Context, actual installedManifestEntry) (bool, error) {
-			return authorizedHistoricalWindowsUninstaller(ctx, cache, c, d, actual, time.Now())
-		}
-	}
-	return p, z, nil
+	plan.sourceVersion, plan.uninstaller = source.sourceVersion, source.uninstaller
+	plan.registeredUninstaller, plan.historicalUninstaller = source.registeredUninstaller, source.historicalUninstaller
+	return plan, z, nil
 }
 
 func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, runtimeRoot string, receipt DownloadReceipt) (string, error) {
@@ -103,17 +114,8 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	if err != nil {
 		return "", err
 	}
-	if receipt.FileDelta == nil || d.Source == nil || d.Source.InstalledManifest == nil {
+	if d.Source == nil || d.Source.InstalledManifest == nil {
 		return "", failure("windows_source_inventory_unknown", nil)
-	}
-	archive := receipt.FileDelta.Path
-	hold, err := PinWindowsUpdatePath(archive, false)
-	if err != nil {
-		return "", err
-	}
-	defer hold()
-	if err := VerifyDelivery(ctx, root, c, d, archive); err != nil {
-		return "", err
 	}
 	// A genuine signed source from another build can share the release label.
 	// A delta for that other build cannot authorize an NSIS fallback.
@@ -137,11 +139,30 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	if err := verifyWindowsDeltaSourceBuild(raw, c, d.Source); err != nil {
 		return "", err
 	}
-	p, z, err := loadWindowsDelta(ctx, c, d, cache, archive, app, sourceName)
-	if err != nil {
-		return "", err
+	var p *windowsDeltaPlan
+	var archive string
+	if receipt.FileDelta == nil {
+		p, err = windowsFullSourcePlan(ctx, c, d, cache, app, sourceName)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		archive = receipt.FileDelta.Path
+		hold, err := PinWindowsUpdatePath(archive, false)
+		if err != nil {
+			return "", err
+		}
+		defer hold()
+		if err := VerifyDelivery(ctx, root, c, d, archive); err != nil {
+			return "", err
+		}
+		var z *zip.ReadCloser
+		p, z, err = loadWindowsDelta(ctx, c, d, cache, archive, app, sourceName)
+		if err != nil {
+			return "", err
+		}
+		defer z.Close()
 	}
-	defer z.Close()
 	if err := p.checkWindowsDestinations(ctx, app, false); err != nil {
 		return "", err
 	}
@@ -162,11 +183,11 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	// this update did not encounter an unowned path.
 	delivery := archive
 	bodies := p.write
-	readyResult := func() (string, error) { return archive, nil }
+
 	if p.requiresFull {
 		delivery = filepath.Join(cache, d.Next.Package.SHA256+".guarded.exe")
 		bodies = nil
-		readyResult = func() (string, error) { return "", failure("delta_guarded_full", nil) }
+
 	}
 	// The cache lock is held from selection through this publication. Do not
 	// touch a staging namespace once it belongs to a live native transaction.
@@ -193,7 +214,7 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 			if err != nil {
 				return "", err
 			}
-			return readyResult()
+			return delivery, nil
 		}
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -254,7 +275,7 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	if err := moveWindowsFile(stage, canonical, windows.MOVEFILE_WRITE_THROUGH); err != nil {
 		return "", failure("cache_write", err)
 	}
-	return readyResult()
+	return delivery, nil
 }
 
 func windowsDeltaSpace(directory string, needed uint64) error {

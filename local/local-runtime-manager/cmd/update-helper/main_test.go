@@ -50,3 +50,23 @@ func TestCLIRejectsLegacyWindowsUpdateConfiguration(t *testing.T) {
 		t.Fatalf("legacy Windows config must not be advertised as enabled: %s, %v", &out, err)
 	}
 }
+
+func TestWindowsGuardedFullCapabilityIsSeparateFromDeltaProtocol(t *testing.T) {
+	f := newHelperProcessFixture(t)
+	f.config.Platform, f.config.Arch, f.config.Mode, f.config.UpdaterProtocol = "windows", "amd64", "windows-policy", 2
+	raw, err := json.Marshal(f.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run(t.Context(), []string{"file-delta-capability"}, strings.NewReader(""), &out, base64.StdEncoding.EncodeToString(raw), f.root, f.now); err != nil {
+		t.Fatal(err)
+	}
+	var response struct {
+		ReleaseID                            string
+		WindowsFileDelta, WindowsGuardedFull int
+	}
+	if err := json.Unmarshal(out.Bytes(), &response); err != nil || response.ReleaseID != f.config.ReleaseID || response.WindowsFileDelta != 1 || response.WindowsGuardedFull != 1 {
+		t.Fatalf("incorrect feature declarations: %s %v", out.String(), err)
+	}
+}

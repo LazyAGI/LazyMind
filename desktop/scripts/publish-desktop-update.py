@@ -148,7 +148,7 @@ def delta_items(feed_path, release, policy, base):
     if (index['version'] != 1 or index['targetReleaseId'] != rid
             or index['targetPackageSHA256'] != release['package']['sha256']):
         raise ValueError('Delta feed target mismatch')
-    eligible = {e['sourceReleaseId'] for e in policy['edges'] if e['targetReleaseId'] == rid}
+    eligible = {e['sourceReleaseId'] for e in (policy['edges'] or []) if e['targetReleaseId'] == rid}
     releases = {r['releaseId']: r for r in policy['releases']}
     result = []
     for sid, entry in index['sources'].items():

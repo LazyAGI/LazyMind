@@ -1,6 +1,6 @@
 const { isTrustedNotificationSender } = require("./native-notifications");
 const { createUpdateInstallFlow } = require("./update-install-flow");
-const { validInstalledManifest, validInstalledManifestPath } = require("./update-runtime-client");
+const { validInstalledManifest, validInstalledManifestPath, validWindowsFullDelivery } = require("./update-runtime-client");
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const failure = (code) => Object.assign(new Error(code), { code });
 const reasonFor = (error) => /^[a-z_]{1,64}$/.test(error?.code || "") ? error.code : "check_failed";
@@ -101,7 +101,8 @@ function createDesktopUpdater({ currentVersion, invokeHelper, readLocalState, re
             || delta.sourcePackageSHA256 !== offer.source?.package?.sha256 || delta.targetPackageSHA256 !== offer.next.package.sha256
             || typeof delta.path !== "string" || !delta.path || typeof result.feedPath !== "string" || !result.feedPath) throw failure("helper_protocol");
         } else if (typeof result.packagePath !== "string" || !result.packagePath) throw failure("helper_protocol");
-        if (config.config.mode === "windows-policy" && !validInstalledManifestPath(result.installedManifestPath)) throw failure("helper_protocol");
+        if (config.config.mode === "windows-policy" && (!validInstalledManifestPath(result.installedManifestPath)
+          || (!result.fileDelta && !validWindowsFullDelivery(result.packagePath, offer.next.package)))) throw failure("helper_protocol");
         // Keep the measured source profile with the private receipt so even a
         // pre-install recovery failure can later confirm a manual repair.
         receipt = { ...result, dataProfile: local.dataProfile };

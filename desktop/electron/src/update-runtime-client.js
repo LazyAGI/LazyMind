@@ -13,6 +13,11 @@ function validInstalledManifestPath(filename) {
   return typeof filename === "string" && path.isAbsolute(filename) && !filename.includes("\0");
 }
 
+function validWindowsFullDelivery(filename, artifact) {
+  return validInstalledManifestPath(filename) && /^[a-f0-9]{64}$/.test(artifact?.sha256 || "")
+    && path.basename(filename) === artifact.sha256 + ".guarded.exe";
+}
+
 function targetComponentRevisions(plan) {
   if (typeof plan?.sourceHadRAG !== "boolean" || plan.componentMode !== (plan.sourceHadRAG ? "sync-target" : "absent")) return null;
   const missing = plan.unavailableComponents === undefined ? [] : plan.unavailableComponents;
@@ -159,4 +164,4 @@ function createUpdateRuntimeClient({ runSidecar, localWork, setAdmission, stopAu
     verifyStartup,
   };
 }
-module.exports = { createUpdateRuntimeClient, targetComponentRevisions, validInstalledManifest, validInstalledManifestPath };
+module.exports = { createUpdateRuntimeClient, targetComponentRevisions, validInstalledManifest, validInstalledManifestPath, validWindowsFullDelivery };

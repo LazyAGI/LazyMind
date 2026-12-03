@@ -1,6 +1,7 @@
 package desktopupdate
 
 import (
+	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -184,31 +185,24 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 		return err
 	}
 	defer appPin()
-	archive := r.PackagePath
-	guarded := strings.HasSuffix(archive, ".guarded.exe")
+	guarded := strings.HasSuffix(r.PackagePath, ".guarded.exe")
+	var plan *windowsDeltaPlan
 	if guarded {
-		delta, err := readFileDeltaFeed(c, d, filepath.Join(cache, d.Next.Feed.SHA256+".feed.json"))
+		if startInstaller == nil {
+			return failure("native_install_unavailable", nil)
+		}
+		plan, err = windowsFullSourcePlan(ctx, c, d, cache, stage, "source.json")
 		if err != nil {
 			return err
 		}
-		if delta == nil || !delta.WindowsInstall || startInstaller == nil {
-			return failure("offer_changed", nil)
-		}
-		archive = filepath.Join(cache, delta.Artifact.SHA256+".delta.zip")
-		holdDelta, err := PinWindowsUpdatePath(archive, false)
+	} else {
+		var archive *zip.ReadCloser
+		plan, archive, err = loadWindowsDelta(ctx, c, d, cache, r.PackagePath, stage, "source.json")
 		if err != nil {
 			return err
 		}
-		defer holdDelta()
-		if err := VerifyArtifact(ctx, archive, delta.Artifact); err != nil {
-			return err
-		}
+		defer archive.Close()
 	}
-	plan, z, err := loadWindowsDelta(ctx, c, d, cache, archive, stage, "source.json")
-	if err != nil {
-		return err
-	}
-	defer z.Close()
 	// Both directory chains reject reparse points and originate on the same
 	// fixed volume. Handle-relative rename cannot copy across volumes.
 	if !strings.EqualFold(filepath.VolumeName(stage), filepath.VolumeName(app)) {

@@ -64,6 +64,15 @@ def verify_macos_team_id(overlay, python=None, adhoc=False, required_binary=None
     verify_macos_overlay_identity(overlay, expected, adhoc=adhoc, required_binary=required_binary)
 
 
+def verify_component_signature(overlay, python, entry, signing_mode):
+    options = {'required_binary': MACOS_CLUSTER_LIBRARY} if entry['id'] == 'cluster' else {}
+    if signing_mode == 'adhoc':
+        require(entry.get('signingMode') == 'adhoc' and '-adhoc-' in entry['filename'],
+                'Ad-hoc publication requires a labelled ad-hoc bundle')
+        options['adhoc'] = True
+    verify_macos_team_id(overlay, python, **options)
+
+
 def verify_macos_overlay_identity(overlay, expected, adhoc=False, required_binary=None):
     require(sys.platform == 'darwin', 'macOS signature verification requires native macOS')
     magics = {bytes.fromhex(value) for value in (

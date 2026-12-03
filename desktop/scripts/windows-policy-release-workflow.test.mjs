@@ -159,6 +159,8 @@ test("the final staged Windows tree is signed between app packaging and NSIS pac
   const stageIndex = steps.findIndex((step, index) => index > signIndex && step.run?.includes("prepare-update-release.mjs"));
   assert.ok(signIndex > 0 && stageIndex > signIndex, "the signed tree precedes immutable release staging");
   const packing = fs.readFileSync(new URL("./build-windows-x64.ps1", import.meta.url), "utf8");
+  const sealedCommand = commands(packing).find(line => isNsisBuilderCommand(line) && argumentVariable(line, "--prepackaged"));
+  assert.ok(sealedCommand?.includes("'-c.nsis.packElevateHelper=false'"), "NSIS must not add an unsigned helper to the sealed directory");
   const appRoot = argumentVariable(commands(sign.run).find(isNodeManifestCommand), "--app-root");
   assert.match(appRoot ?? "", /^\$env:\w+$/i, "the actual manifest command receives the staged application path");
   const packs = steps.slice(signIndex + 1, stageIndex)

@@ -191,18 +191,29 @@ func DeliveryArtifact(root string, c Config, d Decision, path string) (Artifact,
 	if d.Next == nil {
 		return Artifact{}, failure("offer_changed", nil)
 	}
+	cache := DownloadCacheDirectory(root, c)
+	if c.Mode == "windows-policy" {
+		if d.Source == nil || d.Edge == nil || (d.Status != "direct" && d.Status != "bridge") || d.Source.ID != c.ReleaseID || d.Edge.SourceID != c.ReleaseID || d.Edge.TargetID != d.Next.ID {
+			return Artifact{}, failure("offer_changed", nil)
+		}
+		if path == filepath.Join(cache, d.Next.Package.SHA256+".guarded.exe") {
+			return d.Next.Package, nil
+		}
+		// A plain NSIS file has no source-inventory handoff. Old transactions
+		// already dispatched to NSIS use the existing installation proof.
+		if !strings.HasSuffix(path, ".delta.zip") {
+			return Artifact{}, failure("windows_source_inventory_unknown", nil)
+		}
+	}
 	if !IsFileDeltaDelivery(path) {
 		return d.Next.Package, nil
 	}
-	cache := DownloadCacheDirectory(root, c)
 	delta, err := readFileDeltaFeed(c, d, filepath.Join(cache, d.Next.Feed.SHA256+".feed.json"))
 	if err != nil {
 		return Artifact{}, err
 	}
 	if delta != nil {
-		if c.Mode == "windows-policy" && delta.WindowsInstall && path == filepath.Join(cache, d.Next.Package.SHA256+".guarded.exe") {
-			return d.Next.Package, nil
-		}
+
 		if c.Mode == "windows-policy" && delta.WindowsInstall && path == filepath.Join(cache, delta.Artifact.SHA256+".delta.zip") {
 			return delta.Artifact, nil
 		}

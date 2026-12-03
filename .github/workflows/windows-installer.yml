@@ -247,7 +247,10 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: "1.27.3"
-          cache: false
+          cache: true
+          cache-dependency-path: |
+            backend/*/go.sum
+            local/*/go.sum
 
       - name: Set up uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
@@ -330,6 +333,13 @@ jobs:
           }
           $base = [Uri]::new([Uri]$configuration.policyURL, '.').AbsoluteUri
           "LAZYMIND_UPDATE_BASE_URL=$base" >> $env:GITHUB_ENV
+
+      - name: Check first Windows update publication before packaging
+        if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true'
+        shell: bash
+        run: |
+          python -B -m unittest discover -s desktop/scripts -p test_platform_update_publication.py -k first_and_next_release
+          python -B -m unittest discover -s desktop/scripts -p test_published_upgrade_delivery.py
 
       - name: Build Windows installer
         if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED != 'true'

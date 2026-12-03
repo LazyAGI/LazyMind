@@ -8,6 +8,7 @@ const { spawn: spawnProcess } = require("node:child_process");
 const failure = (code, handoffStarted = false) => Object.assign(new Error(code), { code, handoffStarted });
 const id = value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
 const windowsPolicyVersion = require("./windows-policy-version.js");
+const { validWindowsFullDelivery } = require("./update-runtime-client");
 
 async function verifiedFile(filename, expected, snapshot = false, cancelled = () => false) {
   let file, copy;
@@ -255,6 +256,7 @@ function createNativeUpdateInstaller({ platform = process.platform, arch = proce
         || !windowsPolicyVersion(configuration.channel, release.version) || typeof receipt.packagePath !== "string" || !path.isAbsolute(receipt.packagePath)
         || receipt.packagePath.includes("\0"))) throw failure("native_identity_mismatch");
       const delta = receipt.fileDelta;
+      if (windowsPolicy && !delta && !validWindowsFullDelivery(receipt.packagePath, release.package)) throw failure("native_identity_mismatch");
       if (delta && (configuration.updaterProtocol !== 2 || delta.sourceReleaseId !== configuration.releaseId
         || delta.targetPackageSHA256 !== release.package.sha256 || !/^[a-f0-9]{64}$/.test(delta.artifact?.sha256 || "")
         || typeof delta.path !== "string" || !path.isAbsolute(delta.path)

@@ -71,6 +71,27 @@ class OnlineCatalogTests(unittest.TestCase):
 
 
 class PublicationTests(unittest.TestCase):
+    def test_linux_upload_rechecks_the_catalog_and_archives_verified_on_mac(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            entry = self.fixture(root, 'darwin')
+            catalog = root / 'python-components.json'
+            raw = catalog.read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            api = Mock()
+            with patch.object(verify, 'resolve_catalog_entry', return_value=entry), patch.object(verify, 'acquire_bundle'):
+                publish.publish(root, 'test/repo', api=api, verified_macos_catalog_sha256=digest)
+            self.assertEqual(api.upload_file.call_count, 3)
+            api.reset_mock()
+            catalog.write_bytes(raw + b' ')
+            with self.assertRaisesRegex(RuntimeError, 'catalog differs'):
+                publish.publish(root, 'test/repo', api=api, verified_macos_catalog_sha256=digest)
+            catalog.write_bytes(raw)
+            (root / entry['filename']).write_bytes(b'changed after verification')
+            with self.assertRaisesRegex(RuntimeError, 'ZIP size'):
+                publish.publish(root, 'test/repo', api=api, verified_macos_catalog_sha256=digest)
+            api.upload_file.assert_not_called()
+
     def test_hf_uses_main_and_verifies_its_own_catalog_without_changing_local_catalog(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

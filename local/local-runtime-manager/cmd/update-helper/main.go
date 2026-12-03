@@ -128,7 +128,7 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer, 
 		if config.Mode != "windows-policy" || config.UpdaterProtocol != 2 {
 			return &desktopupdate.Failure{Code: "native_install_unavailable"}
 		}
-		return json.NewEncoder(output).Encode(map[string]any{"releaseId": config.ReleaseID, "windowsFileDelta": 1})
+		return json.NewEncoder(output).Encode(map[string]any{"releaseId": config.ReleaseID, "windowsFileDelta": 1, "windowsGuardedFull": 1})
 	}
 	if args[0] == "config" {
 		return json.NewEncoder(output).Encode(struct {
@@ -182,7 +182,7 @@ func run(ctx context.Context, args []string, input io.Reader, output io.Writer, 
 		}()
 		encoder := json.NewEncoder(output)
 		var installation string
-		if request.FileDelta {
+		if request.FileDelta || config.Mode == "windows-policy" {
 			self, e := os.Executable()
 			if e != nil {
 				return e

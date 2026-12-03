@@ -17,6 +17,7 @@ import re
 import runpy
 import secrets
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -173,6 +174,22 @@ def evaluate(ws, expression, timeout=60):
         return reply['result']['result'].get('value')
 
 
+def read_active_record(path):
+    if os.name != 'nt':
+        return read_json(path)
+    # The updater replaces this file using MoveFileEx. A normal Python open
+    # on Windows would briefly deny deletion on every observer poll.
+    import _winapi
+    share_read_write_delete = 1 | 2 | 4
+    handle = _winapi.CreateFile(str(path), _winapi.GENERIC_READ, share_read_write_delete, 0, _winapi.OPEN_EXISTING, 0, 0)
+    try:
+        raw, _ = _winapi.ReadFile(handle, 512 * 1024 + 1)
+        require(len(raw) <= 512 * 1024, 'Native transaction exceeds its size limit')
+        return json.loads(raw)
+    finally:
+        _winapi.CloseHandle(handle)
+
+
 def upgrade_wait_state(state_file, active_file, target):
     """Report only the runtime and transaction fields used to diagnose handoff."""
     result = {'target': target}
@@ -186,7 +203,7 @@ def upgrade_wait_state(state_file, active_file, target):
     except (OSError, ValueError, AttributeError, TypeError) as error:
         result['runtimeReadError'] = type(error).__name__
     try:
-        tx = read_json(active_file)
+        tx = read_active_record(active_file)
         result.update(transactionPhase=tx.get('phase'), transactionReason=tx.get('reason'))
     except FileNotFoundError:
         result['transactionPhase'] = 'no active transaction'
@@ -213,6 +230,104 @@ def renderer(port, source_version):
             return ws
         ws.close()
     return None
+
+
+def pinned_feed(path, release):
+    if not os.path.lexists(path):
+        return None  # Historical clients can download a full package without fetching a feed.
+    descriptor = release['feed']
+    require(path.is_file() and not path.is_symlink() and type(descriptor['size']) is int
+            and 0 < descriptor['size'] <= 1024 * 1024, 'Invalid published feed size')
+    with path.open('rb') as stream:
+        raw = stream.read(descriptor['size'] + 1)
+    require(len(raw) == descriptor['size'] and hashlib.sha256(raw).hexdigest() == descriptor['sha256'], 'Published feed size or SHA-256 mismatch')
+    return json.loads(raw) if raw.lstrip().startswith(b'{') else None
+
+
+@contextmanager
+def capture_handoffs(active_file):
+    # Commit removes active.json. The source renderer can also exit before its
+    # install promise returns, so start observing before invoking that promise.
+    seen = {}
+    stop = threading.Event()
+    def observe():
+        while not stop.is_set():
+            try:
+                record = read_active_record(active_file)
+                if record.get('phase') in ('installing', 'activated'):
+                    seen[record['transactionId']] = record
+            except (FileNotFoundError, PermissionError, json.JSONDecodeError):
+                pass
+            stop.wait(0.1)
+    watcher = threading.Thread(target=observe, daemon=True)
+    watcher.start()
+    try:
+        yield seen
+    finally:
+        stop.set()
+        watcher.join()
+
+
+def verified_downloads(cache, feed, source, target, windows_capability):
+    # A fallback may leave its transport patch in the cache alongside the full
+    # installer. Verify candidates now; the committing handoff selects one below.
+    require(cache.is_dir() and cache.resolve() == cache, 'Unexpected download cache location')
+    full = target['package']
+    windows = target['platform'] == 'windows'
+    candidates = {}
+
+    def cached(descriptor, suffix):
+        digest, size = descriptor['sha256'], descriptor['size']
+        require(isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)
+                and type(size) is int and size > 0, 'Invalid release artifact descriptor')
+        path = cache / (digest + suffix)
+        if not os.path.lexists(path):
+            return None
+        entry = path.lstat()
+        require(stat.S_ISREG(entry.st_mode) and not getattr(entry, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                and entry.st_size == size, 'Invalid cached file or size: ' + path.name)
+        with path.open('rb') as stream:
+            require(hashlib.file_digest(stream, 'sha256').hexdigest() == digest, 'Invalid cached SHA-256: ' + path.name)
+        return path
+
+    def add(path, kind, transport, delivery):
+        if path is not None:
+            candidates[path] = {'deliveryKind': kind, 'downloadSha256': transport['sha256'], 'transportArtifactBytes': transport['size'],
+                                'deliverySha256': delivery['sha256'], 'deliveryBytes': delivery['size'], 'targetPackageSha256': full['sha256']}
+
+    if not (windows and windows_capability.get('windowsGuardedFull') == 1):
+        add(cached(full, '.exe' if windows else '.zip'), 'full', full, full)
+    if windows and windows_capability.get('windowsFileDelta') == 1:
+        add(cached(full, '.guarded.exe'), 'guarded-full', full, full)
+
+    index = (feed or {}).get('fileDelta')
+    if index is not None:
+        require(type(index.get('version')) is int and index['version'] == 1 and index.get('targetReleaseId') == target['releaseId']
+                and index.get('targetPackageSHA256') == full['sha256'], 'Foreign target delta index')
+        delta = index['sources'].get(source['releaseId'])
+        if delta is not None:
+            require(delta.get('sourcePackageSHA256') == source['package']['sha256'] and
+                    type(delta.get('size')) is int and 0 < delta['size'] < full['size'], 'Delta does not bind the published source')
+            patch = cached(delta, '.delta.zip')
+            if (windows and windows_capability.get('windowsFileDelta') == 1
+                    and type(index.get('windowsFileDelta')) is int and index['windowsFileDelta'] == 1):
+                add(patch, 'windows-delta', delta, delta)
+            elif not windows and patch and delta.get('macPackage'):
+                mac = delta['macPackage']
+                require(type(mac.get('size')) is int and mac['size'] <= full['unpackedBytes'] + (128 << 20), 'Invalid Mac prepared size')
+                add(cached(mac, '.mac.zip'), 'mac-prepared', delta, mac)
+    require(candidates, 'A did not download an authorized fresh payload for B')
+    return candidates
+
+
+def committed_delivery(candidates, source, target, transaction):
+    require(transaction and transaction.get('sourceReleaseId') == source['releaseId']
+            and transaction.get('targetReleaseId') == target['releaseId']
+            and transaction.get('packageSHA256') == target['package']['sha256'] and transaction.get('packageSize') == target['package']['size'],
+            'Committed native handoff did not identify the published A -> B packages')
+    path = Path(transaction['packagePath'])
+    require(path in candidates, 'Committed handoff did not use a verified file in the selected update cache')
+    return candidates[path]
 
 
 def run(args):
@@ -278,13 +393,26 @@ def run(args):
 
     with progress('Verify installed A identity'):
         installed(a)
-    descriptor = b['release']['package']
-    digest = descriptor['sha256']
-    require(len(digest) == 64 and all(c in '0123456789abcdef' for c in digest), 'Invalid target package digest')
-    cache = root / 'LazyMindUpdater/downloads'
-    extension = '.zip' if sys.platform == 'darwin' else '.exe'
-    def cached(): return list(cache.glob('*/' + digest + extension))
-    require(not cached(), 'A fresh download is required; B was already cached')
+    partition = hashlib.sha256('\x00'.join(ca[key] for key in ('trustDomain', 'audience', 'channel')).encode()).hexdigest()
+    cache = root / 'LazyMindUpdater/downloads' / partition
+    require(not os.path.lexists(cache) or not any(cache.iterdir()), 'A fresh update download cache is required')
+    windows_capability = {}
+    if ca['mode'] == 'windows-policy':
+        source_feed = pinned_feed(args.source / 'feed.json', a['release']) or {}
+        advertised = (source_feed.get('fileDelta') or {}).get('windowsFileDelta') == 1
+        capability = subprocess.run([str(helper), 'file-delta-capability'], capture_output=True, timeout=30)
+        result = json.loads(capability.stdout)
+        if capability.returncode == 0:
+            # Historical delta-aware sources still legitimately use ordinary
+            # full installers when no usable delta was offered.
+            guard = result.get('windowsGuardedFull', 0)
+            require(result.get('releaseId') == ca['releaseId'] and type(result.get('windowsFileDelta')) is int
+                    and result['windowsFileDelta'] == 1 and type(guard) is int and guard in (0, 1),
+                    'Unexpected installed Windows source capability')
+            windows_capability = result
+        else:
+            require(not advertised and capability.returncode == 1 and result == {'status': 'check_failed', 'reason': 'check_failed'},
+                    'Installed Windows helper did not return its capability or the legacy unknown-command response')
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
@@ -335,32 +463,33 @@ def run(args):
         with progress('Download B through A'):
             downloaded = evaluate(ws, f'window.lazymindDesktop.updateDownload({target_id})', 3600)
             require(downloaded['phase'] == 'downloaded' and downloaded['releaseId'] == cb['releaseId'], 'A did not finish downloading B')
-        with progress('Verify cached B package'):
-            files = cached()
-            require(len(files) == 1 and files[0].is_file() and not files[0].is_symlink() and files[0].stat().st_size == descriptor['size'], 'Invalid downloaded B cache')
-            with files[0].open('rb') as package:
-                require(hashlib.file_digest(package, 'sha256').hexdigest() == digest, 'A cached bytes other than published B')
+        with progress('Measure fresh B delivery artifacts'):
+            target_feed = pinned_feed(cache / (b['release']['feed']['sha256'] + '.feed.json'), b['release'])
+            candidates = verified_downloads(cache, target_feed, a['release'], b['release'], windows_capability)
         # Dispatch the same renderer action as Install. A may exit before its promise settles.
         from websockets.exceptions import ConnectionClosed, WebSocketException
-        with progress('Request installation of B'):
-            try:
-                response = evaluate(ws, f'window.lazymindDesktop.updateInstall({target_id})')
-                print('Install response:', json.dumps({k: response.get(k) for k in ('phase', 'reason')}),
-                      file=sys.stderr, flush=True)
-            except ConnectionClosed:
-                print('Source renderer disconnected during installation handoff', file=sys.stderr, flush=True)
+        with capture_handoffs(root / 'LazyMindUpdater/native-v2/active.json') as handoffs:
+            with progress('Request installation of B'):
+                try:
+                    response = evaluate(ws, f'window.lazymindDesktop.updateInstall({target_id})')
+                    print('Install response:', json.dumps({k: response.get(k) for k in ('phase', 'reason')}),
+                          file=sys.stderr, flush=True)
+                except ConnectionClosed:
+                    print('Source renderer disconnected during installation handoff', file=sys.stderr, flush=True)
 
-        def handoff_details():
-            result = upgrade_wait_state(state_file, root / 'LazyMindUpdater/native-v2/active.json', cb['releaseId'])
-            try:
-                source_state = evaluate(ws, 'window.lazymindDesktop.updateStatus()', timeout=3)
-                result['sourceUpdater'] = {k: source_state.get(k) for k in ('phase', 'reason')}
-            except (OSError, WebSocketException, RuntimeError, AttributeError) as error:
-                result['sourceRenderer'] = type(error).__name__
-            return result
+            def handoff_details():
+                result = upgrade_wait_state(state_file, root / 'LazyMindUpdater/native-v2/active.json', cb['releaseId'])
+                try:
+                    source_state = evaluate(ws, 'window.lazymindDesktop.updateStatus()', timeout=3)
+                    result['sourceUpdater'] = {k: source_state.get(k) for k in ('phase', 'reason')}
+                except (OSError, WebSocketException, RuntimeError, AttributeError) as error:
+                    result['sourceRenderer'] = type(error).__name__
+                return result
 
-        state_b = poll('restarted B ready with its durable commit', lambda: ready(cb['releaseId']), 2400,
-                       details=handoff_details)
+            state_b = poll('restarted B ready with its durable commit', lambda: ready(cb['releaseId']), 2400,
+                           details=handoff_details)
+        committed = state_b['config']['nativeCommittedTx']
+        delivery = committed_delivery(candidates, a['release'], b['release'], handoffs.get(committed))
     with progress('Verify installed B identity'):
         installed(b)
     def recovered():
@@ -377,7 +506,7 @@ def run(args):
         with progress('Query the same persisted index with the active RAG in B'):
             query_upgrade_index(probe, app, runtime_root, api_b, fixture, 'read-index')
             require(probe['fixture_fingerprint'](fixture) == index_before, 'The upgrade or B modified the original index fixture')
-    report = {'sourceReleaseId': ca['releaseId'], 'targetReleaseId': cb['releaseId'], 'downloadSha256': digest,
+    report = {'sourceReleaseId': ca['releaseId'], 'targetReleaseId': cb['releaseId'], **delivery,
               'committedTransaction': state_b['config']['nativeCommittedTx'], 'datasetId': dataset,
               'activeComponents': sorted(expected), 'passed': True}
     if document is not None:

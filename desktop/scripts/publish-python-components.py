@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Publish verified Python components and their tag catalogs to MS or HF."""
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -13,11 +14,15 @@ verify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verify)
 
 
-def publish(directory, repo, python=None, api=None, host='ms', signing_mode='developer-id'):
+def publish(directory, repo, python=None, api=None, host='ms', signing_mode='developer-id', verified_macos_catalog_sha256=None):
     verify.require(host in ('ms', 'hf'), 'Invalid publication host')
     verify.require(signing_mode in ('developer-id', 'adhoc'), 'Invalid component signing mode')
     catalog_path = directory / 'python-components.json'
-    catalog = json.loads(catalog_path.read_text(encoding='utf-8'))
+    raw = catalog_path.read_bytes()
+    if verified_macos_catalog_sha256 is not None:
+        verify.require(hashlib.sha256(raw).hexdigest() == verified_macos_catalog_sha256,
+                       'Publication catalog differs from the catalog verified on macOS')
+    catalog = json.loads(raw)
     entries = catalog['components']
     verify.require('rag' in entries and entries.keys() <= {'rag', 'cluster'}, 'Invalid component list')
     with tempfile.TemporaryDirectory(prefix='python-component-publish-') as temporary:
@@ -37,17 +42,14 @@ def publish(directory, repo, python=None, api=None, host='ms', signing_mode='dev
                            'Catalog URLs do not match the ModelScope upload destination')
             archive = directory / entry['filename']
             verify.check_archive(archive, entry)
-            overlay = verify.extract_bundle(archive, temp / component_id, entry)
-            if entry['platform'] == 'darwin':
-                verify.require(python is not None, 'Mac publication requires the signed bundled Python')
-                signature_options = ({'required_binary': verify.MACOS_CLUSTER_LIBRARY}
-                                     if component_id == 'cluster' else {})
-                if signing_mode == 'adhoc':
-                    verify.require(entry.get('signingMode') == 'adhoc' and '-adhoc-' in entry['filename'],
-                                   'Ad-hoc publication requires a labelled ad-hoc bundle')
-                    verify.verify_macos_team_id(overlay, python, adhoc=True, **signature_options)
-                else:
-                    verify.verify_macos_team_id(overlay, python, **signature_options)
+            if verified_macos_catalog_sha256 is None:
+                overlay = verify.extract_bundle(archive, temp / component_id, entry)
+                if entry['platform'] == 'darwin':
+                    verify.require(python is not None, 'Mac publication requires the signed bundled Python')
+                    verify.verify_component_signature(overlay, python, entry, signing_mode)
+            else:
+                verify.require(entry['platform'] == 'darwin', 'Expected a verified macOS catalog')
+                (temp / component_id).mkdir()
             if host == 'hf':
                 entry.update(url=base + entry['filename'], catalogUrl=base + 'python-components.json')
                 entry.pop('fallbackUrl', None)
@@ -88,5 +90,7 @@ if __name__ == '__main__':
     parser.add_argument('--python', type=Path)
     parser.add_argument('--host', choices=('ms', 'hf'), default='ms')
     parser.add_argument('--signing-mode', choices=('developer-id', 'adhoc'), default='developer-id')
+    parser.add_argument('--verified-macos-catalog-sha256', help='Digest exported by the native DMG verification job')
     args = parser.parse_args()
-    publish(args.directory, args.repo, args.python, host=args.host, signing_mode=args.signing_mode)
+    publish(args.directory, args.repo, args.python, host=args.host, signing_mode=args.signing_mode,
+            verified_macos_catalog_sha256=args.verified_macos_catalog_sha256)

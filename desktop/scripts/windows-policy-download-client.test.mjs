@@ -23,7 +23,7 @@ const receipt = {
   status: "downloaded",
   releaseId: release.releaseId,
   version: release.version,
-  packagePath: path.join(root, "package.exe"),
+  packagePath: path.join(root, release.package.sha256 + ".guarded.exe"),
   componentsPath: path.join(root, "components.json"),
   installedManifestPath: path.join(root, "installed-manifest.json"),
 };
@@ -63,6 +63,12 @@ test("Windows policy does not report a successful download without an absolute m
       assert.equal(result.reason, "helper_protocol");
     });
   }
+});
+
+test("Windows automatic updates reject an unguarded full installer receipt", async t => {
+  const updater = createUpdater(t, { ...receipt, packagePath: path.join(root, release.package.sha256 + ".exe") });
+  await updater.check();
+  assert.equal((await updater.download(release.releaseId)).reason, "helper_protocol");
 });
 
 function createRuntime(calls) {

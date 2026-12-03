@@ -73,6 +73,11 @@ class PerPlatformPublication(unittest.TestCase):
             artifact = release[kind]
             filename = artifact['url'].split('/')[-1]
             raw = (release['releaseId'] + '/' + kind).encode()
+            if platform == 'windows' and kind == 'feed':
+                delta = runpy.run_path(str(HERE / 'desktop_delta_feed.py'))
+                index = delta['make_index'](release, {}, folder)
+                index.update(emptyDirectories=[], windowsFileDelta=1)
+                raw = delta['feed_bytes']({'version': version}, index)
             (folder / filename).write_bytes(raw)
             artifact.update(size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
         WRITE(folder / 'release.json', record)

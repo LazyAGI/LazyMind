@@ -4,6 +4,7 @@ package desktopupdate
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -138,5 +139,94 @@ func TestWindowsFileDeltaMissingSourceInventoryStopsBeforeFallback(t *testing.T)
 	_, err := DownloadForDesktop(t.Context(), f.config, f.state, f.root, "r2", f.server.Client(), policyTime, nil, true, t.TempDir())
 	if ErrorCode(err) != "windows_source_inventory_unknown" || f.packageRequests.Load() != 0 {
 		t.Fatalf("unproven ownership selected a full package or staged files: %v; requests=%d", err, f.packageRequests.Load())
+	}
+}
+
+func TestWindowsDesktopFullDownloadAlwaysStagesGuardBeforeFetchingInstaller(t *testing.T) {
+	for _, scenario := range []string{"target feed 404", "bridge without target feed", "no matching source", "patch 404", "no delta index", "delta disabled", "no source evidence", "source conflict", "stager returns plain path", "corrupt target delta"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newWindowsManifestDownloadFixture(t)
+			offer := "selected"
+			if scenario == "no matching source" {
+				offer = "different source"
+			}
+			if scenario == "patch 404" {
+				offer = "missing"
+			}
+			if scenario == "corrupt target delta" {
+				offer = "corrupt bytes"
+			}
+			setDeltaOffer(t, f, offer)
+			wantStatus := "direct"
+			if scenario == "bridge without target feed" {
+				wantStatus = "bridge"
+				original := f.policy["edges"].([]any)[0].(map[string]any)
+				next := map[string]any{}
+				for k, v := range original {
+					next[k] = v
+				}
+				next["sourceReleaseId"], next["targetReleaseId"] = "r2", "r3"
+				class := original["componentTransitions"].(map[string]any)["rag"].(map[string]any)["sourceClasses"]
+				catalog := f.policy["releases"].([]any)[2].(map[string]any)["components"].(map[string]any)["sha256"]
+				next["componentTransitions"] = map[string]any{"rag": map[string]any{"sourceClasses": class, "targetComponentsSHA256": catalog}}
+				f.policy["edges"] = []any{original, next}
+			}
+			target := f.policy["releases"].([]any)[1].(map[string]any)
+			feedPath := "/releases/r2/feed.json"
+			if scenario == "no delta index" {
+				raw := []byte(`{"version":"2"}`)
+				sum := sha256.Sum256(raw)
+				f.files[feedPath] = raw
+				target["feed"] = map[string]any{"url": f.server.URL + feedPath, "sha256": hex.EncodeToString(sum[:]), "size": len(raw)}
+			}
+			fullOnly := scenario == "target feed 404" || scenario == "bridge without target feed" || scenario == "no source evidence" || scenario == "source conflict" || scenario == "stager returns plain path"
+			if fullOnly {
+				delete(f.files, feedPath)
+			}
+			if scenario == "no source evidence" {
+				delete(f.files, "/r1/feed")
+			}
+			calls := 0
+			prepare := func(ctx context.Context, c Config, d Decision, cache, resources string, r DownloadReceipt) (string, error) {
+				calls++
+				if r.FileDelta != nil || d.Status != wantStatus || d.Source.ID != "r1" || d.Next.ID != "r2" || f.packageRequests.Load() != 0 {
+					t.Fatalf("unsafe or wrong-hop preparation: %+v requests=%v", r, f.packageRequests.Load())
+				}
+				if _, err := os.Stat(filepath.Join(cache, d.Source.Feed.SHA256+".feed.json")); err != nil {
+					t.Fatal("source feed not authenticated before preparation", err)
+				}
+				if scenario == "source conflict" {
+					return "", failure(windowsUnownedContent, nil)
+				}
+				if scenario == "stager returns plain path" {
+					return filepath.Join(cache, d.Next.Package.SHA256+".exe"), nil
+				}
+				guard := filepath.Join(cache, d.Next.Package.SHA256+".guarded.exe")
+				artifact, err := DeliveryArtifact(f.root, c, d, guard)
+				if err != nil || artifact.SHA256 != d.Next.Package.SHA256 || artifact.Size != d.Next.Package.Size {
+					t.Fatal("failed to authorize full payload without a target delta", err)
+				}
+				return guard, nil
+			}
+			receipt, err := downloadWithStage(t.Context(), f.config, f.state, f.root, "r2", f.server.Client(), policyTime, nil, scenario != "delta disabled", t.TempDir(), prepare)
+			switch scenario {
+			case "corrupt target delta":
+				if ErrorCode(err) != "artifact_hash" || calls != 0 || f.packageRequests.Load() != 0 {
+					t.Fatalf("corruption bypassed validation: %v", err)
+				}
+			case "no source evidence":
+				if ErrorCode(err) != "windows_source_inventory_unknown" || calls != 0 || f.packageRequests.Load() != 0 {
+					t.Fatalf("missing source evidence fetched installer: %v", err)
+				}
+			case "source conflict", "stager returns plain path":
+				if err == nil || calls != 1 || f.packageRequests.Load() != 0 || receipt.Status != "" {
+					t.Fatalf("unprotected fallback: %+v %v", receipt, err)
+				}
+			default:
+				if err != nil || calls != 1 || f.packageRequests.Load() != 1 || receipt.FileDelta != nil || !strings.HasSuffix(receipt.PackagePath, ".guarded.exe") {
+					t.Fatalf("wrong receipt or request count: %+v %v %d", receipt, err, calls)
+				}
+			}
+		})
 	}
 }

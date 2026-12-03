@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,7 +30,11 @@ func TestPublishedV2ClientDiscoversAndCachesB(t *testing.T) {
 				f.config.Arch, f.config.Mode = "amd64", "windows-policy"
 			}
 			files := map[string][]byte{}
+			var installerRequests atomic.Int32
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/package.exe") {
+					installerRequests.Add(1)
+				}
 				if raw, ok := files[r.URL.Path]; ok {
 					w.Write(raw)
 					return
@@ -86,6 +91,11 @@ func TestPublishedV2ClientDiscoversAndCachesB(t *testing.T) {
 			if err != nil || json.Unmarshal(out, &decision) != nil || decision.Status != "direct" || decision.Next == nil || decision.Next.ID != b.ID || decision.Next.Package != b.Package {
 				t.Fatalf("A's live discover did not offer the signed B: %v %s", err, out)
 			}
+			if platform == "windows" {
+				// A published Windows installer alone is no longer sufficient for
+				// the installed-client command: this fixture has no source inventory.
+				delete(files, strings.TrimPrefix(a.Feed.URL, server.URL))
+			}
 			cmd := f.command(t, "download")
 			in, err := cmd.StdinPipe()
 			if err != nil {
@@ -96,7 +106,18 @@ func TestPublishedV2ClientDiscoversAndCachesB(t *testing.T) {
 			out, err = cmd.Output()
 			lines := bytes.Split(bytes.TrimSpace(out), []byte("\n"))
 			var received update.DownloadReceipt
-			if err != nil || len(lines) < 2 || json.Unmarshal(lines[len(lines)-1], &received) != nil || received.Status != "downloaded" || received.ReleaseID != b.ID || received.PolicyDigest != decision.PolicyDigest {
+			if platform == "windows" {
+				var denied struct{ Status, Reason string }
+				if err == nil || json.Unmarshal(lines[len(lines)-1], &denied) != nil || denied.Reason != "windows_source_inventory_unknown" || installerRequests.Load() != 0 {
+					t.Fatalf("unproven Windows installation fetched NSIS: %v %s", err, out)
+				}
+				// Exercise this fixture's package/manifest transport independently
+				// of installed desktop authorization, using the same signed offer.
+				received, err = update.Download(t.Context(), f.config, state, f.root, b.ID, server.Client(), f.now, nil)
+				if err != nil || received.Status != "downloaded" || received.ReleaseID != b.ID || received.PolicyDigest != decision.PolicyDigest {
+					t.Fatalf("Windows publication transfer failed: %v %+v", err, received)
+				}
+			} else if err != nil || len(lines) < 2 || json.Unmarshal(lines[len(lines)-1], &received) != nil || received.Status != "downloaded" || received.ReleaseID != b.ID || received.PolicyDigest != decision.PolicyDigest {
 				t.Fatalf("A did not commit the downloaded B: %v %s", err, out)
 			}
 			cached := map[string]update.Artifact{received.PackagePath: b.Package, received.ComponentsPath: b.Components}
