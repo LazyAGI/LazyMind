@@ -739,13 +739,18 @@ def _raw_doc_excerpts(docs: list[tuple[str, str]], max_chars: int = 4000) -> lis
         remaining -= length
     return [(name, text[:length]) for (name, text), length in zip(docs, lengths) if length]
 
+
 def _validate_decision_evidence(pages: list[dict], documents: list[tuple[str, str]]) -> list[dict]:
     """Verify attribution and keep the complete source statement around a quote."""
     verified = {}
     sources = []
     for name, text in documents:
         cuts = [0]
-        cuts.extend(match.end() for match in re.finditer(r"[。！？\n]|(?<=[.!?])\s+", text))
+        # PDF extraction wraps sentences at the page width. Structured and
+        # line-based sources still use newlines as record boundaries.
+        line_break = r"\r?\n[ \t]*\r?\n|\f" if Path(name).suffix.lower() == ".pdf" else r"\r?\n"
+        boundary = rf"[。！？]|(?<=[.!?])\s+|{line_break}"
+        cuts.extend(match.end() for match in re.finditer(boundary, text))
         cuts.append(len(text))
         sources.append((name, text, cuts))
     for index, page in enumerate(pages, 1):

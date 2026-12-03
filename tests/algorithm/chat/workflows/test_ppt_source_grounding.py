@@ -37,6 +37,17 @@ def test_outline_recovers_condition_cut_by_prompt_budget(stage, tmp_path):
     assert outline['source_decisions'] == [{'source': 'minutes.txt', 'quote': statement}]
 
 
+@pytest.mark.parametrize(('name', 'original', 'quote', 'expected'), [
+    ('minutes.PDF', 'Rollout approved\nonly for the pilot. Next item.', 'Rollout approved',
+     'Rollout approved\nonly for the pilot.'),
+    ('minutes.pdf', 'Rollout approved\r\n  \r\nNext item', 'Rollout approved', 'Rollout approved'),
+    ('status.csv', 'Alpha,approved,owner A\nBeta,deferred,owner B', 'Alpha,approved', 'Alpha,approved,owner A'),
+])
+def test_decision_evidence_preserves_pdf_continuations_and_record_boundaries(stage, name, original, quote, expected):
+    page = {'decision_evidence': [{'source': name, 'quote': quote}]}
+    assert stage._validate_decision_evidence([page], [(name, original)]) == [{'source': name, 'quote': expected}]
+
+
 def test_table_citations_match_the_complete_number(stage):
     first = 'Table 1. Results\nGroup A 10 20'
     second = 'Table 1.2. Follow-up\nGroup B 30 40'
@@ -45,6 +56,16 @@ def test_table_citations_match_the_complete_number(stage):
     docs[0]['text'] = first + '\n' + second
     evidence = stage.cited_table_excerpts('Compare Table 1 and 表 1．2。', docs)
     assert [(item['table'], item['excerpt']) for item in evidence] == [('1', first), ('1.2', second)]
+
+
+def test_cited_table_keeps_rows_separated_from_caption_by_blank_lines(stage):
+    table = 'Table 2: Pilot results\n\nGroup count rate\nPilot 10 20%'
+    docs = [{'path': 'report.pdf', 'text': table + '\n\nTable 3: Follow-up\n\nThis is body text.'}]
+    assert stage.cited_table_excerpts('Use Table 2.', docs) == [
+        {'source': 'report.pdf', 'table': '2', 'excerpt': table},
+    ]
+    assert stage.cited_table_excerpts('Use Table 3.', docs) == []
+    assert stage.cited_table_excerpts('Use Table 2.', docs, budget=len(table.splitlines()[0]) + 1) == []
 
 
 @pytest.mark.parametrize('visual', [
