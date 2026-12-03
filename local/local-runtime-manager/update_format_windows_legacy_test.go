@@ -5,6 +5,9 @@ import (
 	"context"
 	"database/sql"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
@@ -14,13 +17,25 @@ func TestUpdateFormatV2LegacyWindowsCoreLineEndings(t *testing.T) {
 	const (
 		published = "format-v2-e5f1ba46c439f67bda43648758f5e860cb9df417a634f789da7f7176c71fa5fc"
 		lf        = "3f24e3ad1e3258323a09adb7e9b203cfa3dbbc7b09f15828b7f88d2e628a3d90"
-		legacy    = "eef3021fd7ff247d8831eba7c8b8141114db089771908a252911873f4f90e92d"
 	)
 	for _, test := range []struct {
-		name   string
-		change func(*testing.T, *sql.DB)
+		name       string
+		change     func(*testing.T, *sql.DB)
+		compatible bool
 	}{
-		{name: "known Windows migration layout"},
+		{name: "known Windows migration layout", compatible: true},
+		{name: "168 mixed Windows migration definitions", compatible: true, change: func(t *testing.T, db *sql.DB) {
+			writeLegacyCoreFixtureSchema(t, db, `UPDATE sqlite_schema SET sql=replace(sql,char(13)||char(10),char(10))
+				WHERE rowid=(SELECT min(rowid) FROM sqlite_schema WHERE instr(sql,char(13)||char(10))>0)`)
+			var count int
+			if err := db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE instr(sql,char(13)||char(10))>0").Scan(&count); err != nil || count != 168 {
+				t.Fatalf("mixed fixture: %d CRLF definitions, err=%v", count, err)
+			}
+		}},
+		{name: "all multiline definitions use CRLF", compatible: true, change: func(t *testing.T, db *sql.DB) {
+			writeLegacyCoreFixtureSchema(t, db, `UPDATE sqlite_schema SET sql=replace(sql,char(10),char(13)||char(10))
+				WHERE instr(sql,char(10))>0 AND instr(sql,char(13)||char(10))=0`)
+		}},
 		{name: "CRLF inside a quoted default", change: func(t *testing.T, db *sql.DB) {
 			writeLegacyCoreFixtureSchema(t, db,
 				"UPDATE sqlite_schema SET sql=replace(sql, ?, ?) WHERE type='table' AND name='conversation_followups' AND instr(sql, ?) > 0",
@@ -67,9 +82,6 @@ func TestUpdateFormatV2LegacyWindowsCoreLineEndings(t *testing.T) {
 			if updated != 169 {
 				t.Fatalf("recreate 169 Windows CRLF schema objects, updated %d", updated)
 			}
-			if got := shapeDigest(readShape(), true); got != legacy {
-				t.Fatalf("legacy Windows Core raw digest = %s, want %s", got, legacy)
-			}
 			if test.change != nil {
 				test.change(t, db)
 			}
@@ -82,7 +94,7 @@ func TestUpdateFormatV2LegacyWindowsCoreLineEndings(t *testing.T) {
 			if readErr != nil || !bytes.Equal(before, after) {
 				t.Fatalf("update preflight changed the Core database: %v", readErr)
 			}
-			if test.change != nil {
+			if !test.compatible {
 				if desktopupdate.ErrorCode(err) != "data_unknown" || got.DataProfile != "" {
 					t.Fatalf("modified Windows schema or history accepted: profile=%q err=%v", got.DataProfile, err)
 				}
@@ -112,4 +124,35 @@ func writeLegacyCoreFixtureSchema(t *testing.T, db *sql.DB, query string, args .
 		t.Fatalf("change only the fixture schema: rows=%d err=%v", count, err)
 	}
 	return count
+}
+
+func TestCoreSchemaQuotedLineEndings(t *testing.T) {
+	dir := t.TempDir()
+	fixtures := filepath.Join("..", "..", "desktop", "scripts", "test_core_schema_line_endings.py")
+	result, err := exec.Command("python3", fixtures, "--fixtures", dir).CombinedOutput()
+	if err != nil {
+		t.Fatalf("prepare schema fixtures: %v: %s", err, result)
+	}
+	hashes := strings.Fields(string(result))
+	if len(hashes) != 2 {
+		t.Fatalf("unexpected fixture hashes: %q", result)
+	}
+	want := hashes[0]
+	for _, name := range []string{"lf", "mixed", "changed-0", "changed-1", "changed-2", "changed-3", "changed-history"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(dir, name+".db")
+			expectMatch := !strings.HasPrefix(name, "changed")
+			shape, dirty, err := inspectUpdateSQLite(t.Context(), path, true)
+			if dirty || err != nil {
+				t.Fatalf("read schema: dirty=%t err=%v", dirty, err)
+			}
+			if got := shapeDigest(shape, false); (got == hashes[1]) != (name == "lf") {
+				t.Fatalf("non-Core digest: %s", got)
+			}
+			got := shapeDigest(shape, true)
+			if (got == want) != expectMatch {
+				t.Fatalf("expected match=%t, got %s", expectMatch, got)
+			}
+		})
+	}
 }

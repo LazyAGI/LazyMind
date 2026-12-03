@@ -91,6 +91,9 @@ func verifyBootstrapDatabase(ctx context.Context, filename, want string, core, o
 			rows.Close()
 			return fail()
 		}
+		if core {
+			statement = coreSchemaSQL(statement)
+		}
 		for _, v := range []string{kind, name, table, statement} {
 			field(v)
 		}

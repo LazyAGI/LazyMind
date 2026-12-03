@@ -36,7 +36,11 @@ func shapeDigest(shape updateDatabaseShape, core bool) string {
 		field(e.Type)
 		field(e.Name)
 		field(e.Table)
-		field(e.SQL)
+		if core {
+			field(coreSchemaSQL(e.SQL))
+		} else {
+			field(e.SQL)
+		}
 	}
 	if core {
 		field(strconv.FormatUint(shape.CoreVersion, 10))
@@ -105,13 +109,6 @@ func stableUpdateFormat(shapes map[string]updateDatabaseShape) (string, error) {
 			}
 		} else {
 			got := shapeDigest(shape, family == "core")
-			// The verified old Windows Core layout has CRLF in 169 migration
-			// definitions. Recognize only its complete hash for this LF recipe.
-			if family == "core" &&
-				want == "3f24e3ad1e3258323a09adb7e9b203cfa3dbbc7b09f15828b7f88d2e628a3d90" &&
-				got == "eef3021fd7ff247d8831eba7c8b8141114db089771908a252911873f4f90e92d" {
-				got = want
-			}
 			// Databases initialized at #758 gained label_custom after default_recipient_id.
 			// Alias only this complete schema to its verified fresh counterpart.
 			if family == "channel" && got == "04f619b1f260926e956841ed9c89e929f97d9f4b68bdf88a56bebf82a7ccd187" {

@@ -1,12 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +28,48 @@ func TestDesktopUpdateCoreFormatFixtureMatchesSchemaOwner(t *testing.T) {
 	if err := verifyBootstrapDatabase(t.Context(), filename, expectedCoreFormatSHA, true, false); err != nil {
 		t.Fatalf("Core schema or migration history does not match the pinned format: %v", err)
 	}
+	t.Run("preserves a mixed Windows database", func(t *testing.T) {
+		mixed := filepath.Join(t.TempDir(), "core.db")
+		baseline, err := os.ReadFile(filename)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(mixed, baseline, 0600); err != nil {
+			t.Fatal(err)
+		}
+		db, err := sql.Open("sqlite", mixed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.SetMaxOpenConns(1)
+		defer db.Close()
+		if _, err := db.Exec("PRAGMA writable_schema=ON"); err != nil {
+			t.Fatal(err)
+		}
+		result, err := db.Exec(`UPDATE sqlite_schema SET sql=replace(sql,char(10),char(13)||char(10))
+			WHERE rowid IN (SELECT rowid FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'
+			AND instr(sql,char(10))>0 ORDER BY type,name LIMIT 168)`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 168 {
+			t.Fatalf("expected 168 rewritten fixture definitions, got %d (%v)", n, err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(mixed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := verifyBootstrapDatabase(t.Context(), mixed, expectedCoreFormatSHA, true, false); err != nil {
+			t.Errorf("mixed schema rejected during Core upgrade handoff: %v", err)
+		}
+		after, err := os.ReadFile(mixed)
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("handoff modified fixture database: %v", err)
+		}
+	})
 	t.Run("rejects schema drift", func(t *testing.T) {
 		db, err := sql.Open("sqlite", filename)
 		if err != nil {
@@ -84,5 +129,32 @@ func checkCoreStateFormatProducer(t *testing.T, db *sql.DB) {
 	}
 	if !reflect.DeepEqual(actual, fixture.Shape.Schema) {
 		t.Fatalf("core-state producer drift: actual=%d objects fixture=%d; review the format recipe rather than silently accepting a new schema", len(actual), len(fixture.Shape.Schema))
+	}
+}
+
+func TestCoreSchemaQuotedLineEndings(t *testing.T) {
+	dir := t.TempDir()
+	fixtures := filepath.Join("..", "..", "desktop", "scripts", "test_core_schema_line_endings.py")
+	result, err := exec.Command("python3", fixtures, "--fixtures", dir).CombinedOutput()
+	if err != nil {
+		t.Fatalf("prepare schema fixtures: %v: %s", err, result)
+	}
+	hashes := strings.Fields(string(result))
+	if len(hashes) != 2 {
+		t.Fatalf("unexpected fixture hashes: %q", result)
+	}
+	want := hashes[0]
+	for _, name := range []string{"lf", "mixed", "changed-0", "changed-1", "changed-2", "changed-3", "changed-history"} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(dir, name+".db")
+			expectMatch := !strings.HasPrefix(name, "changed")
+			if err := verifyBootstrapDatabase(t.Context(), path, hashes[1], false, false); (err == nil) != (name == "lf") {
+				t.Fatalf("non-Core layout: %v", err)
+			}
+			err := verifyBootstrapDatabase(t.Context(), path, want, true, false)
+			if (err == nil) != expectMatch {
+				t.Fatalf("expected match=%t, got %v", expectMatch, err)
+			}
+		})
 	}
 }
