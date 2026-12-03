@@ -4379,7 +4379,7 @@
   gap: 4px;
 }
 .provider-workspace-key-actions { margin-left: auto; flex-wrap: wrap; gap: 8px; }
-.provider-workspace-api-keys { padding-block: 12px 8px; }
+.provider-workspace-api-keys { padding-block: 8px; }
 .provider-workspace-detail {
   display: flex;
   flex-direction: column;
@@ -4556,7 +4556,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  margin-top: 12px;
+  margin-bottom: 8px;
   min-height: 32px;
   > strong {
     font-weight: 500;

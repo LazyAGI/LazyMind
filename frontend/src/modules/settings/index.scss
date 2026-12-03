@@ -1655,9 +1655,9 @@
 }
 .settings-integrated-surface.is-models .provider-workspace-supplier-header {
   width: min(calc(100% - 2 * var(--provider-detail-gutter)), var(--provider-detail-width));
-  min-height: 104px;
+  min-height: 72px;
   margin-inline: auto;
-  padding: 32px 0 24px;
+  padding: 16px 0;
 }
 .settings-integrated-surface.is-models .provider-workspace-scroll {
   padding: 4px max(var(--provider-detail-gutter), calc((100% - var(--provider-detail-width)) / 2)) 40px;
@@ -1723,8 +1723,8 @@
     --provider-detail-gutter: 16px;
   }
   .settings-integrated-surface.is-models .provider-workspace-supplier-header {
-    min-height: 80px;
-    padding-block: 20px;
+    min-height: 64px;
+    padding-block: 12px;
   }
   .settings-reference.is-model-settings-workspace .provider-workspace-topbar {
     padding-inline: 20px;
@@ -1749,7 +1749,7 @@
   .provider-workspace.is-mobile-detail .provider-workspace-detail { display: flex; }
   .provider-workspace .provider-workspace-mobile-back { display: inline-flex; flex-shrink: 0; min-height: 40px; padding-inline: 6px; }
   .settings-integrated-surface.is-models .provider-workspace-detail { --provider-detail-gutter: 12px; }
-  .settings-integrated-surface.is-models .provider-workspace-supplier-header { min-height: 80px; padding-block: 16px; gap: 6px; }
+  .settings-integrated-surface.is-models .provider-workspace-supplier-header { min-height: 64px; padding-block: 12px; gap: 6px; }
   .provider-workspace-supplier-title { gap: 6px; min-width: 0; }
   .provider-workspace-supplier-identity { min-width: 0; }
   .provider-workspace-supplier-title h2 { font-size: 16px; }
