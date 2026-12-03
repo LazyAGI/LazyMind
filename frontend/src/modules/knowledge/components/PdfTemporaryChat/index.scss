@@ -162,16 +162,16 @@
     overflow-wrap: anywhere;
   }
 
-  .chat-bot .rag-markdown {
+  .chat-bot .chat-text .rag-markdown {
     color: var(--reader-ink);
     font-size: 15px;
-    line-height: 1.75;
+    line-height: 1.7;
 
-    p { margin-bottom: 14px; }
+    p { margin-bottom: 12px; }
     > :last-child { margin-bottom: 0; }
 
     h1, h2, h3, h4, h5, h6 {
-      margin: 20px 0 9px;
+      margin: 18px 0 8px;
       line-height: 1.45;
       color: var(--reader-ink);
     }
@@ -179,10 +179,26 @@
     h3, h4, h5, h6 { font-size: 1em; }
     > :first-child { margin-top: 0; }
 
-    ul, ol { gap: 7px; margin-bottom: 15px; padding-left: 1.45em; }
+    ul, ol { gap: 4px; margin-bottom: 12px; padding-left: 1.45em; }
     li { padding-left: 2px; }
-    li > p { margin-bottom: 7px; }
-    blockquote { margin: 4px 0 15px; padding: 2px 0 2px 12px; }
+    li > p { margin-bottom: 4px; }
+    li > p:last-child { margin-bottom: 0; }
+    blockquote { margin: 6px 0 12px; padding: 2px 0 2px 12px; }
+  }
+
+  .chat-bot .chat-think-status { margin-bottom: 6px; }
+  .chat-bot .chat-expand { margin-bottom: 10px; }
+  .chat-bot .chat-think-text { padding-left: 14px; }
+  .chat-bot .chat-think-text .rag-markdown {
+    color: var(--reader-secondary);
+    font-size: 13px;
+    line-height: 1.55;
+
+    p { margin: 0 0 5px; }
+    > :last-child { margin-bottom: 0; }
+    h1, h2, h3, h4, h5, h6 { margin: 10px 0 4px; font-size: 1em; line-height: 1.45; }
+    ul, ol { gap: 3px; margin-bottom: 6px; padding-left: 1.4em; }
+    li > p { margin-bottom: 3px; }
   }
 
   .writer-markdown-editor--chat .writer-markdown-editor__surface .mdxeditor-root-contenteditable {
