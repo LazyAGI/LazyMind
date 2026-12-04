@@ -2422,7 +2422,7 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
   ) : null;
 
   return (
-    <div className={`workflow-slot workflow-slot--text${isJsonBlock ? ' workflow-slot--json-block' : ''}`}>
+    <div className={`workflow-slot workflow-slot--text${isJsonBlock ? ' workflow-slot--json-block' : ''}${showMarkdownEditor ? ' workflow-slot--markdown-document' : ''}`}>
       {showMarkdownEditor ? (
         <>
           <MarkdownArtifactEditor

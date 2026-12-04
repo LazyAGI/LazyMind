@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { renderMarkdownInEditMode } from '@/test/markdownEditMode';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { $createParagraphNode, $createTextNode, $getRoot, type LexicalEditor } from 'lexical';
 import i18n from '@/i18n';
@@ -85,7 +86,7 @@ it('edits Markdown containing comments, literal tags, JSON and formulas without 
   ].join('\n');
   let flush: (() => Promise<boolean>) | undefined;
   const onSave = vi.fn(async (value: string) => ({ markdown: value, revision: 2 }));
-  const { container } = render(<SlotEditingContext.Provider value={{ setEditing: vi.fn(), registerFooterAction: () => () => {},
+  const { container } = renderMarkdownInEditMode(<SlotEditingContext.Provider value={{ setEditing: vi.fn(), registerFooterAction: () => () => {},
     registerFlush: (_key, callback) => { flush = callback; return () => {}; },
   }}><MarkdownArtifactEditor editingKey='compatibility' markdown={markdown} sourceRevision={1} onSave={onSave} /></SlotEditingContext.Provider>);
   await waitFor(() => expect(capture.editor).not.toBeNull());
@@ -126,7 +127,7 @@ it.each([
   const view = (value: string, version: number) => <SlotEditingContext.Provider value={context}>
     <MarkdownArtifactEditor editingKey='roundtrip' markdown={value} sourceRevision={version} onSave={onSave} />
   </SlotEditingContext.Provider>;
-  const { rerender } = render(view(markdown, 1));
+  const { rerender } = renderMarkdownInEditMode(view(markdown, 1));
   await waitFor(() => expect(capture.editor).not.toBeNull());
   expect(capture.importError).toBe('');
   expect(onSave).not.toHaveBeenCalled();
@@ -145,7 +146,7 @@ it.each([
 it('saves only a new section and a later text edit, retaining untouched README source', async () => {
   let revision = 1;
   const onSave = vi.fn(async (markdown: string) => ({ markdown, revision: ++revision }));
-  render(<MarkdownArtifactEditor markdown={source} sourceRevision={1} onSave={onSave} resolveImageUrl={resolveImageUrl} />);
+  renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={source} sourceRevision={1} onSave={onSave} resolveImageUrl={resolveImageUrl} />);
   await waitFor(() => expect(capture.editor).not.toBeNull());
   expect(onSave).not.toHaveBeenCalled();
   await act(async () => capture.editor!.update(() => {
@@ -168,7 +169,7 @@ it('retains an unsaved edit, blocks publication and allows retry after mapping a
   const onSave = vi.fn((markdown: string) => new Promise<{ markdown: string; revision: number }>(resolve => {
     finishSave = () => resolve({ markdown, revision: 2 });
   }));
-  render(<SlotEditingContext.Provider value={{ setEditing: vi.fn(), registerFooterAction: () => () => {},
+  renderMarkdownInEditMode(<SlotEditingContext.Provider value={{ setEditing: vi.fn(), registerFooterAction: () => () => {},
     registerFlush: (_key, callback) => { flush = callback; return () => {}; },
   }}><MarkdownArtifactEditor editingKey='readme' markdown={source} sourceRevision={1} onSave={onSave} resolveImageUrl={resolveImageUrl} /></SlotEditingContext.Provider>);
   await waitFor(() => expect(capture.editor).not.toBeNull());
@@ -207,7 +208,7 @@ it('round-trips the repository README editor input with only the added content i
     return images.map((image, index) => `![${image[2]}](${image[1]})\n\n*${captions[index][1]}*`).join('\n\n');
   });
   const onSave = vi.fn(async (markdown: string) => ({ markdown, revision: 2 }));
-  render(<MarkdownArtifactEditor markdown={editorReadme} sourceRevision={1} onSave={onSave} resolveImageUrl={resolveImageUrl} />);
+  renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={editorReadme} sourceRevision={1} onSave={onSave} resolveImageUrl={resolveImageUrl} />);
   expect(capture.importError).toBe('');
   await waitFor(() => expect(capture.editor).not.toBeNull());
   await act(async () => capture.editor!.update(() => {
@@ -227,7 +228,7 @@ it.each(['ref-001', 'SRC-001', 'KB-001', 'source.v2_甲'])('preserves and naviga
     + '<a id="paper-references-end"></a>';
   const source = manuscript.replaceAll('paper-ref-ref-001', `paper-ref-${id}`);
   const onSave = vi.fn(async (markdown: string) => ({ markdown, revision: 2 }));
-  render(<MarkdownArtifactEditor markdown={source} sourceRevision={1} onSave={onSave} resolveImageUrl={resolveImageUrl} />);
+  renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={source} sourceRevision={1} onSave={onSave} resolveImageUrl={resolveImageUrl} />);
   await waitFor(() => expect(capture.editor).not.toBeNull());
   expect(capture.importError).toBe('');
   await replaceText('Original paragraph.', 'Edited paragraph.');
@@ -261,7 +262,7 @@ it('selects a bibliography entry and saves a canonical citation through the real
     + '<a id="paper-ref-SRC-甲"></a>\n\n[1] Author. Study.\n\n'
     + '<a id="paper-references-end"></a>';
   const onSave = vi.fn(async (markdown: string) => ({ markdown, revision: 2 }));
-  const { container } = render(<MarkdownArtifactEditor markdown={source} sourceRevision={1} onSave={onSave} />);
+  const { container } = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={source} sourceRevision={1} onSave={onSave} />);
   await waitFor(() => expect(capture.editor).not.toBeNull());
   const paragraph = Array.from(container.querySelectorAll('p')).find(p => p.textContent === 'Original paragraph.')!;
   const range = document.createRange();

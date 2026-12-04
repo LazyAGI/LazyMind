@@ -4772,6 +4772,7 @@ const enUS = {
       },
     },
     writerMarkdown: {
+      exitEditing: "Exit editing",
       documentRegion: "Markdown document",
       uploadImage: {
         dialogTitle: "Image settings",

@@ -84,6 +84,8 @@ it.each(['academic_brief', 'deck_outline'])('opens %s in the Markdown editor wit
   expect(screen.getByRole('table')).toHaveTextContent('95%');
   expect(screen.queryByText(/文档格式暂时无法解析/)).not.toBeInTheDocument();
   expect(container.querySelector('.writer-markdown-editor')).toBeInTheDocument();
+  expect(container.querySelector('[contenteditable="true"]')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '编辑文本' }));
   expect(await screen.findByRole('textbox', { name: 'editable markdown' })).toHaveAttribute('contenteditable', 'true');
   expect(container.querySelector('.workflow-slot__text-editor')).toBeNull();
 });
@@ -123,6 +125,8 @@ it('opens legacy PPT prose directly in the Markdown editor', async () => {
   const slot: SlotRevision = { slot_id: 'slide_outline', slot: 'slide_outline', selected: true,
     revision: 1, created_at: '', content_type: 'text', artifact_value: { text }, list_index: 6 };
   const { container } = render(<SlotRenderer slot={slot} sessionId='ppt-design-edit' widget={{ widgetType: 'ppt-prompt' }} />);
+  expect(container.querySelector('[contenteditable="true"]')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '编辑文本' }));
   expect(await screen.findByRole('textbox', { name: 'editable markdown' })).toHaveAttribute('contenteditable', 'true');
   expect(screen.getByText('设计风格：', { exact: true })).toBeVisible();
   expect(container.querySelector('.writer-markdown-editor')).toBeInTheDocument();

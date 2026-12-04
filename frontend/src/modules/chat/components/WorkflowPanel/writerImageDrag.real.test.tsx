@@ -7,13 +7,17 @@ import {
 } from '@mdxeditor/editor';
 import { REDO_COMMAND, UNDO_COMMAND, type LexicalEditor } from 'lexical';
 import i18n from '@/i18n';
+import { renderMarkdownInEditMode } from '@/test/markdownEditMode';
 import { WriterImageGroupContext, writerImageGroupPlugin } from './writerImageGroupPlugin';
 import { imageGroupMarkdown, markdownImageCandidates, type WriterImageGroup } from './writerImageGroups';
 import { MarkdownArtifactEditor } from './MarkdownArtifactEditor';
 
 const originalHitTest = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
-afterEach(() => {
-  fireEvent.keyDown(window, { key: 'Escape' }); vi.restoreAllMocks(); vi.unstubAllGlobals();
+afterEach(async () => {
+  fireEvent.keyDown(window, { key: 'Escape' });
+  // Drag cleanup suppresses the click following mouseup until the next event loop turn.
+  await new Promise(resolve => window.setTimeout(resolve, 0));
+  vi.restoreAllMocks(); vi.unstubAllGlobals();
   if (originalHitTest) Object.defineProperty(document, 'elementFromPoint', originalHitTest);
   else Reflect.deleteProperty(document, 'elementFromPoint');
 });
@@ -136,8 +140,9 @@ it.each([null, '', 'Original text '])('reorders images, retaining links, dimensi
 it('labels insertion and merge zones on a scrolled image and clears feedback on cancel', async () => {
   await i18n.changeLanguage('en-US');
   const markdown = '![Source](https://example.com/a.png)\n\nBody\n\n![Target](https://example.com/b.png)';
-  const view = render(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1} onSave={async () => 2} />);
-  const source = await view.findByAltText('Source');
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1} onSave={async () => 2} />);
+  await waitFor(() => expect(view.getByAltText('Source').closest('[contenteditable]')).toHaveAttribute('contenteditable', 'true'));
+  const source = view.getByAltText('Source');
   const target = await view.findByAltText('Target');
   const host = target.closest<HTMLElement>('[data-editor-block-type="image"]')!;
   vi.spyOn(target.closest('p')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, -80, 300, 600));
@@ -170,7 +175,7 @@ it('keeps the surviving images in their sliding gallery after deleting the middl
   const content = ['First', 'Second', 'Third'].map(name => `![${name}](https://example.com/${name}.png)`).join('\n\n');
   const images = markdownImageCandidates(content)[0].images;
   const markdown = imageGroupMarkdown(content, [{ images, layout: 'sliding' }]);
-  const view = render(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1} onSave={async () => 2} />);
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1} onSave={async () => 2} />);
   const image = await view.findByAltText('Second');
   const remove = image.closest('[data-editor-block-type="image"]')?.querySelector<HTMLButtonElement>('button[title="Delete image"]');
   expect(remove).toBeTruthy();

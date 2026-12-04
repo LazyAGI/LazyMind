@@ -1275,11 +1275,16 @@
     background: #fff;
     overflow: hidden;
 
+    > .workflow-slot--markdown-document,
     > .workflow-slot--artifact:not(.workflow-slot--pending):not(.workflow-slot--error) {
       padding: 0;
       border: 0;
       border-radius: 0;
       gap: 0;
+    }
+
+    > .workflow-slot--markdown-document {
+      background: transparent;
     }
 
     .workflow-slot__artifact-body {
