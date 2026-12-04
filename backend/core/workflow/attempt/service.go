@@ -8,6 +8,7 @@ import (
 	"errors"
 	"time"
 
+	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/common/taskdisplay"
 	"lazymind/core/tasktiming"
@@ -395,8 +396,10 @@ func (s *Service) Terminal(ctx context.Context, attemptID, token, status, code s
 	if !terminal(status) {
 		return ErrAlreadyTerminal
 	}
-	now := s.now()
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	// Retry the complete settlement with a fresh snapshot. The lease deadline
+	// is checked again on every attempt; contention cannot extend authority.
+	return common.TransactionWithSQLiteBusyRetry(ctx, s.db, func(tx *gorm.DB) error {
+		now := s.now()
 		var current orm.WorkflowSessionStep
 		if err := tx.Where("id = ?", attemptID).First(&current).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {

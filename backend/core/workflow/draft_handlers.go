@@ -75,47 +75,49 @@ func isBuiltinWorkflowID(id string) bool {
 
 // draftResponse is the JSON shape returned for a single WorkflowDraft.
 type draftResponse struct {
-	ID                    string `json:"id"`
-	Name                  string `json:"name"`
-	Content               string `json:"content"`
-	WorkflowYAMLContent   string `json:"workflow_yaml_content"`
-	StateYAMLContent      string `json:"state_yaml_content"`
-	StateLayoutContent    string `json:"state_layout_content"`
-	ScenarioContent       string `json:"scenario_content"`
-	DriverContent         string `json:"driver_content"`
-	ScriptsContent        string `json:"scripts_content"`
-	DesignBriefContent    string `json:"design_brief_content"`
-	GenerateStatus        string `json:"generate_status"`
-	GenerateError         string `json:"generate_error"`
-	GenerateWarning       string `json:"generate_warning"`
-	Version               int    `json:"version"`
-	CreatedBy             string `json:"created_by"`
-	CreatedAt             string `json:"created_at"`
-	UpdatedAt             string `json:"updated_at"`
-	SourceType            string `json:"source_type"`
-	SourceSkillID         string `json:"source_skill_id"`
-	SourceSkillName       string `json:"source_skill_name"`
-	SourceSkillRevisionID string `json:"source_skill_revision_id"`
-	SourceSkillRevisionNo int64  `json:"source_skill_revision_no"`
-	SourceSkillTreeHash   string `json:"source_skill_tree_hash"`
-	SourceAnalysisID      string `json:"source_analysis_id"`
-	Published             bool   `json:"published"`
-	PublishedWorkflowRef  string `json:"published_workflow_ref"`
-	CurrentRevisionID     string `json:"current_revision_id"`
-	CurrentRevisionNo     int64  `json:"current_revision_no"`
-	PublishedStatus       string `json:"published_status"`
-	BaseRevisionID        string `json:"base_revision_id"`
-	DraftDirty            bool   `json:"draft_dirty"`
-	LastRepairRunID       string `json:"last_repair_run_id"`
-	GenerateJobStatus     string `json:"generate_job_status"`
-	GenerateProgress      int64  `json:"generate_progress"`
-	GenerateProgressTotal int64  `json:"generate_progress_total"`
-	GenerateAttemptCount  int    `json:"generate_attempt_count"`
-	GenerateMaxAttempts   int    `json:"generate_max_attempts"`
+	AuthoringContext      json.RawMessage `json:"authoring_context,omitempty"`
+	ID                    string          `json:"id"`
+	Name                  string          `json:"name"`
+	Content               string          `json:"content"`
+	WorkflowYAMLContent   string          `json:"workflow_yaml_content"`
+	StateYAMLContent      string          `json:"state_yaml_content"`
+	StateLayoutContent    string          `json:"state_layout_content"`
+	ScenarioContent       string          `json:"scenario_content"`
+	DriverContent         string          `json:"driver_content"`
+	ScriptsContent        string          `json:"scripts_content"`
+	DesignBriefContent    string          `json:"design_brief_content"`
+	GenerateStatus        string          `json:"generate_status"`
+	GenerateError         string          `json:"generate_error"`
+	GenerateWarning       string          `json:"generate_warning"`
+	Version               int             `json:"version"`
+	CreatedBy             string          `json:"created_by"`
+	CreatedAt             string          `json:"created_at"`
+	UpdatedAt             string          `json:"updated_at"`
+	SourceType            string          `json:"source_type"`
+	SourceSkillID         string          `json:"source_skill_id"`
+	SourceSkillName       string          `json:"source_skill_name"`
+	SourceSkillRevisionID string          `json:"source_skill_revision_id"`
+	SourceSkillRevisionNo int64           `json:"source_skill_revision_no"`
+	SourceSkillTreeHash   string          `json:"source_skill_tree_hash"`
+	SourceAnalysisID      string          `json:"source_analysis_id"`
+	Published             bool            `json:"published"`
+	PublishedWorkflowRef  string          `json:"published_workflow_ref"`
+	CurrentRevisionID     string          `json:"current_revision_id"`
+	CurrentRevisionNo     int64           `json:"current_revision_no"`
+	PublishedStatus       string          `json:"published_status"`
+	BaseRevisionID        string          `json:"base_revision_id"`
+	DraftDirty            bool            `json:"draft_dirty"`
+	LastRepairRunID       string          `json:"last_repair_run_id"`
+	GenerateJobStatus     string          `json:"generate_job_status"`
+	GenerateProgress      int64           `json:"generate_progress"`
+	GenerateProgressTotal int64           `json:"generate_progress_total"`
+	GenerateAttemptCount  int             `json:"generate_attempt_count"`
+	GenerateMaxAttempts   int             `json:"generate_max_attempts"`
 }
 
 func toDraftResponse(d orm.WorkflowDraft) draftResponse {
 	return draftResponse{
+		AuthoringContext:      json.RawMessage(d.AuthoringContextJSON),
 		ID:                    d.ID,
 		Name:                  d.Name,
 		Content:               d.Content,

@@ -685,6 +685,26 @@ def _terminal(events):
     return terminal[0]
 
 
+def test_reported_input_conflict_cannot_pass_with_an_already_saved_final_output(completion_case):
+    events, model, _ = completion_case(
+        agent_type='workflow_step', output_slots=['document'], previous_content_type='text',
+        params={'required_output_artifact_keys': ['document'], 'output_slot_types': {'document': 'text'}},
+        final='Corrected downstream copy; verification passed.',
+        events=[{'tag': 'tool_results', 'tool_results': [{
+            'name': 'report_workflow_input_conflict',
+            'result': {'ok': True, 'value': {'status': 'input_conflict', 'conflict': {
+                'input_key': 'ledger', 'binding': {'source_revision_id': 'r1'},
+                'evidence': 'Source 7 + 5; upstream says 13', 'correction': 'Recompute as 12',
+            }}},
+        }]}],
+    )
+    terminal = _terminal(events)
+    assert terminal['status'] == 'failed'
+    assert terminal['current_phase'] == 'input_conflict'
+    assert 'WORKFLOW_INPUT_CONFLICT' in terminal['summary']
+    model.share.assert_not_called()
+
+
 @pytest.mark.parametrize('declared', [True, False])
 def test_workflow_clarification_pauses_without_fabricating_required_outputs(completion_case, declared):
     pending = {'question': '请确认采用哪些意见。', 'request_sha256': 'a' * 64}

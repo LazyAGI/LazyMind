@@ -5,6 +5,9 @@ export interface WorkflowConversationVersion {
   /** Authoritative workflow version label, e.g. v0.5.2. Never derive this from list position. */
   displayVersion: string;
   isBaseline?: boolean;
+  /** Generated initial versions are editable; published workflow baselines are read-only. */
+  editable?: boolean;
+  reuseDecisions?: Array<{ stepId: string; reuse: boolean; reason: string }>;
   /** Pinned revision used when this run started, never the latest workflow head. */
   baselineRevisionNo?: number;
   summary: string;

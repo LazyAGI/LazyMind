@@ -442,6 +442,7 @@ def _build_subagent_tools(
     *,
     tools_only: bool = False,
     include_artifact_writes: bool = True,
+    workflow_step: bool = False,
 ) -> List[Any]:
     """Combine mandatory SubAgent infra tools with optional domain tools.
 
@@ -462,6 +463,8 @@ def _build_subagent_tools(
         list_skill_files,
         subagent_tools.find_artifact,
     ]
+    if workflow_step:
+        base.append(subagent_tools.report_workflow_input_conflict)
     if include_artifact_writes:
         base.extend([
             subagent_tools.save_artifacts,
@@ -577,6 +580,7 @@ _STRUCTURED_PARAM_KEYS = {
     'remote_root', 'step_id', 'session_id', 'user_input', 'hand_off',
     'launch_user_input', 'current_user_input', 'runtime_instruction',
     'chat_session_id', 'workflow_mode', 'user_id', 'preflight_id',
+    'trace_id', 'parent_span_id',
     'legacy_tools', 'terminal_tools_only', 'parent_agentic_config', 'filters', '_enable_tool_retrieval',
     '_workspace_execution', '_core_workspace_context', '_core_local_runtime', 'workspace_context',
     SUBAGENT_SKILLS_CONTEXT_KEY,
@@ -793,7 +797,10 @@ def _build_subagent_plan(
     # Inject artifact context: workflow session reads from slot revisions with sort_order;
     # ordinary SubAgent reads from sub_agent_artifacts of prior succeeded steps.
     session_id: str = ctx.params.get('session_id', '')
-    if session_id or ctx.input_slots:
+    # Workflow workers already receive their exact frozen material bindings.
+    # A session-wide inventory leaks unrelated captions/outputs into the input
+    # basis and adds a redundant Core request on every step.
+    if ctx.agent_type != 'workflow_step' and (session_id or ctx.input_slots):
         artifact_section = build_artifact_context_section(ctx.params) if db else []
         if artifact_section:
             builder.runtime(
@@ -833,6 +840,7 @@ def _build_subagent_plan(
         skip_pdf=True,
     )
     file_catalog = ''
+    file_catalog_observed = True
     attachment_context = _attachment_context(ctx.params)
     conversation_id = str(
         getattr(ctx, 'conversation_id', '')
@@ -851,6 +859,7 @@ def _build_subagent_plan(
             file_catalog = render_file_resource_catalog(store)
         except Exception:
             file_catalog = ''
+            file_catalog_observed = False
     if file_catalog:
         attachment_section = (
             f'{file_catalog}\n\n{attachment_section}' if attachment_section else file_catalog
@@ -871,9 +880,30 @@ def _build_subagent_plan(
                 authoritative=True,
                 content_kind='instruction',
             )
+    if ctx.agent_type == 'workflow_step':
+        from lazymind.chat.workflow.execution_policy import WORKFLOW_EDIT_SCOPE_POLICY
+        builder.system('workflow_edit_scope', 'Workflow edit scope', WORKFLOW_EDIT_SCOPE_POLICY,
+                       'platform.workflow', priority=21)
+        from lazymind.chat.workflow.reuse_evidence import workflow_reuse_scope, artifact_tool_names_shadowed
+        ctx.workflow_input_scope = workflow_reuse_scope(ctx, ambient_context=bool(
+            file_catalog or not file_catalog_observed or any(history_files_per_turn.values())
+            or parent_context or _environment_context(ctx.params)
+            or ctx.params.get('runtime_instruction') or ctx.params.get('retry_hint')
+            or ctx.params.get('instruction') or partial_indices
+            or ctx.params.get('tools_only') or artifact_tool_names_shadowed(tools)
+            or _hard_constraints_from_params(ctx.params)
+            or set(display_params) - {
+                'is_cold_start', 'tools', 'tools_only', 'terminal_tools',
+                'output_slot_types', 'output_slot_cardinality', 'output_descriptions',
+            }
+            or ctx.params.get('current_user_input') not in (None, '', ctx.params.get('user_input'))
+        ))
     publisher_owned_outputs = _publisher_owns_outputs(ctx)
     _, required_keys = resolve_output_contract(ctx.agent_type, ctx.output_slots, ctx.params)
     output_lines = []
+    if ctx.agent_type == 'workflow_step' and not ctx.params.get('tools_only'):
+        from lazymind.chat.workflow.input_consistency import EXECUTION_CONSISTENCY
+        output_lines.append(EXECUTION_CONSISTENCY)
     extension = resolve_runtime_extension(ctx.agent_type, ctx.params)
     if extension.output_instruction:
         output_lines.append(extension.output_instruction)
@@ -1149,17 +1179,18 @@ def _persist_step(
         ctx.db.append_step(ctx.task_id, seq, 'assistant', content)
         return content
     elif tag == 'tool_results':
+        from lazymind.chat.workflow.reuse_evidence import stamp_workflow_reuse_scope
         results = []
         for tr in event.get('tool_results', []) or []:
             if not isinstance(tr, dict):
                 continue
             raw_result = tr.get('result', tr.get('content', ''))
             tool_name = tr.get('name', '')
-            results.append({
+            results.append(stamp_workflow_reuse_scope(ctx, {
                 'tool_call_id': tr.get('tool_call_id') or tr.get('id', ''),
                 'name': tool_name,
                 'result': _truncate_tool_result(ctx, raw_result, tool_name),
-            })
+            }))
         content = {'tool_results': results}
         ctx.db.append_step(ctx.task_id, seq, 'tool', content)
         return content
@@ -1545,6 +1576,7 @@ async def run_subagent_stream(
             attachment_configs,
             tools_only=bool(ctx.params.get('tools_only')),
             include_artifact_writes=not _publisher_owns_outputs(ctx),
+            workflow_step=effective_agent_type == 'workflow_step',
         )
         from lazymind.chat.service.knowledge_management import build_knowledge_runtime, BUILTIN_ID
         knowledge_management = None
@@ -1896,6 +1928,15 @@ async def run_subagent_stream(
             yield _sse({'type': 'done', 'task_id': task_id, 'status': 'interrupted',
                         'current_phase': 'awaiting_input', 'summary': pending['question'],
                         'control': workflow_control, 'cost': round(time.time() - start_time, 3)})
+            yield 'data: [DONE]\n\n'
+            return
+
+        from lazymind.chat.workflow.input_consistency import input_conflict_failure
+        conflict = input_conflict_failure(ctx)
+        if conflict:
+            yield _sse({'type': 'error', 'task_id': task_id, 'status': 'failed',
+                        'current_phase': 'input_conflict', 'summary': conflict, 'message': conflict,
+                        'cost': round(time.time() - start_time, 3)})
             yield 'data: [DONE]\n\n'
             return
 

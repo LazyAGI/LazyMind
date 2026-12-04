@@ -29,7 +29,7 @@ function SessionVersionsToolbar({ state, loading = false, error, onRetry, onEnab
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState(false);
-  const showVersions = state.enabled || state.versions.some(version => !version.isBaseline);
+  const showVersions = state.enabled || state.versions.some(version => !version.isBaseline || version.editable);
 
   const changeEnabled = async (enabled: boolean) => {
     if (saving || loading) return;

@@ -193,7 +193,7 @@ func claimAdaptiveAssessment(ctx context.Context, tx *gorm.DB, s orm.WorkflowSes
 	// The session lock serializes admission, not the model call. Keep one
 	// outstanding judge per session after releasing that lock.
 	var pending []orm.WorkflowAdaptiveAssessment
-	if err := tx.Where("session_id=? AND phase='evaluating'", s.ID).Find(&pending).Error; err != nil {
+	if err := tx.Where("session_id=? AND phase IN ?", s.ID, []string{"evaluating", "reuse_evaluating"}).Find(&pending).Error; err != nil {
 		return run, orm.WorkflowAdaptiveAssessment{}, false, err
 	}
 	for _, assessment := range pending {
@@ -355,6 +355,11 @@ func recordAdaptiveAssessment(ctx context.Context, db *gorm.DB, s orm.WorkflowSe
 		}
 		a.ChecksJSON = string(raw)
 		if p.Feedback != nil {
+			wait, err := captureAdaptiveEvaluationWait(ctx, tx, current, a, p, run)
+			if err != nil {
+				return err
+			}
+			p.Feedback.Wait = wait
 			feedback, err := json.Marshal(p.Feedback)
 			if err != nil {
 				return err

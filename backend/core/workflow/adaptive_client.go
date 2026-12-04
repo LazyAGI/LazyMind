@@ -12,24 +12,26 @@ import (
 )
 
 type adaptiveEvaluation struct {
-	MechanismVersion int                        `json:"mechanism_version,omitempty"`
-	Experiments      []adaptiveExperimentMemory `json:"experiments,omitempty"`
-	Execution        *adaptiveExecutionEvidence `json:"execution,omitempty"`
-	References       []adaptiveReference        `json:"references,omitempty"`
-	Requirements     []adaptiveRequirement      `json:"requirements,omitempty"`
-	Comparison       *adaptiveComparisonInput   `json:"comparison,omitempty"`
-	Criteria         []adaptiveCriterion        `json:"criteria,omitempty"`
-	WorkflowMode     string                     `json:"workflow_mode"`
-	Runtime          string                     `json:"runtime"`
-	SessionID        string                     `json:"session_id"`
-	StepID           string                     `json:"step_id"`
-	Result           string                     `json:"result"`
-	Intent           string                     `json:"intent"`
-	WorkflowYAML     string                     `json:"workflow_yaml"`
-	StateYAML        string                     `json:"state_yaml"`
-	Artifacts        string                     `json:"artifacts"`
-	LLMConfig        map[string]any             `json:"llm_config"`
-	History          []string                   `json:"history,omitempty"`
+	EvaluationWaitSupported bool                       `json:"evaluation_wait_supported,omitempty"`
+	Reuse                   []adaptiveReuseRequest     `json:"reuse,omitempty"`
+	MechanismVersion        int                        `json:"mechanism_version,omitempty"`
+	Experiments             []adaptiveExperimentMemory `json:"experiments,omitempty"`
+	Execution               *adaptiveExecutionEvidence `json:"execution,omitempty"`
+	References              []adaptiveReference        `json:"references,omitempty"`
+	Requirements            []adaptiveRequirement      `json:"requirements,omitempty"`
+	Comparison              *adaptiveComparisonInput   `json:"comparison,omitempty"`
+	Criteria                []adaptiveCriterion        `json:"criteria,omitempty"`
+	WorkflowMode            string                     `json:"workflow_mode"`
+	Runtime                 string                     `json:"runtime"`
+	SessionID               string                     `json:"session_id"`
+	StepID                  string                     `json:"step_id"`
+	Result                  string                     `json:"result"`
+	Intent                  string                     `json:"intent"`
+	WorkflowYAML            string                     `json:"workflow_yaml"`
+	StateYAML               string                     `json:"state_yaml"`
+	Artifacts               string                     `json:"artifacts"`
+	LLMConfig               map[string]any             `json:"llm_config"`
+	History                 []string                   `json:"history,omitempty"`
 }
 
 func evaluateAdaptive(ctx context.Context, request adaptiveEvaluation) (adaptiveProposal, error) {
@@ -71,7 +73,11 @@ func evaluateAdaptive(ctx context.Context, request adaptiveEvaluation) (adaptive
 	if err := decoder.Decode(&out); err != nil {
 		return out, err
 	}
-	if request.Comparison == nil {
+	if len(request.Reuse) > 0 {
+		if out.Reuse == nil {
+			return out, fmt.Errorf("reuse response is missing")
+		}
+	} else if request.Comparison == nil {
 		if err := validateAdaptiveFeedback(request, out); err != nil {
 			return out, err
 		}

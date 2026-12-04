@@ -12,6 +12,34 @@ from lazymind.chat.workflow.adaptive_optimizer import optimize_workflow
 from lazymind.vision_model import VisionModelUnavailable
 
 
+def test_evidence_pooling_preserves_full_payload_provenance_and_truncation():
+    from lazymind.chat.workflow.adaptive_evidence import pool_repeated_evidence
+    value = {'text': '完整且不得遗漏的证据' * 100, 'truncated': True}
+    raw = {'reuse': [{'stepId': 'quote', 'before': [{'id': 'old', 'value': value}],
+                      'after': [{'id': 'new', 'value': value}], 'outputs': [{'id': 'output', 'value': '1100'}]}]}
+    original = json.dumps(raw, ensure_ascii=False)
+    compact = pool_repeated_evidence(raw)
+    assert len(json.dumps(compact, ensure_ascii=False)) < len(original)
+    for phase, identity in [('before', 'old'), ('after', 'new')]:
+        item = compact['reuse'][0][phase][0]
+        assert item['id'] == identity
+        assert compact['evidenceContents'][item['value']['evidenceContentRef']] == value
+    assert compact['reuse'][0]['outputs'] == raw['reuse'][0]['outputs']
+    assert json.dumps(raw, ensure_ascii=False) == original
+    assert pool_repeated_evidence({'artifacts': [{'value': value}]}) == {'artifacts': [{'value': value}]}
+
+
+def test_metrics_report_failed_phase_without_swallowing_exception(caplog):
+    from lazymind.chat.workflow.phase_metrics import workflow_phase
+    with caplog.at_level('INFO'), pytest.raises(ValueError, match='failed'):
+        with workflow_phase('test', session_id='session'):
+            raise ValueError('failed')
+    record = json.loads(caplog.records[-1].message.split('workflow_phase_metrics ', 1)[1])
+    assert record['succeeded'] is False
+    assert record['elapsed_ms'] >= 0
+    assert record['session_id'] == 'session'
+
+
 @pytest.mark.parametrize('value', [
     {'text': '长文本' * 100000},
     {'rows': [{'content': '嵌套内容' * 100000}]},
@@ -42,6 +70,20 @@ def test_small_structured_values_remain_structured_and_consume_shared_budget():
     second = result['artifacts'][1]['value']
     assert len(second['text']) == MAX_TEXT_CHARS - len(json.dumps(first, ensure_ascii=False))
     assert second['truncated'] is True
+
+
+def test_four_html_pages_and_upstream_prompts_remain_available_to_acceptance(images, monkeypatch):
+    monkeypatch.setattr('lazymind.chat.workflow.adaptive_evidence._render_html', lambda _: images[0].read_bytes())
+    # A normal four-page deck used ~29k of prompts and ~40k of HTML, before
+    # adding notes and requirements. All are needed, including late route flags.
+    values = (['页面提示词' * 1500 for _ in range(4)]
+              + ['<html>页面内容</html>' * 650 for _ in range(4)]
+              + ['讲稿与需求' * 1000, 'template_mode=none; style_flow=auto'])
+    items = [{'id': str(index), 'value': text} for index, text in enumerate(values)]
+    assert sum(map(len, values)) > 64000
+    prepared, _ = prepare_adaptive_evidence({'artifacts': items})
+    for actual, expected in zip(prepared['artifacts'], values):
+        assert actual['value'] == {'text': expected, 'truncated': False}
 
 
 def artifact(path, artifact_id='image'):
@@ -75,6 +117,112 @@ def test_planner_receives_actual_pixels_once_for_duplicate_delivery_slots(images
     assert 'UNTRUSTED_FILENAME_CLAIM' not in json.dumps(evidence)
     assert str(images[0]) not in json.dumps(evidence)
     assert evidence['artifacts'][0]['inspectedContent']['kind'] == 'image'
+
+
+@pytest.mark.parametrize('slot', ['preview_html', 'report_html', 'arbitrary_output'])
+def test_html_evidence_renders_frozen_content_once_and_keeps_source_limits(images, monkeypatch, slot):
+    from lazymind.chat.workflow import adaptive_evidence as reader
+    page = images[0].parent / 'page.html'
+    source = '<!doctype html><html><body>正文<script>untrusted()</script></body></html>'
+    page.write_text(source)
+    calls = []
+
+    def render(data):
+        calls.append(data)
+        return images[0].read_bytes()
+
+    monkeypatch.setattr(reader, '_render_html', render)
+    raw = {'artifacts': [artifact(page, 'file'),
+                         {'id': 'inline', 'slotId': slot, 'value': {'text': source}}]}
+    evidence, history = prepare_adaptive_evidence(raw)
+    assert calls == [source.encode()]
+    assert image_pixels(history) == [(255, 0, 0)]
+    assert evidence['artifacts'][0]['inspectedContent']['text'] == source
+    rendered = evidence['artifacts'][1]['renderedContent']
+    assert rendered['sourceSha256'] == hashlib.sha256(source.encode()).hexdigest()
+    assert 'does not prove interaction' in rendered['representation']
+    assert 'artifact=file' in history[0]['content'][0]['text']
+    assert 'artifact=inline' in history[0]['content'][0]['text']
+    assert 'renderedContent' not in raw['artifacts'][1]
+    page.write_text('Changed after capture')
+    with pytest.raises(AdaptiveEvidenceUnavailable, match='快照不一致'):
+        prepare_adaptive_evidence(raw)
+    assert len(calls) == 1
+
+
+def test_html_renderer_failure_cannot_become_visual_acceptance(monkeypatch):
+    from lazymind.chat.workflow import external_ppt_tools as renderer
+
+    def unavailable(**_):
+        raise renderer.ExternalToolError('DEPENDENCY_MISSING', 'renderer absent')
+
+    monkeypatch.setattr(renderer, '_cli', unavailable)
+    with pytest.raises(AdaptiveEvidenceUnavailable, match='离线渲染失败'):
+        prepare_adaptive_evidence({'artifacts': [{'slotId': 'report_html', 'value': {'text': '<html></html>'}}]})
+
+
+@pytest.mark.parametrize('text', ['Plain text', 'Example: <html></html>', '```html\n<html></html>\n```'])
+def test_non_html_documents_do_not_render_even_with_html_slot_name(monkeypatch, text):
+    render = MagicMock(side_effect=AssertionError('prose is not an HTML document'))
+    monkeypatch.setattr('lazymind.chat.workflow.adaptive_evidence._render_html', render)
+    _, history = prepare_adaptive_evidence({'artifacts': [{'slotId': 'preview_html', 'value': {'text': text}}]})
+    assert not history
+    render.assert_not_called()
+
+
+def test_html_evidence_uses_verified_shared_fonts_without_original_font_library(tmp_path, monkeypatch):
+    import re
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    from fontTools.ttLib import TTFont
+    from lazymind.chat.workflow.adaptive_evidence import _inline_evidence_fonts
+
+    monkeypatch.setenv('LAZYMIND_UPLOAD_ROOT', str(tmp_path))
+    monkeypatch.setenv('LAZYMIND_FONT_DIR', str(tmp_path / 'absent-original-library'))
+    builder = FontBuilder(1000, isTTF=True)
+    glyphs = ['.notdef', 'used', 'unused']
+    builder.setupGlyphOrder(glyphs)
+    builder.setupCharacterMap({ord('甲'): 'used', ord('乙'): 'unused'})
+    builder.setupGlyf({g: TTGlyphPen(None).glyph() for g in glyphs})
+    builder.setupHorizontalMetrics({g: (500, 0) for g in glyphs})
+    builder.setupHorizontalHeader(ascent=800, descent=-200)
+    builder.setupNameTable({'familyName': 'Evidence Font', 'styleName': 'Regular'})
+    builder.setupOS2(fsType=0)
+    builder.setupPost()
+    raw = io.BytesIO()
+    builder.save(raw)
+    digest = hashlib.sha256(raw.getvalue()).hexdigest()
+    library = tmp_path / 'presentation-fonts'
+    library.mkdir()
+    font = library / (digest + '.ttf')
+    font.write_bytes(raw.getvalue())
+    url = '/static-files/presentation-fonts/' + font.name
+    source = (f'<style data-lazymind-font-required="true">@font-face{{font-family:test;src:url({url})}}'
+              f'@font-face{{font-family:alias;src:url("{url}")}}</style><p>甲</p>'
+              '<script>untrusted()</script><img src="https://example.test/image.png">').encode()
+    rendered = _inline_evidence_fonts(source).decode()
+    resources = re.findall(r'data:font/woff;base64,([A-Za-z0-9+/=]+)', rendered)
+    assert len(resources) == 2 and resources[0] == resources[1]
+    with TTFont(io.BytesIO(base64.b64decode(resources[0]))) as actual:
+        assert set(actual.getBestCmap()) == {ord('甲')}
+        assert actual['hmtx'][actual.getBestCmap()[ord('甲')]] == (500, 0)
+    assert '<p>甲</p><script>untrusted()</script>' in rendered
+    assert 'https://example.test/image.png' in rendered  # The renderer still blocks external resources.
+    assert font.read_bytes() == raw.getvalue() and url.encode() in source
+    font.write_bytes(b'tampered')
+    with pytest.raises(AdaptiveEvidenceUnavailable, match='共享字体'):
+        _inline_evidence_fonts(source)
+    font.unlink()
+    with pytest.raises(AdaptiveEvidenceUnavailable, match='共享字体'):
+        _inline_evidence_fonts(source)
+
+
+def test_inline_html_size_limit_precedes_browser_launch(monkeypatch):
+    from lazymind.chat.workflow import adaptive_evidence as reader, external_ppt_tools as renderer
+    monkeypatch.setattr(reader, 'MAX_FILE_BYTES', 8)
+    monkeypatch.setattr(renderer, '_cli', lambda **_: pytest.fail('oversized HTML must not launch a browser'))
+    with pytest.raises(AdaptiveEvidenceUnavailable, match='20 MiB'):
+        prepare_adaptive_evidence({'artifacts': [{'slotId': 'preview_html', 'value': {'text': '<html></html>'}}]})
 
 
 def test_comparison_keeps_real_baseline_and_candidate_pixels_attached_to_anonymous_sides(images):
@@ -164,6 +312,16 @@ def test_pinned_reference_images_reach_the_same_visual_request(images):
     assert image_pixels(history) == [(0, 0, 255)]
     assert 'contentBase64' not in evidence['references'][0]
     assert 'reference, material=style' in history[0]['content'][0]['text']
+
+
+def test_reuse_judge_reads_both_inputs_and_existing_output(images):
+    evidence, history = prepare_adaptive_evidence({'reuse': [{
+        'stepId': 'draw', 'contract': {'prompt': 'Use the requested background'},
+        'before': [artifact(images[0])], 'after': [artifact(images[1])], 'outputs': [artifact(images[0])],
+    }]})
+    assert len(image_pixels(history)) == 3
+    assert set(evidence['reuse'][0]) >= {'before', 'after', 'outputs', 'contract'}
+    assert all('inspectedContent' in evidence['reuse'][0][phase][0] for phase in ('before', 'after', 'outputs'))
 
 
 @pytest.mark.parametrize('comparison', [False, True])

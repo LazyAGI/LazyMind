@@ -48,6 +48,11 @@ type workflowSessionReadResponse struct {
 	Message string                  `json:"message"`
 	Data    workflowSessionReadData `json:"data"`
 }
+type generatedWorkflowStartResponse struct {
+	Code    int                                   `json:"code"`
+	Message string                                `json:"message"`
+	Data    workflow.GeneratedWorkflowStartResult `json:"data"`
+}
 type workflowArtifactReadResponse struct {
 	ContractVersion string                 `json:"contract_version"`
 	RequestID       string                 `json:"request_id"`
@@ -3165,6 +3170,11 @@ func registeredCoreOperations() []openAPIOperation {
 			200: resp("Document preview result", documentActionPreviewOpenAPIResponse{}), 400: resp("Invalid input or missing baseline/model", documentActionErrorOpenAPIResponse{}), 403: resp("Permission denied", documentActionErrorOpenAPIResponse{}), 404: resp("Artifact not found", documentActionErrorOpenAPIResponse{}), 409: resp("Stale baseline, preview or unavailable mutation", documentActionErrorOpenAPIResponse{}), 422: resp("Unsupported document action", documentActionErrorOpenAPIResponse{}), 500: resp("Document action could not be saved", documentActionErrorOpenAPIResponse{}), 502: resp("Document action service failed", documentActionErrorOpenAPIResponse{})}},
 		{Method: "POST", Path: "/workflow-artifacts/{artifact_id}/document-actions:execute", Summary: "Apply a document rewrite, numbering or cross-reference update", Tags: []string{"workflow"}, RequestBody: jsonBodyOf(documentActionExecuteOpenAPIRequest{}, true), Responses: map[int]openAPIResponse{
 			200: resp("Document save result", documentRewriteExecuteOpenAPIResponse{}), 400: resp("Invalid input or missing baseline/model", documentActionErrorOpenAPIResponse{}), 403: resp("Permission denied", documentActionErrorOpenAPIResponse{}), 404: resp("Artifact not found", documentActionErrorOpenAPIResponse{}), 409: resp("Stale baseline, preview or unavailable mutation", documentActionErrorOpenAPIResponse{}), 422: resp("Unsupported document action", documentActionErrorOpenAPIResponse{}), 500: resp("Document action could not be saved", documentActionErrorOpenAPIResponse{}), 502: resp("Document action service failed", documentActionErrorOpenAPIResponse{})}},
+		{Method: "POST", Path: "/workflow-authoring/v1/drafts", Summary: "Create an idempotent authoring draft with durable task source", Tags: []string{"workflow"}, RequestBody: jsonBodyOf(workflow.CreateAuthoringDraftRequest{}, true), Responses: map[int]openAPIResponse{200: {Description: "Saved draft and optional diagnostics"}, 409: {Description: "Creation key conflict"}}},
+		{Method: "PUT", Path: "/workflow-authoring/v1/drafts/{draft_id}/files", Summary: "Atomically update related draft files at an expected version", Tags: []string{"workflow"}, RequestBody: jsonBodyOf(workflow.UpdateAuthoringDraftFilesRequest{}, true), Responses: map[int]openAPIResponse{200: {Description: "Saved draft and optional version-bound diagnostics"}, 409: {Description: "Draft version conflict"}}},
+		{Method: "POST", Path: "/workflow-authoring/v1/drafts/{draft_id}:start", Summary: "Start an unpublished generated workflow with an editable initial version", Tags: []string{"workflow"}, RequestBody: jsonBodyOf(workflow.StartGeneratedWorkflowRequest{}, true), Responses: map[int]openAPIResponse{
+			200: resp("Generated conversation workflow", generatedWorkflowStartResponse{}), 400: {Description: "Disabled workflow or invalid draft"}, 403: {Description: "Conversation is unavailable"}, 404: {Description: "Draft or conversation not found"}, 409: {Description: "Draft or start request changed"},
+		}},
 		{Method: "GET", Path: "/workflow-sessions/{session_id}/slots", Summary: "Read Workflow artifacts with document descriptors", Tags: []string{"workflow"}, Responses: map[int]openAPIResponse{200: resp("Workflow artifact read result", workflowSlotsReadResponse{})}},
 		{Method: "GET", Path: "/workflow-sessions/{session_id}", Summary: "Read Workflow artifacts with document descriptors", Tags: []string{"workflow"}, Responses: map[int]openAPIResponse{200: resp("Workflow artifact read result", workflowSessionReadResponse{})}},
 		{Method: "GET", Path: "/conversations/{conversation_id}/workflow-sessions:active", Summary: "Read Workflow artifacts with document descriptors", Tags: []string{"workflow"}, Responses: map[int]openAPIResponse{200: resp("Workflow artifact read result", workflowSessionReadResponse{})}},

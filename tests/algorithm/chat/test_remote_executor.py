@@ -958,7 +958,7 @@ async def test_remote_executor_materializes_scalar_artifacts_when_transport_is_p
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("prior_output", [False, True])
+@pytest.mark.parametrize('prior_output', [False, True])
 async def test_remote_executor_materializes_binary_image_inputs(tmp_path, prior_output):
     worker = RemoteWorkflowExecutor()
 

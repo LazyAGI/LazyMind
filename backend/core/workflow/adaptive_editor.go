@@ -81,7 +81,11 @@ func EditAdaptiveHistoricalVersion(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if source.Ordinal != 0 {
+		editable, err := adaptiveVersionEditable(tx, source)
+		if err != nil {
+			return err
+		}
+		if editable {
 			raw, err := json.Marshal(adaptiveEditableFiles(files))
 			if err != nil {
 				return err
@@ -150,7 +154,12 @@ func RepairAdaptiveVersion(w http.ResponseWriter, r *http.Request) {
 		adaptiveReplyError(w, err)
 		return
 	}
-	if v.Ordinal == 0 {
+	editable, err := adaptiveVersionEditable(store.DB(), v)
+	if err != nil {
+		adaptiveReplyError(w, err)
+		return
+	}
+	if !editable {
 		adaptiveReplyError(w, fmt.Errorf("initial workflow version is read-only"))
 		return
 	}

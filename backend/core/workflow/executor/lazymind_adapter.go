@@ -132,7 +132,7 @@ func (loader DBContextLoader) LoadAttemptContext(ctx context.Context, id string)
 		Select("input_bindings.*").
 		Joins("LEFT JOIN plugin_slot_revisions AS slot_revisions ON slot_revisions.id = input_bindings.material_revision_id").
 		Joins("LEFT JOIN workflow_input_bindings AS resources ON resources.id = input_bindings.material_revision_id").
-		Where("input_bindings.attempt_id = ?", row.ID).
+		Where("input_bindings.attempt_id = ? AND input_bindings.source_type <> 'adaptive_reuse'", row.ID).
 		Order("input_bindings.material_id ASC").
 		Order("CASE WHEN slot_revisions.list_index IS NULL THEN 0 ELSE 1 END ASC").
 		Order("slot_revisions.list_index ASC").

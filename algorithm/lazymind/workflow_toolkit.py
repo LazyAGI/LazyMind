@@ -484,7 +484,12 @@ class HostWorkflowToolkit:
                             'Do not advance a downstream step. Never retry a '
                             'media_capability_dependency_missing failure automatically. For other '
                             'failures, decide whether to retry only an '
-                            'exact retryable_steps ID. If automatic_retry_remaining is zero, do '
+                            'exact retryable_steps ID. For WORKFLOW_INPUT_CONFLICT, do not retry the verifier '
+                            'with unchanged inputs: read current state and input provenance, select the exact '
+                            'rewindable producing step, and pass the reported evidence as repair_evidence to '
+                            'advance_step. Recompute affected downstream outputs and verify again. Never overwrite '
+                            'another step\'s artifacts or silently fix only the final report. '
+                            'If automatic_retry_remaining is zero, do '
                             'not retry autonomously; explicitly tell the user that manual retry '
                             'is still available. Report every non-empty failure_reasons value to '
                             'the user in plain language, especially when media generation produced '
@@ -644,10 +649,14 @@ class HostWorkflowToolkit:
 
     def create_workflow_draft(self, name: str, files: Dict[str, str], skill_id: str = '',
                               revision_id: str = '', tree_hash: str = '',
-                              source_type: str = '') -> Dict[str, Any]:
+                              source_type: str = '', *, idempotency_key: str = '',
+                              task_context: Optional[Dict[str, Any]] = None,
+                              diagnose: bool = False) -> Dict[str, Any]:
         """Store exact Agent-authored Workflow package files as a draft."""
-        return self._client().create_workflow_draft(
-            name, skill_id, revision_id, tree_hash, files, source_type).result
+        result = self._client().create_workflow_draft(
+            name, skill_id, revision_id, tree_hash, files, source_type,
+            idempotency_key=idempotency_key, task_context=task_context, diagnose=diagnose).result
+        return {**result['draft'], **{key: result[key] for key in ('diagnostics', 'diagnostic_error') if key in result}}
 
     def list_workflow_drafts(self) -> Dict[str, Any]:
         """List Workflow drafts owned by the current user."""
@@ -664,8 +673,26 @@ class HostWorkflowToolkit:
     def update_workflow_draft_file(self, draft_id: str, path: str, content: str,
                                    expected_version: int) -> Dict[str, Any]:
         """Store one exact Agent-authored file with optimistic version checking."""
-        return self._client().update_workflow_draft_file(
+        result = self._client().update_workflow_draft_file(
             draft_id, path, content, expected_version).result
+        return result['draft']
+
+    def update_workflow_draft_files(self, draft_id: str, files: Dict[str, str], expected_version: int,
+                                    *, diagnose: bool = True, request_update: str = '',
+                                    task_context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Save the package patch and diagnose the exact saved version once."""
+        result = self._client().update_workflow_draft_files(
+            draft_id, files, expected_version, diagnose=diagnose, request_update=request_update,
+            **({'task_context': task_context} if task_context is not None else {})).result
+        return {**result['draft'], **{key: result[key] for key in ('diagnostics', 'diagnostic_error') if key in result}}
+
+    def start_workflow_draft(self, draft_id: str, expected_version: int, request_context: str,
+                             workflow_mode: str, input_bindings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Execute a local draft without adding it to the published catalog."""
+        started = self._client().start_workflow_draft(
+            draft_id, expected_version, self._origin_ref, request_context, workflow_mode, input_bindings).result
+        ready = self.get_ready_steps(str(started['session_id']))
+        return {**started, **ready}
 
     def validate_workflow_draft(self, draft_id: str) -> Dict[str, Any]:
         """Run the deterministic Workflow compiler; never repair with an internal model."""
@@ -704,7 +731,7 @@ class HostWorkflowToolkit:
             self.delete_artifact, self.list_skills, self.get_skill_conversion_context,
             self.create_workflow_draft, self.list_workflow_drafts,
             self.get_workflow_draft, self.delete_workflow_draft,
-            self.update_workflow_draft_file,
+            self.update_workflow_draft_file, self.update_workflow_draft_files,
             self.validate_workflow_draft, self.get_workflow_diagnostics,
             self.publish_workflow, self.list_workflow_versions,
             self.archive_workflow, self.restore_workflow,

@@ -24,13 +24,15 @@ type adaptiveOperation struct {
 	Question             string `json:"question,omitempty"`
 }
 type adaptiveProposal struct {
-	Experiment *adaptiveExperiment   `json:"experiment,omitempty"`
-	Stop       *adaptivePlanningStop `json:"stop,omitempty"`
-	Feedback   *adaptiveFeedback     `json:"feedback,omitempty"`
-	Comparison *adaptiveComparison   `json:"comparison,omitempty"`
-	Assessment adaptiveVerdict       `json:"assessment"`
-	Summary    string                `json:"summary"`
-	Operations []adaptiveOperation   `json:"operations"`
+	WaitForSteps []string                `json:"waitForSteps,omitempty"`
+	Reuse        []adaptiveReuseDecision `json:"reuse,omitempty"`
+	Experiment   *adaptiveExperiment     `json:"experiment,omitempty"`
+	Stop         *adaptivePlanningStop   `json:"stop,omitempty"`
+	Feedback     *adaptiveFeedback       `json:"feedback,omitempty"`
+	Comparison   *adaptiveComparison     `json:"comparison,omitempty"`
+	Assessment   adaptiveVerdict         `json:"assessment"`
+	Summary      string                  `json:"summary"`
+	Operations   []adaptiveOperation     `json:"operations"`
 }
 
 var adaptiveIdentifier = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,47}$`)

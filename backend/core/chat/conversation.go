@@ -740,7 +740,8 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if activeSess, err := workflow.GetLatestSession(r.Context(), db, convID); err == nil &&
-			workflowSessionAvailableForRequest(activeSess, raw) {
+			(workflowSessionAvailableForRequest(activeSess, raw) ||
+				(workflowEnabled && workflowExplicitTaskContinuation(activeSess, raw, displayQuery, userID, effectiveWorkflowRefs))) {
 			// Exact plain-text consent uses the same admission/CAS path as the
 			// Continue button. All other text remains available to the Chat LLM.
 			if workflowControl == nil && workflowEnabled && stream && !dualReply && !basicChatOnly &&
@@ -1026,6 +1027,32 @@ func workflowSessionAvailableForRequest(session *orm.WorkflowSession, raw map[st
 	context, _ := raw["workflow_context"].(map[string]any)
 	requestSessionID, _ := context["session_id"].(string)
 	return strings.TrimSpace(requestSessionID) != "" && requestSessionID == session.ID
+}
+
+var previousWorkflowTaskContinuation = regexp.MustCompile(`^(?:请)?继续(?:完成|执行)?(?:上一轮|上次|之前|原来|原先|刚才|刚刚)(?:的)?(?:同一)?任务(?:[，,。；;！!\s]|$)`)
+
+// Bind an explicit same-task follow-up to its durable session. This only resolves
+// the target of a chat request; display state, admission and Continue stay unchanged.
+// Without this binding a completed-but-unaccepted run could start an empty new
+// workflow whose only source material was the word "continue".
+func workflowExplicitTaskContinuation(session *orm.WorkflowSession, raw map[string]any, query, userID string, refs []string) bool {
+	if session == nil || session.Dismissed || session.Status != workflow.SessionStatusCompleted || session.CreateUserID != userID {
+		return false
+	}
+	context, _ := raw["workflow_context"].(map[string]any)
+	if selected, _ := context["session_id"].(string); strings.TrimSpace(selected) != "" {
+		return false // An explicit UI target is governed by the existing binding path.
+	}
+	if len(refs) > 0 {
+		matches := false
+		for _, ref := range refs {
+			matches = matches || ref == session.WorkflowRef
+		}
+		if !matches {
+			return false
+		}
+	}
+	return isExactWorkflowContinue(query) || previousWorkflowTaskContinuation.MatchString(strings.TrimSpace(query))
 }
 
 func userExplicitlyRequestedWorkflowRetry(query string) bool {

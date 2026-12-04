@@ -58,7 +58,7 @@ def load_completed_actions(toolkit: Any, session_id: str, policy: dict,
             continue
         name = spec['name']
         if (not re.fullmatch(r'[a-z][a-z0-9_]*', name) or name in names
-                or name in {'advance_step', 'advance_step_and_hand_off', 'get_ready_steps'}):
+                or name in {'advance_step', 'advance_ready_steps', 'advance_step_and_hand_off', 'get_ready_steps'}):
             continue
         if not _strings(spec.get('tools')) or not _strings(spec.get('output_slots')):
             continue

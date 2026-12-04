@@ -38,6 +38,7 @@ from lazymind.chat.service.utils.static_file_url import (
 )
 
 from .context import get_context, require_context, LARGE_ARTIFACT_THRESHOLD
+from lazymind.chat.workflow.input_consistency import input_conflict_failure
 
 # Valid artifact content types.
 _CONTENT_TYPES = {'text', 'json', 'image', 'file', 'file_list'}
@@ -454,6 +455,9 @@ def _prepare_artifact(key: str, value: Any, content_type: str = 'text',
 
     with writer_stage_timing('artifact_prepare', slot=key):
         ctx = require_context()
+        conflict = input_conflict_failure(ctx)
+        if conflict:
+            raise ToolExecutionError(conflict)
         try:
             validate_storage_id(key)
             ctx.draft_path(key)
@@ -587,6 +591,32 @@ def resolve_artifact_files(arguments: dict) -> object:
             normalized.append({**value, field: path} if field and kind != 'file_list' else path)
         item['value'] = normalized if kind == 'file_list' else normalized[0]
     return files.finish(resolved)
+
+
+@fc_register(host_file='NONE')
+def report_workflow_input_conflict(input_key: str, evidence: str, correction: str) -> Dict[str, Any]:
+    """Reject a wrong upstream input instead of fixing only a downstream copy.
+
+    input_key must be a declared input of this step. Cite original-source evidence
+    and the required correction, including any assumption that must be clarified.
+    This records a failed check, does not modify artifacts, and cannot be withdrawn
+    within this attempt. Stop after reporting; the main agent owns producer repair.
+    """
+    ctx = require_context()
+    if ctx.agent_type != 'workflow_step' or input_key not in ctx.input_slots:
+        raise ToolExecutionError('Input conflict must name a declared input of this Workflow step.')
+    if not evidence.strip() or not correction.strip() or len(evidence) + len(correction) > 6000:
+        raise ToolExecutionError('Provide nonempty source evidence and correction, at most 6000 characters together.')
+    binding = (ctx.params.get('remote_input_bindings') or {}).get(input_key)
+    if not binding:
+        raise ToolExecutionError('The input has no frozen binding; read the actual bound input before reporting.')
+    report = {'input_key': input_key, 'binding': binding,
+              'evidence': evidence.strip(), 'correction': correction.strip()}
+    reports = ctx.params.setdefault('_reported_input_conflicts', [])
+    if report not in reports:
+        reports.append(report)
+    return {'status': 'input_conflict', 'conflict': report,
+            'next_action': 'Stop. The producing step must be corrected before this step can pass.'}
 
 
 @fc_register(host_file=resolve_artifact_files)

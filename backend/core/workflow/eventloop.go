@@ -837,6 +837,14 @@ func OnSubAgentDone(
 		if step.Validity == "stale" {
 			return
 		}
+		// Reuse retains an old successful attempt; it does not authorize that
+		// attempt's delayed worker callback to run the new boundary again.
+		if receipt, err := reuseReceipt(step.ResultJSON); err != nil {
+			log.Logger.Warn().Err(err).Str("task_id", taskID).Msg("read workflow reuse receipt failed")
+			return
+		} else if receipt != nil {
+			return
+		}
 		if step.Status != status && (step.Status == "succeeded" || step.Status == "failed" || step.Status == "interrupted" || step.Status == "cancelled" || step.Status == "canceled") {
 			return
 		}

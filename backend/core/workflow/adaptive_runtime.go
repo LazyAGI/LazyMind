@@ -23,7 +23,10 @@ type adaptiveBoundaryTaskKey struct{}
 
 func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskID, stepID, status, summary string, evaluate func(context.Context, adaptiveEvaluation) (adaptiveProposal, error)) (bool, error) {
 	ctx = context.WithValue(ctx, adaptiveBoundaryTaskKey{}, taskID)
-	changed := false
+	changed, err := coordinateAdaptiveReuse(ctx, db, sessionID, taskID, evaluate)
+	if err != nil {
+		return changed, err
+	}
 	for {
 		applied, err := optimizeAdaptiveOnce(ctx, db, sessionID, taskID, stepID, status, summary, evaluate)
 		changed = changed || applied
@@ -43,6 +46,11 @@ func optimizeAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID, taskI
 		}
 		if !applied {
 			return changed, nil
+		}
+		reused, err := coordinateAdaptiveReuse(ctx, db, sessionID, taskID, evaluate)
+		changed = changed || reused
+		if err != nil {
+			return changed, err
 		}
 		var current orm.WorkflowSession
 		if err := db.First(&current, "id=?", sessionID).Error; err != nil {
@@ -168,6 +176,9 @@ func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, s
 		if err := tx.First(&current, "id=? AND session_id=?", s.AdaptiveVersionID, s.ID).Error; err != nil {
 			return err
 		}
+		if waiting, err := adaptiveEvaluationWaiting(ctx, tx, s, stepID, status); err != nil || waiting {
+			return err
+		}
 		var claimErr error
 		run, assessment, claimed, claimErr = claimAdaptiveAssessment(ctx, tx, s, taskID, stepID, snapshot)
 		if claimErr != nil || !claimed {
@@ -233,7 +244,7 @@ func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, s
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}
-	proposal, err := evaluate(ctx, adaptiveEvaluation{MechanismVersion: 1, Experiments: memory, Execution: execution, References: references, Requirements: requirements, Criteria: criteria, WorkflowMode: s.WorkflowMode, Runtime: runtime, SessionID: s.ID, StepID: stepID, Result: status + ": " + summary, Intent: s.IntentContext, WorkflowYAML: files["workflow.yaml"], StateYAML: files["scenario/state.yml"], Artifacts: assessment.ArtifactsJSON, LLMConfig: config, History: history})
+	proposal, err := evaluate(ctx, adaptiveEvaluation{EvaluationWaitSupported: true, MechanismVersion: 1, Experiments: memory, Execution: execution, References: references, Requirements: requirements, Criteria: criteria, WorkflowMode: s.WorkflowMode, Runtime: runtime, SessionID: s.ID, StepID: stepID, Result: status + ": " + summary, Intent: s.IntentContext, WorkflowYAML: files["workflow.yaml"], StateYAML: files["scenario/state.yml"], Artifacts: assessment.ArtifactsJSON, LLMConfig: config, History: history})
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}

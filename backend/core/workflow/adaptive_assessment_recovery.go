@@ -46,7 +46,7 @@ func recoverAdaptiveAssessments(ctx context.Context, db *gorm.DB, resume func(co
 	db = db.WithContext(ctx)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	var rows []orm.WorkflowAdaptiveAssessment
-	if err := db.Where("phase IN ? AND (lease_expires_at <= ? OR (lease_expires_at IS NULL AND created_at <= ?))", []string{"evaluating", "recovering"}, now, now.Add(-workflowEvaluationTimeout)).Order("created_at,id").Limit(32).Find(&rows).Error; err != nil {
+	if err := db.Where("phase IN ? AND (lease_expires_at <= ? OR (lease_expires_at IS NULL AND created_at <= ?))", []string{"evaluating", "recovering", "reuse_evaluating"}, now, now.Add(-workflowEvaluationTimeout)).Order("created_at,id").Limit(32).Find(&rows).Error; err != nil {
 		return err
 	}
 	for _, row := range rows {
@@ -61,7 +61,7 @@ func recoverAdaptiveAssessments(ctx context.Context, db *gorm.DB, resume func(co
 			if err := tx.First(&a, "id=?", row.ID).Error; err != nil {
 				return err
 			}
-			if (a.Phase != "evaluating" && a.Phase != "recovering") || (a.LeaseExpiresAt != nil && a.LeaseExpiresAt.After(now)) {
+			if (a.Phase != "evaluating" && a.Phase != "recovering" && a.Phase != "reuse_evaluating") || (a.LeaseExpiresAt != nil && a.LeaseExpiresAt.After(now)) {
 				return nil
 			}
 			// Editing, stopping or dispatching a newer operation wins over an
@@ -69,7 +69,16 @@ func recoverAdaptiveAssessments(ctx context.Context, db *gorm.DB, resume func(co
 			if s.StateVersion != a.ClaimStateVersion || s.AdaptiveAttemptID != a.TaskID || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" {
 				return abandonAdaptiveAssessment(tx, s, a)
 			}
-			if a.Phase == "evaluating" {
+			if a.Phase == "reuse_evaluating" {
+				a.Summary = "复用评估已超时或中断，未确认复用的步骤按原计划重跑。"
+				if err := expireAdaptiveReuse(tx, s, a); err != nil {
+					return err
+				}
+				s.StateVersion++
+				if err := tx.Model(&s).Updates(map[string]any{"state_version": s.StateVersion, "adaptive_error": a.Summary}).Error; err != nil {
+					return err
+				}
+			} else if a.Phase == "evaluating" {
 				a.Summary = "评估准备或模型调用已超时/中断，未完成验收，保留已有结果。"
 				var v orm.WorkflowConversationVersion
 				if err := tx.First(&v, "id=?", s.AdaptiveVersionID).Error; err != nil {

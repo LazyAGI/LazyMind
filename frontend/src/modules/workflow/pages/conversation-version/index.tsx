@@ -13,6 +13,8 @@ import type { WorkflowConversationVersion } from '@/modules/chat/components/Work
 import type { ValidationError } from '../../components/StateGraphEditor/core/validator';
 import VersionChangeReport from './VersionChangeReport';
 
+const baselineReadonly = (version?: WorkflowConversationVersion) => Boolean(version?.isBaseline && version.editable !== true);
+
 function notify(sessionId: string) {
   if (typeof BroadcastChannel !== 'undefined') {
     const channel = new BroadcastChannel('workflow-versions');
@@ -86,7 +88,7 @@ function Editor({ sessionId, versionId }: { sessionId: string; versionId: string
     // returned by the preceding write, never an optimistic client increment.
     const operation = saveQueue.current.then(async () => {
       if (!current.current) throw new Error('Version is not loaded');
-      if (current.current.isBaseline) throw new Error(t('chat.workflowBaselineReadonly'));
+      if (baselineReadonly(current.current)) throw new Error(t('chat.workflowBaselineReadonly'));
       const files = current.current.files;
       const scripts = JSON.stringify(Object.fromEntries(Object.entries(files).filter(([path]) => path.startsWith('scripts/'))));
       if (summary.current === current.current.summary && payload.workflowYaml === files['workflow.yaml']
@@ -99,7 +101,7 @@ function Editor({ sessionId, versionId }: { sessionId: string; versionId: string
     return operation;
   }, [sessionId, versionId, t]);
   const saveSummary = async () => {
-    if (current.current?.isBaseline || history) return true;
+    if (baselineReadonly(current.current) || history) return true;
     if (!await editor.current?.flushPendingChanges()) return false;
     if (current.current && summary.current !== current.current.summary) {
       const files = current.current.files;
@@ -108,7 +110,7 @@ function Editor({ sessionId, versionId }: { sessionId: string; versionId: string
     return true;
   };
   const publish = async () => {
-    if (publishing || switching || repairing || history || !current.current || current.current.isBaseline) return;
+    if (publishing || switching || repairing || history || !current.current || baselineReadonly(current.current)) return;
     setPublishing(true); setError('');
     try {
       if (!await saveSummary()) return;
@@ -181,7 +183,7 @@ function Editor({ sessionId, versionId }: { sessionId: string; versionId: string
     setRepairErrors(diagnostics || []); setRepairHint(''); setRepairOpen(true);
   };
   const repair = async () => {
-    if (repairing || !current.current || current.current.isBaseline || history) return;
+    if (repairing || !current.current || baselineReadonly(current.current) || history) return;
     const controller = new AbortController(); repairAbort.current = controller;
     setRepairing(true); setError('');
     try {
@@ -210,7 +212,7 @@ function Editor({ sessionId, versionId }: { sessionId: string; versionId: string
     ...JSON.parse(history.scripts_content || '{}') as Record<string, string>,
   } : initial.files;
   const busy = publishing || switching || repairing;
-  const readonly = Boolean(record.isBaseline || history) || busy || repairOpen;
+  const readonly = Boolean(baselineReadonly(record) || history) || busy || repairOpen;
   // The detail response owns the current draft's label; include it exactly once
   // in chronological version order, even while the list request is pending.
   const conversationOptions = [...conversationVersions.filter(item => item.id !== versionId), record]
@@ -257,14 +259,14 @@ function Editor({ sessionId, versionId }: { sessionId: string; versionId: string
           ...versions.map(item => ({ value: `revision:${item.revision_id}`, label: `v${item.revision_no}${item.current ? '（线上）' : ''}` })),
           { label: '当前会话版本', options: conversationOptions },
         ]} /></Space>}
-      onSave={record.isBaseline || history ? undefined : save} onValidate={history ? undefined : validate} onClose={() => void close()} readonly={readonly}
+      onSave={baselineReadonly(record) || history ? undefined : save} onValidate={history ? undefined : validate} onClose={() => void close()} readonly={readonly}
       onRepair={openRepair} repairDiagnostics={repairErrors} defaultShowArtifacts={artifactsOpen.current} onArtifactsChange={value => { artifactsOpen.current = value; }}
       showEmptyHint={false}
       topbarExtra={<>
         {!record.isBaseline && <Button size='small' onClick={() => setChangesOpen(true)}>{t('chat.workflowVersionChangesButton')}</Button>}
         {record.currentRevisionNo === undefined && <Tag>未发布</Tag>}
       </>}
-      topbarActions={history || record.isBaseline ? <Button disabled={busy} onClick={editHistory}>编辑此版本</Button> : <Button type='primary' loading={publishing} disabled={!record.canPublish || hasErrors || busy || repairOpen} onClick={() => void publish()}>
+      topbarActions={history || baselineReadonly(record) ? <Button disabled={busy} onClick={editHistory}>编辑此版本</Button> : <Button type='primary' loading={publishing} disabled={!record.canPublish || hasErrors || busy || repairOpen} onClick={() => void publish()}>
         {t('chat.workflowPublishVersion')}
       </Button>} />
   </div>;

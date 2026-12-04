@@ -91,7 +91,7 @@ func adaptiveBoundaryAssessmentPending(ctx context.Context, db *gorm.DB, session
 		return false, err
 	}
 	var count int64
-	err = db.WithContext(ctx).Model(&orm.WorkflowAdaptiveAssessment{}).Where("session_id=? AND boundary_task_id=? AND task_id=? AND claim_state_version=? AND phase IN ?", sessionID, taskID, s.AdaptiveAttemptID, s.StateVersion, []string{"evaluating", "recovering"}).Count(&count).Error
+	err = db.WithContext(ctx).Model(&orm.WorkflowAdaptiveAssessment{}).Where("session_id=? AND boundary_task_id=? AND task_id=? AND claim_state_version=? AND phase IN ?", sessionID, taskID, s.AdaptiveAttemptID, s.StateVersion, []string{"evaluating", "recovering", "reuse_evaluating"}).Count(&count).Error
 	return count > 0, err
 }
 

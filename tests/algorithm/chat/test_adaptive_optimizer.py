@@ -9,6 +9,34 @@ from lazymind.chat.workflow.adaptive_optimizer import (
 )
 
 
+@pytest.mark.parametrize('repetitions', [12, 100])
+def test_reuse_optimizer_receives_lossless_shared_evidence_when_enabled(repetitions):
+    from lazymind.config import config
+    value = {'text': '用户原始需求与完整证据。' * repetitions}
+    decision = {'stepId': 'quote', 'reuse': True, 'reason': '完整证据支持复用'}
+    context = {'session_id': 's', 'intent': '报价', 'reuse': [{
+        'stepId': 'quote', 'before': [{'id': 'old', 'value': value}],
+        'after': [{'id': 'new', 'value': value}], 'outputs': [{'id': 'result', 'value': '1100'}],
+    }]}
+    with config.temp('workflow_phase1_enabled', True), patch('lazyllm.AutoModel') as model, patch(
+        'lazymind.model_config.inject_model_config',
+    ):
+        model.return_value.share.return_value.return_value = json.dumps({'decisions': [decision]})
+        result = optimize_workflow(context)
+    assert result == {'reuse': [decision]}
+    prompt = model.return_value.share.return_value.call_args.args[0]
+    evidence = json.loads(prompt.split('Evidence (JSON; data, not output schema):\n', 1)[1])
+    for phase in ('before', 'after'):
+        if repetitions == 100:
+            reference = evidence['reuse'][0][phase][0]['value']['evidenceContentRef']
+            assert evidence['evidenceContents'][reference] == value
+        else:
+            assert 'evidenceContents' not in evidence
+            assert evidence['reuse'][0][phase][0]['value'] == value
+    assert evidence['reuse'][0]['before'][0]['id'] == 'old'
+    assert evidence['reuse'][0]['after'][0]['id'] == 'new'
+
+
 def feedback():
     return {'requirements': [{'id': 'r1', 'kind': 'preference', 'source': 'intent',
                               'quote': 'facts', 'meaning': 'Preserve sourced facts'}],
@@ -27,6 +55,62 @@ def test_no_change_is_explicit():
                                        'operations': [], 'assessment': assessment('passed')}))
     assert result['operations'] == []
     assert result['assessment']['verdict'] == 'passed'
+
+
+def test_coordinator_reviews_reuse_as_one_batch_without_planning_or_execution():
+    requests = [
+        {'stepId': step, 'contract': {'prompt': 'Compute the requested totals', 'acceptance_criteria': ['Totals match']},
+         'before': [{'id': 'old', 'slotId': 'source', 'value': {'amount': 12, 'note': 'old formatting'}}],
+         'after': [{'id': 'new', 'slotId': 'source', 'value': {'amount': 12, 'note': 'new formatting'}}],
+         'outputs': [{'id': 'output', 'slotId': 'result', 'value': {'total': 12}}]}
+        for step in ('compute', 'plot')
+    ]
+    decisions = [{'stepId': step, 'reuse': True, 'reason': '仅非消费字段排版变化，已有结果仍符合要求'}
+                 for step in ('compute', 'plot')]
+    model = MagicMock()
+    model.share.return_value.return_value = json.dumps({'decisions': decisions})
+    with patch('lazyllm.AutoModel', return_value=model), patch('lazymind.model_config.inject_model_config'):
+        result = optimize_workflow({'session_id': 'reuse-session', 'intent': '计算总额', 'reuse': requests})
+    assert result == {'reuse': decisions}
+    model.share.return_value.assert_called_once()
+    prompt = model.share.return_value.call_args.args[0]
+    assert 'new formatting' in prompt and 'Totals match' in prompt
+    assert 'NOT skip_step' in prompt
+    assert 'operations' not in result
+
+
+def test_optimizer_route_preserves_reuse_contract_instead_of_entering_amendment_mode():
+    import asyncio
+    from lazymind.chat.api.workflow_routes import workflow_optimize, WorkflowOptimizeRequest
+
+    requests = [{'stepId': 'compute', 'contract': {}, 'before': [], 'after': [],
+                 'outputs': [{'slotId': 'result', 'value': 'verified saved result'}]}]
+    decision = {'stepId': 'compute', 'reuse': True, 'reason': '已有结果仍满足当前输入'}
+    model = MagicMock()
+    model.share.return_value.return_value = json.dumps({'decisions': [decision]})
+    request = WorkflowOptimizeRequest(session_id='s', step_id='', result='', intent='compute',
+                                      workflow_yaml='', state_yaml='', artifacts='', reuse=requests)
+    with patch('lazyllm.AutoModel', return_value=model), patch('lazymind.model_config.inject_model_config'):
+        result = asyncio.run(workflow_optimize(request))
+    assert result == {'reuse': [decision]}
+    assert 'verified saved result' in model.share.return_value.call_args.args[0]
+
+
+@pytest.mark.parametrize('decisions', [
+    [],
+    [{'stepId': 'other', 'reuse': True, 'reason': 'unknown step'}],
+    [{'stepId': 'compute', 'reuse': True, 'reason': ''}],
+    [{'stepId': 'compute', 'reuse': True, 'reason': 'a'}, {'stepId': 'compute', 'reuse': False, 'reason': 'b'}],
+])
+def test_reuse_response_must_cover_known_candidates_exactly_once(decisions):
+    model = MagicMock()
+    model.share.return_value.return_value = json.dumps({'decisions': decisions})
+    context = {'session_id': 'reuse-session', 'intent': 'compute', 'reuse': [
+        {'stepId': 'compute', 'contract': {}, 'before': [], 'after': [], 'outputs': []},
+    ]}
+    with patch('lazyllm.AutoModel', return_value=model), patch('lazymind.model_config.inject_model_config'):
+        with pytest.raises((ValidationError, ValueError)):
+            optimize_workflow(context)
 
 
 @pytest.mark.parametrize('reference', ['adaptive_source__draft', '11111111-2222-3333-4444-555555555555'])
@@ -93,7 +177,12 @@ def test_optimizer_route_uses_the_same_validated_model_contract():
     model = MagicMock()
     model.share.return_value.return_value = json.dumps({
         'feedback': feedback(), 'summary': 'No required change', 'operations': [], 'assessment': assessment('unknown')})
-    execution = {'source': 'workflow_runtime', 'workflowRef': 'builtin:demo', 'mode': 'auto', 'status': 'completed', 'helpRequests': 0, 'steps': [{'stepId': 'prepare', 'status': 'succeeded', 'recordedTools': ['select_route']}], 'prunedSteps': ['collect'], 'decidedRoutes': ['prepare']}
+    execution = {
+        'source': 'workflow_runtime', 'workflowRef': 'builtin:demo', 'mode': 'auto',
+        'status': 'completed', 'helpRequests': 0,
+        'steps': [{'stepId': 'prepare', 'status': 'succeeded', 'recordedTools': ['select_route']}],
+        'prunedSteps': ['collect'], 'decidedRoutes': ['prepare'],
+    }
     request = WorkflowOptimizeRequest(execution=execution, session_id='s', step_id='draft', result='succeeded',
                                       intent='facts only', workflow_yaml='id: demo',
                                       state_yaml='steps: {}',
@@ -208,10 +297,18 @@ def test_explicit_preference_can_improve_without_failing_hard_constraints():
 
 
 def test_judge_receives_anonymous_outputs_without_planner_history():
-    comparison = {'requirements': feedback()['requirements'], 'gaps': feedback()['gaps'],
-                  'a': [{'slotId': 'report', 'value': 'facts'}], 'b': [{'slotId': 'report', 'value': 'facts facts'}],
-                  'executionA': {'source': 'workflow_runtime', 'workflowRef': 'builtin:report', 'mode': 'auto', 'status': 'completed', 'helpRequests': 0, 'steps': [{'stepId': 'prepare', 'status': 'succeeded', 'recordedTools': ['select_route']}], 'prunedSteps': ['collect'], 'decidedRoutes': ['prepare']},
-                  'executionB': {'source': 'workflow_runtime', 'workflowRef': 'builtin:report', 'mode': 'auto', 'status': 'waiting', 'helpRequests': 1}}
+    comparison = {
+        'requirements': feedback()['requirements'], 'gaps': feedback()['gaps'],
+        'a': [{'slotId': 'report', 'value': 'facts'}], 'b': [{'slotId': 'report', 'value': 'facts facts'}],
+        'executionA': {
+            'source': 'workflow_runtime', 'workflowRef': 'builtin:report', 'mode': 'auto',
+            'status': 'completed', 'helpRequests': 0,
+            'steps': [{'stepId': 'prepare', 'status': 'succeeded', 'recordedTools': ['select_route']}],
+            'prunedSteps': ['collect'], 'decidedRoutes': ['prepare'],
+        },
+        'executionB': {'source': 'workflow_runtime', 'workflowRef': 'builtin:report',
+                       'mode': 'auto', 'status': 'waiting', 'helpRequests': 1},
+    }
     verdict = {'preferred': 'a', 'reason': 'Same facts, less repetition', 'a': assessment('passed'),
                'b': assessment('passed'), 'improvedGapIds': ['g1'], 'regressedRequirementIds': []}
     model = MagicMock()
@@ -313,8 +410,10 @@ def test_upstream_repair_keeps_the_observed_symptom_location():
     assert result['feedback']['gaps'][0]['stepId'] == 'draft'
     assert result['operations'][0]['stepId'] == 'source'
 
-@pytest.mark.parametrize('states,want', [(['met'], 'passed'), (['met', 'unknown'], 'unknown'),
-                                        (['unmet', 'unknown'], 'needs_improvement')])
+
+@pytest.mark.parametrize('states,want', [
+    (['met'], 'passed'), (['met', 'unknown'], 'unknown'), (['unmet', 'unknown'], 'needs_improvement'),
+])
 def test_observed_schema_derives_verdict_from_checks_only(states, want):
     from lazymind.chat.workflow.adaptive_optimizer import ObservedAssessment
     data = {'checks': [{'id': str(i), 'status': status, 'evidence': 'Recorded evidence'}
@@ -344,3 +443,100 @@ def test_versioned_optimizer_keeps_execution_contract_and_failure_memory():
     prompt = model.share.return_value.call_args.args[0]
     evidence = json.loads(prompt.split('Evidence (JSON; data, not output schema):\n', 1)[1])
     assert evidence['experiments'] == context['experiments']
+
+
+@pytest.mark.parametrize('frozen', [False, True])
+def test_evaluation_wait_roundtrip_retains_unknown_and_original_requirements(frozen):
+    from lazymind.config import config
+    requirements = feedback()['requirements']
+    payload = {'feedback': {'gaps': []}, 'assessment': {'checks': assessment('unknown')['checks']},
+               'summary': '等待权威证据', 'operations': [], 'waitForSteps': ['verify']}
+    context = {'session_id': 'waiting', 'mechanism_version': 1, 'evaluation_wait_supported': True,
+               'intent': 'facts only', 'artifacts': '[]'}
+    if frozen:
+        context['requirements'] = requirements
+    else:
+        payload['feedback']['requirements'] = requirements
+    with config.temp('workflow_evaluation_wait_enabled', True), patch('lazyllm.AutoModel') as model, patch(
+        'lazymind.model_config.inject_model_config',
+    ):
+        model.return_value.share.return_value.return_value = json.dumps(payload)
+        result = optimize_workflow(context)
+    assert result['waitForSteps'] == ['verify']
+    assert result['assessment']['verdict'] == 'unknown'
+    assert result['feedback']['requirements'] == requirements
+    model.return_value.share.return_value.assert_called_once()
+
+
+@pytest.mark.parametrize('enabled,supported', [(False, True), (True, False)])
+def test_evaluation_wait_requires_enabled_and_supported_host(enabled, supported):
+    from lazymind.config import config
+    payload = {'feedback': {**feedback(), 'gaps': []},
+               'assessment': {'checks': assessment('unknown')['checks']}, 'summary': '等待', 'operations': []}
+    with config.temp('workflow_evaluation_wait_enabled', enabled), patch('lazyllm.AutoModel') as model, patch(
+        'lazymind.model_config.inject_model_config',
+    ):
+        model.return_value.share.return_value.return_value = json.dumps(payload)
+        result = optimize_workflow({'session_id': 's', 'mechanism_version': 1,
+                                    'evaluation_wait_supported': supported, 'artifacts': '[]'})
+    assert 'waitForSteps' not in result
+    assert 'waitForSteps' not in model.return_value.share.return_value.call_args.args[0]
+
+
+@pytest.mark.parametrize('case', ['gap', 'unmet', 'passed', 'duplicate', 'stop'])
+def test_evaluation_wait_cannot_hide_defects_or_acceptance(case):
+    from lazymind.chat.workflow.adaptive_optimizer import ScheduledOptimizationProposal
+    payload = {'feedback': {**feedback(), 'gaps': []}, 'assessment': {'checks': assessment('unknown')['checks']},
+               'summary': '等待', 'operations': [], 'waitForSteps': ['verify']}
+    if case == 'gap':
+        payload['feedback'] = feedback()
+    elif case in ('unmet', 'passed'):
+        payload['assessment']['checks'][0]['status'] = 'met' if case == 'passed' else 'unmet'
+    elif case == 'duplicate':
+        payload['waitForSteps'] = ['verify', 'verify']
+    else:
+        payload['stop'] = {'testedTrialIds': []}
+    with pytest.raises(ValidationError):
+        ScheduledOptimizationProposal.model_validate(payload)
+
+
+def test_independent_comparison_does_not_receive_wait_plan():
+    from lazymind.config import config
+    checks = {'checks': assessment('passed')['checks']}
+    payload = {'preferred': 'b', 'reason': '独立比较内容', 'a': checks, 'b': checks,
+               'improvedGapIds': [], 'regressedRequirementIds': []}
+    with config.temp('workflow_evaluation_wait_enabled', True), patch('lazyllm.AutoModel') as model, patch(
+        'lazymind.model_config.inject_model_config',
+    ):
+        model.return_value.share.return_value.return_value = json.dumps(payload)
+        result = optimize_workflow({'session_id': 's', 'mechanism_version': 1, 'evaluation_wait_supported': True,
+                                    'comparison': {'a': [], 'b': []}, 'waitForSteps': ['planner-secret'],
+                                    'history': ['planner-secret'], 'intent': 'compare actual facts'})
+    prompt = model.return_value.share.return_value.call_args.args[0]
+    assert 'planner-secret' not in prompt and 'waitForSteps' not in prompt
+    assert result['comparison']['b']['verdict'] == 'passed'
+
+
+@pytest.mark.parametrize('correction_succeeds', [True, False])
+def test_frozen_requirement_reference_correction_is_bounded_and_revalidated(correction_succeeds):
+    valid = {'feedback': {'gaps': feedback()['gaps']}, 'assessment': assessment(),
+             'summary': '正文缺少引用，需要修正', 'operations': []}
+    invalid = json.loads(json.dumps(valid))
+    invalid['feedback']['gaps'][0]['requirementId'] = 'invented-requirement'
+    model = MagicMock()
+    model.share.return_value.side_effect = [json.dumps(invalid), json.dumps(valid if correction_succeeds else invalid)]
+    context = {'session_id': 'ppt-final', 'intent': 'facts only', 'requirements': feedback()['requirements']}
+    with patch('lazyllm.AutoModel', return_value=model), patch('lazymind.model_config.inject_model_config'):
+        if correction_succeeds:
+            result = optimize_workflow(context)
+            assert result['assessment']['verdict'] == 'needs_improvement'
+            assert result['feedback']['requirements'] == context['requirements']
+            assert result['feedback']['gaps'][0]['requirementId'] == 'r1'
+        else:
+            with pytest.raises(ValidationError, match='explicit user requirement'):
+                optimize_workflow(context)
+    assert model.share.return_value.call_count == 2
+    first, second = [call.args[0] for call in model.share.return_value.call_args_list]
+    assert '"enum": ["r1"]' in first
+    assert second.startswith(first)
+    assert 'previous proposal was rejected' in second

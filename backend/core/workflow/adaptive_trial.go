@@ -22,9 +22,10 @@ import (
 // A trial is durable across process restarts. It never snapshots or refunds budgets.
 // Restoring a checkpoint changes selected runtime records, not external tool effects.
 type adaptiveAttemptCheckpoint struct {
-	ID       string
-	StepID   string
-	Validity string
+	ID         string
+	StepID     string
+	Validity   string
+	ResultJSON string `json:"resultJSON,omitempty"`
 }
 type adaptiveSlotCheckpoint struct {
 	ID       string
@@ -32,6 +33,7 @@ type adaptiveSlotCheckpoint struct {
 	Selected bool
 }
 type adaptiveTrial struct {
+	Reuse          *adaptiveReusePlan          `json:"reuse,omitempty"`
 	ContextKey     string                      `json:"contextKey,omitempty"`
 	Experiment     *adaptiveExperiment         `json:"experiment,omitempty"`
 	Execution      *adaptiveExecutionEvidence  `json:"execution,omitempty"`
@@ -89,7 +91,7 @@ func captureAdaptiveTrial(tx *gorm.DB, s orm.WorkflowSession, p adaptiveProposal
 	if t.BaselineID == "" {
 		return t, fmt.Errorf("candidate requires an assessed baseline")
 	}
-	if err := tx.Model(&orm.WorkflowSessionStep{}).Select("id,step_id,validity").Where("session_id=? AND validity='effective'", s.ID).Find(&t.Attempts).Error; err != nil {
+	if err := tx.Model(&orm.WorkflowSessionStep{}).Select("id,step_id,validity,result_json").Where("session_id=? AND validity='effective'", s.ID).Find(&t.Attempts).Error; err != nil {
 		return t, err
 	}
 	if err := tx.Model(&orm.WorkflowSlotRevision{}).Select("id,validity,selected").Where("session_id=? AND validity='effective'", s.ID).Find(&t.Slots).Error; err != nil {
@@ -462,7 +464,11 @@ func restoreAdaptiveCheckpoint(ctx context.Context, tx *gorm.DB, s *orm.Workflow
 		return err
 	}
 	for _, a := range t.Attempts {
-		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("id=?", a.ID).Update("validity", a.Validity).Error; err != nil {
+		updates := map[string]any{"validity": a.Validity}
+		if a.ResultJSON != "" {
+			updates["result_json"] = a.ResultJSON
+		}
+		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("id=?", a.ID).Updates(updates).Error; err != nil {
 			return err
 		}
 	}

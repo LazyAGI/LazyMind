@@ -20,6 +20,17 @@ beforeEach(async () => { await i18n.changeLanguage('zh-CN'); });
 afterEach(cleanup);
 
 describe('conversation workflow versions', () => {
+  it('opens a generated initial version with dynamic optimization disabled', () => {
+    const version = { ...state.versions[0], id: 'initial', displayVersion: 'v0.1', isBaseline: true, editable: true, changes: [] };
+    const p = props();
+    render(<WorkflowVersionsToolbar {...p} state={{ ...state, enabled: false, currentVersionId: version.id, versions: [version] }} />);
+    expect(screen.getByRole('switch')).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: '工作流版本' }));
+    fireEvent.click(screen.getByRole('button', { name: /v0.1/ }));
+    expect(p.onSelect).toHaveBeenCalledWith(version);
+    expect(p.onEnabledChange).not.toHaveBeenCalled();
+  });
+
   it('shows versions only while dynamic mode is enabled or adjustment history exists', () => {
     const baseline = { ...state.versions[0], id: 'baseline', isBaseline: true, changes: [] };
     const p = props();

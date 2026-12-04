@@ -27,6 +27,7 @@ type adaptiveGap struct {
 	ExpectedImprovement string   `json:"expectedImprovement"`
 }
 type adaptiveFeedback struct {
+	Wait         *adaptiveEvaluationWait `json:"wait,omitempty"`
 	Planning     *adaptivePlanningRecord `json:"planning,omitempty"`
 	Requirements []adaptiveRequirement   `json:"requirements"`
 	Gaps         []adaptiveGap           `json:"gaps"`

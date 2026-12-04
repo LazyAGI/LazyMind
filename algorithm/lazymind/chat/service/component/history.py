@@ -34,6 +34,7 @@ _WHITESPACE_BEFORE_PUNCT_PATTERN = re.compile(r'\s+([。！？，、.!?,;:])')
 _MULTI_SPACE_PATTERN = re.compile(r'[ \t]{2,}')
 _COMPACT_WORKFLOW_TOOL_RESULTS = {
     'advance_step',
+    'advance_ready_steps',
     'advance_step_and_hand_off',
     'resume_and_rerun_step',
     'get_workflow_state',

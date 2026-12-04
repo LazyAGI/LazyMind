@@ -241,6 +241,20 @@ func TestAdaptiveContinuationDoesNotReuseAnotherTaskAssessment(t *testing.T) {
 
 func TestAdaptiveSkipFinalComparisonCanRestoreAndContinue(t *testing.T) {
 	db, s, _, _ := adaptiveCompletedChain(t)
+	// The fake continuation accepts the request but dispatches no worker. Wait
+	// for its normal idle settlement before closing the fixture database.
+	settled := make(chan struct{}, 1)
+	previousRuntimeChanged := OnAcademicRuntimeChanged
+	OnAcademicRuntimeChanged = func(ctx context.Context, db *gorm.DB, sessionID string) {
+		var current orm.WorkflowSession
+		if sessionID == s.ID && db.WithContext(ctx).First(&current, "id=?", sessionID).Error == nil && current.Status == SessionStatusFailed {
+			select {
+			case settled <- struct{}{}:
+			default:
+			}
+		}
+	}
+	t.Cleanup(func() { OnAcademicRuntimeChanged = previousRuntimeChanged })
 	if err := db.Delete(&orm.WorkflowSessionStep{}, "id=?", "b1").Error; err != nil {
 		t.Fatal(err)
 	}
@@ -332,9 +346,9 @@ func TestAdaptiveSkipFinalComparisonCanRestoreAndContinue(t *testing.T) {
 	if optimizerCalls.Load() != 2 || driverCalls.Load() != 0 {
 		t.Fatalf("wrong calls: optimizer=%d driver=%d", optimizerCalls.Load(), driverCalls.Load())
 	}
-	// The fake chat endpoint does not start a task; close the fixture's run before
-	// the normal idle-controller check. Production still uses the unchanged check.
-	if err := db.Model(&s).Update("status", SessionStatusWaiting).Error; err != nil {
-		t.Fatal(err)
+	select {
+	case <-settled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("accepted continuation did not finish its idle settlement")
 	}
 }

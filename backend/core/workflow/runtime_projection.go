@@ -272,7 +272,7 @@ func projectSession(ctx context.Context, db *gorm.DB, session *orm.WorkflowSessi
 			DurationSec:   duration, ArtifactCount: artifactCount, StartedAt: attempt.CreatedAt.UTC().Format(time.RFC3339), UpdatedAt: attempt.UpdatedAt.UTC().Format(time.RFC3339Nano),
 		})
 		var bindings []orm.WorkflowAttemptInputBinding
-		if err := db.WithContext(ctx).Where("attempt_id = ?", attempt.ID).Order("created_at ASC").Find(&bindings).Error; err != nil {
+		if err := db.WithContext(ctx).Where("attempt_id = ? AND source_type <> 'adaptive_reuse'", attempt.ID).Order("created_at ASC").Find(&bindings).Error; err != nil {
 			return projectionResponse{}, err
 		}
 		for _, binding := range bindings {

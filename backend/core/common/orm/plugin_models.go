@@ -289,6 +289,8 @@ func (WorkflowStepIntent) TableName() string { return "plugin_step_intents" }
 // The original Content column is kept for backward compatibility; readers should prefer
 // the split columns and fall back to Content when the split columns are empty.
 type WorkflowDraft struct {
+	AuthoringRequestHash       string     `gorm:"column:authoring_request_hash;type:varchar(64);not null;default:''"`
+	AuthoringContextJSON       string     `gorm:"column:authoring_context_json;type:text;not null;default:'{}'"`
 	ID                         string     `gorm:"column:id;type:varchar(36);primaryKey"`
 	Name                       string     `gorm:"column:name;type:varchar(255);not null;default:''"`
 	Content                    string     `gorm:"column:content;type:text;not null;default:''"`

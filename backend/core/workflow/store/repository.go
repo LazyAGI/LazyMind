@@ -742,7 +742,11 @@ func (r *Repository) createHostSession(ctx context.Context, owner, sessionID, co
 	workflowMode = normalizeWorkflowMode(workflowMode)
 	var created orm.WorkflowSession
 	createdNow := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := common.TransactionWithSQLiteBusyRetry(ctx, r.db, func(tx *gorm.DB) error {
+		// A failed snapshot must not leak callback-local creation state into a
+		// retry. All initialization effects below belong to this transaction.
+		created = orm.WorkflowSession{}
+		createdNow = false
 		if conversationID != "" {
 			var conversation struct{ ID string }
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Table("conversations").

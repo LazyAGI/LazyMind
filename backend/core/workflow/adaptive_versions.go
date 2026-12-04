@@ -140,8 +140,19 @@ func versionPayload(v orm.WorkflowConversationVersion) map[string]any {
 	out["changes"] = changes
 	out["isBaseline"] = v.Ordinal == 0
 	var trial adaptiveTrial
-	if json.Unmarshal([]byte(v.TrialJSON), &trial) == nil && trial.Experiment != nil {
-		out["experiment"] = trial.Experiment
+	if json.Unmarshal([]byte(v.TrialJSON), &trial) == nil {
+		if trial.Experiment != nil {
+			out["experiment"] = trial.Experiment
+		}
+		decisions := []adaptiveReuseDecision{}
+		if trial.Reuse != nil {
+			for _, candidate := range trial.Reuse.Candidates {
+				if candidate.Decision != nil {
+					decisions = append(decisions, *candidate.Decision)
+				}
+			}
+		}
+		out["reuseDecisions"] = decisions
 	}
 	var comparison adaptiveDecision
 	if json.Unmarshal([]byte(v.ComparisonJSON), &comparison) == nil && comparison.Selection != "" {
@@ -175,12 +186,19 @@ func adaptiveVersionPayloads(db *gorm.DB, versions []orm.WorkflowConversationVer
 	items := make([]map[string]any, 0, len(versions))
 	for _, v := range versions {
 		item := versionPayload(v)
+		editable, err := adaptiveVersionEditable(db, v)
+		if err != nil {
+			return nil, err
+		}
+		item["editable"] = editable
 		if v.Ordinal == 0 {
 			number, ok := numbers[v.RevisionID]
 			if !ok {
 				return nil, gorm.ErrRecordNotFound
 			}
-			item["baselineRevisionNo"] = number
+			if !editable {
+				item["baselineRevisionNo"] = number
+			}
 		}
 		if v.PublishedRevisionID != "" {
 			number, ok := numbers[v.PublishedRevisionID]
@@ -375,7 +393,7 @@ func getAdaptiveVersion(w http.ResponseWriter, r *http.Request, versionID string
 		adaptiveReplyError(w, err)
 		return
 	}
-	if v.Ordinal == 0 {
+	if v.Ordinal == 0 && out["editable"] != true {
 		files = adaptiveEditableFiles(baseFiles)
 		out["files"] = files
 	}
@@ -424,7 +442,11 @@ func SaveAdaptiveVersion(w http.ResponseWriter, r *http.Request) {
 		if err := tx.Where("session_id=? AND id=?", s.ID, common.PathVar(r, "version_id")).First(&v).Error; err != nil {
 			return err
 		}
-		if v.Ordinal == 0 {
+		editable, err := adaptiveVersionEditable(tx, v)
+		if err != nil {
+			return err
+		}
+		if !editable {
 			return fmt.Errorf("initial workflow version is read-only")
 		}
 		if v.EditVersion != req.ExpectedVersion {
@@ -505,7 +527,11 @@ func PublishAdaptiveVersion(w http.ResponseWriter, r *http.Request) {
 		if err := tx.Where("session_id=? AND id=?", s.ID, common.PathVar(r, "version_id")).First(&v).Error; err != nil {
 			return err
 		}
-		if v.Ordinal == 0 {
+		editable, err := adaptiveVersionEditable(tx, v)
+		if err != nil {
+			return err
+		}
+		if !editable {
 			return fmt.Errorf("initial workflow version cannot be published")
 		}
 		// A lost response can be retried with the exact consumed editor revision.
@@ -544,7 +570,10 @@ func PublishAdaptiveVersion(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		manual := v.PublishedRevisionID != "" || !sameAdaptivePublication(snapshot, files)
+		// A generated initial version keeps its identity for its first release,
+		// including edits made before publication. Later manual releases branch.
+		initialPublication := v.Ordinal == 0 && v.PublishedRevisionID == ""
+		manual := !initialPublication && (v.PublishedRevisionID != "" || !sameAdaptivePublication(snapshot, files))
 		// Noneditable runtime assets stay byte-for-byte in the content-addressed store.
 		inheritedScripts := reflect.DeepEqual(adaptiveScripts(snapshot), adaptiveScripts(files))
 		for path := range adaptiveEditableFiles(snapshot) {
@@ -578,7 +607,7 @@ func PublishAdaptiveVersion(w http.ResponseWriter, r *http.Request) {
 			resource.Version = 0
 			resource.Status = "active"
 			resource.SourceDraftID = ""
-			if resource.SourceType == "builtin" {
+			if resource.SourceType == "builtin" || resource.SourceType == generatedWorkflowSource {
 				resource.SourceType = "user"
 			}
 			resource.CreatedAt = time.Now().UTC()

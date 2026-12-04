@@ -97,4 +97,19 @@ func TestBuiltinWorkflowEntryPointsReportDownloadFailure(t *testing.T) {
 	if draft.GenerateStatus != "" {
 		t.Fatalf("failed download changed generation status: %q", draft.GenerateStatus)
 	}
+
+	t.Run("saved authoring patch survives unavailable diagnostics", func(t *testing.T) {
+		body := UpdateAuthoringDraftFilesRequest{
+			ExpectedVersion: authoringDraft.Version, Diagnose: true,
+			Files: map[string]string{"scenario/scenario.md": "Saved despite diagnostic download failure"},
+		}
+		rec := authoringCall(t, UpdateAuthoringWorkflowDraftFile, "user-1", authoringDraftID, body)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"DIAGNOSTICS_UNAVAILABLE"`) || !strings.Contains(rec.Body.String(), `"draft"`) {
+			t.Fatalf("saved result confused with diagnostic failure: %d %s", rec.Code, rec.Body.String())
+		}
+		var saved orm.WorkflowDraft
+		if err := db.First(&saved, "id=?", authoringDraftID).Error; err != nil || saved.Version != authoringDraft.Version+1 || saved.ScenarioContent != body.Files["scenario/scenario.md"] {
+			t.Fatalf("missing committed patch: %+v err=%v", saved, err)
+		}
+	})
 }

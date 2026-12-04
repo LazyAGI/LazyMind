@@ -1,7 +1,7 @@
 """Read frozen artifact content for both planning and anonymous comparison.
 
-No network fetching, tools, or extra model calls. Locators are never treated as
-visual evidence. File digests fence overwrites between capture and evaluation.
+No network fetching or extra model calls. HTML uses the configured offline
+renderer; locators are never visual evidence. File digests fence overwrites.
 """
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import tempfile
 from copy import deepcopy
 from pathlib import Path
 from xml.etree import ElementTree
@@ -20,12 +22,83 @@ from PIL import Image
 from lazymind.chat.service.utils.static_file_url import _upload_root
 
 MAX_FILE_BYTES = 20 << 20
-MAX_TEXT_CHARS = 64000
+# A bundle includes final deliverables AND the upstream artifacts needed to
+# verify their acceptance criteria. Four HTML slides plus their page prompts
+# exceed 64k in ordinary use; truncating later slots made final acceptance
+# permanently unknown. Keep a bounded allowance for the complete evidence set.
+MAX_TEXT_CHARS = 256000
 MAX_IMAGES_PER_BUNDLE = 8
 
 
 class AdaptiveEvidenceUnavailable(RuntimeError):
     """The evaluator cannot inspect the selected deliverable reliably."""
+
+
+def _inline_evidence_fonts(data: bytes) -> bytes:
+    """Resolve hash-addressed Host fonts without granting document network access.
+
+    The published HTML remains the evidence identity. Only the temporary render
+    copy embeds a glyph subset of its verified resources, shared across aliases.
+    """
+    if b'/static-files/presentation-fonts/' not in data:
+        return data
+    from fontTools import subset
+    from fontTools.ttLib import TTFont, TTLibError
+    from lazymind.chat.engine.tools.file_resources.font_library import inline_shared_font_resource
+
+    source = data.decode('utf-8')
+    fonts = {}
+
+    def replace_url(match):
+        url = match[2]
+        if url not in fonts:
+            resource = inline_shared_font_resource(url)
+            if resource is None:
+                raise ValueError('Unrecognized shared font resource')
+            raw = base64.b64decode(resource.split(',', 1)[1], validate=True)
+            with TTFont(io.BytesIO(raw)) as font:
+                options = subset.Options()
+                options.layout_features = ['*']
+                selected = subset.Subsetter(options=options)
+                selected.populate(text=source)
+                selected.subset(font)
+                font.flavor = 'woff'
+                output = io.BytesIO()
+                font.save(output)
+            fonts[url] = 'data:font/woff;base64,' + base64.b64encode(output.getvalue()).decode('ascii')
+        return 'url(' + fonts[url] + ')'
+
+    def replace_style(match):
+        return re.sub(r'url\(([\"\']?)(/static-files/presentation-fonts/[^\s)\"\']+)\1\)',
+                      replace_url, match[0])
+
+    try:
+        rendered = re.sub(r'<style\b[^>]*\bdata-lazymind-font-required=([\"\'])true\1[^>]*>'
+                          r'[\s\S]*?</style>', replace_style, source, flags=re.I).encode('utf-8')
+    except (ValueError, OSError, TTLibError) as exc:
+        raise AdaptiveEvidenceUnavailable('HTML 共享字体无法读取或校验，不能替换字体后验收') from exc
+    if len(rendered) > MAX_FILE_BYTES:
+        raise AdaptiveEvidenceUnavailable('HTML 连同字体证据超过 20 MiB 渲染上限')
+    return rendered
+
+
+def _render_html(data: bytes) -> bytes:
+    """Render frozen bytes with the existing network/file/script-blocked adapter."""
+    from .external_ppt_tools import ExternalToolError, _cli, _run
+
+    if len(data) > MAX_FILE_BYTES:
+        raise AdaptiveEvidenceUnavailable('HTML 产物超过 20 MiB 内容读取上限')
+    data = _inline_evidence_fonts(data)
+    try:
+        node, cli = _cli(render=True)
+        with tempfile.TemporaryDirectory(prefix='workflow-html-evidence-') as directory:
+            source, output = Path(directory) / 'page.html', Path(directory) / 'page.png'
+            source.write_bytes(data)
+            _run([node, str(cli), '--html', str(source), '--out', str(output),
+                  '--viewport', '1600x900', '--wait', '0'], timeout=45)
+            return output.read_bytes()
+    except (ExternalToolError, OSError) as exc:
+        raise AdaptiveEvidenceUnavailable('HTML 产物离线渲染失败，不能以源码代替视觉验收') from exc
 
 
 def _read_frozen_file(content: dict) -> tuple[bytes, str]:
@@ -105,6 +178,7 @@ class _Bundle:
     def __init__(self, side: str):
         self.side = side
         self.images: dict[str, dict] = {}
+        self.html_renders: dict[str, bytes] = {}
         self.remaining_text = MAX_TEXT_CHARS
 
     def image(self, data: bytes, label: str) -> str:
@@ -121,6 +195,14 @@ class _Bundle:
         limit = min(self.remaining_text, MAX_TEXT_CHARS)
         self.remaining_text -= min(len(text), limit)
         return {'text': text[:limit], 'truncated': len(text) > limit}
+
+    def html(self, data: bytes, label: str) -> dict:
+        digest = hashlib.sha256(data).hexdigest()
+        if digest not in self.html_renders:
+            self.html_renders[digest] = _render_html(data)
+        return {'image': self.image(self.html_renders[digest], label), 'sourceSha256': digest,
+                'representation': 'actual offline HTML/CSS pixels at 1600x900; scripts and external resources '
+                                  'disabled; does not prove interaction or script-generated content'}
 
     def file(self, content: dict, label: str) -> dict:
         data, suffix = _read_frozen_file(content)
@@ -152,7 +234,8 @@ class _Bundle:
                     **self.text(_office_text(data, suffix)), 'sha256': digest}
         from lazymind.chat.config import CHAT_TEXT_EXTENSIONS
         if suffix in CHAT_TEXT_EXTENSIONS:
-            return {'kind': 'text', **self.text(data.decode('utf-8')), 'sha256': digest}
+            rendered = {'rendered': self.html(data, label)} if suffix in ('.html', '.htm') else {}
+            return {'kind': 'text', **self.text(data.decode('utf-8')), 'sha256': digest, **rendered}
         raise AdaptiveEvidenceUnavailable('该产物格式尚不支持内容评估：' + suffix)
 
     def artifacts(self, artifacts: list) -> list:
@@ -163,6 +246,14 @@ class _Bundle:
             if item.get('id'):
                 label += f', artifact={item["id"]}'
             value = item.get('value')
+            inline_html = value.get('text') if isinstance(value, dict) else value
+            # Complete HTML documents are visual evidence regardless of slot name.
+            # Ordinary prose, Markdown examples and JSON strings are not documents.
+            if isinstance(inline_html, str) and re.match(
+                r'\A[\s\ufeff]*(?:<!--[\s\S]*?-->\s*)*(?:<!doctype\s+html\b|<html(?:\s|>))',
+                inline_html, re.I,
+            ):
+                item['renderedContent'] = self.html(inline_html.encode('utf-8'), label)
             locator = next((value.get(k) for k in ('path', 'image_url', 'url') if value.get(k)), None
                            ) if isinstance(value, dict) else None
             if isinstance(value, str) and '\n' not in value and value.startswith(('/', 'https://', 'http://')):
@@ -202,7 +293,13 @@ class _Bundle:
 def prepare_adaptive_evidence(evidence: dict) -> tuple[dict, list]:
     evidence = deepcopy(evidence)
     bundles = []
-    if evidence.get('comparison'):
+    if evidence.get('reuse'):
+        for step in evidence['reuse']:
+            for phase in ('before', 'after', 'outputs'):
+                bundle = _Bundle('reuse_' + step['stepId'] + '_' + phase)
+                step[phase] = bundle.artifacts(step[phase])
+                bundles.append(bundle)
+    elif evidence.get('comparison'):
         for side in ('a', 'b'):
             bundle = _Bundle(side)
             evidence['comparison'][side] = bundle.artifacts(evidence['comparison'][side])
@@ -233,3 +330,37 @@ def prepare_adaptive_evidence(evidence: dict) -> tuple[dict, list]:
             content.append({'type': 'image_url', 'image_url': {'url': image['url']}})
     history = [{'role': 'user', 'content': content}] if content else []
     return evidence, history
+
+
+def pool_repeated_evidence(evidence: dict) -> dict:
+    """Losslessly intern repeated artifact payloads, retaining every provenance field.
+
+    Run after file verification and text budgeting. Never turn truncated evidence
+    into complete evidence or share a cache between evaluations.
+    """
+    from collections import defaultdict
+    result = deepcopy(evidence)
+    occurrences = defaultdict(list)
+    groups = [result.get('artifacts') or []]
+    for step in result.get('reuse') or []:
+        groups.extend(step.get(phase) or [] for phase in ('before', 'after', 'outputs'))
+    for group in groups:
+        for artifact in group:
+            for field in ('value', 'inspectedContent'):
+                if field not in artifact:
+                    continue
+                payload = artifact[field]
+                key = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+                if len(key) >= 128:
+                    occurrences[key].append((artifact, field, payload))
+    pool = {}
+    for entries in occurrences.values():
+        if len(entries) < 2:
+            continue
+        reference = 'content_' + str(len(pool) + 1)
+        pool[reference] = entries[0][2]
+        for artifact, field, _ in entries:
+            artifact[field] = {'evidenceContentRef': reference}
+    if pool:
+        result['evidenceContents'] = pool
+    return result
