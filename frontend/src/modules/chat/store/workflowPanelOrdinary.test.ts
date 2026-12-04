@@ -1,7 +1,11 @@
+import { workflowTabStatus } from '../components/WorkflowPanel/workflowStepStatus';
+import { buildOrdinaryTaskTimeline } from '../components/TaskCenter/taskTimeline';
+import { workflowTaskDisplayStatus } from '../utils/workflowTaskStatus';
+import type { WorkflowRuntimeProjection } from './workflowPanel';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ordinary } from '../components/TaskCenter/ordinaryTestFixtures';
-import { applyOrdinaryWorkflowSnapshot, useWorkflowStore, type WorkflowSession, type OrdinaryWorkflowSnapshot } from './workflowPanel';
-import { emptyWorkflowProjection } from './workflowProjection';
+import { applyOrdinaryWorkflowSnapshot, workflowSnapshotSteps, useWorkflowStore, type WorkflowSession, type OrdinaryWorkflowSnapshot } from './workflowPanel';
+import { emptyWorkflowProjection, reduceWorkflowEvent } from './workflowProjection';
 
 const api = vi.hoisted(() => ({ getProjection: vi.fn() }));
 vi.mock('@/modules/chat/utils/request', () => ({
@@ -35,6 +39,21 @@ describe('ordinary workflow recovery', () => {
     expect(restored.steps?.[1].ordinary?.attempt_id).toBe('attempt-2');
     expect(applyOrdinaryWorkflowSnapshot(restored, snapshot(3))).toBe(restored);
     expect(applyOrdinaryWorkflowSnapshot(restored, { ...snapshot(5), session_id: 'different' })).toBe(restored);
+  });
+
+  it('does not attach the previous hosted attempt snapshot to a newly admitted retry', () => {
+    const restored = applyOrdinaryWorkflowSnapshot(session(), snapshot(4, 'attempt-1'));
+    expect(restored.steps?.[0].ordinary?.attempt_id).toBe('attempt-1');
+    expect(restored.steps?.[1].ordinary).toBeUndefined();
+  });
+
+  it('attaches a pending logical step only while it has no effective attempt', () => {
+    const pending = snapshot(4);
+    pending.tasks[0] = { ...pending.tasks[0], display_key: 'workflow:session:write:pending',
+      attempt_id: null, execution_id: '', status: 'pending' };
+    const stale = { ...session(), steps: session().steps!.map(step => ({ ...step, validity: 'stale' as const })) };
+    expect(applyOrdinaryWorkflowSnapshot(stale, pending).steps?.[1].ordinary?.status).toBe('pending');
+    expect(applyOrdinaryWorkflowSnapshot(session(), pending).steps?.[1].ordinary).toBeUndefined();
   });
 
   it('updates legacy run outputs by revision without fabricating timing', () => {
@@ -108,4 +127,56 @@ describe('ordinary workflow recovery', () => {
     expect(projection.cursor).toBe(9);
     expect(projection.resyncRequired).toBe(false);
   });
+});
+
+
+it.each(['queued', 'claimed', 'running'])('replaces paused history across all surfaces before REST refresh (%s)', status => {
+  const oldAttempt = { attempt_id: 'attempt-1', task_id: 'old', attempt: 1, status: 'interrupted',
+    terminal_code: 'WORKFLOW_STOPPED', validity: 'effective', started_at: '' };
+  const node = { execution: 'interrupted', validity: 'effective', branch: 'active',
+    readiness: 'ready', reachability: 'reachable', requires_approval: false };
+  const initial = reduceWorkflowEvent(emptyWorkflowProjection(), {
+    type: 'workflow.snapshot', cursor: 1, state_version: 1, payload: {
+      display: { status: 'paused' }, projection: { current: ['write'], nodes: { write: node } },
+      attempt_history: { write: [oldAttempt] },
+    },
+  });
+  const preparing = reduceWorkflowEvent(initial, { type: 'workflow.patch', cursor: 2, state_version: 2,
+    payload: { display: { status: 'running', reason: 'preparing' }, status: 'active' } });
+  const stepsBefore = workflowSnapshotSteps('session', preparing.projection.attempt_history as WorkflowRuntimeProjection['attempt_history']);
+  expect(workflowTabStatus({ id: 'write' }, { steps: stepsBefore, current_step_id: 'write' })).toBe('paused');
+  expect(buildOrdinaryTaskTimeline([], stepsBefore).items.map(item => item.state)).toEqual(['paused']);
+  const resumed = reduceWorkflowEvent(preparing, { type: 'workflow.patch', cursor: 3, state_version: 3,
+    payload: { display: { status: 'running', reason: 'executing' }, current_step_id: 'write',
+      projection: { current: ['write'], nodes: { write: { ...node, execution: status } } },
+      attempt_history: { write: [{ ...oldAttempt, validity: 'stale' },
+        { attempt_id: 'attempt-2', task_id: 'new', attempt: 2, status, validity: 'effective', started_at: '' }] },
+    } });
+  const steps = workflowSnapshotSteps('session', resumed.projection.attempt_history as WorkflowRuntimeProjection['attempt_history']);
+  expect(workflowTaskDisplayStatus(workflowTabStatus({ id: 'write' }, { steps, current_step_id: 'write' }))).toBe('running');
+  const timeline = buildOrdinaryTaskTimeline([], steps);
+  expect(timeline.items).toHaveLength(1);
+  expect(timeline.items[0].state).toBe('running');
+  expect(timeline.items[0].step?.id).toBe('attempt-2');
+});
+
+
+it('applies pause request and receipt events to visible attempts without a REST refresh', () => {
+  let state = reduceWorkflowEvent(emptyWorkflowProjection(), {
+    type: 'workflow.snapshot', cursor: 1, state_version: 1, payload: {
+      display: { status: 'running' }, attempt_history: { write: [
+        { attempt_id: 'old', task_id: 'old-task', attempt: 1, status: 'failed', validity: 'stale' },
+        { attempt_id: 'live', task_id: 'live-task', attempt: 2, status: 'running', validity: 'effective' },
+      ] },
+    },
+  });
+  for (const [index, terminal_code] of ['WORKFLOW_STOP_REQUESTED', 'WORKFLOW_STOPPED'].entries()) {
+    state = reduceWorkflowEvent(state, { type: 'attempt.patch', cursor: index + 2, state_version: 1,
+      entity_id: 'live', payload: { status: 'interrupted', terminal_code } });
+    const steps = workflowSnapshotSteps('session', state.projection.attempt_history as WorkflowRuntimeProjection['attempt_history']);
+    expect(steps?.[0].status).toBe('failed');
+    expect(steps?.[1].terminal_code).toBe(terminal_code);
+    expect(workflowTabStatus({ id: 'write' }, { steps, current_step_id: 'write' })).toBe('paused');
+    expect(buildOrdinaryTaskTimeline([], steps).items.map(item => item.state)).toEqual(['paused']);
+  }
 });

@@ -56,7 +56,7 @@ def test_materialized_package_uses_short_distinct_cache_keys(monkeypatch, tmp_pa
     assert materialize_workflow_package(workflow, revision, 'a' * 64, files) == root
     assert (root / relative).read_bytes() == b'first revision'
     windows_path = PureWindowsPath(r'C:\Users\long-windows-profile-name\AppData\Local\Temp',
-                                  (root / relative).relative_to(tmp_path).as_posix())
+                                   (root / relative).relative_to(tmp_path).as_posix())
     assert len(str(windows_path)) < 260
 
     revised = materialize_workflow_package(workflow, revision, 'b' * 64, {relative: b'new revision'})
@@ -126,11 +126,12 @@ def test_prepare_workflow_persists_request_context_for_session_defaults():
     }
 
 
-def test_advance_step_returns_failure_for_chat_agent_retry_decision():
+@pytest.mark.parametrize('status', ['failed', 'canceled', 'interrupted'])
+def test_advance_step_returns_failure_for_chat_agent_retry_decision(status):
     client = MagicMock()
     client.advance.return_value.result = {
         'accepted': True,
-        'attempt_statuses': {'task-1': 'failed'},
+        'attempt_statuses': {'task-1': status},
         'attempt_results': [{
             'task_id': 'task-1', 'step_id': 'prompt', 'attempt': 1,
             'failure_reason': 'image_generator: provider returned no image files',
@@ -143,6 +144,8 @@ def test_advance_step_returns_failure_for_chat_agent_retry_decision():
     result = toolkit.advance_step('session-1', 1, [{'step_id': 'prompt'}])
 
     assert result['outcome'] == 'step_failed'
+    assert result['status'] == 'failed'
+    assert result['failed_attempts'] == {'task-1': status}
     assert result['retryable_steps'] == ['prompt']
     assert result['retry_remaining'] == 2
     assert result['failure_reasons'] == {
@@ -151,7 +154,7 @@ def test_advance_step_returns_failure_for_chat_agent_retry_decision():
     assert result['next_action']['decision_owner'] == 'ChatAgent'
 
 
-@pytest.mark.parametrize('status', ['interrupted', 'succeeded'])
+@pytest.mark.parametrize('status', ['canceled', 'interrupted', 'succeeded'])
 def test_confirmed_pause_returns_a_user_boundary_not_a_failure_or_next_step(status):
     client = MagicMock()
     client.advance.return_value.result = {
@@ -178,6 +181,32 @@ def test_abnormal_interruption_remains_a_failure():
     result = HostWorkflowToolkit(lambda: client).advance_step('session', 1, [{'step_id': 'prompt'}])
     assert result['outcome'] == 'step_failed'
     assert result['failure_reasons'] == {'task-1': 'executor lost'}
+
+
+@pytest.mark.parametrize('status,reason', [('running', 'preparing'), ('waiting', 'next_step_required')])
+@pytest.mark.parametrize('language,notice', [('zh', '步骤已完成。'), ('en', 'Step completed.')])
+def test_successful_step_between_dispatches_renders_success(status, reason, language, notice):
+    from lazymind.chat.service.component.tool_rendering import _tool_result_preview
+    from lazymind.chat.workflow.workflow_manager import _with_terminal_agent_control
+
+    receipt = {
+        'attempt_status': 'succeeded', 'attempt_statuses': {'retry-task': 'succeeded'},
+        'projection': {'ready': ['finish']},
+        'workflow_state': {
+            'status': 'waiting', 'display': {'status': status, 'reason': reason},
+            'attempt_history': {'choose': [
+                {'attempt': 1, 'status': 'canceled', 'validity': 'stale',
+                 'input_required': {'question': '请选择通知配色'}},
+                {'attempt': 2, 'status': 'succeeded', 'validity': 'effective'},
+            ]},
+        },
+    }
+    result = _with_terminal_agent_control(HostWorkflowToolkit.execution_result(receipt))
+
+    assert result['outcome'] == 'step_succeeded'
+    assert result['ready_steps'] == ['finish']
+    assert '_agent_control' not in result
+    assert _tool_result_preview('advance_step', {'ok': True, 'value': result}, language=language).strip() == notice
 
 
 def test_advance_step_does_not_retry_missing_media_configuration():
@@ -385,10 +414,11 @@ def test_graph_end_cannot_override_final_acceptance(run):
     assert result['next_action']['tool'] is None
 
 
-def test_adaptive_replacement_continues_past_superseded_failure():
+@pytest.mark.parametrize('status', ['failed', 'canceled'])
+def test_adaptive_replacement_continues_past_superseded_failure(status):
     result = HostWorkflowToolkit.execution_result({
-        'attempt_statuses': {'old': 'failed'},
-        'attempt_results': [{'task_id': 'old', 'status': 'failed', 'validity': 'stale'}],
+        'attempt_statuses': {'old': status},
+        'attempt_results': [{'task_id': 'old', 'status': status, 'validity': 'stale'}],
         'projection': {'completed': False, 'ready': ['replacement']},
         'workflow_state': {'adaptive_run': {'result': 'running', 'acceptance': 'unknown'}},
     })

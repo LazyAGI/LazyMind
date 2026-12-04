@@ -179,6 +179,40 @@ async function waitForCompletedContinueButton() {
 }
 
 describe('shared workflow compact layout', () => {
+  it.each(['tabs', 'auto-grid'] as const)('preserves the body flex sizing chain for %s in compact and expanded modes', async layout => {
+    if (layout === 'auto-grid') fixture.ui.tabs = [];
+    render(<WorkflowPanel conversationId='layout-test' />);
+    await screen.findByText('正文 document');
+
+    const assertBodyLayout = () => {
+      const body = document.querySelector('.workflow-panel__body')!;
+      const content = body.querySelector(layout === 'tabs' ? '[role="tabpanel"]:not([hidden])' : '.workflow-panel__auto-grid');
+      // The bounded scroll viewport selectors require a direct flex child.
+      // An unstyled wrapper breaks height propagation and clips long documents.
+      expect(content).not.toBeNull();
+      expect(content!.parentElement).toBe(body);
+    };
+    assertBodyLayout();
+    fireEvent.click(screen.getByRole('button', { name: '展开工作流面板' }));
+    expect(document.querySelector('.workflow-panel--expanded')).not.toBeNull();
+    assertBodyLayout();
+  });
+
+  it.each(['list', 'composite'] as const)('keeps an executed zero-artifact %s stage visible with an empty result message', async layout => {
+    fixture.ui = { name: '示例工作流', slotDefinitions: [{ id: 'internal', label: '内部数据', type: 'text', user_visible: false }],
+      tabs: [{ id: 'prepare', step_id: 'prepare', label: '写作准备', layout,
+        slots: [{ id: 'internal', label: '内部数据', type: 'text', user_visible: false }] }] };
+    fixture.session = { ...fixture.session, current_step_id: 'prepare', slots: [],
+      projection: { display: { status: 'completed', reason: 'completed', approval_step_id: '' },
+        past: ['prepare'], nodes: { prepare: { execution: 'succeeded', validity: 'effective',
+          branch: 'active', readiness: 'not_applicable', reachability: 'reachable', requires_approval: false } } } };
+    render(<WorkflowPanel conversationId='layout-test' />);
+    expect(await screen.findByRole('tab', { name: '写作准备', selected: true })).toBeVisible();
+    expect(await screen.findByText('步骤已完成，暂无可显示产物')).toBeVisible();
+    expect(screen.queryByText('内部数据')).not.toBeInTheDocument();
+    expect(screen.queryByText('正文 internal')).not.toBeInTheDocument();
+  });
+
   it('shows a failed native image step instead of waiting for a result', async () => {
     fixture.ui = { name: 'AI 图片生成', tabs: [{ id: 'generate_image', step_id: 'generate_image', label: '生成',
       layout: 'composite', slots: [{ id: 'image', label: '图片', type: 'image' }] }] };
@@ -453,13 +487,14 @@ describe('shared workflow compact layout', () => {
     const { setDeveloperModeActive } = await import('@/utils/developerMode');
     render(<WorkflowPanel conversationId='layout-test' />);
     await screen.findByRole('tab', { name: '成稿' });
-    expect(screen.queryByRole('tab', { name: '写作准备' })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '写作准备' })).toBeVisible();
     expect(screen.queryByText('正文 internal_prompt')).not.toBeInTheDocument();
     act(() => setDeveloperModeActive(true));
     fireEvent.click(await screen.findByRole('tab', { name: '写作准备' }));
     expect(screen.getByText('正文 internal_prompt')).toBeInTheDocument();
     act(() => setDeveloperModeActive(false));
-    expect(screen.queryByRole('tab', { name: '写作准备' })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '写作准备' })).toBeVisible();
+    expect(screen.queryByText('正文 internal_prompt')).not.toBeInTheDocument();
     expect(fixture.session.slots!.some(slot => slot.slot_id === 'internal_prompt')).toBe(true);
   });
 
@@ -1357,6 +1392,17 @@ describe('shared workflow compact layout', () => {
     fixture.session = { ...fixture.session, status: 'waiting' };
     fixture.session.projection!.display = { status: 'paused', reason: 'user_stopped', approval_step_id: '' };
     view.rerender(<WorkflowPanel key='new-turn' conversationId='layout-test' onSendMessage={send} />);
+    expect(screen.getByRole('button', { name: '继续' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument();
+  });
+
+  it.each(['interrupted', 'canceled', 'cancelled'])('shows the %s current step as paused and offers resume', async status => {
+    fixture.session.status = 'stopped';
+    fixture.session.projection!.display = { status: 'paused', reason: 'user_stopped', approval_step_id: '' };
+    fixture.session.steps = [{ id: 'stopped-attempt', session_id: 'layout-test', step_id: 'write_document',
+      task_id: 'stopped-task', attempt: 1, status, validity: 'effective', created_at: '', updated_at: '' }];
+    render(<WorkflowPanel conversationId='layout-test' onSendMessage={vi.fn()} />);
+    expect(await screen.findByRole('tab', { name: /^成稿/ })).toHaveAttribute('title', '已暂停');
     expect(screen.getByRole('button', { name: '继续' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument();
   });

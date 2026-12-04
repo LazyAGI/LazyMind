@@ -213,9 +213,6 @@ func finishPublicProgress(tx *gorm.DB, row orm.WorkflowSessionStep, status strin
 				continue
 			}
 			step.Status = status
-			if status == "cancelled" {
-				step.Status = "canceled"
-			}
 			step.Revision++
 			step.FinishedAt = &now
 			if step.StartedAt != nil {

@@ -1685,6 +1685,8 @@ func buildChatRequestBody(ctx context.Context, db *gorm.DB, convID, sessionID, q
 			}
 		}
 		body["workflow_context"] = mergedPC
+		// Execution shortcuts are granted only after Core admits a native control.
+		delete(mergedPC, "native_continuation")
 	}
 	if resourceContext != nil {
 		body["disabled_tools"] = toolpolicy.Merge(
@@ -2435,6 +2437,12 @@ func handleStreamChat(
 			terminal, persistedID := failPreStreamChatRuns(chatCtx, db, stateStore, convID, dualReply, registeredRuns, target, historyExt, "workflow_control_rejected")
 			replyChatTerminalError(w, err.Error(), http.StatusConflict, terminal, persistedID)
 			return
+		}
+		if (control.Kind == "resume" || control.Kind == "approve") && isExactWorkflowContinue(query) {
+			workflowContext, _ := reqBody["workflow_context"].(map[string]any)
+			if workflowContext != nil {
+				workflowContext["native_continuation"] = control.Kind
+			}
 		}
 		defer func() {
 			finishCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

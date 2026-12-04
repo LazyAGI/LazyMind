@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"lazymind/core/common/executionstatus"
 	"net/http"
 	"strings"
 	"time"
@@ -212,6 +213,7 @@ type attemptHistoryDTO struct {
 	Attempt           int             `json:"attempt"`
 	TaskID            string          `json:"task_id"`
 	Status            string          `json:"status"`
+	TerminalCode      string          `json:"terminal_code,omitempty"`
 	Validity          string          `json:"validity"`
 	DurationSec       float64         `json:"duration_sec"`
 	ArtifactCount     int64           `json:"artifact_count"`
@@ -237,23 +239,19 @@ func projectSession(ctx context.Context, db *gorm.DB, session *orm.WorkflowSessi
 	if err := db.WithContext(ctx).Where("session_id = ?", session.ID).Order("created_at ASC").Find(&attempts).Error; err != nil {
 		return projectionResponse{}, err
 	}
+	hiddenSlots, _, err := ordinarySlotPresentation(ctx, db, session.WorkflowRevisionID)
+	if err != nil {
+		return projectionResponse{}, err
+	}
 	for _, attempt := range attempts {
 		validity := attempt.Validity
 		if validity == "" {
 			validity = "effective"
 		}
-		var artifactCount int64
-		if attempt.TaskID != "" {
-			if err := db.WithContext(ctx).Model(&orm.SubAgentArtifact{}).
-				Where("task_id = ?", attempt.TaskID).Count(&artifactCount).Error; err != nil {
-				return projectionResponse{}, err
-			}
-		}
-		if artifactCount == 0 {
-			if err := db.WithContext(ctx).Model(&orm.WorkflowSlotRevision{}).
-				Where("producer_attempt_id = ?", attempt.ID).Count(&artifactCount).Error; err != nil {
-				return projectionResponse{}, err
-			}
+		// Count the public deliverables, not internal records or saved revisions.
+		artifacts, err := ordinaryAttemptArtifacts(ctx, db, session, attempt, graph, "", hiddenSlots)
+		if err != nil {
+			return projectionResponse{}, err
 		}
 		duration := attempt.UpdatedAt.Sub(attempt.CreatedAt).Seconds()
 		if duration < 0 {
@@ -266,10 +264,10 @@ func projectSession(ctx context.Context, db *gorm.DB, session *orm.WorkflowSessi
 			_ = json.Unmarshal([]byte(attempt.ResultJSON), &pending)
 		}
 		attemptHistory[attempt.StepID] = append(attemptHistory[attempt.StepID], attemptHistoryDTO{
-			FencingGeneration: attempt.FencingGeneration, ExecutorHost: attempt.ExecutorHost, AttemptID: attempt.ID, Attempt: attempt.Attempt, TaskID: attempt.TaskID, Status: attempt.Status, Validity: validity,
+			FencingGeneration: attempt.FencingGeneration, ExecutorHost: attempt.ExecutorHost, AttemptID: attempt.ID, Attempt: attempt.Attempt, TaskID: attempt.TaskID, Status: attempt.Status, TerminalCode: attempt.TerminalCode, Validity: validity,
 			IntentContext: intentMap[attempt.StepID],
 			InputRequired: pending.InputRequired,
-			DurationSec:   duration, ArtifactCount: artifactCount, StartedAt: attempt.CreatedAt.UTC().Format(time.RFC3339), UpdatedAt: attempt.UpdatedAt.UTC().Format(time.RFC3339Nano),
+			DurationSec:   duration, ArtifactCount: int64(len(artifacts)), StartedAt: attempt.CreatedAt.UTC().Format(time.RFC3339), UpdatedAt: attempt.UpdatedAt.UTC().Format(time.RFC3339Nano),
 		})
 		var bindings []orm.WorkflowAttemptInputBinding
 		if err := db.WithContext(ctx).Where("attempt_id = ?", attempt.ID).Order("created_at ASC").Find(&bindings).Error; err != nil {
@@ -455,6 +453,7 @@ func freezeRouteDecision(ctx context.Context, db *gorm.DB, sessionID, from, task
 // LazyMind's managed ChatAgent after a Host-neutral Attempt reaches terminal
 // state. Host transport and product names never enter the graph algorithm.
 func FinalizeHostAttempt(ctx context.Context, db *gorm.DB, sessionID, stepID, attemptID, status string) error {
+	status = executionstatus.Normalize(status)
 	return common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
 		// Retry admission uses the same lock. Recheck the callback's identity
 		// after acquiring it so an obsolete attempt cannot end its replacement.
@@ -552,7 +551,7 @@ func finalizeHostAttempt(ctx context.Context, db *gorm.DB, sessionID, stepID, at
 			return nil
 		}
 		return freezeRouteDecision(ctx, db, sessionID, stepID, attemptID)
-	case "failed", "cancelled", "canceled", "interrupted":
+	case "failed", "canceled", "interrupted":
 		return reconcileRunStatus(ctx, db, &session)
 	default:
 		return gorm.ErrInvalidData

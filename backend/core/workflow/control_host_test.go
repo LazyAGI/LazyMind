@@ -125,7 +125,7 @@ func TestStopFencesOldWritesAndResumePreservesReview(t *testing.T) {
 	}
 	var row orm.WorkflowSessionStep
 	svc.DB.First(&row, "id = ?", "attempt")
-	if row.Status != "cancelled" || row.LeaseToken != "" {
+	if row.Status != "canceled" || row.LeaseToken != "" {
 		t.Fatalf("old grant survived stop: %+v", row)
 	}
 	claim, err := svc.ClaimHostAction(ctx, "owner", stopped.Receipt.ActionID, id)
@@ -170,11 +170,11 @@ func TestControlledRetryCreatesOneReplacementForCancelledAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&orm.WorkflowSessionStep{ID: "cancelled", SessionID: "batch-session", StepID: "branch_b", TaskID: "cancelled", Attempt: 1, Status: "cancelled", Validity: "effective"}).Error; err != nil {
+	if err := db.Create(&orm.WorkflowSessionStep{ID: "canceled", SessionID: "batch-session", StepID: "branch_b", TaskID: "canceled", Attempt: 1, Status: "canceled", Validity: "effective"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	index := 0
-	if err := db.Create(&orm.WorkflowSlotRevision{ID: "old-page", SessionID: "batch-session", SlotID: "pages", Slot: "pages", ProducerAttemptID: "cancelled", StepID: "branch_b", Attempt: 1, ListIndex: &index, Selected: true, Validity: "effective", ContentSnapshot: []byte(`"old page"`)}).Error; err != nil {
+	if err := db.Create(&orm.WorkflowSlotRevision{ID: "old-page", SessionID: "batch-session", SlotID: "pages", Slot: "pages", ProducerAttemptID: "canceled", StepID: "branch_b", Attempt: 1, ListIndex: &index, Selected: true, Validity: "effective", ContentSnapshot: []byte(`"old page"`)}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&orm.WorkflowSlotOrder{SessionID: "batch-session", SlotID: "pages", OrderList: []byte(`[0]`)}).Error; err != nil {
@@ -272,7 +272,7 @@ func TestNativeChatStopUsesControlledLifecycle(t *testing.T) {
 		t.Fatalf("chat stop did not request controlled cancellation: %+v", control)
 	}
 	var attempt orm.WorkflowSessionStep
-	if err := svc.DB.First(&attempt, "id = ?", "active-attempt").Error; err != nil || attempt.Status != "cancelled" || attempt.LeaseToken != "" {
+	if err := svc.DB.First(&attempt, "id = ?", "active-attempt").Error; err != nil || attempt.Status != "canceled" || attempt.LeaseToken != "" {
 		t.Fatalf("chat stop did not fence the attempt: %+v %v", attempt, err)
 	}
 }
@@ -452,7 +452,7 @@ func TestRewindCancelsOnlyDependentActiveExecutions(t *testing.T) {
 				db.First(&old, "id = ?", "dependent")
 				db.First(&independent, "id = ?", "independent")
 				db.First(&replacement, "id = ?", result.Receipt.ExecutionID)
-				if old.Validity != "stale" || old.Status != "cancelled" || old.LeaseToken != "" || old.LeaseExpiresAt != nil || old.FencingGeneration != 1 {
+				if old.Validity != "stale" || old.Status != "canceled" || old.LeaseToken != "" || old.LeaseExpiresAt != nil || old.FencingGeneration != 1 {
 					t.Fatalf("dependent execution not fenced: %+v", old)
 				}
 				if independent.Validity != "effective" || independent.Status != "running" || independent.LeaseToken != "kept-lease" {
@@ -465,7 +465,7 @@ func TestRewindCancelsOnlyDependentActiveExecutions(t *testing.T) {
 				var task orm.SubAgentTask
 				db.First(&outbox, "id = ?", "outbox")
 				db.First(&task, "id = ?", "dependent-task")
-				if outbox.Status != "cancelled" || task.Status != "interrupted" {
+				if outbox.Status != "canceled" || task.Status != "interrupted" {
 					t.Fatalf("worker cancellation not persisted: %s / %s", outbox.Status, task.Status)
 				}
 				expectControlCode(t, controlstore.ValidateExecution(db.DB, session, old.ID, "old-lease"), "EXECUTION_FENCED")
@@ -779,7 +779,7 @@ func TestWorkBuddyCoreStopOnly(t *testing.T) {
 		t.Fatalf("Stop should commit without a native cancellation: %+v %v", stopped, err)
 	}
 	var attempt orm.WorkflowSessionStep
-	if err := svc.DB.First(&attempt, "id = ?", "attempt").Error; err != nil || attempt.Status != "cancelled" || attempt.LeaseToken != "" {
+	if err := svc.DB.First(&attempt, "id = ?", "attempt").Error; err != nil || attempt.Status != "canceled" || attempt.LeaseToken != "" {
 		t.Fatalf("Stop did not revoke execution in Core: %+v %v", attempt, err)
 	}
 	claim, err := svc.ClaimHostAction(ctx, "batch-user", stopped.Receipt.ActionID, id)
