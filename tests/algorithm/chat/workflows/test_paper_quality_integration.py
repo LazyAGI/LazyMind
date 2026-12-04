@@ -45,7 +45,9 @@ def test_review_receives_only_manuscript_references_and_used_figures(materials):
     original = workflow.material(materials, 'charts')['content'][0]
     assert value['charts'] == [{key: original[key] for key in ('id', 'title', 'caption', 'svg')}]
     assert value['papers'] == papers
-    assert set(value) == {'topic', 'request', 'manuscript', 'papers', 'charts'}
+    assert set(value) == {'topic', 'request', 'manuscript', 'papers', 'charts', 'initial_materials'}
+    assert 'analysis' not in value
+    assert {'source_table', 'data_provenance'} <= {item['kind'] for item in value['initial_materials']}
     checked = contracts.validate_input('peer_review', value)
     assert set(checked) == set(value)
     checked['papers'][0]['title'] = 'Changed copy'

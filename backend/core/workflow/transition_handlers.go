@@ -744,6 +744,7 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 				currentInputs[targets[0].TaskID] = targets[0].UserInput
 			}
 		}
+		var previousPaperDraft *executor.AttemptContext
 		var postStepCheckpoint *executor.PostStepCheckpoint
 		retryExistingOutputs := false
 		if req.Operation == "retry" || req.Operation == "rewind" {
@@ -776,6 +777,21 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 						retryExistingOutputs = false
 					}
 					currentInputs[targets[0].TaskID] = targets[0].UserInput
+				}
+			}
+			if req.Operation == "retry" && executor.UsesPaperSectionCheckpoints(latest.StepID, graph.Nodes[latest.StepID].Execution) {
+				var previous orm.WorkflowOutbox
+				result := tx.Where("attempt_id = ?", latest.ID).Limit(1).Find(&previous)
+				if result.Error != nil {
+					return result.Error
+				}
+				if result.RowsAffected > 0 {
+					var payload executor.AttemptContext
+					if err := json.Unmarshal(previous.PayloadJSON, &payload); err != nil {
+						return err
+					}
+					payload.AttemptID = latest.ID
+					previousPaperDraft = &payload
 				}
 			}
 			var failedResult struct {
@@ -1003,7 +1019,7 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 					return err
 				}
 			}
-			if postStepCheckpoint != nil {
+			if postStepCheckpoint != nil || previousPaperDraft != nil {
 				var outbox orm.WorkflowOutbox
 				if err := tx.Where("attempt_id = ?", attempt.ID).First(&outbox).Error; err != nil {
 					return err
@@ -1013,6 +1029,19 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 					return err
 				}
 				payload.PostStepCheckpoint = postStepCheckpoint
+				if previousPaperDraft != nil {
+					request := strings.TrimSpace(currentInputs[target.TaskID])
+					if isBareRetryInput(request) {
+						request = previousPaperDraft.UserRequest
+					}
+					payload.UserRequest = request
+					if request == previousPaperDraft.UserRequest && payload.LaunchRequest == previousPaperDraft.LaunchRequest {
+						payload.PaperDraftRoot = previousPaperDraft.PaperDraftRoot
+						if payload.PaperDraftRoot == "" {
+							payload.PaperDraftRoot = previousPaperDraft.AttemptID
+						}
+					}
+				}
 				encoded, err := json.Marshal(payload)
 				if err != nil {
 					return err

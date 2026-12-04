@@ -163,12 +163,19 @@ def test_reviewer_cannot_read_hidden_pool_or_data_attachments(paper_context, dat
     ctx = replace(paper_context, step_id='peer_review', values={'seed_pool': pool})
     with tools.paper_scope(ctx):
         prepared = tools.paper_prepare_inputs()
-        assert {entry['material_id'] for entry in prepared['material_catalog']} == {'manuscript', 'papers'}
+        assert {entry['material_id'] for entry in prepared['material_catalog']} == {
+            'manuscript', 'papers', 'initial_materials',
+        }
         assert [paper['id'] for paper in prepared['input']['papers']] == ['p1']
         assert json.loads(tools.paper_read_material('papers')['text']) == prepared['input']['papers']
         assert tools.paper_read_material('p1')['text'] == 'Actual reference.'
         assert tools.paper_read_material('manuscript')['text'] == prepared['input']['manuscript']
-        for hidden in ('dataset', 'unused', 'source_data', 'evidence'):
+        # User initial materials are isolated in initial_materials (not mixed into papers).
+        init_ids = {item['id'] for item in prepared['initial_materials_catalog']}
+        assert 'dataset' in init_ids
+        assert tools.paper_read_material('initial_material:dataset')['text'] == dataset['text']
+        # Uncited external papers, raw pool keys, and upstream LLM synthesis remain strictly hidden.
+        for hidden in ('unused', 'source_data', 'evidence'):
             with pytest.raises(ValueError, match='绑定'):
                 tools.paper_read_material(hidden)
     assert pool == original
