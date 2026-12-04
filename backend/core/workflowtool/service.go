@@ -369,34 +369,56 @@ func (s *Service) callPackage(ctx context.Context, owner string, contract execut
 	return result, nil
 }
 
-func (s *Service) packageRequest(ctx context.Context, contract executor.AttemptContext, operation, name string, arguments map[string]any, output any) error {
-	var revision orm.WorkflowRevision
-	if err := s.DB.WithContext(ctx).Where("id = ?", contract.WorkflowRevision).First(&revision).Error; err != nil {
-		return err
+func (s *Service) packageFiles(ctx context.Context, revisionID string) (map[string]string, error) {
+	// Read the pinned entries and their blobs in one query. A missing blob
+	// must still fail the request, so use a left join and check each row.
+	rows, err := s.DB.WithContext(ctx).Table("plugin_revision_entries AS entry").
+		Select("entry.path, entry.blob_hash, blob.hash, blob.content").
+		Joins("LEFT JOIN plugin_blobs AS blob ON blob.hash = entry.blob_hash").
+		Where("entry.revision_id = ? AND entry.entry_type = ?", revisionID, "file").
+		Order("entry.path").Rows()
+	if err != nil {
+		return nil, err
 	}
-	var entries []orm.WorkflowRevisionEntry
-	if err := s.DB.WithContext(ctx).Where("revision_id = ? AND entry_type = ?", revision.ID, "file").Order("path").Find(&entries).Error; err != nil {
-		return err
-	}
+	defer rows.Close()
+
 	files := map[string]string{}
 	size := 0
-	for _, entry := range entries {
-		if path.IsAbs(entry.Path) || path.Clean(entry.Path) != entry.Path || strings.HasPrefix(entry.Path, "../") || strings.Contains(entry.Path, "\\") || entry.BlobHash == nil {
-			return errors.New("invalid package entry")
+	for rows.Next() {
+		var name string
+		var expectedHash, foundHash *string
+		var content []byte
+		if err := rows.Scan(&name, &expectedHash, &foundHash, &content); err != nil {
+			return nil, err
 		}
-		var blob orm.WorkflowBlob
-		if err := s.DB.WithContext(ctx).Where("hash = ?", *entry.BlobHash).First(&blob).Error; err != nil {
-			return err
+		if path.IsAbs(name) || path.Clean(name) != name || strings.HasPrefix(name, "../") || strings.Contains(name, "\\") || expectedHash == nil {
+			return nil, errors.New("invalid package entry")
 		}
-		digest := sha256.Sum256(blob.Content)
-		if hex.EncodeToString(digest[:]) != *entry.BlobHash {
-			return errors.New("package blob hash mismatch")
+		if foundHash == nil {
+			return nil, gorm.ErrRecordNotFound
 		}
-		size += len(blob.Content)
+		digest := sha256.Sum256(content)
+		if hex.EncodeToString(digest[:]) != *expectedHash {
+			return nil, errors.New("package blob hash mismatch")
+		}
+		size += len(content)
 		if size > maxPackageBytes {
-			return errors.New("package code exceeds tool execution limit")
+			return nil, errors.New("package code exceeds tool execution limit")
 		}
-		files[entry.Path] = base64.StdEncoding.EncodeToString(blob.Content)
+		files[name] = base64.StdEncoding.EncodeToString(content)
+	}
+	return files, rows.Err()
+}
+
+func (s *Service) packageRequest(ctx context.Context, contract executor.AttemptContext, operation, name string, arguments map[string]any, output any) error {
+	var revision orm.WorkflowRevision
+	if err := s.DB.WithContext(ctx).Select("id", "plugin_resource_id", "tree_hash").
+		Where("id = ?", contract.WorkflowRevision).First(&revision).Error; err != nil {
+		return err
+	}
+	files, err := s.packageFiles(ctx, revision.ID)
+	if err != nil {
+		return err
 	}
 	payload := map[string]any{"workflow_id": revision.WorkflowResourceID, "revision_id": revision.ID, "tree_hash": revision.TreeHash,
 		"step_id": contract.StepID, "package": map[string]any{"files": files, "tree_hash": revision.TreeHash}}

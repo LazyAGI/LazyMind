@@ -14,7 +14,7 @@ import unicodedata
 
 from fontTools.ttLib import TTFont
 
-from .font_library import FontUnavailableError, ensure_font, font_library_root, local_fonts, register_font, font_face_css
+from .font_library import ensure_font, font_library_root, local_fonts, register_font, font_face_css
 
 
 def editable_embedding(fs_type):
@@ -93,7 +93,7 @@ def portable_font_faces(family, allow_download=False, *, allow_system_only=False
     if not records:
         if allow_system_only and installed and os.environ.get('LAZYMIND_RUNTIME_MODE', '').lower() == 'local':
             return family, []
-        raise FontUnavailableError(f'字体 {family!r} 没有可嵌入的字体文件；请导入允许嵌入的 TTF/OTF，或下载支持的开源字体')
+        raise ValueError(f'字体 {family!r} 没有可嵌入的字体文件；请导入允许嵌入的 TTF/OTF，或下载支持的开源字体')
     usable = [record for record in records if editable_embedding(record['fs_type'])]
     if not usable:
         if allow_system_only and os.environ.get('LAZYMIND_RUNTIME_MODE', '').lower() == 'local':
@@ -101,7 +101,7 @@ def portable_font_faces(family, allow_download=False, *, allow_system_only=False
             from .presentation_edit import available_font_families
             if family.casefold() in {name.casefold() for name in available_font_families(include_managed=False)}:
                 return family, []
-        raise FontUnavailableError(f'字体 {family!r} 不允许嵌入可编辑文档；请选择其他字体')
+        raise ValueError(f'字体 {family!r} 不允许嵌入可编辑文档；请选择其他字体')
     for record in usable:
         font_bytes(record)
     # PowerPoint has four face slots. Resolve intermediate weights consistently

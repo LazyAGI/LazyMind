@@ -22,9 +22,6 @@ from typing import Any
 import xml.etree.ElementTree as ET
 import zipfile
 
-from pydantic import ConfigDict, Field
-from typing_extensions import Annotated, NotRequired, TypedDict
-
 
 class ExternalToolError(ValueError):
     def __init__(self, code: str, message: str, public: bool = False):
@@ -267,61 +264,6 @@ def _run(command: list[str], timeout: int) -> dict[str, Any]:
         raise ExternalToolError('TOOL_EXECUTION_FAILED',
                                 'PPT rendering was skipped or failed; configure its dependency and retry.')
     return payload
-
-
-class NativeTextSlide(TypedDict):
-    __pydantic_config__ = ConfigDict(extra='forbid')
-
-    title: Annotated[str, Field(min_length=1, max_length=4096)]
-    bullets: Annotated[list[Annotated[str, Field(max_length=16384)]], Field(max_length=100)]
-    notes: NotRequired[Annotated[str, Field(max_length=65536)]]
-
-
-def ppt_build_native_text(
-    slides: Annotated[list[NativeTextSlide], Field(min_length=1, max_length=100)],
-    font_family: Annotated[str, Field(min_length=1, max_length=128)] | None = None,
-) -> dict[str, Any]:
-    """Build an editable, template-free title-and-bullets PPTX in one call.
-
-    Pass the approved slides in order, including each slide's exact notes.
-    Omit font_family unless the brief requires a specific font.
-    Use only for plain native text decks. Templates, figures, backgrounds,
-    charts, tables and custom layouts require another authoring capability.
-    Returns a downloadable file and a checked page count. Review before publishing.
-    """
-    from lazymind.chat.engine.tools.file_resources.font_library import FontUnavailableError
-    from lazymind.chat.engine.tools.file_resources.native_presentation import build_native_pptx
-
-    if any(not slide['title'].strip() for slide in slides) or (font_family is not None and not font_family.strip()):
-        raise ExternalToolError('INVALID_ARGUMENT', 'Provide a visible title and a font family.', public=True)
-    size = 0
-    for slide in slides:
-        try:
-            size += sum(len(text.encode('utf-8')) for text in
-                        (slide['title'], *slide['bullets'], slide.get('notes', '')))
-        except UnicodeEncodeError as exc:
-            raise ExternalToolError('INVALID_ARGUMENT', 'Slide text must be valid Unicode.', public=True) from exc
-        if size > MAX_FILE_BYTES:
-            raise ExternalToolError('INVALID_ARGUMENT', 'Reduce the deck input to within 24 MiB.', public=True)
-    with tempfile.TemporaryDirectory(prefix='external-native-ppt-') as directory:
-        output = Path(directory) / 'presentation.pptx'
-        try:
-            build_native_pptx(slides, output, font_family=font_family)
-        except FontUnavailableError as exc:
-            message = ('The requested font is unavailable for editable embedding. Install it in LazyMind or choose '
-                       'an available font.' if font_family is not None else
-                       'Install an embeddable default CJK font such as Noto Sans CJK SC in LazyMind.')
-            raise ExternalToolError('FONT_UNAVAILABLE', message, public=True) from exc
-        except ValueError as exc:
-            raise ExternalToolError('TOOL_EXECUTION_FAILED',
-                                    'The native PPTX could not be built from the supplied slides.',
-                                    public=True) from exc
-        file = _file(output.read_bytes(), output.name,
-                     'application/vnd.openxmlformats-officedocument.presentationml.presentation')
-    inspection = ppt_inspect_pptx(file['content_base64'])
-    if inspection['page_count'] != len(slides):
-        raise ExternalToolError('TOOL_EXECUTION_FAILED', 'The generated slide count differs from the input.')
-    return {'files': [file], 'page_count': len(slides), 'validation_owner': 'external-agent'}
 
 
 def ppt_export_html(pages: list[dict[str, Any]], filename: str = 'presentation.pptx') -> dict[str, Any]:

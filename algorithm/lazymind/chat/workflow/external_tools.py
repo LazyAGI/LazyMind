@@ -47,13 +47,6 @@ _REGISTRY.update({
     for name in ('ppt_prepare_page', 'ppt_compute_timing', 'ppt_order_papers')
 })
 
-NATIVE_TEXT_BINDING = '''"""Editable native text decks for external PPT workflow execution."""
-from lazymind.chat.workflow.external_ppt_tools import ppt_build_native_text
-'''
-_REGISTRY['ppt_build_native_text'] = (
-    'scripts/external_native_tools.py', NATIVE_TEXT_BINDING, external_ppt_tools.ppt_build_native_text,
-)
-
 MAX_PACKAGE_BYTES = 64 * 1024 * 1024
 
 SMOKE_BINDING = '''"""Shared deterministic tools for the Workflow smoke test."""
@@ -177,7 +170,7 @@ def _selected(request: ExternalToolRequest, *, listing: bool = False, files=None
 
 
 def _arguments_model(function):
-    hints = get_type_hints(function, include_extras=True)
+    hints = get_type_hints(function)
     fields = {}
     for name, parameter in inspect.signature(function).parameters.items():
         default = ... if parameter.default is inspect.Parameter.empty else parameter.default

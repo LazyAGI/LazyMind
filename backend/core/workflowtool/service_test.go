@@ -18,6 +18,7 @@ import (
 	"lazymind/core/common/orm"
 	"lazymind/core/workflow/controlpolicy"
 	"lazymind/core/workflow/controlstore"
+	"lazymind/core/workflow/executor"
 	"lazymind/core/workflow/graphengine"
 	workflowstore "lazymind/core/workflow/store"
 )
@@ -116,6 +117,47 @@ func TestWorkflowToolPinnedPackageAndIdempotentReceipt(t *testing.T) {
 	requireControlError(t, err, "COMMAND_CONFLICT")
 	if calls.Load() != 1 {
 		t.Fatal("changed arguments executed under an existing command")
+	}
+}
+
+func TestWorkflowToolPackageLoadChecksMissingAndEmptyBlobs(t *testing.T) {
+	var packageFiles map[string]string
+	service, _ := workflowToolFixture(t, func(request *http.Request) (*http.Response, error) {
+		var payload struct {
+			Package struct {
+				Files map[string]string `json:"files"`
+			} `json:"package"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		packageFiles = payload.Package.Files
+		return toolResponse(`{"tools":[]}`), nil
+	})
+	hash := fmt.Sprintf("%x", sha256.Sum256(nil))
+	if err := service.DB.Create(&orm.WorkflowBlob{Hash: hash, Content: []byte{}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := service.DB.Create(&orm.WorkflowRevisionEntry{
+		RevisionID: "pinned-revision", Path: "scripts/empty.txt", EntryType: "file", BlobHash: &hash,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	contract := executor.AttemptContext{WorkflowRevision: "pinned-revision", StepID: "write"}
+	var output map[string]any
+	if err := service.packageRequest(t.Context(), contract, "list", "", nil, &output); err != nil {
+		t.Fatal(err)
+	}
+	if value, exists := packageFiles["scripts/empty.txt"]; !exists || value != "" {
+		t.Fatalf("empty file was not preserved: %v", packageFiles)
+	}
+	if err := service.DB.Delete(&orm.WorkflowBlob{}, "hash = ?", hash).Error; err != nil {
+		t.Fatal(err)
+	}
+	packageFiles = nil
+	err := service.packageRequest(t.Context(), contract, "list", "", nil, &output)
+	if !errors.Is(err, gorm.ErrRecordNotFound) || packageFiles != nil {
+		t.Fatalf("expected missing blob to fail before sending the package, got %v", err)
 	}
 }
 
