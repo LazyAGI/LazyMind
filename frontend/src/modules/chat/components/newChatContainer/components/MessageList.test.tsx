@@ -68,6 +68,48 @@ function selectMessageText(text: string) {
   fireEvent.mouseUp(selected);
 }
 
+describe("paper expansion progress", () => {
+  const mentions = [{ type: "workflow", resource_id: "builtin:paper_expansion", display_name: "论文扩展" }];
+  const query = "请以 Let's call advance_step 为检索词";
+  const preview = "<tp>正在切换到步骤 **expand_and_screen**...</tp>";
+  const privateReasoning = "Let's call advance_step for expand_and_screen.";
+  const title = "Attention Is All You Need";
+  const props = {
+    sendMessage: vi.fn(), regenerate: vi.fn(), stopGeneration: vi.fn(), updateAssistantMessage: vi.fn(),
+    renderText: (item: any) => <ChatMessageContent item={item} isThinkingCollapsed={() => false} onToggleThinkingCollapse={vi.fn()} />,
+  };
+
+  it.each(["stream", "history", "legacy"])("keeps the paper title and localized progress in %s", source => {
+    const result = title + preview + "<trp>步骤已完成。</trp>清单已保存。";
+    const messageList = source === "stream" ? [
+      { role: RoleTypes.USER, delta: query, mentions },
+      { role: RoleTypes.ASSISTANT, delta: title + "清单已保存。", raw_delta: result,
+        model_output: { run_id: "run" }, reasoning_content: privateReasoning + preview },
+    ] : buildChatMessageListFromHistory([{ id: "h", query, mentions, result, reasoning_content: privateReasoning,
+      ...(source === "history" ? { model_output: { run_id: "run", call_index: 2, phase: "commit" } } : {}) }] as any);
+    const { container } = render(<MessageList {...props} messageList={messageList} />);
+    expect(container.querySelector('[data-chat-role="user"]')).toHaveTextContent(query);
+    const assistant = container.querySelector('[data-chat-role="assistant"]')!;
+    expect(assistant).toHaveTextContent(title);
+    expect(assistant).toHaveTextContent("清单已保存。");
+    expect(assistant).toHaveTextContent("paperTasks.expansionDepth.steps.search");
+    expect(assistant).toHaveTextContent("步骤已完成。");
+    expect(assistant).not.toHaveTextContent(/advance_step|expand_and_screen/);
+  });
+
+  it.each(["", "<tp>正在切换到步骤 **expand_and_"])("keeps stream reasoning private until a tool preview is complete (%j)", raw => {
+    const { container } = render(<MessageList {...props} messageList={[
+      { role: RoleTypes.USER, delta: query, mentions },
+      { role: RoleTypes.ASSISTANT, delta: "", raw_delta: raw, reasoning_content: privateReasoning },
+      { role: RoleTypes.USER, delta: "独立提问" },
+      { role: RoleTypes.ASSISTANT, delta: "普通回复", reasoning_content: "ordinary reasoning" },
+    ]} />);
+    const replies = container.querySelectorAll('[data-chat-role="assistant"]');
+    expect(replies[0]).not.toHaveTextContent(/advance_step|expand_and_/);
+    expect(replies[1]).toHaveTextContent("ordinary reasoning");
+  });
+});
+
 describe("external workflow control notifications", () => {
   // Emitted by the Codex / WorkBuddy dispatcher, then imported with role=user.
   const notification = "[LazyMind action_id=test-action]\nLazyMind workflow mcp-test-session has a control notification. Call workflow.state first; the notification may be delayed. When control.continuation=continue and admission.can_begin=true, call workflow.step.begin for a ready step. Execute only a granted external step_contract and publish/submit using its execution_handle. If executor_host is lazymind, let Core execute it. After submission, use the returned state to continue. Yield when awaiting_user, awaiting_executor, draining, stopped, binding_required, completed, or failed; do not poll while waiting. A human step requires review AFTER execution. Do not assume this notification means a review was approved. Do not create a new workflow.";
