@@ -269,7 +269,7 @@ func authorizeWorkflowExecutorTask(w http.ResponseWriter, r *http.Request, taskI
 	var row orm.WorkflowSessionStep
 	if err := store.DB().WithContext(r.Context()).Where("task_id = ? AND lease_token = ?", taskID, lease).
 		Where("(lease_expires_at >= ? AND status IN ?) OR status IN ?", time.Now().UTC(),
-			[]string{"claimed", "running"}, []string{"succeeded", "failed", "cancelled", "interrupted"}).
+			[]string{"claimed", "running"}, []string{"succeeded", "failed", "canceled", "cancelled", "interrupted"}).
 		First(&row).Error; err != nil {
 		common.ReplyErr(w, "executor unauthorized", http.StatusConflict)
 		return false

@@ -75,8 +75,8 @@ def test_revision_waits_for_new_answer_instead_of_repeating_automatic_retry(hand
     pending = {'question': '请确认修订范围',
                'request_sha256': hashlib.sha256('继续，修订论文'.encode()).hexdigest()}
     state = {'attempt_history': {'revise_document': [{
-        'attempt': 1, 'status': 'cancelled', 'validity': 'effective', 'input_required': pending,
-    }]}}
+        'attempt': 1, 'status': 'canceled', 'validity': 'effective', 'input_required': pending,
+    }]}, 'projection': {'retryable': ['revise_document']}}
     frontier = {'state_version': 7, 'retryable_steps': ['revise_document']}
     toolkit = MagicMock()
     toolkit.get_ready_steps.return_value = frontier
@@ -105,9 +105,9 @@ def test_obsolete_pause_does_not_block_newer_completed_attempt():
     from lazymind.chat.workflow.workflow_manager import _input_required_result
     pending = {'question': '旧问题', 'request_sha256': 'a' * 64}
     state = {'attempt_history': {'revise_document': [
-        {'attempt': 1, 'status': 'cancelled', 'input_required': pending},
+        {'attempt': 1, 'status': 'canceled', 'input_required': pending},
         {'attempt': 2, 'status': 'succeeded'},
-        {'attempt': 3, 'status': 'cancelled', 'validity': 'stale', 'input_required': pending},
+        {'attempt': 3, 'status': 'canceled', 'validity': 'stale', 'input_required': pending},
     ]}}
     assert _input_required_result(state) is None
 
@@ -1293,7 +1293,7 @@ def test_existing_session_tools_inject_protocol_and_concurrency_fields():
         )
 
     advance = _tool(contribution, 'advance_step')
-    assert list(inspect.signature(advance).parameters) == ['step_ids', 'request_quote']
+    assert list(inspect.signature(advance).parameters) == ['step_ids', 'request_quote', 'repair_evidence']
     assert list(inspect.signature(_tool(contribution, 'get_workflow_state')).parameters) == []
     assert advance(['draft']) == {'status': 'succeeded'}
     args = toolkit.advance_step.call_args.args

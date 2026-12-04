@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"lazymind/core/common/executionstatus"
 	"time"
 
 	"lazymind/core/common"
@@ -387,12 +388,13 @@ func (s *Service) Progress(ctx context.Context, attemptID, token string, progres
 }
 
 func terminal(status string) bool {
-	return status == "succeeded" || status == "failed" || status == "cancelled" || status == "interrupted"
+	return status == "succeeded" || status == "failed" || status == "canceled" || status == "interrupted"
 }
 
 // Terminal implements first-valid-write-wins. Repeating the winning status is
 // idempotent; a competing terminal status returns ATTEMPT_ALREADY_TERMINAL.
 func (s *Service) Terminal(ctx context.Context, attemptID, token, status, code string, resultJSON json.RawMessage) error {
+	status = executionstatus.Normalize(status)
 	if !terminal(status) {
 		return ErrAlreadyTerminal
 	}
@@ -440,8 +442,8 @@ func (s *Service) Terminal(ctx context.Context, attemptID, token, status, code s
 			return err
 		}
 		outboxStatus := "completed"
-		if status == "cancelled" {
-			outboxStatus = "cancelled"
+		if status == "canceled" {
+			outboxStatus = "canceled"
 		} else if status == "failed" || status == "interrupted" {
 			outboxStatus = "failed"
 		}
@@ -463,7 +465,7 @@ func (s *Service) Fail(ctx context.Context, attemptID, token, code string, resul
 }
 
 func (s *Service) Cancel(ctx context.Context, attemptID, token string) error {
-	return s.Terminal(ctx, attemptID, token, "cancelled", "CANCELLED", json.RawMessage(`{}`))
+	return s.Terminal(ctx, attemptID, token, "canceled", "CANCELLED", json.RawMessage(`{}`))
 }
 
 func (s *Service) Attempt(ctx context.Context, id string) (orm.WorkflowSessionStep, error) {

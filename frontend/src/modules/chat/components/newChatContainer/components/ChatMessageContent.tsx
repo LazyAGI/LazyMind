@@ -182,7 +182,9 @@ export default function ChatMessageContent({
       ) : null}
       {item.reasoning_content && (
         <>
-          <div
+          <button
+            type="button"
+            aria-expanded={!isCollapsed}
             className="chat-think-status"
             onClick={() => onToggleThinkingCollapse(thinkingKey, isCollapsed)}
           >
@@ -197,7 +199,7 @@ export default function ChatMessageContent({
             ) : (
               <DownOutlined className="chat-arrow-icon" />
             )}
-          </div>
+          </button>
           <div className={isCollapsed ? "chat-collapse" : "chat-expand"}>
             <div className="chat-think-text">
               <MarkdownViewer sources={sources} IS_STREAMING={isStreaming}>

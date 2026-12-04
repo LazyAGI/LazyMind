@@ -104,13 +104,13 @@
     // Keep the expanded panel inside the viewport. Individual artifact content
     // owns scrolling so the middle workspace never becomes a scroll container.
     position: absolute;
-    inset: 16px calc(var(--workflow-expanded-rail-width, clamp(320px, 27vw, 440px)) + 16px) 16px 16px;
+    inset: 0 var(--workflow-expanded-rail-width, clamp(320px, 27vw, 440px)) 0 0;
     min-height: 0;
     z-index: 100;
     height: auto;
     border-color: #dbe4f0;
-    border-radius: 12px;
-    box-shadow: 0 8px 28px rgba(15, 23, 42, 0.1);
+    border-radius: 0;
+    box-shadow: none;
     transition: border-color 0.2s;
 
     .workflow-panel__header-left {
@@ -284,6 +284,7 @@
 
   &--active  { border-color: #d0e4ff; }
   &--completed { border-color: #d0f0e0; }
+  &--stopped { border-color: status.$paused-border; }
   &--waiting { border-color: #ffe8c0; }
   &--waiting_input { border-color: status.$input-border; }
   &--failed { border-color: #fecaca; }
@@ -5184,8 +5185,12 @@
   }
 }
 
+.workflow-panel__log-export.ant-btn {
+  font-size: 12px;
+}
+
 // Quiet text controls share one height; color communicates the active view/mode.
-.workflow-panel__logo { color: #475569; font-size: 18px; flex-shrink: 0; }
+.workflow-panel__logo { display: inline-flex; color: #475569; font-size: 18px; flex-shrink: 0; }
 .workflow-panel__tool {
   display: inline-flex;
   align-items: center;

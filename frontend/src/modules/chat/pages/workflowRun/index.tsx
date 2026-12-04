@@ -15,7 +15,7 @@ import { controlActions, deliveryBanner, externalPanelAction, externalContinuati
 import { loadWorkflowRunSnapshot, watchWorkflowRun, type WorkflowRunSnapshot } from './loadRun';
 import './index.scss';
 import { workflowHostOrigin } from './hostOrigin';
-import WorkflowRequestMessage from './WorkflowRequestMessage';
+import WorkflowRequestMessage, { requestText } from './WorkflowRequestMessage';
 import WorkflowStarInvite from './WorkflowStarInvite';
 
 /** Shared run workbench: user intent goes to Core, never to an interpreted chat prompt. */
@@ -152,17 +152,22 @@ export default function WorkflowRunPage({ embedded = false, sessionId: suppliedS
   };
   const activities = useExecutionActivity(resultsOnly ? undefined : snapshot?.session);
   const control = snapshot?.control;
-  const liveDelivery = deliveryBanner(control?.delivery, control?.binding);
-  const infoBanner = overlayInfoBanner(noticeKey, control?.delivery, control?.binding);
+  const liveDelivery = deliveryBanner(control?.delivery, control?.binding, control?.continuation);
+  const infoBanner = overlayInfoBanner(noticeKey, control?.delivery, control?.binding, control?.continuation);
   const bannerFromNotice = Boolean(infoBanner && (!liveDelivery || infoBanner.key === noticeKey));
 
   const splitWorkbench = !embedded;
+  const standalone = splitWorkbench && !resultsOnly;
+  const toggleWorkbenchExpand = standalone ? () => setRailCollapsed(previous => !previous) : undefined;
   const showWorkspace = Boolean(snapshot) || (splitWorkbench && conversationContent != null);
   const waitingForSnapshot = !snapshot && !error && !syncError;
   const refreshSnapshot = () => refresh().then(() => {});
 
   return <main className={`workflow-run workflow-run--embedded${resultsOnly ? ' workflow-run--results' : ''}${splitWorkbench ? ' workflow-run--workbench' : ''}`}>
-    {!embedded && !resultsOnly && <div className='workflow-run__heading'><h1>{title || t('chat.workflowPanelTitle')}</h1></div>}
+    {standalone && <header className='workflow-run__heading'>
+      <h1>{title || t('chat.workflowPanelTitle')}</h1>
+      {snapshot && <Button onClick={() => { void refresh().catch(reason => setError(String(reason))); }}>{t('chat.workflowRunRefresh')}</Button>}
+    </header>}
     {error && <Alert type='error' showIcon closable onClose={() => setError('')} message={error} />}
     {syncError && <Alert type='warning' showIcon message={t('chat.workflowRunSyncFailed')} description={syncError} />}
     {control?.continuation === 'binding_required' && <Alert type='warning' showIcon
@@ -174,14 +179,13 @@ export default function WorkflowRunPage({ embedded = false, sessionId: suppliedS
       <section className='workflow-run__canvas'>
       {waitingForSnapshot && <Spin />}
       {snapshot && <>
-      {!embedded && !resultsOnly && <Button onClick={() => { void refresh().catch(reason => setError(String(reason))); }}>{t('chat.workflowRunRefresh')}</Button>}
       {control?.input_request && <WorkflowInputRequestCard request={control.input_request}
         onAnswer={answerText => act({ kind: 'answer_input', input: control.input_request!, answerText })} />}
       <WorkflowPanel conversationId={key} onRefresh={() => refresh().then(() => {})}
-        embedded={embedded || resultsOnly} resultsOnly={resultsOnly} externalPresentation={{ activities, expanded: hostExpanded,
+        embedded resultsOnly={resultsOnly} externalPresentation={{ activities, expanded: standalone ? railCollapsed : hostExpanded,
           compactEmptyStates: false,
-          onToggleExpand: embedded && hostOrigin ? toggleHostExpand : undefined,
-          collapsed: embedded ? hostCollapsed : undefined,
+          onToggleExpand: embedded && hostOrigin ? toggleHostExpand : toggleWorkbenchExpand,
+          collapsed: embedded && hostCollapsed,
           onToggleCollapse: embedded && hostOrigin ? toggleHostCollapse : undefined }}
         controlAdapter={control ? {
           execute: async intent => { await act(intent); },
@@ -190,6 +194,7 @@ export default function WorkflowRunPage({ embedded = false, sessionId: suppliedS
       </>}
       </section>
       {splitWorkbench && <><WorkflowShortcuts visible={railCollapsed} selected={railTab} display={snapshot?.session.projection?.display} tasksDisabled={!snapshot}
+        previewTitle={title} getPreviewText={() => requestText(snapshot?.session.intent_context, undefined).slice(0, 240)}
         chatPane="external-workflow-rail-panel-chat" taskPane="external-workflow-rail-panel-tasks"
         onOpen={tab => {
           setRailTab(tab);

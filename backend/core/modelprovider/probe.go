@@ -117,6 +117,9 @@ func probeGroupModel(w http.ResponseWriter, r *http.Request, timeout time.Durati
 // while reading. Endpoint, model and active key therefore belong to one saved
 // configuration; the transaction is released before any network request.
 func loadProbeSnapshot(ctx context.Context, db *gorm.DB, userID, providerID, groupID, modelID string) (modelProbeSnapshot, *ModelProbeResponse, error) {
+	if providerID == CloudSystemProviderID {
+		return loadCloudProbeSnapshot(ctx, groupID, modelID)
+	}
 	var snapshot modelProbeSnapshot
 	var unavailable *ModelProbeResponse
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

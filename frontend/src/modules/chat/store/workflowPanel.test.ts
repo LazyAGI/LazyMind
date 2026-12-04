@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { load } from 'js-yaml';
-import { workflowUIForAudience } from '../components/WorkflowPanel/workflowAudience';
+import { workflowTabsForAudience, workflowUIForAudience } from '../components/WorkflowPanel/workflowAudience';
 
 import {
   filterWorkflowTabs,
@@ -91,6 +91,21 @@ describe('runtime skipped tab visibility', () => {
 });
 
 describe('hydrateWorkflowUI', () => {
+  it('reveals upcoming stages in a pinned built-in paper session at literature approval', () => {
+    const ids = ['research_topic', 'literature_review', 'experiment', 'data_analysis', 'write_outline', 'peer_review'];
+    const spec = { id: 'paper-writing', source_type: 'builtin', ui: {
+      hide_unstarted_steps: true, hide_skipped_steps: true,
+      tabs: ids.map(id => ({ id, step_id: id, slots: [{ id: id + '_document' }] })),
+    } };
+    const visible = (source: string, past: string[], pruned: string[]) =>
+      workflowTabsForAudience(hydrateWorkflowUI({ ...spec, source_type: source }), { projection: { past, pruned } }, false)
+        .map(tab => tab.id);
+    expect(visible('builtin', ['literature_review'], ['research_topic'])).toEqual(ids.slice(1));
+    expect(visible('builtin', ['peer_review'], ['research_topic', 'literature_review', 'experiment', 'write_outline'])).toEqual(['peer_review']);
+    expect(visible('user', ['literature_review'], ['research_topic'])).toEqual(['literature_review']);
+    expect(spec.ui.hide_unstarted_steps).toBe(true);
+  });
+
   it('keeps two distinct step labels even when both steps use the same tab', () => {
     const panel = (label: string) => hydrateWorkflowUI({
       ui: { tabs: [{ id: 'draft', label: 'Draft' }] },
@@ -366,4 +381,14 @@ it('restores skipped tabs only for effective runtime activity', () => {
   const node = { requires_approval: false, execution: 'running', validity: 'effective', reachability: 'reachable', readiness: '', branch: 'active' };
   expect(filterWorkflowTabs(tabs, slots, undefined, { projection: { current: ['generate'], nodes: { generate: node } } })).toEqual(tabs);
   expect(filterWorkflowTabs(tabs, slots, undefined, { projection: { current: ['generate'], nodes: { generate: { ...node, validity: 'stale' } } } })).toEqual([]);
+});
+
+it.each(['running', 'succeeded'])('retains an effective %s retry tab despite stale attempt history', execution => {
+  const tabs = [{ id: 'result', step_id: 'generate', label: 'Result', slots: [], hide_when_material: 'skip' }];
+  const slots = [{ slot: 'skip', selected: true }] as SlotRevision[];
+  const node = { requires_approval: false, execution, validity: 'effective', reachability: 'reachable', readiness: '', branch: 'active' };
+  expect(filterWorkflowTabs(tabs, slots, undefined, { projection: {
+    stale: ['generate'], current: execution === 'running' ? ['generate'] : [],
+    past: execution === 'succeeded' ? ['generate'] : [], nodes: { generate: node },
+  } })).toEqual(tabs);
 });

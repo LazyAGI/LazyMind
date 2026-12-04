@@ -121,6 +121,8 @@ func init() {
 		{2005150, http.StatusConflict, "Online metadata conflicts with the imported paper identity", []string{"在线元信息与题录标识不一致，未修改题录"}},
 		{2005151, http.StatusUnprocessableEntity, "Paper metadata was saved; add a DOI or arXiv ID to identify its PDF reliably", []string{"题录已保存；缺少 doi/arxiv 编号，且作者或年份不足以可靠匹配，请补充后重试", "题录已保存；在线匹配不唯一或置信度不足，请补充 doi/arxiv 编号后重试，未自动关联 pdf", "未找到匹配题录"}},
 		{2005152, http.StatusBadGateway, "Crossref bibliography matching failed", []string{"crossref 题录匹配失败（http %d）"}},
+		{2005167, http.StatusRequestEntityTooLarge, "The PDF exceeds the bibliography extraction limit", []string{"pdf exceeds bibliography extraction limit"}},
+		{2005168, http.StatusUnprocessableEntity, "No additional bibliography fields were found in the PDF", []string{"no additional bibliography fields found"}},
 		{2005148, http.StatusConflict, "Save the document before queuing processing", []string{"document must be saved before processing is queued"}},
 		{2005146, http.StatusConflict, "A paper folder with this name already exists", []string{"folder name already exists"}},
 		{2005122, 502, "OpenAlex metadata lookup failed", []string{

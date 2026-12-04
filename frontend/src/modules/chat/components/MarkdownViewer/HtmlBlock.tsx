@@ -9,11 +9,14 @@ import {
   PlayCircleOutlined,
 } from "@ant-design/icons";
 import { Tooltip, message } from "antd";
-import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import { downloadStream } from "@/modules/chat/utils/download";
+import { TOPIC_EXPLAINER_PROFILE } from "../../constants/agentProfile";
+import { TopicExplainerPreviewContext } from "./TopicExplainerPreviewContext";
+import { buildTopicExplainerPreview, explainerSourceLinks } from "./topicExplainerPreview";
 import { highlightCode } from "./syntaxHighlight";
 
 type HtmlView = "preview" | "source";
@@ -274,7 +277,27 @@ const HtmlBlockComponent = ({
   const canShowPreview = hasRenderableHtml(code);
   const canCopySource = Boolean(code.trim());
   const canDownload = canCopySource && !isStreaming && allowDownload;
-  const previewDocument = useMemo(() => buildPreviewDocument(code, format), [code, format]);
+  const profile = useContext(TopicExplainerPreviewContext);
+  const interactive = useMemo(() => {
+    if (isStreaming || format !== "html" || profile !== TOPIC_EXPLAINER_PROFILE) return false;
+    // Inspect only the root tag so preview selection never loads embedded resources.
+    const rootTag = /^\s*(?:<!doctype html>\s*)?(<html\b(?:[^>"']|"[^"]*"|'[^']*')*>)/i.exec(code)?.[1];
+    if (!rootTag) return false;
+    const root = new DOMParser().parseFromString(rootTag, "text/html").documentElement;
+    return root.hasAttribute("data-lazymind-topic-explainer") || root.hasAttribute("data-lazymind-technical-explainer");
+  }, [code, format, isStreaming, profile]);
+  const documentHtml = useMemo(() => buildPreviewDocument(code, format), [code, format]);
+  const previewDocument = useMemo(() => interactive
+    ? buildTopicExplainerPreview(documentHtml, "thumbnail") : documentHtml, [documentHtml, interactive]);
+  const expandedDocument = useMemo(() => interactive && workspaceHost
+    ? buildTopicExplainerPreview(documentHtml) : documentHtml, [documentHtml, interactive, workspaceHost]);
+  const sourceLinks = useMemo(() => interactive && !isStreaming ? explainerSourceLinks(code) : [], [code, interactive, isStreaming]);
+  const renderSourceLinks = () => sourceLinks.length > 0 && <details style={{ padding: "8px 16px" }}>
+    <summary>{t("chat.topicExplainer.sourceLinks", { defaultValue: "Sources" })} ({sourceLinks.length})</summary>
+    <ul>{sourceLinks.map(({ url, title }) => <li key={url}>
+      <a href={url} target="_blank" rel="noopener noreferrer">{title} · {new URL(url).hostname}</a>
+    </li>)}</ul>
+  </details>;
   const filename = useMemo(
     () => suppliedFilename || getHtmlFilename(isStreaming ? "" : code),
     [code, isStreaming, suppliedFilename],
@@ -424,6 +447,11 @@ const HtmlBlockComponent = ({
         </div>
       );
     }
+    if (interactive && canShowPreview) {
+      return <div className="md-html-preview"><iframe className="md-html-preview-iframe"
+        style={{ height: 420 }} sandbox="allow-scripts" referrerPolicy="no-referrer"
+        srcDoc={previewDocument} title={t("chat.markdownHtmlPreview")} /></div>;
+    }
     if (canShowPreview) {
       return <HtmlPreview previewDocument={previewDocument} iframeRef={previewIframeRef} />;
     }
@@ -521,6 +549,7 @@ const HtmlBlockComponent = ({
       </div>
 
       {renderContent()}
+      {renderSourceLinks()}
 
       {workspaceHost &&
         createPortal(
@@ -626,13 +655,15 @@ const HtmlBlockComponent = ({
                 <div className="md-html-workspace-preview-shell">
                   <iframe
                     className="md-html-preview-iframe"
-                    sandbox="allow-same-origin"
-                    srcDoc={previewDocument}
+                    sandbox={interactive ? "allow-scripts" : "allow-same-origin"}
+                    referrerPolicy="no-referrer"
+                    srcDoc={expandedDocument}
                     title={t("chat.markdownHtmlFullscreenPreview")}
                   />
                 </div>
               )}
             </div>
+            {renderSourceLinks()}
           </section>,
           workspaceHost,
         )}

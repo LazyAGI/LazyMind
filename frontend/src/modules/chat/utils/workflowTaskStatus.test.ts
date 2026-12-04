@@ -2,6 +2,17 @@ import { expect, it } from 'vitest';
 import { reconcileWorkflowTasks, taskBelongsToWorkflow, workflowTaskDisplayStatus } from './workflowTaskStatus';
 import type { WorkflowSessionStep } from '../store/workflowPanel';
 
+it.each(['canceled', 'cancelled'])('normalizes %s without treating cancellation alone as a user pause', status => {
+  expect(workflowTaskDisplayStatus(status)).toBe('canceled');
+  expect(workflowTaskDisplayStatus(status, 'failed')).toBe('canceled');
+  expect(workflowTaskDisplayStatus(status, 'running')).toBe('canceled');
+  expect(workflowTaskDisplayStatus(status, 'paused')).toBe('paused');
+});
+
+it.each(['succeeded', 'failed', 'pending', 'skipped'])('preserves %s steps when their workflow is paused', status => {
+  expect(workflowTaskDisplayStatus(status, 'paused')).toBe(status);
+});
+
 it.each(['queued', 'claimed', 'running'])('displays the internal %s execution phase as running', status => {
   expect(workflowTaskDisplayStatus(status)).toBe('running');
 });
@@ -46,4 +57,12 @@ it('never applies the current pause to another workflow or an older retry', () =
   expect(taskBelongsToWorkflow({ task_id: 'other', ordinary: { session_id: 'other-session' } }, session)).toBe(false);
   steps[1].validity = 'stale';
   expect(taskBelongsToWorkflow({ task_id: 'task-2' }, session)).toBe(false);
+});
+
+
+it.each(['interrupted', 'canceled'])('retains a confirmed user stop while the workflow resumes (%s)', status => {
+  expect(workflowTaskDisplayStatus(status, 'running', 'WORKFLOW_STOPPED')).toBe('paused');
+  expect(workflowTaskDisplayStatus(status, 'running', 'WORKFLOW_STOP_REQUESTED')).toBe('paused');
+  expect(workflowTaskDisplayStatus(status, 'running', 'EXECUTOR_FAILED')).not.toBe('paused');
+  expect(workflowTaskDisplayStatus('running', 'running', 'WORKFLOW_STOPPED')).toBe('running');
 });

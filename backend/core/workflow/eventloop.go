@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"lazymind/core/common/executionstatus"
 	"net/http"
 	"strings"
 	"time"
@@ -785,10 +786,11 @@ func OnSubAgentDone(
 	onSSE func(eventType string, payload map[string]any),
 	pctx *WorkflowChatContext,
 ) {
+	status = executionstatus.Normalize(status)
 	// The synchronous Chat tool must not observe the terminal attempt before its
 	// optimization/acceptance callback finishes. Set atomically at dispatch.
 	releaseBoundary := true
-	if status == "succeeded" || status == "failed" || status == "interrupted" || status == "cancelled" || status == "canceled" {
+	if status == "succeeded" || status == "failed" || status == "interrupted" || status == "canceled" {
 		defer func() {
 			if !releaseBoundary {
 				return
@@ -845,7 +847,7 @@ func OnSubAgentDone(
 		} else if receipt != nil {
 			return
 		}
-		if step.Status != status && (step.Status == "succeeded" || step.Status == "failed" || step.Status == "interrupted" || step.Status == "cancelled" || step.Status == "canceled") {
+		if step.Status != status && (step.Status == "succeeded" || step.Status == "failed" || step.Status == "interrupted" || step.Status == "canceled") {
 			return
 		}
 	}

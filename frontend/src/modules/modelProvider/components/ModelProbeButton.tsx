@@ -8,13 +8,15 @@ import "./ModelProbeButton.scss";
 
 interface ModelProbeButtonProps extends ModelProbeIdentity {
   modelName: string;
-  configurationKey: string;
+  configurationKey?: string;
+  onVerified?: () => void;
+  signal?: AbortSignal;
   disabledReason?: string;
   disabled?: boolean;
   onPendingChange?: (pending: boolean) => void;
 }
 
-/** Ephemeral inference health only; it never writes provider verification or selection. */
+/** A selection caller can apply its candidate after a successful probe. */
 export function ModelProbeButton(props: ModelProbeButtonProps) {
   const { t } = useTranslation();
   const [pending, setPending] = useState(false);
@@ -27,7 +29,7 @@ export function ModelProbeButton(props: ModelProbeButtonProps) {
   const requestKey = JSON.stringify([props.providerId, props.groupId, props.modelId, props.modelName, props.configurationKey]);
 
   useEffect(() => {
-    setResult(takeProbeHealth(props.modelId, props.configurationKey));
+    setResult(props.configurationKey === undefined ? undefined : takeProbeHealth(props.modelId, props.configurationKey));
     setPending(false);
     return () => {
       sequence.current += 1;
@@ -35,12 +37,14 @@ export function ModelProbeButton(props: ModelProbeButtonProps) {
       if (running.current) reportPending.current?.(false);
       running.current = false;
     };
-  }, [requestKey]);
+  }, [requestKey, props.signal]);
 
   const run = async () => {
-    if (running.current || props.disabled || props.disabledReason) return;
+    if (running.current || props.disabled || props.disabledReason || props.signal?.aborted) return;
     const request = ++sequence.current;
     const abort = new AbortController();
+    const cancel = () => abort.abort();
+    props.signal?.addEventListener("abort", cancel, { once: true });
     const started = Date.now();
     controller.current = abort;
     running.current = true;
@@ -50,16 +54,18 @@ export function ModelProbeButton(props: ModelProbeButtonProps) {
     try {
       const next = await probeModel({ providerId: props.providerId, groupId: props.groupId, modelId: props.modelId }, abort.signal);
       if (request === sequence.current && !abort.signal.aborted) {
-        saveProbeHealth(props.modelId, props.configurationKey, next);
+        if (props.configurationKey !== undefined) saveProbeHealth(props.modelId, props.configurationKey, next);
         setResult(next);
+        if (next.status === "passed" || next.status === "accepted") props.onVerified?.();
       }
     } catch (error) {
       if (request === sequence.current && !abort.signal.aborted) {
         const failed: ModelProbeResult = { status: "failed", code: probeFailureCode(error), elapsed_ms: Math.max(0, Date.now() - started), model_type: "" };
-        saveProbeHealth(props.modelId, props.configurationKey, failed);
+        if (props.configurationKey !== undefined) saveProbeHealth(props.modelId, props.configurationKey, failed);
         setResult(failed);
       }
     } finally {
+      props.signal?.removeEventListener("abort", cancel);
       if (request === sequence.current) {
         running.current = false;
         controller.current = undefined;
@@ -71,7 +77,7 @@ export function ModelProbeButton(props: ModelProbeButtonProps) {
   const status = result?.status;
   const latency = result?.status === "passed" ? result.elapsed_ms >= 3000 ? "slow" : "normal" : undefined;
   const Icon = status === "passed" ? CheckCircleOutlined : status === "failed" ? CloseCircleOutlined : status === "accepted" ? ClockCircleOutlined : status === "unsupported" ? MinusCircleOutlined : ApiOutlined;
-  const name = t(`modelProvider.probe.${pending ? "running" : status || "action"}`, { name: props.modelName });
+  const name = t(`modelProvider.probe.${pending ? "running" : status || (props.onVerified ? "apply" : "action")}`, { name: props.modelName });
   const title = props.disabledReason || (pending ? t("modelProvider.probe.running", { name: props.modelName }) : result ? (
     <div className="model-probe-result">
       <strong>{t(`modelProvider.probe.${result.status}`, { name: props.modelName })}</strong>
@@ -79,7 +85,7 @@ export function ModelProbeButton(props: ModelProbeButtonProps) {
       {result.embedding_dimensions ? <span>{t("modelProvider.probe.embeddingDimensions", { dimensions: result.embedding_dimensions })}</span> : null}
       <small>{t("modelProvider.probe.elapsed", { elapsed: result.elapsed_ms })}</small>
     </div>
-  ) : t("modelProvider.probe.hint"));
+  ) : props.onVerified ? name : t("modelProvider.probe.hint"));
   return <Tooltip title={title} trigger={["hover", "focus"]}>
     <span className="model-probe-control" tabIndex={props.disabledReason ? 0 : undefined} aria-label={props.disabledReason ? `${name} · ${props.disabledReason}` : undefined}>
       <Button type="text" aria-label={name} aria-busy={pending} data-probe-status={status} data-probe-latency={latency}

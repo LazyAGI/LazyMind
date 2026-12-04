@@ -12,6 +12,11 @@ on:
     - cron: '0 14 * * 2,4'
   workflow_dispatch:
     inputs:
+      check:
+        description: Business E2E or a focused platform check
+        type: choice
+        options: [e2e, workbuddy-desktop, developer-bridge, platform-checks]
+        default: e2e
       agent:
         description: Agent to run on each fresh GitHub VM
         type: choice
@@ -93,7 +98,7 @@ jobs:
 
   e2e:
     needs: [snapshot, unit-tests]
-    if: ${{ !cancelled() && needs.unit-tests.result == 'success' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}
+    if: ${{ !cancelled() && needs.unit-tests.result == 'success' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.check == 'e2e')) }}
     strategy:
       fail-fast: false
       max-parallel: ${{ (inputs.platform || 'all') == 'all' && 2 || 1 }}
@@ -223,3 +228,60 @@ jobs:
             ${{ runner.temp }}/lazymind-hosted/results/*/artifacts/*.pptx
             ${{ runner.temp }}/lazymind-hosted/results/*/artifacts/*.png
             ${{ runner.temp }}/lazymind-hosted/results/*/artifacts/*.md
+
+  workbuddy-desktop:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.check == 'workbuddy-desktop' || inputs.check == 'platform-checks') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.platform == 'all' && '["macos-15-intel","windows-2025"]' || format('["{0}"]', inputs.platform)) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.11'
+          cache-dependency-path: local/lazymind-cli/go.sum
+      - name: Install official WorkBuddy and verify native desktop discovery
+        run: python scripts/agent_e2e_hosted.py verify-workbuddy-desktop
+
+  developer-bridge:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.check == 'developer-bridge' || inputs.check == 'platform-checks') }}
+    name: Assistant Bridge launcher (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Test WSL path and result handling
+        if: runner.os == 'Linux'
+        run: node --test desktop/scripts/assistant-bridge-wsl.test.mjs
+      - uses: actions/setup-go@v5
+        if: runner.os == 'Windows'
+        with:
+          go-version: '1.25.11'
+          cache-dependency-path: local/lazymind-cli/go.sum
+      - name: Build and test the native Windows Assistant Bridge launcher
+        if: runner.os == 'Windows'
+        working-directory: local/lazymind-cli
+        shell: pwsh
+        run: |
+          $env:LAZYMIND_TEST_BRIDGE_EXE = Join-Path $env:RUNNER_TEMP 'lazymind.exe'
+          go build -o "$env:LAZYMIND_TEST_BRIDGE_EXE" ./cmd/lazymind
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location ../..
+          node --test --test-concurrency=1 desktop/scripts/assistant-bridge-win.test.mjs

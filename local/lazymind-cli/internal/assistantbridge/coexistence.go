@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -26,10 +27,10 @@ import (
 
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/localfile"
+	"lazymind/agentconnector/internal/workflowconnector"
 )
 
-// Older brokers still route some requests by their saved Desktop session.
-const bridgeProtocol = "v11"
+const bridgeProtocol = "v12"
 const bridgeProduct = "lazymind-assistant-bridge"
 const managementHeader = "X-LazyMind-Bridge-Control"
 const foregroundLauncherJobEnv = "LAZYMIND_CONNECTOR_LAUNCHER_JOB"
@@ -129,7 +130,15 @@ func stageBridgeExecutable(root string) (string, error) {
 	if _, err := io.Copy(hash, source); err != nil {
 		return "", err
 	}
+	sidecars, err := workflowconnector.ReadPackage(self)
+	if err != nil {
+		log.Printf("Workflow Connector source package: %v", err)
+	}
+	hash.Write([]byte(sidecars.Identity()))
 	path := filepath.Join(root, "bridge", "bin", hex.EncodeToString(hash.Sum(nil)), filepath.Base(self))
+	if err := sidecars.Stage(path); err != nil {
+		log.Printf("Workflow Connector staged package: %v", err)
+	}
 	if _, err := os.Stat(path); err == nil {
 		return path, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -163,18 +172,31 @@ func stageBridgeExecutable(root string) (string, error) {
 	return path, nil
 }
 
+func developerScope() string {
+	switch os.Getenv("LAZYMIND_RUNTIME_PROFILE") {
+	case connectorconfig.ComposeBridgeProfile:
+		return "compose"
+	case "bridge":
+		if os.Getenv("LAZYMIND_BRIDGE_SCOPE") == "compose" {
+			return "compose"
+		}
+	}
+	return "local"
+}
+
 func bridgeEnvironment(home string, isolated bool) []string {
 	env := []string{}
 	for _, item := range os.Environ() {
 		key, _, _ := strings.Cut(item, "=")
 		if key == connectorconfig.EnvironmentKey || key == "LAZYMIND_HOME" || key == "LAZYMIND_RUNTIME_PROFILE" || key == "LAZYMIND_RUNTIME_ROOT" || key == "LAZYMIND_RUNTIME_OWNER_TOKEN" ||
-			key == "LAZYMIND_BRIDGE_ISOLATED" || strings.EqualFold(key, foregroundLauncherJobEnv) || strings.HasPrefix(key, "LAZYMIND_AGENT_") ||
+			key == "LAZYMIND_BRIDGE_ISOLATED" || key == "LAZYMIND_BRIDGE_SCOPE" || strings.EqualFold(key, foregroundLauncherJobEnv) || strings.HasPrefix(key, "LAZYMIND_AGENT_") ||
 			strings.HasPrefix(key, "LAZYMIND_WORKFLOW_") || strings.HasPrefix(key, "LAZYMIND_DESKTOP_OWNER_") {
 			continue
 		}
 		env = append(env, item)
 	}
-	return append(env, "LAZYMIND_HOME="+home, "LAZYMIND_RUNTIME_PROFILE=bridge", "LAZYMIND_BRIDGE_ISOLATED="+strconv.FormatBool(isolated))
+	return append(env, "LAZYMIND_HOME="+home, "LAZYMIND_RUNTIME_PROFILE=bridge",
+		"LAZYMIND_BRIDGE_ISOLATED="+strconv.FormatBool(isolated), "LAZYMIND_BRIDGE_SCOPE="+developerScope())
 }
 
 func bridgeMatchesScope(status map[string]any, home string, isolated bool) bool {
@@ -183,13 +205,13 @@ func bridgeMatchesScope(status map[string]any, home string, isolated bool) bool 
 }
 
 func compatibleBridge(status map[string]any, home string, isolated bool) bool {
-	return status["version"] == bridgeProtocol && bridgeMatchesScope(status, home, isolated)
+	return status["version"] == bridgeProtocol && status["scope"] == developerScope() && bridgeMatchesScope(status, home, isolated)
 }
 
 func releasableBridge(status map[string]any, home string) bool {
 	// Older scoped brokers still support authenticated deployment release.
 	version := status["version"]
-	return (version == bridgeProtocol || version == "v10" || version == "v9") && bridgeMatchesScope(status, home, false)
+	return (version == bridgeProtocol || version == "v11" || version == "v10" || version == "v9") && bridgeMatchesScope(status, home, false)
 }
 
 func launchBridge(ctx context.Context, executable, home, address string, isolated bool) (map[string]any, error) {
@@ -237,10 +259,15 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 	if err != nil {
 		return nil, err
 	}
+	if desktop, err := connectorconfig.DesktopBridgeRecorded(client.Home); err != nil {
+		return nil, err
+	} else if desktop {
+		return nil, errors.New("LazyMind Desktop owns this connector home; use a separate LAZYMIND_HOME for the developer Bridge")
+	}
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
-	unlock, err := localfile.Lock(filepath.Join(root, "bridge-start.lock"))
+	unlock, err := localfile.LockContext(ctx, filepath.Join(root, "bridge-start.lock"))
 	if err != nil {
 		return nil, err
 	}
@@ -272,56 +299,74 @@ func StartWithClient(ctx context.Context, address string, options ClientOptions)
 		}
 	}
 	seen := map[string]bool{}
+	var available []string
+	var selected string
+	var status map[string]any
 	for _, candidate := range candidates {
 		if seen[candidate] {
 			continue
 		}
 		seen[candidate] = true
-		status, healthErr := Health(ctx, candidate)
-		if healthErr == nil && !compatibleBridge(status, root, false) {
-			// Old bridges have no scoped sessions. A second listener sharing their
-			// legacy credential directory would not be safe isolation.
-			executable, _ := status["executable"].(string)
-			version := status["version"]
-			legacy := executable != "" && status["service"] == nil && (version == "v8" || version == "v9")
-			if legacy || (status["service"] == bridgeProduct && status["home"] == root) {
-				return nil, errors.New("an incompatible Assistant Bridge is using this environment; it was preserved. Stop its owning deployment before upgrading the shared bridge, then retry")
-			}
+		current, err := Health(ctx, candidate)
+		if err != nil {
+			available = append(available, candidate)
 			continue
 		}
-		if healthErr != nil {
-			listener, err := net.Listen("tcp", candidate)
-			if err != nil {
-				continue
-			}
-			_ = listener.Close()
-			executable, err := stageBridgeExecutable(root)
-			if err != nil {
-				return nil, err
-			}
-			status, err = launchBridge(ctx, executable, root, candidate, false)
-			if err != nil {
-				return nil, err
-			}
+		if compatibleBridge(current, root, false) {
+			selected, status = candidate, current
+			break
 		}
-		endpoint := connectorconfig.BridgeEndpoint{URL: "http://" + candidate, Broker: "http://" + candidate}
-		if err := connectorconfig.WriteBridgeEndpoint(root, endpoint); err != nil {
-			return nil, err
-		}
-		var registered struct {
-			URL string `json:"url"`
-		}
-		if err := manageBridge(ctx, candidate, token, "acquire", client, &registered); err != nil {
-			return nil, err
-		}
-		endpoint.URL = registered.URL
-		if err := connectorconfig.WriteBridgeEndpoint(client.Home, endpoint); err != nil {
-			return nil, err
-		}
-		status["bridge_url"] = registered.URL
-		return status, nil
 	}
-	return nil, errors.New("Assistant Bridge unavailable: existing services are incompatible or ports are occupied; existing services were preserved. Close the obsolete bridge or configure a free loopback address and retry")
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if selected == "" {
+		for _, candidate := range available {
+			listener, err := net.Listen("tcp", candidate)
+			if err == nil {
+				_ = listener.Close()
+				selected = candidate
+				break
+			}
+		}
+	}
+	if selected == "" {
+		return nil, errors.New("Assistant Bridge unavailable: no usable loopback address")
+	}
+	// Provision the current distribution before the deployment uses it.
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	if err := workflowconnector.Provision(ctx, client.Home, self, true); err != nil {
+		log.Printf("Workflow Connector package: %v", err)
+	}
+	if status == nil {
+		executable, err := stageBridgeExecutable(root)
+		if err != nil {
+			return nil, err
+		}
+		status, err = launchBridge(ctx, executable, root, selected, false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	endpoint := connectorconfig.BridgeEndpoint{URL: "http://" + selected, Broker: "http://" + selected}
+	if err := connectorconfig.WriteBridgeEndpoint(root, endpoint); err != nil {
+		return nil, err
+	}
+	var registered struct {
+		URL string `json:"url"`
+	}
+	if err := manageBridge(ctx, selected, token, "acquire", client, &registered); err != nil {
+		return nil, err
+	}
+	endpoint.URL = registered.URL
+	if err := connectorconfig.WriteBridgeEndpoint(client.Home, endpoint); err != nil {
+		return nil, err
+	}
+	status["bridge_url"] = registered.URL
+	return status, nil
 }
 
 func manageBridge(ctx context.Context, address, token, action string, client ClientOptions, output any) error {
@@ -331,19 +376,20 @@ func manageBridge(ctx context.Context, address, token, action string, client Cli
 		return err
 	}
 	request.Header.Set(managementHeader, token)
-	response, err := (&http.Client{Timeout: 15 * time.Second}).Do(request)
+	response, err := bridgeHTTPClient.Do(request)
 	if err != nil {
 		return err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return fmt.Errorf("Assistant Bridge %s failed: %s", action, strings.TrimSpace(string(body)))
+		return fmt.Errorf("Assistant Bridge %s failed (HTTP %d): %s", action, response.StatusCode, strings.TrimSpace(string(body)))
 	}
 	if output != nil {
-		return json.NewDecoder(response.Body).Decode(output)
+		return decodeBridgeResponse(response.Body, output)
 	}
-	return nil
+	_, err = io.Copy(io.Discard, io.LimitReader(response.Body, 8192))
+	return err
 }
 
 func ReleaseClient(ctx context.Context, options ClientOptions) error {
@@ -678,6 +724,9 @@ func (b *sharedBridge) browserHome(identity string) (string, error) {
 	if home, err := registeredBrowserHome(b.clients, identity); home != "" || err != nil {
 		return home, err
 	}
+	if b.server.scope == "compose" {
+		return "", errors.New("this browser origin has no Compose Assistant Bridge registration")
+	}
 	return connectorconfig.EnvironmentHome(b.root, identity)
 }
 
@@ -771,6 +820,10 @@ func listenerAbsent(address string) bool {
 }
 
 func (s *Server) originMatchesEnvironment(origin string) bool {
+	if s.scope == "desktop" {
+		expected, err := connectorconfig.OriginIdentity(origin)
+		return err == nil && s.desktopOrigin == expected
+	}
 	identity, err := connectorconfig.EnvironmentIdentity(s.store.Directory())
 	if err != nil {
 		return false

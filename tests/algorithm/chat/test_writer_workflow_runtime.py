@@ -201,8 +201,14 @@ def test_writer_continuation_keeps_launch_request_identity(monkeypatch, step, co
 
     # A genuinely different workflow request must still fail provenance checks.
     context.params['launch_user_input'] = '写一篇完全不同的文章'
-    with pytest.raises(ValueError, match='belongs to a different user request'):
-        execute()
+    result = execute()
+    assert result['ok'] is False and result['retryable'] is False
+    assert result['code'] == 'WRITER_REQUEST_MISMATCH'
+    assert 'belongs to a different user request' in result['message']
+    # The runner stops on this permanent contract failure, without another LLM round.
+    from lazymind.chat.engine.subagent.runner import WorkflowToolFailure, _record_workflow_tool_failures
+    with pytest.raises(WorkflowToolFailure, match='restart from prepare'):
+        _record_workflow_tool_failures({'tool_results': [{'name': execute.__name__, 'result': result}]}, {})
 
 
 def test_writer_direct_request_still_uses_authoritative_input():

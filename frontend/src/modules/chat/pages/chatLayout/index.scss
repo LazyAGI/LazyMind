@@ -1,4 +1,4 @@
-.detail-container .right-box:not(.right-box--expanded-tab) {
+.detail-container > .right-box:not([hidden]) {
   width: var(--context-panel-width);
   min-width: 0;
   flex-shrink: 0;
@@ -109,6 +109,14 @@
   align-items: stretch;
   overflow: hidden;
 
+  .workflow-chat-content:not([hidden]) { display: contents; }
+  .workflow-task-content {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 12px 16px;
+  }
+
   .chat-conversation-pane {
     position: relative;
     display: flex;
@@ -155,8 +163,7 @@
     --workflow-expanded-rail-width: var(--workflow-rail-pane-width);
     padding-top: 42px;
 
-    .chat-conversation-pane,
-    .right-box--expanded-tab {
+    .chat-conversation-pane {
       position: absolute;
       top: 42px;
       right: 0;
@@ -218,16 +225,7 @@
 
     .chat-conversation-pane--hidden { visibility: hidden; }
 
-    .right-box--expanded-tab {
-      height: auto;
-      padding: 16px;
-      overflow: hidden;
-    }
 
-    .right-box--tab-hidden {
-      visibility: hidden;
-      pointer-events: none;
-    }
   }
 
   .workflow-rail-toggle {
@@ -250,8 +248,104 @@
   &--rail-collapsed {
     --workflow-expanded-rail-width: 0px;
 
-    .workflow-panel--expanded :is(.workflow-panel__approval-bar, .workflow-panel__footer) {
-      padding-inline-end: 80px;
+    > .workflow-rail-shortcuts {
+      --shortcut-bottom: 92px;
+      &[aria-hidden="true"] { visibility: hidden; }
+    }
+
+    .chat-conversation-pane--floating {
+      width: min(560px, calc(100% - 16px));
+      height: min(640px, var(--transcript-space, calc(100% - 16px)));
+      z-index: 101;
+      inset: var(--transcript-y, 8px) auto auto var(--transcript-x, 8px);
+      visibility: hidden;
+      opacity: 0;
+      pointer-events: none;
+      clip-path: var(--launcher-clip);
+      transition: clip-path 160ms ease-in-out, opacity 120ms ease, visibility 0s 160ms;
+
+      &.chat-conversation-pane--transcript-open {
+        visibility: visible;
+        opacity: 1;
+        pointer-events: auto;
+        clip-path: inset(-24px round 16px);
+        transition-delay: 0s;
+      }
+      @media (prefers-reduced-motion: reduce) { transition: none; }
+      overflow: hidden;
+      outline: none;
+      border: 1px solid #dfe6ef;
+      border-radius: 16px;
+      background: #fff;
+      box-shadow: 0 6px 24px #25334a21;
+
+      .workflow-chat-content > :not(.chat-chat-container, [role="alert"]) { display: none; }
+
+      .chat-chat-container { padding: 0; }
+      .message-container { margin: 0; padding: 12px 18px; overscroll-behavior: contain; }
+
+      .input-wrapper {
+        padding: 4px 10px 8px;
+
+        .input-top { padding: 6px 10px; border-radius: 12px; }
+        .input-field { gap: 4px; }
+        .message-input {
+          min-height: 22px;
+          max-height: 88px;
+          font-size: 14px;
+          line-height: 22px;
+
+          &::before {
+            max-width: 100%;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+          }
+        }
+
+        @container workflow-composer (min-width: 440px) {
+          .chat-input-surface .input-top .input-field .input-bottom-actions .chat-core-actions { flex-basis: 0; }
+        }
+      }
+    }
+    .workflow-transcript-toolbar {
+      cursor: grab;
+      touch-action: none;
+      user-select: none;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex: none;
+      padding: 8px 10px;
+      border-bottom: 1px solid #edf0f4;
+      button {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 7px;
+        border: 0;
+        border-radius: 6px;
+        background: transparent;
+        color: #526178;
+        cursor: pointer;
+        &:hover { background: #f1f5fa; }
+        &:focus-visible { outline: 2px solid #467eea; }
+      }
+      > button:first-child > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      small { white-space: nowrap; }
+      > button:first-child { min-width: 0; margin-right: auto; color: #27354b; font-weight: 600; }
+      [data-drag-handle] { cursor: grab; touch-action: none; }
+      small { font-weight: 400; color: #64748b; }
+      .workflow-transcript-tabs {
+        display: flex;
+        flex-shrink: 0;
+        gap: 2px;
+        padding: 2px;
+        border-radius: 7px;
+        background: #f3f5f8;
+        button { cursor: pointer; white-space: nowrap; }
+        .active { background: #fff; color: #245cce; box-shadow: 0 1px 3px #20344a1a; }
+      }
     }
   }
 
@@ -532,39 +626,6 @@
     }
   }
 
-  // Keep this after the base .right-box rule: equal-specificity declarations in
-  // that rule otherwise reset the expanded tab back to relative positioning.
-  &--workflow-expanded > .right-box.right-box--expanded-tab {
-    position: absolute;
-    top: 42px;
-    right: 0;
-    bottom: 0;
-    width: var(--workflow-rail-pane-width);
-    min-width: 0;
-    height: auto;
-    padding: 16px;
-    display: flex;
-    visibility: visible;
-    overflow: hidden;
-    z-index: 30;
-    background: #fff;
-
-    > .task-center,
-    > .artifact-panel {
-      width: 100%;
-      height: 100%;
-      min-height: 0;
-    }
-
-    > .right-box-resize-handle {
-      display: none;
-    }
-  }
-
-  &--workflow-expanded > .right-box.right-box--expanded-tab.right-box--tab-hidden {
-    visibility: hidden;
-  }
-
   .task-panel-restore-btn {
     position: absolute;
     right: 0;
@@ -626,4 +687,14 @@
 @media (prefers-reduced-motion: reduce) {
   .detail-container .right-box,
   .detail-container .task-panel-restore-btn { transition: none !important; }
+}
+
+
+.topic-explainer-conversation-header {
+  flex: none;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--ant-color-border-secondary, #ededed);
+  color: var(--ant-color-text-secondary, #596579);
+  font-size: 13px;
+  font-weight: 600;
 }

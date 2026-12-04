@@ -1,0 +1,18 @@
+locale: en-US
+classification:
+  category: Information analysis
+  tags:
+    - Topic Explainer
+    - Technical deep dive
+    - Interactive diagrams
+presentation:
+  card:
+    title: Topic Explainer
+    description: Break down papers, docs, or technical topics into interactive explainer pages
+    output_type: web
+    output_label: Interactive explainer page
+    cover_asset: cover
+    result_summary: Generate a progressive interactive explainer for a topic or source document
+  detail:
+    title: Topic Explainer
+    description: Enter a technical topic or attach source materials to build a clear, progressive explainer page with interactive diagrams.

@@ -380,6 +380,15 @@ steps:
 
       Plan a coherent narrative with page-specific claims, supporting facts, mechanisms,
       comparisons and transitions. Respect the confirmed scope/count, including one page.
+      For status or decision briefs, cross-check the progress, risk, action and
+      summary pages against the original decision for each item. Keep its
+      current status separate from its authorized action, owner, deadline and
+      conditions. Include a short attributable source passage in the working
+      material for exceptions or changed commitments. An incomplete item has
+      no implied deadline. Never extend one item's decision to a whole group.
+      For a selected foreground figure, write its placement on the intended page
+      as ![caption](registered-filename.png). List comparison/gallery figures
+      in display order. Name the original table number when planning a redraw.
       Preserve every selected paper, requested reflection and source attribution. Use
       the source prerequisite order for academic decks. Missing optional materials do
       not block a self-contained request; missing facts remain explicit gaps.
@@ -472,6 +481,8 @@ steps:
       4. Assets: approved evidence images, background binding and intended use. Reuse
       real asset references; explicitly state when no external image is needed.
 
+      Preserve the item-level scope of confirmed decisions, deferrals and
+      unresolved questions in both the visible copy and the speaker note.
       Each prompt must be self-contained for page generation, beyond simply copying
       its outline. Preserve all approved technical claims, mechanisms and conditions
       as visible content or labelled figures. Notes cannot replace the explanation

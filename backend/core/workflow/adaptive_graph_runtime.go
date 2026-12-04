@@ -106,7 +106,7 @@ func validateAdaptiveRuntime(ctx context.Context, tx *gorm.DB, s orm.WorkflowSes
 				}
 			}
 			for _, attempt := range snapshot.Attempts {
-				if attempt.StepID == op.StepID && attempt.Validity != "stale" && attempt.Status != "failed" && attempt.Status != "interrupted" && attempt.Status != "cancelled" {
+				if attempt.StepID == op.StepID && attempt.Validity != "stale" && attempt.Status != "failed" && attempt.Status != "interrupted" && attempt.Status != "canceled" {
 					return fmt.Errorf("only an unexecuted or failed step can be skipped")
 				}
 			}

@@ -1,0 +1,30 @@
+{
+  "nodes": {
+    "x": {"label":"隐藏状态","detail":"x ∈ ℝᵈ","kind":"tensor"},
+    "moe": {"label":"MoE 子层"},
+    "y": {"label":"子层输出","detail":"y ∈ ℝᵈ","kind":"tensor"},
+    "router": {"label":"选择专家","detail":"Top-2 Router"},
+    "dispatch": {"label":"分发 token","inputs":["values","indices"]},
+    "first": {"label":"专家 E₁"},
+    "second": {"label":"专家 E₃"},
+    "sum": {"label":"加权求和","kind":"operator","inputs":["first","second","weights"]}
+  },
+  "edges": {
+    "into": {"from":"x","to":"moe","label":"x"},
+    "out": {"from":"moe","to":"y","label":"y"},
+    "score": {"from":"x","to":"router","label":"x"},
+    "value": {"from":"x","to":"dispatch","label":"原始向量 x","port":"values"},
+    "select": {"from":"router","to":"dispatch","label":"编号 1、3","kind":"route","port":"indices"},
+    "weights": {"from":"router","to":"sum","label":"w₁、w₃","kind":"weight","port":"weights"},
+    "send1": {"from":"dispatch","to":"first","label":"x"},
+    "send3": {"from":"dispatch","to":"second","label":"x"},
+    "part1": {"from":"first","to":"sum","label":"E₁(x)","port":"first"},
+    "part3": {"from":"second","to":"sum","label":"E₃(x)","port":"second"},
+    "result": {"from":"sum","to":"y","label":"y"}
+  },
+  "views": {
+    "overview": {"title":"MoE 子层的输入与输出","rows":[["x"],["moe"],["y"]]},
+    "routing": {"title":"MoE 子层内部的一次路由","detail_of":"moe","focus":["dispatch","sum"],
+                "rows":[["x"],["router"],["dispatch"],["first","second"],["sum"],["y"]]}
+  }
+}
