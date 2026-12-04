@@ -280,6 +280,27 @@ describe('shared workflow compact layout', () => {
     },
   );
 
+  it('keeps the running stage marker beside its label when switching tabs', async () => {
+    fixture.session.status = 'active';
+    fixture.session.steps![1].status = 'running';
+    fixture.session.projection = {
+      display: { status: 'running', reason: 'running', approval_step_id: '' },
+      past: ['prepare'], current: ['write_document'],
+    };
+    render(<WorkflowPanel conversationId='layout-test' />);
+    const draft = await screen.findByRole('tab', { name: /成稿/, selected: true });
+    const label = within(draft).getByText('成稿').parentElement;
+    expect(draft.querySelector('.workflow-panel__step-status--running')?.previousElementSibling).toBe(label);
+
+    fireEvent.click(screen.getByRole('tab', { name: /写作准备/ }));
+    await screen.findByRole('tab', { name: /写作准备/, selected: true });
+    expect(within(draft).getByRole('img', { name: '当前' }).previousElementSibling).toBe(label);
+
+    fireEvent.click(draft);
+    await screen.findByRole('tab', { name: /成稿/, selected: true });
+    expect(draft.querySelector('.workflow-panel__step-status--running')?.previousElementSibling).toBe(label);
+  });
+
   it('preserves a tab selected before the initial follow effect runs', async () => {
     fixture.ui.tabs!.push({ id: 'optional', label: '可选步骤', slots: [] });
     fixture.session.projection!.nodes = { optional: {

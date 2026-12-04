@@ -1274,6 +1274,27 @@ describe("ChatLayout conversation loading", () => {
     expect(screen.queryByTestId("task-center")).not.toBeInTheDocument();
   });
 
+  it("replays the subtask pending reply indicator", async () => {
+    const session = (status: "running" | "waiting_input") => ({
+      session_id: "wf-1", status: "active", steps: [],
+      projection: { display: { status, input_step_id: status === "waiting_input" ? "collect_materials" : "" } },
+    });
+    mocks.workflowSessions.source = session('running');
+    const view = render(<ChatLayout {...sidebarProps} />);
+    await screen.findByTestId('task-center');
+    act(() => window.dispatchEvent(new CustomEvent('lazymind:workflow-panel-expanded', { detail: {conversationId: 'source', expanded: true} })));
+    fireEvent.click(screen.getByRole('tab', {name: /taskCenter.panelTitle/}));
+    const chat = () => screen.getByRole('tab', {name: /chat.workflowRailConversation/});
+    expect(chat()).not.toHaveTextContent('chat.workflowReplyNeeded');
+    mocks.workflowSessions.source = session('waiting_input');
+    view.rerender(<ChatLayout {...sidebarProps} />);
+    expect(screen.getByRole('tab', {name: /taskCenter.panelTitle/})).toHaveAttribute('aria-selected', 'true');
+    expect(chat()).toHaveTextContent('chat.workflowReplyNeeded');
+    mocks.workflowSessions.source = session('running');
+    view.rerender(<ChatLayout {...sidebarProps} />);
+    expect(chat()).not.toHaveTextContent('chat.workflowReplyNeeded');
+  });
+
   it("preserves the expanded workflow conversation and task views", async () => {
     mocks.getConversationDetail.mockResolvedValue({ data: { conversation: { conversation_id: "source", display_name: "论文写作验收" } } });
     mocks.workflowSessions.source = { session_id: "wf-1", status: "active", steps: [] };
