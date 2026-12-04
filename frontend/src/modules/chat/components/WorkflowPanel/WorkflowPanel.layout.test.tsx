@@ -1011,6 +1011,20 @@ describe('shared workflow compact layout', () => {
     expect(within(footer).getByRole('button', { name: '成稿' })).toBeVisible();
   });
 
+  it.each([
+    ['生成四页\n\nClarification answers:\n输出格式？HTML', '\n\nConfirmed workflow parameters:\n{"slide_count":"4","format":"html"}\n\nConfirmed workflow parameters:\n{"format":"html","slide_count":"4"}'],
+    ['按样例写作\n{"sections":["引言","正文"]}', '\n\nConfirmed workflow parameters:\n{"word_target":500}'],
+    ['请保留以下 JSON：\n{"caption":"示例"}', ''],
+    ['说明\n\nConfirmed workflow parameters:\n{"draft":true}\n还有补充', ''],
+  ])('shows user intent without trailing execution parameters (%#)', async (visible, suffix) => {
+    fixture.session.intent_context = JSON.stringify({ text: visible + suffix });
+    render(<WorkflowPanel conversationId='layout-test' />);
+    fireEvent.click(screen.getByRole('button', { name: '工作流操作' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /用户意图/ }));
+    const dialog = screen.getByRole('dialog', { name: '用户意图' });
+    expect(within(dialog).getByText(visible, { normalizer: text => text })).toBeInTheDocument();
+  });
+
   it('opens user intent from the menu and returns focus when dismissed with Escape', async () => {
     fixture.session.intent_context = JSON.stringify({ text: '保留原文和图片' });
     render(<WorkflowPanel conversationId='layout-test' />);
