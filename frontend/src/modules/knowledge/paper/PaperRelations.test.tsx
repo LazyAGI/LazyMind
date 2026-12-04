@@ -6,7 +6,11 @@ import { listExpansions, type Expansion } from '../api/paperWorkflows';
 import { libraryFixture, paperFixture } from './__tests__/fixtures';
 import PaperDetailDrawer from './PaperDetailDrawer';
 vi.mock('./PaperAttachmentPreview', () => ({ default: () => <div>附件预览</div> }));
-vi.mock('../api/academicReferences', () => ({ listAcademicReferences: vi.fn(), extractAcademicReferences: vi.fn() }));
+vi.mock('../api/academicReferences', () => ({
+    listAcademicReferences: vi.fn(), extractAcademicReferences: vi.fn(),
+    getBibliographyCompletion: vi.fn().mockResolvedValue({ status: 'idle', task_name: '补充完整题录' }),
+    retryBibliographyCompletion: vi.fn(),
+}));
 vi.mock('../api/paperWorkflows', () => ({ listExpansions: vi.fn() }));
 function fixture() {
     const data = libraryFixture({ papers: [

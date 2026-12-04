@@ -23,6 +23,30 @@ function Notice(props: Omit<ComponentProps<typeof PaperImportStatus>, 'open' | '
 }
 const openNotice = () => fireEvent.click(screen.getByRole('button', { name: /^通知：/ }));
 describe('paper import operations', () => {
+  it('combines PDFs from one upload into one history entry with both details', async () => {
+    const first = operation('pdf-one', { entry_type: 'pdf_upload', source: { batch_group_id: 'upload-session' }, summary: { ...operation('pdf-one').summary, total: 1, ready: 1, skipped: 0 } });
+    const second = operation('pdf-two', { entry_type: 'pdf_upload', source: { batch_group_id: 'upload-session' }, summary: { ...operation('pdf-two').summary, total: 1, ready: 1, skipped: 0 } });
+    vi.mocked(getAcademicImportBatch).mockImplementation(async id => ({ operation: id === first.id ? first : second,
+      items: [paper(id, { batch_id: id, status: 'succeeded', result_kind: 'imported', current_state: 'ready' })], next_cursor: '' }));
+    render(<Notice canWrite onRetry={vi.fn()} page={{ ...emptyImportBatchPage(), items: [first, second] }} />);
+    openNotice();
+    expect(screen.getAllByText('上传 PDF · 2 篇')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /^展开导入记录/ }));
+    expect(await screen.findByRole('link', { name: 'Paper pdf-one' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Paper pdf-two' })).toBeInTheDocument();
+  });
+  it('retries only the failed PDF inside a grouped upload', async () => {
+    const ready = operation('pdf-ready', { entry_type: 'pdf_upload', source: { batch_group_id: 'upload-session' }, summary: { ...operation('pdf-ready').summary, total: 1, ready: 1, skipped: 0 } });
+    const failed = operation('pdf-failed', { entry_type: 'pdf_upload', source: { batch_group_id: 'upload-session' }, status: 'failed', summary: { ...operation('pdf-failed').summary, total: 1, ready: 0, skipped: 0, failed: 1, retryable: 1, needs_action: 1 } });
+    const retry = vi.fn(async () => {});
+    vi.mocked(getAcademicImportBatch).mockImplementation(async id => ({ operation: id === ready.id ? ready : failed, items: [paper(id)], next_cursor: '' }));
+    render(<Notice canWrite onRetry={retry} page={{ ...emptyImportBatchPage(), items: [ready, failed] }} />);
+    openNotice();
+    fireEvent.click(screen.getByRole('tab', { name: '导入记录' }));
+    fireEvent.click(screen.getByRole('button', { name: '重试失败项（1）' }));
+    await waitFor(() => expect(retry).toHaveBeenCalledOnce());
+    expect(retry).toHaveBeenCalledWith('pdf-failed', expect.any(String));
+  });
   it('keeps saved bibliography visible when PDF enrichment fails', async () => {
     const batch = operation('enrichment', { entry_type: 'bibliography', status: 'failed' });
     batch.summary = { ...batch.summary, total: 1, ready: 0, skipped: 0, failed: 1, needs_action: 1, retryable: 1 };
