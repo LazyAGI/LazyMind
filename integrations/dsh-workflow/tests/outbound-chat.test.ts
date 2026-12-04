@@ -23,6 +23,7 @@ function fixture() {
     ownEvents: () => events.map((e, i) => ({ ...e, seq: i, time: i })) }
   const agent = { session, inbox: { nextTurn: [], nextStep: [] }, whenIdle: vi.fn(async () => {}) }
   const controller = {
+    list: vi.fn(async () => ({ items: [{ sessionId: session.id, origin: 'user', blank: false }] })),
     create: vi.fn(async (req: {sessionId: string}) => req),
     resolveAgent: vi.fn(async () => ({ agent })),
     prompt: vi.fn(async (req: {requestId: string; content: {text: string}[]}) => {
@@ -57,6 +58,27 @@ it('binds before prompting, returns only real text, and resumes the same DSH ses
   expect(f.controller.resolveAgent).toHaveBeenLastCalledWith(f.session.id)
   expect(f.bridge.publishChat.mock.calls[1][2]).toEqual({type: 'message', text: 'actual Follow up'})
 })
+
+it('continues an existing visible native root without creating a thread or replaying on recovery', async () => {
+  const f = fixture()
+  f.session.header.id = f.session.id = 'session-native'
+  const followUp: ChatRun = { ...run, action: 'resume', provider_thread_id: f.session.id }
+  await executeChat(f.ctx, f.bridge, pair, followUp, f.lifetime.signal)
+  await executeChat(f.ctx, f.bridge, pair, { ...followUp, action: 'recover' }, f.lifetime.signal)
+  expect(f.controller.create).not.toHaveBeenCalled()
+  expect(f.controller.prompt).toHaveBeenCalledOnce()
+  expect(f.controller.prompt).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-native' }), expect.anything())
+  expect(f.bridge.publishChat.mock.calls.at(-1)?.[2].type).toBe('completed')
+})
+
+it('rejects native threads outside the visible root catalog', async () => {
+  const f = fixture()
+  await executeChat(f.ctx, f.bridge, pair, { ...run, action: 'resume', provider_thread_id: 'hidden-native' }, f.lifetime.signal)
+  expect(f.controller.resolveAgent).not.toHaveBeenCalled()
+  expect(f.controller.prompt).not.toHaveBeenCalled()
+  expect(f.bridge.publishChat.mock.calls.at(-1)?.[2].type).toBe('failed')
+})
+
 
 it('reconciles a completed native turn with the same receipts after losing the bridge response', async () => {
   const f = fixture()

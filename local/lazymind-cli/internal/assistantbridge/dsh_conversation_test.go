@@ -51,7 +51,7 @@ func TestDSHConversationRelaysOnlyWithCurrentAccountAndPairedProfile(t *testing.
 		t.Fatal(err)
 	}
 	submit := func(token string) int {
-		req := httptest.NewRequest(http.MethodPost, "/v1/workflow-host/conversation", strings.NewReader(`{"thread_id":"root","host_id":"spoof","cwd":"/testing/project","display_name":"topic","turns":[{"turn_id":"m1","user":"hello","assistant":"answer"}]}`))
+		req := httptest.NewRequest(http.MethodPost, "/v1/workflow-host/conversation", strings.NewReader(`{"thread_id":"root","host_id":"spoof","execution_host_id":"spoof","can_resume":true,"cwd":"/testing/project","display_name":"topic","turns":[{"turn_id":"m1","user":"hello","assistant":"answer"}]}`))
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("X-LazyMind-Connector-Id", pair.ConnectorID)
 		resp := httptest.NewRecorder()
@@ -65,7 +65,7 @@ func TestDSHConversationRelaysOnlyWithCurrentAccountAndPairedProfile(t *testing.
 		t.Fatalf("valid credential: status=%d upstream=%d", status, calls)
 	}
 	record := received.Sessions[0]
-	if record.ThreadID != "root" || record.ProjectName != "project" || record.TurnCount != 1 || record.Turns[0].Assistant != "answer" {
+	if record.ExecutionHostID != pair.ConnectorID || record.ThreadID != "root" || record.ProjectName != "project" || record.TurnCount != 1 || record.Turns[0].Assistant != "answer" {
 		t.Fatalf("bad transcript projection %+v", record)
 	}
 }

@@ -124,13 +124,14 @@ type Source struct {
 // NativeSession is the provider-owned catalog and normalized transcript for
 // one native Agent session.
 type NativeSession struct {
-	ThreadID      string       `json:"thread_id"`
-	ProjectKey    string       `json:"project_key"`
-	ProjectName   string       `json:"project_name"`
-	DisplayName   string       `json:"display_name"`
-	NativeUpdated time.Time    `json:"native_updated_at"`
-	TurnCount     int          `json:"turn_count"`
-	Turns         []NativeTurn `json:"turns,omitempty"`
+	ExecutionHostID string       `json:"execution_host_id,omitempty"`
+	ThreadID        string       `json:"thread_id"`
+	ProjectKey      string       `json:"project_key"`
+	ProjectName     string       `json:"project_name"`
+	DisplayName     string       `json:"display_name"`
+	NativeUpdated   time.Time    `json:"native_updated_at"`
+	TurnCount       int          `json:"turn_count"`
+	Turns           []NativeTurn `json:"turns,omitempty"`
 }
 
 type NativeTurn struct {
@@ -209,7 +210,7 @@ func (s *Service) ResolveInvocation(
 	var run orm.ExternalChatRun
 	err = s.db.WithContext(ctx).
 		Where("conversation_id = ? AND actor_user_id = ? AND provider = ? AND host_id = ? AND provider_thread_id = ? AND status = ?",
-			binding.ConversationID, owner, source.Provider, source.HostID, source.ThreadID, "running").
+			binding.ConversationID, owner, source.Provider, binding.ExecutionHost(), source.ThreadID, "running").
 		Order("created_at DESC").Take(&run).Error
 	if err == nil {
 		link.ExternalRef, link.HistoryID = run.ID, run.HistoryID
@@ -260,6 +261,10 @@ func (s *Service) BindManagedThread(
 		Where("conversation_id = ? AND provider = ?", conversationID, source.Provider).
 		Take(&existing).Error
 	if err == nil {
+		if source.Provider == "deepseek-harness" && !existing.ManagedByLazyMind && existing.CreatedByUserID == owner &&
+			existing.ExecutionHostID == source.HostID && existing.ProviderThreadID == source.ThreadID {
+			return nil
+		}
 		return ErrThreadOwned
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -614,6 +619,15 @@ func (s *Service) importNativeSession(
 	if err != nil {
 		return err
 	}
+	if provider == "deepseek-harness" && binding.ExecutionHostID != session.ExecutionHostID {
+		if session.ExecutionHostID != "" && !validIdentity(session.ExecutionHostID, 128) {
+			return ErrInvalidSource
+		}
+		if err := s.db.WithContext(ctx).Model(&binding).Update("execution_host_id", session.ExecutionHostID).Error; err != nil {
+			return err
+		}
+		binding.ExecutionHostID = session.ExecutionHostID
+	}
 	if err := s.ensureConversation(ctx, owner, binding, source); err != nil {
 		return err
 	}
@@ -727,7 +741,7 @@ func (s *Service) importNativeSession(
 	return s.db.WithContext(ctx).Model(&orm.Conversation{}).Where("id = ?", binding.ConversationID).
 		UpdateColumns(map[string]any{
 			"display_name": gorm.Expr("CASE WHEN title_source = 'user' THEN display_name ELSE ? END", session.DisplayName), "chat_times": historyCount,
-			"chat_executor": chatExecutor(provider), "updated_at": conversationUpdatedAt,
+			"chat_executor": chatExecutor(binding), "updated_at": conversationUpdatedAt,
 		}).Error
 }
 
@@ -737,6 +751,11 @@ func (s *Service) managedHistoryID(
 	turn NativeTurn,
 	createdAt time.Time,
 ) (string, error) {
+	// DSH filters the paired executor's prompt receipts before syncing. A native
+	// user can repeat the same question, so matching by prompt text loses turns.
+	if provider == "deepseek-harness" {
+		return "", nil
+	}
 	var direct int64
 	if err := s.db.WithContext(ctx).Model(&orm.ExternalChatRun{}).
 		Where("history_id = ? AND conversation_id = ? AND actor_user_id = ? AND provider = ? AND provider_thread_id = ?",
@@ -827,7 +846,7 @@ func (s *Service) ensureConversation(
 			return nil
 		}
 		updates := map[string]any{
-			"chat_executor": chatExecutor(source.Provider), "updated_at": now,
+			"chat_executor": chatExecutor(binding), "updated_at": now,
 		}
 		if source.Provider != "deepseek-harness" {
 			updates["deleted_at"], updates["archived_at"], updates["archive_folder_id"] = nil, nil, nil
@@ -859,7 +878,7 @@ func (s *Service) ensureConversation(
 	conversation = orm.Conversation{
 		ID: binding.ConversationID, DisplayName: label,
 		ChannelID: "default", SearchConfig: json.RawMessage(`{}`), Ext: ext,
-		Models: json.RawMessage(`[]`), ChatExecutor: chatExecutor(source.Provider),
+		Models: json.RawMessage(`[]`), ChatExecutor: chatExecutor(binding),
 		EnableWorkflow: &policy.EnableWorkflow, WorkflowMode: &policy.WorkflowMode,
 		EnableSubagent: &policy.EnableSubagent,
 		BaseModel:      orm.BaseModel{CreateUserID: owner, CreateUserName: owner, CreatedAt: now, UpdatedAt: now},
@@ -953,7 +972,11 @@ func activityLabel(provider, threadID string) string {
 	return label + " · " + threadID
 }
 
-func chatExecutor(provider string) string {
+func chatExecutor(binding orm.ExternalAgentBinding) string {
+	provider := binding.Provider
+	if provider == "deepseek-harness" && binding.ExecutionHostID != "" {
+		return provider
+	}
 	switch provider {
 	case "codex", "cursor", "workbuddy":
 		return provider

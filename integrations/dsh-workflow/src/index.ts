@@ -61,7 +61,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       const heartbeat = current.configRevision && pairing.runtime_revision
         ? reportRuntime(host, runtimeHeaders, runtimeLifetime.signal)
         : Promise.resolve()
-      const history = pollNativeConversations(ctx, pairing, (snapshot, signal) => host.syncConversation(snapshot, signal), runtimeLifetime.signal)
+      const history = pollNativeConversations(ctx, pairing, (snapshot, signal) => host.syncConversation({ ...snapshot, can_resume: true }, signal), runtimeLifetime.signal)
       const polling = pollChat(ctx, host, pairing, runtimeLifetime.signal)
       presentation = { serverName: current.serverName, webUrl: current.webUrl }
       binding = { lookup: host.lookupBinding('deepseek-harness'), config: presentation }

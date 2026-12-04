@@ -78,13 +78,14 @@ type ExecutionPolicy interface {
 }
 
 type NativeSession struct {
-	ThreadID      string       `json:"thread_id"`
-	ProjectKey    string       `json:"project_key"`
-	ProjectName   string       `json:"project_name"`
-	DisplayName   string       `json:"display_name"`
-	NativeUpdated time.Time    `json:"native_updated_at"`
-	TurnCount     int          `json:"turn_count"`
-	Turns         []NativeTurn `json:"turns,omitempty"`
+	ExecutionHostID string       `json:"execution_host_id,omitempty"`
+	ThreadID        string       `json:"thread_id"`
+	ProjectKey      string       `json:"project_key"`
+	ProjectName     string       `json:"project_name"`
+	DisplayName     string       `json:"display_name"`
+	NativeUpdated   time.Time    `json:"native_updated_at"`
+	TurnCount       int          `json:"turn_count"`
+	Turns           []NativeTurn `json:"turns,omitempty"`
 }
 
 type NativeTurn struct {

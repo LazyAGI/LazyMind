@@ -1221,7 +1221,7 @@ function isManagedThread(id, pairing) {
 function nativeConversation(session) {
 	return projectConversation(session.header, session.ownEvents());
 }
-function projectConversation(header, events) {
+function projectConversation(header, events, pairing) {
 	if (header.origin === "subagent" || header.delegationDepth) return;
 	const turns = [];
 	let active;
@@ -1235,7 +1235,12 @@ function projectConversation(header, events) {
 		if (event.type === "user/message") {
 			const message = object(data.message) ?? data;
 			const user = visibleText(message);
-			if (object(message.source)?.kind !== "user" || !user) continue;
+			const source = object(message.source);
+			if (source?.kind !== "user" || !user) continue;
+			if (pairing && typeof source.rpcId === "string" && isManagedThread(source.rpcId, pairing)) {
+				active = void 0;
+				continue;
+			}
 			active = {
 				turn_id: typeof message.id === "string" ? message.id : "user-" + event.seq,
 				user,
@@ -1275,7 +1280,7 @@ async function pollNativeConversations(ctx, pairing, sync, signal) {
 				try {
 					const { session, events, inheritedEventCount } = await ctx.sessionQuery.readSession(row.sessionId);
 					if (signal.aborted) return;
-					const snapshot = projectConversation(session, events.slice(inheritedEventCount));
+					const snapshot = projectConversation(session, events.slice(inheritedEventCount), pairing);
 					if (snapshot) await sync(snapshot, signal);
 					synced.set(row.sessionId, revision);
 				} catch {
@@ -1694,9 +1699,16 @@ function mcpReadiness(ctx, serverName) {
 //#endregion
 //#region src/outbound-chat.ts
 const digest = (input) => createHash("sha256").update(input).digest("hex");
+const activeNativePrompts = /* @__PURE__ */ new WeakMap();
 function observeChatReviews(ctx, pairing, serverName) {
 	return ctx.on("tools/result", (exec, result) => {
-		if (result.isError || !result.concludesTurn || !exec.agent || !isManagedThread(exec.agent.session.id, pairing) || !workflowOperation(exec.name, serverName) || readControl(result.value)?.continuation !== "awaiting_user") return;
+		if (result.isError || !result.concludesTurn || !exec.agent || !workflowOperation(exec.name, serverName) || readControl(result.value)?.continuation !== "awaiting_user") return;
+		if (!isManagedThread(exec.agent.session.id, pairing)) {
+			const request = activeNativePrompts.get(exec.agent);
+			if (!request) return;
+			const turn = readTurn(exec.agent, request);
+			if (!turn.matched || turn.otherUser || turn.reason) return;
+		}
 		exec.agent.session.append("lazymind/workflow-awaiting-user", { rootCallId: exec.rootCallId });
 	});
 }
@@ -1776,17 +1788,19 @@ async function executeChat(ctx, bridge, pairing, run, lifetime) {
 	if (run.provider !== "deepseek-harness" || run.host_id !== pairing.connector_id) return;
 	const lease = new AbortController();
 	const signal = AbortSignal.any([lease.signal, lifetime]);
-	const requestId = digest("dsh-prompt:" + run.run_id);
+	const id = run.provider_thread_id || managedThreadId(run.run_id, pairing);
+	const native = !isManagedThread(id, pairing);
+	const requestId = native ? managedThreadId(run.run_id, pairing) : digest("dsh-prompt:" + run.run_id);
 	let agent;
 	async function heartbeat() {
 		if ((await bridge.heartbeatChat(run, signal)).stop_requested) lease.abort();
 	}
 	async function emit(event, part = 0) {
-		const id = digest(`${run.run_id}:${event.type}:${part}`);
+		const id$1 = digest(`${run.run_id}:${event.type}:${part}`);
 		for (;;) {
 			signal.throwIfAborted();
 			try {
-				await bridge.publishChat(run, id, event, signal);
+				await bridge.publishChat(run, id$1, event, signal);
 				return;
 			} catch (error) {
 				if (error instanceof BridgeError && error.status < 500 && error.status !== 429) {
@@ -1812,15 +1826,19 @@ async function executeChat(ctx, bridge, pairing, run, lifetime) {
 		await heartbeat();
 		signal.throwIfAborted();
 		if (run.action !== "finalize") {
-			const id = run.provider_thread_id || managedThreadId(run.run_id, pairing);
-			if (!isManagedThread(id, pairing)) throw new ChatFailure("DSH thread does not belong to this connection");
+			if (native) {
+				if (run.action === "start" || id.startsWith("session-lm-")) throw new ChatFailure("DSH thread does not belong to this connection");
+				const { items } = await ctx.sessionController.list({}, signal);
+				if (!items.some((row) => row.sessionId === id && !row.blank && row.origin !== "subagent")) throw new ChatFailure("DSH thread is unavailable");
+			}
 			if (!run.provider_thread_id) {
 				if (run.action !== "start" && run.action !== "regenerate") throw new ChatFailure("Missing DSH thread");
 				if ((await ctx.sessionController.create({ sessionId: id })).sessionId !== id) throw new ChatFailure("DSH returned an unexpected thread");
 			}
 			const resolved = await ctx.sessionController.resolveAgent(id);
-			if ("error" in resolved || resolved.agent.session.header.origin === "subagent" || resolved.agent.session.header.delegationDepth) throw new ChatFailure("DSH thread is unavailable");
+			if ("error" in resolved || resolved.agent.session.id !== id || resolved.agent.session.header.origin === "subagent" || resolved.agent.session.header.delegationDepth) throw new ChatFailure("DSH thread is unavailable");
 			agent = resolved.agent;
+			if (native) activeNativePrompts.set(agent, requestId);
 			await emit({
 				type: "thread_started",
 				provider_thread_id: id
@@ -1859,6 +1877,7 @@ async function executeChat(ctx, bridge, pairing, run, lifetime) {
 			error: error instanceof ChatFailure ? error.message : "DSH execution failed"
 		});
 	} finally {
+		if (native && agent) activeNativePrompts.delete(agent);
 		const interrupted = signal.aborted;
 		lease.abort();
 		await monitoring;
@@ -1895,7 +1914,7 @@ async function pollChat(ctx, bridge, pairing, signal) {
 
 //#endregion
 //#region src/connector-build.ts
-const connectorBuild = "0.1.6+5a8c3bec50467a7f";
+const connectorBuild = "0.1.6+c24b8206241d3a04";
 
 //#endregion
 //#region src/binding-rpc.ts
@@ -2007,7 +2026,10 @@ async function apply(ctx, config) {
 			const stopReviewObserver = observeChatReviews(ctx, pairing, current.serverName);
 			const runtimeLifetime = new AbortController();
 			const heartbeat = current.configRevision && pairing.runtime_revision ? reportRuntime(host, runtimeHeaders, runtimeLifetime.signal) : Promise.resolve();
-			const history = pollNativeConversations(ctx, pairing, (snapshot, signal) => host.syncConversation(snapshot, signal), runtimeLifetime.signal);
+			const history = pollNativeConversations(ctx, pairing, (snapshot, signal) => host.syncConversation({
+				...snapshot,
+				can_resume: true
+			}, signal), runtimeLifetime.signal);
 			const polling = pollChat(ctx, host, pairing, runtimeLifetime.signal);
 			presentation = {
 				serverName: current.serverName,

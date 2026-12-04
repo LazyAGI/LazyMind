@@ -562,6 +562,65 @@ func TestConversationSourcesScopesExternalBindings(t *testing.T) {
 	}
 }
 
+func TestDSHNativeContinuationUsesPairedHostAndOriginalBinding(t *testing.T) {
+	app, db := newExternalChatTestApplication(t)
+	ctx := t.Context()
+	service := externalcontext.New(db)
+	const owner, provider, machine, connector = "user-1", ChatExecutorDSH, "machine", "paired-desktop"
+	native := externalcontext.NativeSession{ThreadID: "native", DisplayName: "original", ProjectKey: "p", ProjectName: "project",
+		Turns: []externalcontext.NativeTurn{{ID: "q1", User: "first", Assistant: "reply"}}}
+	sync := func() {
+		t.Helper()
+		if n, err := service.SyncSessionCatalog(ctx, owner, provider, machine, []externalcontext.NativeSession{native}, false); err != nil || n != 1 {
+			t.Fatalf("sync %d: %v", n, err)
+		}
+	}
+	sync() // An existing import is upgraded in place when the new connector reports it.
+	var binding orm.ExternalAgentBinding
+	if err := db.Where("provider_thread_id = ?", native.ThreadID).Take(&binding).Error; err != nil {
+		t.Fatal(err)
+	}
+	native.ExecutionHostID = connector
+	sync()
+	var conv orm.Conversation
+	if err := db.First(&conv, "id = ?", binding.ConversationID).Error; err != nil || conv.ChatExecutor != provider {
+		t.Fatalf("executor %s: %v", conv.ChatExecutor, err)
+	}
+	thread, host, resume, err := externalConversationThread(ctx, db, owner, conv.ID, provider)
+	if err != nil || !resume || thread != native.ThreadID || host != connector {
+		t.Fatalf("resume %v thread %q host %q: %v", resume, thread, host, err)
+	}
+	run := orm.ExternalChatRun{ID: "followup", RequestID: "followup", ConversationID: conv.ID, HistoryID: "h2", ActorUserID: owner,
+		Provider: provider, HostID: host, ProviderThreadID: thread, Prompt: "continue", Query: "continue", Sequence: 2, Action: "resume"}
+	if err := app.createRun(ctx, &run); err != nil {
+		t.Fatal(err)
+	}
+	if job, err := app.claim(ctx, owner, provider, machine); err != nil || job != nil {
+		t.Fatalf("wrong host claimed job: %v %v", job, err)
+	}
+	job, err := app.claim(ctx, owner, provider, connector)
+	if err != nil || job == nil || job.Action != "resume" || job.ProviderThreadID != native.ThreadID {
+		t.Fatalf("wrong job: %#v %v", job, err)
+	}
+	if _, err := app.appendEvent(ctx, owner, run.ID, connector, job.LeaseToken, externalChatEvent{EventID: "start-native", Type: "thread_started", ProviderThreadID: thread}); err != nil {
+		t.Fatal(err)
+	}
+	source := externalcontext.Source{Provider: provider, HostID: machine, ThreadID: thread, Message: "continue"}
+	link, err := service.ResolveInvocation(ctx, owner, "mcp", source)
+	if err != nil || link.ConversationID != conv.ID || link.ExternalRef != run.ID {
+		t.Fatalf("wrong MCP link: %#v %v", link, err)
+	}
+	if err := db.First(&binding, "id = ?", binding.ID).Error; err != nil || binding.ManagedByLazyMind || binding.HostID != machine {
+		t.Fatalf("lost native binding %#v %v", binding, err)
+	}
+	native.Turns = append(native.Turns, externalcontext.NativeTurn{ID: "repeat", User: run.Query, Assistant: "native reply"})
+	sync()
+	var count int64
+	if err := db.Model(&orm.ChatHistory{}).Where("conversation_id = ? AND result = ?", conv.ID, "native reply").Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("missing native turn with identical prompt: count=%d err=%v", count, err)
+	}
+}
+
 func TestDSHManagedRunKeepsLazyMindConversationAndTranscript(t *testing.T) {
 	app, db := newExternalChatTestApplication(t)
 	ctx := t.Context()

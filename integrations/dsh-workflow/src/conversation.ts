@@ -39,6 +39,7 @@ export function nativeConversation(session: Agent['session']): NativeConversatio
 function projectConversation(
   header: Agent['session']['header'],
   events: ReturnType<Agent['session']['ownEvents']>,
+  pairing?: Pairing,
 ): NativeConversation | undefined {
   if (header.origin === 'subagent' || header.delegationDepth) return
   const turns: NativeTurn[] = []
@@ -53,7 +54,13 @@ function projectConversation(
     if (event.type === 'user/message') {
       const message = object(data.message) ?? data
       const user = visibleText(message)
-      if (object(message.source)?.kind !== 'user' || !user) continue
+      const source = object(message.source)
+      if (source?.kind !== 'user' || !user) continue
+      // The paired executor streams this turn to Core. Import only the native user's turns.
+      if (pairing && typeof source.rpcId === 'string' && isManagedThread(source.rpcId, pairing)) {
+        active = undefined
+        continue
+      }
       active = { turn_id: typeof message.id === 'string' ? message.id : 'user-' + event.seq,
         user, assistant: '', created_at: new Date(event.time).toISOString() }
       turns.push(active)
@@ -90,7 +97,7 @@ export async function pollNativeConversations(
         try {
           const { session, events, inheritedEventCount } = await ctx.sessionQuery.readSession(row.sessionId)
           if (signal.aborted) return
-          const snapshot = projectConversation(session, events.slice(inheritedEventCount))
+          const snapshot = projectConversation(session, events.slice(inheritedEventCount), pairing)
           if (snapshot) await sync(snapshot, signal)
           synced.set(row.sessionId, revision)
         } catch {

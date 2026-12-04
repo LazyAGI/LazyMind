@@ -336,7 +336,10 @@ func externalConversationThread(
 		Take(&binding).Error
 	if err == nil {
 		threadID := strings.TrimSpace(binding.ProviderThreadID)
-		return threadID, strings.TrimSpace(binding.HostID), threadID != "", nil
+		if provider == ChatExecutorDSH && !binding.ManagedByLazyMind && binding.ExecutionHostID == "" {
+			return "", "", false, errors.New("DSH connector must sync this conversation before it can resume")
+		}
+		return threadID, binding.ExecutionHost(), threadID != "", nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", "", false, err

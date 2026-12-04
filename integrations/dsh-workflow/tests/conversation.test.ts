@@ -54,7 +54,10 @@ it('backfills ordinary visible sessions and retries failures without duplicating
   const list = vi.fn(async () => ({ items: rows }))
   const readSession = vi.fn(async (id: string) => ({
     session: { id, createdAt: 0 }, inheritedEventCount: 1,
-    events: [user('parent', 'inherited'), user('one', id), assistant('answer')],
+    events: [user('parent', 'inherited'), user('one', id), assistant('answer'),
+      { type: 'turn/start', time: 3, data: {} },
+      { ...user('followup', id), data: { ...user('followup', id).data, source: { kind: 'user', rpcId: managedThreadId('run', pairing) } } },
+      assistant('already streamed by LazyMind')],
   }))
   const sync = vi.fn(async (_snapshot: { thread_id: string }) => {}).mockRejectedValueOnce(new Error('temporarily offline'))
   const ctx = { sessionController: { list }, sessionQuery: { readSession }, logger: { warn: vi.fn() } }

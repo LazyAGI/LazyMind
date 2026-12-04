@@ -38,7 +38,8 @@ func (s *Server) handleDSHConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	var input struct {
 		chatagent.NativeSession
-		CWD string `json:"cwd"`
+		CanResume bool   `json:"can_resume"`
+		CWD       string `json:"cwd"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 30<<20)).Decode(&input) != nil || input.ThreadID == "" || len(input.Turns) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid native conversation"})
@@ -47,6 +48,11 @@ func (s *Server) handleDSHConversation(w http.ResponseWriter, r *http.Request) {
 	input.ProjectKey, input.ProjectName = agentcatalog.ProjectPath(pair.Provider, input.CWD, "")
 	if input.ProjectKey == "" {
 		input.ProjectKey, input.ProjectName = agentcatalog.Project(pair.Provider, "default", "DeepSeek Harness")
+	}
+	// Only the paired bridge supplies the execution address, including for legacy imports.
+	input.ExecutionHostID = ""
+	if input.CanResume {
+		input.ExecutionHostID = pair.ConnectorID
 	}
 	input.TurnCount = len(input.Turns)
 	relayWorkflowHost(w, r, api, http.MethodPost, "/external-chat/providers/"+pair.Provider+"/sessions:sync", map[string]any{"host_id": cfg.HostID, "sessions": []chatagent.NativeSession{input.NativeSession}}, nil)

@@ -387,7 +387,7 @@ async function runPresentation({ watchView, lookupBinding, ui, frameUrl, signal,
 
 //#endregion
 //#region src/connector-build.ts
-const connectorBuild = "0.1.6+5a8c3bec50467a7f";
+const connectorBuild = "0.1.6+c24b8206241d3a04";
 
 //#endregion
 //#region src/binding-rpc.ts
