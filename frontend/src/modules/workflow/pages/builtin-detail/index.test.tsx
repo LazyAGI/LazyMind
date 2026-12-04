@@ -8,6 +8,11 @@ import { MemoryManagementContext } from '@/modules/memory/context';
 import SkillManagementSection from '@/modules/memory/components/SkillManagementSection';
 import BuiltinWorkflowDetailPage from './index';
 
+vi.mock(import('@/runtime/localSession'), async (importOriginal) => ({
+  ...await importOriginal(),
+  isLocalSessionEnabled: () => false,
+}));
+
 vi.mock('../../components/StateGraphEditor', () => ({
   default: ({ workflowName }: { workflowName: React.ReactNode }) => <header>{workflowName}</header>,
 }));
@@ -47,6 +52,7 @@ it('reloads catalog names in the management list and the selected built-in detai
     if (path === '/api/core/workflows') data = { workflows };
     else if (path === '/api/core/workflow-drafts') data = { data: { records: [], total: 0 } };
     else if (path === '/api/core/chat/settings/workflows') data = { data: { workflows: [] } };
+    else if (path === '/api/core/cloud/session') data = { data: { configured: false, state: 'signed_out', reachability: 'unknown' } };
     else if (path === '/api/core/skill-organize/tasks') data = { data: { items: [] } };
     else data = workflows.find(workflow => path === `/api/core/workflows/${workflow.id}`);
     expect(data).toBeDefined();
