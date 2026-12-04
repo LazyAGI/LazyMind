@@ -14,6 +14,7 @@ type ConversationSurface = {
   workflowSessionId?: string;
   title?: string;
   dsh?: boolean;
+  dshResumable?: boolean;
   error?: boolean;
 };
 
@@ -52,6 +53,7 @@ export default function ConversationContent() {
         source_type?: string;
         display_name?: string;
         assistant?: string;
+        chat_executor?: string;
         is_task_conv?: boolean;
       } | undefined;
       if (!conversation) throw new Error('Conversation metadata is unavailable');
@@ -62,7 +64,7 @@ export default function ConversationContent() {
       }
       const dsh = !workflowSessionId && conversation.assistant === 'deepseek-harness';
       if (dsh) revealChatConversation(conversation);
-      setSurface({ conversationId, workflowSessionId, title: conversation.display_name, dsh });
+      setSurface({ conversationId, workflowSessionId, title: conversation.display_name, dsh, dshResumable: conversation.chat_executor === 'deepseek-harness' });
       if (workflowSessionId || dsh) useConversationUnreadStore.getState().setCount(conversationId, 0);
     }).catch(() => {
       if (!controller.signal.aborted) setSurface({ conversationId, error: true });
@@ -74,7 +76,7 @@ export default function ConversationContent() {
   if (surface?.conversationId !== conversationId) return <div className='conversation-surface-loading'><Spin /></div>;
   if (surface.error) return <Alert type='error' showIcon message={t('chat.fork.historyLoadFailed')}
     action={<Button onClick={() => { setSurface(undefined); setRetry(value => value + 1); }}>{t('chat.fork.retryRead')}</Button>} />;
-  if (surface.dsh) return <DshConversationHistory key={conversationId} conversationId={conversationId} title={surface.title} />;
+  if (surface.dsh) return <DshConversationHistory resumable={surface.dshResumable} key={conversationId} conversationId={conversationId} title={surface.title} />;
   if (surface.workflowSessionId) return <WorkflowRunPage key={surface.workflowSessionId}
     sessionId={surface.workflowSessionId} title={surface.title} resultsOnly />;
   return <NewChatPage />;
