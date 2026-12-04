@@ -650,6 +650,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
         <div className="chat-box">
           <div className="chat-main-column">
             <MessageList
+              footer={props.messageFooter}
               vlmReady={vlmReady}
               onFork={props.onFork}
               forkPending={props.forkPending}

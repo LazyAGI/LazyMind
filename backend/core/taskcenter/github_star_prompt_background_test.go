@@ -129,7 +129,7 @@ func TestGitHubStarPromptBackgroundRejectsUnusableOrUnboundResults(t *testing.T)
 			if err := f.db.First(&task, "id = ?", task.ID).Error; err != nil {
 				t.Fatal(err)
 			}
-			if _, ready, err := githubStarRoot(t.Context(), f.db.DB, task); err != nil || ready {
+			if _, ready, err := githubStarRoot(t.Context(), f.db.DB, task, true); err != nil || ready {
 				t.Fatalf("%s supplied an invalid current result: ready=%v err=%v", scenario, ready, err)
 			}
 			if f.claim(t, "owner", task.ID).Show {

@@ -135,7 +135,7 @@ interface MessageListProps {
   regenerateDisabled?: boolean;
   chatBusy?: boolean;
   stopGeneration: () => void;
-  renderText: (item: any) => React.ReactNode;
+  renderText: (item: any, key?: string) => React.ReactNode;
   updateAssistantMessage: (data: any, id?: string, index?: number) => void;
   onScroll?: () => void;
   chatContentRef?: React.RefObject<HTMLDivElement>;
@@ -587,6 +587,7 @@ const MessageList: React.FC<MessageListProps> = ({
     );
   };
 
+  let paperExpansionTurn = false;
   return (
     <div
       className="message-container chat-content"
@@ -596,6 +597,11 @@ const MessageList: React.FC<MessageListProps> = ({
     >
       {messageList.length > 0 &&
         messageList.map((item, index) => {
+          if (item.role === RoleTypes.USER && !item.steering_message) {
+            paperExpansionTurn = item.mentions?.some((mention: ChatMention) =>
+              mention.type === "workflow" && mention.resource_id === "builtin:paper_expansion",
+            ) ?? false;
+          }
           // Native hosts import dispatcher notifications as user turns. Hide
           // only their bubbles; keep the turn and its reply for execution tracking.
           if (item.role === RoleTypes.USER && WORKFLOW_CONTROL_NOTIFICATION_PATTERN.test(
@@ -642,7 +648,9 @@ const MessageList: React.FC<MessageListProps> = ({
                   regenerateDisabled={regenerateDisabled}
                   chatBusy={chatBusy}
                   stopGeneration={stopGeneration}
-                  renderText={renderText}
+                  renderText={paperExpansionTurn
+                    ? (message: any, key?: string) => renderText({ ...message, paperExpansionTurn: true }, key)
+                    : renderText}
                   updateMessage={(msg: any) =>
                     updateAssistantMessage(msg, msg.id || msg.history_id, index)
                   }
