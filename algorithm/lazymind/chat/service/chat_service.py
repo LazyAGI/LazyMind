@@ -2491,13 +2491,15 @@ async def _handle_chat_impl(
     return _chat_stream_response(
         request, plan, executor, react_agent, translator, run_id, query, start_time,
         pending_ask_card=workflow_contribution.pending_ask, intentwriter=intentwriter,
-        episode_results=episode_results,
+        episode_results=episode_results, workflow_contribution=workflow_contribution,
+        all_tools=all_tools, prompt_bundle=prompt_bundle, agent=agent, stop_tools=stop_tools,
     )
 
 
 def _chat_stream_response(
     request, plan, executor, react_agent, translator, run_id, query, start_time, *,
-    pending_ask_card=None, intentwriter=None, episode_results=(),
+    pending_ask_card=None, intentwriter=None, episode_results=(), workflow_contribution=None,
+    all_tools=None, prompt_bundle=None, agent=None, stop_tools=None,
 ):
     from lazymind.chat.workflow.workflow_manager import guard_workflow_agent_stream
     conversation = request.conversation
@@ -2517,8 +2519,9 @@ def _chat_stream_response(
             async with rag_sem:
                 current_plan = plan
                 current_query = query
-                pending_ask = workflow_contribution.pending_ask
-                continuation_tools = workflow_contribution.continuation_tools
+                pending_ask = pending_ask_card
+                continuation_tools = (workflow_contribution.continuation_tools
+                                      if workflow_contribution is not None else None)
                 while True:
                     invocation_result: Any = None
                     response_text: list[str] = []
@@ -2542,13 +2545,13 @@ def _chat_stream_response(
                             )
                             return guard_workflow_agent_stream(
                                 initial_agent_stream,
-                                all_tools=all_tools,
+                                all_tools=all_tools or (),
                                 query=current_query,
-                                runtime_prompt=prompt_bundle.system_prompt,
+                                runtime_prompt=prompt_bundle.system_prompt if prompt_bundle else '',
                                 agent=agent,
                                 runtime_config=_cfg,
                                 fs=FS,
-                                stop_tools=stop_tools,
+                                stop_tools=stop_tools or (),
                                 history=current_plan.history,
                             )
                         if continuation_tools is not None:
