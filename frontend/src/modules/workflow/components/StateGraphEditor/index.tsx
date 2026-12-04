@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { ReactNode, Ref } from 'react';
-import type { WorkflowRepairEditContext } from '../../workflowDraftApi';
+import type { BuiltinWorkflowStep, WorkflowRepairEditContext } from '../../workflowDraftApi';
 import { Button, Tooltip } from 'antd';
 import ReactMarkdown from 'react-markdown';
 import { useTranslation } from 'react-i18next';
@@ -88,6 +88,8 @@ interface Props {
   initialScriptsContent?: string;
   /** Workflow name shown in breadcrumb area (managed by parent) */
   workflowName?: React.ReactNode;
+  /** Display labels from the localized catalog for a read-only workflow. */
+  catalogSteps?: BuiltinWorkflowStep[];
   topbarExtra?: React.ReactNode;
   topbarActions?: React.ReactNode;
   /** Called automatically when any file changes (auto-save). */
@@ -229,6 +231,7 @@ export default function StateGraphEditor({
   initialScenarioContent,
   initialScriptsContent,
   workflowName,
+  catalogSteps,
   topbarExtra,
   topbarActions,
   onSave,
@@ -295,6 +298,15 @@ export default function StateGraphEditor({
   const modelRef = useRef<GraphModel>(initGraphModel(initialStateYaml, initialWorkflowYaml));
   const initialNodeIds = useRef(new Set(modelRef.current.nodes.map((node) => node.id)));
   const [model, setModelState] = useState<GraphModel>(modelRef.current);
+  const displayModel = useMemo(() => {
+    if (!readonlyProp || !catalogSteps?.length) return model;
+    const labels = new Map(catalogSteps.map(({ id, label }) => [id, label]));
+    const nodes = model.nodes.map((node) => ({
+      ...node,
+      label: labels.get(node.id) || node.label,
+    }));
+    return { ...model, nodes };
+  }, [catalogSteps, model, readonlyProp]);
   const [errors, setErrors] = useState<ValidationError[]>(() => validateStateGraph(modelRef.current));
   const [authoritativeErrors, setAuthoritativeErrors] = useState<ValidationError[]>([]);
   const authoritativeErrorsRef = useRef<ValidationError[]>([]);
@@ -875,7 +887,7 @@ export default function StateGraphEditor({
         {viewMode === 'preview' && contentTab === 'statemachine' && model.nodes.length > 0 && (
           <nav className="sge-step-shortcuts" aria-label={t('selfEvolutionRun.sgeQuickLocate')}>
             <span>{t('selfEvolutionRun.sgeQuickLocate')}</span>
-            {model.nodes.map((node, index) => (
+            {displayModel.nodes.map((node, index) => (
               <button type="button" key={node.id} onClick={() => handleSelectNode(node.id)}>
                 {index + 1} · {node.label || node.id}
               </button>
@@ -901,7 +913,7 @@ export default function StateGraphEditor({
               )}
               <div className="sge-canvas-region">
                 <GraphCanvas
-                  model={model}
+                  model={displayModel}
                   errors={displayErrors}
                   onModelChange={readonly ? () => {} : updateModel}
                   workflowModel={workflowModel}

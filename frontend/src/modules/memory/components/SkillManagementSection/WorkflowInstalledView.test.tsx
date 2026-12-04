@@ -130,6 +130,22 @@ describe('WorkflowInstalledView call mode', () => {
     }]);
   });
 
+  it('shows the catalog revision for the paper writing workflow', async () => {
+    workflowApiMocks.listBuiltinWorkflows.mockResolvedValueOnce([{
+      id: 'paper-writing',
+      name: '论文写作',
+      description: '',
+      revision_id: 'paper-current-head',
+      revision_no: 6,
+      steps: [],
+    }]);
+
+    renderView();
+
+    const row = await screen.findByRole('row', { name: /paper-writing/ });
+    expect(within(row).getByText('v6')).toBeInTheDocument();
+  });
+
   it('keeps only type filters and the deployment workflow list', async () => {
     renderView();
     expect(await screen.findByText('AI 图片生成', { exact: true })).toBeVisible();
