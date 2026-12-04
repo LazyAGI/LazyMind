@@ -94,6 +94,7 @@ import { useArtifactPreview } from '../ArtifactPreview/context';
 import { useWorkflowViewState } from './useWorkflowViewState';
 import { resolveWorkflowActiveTabIndex, resolveWorkflowRealTabIndex, workflowTabMatchesStep } from './workflowFollowMode';
 import { PaperAnalysisCharts } from './PaperAnalysisCharts';
+import { WorkflowLogExportButton } from './WorkflowLogExportButton';
 import './WorkflowPanel.scss';
 
 const PageGroupContext = React.createContext<{ tabs: TabDef[]; pages: Record<string, number>; select: (group: string, page: number) => void }>({ tabs: [], pages: {}, select: () => {} });
@@ -2515,6 +2516,7 @@ export function WorkflowPanel({
           </span>
         </div>
           <div className='workflow-panel__header-tools'>
+          <WorkflowLogExportButton key={session.session_id} runId={session.session_id} />
           <WorkflowVersionsToolbar state={versions.state ?? { sessionId: session.session_id, enabled: false, currentVersionId: null, versions: [] }}
             loading={versions.loading} error={versions.error} onRetry={() => void versions.refresh()}
             onEnabledChange={versions.setEnabled} onSelect={version => navigate(`/memory-management/workflows/conversations/${encodeURIComponent(session.session_id)}/versions/${encodeURIComponent(version.id)}`)} />

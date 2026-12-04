@@ -5184,6 +5184,10 @@
   }
 }
 
+.workflow-panel__log-export.ant-btn {
+  font-size: 12px;
+}
+
 // Quiet text controls share one height; color communicates the active view/mode.
 .workflow-panel__logo { color: #475569; font-size: 18px; flex-shrink: 0; }
 .workflow-panel__tool {
