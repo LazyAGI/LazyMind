@@ -43,11 +43,16 @@ func bootstrapRecord(t *testing.T, f *updateStateFixture, root, phase string, ta
 
 func bootstrapRecordForPlatform(t *testing.T, f *updateStateFixture, root, phase string, targetCatalog []byte, platform, arch string, targetProfile ...string) map[string]any {
 	t.Helper()
+	return bootstrapRecordForMode(t, f, root, phase, targetCatalog, platform, arch, "official", targetProfile...)
+}
+
+func bootstrapRecordForMode(t *testing.T, f *updateStateFixture, root, phase string, targetCatalog []byte, platform, arch, mode string, targetProfile ...string) map[string]any {
+	t.Helper()
 	pub, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	configuration := desktopupdate.Config{TrustDomain: "fixture-domain", Audience: "official", Channel: "stable", Mode: "official",
+	configuration := desktopupdate.Config{TrustDomain: "fixture-domain", Audience: "official", Channel: "stable", Mode: mode,
 		ReleaseID: "target", Version: "1.1.0", Platform: platform, Arch: arch, SigningIdentity: "fixture", UpdaterProtocol: 2,
 		PolicyURL: "https://updates.example.invalid/policy.json", AllowedOrigins: []string{"https://updates.example.invalid"}, PublicKeys: map[string]string{"fixture": base64.StdEncoding.EncodeToString(pub)}}
 	if phase == "pending" {
@@ -122,6 +127,16 @@ func bootstrapRecordForPlatform(t *testing.T, f *updateStateFixture, root, phase
 		}
 		record[name+"Path"], record[name+"SHA256"], record[name+"Size"] = filename, hexDigest(raw), len(raw)
 	}
+	if mode == "windows-policy" {
+		manifest := installBootstrapWindowsManifest(t, f.paths.ResourcesRoot, helper, targetCatalog, configuration, private)
+		record["mode"] = mode
+		manifestPath := filepath.Join(root, "installed-manifest.json")
+		replacementFile(t, manifestPath, manifest)
+		record["installedManifestPath"], record["installedManifestSize"], record["installedManifestSHA256"] = manifestPath, len(manifest), hexDigest(manifest)
+		if phase == "activated" {
+			record["windowsInstallVerified"], record["targetActor"], record["owner"] = true, actor, "fixture-target-owner"
+		}
+	}
 	if len(targetProfile) != 0 {
 		record["targetDataProfile"] = targetProfile[0]
 	}
@@ -145,6 +160,43 @@ func bootstrapRecordForPlatform(t *testing.T, f *updateStateFixture, root, phase
 	record["policyDigest"], record["policySequence"] = decision.PolicyDigest, decision.PolicySequence
 	saveBootstrapRecord(t, root, record)
 	return record
+}
+
+// Stage the installed target bytes that Windows pins during a sealed startup.
+func installBootstrapWindowsManifest(t *testing.T, resources, helper string, catalog []byte, cfg desktopupdate.Config, key ed25519.PrivateKey) []byte {
+	t.Helper()
+	app := filepath.Dir(filepath.Dir(resources))
+	helperBytes, err := os.ReadFile(helper)
+	requireOwnerFixture(t, err)
+	var files []map[string]any
+	for _, name := range []string{
+		"LazyMind.exe", "LazyMindApp.exe", "resources/app.asar",
+		"resources/runtime/bin/lazymind-update-helper.exe", "resources/runtime/bin/local-runtime-manager.exe",
+		"resources/runtime/config/python-components.json", "resources/runtime/config/update-format-v2.json",
+	} {
+		contents := []byte("fixture-" + name)
+		switch name {
+		case "resources/runtime/bin/lazymind-update-helper.exe":
+			contents = helperBytes
+		case "resources/runtime/config/python-components.json":
+			contents = catalog
+		case "resources/runtime/config/update-format-v2.json":
+			contents = updateFormatRecipe
+		}
+		filename := filepath.Join(app, filepath.FromSlash(name))
+		if !sameRuntimePath(filename, helper) {
+			replacementFile(t, filename, contents)
+		}
+		files = append(files, map[string]any{"path": name, "size": len(contents), "sha256": hexDigest(contents)})
+	}
+	manifest := signBootstrapPolicy(t, key, map[string]any{
+		"schemaVersion": 1, "kind": "windows-installed-manifest", "releaseId": cfg.ReleaseID, "version": cfg.Version,
+		"platform": cfg.Platform, "arch": cfg.Arch, "trustDomain": cfg.TrustDomain,
+		"audience": cfg.Audience, "channel": cfg.Channel, "files": files,
+	})
+	replacementFile(t, filepath.Join(app, "resources", "installed-manifest.json"), manifest)
+	requireOwnerFixture(t, desktopupdate.VerifyWindowsInstalledManifest(t.Context(), app, manifest, cfg, nil))
+	return manifest
 }
 
 // Electron supplies OS version after update-state measurement. This synthetic
@@ -258,7 +310,11 @@ func bootstrapPolicyPayload(configuration desktopupdate.Config, record map[strin
 		return map[string]any{"url": "https://updates.example.invalid/" + name, "sha256": record[name+"SHA256"], "size": record[name+"Size"]}
 	}
 	release := func(id, version string) map[string]any {
-		return map[string]any{"releaseId": id, "version": version, "platform": configuration.Platform, "arch": configuration.Arch, "minimumSystemVersion": "0.0.0", "minUpdaterProtocol": 2, "updaterProtocol": 2, "signingIdentity": configuration.SigningIdentity, "package": artifact("package"), "feed": artifact("package"), "components": artifact("components")}
+		r := map[string]any{"releaseId": id, "version": version, "platform": configuration.Platform, "arch": configuration.Arch, "minimumSystemVersion": "0.0.0", "minUpdaterProtocol": 2, "updaterProtocol": 2, "signingIdentity": configuration.SigningIdentity, "package": artifact("package"), "feed": artifact("package"), "components": artifact("components")}
+		if configuration.Mode == "windows-policy" {
+			r["installedManifest"] = artifact("installedManifest")
+		}
+		return r
 	}
 	class := map[string]any{"tag": strings.Repeat("a", 64), "pythonAbi": "cp311", "baseFingerprint": strings.Repeat("b", 64), "packages": map[string]string{"fixture-package": "1"}}
 	if source, ok := record["sourceComponent"].(map[string]any); ok {
@@ -396,7 +452,11 @@ func TestUpdateBootstrapValidIntentBindsActualCLIToCustomStorageAndSealedPeers(t
 			old := resolveRuntimeRecoveryRoot
 			resolveRuntimeRecoveryRoot = func() (string, error) { return root, nil }
 			defer func() { resolveRuntimeRecoveryRoot = old }()
-			record := bootstrapRecord(t, f, root, phase, nil)
+			mode := "official"
+			if runtime.GOOS == "windows" {
+				mode = "windows-policy"
+			}
+			record := bootstrapRecordForMode(t, f, root, phase, nil, runtime.GOOS, runtime.GOARCH, mode)
 			if phase == "activated" {
 				record["activation"] = map[string]any{"transactionId": record["transactionId"], "releaseId": "target", "componentMode": record["componentMode"], "components": f.measure(t).Components, "verified": true}
 				saveBootstrapRecord(t, root, record)

@@ -592,6 +592,10 @@ function SettingsPageContent() {
           description={["quota", "used", "remaining"].map(key => t(`settingsPage.cloudUsage.${key}`)).join(" · ")} />,
       },
       recovery: { description: t("settingsPage.recovery.description"), rows: <SettingsOverviewModuleRows section="recovery" /> },
+      updates: {
+        description: t("desktopUpdates.description"),
+        rows: appVersion && <SettingsOverviewRow title={t("desktopUpdates.currentVersion", { version: appVersion })} />,
+      },
       diagnostics: {
         description: t("settingsPage.overview.diagnosticsDesc"),
         rows: [

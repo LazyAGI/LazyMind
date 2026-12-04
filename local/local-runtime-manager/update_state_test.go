@@ -31,7 +31,11 @@ func newUpdateStateFixtureLayout(t *testing.T) *updateStateFixture {
 	t.Setenv("LAZYMIND_STATE_SQLITE_PATH", "")
 	repo := t.TempDir()
 	writeComposeFixture(t, repo)
-	cfg, paths, err := newRuntimeConfigWithOptions(RuntimeConfigOptions{Profile: "desktop", OwnerToken: "fixture-owner", RepoRoot: repo, ResourcesRoot: t.TempDir(), RuntimeRoot: t.TempDir()}, true)
+	runtimeRoot, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, paths, err := newRuntimeConfigWithOptions(RuntimeConfigOptions{Profile: "desktop", OwnerToken: "fixture-owner", RepoRoot: repo, ResourcesRoot: filepath.Join(t.TempDir(), "resources", "runtime"), RuntimeRoot: runtimeRoot}, true)
 	if err != nil {
 		t.Fatal(err)
 	}

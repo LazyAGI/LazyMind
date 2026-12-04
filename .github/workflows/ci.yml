@@ -585,6 +585,10 @@ jobs:
         if: matrix.shard == 'other'
         run: python3 -m unittest discover -s scripts/tests -p test_core_ci.py
 
+      - name: Prepare the model catalog for Core startup tests
+        if: matrix.shard == 'root' || matrix.shard == 'other'
+        run: python3 frontend/scripts/generate_upstream_model_catalog.py --backend-out backend/core/config/upstream_model_catalog.json
+
       - name: Select core test packages
         shell: bash
         working-directory: backend/core

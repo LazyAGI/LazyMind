@@ -166,6 +166,9 @@ CI checks every eligible historical source for direct upgrades. It builds file d
 the five highest source versions on each platform and architecture. An older source
 with an authorized direct upgrade downloads the target's full installer.
 
+The Windows trial-1 branch verifies new upgrade paths from 0.0.61 onwards, retaining
+already published paths from older versions.
+
 The signed policy binds the measured source and target data profiles separately.
 For a forward upgrade, the target services run their packaged SQLite migrations while
 the update is in progress. The runtime verifies the target profile and service readiness

@@ -162,12 +162,13 @@ class HistoricalReleasePlanTests(unittest.TestCase):
         self.report(self.b, incompatible='component_removed')
         self.assert_plan_rejected()
 
-    def seed_windows_policy(self):
-        self.root /= 'windows-v3'
-        base = ('https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/'
-                'updates/windows-policy-validation/v3/')
-        self.a, self.b, self.c = (release_record(f'0.5.{v}', 'windows') for v in (405, 406, 408))
-        for rec, dirname in ((self.a, 'history'), (self.b, 'history'), (self.c, 'current')):
+    def seed_windows_policy(self, versions=('0.5.405', '0.5.406', '0.5.408'), lane='updates/windows-policy-validation/v3/'):
+        self.root /= 'windows-policy'
+        base = 'https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/' + lane
+        records = [release_record(v, 'windows') for v in versions]
+        self.a, self.b, self.c = records[0], records[-2], records[-1]
+        for rec in records:
+            dirname = 'current' if rec is self.c else 'history'
             config, release = rec['config'], rec['release']
             config.update(trustDomain='windows-policy-validation-v3', mode='windows-policy',
                           signingIdentity='WINDOWS_POLICY_VALIDATION', policyURL=base + 'policy.json',
@@ -179,10 +180,37 @@ class HistoricalReleasePlanTests(unittest.TestCase):
             for kind in ('package', 'feed', 'components', 'installedManifest'):
                 release[kind]['url'] = release[kind]['url'].replace(BASE + 'updates/', base)
             write_json(self.root / dirname / release['releaseId'] / 'release.json', rec)
-        self.policy['releases'] = [self.a['release'], self.b['release']]
+        self.policy['releases'] = [r['release'] for r in records[:-1]]
         self.policy['edges'][0].update(sourceReleaseId=self.a['release']['releaseId'],
                                       targetReleaseId=self.b['release']['releaseId'])
         self.report(self.b)
+        return records
+
+    def test_windows_trial_checks_61_and_later_and_preserves_previous_policy(self):
+        versions = ('0.0.57', '0.0.58', '0.0.61', '0.0.62', '0.0.100', '0.0.101')
+        records = self.seed_windows_policy(versions, 'updates/windows-test/trial-1/in-place/branch/')
+        expected = [r['release']['releaseId'] for r in records[2:-1]]
+        for rec in records[:2]:
+            (self.root / 'history' / rec['release']['releaseId'] / 'release.json').unlink()
+        for rec in records[2:-1]:
+            self.report(rec)
+        pairs = self.prepare(verify_source_only=True)
+        self.assertEqual([p['sourceReleaseId'] for p in pairs], expected)
+        self.assertEqual([p['sourceReleaseId'] for p in pairs if p['baseline']], [expected[-1]])
+        plan = self.prepare(output_name='sign')
+        self.assertCountEqual([edge['sourceReleaseId'] for edge in plan['edges']], expected)
+        self.assertEqual(plan['revoked'], [])
+        self.assertEqual((self.root / 'sign/previous-envelope.json').read_bytes(), b'signed history')
+
+    def test_another_windows_channel_keeps_pre_61_sources(self):
+        self.seed_windows_policy(('0.0.57', '0.0.63', '0.0.64'))
+        pairs = self.prepare(verify_source_only=True)
+        self.assertEqual([p['sourceRelease']['version'] for p in pairs], ['0.0.57', '0.0.63'])
+
+    def test_windows_trial_cannot_silently_discard_its_latest_baseline(self):
+        self.seed_windows_policy(('0.0.57', '0.0.58', '0.0.64'), 'updates/windows-test/trial-1/in-place/branch/')
+        with self.assertRaisesRegex(ci_plan.PlanError, '0.0.61'):
+            self.prepare(verify_source_only=True)
 
     def test_windows_file_manifest_size_is_independent_of_policy_metadata(self):
         self.seed_windows_policy()

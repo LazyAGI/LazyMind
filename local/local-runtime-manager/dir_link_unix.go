@@ -7,6 +7,10 @@ import (
 	"path/filepath"
 )
 
+func resolveExistingFilesystemPath(path string) (string, error) {
+	return filepath.EvalSymlinks(path)
+}
+
 func directoryLinkTarget(path string) (string, bool) {
 	info, err := os.Lstat(path)
 	if err != nil || info.Mode()&os.ModeSymlink == 0 {

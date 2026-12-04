@@ -23,6 +23,7 @@ function effectiveSidecarEnv(f) {
     desktopCredentialIdentity: {}, editablePptDependencyConfig: { windowsX64: {}, darwinArm64: {} },
     localFolderAccessStatePath: "", obsidianConfigPath: "", obsidianDisabledRoot: "",
     ownerToken: "fixture", internalServiceToken: "fixture", clientInstanceId: "fixture", cloudBaseURL: "",
+    isExternalRuntimeDev: false, agentHostFrontendPort: 19001, desktopFrontendOrigin: port => `http://localhost:${port}`,
   });
 }
 
