@@ -116,6 +116,9 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Check built-in Workflow source provenance
+        run: python3 scripts/generate_workflow_source_metadata.py --check
+
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
@@ -779,6 +782,9 @@ jobs:
           ], check=True)
           package = Path(importlib.util.find_spec('lazyllm').origin).parent
           shutil.copy2('algorithm/lazyllm/pyproject.toml', package / 'pyproject.toml')
+
+      - name: Install Chromium for HTML preview tests
+        run: python -m playwright install --only-shell chromium
 
       - name: Verify lazyllm install
         run: |

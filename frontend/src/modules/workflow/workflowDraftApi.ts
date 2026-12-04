@@ -52,8 +52,12 @@ export interface BuiltinWorkflow {
   name: string;
   description: string;
   revision_id?: string;
-  revision_no?: number;
   steps: BuiltinWorkflowStep[];
+  status?: 'published';
+  revision_no?: number;
+  // Last source commit time, independent of local installation/restart time.
+  updated_at?: string;
+  source_commit?: string;
   slots?: BuiltinWorkflowSlot[];
   ui?: { tabs: BuiltinWorkflowUiTab[] };
   i18n?: Record<string, unknown>;

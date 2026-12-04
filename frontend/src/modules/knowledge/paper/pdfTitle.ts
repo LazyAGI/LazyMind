@@ -27,7 +27,7 @@ export function pdfTitlesMatch(actual: string | undefined, expected: string): bo
   return !!key && key === titleKey(expected);
 }
 
-function textLines(items: TextContent['items'], view: readonly number[]): TextLine[] {
+export function textLines(items: TextContent['items'], view: readonly number[]): TextLine[] {
   const pageHeight = view[3] - view[1];
   if (!(pageHeight > 0)) return [];
   const runs: TextRun[] = items

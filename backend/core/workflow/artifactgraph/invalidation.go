@@ -90,7 +90,7 @@ func (engine *invalidationEngine) attemptQuery() *gorm.DB {
 
 func terminalAttempt(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "succeeded", "failed", "interrupted", "cancelled", "canceled":
+	case "succeeded", "failed", "interrupted", "canceled":
 		return true
 	default:
 		return false

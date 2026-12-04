@@ -8,6 +8,7 @@ import { message } from 'antd';
 import { setupAntdStaticCleanup } from '@/test/antdStatic';
 import i18n from '@/i18n';
 import { hydrateWorkflowUI, type SlotRevision, type TabDef, type WorkflowSession, type WorkflowUI } from '@/modules/chat/store/workflowPanel';
+import { taskStepProgress, workflowPlannedSteps } from '@/modules/taskCenter/useTaskSteps';
 import { SlotEditingContext, WorkflowPanelTabActiveContext, type SlotEditingContextValue } from './slotEditingContext';
 import { WorkflowPanel } from './index';
 import { controlActions, externalPanelAction, externalContinuationStep, type WorkflowActionIntent, type WorkflowPanelActionIntent, type WorkflowControlView } from '@/modules/chat/utils/workflowControl';
@@ -179,6 +180,40 @@ async function waitForCompletedContinueButton() {
 }
 
 describe('shared workflow compact layout', () => {
+  it.each(['tabs', 'auto-grid'] as const)('preserves the body flex sizing chain for %s in compact and expanded modes', async layout => {
+    if (layout === 'auto-grid') fixture.ui.tabs = [];
+    render(<WorkflowPanel conversationId='layout-test' />);
+    await screen.findByText('正文 document');
+
+    const assertBodyLayout = () => {
+      const body = document.querySelector('.workflow-panel__body')!;
+      const content = body.querySelector(layout === 'tabs' ? '[role="tabpanel"]:not([hidden])' : '.workflow-panel__auto-grid');
+      // The bounded scroll viewport selectors require a direct flex child.
+      // An unstyled wrapper breaks height propagation and clips long documents.
+      expect(content).not.toBeNull();
+      expect(content!.parentElement).toBe(body);
+    };
+    assertBodyLayout();
+    fireEvent.click(screen.getByRole('button', { name: '展开工作流面板' }));
+    expect(document.querySelector('.workflow-panel--expanded')).not.toBeNull();
+    assertBodyLayout();
+  });
+
+  it.each(['list', 'composite'] as const)('keeps an executed zero-artifact %s stage visible with an empty result message', async layout => {
+    fixture.ui = { name: '示例工作流', slotDefinitions: [{ id: 'internal', label: '内部数据', type: 'text', user_visible: false }],
+      tabs: [{ id: 'prepare', step_id: 'prepare', label: '写作准备', layout,
+        slots: [{ id: 'internal', label: '内部数据', type: 'text', user_visible: false }] }] };
+    fixture.session = { ...fixture.session, current_step_id: 'prepare', slots: [],
+      projection: { display: { status: 'completed', reason: 'completed', approval_step_id: '' },
+        past: ['prepare'], nodes: { prepare: { execution: 'succeeded', validity: 'effective',
+          branch: 'active', readiness: 'not_applicable', reachability: 'reachable', requires_approval: false } } } };
+    render(<WorkflowPanel conversationId='layout-test' />);
+    expect(await screen.findByRole('tab', { name: '写作准备', selected: true })).toBeVisible();
+    expect(await screen.findByText('步骤已完成，暂无可显示产物')).toBeVisible();
+    expect(screen.queryByText('内部数据')).not.toBeInTheDocument();
+    expect(screen.queryByText('正文 internal')).not.toBeInTheDocument();
+  });
+
   it('shows a failed native image step instead of waiting for a result', async () => {
     fixture.ui = { name: 'AI 图片生成', tabs: [{ id: 'generate_image', step_id: 'generate_image', label: '生成',
       layout: 'composite', slots: [{ id: 'image', label: '图片', type: 'image' }] }] };
@@ -264,6 +299,49 @@ describe('shared workflow compact layout', () => {
     expect(within(screen.getByRole('tabpanel', { name: /可选步骤/ })).getByText('本次流程的分支决策跳过了此步骤，无需等待执行结果。')).toBeVisible();
   });
 
+  it.each(['research_topic', 'peer_review'])('matches the paper stage list and task progress from %s', async entry => {
+    fixture.ui = hydrateWorkflowUI(load(readFileSync(resolve(process.cwd(), '../workflows/paper-writing/workflow.yaml'), 'utf8')));
+    const directReview = entry === 'peer_review';
+    const projection = {
+      display: { status: 'running' as const, reason: 'running', approval_step_id: '' }, current: [entry],
+      pruned: directReview ? ['research_topic', 'literature_review', 'experiment', 'write_outline', 'write_document', 'reading_reflection'] : [],
+    };
+    fixture.session = { ...fixture.session, workflow_id: 'paper-writing', status: 'active', current_step_id: entry,
+      steps: [], slots: [], projection };
+    const labels = directReview ? ['模拟审稿', '论文修订', '结束说明'] : [
+      '研究选题', '文献综述', '调整选题', '实验数据准备', '数据分析', '论文大纲', '论文写作', '模拟审稿', '论文修订', '阅读心得', '结束说明',
+    ];
+    render(<WorkflowPanel conversationId='layout-test' />);
+    await screen.findByRole('tab', { name: labels[0], selected: true });
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs.map(tab => tab.querySelector('.workflow-panel__tab-label')?.textContent)).toEqual(labels);
+    const planned = workflowPlannedSteps(fixture.ui, fixture.session, { projection }, false)!;
+    expect(planned.map(step => step.title)).toEqual(labels);
+    expect(planned.filter(step => step.current).map(step => step.step_id)).toEqual([entry]);
+    expect(taskStepProgress(planned)).toEqual({ done: 0, total: labels.length, percent: 0 });
+  });
+
+  it('browses a future paper stage without moving the outline approval', async () => {
+    fixture.ui = hydrateWorkflowUI(load(readFileSync(resolve(process.cwd(), '../workflows/paper-writing/workflow.yaml'), 'utf8')));
+    const node = { execution: 'none', branch: 'active', validity: 'effective', readiness: 'not_applicable',
+      reachability: 'unreachable', requires_approval: false };
+    fixture.session = { ...fixture.session, workflow_id: 'paper-writing', status: 'waiting',
+      current_step_id: 'write_outline', steps: [], slots: [], projection: {
+        display: { status: 'waiting', reason: 'approval_required', approval_step_id: 'write_outline' },
+        past: ['write_outline'], nodes: { write_outline: { ...node, execution: 'succeeded', requires_approval: true }, write_document: node },
+      } };
+    const send = vi.fn();
+    render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
+    const outline = await screen.findByRole('tab', { name: '论文大纲', selected: true });
+    fireEvent.click(screen.getByRole('tab', { name: '论文写作' }));
+    expect(within(screen.getByRole('tabpanel', { name: '论文写作' })).getByText('此步骤尚未开始')).toBeVisible();
+    expect(within(outline).getByRole('img', { name: '当前' })).toBeVisible();
+    fireEvent.click(outline);
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: '继续执行' })));
+    expect(send).toHaveBeenCalledWith(i18n.t('chat.workflowContinue'), expect.objectContaining({ kind: 'approve', step_id: 'write_outline' }));
+  });
+
   it('reveals the full Writer path only after preparation has a committed route', async () => {
     const spec = load(readFileSync(resolve(process.cwd(), '../workflows/writer-workflow/workflow.yaml'), 'utf8')) as object;
     fixture.ui = hydrateWorkflowUI({ ...spec, source_type: 'builtin' });
@@ -340,6 +418,8 @@ describe('shared workflow compact layout', () => {
     }, slots: [{ slot_id: slotId, slot: slotId, step_id: stepId, selected: true, revision: 1, artifact_value: { text: '正文' } }] as WorkflowSession['slots'] };
     view.rerender(<WorkflowPanel conversationId='layout-test' />);
     const panel = screen.getByRole('tabpanel', { name: new RegExp(resultTab.label) });
+    // The body sizes the active tab as a direct flex child so the editor has a viewport.
+    expect(panel.parentElement).toHaveClass('workflow-panel__body');
     expect(within(panel).getByText(`正文 ${slotId}`)).toBeVisible();
     expect(screen.queryByRole('tab', { name: new RegExp(otherTab.label) })).not.toBeInTheDocument();
   });
@@ -453,13 +533,14 @@ describe('shared workflow compact layout', () => {
     const { setDeveloperModeActive } = await import('@/utils/developerMode');
     render(<WorkflowPanel conversationId='layout-test' />);
     await screen.findByRole('tab', { name: '成稿' });
-    expect(screen.queryByRole('tab', { name: '写作准备' })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '写作准备' })).toBeVisible();
     expect(screen.queryByText('正文 internal_prompt')).not.toBeInTheDocument();
     act(() => setDeveloperModeActive(true));
     fireEvent.click(await screen.findByRole('tab', { name: '写作准备' }));
     expect(screen.getByText('正文 internal_prompt')).toBeInTheDocument();
     act(() => setDeveloperModeActive(false));
-    expect(screen.queryByRole('tab', { name: '写作准备' })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '写作准备' })).toBeVisible();
+    expect(screen.queryByText('正文 internal_prompt')).not.toBeInTheDocument();
     expect(fixture.session.slots!.some(slot => slot.slot_id === 'internal_prompt')).toBe(true);
   });
 
@@ -1357,6 +1438,17 @@ describe('shared workflow compact layout', () => {
     fixture.session = { ...fixture.session, status: 'waiting' };
     fixture.session.projection!.display = { status: 'paused', reason: 'user_stopped', approval_step_id: '' };
     view.rerender(<WorkflowPanel key='new-turn' conversationId='layout-test' onSendMessage={send} />);
+    expect(screen.getByRole('button', { name: '继续' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument();
+  });
+
+  it.each(['interrupted', 'canceled', 'cancelled'])('shows the %s current step as paused and offers resume', async status => {
+    fixture.session.status = 'stopped';
+    fixture.session.projection!.display = { status: 'paused', reason: 'user_stopped', approval_step_id: '' };
+    fixture.session.steps = [{ id: 'stopped-attempt', session_id: 'layout-test', step_id: 'write_document',
+      task_id: 'stopped-task', attempt: 1, status, validity: 'effective', created_at: '', updated_at: '' }];
+    render(<WorkflowPanel conversationId='layout-test' onSendMessage={vi.fn()} />);
+    expect(await screen.findByRole('tab', { name: /^成稿/ })).toHaveAttribute('title', '已暂停');
     expect(screen.getByRole('button', { name: '继续' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: '停止' })).not.toBeInTheDocument();
   });

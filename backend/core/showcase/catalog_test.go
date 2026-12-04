@@ -325,6 +325,85 @@ func TestCompileCatalogBuildsSharedPaperReadingPage(t *testing.T) {
 	}
 }
 
+func TestCompileCatalogBuildsTopicExplainerPageAndPreservesChatOrder(t *testing.T) {
+	root := t.TempDir()
+	paperBody := strings.Replace(validFeaturedYAML("paper-reading", false), "type: chat", "type: page\npage_action: open_paper_library", 1)
+	paperBody = strings.Replace(paperBody, "skill:\n  source_url: https://example.test/paper-reading.zip\n", "", 1)
+	paperBody = strings.Split(paperBody, "tasks:\n")[0]
+	writeFeaturedSource(t, root, "paper-reading", paperBody)
+
+	explainerBody := strings.Replace(validFeaturedYAML("topic-explainer", false), "type: chat", "type: page\npage_action: open_topic_explainer", 1)
+	explainerBody = strings.Replace(explainerBody, "order: 1", "order: 2", 1)
+	explainerBody = strings.Replace(explainerBody, "skill:\n  source_url: https://example.test/topic-explainer.zip\n", "", 1)
+	explainerBody = strings.Split(explainerBody, "tasks:\n")[0]
+	writeFeaturedSource(t, root, "topic-explainer", explainerBody)
+
+	workBody := strings.Replace(validFeaturedYAML("work-item", false), "type: chat", "type: workflow", 1)
+	workBody = strings.Replace(workBody, "skill:\n  source_url: https://example.test/work-item.zip\n", "workflow:\n  workflow_ref: builtin:test-workflow\n", 1)
+	writeFeaturedSource(t, root, "work-item", workBody)
+
+	ordering := "schema_version: 1\nhome:\n  chat: [paper-reading, topic-explainer]\n  work: [paper-reading, work-item]\n"
+	if err := os.WriteFile(filepath.Join(root, orderingFilename), []byte(ordering), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	definitions, err := LoadSourceDirectory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := CompileCatalog(definitions, filepath.Join(t.TempDir(), "featured-skills"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := catalog.ShowcaseCases("zh-CN")
+	var explainer *ShowcaseCase
+	for i := range cases {
+		if cases[i].ID == "topic-explainer" {
+			explainer = &cases[i]
+			break
+		}
+	}
+	if explainer == nil || explainer.Type != TypePage || explainer.PageAction != PageActionOpenTopicExplainer || explainer.FeaturedOrder != 2 || len(explainer.Tasks) != 0 || explainer.BuiltinSkillUID != "" || explainer.WorkflowRef != "" {
+		t.Fatalf("explainer case = %#v", explainer)
+	}
+	for _, invalid := range []string{
+		explainerBody + "skill:\n  source_url: https://example.test/skill.zip\n",
+		explainerBody + "workflow:\n  workflow_ref: builtin:test-workflow\n",
+		explainerBody + "tasks:\n" + validTaskYAML("explain"),
+	} {
+		writeFeaturedSource(t, root, "topic-explainer", invalid)
+		if _, err := LoadSourceDirectory(root); err == nil {
+			t.Fatal("topic-explainer page accepted an executable binding or tasks")
+		}
+	}
+}
+
+func TestLoadRepoFeaturedSkillsIncludesTopicExplainerSecondInChat(t *testing.T) {
+	repoFeaturedDir := filepath.Join("..", "..", "..", "skills", "featured")
+	if _, err := os.Stat(repoFeaturedDir); err != nil {
+		t.Skipf("repo featured dir not found: %v", err)
+	}
+	definitions, err := LoadSourceDirectory(repoFeaturedDir)
+	if err != nil {
+		t.Fatalf("LoadSourceDirectory(%s) failed: %v", repoFeaturedDir, err)
+	}
+	byID := make(map[string]FeaturedDefinition, len(definitions))
+	for _, def := range definitions {
+		byID[def.ID] = def
+	}
+	paper, ok := byID["paper-reading"]
+	if !ok || paper.Placement.Order != 1 {
+		t.Fatalf("paper-reading = %#v (ok=%v)", paper.Placement, ok)
+	}
+	explainer, ok := byID["topic-explainer"]
+	if !ok || explainer.Type != TypePage || explainer.PageAction != PageActionOpenTopicExplainer || explainer.Placement.Order != 2 || !explainer.Placement.Home || !explainer.Placement.Gallery {
+		t.Fatalf("topic-explainer = %#v (ok=%v)", explainer, ok)
+	}
+	if _, hasEN := explainer.Locales["en-US"]; !hasEN {
+		t.Fatalf("topic-explainer missing en-US locale")
+	}
+}
+
 func TestLoadSourceDirectoryRejectsMixedSkillAndWorkflowBindings(t *testing.T) {
 	root := t.TempDir()
 	body := strings.Replace(validFeaturedYAML("demo", false), "type: chat", "type: workflow", 1)

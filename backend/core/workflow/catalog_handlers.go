@@ -53,15 +53,23 @@ func loadWorkflowCatalogSpec(r *http.Request, refOrID, revisionID string, includ
 	}
 	// Catalog ownership is authoritative; package YAML cannot impersonate a builtin.
 	spec["source_type"] = pkg.SourceType
+	spec["status"] = "published"
+	spec["revision_no"] = pkg.RevisionNo
+	// Source dates describe the exact committed package, not an import/restart.
+	delete(spec, "updated_at")
+	delete(spec, "source_commit")
 	if pkg.SourceType == "builtin" {
 		spec["revision_id"] = pkg.RevisionID
-		spec["revision_no"] = pkg.RevisionNo
+		if source, ok := builtinWorkflowSources[pkg.TreeHash]; ok {
+			spec["updated_at"] = source.UpdatedAt
+			spec["source_commit"] = source.Commit
+		}
 	}
 	if detachedSample {
 		applyWorkflowCatalogLocale(spec, r.Header.Get("Accept-Language"))
 		return workflowCatalogSpec{
 			"id": pkg.WorkflowID, "name": spec["name"], "source_type": pkg.SourceType,
-			"revision_id": pkg.RevisionID, "revision_no": pkg.RevisionNo,
+			"status": "published", "revision_id": pkg.RevisionID, "revision_no": pkg.RevisionNo,
 			"ui": spec["ui"], "slots": spec["slots"], "steps": spec["steps"],
 		}, nil
 	}

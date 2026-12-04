@@ -270,7 +270,7 @@
 .paper-library-row.is-dragging { background: #eef3ff; opacity: .55; }
 .paper-library-year { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
 .paper-library-venue { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
-.paper-library-venue::before { content: '·'; margin-right: 8px; }
+.paper-library-year + .paper-library-venue::before { content: '·'; margin-right: 8px; }
 .paper-library-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .paper-library-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 5px; }

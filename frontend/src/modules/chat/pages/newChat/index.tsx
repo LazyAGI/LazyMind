@@ -19,6 +19,10 @@ import {
   CHAT_SUBMIT_INPUT_EVENT,
   CHAT_PENDING_CONVERSATION_PROMPT_KEY,
 } from "@/modules/chat/constants/chat";
+import {
+  AGENT_PROFILE_PARAM,
+  parseAgentProfile,
+} from "@/modules/chat/constants/agentProfile";
 import { allowedUploadTypes } from "@/modules/chat/components/ImageUpload";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -32,7 +36,7 @@ import {
   type ChatEntryDefaults,
   type ConversationRuntimeSettings,
 } from "@/modules/chat/utils/request";
-import { RightOutlined, ScheduleOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, RightOutlined, ScheduleOutlined } from "@ant-design/icons";
 import { useChatThinkStore } from "@/modules/chat/store/chatThink";
 import { useModelSelectionStore } from "@/modules/chat/store/modelSelection";
 import FeaturedCases from "@/modules/showcase/FeaturedCases";
@@ -102,9 +106,13 @@ const NewChatPage = () => {
     conversationId: string;
   }>();
   const [searchParams, setSearchParams] = useSearchParams();
-  const showcaseCaseId = searchParams.get("showcase_case");
-  const showcaseTaskId = searchParams.get("showcase_task");
-  const officialKnowledgeId = searchParams.get("officialKnowledge");
+  const launchAgentProfile = routeConversationId
+    ? undefined
+    : parseAgentProfile(searchParams.get(AGENT_PROFILE_PARAM));
+  const isTopicExplainer = Boolean(launchAgentProfile);
+  const showcaseCaseId = isTopicExplainer ? null : searchParams.get("showcase_case");
+  const showcaseTaskId = isTopicExplainer ? null : searchParams.get("showcase_task");
+  const officialKnowledgeId = isTopicExplainer ? null : searchParams.get("officialKnowledge");
   const modelProviderGuard = useChatModelProviderGuard();
   const getGreeting = () => {
     const currentHour = new Date().getHours();
@@ -115,7 +123,7 @@ const NewChatPage = () => {
   const [pendingConversationPrompt] = useState(() => {
     const prompt = sessionStorage.getItem(CHAT_PENDING_CONVERSATION_PROMPT_KEY) || "";
     sessionStorage.removeItem(CHAT_PENDING_CONVERSATION_PROMPT_KEY);
-    return prompt;
+    return isTopicExplainer ? "" : prompt;
   });
   const savedWelcomeDraft = useRef(
     useChatInputStore.getState().getInputContent(NEW_CHAT_INPUT_DRAFT_KEY),
@@ -141,17 +149,18 @@ const NewChatPage = () => {
     return () => window.clearTimeout(timer);
   }, []);
   const [chatConfig, setChatConfig] = useState<ChatConfig>({});
-  const requestedShowcaseEntry = parseShowcaseEntryType(
+  const requestedShowcaseEntry = isTopicExplainer ? undefined : parseShowcaseEntryType(
     searchParams.get(SHOWCASE_ENTRY_QUERY_PARAM),
   );
   const [chatLayoutMounted, setChatLayoutMounted] = useState(
     Boolean(routeConversationId),
   );
-  const [runInBackground, setRunInBackground] = useState(
+  const [storedRunInBackground, setRunInBackground] = useState(
     skillLaunch ? skillLaunch.entryType === "work" : workflowLaunch ? true : requestedShowcaseEntry
       ? requestedShowcaseEntry === "work"
       : readRunInBackgroundMode,
   );
+  const runInBackground = !isTopicExplainer && storedRunInBackground;
   const [entryDefaults, setEntryDefaults] = useState<ChatEntryDefaults>(
     FALLBACK_CHAT_ENTRY_DEFAULTS,
   );
@@ -194,7 +203,7 @@ const NewChatPage = () => {
   const activeShowcaseEntryType: ShowcaseEntryType = runInBackground ? "work" : "chat";
   const availableShowcaseCases = useMemo(
     () => showcaseCases.filter(
-      (item) => matchesShowcaseEntryType(item.type, activeShowcaseEntryType),
+      (item) => matchesShowcaseEntryType(item.type, activeShowcaseEntryType, item.page_action),
     ),
     [activeShowcaseEntryType, showcaseCases],
   );
@@ -526,13 +535,13 @@ const NewChatPage = () => {
         ).conversation_settings,
       });
       setChatConfig({});
-      setSearchParams({}, { replace: true });
+      if (!launchAgentProfile) setSearchParams({}, { replace: true });
       if (routeConversationId) {
         navigate(CHAT_HOME_PATH, { replace: true });
       }
     }
     setIsChatContent(value);
-  }, [chatLayoutMounted, navigate, routeConversationId, setSearchParams]);
+  }, [chatLayoutMounted, launchAgentProfile, navigate, routeConversationId, setSearchParams]);
 
   useEffect(() => {
     if (routeConversationId) {
@@ -739,8 +748,8 @@ const NewChatPage = () => {
         }
       : undefined,
   };
-  const shouldShowFeaturedCases =
-    inputValue.trim().length === 0 || Boolean(showcaseCase);
+  const shouldShowFeaturedCases = !isTopicExplainer &&
+    (inputValue.trim().length === 0 || Boolean(showcaseCase));
 
   return (
     <div className="new-chat-page">
@@ -749,6 +758,7 @@ const NewChatPage = () => {
         <div style={{ display: isChatContent ? "block" : "none" }}>
           <ChatLayout
             conversationId={routeConversationId}
+            launchAgentProfile={launchAgentProfile}
             setIsChatContent={handleSetIsChatContent}
             setChatConfigFn={setChatConfig}
             initchatConfig={chatConfig}
@@ -788,9 +798,26 @@ const NewChatPage = () => {
               <div className="chat-content">
                 <div className="greeting-section">
                   <h1 className="greeting-text">
-                    {getGreeting()}
-                    {t(runInBackground ? "chat.taskGreetingSuffix" : "chat.greetingSuffix")}
+                    {isTopicExplainer
+                      ? t("chat.topicExplainer.title")
+                      : `${getGreeting()}${t(runInBackground ? "chat.taskGreetingSuffix" : "chat.greetingSuffix")}`}
                   </h1>
+                  {isTopicExplainer && (
+                    <>
+                      <p className="explainer-welcome-description">{t("chat.topicExplainer.welcome")}</p>
+                      <button
+                        type="button"
+                        className="explainer-exit-button"
+                        onClick={() => {
+                          applyShowcaseEntryMode("chat");
+                          navigate(CHAT_HOME_PATH);
+                        }}
+                      >
+                        <ArrowLeftOutlined aria-hidden="true" />
+                        <span>{t("chat.topicExplainer.backToChat")}</span>
+                      </button>
+                    </>
+                  )}
                 </div>
 
                 <div className="input-section">
@@ -879,6 +906,12 @@ const NewChatPage = () => {
                   ) : null}
                   <ChatInput
                     draftKey={NEW_CHAT_INPUT_DRAFT_KEY}
+                    launchAgentProfile={launchAgentProfile}
+                    placeholder={isTopicExplainer ? t("chat.topicExplainer.placeholder") : undefined}
+                    allowMentions={!isTopicExplainer}
+                    allowLocalWorkspace={!isTopicExplainer}
+                    showConversationConfig={!isTopicExplainer}
+                    showSkillDeposit={!isTopicExplainer}
                     transferredDraft={transferredDraft}
                     conversationFiles={transferredDraft?.files}
                     ref={newChatInputRef}
@@ -898,7 +931,7 @@ const NewChatPage = () => {
                         useChatInputStore.getState().setModeDraft();
                         setTransferredDraft(undefined);
                         setInputValue("");
-                        setSearchParams({}, { replace: true });
+                        if (!isTopicExplainer) setSearchParams({}, { replace: true });
                       }
                       handleSetIsChatContent(value);
                     }}
@@ -918,10 +951,10 @@ const NewChatPage = () => {
                     }}
                     initialConversationSettings={pendingConversationSettings}
                     runInBackground={runInBackground}
-                    showcaseSelection={!showcaseCase && transferredDraft?.featuredSelection ? undefined : showcaseSelection}
+                    showcaseSelection={isTopicExplainer || (!showcaseCase && transferredDraft?.featuredSelection) ? undefined : showcaseSelection}
                     showcaseAttachments={!isChatContent && !showcaseCasesLoading ? selectedShowcaseTask?.attachments : undefined}
                     boundMentions={showcaseBoundMentions}
-                    showPromptSuggestions={!showcaseCase}
+                    showPromptSuggestions={!isTopicExplainer && !showcaseCase}
                   />
                   {shouldShowFeaturedCases ? (
                     <FeaturedCases

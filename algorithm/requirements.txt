@@ -61,3 +61,9 @@ nbconvert==7.17.1
 # context-manager contract. MCP 2.x changed that return shape and makes every
 # remote MCP connection fail before tools can be listed.
 mcp>=1.7.0,<2.0.0
+
+# Topic Explainer previews authored HTML with a locally installed browser.
+playwright>=1.50,<2
+
+# Topic Explainer typesets formulas without external scripts.
+latex2mathml==3.81.0

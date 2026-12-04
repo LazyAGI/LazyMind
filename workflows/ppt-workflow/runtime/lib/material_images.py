@@ -5,6 +5,7 @@ import hashlib
 import json
 import re
 from html import unescape
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -162,10 +163,30 @@ def normalize_material_sources(html: str, deck: Path) -> str:
     return _IMG_SRC.sub(replace, html)
 
 
+class _ForegroundImages(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.sources = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'img':
+            # Browsers honor the first occurrence of a duplicate attribute.
+            source = next((value for key, value in attrs if key == 'src'), None)
+            if source:
+                self.sources.append(source.strip())
+
+
+def foreground_image_sources(html: str) -> list[str]:
+    parser = _ForegroundImages()
+    parser.feed(html)
+    parser.close()
+    return parser.sources
+
+
 def missing_material_images(html: str, deck: Path, required: list[str]) -> list[str]:
     present = set()
-    for match in _IMG_SRC.finditer(html):
-        src = _key(match[3])
+    for source in foreground_image_sources(html):
+        src = _key(source)
         if src.startswith(('http:', 'https:', 'data:', '//')):
             continue
         path = (deck / 'pages' / src).resolve()

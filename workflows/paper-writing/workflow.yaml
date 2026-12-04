@@ -673,7 +673,6 @@ ui:
   follow_mode:
     default: following
   hide_skipped_steps: true
-  hide_unstarted_steps: true
   slots:
     seed_pool: {widgetType: json-block, readOnly: false, collapsed: false}
     research_topic_document: {widgetType: text-markdown, readOnly: false}
@@ -722,6 +721,7 @@ ui:
         - {id: experiment_code}
         - {id: experiment_results}
     - id: data_analysis
+      hide_when_step_skipped: experiment
       step_id: data_analysis
       label: "数据分析"
       layout: list

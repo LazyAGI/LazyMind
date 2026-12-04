@@ -15,6 +15,7 @@ import {
   buildShowcaseLaunchPath,
   showcaseBuiltinWorkflowId,
   showcaseEntryType,
+  showcasePageActionLabelKey,
   showcaseTechnologyType,
   showcasePagePath,
   type ShowcaseEntryType,
@@ -58,6 +59,7 @@ export default function CaseCard({
   const technologyTypeLabel = t(`showcase.filters.technology.${technologyType}`);
   const detailPath = `/agent/chat/cases/${encodeURIComponent(item.id)}`;
   const pagePath = showcasePagePath(item.page_action);
+  const pageActionLabelKey = showcasePageActionLabelKey(item.page_action);
   const launchPath = pagePath || buildShowcaseLaunchPath(item.id, item.type, undefined, entryType);
   const isDetailPrimary = !pagePath && primaryAction === "details";
   const primaryPath = isDetailPrimary ? detailPath : launchPath;
@@ -144,7 +146,7 @@ export default function CaseCard({
             state={isDetailPrimary ? undefined : detailState}
             onClick={isDetailPrimary || pagePath ? handleTry : undefined}
           >
-            {t(pagePath ? "showcase.openPaperLibrary" : isDetailPrimary ? "showcase.experienceNow" : "showcase.viewDetail")}
+            {t(pagePath && pageActionLabelKey ? pageActionLabelKey : isDetailPrimary ? "showcase.experienceNow" : "showcase.viewDetail")}
             <ArrowRightOutlined aria-hidden="true" />
           </Link>
         </div>

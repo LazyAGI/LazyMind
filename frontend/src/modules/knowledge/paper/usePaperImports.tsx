@@ -1,17 +1,16 @@
 import PaperAuthors from './PaperAuthors';
 import { useEffect, useRef, useState, type MutableRefObject, type Dispatch, type SetStateAction, type ChangeEvent } from 'react';
-import { Alert, Button, Input, Modal, Radio, Tooltip, Upload, message, type RadioChangeEvent } from 'antd';
+import { Alert, Button, Input, Modal, Radio, Tooltip, message, type RadioChangeEvent } from 'antd';
 import { InfoCircleOutlined, UploadOutlined } from '@ant-design/icons';
 import { v4 as uuidv4 } from 'uuid';
-import { assignFolders, classifyIdentifier, parseAuthorInput, parseBibTeX, parseCSV, parseRIS, planImport, paperSourceVersionLabels, type LibraryView, type PaperLibraryData, type PaperRecord, type PaperMetadata } from './model';
-import { mergeLibraryChanges, previewLibraryPapers, confirmLibraryPdf, importLibraryPapers, type LibraryChanges } from './store';
+import { assignFolders, classifyIdentifier, duplicateOf, parseAuthorInput, parseBibTeX, parseCSV, parseRIS, planImport, paperSourceVersionLabels, type LibraryView, type PaperLibraryData, type PaperRecord } from './model';
+import { mergeLibraryChanges, previewLibraryPapers, importLibraryPapers, type LibraryChanges } from './store';
 import { previewPaperLink, previewPaperPDF, importPaperLink, isImportPreviewExpired, type PaperUploadContext, type ImportPreviewItem, type ImportOperationItem } from '../api/academicReferences';
-import { paperFromPdf } from './pdfMeta';
-import { computeFileSha256 } from '../utils/fileHash';
+import BatchPaperUpload from './BatchPaperUpload';
+import { recognizeFile, savePdfRow, selectTarget, type FileSelection, type FileRow } from './batchPaperFiles';
 import { getImportErrorMessage } from '../utils/importError';
 import { isArxivInput } from './arxivImport';
-import { pdfIdentityMatch, pdfTargetCandidates, type PdfPaper } from './pdfAssociation';
-import PdfImportReview from './PdfImportReview';
+import { pdfTargetCandidates, type PdfPaper } from './pdfAssociation';
 import PaperLinkProgress, { PaperBibliographyProgress, type PaperLinkPhase } from './PaperLinkProgress';
 import type { PaperNotification } from './usePaperNotifications';
 type ImportMethod = 'upload' | 'identifier' | 'bibliography';
@@ -41,12 +40,13 @@ interface ImportOptions {
     onUploadPdf?: (file: File, context?: PaperUploadContext) => Promise<string | void>;
 }
 export function usePaperImports(options: ImportOptions) {
-    const { datasetId, dataState, dataRef, disabled, saving, confirmingImport, busyRef, loadedRef, canWriteRef, syncGeneration, reloadPromiseRef, reload, isCurrentScope, mutate, applySnapshot, setConfirmingImport, setSyncRevision, libraryView, folderId, onUploadPdf, notify, resolve } = options;
+    const { datasetId, dataRef, disabled, saving, confirmingImport, busyRef, loadedRef, canWriteRef, syncGeneration, reloadPromiseRef, reload, isCurrentScope, mutate, applySnapshot, setConfirmingImport, setSyncRevision, libraryView, folderId, onUploadPdf, notify, resolve } = options;
     const [linkPhase, setLinkPhase] = useState<PaperLinkPhase | null>(null);
     const [pdfWarnings, setPdfWarnings] = useState<string[]>([]);
     const [linkFailurePhase, setLinkFailurePhase] = useState<PaperLinkPhase>("metadata");
     const [linkPreview, setLinkPreview] = useState<ImportPreviewItem>();
     const pendingImportKey = useRef(uuidv4());
+    const batchBibliographyRequests = useRef(new Map<string, Parameters<typeof importLibraryPapers>>());
     const bibliographyFile = useRef<string>();
     const linkRequestKey = useRef(uuidv4());
     const linkGeneration = useRef(0);
@@ -63,16 +63,8 @@ export function usePaperImports(options: ImportOptions) {
         fresh: PaperRecord[];
         skipped: PaperRecord[];
         folders: PaperLibraryData["folders"];
-        attachTo?: PaperRecord;
     } | null>(null);
-    const [pendingPdf, setPendingPdf] = useState<{
-        documentId?: string;
-        file?: File;
-        metadata: PdfPaper;
-        draft?: PaperRecord;
-        contentHash: string;
-    } | null>(null);
-    const [pdfConfirmed, setPdfConfirmed] = useState(false);
+    const [recoveredPdf, setRecoveredPdf] = useState<FileRow>();
     const [importError, setImportError] = useState<string | null>(null);
     const fileRef = useRef<HTMLInputElement>(null);
     useEffect(() => { setImportMethod(null); setImportTargetPaperId(null); setSearching(false); setIdentifier(''); setBibliography(''); clearImportResult(); }, [datasetId]);
@@ -82,37 +74,13 @@ export function usePaperImports(options: ImportOptions) {
         setPdfWarnings([]);
         pendingImportKey.current = uuidv4();
         bibliographyFile.current = undefined;
+        batchBibliographyRequests.current.clear();
         setImportError(null);
         setSelectedFile(null);
         setPendingArxiv(null);
         setLinkPreview(undefined);
         setPending(null);
-        setPendingPdf(null);
-        setPdfConfirmed(false);
-    };
-    const pdfTarget = pending?.attachTo;
-    const pdfConflict = !!pendingPdf && !!pdfTarget && pdfIdentityMatch(pdfTarget, pendingPdf.metadata) === 'conflict';
-    const pdfRequiresConfirmation = !!pendingPdf && !!pdfTarget && pdfIdentityMatch(pdfTarget, pendingPdf.metadata) !== 'matched';
-    const samePdfVersion = !!pendingPdf?.metadata.arxivVersion && !!pdfTarget && dataState.attachments.some(attachment => dataState.papers.find(paper => paper.id === pdfTarget.id)?.attachmentIds.includes(attachment.id) && attachment.sourceVersion === pendingPdf.metadata.arxivVersion && attachment.contentHash !== pendingPdf.contentHash);
-    const pdfReviewComplete = !!(pending?.attachTo || pending?.fresh[0]?.metadata.title.trim()) && !pdfConflict && (!(pdfRequiresConfirmation || samePdfVersion) || pdfConfirmed);
-    const selectPdfTarget = (paperId: string | null) => {
-        if (!pendingPdf)
-            return;
-        const current = dataRef.current;
-        const target = current.papers.find(paper => paper.id === paperId);
-        const candidate = { ...(pendingPdf.draft || pendingPdf.metadata), folderId: libraryView === 'directory' ? folderId : null };
-        setPending({ fresh: target ? [] : [candidate], skipped: [], folders: current.folders, attachTo: target });
-        setPendingPdf({ ...pendingPdf });
-        setPdfConfirmed(false);
-        setImportError(null);
-    };
-    const updatePdfMetadata = (metadata: PaperMetadata) => {
-        if (!pendingPdf || !pending || pending.attachTo || pendingPdf.documentId || busyRef.current) return;
-        const draft = { ...(pendingPdf.draft || pending.fresh[0]), metadata };
-        // Keep recognition evidence immutable so edits cannot bypass identity checks.
-        setPendingPdf({ ...pendingPdf, draft });
-        setPending({ ...pending, fresh: [draft] });
-        setPdfConfirmed(false);
+        setRecoveredPdf(undefined);
     };
     const showImportError = (error: unknown, fallback: string) => {
         setImportError(error instanceof Error && error.message ? error.message : fallback);
@@ -146,7 +114,7 @@ export function usePaperImports(options: ImportOptions) {
         setImportError(reason);
     };
     const commit = async () => {
-        if (disabled || busyRef.current || searching || !pending || (pendingPdf && !pdfReviewComplete))
+        if (disabled || busyRef.current || searching || !pending)
             return;
         busyRef.current = true;
         syncGeneration.current += 1;
@@ -155,48 +123,12 @@ export function usePaperImports(options: ImportOptions) {
         let submitting = false;
         try {
             const current = dataRef.current;
-            if (pendingPdf) {
-                const selected = pending.attachTo ? current.papers.find(p => p.id === pending.attachTo!.id) : pending.fresh[0];
-                if (!selected)
-                    throw new Error('目标文献已被移除，请重新核对后导入');
-                // The upload API normalizes its title before comparing the paper
-                // snapshot. Use one normalized draft for upload and confirmation.
-                const target = pending.attachTo ? selected : {
-                    ...selected, metadata: { ...selected.metadata, title: selected.metadata.title.trim() },
-                };
-                if (pending.attachTo && target.revision !== pending.attachTo.revision)
-                    throw new Error('目标题录已更新，请重新核对 PDF 关联');
-                if (pdfIdentityMatch(target, pendingPdf.metadata) === 'conflict')
-                    throw new Error('PDF 与目标论文身份冲突，未添加附件');
-                const owner = pendingPdf.contentHash ? current.papers.find(p => p.attachmentIds.some(id => current.attachments.some(a => a.id === id && a.available !== false && a.contentHash === pendingPdf.contentHash))) : undefined;
-                if (owner && owner.id !== target.id)
-                    throw new Error(`这份 PDF 已关联《${owner.metadata.title}》，请核对归属`);
-                let documentId = pendingPdf.documentId;
-                if (!documentId) {
-                    if (!onUploadPdf || !pendingPdf.file)
-                        throw new Error('PDF 文件不可用，请重新选择后重试');
-                    submitting = true;
-                    const uploaded = await onUploadPdf(pendingPdf.file, { idempotency_key: pendingImportKey.current, library_paper_id: target.id, title: target.metadata.title, paper: target, source_version: pendingPdf.metadata.arxivVersion });
-                    if (!isCurrentScope())
-                        return;
-                    if (typeof uploaded !== 'string' || !uploaded.trim())
-                        throw new Error('PDF 上传未返回有效文档 ID');
-                    documentId = uploaded.trim();
-                    setPendingPdf({ ...pendingPdf, documentId });
-                }
-                busyRef.current = false;
-                submitting = true;
-                await mutate(() => confirmLibraryPdf(datasetId, target, documentId!, pendingImportKey.current, pendingPdf.metadata.arxivVersion), { id: "import-submit", title: "PDF 关联保存失败" });
-                message.success('PDF 已关联，原有题录与版本均已保留');
-            }
-            else {
-                const folders = pending.folders.filter(f => !current.folders.some(saved => saved.id === f.id));
-                const papers = [...pending.fresh, ...pending.skipped];
-                busyRef.current = false;
-                submitting = true;
-                await mutate(() => importLibraryPapers(datasetId, papers, folders, pendingImportKey.current, format, bibliographyFile.current), { id: "import-submit", title: "题录导入保存失败" });
-                message.success(`已入库 ${papers.length} 条题录，正在后台补全元信息和查找 PDF；可在通知中查看进度`);
-            }
+            const folders = pending.folders.filter(f => !current.folders.some(saved => saved.id === f.id));
+            const papers = [...pending.fresh, ...pending.skipped];
+            busyRef.current = false;
+            submitting = true;
+            await mutate(() => importLibraryPapers(datasetId, papers, folders, pendingImportKey.current, format, bibliographyFile.current), { id: "import-submit", title: "题录导入保存失败" });
+            message.success(`已入库 ${papers.length} 条题录，正在后台补全元信息和查找 PDF；可在通知中查看进度`);
             if (!isCurrentScope())
                 return;
             resolve("import-submit");
@@ -238,9 +170,10 @@ export function usePaperImports(options: ImportOptions) {
         const existing = current.papers.find(paper => paper.id === item.library_paper_id);
         const metadata: PdfPaper = { ...snapshot, metadata: { ...snapshot.metadata, authors: parseAuthorInput(snapshot.metadata.authors) }, identityVerified: false };
         const restored = { ...metadata, arxivVersion: item.source_version || metadata.arxivVersion, folderId: metadata.folderId && current.folders.some(folder => folder.id === metadata.folderId) ? metadata.folderId : null };
-        setPending({ fresh: existing ? [] : [restored], skipped: [], folders: current.folders, attachTo: existing });
-        setPendingPdf({ documentId, metadata: restored, contentHash: item.content_sha256 || '' });
-        pendingImportKey.current = item.upload_request_key;
+        setRecoveredPdf(selectTarget({
+            key: item.upload_request_key, state: 'ready', path: item.title,
+            documentId, paper: restored, pdf: restored, hash: item.content_sha256,
+        }, current, existing));
         setImportMethod('upload');
         setImportTargetPaperId(existing?.id || null);
     };
@@ -374,43 +307,8 @@ export function usePaperImports(options: ImportOptions) {
                 if (!isCurrentScope())
                     return;
             }
-            let pdf: [
-                PdfPaper,
-                string
-            ] | undefined;
-            let text = '';
-            if (name.endsWith('.pdf'))
-                pdf = await Promise.all([paperFromPdf(file, datasetId), computeFileSha256(file)]);
-            else
-                text = await file.text();
-            if (!isCurrentScope())
-                return;
-            // Returning from the native picker can refresh the library before its change event.
-            // Keep the file, then match it against the refreshed snapshot and access rights.
-            while (reloadPromiseRef.current) {
-                await reloadPromiseRef.current;
-                if (!isCurrentScope())
-                    return;
-            }
-            if (!loadedRef.current)
-                throw new Error('论文库尚未就绪，请重试识别');
-            if (!canWriteRef.current)
-                throw new Error('当前论文库没有编辑权限，无法导入文献');
-            if (pdf) {
-                const [metadata, contentHash] = pdf;
-                const current = dataRef.current;
-                const item = { ...metadata, folderId: libraryView === 'directory' ? folderId : null };
-                const candidates = pdfTargetCandidates(current.papers, item);
-                const matching = candidates.filter(paper => pdfIdentityMatch(paper, item) === 'matched');
-                const duplicate = importTargetPaperId ? current.papers.find(paper => paper.id === importTargetPaperId) : matching.length === 1 ? matching[0] : candidates.length === 1 ? candidates[0] : undefined;
-                if (importTargetPaperId && !duplicate)
-                    throw new Error('目标论文已移除，请重新打开后添加 PDF');
-                setPending({ fresh: duplicate ? [] : [item], skipped: [], folders: current.folders, attachTo: duplicate });
-                setPendingPdf({ file, metadata: item, contentHash });
-                if (item.incomplete)
-                    message.warning("未提取到正式论文题名，当前使用文件名，请补全论文题名");
-                return;
-            }
+            const text = await file.text();
+            if (!isCurrentScope()) return;
             bibliographyFile.current = file.name;
             if (name.endsWith(".ris")) {
                 setFormat("ris");
@@ -439,7 +337,50 @@ export function usePaperImports(options: ImportOptions) {
                 setSearching(false);
         }
     };
-    return { linkPhase, linkFailurePhase, pdfWarnings, openImport, resumeAssociation, importMethod, setImportMethod, clearImportResult, importError, selectedFile, pending, importFile, importTargetPaperId, searching, identifier, setIdentifier, importIdentifier, format, setFormat, fileRef, bibliography, setBibliography, importBibliography, pendingArxiv, linkPreview, commitArxiv, pendingPdf, pdfConflict, pdfRequiresConfirmation, samePdfVersion, pdfConfirmed, setPdfConfirmed, selectPdfTarget, updatePdfMetadata, setImportTargetPaperId, pdfReviewComplete, commit };
+    const uploadFolder = libraryView === 'directory' ? folderId : null;
+    const batchUpload = {
+        recognize: async (file: FileSelection) => {
+            if (!loadedRef.current) await reload();
+            return recognizeFile(file, datasetId, async () => {
+                while (reloadPromiseRef.current) await reloadPromiseRef.current;
+                if (!isCurrentScope() || !loadedRef.current) throw new Error('论文库尚未就绪，请重试识别');
+                if (!canWriteRef.current) throw new Error('当前论文库没有编辑权限，无法导入文献');
+                return dataRef.current;
+            }, uploadFolder, importTargetPaperId);
+        },
+        save: async (row: FileRow, onUploaded: (id: string) => void, batchGroupId: string) => {
+            const notice = { id: 'import-submit', title: '文献导入保存失败' };
+            if (row.format && row.paper) {
+                const current = dataRef.current;
+                let request = batchBibliographyRequests.current.get(row.key);
+                if (!request) {
+                    if (duplicateOf(current.papers, row.paper)) return false as const;
+                    const placed = assignFolders(current, [row.paper], [row.folderName || null], uploadFolder);
+                    const folders = placed.folders.filter(folder => !current.folders.some(saved => saved.id === folder.id));
+                    request = [datasetId, placed.papers, folders, row.key, row.format, row.file?.name];
+                    // The server compares the complete request, including generated folder IDs, on replay.
+                    batchBibliographyRequests.current.set(row.key, request);
+                }
+                const args = request;
+                await mutate(() => importLibraryPapers(...args), notice);
+                batchBibliographyRequests.current.delete(row.key);
+                return {};
+            }
+            // Recognition may finish after submit starts. Recheck before upload so
+            // a normal import never silently attaches to an existing paper.
+            if (!row.target && row.pdf && pdfTargetCandidates(dataRef.current.papers, row.pdf).length)
+                return false as const;
+            await mutate(() => savePdfRow(row, datasetId, dataRef.current, onUploadPdf, onUploaded, isCurrentScope, batchGroupId), notice);
+            return { updated: dataRef.current.papers.find(p => p.id === row.target?.id) };
+        },
+        onSubmitting: (active: boolean) => { setConfirmingImport(active); if (!active) setSyncRevision(value => value + 1); },
+        onSuccess: () => {
+            clearImportResult();
+            setImportMethod(null);
+            setSyncRevision(value => value + 1);
+        },
+    };
+    return { batchUpload, linkPhase, linkFailurePhase, pdfWarnings, openImport, resumeAssociation, importMethod, setImportMethod, clearImportResult, importError, selectedFile, pending, importFile, importTargetPaperId, searching, identifier, setIdentifier, importIdentifier, format, setFormat, fileRef, bibliography, setBibliography, importBibliography, pendingArxiv, linkPreview, commitArxiv, recoveredPdf, commit };
 }
 interface DialogProps {
     imports: ReturnType<typeof usePaperImports>;
@@ -451,24 +392,19 @@ interface DialogProps {
     fileImportDisabled: boolean;
 }
 export function PaperImportDialog({ imports, data, disabled, loading, saving, confirmingImport, fileImportDisabled }: DialogProps) {
-    const { linkPhase, linkFailurePhase, pdfWarnings, importMethod, setImportMethod, clearImportResult, importError, selectedFile, pending, importFile, importTargetPaperId, searching, identifier, setIdentifier, importIdentifier, format, setFormat, fileRef, bibliography, setBibliography, importBibliography, pendingArxiv, linkPreview, commitArxiv, pendingPdf, pdfConflict, pdfRequiresConfirmation, samePdfVersion, pdfConfirmed, setPdfConfirmed, selectPdfTarget, updatePdfMetadata, setImportTargetPaperId, pdfReviewComplete, commit } = imports;
+    const { linkPhase, linkFailurePhase, pdfWarnings, importMethod, setImportMethod, clearImportResult, importError, selectedFile, pending, importFile, importTargetPaperId, searching, identifier, setIdentifier, importIdentifier, format, setFormat, fileRef, bibliography, setBibliography, importBibliography, pendingArxiv, linkPreview, commitArxiv, recoveredPdf, commit } = imports;
+    const [uploadDetailOpen, setUploadDetailOpen] = useState(false);
+    useEffect(() => { if (importMethod !== 'upload') setUploadDetailOpen(false); }, [importMethod]);
     return <Modal title={importMethod ? importTitles[importMethod] : "导入文献"} open={!!importMethod} onCancel={() => {
             if (!searching && !saving && !confirmingImport) {
                 setImportMethod(null);
                 clearImportResult();
             }
-        }} footer={null} width={560} centered destroyOnHidden className="paper-library-import-modal" closable={!searching && !saving && !confirmingImport} maskClosable={!searching && !saving && !confirmingImport} keyboard={!searching && !saving && !confirmingImport}>
+        }} footer={null} width={importMethod === "upload" ? uploadDetailOpen ? 960 : 600 : 560} centered destroyOnHidden className={`paper-library-import-modal${importMethod === 'upload' ? ' paper-library-import-modal--upload' : ''}`} closable={!searching && !saving && !confirmingImport} maskClosable={!searching && !saving && !confirmingImport} keyboard={!searching && !saving && !confirmingImport}>
         <div className="paper-library-import-content">
           {importError && <Alert type="error" showIcon message="导入未完成" description={importError} action={selectedFile && !pending ? <Button size="small" disabled={loading || saving || confirmingImport || searching} onClick={() => void importFile(selectedFile)}>重试识别</Button> : undefined}/>}
-          {(importMethod === 'bibliography' || (importMethod === 'upload' && selectedFile && /\.(bib|ris|csv)$/i.test(selectedFile.name))) && (searching || pending || importError || confirmingImport) && <PaperBibliographyProgress phase={confirmingImport ? 'submitting' : searching ? 'metadata' : importError ? 'failed' : 'ready'} count={(pending?.fresh.length || 0) + (pending?.skipped.length || 0)} />}
-          {importMethod === "upload" && <>
-            <p>{importTargetPaperId ? '为当前论文添加 PDF，核对题录和归属后确认上传。' : '选择 PDF 或文献文件，先识别题录；确认加入论文库后才会上传 PDF。'}</p>
-            <Upload.Dragger accept={importTargetPaperId ? '.pdf' : '.pdf,.bib,.ris,.csv'} showUploadList={false} disabled={fileImportDisabled || searching} beforeUpload={async (file: File) => { await importFile(file); return false; }}>
-              <UploadOutlined className="paper-library-drop-icon"/>
-              <strong>{searching ? "正在识别文献…" : "点击选择，或拖拽文件到这里"}</strong>
-              <span>{importTargetPaperId ? 'PDF' : 'PDF、BibTeX、RIS、CSV'}</span>
-            </Upload.Dragger>
-          </>}
+          {(importMethod === 'bibliography') && (searching || pending || importError || confirmingImport) && <PaperBibliographyProgress phase={confirmingImport ? 'submitting' : searching ? 'metadata' : importError ? 'failed' : 'ready'} count={(pending?.fresh.length || 0) + (pending?.skipped.length || 0)} />}
+          {importMethod === 'upload' && <BatchPaperUpload initialRow={recoveredPdf} {...imports.batchUpload} data={data} disabled={disabled} fileDisabled={fileImportDisabled} targetId={importTargetPaperId} onDetailOpenChange={setUploadDetailOpen}/>}
           {importMethod === "identifier" && <>
             <p>粘贴 arXiv 链接、编号或 DOI，先确认文献信息再导入。</p>
             {linkPhase && <PaperLinkProgress phase={linkPhase} failurePhase={linkFailurePhase} hasPDF={!!linkPreview?.fulltext_candidates.length} warnings={pdfWarnings} manualURLs={linkPreview?.manual_download_urls} doi={linkPreview?.doi} />}
@@ -515,15 +451,12 @@ export function PaperImportDialog({ imports, data, disabled, loading, saving, co
             <div className="paper-library-modal-actions"><Button className={linkPhase === 'pdf' || linkPhase === 'ready' ? 'paper-import-unlocked' : undefined} type="primary" loading={linkPhase === 'submitting' || saving} disabled={disabled} onClick={commitArxiv}>{linkPhase === 'submitting' ? "正在提交…" : linkPreview?.fulltext_candidates.length ? "导入文献与 PDF" : linkPhase === 'pdf' ? "立即加入文献库" : "加入文献库"}</Button></div>
           </section>}
           {pending && <section className="paper-library-import-confirm" aria-label="导入确认">
-            <h3>{pending.attachTo ? "为已有文献添加 PDF" : pending.fresh.length ? `可导入 ${pending.fresh.length} 篇文献` : "文献已在库中"}</h3>
+            <h3>{pending.fresh.length ? `可导入 ${pending.fresh.length} 篇文献` : "文献已在库中"}</h3>
             <div className="paper-library-import-preview">
-              {pending.attachTo && <p>{pending.attachTo.metadata.title}</p>}
-              {pending.fresh.map((item) => <p key={item.id}>{item.metadata.title}{item.incomplete && <small>题录待补全</small>}</p>)}
+              {pending.fresh.map((item) => <p key={item.id}>{item.metadata.title}</p>)}
               {pending.skipped.map((item, index) => <p key={`${item.id}-${index}`} className="paper-library-import-skipped">已跳过重复：{item.metadata.title}</p>)}
             </div>
-            {pendingPdf && <PdfImportReview metadata={pendingPdf.metadata} draftMetadata={pending.fresh[0]?.metadata} onMetadataChange={updatePdfMetadata} target={pending.attachTo} papers={data.papers} candidateIds={pdfTargetCandidates(data.papers, pendingPdf.metadata).map(paper => paper.id)} file={pendingPdf.file} fixedTarget={!!importTargetPaperId} conflict={pdfConflict} requiresConfirmation={pdfRequiresConfirmation} sameVersion={samePdfVersion} confirmed={pdfConfirmed} disabled={disabled || searching || saving || confirmingImport || !!pendingPdf.documentId} onTargetChange={selectPdfTarget} onConfirmedChange={setPdfConfirmed}/>}
-            {pendingPdf && pdfConflict && <Button disabled={disabled || searching} onClick={() => { setImportTargetPaperId(null); selectPdfTarget(null); }}>作为新论文导入</Button>}
-            {(!!pending.fresh.length || !!pending.skipped.length || pending.attachTo) && <div className="paper-library-modal-actions"><Button type="primary" className={!pendingPdf && !confirmingImport && !saving && pending.fresh.length ? 'paper-import-unlocked' : undefined} loading={saving || confirmingImport} disabled={disabled || searching || (!!pendingPdf && !pdfReviewComplete)} onClick={commit}>{pending.attachTo ? "添加 PDF" : pending.fresh.length ? "加入论文库" : "确认导入"}</Button></div>}
+            <div className="paper-library-modal-actions"><Button type="primary" loading={saving || confirmingImport} disabled={disabled || searching} onClick={commit}>{pending.fresh.length ? "加入论文库" : "确认导入"}</Button></div>
           </section>}
         </div>
       </Modal>;
