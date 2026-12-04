@@ -213,6 +213,7 @@ func TestWorkflowToolPublishesOnlyAuditedArgumentGuidance(t *testing.T) {
 		{"html", `{"error":{"code":"INVALID_ARGUMENT","public_message":"Provide a complete html document with an <html> element."}}`, "INVALID_ARGUMENT", "Provide a complete html document with an <html> element."},
 		{"private", `{"detail":{"code":"INVALID_ARGUMENT","message":"file /private/source.pdf"}}`, "INVALID_ARGUMENT", generic},
 		{"unapproved code", `{"detail":{"code":"INVALID_PACKAGE","public_message":"file /private/source.pdf"}}`, "INVALID_PACKAGE", generic},
+		{"font unavailable", `{"detail":{"code":"FONT_UNAVAILABLE","message":"missing font /private/fonts/example.ttf"}}`, "FONT_UNAVAILABLE", "Install an embeddable font in LazyMind or select an available font that meets the requested formatting."},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			calls := 0

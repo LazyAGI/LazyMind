@@ -469,6 +469,8 @@ func (s *Service) packageRequest(ctx context.Context, contract executor.AttemptC
 				switch failure.Code {
 				case "DEPENDENCY_MISSING", "TOOL_ADAPTER_UNAVAILABLE":
 					return &ToolError{Code: failure.Code, Message: "The workflow tool requires a configured capability or installed dependency in LazyMind; configure it, then retry the affected step"}
+				case "FONT_UNAVAILABLE":
+					return &ToolError{Code: failure.Code, Message: "Install an embeddable font in LazyMind or select an available font that meets the requested formatting."}
 				case "INVALID_ARGUMENT":
 					if message := strings.TrimSpace(failure.PublicMessage); message != "" && len(message) <= 1024 {
 						return &ToolError{Code: failure.Code, Message: message}

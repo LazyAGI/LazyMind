@@ -757,6 +757,14 @@ steps:
       elements the generator cannot create.
       - In LazyMind use ppt_fill_template for template-based creation and
       ppt_generate_native_pptx for direct creation without a template.
+      - In external execution, when every approved page needs only a native title,
+        plain bullets and optional speaker notes, call ppt_build_native_text once
+        with the approved slides in order. Pass font_family only when the brief
+        specifies a font. If the tool returns FONT_UNAVAILABLE, resolve the font
+        requirement or continue with a compatible authoring tool. Save its file
+        using result_directory, review it and publish native_pptx using local_path.
+        If the brief requires a template, material image, background, chart, table,
+        diagram or custom layout, use an authoring tool that preserves those elements.
       - Preserve the approved page copy, truthful data and correct fonts.
       - Publish a real non-empty PPTX after validating page count, content and notes.
       Publish the native file as the sole slide deliverable.
