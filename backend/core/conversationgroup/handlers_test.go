@@ -13,6 +13,9 @@ import (
 	"lazymind/core/store"
 )
 
+// The external test package supplies the production chat handler to the group HTTP fixtures.
+var DeleteGroupForTest http.HandlerFunc
+
 func TestManualGroupLifecycleAndOrganizerDeleteLock(t *testing.T) {
 	db := orm.MigrateTestDB(t, &orm.ConversationOpening{}, &orm.Conversation{}, &orm.ConversationGroup{}, &orm.ConversationGroupMember{}, &orm.ConversationGroupState{}, &orm.ConversationOrganizerRun{}, &orm.ConversationOrganizerSnapshotItem{})
 	store.Init(db.DB, nil, nil)
@@ -74,6 +77,9 @@ func TestManualGroupLifecycleAndOrganizerDeleteLock(t *testing.T) {
 	if err != nil || !locked {
 		t.Fatalf("lock=%v err=%v", locked, err)
 	}
+	if rec := invoke(DeleteGroupForTest, http.MethodDelete, nil, map[string]string{"group_id": payload.Group.ID}); rec.Code != http.StatusConflict {
+		t.Fatalf("locked group deletion: %d %s", rec.Code, rec.Body.String())
+	}
 	second := orm.ConversationGroup{ID: "group-2", UserID: uid, Name: "第二组", NormalizedName: "第二组", Version: 1, CreatedBy: CreatedByUser, CreatedAt: now, UpdatedAt: now}
 	if err := db.Create(&second).Error; err != nil {
 		t.Fatal(err)
@@ -101,7 +107,7 @@ func TestManualGroupLifecycleAndOrganizerDeleteLock(t *testing.T) {
 	if stale.Code != 409 {
 		t.Fatalf("stale remove %d %s", stale.Code, stale.Body.String())
 	}
-	deleted := invoke(DeleteGroup, http.MethodDelete, nil, map[string]string{"group_id": payload.Group.ID})
+	deleted := invoke(DeleteGroupForTest, http.MethodDelete, nil, map[string]string{"group_id": payload.Group.ID})
 	if deleted.Code != 200 {
 		t.Fatalf("delete %d %s", deleted.Code, deleted.Body.String())
 	}

@@ -25647,7 +25647,7 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/EmptyObject'
-                    description: Remove a group preserving conversations, or trash a project and its conversations
+                    description: Delete a conversation group or project and move its conversations to Trash
                 "400":
                     content:
                         application/json:
@@ -25666,7 +25666,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
                     description: Name, membership, scope version or task conflict
-            summary: Remove a group preserving conversations, or trash a project and its conversations
+            summary: Delete a conversation group or project and move its conversations to Trash
             tags:
                 - ConversationGroups
         get:
