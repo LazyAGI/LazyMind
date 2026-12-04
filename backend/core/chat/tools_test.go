@@ -85,12 +85,6 @@ func TestVocabularyIsRegisteredAsSystemTools(t *testing.T) {
 			t.Fatalf("disabled=%v config=%v", disabled, body)
 		}
 	}
-	if err := applySystemMCPConfig("u1", body); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := body["system_mcp_config"]; !ok {
-		t.Fatal("legacy deployment flag must not hide vocabulary tools")
-	}
 }
 
 func seedRuntimeModelConfig(t *testing.T, db *orm.DB, userID string) {

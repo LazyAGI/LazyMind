@@ -20,11 +20,12 @@ func TestInitialProviderUsesLocalWhenAvailable(t *testing.T) {
 	}
 }
 
-func TestInitialProviderRemainsLocalWithLegacyDisableFlag(t *testing.T) {
+func TestInitialProviderRemainsLocalWhenAnkiUnavailable(t *testing.T) {
+	t.Setenv("LAZYMIND_VOCABULARY_ANKI_SYNC_ENABLED", "false")
 	s := testService(t)
 	setting, err := s.Setting(context.Background(), "first-visit")
 	if err != nil || setting.SelectedProvider != "local" || setting.AnkiSyncEnabled {
-		t.Fatalf("legacy flag changed local defaults: %+v, error %v", setting, err)
+		t.Fatalf("unexpected local defaults: %+v, error %v", setting, err)
 	}
 }
 

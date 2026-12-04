@@ -467,7 +467,7 @@ func TestResolveContentRejectsIncompatibleBook(t *testing.T) {
 	}
 }
 
-func TestCollectionsAvailableWithoutLegacyDesktopFlag(t *testing.T) {
+func TestCollectionsAvailableByDefault(t *testing.T) {
 	s := testService(t)
 	if !LocalAvailable() {
 		t.Fatal("learning collections must be available in every deployment")
