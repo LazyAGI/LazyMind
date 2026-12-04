@@ -1,6 +1,7 @@
 import { TASKS_REMOVED_EVENT, WORKFLOW_TASKS_CHANGED } from '@/modules/taskCenter/events';
 import { getLocalizedErrorMessage } from "@/components/request";
 import { AGENTS } from "@/modules/agentIntegration/catalog";
+import { readAgentIntegrationStatus } from "@/runtime/desktopBridge";
 import {
   DndContext, PointerSensor, KeyboardSensor, closestCenter, pointerWithin, useSensor, useSensors,
   type DragEndEvent, type DragStartEvent, type DragOverEvent, type DragMoveEvent, type CollisionDetection,
@@ -253,12 +254,30 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
     const conversationFiltersRef = useRef(conversationFilters);
     conversationFiltersRef.current = conversationFilters;
     const [knownSources, setKnownSources] = useState(readKnownConversationSources);
+    const [dshConfigured, setDshConfigured] = useState(false);
     const visibleSources = [...new Set([
-      "lazymind",
+      "lazymind", "deepseek-harness",
       ...knownSources,
       ...(conversationFilters.sources ?? []),
-    ])];
+    ])].filter(source => source !== "deepseek-harness" || dshConfigured);
     const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
+    const inspectDsh = filterPopoverOpen || conversationFilters.sources?.includes("deepseek-harness") === true;
+    useEffect(() => {
+      if (!inspectDsh) return;
+      let current = true;
+      void readAgentIntegrationStatus("deepseek-harness").then(status => {
+        if (!current || status?.agent !== "deepseek-harness" || status.inspection_unavailable || status.state === "error") return;
+        const configured = status.state === "enabled" && status.enabled !== false
+          && status.connection?.mcp_enabled !== false && status.issue?.code !== "pairing_account_mismatch";
+        setDshConfigured(configured);
+        const selected = conversationFiltersRef.current.sources;
+        if (!configured && selected?.includes("deepseek-harness")) {
+          const remaining = selected.filter(source => source !== "deepseek-harness");
+          selectChatConversationSources(remaining.length ? remaining : ["lazymind"]);
+        }
+      });
+      return () => { current = false; };
+    }, [filterPopoverOpen, inspectDsh]);
     const scrollableTargetId = compact
       ? "sidebarConversationScrollableDiv"
       : "scrollableDiv";

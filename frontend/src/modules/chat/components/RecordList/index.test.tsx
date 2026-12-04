@@ -5,12 +5,17 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import RecordList from "./index";
+import { readAgentIntegrationStatus } from "@/runtime/desktopBridge";
+vi.mock("@/runtime/desktopBridge", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/runtime/desktopBridge")>(),
+  readAgentIntegrationStatus: vi.fn(),
+}));
 import { WORKFLOW_TASKS_CHANGED } from '@/modules/taskCenter/events';
 import SidebarGroups, { type GroupBatchSelection } from "../../conversationOrganizer/SidebarGroups";
 import { assignConversation, emitConversationGroupsChanged, getConversationGroup, listConversationGroups, type ConversationGroup } from "../../conversationOrganizer/api";
 vi.mock("../../conversationOrganizer/api", () => ({ assignConversation: vi.fn(), getConversationGroup: vi.fn(), listConversationGroups: vi.fn().mockResolvedValue([]), removeConversation: vi.fn(), emitConversationGroupsChanged: vi.fn(), renameGroupConversation: (...args: unknown[]) => mocks.renameConversation(...args), CONVERSATION_GROUPS_CHANGED_EVENT: "groups-changed" }));
 import { emitConversationActivity } from "@/modules/chat/utils/conversationActivity";
-import { CHAT_CONVERSATION_FILTER_KEY, CHAT_CONVERSATION_LIST_REFRESH_EVENT, CHAT_CONVERSATION_MODE_KEY, CHAT_CONVERSATION_SOURCES_KEY, selectChatConversationFilter } from "@/modules/chat/constants/chat";
+import { CHAT_CONVERSATION_FILTER_KEY, CHAT_CONVERSATION_LIST_REFRESH_EVENT, CHAT_CONVERSATION_MODE_KEY, CHAT_CONVERSATION_SOURCES_KEY, readChatConversationFilters, rememberConversationSources, selectChatConversationFilter } from "@/modules/chat/constants/chat";
 import { useConversationRunningStore } from "@/modules/chat/store/conversationRunning";
 import { CONVERSATION_DRAG } from "../../conversationOrganizer/drag";
 vi.mock("@/components/auth", () => ({ AgentAppsAuth: { getUserInfo: () => ({ userId: "record-owner" }) }, AUTH_USER_CHANGE_EVENT: "record-user-change" }));
@@ -1310,6 +1315,9 @@ describe("RecordList conversation pinning", () => {
     localStorage.clear();
     sessionStorage.clear();
     Object.values(mocks).forEach((mock) => mock.mockReset());
+    vi.mocked(readAgentIntegrationStatus).mockReset().mockResolvedValue({
+      agent: "deepseek-harness", display_name: "DeepSeek Harness", state: "ready", enabled: false,
+    });
     mocks.localizedError.mockReturnValue("请求失败");
     mocks.listConversations.mockResolvedValue({
       data: {
@@ -1524,10 +1532,55 @@ describe("RecordList conversation pinning", () => {
     );
   });
 
-  it("offers connected DSH and searches only selected sources", async () => {
+  it.each([
+    { saved: ["deepseek-harness"], expected: ["lazymind"] },
+    { saved: ["codex", "deepseek-harness"], expected: ["codex"] },
+  ])("repairs a stale DSH source selection $saved when the integration is disabled", async ({ saved, expected }) => {
+    sessionStorage.setItem(CHAT_CONVERSATION_MODE_KEY, "task");
+    sessionStorage.setItem(CHAT_CONVERSATION_SOURCES_KEY, JSON.stringify(saved));
+    rememberConversationSources(["deepseek-harness"]);
     mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [
-      { id: "deepseek-harness", connected: true },
+      { id: "deepseek-harness", connected: true }, { id: "codex", connected: true },
     ] } } });
+    render(<MemoryRouter><RecordList compact showBatchActions currentSessionId="" onSelected={vi.fn()} onRemove={vi.fn()} /></MemoryRouter>);
+    await waitFor(() => expect(readChatConversationFilters()).toEqual({ filter: "task", sources: expected }));
+    expect(mocks.listConversations).toHaveBeenLastCalledWith(expect.anything(), {
+      params: { is_task_conv: "true", assistants: expected.join(",") },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "chat.filterConversationType" }));
+    await screen.findByRole("checkbox", { name: "Codex CLI" });
+    expect(screen.queryByRole("checkbox", { name: "DeepSeek Harness (DSH)" })).toBeNull();
+  });
+
+  it("keeps a saved DSH choice if the configuration check is unavailable", async () => {
+    vi.mocked(readAgentIntegrationStatus).mockResolvedValue(undefined);
+    sessionStorage.setItem(CHAT_CONVERSATION_SOURCES_KEY, JSON.stringify(["deepseek-harness"]));
+    renderRecordList();
+    await screen.findByText(newerConversation.display_name);
+    expect(readAgentIntegrationStatus).toHaveBeenCalledWith("deepseek-harness");
+    expect(readChatConversationFilters().sources).toEqual(["deepseek-harness"]);
+  });
+
+  it("removes DSH when the filter reopens after disconnection", async () => {
+    vi.mocked(readAgentIntegrationStatus).mockResolvedValueOnce({
+      agent: "deepseek-harness", display_name: "DeepSeek Harness", state: "enabled",
+    });
+    render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter>
+      <RecordList compact showBatchActions currentSessionId="" onSelected={vi.fn()} onRemove={vi.fn()} />
+    </MemoryRouter></ConfigProvider>);
+    const trigger = screen.getByRole("button", { name: "chat.filterConversationType" });
+    fireEvent.click(trigger);
+    await screen.findByRole("checkbox", { name: "DeepSeek Harness (DSH)" });
+    fireEvent.click(trigger);
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("checkbox", { name: "chat.lazyMindConversation" })).toBeChecked();
+    await waitFor(() => expect(screen.queryByRole("checkbox", { name: "DeepSeek Harness (DSH)" })).toBeNull());
+  });
+
+  it("offers configured DSH before its first session and searches only selected sources", async () => {
+    vi.mocked(readAgentIntegrationStatus).mockResolvedValue({
+      agent: "deepseek-harness", display_name: "DeepSeek Harness", state: "enabled", enabled: true,
+    });
     const view = (searchText: string) => <MemoryRouter>
       <RecordList compact showBatchActions currentSessionId="" searchText={searchText} onSelected={vi.fn()} onRemove={vi.fn()} />
     </MemoryRouter>;
@@ -1552,11 +1605,14 @@ describe("RecordList conversation pinning", () => {
     </MemoryRouter></ConfigProvider>);
     await screen.findByText(newerConversation.display_name);
     const trigger = screen.getByRole("button", { name: "chat.filterConversationType" });
+    expect(trigger).toHaveAttribute("title", "chat.filterConversationType");
     fireEvent.click(trigger);
     expect(await screen.findByRole("checkbox", { name: "chat.lazyMindConversation" })).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "DeepSeek Harness (DSH)" })).toBeNull();
+    expect(trigger).not.toHaveAttribute("title");
     expect(screen.queryByRole("checkbox", { name: "Codex CLI" })).toBeNull();
     fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("title", "chat.filterConversationType");
     mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [
       { id: "codex", display_name: "Codex CLI", connected: true },
     ] } } });
