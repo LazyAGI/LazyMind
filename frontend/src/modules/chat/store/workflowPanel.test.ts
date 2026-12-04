@@ -367,3 +367,13 @@ it('restores skipped tabs only for effective runtime activity', () => {
   expect(filterWorkflowTabs(tabs, slots, undefined, { projection: { current: ['generate'], nodes: { generate: node } } })).toEqual(tabs);
   expect(filterWorkflowTabs(tabs, slots, undefined, { projection: { current: ['generate'], nodes: { generate: { ...node, validity: 'stale' } } } })).toEqual([]);
 });
+
+it.each(['running', 'succeeded'])('retains an effective %s retry tab despite stale attempt history', execution => {
+  const tabs = [{ id: 'result', step_id: 'generate', label: 'Result', slots: [], hide_when_material: 'skip' }];
+  const slots = [{ slot: 'skip', selected: true }] as SlotRevision[];
+  const node = { requires_approval: false, execution, validity: 'effective', reachability: 'reachable', readiness: '', branch: 'active' };
+  expect(filterWorkflowTabs(tabs, slots, undefined, { projection: {
+    stale: ['generate'], current: execution === 'running' ? ['generate'] : [],
+    past: execution === 'succeeded' ? ['generate'] : [], nodes: { generate: node },
+  } })).toEqual(tabs);
+});

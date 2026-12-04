@@ -383,6 +383,12 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, fmt.Sprintf("%s: %v", "failed to ensure conversation", err), http.StatusInternalServerError)
 		return
 	}
+	raw["agent_profile"] = conversationAgentProfile(*conversationRecord)
+	specialized := raw["agent_profile"] == topicExplainerProfile
+	if specialized && workflowControl != nil {
+		common.ReplyErr(w, "topic explanation does not support workflow controls", http.StatusConflict)
+		return
+	}
 	applyForkRequestDefaults(raw, *conversationRecord, hasExplicitSearchConfig)
 	isSidechat := isSidechatConversation(*conversationRecord)
 	if isSidechat {
@@ -478,7 +484,7 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 	upstreamHistories := historiesForUpstream(histories, target)
 	sessionID := upstreamSessionID(convID)
 	skillSelectionHandled := false
-	if !target.IsRegeneration {
+	if !specialized && !target.IsRegeneration {
 		resolution, err := submitSkillAmbiguitySelection(r.Context(), db, histories, raw["ask_answers_structured"])
 		if err != nil {
 			common.ReplyErr(w, err.Error(), http.StatusConflict)
@@ -493,13 +499,15 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 	paperTurn := isPaperAssistantTurn(raw)
 	var resourceContext *evolution.ChatResourceContext
 	var mentionedResources resolvedChatMentions
-	if !paperTurn {
+	if !paperTurn && !specialized {
 		resourceContext, err = evolution.BuildChatResourceContext(r.Context(), db, userID, userName, sessionID)
 		if err != nil {
 			common.ReplyErr(w, fmt.Sprintf("%s: %v", "build chat resource context failed", err), http.StatusInternalServerError)
 			return
 		}
 		restoreWorkflowClarificationKnowledgeBaseMentions(raw, histories)
+	}
+	if !paperTurn {
 		query, mentionedResources, err = applyChatMentions(r.Context(), db, raw, userID, convID, sessionID, query, resourceContext)
 		if err != nil {
 			var earlyFlusher http.Flusher
@@ -521,6 +529,8 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			common.ReplyErr(w, err.Error(), http.StatusForbidden)
 			return
 		}
+	}
+	if !paperTurn && !specialized {
 		bindingCandidates := uniqueStrings(append(append([]string{}, resourceContext.AvailableSkills...), resourceContext.SearchableSkills...))
 		explicitSkillNames, err := resolveExplicitSkillBindings(raw, bindingCandidates, resourceContext.SkillAliases)
 		if err != nil {
@@ -565,10 +575,13 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reqBody := buildChatRequestBody(r.Context(), db, convID, sessionID, query, upstreamHistories, raw, resourceContext, userID, target.Seq)
-	if !target.IsRegeneration {
+	if !specialized && !target.IsRegeneration {
 		if continuation := workflowAskContinuation(histories, askAnswersStructuredFromRaw(raw)); continuation != nil {
 			reqBody["workflow_clarification"] = continuation
 		}
+	}
+	if specialized {
+		conversationRecord.ChatExecutor = ChatExecutorLazyMind
 	}
 	executor, validExecutor := normalizeChatExecutor(conversationRecord.ChatExecutor)
 	if !validExecutor {
@@ -632,7 +645,7 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		reqBody["history"] = history
 	}
 
-	if !paperTurn {
+	if !paperTurn && !specialized {
 		if cnt, err := subagent.CountByConversation(r.Context(), db, convID); err == nil && cnt > 0 {
 			reqBody["has_subagents"] = true
 		}
@@ -683,7 +696,7 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, fmt.Sprintf("%s: %v", "load chat runtime config failed", err), http.StatusInternalServerError)
 		return
 	}
-	if !paperTurn {
+	if !paperTurn && !specialized {
 		applyMCPRuntimeConfig(r.Context(), db, userID, reqBody)
 		// Resolve persisted confirmation before loading credentials, so an unreadable
 		// variable can still be deleted and cannot be injected into this continuation.
@@ -704,7 +717,9 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if basicChatOnly || paperTurn {
+	if specialized {
+		applyTopicExplainerPolicy(reqBody)
+	} else if basicChatOnly || paperTurn {
 		applyBasicChatOnlyPolicy(reqBody)
 	} else {
 		// resolveWorkflowModeWithFallback determines the effective workflow_mode for this request.
@@ -849,6 +864,12 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			if _, hasPreflight := existing["workflow_preflight"]; !hasPreflight {
 				fmt.Printf("[WORKFLOW_CONTEXT_CLEARED] conversation_id=%s no request-addressable session in DB\n", convID)
 			}
+		}
+	}
+	if specialized {
+		if appErr := validateTopicExplainerFiles(r.Context(), db, r, userID, reqBody); appErr != nil {
+			common.ReplyAppErr(w, appErr)
+			return
 		}
 	}
 	if isAdaptiveAnswerRegeneration(raw, displayQuery, target) {

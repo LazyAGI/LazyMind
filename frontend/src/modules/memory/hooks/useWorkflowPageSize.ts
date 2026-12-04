@@ -1,6 +1,6 @@
 import { useLayoutEffect, useState, type RefObject } from 'react';
 
-/** Fit complete rows into the table body, whose flex layout excludes its header and footer. */
+/** Fit complete rows into the available table space, independently of the rendered row count. */
 export function useWorkflowPageSize(contentRef: RefObject<HTMLDivElement>) {
   const [pageSize, setPageSize] = useState(20);
 
@@ -26,11 +26,11 @@ export function useWorkflowPageSize(contentRef: RefObject<HTMLDivElement>) {
       const tableBorder = table ? Math.max(0, table.offsetHeight - table.clientHeight - table.clientTop) : 0;
       // offsetHeight - clientHeight accounts for actual borders and the horizontal scrollbar.
       const bodyChrome = Math.max(0, body.offsetHeight - body.clientHeight);
-      // The body can overflow its parent during layout. Its own clientHeight is not
-      // the visible budget: reserve the footer even when it has been pushed outside.
-      const visibleBodyHeight = Math.min(bodyBounds.height,
-        contentBounds.bottom - bodyBounds.top - footerHeight - tableBorder
-        - pixels(getComputedStyle(content).paddingBottom)) - bodyChrome;
+      // Measure capacity from the container, not the rendered body's height: a
+      // short filtered result or last page can shrink the body to just a few rows.
+      // Reserve the footer even when the body has pushed it outside the container.
+      const visibleBodyHeight = contentBounds.bottom - bodyBounds.top - footerHeight - tableBorder
+        - pixels(getComputedStyle(content).paddingBottom) - bodyChrome;
       const rowHeight = Math.max(...Array.from(rows, row => row.getBoundingClientRect().height));
       if (rowHeight <= 0) return;
       const next = Math.max(1, Math.floor(visibleBodyHeight / rowHeight));

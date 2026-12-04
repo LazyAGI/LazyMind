@@ -16,6 +16,25 @@ import (
 	workflowstore "lazymind/core/workflow/store"
 )
 
+func TestLegacyClaimReceiptLoadsContractWithinTransaction(t *testing.T) {
+	service, db := hostedTestService(t)
+	pool, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	first, err := service.begin(ctx, "owner", "session-1", "attempt-1", false, "claim-1")
+	if err != nil || first.StepContract.Prompt != "write report" {
+		t.Fatalf("claim did not load its contract: %+v %v", first, err)
+	}
+	replay, err := service.begin(ctx, "owner", "session-1", "attempt-1", false, "claim-1")
+	if err != nil || replay.ExecutionHandle != first.ExecutionHandle {
+		t.Fatalf("claim replay changed its lease: %+v %v", replay, err)
+	}
+}
+
 func TestHostedAttemptBeginResumeSubmitAndReplay(t *testing.T) {
 	service, db := hostedTestService(t)
 	ctx := context.Background()
@@ -128,7 +147,7 @@ func hostedTestService(t *testing.T) (*Service, *gorm.DB) {
 		&orm.WorkflowCommand{}, &orm.WorkflowRevision{}, &orm.WorkflowRevisionEntry{}, &orm.WorkflowBlob{},
 		&orm.WorkflowAttemptInputBinding{}, &orm.WorkflowInputBinding{}, &orm.WorkflowSlotRevision{},
 		&orm.WorkflowHumanArtifact{}, &orm.WorkflowSlotOrder{}, &orm.WorkflowRouteDecision{}, &orm.SubAgentArtifact{},
-		&orm.WorkflowStepIntent{}, &orm.WorkflowApprovalPreference{},
+		&orm.WorkflowStepIntent{}, &orm.WorkflowApprovalPreference{}, &orm.SubAgentTask{},
 		&orm.UserSelectedModel{}, &orm.UserModelProviderGroup{}, &orm.UserModelProviderGroupModel{},
 	}
 	if err := db.AutoMigrate(models...); err != nil {

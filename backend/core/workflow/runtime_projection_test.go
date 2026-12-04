@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -148,7 +149,7 @@ func TestProjectionPreservesInputRequiredQuestion(t *testing.T) {
 	for i, code := range []string{"WORKFLOW_INPUT_REQUIRED", "WORKFLOW_STOPPED"} {
 		row := orm.WorkflowSessionStep{
 			ID: code, SessionID: session.ID, StepID: "write", Attempt: i + 1,
-			Status: "cancelled", Validity: "effective", TerminalCode: code,
+			Status: "canceled", Validity: "effective", TerminalCode: code,
 			ResultJSON: `{"input_required":{"question":"请选择意见","request_sha256":"abc"}}`,
 			CreatedAt:  now.Add(time.Duration(i) * time.Second), UpdatedAt: now,
 		}
@@ -476,5 +477,52 @@ func TestNativeTerminalHandoffCannotHideGraphCompletion(t *testing.T) {
 	}
 	if session.Status != "completed" {
 		t.Fatalf("session status = %s", session.Status)
+	}
+}
+
+func TestProjectionCountsExpandedPublicFiles(t *testing.T) {
+	for _, native := range []bool{false, true} {
+		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
+			db, session, now := ordinaryFixture(t)
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			graph, err := loadSessionGraph(t.Context(), db.DB, &session)
+			must(err)
+			graph.MaterialTypes["report"] = "file_list"
+			must(db.Model(&orm.WorkflowRevision{}).Where("id = ?", session.WorkflowRevisionID).Update("compiled_graph", graph.JSON()).Error)
+			row := orm.WorkflowSessionStep{ID: "files-attempt", SessionID: session.ID, StepID: "write", TaskID: "files-task", Attempt: 1, Status: "succeeded", Validity: "effective", CreatedAt: now, UpdatedAt: now}
+			must(db.Create(&row).Error)
+			value := json.RawMessage(`{"paths":["https://example.com/a.csv","https://example.com/b.png"]}`)
+			var seq *int
+			want := int64(2)
+			if native {
+				one := 1
+				seq = &one
+				must(db.Create(&orm.SubAgentTask{ID: row.TaskID, ConversationID: session.ConversationID, ExecutionID: "current", Status: "succeeded", InputSlots: json.RawMessage(`[]`), OutputSlots: json.RawMessage(`[]`), CreatedAt: now, UpdatedAt: now}).Error)
+				for _, artifact := range []orm.SubAgentArtifact{
+					{ID: "files", Slot: "report", ContentType: "file_list", Value: value, ExecutionID: "current"},
+					{ID: "note", Slot: "note", ContentType: "text", Value: json.RawMessage(`{"text":"Public unbound note"}`), ExecutionID: "current"},
+					{ID: "hidden", Slot: "hidden", ContentType: "text", Value: json.RawMessage(`{"text":"Hidden"}`), Hidden: true, ExecutionID: "current"},
+					{ID: "old", Slot: "old", ContentType: "text", Value: json.RawMessage(`{"text":"Previous execution"}`), ExecutionID: "previous"},
+					{ID: "unsupported", Slot: "unsupported", ContentType: "opaque", Value: json.RawMessage(`{"text":"Internal format"}`), ExecutionID: "current"},
+				} {
+					artifact.TaskID, artifact.Seq, artifact.CreatedAt = row.TaskID, 1, now
+					must(db.Create(&artifact).Error)
+				}
+				want++
+			}
+			must(db.Create(&orm.WorkflowSlotRevision{ID: "files-revision", SessionID: session.ID, StepID: row.StepID, Attempt: row.Attempt, ProducerAttemptID: row.ID, SlotID: "report", Slot: "report", ArtifactSeq: seq, Revision: 1, Selected: true, Validity: "effective", ContentSnapshot: value, CreatedAt: now}).Error)
+			ordinary, err := projectOrdinarySession(t.Context(), db.DB, &session)
+			must(err)
+			projection, err := projectSession(t.Context(), db.DB, &session)
+			must(err)
+			if count := projection.AttemptHistory["write"][0].ArtifactCount; count != want || count != int64(len(ordinary.Tasks[0].StageArtifacts)) {
+				t.Fatalf("graph=%d public task=%d want=%d", count, len(ordinary.Tasks[0].StageArtifacts), want)
+			}
+		})
 	}
 }

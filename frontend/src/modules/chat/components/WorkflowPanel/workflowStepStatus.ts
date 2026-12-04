@@ -1,3 +1,4 @@
+import { workflowTaskDisplayStatus } from '../../utils/workflowTaskStatus';
 import type { WorkflowDisplayState } from '../../store/workflowStatus';
 import type { TabDef, WorkflowSession, WorkflowSessionStep } from '../../store/workflowPanel';
 
@@ -34,7 +35,8 @@ export function workflowTabStatus(
   if (session.projection?.display?.status === 'waiting_input' && inputStepId
     && (tab.status_step_ids ?? [tab.step_id ?? tab.id]).includes(inputStepId)) return 'waiting_input';
   const attempt = resolveWorkflowTabStep(tab, session.steps, session.current_step_id);
-  if (attempt) return attempt.status;
+  if (attempt) return attempt.terminal_code
+    ? workflowTaskDisplayStatus(attempt.status, undefined, attempt.terminal_code) : attempt.status;
   const ids = tab.status_step_ids ?? [tab.step_id ?? tab.id];
   const ordered = ids.includes(session.current_step_id)
     ? [session.current_step_id, ...ids.filter(id => id !== session.current_step_id)] : ids;
@@ -54,5 +56,5 @@ export function pptStageRetryKind(session: WorkflowSession, stepId: string) {
   if (display !== 'paused' && display !== 'completed' && display !== 'failed') return;
   if (session.projection?.past?.includes(stepId)) return 'rewind';
   const status = workflowTabStatus({ id: stepId }, session);
-  if ((display === 'failed' || display === 'paused') && ['failed', 'interrupted', 'cancelled', 'canceled'].includes(status)) return 'retry';
+  if ((display === 'failed' || display === 'paused') && ['failed', 'interrupted', 'cancelled', 'canceled', 'paused'].includes(status)) return 'retry';
 }
