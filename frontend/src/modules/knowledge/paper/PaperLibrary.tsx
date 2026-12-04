@@ -14,7 +14,8 @@ import { loadPersistedPaperLibrary, mergeLibraryChanges, deleteLibraryTag, patch
 import { emptyLibrary } from "./libraryModel";
 import PaperDetailDrawer, { type PaperDetailTab } from "./PaperDetailDrawer";
 import PaperAuthors from './PaperAuthors';
-import { downloadPaperCitations, downloadLibraryJson } from "./exportLibrary";
+import { copySavedCitation } from "./copyCitation";
+import { loadPaperLibraryForExport, downloadPaperCitations, downloadLibraryJson } from "./exportLibrary";
 import PaperImportStatus from "./PaperImportStatus";
 import { retryAcademicImport, listAcademicImportBatches, emptyImportBatchPage, type ImportBatchPage, type PaperUploadContext } from '../api/academicReferences';
 import PaperBreadcrumb from "./PaperBreadcrumb";
@@ -46,21 +47,6 @@ interface Props {
     listHref?: string;
     backLabel?: string;
     onOpenAttachment?: (documentId: string) => void;
-}
-async function copyText(value: string, label: string) {
-    try {
-        await navigator.clipboard.writeText(value);
-    }
-    catch {
-        const area = document.createElement("textarea");
-        area.value = value;
-        area.setAttribute("readonly", "true");
-        document.body.appendChild(area);
-        area.select();
-        document.execCommand("copy");
-        area.remove();
-    }
-    message.success(`已复制${label}`);
 }
 export default function PaperLibrary(props: Props) {
     const [userId, setUserId] = useState(() => AgentAppsAuth.getUserInfo()?.userId || '');
@@ -243,11 +229,18 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         void reload();
         const onFocus = () => { if (Date.now() - lastRefresh.current > 15_000) void reload(); };
         const onVisibility = () => { if (document.visibilityState === "visible") onFocus(); };
+        const onOnline = async () => {
+            // An offline refresh may still be clearing permissions when connectivity returns.
+            if (reloadPromiseRef.current) await reloadPromiseRef.current;
+            void reload();
+        };
+        window.addEventListener("online", onOnline);
         window.addEventListener("focus", onFocus);
         document.addEventListener("visibilitychange", onVisibility);
         return () => {
             datasetScope.active = false;
             syncGeneration.current += 1;
+            window.removeEventListener("online", onOnline);
             window.removeEventListener("focus", onFocus);
             document.removeEventListener("visibilitychange", onVisibility);
         };
@@ -448,6 +441,34 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     const selectedPapers = data.papers.filter((item) => selectedIds.has(item.id));
     const selectedVisibleCount = visible.filter((item) => selectedIds.has(item.id)).length;
     const exportPapers = selectedPapers.length ? selectedPapers : visible;
+    const getSavedPapers = async (selection: PaperRecord[]) => {
+        const library = await loadPaperLibraryForExport(datasetId);
+        if (!isCurrentScope()) throw new Error('论文集已切换');
+        const byId = new Map(library.papers.map(paper => [paper.id, paper]));
+        const papers = selection.map(paper => {
+            const saved = byId.get(paper.id);
+            if (!saved) throw new Error(`《${paper.metadata.title}》已移出论文集，请刷新后重试`);
+            return saved;
+        });
+        return { papers, library };
+    };
+    const withSavedPapers = async (selection: PaperRecord[], action: (papers: PaperRecord[], library: PaperLibraryData) => void) => {
+        try {
+            const { papers, library } = await getSavedPapers(selection);
+            action(papers, library);
+        } catch (error) {
+            if (isCurrentScope()) Modal.warning({ title: '无法导出引用', content: error instanceof Error ? error.message : '读取已保存的题录失败，请重试' });
+        }
+    };
+    const copyCitation = async (item: PaperRecord, style: CitationStyle) => {
+        try {
+            const text = getSavedPapers([item]).then(({ papers }) => formatCitation(papers[0], style));
+            await copySavedCitation(text, '复制失败，请重试');
+            if (isCurrentScope()) message.success(`已复制${citationLabel[style]}引用`);
+        } catch (error) {
+            if (isCurrentScope()) Modal.warning({ title: '无法复制引用', content: error instanceof Error ? error.message : '复制失败，请重试' });
+        }
+    };
     const hasFilters = hasPaperFilters(filters);
     const confirmedDocument = (id: string) => {
         const identity = libraryIndex.identities.get(id);
@@ -620,7 +641,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         }, { id: `paper-star:${item.id}`, title: `《${item.metadata.title}》重点标记保存失败` }, true);
     }}/>);
     const detailPaper = dataState.papers.find(item => item.id === detailPaperId);
-    const detailContent = detailPaper && (<PaperDetailDrawer datasetId={datasetId} mode={detailPresentation} importanceControl={renderImportance(detailPaper)} key={`${detailPaperId}:${detailTab}:${detailEditing}`} initialTab={detailTab} initialEditing={detailEditing} academic={paperDocument(dataState, detailPaper.id)} editError={editError} onEdit={() => { editingRevisionRef.current = detailPaper.revision; setEditing(data.papers.find(item => item.id === detailPaperId)!); setEditError(null); }} onSave={saveEdits} onRetryIdentification={async () => {
+    const detailContent = detailPaper && (<PaperDetailDrawer datasetId={datasetId} mode={detailPresentation} importanceControl={renderImportance(detailPaper)} key={`${detailPaperId}:${detailTab}:${detailEditing}`} initialTab={detailTab} initialEditing={detailEditing} academic={paperDocument(dataState, detailPaper.id)} editError={editError} onBibliographyUpdated={() => { void reload(); }} onEdit={() => { editingRevisionRef.current = detailPaper.revision; setEditing(data.papers.find(item => item.id === detailPaperId)!); setEditError(null); }} onSave={saveEdits} onRetryIdentification={async () => {
                 const document = paperDocument(dataRef.current, detailPaper.id)?.state.document_id;
                 if (!document)
                     throw new Error("请先关联 PDF 附件");
@@ -695,8 +716,8 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         }} menu={{ items: [{
                     type: "group", label: `${selectedPapers.length ? "已选文献" : "当前结果"} · ${exportPapers.length} 篇`,
                     children: [...(["bib", "ris", "csv"] as const).map((exportFormat) => ({ key: exportFormat, label: exportFormat === "bib" ? "BibTeX（.bib）· LaTeX 写作" : exportFormat === "ris" ? "RIS（.ris）· 文献管理" : "CSV（.csv）· 表格整理",
-                        onClick: () => downloadPaperCitations({ papers: exportPapers, folders: data.folders }, exportFormat, title),
-                    })), { key: 'csl', label: 'CSL JSON（.json）', onClick: () => downloadLibraryJson({ ...data, papers: exportPapers }, title) }],
+                        onClick: () => withSavedPapers(exportPapers, (papers, library) => downloadPaperCitations({ papers, folders: library.folders }, exportFormat, title)),
+                    })), { key: 'csl', label: 'CSL JSON（.json）', onClick: () => withSavedPapers(exportPapers, (papers, library) => downloadLibraryJson({ ...library, papers }, title)) }],
                 }, { type: 'divider' }, { key: 'backup', label: '完整数据备份（JSON，不含 PDF 文件）', onClick: () => downloadLibraryJson(data, title, true, datasetId) }] }}>
             <Button type="text" className="paper-library-tool" icon={<ExportOutlined />} aria-label="导出" title="导出题录或包含笔记、批注与附件引用的数据备份" disabled={!snapshotReady}>导出</Button>
           </Dropdown>
@@ -788,18 +809,11 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
                 const status = identity?.state.status;
                 return status && status !== 'succeeded' ? <button type="button" className="paper-library-state" onClick={() => openDetail(item.id)}>{status === 'failed' ? '论文信息识别失败' : '论文信息识别中'}</button> : null;
             })()}
-                <div className="paper-library-meta">
-                  <span className="paper-library-year">{item.metadata.year || "—"}</span>
-                  <span className="paper-library-venue" title={venueName(item)}>{item.metadata.venue?.trim() ? venueName(item) : "—"}</span>
-                  {item.incomplete && snapshotReady && <Tooltip title="论文题录信息不完整，点击补全"><button type="button" className="paper-library-state" disabled={disabled} onClick={() => {
-                    openDetail(item.id);
-                    setDetailEditing(true);
-                    editingRevisionRef.current = item.revision;
-                    setEditing(item);
-                    setEditError(null);
-                }}>题录待补全</button></Tooltip>}
+                {(item.metadata.year || venueName(item) || item.associationConflict) && <div className="paper-library-meta">
+                  {!!item.metadata.year && <span className="paper-library-year">{item.metadata.year}</span>}
+                  {!!venueName(item) && <span className="paper-library-venue" title={venueName(item)}>{venueName(item)}</span>}
                   {item.associationConflict && <button type="button" className="paper-library-warn" onClick={() => openDetail(item.id, 'attachments')}>附件归属待核对</button>}
-                </div>
+                </div>}
                 <div className="paper-library-materials">
                   <button type="button" className="paper-library-material" onClick={() => openDetail(item.id, "attachments")}>{materialByPaper.get(item.id)?.pdfs.length ? `PDF · ${materialByPaper.get(item.id)!.pdfs.length} 份` : materialByPaper.get(item.id)?.links.length ? '原文链接' : materialByPaper.get(item.id)?.supplements.length ? '无 PDF' : '暂无 PDF'}</button>
                   {primaryDocument(item.id) && <DocumentPdfParseStatus dataset={datasetId} document={primaryDocument(item.id)!} observeOnMount={false}
@@ -815,7 +829,7 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
                   <Dropdown menu={{ items: [
                     { key: "detail", label: "查看详情", onClick: () => openDetail(item.id) },
                     { key: "citation", label: "复制引用", children: (Object.keys(citationLabel) as CitationStyle[]).map(style => ({
-                            key: style, label: citationLabel[style], onClick: () => copyText(formatCitation(item, style), `${citationLabel[style]}引用`),
+                            key: style, label: citationLabel[style], onClick: () => copyCitation(item, style),
                         })) },
                     { key: "link", label: "打开原文", disabled: !originalUrl(item), onClick: () => {
                             const href = originalUrl(item);

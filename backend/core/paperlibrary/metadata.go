@@ -13,33 +13,30 @@ type documentSource struct {
 
 // EffectiveMetadata uses the same primary-source and local-override rules as Load.
 func EffectiveMetadata(db *gorm.DB, entry orm.PaperLibraryEntry, work orm.AcademicWork) (Metadata, error) {
-	sources, err := automaticMetadata(db, entry.DatasetID, []orm.PaperLibraryEntry{entry})
+	source, err := AttachmentBibliography(db, entry, "")
 	if err != nil {
 		return Metadata{}, err
 	}
-	return mergeMetadata(entry, work, sources[entry.ID])
+	return mergeMetadata(entry, work, source)
 }
 
-// Automatic metadata belongs to active members or server-owned import snapshots.
-// An unverified primary never borrows another PDF's metadata.
-func automaticMetadata(db *gorm.DB, dataset string, entries []orm.PaperLibraryEntry) (map[string]json.RawMessage, error) {
-	ids := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		ids = append(ids, entry.ID)
-	}
-	if len(ids) == 0 {
-		return map[string]json.RawMessage{}, nil
-	}
+// AttachmentBibliography reads the verified automatic fields for one attachment,
+// or for the effective primary when attachmentID is empty. Local edits stay separate.
+func AttachmentBibliography(db *gorm.DB, entry orm.PaperLibraryEntry, attachmentID string) (json.RawMessage, error) {
 	var documents []documentSource
-	err := db.Table("paper_library_attachments a").Select("a.paper_id,a.document_id,l.academic_work_id AS linked_work_id,s.paper_id AS state_work_id,s.kind,s.status,s.metadata_json,l.source_provider,l.source_version").
+	q := db.Table("paper_library_attachments a").Select("a.paper_id,a.document_id,l.academic_work_id AS linked_work_id,s.paper_id AS state_work_id,s.kind,s.status,s.metadata_json,l.source_provider,l.source_version").
 		Joins("JOIN documents d ON d.id=a.document_id AND d.dataset_id=a.dataset_id AND d.deleted_at IS NULL").
 		Joins("LEFT JOIN academic_work_documents l ON l.document_id=a.document_id AND l.dataset_id=a.dataset_id").
 		Joins("LEFT JOIN academic_document_states s ON s.document_id=a.document_id AND s.dataset_id=a.dataset_id").
-		Where("a.dataset_id=? AND a.paper_id IN ? AND a.detached_at IS NULL AND a.kind='pdf'", dataset, ids).Order("a.is_primary DESC,a.created_at,a.id").Scan(&documents).Error
-	if err != nil {
+		Where("a.dataset_id=? AND a.paper_id=? AND a.detached_at IS NULL AND a.kind='pdf'", entry.DatasetID, entry.ID)
+	if attachmentID != "" {
+		q = q.Where("a.id=?", attachmentID)
+	}
+	if err := q.Order("a.is_primary DESC,a.created_at,a.id").Scan(&documents).Error; err != nil {
 		return nil, err
 	}
-	return metadataFromSources(db, dataset, entries, documents)
+	sources, err := metadataFromSources(db, entry.DatasetID, []orm.PaperLibraryEntry{entry}, documents)
+	return sources[entry.ID], err
 }
 
 func metadataFromSources(db *gorm.DB, dataset string, entries []orm.PaperLibraryEntry, documents []documentSource) (map[string]json.RawMessage, error) {
@@ -96,10 +93,11 @@ func metadataFromSources(db *gorm.DB, dataset string, entries []orm.PaperLibrary
 			continue
 		}
 		var selected struct {
-			URL            string `json:"url"`
-			SourceProvider string `json:"source_provider"`
-			Version        string `json:"version"`
-			VerifiedPaper  *struct {
+			URL                     string          `json:"url"`
+			SourceProvider          string          `json:"source_provider"`
+			Version                 string          `json:"version"`
+			ReplacementBibliography json.RawMessage `json:"replacement_bibliography"`
+			VerifiedPaper           *struct {
 				Metadata
 				PaperID        string `json:"paper_id"`
 				SourceProvider string `json:"source_provider"`
@@ -109,6 +107,12 @@ func metadataFromSources(db *gorm.DB, dataset string, entries []orm.PaperLibrary
 		}
 		if err := json.Unmarshal(item.SelectedCandidateJSON, &selected); err != nil {
 			return nil, err
+		}
+		// Only the confirmation transaction can write this field. Keep it
+		// scoped to the replacement document and its verified work link.
+		if hasPDF && source.SourceProvider == "upload" && selected.SourceProvider == source.SourceProvider && selected.Version == source.SourceVersion && len(selected.ReplacementBibliography) > 0 {
+			result[item.LibraryPaperID] = selected.ReplacementBibliography
+			continue
 		}
 		ref := selected.VerifiedPaper
 		if ref == nil || ref.PaperID != item.AcademicWorkID || ref.Title == "" || ref.SourceProvider != selected.SourceProvider || ref.SourceVersion != selected.Version || ref.PDFURL != selected.URL {

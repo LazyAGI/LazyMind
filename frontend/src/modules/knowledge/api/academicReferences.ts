@@ -211,6 +211,23 @@ export async function getPaperImportStatus(batchId: string): Promise<string> {
   return unwrap<{ batch: { Status: string } }>(response.data).batch.Status;
 }
 
+export interface RecognizedPdfMetadata {
+  kind: 'paper' | 'unknown' | 'other';
+  title?: string;
+  authors?: string[];
+  venue?: string;
+  year?: number;
+  abstract?: string;
+  doi?: string;
+  arxiv_id?: string;
+}
+
+export async function recognizePdfMetadata(datasetId: string, text: string, pageImages?: string[]): Promise<RecognizedPdfMetadata> {
+  const response = await axiosInstance.post(`${core}/pdf-metadata:recognize`, { dataset_id: datasetId, text, page_images: pageImages },
+    { silentError: true, timeout: 200000 } as never);
+  return unwrap<RecognizedPdfMetadata>(response.data);
+}
+
 export async function previewPaperLink(identifier: string, targetDatasetId: string, silentError = false, lookupFulltext = true): Promise<ImportPreviewItem> {
   const response = await axiosInstance.post(`${core}/imports:preview`, { identifier, target_dataset_id: targetDatasetId, lookup_fulltext: lookupFulltext }, { silentError, timeout: 20000 } as never);
   const item = previewItems(response.data)[0];
@@ -242,6 +259,7 @@ export async function retryAcademicImport(batchId: string, silentError = false, 
 
 export interface PaperUploadContext {
  source_version?: string;
+  batch_group_id?: string;
   idempotency_key: string;
   library_paper_id: string;
   title: string;
@@ -262,10 +280,11 @@ export interface ImportOperation {
   id: string;
   entry_type: string;
   target_dataset_id: string;
-  source: { title?: string; expansion_id?: string; expansion_version?: number; file_name?: string; format?: string };
+  source: { title?: string; expansion_id?: string; expansion_version?: number; file_name?: string; format?: string; batch_group_id?: string };
   status: string;
   created_at: string;
   summary: { total: number; ready: number; metadata_only: number; skipped: number; active: number; failed: number; canceled: number; deleted: number; removed: number; resolved_later: number; retryable: number; needs_action: number };
+  member_operations?: ImportOperation[];
 }
 export interface ImportBatchPage {
   items: ImportOperation[];
@@ -286,4 +305,22 @@ export async function listAcademicImportBatches(datasetId: string, cursor?: stri
 export async function getAcademicImportBatch(batchId: string, cursor?: string): Promise<ImportBatchDetail> {
   const response = await axiosInstance.get(`${core}/imports/${encodeURIComponent(batchId)}`, { params: { cursor, view: 'operations' }, silentError: true } as never);
   return unwrap<ImportBatchDetail>(response.data);
+}
+
+export interface BibliographyCompletionState {
+  status: 'idle' | 'pending' | 'running' | 'succeeded' | 'failed' | 'incomplete';
+  error?: string;
+  task_name: string;
+}
+export async function getBibliographyCompletion(datasetId: string, paperId: string): Promise<BibliographyCompletionState> {
+  const response = await axiosInstance.get(`${core}/library/${encodeURIComponent(paperId)}/bibliography`, {
+    params: { target_dataset_id: datasetId }, silentError: true,
+  } as never);
+  return (response.data as Envelope<BibliographyCompletionState>).data;
+}
+export async function retryBibliographyCompletion(datasetId: string, paperId: string): Promise<BibliographyCompletionState> {
+  const response = await axiosInstance.post(`${core}/library/${encodeURIComponent(paperId)}/bibliography`, null, {
+    params: { target_dataset_id: datasetId },
+  });
+  return (response.data as Envelope<BibliographyCompletionState>).data;
 }

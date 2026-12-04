@@ -21,6 +21,7 @@ import (
 // operation. It does not change the normal document upload execution path.
 type PaperUploadContext struct {
 	SourceVersion  string          `json:"source_version,omitempty"`
+	BatchGroupID   string          `json:"batch_group_id,omitempty"`
 	IdempotencyKey string          `json:"idempotency_key"`
 	LibraryPaperID string          `json:"library_paper_id"`
 	Title          string          `json:"title"`
@@ -39,7 +40,7 @@ func preparePaperUpload(r *http.Request, dataset *orm.Dataset, req CreateTaskReq
 	input := *req.PaperImport
 	input.IdempotencyKey = strings.TrimSpace(input.IdempotencyKey)
 	input.Title = strings.TrimSpace(input.Title)
-	if len(req.Items) != 1 || input.IdempotencyKey == "" || len(input.IdempotencyKey) > 128 || input.LibraryPaperID == "" || len(input.LibraryPaperID) > 255 || input.Title == "" || len(input.Title) > 4096 || len(input.SourceVersion) > 64 {
+	if len(req.Items) != 1 || input.IdempotencyKey == "" || len(input.IdempotencyKey) > 128 || len(input.BatchGroupID) > 128 || input.LibraryPaperID == "" || len(input.LibraryPaperID) > 255 || input.Title == "" || len(input.Title) > 4096 || len(input.SourceVersion) > 64 {
 		return r, "", nil, errors.New("invalid paper upload context")
 	}
 	var paper paperlibrary.Paper
@@ -95,7 +96,7 @@ func recordPaperUpload(ctx context.Context, tx *gorm.DB, task orm.Task, uploaded
 		return errors.New("paper upload only supports PDF")
 	}
 	now := time.Now().UTC()
-	source, _ := json.Marshal(map[string]any{"file_name": name, "paper": scope.Paper})
+	source, _ := json.Marshal(map[string]any{"file_name": name, "paper": scope.Paper, "batch_group_id": scope.BatchGroupID})
 	batch := orm.PaperImportBatch{ID: scope.BatchID, EntryType: "pdf_upload", TargetDatasetID: scope.DatasetID, SourceContextJSON: source, SourceDocumentIDsJSON: json.RawMessage(`[]`), PolicySnapshotJSON: json.RawMessage(`{}`), Status: "awaiting_association", TotalItems: 1, NeedsActionItems: 1, IdempotencyKey: scope.IdempotencyKey, CreatedBy: scope.UserID, CreatedAt: now, UpdatedAt: now}
 	item := orm.PaperImportItem{ID: uuid.NewString(), BatchID: batch.ID, TitleSnapshot: scope.Title, LibraryPaperID: scope.LibraryPaperID, ResultKind: "imported", Status: "succeeded", Stage: "awaiting_association", DocumentID: task.DocID, DocumentTaskID: task.ID, ContentSHA256: uploaded.ContentHash, ReferenceIDsJSON: json.RawMessage(`[]`), PresenceSnapshotJSON: json.RawMessage(`{}`), SelectedCandidateJSON: paperUploadCandidate(scope.SourceVersion), ErrorDetailsJSON: json.RawMessage(`{}`), CreatedAt: now, UpdatedAt: now}
 	if err := tx.Create(&batch).Error; err != nil {
