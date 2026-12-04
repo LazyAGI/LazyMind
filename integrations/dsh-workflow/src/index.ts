@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
 import { DshBridge, loadPairing, reportRuntime } from './bridge'
 import { installHost } from './host'
+import { pollNativeConversations } from './conversation'
 import { dispatcherLock } from './runtime-lock'
 import { installPresentationConfig, type PresentationConfig } from './presentation-config'
 import { resolveConnection, watchConnection, type ConnectionConfig } from './connection'
@@ -16,7 +17,7 @@ const processStartedAt = Math.round(Date.now() - process.uptime() * 1000)
 const processInstance = randomUUID()
 
 export type Config = ConnectionConfig
-export const inject = ['tools', 'agents', 'sessionController']
+export const inject = ['tools', 'agents', 'sessionController', 'sessionQuery']
 
 /** Pairing and live addresses are resolved together; inherited endpoint env is ignored. */
 export async function apply(ctx: Context, config: Config): Promise<void> {
@@ -54,12 +55,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         ...(clientBuild ? { 'X-LazyMind-DSH-Client-Build': clientBuild } : {}),
       })
       const host = new DshBridge(current.bridgeUrl, pairing, async () => identity)
-      const dispose = installHost(ctx, host, current, instance, { pairing, sync: (snapshot, signal) => host.syncConversation(snapshot, signal) })
+      const dispose = installHost(ctx, host, current, instance, pairing)
       const stopReviewObserver = observeChatReviews(ctx, pairing, current.serverName)
       const runtimeLifetime = new AbortController()
       const heartbeat = current.configRevision && pairing.runtime_revision
         ? reportRuntime(host, runtimeHeaders, runtimeLifetime.signal)
         : Promise.resolve()
+      const history = pollNativeConversations(ctx, pairing, (snapshot, signal) => host.syncConversation(snapshot, signal), runtimeLifetime.signal)
       const polling = pollChat(ctx, host, pairing, runtimeLifetime.signal)
       presentation = { serverName: current.serverName, webUrl: current.webUrl }
       binding = { lookup: host.lookupBinding('deepseek-harness'), config: presentation }
@@ -68,7 +70,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         runtimeLifetime.abort()
         stopReviewObserver()
         try {
-          const failure = (await Promise.allSettled([heartbeat, polling, dispose()])).find(result => result.status === 'rejected')
+          const failure = (await Promise.allSettled([heartbeat, polling, history, dispose()])).find(result => result.status === 'rejected')
           if (failure) throw failure.reason
         } finally { await release() }
       }

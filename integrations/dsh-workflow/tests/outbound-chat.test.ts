@@ -18,7 +18,8 @@ const end = () => event('turn/end', { reason: { kind: 'completed' } })
 function fixture() {
   const lifetime = new AbortController()
   const events = [event('turn/start', {}), user('ordinary', 'native question'), answer('unrelated native turn'), end()]
-  const session = { id: managedThreadId(run.run_id, pair), header: { createdAt: 1 },
+  const id = managedThreadId(run.run_id, pair)
+  const session = { id, header: { id, createdAt: 1 },
     ownEvents: () => events.map((e, i) => ({ ...e, seq: i, time: i })) }
   const agent = { session, inbox: { nextTurn: [], nextStep: [] }, whenIdle: vi.fn(async () => {}) }
   const controller = {
@@ -147,7 +148,7 @@ it('identifies managed context from the paired native session, including after r
   expect(isManagedThread(f.session.id + '\n', pair)).toBe(false)
   const execute = vi.fn(async (_args: unknown, _exec: unknown) => ({}))
   const original = { name: 'mcp__lazymind__workflow_list', execute, output: {} } as unknown as ToolDefinition
-  const wrapped = nativeConversationTool(original, pair, new WeakSet())
+  const wrapped = nativeConversationTool(original, pair)
   await wrapped.execute({}, { agent: f.agent as unknown as Agent } as ToolRunContext)
   const sent = execute.mock.calls[0][0] as { __lazymind_dsh_source: { body: string } }
   expect(JSON.parse(sent.__lazymind_dsh_source.body)).toMatchObject({ thread_id: f.session.id, managed: true })

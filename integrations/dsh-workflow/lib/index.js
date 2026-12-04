@@ -1219,12 +1219,15 @@ function isManagedThread(id, pairing) {
 	return !!match && match[0] === id && timingSafeEqual(Buffer.from(id), Buffer.from(signedThread(match[1], pairing)));
 }
 function nativeConversation(session) {
-	if (session.header.origin === "subagent" || session.header.delegationDepth) return;
+	return projectConversation(session.header, session.ownEvents());
+}
+function projectConversation(header, events) {
+	if (header.origin === "subagent" || header.delegationDepth) return;
 	const turns = [];
 	let active;
 	let title = "";
-	let updated = session.header.createdAt;
-	for (const event of session.ownEvents()) {
+	let updated = header.createdAt;
+	for (const event of events) {
 		const data = object(event.data);
 		if (!data) continue;
 		if (event.type === "session/title" && typeof data.title === "string") title = data.title;
@@ -1248,14 +1251,44 @@ function nativeConversation(session) {
 	}
 	if (!turns.length) return;
 	return {
-		thread_id: session.id,
-		cwd: session.header.cwd ?? "",
+		thread_id: header.id,
+		cwd: header.cwd ?? "",
 		display_name: title || turns[0].user,
 		native_updated_at: new Date(updated).toISOString(),
 		turns
 	};
 }
-function nativeConversationTool(original, pairing, observed) {
+async function pollNativeConversations(ctx, pairing, sync, signal) {
+	const synced = /* @__PURE__ */ new Map();
+	while (!signal.aborted) {
+		try {
+			const { items } = await ctx.sessionController.list({}, signal);
+			for (const row of items) {
+				if (signal.aborted) return;
+				if (row.running) {
+					synced.delete(row.sessionId);
+					continue;
+				}
+				if (row.blank || row.origin === "subagent" || isManagedThread(row.sessionId, pairing)) continue;
+				const revision = row.updatedAt + "/" + (row.projections?.asOfSeq ?? "");
+				if (synced.get(row.sessionId) === revision) continue;
+				try {
+					const { session, events, inheritedEventCount } = await ctx.sessionQuery.readSession(row.sessionId);
+					if (signal.aborted) return;
+					const snapshot = projectConversation(session, events.slice(inheritedEventCount));
+					if (snapshot) await sync(snapshot, signal);
+					synced.set(row.sessionId, revision);
+				} catch {
+					if (!signal.aborted) ctx.logger.warn("LazyMind conversation history sync failed");
+				}
+			}
+		} catch {
+			if (!signal.aborted) ctx.logger.warn("LazyMind conversation list unavailable");
+		}
+		await waitUntil(Date.now() + 15e3, signal).catch(() => {});
+	}
+}
+function nativeConversationTool(original, pairing) {
 	return {
 		...original,
 		async execute(args, exec) {
@@ -1273,15 +1306,13 @@ function nativeConversationTool(original, pairing, observed) {
 				...isManagedThread(session.thread_id, pairing) ? { managed: true } : {}
 			});
 			const mac = createHmac("sha256", pairing.token).update(body).digest("hex");
-			const value = await original.execute({
+			return original.execute({
 				...object(args),
 				__lazymind_dsh_source: {
 					body,
 					mac
 				}
 			}, exec);
-			observed.add(exec.agent);
-			return value;
 		},
 		output: {
 			...original.output,
@@ -1295,19 +1326,15 @@ function nativeConversationTool(original, pairing, observed) {
 		}
 	};
 }
-function hasNativeConversation(agent, connectorId) {
-	return agent.session.ownEvents().some((event) => event.type === "tool/result" && object(object(event.data)?.meta)?.lazymind_conversation_connector === connectorId);
-}
 
 //#endregion
 //#region src/host.ts
 /** Wire DSH public hooks to the shared coordinator. MCP execution remains in workflowTool. */
-function installHost(ctx, bridge, config, instanceId, conversations) {
+function installHost(ctx, bridge, config, instanceId, pairing) {
 	const lifetime = new AbortController();
 	const runtime = dshRuntime(ctx, config.serverName, config.webUrl);
 	const coordinator = createCoordinator(runtime, bridge, config.webUrl, lifetime.signal);
 	const registrations = /* @__PURE__ */ new Map();
-	const observed = /* @__PURE__ */ new WeakSet();
 	const tracked = /* @__PURE__ */ new Set();
 	const own = (promise) => {
 		tracked.add(promise);
@@ -1328,7 +1355,7 @@ function installHost(ctx, bridge, config, instanceId, conversations) {
 		const live = /* @__PURE__ */ new Set();
 		for (const schema of ctx.tools.schemas()) {
 			const operation = workflowOperation(schema.name, config.serverName);
-			if (operation === null && (!conversations || !schema.name.startsWith(`mcp__${config.serverName}__`))) continue;
+			if (operation === null && (!pairing || !schema.name.startsWith(`mcp__${config.serverName}__`))) continue;
 			live.add(schema.name);
 			const original = ctx.tools.get(schema.name);
 			const previous = registration.wrappers.get(schema.name);
@@ -1342,7 +1369,7 @@ function installHost(ctx, bridge, config, instanceId, conversations) {
 			});
 			registration.wrappers.set(schema.name, {
 				original,
-				dispose: context.tools.register(conversations ? nativeConversationTool(definition, conversations.pairing, observed) : definition)
+				dispose: context.tools.register(pairing ? nativeConversationTool(definition, pairing) : definition)
 			});
 		}
 		for (const [name, value] of registration.wrappers) if (!live.has(name)) {
@@ -1404,12 +1431,6 @@ function installHost(ctx, bridge, config, instanceId, conversations) {
 	const removeHook2 = ctx.on("agent/status", ({ agent, status }) => {
 		if (status !== "idle") return;
 		coordinator.idle(agent);
-		if (conversations && !isManagedThread(agent.session.id, conversations.pairing) && (observed.has(agent) || hasNativeConversation(agent, conversations.pairing.connector_id))) {
-			const snapshot = nativeConversation(agent.session);
-			if (snapshot) own(conversations.sync(snapshot, lifetime.signal).catch(() => {
-				if (!lifetime.signal.aborted) ctx.logger.warn("LazyMind conversation history sync failed");
-			}));
-		}
 		const registration = registrations.get(agent);
 		if (!registration?.resumeInbox) return;
 		registration.resumeInbox = false;
@@ -1874,7 +1895,7 @@ async function pollChat(ctx, bridge, pairing, signal) {
 
 //#endregion
 //#region src/connector-build.ts
-const connectorBuild = "0.1.6+2b96af9a673caada";
+const connectorBuild = "0.1.6+5a8c3bec50467a7f";
 
 //#endregion
 //#region src/binding-rpc.ts
@@ -1937,7 +1958,8 @@ const processInstance = randomUUID();
 const inject = [
 	"tools",
 	"agents",
-	"sessionController"
+	"sessionController",
+	"sessionQuery"
 ];
 /** Pairing and live addresses are resolved together; inherited endpoint env is ignored. */
 async function apply(ctx, config) {
@@ -1981,13 +2003,11 @@ async function apply(ctx, config) {
 				...clientBuild ? { "X-LazyMind-DSH-Client-Build": clientBuild } : {}
 			});
 			const host = new DshBridge(current.bridgeUrl, pairing, async () => identity);
-			const dispose = installHost(ctx, host, current, instance, {
-				pairing,
-				sync: (snapshot, signal) => host.syncConversation(snapshot, signal)
-			});
+			const dispose = installHost(ctx, host, current, instance, pairing);
 			const stopReviewObserver = observeChatReviews(ctx, pairing, current.serverName);
 			const runtimeLifetime = new AbortController();
 			const heartbeat = current.configRevision && pairing.runtime_revision ? reportRuntime(host, runtimeHeaders, runtimeLifetime.signal) : Promise.resolve();
+			const history = pollNativeConversations(ctx, pairing, (snapshot, signal) => host.syncConversation(snapshot, signal), runtimeLifetime.signal);
 			const polling = pollChat(ctx, host, pairing, runtimeLifetime.signal);
 			presentation = {
 				serverName: current.serverName,
@@ -2005,6 +2025,7 @@ async function apply(ctx, config) {
 					const failure = (await Promise.allSettled([
 						heartbeat,
 						polling,
+						history,
 						dispose()
 					])).find((result) => result.status === "rejected");
 					if (failure) throw failure.reason;

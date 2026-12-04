@@ -1,6 +1,8 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { waitUntil } from '../../workflow-agent-core/src/request-retry'
 import type { Pairing } from './bridge'
 import { object } from './protocol'
 
@@ -31,12 +33,19 @@ export function isManagedThread(id: string, pairing: Pairing): boolean {
 }
 
 export function nativeConversation(session: Agent['session']): NativeConversation | undefined {
-  if (session.header.origin === 'subagent' || session.header.delegationDepth) return
+  return projectConversation(session.header, session.ownEvents())
+}
+
+function projectConversation(
+  header: Agent['session']['header'],
+  events: ReturnType<Agent['session']['ownEvents']>,
+): NativeConversation | undefined {
+  if (header.origin === 'subagent' || header.delegationDepth) return
   const turns: NativeTurn[] = []
   let active: NativeTurn | undefined
   let title = ''
-  let updated = session.header.createdAt
-  for (const event of session.ownEvents()) {
+  let updated = header.createdAt
+  for (const event of events) {
     const data = object(event.data)
     if (!data) continue
     if (event.type === 'session/title' && typeof data.title === 'string') title = data.title
@@ -55,11 +64,47 @@ export function nativeConversation(session: Agent['session']): NativeConversatio
     updated = event.time
   }
   if (!turns.length) return
-  return { thread_id: session.id, cwd: session.header.cwd ?? '', display_name: title || turns[0].user,
+  return { thread_id: header.id, cwd: header.cwd ?? '', display_name: title || turns[0].user,
     native_updated_at: new Date(updated).toISOString(), turns }
 }
 
-export function nativeConversationTool(original: ToolDefinition, pairing: Pairing, observed: WeakSet<Agent>): ToolDefinition {
+// Read the same visible catalog as DSH, including closed sessions, without starting their agents.
+export async function pollNativeConversations(
+  ctx: Context, pairing: Pairing,
+  sync: (snapshot: NativeConversation, signal: AbortSignal) => Promise<void>,
+  signal: AbortSignal,
+): Promise<void> {
+  const synced = new Map<string, string>()
+  while (!signal.aborted) {
+    try {
+      const { items } = await ctx.sessionController.list({}, signal)
+      for (const row of items) {
+        if (signal.aborted) return
+        if (row.running) {
+          synced.delete(row.sessionId)
+          continue
+        }
+        if (row.blank || row.origin === 'subagent' || isManagedThread(row.sessionId, pairing)) continue
+        const revision = row.updatedAt + '/' + (row.projections?.asOfSeq ?? '')
+        if (synced.get(row.sessionId) === revision) continue
+        try {
+          const { session, events, inheritedEventCount } = await ctx.sessionQuery.readSession(row.sessionId)
+          if (signal.aborted) return
+          const snapshot = projectConversation(session, events.slice(inheritedEventCount))
+          if (snapshot) await sync(snapshot, signal)
+          synced.set(row.sessionId, revision)
+        } catch {
+          if (!signal.aborted) ctx.logger.warn('LazyMind conversation history sync failed')
+        }
+      }
+    } catch {
+      if (!signal.aborted) ctx.logger.warn('LazyMind conversation list unavailable')
+    }
+    await waitUntil(Date.now() + 15_000, signal).catch(() => {})
+  }
+}
+
+export function nativeConversationTool(original: ToolDefinition, pairing: Pairing): ToolDefinition {
   return {
     ...original,
     async execute(args, exec) {
@@ -74,18 +119,11 @@ export function nativeConversationTool(original: ToolDefinition, pairing: Pairin
         message: latest.user.slice(0, 8192), cwd: session.cwd, issued_at: Date.now(), tool: original.name,
         ...(isManagedThread(session.thread_id, pairing) ? { managed: true } : {}) })
       const mac = createHmac('sha256', pairing.token).update(body).digest('hex')
-      const value = await original.execute({ ...object(args), __lazymind_dsh_source: { body, mac } }, exec)
-      observed.add(exec.agent)
-      return value
+      return original.execute({ ...object(args), __lazymind_dsh_source: { body, mac } }, exec)
     },
     output: { ...original.output, presentationMeta(args, value) {
       const meta = original.output.presentationMeta?.(args, value)
       return { ...object(meta), lazymind_conversation_connector: pairing.connector_id } as ReturnType<NonNullable<typeof original.output.presentationMeta>>
     } },
   }
-}
-
-export function hasNativeConversation(agent: Agent, connectorId: string): boolean {
-  return agent.session.ownEvents().some(event => event.type === 'tool/result' &&
-    object(object(event.data)?.meta)?.lazymind_conversation_connector === connectorId)
 }

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -410,7 +411,7 @@ func TestDirectMCPInvocationDoesNotCreateSyntheticConversationTurn(t *testing.T)
 	}
 }
 
-func TestDSHHistoryOnlyImportsThreadsObservedByMCP(t *testing.T) {
+func TestDSHHistoryImportsNativeThreadsWithAndWithoutMCP(t *testing.T) {
 	_, db := newExternalChatTestApplication(t)
 	store.Init(db, nil, nil)
 	t.Cleanup(func() { store.Init(nil, nil, nil) })
@@ -464,7 +465,8 @@ func TestDSHHistoryOnlyImportsThreadsObservedByMCP(t *testing.T) {
 	}
 	checkList("assistants="+provider, 0)
 	session.Turns = []externalcontext.NativeTurn{{ID: "turn-1", User: "查询工作流", Assistant: "查询完成"}}
-	for range 2 {
+	syncSession := func() {
+		t.Helper()
 		payload, _ := json.Marshal(map[string]any{"host_id": source.HostID, "sessions": []externalcontext.NativeSession{session}})
 		request := httptest.NewRequest(http.MethodPost, "/external-chat/providers/"+provider+"/sessions:sync", strings.NewReader(string(payload)))
 		request.Header.Set("X-User-Id", "user-1")
@@ -474,6 +476,8 @@ func TestDSHHistoryOnlyImportsThreadsObservedByMCP(t *testing.T) {
 			t.Fatalf("sync response: %d %s", response.Code, response.Body.String())
 		}
 	}
+	syncSession()
+	syncSession()
 	checkList("assistant="+provider, 1)
 	request := httptest.NewRequest(http.MethodGet, "/conversations/"+conversationID+"/history", nil)
 	request.Header.Set("X-User-Id", "user-1")
@@ -486,11 +490,42 @@ func TestDSHHistoryOnlyImportsThreadsObservedByMCP(t *testing.T) {
 		page.History[0].Query != "查询工作流" || page.History[0].Result != "查询完成" {
 		t.Fatalf("unexpected transcript: %d %s", response.Code, response.Body.String())
 	}
-	for _, identity := range [][3]string{{"user-1", "host-1", "private"}, {"user-1", "other-host", "root-1"}, {"other-user", "host-1", "root-1"}} {
-		session.ThreadID = identity[2]
-		if _, err := externalcontext.New(db).SyncSessionCatalog(t.Context(), identity[0], provider, identity[1], []externalcontext.NativeSession{session}, false); !errors.Is(err, externalcontext.ErrInvalidSource) {
-			t.Fatalf("unobserved identity %v: %v", identity, err)
-		}
+	// A paired native session can appear in the sidebar before its first MCP call.
+	session.ThreadID = "plain-thread"
+	session.Turns = []externalcontext.NativeTurn{{ID: "plain-1", User: "普通问题", Assistant: "普通回答"}}
+	syncSession()
+	syncSession()
+	var plain orm.ExternalAgentBinding
+	if err := db.Where("provider = ? AND host_id = ? AND provider_thread_id = ?", provider, source.HostID, session.ThreadID).Take(&plain).Error; err != nil {
+		t.Fatal(err)
+	}
+	query, err := common.ConversationSourceIDs(db, "user-1", provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var visible []string
+	if err := query.Scan(&visible).Error; err != nil || len(visible) != 2 || !slices.Contains(visible, plain.ConversationID) {
+		t.Fatalf("DSH sidebar IDs %v, err=%v", visible, err)
+	}
+	var turns []orm.ChatHistory
+	if err := db.Where("conversation_id = ?", plain.ConversationID).Find(&turns).Error; err != nil || len(turns) != 1 || turns[0].Result != "普通回答" {
+		t.Fatalf("plain conversation history %#v, err=%v", turns, err)
+	}
+	source.ThreadID = session.ThreadID
+	link, err := externalcontext.New(db).ResolveInvocation(t.Context(), "user-1", "later-mcp", source)
+	if err != nil || link.ConversationID != plain.ConversationID {
+		t.Fatalf("later MCP call created a different conversation: %#v, err=%v", link, err)
+	}
+	if _, err := externalcontext.New(db).SyncSessionCatalog(t.Context(), "other-user", provider, source.HostID, []externalcontext.NativeSession{session}, false); !errors.Is(err, externalcontext.ErrThreadOwned) {
+		t.Fatalf("another owner must not update this thread: %v", err)
+	}
+	if err := db.Model(&orm.Conversation{}).Where("id = ?", plain.ConversationID).Update("archived_at", time.Now()).Error; err != nil {
+		t.Fatal(err)
+	}
+	syncSession()
+	var archived int64
+	if err := db.Model(&orm.Conversation{}).Where("id = ? AND archived_at IS NOT NULL", plain.ConversationID).Count(&archived).Error; err != nil || archived != 1 {
+		t.Fatalf("backfill restored archived conversation: count=%d, err=%v", archived, err)
 	}
 }
 
@@ -564,8 +599,10 @@ func TestDSHManagedRunKeepsLazyMindConversationAndTranscript(t *testing.T) {
 		ThreadID: thread, ProjectKey: "dsh", ProjectName: "DSH", DisplayName: "Imported title",
 		Turns: []externalcontext.NativeTurn{{ID: "native-turn", User: "hello", Assistant: "incoming copy"}},
 	}
-	if n, err := externalcontext.New(db).SyncSessionCatalog(ctx, owner, ChatExecutorDSH, host, []externalcontext.NativeSession{session}, false); err != nil || n != 0 {
-		t.Fatalf("sync managed transcript: updated=%d error=%v", n, err)
+	for _, catalogHost := range []string{host, "machine-host-after-reconnect"} {
+		if n, err := externalcontext.New(db).SyncSessionCatalog(ctx, owner, ChatExecutorDSH, catalogHost, []externalcontext.NativeSession{session}, false); err != nil || n != 0 {
+			t.Fatalf("sync managed transcript from %s: updated=%d error=%v", catalogHost, n, err)
+		}
 	}
 	var histories []orm.ChatHistory
 	if err := db.Find(&histories).Error; err != nil || len(histories) != 1 || histories[0].Result != "canonical reply" {

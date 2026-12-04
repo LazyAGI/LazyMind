@@ -491,16 +491,13 @@ func (s *Service) SyncSessionCatalog(
 		service.now = s.now
 		for _, session := range projects {
 			if provider == "deepseek-harness" {
-				// DSH projects only threads observed by the MCP connector. A transcript
-				// upload cannot establish its own binding or adopt another host's.
+				// A managed run is bound to its execution connector. Native history
+				// arrives under the machine host, including after re-pairing.
 				var binding orm.ExternalAgentBinding
 				err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "managed_by_lazymind").
-					Where("created_by_user_id = ? AND provider = ? AND host_id = ? AND provider_thread_id = ?", owner, provider, hostID, session.ThreadID).
-					Take(&binding).Error
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return ErrInvalidSource
-				}
-				if err != nil {
+					Where("created_by_user_id = ? AND provider = ? AND provider_thread_id = ? AND (host_id = ? OR managed_by_lazymind = ?)", owner, provider, session.ThreadID, hostID, true).
+					Order("managed_by_lazymind DESC").Take(&binding).Error
+				if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 					return err
 				}
 				if binding.ManagedByLazyMind {
@@ -830,8 +827,10 @@ func (s *Service) ensureConversation(
 			return nil
 		}
 		updates := map[string]any{
-			"deleted_at": nil, "archived_at": nil, "archive_folder_id": nil,
 			"chat_executor": chatExecutor(source.Provider), "updated_at": now,
+		}
+		if source.Provider != "deepseek-harness" {
+			updates["deleted_at"], updates["archived_at"], updates["archive_folder_id"] = nil, nil, nil
 		}
 		if conversation.EnableWorkflow == nil {
 			updates["enable_plugin"] = policy.EnableWorkflow

@@ -30,7 +30,7 @@ func (s *Server) dshConnection(w http.ResponseWriter, r *http.Request) (workflow
 	return pair, cfg, api, true
 }
 
-// Core requires this same account, machine and exact thread's prior MCP invocation.
+// Bind each native transcript to the authenticated pairing and configured machine.
 func (s *Server) handleDSHConversation(w http.ResponseWriter, r *http.Request) {
 	pair, cfg, api, ok := s.dshConnection(w, r)
 	if !ok {
