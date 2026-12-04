@@ -1,8 +1,8 @@
-import { filterWorkflowTabs, type CompositePanelNode, type CompositeLayoutNode, type WorkflowUI, type WorkflowSession } from '../../store/workflowPanel';
+import { filterWorkflowTabs, workflowStepWasExecuted, type CompositePanelNode, type CompositeLayoutNode, type WorkflowUI, type WorkflowSession, type WorkflowRuntimeProjection } from '../../store/workflowPanel';
 
 /** Chat and Task Center must apply the same audience and runtime visibility rules. */
 export function workflowTabsForAudience(ui: WorkflowUI, session: Pick<WorkflowSession, 'slots' | 'steps' | 'projection'> & Partial<Pick<WorkflowSession, 'workflow_mode'>>, developer: boolean) {
-  const visibleUI = workflowUIForAudience(ui, developer);
+  const visibleUI = workflowUIForAudience(ui, developer, session.projection);
   return filterWorkflowTabs(visibleUI.tabs, session.slots, visibleUI.tab_visibility_ready_material, session,
     visibleUI.hide_skipped_steps, visibleUI.hide_unstarted_steps);
 }
@@ -32,11 +32,12 @@ function pruneLayout(value: unknown, hidden: Set<string>): unknown {
   return result;
 }
 
-export function workflowUIForAudience(ui: WorkflowUI, developer: boolean): WorkflowUI {
+export function workflowUIForAudience(ui: WorkflowUI, developer: boolean, projection?: WorkflowRuntimeProjection): WorkflowUI {
   const hidden = hiddenUserSlots(ui);
   if (developer || !hidden.size) return ui;
   return {
     ...ui,
+    // Strip private content without erasing stages which have actually executed.
     tabs: ui.tabs?.map(tab => ({
       ...tab,
       slots: tab.slots.filter(slot => !hidden.has(slot.id)),
@@ -44,6 +45,7 @@ export function workflowUIForAudience(ui: WorkflowUI, developer: boolean): Workf
       generation_process: tab.generation_process && !hidden.has(tab.generation_process.result_slot)
         ? { ...tab.generation_process, slots: tab.generation_process.slots.filter(slot => !hidden.has(slot)) }
         : undefined,
-    })).filter(tab => tab.slots.length > 0),
+    })).filter(tab => tab.slots.length > 0 || (tab.status_step_ids?.length ? tab.status_step_ids : [tab.step_id || tab.id])
+      .some(id => workflowStepWasExecuted(projection, id))),
   };
 }

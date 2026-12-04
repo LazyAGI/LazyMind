@@ -20,6 +20,7 @@ import (
 func TestAddKeyReadsAndWritesEncryptedCredentials(t *testing.T) {
 	tests := []struct {
 		name              string
+		activate          bool
 		newKey            string
 		storedKeys        string
 		wantStatus        int
@@ -39,6 +40,10 @@ func TestAddKeyReadsAndWritesEncryptedCredentials(t *testing.T) {
 			wantStatus:        http.StatusOK,
 			wantKeys:          "key-one\nkey-two\nkey-three",
 			wantUpstreamCalls: 0,
+		},
+		{
+			name:   "saves and activates an additional key",
+			newKey: "new-active-key", activate: true, wantStatus: http.StatusOK, wantKeys: "key-one\nkey-two\nnew-active-key",
 		},
 		{
 			name:              "appends beyond the former whole-group limit",
@@ -67,7 +72,7 @@ func TestAddKeyReadsAndWritesEncryptedCredentials(t *testing.T) {
 			defer server.Close()
 			t.Setenv("LAZYMIND_CHAT_SERVICE_URL", server.URL)
 
-			body, err := json.Marshal(addKeyRequest{APIKey: tc.newKey})
+			body, err := json.Marshal(addKeyRequest{APIKey: tc.newKey, Activate: tc.activate})
 			if err != nil {
 				t.Fatalf("marshal request: %v", err)
 			}
@@ -87,7 +92,15 @@ func TestAddKeyReadsAndWritesEncryptedCredentials(t *testing.T) {
 			if got := upstreamCalls.Load(); got != tc.wantUpstreamCalls {
 				t.Fatalf("upstream calls = %d, want %d", got, tc.wantUpstreamCalls)
 			}
-			assertStoredEncryptedAPIKeys(t, db, group.ID, tc.wantKeys, true)
+			assertStoredEncryptedAPIKeys(t, db, group.ID, tc.wantKeys, !tc.activate)
+			if tc.activate {
+				if err := db.First(&parent, "id = ?", parent.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if parent.ActiveKeyGroupID != group.ID || parent.ActiveKeyID != groupKeyID(group.ID, tc.newKey) {
+					t.Fatal("new key was not activated")
+				}
+			}
 		})
 	}
 }

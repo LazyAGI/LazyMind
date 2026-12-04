@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { Routes, Route, Navigate } from "react-router-dom";
+import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { ConfigProvider, Spin } from "antd";
 import { useTranslation } from "react-i18next";
 import MainLayout from "@/layouts/MainLayout";
@@ -9,6 +9,11 @@ import SigninDashboard from "@/modules/signin/pages/dashboard";
 import LoginTransition from "@/modules/signin/pages/loginTransition";
 import ChatApp from "@/modules/chat/ChatApp";
 import Home from "@/modules/chat/pages/home";
+import {
+  AGENT_PROFILE_PARAM,
+  TOPIC_EXPLAINER_PATH,
+  parseAgentProfile,
+} from "@/modules/chat/constants/agentProfile";
 import { getAntdLocale } from "@/i18n/antdLocale";
 import { runtimeFeatures } from "@/runtime/features";
 import { isLocalSessionEnabled } from "@/runtime/localSession";
@@ -88,6 +93,12 @@ const BuiltinWorkflowDetailPage = lazy(() => import("@/modules/workflow/pages/bu
 const CloudResourceDetailPage = lazy(() => import("@/modules/memory/pages/cloudResourceDetail"));
 const PublishedWorkflowDetailPage = lazy(() => import("@/modules/workflow/pages/published-detail"));
 const ConversationGroupPage = lazy(() => import("@/modules/chat/conversationOrganizer/GroupPage"));
+
+function ChatHomeRedirect() {
+  const { search } = useLocation();
+  const agentProfile = parseAgentProfile(new URLSearchParams(search).get(AGENT_PROFILE_PARAM));
+  return <Navigate to={agentProfile ? TOPIC_EXPLAINER_PATH : "home"} replace />;
+}
 
 export default function AppRouter() {
   const { i18n } = useTranslation();
@@ -174,12 +185,13 @@ export default function AppRouter() {
           <Route path="workflow-runs/:sessionId/pptx/:slotId" element={<PptxPreviewPage />} />
           <Route index element={<Navigate to="/agent/chat" replace />} />
           <Route path="agent/chat" element={<ChatApp />}>
-            <Route index element={<Navigate to="home" replace />} />
+            <Route index element={<ChatHomeRedirect />} />
             <Route path="home" element={<Home />} />
             {/* Conversation detail URLs survive a full browser reload. */}
             <Route path="home/:conversationId" element={<Home />} />
             <Route path="groups/:groupId" element={<ConversationGroupPage />} />
             <Route path="cases" element={<ShowcaseGalleryPage />} />
+            <Route path="cases/knowledge-explainer" element={<Navigate to={TOPIC_EXPLAINER_PATH} replace />} />
             <Route path="cases/:caseId" element={<ShowcaseDetailPage />} />
           </Route>
           <Route path="lib/knowledge" element={<KnowledgeApp />}>

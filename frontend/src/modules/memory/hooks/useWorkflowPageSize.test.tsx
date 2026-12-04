@@ -55,6 +55,20 @@ describe('workflow automatic page size', () => {
     await waitFor(() => expect(table.result.current).toBe(4));
   });
 
+  it('uses available space when filtering or a short last page shrinks the rendered body', async () => {
+    const table = mountTable(240);
+    await waitFor(() => expect(table.result.current).toBe(4));
+    act(() => { table.setBodyHeight(120); resize(); });
+    await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
+    expect(table.result.current).toBe(4);
+    // Resizing while only two results are rendered must still update capacity.
+    act(() => { table.setHeight(360); resize(); });
+    await waitFor(() => expect(table.result.current).toBe(6));
+    act(() => { table.setBodyHeight(360); resize(); });
+    await act(async () => { await new Promise(resolve => requestAnimationFrame(resolve)); });
+    expect(table.result.current).toBe(6);
+  });
+
   it('does not count a row clipped by a horizontal scrollbar or fractional pixels', async () => {
     const table = mountTable(300);
     await waitFor(() => expect(table.result.current).toBe(5));

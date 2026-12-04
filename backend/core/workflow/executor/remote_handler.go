@@ -550,7 +550,7 @@ func (h RemoteHandler) Fail(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func (h RemoteHandler) Cancel(w http.ResponseWriter, r *http.Request) {
-	if !h.completeControlled(w, r, "cancelled") {
+	if !h.completeControlled(w, r, "canceled") {
 		(attempt.Handler{Service: h.Attempts}).Cancel(w, r)
 	}
 }

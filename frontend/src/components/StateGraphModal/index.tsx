@@ -59,7 +59,7 @@ type ProjectionEnvelope = {
     nodes?: Record<string, { id: string; label?: string }>;
   };
   attempt_history?: Record<string, {
-    attempt: number; status: string; validity?: string; duration_sec: number; artifact_count: number; started_at: string;
+    attempt: number; status: string; terminal_code?: string; validity?: string; duration_sec: number; artifact_count: number; started_at: string;
   }[]>;
 };
 
@@ -87,9 +87,10 @@ function projectionToGraph(raw: ProjectionEnvelope, t: TFunction, stepLabels?: R
             : t('chat.workflowGraph.blockedNote'));
         }
       }
-      status = workflowTaskDisplayStatus(status, raw.display?.status);
       const attempts = raw.attempt_history?.[id] ?? [];
       const latestAttempt = Math.max(0, ...attempts.filter(attempt => attempt.validity !== 'stale').map(attempt => attempt.attempt));
+      status = workflowTaskDisplayStatus(status, raw.display?.status,
+        attempts.find(attempt => attempt.validity !== 'stale' && attempt.attempt === latestAttempt)?.terminal_code);
       return {
         id,
         label: stepLabels?.[id] || graphNodes[id]?.label || id,
@@ -98,7 +99,7 @@ function projectionToGraph(raw: ProjectionEnvelope, t: TFunction, stepLabels?: R
         status_notes: statusNotes,
         is_current: status === 'waiting_input' || (projection.current ?? []).includes(id),
         step_attempts: attempts.map(attempt => ({ ...attempt, status: workflowTaskDisplayStatus(attempt.status,
-          attempt.validity !== 'stale' && attempt.attempt === latestAttempt && status === 'paused' ? 'paused' : undefined) })),
+          attempt.validity !== 'stale' && attempt.attempt === latestAttempt && status === 'paused' ? 'paused' : undefined, attempt.terminal_code) })),
       };
     }),
     { id: '__end__', label: '__end__', step_index: order.length + 1, status: projection.completed ? 'succeeded' : 'pending', is_current: false },

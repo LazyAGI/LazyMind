@@ -142,7 +142,7 @@ export function workflowSnapshotSteps(sessionId: string, history: WorkflowRuntim
   if (!history) return undefined;
   return Object.entries(history).flatMap(([stepId, attempts]) => stepId === '__end__' ? [] : attempts.map((attempt) => ({
     id: attempt.task_id, session_id: sessionId, step_id: stepId, task_id: attempt.task_id,
-    attempt: attempt.attempt, status: attempt.status, validity: attempt.validity === "stale" ? "stale" as const : "effective" as const,
+    attempt: attempt.attempt, status: attempt.status, terminal_code: attempt.terminal_code, validity: attempt.validity === "stale" ? "stale" as const : "effective" as const,
     created_at: attempt.started_at, updated_at: attempt.updated_at ?? attempt.started_at,
     intent_context: attempt.intent_context,
   })));

@@ -91,6 +91,9 @@ func TestRuntimeAttemptStatusesRemainCurrentAndNotReady(t *testing.T) {
 			if len(projection.Current) != 1 || projection.Current[0] != "step" {
 				t.Fatalf("%s attempt must remain current, got %v", status, projection.Current)
 			}
+			if (status == "cancelled" || status == "canceled") && projection.Nodes["step"].Execution != "canceled" {
+				t.Fatalf("noncanonical status: %s", projection.Nodes["step"].Execution)
+			}
 			if len(projection.Ready) != 0 {
 				t.Fatalf("%s attempt must not be resubmitted as ready, got %v", status, projection.Ready)
 			}

@@ -221,7 +221,11 @@ func Load(ctx context.Context, db *gorm.DB, dataset, user string, ids []string, 
 		if err != nil {
 			return view, err
 		}
-		p := Paper{ID: e.ID, AcademicWorkID: e.AcademicWorkID, Revision: e.Revision, Metadata: metadata, FolderID: Pointer(e.FolderID), Status: states[e.AcademicWorkID].ReadingStatus, Tags: []string{}, Important: states[e.AcademicWorkID].IsImportant, Source: e.Source, ImportMethod: e.ImportMethod, SourceURL: e.SourceURL, ArxivVersion: e.ArxivVersion, Parse: "unknown", AttachmentIDs: []string{}, NoteIDs: []string{}, Incomplete: metadata.Title == "" || len(metadata.Authors) == 0}
+		incomplete := metadata.Title == "" || len(metadata.Authors) == 0
+		if e.ImportMethod == "upload" {
+			incomplete = incomplete || metadata.Year == 0 || metadata.Venue == "" || metadata.Abstract == ""
+		}
+		p := Paper{ID: e.ID, AcademicWorkID: e.AcademicWorkID, Revision: e.Revision, Metadata: metadata, FolderID: Pointer(e.FolderID), Status: states[e.AcademicWorkID].ReadingStatus, Tags: []string{}, Important: states[e.AcademicWorkID].IsImportant, Source: e.Source, ImportMethod: e.ImportMethod, SourceURL: e.SourceURL, ArxivVersion: e.ArxivVersion, Parse: "unknown", AttachmentIDs: []string{}, NoteIDs: []string{}, Incomplete: incomplete}
 		if p.Status == "" {
 			p.Status = "unread"
 		}

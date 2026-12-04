@@ -833,9 +833,10 @@ def writer_outline_workspace() -> dict:
     outline_document_path = _authoritative_writer_input_path('outline_document')
     command = _load_writer_command(writer_command_path)
     if user_input and command.request_fingerprint != _writer_request_fingerprint(user_input):
-        raise ValueError(
-            'writer_command belongs to a different user request; restart from prepare.'
-        )
+        return {
+            'ok': False, 'retryable': False, 'code': 'WRITER_REQUEST_MISMATCH',
+            'message': 'writer_command belongs to a different user request; restart from prepare.',
+        }
     command_operation = {
         'create': 'generate',
         'use_outline': 'use_source',
@@ -1424,9 +1425,10 @@ def writer_draft_workspace() -> dict:
         # a replacement writing brief.
         user_input = command.user_instruction
     if user_input and command.request_fingerprint != _writer_request_fingerprint(user_input):
-        raise ValueError(
-            'writer_command belongs to a different user request; restart from prepare.'
-        )
+        return {
+            'ok': False, 'retryable': False, 'code': 'WRITER_REQUEST_MISMATCH',
+            'message': 'writer_command belongs to a different user request; restart from prepare.',
+        }
     if operation == 'revise' and not user_input:
         user_input = command.user_instruction
 
@@ -1725,9 +1727,10 @@ def writer_flat_draft_workspace() -> dict:
     if not writing_task_path or not writing_context_path:
         raise ValueError('writing_task_path and writing_context_path are required.')
     if user_input and command.request_fingerprint != _writer_request_fingerprint(user_input):
-        raise ValueError(
-            'writer_command belongs to a different user request; restart from prepare.'
-        )
+        return {
+            'ok': False, 'retryable': False, 'code': 'WRITER_REQUEST_MISMATCH',
+            'message': 'writer_command belongs to a different user request; restart from prepare.',
+        }
 
     operation = 'generate'
     fingerprint = _draft_workspace_fingerprint(

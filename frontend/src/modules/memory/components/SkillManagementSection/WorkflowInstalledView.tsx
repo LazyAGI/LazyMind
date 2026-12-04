@@ -1,6 +1,6 @@
 import { getLocalizedErrorMessage } from "@/components/request";
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Button, Empty, Popconfirm, Select, Table, Tooltip, message } from 'antd';
+import { Button, Empty, Modal, Select, Table, Tooltip, message } from 'antd';
 import ExpandableTitleSearch from './ExpandableTitleSearch';
 import { OriginMark, StatusMark } from './OriginMark';
 import SkillModuleState from './SkillModuleState';
@@ -50,7 +50,7 @@ interface WorkflowInstalledViewProps {
 // Unified row type for the combined table.
 type WorkflowRow =
   | ({ _type: 'draft' } & WorkflowDraftRecord)
-  | ({ _type: 'builtin' } & BuiltinWorkflow & { updated_at?: never; generate_status?: never })
+  | ({ _type: 'builtin' } & BuiltinWorkflow & { generate_status?: never })
   | ({ _type: 'published'; id: string } & UserWorkflowSetting)
   | ({ _type: 'cloud'; id: string; name: string } & CloudResourceItem);
 
@@ -144,13 +144,19 @@ export default function WorkflowInstalledView({
     return () => { listRequest.current++ };
   }, [loadList]);
 
-  const handleDelete = async (id: string) => {
-    try {
-      await deleteWorkflowDraft(id);
-      message.success(t('admin.memoryWorkflowDeleteSuccess'));
-      void loadList();
-    } catch {
-    }
+  const handleDelete = (row: WorkflowDraftRecord) => {
+    Modal.confirm({
+      title: t('common.delete'),
+      content: t('admin.memoryWorkflowDeleteConfirm', { name: row.name }),
+      okText: t('common.confirm'),
+      cancelText: t('common.cancel'),
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        await deleteWorkflowDraft(row.id);
+        message.success(t('admin.memoryWorkflowDeleteSuccess'));
+        void loadList();
+      },
+    });
   };
 
   const handleCopy = async (row: WorkflowRow) => {
@@ -428,11 +434,10 @@ export default function WorkflowInstalledView({
                   finally { setDownloading(undefined); }
                 }} />
             </Tooltip>}
-            {row._type === 'draft' && <Popconfirm title={t('admin.memoryWorkflowDeleteConfirm')}
-                okText={t('admin.memoryWorkflowDeleteOk')} cancelText={t('common.cancel')}
-                okButtonProps={{ danger: true }} onConfirm={() => void handleDelete(row.id)}>
-                <Button type="text" size="small" danger icon={<DeleteOutlined />} />
-              </Popconfirm>}
+            {row._type === 'draft' && <Tooltip placement="top" title={t('common.delete')}>
+              <Button type="text" size="small" danger aria-label={t('common.delete')}
+                icon={<DeleteOutlined />} onClick={() => handleDelete(row)} />
+            </Tooltip>}
           </div>
         );
       },
@@ -442,13 +447,12 @@ export default function WorkflowInstalledView({
       key: 'generate_status',
       width: 130,
       render: (_: unknown, row: WorkflowRow) => {
-        if (row._type === 'builtin') return null;
         if (row._type === 'cloud') return null;
-        if (row._type === 'published') {
+        if (row._type === 'published' || row._type === 'builtin') {
           return (
             <span className="memory-status-cluster">
               <StatusMark kind="published">{t('admin.memoryWorkflowStatusPublished')}</StatusMark>
-              <StatusMark kind="revision">v{row.revision_no}</StatusMark>
+              {row.revision_no != null && <StatusMark kind="revision">v{row.revision_no}</StatusMark>}
             </span>
           );
         }
@@ -475,7 +479,7 @@ export default function WorkflowInstalledView({
       key: 'updated_at',
       width: 180,
       render: (_: unknown, row: WorkflowRow) => {
-        if (row._type === 'builtin' || row._type === 'published') return '—';
+        if (row._type === 'published' || !row.updated_at) return '—';
         return <span style={{ whiteSpace: 'nowrap' }}>{new Date(row.updated_at).toLocaleString(currentLocale)}</span>;
       },
     },

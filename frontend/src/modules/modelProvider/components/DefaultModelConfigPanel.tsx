@@ -37,6 +37,7 @@ import {
   type VerifiedCloudServiceResponse,
 } from "../hooks/useDefaultModelConfig";
 import { formatContextWindow } from "../maxInputTokens";
+import { ModelProbeButton } from "./ModelProbeButton";
 import { probeHealthVersion, readModelProbeHealth, subscribeProbeHealth } from "../modelProbeHealth";
 import "./DefaultModelConfigPanel.scss";
 
@@ -281,6 +282,17 @@ export default function DefaultModelConfigPanel({
         ? current : [...current, highlightedGroup]);
     }
   }, [highlightedGroup, highlightTarget]);
+  const [openCapability, setOpenCapability] = useState<ModelCapability>();
+  const [probing, setProbing] = useState(false);
+  const optionActions = useRef(new Map<string, HTMLSpanElement>());
+  const menuSession = useRef<AbortController>();
+  const closeSelection = () => {
+    menuSession.current?.abort();
+    menuSession.current = undefined;
+    setProbing(false);
+    setOpenCapability(undefined);
+  };
+  useEffect(() => () => menuSession.current?.abort(), []);
   const selectInteractionProps = {
     popupClassName: `model-provider-select-dropdown model-defaults-select-dropdown${keyboardNavigation ? " is-keyboard-navigation" : ""}`,
     onMouseDown: () => setKeyboardNavigation(false),
@@ -356,6 +368,8 @@ export default function DefaultModelConfigPanel({
     const selectedUnavailable = selectedOption && !usable &&
       (!selectedIsCloud || cloudSessionKnown || selectedOption.model.availability === "unavailable");
     const saving = savingCapabilities.has(module.key) || (module.key === "embed_main" && previewingEmbedding);
+    const editing = openCapability === module.key;
+    const menuSignal = editing ? menuSession.current?.signal : undefined;
     return { key: module.key, configured, node: (
       <div
         ref={module.key === highlightTarget ? highlightedRowRef : undefined}
@@ -499,8 +513,16 @@ export default function DefaultModelConfigPanel({
               <DownOutlined className="model-provider-select-caret" />
             </span>
           }
+          open={editing}
           value={selectedValue}
-          onChange={(value) => handleModelSelection(module.key, value)}
+          onClear={() => {
+            closeSelection();
+            handleModelSelection(module.key, undefined);
+          }}
+          onSelect={(value: string) => {
+            // Keep the persisted checkmark in place until the user activates the probe.
+            optionActions.current.get(value)?.querySelector("button")?.focus({ preventScroll: true });
+          }}
           onSearch={(value) => {
             if (value.trim()) {
               setCollapsedSuppliers((current) => ({ ...current, [module.key]: [] }));
@@ -512,8 +534,17 @@ export default function DefaultModelConfigPanel({
           }}
           onDropdownVisibleChange={(open) => {
             if (open) {
+              if (!editing) {
+                menuSession.current?.abort();
+                menuSession.current = new AbortController();
+                setProbing(false);
+                setOpenCapability(module.key);
+              }
               void loadModuleModels(module.key);
-            } else {
+            } else if (editing && !Array.from(optionActions.current.values()).some(
+              (action) => action.contains(document.activeElement),
+            )) {
+              closeSelection();
               setKeyboardNavigation(false);
             }
           }}
@@ -564,30 +595,60 @@ export default function DefaultModelConfigPanel({
                     <Select.Option
                       key={value}
                       title={`${displayName} · ${supplierDisplayName}`}
-                      disabled={!isSelectable(option)}
+                      disabled={probing || !isSelectable(option)}
                       label={renderModelValue(option)}
                       value={value}
                     >
-                      <Tooltip
-                        title={`${displayName} · ${supplierDisplayName}`}
-                        placement="right"
-                        overlayClassName="model-provider-option-tooltip"
-                      >
-                        <span className="model-provider-select-option is-child" title="">
-                          <ProviderLogo provider={provider} logoUrl={model.logoDataUrl} compact />
-                          <span className="model-provider-select-copy">
-                            <strong>{displayName}</strong>
-                            <small>
-                              {option.source === "cloud"
-                                ? t("modelProvider.cloudSystemReadOnly")
-                                : supplierDisplayName}
-                            </small>
+                      <span className="model-provider-probe-option">
+                        <Tooltip
+                          title={`${displayName} · ${supplierDisplayName}`}
+                          placement="right"
+                          overlayClassName="model-provider-option-tooltip"
+                        >
+                          <span className="model-provider-select-option is-child" title="">
+                            <ProviderLogo provider={provider} logoUrl={model.logoDataUrl} compact />
+                            <span className="model-provider-select-copy">
+                              <strong>{displayName}</strong>
+                            </span>
+                            {formatContextWindow(model.maxInputTokens) ? (
+                              <span className="model-provider-context-badge">{formatContextWindow(model.maxInputTokens)}</span>
+                            ) : null}
                           </span>
-                          {formatContextWindow(model.maxInputTokens) ? (
-                            <span className="model-provider-context-badge">{formatContextWindow(model.maxInputTokens)}</span>
-                          ) : null}
-                        </span>
-                      </Tooltip>
+                        </Tooltip>
+                        {editing && <span
+                          ref={(node) => {
+                            if (node) optionActions.current.set(value, node);
+                            else optionActions.current.delete(value);
+                          }}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClickCapture={() => document.getElementById(`model-provider-${module.key.toLowerCase()}`)?.focus({ preventScroll: true })}
+                          onClick={(event) => event.stopPropagation()}
+                          onBlur={(event) => {
+                            if (!event.currentTarget.closest(".ant-select-dropdown")?.contains(event.relatedTarget) &&
+                                event.relatedTarget?.id !== `model-provider-${module.key.toLowerCase()}`) closeSelection();
+                          }}
+                          onKeyDown={(event) => {
+                            event.stopPropagation();
+                            if (event.key === "Escape") {
+                              document.getElementById(`model-provider-${module.key.toLowerCase()}`)?.focus();
+                              closeSelection();
+                            }
+                          }}
+                        >
+                          <ModelProbeButton modelId={model.id} modelName={displayName}
+                            providerId={provider.id} groupId={option.group.id}
+                            disabled={probing || !isSelectable(option)}
+                            signal={menuSignal}
+                            onPendingChange={(pending) => {
+                              if (menuSignal && !menuSignal.aborted) setProbing(pending);
+                            }}
+                            onVerified={() => {
+                              closeSelection();
+                              if (value !== selectedValue) handleModelSelection(module.key, value);
+                            }}
+                          />
+                        </span>}
+                      </span>
                     </Select.Option>
                   );
                 })}
