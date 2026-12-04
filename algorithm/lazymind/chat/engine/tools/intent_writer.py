@@ -110,8 +110,10 @@ def _description(workflow_enabled: bool) -> str:
     )
     return f'''Update durable user intent by applying a minimal patch.
 
-Call this before the final answer when the user changes, corrects, rejects, pauses,
-resumes, narrows, or persistently emphasizes a goal, deliverable, or constraint.
+Call this before the final answer when the user changes, corrects, rejects,
+narrows, or persistently emphasizes a goal, deliverable, or constraint.
+Pausing, resuming, and approving a Workflow are lifecycle controls, not content
+requirements; do not rewrite durable intent for these controls alone.
 The stored intent is a baseline: preserve everything the user did not explicitly change.
 Do not record assistant inferences, tool results, task progress, or one-off wording requests.
 

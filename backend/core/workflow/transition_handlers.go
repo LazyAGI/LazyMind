@@ -21,6 +21,7 @@ import (
 	"lazymind/core/subagent"
 	"lazymind/core/workflow/attempt"
 	"lazymind/core/workflow/controlstore"
+	"lazymind/core/workflow/displaystate"
 	"lazymind/core/workflow/executor"
 	"lazymind/core/workflow/graphengine"
 	workflowstore "lazymind/core/workflow/store"
@@ -467,15 +468,17 @@ type transitionError struct {
 }
 
 type transitionCommandResponse struct {
-	Accepted     bool                     `json:"accepted"`
-	CommandID    string                   `json:"command_id"`
-	SessionID    string                   `json:"session_id,omitempty"`
-	TaskID       string                   `json:"task_id,omitempty"`
-	StateVersion int64                    `json:"state_version"`
-	StepState    string                   `json:"step_state,omitempty"`
-	Tasks        []transitionTaskResponse `json:"tasks,omitempty"`
-	Error        *transitionError         `json:"error,omitempty"`
-	Projection   graphengine.Projection   `json:"projection"`
+	Accepted       bool                           `json:"accepted"`
+	CommandID      string                         `json:"command_id"`
+	SessionID      string                         `json:"session_id,omitempty"`
+	TaskID         string                         `json:"task_id,omitempty"`
+	StateVersion   int64                          `json:"state_version"`
+	StepState      string                         `json:"step_state,omitempty"`
+	Tasks          []transitionTaskResponse       `json:"tasks,omitempty"`
+	Error          *transitionError               `json:"error,omitempty"`
+	Projection     graphengine.Projection         `json:"projection"`
+	AttemptHistory map[string][]attemptHistoryDTO `json:"attempt_history,omitempty"`
+	Display        *displaystate.View             `json:"display,omitempty"`
 }
 
 type transitionRejection struct {
@@ -671,13 +674,22 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			return err
 		}
 		intentByStep := make(map[string]string, len(stepIntents))
+		modeByStep := make(map[string]string, len(stepIntents))
 		for _, intent := range stepIntents {
 			intentByStep[intent.StepID] = sessionIntentText(intent.IntentContext)
+			modeByStep[intent.StepID] = sessionExecutionMode(intent.IntentContext)
 		}
 		launchInputs := make(map[string]string, len(targets))
 		currentInputs := make(map[string]string, len(targets))
 		for i := range targets {
 			intent := sessionIntentText(session.IntentContext)
+			// Lifecycle instructions are execution context, not a new content request.
+			if mode := sessionExecutionMode(session.IntentContext); mode != "" {
+				targets[i].RuntimeInstruction += "\nWorkflow execution mode: " + mode
+			}
+			if mode := modeByStep[targets[i].TargetStepID]; mode != "" {
+				targets[i].RuntimeInstruction += "\nStep execution mode: " + mode
+			}
 			if stepIntent := intentByStep[targets[i].TargetStepID]; stepIntent != "" {
 				intent += "\n\nStep-specific intent (overrides conflicting workflow requirements):\n" + stepIntent
 			}
@@ -1037,10 +1049,20 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 		if err != nil {
 			return err
 		}
-		response = transitionCommandResponse{Accepted: true, CommandID: req.CommandID, SessionID: session.ID, TaskID: taskIDs[0], StateVersion: reservedVersion, StepState: "pending", Tasks: responseTasks, Projection: projected.Projection}
+		response = transitionCommandResponse{Accepted: true, CommandID: req.CommandID, SessionID: session.ID, TaskID: taskIDs[0], StateVersion: reservedVersion, StepState: "pending", Tasks: responseTasks, Projection: projected.Projection, AttemptHistory: projected.AttemptHistory, Display: &projected.Display}
 		return persistTransitionCommand(tx, req, response, "accepted")
 	}()
 	return response, session, taskIDs, err
+}
+
+func sessionExecutionMode(value string) string {
+	var intent struct {
+		ExecutionMode string `json:"execution_mode"`
+	}
+	if json.Unmarshal([]byte(value), &intent) != nil {
+		return ""
+	}
+	return strings.TrimSpace(intent.ExecutionMode)
 }
 
 func sessionIntentText(value string) string {
@@ -1049,7 +1071,6 @@ func sessionIntentText(value string) string {
 		Text             string   `json:"text"`
 		Goal             string   `json:"goal"`
 		Deliverable      string   `json:"deliverable"`
-		ExecutionMode    string   `json:"execution_mode"`
 		Constraints      []string `json:"constraints"`
 		Corrections      []string `json:"corrections"`
 		EmphasizedPoints []string `json:"emphasized_points"`
@@ -1060,19 +1081,35 @@ func sessionIntentText(value string) string {
 	if text := strings.TrimSpace(intent.Text); intent.Version != 2 && text != "" {
 		return text
 	}
-	// intentwrite migrates the launch text into active constraints. Preserve
-	// those exact quotes, but never revive the superseded history as a demand.
-	parts := []string{intent.Goal, intent.Deliverable, intent.ExecutionMode}
-	parts = append(parts, intent.Constraints...)
-	parts = append(parts, intent.Corrections...)
-	parts = append(parts, intent.EmphasizedPoints...)
-	active := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if part = strings.TrimSpace(part); part != "" {
-			active = append(active, part)
+	// Upgrading legacy text to a structured intent must preserve request identity.
+	// A pause/resume only changes execution_mode, never the writing brief.
+	if intent.Goal == "" && intent.Deliverable == "" && len(intent.Constraints) == 1 && len(intent.Corrections) == 0 && len(intent.EmphasizedPoints) == 0 {
+		return strings.TrimSpace(intent.Constraints[0])
+	}
+	// intentwrite replaces the legacy text with a v2 document. Render active
+	// fields only: superseded is an audit trail, not an execution requirement.
+	var sections []string
+	for _, field := range []struct {
+		label string
+		items []string
+	}{
+		{"Goal", []string{intent.Goal}},
+		{"Deliverable", []string{intent.Deliverable}},
+		{"Constraints", intent.Constraints},
+		{"Corrections", intent.Corrections},
+		{"Emphasized points", intent.EmphasizedPoints},
+	} {
+		var items []string
+		for _, item := range field.items {
+			if text := strings.TrimSpace(item); text != "" {
+				items = append(items, text)
+			}
+		}
+		if len(items) > 0 {
+			sections = append(sections, field.label+":\n"+strings.Join(items, "\n"))
 		}
 	}
-	return strings.Join(active, "\n")
+	return strings.Join(sections, "\n\n")
 }
 
 // inheritAutomaticRetryIntent retains the failed native attempt's user amendment.
@@ -1334,7 +1371,7 @@ func resolveAdvanceOperation(ctx context.Context, tx *gorm.DB, sessionID, target
 	switch attempt.Status {
 	case "succeeded":
 		return "rewind", nil
-	case "failed", "interrupted", "cancelled", "canceled":
+	case "failed", "interrupted", "canceled":
 		return "retry", nil
 	default:
 		return "execute", nil
@@ -1351,8 +1388,8 @@ func invalidateNativeForOperation(ctx context.Context, tx *gorm.DB, session *orm
 		}
 		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, code, "target has no effective attempt to invalidate", false, nil)
 	}
-	if operation == "retry" && attempt.Status != "failed" && attempt.Status != "interrupted" && attempt.Status != "cancelled" && attempt.Status != "canceled" {
-		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, "INVALID_RETRY", "only failed, interrupted, or cancelled attempts can be retried", false, nil)
+	if operation == "retry" && attempt.Status != "failed" && attempt.Status != "interrupted" && attempt.Status != "canceled" {
+		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, "INVALID_RETRY", "only failed, interrupted, or canceled attempts can be retried", false, nil)
 	}
 	if operation == "rewind" && attempt.Status != "succeeded" {
 		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, "INVALID_REWIND", "only succeeded attempts can be rewound", false, nil)
@@ -1376,8 +1413,8 @@ func invalidateForOperation(ctx context.Context, tx *gorm.DB, session *orm.Workf
 		}
 		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, code, "target has no effective attempt to invalidate", false, nil)
 	}
-	if operation == "retry" && attempt.Status != "failed" && attempt.Status != "interrupted" && attempt.Status != "cancelled" && attempt.Status != "canceled" {
-		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, "INVALID_RETRY", "only failed, interrupted, or cancelled attempts can be retried", false, nil)
+	if operation == "retry" && attempt.Status != "failed" && attempt.Status != "interrupted" && attempt.Status != "canceled" {
+		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, "INVALID_RETRY", "only failed, interrupted, or canceled attempts can be retried", false, nil)
 	}
 	if operation == "rewind" && attempt.Status != "succeeded" {
 		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, "INVALID_REWIND", "only succeeded attempts can be rewound", false, nil)

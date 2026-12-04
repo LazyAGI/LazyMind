@@ -50,7 +50,7 @@ func TestNativeRewindRevokesRunningConsumers(t *testing.T) {
 	if err := f.db.Where("id = ?", f.downstreamAttemptID).First(&consumer).Error; err != nil {
 		t.Fatal(err)
 	}
-	if consumer.Validity != "stale" || consumer.Status != "cancelled" || consumer.LeaseToken != "" || consumer.LeaseExpiresAt != nil {
+	if consumer.Validity != "stale" || consumer.Status != "canceled" || consumer.LeaseToken != "" || consumer.LeaseExpiresAt != nil {
 		t.Fatalf("running consumer retains execution authority: %#v", consumer)
 	}
 	service := attempt.New(f.db.DB, attempt.Config{})
@@ -68,7 +68,7 @@ func TestNativeRewindRevokesRunningConsumers(t *testing.T) {
 		t.Fatalf("task display and timer not stopped: %#v", task)
 	}
 	var outbox orm.WorkflowOutbox
-	if err := f.db.Where("id = ?", "consumer-outbox").First(&outbox).Error; err != nil || outbox.Status != "cancelled" {
+	if err := f.db.Where("id = ?", "consumer-outbox").First(&outbox).Error; err != nil || outbox.Status != "canceled" {
 		t.Fatalf("old dispatch not cancelled: %#v %v", outbox, err)
 	}
 	requireAttemptValidity(t, f, f.unrelatedAttemptID, "effective")
@@ -468,7 +468,7 @@ func TestNativeRevisionUsesDependencyInvalidation(t *testing.T) {
 }
 
 func TestHumanRevisionInvalidatesEveryTerminalConsumerStatus(t *testing.T) {
-	for _, status := range []string{"failed", "interrupted", "cancelled", "canceled"} {
+	for _, status := range []string{"failed", "interrupted", "canceled"} {
 		t.Run(status, func(t *testing.T) {
 			fixture := seedArtifactDependencyFixture(t, status, "", false)
 			revision, err := replaceDependencySource(t, fixture, "human")

@@ -41,6 +41,15 @@ describe("browser Assistant Bridge session synchronization", () => {
     expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:19091/v1/agents?refresh_installations=true", expect.anything());
   });
 
+  it("passes the Electron status timeout through to the Agent settings page", async () => {
+    mocks.user.mockReturnValue(null);
+    Object.defineProperty(window, "lazymindDesktop", {
+      configurable: true,
+      value: { agentIntegrationStatuses: async () => ({ agents: {}, reason: "agent_status_timeout" }) },
+    });
+    await expect(agentIntegrationStatuses()).resolves.toEqual({ ok: false, reason: "agent_status_timeout" });
+  });
+
   it.each([
     { name: "slow DSH status", request: () => agentIntegrationStatuses(), delay: 20_000, ok: true },
     { name: "slow DSH disconnect", request: () => agentIntegrationAction("deepseek-harness", "disconnect"), delay: 20_000, ok: true },

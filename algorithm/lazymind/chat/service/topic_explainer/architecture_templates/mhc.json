@@ -1,0 +1,22 @@
+{
+  "nodes": {
+    "logits": {"label":"残差映射系数","detail":"每个 token 一组","kind":"tensor"},
+    "input": {"label":"多流输入","detail":"X · n × d","kind":"tensor"},
+    "free": {"label":"无双随机约束","detail":"HC"},
+    "project": {"label":"Sinkhorn-Knopp","detail":"交替归一化行与列"},
+    "mix": {"label":"混合残差流","detail":"H_res · X","kind":"operator","inputs":["matrix","states"]},
+    "out": {"label":"残差分支输出","detail":"n × d","kind":"tensor"}
+  },
+  "edges": {
+    "raw": {"from":"logits","to":"free","label":"系数"},
+    "normalize": {"from":"logits","to":"project","label":"系数"},
+    "base": {"from":"free","to":"mix","label":"H_res","kind":"weight","port":"matrix"},
+    "constrained": {"from":"project","to":"mix","label":"H_res","kind":"weight","port":"matrix"},
+    "states": {"from":"input","to":"mix","label":"X","kind":"residual","port":"states"},
+    "mixed": {"from":"mix","to":"out","label":"混合后的流"}
+  },
+  "views": {
+    "hc": {"title":"HC 的残差映射","rows":[["logits","input"],["free",null],["mix"],["out"]]},
+    "mhc": {"title":"mHC 的残差映射","focus":["project"],"rows":[["logits","input"],["project",null],["mix"],["out"]]}
+  }
+}

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Alert, Button, Spin } from 'antd';
-import { DocumentServiceApi, normalizeProxyableUrl } from '../utils/request';
+import { attachmentFileUrl } from './attachmentPdf';
 import type { PdfViewPosition } from '@/components/ui/RenderPdf';
 import type { Attachment } from './libraryModel';
 
@@ -24,11 +24,8 @@ export default function PaperAttachmentPreview({ datasetId, attachment, position
         setFile('');
         setLoading(true);
         setFailed(false);
-        void DocumentServiceApi().documentServiceGetDocument({ dataset: datasetId, document: attachment.contentRef! }).then(({ data }) => {
-            if (cancelled) return;
-            const sourceUrl = /\.pdf$/i.test(attachment.name) ? data.download_file_url || data.file_url : data.file_url;
-            if (!sourceUrl) throw new Error('原文件暂不可用');
-            setFile(normalizeProxyableUrl(`${window.location.origin}/api/core${sourceUrl}`));
+        void attachmentFileUrl(datasetId, attachment).then(url => {
+            if (!cancelled) setFile(url);
         }).catch(() => { if (!cancelled) setFailed(true); }).finally(() => { if (!cancelled) setLoading(false); });
         return () => { cancelled = true; };
     }, [datasetId, attachment.contentRef, attachment.name, retry]);

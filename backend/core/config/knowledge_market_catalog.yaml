@@ -20,6 +20,8 @@
 # package_revision 可选，固定 git 分支/tag；文件清单与 sha256 安装时实时生成，不在目录维护。
 # online_access_url 为「在线查询」使用的公开网页地址（产品维护）：必须可被模型直接抓取
 # 正文（url_fetch），不能是 git 仓库/zip 直链/需登录页面；为空时前端不展示「在线查询」。
+# prebuilt_source_url 可选，在手动切片 CI 中将公开数据集首页链接绑定到该条目的 id。
+# prebuilt_release_url 可选，填写发布后登记的 latest_url。已有地址须与切片 CI 的发布目标一致。
 
 knowledge_market_items:
   - id: lawtext-laws

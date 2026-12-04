@@ -753,6 +753,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
               multimodalEmbeddingReady={multimodalEmbeddingReady}
               rerankReady={rerankReady}
               sessionId={sessionId}
+              launchAgentProfile={props.launchAgentProfile}
               isStreaming={conversation.isStreaming}
               canStopGeneration={conversation.canStopGeneration}
               onStopGeneration={stopGeneration}

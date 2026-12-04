@@ -445,7 +445,7 @@ class HostWorkflowToolkit:
         if isinstance(statuses, dict):
             failed = {
                 str(task_id): str(status) for task_id, status in statuses.items()
-                if str(status) in {'failed', 'cancelled', 'interrupted'} and str(task_id) not in superseded
+                if str(status) in {'failed', 'canceled', 'interrupted'} and str(task_id) not in superseded
             }
             if failed:
                 projection = result.get('projection') if isinstance(result.get('projection'), dict) else {}

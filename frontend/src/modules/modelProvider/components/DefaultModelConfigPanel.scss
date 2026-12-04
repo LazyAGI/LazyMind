@@ -306,3 +306,12 @@
   .model-defaults-panel .model-provider-default-input { flex-basis: 100%; }
   .model-defaults-panel .model-provider-cloud-service-row .model-provider-default-input:has(.ant-select) { flex-wrap: wrap; }
 }
+
+.model-provider-probe-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+
+  > .model-provider-select-option { flex: 1; min-width: 0; }
+  .model-probe-control .ant-btn { width: 28px; height: 28px; padding: 0; }
+}

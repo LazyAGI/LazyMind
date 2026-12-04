@@ -117,12 +117,12 @@ func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, s
 	if err := db.WithContext(ctx).First(&s, "id=?", sessionID).Error; err != nil {
 		return false, err
 	}
-	if !s.Dismissed && s.Status != "stopped" && s.Status != "pausing" && status != "interrupted" && status != "cancelled" {
+	if !s.Dismissed && s.Status != "stopped" && s.Status != "pausing" && status != "interrupted" && status != "canceled" {
 		if handled, changed, err := optimizeAdaptiveTrialBoundary(ctx, db, s, taskID, stepID, evaluate); handled {
 			return changed, err
 		}
 	}
-	if !adaptiveAssessmentEnabled(s) || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" || status == "interrupted" || status == "cancelled" {
+	if !adaptiveAssessmentEnabled(s) || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" || status == "interrupted" || status == "canceled" {
 		return false, nil
 	}
 	if controlstore.Controlled(s) {

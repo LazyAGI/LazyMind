@@ -59,6 +59,9 @@ func TestAdaptiveSkipPreservesReusableOutputsAndHistory(t *testing.T) {
 		t.Fatal("unverified generated output allowed a skip")
 	}
 	db.Model(&material).Update("change_source", "human")
+	if err := db.Create(&orm.WorkflowSessionStep{ID: "canceled-source", TaskID: "canceled-source", SessionID: s.ID, StepID: "a", Attempt: 1, Status: "canceled", Validity: "effective"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := commitAdaptiveOptimization(t.Context(), db, s, parent, changed, affected, proposal); err != nil {
 		t.Fatal(err)
 	}

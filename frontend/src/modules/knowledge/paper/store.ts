@@ -36,6 +36,12 @@ export function decodePersistedLibrary(value: unknown): PersistedPaperLibrary {
     const data = value as { data: PaperLibraryData; can_write: boolean; paper_count: number; pdf_attachment_count: number; active: boolean };
     return { data: checkData(data.data), canWrite: data.can_write, paperCount: data.paper_count, pdfAttachmentCount: data.pdf_attachment_count, active: data.active };
 }
+export async function readSavedPaperLibrary(dataset: string, signal?: AbortSignal): Promise<PersistedPaperLibrary> {
+    const { data } = await axiosInstance.get(`${core}/library`, {
+        params: { target_dataset_id: dataset, include_processing: false }, signal, timeout: 30000, silentError: true,
+    } as never);
+    return decodePersistedLibrary(data);
+}
 export async function loadPersistedPaperLibrary(dataset: string): Promise<PersistedPaperLibrary> {
     const { data } = await axiosInstance.get(`${core}/library`, { params: { target_dataset_id: dataset }, timeout: 30000, silentError: true } as never);
     const current = decodePersistedLibrary(data);
@@ -91,7 +97,7 @@ function writableMetadata(metadata: PaperMetadata): PaperMetadata {
 }
 function importPaper(paper: PaperRecord) { const { id, metadata, folderId, source, sourceUrl, arxivVersion, tags } = paper; return { id, metadata: writableMetadata(metadata), folderId, source, sourceUrl, arxivVersion, tags }; }
 export function importLibraryPapers(dataset: string, papers: PaperRecord[], folders: PaperFolder[], key: string, format: 'bib' | 'ris' | 'csv', fileName?: string) { return mutation(dataset, 'post', 'imports', { entry_type: 'bibliography', target_dataset_id: dataset, idempotency_key: key, format, file_name: fileName, folders: folders.map(f => ({ id: f.id, name: f.name, parentId: f.parentId || null, revision: f.revision || 0 })), items: papers.map(paper => ({ paper: importPaper(paper) })) }); }
-export function confirmLibraryPdf(dataset: string, paper: PaperRecord, documentId: string, key: string, version?: string) { return mutation(dataset, 'post', 'imports', { entry_type: 'pdf_upload', target_dataset_id: dataset, idempotency_key: key, items: [{ paper: importPaper(paper), document_id: documentId, revision: paper.revision, confirmed: true, candidate: { version } }] }); }
+export function confirmLibraryPdf(dataset: string, paper: PaperRecord, documentId: string, key: string, version?: string, replaceAttachmentId?: string) { return mutation(dataset, 'post', 'imports', { entry_type: 'pdf_upload', target_dataset_id: dataset, idempotency_key: key, items: [{ paper: importPaper(paper), document_id: documentId, revision: paper.revision, confirmed: true, replace_attachment_id: replaceAttachmentId, candidate: { version } }] }); }
 export function mergeLibraryChanges(current: PaperLibraryData, change: LibraryChanges): PaperLibraryData {
     const removed = new Set(change.removedPaperIds || []), changed = new Set(change.data.papers.map(p => p.id));
     const merge = <T extends {

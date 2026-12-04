@@ -1001,7 +1001,7 @@ func attemptFailureReason(
 	summaries map[string]string,
 	toolFailures map[string]string,
 ) string {
-	if row.Status != "failed" && row.Status != "cancelled" && row.Status != "interrupted" {
+	if row.Status != "failed" && row.Status != "canceled" && row.Status != "interrupted" {
 		return ""
 	}
 	if reason := strings.TrimSpace(toolFailures[row.TaskID]); reason != "" {
@@ -1060,7 +1060,7 @@ func (r *Repository) WaitTaskStatuses(ctx context.Context, sessionID string, tas
 		for _, row := range rows {
 			statuses[row.TaskID] = TaskAttemptStatus{TaskID: row.TaskID, StepID: row.StepID,
 				Status: row.Status, Attempt: row.Attempt, TerminalCode: row.TerminalCode, Validity: row.Validity}
-			if (row.AdaptiveBoundaryPending && (row.Status == "succeeded" || row.Status == "failed")) || (row.Status != "succeeded" && row.Status != "failed" && row.Status != "cancelled" && row.Status != "interrupted") {
+			if (row.AdaptiveBoundaryPending && (row.Status == "succeeded" || row.Status == "failed")) || (row.Status != "succeeded" && row.Status != "failed" && row.Status != "canceled" && row.Status != "interrupted") {
 				terminal = false
 			}
 		}

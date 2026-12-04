@@ -12,11 +12,14 @@ vi.mock("react-i18next", () => ({
       "showcase.viewDetail": "查看详情",
       "showcase.try": "试一试",
       "showcase.experienceNow": "立即体验",
+      "showcase.openPaperLibrary": "打开论文集",
+      "showcase.startTopicExplainer": "开始讲解",
       "showcase.cardTagsLabel": "能力标签",
       "showcase.filters.capability.chat": "聊天",
       "showcase.filters.capability.work": "任务",
       "showcase.filters.technology.skill": "技能",
       "showcase.filters.technology.workflow": "工作流",
+      "showcase.filters.technology.page": "页面",
       "showcase.workflowHotBadge": "HOT",
     };
     return {
@@ -240,5 +243,43 @@ describe("CaseCard", () => {
       </MemoryRouter>,
     );
     expect(screen.getAllByRole("img", { name: "HOT" })).toHaveLength(4);
+  });
+
+  it("maps page action label and target path per page_action", () => {
+    render(
+      <MemoryRouter>
+        <CaseCard
+          item={{
+            ...item,
+            id: "paper-reading",
+            title: "论文阅读",
+            type: "page",
+            page_action: "open_paper_library",
+            tasks: [],
+          }}
+          entryType="chat"
+        />
+        <CaseCard
+          item={{
+            ...item,
+            id: "topic-explainer",
+            title: "知识讲解",
+            type: "page",
+            page_action: "open_topic_explainer",
+            tasks: [],
+          }}
+          entryType="chat"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole("link", { name: /打开论文集/ })).toHaveAttribute(
+      "href",
+      "/lib/knowledge/list?scene=academic_papers",
+    );
+    expect(screen.getByRole("link", { name: /开始讲解/ })).toHaveAttribute(
+      "href",
+      "/agent/chat/home?agent_profile=topic_explainer",
+    );
   });
 });
