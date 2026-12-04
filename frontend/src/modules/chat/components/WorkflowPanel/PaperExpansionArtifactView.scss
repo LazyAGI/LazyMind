@@ -29,7 +29,7 @@
   .workflow-slot--paper-expansion { flex: 1 1 0; height: 100%; }
 }
 @media (max-width: 1000px) {
-  .workflow-panel.workflow-panel--paper-expansion.workflow-panel--expanded { right: 16px; }
+  .workflow-panel.workflow-panel--paper-expansion.workflow-panel--expanded { right: 0; }
 }
 .paper-workflow-result {
   display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; min-width: 0;
