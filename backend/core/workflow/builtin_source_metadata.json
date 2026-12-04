@@ -1,8 +1,8 @@
 {
-  "1c578eefe6dc3fb480de1f0bcbb10dfdbcbbc018dcc72359f980f318160545a6": {
-    "commit": "fa7763a91168c059b97c71a8cd7d77cf36a104dc",
-    "path": "workflows/ppt-workflow",
-    "updated_at": "2026-11-25T13:56:17+08:00"
+  "1533c301bbe2526a68101e50e340a1f1886ed84d3fb2707b1c211cc54373035b": {
+    "commit": "178bcdd471dd1cb93193435320506cf232e51ab1",
+    "path": "workflows/paper-writing",
+    "updated_at": "2026-12-04T14:13:23+08:00"
   },
   "353ba291ec8d5a31042bf5eb7e71bd27f0d1524a2be97e45ac292e5ef95235c5": {
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
@@ -13,11 +13,6 @@
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
     "path": "workflows/paper_expansion",
     "updated_at": "2026-11-13T13:45:03+08:00"
-  },
-  "4859d19e44f34a972da541a4dddfa03edcc3e805246fd5901fdb7c607785343f": {
-    "commit": "26b5d442667bd7c60dacd6e6ab0fa71d5759a5da",
-    "path": "workflows/paper-writing",
-    "updated_at": "2026-12-02T08:24:47+08:00"
   },
   "4c6a8f8ff51de9d9f16c84413c5811f9c1267fc67365f25fcd56a094ed6f0759": {
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
@@ -43,6 +38,11 @@
     "commit": "d18096c85126abc8198480952b43ae952b5391a0",
     "path": "workflows/image-workflow",
     "updated_at": "2026-11-20T15:39:03+08:00"
+  },
+  "98d854fa1a28f27e200b9d255bfa639dcce67493141b71a97de66a6143bfeedf": {
+    "commit": "699dcfe748a8da106b7efdcb1e93acc80e18506a",
+    "path": "workflows/ppt-workflow",
+    "updated_at": "2026-12-04T14:09:34+08:00"
   },
   "9fef501182e5e93f2e1729d22a332cd1351d4e3cdbfc972c1f9c9ea948f153e5": {
     "commit": "8eccbe8aaa448a0f6fa06fcab954bdbb09aba8af",
