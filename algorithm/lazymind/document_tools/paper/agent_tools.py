@@ -353,7 +353,45 @@ def unseal(ctx, receipt, kind):
     return copy.deepcopy(payload['value'])
 
 
-def _prepared_inputs(ctx, pool=None, value=None) -> dict:
+def _uses_section_checkpoints(ctx):
+    return ctx.step_id == 'write_document' and 'paper_save_section' in (ctx.available_tools or [])
+
+
+def _draft_sections(ctx, inputs, *, include_text=False):
+    from .writing.sections import ManuscriptDraft
+    rows = _paper_data_call(ctx, 'draft_sections', {'include_text': include_text})
+    return ManuscriptDraft(inputs, rows)
+
+
+@json_arguments
+def paper_save_section(section_id: int, markdown: str, source_preparation: list[dict] | None = None,
+                       chapter_headings: list[str] | None = None) -> dict:
+    """Save one complete pending chapter from draft_sections. Replaying identical text is safe."""
+    ctx = context()
+    if not _uses_section_checkpoints(ctx):
+        raise ValueError('当前步骤未声明章节断点工具')
+    draft = _draft_sections(ctx, step_inputs(ctx, base_pool(ctx)), include_text=True)
+    needs_plan = not draft.headings
+    draft.validate_section(section_id, markdown, source_preparation, chapter_headings)
+    if section_id <= len(draft.rows):
+        return {'section_id': section_id, 'sha256': draft.rows[section_id - 1]['sha256']}
+    metadata = {'chapter_headings': chapter_headings} if needs_plan else {}
+    if source_preparation:
+        metadata['source_preparation'] = source_preparation
+    saved = _paper_data_call(ctx, 'draft_sections', {
+        'section_id': section_id, 'markdown': markdown, 'metadata': canonical(metadata).decode(),
+    })
+    if _context.get() is None:
+        _emit_draft_prefix(draft.manuscript(markdown))
+    return saved
+
+
+def _emit_draft_prefix(markdown):
+    from lazymind.chat.engine.subagent.context import require_context
+    require_context().emit({'type': 'paper_draft_prefix', 'markdown': markdown})
+
+
+def _prepared_inputs(ctx, pool=None, value=None, *, preview_draft=False) -> dict:
     """Build the complete input and schemas for scoped, lossless paging."""
     if ctx.step_id == 'finish':
         return {'step': 'finish', 'input': {}, 'expected_output_fields': [],
@@ -361,12 +399,16 @@ def _prepared_inputs(ctx, pool=None, value=None) -> dict:
                 'current_request': ctx.request}
     pool = base_pool(ctx) if pool is None else pool
     value = step_inputs(ctx, pool) if value is None else value
+    material_catalog = [{'material_id': kind, 'version': ref['version']}
+                        for kind, ref in pool['current'].items()
+                        if ctx.step_id != 'peer_review' or kind in value]
+    if ctx.step_id == 'peer_review' and value.get('initial_materials') and all(
+            item['material_id'] != 'initial_materials' for item in material_catalog):
+        material_catalog.append({'material_id': 'initial_materials', 'count': len(value['initial_materials'])})
     result = {'step': ctx.step_id, 'input': value, 'pool_sequence': pool['sequence'],
               'expected_output_fields': list(contracts.OUTPUTS.get(contracts.ALIASES.get(ctx.step_id, ctx.step_id), ())),
               'launch_request': ctx.launch_request, 'current_request': ctx.request,
-              'material_catalog': [{'material_id': kind, 'version': ref['version']}
-                                   for kind, ref in pool['current'].items()
-                                   if ctx.step_id != 'peer_review' or kind in value],
+              'material_catalog': material_catalog,
               'candidate_contract': ('Pass output as the business object itself. '
                                      'Never pass a JSON string or artifact manifest. '
                                      'Pass receipts as an array of actual tool receipts; use [] when none are needed.'),
@@ -380,8 +422,19 @@ def _prepared_inputs(ctx, pool=None, value=None) -> dict:
               'inputs_digest': digest(ctx.scope), 'checks': 'Program checks do not establish scientific correctness.'}
     from .submission import submission_contract
     registration = 'paper_import_sources' in (ctx.available_tools or [])
-    result['submission_contract'] = submission_contract(ctx.step_id, registration)
-    pending = pending_sources(value.get('papers', []))
+    checkpoints = _uses_section_checkpoints(ctx)
+    result['submission_contract'] = submission_contract(ctx.step_id, registration, checkpoints=checkpoints)
+    papers = value.get('papers', [])
+    if checkpoints:
+        draft = _draft_sections(ctx, value, include_text=preview_draft)
+        if preview_draft:
+            _emit_draft_prefix(draft.manuscript())
+        result['draft_sections'] = draft.status()
+        result['expected_output_fields'] = []
+        annotations = draft.annotations()
+        if annotations:
+            papers = prepare_sources(papers, annotations)
+    pending = pending_sources(papers)
     if pending:
         from pydantic import TypeAdapter
         result['source_preparation_schema'] = TypeAdapter(list[SourcePreparation]).json_schema()
@@ -511,6 +564,39 @@ def _prepared_inputs(ctx, pool=None, value=None) -> dict:
         from .review.schema import ReviewResult, LiteratureReadings
         result['literature_readings_schema'] = LiteratureReadings.model_json_schema()
         result['review_schema'] = ReviewResult.model_json_schema()
+        if ctx.step_id == 'peer_review':
+            plan = _agent_review_plan(value)
+            prefix_step = (
+                'First read contract:review_schema, contract:literature_readings_schema, and input:manuscript '
+                'together (without any review_batch:* so the stable prefix stays cached); then read each batch in '
+                if plan['include_full_manuscript']
+                else ('First read contract:review_schema and contract:literature_readings_schema (without any '
+                      'review_batch:*); manuscript exceeds the shared-prefix budget, so do not fetch raw '
+                      'input:manuscript—read each batch in ')
+            )
+            result['review_batches'] = {
+                'model_input_budget': plan['model_input_budget'],
+                'batch_token_budget': plan['batch_token_budget'],
+                'include_full_manuscript': plan['include_full_manuscript'],
+                'batches': [spec for spec, _ in plan['batches']],
+                'protocol': (
+                    prefix_step
+                    + 'review_batches.batches strictly one per call via paper_read_material(material_id=read_id, '
+                    'previous_notes=...), passing the read_id as a single string. Omit limit to read the complete '
+                    'batch. If a paged read returns next_offset, finish that batch before using next_batch. '
+                    'Chart captions and SVG text '
+                    'labels are already included in the batches—do not fetch raw input:charts. Pass concise '
+                    'findings from the completed batch in previous_notes when reading the next batch; do not '
+                    're-read released/cleared batches. Read paper_read_material("review_notes") before final '
+                    'synthesis if needed, then submit one complete, non-duplicate review_result.'
+                ),
+            }
+            if value.get('initial_materials'):
+                result['initial_materials_catalog'] = [
+                    {'material_id': 'initial_material:' + item['id'], 'id': item['id'],
+                     'kind': item.get('kind', ''), 'title': item['title']}
+                    for item in value['initial_materials']
+                ]
         if ctx.step_id == 'revise_document':
             from lazyllm.tools.writer.data_models.revision import MarkdownModifyPlan, StringReplaceSet
             result['modify_plan_schema'] = MarkdownModifyPlan.model_json_schema()
@@ -521,7 +607,7 @@ def _prepared_inputs(ctx, pool=None, value=None) -> dict:
 
     # Native spill previews must show exact-reference guidance before long requests and material bodies.
     first = ('step', 'expected_output_fields', 'candidate_contract', 'submission_contract',
-             'experiment_shape', 'table_catalog',
+             'draft_sections', 'review_batches', 'experiment_shape', 'table_catalog',
              'source_handoff', 'candidate_analysis_shape', 'candidate_chart_shape',
              'code_contract', 'plot_code_contract')
     result['input'] = result.pop('input')
@@ -541,7 +627,7 @@ def _input_reference(identifier, value):
 
 def paper_prepare_inputs() -> dict:
     """Read the working inputs and required schemas together; only large values need further reading."""
-    result = _prepared_inputs(context())
+    result = _prepared_inputs(context(), preview_draft=_context.get() is None)
     compact = {}
     for key, value in result.items():
         if key == 'input':
@@ -590,7 +676,154 @@ def prepared_contract(ctx, pool, cache):
     return cache['contract']
 
 
+def _review_prompt_token_limit() -> int:
+    """Resolve the configured LLM effective input budget (model-free, falls back to default config)."""
+    from lazymind.chat.engine.agent_runtime.budget import build_context_budget
+    llm_config: dict = {}
+    try:
+        import lazyllm
+        from lazymind.model_config import load_model_config
+        loaded = load_model_config().get('llm') or {}
+        if isinstance(loaded, list):
+            loaded = loaded[0] if loaded else {}
+        if isinstance(loaded, dict):
+            llm_config = dict(loaded)
+        if not llm_config or str(llm_config.get('source') or '').lower() == 'dynamic':
+            dynamic = (lazyllm.globals['config'].get('dynamic_model_configs') or {}).get('llm') or {}
+            if isinstance(dynamic, dict):
+                dynamic = dynamic.get('chat') or dynamic
+            if isinstance(dynamic, dict):
+                llm_config = {**llm_config, **dynamic}
+    except Exception:
+        llm_config = {}
+    return build_context_budget(llm_config={'llm': llm_config} if llm_config else None).effective_input_budget
+
+
+def _agent_review_plan(value):
+    from .review.batching import plan_review_batches
+    return plan_review_batches(value, prompt_token_limit=_review_prompt_token_limit())
+
+
+def _review_notes_path(ctx) -> Path:
+    path = execution_directory() / f'review-notes-{digest(ctx.scope)}.md'
+    if path.is_symlink():
+        raise ValueError('审稿笔记路径不能是符号链接')
+    return path
+
+
+def _review_progress_path(ctx) -> Path:
+    path = execution_directory() / f'review-progress-{digest(ctx.scope)}.json'
+    if path.is_symlink():
+        raise ValueError('审稿进度路径不能是符号链接')
+    return path
+
+
+def _record_review_batch_read(ctx, batch_id: str, *, complete: bool) -> tuple[bool, set[str]]:
+    path = _review_progress_path(ctx)
+    seen: list[str] = []
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding='utf-8'))
+            if isinstance(loaded, list):
+                seen = [str(item) for item in loaded if isinstance(item, str)]
+        except (OSError, ValueError):
+            seen = []
+    already_read = batch_id in seen
+    if complete and not already_read:
+        seen.append(batch_id)
+        path.write_text(json.dumps(seen, ensure_ascii=False), encoding='utf-8')
+    return already_read, set(seen)
+
+
+def _append_review_note(ctx, note: str) -> bool:
+    cleaned = note.strip() if isinstance(note, str) else ''
+    if ctx.step_id != 'peer_review' or not cleaned:
+        return False
+    path = _review_notes_path(ctx)
+    with path.open('a', encoding='utf-8') as handle:
+        handle.write(cleaned + '\n\n')
+    return True
+
+
 def _read_material(ctx, pool, cache, material_id, offset, limit):
+    if material_id.startswith('draft-section:'):
+        key = material_id.removeprefix('draft-section:')
+        if not _uses_section_checkpoints(ctx) or not key.isascii() or not key.isdecimal() or len(key) > 9:
+            raise ValueError('只能读取本次写作已保存的章节')
+        if 'draft' not in cache:
+            cache['draft'] = _draft_sections(ctx, prepared_inputs(ctx, pool, cache), include_text=True)
+        rows = cache['draft'].rows
+        if not 1 <= int(key) <= len(rows):
+            raise ValueError('章节尚未保存')
+        row = rows[int(key) - 1]
+        text = row['markdown']
+        return {'source': {'material_id': material_id, 'inputs_digest': digest(ctx.scope)},
+                'offset': offset, 'text': text[offset:offset + limit],
+                'next_offset': offset + limit if offset + limit < len(text) else None,
+                'total_characters': len(text), 'source_sha256': row['sha256']}
+    if material_id == 'review_notes':
+        if ctx.step_id != 'peer_review':
+            raise ValueError('审稿笔记仅供模拟审稿步骤读取')
+        path = _review_notes_path(ctx)
+        text = path.read_text(encoding='utf-8') if path.is_file() else ''
+        return {'source': {'material_id': 'review_notes', 'inputs_digest': digest(ctx.scope)},
+                'offset': offset, 'text': text[offset:offset + limit],
+                'next_offset': offset + limit if offset + limit < len(text) else None,
+                'total_characters': len(text), 'source_sha256': hashlib.sha256(text.encode()).hexdigest()}
+    if material_id.startswith('review_batch:'):
+        if ctx.step_id != 'peer_review':
+            raise ValueError('审稿批次数据仅供模拟审稿步骤读取')
+        batch_id = material_id.removeprefix('review_batch:')
+        plan = cache.setdefault('review_plan', _agent_review_plan(prepared_inputs(ctx, pool, cache)))
+        matched = next(((spec, payload) for spec, payload in plan['batches'] if spec['batch_id'] == batch_id), None)
+        if matched is None:
+            raise ValueError(f'未知的审稿批次：{batch_id}')
+        spec, payload = matched
+        text = _material_text({**spec, **payload})
+        end = len(text) if limit is None else offset + limit
+        next_offset = end if end < len(text) else None
+        already_read, read_set = _record_review_batch_read(
+            ctx, batch_id, complete=offset < len(text) and next_offset is None,
+        )
+        next_unread = next(
+            (item['read_id'] for item, _ in plan['batches'] if item['batch_id'] not in read_set),
+            None,
+        )
+        result = {'_context_slot': {'name': 'review_batch', 'key': material_id},
+                  'batch_progress': spec['progress'],
+                  'completed_batches': f'{len(read_set)}/{len(plan["batches"])}',
+                  'next_batch': material_id if next_offset is not None else next_unread,
+                  'source': {'material_id': material_id, 'inputs_digest': digest(ctx.scope), 'batch_id': batch_id},
+                  'offset': offset, 'text': text[offset:end], 'next_offset': next_offset,
+                  'total_characters': len(text), 'source_sha256': hashlib.sha256(text.encode()).hexdigest()}
+        if already_read and offset == 0:
+            result['already_read'] = True
+        if result['next_batch'] is None:
+            result['all_batches_completed'] = True
+            notes_path = _review_notes_path(ctx)
+            if notes_path.is_file():
+                notes_text = notes_path.read_text(encoding='utf-8').strip()
+                result['notes_read_id'] = 'review_notes'
+                if notes_text:
+                    cap = max(2000, min(12000, int(plan['batch_token_budget'] * 1.4)))
+                    result['saved_review_notes'] = notes_text[:cap]
+                    if len(notes_text) > cap:
+                        result['saved_review_notes_truncated'] = True
+        return result
+    if material_id.startswith('initial_material:'):
+        if ctx.step_id != 'peer_review':
+            raise ValueError('初始研究材料引用仅供模拟审稿步骤读取')
+        target = material_id.removeprefix('initial_material:')
+        initial = next((item for item in prepared_inputs(ctx, pool, cache).get('initial_materials', [])
+                        if item['id'] == target), None)
+        if initial is None:
+            raise ValueError('只能读取本步骤绑定的初始研究材料')
+        text = initial.get('text') or ''
+        meta = {k: v for k, v in initial.items() if k not in {'text', 'table'}}
+        return {'source': {**meta, 'material_id': material_id, 'inputs_digest': digest(ctx.scope)},
+                'offset': offset, 'text': text[offset:offset + limit],
+                'next_offset': offset + limit if offset + limit < len(text) else None,
+                'total_characters': len(text), 'source_sha256': hashlib.sha256(text.encode()).hexdigest()}
     if material_id.startswith('plot_style:'):
         if ctx.step_id != 'data_analysis':
             raise ValueError('绘图参考仅供数据分析步骤读取')
@@ -610,16 +843,29 @@ def _read_material(ctx, pool, cache, material_id, offset, limit):
             raise ValueError('只能读取本步骤绑定的输入或契约引用')
         value = values[key]
         text = _material_text(value)
-        return {'source': {'material_id': material_id, 'inputs_digest': digest(ctx.scope)},
-                'offset': offset, 'text': text[offset:offset + limit],
-                'next_offset': offset + limit if offset + limit < len(text) else None,
-                'total_characters': len(text), 'source_sha256': hashlib.sha256(text.encode()).hexdigest()}
-    # A reviewer sees the submitted manuscript and its references/figures, not upstream research.
+        res = {'source': {'material_id': material_id, 'inputs_digest': digest(ctx.scope)},
+               'offset': offset, 'text': text[offset:offset + limit],
+               'next_offset': offset + limit if offset + limit < len(text) else None,
+               'total_characters': len(text), 'source_sha256': hashlib.sha256(text.encode()).hexdigest()}
+        if ctx.step_id == 'peer_review' and material_id in {'input:manuscript', 'input:charts'}:
+            plan = cache.setdefault('review_plan', _agent_review_plan(prepared_inputs(ctx, pool, cache)))
+            if material_id == 'input:charts' or not plan['include_full_manuscript']:
+                res = {'_context_slot': {'name': 'review_batch', 'key': f'{material_id}@{offset}'}, **res}
+        return res
+    # A reviewer sees the submitted manuscript, its references/figures, and bound initial research materials.
     visible = prepared_inputs(ctx, pool, cache) if ctx.step_id == 'peer_review' else None
     papers = (visible.get('papers', []) if visible is not None
               else (material(pool, 'papers') or {}).get('content', []))
     source = next((paper for paper in papers if paper['id'] == material_id), None)
+    if source is None and visible is not None:
+        source = next((item for item in visible.get('initial_materials', []) if item['id'] == material_id), None)
     if source is None:
+        if visible is not None and material_id == 'initial_materials' and visible.get('initial_materials'):
+            text = _material_text(visible['initial_materials'])
+            return {'source': {'kind': 'initial_materials', 'inputs_digest': digest(ctx.scope)},
+                    'offset': offset, 'text': text[offset:offset + limit],
+                    'next_offset': offset + limit if offset + limit < len(text) else None,
+                    'total_characters': len(text), 'source_sha256': hashlib.sha256(text.encode()).hexdigest()}
         item = (material(pool, material_id) if material_id in pool['current']
                 and (visible is None or material_id in visible) else None)
         if item is None:
@@ -628,20 +874,42 @@ def _read_material(ctx, pool, cache, material_id, offset, limit):
         text = content if isinstance(content, str) else canonical(content).decode()
         source = {'kind': item['kind'], 'version': item['version'], 'source_refs': item['source_refs'], 'text': text}
     text = source.get('text') or source.get('abstract') or ''
-    return {'source': {key: value for key, value in source.items() if key not in {'text', 'abstract'}},
-            'offset': offset, 'text': text[offset:offset + limit],
-            'next_offset': offset + limit if offset + limit < len(text) else None,
-            'total_characters': len(text), 'source_sha256': hashlib.sha256(text.encode()).hexdigest()}
+    res = {'source': {key: value for key, value in source.items() if key not in {'text', 'abstract', 'table'}},
+           'offset': offset, 'text': text[offset:offset + limit],
+           'next_offset': offset + limit if offset + limit < len(text) else None,
+           'total_characters': len(text), 'source_sha256': hashlib.sha256(text.encode()).hexdigest()}
+    if ctx.step_id == 'peer_review' and material_id in {'manuscript', 'charts'}:
+        plan = cache.setdefault('review_plan', _agent_review_plan(prepared_inputs(ctx, pool, cache)))
+        if material_id == 'charts' or not plan['include_full_manuscript']:
+            res = {'_context_slot': {'name': 'review_batch', 'key': f'{material_id}@{offset}'}, **res}
+    return res
 
 
 @json_arguments
-def paper_read_material(material_id: str | list[str | dict], offset: int = 0, limit: int = 16000) -> dict:
+def paper_read_material(
+    material_id: str | list[str | dict],
+    offset: int = 0,
+    limit: int | None = None,
+    previous_notes: str = '',
+) -> dict:
     """Read one exact material or up to eight IDs/{material_id,offset,limit} requests together.
 
-    For batches, limit caps total returned text. Each item retains its own exact hash and next_offset.
+    The default limit is 16000 characters. A single planned review_batch is returned in full
+    by default. An explicit limit requests a page with next_offset when more text remains.
+    In peer_review, optional previous_notes appends completed-batch findings to durable review_notes on disk.
     """
-    if type(offset) is not int or offset < 0 or type(limit) is not int or not 1 <= limit <= 64000:
+    if (type(offset) is not int or offset < 0
+            or (limit is not None and (type(limit) is not int or not 1 <= limit <= 64000))):
         raise ValueError('读取范围不合法')
+    ctx = context()
+    if ctx.step_id == 'peer_review' and isinstance(material_id, str) and material_id.lstrip().startswith('['):
+        try:
+            decoded = json.loads(material_id)
+        except json.JSONDecodeError:
+            decoded = None
+        if (isinstance(decoded, list) and len(decoded) == 1
+                and isinstance(decoded[0], str) and decoded[0].startswith('review_batch:')):
+            material_id = decoded[0]
     if isinstance(material_id, str):
         requests = [(material_id, offset, limit)]
     elif isinstance(material_id, list) and 1 <= len(material_id) <= 8:
@@ -652,21 +920,35 @@ def paper_read_material(material_id: str | list[str | dict], offset: int = 0, li
                     or not isinstance(item.get('material_id'), str)):
                 raise ValueError('批量读取必须提供实际 material_id 和可选 offset/limit')
             position, size = item.get('offset', offset), item.get('limit', limit)
-            if type(position) is not int or position < 0 or type(size) is not int or not 1 <= size <= 64000:
+            if (type(position) is not int or position < 0
+                    or (size is not None and (type(size) is not int or not 1 <= size <= 64000))):
                 raise ValueError('读取范围不合法')
             requests.append((item['material_id'], position, size))
     else:
         raise ValueError('一次只能读取 1–8 个实际材料引用')
-    ctx = context()
+    notes_saved = _append_review_note(ctx, previous_notes)
     pool, cache = base_pool(ctx), {}
     if isinstance(material_id, str):
-        return _read_material(ctx, pool, cache, *requests[0])
-    remaining, materials = limit, []
+        size = limit if limit is not None or material_id.startswith('review_batch:') else 16000
+        page = _read_material(ctx, pool, cache, material_id, offset, size)
+        return {**page, 'notes_saved': True, 'notes_read_id': 'review_notes'} if notes_saved else page
+    total_limit = 16000 if limit is None else limit
+    remaining, materials = total_limit, []
     for identifier, position, size in requests:
-        page = _read_material(ctx, pool, cache, identifier, position, min(size, remaining))
+        full_review_batch = size is None and len(requests) == 1 and identifier.startswith('review_batch:')
+        page_limit = min(size, remaining) if size is not None else remaining
+        if full_review_batch:
+            page_limit = None
+        page = _read_material(ctx, pool, cache, identifier, position, page_limit)
         remaining -= len(page['text'])
         materials.append({'material_id': identifier, **page})
-    return {'materials': materials, 'total_characters_returned': limit - remaining}
+    slots = [page.get('_context_slot') for page in materials]
+    result = {'materials': materials, 'total_characters_returned': total_limit - remaining}
+    if notes_saved:
+        result.update(notes_saved=True, notes_read_id='review_notes')
+    if slots and slots[0] and all(s == slots[0] for s in slots):
+        result = {'_context_slot': slots[0], **result}
+    return result
 
 
 def _search_papers(papers):
@@ -865,22 +1147,31 @@ def paper_read_paper(source_receipt: dict, paper_id: str | list[str]) -> dict:
 
 
 def _knowledge_call(name, arguments):
-    import httpx
-    from lazymind.config import config
     ctx = context()
     if name.startswith('knowledge_') and not (ctx.knowledge_scope and (
             ctx.knowledge_scope.get('dataset_ids') or ctx.knowledge_scope.get('documents'))):
         return {'status': 'no_selected_knowledge', 'documents': [],
                 'message': 'No knowledge sources are bound to this attempt.'}
+    return _paper_data_call(ctx, name, arguments)
+
+
+def _paper_data_call(ctx, name, arguments):
+    import httpx
+    from lazymind.config import config
+    headers = {'X-LazyMind-Internal-Token': _key().decode()}
+    if name == 'draft_sections':
+        headers['X-LazyMind-Paper-Data'] = name
     response = httpx.post(str(config['core_service_url'] or config['core_api_url']).rstrip('/')
                           + '/internal/workflow-attempts/' + ctx.attempt_id + '/paper-data',
-                          headers={'X-LazyMind-Internal-Token': _key().decode()},
+                          headers=headers,
                           json={'tool_name': name, 'arguments': arguments, 'lease_hash': ctx.lease_hash},
                           timeout=2 if name == 'execution_status' else 60)
+    if name == 'draft_sections' and response.status_code == 409:
+        raise ValueError(response.json().get('error', {}).get('message', '章节保存冲突'))
     response.raise_for_status()
     envelope = response.json()
     if not envelope.get('ok'):
-        raise ValueError('知识库读取失败')
+        raise ValueError('章节数据请求失败' if name == 'draft_sections' else '知识库读取失败')
     return envelope['result']['result']
 
 
@@ -1338,12 +1629,30 @@ def paper_prepare_candidate(output: dict, receipts: list[dict]) -> dict:
     Does not generate content, run another agent, approve a review or persist a step.
     External controllers publish every returned artifact and complete normally.
     """
-    ctx, receipts = context(), [resolve_receipt(item) for item in (receipts or [])]
-    pool = base_pool(ctx) if ctx.step_id != 'finish' else None
+    ctx = context()
     output = copy.deepcopy(output)
+    if ctx.step_id == 'peer_review' and 'receipts' in output:
+        nested_receipts = output.pop('receipts')
+        if not isinstance(nested_receipts, list):
+            raise ValueError('审稿回执必须是列表')
+        if receipts and nested_receipts and receipts != nested_receipts:
+            raise ValueError('审稿回执冲突，请只在工具参数 receipts 中提供回执')
+        receipts = receipts or nested_receipts
+    receipts = [resolve_receipt(item) for item in (receipts or [])]
+    pool = base_pool(ctx) if ctx.step_id != 'finish' else None
     quality_warnings = []
     selected_ids = output.pop('selected_paper_ids', [])
-    source_imports = _prepare_source_pool(pool, output.pop('source_preparation', None))
+    preparation = output.pop('source_preparation', None)
+    if _uses_section_checkpoints(ctx):
+        draft = _draft_sections(ctx, step_inputs(ctx, pool), include_text=True)
+        if not draft.rows or len(draft.rows) != len(draft.headings):
+            raise ValueError('尚有未完成章节，请先保存待写章节')
+        manuscript = draft.manuscript()
+        if output.get('manuscript', manuscript) != manuscript:
+            raise ValueError('提交稿件与已保存章节不一致')
+        output['manuscript'] = manuscript
+        preparation = draft.annotations(preparation)
+    source_imports = _prepare_source_pool(pool, preparation)
     if selected_ids:
         if ctx.step_id == 'finish':
             raise ValueError('结束步骤不导入新的论文来源')

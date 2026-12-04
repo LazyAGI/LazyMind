@@ -1,9 +1,4 @@
 {
-  "1533c301bbe2526a68101e50e340a1f1886ed84d3fb2707b1c211cc54373035b": {
-    "commit": "178bcdd471dd1cb93193435320506cf232e51ab1",
-    "path": "workflows/paper-writing",
-    "updated_at": "2026-12-04T14:13:23+08:00"
-  },
   "353ba291ec8d5a31042bf5eb7e71bd27f0d1524a2be97e45ac292e5ef95235c5": {
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
     "path": "workflows/superpowers-brief-showcase",
@@ -23,6 +18,11 @@
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
     "path": "workflows/bid_tech_proposal_writer",
     "updated_at": "2026-11-13T13:45:03+08:00"
+  },
+  "55690acf45d10b83c1ddeeaa0545757ba1cbf099cdc1503e3fbb3051d70ff42b": {
+    "commit": "e0c78b0d6e0617e89674538dcc7f4de9840f4abd",
+    "path": "workflows/paper-writing",
+    "updated_at": "2026-12-04T19:11:38+08:00"
   },
   "6cea6857413bc1055ca2b200eec022c7c71bf1360b681d02b64c4cba9afe85c6": {
     "commit": "d18096c85126abc8198480952b43ae952b5391a0",
