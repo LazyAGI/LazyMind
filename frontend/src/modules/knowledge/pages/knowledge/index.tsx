@@ -433,6 +433,7 @@ const KnowledgeDocumentContent = () => {
   useEffect(()=>{ if(!sourceMounted || !knowledgeBaseId)return; Promise.all([getLearningCatalog(),getKnowledgeBaseCapabilities(knowledgeBaseId)]).then(([catalog,configured])=>{const enabled=new Set(configured.filter(x=>x.enabled).map(x=>x.capability_key));setLearningCapabilities(catalog.capabilities.filter(x=>enabled.has(x.key)));setLearningLocalAvailable(catalog.local_available)}).catch(()=>setLearningCapabilities([])); },[sourceMounted,knowledgeBaseId]);
 
   useEffect(()=>setLearningAnalysisSelection(undefined),[knowledgeId]);
+  useEffect(() => setDocumentChatSelection(null), [documentKey]);
 
   useEffect(() => {
     setTranslationSource("");
@@ -1132,6 +1133,7 @@ const KnowledgeDocumentContent = () => {
               onExportReadyChange={setCanExportImagePdf}
               referenceActions={referenceActions}
               onPdfNoteSelection={isPaperDocument && hasWritePermission ? notePdfSelection : undefined}
+              selectedFigureId={documentChatSelection?.figure?.blockId}
               onPdfSelection={askPdfSelection}
               onPdfTranslateSelection={translatePdfSelection}
               onPdfRetranslateSelection={pdfCapabilities?.translations.length

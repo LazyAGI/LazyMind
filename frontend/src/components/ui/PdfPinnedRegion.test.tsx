@@ -13,7 +13,7 @@ function bounds(left: number, top: number, width: number, height: number): DOMRe
 
 let viewportWidth = 600;
 
-function Reader({ source = "paper-a", onMinimize, pins, onAddPin, onUpdatePin, onRemovePin, startCapture = true }: { source?: string; onMinimize?: (id:string)=>void; pins?: PdfRegionPinRecord[]; onAddPin?: (pin:PdfRegionPinRecord)=>boolean; onUpdatePin?: (pin:PdfRegionPinRecord)=>void; onRemovePin?: (id:string)=>void; startCapture?: boolean }) {
+function Reader({ onAskRegion, source = "paper-a", onMinimize, pins, onAddPin, onUpdatePin, onRemovePin, startCapture = true }: { onAskRegion?: (page:number, bbox:[number,number,number,number], image:string)=>void; source?: string; onMinimize?: (id:string)=>void; pins?: PdfRegionPinRecord[]; onAddPin?: (pin:PdfRegionPinRecord)=>boolean; onUpdatePin?: (pin:PdfRegionPinRecord)=>void; onRemovePin?: (id:string)=>void; startCapture?: boolean }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
@@ -23,7 +23,7 @@ function Reader({ source = "paper-a", onMinimize, pins, onAddPin, onUpdatePin, o
   return <div ref={stageRef} data-testid="stage">
     <div ref={viewportRef} data-testid="viewport"><div ref={pageRef} data-testid="page" /></div>
     <button type="button" onClick={() => setActive(true)}>Start capture</button>
-    <PdfPinnedRegion stageRef={stageRef} viewportRef={viewportRef} pageRefs={pageRefs} sourceKey={source} active={active} onActiveChange={setActive} onMinimizePin={onMinimize} pins={pins} onAddPin={onAddPin} onUpdatePin={onUpdatePin} onRemovePin={onRemovePin} language="en" />
+    <PdfPinnedRegion onAskRegion={onAskRegion} stageRef={stageRef} viewportRef={viewportRef} pageRefs={pageRefs} sourceKey={source} active={active} onActiveChange={setActive} onMinimizePin={onMinimize} pins={pins} onAddPin={onAddPin} onUpdatePin={onUpdatePin} onRemovePin={onRemovePin} language="en" />
   </div>;
 }
 
@@ -245,4 +245,15 @@ it("clamps the pinned window into a narrower reader viewport", () => {
   fireEvent(window, new Event("resize"));
   expect(Number.parseFloat(panel.style.left) + Number.parseFloat(panel.style.width)).toBeLessThanOrEqual(272);
   expect(Number.parseFloat(panel.style.left)).toBeGreaterThanOrEqual(8);
+});
+
+it("asks about an unrecognized figure using the exact crop without creating a pin", () => {
+  const onAskRegion = vi.fn();
+  const onAddPin = vi.fn();
+  render(<Reader onAskRegion={onAskRegion} onAddPin={onAddPin} />);
+  selectRegion();
+  fireEvent.click(screen.getByRole("button", {name: "Ask about region"}));
+  expect(onAskRegion).toHaveBeenCalledWith(0, [0.05, 40/520, 0.55, 240/520], "data:image/png;base64,fixture");
+  expect(onAddPin).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });

@@ -161,3 +161,10 @@
   text-shadow: none;
 }
 .pdf-reader-workspace .textLayer br::selection { background: transparent; }
+
+.pdf-figure-layer .pdf-figure-ask { background: transparent; border: 0; padding: 0; border-radius: 2px; }
+.pdf-figure-ask span { position: absolute; right: 2px; top: 2px; padding: 3px 8px; border-radius: 4px; color: #fff; background: #463477; opacity: 0; }
+.pdf-figure-ask:hover, .pdf-figure-ask:focus-visible, .pdf-figure-ask[aria-pressed="true"] { outline: 2px solid #7964bc; outline-offset: -2px; }
+.pdf-figure-ask:hover span, .pdf-figure-ask:focus-visible span, .pdf-figure-ask[aria-pressed="true"] span { opacity: 1; }
+
+.pdf-figure-layer > button:not(.pdf-figure-ask) { z-index: 1; }
