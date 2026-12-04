@@ -879,7 +879,7 @@ func manualSchemas() map[string]any {
 		),
 		"ConversationHistoryItem": obj(prop("exports", array(refSchema("ChatExport"))),
 			prop("fork_read_only", boolSchema()),
-			prop("seq", intSchema()), prop("query", strSchema()), prop("result", strSchema()), prop("id", strSchema()), prop("feed_back", intSchema()), prop("sources", array(obj())), prop("input", array(obj())), prop("reasoning_content", strSchema()), prop("thinking_time_s", int64Schema()), prop("reason", strSchema()), prop("expected_answer", strSchema()), prop("create_time", strSchema()), prop("run_id", strSchema()), prop("run_status", strSchema()), prop("run_terminal", refSchema("RunTerminal")), prop("performance_metrics", refSchema("RunPerformanceMetrics")), prop("failed_attempts", array(refSchema("FailedRunAttempt"))), prop("execution", refSchema("ExternalExecutionProjection")), prop("model_route", refSchema("ChatModelRoute")), prop("model_switches", array(refSchema("ChatModelSwitchRecord"))), prop("model_output", refSchema("ChatModelOutput")),
+			prop("seq", intSchema()), prop("query", strSchema()), prop("result", strSchema()), prop("id", strSchema()), prop("feed_back", intSchema()), prop("sources", array(obj())), prop("input", array(obj())), prop("reasoning_content", strSchema()), prop("thinking_time_s", int64Schema()), prop("reason", strSchema()), prop("expected_answer", strSchema()), prop("create_time", strSchema()), prop("run_id", strSchema()), prop("run_status", strSchema()), prop("prompt_questions", array(strSchema())), prop("run_terminal", refSchema("RunTerminal")), prop("performance_metrics", refSchema("RunPerformanceMetrics")), prop("failed_attempts", array(refSchema("FailedRunAttempt"))), prop("execution", refSchema("ExternalExecutionProjection")), prop("model_route", refSchema("ChatModelRoute")), prop("model_switches", array(refSchema("ChatModelSwitchRecord"))), prop("model_output", refSchema("ChatModelOutput")),
 		),
 		"ConversationDetailResponse":      obj(prop("conversation", refSchema("ConversationDetailItem"))),
 		"ConversationHistoryListResponse": obj(prop("older_page_token", strSchema()), prop("newer_page_token", strSchema()), prop("conversation_id", strSchema()), prop("name", strSchema()), prop("history", array(refSchema("ConversationHistoryItem"))), prop("total_size", int64Schema()), prop("next_page_token", strSchema())),
@@ -984,6 +984,7 @@ func conversationItemSchema(includeSourceContext bool) map[string]any {
 		prop("display_name", strSchema()),
 		prop("title_revision", int64Schema()),
 		prop("metadata_pending", boolSchema()),
+		prop("summary", strSchema()),
 		prop("fork_origin", nullableSchema(refSchema("ConversationForkOrigin"))),
 		prop("fork_capability", refSchema("ConversationForkCapability")),
 		prop("has_fork_descendants", boolSchema()),
@@ -1152,6 +1153,12 @@ func manualPaths() map[string]any {
 			nil,
 			response(200, "Chat history page ordered by seq descending; may include in-flight turns from Redis", refSchema("ConversationHistoryListResponse")),
 		)},
+		"/conversations/{conversation_id}/histories/{history_id}:prompt-questions": map[string]any{"post": op(
+			"Generate three follow-up questions for one completed paper answer",
+			[]map[string]any{param("path", "conversation_id", true, strSchema()), param("path", "history_id", true, strSchema())},
+			nil,
+			response(200, "Suggested questions", obj(prop("questions", array(strSchema())))),
+		)},
 		"/conversations/{name}:trail": map[string]any{"get": op(
 			"List conversation trail metadata (paginated)",
 			conversationTrailListParams(),
@@ -1266,7 +1273,7 @@ func manualPaths() map[string]any {
 			"post": op("Start, pause, resume or retry conversation metadata backfill", nil, jsonBody(objReq([]string{"action"}, prop("action", enumStringSchema("start", "pause", "resume", "retry"))), true), response(200, "Metadata progress", refSchema("ConversationOpeningState"))),
 		},
 		"/conversations/{name}/title": map[string]any{"patch": op("Rename conversation with title revision protection", queryParams(param("path", "name", true, strSchema())), jsonBody(objReq([]string{"display_name", "title_revision"}, prop("display_name", strSchema()), prop("title_revision", int64Schema())), true), response(200, "Updated title", obj(prop("display_name", strSchema()), prop("title_revision", int64Schema()))))},
-		"/conversations":              map[string]any{"get": op("Conversation list", queryParams(param("query", "keyword", false, strSchema()), param("query", "assistant", false, enumStringSchema("lazymind", "codex", "cursor", "workbuddy", "deepseek-harness")), param("query", "page_size", false, intSchema()), param("query", "page_token", false, strSchema()), param("query", "selection_snapshot", false, boolSchema()), param("query", "selection_group_id", false, strSchema())), nil, response(200, "Conversation list", refSchema("ConversationListResponse")))},
+		"/conversations":              map[string]any{"get": op("Conversation list", queryParams(param("query", "keyword", false, strSchema()), param("query", "assistant", false, enumStringSchema("lazymind", "codex", "cursor", "workbuddy", "deepseek-harness")), param("query", "page_size", false, intSchema()), param("query", "page_token", false, strSchema()), param("query", "selection_snapshot", false, boolSchema()), param("query", "selection_group_id", false, strSchema()), param("query", "view", false, enumStringSchema("document_preview_history")), param("query", "source_dataset_id", false, strSchema()), param("query", "source_document_id", false, strSchema()), param("query", "conversation_id", false, strSchema())), nil, response(200, "Conversation list", refSchema("ConversationListResponse")))},
 		"/memory/soul": map[string]any{
 			"get": map[string]any{
 				"summary": "Get current user's Soul memory",

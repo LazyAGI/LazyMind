@@ -42,7 +42,7 @@ describe('formula study panel',()=>{
   render(<PdfFormulaStudy {...props}/>);
   await waitFor(()=>expect(mocks.post).toHaveBeenCalledTimes(eventName===AUTH_USER_CHANGE_EVENT?2:1));
  });
- it('makes every parsed term clickable in the source popup while keeping the full symbol list folded',async()=>{
+ it('keeps symbol meanings in the popup without source evidence or a formula catalog',async()=>{
   mocks.post.mockResolvedValue({data:{data:explanation}});
   render(<PdfStudyDialog onClose={vi.fn()}><PdfFormulaStudy target={{dataset:'d',document:'doc'}} sourceKey="hash" blocks={[block]} selected={{...block,latex:'x+y'}} autoExplain compact onSelect={vi.fn()} onNavigate={vi.fn()} onReturn={vi.fn()} canReturn={false} onClose={vi.fn()}/></PdfStudyDialog>);
   expect(await screen.findByText('Summary')).toBeInTheDocument();
@@ -52,7 +52,8 @@ describe('formula study panel',()=>{
   expect(screen.getByRole('region',{name:'Selected symbol'})).toHaveTextContent('Input');
   expect(screen.getByText(/Symbols & meanings/).closest('details')).not.toHaveAttribute('open');
   expect(screen.queryByRole('button',{name:'Locate original formula'})).toBeNull();
-  expect(screen.getByText('Summary').compareDocumentPosition(screen.getByText('Exact source quote')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByText('Exact source quote')).not.toBeInTheDocument();
+  expect(screen.queryByText('Formula catalog')).not.toBeInTheDocument();
  });
  it('shows the detailed reading after the concise formula purpose',async()=>{
   mocks.post.mockReset().mockResolvedValue({data:{data:{...explanation,summary:'The loss pulls matching embeddings together.',reading:'It compares a query with its positive example and competing negatives. Optimizing it increases the positive score relative to the negatives.'}}});
@@ -136,12 +137,11 @@ describe('explanation lifecycle',()=>{
  expect(select).toHaveBeenCalledWith(block);
  expect(mocks.post).not.toHaveBeenCalled();
  });
- it('keeps the formula catalog available before an explanation is generated',()=>{
+ it('omits the formula catalog when a formula is already selected in the popup',()=>{
   mocks.post.mockReset();
   const select=vi.fn();
   render(<PdfFormulaStudy target={{dataset:'d',document:'doc'}} sourceKey="catalog" blocks={[block]} selected={block} compact onSelect={select} onNavigate={vi.fn()} onReturn={vi.fn()} canReturn={false} onClose={vi.fn()}/>);
-  fireEvent.click(screen.getByText('Formula catalog',{selector:'summary'}));
-  expect(screen.getByRole('combobox',{name:'Formula catalog'})).toBeInTheDocument();
+  expect(screen.queryByRole('combobox',{name:'Formula catalog'})).not.toBeInTheDocument();
   expect(mocks.post).not.toHaveBeenCalled();
  });
 });

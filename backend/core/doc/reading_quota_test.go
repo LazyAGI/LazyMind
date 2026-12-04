@@ -103,6 +103,29 @@ func TestAutomaticStudyCompletesOver100ItemsWithOneClaimAndCachedRetry(t *testin
 	if claims != 1 {
 		t.Fatalf("retry charged: %d", claims)
 	}
+	t.Run("manual resume and interrupted regeneration", func(t *testing.T) {
+		manual := payload
+		manual.Automatic = false
+		manual.Resume = true
+		runManual := func() {
+			t.Helper()
+			if _, err := runReadingPreparation(t.Context(), asyncjob.Job{ID: "batch", CreateUserID: "owner", PayloadJSON: mustJSON(manual)}, preparationTestReporter{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := calls
+		runManual()
+		if calls != before {
+			t.Fatalf("resume regenerated %d completed items", calls-before)
+		}
+		manual.Regenerate = true
+		manual.ResumeAfter = 100
+		runManual()
+		if calls != before+1 {
+			t.Fatalf("expected only the remaining item to regenerate, got %d calls", calls-before)
+		}
+	})
+	callsBeforeQuota := calls
 	// A different paper is held before any model transport call, and the handler
 	// returns a durable retry deferral instead of exhausting its attempt budget.
 	db.Model(&orm.ReadingUsage{}).Where("source_sha256=?", hash).Update("source_sha256", "other-paper")
@@ -111,7 +134,7 @@ func TestAutomaticStudyCompletesOver100ItemsWithOneClaimAndCachedRetry(t *testin
 	if !errors.Is(err, readingpolicy.ErrQuotaExceeded) || result.Permanent || !result.DeferAttempt || result.ErrorCode != readingpolicy.QuotaErrorCode || !result.RetryAt.Equal(readingpolicy.NextDay(time.Now())) {
 		t.Fatalf("quota not deferred: %+v %v", result, err)
 	}
-	if calls != 101 {
+	if calls != callsBeforeQuota {
 		t.Fatalf("quota reached upstream: %d", calls)
 	}
 	// Automatic study can wait for on-demand structure without spending quota

@@ -97,6 +97,7 @@ export interface ChatContainerProps {
   showConversationConfig?: boolean;
   showModelSelector?: boolean;
   composerVariant?: "default" | "paper";
+  paperFollowUps?: boolean;
   modelSelectionDraft?: boolean;
   fixedThinkingDepth?: ThinkingDepth;
   /** Isolates this container's SSE lifecycle from the main conversation. */

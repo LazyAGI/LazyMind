@@ -19,6 +19,7 @@ import (
 	"lazymind/core/store"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 
 const ReadingPreparationJob = "document_reading_preparation"
 
+var errStudyResultNotSaved = errors.New("研读结果未能保存，请检查存储后继续生成")
 var errReadingStructureRequired = errors.New("等待 PDF 结构：请手动解析或开启自动解析，结构就绪后自动继续精读")
 
 type readingPreparationPayload struct {
@@ -35,9 +37,15 @@ type readingPreparationPayload struct {
 	Scopes       []string `json:"scopes"`
 	Automatic    bool     `json:"automatic"`
 	SourceSHA256 string   `json:"source_sha256"`
+	Regenerate   bool     `json:"regenerate,omitempty"`
+	Resume       bool     `json:"resume,omitempty"`
+	ResumeAfter  int      `json:"resume_after,omitempty"`
 	ItemLimit    int      `json:"item_limit"`
 }
 type readingPreparationStatus struct {
+	RoundCompleted  map[string]int            `json:"round_completed,omitempty"`
+	ParseStatus     string                    `json:"parse_status,omitempty"`
+	SourceSHA256    string                    `json:"source_sha256,omitempty"`
 	Capabilities    []readingCapabilityStatus `json:"capabilities,omitempty"`
 	ModelRequests   int                       `json:"model_requests"`
 	JobID           string                    `json:"job_id,omitempty"`
@@ -80,26 +88,49 @@ func GetReadingPreparation(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "读取准备状态失败", 500)
 		return
 	}
-	capabilities, err := readReadingCapabilities(state, pdfIRSource(ext), row.DatasetID, row.ID, store.UserID(r), jobs)
+	capabilities, err := readReadingCapabilities(state, pdfIRSource(ext), row.DatasetID, row.ID, store.UserID(r), jobs, r.URL.Query().Get("block"))
 	if err != nil {
 		common.ReplyErr(w, "读取准备状态失败", 500)
 		return
 	}
 	status := readingPreparationStatus{Status: "not_requested"}
+	var selected orm.AsyncJob
 	if len(jobs) > 0 {
-		status = preparationStatus(jobs[0])
+		selected = jobs[0]
 		// An independently completed parse must not hide a still queued study.
 		for _, candidate := range jobs {
 			if candidate.Status == "running" {
-				status = preparationStatus(candidate)
+				selected = candidate
 				break
 			}
-			if candidate.Status == "pending" && status.Status != "pending" {
-				status = preparationStatus(candidate)
+			if candidate.Status == "pending" && selected.Status != "pending" {
+				selected = candidate
+			}
+		}
+		status = preparationStatus(selected)
+		var p readingPreparationPayload
+		if json.Unmarshal(selected.PayloadJSON, &p) == nil && p.Regenerate && state.Document != nil {
+			done := max(p.ResumeAfter, int(selected.ProgressCurrent)-1)
+			status.RoundCompleted = map[string]int{"formula": 0, "figure": 0, "table": 0}
+			for _, b := range state.Document.Blocks {
+				scope := studyBlockScope(b.Type)
+				if scope == "" || !slices.Contains(p.Scopes, scope) {
+					continue
+				}
+				if done <= 0 {
+					break
+				}
+				status.RoundCompleted[scope]++
+				done--
 			}
 		}
 	}
 	status.Capabilities = capabilities
+	status.ParseStatus = state.Status
+	if state.Document != nil {
+		status.ParseStatus = "ready"
+	}
+	status.SourceSHA256 = hash
 	common.ReplyOK(w, status)
 }
 func PrepareReading(w http.ResponseWriter, r *http.Request) {
@@ -109,7 +140,9 @@ func PrepareReading(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Scopes []string `json:"scopes"`
+		Regenerate bool     `json:"regenerate"`
+		ResumeJob  string   `json:"resume_job"`
+		Scopes     []string `json:"scopes"`
 	}
 	dec := json.NewDecoder(io.LimitReader(r.Body, 4096))
 	dec.DisallowUnknownFields()
@@ -153,7 +186,23 @@ func PrepareReading(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "读取准备设置失败", 500)
 		return
 	}
-	job, err := enqueueReadingPreparation(r.Context(), store.DB(), row, store.UserID(r), req.Scopes, false, hash, 0)
+	p := readingPreparationPayload{DatasetID: row.DatasetID, DocumentID: row.ID, SourceSHA256: hash, Scopes: req.Scopes, Regenerate: req.Regenerate}
+	if req.ResumeJob != "" {
+		var prior orm.AsyncJob
+		var payload readingPreparationPayload
+		if store.DB().WithContext(r.Context()).Where("id=? AND job_type=? AND create_user_id=?", req.ResumeJob, ReadingPreparationJob, store.UserID(r)).Take(&prior).Error != nil ||
+			json.Unmarshal(prior.PayloadJSON, &payload) != nil || payload.DatasetID != row.DatasetID || payload.DocumentID != row.ID || payload.SourceSHA256 != hash {
+			common.ReplyErr(w, "原任务不可用，请重新研读", 409)
+			return
+		}
+		p.Resume = true
+		p.Scopes = payload.Scopes
+		p.Regenerate = payload.Regenerate
+		if p.Regenerate {
+			p.ResumeAfter = max(payload.ResumeAfter, int(prior.ProgressCurrent)-1)
+		}
+	}
+	job, err := enqueueReadingPayload(r.Context(), store.DB(), row, store.UserID(r), p)
 	if err != nil {
 		common.ReplyErr(w, err.Error(), 500)
 		return
@@ -161,6 +210,10 @@ func PrepareReading(w http.ResponseWriter, r *http.Request) {
 	common.ReplyOK(w, preparationStatus(*job))
 }
 func enqueueReadingPreparation(ctx context.Context, db *gorm.DB, row orm.Document, user string, scopes []string, automatic bool, hash string, limit int) (*orm.AsyncJob, error) {
+	return enqueueReadingPayload(ctx, db, row, user, readingPreparationPayload{DatasetID: row.DatasetID, DocumentID: row.ID, Scopes: scopes, Automatic: automatic, SourceSHA256: hash, ItemLimit: limit})
+}
+func enqueueReadingPayload(ctx context.Context, db *gorm.DB, row orm.Document, user string, p readingPreparationPayload) (*orm.AsyncJob, error) {
+	scopes, automatic, hash := p.Scopes, p.Automatic, p.SourceSHA256
 	kind := "reading_explicit"
 	sorted := append([]string(nil), scopes...)
 	sort.Strings(sorted)
@@ -173,7 +226,7 @@ func enqueueReadingPreparation(ctx context.Context, db *gorm.DB, row orm.Documen
 	if automatic {
 		enqueue = asyncjob.EnqueueInTransaction
 	}
-	return enqueue(ctx, db, asyncjob.EnqueueRequest{JobType: ReadingPreparationJob, ResourceType: kind, ResourceID: user, IdempotencyKey: pdfir.Digest(key), Payload: readingPreparationPayload{row.DatasetID, row.ID, scopes, automatic, hash, limit}, MaxAttempts: 1, SkipSucceeded: !automatic, CreateUserID: user})
+	return enqueue(ctx, db, asyncjob.EnqueueRequest{JobType: ReadingPreparationJob, ResourceType: kind, ResourceID: user, IdempotencyKey: pdfir.Digest(key), Payload: p, MaxAttempts: 1, SkipSucceeded: !automatic, CreateUserID: user})
 }
 
 // Enrollment is durable and bounded. Only documents newer than the saved policy
@@ -450,9 +503,23 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 		if state.Document == nil {
 			return result, errors.New("PDF 结构尚未就绪")
 		}
+		// A saved reading in either supported language is already available to
+		// the reader. Resuming must not charge for it again.
+		saved := map[string]bool{}
+		if p.Resume {
+			caps, err := readReadingCapabilities(state, pdfIRSource(ext), row.DatasetID, row.ID, job.CreateUserID, nil)
+			if err != nil {
+				return result, err
+			}
+			for _, cap := range caps {
+				for _, item := range cap.Results {
+					saved[item.BlockID] = true
+				}
+			}
+		}
 		total = 1
 		for _, block := range state.Document.Blocks {
-			key := map[string]string{"formula": readingpolicy.Formula, "image": readingpolicy.Figure, "table": readingpolicy.Table}[block.Type]
+			key := studyBlockScope(block.Type)
 			if key != "" && scopes[key] {
 				total++
 			}
@@ -461,19 +528,18 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 			return result, e
 		}
 		for _, block := range state.Document.Blocks {
-			key := ""
-			switch block.Type {
-			case "formula":
-				key = readingpolicy.Formula
-			case "image":
-				key = readingpolicy.Figure
-			case "table":
-				key = readingpolicy.Table
-			}
+			key := studyBlockScope(block.Type)
 			if key == "" || !scopes[key] {
 				continue
 			}
 
+			if saved[block.ID] && (!p.Regenerate || completed < p.ResumeAfter) {
+				completed++
+				if e = reporter.SetProgress(ctx, int64(1+completed), total); e != nil {
+					return result, e
+				}
+				continue
+			}
 			if e = readingpolicy.Check(ctx, store.DB(), job.CreateUserID, key); p.Automatic && e != nil {
 				return result, e
 			}
@@ -484,9 +550,9 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 			rr = mux.SetURLVars(rr, map[string]string{"dataset": p.DatasetID, "document": p.DocumentID, "block": block.ID})
 			var cache string
 			if key == readingpolicy.Formula {
-				_, cache, e = defaultFormulaHandler().explain(rr, formulaReadingRequest{Language: "zh"})
+				_, cache, e = defaultFormulaHandler().explain(rr, formulaReadingRequest{Language: "zh", Force: p.Regenerate})
 			} else {
-				_, cache, e = defaultVisualHandler().read(rr, paperReadingRequest{Language: "zh"})
+				_, cache, e = defaultVisualHandler().read(rr, paperReadingRequest{Language: "zh", Force: p.Regenerate})
 			}
 			if e != nil {
 				result.ResultJSON = mustJSON(map[string]any{"failed_scope": key})
@@ -519,7 +585,7 @@ type readingPreparationFailure struct {
 func (e *readingPreparationFailure) Error() string { return e.message }
 func (e *readingPreparationFailure) Unwrap() error { return e.cause }
 func readingPreparationModelError(scope string, err error) error {
-	if errors.Is(err, readingpolicy.ErrQuotaExceeded) {
+	if errors.Is(err, readingpolicy.ErrQuotaExceeded) || errors.Is(err, errStudyResultNotSaved) {
 		return err
 	}
 	name := map[string]string{readingpolicy.Formula: "公式", readingpolicy.Figure: "图片", readingpolicy.Table: "表格"}[scope]
@@ -530,6 +596,19 @@ func readingPreparationModelError(scope string, err error) error {
 		message = name + "研读已中断，请重新发起准备。"
 	}
 	return &readingPreparationFailure{message: message, cause: err}
+}
+
+func studyBlockScope(blockType string) string {
+	switch blockType {
+	case "formula":
+		return readingpolicy.Formula
+	case "image":
+		return readingpolicy.Figure
+	case "table":
+		return readingpolicy.Table
+	default:
+		return ""
+	}
 }
 
 func defaultFormulaHandler() formulaExplanationHandler {

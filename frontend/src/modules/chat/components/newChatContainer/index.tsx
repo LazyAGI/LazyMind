@@ -164,6 +164,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       showConversationConfig = true,
       showModelSelector = true,
       composerVariant = "default",
+      paperFollowUps = false,
       modelSelectionDraft = false,
       fixedThinkingDepth,
       concurrentStream = false,
@@ -650,6 +651,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
         <div className="chat-box">
           <div className="chat-main-column">
             <MessageList
+              paperFollowUps={paperFollowUps}
               vlmReady={vlmReady}
               onFork={props.onFork}
               forkPending={props.forkPending}
