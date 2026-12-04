@@ -68,6 +68,19 @@ describe("model inference probe", () => {
     expect(screen.queryByText(/secret should/)).not.toBeInTheDocument();
   });
 
+  it("discards a late success after the model picker closes", async () => {
+    const menu = new AbortController();
+    const apply = vi.fn();
+    let finish!: (value: unknown) => void;
+    mocks.probe.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<ModelProbeButton {...identity} modelName="candidate" signal={menu.signal} onVerified={apply} />);
+    fireEvent.click(screen.getByRole("button", { name: "modelProvider.probe.apply:candidate" }));
+    menu.abort();
+    expect(mocks.probe.mock.calls[0][1].aborted).toBe(true);
+    await act(async () => finish({ status: "passed", code: "ok", elapsed_ms: 7 }));
+    expect(apply).not.toHaveBeenCalled();
+  });
+
   it("clears and aborts the old probe when the endpoint or enabled key changes", async () => {
     let resolve!: (value: unknown) => void;
     mocks.probe.mockReturnValueOnce(new Promise((done) => { resolve = done; }));

@@ -951,6 +951,7 @@ const enUS = {
       },
     },
     probe: {
+      apply: "Test and use {{name}}",
       embeddingDimensions: "Embedding dimensions: {{dimensions}}",
       action: "Test connection: {{name}}",
       running: "Testing {{name}}",
@@ -1084,8 +1085,9 @@ const enUS = {
       "addAndCheckKey": "Save key",
       "deleteKey": "Delete API key",
       "deleteKeyNumber": "Delete key {{number}}",
-      "deleteKeyModelsHint": "This cannot be undone. All configured models and their default selections for this supplier will also be removed, even if other keys remain. If this is the enabled key, enable another saved key manually afterward.",
-      "deleteKeyHint": "This cannot be undone. If this is the enabled key, enable another saved key manually afterward.",
+      "deleteKeyModelsHint": "Also removes this provider’s models and their default selections.",
+      "deleteKeyHint": "This cannot be undone.",
+      "enableAnotherKeyHint": "Enable another key manually.",
       "keyAdded": "Key added",
       "keyRemoved": "Key deleted",
       "noKeys": "No keys saved yet.",
@@ -1093,7 +1095,9 @@ const enUS = {
       "searchModel": "Search model ID",
       "modelType": "Model type",
       "context": "Context",
-      "checkConnection": "Check connection"
+      "advancedSettings": "Advanced settings",
+      "testConnectionHint": "Test the connection using the currently enabled key",
+      "checkConnection": "Test connection"
     },
     lazyMindCloudTitle: "LazyMind Cloud public models",
     lazyMindCloudAvailable: "Cloud is signed in. You can select a Cloud model explicitly, and Cloud still fills capabilities without a personal or shared selection.",
