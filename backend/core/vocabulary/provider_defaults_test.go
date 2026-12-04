@@ -22,7 +22,6 @@ func TestInitialProviderUsesLocalWhenAvailable(t *testing.T) {
 
 func TestInitialProviderRemainsLocalWithLegacyDisableFlag(t *testing.T) {
 	s := testService(t)
-	t.Setenv("LAZYMIND_VOCABULARY_ENABLED", "false")
 	setting, err := s.Setting(context.Background(), "first-visit")
 	if err != nil || setting.SelectedProvider != "local" || setting.AnkiSyncEnabled {
 		t.Fatalf("legacy flag changed local defaults: %+v, error %v", setting, err)

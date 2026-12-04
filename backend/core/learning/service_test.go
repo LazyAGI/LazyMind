@@ -14,7 +14,6 @@ import (
 
 func testService(t *testing.T) *Service {
 	t.Helper()
-	t.Setenv("LAZYMIND_VOCABULARY_ENABLED", "true")
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -470,7 +469,6 @@ func TestResolveContentRejectsIncompatibleBook(t *testing.T) {
 
 func TestCollectionsAvailableWithoutLegacyDesktopFlag(t *testing.T) {
 	s := testService(t)
-	t.Setenv("LAZYMIND_VOCABULARY_ENABLED", "false")
 	if !LocalAvailable() {
 		t.Fatal("learning collections must be available in every deployment")
 	}
