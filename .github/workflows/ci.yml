@@ -780,6 +780,9 @@ jobs:
           package = Path(importlib.util.find_spec('lazyllm').origin).parent
           shutil.copy2('algorithm/lazyllm/pyproject.toml', package / 'pyproject.toml')
 
+      - name: Install Chromium for HTML preview tests
+        run: python -m playwright install --only-shell chromium
+
       - name: Verify lazyllm install
         run: |
           python -c "from lazyllm.tools.agent.skill_manager import SkillManager; print('tools OK')"

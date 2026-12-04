@@ -36,13 +36,14 @@ def _tool_call_stream_parser(parser_type, supplier, **settings):
 
 def enable_tool_call_stream(client):
     if not isinstance(client, lazyllm.OnlineChatModule):
-        return
+        return client
     supplier = client
     if not isinstance(client, LazyLLMOnlineChatModuleBase):
         with lazyllm.globals.stack_enter(client.identities):
             supplier = client._get_supplier()
     # Configure only this call's supplier, keeping the provider's parser intact.
     supplier.RESPONSE_PARSER_CLASS = partial(_tool_call_stream_parser, supplier.RESPONSE_PARSER_CLASS, supplier)
+    return supplier
 
 
 def request_tokens(prepared):

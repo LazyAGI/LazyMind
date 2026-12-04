@@ -248,6 +248,9 @@ func ensureConversation(ctx context.Context, db *gorm.DB, convID, displayName st
 	var c orm.Conversation
 	err := db.Where("id = ? AND create_user_id = ?", convID, userID).First(&c).Error
 	if err == nil {
+		if _, appErr := resolveAgentProfile(conversationSettings, &c); appErr != nil {
+			return nil, 0, appErr
+		}
 		if c.DeletedAt != nil {
 			return nil, 0, errConversationInTrash
 		}
@@ -306,6 +309,10 @@ func ensureConversation(ctx context.Context, db *gorm.DB, convID, displayName st
 	if occupied > 0 {
 		return nil, 0, errConversationUnavailable
 	}
+	profile, appErr := resolveAgentProfile(conversationSettings, nil)
+	if appErr != nil {
+		return nil, 0, appErr
+	}
 	c = orm.Conversation{
 		ID:           convID,
 		DisplayName:  displayName,
@@ -345,6 +352,12 @@ func ensureConversation(ctx context.Context, db *gorm.DB, convID, displayName st
 	// All fields are written once so the conversation owns a stable execution
 	// policy without per-request fallback queries.
 	settings := resolveInitialConversationSettings(ctx, db, userID, runInBackground, requestedThinkingDepth, conversationSettings)
+	if profile == topicExplainerProfile {
+		c.Ext, _ = json.Marshal(map[string]string{"agent_profile": profile})
+		settings.chatExecutor = ChatExecutorLazyMind
+		settings.enableWorkflow = false
+		settings.enableSubagent = false
+	}
 	c.EnableWorkflow = &settings.enableWorkflow
 	c.WorkflowMode = &settings.workflowMode
 	c.EnableSubagent = &settings.enableSubagent
@@ -1575,12 +1588,16 @@ func buildChatRequestBody(ctx context.Context, db *gorm.DB, convID, sessionID, q
 		ctx, db, convID, userID, histories, historyMessages,
 	)
 	historyMessages = prependConversationSourceContext(ctx, db, convID, historyMessages)
-	historyMessages = appendPersistedSkillInvocations(historyMessages, resourceContext)
+	specialized := raw["agent_profile"] == topicExplainerProfile
+	if !specialized {
+		historyMessages = appendPersistedSkillInvocations(historyMessages, resourceContext)
+	}
 	body := map[string]any{
 		"query":            query,
 		"user_query":       query,
 		"session_id":       sessionID,
 		"conversation_id":  convID,
+		"agent_profile":    raw["agent_profile"],
 		"history":          historyMessages,
 		"filters":          raw["filters"],
 		"files":            filesMap,

@@ -188,15 +188,17 @@ func applyChatRuntimeConfigs(ctx context.Context, db *gorm.DB, userID string, bo
 	if err := applyConversationChatModelConfig(ctx, db, userID, body); err != nil {
 		return err
 	}
-	toolConfig, err := loadChatToolConfig(ctx, db, userID)
-	if err != nil {
-		return err
-	}
-	if len(toolConfig) > 0 {
-		body["tool_config"] = toolConfig
-	} else {
-		// An empty current account set must also replace prior request credentials.
-		delete(body, "tool_config")
+	if body["agent_profile"] != topicExplainerProfile {
+		toolConfig, err := loadChatToolConfig(ctx, db, userID)
+		if err != nil {
+			return err
+		}
+		if len(toolConfig) > 0 {
+			body["tool_config"] = toolConfig
+		} else {
+			// An empty current account set must also replace prior request credentials.
+			delete(body, "tool_config")
+		}
 	}
 	ocrConfig, err := modelconfig.LoadOCRConfig(ctx, db, userID)
 	if err != nil {
@@ -218,6 +220,9 @@ func applyChatRuntimeConfigs(ctx context.Context, db *gorm.DB, userID string, bo
 	}
 	if err := applyConversationSourceRuntimeContext(ctx, db, userID, body); err != nil {
 		return err
+	}
+	if body["agent_profile"] == topicExplainerProfile {
+		return nil
 	}
 	return applySystemMCPConfig(userID, body)
 }

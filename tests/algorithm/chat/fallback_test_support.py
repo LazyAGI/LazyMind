@@ -140,15 +140,15 @@ def candidate(provider, model, *, source='openai', window=32768):
                           credential_revision=1, max_input_tokens=window, llm_config=config)
 
 
-def wrapper(current, alternatives, *, initial=None):
+def wrapper(current, alternatives, *, initial=None, attempt_timeout=None):
     role = current.llm_config['llm']
     raw = lazyllm.OnlineChatModule(
         source=role['source'], model=role['model'], type='llm',
         url=role['base_url'], api_key=role['api_key'], stream=False)
-    options = AgentExecutionOptions(
+    execution_options = AgentExecutionOptions(
         llm_config=current.llm_config, model_candidates=(current, *alternatives),
         current_model_candidate_id=current.candidate_id, initial_model_switch=initial)
-    return FallbackLLM(create_fallback_state(raw, options))
+    return FallbackLLM(create_fallback_state(raw, execution_options), attempt_timeout=attempt_timeout)
 
 
 def succeed(provider, model):

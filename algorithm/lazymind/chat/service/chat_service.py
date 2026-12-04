@@ -43,7 +43,7 @@ from lazymind.common.memory import (
     get_episode_store,
     load_memory_context,
 )
-from lazymind.chat.service.chat_request import ChatRequest
+from lazymind.chat.service.chat_request import TOPIC_EXPLAINER_PROFILE, ChatRequest
 from lazymind.chat.service.multimodal_input import prepare_direct_image_history
 from lazymind.vision_model import main_model_supports_vision
 from lazymind.chat.service.document_selection import (
@@ -1029,6 +1029,20 @@ async def _run_chat_with_parse_status(
 
 
 async def handle_chat(request: ChatRequest) -> Union[Dict[str, Any], StreamingResponse]:
+    if request.conversation.agent_profile == TOPIC_EXPLAINER_PROFILE:
+        from lazymind.chat.service.topic_explainer import service as topic_explainer
+
+        raw_query = request.message.user_query or request.message.query
+        query, cited_text = _normalize_cite_message_query_for_agent(raw_query)
+        if request.runtime.context_usage_preview or request.runtime.context_prompt_export:
+            return await topic_explainer.preview(request, query, cited_text)
+        if not request.runtime.skip_sensitive_filter and check_sensitive_content(query) is not None:
+            return single_event_stream_response(response_payload(
+                200, 'success', {'text': SENSITIVE_FILTER_RESPONSE_TEXT, 'think': None, 'sources': []}, 0,
+            ), run_id=request.conversation.run_id or uuid4().hex, error_code='sensitive_content_blocked')
+        return topic_explainer.stream(request, query, cited_text, rag_sem, _active_sessions, _active_turn_sessions,
+                                      _unregister_active_session)
+
     if not _cfg['dynamic_prompt_modules']:
         return await _run_chat_with_parse_status(request)
 

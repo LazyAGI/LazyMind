@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { ChatMention } from "@/modules/chat/components/ChatInput/MentionEditor";
 import { enableBuiltinSkill } from "@/modules/memory/skillApi";
 import type { ShowcaseCase } from "./api";
+import { isSupportedShowcasePageAction } from "./classification";
 
 type FeaturedCapabilityBinding = Pick<
   ShowcaseCase,
@@ -31,7 +32,7 @@ export function useFeaturedCapabilityBinding(
     }
 
     if (capabilityType === "page") {
-      setStatus(pageAction === "open_paper_library" ? "ready" : "failed");
+      setStatus(isSupportedShowcasePageAction(pageAction) ? "ready" : "failed");
       return () => { active = false; };
     }
 
