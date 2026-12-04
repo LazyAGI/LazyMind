@@ -98,3 +98,20 @@ def test_inherited_remote_image_requires_local_registration(stage, tmp_path):
     assert url not in query
     assert '../images/page_001_inherited.png' in query
     assert (tmp_path / 'images/page_001_inherited.png').read_bytes() == source.read_bytes()
+
+
+def test_generation_accepts_legacy_outline_with_image_flag(stage, tmp_path, monkeypatch):
+    monkeypatch.setenv('PPT_PAGE_PROMPT_MODE', 'deterministic')
+    for name, content in {
+        'task_pack.json': {},
+        'info_pack.json': {},
+        'style_spec.json': {'palette': {'primary': '#2563EB'}},
+        'outline.json': {'pages': [{'page_no': 1, 'title': 'Legacy outline', 'use_image': True}]},
+        'asset_plan.json': {'pages': [{'page_no': 1, 'slots': []}]},
+    }.items():
+        (tmp_path / name).write_text(json.dumps(content))
+    html = '<!doctype html><html><body><div class="wrapper"><h1>Legacy outline</h1></div></body></html>'
+    model = Mock(return_value=html)
+    assert stage.cmd_page_html(tmp_path, 1, llm_call=model) == 0
+    assert model.call_count == 1
+    assert (tmp_path / 'pages/page_001.html').is_file()

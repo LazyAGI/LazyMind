@@ -67,8 +67,7 @@ from model_client import ModelClientError, llm, vlm  # noqa: E402
 from presentation_assets import InvalidNamedIcon, prompt_catalog, resolve_html as resolve_asset_html  # noqa: E402
 import template_html  # noqa: E402
 from source_tables import cited_table_excerpts, extracted_documents, read_extracted_documents  # noqa: E402
-from material_images import (bind_prompt_materials, foreground_image_sources, missing_material_images,
-                             normalize_material_sources)  # noqa: E402
+from material_images import bind_prompt_materials, missing_material_images, normalize_material_sources  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -1656,18 +1655,6 @@ def _normalize_img_srcs(html: str, page_plan: dict, extra_paths: list[str] | Non
     return new_html, count_holder["n"]
 
 
-def _html_has_foreground_image(html: str, expected_path: str) -> bool:
-    """Return whether HTML contains an ``img`` for the selected material image."""
-    expected_basename = str(expected_path or '').replace('\\', '/').rsplit('/', 1)[-1]
-    if not expected_basename:
-        return False
-    for source in foreground_image_sources(html):
-        src = source.strip().replace('\\', '/')
-        if src.rsplit('/', 1)[-1].split('?', 1)[0] == expected_basename:
-            return True
-    return False
-
-
 def _restore_background_image(html: str, deck: Path, expected_path: str) -> tuple[str, bool]:
     """Repair a known background layer without asking the model to redraw text/layout."""
     if not expected_path:
@@ -1928,12 +1915,17 @@ def _resolve_inherited_image(ip: dict, ref: dict, deck: Path, page_no: int, posi
 
 
 def _resolve_inherited_images(ip: dict, page: dict, deck: Path, page_no: int) -> list[dict]:
-    refs = page.get("use_image") or []
+    refs = page.get("use_image")
+    if isinstance(refs, dict) and refs:
+        refs = [refs]
+    if not isinstance(refs, list):
+        # Older outlines may have a boolean flag rather than a usable binding.
+        return []
     images = []
-    for position, ref in enumerate(refs if isinstance(refs, list) else [refs], 1):
+    for position, ref in enumerate(refs, 1):
         image = _resolve_inherited_image(ip, ref, deck, page_no, position) if isinstance(ref, dict) else None
         if not image:
-            raise ValueError(f"page {page_no}: cannot resolve bound image {ref!r}")
+            raise ValueError(f"page {page_no}: cannot resolve bound image {position}")
         images.append(image)
     return images
 
@@ -2095,7 +2087,6 @@ def cmd_page_html_from_brief(
         return _write_page_html_from_query(
             deck, page_no, brief_text,
             page_plan={'page_no': page_no, 'slots': []},
-            inherited_image=None,
             material_images=material_images,
             background_image=background_image,
             prompt_mode='complete-page-prompt', language='',
@@ -2240,21 +2231,15 @@ def _write_page_html_from_query(
     except (ValueError, OSError) as exc:
         image_error = str(exc)
 
-    required_image_path = (inherited_image or {}).get('local_path')
     html, background_restored = _restore_background_image(html, deck, required_background_path)
     required_materials = list(dict.fromkeys([*(material_images or []), *extra_paths]))
     missing_materials = missing_material_images(html, deck, required_materials)
-    missing_foreground = bool(
-        required_image_path
-        and not _html_has_foreground_image(html, required_image_path)
-    )
     missing_background = bool(
         required_background_path
         and not _html_has_background_image(html, required_background_path)
     )
     invalid_document = not bool(_HTML_DOC_RE.fullmatch(html.strip()))
-    if (missing_foreground or missing_background or missing_materials or image_error
-            or invalid_document or named_asset_error):
+    if missing_background or missing_materials or image_error or invalid_document or named_asset_error:
         corrections: list[str] = []
         if named_asset_error:
             corrections.append(
@@ -2266,13 +2251,6 @@ def _write_page_html_from_query(
             corrections.append('Use only valid, approved image paths: ' + image_error)
         if invalid_document:
             corrections.append('Return a complete HTML document from <!doctype html> through </html>, not prose, JSON, a fragment, or truncated markup.')
-        if missing_foreground:
-            required_src = _page_relative_asset_path(required_image_path)
-            corrections.append(
-                'Include exactly one foreground '
-                f'<img src="{required_src}">. It must be clearly visible, must not be a '
-                'CSS background, and must not be covered by a dark/gradient overlay.'
-            )
         for path in missing_materials:
             corrections.append(f'Include a visible foreground <img src="{_page_relative_asset_path(path)}"> for this required uploaded material.')
         if missing_background:
@@ -2318,13 +2296,6 @@ def _write_page_html_from_query(
         if missing_materials:
             return _fail(f'page-html p{page_no}: missing or invalid material images after one repair attempt: '
                          + ', '.join(missing_materials), page_no=page_no)
-        if required_image_path and not _html_has_foreground_image(html, required_image_path):
-            required_src = _page_relative_asset_path(required_image_path)
-            return _fail(
-                f'page-html p{page_no}: required material image {required_src!r} '
-                'was omitted after one repair attempt',
-                page_no=page_no,
-            )
         if required_background_path and not _html_has_background_image(
             html, required_background_path,
         ):
