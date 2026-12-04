@@ -291,8 +291,10 @@ mkdir -p \
 install_feishu_cli
 install_github_cli
 
-echo "==> Building WorkBuddy Workflow resources"
+echo "==> Building Workflow Connector packages"
+(cd "${ROOT}/integrations/codex-workflow" && "${PNPM_BIN}" install --frozen-lockfile && "${PNPM_BIN}" run build)
 (cd "${ROOT}/integrations/workbuddy-workflow/connector" && "${PNPM_BIN}" install --frozen-lockfile && "${PNPM_BIN}" run build)
+(cd "${ROOT}/integrations/dsh-workflow" && "${PNPM_BIN}" install --frozen-lockfile && "${PNPM_BIN}" run bundle && "${PNPM_BIN}" run stage-connectors "${RUNTIME_ROOT}/bin")
 
 echo "==> Building Go desktop runtime binaries"
 UPDATE_BUILD_CONFIG="$(node "${ROOT}/desktop/scripts/prepare-update-build-config.mjs" --platform darwin --arch "${GO_ARCH}" --signing-mode "${SIGNING_MODE}" --package "${ROOT}/desktop/electron/package.json")"

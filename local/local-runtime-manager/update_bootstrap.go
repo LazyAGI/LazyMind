@@ -26,13 +26,14 @@ import (
 )
 
 type RuntimeUpdateBootstrap struct {
-	TransactionID string                         `json:"transactionId"`
-	Owner         string                         `json:"owner"`
-	ReleaseID     string                         `json:"releaseId"`
-	DataProfile   string                         `json:"dataProfile"`
-	Storage       *UpdateStorageSnapshot         `json:"storage"`
-	ExpectedPeers []string                       `json:"expectedPeers"`
-	Actor         *desktopupdate.ProcessIdentity `json:"actor,omitempty"`
+	ForwardMigration bool                           `json:"forwardMigration,omitempty"`
+	TransactionID    string                         `json:"transactionId"`
+	Owner            string                         `json:"owner"`
+	ReleaseID        string                         `json:"releaseId"`
+	DataProfile      string                         `json:"dataProfile"`
+	Storage          *UpdateStorageSnapshot         `json:"storage"`
+	ExpectedPeers    []string                       `json:"expectedPeers"`
+	Actor            *desktopupdate.ProcessIdentity `json:"actor,omitempty"`
 }
 
 func bootstrapTransaction(cfg RuntimeConfig) string {
@@ -44,12 +45,16 @@ func bootstrapTransaction(cfg RuntimeConfig) string {
 func updateBootstrapEnvironment(cfg RuntimeConfig) []string {
 	if cfg.UpdateBootstrap == nil {
 		if cfg.clearInheritedBootstrap {
-			return []string{"LAZYMIND_UPDATE_BOOTSTRAP_TRANSACTION=", "LAZYMIND_UPDATE_BOOTSTRAP_OWNER=", "LAZYMIND_UPDATE_BOOTSTRAP_STORAGE="}
+			return []string{"LAZYMIND_UPDATE_BOOTSTRAP_TRANSACTION=", "LAZYMIND_UPDATE_BOOTSTRAP_OWNER=", "LAZYMIND_UPDATE_BOOTSTRAP_STORAGE=", "LAZYMIND_UPDATE_BOOTSTRAP_FORWARD="}
 		}
 		return nil
 	}
 	raw, _ := json.Marshal(cfg.UpdateBootstrap.Storage)
-	return []string{"LAZYMIND_UPDATE_BOOTSTRAP_TRANSACTION=" + cfg.UpdateBootstrap.TransactionID, "LAZYMIND_UPDATE_BOOTSTRAP_OWNER=" + cfg.UpdateBootstrap.Owner, "LAZYMIND_UPDATE_BOOTSTRAP_STORAGE=" + string(raw)}
+	forward := ""
+	if cfg.UpdateBootstrap.ForwardMigration {
+		forward = "1"
+	}
+	return []string{"LAZYMIND_UPDATE_BOOTSTRAP_FORWARD=" + forward, "LAZYMIND_UPDATE_BOOTSTRAP_TRANSACTION=" + cfg.UpdateBootstrap.TransactionID, "LAZYMIND_UPDATE_BOOTSTRAP_OWNER=" + cfg.UpdateBootstrap.Owner, "LAZYMIND_UPDATE_BOOTSTRAP_STORAGE=" + string(raw)}
 }
 func readNativeConfiguration(ctx context.Context, paths RuntimePaths) (desktopupdate.Config, error) {
 	// Nested consumers such as Python payload retention may use only the same
@@ -250,17 +255,52 @@ func bindStartup(ctx context.Context, cfg *RuntimeConfig, paths *RuntimePaths, t
 	if err := compareNativeStorage(*cfg, record); err != nil {
 		return err
 	}
-	profile, dirty, err := inspectRecordedUpdateFormat(ctx, record)
+	if err := checkBootstrapInput(ctx, root, identity, record, service); err != nil {
+		return err
+	}
+	cfg.UpdateStorage = nativeStorageSnapshot(record)
+	cfg.UpdateBootstrap = &RuntimeUpdateBootstrap{TransactionID: tx, Owner: owner, ReleaseID: release, DataProfile: want, ForwardMigration: record.ForwardMigration(), Storage: cloneUpdateStorage(cfg.UpdateStorage), ExpectedPeers: append([]string(nil), record.ExpectedPeers...), Actor: record.TargetActor}
+	return nil
+}
+
+// Before services start, a forward update may contain both migrated and unmigrated
+// databases. Keep ownership, path, readable-storage and dirty-state checks here;
+// verifyNativeStartup measures the complete target profile before completion.
+func checkBootstrapInput(ctx context.Context, root string, identity desktopupdate.Config, record *desktopupdate.NativeRecord, service bool) error {
+	_, _, target, _ := record.EffectiveTarget()
+	if record.ForwardMigration() {
+		if err := desktopupdate.VerifyForwardInstall(root, identity, record, time.Now().UTC()); err != nil {
+			return err
+		}
+		recipe, err := packagedFormatRecipe()
+		if err != nil || recipe.profile() != target {
+			return updateStateFailure("update_startup_failed")
+		}
+		if service {
+			// The supervisor already admitted the bound files. A sibling service
+			// may now be writing migration history; measure again after readiness.
+			return nil
+		}
+		storage := nativeStorageSnapshot(record)
+		_, dirty, err := inspectStorageShapes(ctx, storage, recordedOptionalDatabases(record, storage))
+		if err != nil {
+			return err
+		}
+		if dirty {
+			return updateStateFailure("data_dirty")
+		}
+		return nil
+	}
+	measured, dirty, err := inspectRecordedUpdateFormat(ctx, record)
 	if err != nil {
 		return err
 	}
-	if dirty || profile != want {
+	if dirty || measured != target {
 		return updateStateFailure("update_startup_failed")
 	}
-	cfg.UpdateStorage = nativeStorageSnapshot(record)
-	cfg.UpdateBootstrap = &RuntimeUpdateBootstrap{TransactionID: tx, Owner: owner, ReleaseID: release, DataProfile: profile, Storage: cloneUpdateStorage(cfg.UpdateStorage), ExpectedPeers: append([]string(nil), record.ExpectedPeers...), Actor: record.TargetActor}
 	return nil
 }
+
 func nativeShellStartup(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) error {
 	root, err := resolveRuntimeRecoveryRoot()
 	if err != nil {
@@ -880,7 +920,7 @@ func (c *CLI) prepareNativeComponents(ctx context.Context, cfg RuntimeConfig, pa
 			return nil, err
 		}
 	} else {
-		if record.SourceDataProfile != local.DataProfile || record.PackageSHA256 != target.Package.SHA256 || record.ComponentsSHA256 != target.Components.SHA256 ||
+		if record.SourceDataProfile != local.DataProfile || decision.Edge == nil || decision.Edge.TargetDataProfile != record.TargetDataProfile || record.PackageSHA256 != target.Package.SHA256 || record.ComponentsSHA256 != target.Components.SHA256 ||
 			!equalComponentDescriptors(record.SourceComponents(), source) || !equalComponentDescriptors(record.EffectiveComponents(), targetComponents) || (len(record.WantedComponents) != 0 && !slices.Equal(record.WantedComponents, wanted)) {
 			return nil, updateStateFailure("offer_changed")
 		}
@@ -1064,7 +1104,7 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 	if record == nil || *tx == "" || record.TransactionID != *tx || !nativeIdentityMatches(record, identity, paths) {
 		return blocked(updateStateFailure("update_transaction_conflict"))
 	}
-	effective, version, profile, _ := record.EffectiveTarget()
+	effective, version, _, _ := record.EffectiveTarget()
 	switch *action {
 	case "verify-components", "installing":
 		if record.Phase != "pending" || identity.ReleaseID != record.SourceReleaseID {
@@ -1089,7 +1129,7 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		if err != nil {
 			return blocked(err)
 		}
-		if decision.Next == nil || decision.Next.ID != record.TargetReleaseID || decision.Next.Package.SHA256 != record.PackageSHA256 || decision.Next.Components.SHA256 != record.ComponentsSHA256 {
+		if decision.Edge == nil || decision.Edge.TargetDataProfile != record.TargetDataProfile || decision.Next == nil || decision.Next.ID != record.TargetReleaseID || decision.Next.Package.SHA256 != record.PackageSHA256 || decision.Next.Components.SHA256 != record.ComponentsSHA256 {
 			return blocked(updateStateFailure("offer_changed"))
 		}
 		if err := desktopupdate.VerifyDelivery(ctx, root, identity, decision, record.PackagePath); err != nil {
@@ -1170,12 +1210,8 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		if err := compareNativeStorage(cfg, record); err != nil {
 			return blocked(err)
 		}
-		actual, dirty, err := inspectRecordedUpdateFormat(ctx, record)
-		if err != nil {
+		if err := checkBootstrapInput(ctx, root, identity, record, false); err != nil {
 			return blocked(err)
-		}
-		if dirty || actual != profile {
-			return blocked(updateStateFailure("update_startup_failed"))
 		}
 		artifact := desktopupdate.Artifact{SHA256: record.ComponentsSHA256, Size: record.ComponentsSize}
 		filename := record.ComponentsPath
@@ -2134,7 +2170,7 @@ func inheritBootstrapRuntime(cfg *RuntimeConfig, paths *RuntimePaths) error {
 		return err
 	}
 	target, _, profile, _ := record.EffectiveTarget()
-	cfg.UpdateBootstrap = &RuntimeUpdateBootstrap{TransactionID: tx, Owner: owner, ReleaseID: target, DataProfile: profile, Storage: cloneUpdateStorage(&storage), ExpectedPeers: record.ExpectedPeers, Actor: record.TargetActor}
+	cfg.UpdateBootstrap = &RuntimeUpdateBootstrap{TransactionID: tx, Owner: owner, ReleaseID: target, DataProfile: profile, ForwardMigration: record.ForwardMigration(), Storage: cloneUpdateStorage(&storage), ExpectedPeers: record.ExpectedPeers, Actor: record.TargetActor}
 	return nil
 }
 func bootstrapStateEnvironment(cfg RuntimeConfig, family string) []string {

@@ -1,3 +1,4 @@
+import { composerMenuPlacement } from "../ChatInput/composerMenuLayout";
 import {
   useCallback,
   useEffect,
@@ -18,6 +19,7 @@ import { Popover, Spin, Tooltip, message } from "antd";
 import { useTranslation } from "react-i18next";
 import { CHAT_MODEL_SELECTION_CHANGED_EVENT, CHAT_OPEN_MODEL_SELECTOR_EVENT } from "@/modules/chat/constants/chat";
 import { LAZYMIND_CLOUD_SESSION_CHANGED_EVENT } from "@/runtime/cloud/session";
+import { getProviderDisplayName, getProviderSearchText } from "@/modules/modelProvider/providerDisplayNames";
 import { getProviderLogoUrl } from "@/modules/modelProvider/providerBranding";
 import {
   THINKING_DEPTH_VALUES,
@@ -41,6 +43,8 @@ import {
 import "./index.scss";
 
 type LoadStatus = "loading" | "ready" | "error";
+
+const lastDepthIndex = THINKING_DEPTH_VALUES.length - 1;
 
 function AutoModelIcon({ size = 20 }: { size?: number }) {
   return (
@@ -161,7 +165,7 @@ const ChatModelSelector = ({
   onSavingChange,
   onSelectionChange,
 }: ChatModelSelectorProps) => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const depthLabels: Record<ThinkingDepth, string> = {
     low: t("chat.thinkingDepthLabels.low"),
     medium: t("chat.thinkingDepthLabels.medium"),
@@ -179,7 +183,8 @@ const ChatModelSelector = ({
   const open = controlledOpen ?? internalOpen;
   const setOpen = (next: boolean) => { setInternalOpen(next); onOpenChange?.(next); };
   const [modelsExpanded, setModelsExpanded] = useState(false);
-  const [previewDepth, setPreviewDepth] = useState(thinkingDepth ?? "medium");
+  const [dragDepthPosition, setDragDepthPosition] = useState<number | null>(null);
+  const draggingDepth = useRef<{ pointerId: number; input: HTMLInputElement } | null>(null);
   const [saving, setSaving] = useState(false);
   const [switchError, setSwitchError] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
@@ -338,8 +343,9 @@ const ChatModelSelector = ({
   const triggerDisabled = interactionDisabled && (!combined || depthDisabled);
 
   useEffect(() => {
-    setPreviewDepth(thinkingDepth ?? "medium");
-  }, [thinkingDepth, open]);
+    draggingDepth.current = null;
+    setDragDepthPosition(null);
+  }, [thinkingDepth, depthDisabled, open]);
 
   useEffect(() => {
     if (disabled && (!combined || thinkingDepthDisabled)) {
@@ -423,7 +429,7 @@ const ChatModelSelector = ({
     return providers
       .map((provider) => ({
         ...provider,
-        models: includesQuery(provider.name)
+        models: includesQuery(getProviderSearchText(provider, i18n.language))
           ? provider.models
           : provider.models.filter(
               (model) =>
@@ -434,7 +440,7 @@ const ChatModelSelector = ({
             ),
       }))
       .filter((provider) => provider.models.length > 0);
-  }, [catalog?.providers, searchQuery]);
+  }, [catalog?.providers, searchQuery, i18n.language]);
   const hasProviderModels =
     catalog?.providers.some((provider) => provider.models.length > 0) ?? false;
 
@@ -463,14 +469,39 @@ const ChatModelSelector = ({
     currentSelection?.mode === "auto"
       ? "Auto"
       : currentSelection?.model_name || currentModel?.name || triggerLabel;
-  const depthIndex = THINKING_DEPTH_VALUES.indexOf(previewDepth);
+  const depthPosition =
+    dragDepthPosition ?? THINKING_DEPTH_VALUES.indexOf(thinkingDepth ?? "medium");
+  const depthIndex = Math.round(depthPosition);
+  const previewDepth = THINKING_DEPTH_VALUES[depthIndex];
 
-  const commitDepth = (index: number) => {
-    const next = THINKING_DEPTH_VALUES[index];
-    if (!depthDisabled && next && next !== thinkingDepth) {
+  const commitDepth = useCallback((position: number) => {
+    draggingDepth.current = null;
+    setDragDepthPosition(null);
+    const next = THINKING_DEPTH_VALUES[Math.round(position)];
+    if (!depthDisabled && next !== thinkingDepth) {
       onThinkingDepthChange?.(next);
     }
-  };
+  }, [depthDisabled, thinkingDepth, onThinkingDepthChange]);
+
+  useEffect(() => {
+    if (!open || !combined) return;
+    const finishDrag = (event: PointerEvent) => {
+      const drag = draggingDepth.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      if (event.type === "pointerup") {
+        commitDepth(drag.input.valueAsNumber);
+      } else {
+        draggingDepth.current = null;
+        setDragDepthPosition(null);
+      }
+    };
+    window.addEventListener("pointerup", finishDrag, true);
+    window.addEventListener("pointercancel", finishDrag, true);
+    return () => {
+      window.removeEventListener("pointerup", finishDrag, true);
+      window.removeEventListener("pointercancel", finishDrag, true);
+    };
+  }, [open, combined, commitDepth]);
 
   const applySelection = useCallback(
     async (
@@ -636,10 +667,7 @@ const ChatModelSelector = ({
               aria-label={t("chat.thinkingDepthReset")}
               title={t("chat.thinkingDepthReset")}
               disabled={depthDisabled || previewDepth === "medium"}
-              onClick={() => {
-                setPreviewDepth("medium");
-                commitDepth(1);
-              }}
+              onClick={() => commitDepth(THINKING_DEPTH_VALUES.indexOf("medium"))}
             >
               <ReloadOutlined aria-hidden="true" />
             </button>
@@ -648,37 +676,46 @@ const ChatModelSelector = ({
             className="chat-thinking-depth-control"
             data-disabled={depthDisabled}
             style={{
-              "--depth-progress": `${depthIndex / (THINKING_DEPTH_VALUES.length - 1) * 100}%`,
-              "--depth-thumb-position": `calc(${depthIndex / (THINKING_DEPTH_VALUES.length - 1) * 100}% + ${10 - 20 * depthIndex / (THINKING_DEPTH_VALUES.length - 1)}px)`,
+              "--depth-progress": `${depthPosition / lastDepthIndex * 100}%`,
             } as CSSProperties}
           >
-            <span className="chat-thinking-depth-track" aria-hidden="true" />
-            <span className="chat-thinking-depth-thumb" aria-hidden="true" />
             <input
               className="chat-thinking-depth-slider"
               type="range"
               min={0}
-              max={THINKING_DEPTH_VALUES.length - 1}
-              step={1}
-              value={depthIndex}
+              max={lastDepthIndex}
+              step="any"
+              value={depthPosition}
               aria-label={t("chat.thinkingDepth")}
               aria-valuetext={depthLabels[previewDepth]}
               disabled={depthDisabled}
-              onChange={(event) =>
-                setPreviewDepth(THINKING_DEPTH_VALUES[Number(event.target.value)])
-              }
-              onPointerDown={(event) =>
-                event.currentTarget.setPointerCapture(event.pointerId)
-              }
-              onPointerUp={(event) => commitDepth(Number(event.currentTarget.value))}
-              onPointerCancel={() => setPreviewDepth(thinkingDepth)}
-              onKeyUp={(event) => {
-                if (event.key.startsWith("Arrow") ||
-                  ["Home", "End", "PageUp", "PageDown"].includes(event.key)) {
-                  commitDepth(Number(event.currentTarget.value));
-                }
+              onPointerDown={(event) => {
+                if (!draggingDepth.current) draggingDepth.current = { pointerId: event.pointerId, input: event.currentTarget };
               }}
-              onBlur={(event) => commitDepth(Number(event.currentTarget.value))}
+              onChange={(event) => {
+                const position = event.currentTarget.valueAsNumber;
+                if (draggingDepth.current) setDragDepthPosition(position);
+                else commitDepth(position);
+              }}
+              onKeyDown={(event) => {
+                const positions: Record<string, number> = {
+                  ArrowLeft: depthIndex - 1,
+                  ArrowDown: depthIndex - 1,
+                  PageDown: depthIndex - 1,
+                  ArrowRight: depthIndex + 1,
+                  ArrowUp: depthIndex + 1,
+                  PageUp: depthIndex + 1,
+                  Home: 0,
+                  End: lastDepthIndex,
+                };
+                const position = positions[event.key];
+                if (typeof position !== "number") return;
+                event.preventDefault();
+                commitDepth(Math.max(0, Math.min(lastDepthIndex, position)));
+              }}
+              onBlur={(event) => {
+                if (draggingDepth.current) commitDepth(event.currentTarget.valueAsNumber);
+              }}
             />
           </div>
           <div className="chat-thinking-depth-stops" aria-hidden="true">
@@ -770,11 +807,11 @@ const ChatModelSelector = ({
                 visibleProviders.map((provider) => (
                   <section
                     className="chat-model-provider-group"
-                    aria-label={provider.name}
+                    aria-label={getProviderDisplayName(provider, i18n.language)}
                     key={providerKey(provider)}
                   >
                     <div className="chat-model-provider-heading">
-                      <span>{provider.name}</span>
+                      <span>{getProviderDisplayName(provider, i18n.language)}</span>
                       {provider.source === "shared" ? (
                         <small>{t("chat.modelSelectorShared")}</small>
                       ) : provider.source === "cloud" ? (
@@ -791,41 +828,6 @@ const ChatModelSelector = ({
                               currentSelection.source ===
                                 (model.source ?? provider.source))
                           : model.current === true);
-                      const rawBadges = new Set(model.badges ?? []);
-                      const badges = [
-                        model.default ||
-                        model.is_default ||
-                        rawBadges.has("default")
-                          ? t("chat.modelSelectorDefault")
-                          : "",
-                        model.is_recommended || rawBadges.has("recommended")
-                          ? t("chat.modelSelectorRecommended")
-                          : "",
-                        model.is_low_cost ||
-                        rawBadges.has("low_cost") ||
-                        rawBadges.has("low-cost")
-                          ? t("chat.modelSelectorLowCost")
-                          : "",
-                        model.shared ||
-                        model.is_shared ||
-                        model.source === "shared" ||
-                        rawBadges.has("shared")
-                          ? t("chat.modelSelectorShared")
-                          : "",
-                        model.source === "cloud" || rawBadges.has("cloud")
-                          ? t("chat.modelSelectorCloud")
-                          : "",
-                        model.availability === "degraded" ||
-                        rawBadges.has("degraded")
-                          ? t("chat.modelSelectorDegraded")
-                          : "",
-                        model.lifecycle === "deprecated"
-                          ? t("chat.modelSelectorDeprecated")
-                          : "",
-                        model.lifecycle === "retired"
-                          ? t("chat.modelSelectorRetired")
-                          : "",
-                      ].filter(Boolean);
                       return (
                         <button
                           type="button"
@@ -847,28 +849,6 @@ const ChatModelSelector = ({
                           </span>
                           <span className="chat-model-option-copy">
                             <strong>{model.name}</strong>
-                            {model.group_name &&
-                            model.group_name !== provider.name ? (
-                              <small>{model.group_name}</small>
-                            ) : null}
-                            {model.capabilities?.length ? (
-                              <small>
-                                {model.capabilities
-                                  .map((capability) =>
-                                    capability === "chat"
-                                      ? t("chat.modelSelectorCapabilityChat")
-                                      : capability,
-                                  )
-                                  .join(" / ")}
-                              </small>
-                            ) : null}
-                            {badges.length ? (
-                              <span className="chat-model-option-badges">
-                                {badges.map((badge) => (
-                                  <em key={badge}>{badge}</em>
-                                ))}
-                              </span>
-                            ) : null}
                             {!isModelAvailable(model) ? (
                               <small className="chat-model-option-unavailable">
                                 {model.lifecycle === "deprecated"
@@ -977,13 +957,12 @@ const ChatModelSelector = ({
   return (
     <div className="chat-model-selector">
       <Popover
-        styles={{ body: { height: combined && !modelsExpanded ? "auto" : menuHeight } }}
-        arrow={false}
+        styles={{ body: { height: combined && !modelsExpanded ? "auto" : menuHeight, maxHeight: menuHeight } }}
         content={content}
         destroyOnHidden
         open={open}
         overlayClassName={`chat-composer-menu chat-model-selector-popover${combined && !modelsExpanded ? " is-compact" : ""}`}
-        placement="topLeft"
+        {...composerMenuPlacement}
         trigger="click"
         onOpenChange={(nextOpen: boolean) => {
           if (nextOpen && triggerDisabled) return;

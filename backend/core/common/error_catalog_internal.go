@@ -441,6 +441,7 @@ func init() {
 	registerAdditionalError("marshal review request", http.StatusInternalServerError, 2001778)
 	registerAdditionalError("marshal sciverse check body", http.StatusInternalServerError, 2001779)
 	registerAdditionalError("marshal tavily check body", http.StatusInternalServerError, 2001780)
+	registerAdditionalError("marshal keenable check body", http.StatusInternalServerError, 2002761)
 	registerAdditionalErrorPattern("mcp rpc error %d", "MCP RPC returned an error", http.StatusBadGateway, 2001781)
 	registerAdditionalErrorPattern("mcp rpc returned %d", "MCP RPC request failed", http.StatusBadGateway, 2001782)
 	registerAdditionalError("mcp sse endpoint event not found", http.StatusNotFound, 2001783)
@@ -710,6 +711,8 @@ func init() {
 	// Reuse the public generic codes while preserving the source text as Detail.
 	registerAdditionalErrorPattern("call_mode must be '%s', '%s' or '%s'", "Invalid request", http.StatusBadRequest, 2000103)
 	registerAdditionalErrorAlias("workflow is paused", "Conflict", http.StatusConflict, 2000107)
+	registerAdditionalErrorAlias("expected_state_version is required", "Invalid request", http.StatusUnprocessableEntity, 2000103)
+	registerAdditionalErrorAlias("use session or workflow scope to restore approval", "Invalid request", http.StatusUnprocessableEntity, 2000103)
 	for _, source := range []string{
 		"basic chat does not support background execution",
 		"basic chat does not support ask answers", "basic chat does not support plugin mentions",
@@ -786,6 +789,7 @@ func init() {
 		"no chat model configured", "failed to deliver tool-limit decision", "update search config failed",
 		"marshal writerdocument artifact failed", "artifact save failed", "decrypt api key failed",
 		"encrypt api key failed", "failed to create waiting task", "save approval preference failed",
+		"query approval preference failed", "decode post-step check evidence",
 		"copy failed",
 		"invalid workflow action response",
 		"unsupported model provider credential ciphertext", "decode sensitive-word check",
@@ -865,6 +869,17 @@ func init() {
 	for _, source := range []string{
 		"chat service returned no run terminal",
 		"invalid algorithm stream frame",
+		"algorithm stream interrupted chunked message",
+		"invalid algorithm chunk envelope",
+		"invalid algorithm chunk",
+		"invalid algorithm chunk metadata",
+		"algorithm chunk sequence must start at zero",
+		"algorithm chunk sequence mismatch",
+		"invalid algorithm chunk payload",
+		"invalid UTF-8 in algorithm chunked message",
+		"invalid reassembled algorithm frame",
+		"nested algorithm chunks are not supported",
+		"incomplete algorithm chunked message",
 		"read algorithm stream",
 		"algorithm emitted payload after run_finished",
 		"algorithm combined run_finished with business payload",

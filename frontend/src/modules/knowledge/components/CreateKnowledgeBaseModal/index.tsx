@@ -38,6 +38,10 @@ const { TextArea } = Input;
 const { Paragraph } = Typography;
 const CREATE_MODAL_WIDTH = 720;
 
+function paperProcessingLevel(levels: string[]) {
+  return levels.includes("parsed") ? "parsed" : levels.find(level => level !== "stored");
+}
+
 type CreateTab = "direct" | "cloud";
 
 export interface CreateKnowledgeBaseModalProps {
@@ -132,11 +136,14 @@ const CreateKnowledgeBaseModal = forwardRef<
       setCustomProfiles(options.profiles);
       setAlgorithm(options.algorithms);
       setProcessingLevels(options.processing_levels);
+      const paperLevel = paperProcessingLevel(options.processing_levels);
       const defaults = knowledgeCreationDefaults(options);
+      const profile = options.scenes.find(item => item.key === defaults.scene);
+      const sceneAvailable = profile && (defaults.scene !== "academic_papers" || paperLevel);
       form.setFieldsValue({
-        learning_profile_key: defaults.scene,
-        learning_capability_keys: options.scenes.find(item => item.key === options.default_scene)?.capabilities || [],
-        processing_level: defaults.processing_level,
+        learning_profile_key: sceneAvailable ? defaults.scene : undefined,
+        learning_capability_keys: sceneAvailable ? profile.capabilities : [],
+        processing_level: defaults.scene === "academic_papers" && paperLevel ? paperLevel : defaults.processing_level,
         algo_id: defaults.algo_id,
       });
     });
@@ -166,7 +173,7 @@ const CreateKnowledgeBaseModal = forwardRef<
   const selectedScene = Form.useWatch("learning_profile_key", form);
   function onSceneChange(key: string) {
     if (key === "academic_papers") {
-      form.setFieldValue("processing_level", "parsed");
+      form.setFieldValue("processing_level", paperProcessingLevel(processingLevels));
     }
     const builtin = learningCatalog?.profiles.find(item => item.key === key);
     if (builtin) {
@@ -278,7 +285,7 @@ const CreateKnowledgeBaseModal = forwardRef<
           {activeTab === "direct" ? (
             <>
               <Button onClick={onCancel}>{t("common.cancel")}</Button>
-              <Button type="primary" loading={loading} onClick={onOk}>
+              <Button type="primary" loading={loading} disabled={!selectedScene} onClick={onOk}>
                 {t("common.confirm")}
               </Button>
             </>

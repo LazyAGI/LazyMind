@@ -46,6 +46,7 @@ vi.mock("@/runtime/cloud/session", () => ({
 
 vi.mock("../api", () => ({
   modelProvidersApi: {
+    apiCoreModelProvidersModelProviderIdGroupsGroupIdModelsModelIdProbePost: vi.fn().mockResolvedValue({ data: { status: "passed", code: "ok", elapsed_ms: 5 } }),
     apiCoreModelProvidersGet: mocks.getProviders,
     apiCoreModelProvidersSelectedModelsGet: mocks.getSelectedModels,
     apiCoreModelProvidersSelectedProvidersGet: mocks.getSelectedProviders,
@@ -121,6 +122,7 @@ describe("Default model services with the LazyMind Cloud system provider", () =>
     fireEvent.mouseDown(llmSelect);
     const option = await screen.findByText("LazyMind Text");
     fireEvent.click(option);
+    fireEvent.click(document.activeElement!);
 
     await waitFor(() =>
       expect(mocks.saveSelectedModels).toHaveBeenCalledWith({
@@ -224,7 +226,7 @@ describe("Default model services with the LazyMind Cloud system provider", () =>
     act(() => window.dispatchEvent(new Event(LAZYMIND_CLOUD_SESSION_CHANGED_EVENT)));
 
     const row = screen.getByRole("group", { name: "modelProvider.module.llmChatTitle" });
-    expect(await within(row).findByText("cloud_signed_out")).toBeInTheDocument();
+    expect(await within(row).findByText("modelProvider.unavailableReasons.cloud_signed_out")).toBeInTheDocument();
     expect(within(row).getByText("LazyMind Text · LazyMind Cloud")).toBeInTheDocument();
     expect(row).not.toHaveClass("is-pending");
     expect(within(row).queryByRole("switch")).not.toBeInTheDocument();

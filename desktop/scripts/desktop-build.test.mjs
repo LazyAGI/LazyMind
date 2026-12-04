@@ -229,7 +229,7 @@ test("Docker prepares history samples at runtime without coupling the Core image
   assert.match(compose.replace(/\r?\n/g, "\r\n"), completedInitDependency);
 });
 
-test("Docker startup builds a native Windows Assistant Bridge", () => {
+test("The optional Docker Assistant Bridge builds a native Windows executable", () => {
   const source = readFileSync(rootMakefile, "utf8");
 
   assert.match(source, /ifeq \(\$\(OS\),Windows_NT\)[\s\S]*LAZYMIND_CLI_FILENAME := lazymind\.exe/);
@@ -238,9 +238,13 @@ test("Docker startup builds a native Windows Assistant Bridge", () => {
   assert.match(source, /_HOST_DOCKER_PREFIX := MSYS_NO_PATHCONV=1/);
   assert.match(source, /\$\(_HOST_DOCKER_USER_FLAG\)[\s\S]*GOOS="\$\(HOST_GOOS\)"/);
   assert.match(source, /local\/build\/bin\/\$\(LAZYMIND_CLI_FILENAME\)/);
+  for (const target of ["up", "up-build", "down"]) {
+    const recipe = source.split(new RegExp(`^${target}:[^\n]*`, "m"))[1].split(/^\S/m)[0];
+    assert.doesNotMatch(recipe, /assistant-bridge-/);
+  }
 });
 
-test("WSL Docker startup launches a native Windows Assistant Bridge", () => {
+test("The optional WSL launcher starts a native Windows Assistant Bridge", () => {
   const source = readFileSync(rootMakefile, "utf8");
   const launcher = readFileSync(windowsAssistantBridgeScript, "utf8");
 
@@ -861,7 +865,7 @@ test("Desktop does not create the Chat window after quitting or moving to backgr
 
   assert.match(
     createWindow,
-    /const status = await waitForDesktopHomeReady\(\);\s*if \(isQuitting \|\| windowHiddenByUser \|\| nextStartupWindow\.isDestroyed\(\)\) \{\s*return;\s*\}[\s\S]*startAttempt:[\s\S]*createHiddenRendererAttempt/,
+    /const status = await waitForDesktopHomeReady\(\);\s*if \(isQuitting\) return;\s*startAgentHost\(status\.config\.frontendPort\);\s*if \(windowHiddenByUser \|\| nextStartupWindow\.isDestroyed\(\)\) return;[\s\S]*startAttempt:[\s\S]*createHiddenRendererAttempt/,
     "quit and background state must be rechecked before creating the hidden Chat window",
   );
   assert.match(
@@ -913,6 +917,8 @@ test("Desktop opens the home page from the sidecar readiness event with status p
     source,
     /function waitForDesktopHomeReady\(\) \{[\s\S]*Promise\.race\(\[[\s\S]*waitForHomeReadySignal\(\),[\s\S]*waitForRuntimeReady\(\{ capability: "home" \}\)/,
   );
+  assert.match(source, /const status = await waitForDesktopHomeReady\(\);[\s\S]*?startAgentHost\(status\.config\.frontendPort\)/);
+  assert.match(source, /LAZYMIND_DESKTOP_OWNER_ORIGIN:[^\n]*desktopFrontendOrigin\(agentHostFrontendPort\)/);
 });
 
 test("Desktop always starts its local runtime with automatic port allocation", () => {
@@ -943,12 +949,12 @@ test("Desktop supervises the external Agent host until the application quits", (
   );
   assert.match(
     source,
-    /function beginFastQuit[\s\S]*clearTimeout\(agentHostRestartTimer\)[\s\S]*agentHostProcess\?\.kill\(\)/,
+    /function beginFastQuit[\s\S]*clearTimeout\(agentHostRestartTimer\)[\s\S]*agentHostProcess\?\.stdin\.end\(\)/,
     "application shutdown must disable supervision before stopping the Agent host",
   );
   assert.match(
     source,
-    /"agent", "host", "run", "--provider", "all", "--owner-pid", String\(process\.pid\)/,
+    /"assistant", "serve", "--desktop", "--owner-pid", String\(process\.pid\)[\s\S]*?stdio: \["pipe", "ignore", "pipe"\]/,
     "the Agent host must self-terminate if Desktop exits without running cleanup",
   );
 });

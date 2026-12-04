@@ -34,6 +34,7 @@ const { createUpdateRuntimeClient } = require("./update-runtime-client");
 const { readRuntimeUpdateState } = require("./runtime-update-state");
 const { guardDesktopStartup, prepareDesktopStartup, adoptDesktopRepair, recordUpdateStartup } = require("./update-startup");
 const { localFileAction, openChatExternal } = require("./chat-link-actions");
+const { collectMarkdownImages } = require('./markdown-images');
 const { revealDirectoryFile } = require("./directory-file");
 const {
   desktopRuntimeReady,
@@ -251,6 +252,7 @@ let sidecarStructuredFailure = "";
 let sidecarEventBuffer = "";
 let homeReadyStatus = null;
 let homeReadyWaiters = [];
+let agentHostFrontendPort;
 let guardProcess;
 let guardPID = 0;
 let guardReadyPromise;
@@ -272,12 +274,13 @@ function handleDesktopWork(channel, handler) {
     try { return await handler(...args); } finally { desktopUpdateWork--; }
   });
 }
-function stopDesktopUpdateChild(child) {
+function stopDesktopUpdateChild(child, requestStop = process => process.kill()) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => { child.removeListener("close", onClose); reject(Object.assign(new Error("runtime_stop_failed"), { code: "runtime_stop_failed" })); }, 10_000);
     const onClose = () => { clearTimeout(timeout); resolve(); };
-    child.once("close", onClose); child.kill();
+    child.once("close", onClose);
+    requestStop(child);
   });
 }
 let windowHiddenByUser = false;
@@ -456,7 +459,8 @@ function sidecarEnv() {
     LAZYMIND_CLIENT_INSTANCE_ID: clientInstanceId,
     LAZYMIND_CLOUD_BASE_URL: cloudBaseURL,
     LAZYMIND_DESKTOP_APP_VERSION: app.getVersion(),
-    LAZYMIND_DESKTOP_OWNER_PID: String(process.pid),
+    LAZYMIND_DESKTOP_OWNER_PID: isExternalRuntimeDev ? "" : String(process.pid),
+    LAZYMIND_DESKTOP_OWNER_ORIGIN: isExternalRuntimeDev ? "" : desktopFrontendOrigin(agentHostFrontendPort),
     LAZYMIND_RUNTIME_RESOURCES_ROOT: runtimeResourcesRoot,
     LAZYMIND_LOCAL_NETWORK_PROFILE: "localhost",
     LAZYMIND_LOCAL_PORTS_PINNED: "false",
@@ -883,9 +887,12 @@ function runAgentConnector(agent, action, refreshInstallations = false) {
       : agent === "codex" ? agentConnectorCodexInstallTimeoutMs : agentConnectorInstallTimeoutMs)
       : agent === "deepseek-harness" && action === "disconnect" ? agentConnectorDisconnectTimeoutMs
       : action === "status" ? agentConnectorStatusTimeoutMs : agentConnectorActionTimeoutMs,
+    undefined,
+    { hardTimeout: action === "status" },
   );
   if (installWorkflow) {
-    return runConnectorJSON(["assistant", "start"], agentConnectorActionTimeoutMs).then(run).then(result => {
+    startAgentHost();
+    return run().then(result => {
       if (agent === "codex") agentRecovery.start();
       return result;
     });
@@ -1004,6 +1011,7 @@ async function runExecutorConnector(provider, action) {
     codex: new Set(["status", "enable", "disable"]),
     cursor: new Set(["status", "enable", "disable"]),
     workbuddy: new Set(["status", "enable", "disable"]),
+    "deepseek-harness": new Set(["status", "enable", "disable"]),
   };
   if (!allowedActions[provider]?.has(action)) {
     throw new Error(`Unsupported external executor action: ${provider}/${action}`);
@@ -1012,7 +1020,7 @@ async function runExecutorConnector(provider, action) {
     ["internal", "executor", provider, action],
     agentConnectorActionTimeoutMs,
   );
-  if (action !== "status") {
+  if (action !== "status" && provider !== "deepseek-harness") {
     restartAgentHost();
   }
   return result;
@@ -1050,7 +1058,7 @@ function readAgentBindings() {
 function restartAgentHost() {
   agentHostRestartAttempts = 0;
   if (agentHostProcess) {
-    agentHostProcess.kill();
+    agentHostProcess.stdin.end();
   } else {
     startAgentHost();
   }
@@ -1061,10 +1069,17 @@ function runConnectorJSON(args, timeout, input, options = {}) {
     let closed = false, finish;
     const child = execFile(agentConnectorPath, args, {
       env: sidecarEnv(),
-      timeout,
+      // Go can intercept SIGTERM while a synchronous filesystem read is blocked.
+      // Abort settles the call independently of the child exit.
+      timeout: options.hardTimeout ? undefined : timeout,
       windowsHide: isWindows,
-      signal: options.signal,
+      signal: options.hardTimeout ? AbortSignal.timeout(timeout) : options.signal,
     }, (error, stdout, stderr) => {
+      if (options.hardTimeout && error?.code === "ABORT_ERR") {
+        child.kill("SIGKILL");
+        resolve({ reason: "agent_status_timeout" });
+        return;
+      }
       finish = () => {
         if (error) {
           error.message = String(stderr || stdout || error.message).trim();
@@ -1117,22 +1132,27 @@ function scheduleAgentHostRestart() {
   agentHostRestartTimer.unref?.();
 }
 
-function startAgentHost() {
-  if (runtimeStopping || agentHostProcess || isQuitting || isInstallerWarmup || !fs.existsSync(agentConnectorPath)) {
+function startAgentHost(frontendPort = agentHostFrontendPort) {
+  agentHostFrontendPort = frontendPort;
+  if (runtimeStopping || agentHostProcess || isQuitting || isInstallerWarmup || isExternalRuntimeDev || !fs.existsSync(agentConnectorPath)) {
     return;
   }
+  if (!desktopFrontendOrigin(frontendPort)) return;
   clearTimeout(agentHostRestartTimer);
   agentRecovery.start();
   agentHostRestartTimer = undefined;
   const child = spawn(agentConnectorPath, [
-    "agent", "host", "run", "--provider", "all", "--owner-pid", String(process.pid),
+    "assistant", "serve", "--desktop", "--owner-pid", String(process.pid),
   ], {
     env: sidecarEnv(),
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: ["pipe", "ignore", "pipe"],
     detached: false,
     windowsHide: isWindows,
   });
   agentHostProcess = child;
+  // EOF requests a graceful shutdown. The pipe may already be closed when
+  // Desktop is handling the exit of a failed child.
+  child.stdin.on("error", () => {});
   clearTimeout(agentHostStableTimer);
   agentHostStableTimer = setTimeout(() => {
     agentHostRestartAttempts = 0;
@@ -1577,7 +1597,7 @@ function restartRuntimeAfterFolderAccessChange({ reload = true } = {}) {
     clearTimeout(agentHostStableTimer);
     agentHostRestartTimer = undefined;
     agentHostStableTimer = undefined;
-    agentHostProcess?.kill();
+    agentHostProcess?.stdin.end();
     appendStartupLog("desktop", "runtime restart: stopping services and auxiliary processes");
     const monitor = runtimeProcess;
     let monitorClosed = Promise.resolve();
@@ -1604,7 +1624,7 @@ function restartRuntimeAfterFolderAccessChange({ reload = true } = {}) {
       const status = await waitForRuntimeReady();
       const window = activeWindow();
       if (reload && window && !window.isDestroyed()) window.webContents.reload();
-      startAgentHost();
+      startAgentHost(status.config.frontendPort);
       appendStartupLog("desktop", "runtime restart completed");
       return status;
     } catch (error) {
@@ -1693,6 +1713,8 @@ function startRuntime() {
   resetStartupLogsForRun();
   ensureDesktopLogDirs();
   runtimeProcessExit = null;
+  homeReadyStatus = null;
+  agentHostFrontendPort = undefined;
   sidecarStderrTail = "";
   sidecarStructuredFailure = "";
   sidecarEventBuffer = "";
@@ -1753,7 +1775,7 @@ function beginFastQuit(reason = "quit") {
   clearTimeout(agentHostStableTimer);
   agentHostRestartTimer = undefined;
   agentHostStableTimer = undefined;
-  agentHostProcess?.kill();
+  agentHostProcess?.stdin.end();
   agentHostProcess = undefined;
   cloudOAuthCallbackRelay?.close();
   cloudOAuthCallbackRelay = null;
@@ -2680,10 +2702,9 @@ async function createWindow() {
   broadcastStartupDiagnostics();
   try {
     const status = await waitForDesktopHomeReady();
-    if (isQuitting || windowHiddenByUser || nextStartupWindow.isDestroyed()) {
-      return;
-    }
-    startAgentHost();
+    if (isQuitting) return;
+    startAgentHost(status.config.frontendPort);
+    if (windowHiddenByUser || nextStartupWindow.isDestroyed()) return;
     const runtimeReadyPromise = waitForRuntimeReady();
     const readyRendererAttempt = await waitForRendererWithRuntimeRecovery({
       startAttempt: async () => {
@@ -2750,6 +2771,19 @@ ipcMain.on("lazymind:renderer-ready", (event) => {
   }
   startupMetricsRecorder.mark("rendererReady");
   rendererReadyWait.notify();
+});
+
+ipcMain.handle('lazymind:collectMarkdownImages', async (event, payload) => {
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  if (isQuitting || !isTrustedNotificationSender(event, owner, notificationFrontendOrigin())
+    || typeof payload?.filename !== 'string' || payload.filename.length > 4096
+    || !Array.isArray(payload.references) || payload.references.length > 32) {
+    return { images: [], warnings: ['无法读取引用图片。'] };
+  }
+  try {
+    const access = loadAccessState(localFolderAccessStatePath);
+    return await collectMarkdownImages(payload.filename, payload.references, access.allowedRoots);
+  } catch { return { images: [], warnings: ['引用图片读取失败，正文仍可使用。'] }; }
 });
 
 ipcMain.handle("lazymind:runtimeStatus", () => readStatus());
@@ -2856,7 +2890,10 @@ const updateRuntime = createUpdateRuntimeClient({
     await managedBrowser.clear();
     // The ready sidecar is a status monitor, not the service supervisor. Close
     // it before the strict process census to avoid waiting for its own marker.
-    await Promise.all([stopDesktopUpdateChild(agentHostProcess), stopDesktopUpdateChild(runtimeProcess)]);
+    await Promise.all([
+      stopDesktopUpdateChild(agentHostProcess, agent => agent.stdin.end()),
+      stopDesktopUpdateChild(runtimeProcess),
+    ]);
   },
   verifyStartup: async () => {
     const status = await waitForRuntimeReady();

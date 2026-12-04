@@ -49,6 +49,11 @@ def semver(version):
     return int(major), int(minor), int(patch), pre is None, identifiers
 
 
+def recent_delta_source_ids(releases):
+    newest = sorted(releases, key=lambda release: semver(release['version']), reverse=True)[:5]
+    return {release['releaseId'] for release in newest}
+
+
 def check_tree(tree, windows):
     folded = set()
     for name in tree:
@@ -324,6 +329,8 @@ def build(request, target_zip):
             return target_zip.open(members[name])
 
     output = directory / 'deltas'
+    recent = recent_delta_source_ids(item['release'] for item in request['sources'])
+    built = {}
     for item in request['sources']:
         root, source = Path(item['directory']), item['release']
         sid = source['releaseId']
@@ -345,23 +352,26 @@ def build(request, target_zip):
                         'Source archive release identity mismatch')
                 require(native['mode'] == item['mode'] and native['protocol'] == source['updaterProtocol'],
                         'Source archive update protocol mismatch')
+        if sid not in recent:
+            continue
         output.mkdir(exist_ok=True)
         write_delta(output / (sid + '.zip'), source, target, before, after, open_file, before_meta, after_meta, open_metadata, root_mode)
+        built[sid] = source['package']['sha256']
+    return built
 
 
 if __name__ == '__main__':
     request = json.load(sys.stdin.buffer)
     if request['release']['platform'] == 'darwin':
         with zipfile.ZipFile(Path(request['directory']) / 'package.zip') as target_zip:
-            build(request, target_zip)
+            sources = build(request, target_zip)
     else:
-        build(request, None)
+        sources = build(request, None)
 
     if request['release'].get('updaterProtocol') == 2:
         from desktop_delta_feed import make_index, feed_bytes, windows_uninstaller
         directory = Path(request['directory'])
         release = request['release']
-        sources = {s['release']['releaseId']: s['release']['package']['sha256'] for s in request['sources']}
         proof = json.loads((directory / 'delta-build.json').read_bytes()) if release['platform'] == 'windows' else None
         feed_path = directory / 'feed.json'
         index = make_index(release, sources, directory / 'deltas', proof)

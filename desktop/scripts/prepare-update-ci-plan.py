@@ -111,19 +111,19 @@ def verified_edge(pair, source, target, report, baseline):
     if report is None:
         raise PlanError('Native format evidence is required for each release pair')
     path, value = report
-    format_changed = source['formatProfile'] != target['formatProfile']
     if value.get('passed') is False:
         reason = value.get('reason')
         if baseline:
             raise PlanError('The latest published source must pass native compatibility verification')
         if (set(value) != {'sourceReleaseId', 'targetReleaseId', 'passed', 'reason'}
                 or reason not in ('component_removed', 'format_mismatch', 'index_incompatible')
-                or (reason == 'format_mismatch') != format_changed):
+                or (reason == 'format_mismatch' and source['formatProfile'] == target['formatProfile'])):
             raise PlanError('Invalid native incompatibility result for the selected release artifacts')
         return None
     classes = [{field: source['componentDescriptor'][field] for field in RAG_CLASS_FIELDS}]
     target_sha = target['release']['components']['sha256']
-    if (format_changed or value.get('passed') is not True or value.get('readOnly') is not True
+    if (value.get('passed') is not True or value.get('readOnly') is not True
+            or value.get('sourceDataProfile', value.get('dataProfile')) != source['formatProfile']
             or value.get('dataProfile') != target['formatProfile'] or value.get('sourceClasses') != classes
             or value.get('targetComponentsSHA256') != target_sha
             or not re.fullmatch(r'[0-9a-f]{64}', value.get('fixtureSHA256', ''))):
@@ -238,8 +238,6 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
                         raise PlanError('Source release record does not match published policy')
                     prior = loaded[0]
                     validate_record(prior, config)
-                    if baseline and prior['formatProfile'] != target['formatProfile']:
-                        raise PlanError('The baseline upgrade requires matching v2 data formats')
                     # Clients that need a bridge must also trust the new signed policy.
                     selected[source_id] = loaded
                     if verify_source_only:

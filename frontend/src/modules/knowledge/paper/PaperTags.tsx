@@ -1,7 +1,7 @@
 import { useId, useRef, useState, type ChangeEvent, type KeyboardEvent, type RefObject } from 'react';
 import { Button, Checkbox, Input, Popover, type InputRef } from 'antd';
 import type { CheckboxChangeEvent } from 'antd/es/checkbox';
-import { CloseOutlined, PlusOutlined } from '@ant-design/icons';
+import { CloseOutlined, DeleteOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { getPaperTags, isUserPaperTag, paperTagOrder, type PaperRecord } from './model';
 import './PaperTags.scss';
 
@@ -12,12 +12,13 @@ interface Props {
     collectionTags: string[];
     canWrite: boolean;
     disabled: boolean;
+    onDelete: (tag: string) => Promise<void>;
     onChange: (change: PaperTagChange) => Promise<void>;
 }
 
 const collapsedTagCount = 2;
 
-export default function PaperTags({ paper, collectionTags, canWrite, disabled, onChange }: Props) {
+export default function PaperTags({ paper, collectionTags, canWrite, disabled, onChange, onDelete }: Props) {
     const [expanded, setExpanded] = useState(false);
     const [open, setOpen] = useState(false);
     const trigger = useRef<HTMLButtonElement>(null);
@@ -55,14 +56,14 @@ export default function PaperTags({ paper, collectionTags, canWrite, disabled, o
             onOpenChange={(next: boolean) => { if (!next || !disabled) setOpen(next); }}
             afterOpenChange={(visible: boolean) => { if (visible) input.current?.focus({ preventScroll: true }); }}
             content={<>{open && <PaperTagPicker title={paper.metadata.title} tags={tags} tagCount={paper.tags.length}
-                collectionTags={collectionTags} disabled={disabled} input={input} onClose={close} onAdd={add} />}</>}>
+                collectionTags={collectionTags} disabled={disabled} input={input} onClose={close} onAdd={add} onDelete={onDelete} />}</>}>
             <button ref={trigger} type="button" className="paper-row-tag-add" aria-label="添加标签" aria-haspopup="dialog"
                 aria-expanded={open} disabled={disabled && !open}><PlusOutlined /> 标签</button>
         </Popover>}
     </div>;
 }
 
-function PaperTagPicker({ title, tags, tagCount, collectionTags, disabled, input, onClose, onAdd }: {
+function PaperTagPicker({ title, tags, tagCount, collectionTags, disabled, input, onClose, onAdd, onDelete }: {
     title: string;
     tags: string[];
     tagCount: number;
@@ -70,6 +71,7 @@ function PaperTagPicker({ title, tags, tagCount, collectionTags, disabled, input
     disabled: boolean;
     input: RefObject<InputRef>;
     onClose: () => void;
+    onDelete: (tag: string) => Promise<void>;
     onAdd: (tags: string[]) => Promise<void>;
 }) {
     const headingId = useId();
@@ -106,6 +108,19 @@ function PaperTagPicker({ title, tags, tagCount, collectionTags, disabled, input
         updateSearch('');
         input.current?.focus({ preventScroll: true });
     };
+    const deleteTag = async (tag: string) => {
+        if (busy) return;
+        setError('');
+        setSaving(true);
+        try {
+            if (collectionTags.includes(tag)) await onDelete(tag);
+            setDraft(current => current.filter(item => item !== tag));
+        } catch (cause) {
+            setError(cause instanceof Error ? cause.message : '标签删除失败，请重试');
+        } finally {
+            setSaving(false);
+        }
+    };
     const save = async () => {
         if (busy || !additions.length || overLimit) return;
         setSaving(true);
@@ -121,36 +136,37 @@ function PaperTagPicker({ title, tags, tagCount, collectionTags, disabled, input
         onClose();
     }}>
         <div className="paper-tag-picker-heading">
-            <strong id={headingId}>添加标签</strong>
+            <div className="paper-tag-picker-context">
+                <strong id={headingId}>添加标签</strong>
+                <p title={title}>{title}</p>
+            </div>
             <Button type="text" size="small" icon={<CloseOutlined />} aria-label="关闭添加标签" onClick={onClose} />
         </div>
-        <p className="paper-tag-picker-title" title={title}>{title}</p>
-        <Input ref={input} allowClear value={search} aria-label="搜索或新建标签" placeholder="搜索或新建标签"
+        <Input ref={input} allowClear prefix={<SearchOutlined aria-hidden />} value={search} aria-label="搜索或新建标签" placeholder="搜索或新建标签"
             disabled={busy} onChange={(event: ChangeEvent<HTMLInputElement>) => updateSearch(event.target.value)} onPressEnter={(event: KeyboardEvent<HTMLInputElement>) => {
                 if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                 event.preventDefault();
                 create();
             }} />
-        <div className="paper-tag-picker-count">
-            <span>论文集标签</span><span aria-live="polite">{term ? `匹配 ${matches.length} 个` : `${matches.length} 个`}</span>
-        </div>
         <div ref={scroll} className="paper-tag-picker-scroll" role="region" aria-label="论文集标签列表">
             {groups.map(group => group.tags.length > 0 && <fieldset key={group.name} className="paper-tag-picker-group">
-                <legend>{group.name}</legend>
-                <div className="paper-tag-picker-grid">
-                    {group.tags.map(tag => <Checkbox key={tag} disabled={busy || group.locked} checked={group.locked || draft.includes(tag)}
+                <legend>{group.name}<span aria-hidden="true">{group.tags.length}</span></legend>
+                {group.tags.map(tag => <div key={tag} className="paper-tag-option">
+                    <Checkbox disabled={busy || group.locked} checked={group.locked || draft.includes(tag)}
                         onChange={(event: CheckboxChangeEvent) => {
                             setDraft(event.target.checked ? [...draft, tag] : draft.filter(item => item !== tag));
                             setError('');
-                        }}>{tag}</Checkbox>)}
-                </div>
+                        }}><span title={tag}>{tag}</span></Checkbox>
+                    <Button type="text" size="small" disabled={busy} icon={<DeleteOutlined />} aria-label={`删除论文集标签 ${tag}`}
+                        title="从本论文集及其所有论文中删除" onClick={() => void deleteTag(tag)} />
+                </div>)}
             </fieldset>)}
             {!matches.length && <p className="paper-tag-picker-empty">{term ? '没有匹配的标签' : '论文集还没有标签'}</p>}
         </div>
         {canCreate && !createError && <button type="button" className="paper-tag-picker-create" disabled={busy} onClick={create}>＋ 新建「{term}」</button>}
         {(createError || overLimit || error) && <p className="paper-tag-picker-error" role="alert">{createError || (overLimit ? '每篇论文最多 100 个标签' : error)}</p>}
         <div className="paper-tag-picker-footer">
-            <span>待添加 {additions.length} 个标签</span>
+            {additions.length > 0 && <span role="status">待添加 {additions.length} 个标签</span>}
             <div className="paper-tag-picker-actions">
                 <Button size="small" autoInsertSpace={false} onClick={onClose}>取消</Button>
                 <Button size="small" autoInsertSpace={false} type="primary" loading={saving} disabled={busy || !additions.length || overLimit} onClick={() => void save()}>添加</Button>

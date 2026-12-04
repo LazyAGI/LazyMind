@@ -142,7 +142,7 @@ func decide(p Policy, c Config, state LocalState) Decision {
 			if _, exists := visited[e.TargetID]; exists {
 				continue
 			}
-			if e.MigrationProfile != "same-v1" && !(p.SchemaVersion == 2 && e.MigrationProfile == "format-v2") {
+			if e.MigrationProfile != "same-v1" && !(p.SchemaVersion == 2 && validV2Migration(*e)) {
 				unknownMigration = true
 				continue
 			}

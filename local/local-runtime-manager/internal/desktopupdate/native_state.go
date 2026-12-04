@@ -116,6 +116,11 @@ type NativeRecord struct {
 	WantedComponents []string                         `json:"wantedComponents,omitempty"`
 }
 
+// ForwardMigration is authorized only for the original, signed target of the transaction.
+func (r *NativeRecord) ForwardMigration() bool {
+	return r.RepairTarget == nil && r.SourceDataProfile != r.TargetDataProfile
+}
+
 func (r *NativeRecord) EffectiveTarget() (string, string, string, *ComponentDescriptor) {
 	var rag *ComponentDescriptor
 	if component, ok := r.EffectiveComponents()["rag"]; ok {
@@ -186,7 +191,7 @@ func writeNativeRecord(root string, r *NativeRecord) error {
 
 func validateNativeRecord(r *NativeRecord) error {
 	bad := func() error { return failure("update_request_invalid", nil) }
-	if r.Version != 2 || len(r.TransactionID) != 32 || !digestPattern.MatchString(r.TransactionID+r.TransactionID) || !identifier.MatchString(r.SourceReleaseID) || !identifier.MatchString(r.TargetReleaseID) || r.SourceDataProfile == "" || r.SourceDataProfile != r.TargetDataProfile {
+	if r.Version != 2 || len(r.TransactionID) != 32 || !digestPattern.MatchString(r.TransactionID+r.TransactionID) || !identifier.MatchString(r.SourceReleaseID) || !identifier.MatchString(r.TargetReleaseID) || r.SourceDataProfile == "" || (r.SourceDataProfile != r.TargetDataProfile && (!formatProfilePattern.MatchString(r.SourceDataProfile) || !formatProfilePattern.MatchString(r.TargetDataProfile))) {
 		return bad()
 	}
 	if r.Phase != "pending" && r.Phase != "installing" && r.Phase != "activated" && r.Phase != "repair" {

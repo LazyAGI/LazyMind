@@ -15,6 +15,8 @@ def verify_pairs(plan, current, output, platform, unsigned_test, target_componen
     reports.mkdir(parents=True)
     probe = Path(__file__).with_name('verify-update-format.py')
     pairs = json.loads((plan / 'pairs.json').read_text(encoding='utf-8'))
+    delta_builder = runpy.run_path(str(Path(__file__).with_name('desktop-update-delta.py')))
+    delta_sources = delta_builder['recent_delta_source_ids'](pair['sourceRelease'] for pair in pairs)
     with tempfile.TemporaryDirectory() as scratch:
         for pair in pairs:
             source = pair['sourceReleaseId']
@@ -29,8 +31,9 @@ def verify_pairs(plan, current, output, platform, unsigned_test, target_componen
                 command.extend(['--target-components-dir', str(target_components_dir)])
             published = Path(scratch) / 'source.json'
             published.write_text(json.dumps(pair['sourceRelease']), encoding='utf-8')
-            command.extend(['--published-source', str(published), '--source-record-output', str(source_record),
-                            '--delta-output', str(output / 'delta' / target / 'deltas')])
+            command.extend(['--published-source', str(published), '--source-record-output', str(source_record)])
+            if source in delta_sources:
+                command.extend(['--delta-output', str(output / 'delta' / target / 'deltas')])
             print(f'Verifying {source} -> {target}', flush=True)
             subprocess.run(command, check=True)
             if pair['baseline'] and json.loads((reports / (source + '.json')).read_text(encoding='utf-8')).get('passed') is not True:

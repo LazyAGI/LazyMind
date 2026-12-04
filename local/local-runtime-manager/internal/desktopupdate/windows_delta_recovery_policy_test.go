@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -225,6 +226,15 @@ func TestRetainedWindowsUninstallerRequiresCachedFeedAndAuthorizedAncestry(t *te
 	check(false)
 	f.policy["policySequence"] = 44
 	f.policy["revoked"] = []string{}
+	edge := f.policy["edges"].([]any)[0].(map[string]any)
+	edge["migrationProfile"] = ForwardMigrationProfile
+	edge["sourceDataProfiles"] = []string{"format-v2-" + strings.Repeat("1", 64)}
+	edge["targetDataProfile"] = "format-v2-" + strings.Repeat("2", 64)
+	publish()
+	check(false) // The historical route ends at a different installed profile.
+	d.Edge.SourceDataProfiles = []string{edge["targetDataProfile"].(string)}
+	check(true)
+	f.policy["policySequence"] = 45
 	f.policy["edges"] = []any{}
 	publish()
 	check(false)

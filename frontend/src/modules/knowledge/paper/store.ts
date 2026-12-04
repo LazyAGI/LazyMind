@@ -1,3 +1,4 @@
+import { getPaperTags } from './model';
 import { parseLibraryBackup } from './libraryBackup';
 import { computeTextSha256 } from '../utils/fileHash';
 import type { PaperLibraryData, PaperRecord, PaperMetadata, PaperFolder } from './model';
@@ -23,6 +24,8 @@ const core = `${BASE_URL}/api/core/academic`;
 function checkData(data: PaperLibraryData): PaperLibraryData {
     if (!data || !['papers', 'folders', 'attachments', 'notes'].every(key => Array.isArray(data[key as keyof PaperLibraryData])))
         throw new Error('服务器论文库数据格式无效，请重试');
+    if (data.collectionTags !== undefined && (!Array.isArray(data.collectionTags) || !data.collectionTags.every(tag => typeof tag === 'string')))
+        throw new Error('服务器论文集标签格式无效，请重试');
     if (!data.papers.every(p => p.id && Number.isSafeInteger(p.revision) && p.revision > 0 && p.metadata && typeof p.metadata.title === 'string' && Array.isArray(p.metadata.authors) && p.metadata.identifiers && Array.isArray(p.tags) && Array.isArray(p.attachmentIds) && Array.isArray(p.noteIds)))
         throw new Error('服务器论文条目格式无效，请重试');
     return data;
@@ -32,6 +35,12 @@ export function decodePersistedLibrary(value: unknown): PersistedPaperLibrary {
         throw new Error('服务器论文库响应格式无效');
     const data = value as { data: PaperLibraryData; can_write: boolean; paper_count: number; pdf_attachment_count: number; active: boolean };
     return { data: checkData(data.data), canWrite: data.can_write, paperCount: data.paper_count, pdfAttachmentCount: data.pdf_attachment_count, active: data.active };
+}
+export async function readSavedPaperLibrary(dataset: string, signal?: AbortSignal): Promise<PersistedPaperLibrary> {
+    const { data } = await axiosInstance.get(`${core}/library`, {
+        params: { target_dataset_id: dataset, include_processing: false }, signal, timeout: 30000, silentError: true,
+    } as never);
+    return decodePersistedLibrary(data);
 }
 export async function loadPersistedPaperLibrary(dataset: string): Promise<PersistedPaperLibrary> {
     const { data } = await axiosInstance.get(`${core}/library`, { params: { target_dataset_id: dataset }, timeout: 30000, silentError: true } as never);
@@ -68,6 +77,7 @@ export function patchLibraryPaper(dataset: string, paper: PaperRecord, changes: 
     tags?: string[];
     primary_attachment_id?: string;
 }) { return mutation(dataset, 'patch', `library/papers/${encodeURIComponent(paper.id)}`, { revision: paper.revision, ...changes, ...(changes.metadata ? { metadata: writableMetadata(changes.metadata) } : {}) }); }
+export function deleteLibraryTag(dataset: string, tag: string) { return mutation(dataset, 'post', 'library/tags:delete', { tag }); }
 const targets = (papers: PaperRecord[]) => papers.map(p => ({ id: p.id, revision: p.revision }));
 export function moveLibraryPapers(dataset: string, papers: PaperRecord[], folderId: string | null) { return mutation(dataset, 'post', 'library/papers:move', { items: targets(papers), folder_id: folderId || '' }); }
 export function removeLibraryPapers(dataset: string, papers: PaperRecord[]) { return mutation(dataset, 'post', 'library/papers:remove', { items: targets(papers) }); }
@@ -87,13 +97,16 @@ function writableMetadata(metadata: PaperMetadata): PaperMetadata {
 }
 function importPaper(paper: PaperRecord) { const { id, metadata, folderId, source, sourceUrl, arxivVersion, tags } = paper; return { id, metadata: writableMetadata(metadata), folderId, source, sourceUrl, arxivVersion, tags }; }
 export function importLibraryPapers(dataset: string, papers: PaperRecord[], folders: PaperFolder[], key: string, format: 'bib' | 'ris' | 'csv', fileName?: string) { return mutation(dataset, 'post', 'imports', { entry_type: 'bibliography', target_dataset_id: dataset, idempotency_key: key, format, file_name: fileName, folders: folders.map(f => ({ id: f.id, name: f.name, parentId: f.parentId || null, revision: f.revision || 0 })), items: papers.map(paper => ({ paper: importPaper(paper) })) }); }
-export function confirmLibraryPdf(dataset: string, paper: PaperRecord, documentId: string, key: string, version?: string) { return mutation(dataset, 'post', 'imports', { entry_type: 'pdf_upload', target_dataset_id: dataset, idempotency_key: key, items: [{ paper: importPaper(paper), document_id: documentId, revision: paper.revision, confirmed: true, candidate: { version } }] }); }
+export function confirmLibraryPdf(dataset: string, paper: PaperRecord, documentId: string, key: string, version?: string, replaceAttachmentId?: string) { return mutation(dataset, 'post', 'imports', { entry_type: 'pdf_upload', target_dataset_id: dataset, idempotency_key: key, items: [{ paper: importPaper(paper), document_id: documentId, revision: paper.revision, confirmed: true, replace_attachment_id: replaceAttachmentId, candidate: { version } }] }); }
 export function mergeLibraryChanges(current: PaperLibraryData, change: LibraryChanges): PaperLibraryData {
     const removed = new Set(change.removedPaperIds || []), changed = new Set(change.data.papers.map(p => p.id));
     const merge = <T extends {
         id: string;
     }>(old: T[], fresh: T[]) => { const updates = new Map(fresh.map(item => [item.id, item])); const previous = new Set(old.map(item => item.id)); return [...old.map(item => updates.get(item.id) || item), ...fresh.filter(item => !previous.has(item.id))]; };
     const data: PaperLibraryData = { ...current, ...change.data };
+    if (removed.size && !change.data.collectionTags) {
+        data.collectionTags = [...new Set([...(current.collectionTags || []), ...getPaperTags(current.papers.filter(p => removed.has(p.id)).flatMap(p => p.tags))])];
+    }
     data.papers = merge(current.papers.filter(p => !removed.has(p.id)), change.data.papers);
     data.folders = merge(current.folders.filter(f => !change.removedFolderIds?.includes(f.id)), change.data.folders);
     data.attachments = [...current.attachments.filter(a => !removed.has(a.paperId) && !changed.has(a.paperId)), ...change.data.attachments];

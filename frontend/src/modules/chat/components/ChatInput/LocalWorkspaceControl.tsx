@@ -1,3 +1,4 @@
+import { composerMenuPlacement } from "./composerMenuLayout";
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Button, Input, Modal, Popover, Select, Space, Tag, message, type SelectProps } from "antd";
@@ -510,7 +511,7 @@ export default function LocalWorkspaceControl({ approvalContainer, draftWorkspac
        {!selected && <span>{t("conversationProject.directoryUnavailable")}</span>}
        <Button size="small" onClick={() => { setManageOpen(true); void loadManagedItems(); }}>{t("chat.workspace.manage")}</Button>
       </Space>}
-      {!conversationId && !initialProject && <Popover trigger="click" placement="bottomLeft" autoAdjustOverflow={false} open={workspaceMenuOpen} onOpenChange={setWorkspaceMenuOpen}
+      {!conversationId && !initialProject && <Popover trigger="click" {...composerMenuPlacement} classNames={{ root: "chat-composer-menu" }} open={workspaceMenuOpen} onOpenChange={setWorkspaceMenuOpen}
         content={<div className="local-workspace-menu">
           <Input allowClear prefix={<SearchOutlined />} value={workspaceQuery} placeholder={t("chat.workspace.searchShort")} onChange={(event: ChangeEvent<HTMLInputElement>) => setWorkspaceQuery(event.target.value)} />
           <div className="local-workspace-menu-list">
@@ -530,7 +531,8 @@ export default function LocalWorkspaceControl({ approvalContainer, draftWorkspac
       </Popover>}
       {conversationId && <span className="local-workspace-current" title={selected?.path}><FolderOpenOutlined /> {selected?.display_name ?? t("chat.workspace.unselected")}</span>}
       <Select className="local-workspace-permission" size="small" value={mode} disabled={busy || !permissionReady || initializationError || Boolean(!conversationId && disabled)}
-        classNames={{ popup: { root: "local-workspace-permission-menu" } }}
+        popupMatchSelectWidth={false} dropdownAlign={composerMenuPlacement.align}
+        classNames={{ popup: { root: "chat-composer-menu local-workspace-permission-menu" } }}
         options={Object.entries(labels).map(([value, label]) => ({ value, label }))}
         labelRender={(({ value }) => <Space size={6}><SafetyCertificateOutlined />{labels[value as WorkspacePermissionMode]}</Space>) as NonNullable<SelectProps<WorkspacePermissionMode>["labelRender"]>}
         optionRender={((option) => { const value = option.value as WorkspacePermissionMode; return <div className="local-workspace-permission-option">

@@ -196,6 +196,7 @@ func (a *genericMarkdownAdapter) Materialize(ctx context.Context, root string, f
 		}
 		units = append(units, IngestUnit{
 			LocalPath:    localPath,
+			SourcePath:   file.Path,
 			DisplayName:  displayName,
 			RelativePath: relativePath,
 			Tags:         renderedTags,

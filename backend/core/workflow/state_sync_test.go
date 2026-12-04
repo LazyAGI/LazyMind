@@ -58,7 +58,7 @@ func TestDynamicNextStepDoesNotRequireApproval(t *testing.T) {
 	for _, action := range []string{"execute", "continuation"} {
 		t.Run(action, func(t *testing.T) {
 			db, hash := humanCheckpoint(t, false)
-			if err := db.Create(&orm.WorkflowApprovalPreference{UserID: "batch-user", WorkflowID: "batch-plugin", StepID: "*", ApprovalRequired: false}).Error; err != nil {
+			if err := db.Model(&orm.WorkflowSession{}).Where("id = ?", "batch-session").Update("approval_preferences", `{"*":false}`).Error; err != nil {
 				t.Fatal(err)
 			}
 			session, err := GetSession(t.Context(), db.DB, "batch-session")
@@ -80,6 +80,62 @@ func TestDynamicNextStepDoesNotRequireApproval(t *testing.T) {
 				}
 			} else if admitted, err := prepareContinuation(t.Context(), db.DB, session.ID); err != nil || !admitted {
 				t.Fatalf("continuation rejected: %v %v", admitted, err)
+			}
+		})
+	}
+}
+
+func TestNativeSuccessBetweenDispatchesUsesCurrentChatState(t *testing.T) {
+	for _, sample := range []struct{ driver, want, reason string }{
+		{"generating", "running", "preparing"},
+		{"completed", "waiting", "next_step_required"},
+		{"failed", "failed", "controller_failed"},
+	} {
+		t.Run(sample.driver, func(t *testing.T) {
+			db, _ := humanCheckpoint(t, false)
+			if err := db.Model(&orm.WorkflowSession{}).Where("id = ?", "batch-session").Updates(map[string]any{
+				"workflow_mode": "auto", "approval_preferences": `{"*":false}`,
+				"trigger_history_id": "original-turn", "control_binding_json": `{"chat_history_id":"answer-turn"}`,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&orm.SubAgentTask{}).Where("id = ?", "review-task").Update("params",
+				json.RawMessage(`{"hand_off":false,"workflow_mode":"auto","session_id":"batch-session","step_id":"branch_b"}`)).Error; err != nil {
+				t.Fatal(err)
+			}
+			for _, history := range []orm.ChatHistory{
+				{ID: "original-turn", ConversationID: "batch-conversation", RunStatus: "completed"},
+				{ID: "answer-turn", ConversationID: "batch-conversation", RunStatus: sample.driver},
+			} {
+				if err := db.Create(&history).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Create(&orm.WorkflowSessionStep{ID: "old-canceled", SessionID: "batch-session",
+				StepID: "branch_b", Status: "canceled", Validity: "stale", TerminalCode: "WORKFLOW_INPUT_REQUIRED",
+				CreatedAt: time.Now().UTC().Add(-time.Minute)}).Error; err != nil {
+				t.Fatal(err)
+			}
+			session, err := GetSession(t.Context(), db.DB, "batch-session")
+			if err != nil {
+				t.Fatal(err)
+			}
+			projected, err := projectSession(t.Context(), db.DB, session)
+			if err != nil || projected.Display.Status != sample.want || projected.Display.Reason != sample.reason {
+				t.Fatalf("step success misreported: %+v %v; want %s/%s", projected.Display, err, sample.want, sample.reason)
+			}
+			if projected.Projection.Nodes["branch_b"].Execution != "succeeded" || len(projected.Projection.Ready) == 0 {
+				t.Fatalf("expected successful step with ready successor: %+v", projected.Projection)
+			}
+			event, err := displaystate.Enrich(db.DB, *session, json.RawMessage(`{}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var payload struct {
+				Display displaystate.View `json:"display"`
+			}
+			if err := json.Unmarshal(event, &payload); err != nil || payload.Display != projected.Display {
+				t.Fatalf("event and reload disagree: %+v %+v %v", payload.Display, projected.Display, err)
 			}
 		})
 	}
@@ -135,6 +191,7 @@ func TestHumanApprovalSurvivesPauseAndGraphCompletion(t *testing.T) {
 		t.Run(map[bool]string{false: "pause", true: "final"}[final], func(t *testing.T) {
 			db, _ := humanCheckpoint(t, final)
 			if final {
+				createExplicitFinalReview(t, db)
 				if err := freezeRouteDecision(t.Context(), db.DB, "batch-session", "branch_b", "review-task"); err != nil {
 					t.Fatal(err)
 				}
@@ -353,6 +410,7 @@ func TestPauseWaitsForEveryExecutorAndRejectsWrongReceipt(t *testing.T) {
 
 func TestPausedFinalApprovalResumesWithoutCompletingOrAcceptingReview(t *testing.T) {
 	db, _ := humanCheckpoint(t, true)
+	createExplicitFinalReview(t, db)
 	if err := freezeRouteDecision(t.Context(), db.DB, "batch-session", "branch_b", "review-task"); err != nil {
 		t.Fatal(err)
 	}
@@ -384,5 +442,34 @@ func TestPausedFinalApprovalResumesWithoutCompletingOrAcceptingReview(t *testing
 	s, _ = GetSession(t.Context(), db.DB, s.ID)
 	if s.Status != "completed" {
 		t.Fatalf("approved final checkpoint did not complete: %s", s.Status)
+	}
+}
+
+func createExplicitFinalReview(t *testing.T, db *orm.DB) {
+	t.Helper()
+	if err := db.Model(&orm.WorkflowSession{}).Where("id = ?", "batch-session").Update("approval_mode", "dynamic").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.WorkflowReviewCheckpoint{ID: "explicit-final-review", SessionID: "batch-session", StepID: "branch_b", AttemptID: "review-attempt", Status: "pending"}).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFinalOutputCompletesWithoutImplicitApproval(t *testing.T) {
+	db, _ := humanCheckpoint(t, true)
+	if err := freezeRouteDecision(t.Context(), db.DB, "batch-session", "branch_b", "review-task"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := GetSession(t.Context(), db.DB, "batch-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	projected, err := projectSession(t.Context(), db.DB, session)
+	if err != nil || session.Status != "completed" || !projected.Projection.Completed || projected.Display.Status != "completed" || projected.Display.ApprovalStepID != "" {
+		t.Fatalf("final output still requires continuation: session=%+v projection=%+v err=%v", session, projected, err)
+	}
+	var reviews int64
+	if err := db.Model(&orm.WorkflowReviewCheckpoint{}).Count(&reviews).Error; err != nil || reviews != 0 {
+		t.Fatalf("manufactured approval: %d %v", reviews, err)
 	}
 }

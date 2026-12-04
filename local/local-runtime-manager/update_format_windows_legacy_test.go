@@ -53,7 +53,7 @@ func TestUpdateFormatV2LegacyWindowsCoreLineEndings(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			f := actualUpdateFormatFixture(t, 2)
+			f := ownerFormatFixture(t, 2, publishedFormatFixture(t))
 			filename := f.paths.CoreDBPath
 			readShape := func() updateDatabaseShape {
 				t.Helper()

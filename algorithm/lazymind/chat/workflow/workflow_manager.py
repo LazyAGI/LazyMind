@@ -115,6 +115,8 @@ class WorkflowAgentContribution:
     # This callback is never exposed as a model tool.
     bind_successor: Optional[Callable[[Dict[str, Any]], None]] = None
     pending_ask: Optional[Dict[str, Any]] = None
+    # Only Core-admitted, exact lifecycle controls can use this host path.
+    continuation_tools: Optional[List[Any]] = None
 
     @property
     def required_tool_names(self) -> tuple[str, ...]:
@@ -144,7 +146,7 @@ def _step_request_input(bound_input: Optional[str], session_id: str, request_quo
 
     cfg = _agentic_config()
     current_input = str(
-        bound_input or cfg.get('workflow_current_query') or cfg.get('query') or ''
+        bound_input if bound_input is not None else cfg.get('workflow_current_query') or cfg.get('query') or ''
     ).strip()
     if request_quote:
         if not request_quote.strip() or request_quote not in current_input:
@@ -254,10 +256,6 @@ def _handoff_tool(
                 'WORKFLOW_SESSION_NOT_INITIALIZED',
                 'Call the selected trigger Workflow tool before using Session tools.',
             )
-        if checkpoint:
-            waiting = checkpoint.guard(selected_session_id, [step_id])
-            if waiting:
-                return _result_text(waiting)
         client = _client()
         state_refreshed = False
         for attempt in range(2):
@@ -265,6 +263,13 @@ def _handoff_tool(
             paused = _paused_workflow_result(frontier)
             if paused:
                 return paused
+            pending = _adaptive_input_required_result(frontier)
+            if pending:
+                return pending
+            if checkpoint and attempt == 0:
+                waiting = checkpoint.guard(selected_session_id, [step_id])
+                if waiting:
+                    return _result_text(waiting)
             allowed = set(frontier.get('ready_steps') or [])
             allowed.update(frontier.get('retryable_steps') or [])
             rewindable = set(frontier.get('rewindable_steps') or [])
@@ -447,7 +452,7 @@ def _compact_transition_result(result: Dict[str, Any]) -> Dict[str, Any]:
         or workflow_state.get('status') == 'completed'
         or compact.get('status') == 'completed'
     )
-    if completed:
+    if completed and compact.get('status') != 'failed':
         compact['status'] = 'completed'
         compact.setdefault('outcome', 'workflow_completed')
     elif not compact.get('status') and workflow_state.get('status'):
@@ -544,7 +549,7 @@ def _with_terminal_agent_control(result: Dict[str, Any], workflow_id: str = '', 
     paused = _paused_workflow_result(result)
     if paused:
         return paused
-    pending = _input_required_result(result)
+    pending = _adaptive_input_required_result(result) or _input_required_result(result)
     if pending:
         return {**result, **pending}
     # A material boundary needs a user-visible result, not guessed replacement input.
@@ -555,6 +560,11 @@ def _with_terminal_agent_control(result: Dict[str, Any], workflow_id: str = '', 
         return {**result, '_agent_control': {
             'stop': True, 'reason': 'workflow_material_check_failed',
             'final_text': '本步骤的材料检查未通过，已停止自动推进并保留原输入。请在工作流查看失败原因；检查材料或修复后可重试。',
+        }}
+    if result.get('outcome') == 'workflow_acceptance_failed':
+        return {**result, '_agent_control': {
+            'stop': True, 'reason': 'workflow_acceptance_failed',
+            'final_text': '本次执行未通过最终验收，已保留产物和验收记录。你可以查看原因后再次手动重试。',
         }}
     workflow_state = result.get('workflow_state')
     workflow_state = workflow_state if isinstance(workflow_state, dict) else {}
@@ -581,7 +591,9 @@ def _with_terminal_agent_control(result: Dict[str, Any], workflow_id: str = '', 
     if not completed:
         # Paper retries intentionally end the turn; other workflows continue
         # after success, but a failed retry must not trigger another attempt.
-        if user_retry and (workflow_id == 'paper-writing' or result.get('outcome') != 'step_succeeded'):
+        if user_retry and (
+            workflow_id == 'paper-writing' or result.get('outcome') not in {'step_succeeded', 'workflow_adjusted'}
+        ):
             return {**result, '_agent_control': result.get('_agent_control') or {
                 'stop': True, 'reason': 'workflow_retry_completed',
                 'final_text': '本次重试已执行，请在工作流中查看结果。',
@@ -605,6 +617,27 @@ def _approval_blocked_result(error: WorkflowClientError) -> Optional[Dict[str, A
             '_agent_control': {'stop': True, 'reason': 'workflow_approval_required', 'final_text': notice}}
 
 
+def _adaptive_input_required_result(result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The workflow panel owns a durable adaptive question; Chat must not ask it again."""
+    states = (result, result.get('projection'), result.get('workflow_state'))
+    pending = any(
+        isinstance(state, dict) and isinstance(state.get('display'), dict)
+        and state['display'].get('status') == 'waiting_input'
+        and (state['display'].get('input_request') or {}).get('adaptive') is True
+        for state in states
+    )
+    if not pending:
+        return None
+    notice = '工作流等待补充信息，请在工作流面板回答后继续。'
+    return {
+        **result, 'status': 'waiting', 'outcome': 'workflow_input_required',
+        'ready_steps': [], 'retryable_steps': [], 'rewindable_steps': [], 'continue_steps': [],
+        'next_action': {'tool': None, 'instruction': 'Wait for the answer in the workflow panel. Do not call ask_user.'},
+        'user_notice': notice,
+        '_agent_control': {'stop': True, 'reason': 'workflow_input_required', 'final_text': notice},
+    }
+
+
 def _input_required_result(
     result: Dict[str, Any], requested: Optional[List[str]] = None, current_input: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
@@ -624,7 +657,7 @@ def _input_required_result(
             continue
         latest = max(effective, key=lambda item: item.get('attempt', 0))
         pending = latest.get('input_required')
-        if latest.get('status') != 'cancelled' or not isinstance(pending, dict) or not pending.get('question'):
+        if latest.get('status') != 'canceled' or not isinstance(pending, dict) or not pending.get('question'):
             continue
         text = str(current_input or '').strip()
         retry_only = text.rstrip('。.!！').lower() in {'重试', '重新执行', 'retry', 're-run', 'rerun', 'try again'}
@@ -643,6 +676,7 @@ def _safe_session_tools(
     user_input: Optional[Union[str, Callable[[], str]]] = None,
     checkpoint: Optional[InputCheckpoint] = None,
     workflow_context: Optional[Dict[str, Any]] = None,
+    retry_origin: Optional[str] = None,
 ) -> List[Any]:
     """Model tools whose protocol and concurrency parameters are Host-injected."""
     capability = (
@@ -669,13 +703,15 @@ def _safe_session_tools(
     def get_workflow_state() -> Dict[str, Any]:
         """Read this conversation's authoritative Workflow state."""
         result = toolkit.get_workflow_state(session_id())
-        return _paused_workflow_result(result) or result
+        return _paused_workflow_result(result) or _adaptive_input_required_result(result) or result
 
     @_register_host_file(capability)
     def get_ready_steps() -> Dict[str, Any]:
         """Read exact forward, retryable, and rewindable targets for this Session."""
         result = toolkit.get_ready_steps(session_id())
-        return _compact_model_frontier(_paused_workflow_result(result) or result)
+        return _compact_model_frontier(
+            _paused_workflow_result(result) or _adaptive_input_required_result(result) or result,
+        )
 
     @_register_host_file(capability)
     def advance_step(step_ids: List[str], request_quote: str = '') -> Dict[str, Any]:
@@ -686,16 +722,19 @@ def _safe_session_tools(
         """
         requested = [str(value).strip() for value in step_ids if str(value).strip()]
         selected_session_id = session_id()
-        if checkpoint:
-            waiting = checkpoint.guard(selected_session_id, requested)
-            if waiting:
-                return waiting
         state_refreshed = False
         for attempt in range(2):
             frontier = toolkit.get_ready_steps(selected_session_id)
             paused = _paused_workflow_result(frontier)
             if paused:
                 return paused
+            pending = _adaptive_input_required_result(frontier)
+            if pending:
+                return pending
+            if checkpoint and attempt == 0:
+                waiting = checkpoint.guard(selected_session_id, requested)
+                if waiting:
+                    return waiting
             allowed = set(frontier.get('ready_steps') or [])
             allowed.update(frontier.get('retryable_steps') or [])
             rewindable = set(frontier.get('rewindable_steps') or [])
@@ -748,7 +787,7 @@ def _safe_session_tools(
                         )
                         for value in requested
                     ],
-                    retry_origin=(
+                    retry_origin=retry_origin or (
                         'user' if bool(cfg.get('user_authorized_workflow_retry'))
                         else 'automatic'
                     ),
@@ -2721,6 +2760,11 @@ def resolve_workflow_injection(
             # through its accepted structured result, never merely by tool name.
             tools, [action.tool.__name__ for action in completed_actions],
             patch, runtime_context, runtime_policy, bind_successor,
+            continuation_tools=(
+                _safe_session_tools(toolkit, selected_session_id, user_input='',
+                                    checkpoint=checkpoint, workflow_context=session_holder, retry_origin='user')
+                if context.get('native_continuation') in {'resume', 'approve'} else None
+            ),
         )
 
     del disabled_builtin_workflows

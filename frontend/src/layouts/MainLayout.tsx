@@ -1,5 +1,6 @@
 import { TASKS_REMOVED_EVENT, type TasksRemovedDetail } from '@/modules/taskCenter/events';
 import { useWorkflowChanges } from '@/modules/taskCenter/useWorkflowChanges';
+import WorkflowIcon from '@/modules/workflow/components/WorkflowIcon';
 import { useChatInputStore } from "@/modules/chat/store/chatInput";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -33,6 +34,7 @@ import { matchPath, Navigate, Outlet, useLocation, useNavigate } from "react-rou
 import type { UserDetailResponse } from "@/api/generated/auth-client";
 import type { Conversation } from "@/api/generated/chatbot-client";
 import { AUTH_USER_CHANGE_EVENT, AgentAppsAuth } from "@/components/auth";
+import { AUTH_USER_STORAGE_KEY, principalFor } from "@/components/authPrincipal";
 import {
   changeCurrentUserPassword,
   fetchCurrentUser,
@@ -142,6 +144,7 @@ export default function MainLayout() {
       .conversationId || "";
 
   const [userInfo, setUserInfo] = useState(() => AgentAppsAuth.getUserInfo());
+  const conversationPrincipal = principalFor(userInfo);
   const appVersion = useAppVersion();
   const isLoggedIn = Boolean(userInfo?.token);
   const datasetUserKey = JSON.stringify([
@@ -216,7 +219,7 @@ export default function MainLayout() {
   );
   const knowledgeDatasetId = matchPath("/lib/knowledge/detail/:id", pathname)?.params.id
     || matchPath("/lib/knowledge/knowledge/:knowledgeBaseId/:knowledgeId", pathname)?.params.knowledgeBaseId;
-  const { currentDataset: currentKnowledgeDataset, requestedDatasetId, datasetLoading, datasetError, loadDataset, clearDataset } = useDatasetPermissionStore();
+  const { currentDataset: currentKnowledgeDataset, requestedDatasetId, datasetLoading, datasetError, datasetErrorStatus, loadDataset, clearDataset } = useDatasetPermissionStore();
   const datasetOwner = useRef(datasetUserKey);
   const knowledgeDatasetReady = datasetOwner.current === datasetUserKey && currentKnowledgeDataset?.dataset_id === knowledgeDatasetId;
   const isPaperPage = Boolean(
@@ -297,7 +300,7 @@ export default function MainLayout() {
   const showSettingsTrigger =
     settingsMenuItems.length > 0 || !hideLocalUserControls;
   const resourceNavItems = [
-    ...(directoriesEnabled ? [{ key: "/document-directories", label: t("directories.title"), icon: <BookOutlined /> }] : []),
+    ...(directoriesEnabled ? [{ key: "/document-directories", label: t("directories.title"), icon: <WorkflowIcon name="folder-tree" size={14} /> }] : []),
     {
       key: "/lib/knowledge",
       label: t("layout.knowledgeBase"),
@@ -311,7 +314,7 @@ export default function MainLayout() {
     ...(isVocabularyEnabled() ? [{
       key: "/lib/vocabulary",
       label: t("vocabularyPage.title"),
-      icon: <BookOutlined />,
+      icon: <WorkflowIcon name="notebook-tabs" size={14} />,
     }] : []),
     ...(developerActive ? [{
       key: "/dataset-management",
@@ -386,7 +389,7 @@ export default function MainLayout() {
       return;
     }
     if (localSessionGate.loading || localSessionGate.error || agreementLoading || agreementCheckFailed) return;
-    void loadDataset(knowledgeDatasetId).catch(() => {});
+    void loadDataset(knowledgeDatasetId, true).catch(() => {});
   }, [knowledgeDatasetId, datasetUserKey, isLoggedIn, localSessionGate.loading, localSessionGate.error, agreementLoading, agreementCheckFailed, loadDataset, clearDataset]);
 
   useEffect(() => {
@@ -406,7 +409,7 @@ export default function MainLayout() {
       void refreshCloudSession();
     };
     const handleStorage = (event: StorageEvent) => {
-      if (event.key === "lazymind:user") {
+      if (!event.key || event.key === AUTH_USER_STORAGE_KEY) {
         setUserInfo(AgentAppsAuth.getUserInfo());
       }
     };
@@ -454,6 +457,7 @@ export default function MainLayout() {
   }, [isMenuCollapsed, sidebarFocusTarget]);
 
   useEffect(() => {
+    setChatConversationMode(readChatConversationMode());
     const handleFilterChange = (event: Event) => {
       const filter = (
         event as CustomEvent<{ filter?: ChatConversationFilter }>
@@ -474,7 +478,7 @@ export default function MainLayout() {
         handleFilterChange,
       );
     };
-  }, []);
+  }, [conversationPrincipal]);
 
   useEffect(() => {
     const handleConversationListRefresh = () => {
@@ -619,11 +623,11 @@ export default function MainLayout() {
     <div className="sider-module-popover sider-module-popover--grouped">
       <div className="sider-module-popover-group">
         <div className="sider-module-popover-group-header">
-          <AppstoreOutlined />
+          <WorkflowIcon name="tree-deciduous" size={14} />
           <span>{t("layout.memoryManagement")}</span>
         </div>
         {[
-          { key: "/memory-management/skills", label: t("admin.memoryTabSkills"), icon: <AppstoreOutlined /> },
+          { key: "/memory-management/skills", label: t("admin.memoryTabSkills"), icon: <WorkflowIcon name="component" size={14} /> },
           { key: "/memory-management/experience", label: t("admin.memoryTabExperience"), icon: <HistoryOutlined /> },
           { key: "/memory-management/glossary", label: t("admin.memoryTabGlossary"), icon: <BookOutlined /> },
         ].map((item) => (
@@ -951,11 +955,14 @@ export default function MainLayout() {
 
   if (knowledgeDatasetId && !knowledgeDatasetReady) {
     const error = requestedDatasetId === knowledgeDatasetId ? datasetError : '';
+    const deleted = Boolean(error) && datasetErrorStatus === 410;
+    const forbidden = Boolean(error) && datasetErrorStatus === 403;
     return <div className="local-session-gate" role="status">
       <div className="local-session-panel">
         {(datasetLoading || !error) && <Spin />}
-        <div className="local-session-message">{error ? t('layout.knowledgeLoadFailed') : t('layout.loadingKnowledge')}</div>
-        {error && <Button type="primary" onClick={() => void loadDataset(knowledgeDatasetId, true).catch(() => {})}>{t('common.retry')}</Button>}
+        <div className="local-session-message">{deleted ? t('knowledge.deletedDataset') : forbidden ? t('common.accessDenied') : error ? t('layout.knowledgeLoadFailed') : t('layout.loadingKnowledge')}</div>
+        {(deleted || forbidden) && <Button type="primary" onClick={() => navigate("/lib/knowledge/list")}>{t("knowledge.backToLibrary")}</Button>}
+        {error && !deleted && !forbidden && <Button type="primary" onClick={() => void loadDataset(knowledgeDatasetId, true).catch(() => {})}>{t('common.retry')}</Button>}
       </div>
     </div>;
   }
@@ -1022,26 +1029,30 @@ export default function MainLayout() {
               </Dropdown>
             ) : (
               <>
-                <Button
-                  type="text"
-                  className={`sider-new-chat-button${!isTaskMode ? " is-active" : ""}`}
-                  icon={<PlusOutlined />}
-                  onClick={() => handleNewChat(false)}
-                  aria-pressed={!isTaskMode}
-                  aria-label={t("layout.newChat")}
-                >
-                  {t("layout.newChat")}
-                </Button>
-                <Button
-                  type="text"
-                  className={`sider-new-chat-button${isTaskMode ? " is-active" : ""}`}
-                  icon={<PlusOutlined />}
-                  onClick={() => handleNewChat(true)}
-                  aria-pressed={isTaskMode}
-                  aria-label={t("layout.newTask")}
-                >
-                  {t("layout.newTask")}
-                </Button>
+                <Tooltip title={t("layout.newChat")} mouseEnterDelay={SIDEBAR_HOVER_DELAY}>
+                  <Button
+                    type="text"
+                    className={`sider-new-chat-button${!isTaskMode ? " is-active" : ""}`}
+                    icon={<PlusOutlined />}
+                    onClick={() => handleNewChat(false)}
+                    aria-pressed={!isTaskMode}
+                    aria-label={t("layout.newChat")}
+                  >
+                    {t("layout.newChat")}
+                  </Button>
+                </Tooltip>
+                <Tooltip title={t("layout.newTask")} mouseEnterDelay={SIDEBAR_HOVER_DELAY}>
+                  <Button
+                    type="text"
+                    className={`sider-new-chat-button${isTaskMode ? " is-active" : ""}`}
+                    icon={<PlusOutlined />}
+                    onClick={() => handleNewChat(true)}
+                    aria-pressed={isTaskMode}
+                    aria-label={t("layout.newTask")}
+                  >
+                    {t("layout.newTask")}
+                  </Button>
+                </Tooltip>
               </>
             )}
           </div>
@@ -1057,7 +1068,7 @@ export default function MainLayout() {
               align={{ offset: [-4, 0] }}
               overlayClassName="sider-module-overlay"
             >
-              <button type="button" className="sider-module-trigger" aria-label={t("layout.resourceLib")}>
+              <button type="button" className={`sider-module-trigger${resourceNavItems.some(item => matchPath(`${item.key}/*`, pathname)) ? " is-active" : ""}`} aria-label={t("layout.resourceLib")}>
                 <span className="sider-module-icon">
                   <FolderOpenOutlined />
                 </span>
@@ -1076,9 +1087,9 @@ export default function MainLayout() {
               align={{ offset: [-4, 0] }}
               overlayClassName="sider-module-overlay"
             >
-              <button type="button" className="sider-module-trigger" aria-label={t("layout.aiEvolution")}>
+              <button type="button" className={`sider-module-trigger${matchPath("/memory-management/*", pathname) || (canAccessSelfEvolution && matchPath("/self-evolution/*", pathname)) ? " is-active" : ""}`} aria-label={t("layout.aiEvolution")}>
                 <span className="sider-module-icon">
-                  <CodeOutlined />
+                  <WorkflowIcon name="orbit" size={15} />
                 </span>
                 <span className="sider-module-text">{t("layout.aiEvolution")}</span>
                 <RightOutlined className="sider-module-arrow" />
@@ -1127,6 +1138,7 @@ export default function MainLayout() {
           </div>
           <div className="sider-history" ref={sidebarHistoryRef} tabIndex={-1} aria-label={t("layout.conversationHistory")} hidden={isMenuCollapsed}>
             <RecordList
+              key={conversationPrincipal}
               ref={recordListRef}
               groupSection={(batchSelection, filters, assistants) => {
                 const types = filters.filter(value => value === "normal" || value === "task");

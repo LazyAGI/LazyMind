@@ -219,6 +219,24 @@ class RemoteWorkflowExecutor:
                     }
 
                 shared_instructions = [str(value) for value in execution.get('constraints', [])]
+                # Core's immutable attempt context owns runtime-only instructions
+                # (including answered clarification and adaptive trial evidence).
+                # execution_spec.params predates dispatch and does not contain
+                # these refinements. Deliver them to the model without editing
+                # the reusable workflow prompt or inheriting stale parent goals.
+                if context.get('instruction'):
+                    shared_instructions.append(
+                        'Instructions for this execution attempt only:\n' + str(context['instruction']))
+                prior_outputs = context.get('prior_outputs') or {}
+                if prior_outputs:
+                    task['input_slots'] = sorted(set(task.get('input_slots') or []) | set(prior_outputs))
+                    shared_instructions.append(
+                        'Read-only sources from BEFORE this adaptive trial (not current outputs): '
+                        + json.dumps(prior_outputs, ensure_ascii=False)
+                        + '. Read these exact input aliases with get_artifact before transforming prior output. '
+                        'The normal output slots were invalidated for this new attempt; do not use '
+                        'find_artifact on those output slots to locate the old source. Publish new results '
+                        'only to the original declared output slots; never overwrite the source file.')
                 for skill in execution.get('skill_files', []):
                     shared_instructions.append(
                         f"Pinned workflow Skill ({skill['path']}):\n{skill['content']}")
@@ -463,9 +481,8 @@ class RemoteWorkflowExecutor:
     ) -> None:
         """Run pinned deterministic checks without starting another SubAgent.
 
-        The package policy maps function parameters to artifacts produced by the
-        current step. Results are mirrored as ordinary tool events so Chat can
-        render configuration cards and retain an exact failure reason.
+        The package maps function parameters to bound inputs and current step outputs.
+        Chat receives ordinary tool events for the results and failure reasons.
         """
         policy = params.get('workflow_runtime') or {}
         checks = policy.get('post_step_checks') if isinstance(policy, dict) else []
@@ -510,6 +527,13 @@ class RemoteWorkflowExecutor:
                         f'deterministic post-step check input is missing: {material_id}'
                     )
                 arguments[str(parameter)] = values[material_id]
+            inputs = params.get('remote_inputs') or {}
+            for parameter, material in (check.get('input_arguments') or {}).items():
+                if parameter in arguments:
+                    raise RuntimeError(f'duplicate post-step check argument: {parameter}')
+                if material not in inputs:
+                    raise RuntimeError(f'deterministic post-step check input is not bound: {material}')
+                arguments[parameter] = inputs[material]
             artifacts_argument = str(check.get('artifacts_argument') or '').strip()
             if artifacts_argument:
                 if artifacts_argument in arguments:

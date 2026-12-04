@@ -48,6 +48,7 @@ from lazyllm.tools.tools.search import (
     SciverseSearch,
     TavilySearch,
 )
+from lazymind.chat.engine.tools.keenable_search import KeenableSearch
 from lazymind.chat.engine.tools.lazy_kb import KBToolkit
 from lazymind.provider_request import request_read_timeout
 from .artifacts import (
@@ -127,6 +128,7 @@ def _writer_retrieve(query: str) -> tuple[str, Any]:
         ('bing_search', BingSearch),
         ('bocha_search', BochaSearch),
         ('tavily_search', TavilySearch),
+        ('keenable_search', KeenableSearch),
     )
     for tool_name, search_type in candidates:
         try:
@@ -765,101 +767,6 @@ _IMAGE_URL_KEYS = (
 )
 
 
-def _is_image_url(value: str) -> bool:
-    lower = value.lower()
-    if not lower.startswith(('http://', 'https://')):
-        return False
-    extensions = ('.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.svg')
-    return any(ext in lower for ext in extensions) or any(
-        token in lower for token in ('image', 'img', 'photo', 'pic')
-    )
-
-
-def _collect_image_urls(node: Any, urls: list[str], seen: set[str]) -> None:
-    if isinstance(node, dict):
-        for key in _IMAGE_URL_KEYS:
-            value = node.get(key)
-            if isinstance(value, str) and _is_image_url(value) and value not in seen:
-                seen.add(value)
-                urls.append(value)
-        for value in node.values():
-            _collect_image_urls(value, urls, seen)
-    elif isinstance(node, list):
-        for value in node:
-            _collect_image_urls(value, urls, seen)
-
-
-def _tavily_image_urls(query: str, count: int) -> list[str]:
-    engine = TavilySearch()
-    if not engine.__key_source__():
-        return []
-    try:
-        results = engine.search(query, include_images=True, max_results=count)
-    except Exception as exc:
-        LOG.warning('[Writer] Tavily image search failed: %s', type(exc).__name__)
-        return []
-    urls: list[str] = []
-    seen: set[str] = set()
-    for item in results or []:
-        for image in (item.get('extra') or {}).get('images') or []:
-            if isinstance(image, str) and _is_image_url(image) and image not in seen:
-                seen.add(image)
-                urls.append(image)
-    return urls[:count]
-
-
-def _bocha_image_urls(query: str, count: int) -> list[str]:
-    engine = BochaSearch()
-    if not engine.__key_source__():
-        return []
-    try:
-        response = engine._request(
-            'POST',
-            f'{engine._base_url}/v1/web-search',
-            headers={'Content-Type': 'application/json'},
-            json={'query': query, 'count': min(max(count, 1), 20)},
-            timeout=engine._timeout,
-        )
-        payload = response.json()
-    except Exception as exc:
-        LOG.warning('[Writer] Bocha image search failed: %s', type(exc).__name__)
-        return []
-    urls: list[str] = []
-    _collect_image_urls(payload, urls, set())
-    return urls[:count]
-
-
-def _pick_search_engine() -> Any | None:
-    for search_type in (GoogleSearch, BingSearch, BochaSearch, TavilySearch):
-        try:
-            engine = search_type()
-            if engine.__key_source__():
-                return engine
-        except Exception:
-            continue
-    return None
-
-
-def _fallback_image_urls(query: str, count: int) -> list[str]:
-    engine = _pick_search_engine()
-    if engine is None:
-        return []
-    try:
-        results = engine.search(f'{query} reference image illustration')
-    except Exception as exc:
-        LOG.warning(
-            '[Writer] %s image search failed: %s',
-            type(engine).__name__,
-            type(exc).__name__,
-        )
-        return []
-    return [
-        str(item.get('url') or '').strip()
-        for item in results or []
-        if _is_image_url(str(item.get('url') or '').strip())
-    ][:count]
-
-
 def acquire_web_search_resources(request: Mapping[str, Any]) -> list[dict]:
     purpose = str(request.get('purpose') or '').strip()
     query = ' '.join(
@@ -867,11 +774,10 @@ def acquire_web_search_resources(request: Mapping[str, Any]) -> list[dict]:
         for part in (str(request.get('visual_type') or '').strip(), purpose)
         if part
     )
-    urls = _tavily_image_urls(query, 5)
-    if not urls:
-        urls = _bocha_image_urls(query, 5)
-    if not urls:
-        urls = _fallback_image_urls(query, 5)
+    from lazymind.chat.engine.tools.infra.image_workflow_support import _search_image_candidates
+    diagnostics: dict = {}
+    urls = _search_image_candidates(query, 5, diagnostics=diagnostics)
+    sources = {item['url']: item for item in diagnostics.get('image_sources', [])}
     instruction_id = str(request.get('instruction_id') or uuid.uuid4().hex)
     return [
         {
@@ -880,7 +786,8 @@ def acquire_web_search_resources(request: Mapping[str, Any]) -> list[dict]:
             'uri': url,
             'title': purpose or url,
             'summary': purpose,
-            'meta': {'source_type': 'web_search', 'semantic_status': 'unverified'},
+            'meta': {'source_type': 'web_search', 'semantic_status': 'unverified',
+                     'source_metadata': sources.get(url, {})},
         }
         for index, url in enumerate(urls, start=1)
     ]
@@ -1170,11 +1077,18 @@ def collect_document_media(
     analyze_source_images: bool = True,
 ) -> dict[str, Any]:
     """Collect and profile available document images under shared visual policy."""
+    from .markdown_inputs import prepare_markdown_inputs, save_source_materials
+
     toolkit = WriterWritingCapabilities()
+    try:
+        documents, markdown_resources, markdown_warnings = prepare_markdown_inputs(file_paths, media_store)
+    except Exception as exc:
+        documents, markdown_resources = [], []
+        markdown_warnings = [f'Markdown image collection failed: {type(exc).__name__}']
     resources = _json_loads(
         toolkit.build_resources(
             file_paths_json=_json_dumps(file_paths),
-            input_resources_json=_json_dumps(input_resources or []),
+            input_resources_json=_json_dumps([*(input_resources or []), *markdown_resources]),
         ),
         [],
     )
@@ -1192,7 +1106,7 @@ def collect_document_media(
     try:
         from lazymind.model_config import is_model_role_available
 
-        return _json_loads(
+        result = _json_loads(
             toolkit.collect_available_media(
                 writing_task_json=_json_dumps(writing_task),
                 input_resources_json=_json_dumps(resources),
@@ -1206,7 +1120,7 @@ def collect_document_media(
         )
     except Exception as exc:
         task_id = str(writing_task.get('task_id') or uuid.uuid4().hex)
-        return {
+        result = {
             'media_assets': {
                 'library_id': f'media-library-{task_id}',
                 'assets': {},
@@ -1214,6 +1128,14 @@ def collect_document_media(
             'profile_input_resources': resources,
             'warnings': [f'Image collection failed: {type(exc).__name__}: {exc}'],
         }
+
+    result.setdefault('media_assets', {'library_id': 'media-library-' + str(writing_task.get('task_id') or ''),
+                                       'assets': {}})
+    result['media_assets'].setdefault('assets', {})
+    source_materials, notices = save_source_materials(documents, result['media_assets'], Path(media_store) / 'sources')
+    result['source_materials'] = source_materials
+    result['warnings'] = [*(result.get('warnings') or []), *markdown_warnings, *notices]
+    return result
 
 
 def profile_document_resources(
@@ -1394,6 +1316,25 @@ class WriterWritingCapabilities:
         if not isinstance(resources, list):
             raise ToolExecutionError('input_resources_json must be a JSON array.')
         resources = [dict(item) for item in resources if isinstance(item, dict)]
+        from .markdown_inputs import unpack_markdown
+
+        remaining_paths = []
+        for path in file_paths:
+            if Path(str(path)).suffix.lower() in {'.md', '.markdown'}:
+                try:
+                    raw = Path(path).read_text(encoding='utf-8')
+                    text = unpack_markdown(raw)[0]
+                    if text == raw:
+                        remaining_paths.append(path)
+                        continue
+                    resources.append({'resource_id': Path(path).name, 'resource_type': 'text', 'uri': str(path),
+                                      'inline_text': text, 'title': Path(path).name,
+                                      'meta': {'role': 'background'}})
+                    continue
+                except (OSError, UnicodeError):
+                    pass
+            remaining_paths.append(path)
+        file_paths = remaining_paths
         known_uris = {str(item.get('uri') or '') for item in resources}
         resources += [
             {

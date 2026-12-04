@@ -27,7 +27,7 @@ import {
   Typography,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import moment from "moment";
 import {
   AppstoreOutlined,
@@ -63,7 +63,7 @@ import { ALL_TAGS } from "@/modules/knowledge/constants/common";
 import {
   Dataset as LegacyDataset,
 } from "@/api/generated/knowledge-client";
-import type { Dataset as CoreDataset, EmbeddingIndexStatusResponse } from "@/api/generated/core-client";
+import type { Dataset as CoreDataset, EmbeddingIndexStatusResponse, InstallRequest } from "@/api/generated/core-client";
 type Dataset = LegacyDataset & Pick<CoreDataset, "paper_count" | "pdf_attachment_count">;
 import KnowledgeLibraryLogo from "@/modules/knowledge/components/KnowledgeLibraryLogo";
 import TextIndexManager from "@/modules/knowledge/components/TextIndexManager";
@@ -115,6 +115,8 @@ import {
   type OfficialKnowledgeBase,
 } from "./knowledgeSquareData";
 import KnowledgeMarketTaskModal from "./KnowledgeMarketTaskModal";
+import KnowledgeMarketInstallModal from "./KnowledgeMarketInstallModal";
+import KnowledgeMarketUpdateModal from "./KnowledgeMarketUpdateModal";
 import KnowledgeMineFilterPopover from "./KnowledgeMineFilterPopover";
 import {
   getKnowledgeMineOrderBy,
@@ -255,17 +257,29 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
   const navigate = useNavigate();
   const location = useLocation();
   const entryParams = new URLSearchParams(location.search);
-  const readingEntryType = parseShowcaseEntryType(entryParams.get(SHOWCASE_ENTRY_QUERY_PARAM));
-  const fromPaperReading = readingEntryType !== null;
+  const consumeIndexManagementEntry = useCallback(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get("index_management") !== "open") return;
+    params.delete("index_management");
+    const search = params.size ? `?${params.toString()}` : "";
+    const savedScroll = location.state?.knowledgeListScroll;
+    // Replace this history entry before a detail page captures its return URL.
+    navigate({ pathname: location.pathname, search, hash: location.hash }, {
+      replace: true,
+      preventScrollReset: true,
+      state: {
+        ...location.state,
+        ...(savedScroll ? { knowledgeListScroll: { ...savedScroll, url: location.pathname + search + location.hash } } : {}),
+      },
+    });
+  }, [location, navigate]);
   const listState = useMemo(() => readKnowledgeListState(location.search), [location.search]);
   const {
-    view: requestedView, source: requestedSource, scene: mineScene, keyword: mineSearch,
+    view: activeView, source: sourceCategory, scene: mineScene, keyword: mineSearch,
     tag: mineLocalTag, officialTag: mineOfficialTag, sort: mineSort,
     cloudSource: mineCloudSource, page, pageSize,
   } = listState;
   const paperReading = isPaperLibrary(mineScene);
-  const activeView = fromPaperReading ? "mine" : requestedView;
-  const sourceCategory = fromPaperReading ? "local" : requestedSource;
   const updateListState = useCallback((patch: Partial<KnowledgeListState>, preserveScroll = false) => {
     const search = writeKnowledgeListState(location.search, patch);
     const savedScroll = location.state?.knowledgeListScroll;
@@ -316,7 +330,7 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
   const [loading, setLoading] = useState(false);
   const [total, setTotal] = useState(0);
   const pagination = { current: page, pageSize, total };
-  const tableQueryKey = JSON.stringify([fromPaperReading, sourceCategory, mineScene, mineSearch, mineLocalTag, mineSort, mineCloudSource, page, pageSize]);
+  const tableQueryKey = JSON.stringify([sourceCategory, mineScene, mineSearch, mineLocalTag, mineSort, mineCloudSource, page, pageSize]);
   const [loadedTableQuery, setLoadedTableQuery] = useState("");
   const [tableError, setTableError] = useState(false);
   const [dataSource, setDataSource] = useState<Dataset[]>([]);
@@ -336,6 +350,8 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
   const cloudCatalogRequest = useRef<AbortController>();
   const cloudDetailRequest = useRef<AbortController>();
   const cloudCatalogAccount = useRef("");
+  const [installItem, setInstallItem] = useState<OfficialKnowledgeBase>();
+  const [updateItem, setUpdateItem] = useState<OfficialKnowledgeBase>();
   const [marketTaskModalOpen, setMarketTaskModalOpen] = useState(false);
   const [marketTaskRevision, setMarketTaskRevision] = useState(0);
   const [trackedMarketJobs, setTrackedMarketJobs] = useState<
@@ -563,7 +579,7 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
   useEffect(() => {
     void getLocalTags();
     return () => { localTagsRequestSeqRef.current += 1; };
-  }, [fromPaperReading, mineScene]);
+  }, [mineScene]);
 
   async function checkEmbeddingReady() {
     const request = ++embeddingStatusRequestSeq.current;
@@ -636,7 +652,6 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
     mineLocalTag,
     mineSort,
     mineCloudSource,
-    fromPaperReading,
     mineScene,
     page,
     pageSize,
@@ -1026,57 +1041,68 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
   }, [marketTaskRefreshKey, t, trackMarketJob]);
 
   const handleOfficialInstall = useCallback(
-    async (item: OfficialKnowledgeBase) => {
+    (item: OfficialKnowledgeBase) => {
       if (createActionDisabled) {
         message.warning(createActionDisabledTooltip);
         return;
       }
-      try {
-        const task = await installKnowledgeMarketItem(item.id);
-        trackMarketJob({
-          jobId: task.job_id,
-          itemId: item.id,
-          jobType: "install",
-          name: item.name,
-        });
-        taskNotification.open({
-          ...marketTaskNoticeOptions,
-          message: t("knowledge.marketTaskAdded"),
-          description: t("knowledge.marketTaskAddedDescription", { name: item.name }),
-        });
-        void loadKnowledgeMarket();
-      } catch {
-        // The shared request interceptor displays the localized error.
-      }
+      setInstallItem(item);
     },
-    [createActionDisabled, createActionDisabledTooltip, loadKnowledgeMarket, t, taskNotification, trackMarketJob],
+    [createActionDisabled, createActionDisabledTooltip],
+  );
+  const closeOfficialInstall = useCallback(() => setInstallItem(undefined), []);
+  const submitOfficialInstall = useCallback(
+    async (item: OfficialKnowledgeBase, request?: InstallRequest) => {
+      const task = request
+        ? await installKnowledgeMarketItem(item.id, request, { silentError: true })
+        : await installKnowledgeMarketItem(item.id);
+      if (task.state === "succeeded") {
+        setMarketTaskRevision((value) => value + 1);
+        void loadKnowledgeMarket();
+        return;
+      }
+      trackMarketJob({ jobId: task.job_id, itemId: item.id, jobType: "install", name: item.name });
+      taskNotification.open({
+        ...marketTaskNoticeOptions,
+        message: t("knowledge.marketTaskAdded"),
+        description: t("knowledge.marketTaskAddedDescription", { name: item.name }),
+      });
+      void loadKnowledgeMarket();
+    },
+    [loadKnowledgeMarket, t, taskNotification, trackMarketJob],
   );
 
+  const submitOfficialUpdate = useCallback(
+    async (item: OfficialKnowledgeBase, previewDigest?: string) => {
+      const task = previewDigest
+        ? await updateKnowledgeMarketItem(item.id, previewDigest, { silentError: true })
+        : await updateKnowledgeMarketItem(item.id);
+      trackMarketJob({ jobId: task.job_id, itemId: item.id, jobType: "update", name: item.name });
+      taskNotification.open({
+        ...marketTaskNoticeOptions,
+        message: t("knowledge.marketTaskAdded"),
+        description: t("knowledge.marketUpdateStartedDescription", { name: item.name }),
+      });
+      void loadKnowledgeMarket();
+    },
+    [loadKnowledgeMarket, t, taskNotification, trackMarketJob],
+  );
+  const closeOfficialUpdate = useCallback(() => setUpdateItem(undefined), []);
   const handleOfficialUpdate = useCallback(
-    async (item: OfficialKnowledgeBase) => {
+    (item: OfficialKnowledgeBase) => {
       if (createActionDisabled) {
         message.warning(createActionDisabledTooltip);
         return;
       }
-      try {
-        const task = await updateKnowledgeMarketItem(item.id);
-        trackMarketJob({
-          jobId: task.job_id,
-          itemId: item.id,
-          jobType: "update",
-          name: item.name,
-        });
-        taskNotification.open({
-          ...marketTaskNoticeOptions,
-          message: t("knowledge.marketTaskAdded"),
-          description: t("knowledge.marketUpdateStartedDescription", { name: item.name }),
-        });
-        void loadKnowledgeMarket();
-      } catch {
-        // The shared request interceptor displays the localized error.
+      if (item.prebuiltInstalled) {
+        setUpdateItem(item);
+        return;
       }
+      void submitOfficialUpdate(item).catch(() => {
+        // The shared request interceptor displays the localized error.
+      });
     },
-    [createActionDisabled, createActionDisabledTooltip, loadKnowledgeMarket, t, taskNotification, trackMarketJob],
+    [createActionDisabled, createActionDisabledTooltip, submitOfficialUpdate],
   );
 
   const handleOfficialOpen = useCallback(
@@ -1385,7 +1411,9 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
               ? "knowledge.marketUpdateCompleted"
               : result.job.jobType === "updateAll"
                 ? "knowledge.updateAllChecked"
-                : "knowledge.marketTaskCompleted"),
+                : result.detail.index_progress
+                  ? "knowledge.marketInstallTextReady"
+                  : "knowledge.marketTaskCompleted"),
             description: isUpdate
               ? t("knowledge.marketUpdateCompletedDescription", { name: result.job.name })
               : result.job.name,
@@ -1661,7 +1689,7 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
       do {
         const response = await KnowledgeBaseServiceApi().datasetServiceListDatasets(
           { pageToken, pageSize: 100, scene: mineScene || undefined },
-          { params: { source: fromPaperReading ? undefined : "manual" } },
+          { params: { source: "manual" } },
         );
         if (localTagsRequestSeqRef.current !== requestSeq) return;
         (response.data.datasets || []).forEach((dataset) => {
@@ -1745,7 +1773,7 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
         tags: mineLocalTag !== ALL_TAGS ? [mineLocalTag] : [],
         scene: mineScene || undefined,
       }, {
-        params: { source: fromPaperReading ? undefined : "manual" },
+        params: { source: "manual" },
       })
       .then((res) => {
         if (mineTableRequestSeqRef.current !== requestSeq) return;
@@ -1859,12 +1887,16 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
     </Tooltip>
   );
 
+  const titleScene = activeView === "mine" && sourceCategory === "local" && mineScene
+    ? sceneOptions.find(option => option.value === mineScene)?.label
+    : undefined;
+
   const modelSettingsLink = isAdmin ? (
     <a href={modelSettingsPath} style={{ marginLeft: 8, fontWeight: 500 }} onClick={(event) => {
       event.preventDefault();
       navigate(modelSettingsPath);
     }}>
-      {t("knowledge.goToConfig")}
+      {t("knowledge.goToDefaultEmbeddingConfig")}
     </a>
   ) : null;
   const showEmbeddingNotice = indexNotice
@@ -1887,24 +1919,17 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
               {t("knowledge.backToKnowledgeSettings")}
             </Button>
           ) : null}
-          {fromPaperReading ? (
-            <Button className="knowledge-settings-return" icon={<ArrowLeftOutlined aria-hidden />} type="text"
-              onClick={() => navigate(`/agent/chat/home?showcase_entry=${readingEntryType}`)}>
-              {t("showcase.backToHome")}
-            </Button>
-          ) : null}
-          <h1>{t(activeView === "square" ? "knowledge.knowledgeSquare" : fromPaperReading && paperReading ? "showcase.paperReadingTitle" : "layout.knowledgeBase")}</h1>
-          <p>{t(activeView === "square" ? "knowledge.knowledgeSquareDescription" : fromPaperReading && paperReading ? "showcase.paperReadingDescription" : "knowledge.pageDescription")}</p>
+          <h1>{t(activeView === "square" ? "knowledge.knowledgeSquare" : "layout.knowledgeBase")}{titleScene && ` - ${titleScene}`}</h1>
+          <p>{t(activeView === "square" ? "knowledge.knowledgeSquareDescription" : "knowledge.pageDescription")}</p>
         </div>
-        {!fromPaperReading && <Button className={`knowledge-square-entry${activeView === "square" ? " is-return" : ""}`} icon={activeView === "square" ? <ArrowLeftOutlined /> : <ArrowUpOutlined rotate={45} />} iconPosition={activeView === "square" ? "start" : "end"}
+        <Button className={`knowledge-square-entry${activeView === "square" ? " is-return" : ""}`} icon={activeView === "square" ? <ArrowLeftOutlined /> : <ArrowUpOutlined rotate={45} />} iconPosition={activeView === "square" ? "start" : "end"}
           onClick={() => { setMineFilterOpen(false); updateListState({ view: activeView === "square" ? "mine" : "square" }); }}>
           {activeView !== "square" && <svg className="knowledge-square-mark" width="18" height="18" viewBox="0 0 18 18" fill="currentColor" aria-hidden="true">
             <rect x="1" y="1" width="6.5" height="6.5" rx="1.5" /><rect x="10.5" y="1" width="6.5" height="6.5" rx="1.5" opacity=".6" />
             <rect x="1" y="10.5" width="6.5" height="6.5" rx="1.5" opacity=".6" /><rect x="10.5" y="10.5" width="6.5" height="6.5" rx="1.5" />
           </svg>}
           {t(activeView === "square" ? "knowledge.backToLibrary" : "knowledge.knowledgeSquare")}
-        </Button>}
-
+        </Button>
       </div>
 
       {(showEmbeddingNotice || multimodalEmbeddingReady === false) && <div className="knowledge-retrieval-status">
@@ -2003,7 +2028,7 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
       ) : (
         <div className="knowledge-mine-view">
           <div className="knowledge-source-tabs-row">
-            {!fromPaperReading ? <div className="knowledge-source-tabs" role="tablist" aria-label={t("knowledge.sourceCategory")}>
+            <div className="knowledge-source-tabs" role="tablist" aria-label={t("knowledge.sourceCategory")}>
               {([
                 ["local", t("knowledge.localUpload")],
                 ["cloudArchive", t("knowledge.cloudArchiveCreated")],
@@ -2030,9 +2055,9 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
                   {label}
                 </button>
               ))}
-            </div> : <strong>{t(paperReading ? "showcase.choosePaperLibrary" : "chat.selectKnowledgeBase")}</strong>}
+            </div>
             <div className="knowledge-source-actions" role="group" aria-label={t("knowledge.libraryActions")}>
-              <TextIndexManager autoOpen={entryParams.get("index_management") === "open"} />
+              <TextIndexManager autoOpen={entryParams.get("index_management") === "open"} onAutoOpen={consumeIndexManagementEntry} />
               {backgroundTasksButton}
               {createKnowledgeButton}
             </div>
@@ -2191,6 +2216,10 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
         onCreate={onUpdate}
       />
       <SyncKnowledgeBaseCreationFlow vm={syncCreateVm} hideProviderModal />
+      {installItem && <KnowledgeMarketInstallModal key={installItem.id} item={installItem}
+        onClose={closeOfficialInstall} onInstall={submitOfficialInstall} />}
+      {updateItem && <KnowledgeMarketUpdateModal key={updateItem.id} item={updateItem}
+        onClose={closeOfficialUpdate} onUpdate={submitOfficialUpdate} />}
       <KnowledgeMarketTaskModal
         open={marketTaskModalOpen}
         query={marketTasks}
@@ -2201,7 +2230,7 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
             taskNotification.open({
               ...marketTaskNoticeOptions,
               message: t("knowledge.marketTaskAdded"),
-              description: t("knowledge.marketRetryStartedDescription", { name: retriedTask.name }),
+              description: t(retriedTask.index ? "knowledge.marketIndexRetryStarted" : "knowledge.marketRetryStartedDescription", { name: retriedTask.name }),
             });
           }
           finishedMarketJobIds.current.clear();
@@ -2213,4 +2242,13 @@ const KnowledgePage: FC<KnowledgePageProps> = ({
   );
 };
 
-export default KnowledgePage;
+export default function KnowledgeListRoute(props: KnowledgePageProps) {
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  if (parseShowcaseEntryType(params.get(SHOWCASE_ENTRY_QUERY_PARAM))) {
+    params.delete(SHOWCASE_ENTRY_QUERY_PARAM);
+    if (!params.has("scene")) params.set("scene", "academic_papers");
+    return <Navigate replace to={{ pathname: location.pathname, search: params.toString(), hash: location.hash }} state={location.state} />;
+  }
+  return <KnowledgePage {...props} />;
+}

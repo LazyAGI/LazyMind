@@ -67,10 +67,8 @@ func enqueueCanonicalAttempt(ctx context.Context, db *gorm.DB, request subagent.
 	value.DeclaredOutputTypes = taskParams.OutputTypes
 	var workflowParams WorkflowStepParams
 	_ = json.Unmarshal(task.Params, &workflowParams)
-	if execution := workflowParams.Runtime.Execution; execution != nil && execution.Steps[step.StepID].OutputValidator == "paper-agent-v1" {
-		value.LaunchRequest = workflowParams.LaunchUserInput
-		value.UserRequest = workflowParams.CurrentUserInput
-	}
+	value.LaunchRequest = workflowParams.LaunchUserInput
+	value.UserRequest = workflowParams.CurrentUserInput
 	if required, ok := request.Params["required_output_artifact_keys"].([]string); ok {
 		value.RequiredOutputs = required
 	}
@@ -92,6 +90,9 @@ func enqueueCanonicalAttempt(ctx context.Context, db *gorm.DB, request subagent.
 				value.PartialSelector[slot] = values
 			}
 		}
+	}
+	if err := bindAdaptiveTrialSources(ctx, db, step, &value); err != nil {
+		return err
 	}
 	payload, err := json.Marshal(value)
 	if err != nil {

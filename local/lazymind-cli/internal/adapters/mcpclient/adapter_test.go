@@ -119,7 +119,12 @@ func TestDeepSeekDetectsInitializedWebProfileWithoutCLIPath(t *testing.T) {
 	home := filepath.Join(root, ".dsh")
 	t.Setenv("DSH_HOME", home)
 	t.Setenv("LAZYMIND_DSH_PATH", filepath.Join(root, "missing-dsh"))
+	t.Setenv("LAZYMIND_HOME", filepath.Join(root, "state"))
+	t.Setenv("LAZYMIND_CONNECTOR_CONFIG", "")
+	t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
 	adapter := testAdapter(DeepSeekHarness)
+	adapter.home = filepath.Join(root, "state")
+	adapter.self = filepath.Join(root, "lazymind")
 
 	status := adapter.Status(context.Background())
 	if status.State != agentintegration.RequirementsMissing || len(status.Requirements) != 2 {
@@ -140,6 +145,22 @@ func TestDeepSeekDetectsInitializedWebProfileWithoutCLIPath(t *testing.T) {
 		if !requirement.Satisfied {
 			t.Fatalf("unsatisfied requirement=%#v", requirement)
 		}
+	}
+
+	path := configPath(DeepSeekHarness)
+	oldHome := filepath.Join(root, "previous-state")
+	if err := writeDSHConfig(path, adapter.self, adapter.home, adapter.hostID, true); err != nil {
+		t.Fatal(err)
+	}
+	reference := connectorconfig.Path(oldHome, string(DeepSeekHarness), filepath.Dir(path))
+	writeTestFile(t, reference, "{broken")
+	if err := configureDSHWorkflow(path, reference, adapter.self, false); err != nil {
+		t.Fatal(err)
+	}
+	status = adapter.Status(t.Context())
+	if status.State != agentintegration.Conflict || status.Issue == nil || status.Issue.Code != "environment_mismatch" ||
+		status.Enabled == nil || *status.Enabled || !status.CanConnect || status.CanDisconnect {
+		t.Fatalf("Web profile should allow an explicit connection over the old Workflow reference: %+v", status)
 	}
 }
 
@@ -185,7 +206,7 @@ func TestManagedJSONConfigPreservesOtherServersAndRemovesOnlyLazyMind(t *testing
 		t.Fatalf("backup missing: %v", err)
 	}
 
-	if err := removeManagedConfig(Cursor, path); err != nil {
+	if err := removeManagedConfig(Cursor, path, home, "host-1"); err != nil {
 		t.Fatal(err)
 	}
 	body, _ = os.ReadFile(path)
@@ -251,7 +272,7 @@ func TestManagedDSHConfigPreservesOtherPatchEntries(t *testing.T) {
 	if err := writeManagedConfig(DeepSeekHarness, path, self, home, "host-1", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeManagedConfig(DeepSeekHarness, path); err != nil {
+	if err := removeManagedConfig(DeepSeekHarness, path, "", ""); err != nil {
 		t.Fatal(err)
 	}
 	body, _ := os.ReadFile(path)

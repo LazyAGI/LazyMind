@@ -150,6 +150,10 @@ func verifyOwnBootstrapStorage(ctx context.Context, b *updateBootstrapContext) e
 	return nil
 }
 
+func (b *updateBootstrapContext) forwardMigration() bool {
+	return b != nil && os.Getenv("LAZYMIND_UPDATE_BOOTSTRAP_FORWARD") == "1"
+}
+
 func loadCoreBootstrap() (*updateBootstrapContext, error) {
 	b, err := loadUpdateBootstrap(os.Getenv("LAZYMIND_UPDATE_BOOTSTRAP_TRANSACTION"), os.Getenv("LAZYMIND_UPDATE_BOOTSTRAP_OWNER"), os.Getenv("LAZYMIND_UPDATE_BOOTSTRAP_STORAGE"))
 	if err != nil {
@@ -159,6 +163,13 @@ func loadCoreBootstrap() (*updateBootstrapContext, error) {
 		return nil, errors.New("update_bootstrap_invalid")
 	}
 	if b != nil {
+		if b.forwardMigration() {
+			dsn := os.Getenv("ACL_DB_DSN")
+			if os.Getenv("ACL_DB_DRIVER") != "sqlite" || (dsn != "sqliteproxy://core" &&
+				(!filepath.IsAbs(dsn) || filepath.Clean(dsn) != filepath.Clean(b.Databases["core"]))) {
+				return nil, errors.New("update_bootstrap_invalid")
+			}
+		}
 		statePath := os.Getenv("LAZYMIND_STATE_SQLITE_PATH")
 		if statePath == "" {
 			statePath = filepath.Join(os.Getenv("LAZYMIND_STATE_SQLITE_DIR"), "core_state.db")

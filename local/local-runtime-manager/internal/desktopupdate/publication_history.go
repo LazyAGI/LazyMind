@@ -37,16 +37,15 @@ func CompactPublicationHistory(p Policy, historicalEdges int) (Policy, error) {
 	type sourceProfile struct{ source, profile string }
 	classes := map[sourceProfile]map[string]ComponentSourceClass{}
 	for _, e := range p.Edges {
-		// Only v2's profile-preserving edges with the known component predicate
+		// Only v2 edges with one exact source profile and the known component predicate
 		// have the finite set of client input classes enumerated below.
 		rag, ok := e.ComponentTransitions["rag"]
 		source, target := releases[e.SourceID], releases[e.TargetID]
-		if !ok || len(e.ComponentTransitions) != 1 || e.MigrationProfile != "format-v2" || len(e.RequiredComponents) != 0 ||
-			len(e.SourceDataProfiles) != 1 || e.SourceDataProfiles[0] == "" || e.SourceDataProfiles[0] != e.TargetDataProfile ||
+		if !ok || len(e.ComponentTransitions) != 1 || !validV2Migration(e) || len(e.RequiredComponents) != 0 ||
 			source.ID == "" || target.ID == "" || source.Platform != target.Platform || source.Arch != target.Arch || source.SigningIdentity != target.SigningIdentity {
 			return p, nil
 		}
-		k := sourceProfile{e.SourceID, e.TargetDataProfile}
+		k := sourceProfile{e.SourceID, e.SourceDataProfiles[0]}
 		if classes[k] == nil {
 			classes[k] = map[string]ComponentSourceClass{}
 		}

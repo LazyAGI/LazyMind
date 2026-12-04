@@ -233,6 +233,7 @@ export const draftStore = {
 };
 
 export interface SlotRevision {
+  selection_version?: number;
   producer_attempt_id?: string;
   attempt?: number;
   artifact_id?: string;
@@ -257,7 +258,7 @@ export interface SlotRevision {
   /** Human-readable description for image/file artifacts. */
   caption?: string;
   /** change_source: ai / human / provider_sync (cloud-provider-confirmed). */
-  change_source?: "ai" | "human" | "provider_sync";
+  change_source?: "ai" | "human" | "provider_sync" | "writer_edit" | "writer_restore";
   /** Whether this draft has a server-owned cloud-provider baseline. */
   write_back_ready?: boolean;
   /** Whether the selected draft differs from that cloud-provider baseline. */
@@ -289,8 +290,10 @@ export interface WorkflowSession {
   state_version?: number;
   conversation_id: string;
   workflow_id: string;
-  /** Execution mode selected when this immutable session was created. */
+  /** Current execution mode; changed only by explicit workflow approval settings. */
   workflow_mode: 'auto' | 'dynamic';
+  approval_mode?: 'auto' | 'dynamic';
+  saved_approval_mode?: 'auto' | 'dynamic';
   controller_host?: string;
   /** Immutable package revision selected when this session was created. */
   pinned_revision_id?: string;
@@ -322,6 +325,7 @@ export interface WorkflowSession {
 /** A single step execution record from workflow_session_steps. */
 export interface WorkflowSessionStep {
   fencing_generation?: number;
+  terminal_code?: string;
   executor_host?: string;
   id: string;
   session_id: string;
@@ -348,10 +352,13 @@ export interface OrdinaryWorkflowSnapshot {
 function attachOrdinarySteps(steps: WorkflowSessionStep[] | undefined, tasks: OrdinaryTaskView[]): WorkflowSessionStep[] | undefined {
   if (!steps) return steps;
   const latest = new Map<string, number>();
+  const effective = new Set(steps.filter(step => step.validity !== 'stale').map(step => step.step_id));
   for (const step of steps) latest.set(step.step_id, Math.max(latest.get(step.step_id) ?? 0, step.attempt));
+  // A hosted snapshot has no task_id; its attempt_id must still match exactly.
+  // A pending logical view belongs only to a step with no effective attempt.
   return steps.map(step => ({ ...step, ordinary: tasks.find(task => task.workflow_step_id === step.step_id
-    && (task.attempt_id === step.id || (step.attempt === latest.get(step.step_id)
-      && (!task.task_id || task.task_id === step.task_id)))) }));
+    && (task.attempt_id ? task.attempt_id === step.id : step.attempt === latest.get(step.step_id)
+      && (task.task_id ? task.task_id === step.task_id : !effective.has(step.step_id)))) }));
 }
 
 export function applyOrdinaryWorkflowSnapshot(session: WorkflowSession, snapshot: OrdinaryWorkflowSnapshot): WorkflowSession {
@@ -382,7 +389,7 @@ export interface WorkflowRuntimeProjection {
   display?: WorkflowDisplayState;
   status?: string;
   current_step_id?: string;
-  attempt_history?: Record<string, Array<{ attempt: number; fencing_generation?: number; executor_host?: string; attempt_id?: string; task_id: string; status: string; validity: string; started_at: string; updated_at?: string; intent_context?: string }>>;
+  attempt_history?: Record<string, Array<{ attempt: number; terminal_code?: string; fencing_generation?: number; executor_host?: string; attempt_id?: string; task_id: string; status: string; validity: string; started_at: string; updated_at?: string; intent_context?: string }>>;
   completed?: boolean;
   past?: string[];
   current?: string[];
@@ -407,7 +414,7 @@ export function workflowSnapshotSteps(sessionId: string, history: WorkflowRuntim
   if (!history) return undefined;
   return Object.entries(history).flatMap(([stepId, attempts]) => stepId === '__end__' ? [] : attempts.map((attempt) => ({
     fencing_generation: attempt.fencing_generation, executor_host: attempt.executor_host, id: attempt.attempt_id ?? attempt.task_id, session_id: sessionId, step_id: stepId, task_id: attempt.task_id,
-    attempt: attempt.attempt, status: attempt.status, validity: attempt.validity === "stale" ? "stale" as const : "effective" as const,
+    attempt: attempt.attempt, status: attempt.status, terminal_code: attempt.terminal_code, validity: attempt.validity === "stale" ? "stale" as const : "effective" as const,
     created_at: attempt.started_at, updated_at: attempt.updated_at ?? attempt.started_at,
     intent_context: attempt.intent_context,
   })));
@@ -532,6 +539,13 @@ export function workflowTabAllowsDownload(
     : index === total - 1;
 }
 
+/** Current execution facts, independent of whether a step produced visible artifacts. */
+export function workflowStepWasExecuted(projection: WorkflowRuntimeProjection | undefined, id: string): boolean {
+  const node = projection?.nodes?.[id];
+  return node?.validity !== 'stale' && Boolean(projection?.past?.includes(id) || projection?.current?.includes(id)
+    || (node?.execution && node.execution !== 'none'));
+}
+
 /**
  * Apply workflow-declared tab visibility without workflow-specific frontend logic.
  *
@@ -557,10 +571,7 @@ export function filterWorkflowTabs(
   const projection = runtime?.projection;
   const skipped = new Set([...(projection?.pruned ?? []), ...(projection?.bypassed ?? [])]);
   const retained = new Set([...(projection?.past ?? []), ...(projection?.current ?? [])]);
-  const wasExecuted = (id: string) => {
-    const node = projection?.nodes?.[id];
-    return retained.has(id) || (node?.validity !== 'stale' && !!node?.execution && node.execution !== 'none');
-  };
+  const wasExecuted = (id: string) => workflowStepWasExecuted(projection, id);
   const wasSkipped = (id: string) => {
     const node = projection?.nodes?.[id];
     return node ? ['pruned', 'bypassed'].includes(node.branch) : skipped.has(id);
@@ -568,7 +579,8 @@ export function filterWorkflowTabs(
   const executionStarted = retained.size > 0 || Object.keys(projection?.nodes ?? {}).some(wasExecuted);
   return tabs.filter((tab) => {
     const steps = tab.status_step_ids?.length ? tab.status_step_ids : [tab.step_id || tab.id];
-    if (tab.show_after_route && !projection?.decided_routes?.includes(tab.show_after_route)) return false;
+    if (tab.show_after_route && !projection?.decided_routes?.includes(tab.show_after_route)
+        && !steps.some(wasExecuted)) return false;
     if (hideUnstartedSteps && executionStarted && !steps.some(wasExecuted)
         && !tab.slots.some((slot) => present.has(slot.id))) return false;
     if (hideSkippedSteps) {
@@ -586,8 +598,13 @@ export function filterWorkflowTabs(
     }
     if (!tab.hide_when_material) return true;
     const stepIds = new Set([tab.step_id ?? tab.id, ...(tab.status_step_ids ?? [])]);
-    const effective = (id: string) => runtime?.projection?.nodes?.[id]?.validity !== 'stale'
-      && !runtime?.projection?.stale?.includes(id);
+    const effective = (id: string) => {
+      // The stale list includes historical attempts even after a valid retry.
+      const validity = projection?.nodes?.[id]?.validity;
+      if (validity) return validity !== 'stale';
+      if (runtime?.steps?.some(step => step.step_id === id && step.validity !== 'stale')) return true;
+      return !projection?.stale?.includes(id);
+    };
     if (runtime?.steps?.some(step => step.validity !== 'stale' && effective(step.step_id) && stepIds.has(step.step_id))
       || [...(runtime?.projection?.current ?? []), ...(runtime?.projection?.past ?? [])]
         .some(id => effective(id) && stepIds.has(id))) return true;
@@ -621,6 +638,8 @@ export interface CompositeBehavior {
 }
 
 export interface WorkflowUI {
+  /** Step names from the pinned workflow declaration, independent of result tabs. */
+  stepLabels?: Record<string, string>;
   /** Root slot metadata, including slots not referenced by a tab. */
   slotDefinitions?: SlotDef[];
   source_type?: string;
@@ -639,6 +658,14 @@ export interface WorkflowUI {
   hide_unstarted_steps?: boolean;
   /** Global widget config keyed by slot id. */
   slots?: Record<string, Record<string, unknown>>;
+}
+
+export function workflowStageLabels(ui: WorkflowUI): Record<string, string> {
+  const labels = { ...ui.stepLabels };
+  for (const tab of ui.tabs ?? []) {
+    if (tab.label) labels[tab.step_id ?? tab.id] = tab.label;
+  }
+  return labels;
 }
 
 function restoreLegacyPptMaterialImages(ui: WorkflowUI, slotDefs: Map<string, SlotDef>): WorkflowUI {
@@ -670,6 +697,10 @@ export function hydrateWorkflowUI(raw: unknown, fallbackName?: string): Workflow
   let ui = typeof spec.source_type === 'string'
     ? { ...(rawUI ?? {}) as WorkflowUI, source_type: spec.source_type }
     : (rawUI ?? {}) as WorkflowUI;
+  if (Array.isArray(spec.steps)) {
+    const labels = spec.steps.filter(step => typeof step?.id === 'string' && typeof step?.label === 'string' && step.label.trim());
+    if (labels.length) ui = { ...ui, stepLabels: Object.fromEntries(labels.map(step => [step.id, step.label])) };
+  }
   const slotDefs = new Map<string, SlotDef>();
   if (Array.isArray(spec.slots)) {
     for (const value of spec.slots) {
@@ -681,6 +712,16 @@ export function hydrateWorkflowUI(raw: unknown, fallbackName?: string): Workflow
 
   if (spec.id === 'ppt-workflow' && spec.source_type === 'builtin' && Array.isArray(ui.tabs)) {
     ui = restoreLegacyPptMaterialImages(ui, slotDefs);
+  }
+  // Pinned paper packages already contain the full plan, but older UI settings hide its future stages.
+  if (spec.id === 'paper-writing' && spec.source_type === 'builtin'
+      && ui.hide_skipped_steps && ui.hide_unstarted_steps && Array.isArray(ui.tabs)) {
+    ui = {
+      ...ui,
+      hide_unstarted_steps: false,
+      tabs: ui.tabs.map(tab => tab.step_id === 'data_analysis' && !tab.hide_when_step_skipped
+        ? { ...tab, hide_when_step_skipped: 'experiment' } : tab),
+    };
   }
 
   const name = typeof spec.name === 'string' ? spec.name : fallbackName;
@@ -712,16 +753,24 @@ export function hydrateWorkflowUI(raw: unknown, fallbackName?: string): Workflow
   };
 }
 
+export interface VersionPublication {
+  target_url: string;
+  published_at: string;
+}
+
 export interface SlotVersionEntry {
   revision: number;
   draft_version?: number;
   /** User-visible version number. Writer working drafts are excluded from this sequence. */
   version?: number;
-  change_source: "ai" | "human" | "provider_sync";
+  change_source: "ai" | "human" | "provider_sync" | "writer_edit" | "writer_restore";
   created_at: string;
   selected: boolean;
   /** Whether this historical Writer revision was provider-confirmed. */
   provider_synced?: boolean;
+  restored_from_version?: number;
+  publications?: Record<string, VersionPublication>;
+  feishu_publication?: VersionPublication;
   content_snapshot?: any;
 }
 
@@ -749,6 +798,7 @@ interface WorkflowStore {
 
   setSession: (conversationId: string, session: WorkflowSession | null) => void;
   updateSlot: (conversationId: string, slot: SlotRevision) => void;
+  applySavedPptPage: (sessionId: string, stateVersion: number, changes: SlotRevision[]) => void;
   loadActiveSession: (
     conversationId: string,
     options?: { silentError?: boolean },
@@ -774,7 +824,7 @@ interface WorkflowStore {
   ) => Promise<number | undefined>;
   reorderSlotItems: (sessionId: string, slotId: string, newSortOrderSeq: number[], version: number, linkedOrders?: { slot_id: string; order: number[]; version: number }[]) => Promise<void>;
   getSlotVersions: (sessionId: string, slotId: string, listIndex: number) => Promise<SlotVersionEntry[]>;
-  rollbackSlotItem: (sessionId: string, slotId: string, listIndex: number, revision: number) => Promise<void>;
+  rollbackSlotItem: (sessionId: string, slotId: string, listIndex: number, revision: number) => Promise<number | void>;
   createSlotItem: (sessionId: string, slotId: string, value: any, caption?: string, insertBefore?: number, contentType?: string) => Promise<void>;
   patchSlotCaption: (sessionId: string, slotId: string, listIndex: number, caption: string) => Promise<void>;
   // Track focused tab and sort_order for the AI. Held in sibling maps so the
@@ -912,6 +962,23 @@ export const useWorkflowStore = create<WorkflowStore>()((set, get) => ({
           [conversationId]: { ...session, slots: nextSlots },
         },
       };
+    });
+  },
+
+  applySavedPptPage: (sessionId, stateVersion, changes) => {
+    if (!changes.length) return;
+    set(state => {
+      const sessions = { ...state.sessionByConversation };
+      let updated = false;
+      for (const [key, session] of Object.entries(sessions)) {
+        if (session?.session_id !== sessionId || (session.state_version ?? 0) > stateVersion) continue;
+        const slots = session.slots?.map(slot => slot.selected
+          ? changes.find(change => change.slot_id === slot.slot_id && change.list_index === slot.list_index) ?? slot
+          : slot);
+        sessions[key] = { ...session, slots, state_version: stateVersion };
+        updated = true;
+      }
+      return updated ? { sessionByConversation: sessions } : state;
     });
   },
 
@@ -1118,7 +1185,8 @@ export const useWorkflowStore = create<WorkflowStore>()((set, get) => ({
   },
 
   rollbackSlotItem: async (sessionId, slotId, listIndex, revision) => {
-    await WorkflowSessionApi().rollbackSlotItem(sessionId, slotId, listIndex, revision);
+    const response = await WorkflowSessionApi().rollbackSlotItem(sessionId, slotId, listIndex, revision);
+    return response?.data?.data?.revision;
   },
 
   createSlotItem: async (sessionId, slotId, value, caption, insertBefore, contentType) => {

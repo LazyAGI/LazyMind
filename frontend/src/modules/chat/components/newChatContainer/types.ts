@@ -7,6 +7,7 @@ import {
 import type { ChatSourceCollection } from "@/modules/chat/utils/sourceAdapter";
 import type { SendMessageParams } from "../ChatInput/types";
 import type { ChatMention } from "../ChatInput/MentionEditor";
+import type { AgentProfile } from "@/modules/chat/constants/agentProfile";
 import type { ChatConfig } from "../ChatConfigs";
 import type { ThinkingDepth } from "@/modules/chat/store/chatThink";
 import type { ChatModelOutput, ChatModelRoute, ChatModelSwitchRecord, ConversationHistoryItem } from "@/api/generated/core-client";
@@ -35,6 +36,7 @@ export interface ChatImperativeProps {
     driverMessage: string,
   ) => void;
   focusInput?: () => void;
+  getLatestMessageText?: () => string | undefined;
 }
 
 export interface ChatContainerProps {
@@ -48,6 +50,7 @@ export interface ChatContainerProps {
   canChat?: boolean;
   initialCard?: ReactNode;
   sessionId?: string;
+  launchAgentProfile?: AgentProfile;
   onOpenSSE: (
     input: any[],
     action: ChatConversationsRequestActionEnum,
@@ -85,6 +88,7 @@ export interface ChatContainerProps {
     settings: import("@/modules/chat/utils/request").ConversationRuntimeSettings,
   ) => void;
   initialConversationSettings?: import("@/modules/chat/utils/request").ConversationRuntimeSettings;
+  paneHidden?: boolean;
   hasWorkflowSession?: boolean;
   lockedWorkflowMode?: 'auto' | 'dynamic';
   conversationTrailEnabled?: boolean;

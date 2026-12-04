@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { deferred, desktopTestTranslation as t, installDesktopTestDOM } from "@/test/desktopResourceFixtures";
 
 const mocks = vi.hoisted(() => ({
-  openCreate: vi.fn(), list: vi.fn(), catalog: vi.fn(), scan: vi.fn(), scanSource: vi.fn(), cloudCreate: vi.fn(), scenes: vi.fn(), remove: vi.fn(), get: vi.fn(),
+  create: vi.fn(), openCreate: vi.fn(), list: vi.fn(), catalog: vi.fn(), scan: vi.fn(), scanSource: vi.fn(), cloudCreate: vi.fn(), scenes: vi.fn(), remove: vi.fn(), get: vi.fn(),
   post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn(), features: vi.fn(), imageEmbedRequired: false, role: "user", ragAvailability: "ready",
 }));
 vi.mock("@/modules/modelProvider/contexts/RAGComponentContext", () => ({ useRAGComponent: () => ({ availability: mocks.ragAvailability }) }));
@@ -26,14 +26,17 @@ vi.mock("@/modules/knowledge/components/SyncKnowledgeBaseCreationFlow", () => ({
 vi.mock("@/modules/knowledge/components/UpdateModal", async () => ({ default: (await import("react")).forwardRef(() => null) }));
 vi.mock("@/modules/knowledge/components/CreateKnowledgeBaseModal", async () => {
   const React = await import("react");
-  return { default: React.forwardRef((_props, ref) => { React.useImperativeHandle(ref, () => ({ onOpen: mocks.openCreate, onClose: vi.fn() })); return null; }) };
+  return { default: React.forwardRef((_props, ref) => {
+    React.useImperativeHandle(ref, () => ({ onOpen: mocks.openCreate, onClose: vi.fn() }));
+    return null;
+  }) };
 });
 vi.mock("@/modules/knowledge/components/KnowledgeTag", () => ({ default: () => null }));
 vi.mock("@/modules/knowledge/components/KnowledgeBaseSyncNow", () => ({ default: () => null }));
 vi.mock("@/components/auth", () => ({ AgentAppsAuth: { getUserInfo: () => ({ role: mocks.role }) } }));
 vi.mock("@/components/request", () => ({ BASE_URL: "", localizeErrorCode: (_code: string, fallback: string) => fallback,
   axiosInstance: { get: mocks.get, post: mocks.post, put: mocks.put, patch: mocks.patch, delete: mocks.delete } }));
-vi.mock("@/modules/knowledge/utils/request", () => ({ KnowledgeBaseServiceApi: () => ({ datasetServiceListDatasets: mocks.list, datasetServiceDeleteDataset: mocks.remove }) }));
+vi.mock("@/modules/knowledge/utils/request", () => ({ KnowledgeBaseServiceApi: () => ({ datasetServiceListDatasets: mocks.list, datasetServiceCreateDataset: mocks.create, datasetServiceDeleteDataset: mocks.remove }) }));
 vi.mock("@/modules/dataSource/api/clients", () => ({ dataSourceScanApi: { listSources: mocks.scan, getSource: mocks.scanSource } }));
 vi.mock("@/hooks/useModelFeatures", () => ({ fetchModelFeatures: mocks.features, isImageEmbedRequired: () => mocks.imageEmbedRequired, MODEL_FEATURES_CHANGED_EVENT: "features-changed" }));
 vi.mock("@/runtime/mode", async (load) => ({ ...await load<object>(), isDesktopRuntime: () => false }));
@@ -504,7 +507,7 @@ describe("knowledge list URL and data restoration", () => {
     const notice = await screen.findByRole("status", { name: noticeName });
     expect(notice).toHaveTextContent("索引管理");
     expect(notice).toHaveTextContent("原文件、解析结果和切片会保留");
-    fireEvent.click(within(notice).getByRole("link", { name: t("knowledge.goToConfig") }));
+    fireEvent.click(within(notice).getByRole("link", { name: t("knowledge.goToDefaultEmbeddingConfig") }));
     expect(await screen.findByText("默认模型设置")).toBeInTheDocument();
     expect(router.state.location.search).toBe("?section=model_defaults");
     expectNoOnlineCleanup();
@@ -539,32 +542,25 @@ describe("knowledge list URL and data restoration", () => {
     expect(lastManualCall()?.[1].params.source).toBe("manual");
     expect(router.state.location.search).toBe("?scene=academic_papers");
     expect(screen.getByRole("tab", { name: "本地上传" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(`${t("layout.knowledgeBase")} - ${t("learning.profile.academicPapers.name")}`);
+    fireEvent.click(screen.getByRole("button", { name: t("common.reset") }));
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(t("layout.knowledgeBase"));
+    expect(screen.getByRole("heading", { level: 1 })).not.toHaveTextContent(" - ");
   });
 
-  it("clears the paper type on reset, keeps the entry context, and restores the cleared state from detail", async () => {
-    const router = await mount("?scene=academic_papers&showcase_entry=work&page=2");
-    fireEvent.click(screen.getByRole("button", { name: t("knowledge.filterAndSortWithCount", { count: 1 }) }));
-    const types = await screen.findByRole("group", { name: t("knowledge.typeLabel") });
-    expect(await within(types).findByRole("option", { name: t("learning.profile.academicPapers.name") })).toHaveAttribute("aria-selected", "true");
-    fireEvent.click(within(types).getByRole("option", { name: t("learning.profile.general.name") }));
-    await waitFor(() => expect(lastManualCall()?.[0].scene).toBe("general"));
-    expect(new URLSearchParams(router.state.location.search).get("page")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "重置" }));
+  it.each(["chat", "work"])("opens a legacy %s link in the normal library and allows clearing the filter", async (mode) => {
+    const router = await mount(`?showcase_entry=${mode}`);
+    expect(router.state.location.search).toBe("?scene=academic_papers");
+    expect(await screen.findByRole("tab", { name: "本地上传" })).toBeVisible();
+    expect(lastManualCall()?.[0].scene).toBe("academic_papers");
+    fireEvent.click(screen.getByRole("button", { name: t("common.reset") }));
     await waitFor(() => expect(lastManualCall()?.[0].scene).toBeUndefined());
-    expect(lastManualCall()?.[1].params.source).toBeUndefined();
-    expect(router.state.location.search).toBe("?showcase_entry=work");
-    expect(screen.getByRole("button", { name: t("showcase.backToHome") })).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("button", { name: "本地手册" }));
-    expect(router.state.location.pathname).toBe("/lib/knowledge/detail/local-id");
-    await act(async () => { await router.navigate(-1); });
-    fireEvent.click(await screen.findByRole("button", { name: t("knowledge.filterAndSort") }));
-    expect(await screen.findByRole("option", { name: t("knowledge.mineAllTypes") })).toHaveAttribute("aria-selected", "true");
-    expect(lastManualCall()?.[0].scene).toBeUndefined();
+    expect(router.state.location.search).toBe("");
   });
 
   it("shows a type-catalog error and loads options when retried", async () => {
     mocks.scenes.mockRejectedValueOnce(new Error("fixture"));
-    await mount("?scene=academic_papers&showcase_entry=chat");
+    await mount("?scene=academic_papers");
     fireEvent.click(screen.getByRole("button", { name: t("knowledge.filterAndSortWithCount", { count: 1 }) }));
     await screen.findByText(t("knowledge.typeLoadFailed"));
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
@@ -578,20 +574,18 @@ describe("knowledge list URL and data restoration", () => {
     expect(router.state.location.pathname).toBe("/lib/knowledge/detail/papers");
     expect(router.state.location.state.knowledgeListOrigin.url).toContain("scene=academic_papers");
     expect(manualCalls()[0][0].scene).toBe("academic_papers");
-    expect(manualCalls()[0][1].params.source).toBeUndefined();
+    expect(manualCalls()[0][1].params.source).toBe("manual");
     await act(async () => { await router.navigate(-1); });
-    expect(await screen.findByText(t("showcase.paperReadingTitle"))).toBeVisible();
-    expect(screen.queryByRole("tab", { name: /本地上传/ })).not.toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: `${t("layout.knowledgeBase")} - ${t("learning.profile.academicPapers.name")}` })).toBeVisible();
+    expect(router.state.location.search).toBe("?scene=academic_papers");
   });
 
-  it.each(["chat", "work"])("handles an empty collection list and cancels back to %s", async (mode) => {
+  it("shows the paper collection empty state in the filtered library", async () => {
     mocks.list.mockResolvedValue({ data: { datasets: [], total_size: 0 } });
-    const router = await mount(`?scene=academic_papers&showcase_entry=${mode}`);
-    expect(await screen.findByText(t("showcase.noPaperLibraries"))).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: t("showcase.backToHome") }));
-    expect(await screen.findByText("聊天首页")).toBeInTheDocument();
-    expect(router.state.location.search).toBe(`?showcase_entry=${mode}`);
+    await mount("?scene=academic_papers");
+    expect(await screen.findByText(t("showcase.noPaperLibraries"))).toBeVisible();
   });
+
   it("returns from an installed official knowledge base with the original filters", async () => {
     mocks.list.mockResolvedValue({ data: { datasets: [{ dataset_id: "official-id", processing_level: "parsed" }] } });
     const router = await mount("?source=official&keyword=手册&officialTag=团队&sort=most_used");
@@ -780,7 +774,7 @@ describe("library navigation and empty state actions", () => {
     const router = await mount("?source=official");
     fireEvent.click(await screen.findByRole("button", { name: /前往知识广场/ }));
     await waitFor(() => expect(router.state.location.search).toContain("view=square"));
-    fireEvent.click(screen.getByRole("button", { name: /返回资料库/ }));
+    fireEvent.click(screen.getByRole("button", { name: /返回知识库/ }));
     expect(screen.getByRole("tab", { name: "已安装的官方资料库" })).toHaveAttribute("aria-selected", "true");
   });
 });
@@ -803,4 +797,28 @@ describe("library loading is not empty", () => {
     await act(async () => pending.reject(new Error("offline")));
     expect(document.querySelector(".knowledge-library-empty")).toBeNull();
   });
+});
+
+
+it("consumes the index-manager deep link before repeated library navigation", async () => {
+  const router = await mount("?index_management=open&keyword=手册&page=2&pageSize=20#libraries");
+  const modal = await screen.findByRole("dialog", { name: "文本向量索引管理" });
+  fireEvent.click(within(modal).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "文本向量索引管理" })).not.toBeInTheDocument());
+  for (let visit = 0; visit < 2; visit++) {
+    fireEvent.click(await screen.findByRole("button", { name: "本地手册" }));
+    await screen.findByText("知识库详情");
+    await act(async () => { await router.navigate(-1); });
+    await screen.findByRole("button", { name: "本地手册" });
+    expect(screen.queryByRole("dialog", { name: "文本向量索引管理" })).not.toBeInTheDocument();
+  }
+  const params = new URLSearchParams(router.state.location.search);
+  expect(params.has("index_management")).toBe(false);
+  expect(params.get("keyword")).toBe("手册");
+  expect(params.get("page")).toBe("2");
+  expect(params.get("pageSize")).toBe("20");
+  expect(router.state.location.hash).toBe("#libraries");
+  // A new explicit deep link must still open the manager on the same mount.
+  await act(async () => { await router.navigate(`${router.state.location.pathname}${router.state.location.search}&index_management=open#libraries`); });
+  expect(await screen.findByRole("dialog", { name: "文本向量索引管理" })).toBeInTheDocument();
 });

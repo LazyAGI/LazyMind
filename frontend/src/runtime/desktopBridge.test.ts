@@ -25,16 +25,29 @@ import {
 
 describe("browser Assistant Bridge session synchronization", () => {
   beforeEach(() => {
+    // These tests cover session/action ordering; automatic discovery has its own suite.
+    vi.stubEnv("VITE_LAZYMIND_ASSISTANT_BRIDGE_URL", "http://127.0.0.1:19091");
     vi.restoreAllMocks();
     mocks.user.mockReset();
     mocks.user.mockReturnValue({ token: "access", refreshToken: "refresh" });
     Reflect.deleteProperty(window, "lazymindDesktop");
   });
 
+  afterEach(() => { vi.unstubAllEnvs(); });
+
   it("passes an explicit refresh to the browser Assistant Bridge", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ agents: {} }), { status: 200 }));
     await agentIntegrationStatuses(true);
     expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:19091/v1/agents?refresh_installations=true", expect.anything());
+  });
+
+  it("passes the Electron status timeout through to the Agent settings page", async () => {
+    mocks.user.mockReturnValue(null);
+    Object.defineProperty(window, "lazymindDesktop", {
+      configurable: true,
+      value: { agentIntegrationStatuses: async () => ({ agents: {}, reason: "agent_status_timeout" }) },
+    });
+    await expect(agentIntegrationStatuses()).resolves.toEqual({ ok: false, reason: "agent_status_timeout" });
   });
 
   it.each([

@@ -216,6 +216,40 @@
       }
     }
     // Greeting section
+    .explainer-welcome-description {
+      margin: 0;
+      color: var(--ant-color-text-secondary, #596579);
+      text-align: center;
+      font-size: 15px;
+      line-height: 1.6;
+    }
+
+    .explainer-exit-button {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 14px;
+      border: 1px solid rgba(15, 23, 42, 0.1);
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.78);
+      color: #4b5563;
+      font-size: 13px;
+      line-height: 20px;
+      cursor: pointer;
+      transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+
+      &:hover {
+        background: #f3f6fb;
+        border-color: rgba(70, 137, 255, 0.28);
+        color: #1f2937;
+      }
+
+      &:focus-visible {
+        outline: 2px solid #4689ff;
+        outline-offset: 2px;
+      }
+    }
+
     .greeting-section {
       display: flex;
       flex-direction: column;

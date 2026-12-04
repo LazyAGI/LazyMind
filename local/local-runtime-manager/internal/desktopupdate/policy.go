@@ -19,9 +19,25 @@ import (
 )
 
 const MaxEnvelopeBytes = 1024 * 1024
+
+// ForwardMigrationProfile permits the target services to apply their packaged migrations.
+const ForwardMigrationProfile = "forward-v2"
+
+func validV2Migration(edge Edge) bool {
+	if len(edge.SourceDataProfiles) != 1 || edge.SourceDataProfiles[0] == "" {
+		return false
+	}
+	source := edge.SourceDataProfiles[0]
+	if source == edge.TargetDataProfile {
+		return edge.MigrationProfile == "format-v2"
+	}
+	return edge.MigrationProfile == ForwardMigrationProfile && formatProfilePattern.MatchString(source) && formatProfilePattern.MatchString(edge.TargetDataProfile)
+}
+
 const Protocol = 1
 
 var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+var formatProfilePattern = regexp.MustCompile(`^format-v2-[0-9a-f]{64}$`)
 var digestPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type Failure struct {
@@ -274,7 +290,7 @@ func validatePolicy(p *Policy, c Config, now time.Time) error {
 			return failure("migration_contract_invalid", nil)
 		}
 		if p.SchemaVersion == 2 {
-			if edge.MigrationProfile != "format-v2" || len(edge.SourceDataProfiles) != 1 || edge.SourceDataProfiles[0] != edge.TargetDataProfile || len(edge.RequiredComponents) != 0 || edge.Recovery.Version != 0 {
+			if !validV2Migration(edge) || len(edge.RequiredComponents) != 0 || edge.Recovery.Version != 0 {
 				return failure("migration_contract_invalid", nil)
 			}
 			if err := validateComponentTransitions(edge.ComponentTransitions, target.Components.SHA256); err != nil {

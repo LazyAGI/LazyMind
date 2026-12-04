@@ -20,6 +20,14 @@ VALID_OPERATIONS = {'set', 'add', 'remove', 'supersede'}
 FIELD_ALIASES = {'constraint': 'constraints'}
 
 
+def intent_query_is_user_input(workflow_context: Any) -> bool:
+    """Classify server-admitted control input without matching user wording."""
+    return not (
+        isinstance(workflow_context, dict)
+        and workflow_context.get('synthetic_source') in ('driver', 'adaptive_answer')
+    )
+
+
 def intent_tools_for_query(
     tool: Any, query: str, *, has_selected_library: bool = False,
 ) -> List[Any]:
@@ -102,8 +110,10 @@ def _description(workflow_enabled: bool) -> str:
     )
     return f'''Update durable user intent by applying a minimal patch.
 
-Call this before the final answer when the user changes, corrects, rejects, pauses,
-resumes, narrows, or persistently emphasizes a goal, deliverable, or constraint.
+Call this before the final answer when the user changes, corrects, rejects,
+narrows, or persistently emphasizes a goal, deliverable, or constraint.
+Pausing, resuming, and approving a Workflow are lifecycle controls, not content
+requirements; do not rewrite durable intent for these controls alone.
 The stored intent is a baseline: preserve everything the user did not explicitly change.
 Do not record assistant inferences, tool results, task progress, or one-off wording requests.
 
@@ -129,10 +139,13 @@ Returns:
 
 def build_intentwrite_tool(
     *, conversation_id: str, current_query: str, current_intent: Any = None,
+    query_is_user_input: bool = True,
 ) -> Any:
     config: Dict[str, Any] = {
         'conversation_id': conversation_id,
-        'current_query': current_query,
+        # Host continuation instructions are not new user requirements. Actual
+        # late user guidance can still be appended through the steering path.
+        'current_query': current_query if query_is_user_input else '',
         'current_intent': normalize_intent_document(current_intent),
         'workflow_session_id': '',
         'workflow_id': '',

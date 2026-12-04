@@ -128,13 +128,17 @@ func assemble(p plan, records map[string]record) (update.Policy, update.Config, 
 		}
 		if config.UpdaterProtocol == 2 {
 			target := selected[edge.Target]
-			if source.FormatProfile == "" || edge.DataProfile != source.FormatProfile || edge.DataProfile != target.FormatProfile || target.ComponentDescriptor == nil || len(edge.RequiredComponents) != 0 {
-				return policy, config, errors.New("explicit same-format records are required")
+			if source.FormatProfile == "" || edge.DataProfile != target.FormatProfile || target.ComponentDescriptor == nil || len(edge.RequiredComponents) != 0 {
+				return policy, config, errors.New("explicit source and target format records are required")
 			}
-			if err := verifyFormatEvidence(edge.FormatEvidence, edge.Source, edge.Target, edge.DataProfile, target.Release.Components.SHA256, edge.ComponentTransitions["rag"].SourceClasses); err != nil {
+			if err := verifyFormatEvidence(edge.FormatEvidence, edge.Source, edge.Target, source.FormatProfile, target.FormatProfile, target.Release.Components.SHA256, edge.ComponentTransitions["rag"].SourceClasses); err != nil {
 				return policy, config, err
 			}
-			policy.Edges = append(policy.Edges, update.Edge{SourceID: edge.Source, TargetID: edge.Target, Priority: edge.Priority, MigrationProfile: "format-v2", SourceDataProfiles: []string{edge.DataProfile}, TargetDataProfile: edge.DataProfile, ComponentTransitions: edge.ComponentTransitions})
+			migration := "format-v2"
+			if source.FormatProfile != target.FormatProfile {
+				migration = update.ForwardMigrationProfile
+			}
+			policy.Edges = append(policy.Edges, update.Edge{SourceID: edge.Source, TargetID: edge.Target, Priority: edge.Priority, MigrationProfile: migration, SourceDataProfiles: []string{source.FormatProfile}, TargetDataProfile: target.FormatProfile, ComponentTransitions: edge.ComponentTransitions})
 			continue
 		}
 		policy.Edges = append(policy.Edges, update.Edge{SourceID: edge.Source, TargetID: edge.Target, Priority: edge.Priority, MigrationProfile: "same-v1",
@@ -149,7 +153,7 @@ func assemble(p plan, records map[string]record) (update.Policy, update.Config, 
 				return policy, config, errors.New("repair requires verified same-format release records")
 			}
 			key := acceptance.SourceID + "/" + acceptance.FailedTargetID + "/" + acceptance.RepairID
-			if err := verifyFormatEvidence(p.RepairFormatEvidence[key], acceptance.SourceID, acceptance.RepairID, acceptance.SourceDataProfile, target.Release.Components.SHA256, acceptance.ComponentTransitions["rag"].SourceClasses); err != nil {
+			if err := verifyFormatEvidence(p.RepairFormatEvidence[key], acceptance.SourceID, acceptance.RepairID, acceptance.SourceDataProfile, acceptance.TargetDataProfile, target.Release.Components.SHA256, acceptance.ComponentTransitions["rag"].SourceClasses); err != nil {
 				return policy, config, err
 			}
 		}
@@ -487,19 +491,28 @@ func main() {
 
 // The report is an offline release gate, not a remotely executable migration.
 // It must come from the native old-index/new-environment verification job.
-func verifyFormatEvidence(filename, source, target, profile, componentsSHA string, classes []update.ComponentSourceClass) error {
+func verifyFormatEvidence(filename, source, target, sourceProfile, targetProfile, componentsSHA string, classes []update.ComponentSourceClass) error {
 	var evidence struct {
 		SourceClasses []update.ComponentSourceClass `json:"sourceClasses"`
 		Source        string                        `json:"sourceReleaseId"`
 		Target        string                        `json:"targetReleaseId"`
+		SourceProfile *string                       `json:"sourceDataProfile"`
 		Profile       string                        `json:"dataProfile"`
 		ComponentsSHA string                        `json:"targetComponentsSHA256"`
 		FixtureSHA    string                        `json:"fixtureSHA256"`
 		Passed        bool                          `json:"passed"`
 		ReadOnly      bool                          `json:"readOnly"`
 	}
-	if filename == "" || readJSON(filename, &evidence) != nil || evidence.Source != source || evidence.Target != target || evidence.Profile != profile || evidence.ComponentsSHA != componentsSHA || len(evidence.FixtureSHA) != 64 || !evidence.Passed || !evidence.ReadOnly || !reflect.DeepEqual(classes, evidence.SourceClasses) {
+	if filename == "" || readJSON(filename, &evidence) != nil || evidence.Source != source || evidence.Target != target || evidence.Profile != targetProfile || evidence.ComponentsSHA != componentsSHA || len(evidence.FixtureSHA) != 64 || !evidence.Passed || !evidence.ReadOnly || !reflect.DeepEqual(classes, evidence.SourceClasses) {
 		return errors.New("native same-index format evidence is required before signing")
+	}
+	// Historical reports carry one profile and can attest only to a same-format edge.
+	measuredSource := evidence.Profile
+	if evidence.SourceProfile != nil {
+		measuredSource = *evidence.SourceProfile
+	}
+	if measuredSource != sourceProfile {
+		return errors.New("native source format evidence differs from the release record")
 	}
 	return nil
 }

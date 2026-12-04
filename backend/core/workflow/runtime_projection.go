@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"lazymind/core/common/executionstatus"
 	"net/http"
 	"strings"
 	"time"
@@ -88,6 +89,9 @@ func loadSessionGraph(ctx context.Context, db *gorm.DB, session *orm.WorkflowSes
 }
 
 func decodeSessionRevisionGraph(session *orm.WorkflowSession, revision *orm.WorkflowRevision) (*graphengine.CompiledStateGraph, error) {
+	if revision.ConversationSessionID != "" && revision.ConversationSessionID != session.ID {
+		return nil, fmt.Errorf("conversation workflow revision belongs to another session")
+	}
 	if len(revision.CompiledGraph) == 0 {
 		return nil, fmt.Errorf("plugin revision %s has no compiled graph", revision.ID)
 	}
@@ -120,6 +124,7 @@ func loadRuntimeSnapshot(ctx context.Context, db *gorm.DB, sessionID string, gra
 }
 
 type projectionResponse struct {
+	AdaptiveRun      map[string]string                        `json:"adaptive_run,omitempty"`
 	ArtifactPreviews map[string]workflowstore.ArtifactPreview `json:"artifact_previews,omitempty"`
 	Display          displaystate.View                        `json:"display"`
 	Control          *controlstore.Snapshot                   `json:"control,omitempty"`
@@ -208,6 +213,7 @@ type attemptHistoryDTO struct {
 	Attempt           int             `json:"attempt"`
 	TaskID            string          `json:"task_id"`
 	Status            string          `json:"status"`
+	TerminalCode      string          `json:"terminal_code,omitempty"`
 	Validity          string          `json:"validity"`
 	DurationSec       float64         `json:"duration_sec"`
 	ArtifactCount     int64           `json:"artifact_count"`
@@ -233,23 +239,19 @@ func projectSession(ctx context.Context, db *gorm.DB, session *orm.WorkflowSessi
 	if err := db.WithContext(ctx).Where("session_id = ?", session.ID).Order("created_at ASC").Find(&attempts).Error; err != nil {
 		return projectionResponse{}, err
 	}
+	hiddenSlots, _, err := ordinarySlotPresentation(ctx, db, session.WorkflowRevisionID)
+	if err != nil {
+		return projectionResponse{}, err
+	}
 	for _, attempt := range attempts {
 		validity := attempt.Validity
 		if validity == "" {
 			validity = "effective"
 		}
-		var artifactCount int64
-		if attempt.TaskID != "" {
-			if err := db.WithContext(ctx).Model(&orm.SubAgentArtifact{}).
-				Where("task_id = ?", attempt.TaskID).Count(&artifactCount).Error; err != nil {
-				return projectionResponse{}, err
-			}
-		}
-		if artifactCount == 0 {
-			if err := db.WithContext(ctx).Model(&orm.WorkflowSlotRevision{}).
-				Where("producer_attempt_id = ?", attempt.ID).Count(&artifactCount).Error; err != nil {
-				return projectionResponse{}, err
-			}
+		// Count the public deliverables, not internal records or saved revisions.
+		artifacts, err := ordinaryAttemptArtifacts(ctx, db, session, attempt, graph, "", hiddenSlots)
+		if err != nil {
+			return projectionResponse{}, err
 		}
 		duration := attempt.UpdatedAt.Sub(attempt.CreatedAt).Seconds()
 		if duration < 0 {
@@ -262,10 +264,10 @@ func projectSession(ctx context.Context, db *gorm.DB, session *orm.WorkflowSessi
 			_ = json.Unmarshal([]byte(attempt.ResultJSON), &pending)
 		}
 		attemptHistory[attempt.StepID] = append(attemptHistory[attempt.StepID], attemptHistoryDTO{
-			FencingGeneration: attempt.FencingGeneration, ExecutorHost: attempt.ExecutorHost, AttemptID: attempt.ID, Attempt: attempt.Attempt, TaskID: attempt.TaskID, Status: attempt.Status, Validity: validity,
+			FencingGeneration: attempt.FencingGeneration, ExecutorHost: attempt.ExecutorHost, AttemptID: attempt.ID, Attempt: attempt.Attempt, TaskID: attempt.TaskID, Status: attempt.Status, TerminalCode: attempt.TerminalCode, Validity: validity,
 			IntentContext: intentMap[attempt.StepID],
 			InputRequired: pending.InputRequired,
-			DurationSec:   duration, ArtifactCount: artifactCount, StartedAt: attempt.CreatedAt.UTC().Format(time.RFC3339), UpdatedAt: attempt.UpdatedAt.UTC().Format(time.RFC3339Nano),
+			DurationSec:   duration, ArtifactCount: int64(len(artifacts)), StartedAt: attempt.CreatedAt.UTC().Format(time.RFC3339), UpdatedAt: attempt.UpdatedAt.UTC().Format(time.RFC3339Nano),
 		})
 		var bindings []orm.WorkflowAttemptInputBinding
 		if err := db.WithContext(ctx).Where("attempt_id = ?", attempt.ID).Order("created_at ASC").Find(&bindings).Error; err != nil {
@@ -288,13 +290,9 @@ func projectSession(ctx context.Context, db *gorm.DB, session *orm.WorkflowSessi
 			}
 		}
 	}
-	display, err := displaystate.Read(db.WithContext(ctx), *session)
+	display, err := displaystate.ReadProjected(db.WithContext(ctx), *session, projection.Completed)
 	if err != nil {
 		return projectionResponse{}, err
-	}
-	// A normal Chat handoff cannot turn a proven graph end back into waiting.
-	if projection.Completed && (display.Reason == "next_step_required" || display.Reason == "preparing" || display.Reason == "no_advance") {
-		display.Status, display.Reason = "completed", "completed"
 	}
 	if display.Status == "waiting" || display.Status == "waiting_input" || display.Status == "paused" {
 		projection.Completed = false
@@ -315,7 +313,19 @@ func projectSession(ctx context.Context, db *gorm.DB, session *orm.WorkflowSessi
 			}
 		}
 	}
+	var adaptive map[string]string
+	if session.AdaptiveVersionID != "" {
+		var run orm.WorkflowAdaptiveRun
+		err := db.First(&run, "session_id=?", session.ID).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return projectionResponse{}, err
+		}
+		if err == nil {
+			adaptive = map[string]string{"result": run.Result, "acceptance": run.Acceptance, "reason": run.StopReason}
+		}
+	}
 	return projectionResponse{
+		AdaptiveRun:      adaptive,
 		ArtifactPreviews: previews,
 		Display:          display,
 		Control:          control,
@@ -419,6 +429,10 @@ func freezeRouteDecision(ctx context.Context, db *gorm.DB, sessionID, from, task
 		}
 		if result.Control != nil && strings.TrimSpace(result.Control.NextStep) != "" {
 			target := strings.TrimSpace(result.Control.NextStep)
+			target, err = graphengine.ResolveRouteTarget(graph, from, target)
+			if err != nil {
+				return err
+			}
 			selected := graphengine.SelectRouteTarget(graph, from, target, decision)
 			if len(selected.Activated) != 1 || selected.Activated[0] != target {
 				return fmt.Errorf("control.next_step %q is not a reachable choice from %q", target, from)
@@ -439,6 +453,7 @@ func freezeRouteDecision(ctx context.Context, db *gorm.DB, sessionID, from, task
 // LazyMind's managed ChatAgent after a Host-neutral Attempt reaches terminal
 // state. Host transport and product names never enter the graph algorithm.
 func FinalizeHostAttempt(ctx context.Context, db *gorm.DB, sessionID, stepID, attemptID, status string) error {
+	status = executionstatus.Normalize(status)
 	return common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
 		// Retry admission uses the same lock. Recheck the callback's identity
 		// after acquiring it so an obsolete attempt cannot end its replacement.
@@ -536,7 +551,7 @@ func finalizeHostAttempt(ctx context.Context, db *gorm.DB, sessionID, stepID, at
 			return nil
 		}
 		return freezeRouteDecision(ctx, db, sessionID, stepID, attemptID)
-	case "failed", "cancelled", "canceled", "interrupted":
+	case "failed", "canceled", "interrupted":
 		return reconcileRunStatus(ctx, db, &session)
 	default:
 		return gorm.ErrInvalidData

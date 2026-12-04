@@ -102,3 +102,41 @@ async def test_remote_executor_failure_persists_checkpoint_with_error():
         'error': 'MEDIA_CAPABILITY_DEPENDENCY_MISSING {}',
         'post_step_checkpoint': checkpoint,
     }
+
+
+@pytest.mark.asyncio
+async def test_terminal_ack_waits_for_core_evaluation_without_changing_other_rpc_timeouts():
+    requests = []
+
+    async def handle(request):
+        requests.append(request)
+        return httpx.Response(200, json={'data': {'accepted': True}})
+
+    runtime = RemoteExecutorClient('http://core', 'executor', 'lazymind')
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle), timeout=30.0) as client:
+        for event in [{'type': 'text', 'text': 'working'},
+                      {'type': 'done', 'status': 'succeeded'},
+                      {'type': 'error', 'status': 'failed'}]:
+            await runtime.task_event(client, 'task', 'lease', event)
+        await runtime.complete(client, 'attempt', 'lease', {'summary': 'done'})
+        assert client.timeout.read == 30.0
+    assert [request.extensions['timeout']['read'] for request in requests] == [30.0, None, None, 30.0]
+    for request in requests:
+        assert request.extensions['timeout']['connect'] == 30.0
+        assert request.extensions['timeout']['write'] == 30.0
+        assert request.extensions['timeout']['pool'] == 30.0
+
+
+@pytest.mark.asyncio
+async def test_terminal_ack_errors_still_propagate_without_reexecuting_the_task():
+    calls = []
+
+    async def handle(request):
+        calls.append(request)
+        return httpx.Response(409, json={'error': {'code': 'LEASE_LOST'}})
+
+    runtime = RemoteExecutorClient('http://core', 'executor', 'lazymind')
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await runtime.task_event(client, 'task', 'lease', {'type': 'done', 'status': 'succeeded'})
+    assert len(calls) == 1

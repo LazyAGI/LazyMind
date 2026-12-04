@@ -72,6 +72,8 @@ class PublicBaselineTests(unittest.TestCase):
         self.a_id, self.b_id = (record['release']['releaseId'] for record in (self.a, self.b))
         write_json(self.root / 'prior-build' / self.a_id / 'release.json', self.a)
         write_json(self.root / 'current' / self.b_id / 'release.json', self.b)
+        feed = self.b['release']['feed']
+        (self.root / 'current' / self.b_id / 'feed.json').write_bytes(self.remote[feed['url']])
         write_json(self.root / 'initial-plan.json', {**validity(1), 'releaseIds': [self.a_id], 'edges': [], 'revoked': []})
         (self.root / 'key.pem').write_text(PRIVATE)
         subprocess.run([str(self.validator), 'sign', '--records', 'prior-build', '--plan', 'initial-plan.json',
@@ -168,6 +170,30 @@ class PublicBaselineTests(unittest.TestCase):
         with self.assertRaises(PLAN.PlanError):
             prepare('failed')
         self.assertFalse((self.root / 'failed/plan.json').exists())
+
+    def test_only_newest_five_verified_sources_request_delta_builds(self):
+        versions = ['0.5.9', '0.5.100', '0.5.10-rc.2', '0.5.10', '0.5.8', '0.5.10-rc.10', '0.5.99']
+        pairs = []
+        for version in versions:
+            release = FIXTURE['release_record'](version)['release']
+            pairs.append({'sourceRelease': release, 'sourceReleaseId': release['releaseId'],
+                          'targetReleaseId': self.b_id, 'baseline': version == '0.5.100'})
+        discovery = self.root / 'discovery'
+        write_json(discovery / 'pairs.json', pairs)
+        (discovery / 'expected-policy-sha256').write_text('a' * 64)
+        requests = {}
+
+        def native(command, *, check):
+            source = Path(command[command.index('--published-source') + 1])
+            version = json.loads(source.read_bytes())['version']
+            requests[version] = '--delta-output' in command
+            write_json(Path(command[command.index('--output') + 1]), {'passed': True})
+
+        with patch.object(subprocess, 'run', side_effect=native):
+            PAIRS['verify_pairs'](discovery, self.root / 'current', self.root / 'verification', 'macos', False)
+        self.assertEqual(set(requests), set(versions))
+        self.assertEqual({v for v in requests if requests[v]},
+                         {'0.5.100', '0.5.99', '0.5.10', '0.5.10-rc.10', '0.5.10-rc.2'})
 
     def test_historical_windows_download_checks_manifest_and_catalog_bounds_separately(self):
         record = FIXTURE['release_record']('0.5.1', 'windows')

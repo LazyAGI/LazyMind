@@ -22,7 +22,7 @@ PROBE = runpy.run_path(str(Path(__file__).with_name('verify-update-format.py')))
 BASE = 'https://modelscope.cn/datasets/fixture/repository/resolve/master/updates'
 
 
-def stage(root, version, cluster=False):
+def stage(root, version, cluster=False, core_format=None):
     root.mkdir()
     rid = f'darwin-arm64-{version}'
     release = dict(releaseId=rid, version=version, platform='darwin', arch='arm64', signingIdentity='ABCDEFGHIJ',
@@ -48,7 +48,12 @@ def stage(root, version, cluster=False):
     catalog = json.dumps(dict(schemaVersion=1, platform='darwin', arch='arm64', components=entries)).encode()
     identity = {key: config[key] for key in ('releaseId', 'version', 'platform', 'arch', 'signingIdentity', 'mode')}
     manifest = json.dumps({'version': version}).encode()
-    recipe = b'{"version":2,"families":{"rag":"v1"},"segments":[],"lazyllmVariants":null}'
+    families = {name: 'a' * 64 for name in
+                ('auth', 'auth-state', 'channel', 'core', 'core-state', 'lazyllm', 'scan', 'scan-state', 'segments')}
+    if core_format is not None:
+        families['core'] = core_format
+    recipe = json.dumps({'version': 2, 'families': families, 'segments': [], 'lazyllmVariants': None},
+                        separators=(',', ':')).encode()
     with zipfile.ZipFile(root / 'package.zip', 'w') as archive:
         archive.writestr('LazyMind.app/Contents/Info.plist', plistlib.dumps({'CFBundleIdentifier': 'ai.lazymind.desktop'}))
         resources = 'LazyMind.app/Contents/Resources/'
@@ -76,12 +81,12 @@ class HistoricalEvidenceTests(unittest.TestCase):
         self.enterContext(patch.object(sys, 'platform', 'darwin'))
         self.enterContext(patch.object(PROBE['platform'], 'machine', return_value='arm64'))
 
-    def pair(self, *, cluster=False):
+    def pair(self, *, cluster=False, target_core_format=None):
         args = SimpleNamespace(source=self.root / 'source', target=self.root / 'target', output=self.root / 'report.json',
                                published_source=self.root / 'published.json', source_record_output=self.root / 'source-record.json',
                                unsigned_test=False, source_components_dir=None, target_components_dir=None)
         args.published_source.write_text(json.dumps(stage(args.source, '0.5.222', cluster=cluster)))
-        stage(args.target, '0.5.224')
+        stage(args.target, '0.5.224', core_format=target_core_format)
         return args
 
     def historical_cli(self, args):
@@ -89,7 +94,12 @@ class HistoricalEvidenceTests(unittest.TestCase):
                 '--source-record-output', str(args.source_record_output), '--output', str(args.output)]
 
     def test_verified_published_source_writes_its_record_and_an_old_to_new_report(self):
-        args = self.pair()
+        self.verify_published_pair(self.pair())
+
+    def test_new_core_schema_allows_the_native_index_compatibility_probe(self):
+        self.verify_published_pair(self.pair(target_core_format='b' * 64))
+
+    def verify_published_pair(self, args):
         source = json.loads((args.source / 'release.json').read_text())
         target = json.loads((args.target / 'release.json').read_text())
         (args.source / 'release.json').unlink()
@@ -148,7 +158,9 @@ class HistoricalEvidenceTests(unittest.TestCase):
         self.assertIs(report['passed'], True)
         self.assertIs(report['readOnly'], True)
         self.assertEqual((report['sourceReleaseId'], report['targetReleaseId']), ('darwin-arm64-0.5.222', 'darwin-arm64-0.5.224'))
-        self.assertEqual(report['dataProfile'], source['formatProfile'])
+        self.assertEqual(report['dataProfile'], target['formatProfile'])
+        if source['formatProfile'] != target['formatProfile']:
+            self.assertEqual(report['sourceDataProfile'], source['formatProfile'])
         self.assertEqual(report['fixtureSHA256'], measured_fixture)
         self.assertEqual(report['targetComponentsSHA256'], target['release']['components']['sha256'])
         self.assertEqual(report['sourceClasses'], [{key: source['componentDescriptor'][key]

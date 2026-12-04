@@ -32,7 +32,7 @@ interface Props {
     canImport: boolean;
     selectionError?: string;
     onImportSubmitted: () => void;
-    actionsContainer?: HTMLElement | null;
+    historyContainer?: HTMLElement | null;
     onNotification?: (notice: PaperNotification) => void;
     onNotificationResolved?: (id: string) => void;
 }
@@ -79,12 +79,13 @@ function reviewInstruction(topic: string, additional: string) {
     return [topic.trim() && `综述主题：${topic.trim()}`, additional.trim() && `补充要求：${additional.trim()}`].filter(Boolean).join('\n\n');
 }
 
-export default function PaperTasks({ dataset, selected, selectedTitles = [], selectionError, canImport, onImportSubmitted, actionsContainer, onNotification, onNotificationResolved }: Props) {
+export default function PaperTasks({ dataset, selected, selectedTitles = [], selectionError, canImport, onImportSubmitted, historyContainer, onNotification, onNotificationResolved }: Props) {
     const { t } = useTranslation();
     const paperDetailsId = useId();
     const navigate = useNavigate();
     const [params, setParams] = useSearchParams();
     const [launch, setLaunch] = useState<{ kind: PaperTask; direction: boolean }>();
+    const [openTaskMenu, setOpenTaskMenu] = useState<'expansion' | 'review'>();
     const [instruction, setInstruction] = useState('');
     const [expansionEnabled, setExpansionEnabled] = useState(false);
     const [topicBusy, setTopicBusy] = useState(false);
@@ -97,6 +98,7 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
     const directReview = selectedReview && !expansionEnabled;
     const launchesExpansion = launch?.kind === 'expansion' || (launch?.kind === 'review' && !directReview);
     const eligibleReviewPapers = reviewSelection?.papers.filter(paper => reviewSelection.materials?.some(material => material.paper_id === paper.paper.paper_id && material.eligible)) || [];
+    const pendingReviewCount = reviewSelection?.materials?.filter(item => !item.eligible && pendingReviewMaterialStatuses.has(item.status)).length || 0;
     useEffect(() => {
         if (!directReview) { setReviewSelection(undefined); setSelectionLoading(false); return; }
         let active = true;
@@ -586,21 +588,23 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
     const activeTask = launch?.kind;
     const reviewDetail = detail?.record.goal === 'review';
     const actions = <div className="paper-library-task-actions" role="group" aria-label="论文工具">
-            <Dropdown trigger={['click']} placement="topLeft" menu={{ items: [
+            <Tooltip title={openTaskMenu === 'expansion' ? undefined : t('paperTasks.expansionHint')} trigger={['hover', 'focus']}>
+                <span><Dropdown onOpenChange={open => setOpenTaskMenu(open ? 'expansion' : undefined)} trigger={['click']} placement="bottomLeft" menu={{ items: [
                 { key: 'direction', label: t('paperTasks.expandDirection'), disabled: selected.length > 0, title: selected.length ? t('paperTasks.clearForDirection') : undefined, onClick: () => openLaunch('expansion', true) },
                 { type: 'divider' },
                 { key: 'papers', className: 'paper-library-task-selection-action', label: <Tooltip title={selectedPaperTaskError || undefined} placement="right"><span className="paper-library-task-selection-label">{t('paperTasks.expandPapers')}</span></Tooltip>, disabled: !!selectedPaperTaskError, onClick: () => openLaunch('expansion', false) },
-            ] }}><Button type="text" className={`paper-library-task-action ${activeTask === 'expansion' ? 'is-active' : ''}`} icon={<BranchesOutlined aria-hidden />} aria-pressed={activeTask === 'expansion'}>{taskLabel('expansion')} <DownOutlined aria-hidden /></Button></Dropdown>
-            <Dropdown trigger={['click']} placement="topLeft" menu={{ items: [
+            ] }}><Button type="text" className={`paper-library-task-action ${activeTask === 'expansion' ? 'is-active' : ''}`} icon={<BranchesOutlined aria-hidden />} aria-pressed={activeTask === 'expansion'}>{taskLabel('expansion')} <DownOutlined aria-hidden /></Button></Dropdown></span></Tooltip>
+            <Tooltip title={openTaskMenu === 'review' ? undefined : t('paperTasks.reviewHint')} trigger={['hover', 'focus']}>
+                <span><Dropdown onOpenChange={open => setOpenTaskMenu(open ? 'review' : undefined)} trigger={['click']} placement="bottomLeft" menu={{ items: [
                 { key: 'history', label: t('paperTasks.reviewHistory'), onClick: openHistory },
                 { key: 'direction', label: t('paperTasks.reviewDirection'), disabled: selected.length > 0, title: selected.length ? t('paperTasks.clearForDirection') : undefined, onClick: () => openLaunch('review', true) },
                 { type: 'divider' },
                 { key: 'papers', className: 'paper-library-task-selection-action', label: <Tooltip title={selectedPaperTaskError || undefined} placement="right"><span className="paper-library-task-selection-label">{t('paperTasks.reviewPapers')}</span></Tooltip>, disabled: !!selectedPaperTaskError, onClick: () => openLaunch('review', false) },
-            ] }}><Button type="text" className={`paper-library-task-action ${activeTask === 'review' ? 'is-active' : ''}`} icon={<ReadOutlined aria-hidden />} aria-pressed={activeTask === 'review'}>{taskLabel('review')} <DownOutlined aria-hidden /></Button></Dropdown>
-            <Tooltip title={selectedPaperTaskError || undefined} placement="right"><span><Button type="text" className={`paper-library-task-action ${activeTask === 'reflection' ? 'is-active' : ''}`} icon={<EditOutlined aria-hidden />} aria-pressed={activeTask === 'reflection'} disabled={!!selectedPaperTaskError} onClick={() => openLaunch('reflection', false)}>{taskLabel('reflection')}</Button></span></Tooltip>
-            <Tooltip title={selectedPaperTaskError || undefined} placement="right"><span><Button type="text" className={`paper-library-task-action ${activeTask === 'ppt' ? 'is-active' : ''}`} icon={<FundProjectionScreenOutlined aria-hidden />} aria-pressed={activeTask === 'ppt'} disabled={!!selectedPaperTaskError} onClick={() => openLaunch('ppt', false)}>{taskLabel('ppt')}</Button></span></Tooltip>
-            <Button type="text" className="paper-library-task-action" icon={<HistoryOutlined aria-hidden />} onClick={openHistory}>{t('paperTasks.records')}</Button>
+            ] }}><Button type="text" className={`paper-library-task-action ${activeTask === 'review' ? 'is-active' : ''}`} icon={<ReadOutlined aria-hidden />} aria-pressed={activeTask === 'review'}>{taskLabel('review')} <DownOutlined aria-hidden /></Button></Dropdown></span></Tooltip>
+            <Tooltip title={[t('paperTasks.reflectionHint'), selectedPaperTaskError].filter(Boolean).join(' ')} trigger={['hover', 'focus']}><span tabIndex={selectedPaperTaskError ? 0 : undefined}><Button type="text" className={`paper-library-task-action ${activeTask === 'reflection' ? 'is-active' : ''}`} icon={<EditOutlined aria-hidden />} aria-pressed={activeTask === 'reflection'} disabled={!!selectedPaperTaskError} onClick={() => openLaunch('reflection', false)}>{taskLabel('reflection')}</Button></span></Tooltip>
+            <Tooltip title={[t('paperTasks.pptHint'), selectedPaperTaskError].filter(Boolean).join(' ')} trigger={['hover', 'focus']}><span tabIndex={selectedPaperTaskError ? 0 : undefined}><Button type="text" className={`paper-library-task-action ${activeTask === 'ppt' ? 'is-active' : ''}`} icon={<FundProjectionScreenOutlined aria-hidden />} aria-pressed={activeTask === 'ppt'} disabled={!!selectedPaperTaskError} onClick={() => openLaunch('ppt', false)}>{taskLabel('ppt')}</Button></span></Tooltip>
         </div>;
+    const historyAction = <Button type="text" className="paper-library-task-action" icon={<HistoryOutlined aria-hidden />} onClick={openHistory}>{t('paperTasks.records')}</Button>;
     const confirmDeleteExpansion = () => {
         if (!detail) return;
         Modal.confirm({
@@ -617,7 +621,8 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
         ...reviewSelection.invalid.map(item => ({ id: item.document_id, title: selectedTitles[selected.indexOf(item.document_id)] || item.document_id })),
     ] : selected.map((id, index) => ({ id, title: selectedTitles[index] || id }));
     return <>
-        {actionsContainer ? createPortal(actions, actionsContainer) : actions}
+        {actions}
+        {historyContainer ? createPortal(historyAction, historyContainer) : historyAction}
         <Modal destroyOnHidden okButtonProps={{ disabled: topicBusy || (directReview && (selectionLoading || !!selectionFailure || eligibleReviewPapers.length < 2)) }} okText={launch?.kind === 'review' ? t('paperTasks.reviewFlow.writing') : launch?.kind === 'expansion' ? t('paperTasks.expansionDepth.start') : t('paperTasks.start')} cancelText={t('paperTasks.cancel')} open={!!launch}
             title={launch ? taskLabel(launch.kind) : ''} className={launch && ['expansion', 'review'].includes(launch.kind) ? 'paper-task-launch-modal' : undefined} width={launch && ['expansion', 'review'].includes(launch.kind) ? 660 : 520}
             closable={!busy && !topicBusy} maskClosable={!busy && !topicBusy} keyboard={!busy && !topicBusy} onCancel={() => !busy && !topicBusy && setLaunch(undefined)} onOk={() => void submit()} confirmLoading={busy}>
@@ -630,7 +635,11 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
                 </details>
                 {directReview && !reviewSelection && <Typography.Paragraph type="secondary">{t('paperTasks.selectionPending', { count: selected.length })}</Typography.Paragraph>}
                 {directReview && selectionFailure && <Alert type="error" showIcon message={selectionFailure} action={<Button onClick={() => setSelectionRetry(value => value + 1)}>{t('paperTasks.retry')}</Button>} />}
-                {directReview && !selectionLoading && !selectionFailure && eligibleReviewPapers.length < 2 && <Alert type="warning" message={t('paperTasks.reviewMinimumFulltext')} />}
+                {directReview && reviewSelection && !selectionFailure && eligibleReviewPapers.length < 2 && (
+                    eligibleReviewPapers.length + pendingReviewCount >= 2
+                        ? <Alert type="info" showIcon message={t('paperTasks.reviewPreparing')} />
+                        : <Alert type="warning" message={t('paperTasks.reviewMinimumFulltext')} />
+                )}
                 {directReview && reviewSelection && eligibleReviewPapers.length >= 2 && eligibleReviewPapers.length < reviewSelectedCount && <Alert type="warning" showIcon message={t('paperTasks.reviewSummary', { selected: reviewSelectedCount, count: eligibleReviewPapers.length, skipped: reviewSelectedCount - eligibleReviewPapers.length })} />}
             </section>}
             {launch && !launch.direction && !selectedReview && launch.kind !== 'expansion' && <div className="paper-task-launch-selection">

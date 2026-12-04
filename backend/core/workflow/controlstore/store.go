@@ -196,7 +196,7 @@ func Read(tx *gorm.DB, session orm.WorkflowSession) (*Snapshot, error) {
 			Group("target_step_id").Having("COUNT(*) >= ?", controlpolicy.MaxAutomaticStepAttempts)
 		if err := tx.Model(&orm.WorkflowSessionStep{}).Distinct("step_id").
 			Where("session_id = ? AND validity = ? AND status IN ? AND step_id NOT IN (?)",
-				session.ID, "effective", []string{"failed", "interrupted", "cancelled", "canceled"}, exhausted).
+				session.ID, "effective", []string{"failed", "interrupted", "canceled", "cancelled"}, exhausted).
 			Order("step_id ASC").Pluck("step_id", &result.AutomaticRetrySteps).Error; err != nil {
 			return nil, err
 		}

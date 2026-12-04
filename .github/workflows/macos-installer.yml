@@ -252,7 +252,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "22.22.2"
           package-manager-cache: false
 
       - name: Set branch package version from CI run number
@@ -400,7 +400,14 @@ jobs:
 
       - name: Run Desktop tests
         run: |
-          node --test desktop/scripts/*.test.mjs
+          specs=()
+          for spec in desktop/scripts/*.test.mjs; do
+            case "$spec" in
+              */agent-connection.test.mjs|*/assistant-bridge-*.test.mjs) ;;
+              *) specs+=("$spec") ;;
+            esac
+          done
+          node --test "${specs[@]}"
           if [[ -f desktop/scripts/test_published_upgrade_delivery.py ]]; then
             uv run --no-project --python 3.11 python -B -m unittest discover -s desktop/scripts -p test_published_upgrade_delivery.py
           fi

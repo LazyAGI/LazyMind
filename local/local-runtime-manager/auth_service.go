@@ -306,6 +306,11 @@ func authServiceEnv(cfg RuntimeConfig, paths RuntimePaths) ([]string, error) {
 		authServicePermissionsEnvVar + "=" + authServicePermissionsPath(paths),
 		authServiceOpenAPIExportEnvVar + "=0",
 	}
+	if cfg.Profile == "local" {
+		if binary := localGitHubCLIPath(paths); binary != "" {
+			environment = append(environment, "LAZYMIND_GITHUB_CLI_PATH="+binary)
+		}
+	}
 	return append(environment, bootstrapStateEnvironment(cfg, "auth-state")...), nil
 }
 

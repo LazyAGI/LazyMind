@@ -19,6 +19,34 @@ import (
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
 )
 
+func serveCompletionPeers(t *testing.T, cfg *RuntimeConfig, tx string, active int) *atomic.Int64 {
+	t.Helper()
+	var released atomic.Int64
+	for _, peer := range bootstrapPeerNames(*cfg) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var request struct{ Action, TransactionID, Owner string }
+			if json.NewDecoder(r.Body).Decode(&request) != nil || request.TransactionID != tx || request.Owner != cfg.OwnerToken {
+				t.Error("invalid peer identity request")
+				w.WriteHeader(400)
+				return
+			}
+			sealed := request.Action != "bootstrap-complete"
+			if !sealed {
+				released.Add(1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"active": active, "bootstrap": map[string]any{"transactionId": tx, "owner": cfg.OwnerToken, "sealed": sealed}})
+		}))
+		t.Cleanup(server.Close)
+		port := server.Listener.Addr().(*net.TCPAddr).Port
+		if peer == "core" {
+			cfg.LocalProxy.CoreHostPort = port
+		} else {
+			cfg.LocalProxy.ScanHostPort = port
+		}
+	}
+	return &released
+}
+
 func TestBootstrapCompleteUsesCanonicalNativeAcknowledgement(t *testing.T) {
 	for _, active := range []int{0, 1} {
 		t.Run(strconv.Itoa(active), func(t *testing.T) {
@@ -29,29 +57,7 @@ func TestBootstrapCompleteUsesCanonicalNativeAcknowledgement(t *testing.T) {
 			t.Cleanup(func() { resolveRuntimeRecoveryRoot = old })
 			tx := strings.Repeat("e", 32)
 			peers := bootstrapPeerNames(f.cfg)
-			var released atomic.Int64
-			for _, peer := range peers {
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					var request struct{ Action, TransactionID, Owner string }
-					if json.NewDecoder(r.Body).Decode(&request) != nil || request.TransactionID != tx || request.Owner != f.cfg.OwnerToken {
-						t.Error("invalid peer identity request")
-						w.WriteHeader(400)
-						return
-					}
-					sealed := request.Action != "bootstrap-complete"
-					if !sealed {
-						released.Add(1)
-					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"active": active, "bootstrap": map[string]any{"transactionId": tx, "owner": f.cfg.OwnerToken, "sealed": sealed}})
-				}))
-				t.Cleanup(server.Close)
-				port := server.Listener.Addr().(*net.TCPAddr).Port
-				if peer == "core" {
-					f.cfg.LocalProxy.CoreHostPort = port
-				} else {
-					f.cfg.LocalProxy.ScanHostPort = port
-				}
-			}
+			released := serveCompletionPeers(t, &f.cfg, tx, active)
 			// This replaces only the installed signature provider. The legal Mac
 			// response also works on Linux CI; no native host fixture is required.
 			config := desktopupdate.Config{TrustDomain: "fixture", Audience: "official", Channel: "stable", Mode: "official", ReleaseID: "target", Version: "1.1.0", Platform: "darwin", Arch: "arm64", SigningIdentity: "FIXTURE_TEAM", UpdaterProtocol: 2, PolicyURL: "https://updates.example.invalid/policy.json", AllowedOrigins: []string{"https://updates.example.invalid"}, PublicKeys: map[string]string{"fixture": base64.StdEncoding.EncodeToString(make([]byte, 32))}}

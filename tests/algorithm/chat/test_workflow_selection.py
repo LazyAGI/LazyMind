@@ -75,8 +75,8 @@ def test_revision_waits_for_new_answer_instead_of_repeating_automatic_retry(hand
     pending = {'question': '请确认修订范围',
                'request_sha256': hashlib.sha256('继续，修订论文'.encode()).hexdigest()}
     state = {'attempt_history': {'revise_document': [{
-        'attempt': 1, 'status': 'cancelled', 'validity': 'effective', 'input_required': pending,
-    }]}}
+        'attempt': 1, 'status': 'canceled', 'validity': 'effective', 'input_required': pending,
+    }]}, 'projection': {'retryable': ['revise_document']}}
     frontier = {'state_version': 7, 'retryable_steps': ['revise_document']}
     toolkit = MagicMock()
     toolkit.get_ready_steps.return_value = frontier
@@ -105,9 +105,9 @@ def test_obsolete_pause_does_not_block_newer_completed_attempt():
     from lazymind.chat.workflow.workflow_manager import _input_required_result
     pending = {'question': '旧问题', 'request_sha256': 'a' * 64}
     state = {'attempt_history': {'revise_document': [
-        {'attempt': 1, 'status': 'cancelled', 'input_required': pending},
+        {'attempt': 1, 'status': 'canceled', 'input_required': pending},
         {'attempt': 2, 'status': 'succeeded'},
-        {'attempt': 3, 'status': 'cancelled', 'validity': 'stale', 'input_required': pending},
+        {'attempt': 3, 'status': 'canceled', 'validity': 'stale', 'input_required': pending},
     ]}}
     assert _input_required_result(state) is None
 
@@ -1535,7 +1535,7 @@ def test_trigger_routes_ppt_clarification_answers_to_analysis_context(selected):
         importer.return_value = {'resource_id': 'r1', 'revision': 1, 'content_hash': 'sha256:test'}
         factory.return_value.get_state.return_value = {'projection': {'ready': ['analyze_requirements']}}
         contribution = resolve_workflow_injection(
-            None, current_query='制作13页中国新年PPT，面向小孩子，风格喜庆，不生成AI底图',
+            None, current_query='制作13页中国新年PPT，面向小孩子，风格喜庆，不生成AI底图，直接输出原生 PPTX',
             allowed_workflow_refs=['builtin:ppt'] if selected else None,
             workflow_catalog=[{'workflow_ref': 'builtin:ppt', 'workflow_id': 'ppt', 'revision_id': 'r1'}],
             workflow_activations=[{'workflow_ref': 'builtin:ppt', 'workflow_id': 'ppt', 'revision_id': 'r1',
@@ -1546,7 +1546,7 @@ def test_trigger_routes_ppt_clarification_answers_to_analysis_context(selected):
         assert error.value.code == 'WORKFLOW_INPUT_NOT_EXPOSED'
         result = _tool(contribution, 'trigger_ppt_workflow')(
             input_bindings={'topic': '中国新年', 'target_customer': '小孩子', 'visual_style': '喜庆',
-                            'generate_background_images': 'disabled'},
+                            'generate_background_images': 'disabled', 'presentation_output_format': 'native_pptx'},
             clarification_extractions={'slide_count': [{'value': '13', 'evidence': '制作13页中国新年PPT'}]},
         )
         assert result['session_id'] == 'session-1'
@@ -1554,6 +1554,7 @@ def test_trigger_routes_ppt_clarification_answers_to_analysis_context(selected):
         submitted = toolkit.prepare_workflow.call_args.kwargs
         assert submitted['input_bindings'] == {'topic': importer.return_value}
         assert submitted['clarification_values']['slide_count'] == '13'
+        assert submitted['clarification_values']['presentation_output_format'] == 'native_pptx'
         assert submitted['clarification_values']['generate_background_images'] == 'disabled'
         assert '制作13页中国新年PPT' in submitted['request_context']
         assert '小孩子' in submitted['request_context']

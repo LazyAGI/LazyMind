@@ -1,3 +1,4 @@
+import { composerMenuMaxHeight, composerMenuPlacement } from "./composerMenuLayout";
 import { getLocalizedErrorMessage } from "@/components/request";
 import {
   useState,
@@ -143,6 +144,7 @@ import {
   type ThinkingDepth,
 } from "@/modules/chat/store/chatThink";
 import { CHAT_SUBMIT_INPUT_EVENT, CHAT_CAPTURE_MODE_DRAFT_EVENT, CHAT_SELECT_CONVERSATION_EVENT, selectChatConversationFilter } from "@/modules/chat/constants/chat";
+import type { AgentProfile } from "@/modules/chat/constants/agentProfile";
 import type { ShowcaseEntryType } from "@/modules/showcase/classification";
 import { useChatNewMessageStore } from "@/modules/chat/store/chatNewMessage";
 import { useTranslation } from "react-i18next";
@@ -454,6 +456,7 @@ interface ChatInputProps {
   /** Bump to remount the chat config popover (e.g. when starting a fresh welcome-screen chat). */
   configResetKey?: number | string;
   sessionId?: string;
+  launchAgentProfile?: AgentProfile;
   /** Optional persistence key for composers that do not have a conversation yet. */
   draftKey?: string;
   isStreaming?: boolean;
@@ -468,7 +471,7 @@ interface ChatInputProps {
   initialConversationSettings?: ConversationRuntimeSettings;
   /** When true, the allow-workflow toggle in config is locked (workflow session is active). */
   hasWorkflowSession?: boolean;
-  /** Immutable mode selected when the active Workflow Session was created. */
+  /** Current mode of the active Workflow Session. */
   lockedWorkflowMode?: 'auto' | 'dynamic';
   /** Optional case-driven category selectors shown in the welcome composer. */
   showcaseSelection?: ShowcaseSelection;
@@ -612,6 +615,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       allowLocalWorkspace = true,
       configResetKey,
       sessionId,
+      launchAgentProfile,
       draftKey,
       isStreaming = false,
       onStopGeneration,
@@ -657,6 +661,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       onThinkingDepthChange,
     } = props;
     const inputDraftKey = sessionId ?? draftKey;
+    const persistedConversationId = sessionId && !sessionId.startsWith("temp_") ? sessionId : undefined;
+    const previewAgentProfile = persistedConversationId ? undefined : launchAgentProfile;
     const showWorkspaceEnvironment = composerVariant !== "paper" && runInBackground && allowLocalWorkspace && isLocalLikeRuntimeMode(getRuntimeMode());
     const [workspaceId, setWorkspaceId] = useState<string>();
     const [projectName, setProjectName] = useState<string>();
@@ -742,13 +748,13 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       onChange: handleRuntimeSettingsChange,
     });
     const [contextUsageReset, setContextUsageReset] = useState(0);
-    const [menuHeight, setMenuHeight] = useState(420);
+    const [menuHeight, setMenuHeight] = useState(composerMenuMaxHeight);
     const [activeMenu, setActiveMenu] = useState<string | null>(null);
     useLayoutEffect(() => {
       const updateHeight = () => {
         const rect = innerRef.current?.querySelector('.input-bottom-actions')?.getBoundingClientRect();
         if (!rect || !rect.height) return;
-        setMenuHeight(Math.max(1, Math.min(420, Math.max(rect.top - 16, window.innerHeight - rect.bottom - 16))));
+        setMenuHeight(Math.max(1, Math.min(composerMenuMaxHeight, Math.max(rect.top - 16, window.innerHeight - rect.bottom - 16))));
       };
       updateHeight();
       window.addEventListener('resize', updateHeight);
@@ -870,7 +876,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
     useLayoutEffect(() => {
       const transferDraft = (event: Event) => {
         const detail = (event as CustomEvent).detail;
-        if (!allowMentions || !allowLocalWorkspace || detail?.runInBackground === undefined || detail.runInBackground === runInBackground
+        if (isChatContent || !allowMentions || !allowLocalWorkspace || detail?.runInBackground === undefined || detail.runInBackground === runInBackground
           || !innerRef.current?.getClientRects().length) return;
         const capabilityBindings = [...boundMentions, ...featuredMentions].filter(mention => mention.type === 'skill' || mention.type === 'workflow');
         const draft = textAreaRef.current?.getDraftWithoutMentions(capabilityBindings) ?? { text: value, mentions: [...mentions] };
@@ -881,7 +887,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       };
       window.addEventListener(CHAT_CAPTURE_MODE_DRAFT_EVENT, transferDraft, true);
       return () => window.removeEventListener(CHAT_CAPTURE_MODE_DRAFT_EVENT, transferDraft, true);
-    }, [runInBackground, value, mentions, composerFiles, boundMentions, featuredMentions, allowMentions, allowLocalWorkspace]);
+    }, [runInBackground, value, mentions, composerFiles, boundMentions, featuredMentions, isChatContent, allowMentions, allowLocalWorkspace]);
     const { setPendingMessage, clearPendingMessage } = useChatMessageStore();
     const { saveInputContent, getInputContent, getInputMentions, clearInputContent } =
       useChatInputStore();
@@ -967,6 +973,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
           clearPendingMessage();
         },
         element: innerRef.current,
+        selectWorkflow: async (workflow) => { await textAreaRef.current?.selectWorkflow(workflow); },
+        selectSkill: async (skill) => { await textAreaRef.current?.selectSkill(skill); },
         focus: () => {
           textAreaRef.current?.focus?.();
         },
@@ -1716,8 +1724,9 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                         }
                         setAddMenuOpen(open);
                       }}
-                      placement="topLeft"
-                      classNames={{ root: "chat-add-resource-popover" }}
+                      {...composerMenuPlacement}
+                      styles={{ body: { maxHeight: menuHeight } }}
+                      classNames={{ root: "chat-composer-menu chat-add-resource-popover" }}
                       content={
                         <div id={addMenuId} className="chat-add-resource-menu">
                           <button type="button" onClick={() => { setAddMenuOpen(false); setRecordingOpen(true); }}>
@@ -1890,6 +1899,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                     disabled={disabled || isStreaming}
                     hasWorkflowSession={hasWorkflowSession}
                     lockedWorkflowMode={lockedWorkflowMode}
+                    onSendWorkflowMessage={onSend ? (text, workflow_control) => onSend({ text, workflow_control }) : undefined}
                     onSave={handleRuntimeSettingsChange}
                   />}
                   {composerVariant !== "paper" && showConversationConfig && sessionId && !sessionId.startsWith("temp_") && (
@@ -1916,7 +1926,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                   {composerVariant !== "paper" && <div className="input-bottom-actions-right-item">
                     <ContextUsageButton
                       disabled={disabled || isUploading || isStreaming || featuredBusy || prepareReferences().unavailable}
-                      resetKey={`${sessionId ?? "new"}:${contextUsageReset}`}
+                      resetKey={`${previewAgentProfile ?? sessionId ?? "new"}:${contextUsageReset}`}
                       staleKey={JSON.stringify({
                         text: value,
                         mentions: effectiveMentions.map((item) => [item.type, item.resource_id]),
@@ -1935,9 +1945,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                       buildRequest={() => {
                         const references = prepareReferences();
                         return {
-                          ...(sessionId && !sessionId.startsWith("temp_")
-                            ? { conversation_id: sessionId }
-                            : {}),
+                          ...(persistedConversationId ? { conversation_id: persistedConversationId } : {}),
+                          ...(previewAgentProfile ? { agent_profile: previewAgentProfile } : {}),
                           input: [
                             {
                               input_type: "text",
@@ -1955,7 +1964,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                           thinking_depth: effectiveThinkingDepth,
                           ...(runInBackground ? { run_in_background: true } : {}),
                           ...(runInBackground && workspaceId ? { workspace_id: workspaceId, workspace_permission_mode: workspacePermissionMode, project_name: projectName } : {}),
-                          ...contextRuntimeSettings,
+                          ...(previewAgentProfile ? {} : contextRuntimeSettings),
                         };
                       }}
                     />

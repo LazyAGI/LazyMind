@@ -90,10 +90,24 @@ func recognizeSegments(shape updateDatabaseShape, template []updateSchemaEntry) 
 	return len(objects) == 0
 }
 
-func stableUpdateFormat(shapes map[string]updateDatabaseShape) (string, error) {
+func packagedFormatRecipe() (localFormatRecipe, error) {
 	var recipe localFormatRecipe
 	if json.Unmarshal(updateFormatRecipe, &recipe) != nil || recipe.Version != 2 || len(recipe.Families) != 9 {
-		return "", updateStateFailure("data_unknown")
+		return recipe, updateStateFailure("data_unknown")
+	}
+	return recipe, nil
+}
+
+func (recipe localFormatRecipe) profile() string {
+	normalized, _ := json.Marshal(recipe)
+	hash := sha256.Sum256(normalized)
+	return "format-v2-" + hex.EncodeToString(hash[:])
+}
+
+func stableUpdateFormat(shapes map[string]updateDatabaseShape) (string, error) {
+	recipe, err := packagedFormatRecipe()
+	if err != nil {
+		return "", err
 	}
 	for family, want := range recipe.Families {
 		shape, ok := shapes[family]
@@ -119,9 +133,7 @@ func stableUpdateFormat(shapes map[string]updateDatabaseShape) (string, error) {
 			}
 		}
 	}
-	normalized, _ := json.Marshal(recipe)
-	hash := sha256.Sum256(normalized)
-	return "format-v2-" + hex.EncodeToString(hash[:]), nil
+	return recipe.profile(), nil
 }
 
 // This same read-only boundary is used by target startup with the frozen source
@@ -134,17 +146,33 @@ func inspectStoredUpdateFormat(ctx context.Context, storage *UpdateStorageSnapsh
 	return inspectStorageWithOptionalScan(ctx, storage, optional)
 }
 
+func recordedOptionalDatabases(record *desktopupdate.NativeRecord, storage *UpdateStorageSnapshot) []string {
+	if len(record.WantedComponents) != 0 {
+		return storage.OptionalAbsent
+	}
+	if !record.SourceHadRAG {
+		return []string{"scan", "scan-state"}
+	}
+	return nil
+}
+
 func inspectRecordedUpdateFormat(ctx context.Context, record *desktopupdate.NativeRecord) (string, bool, error) {
 	storage := nativeStorageSnapshot(record)
-	if len(record.WantedComponents) == 0 {
-		return inspectStoredUpdateFormat(ctx, storage, !record.SourceHadRAG)
-	}
-	return inspectStorageWithOptionalScan(ctx, storage, storage.OptionalAbsent)
+	return inspectStorageWithOptionalScan(ctx, storage, recordedOptionalDatabases(record, storage))
 }
 
 func inspectStorageWithOptionalScan(ctx context.Context, storage *UpdateStorageSnapshot, optional []string) (string, bool, error) {
+	shapes, dirty, err := inspectStorageShapes(ctx, storage, optional)
+	if err != nil || dirty {
+		return "", dirty, err
+	}
+	profile, err := stableUpdateFormat(shapes)
+	return profile, false, err
+}
+
+func inspectStorageShapes(ctx context.Context, storage *UpdateStorageSnapshot, optional []string) (map[string]updateDatabaseShape, bool, error) {
 	if storage == nil || storage.Version != 2 || len(storage.Databases) != 9 || storage.SegmentStore != "SQLiteStore" {
-		return "", false, updateStateFailure("unsupported_storage")
+		return nil, false, updateStateFailure("unsupported_storage")
 	}
 	shapes := map[string]updateDatabaseShape{}
 	seen := map[string]bool{}
@@ -156,12 +184,11 @@ func inspectStorageWithOptionalScan(ctx context.Context, storage *UpdateStorageS
 	for _, family := range families {
 		shape, dirty, err := inspectBoundUpdateDatabase(ctx, storage.Databases[family], family, slices.Contains(optional, family), seen)
 		if err != nil || dirty {
-			return "", dirty, err
+			return nil, dirty, err
 		}
 		shapes[family] = shape
 	}
-	profile, err := stableUpdateFormat(shapes)
-	return profile, false, err
+	return shapes, false, nil
 }
 
 func measuredComponentMetadata(paths RuntimePaths, components map[string]string) (map[string]desktopupdate.ComponentDescriptor, error) {

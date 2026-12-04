@@ -91,6 +91,7 @@ type ChatMessageOptions struct {
 }
 
 type ChatConversationOptions struct {
+	AgentProfile   string         `json:"agent_profile,omitempty"`
 	SessionID      string         `json:"session_id"`
 	RunID          string         `json:"run_id"`
 	HistoryID      string         `json:"history_id,omitempty"`
@@ -413,6 +414,9 @@ func (c *ChatService) StreamChat(ctx context.Context, req *LazyChatRequest) (<-c
 		return nil, "", err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	if req.Conversation.AgentProfile == topicExplainerProfile {
+		setChatInternalToken(httpReq)
+	}
 
 	resp, err := c.client.Do(httpReq)
 	if err != nil {
@@ -443,9 +447,7 @@ func (c *ChatService) SteerChat(ctx context.Context, req LazyChatSteerRequest) (
 		return nil, 0, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	if token := strings.TrimSpace(os.Getenv("LAZYMIND_AUTH_SERVICE_INTERNAL_TOKEN")); token != "" {
-		httpReq.Header.Set("X-LazyMind-Internal-Token", token)
-	}
+	setChatInternalToken(httpReq)
 	resp, err := c.client.Do(httpReq)
 	if err != nil {
 		return nil, 0, err
@@ -458,6 +460,12 @@ func (c *ChatService) SteerChat(ctx context.Context, req LazyChatSteerRequest) (
 	return &result, resp.StatusCode, nil
 }
 
+func setChatInternalToken(req *http.Request) {
+	if token := strings.TrimSpace(os.Getenv("LAZYMIND_AUTH_SERVICE_INTERNAL_TOKEN")); token != "" {
+		req.Header.Set("X-LazyMind-Internal-Token", token)
+	}
+}
+
 func lazyStreamHandler(ctx context.Context, resp *http.Response) <-chan *LazyStreamData {
 	scanner := bufio.NewScanner(resp.Body)
 	dataChan := make(chan *LazyStreamData)
@@ -466,6 +474,9 @@ func lazyStreamHandler(ctx context.Context, resp *http.Response) <-chan *LazyStr
 			close(dataChan)
 			_ = resp.Body.Close()
 		}()
+		stopClose := context.AfterFunc(ctx, func() { _ = resp.Body.Close() })
+		defer stopClose()
+		var chunks streamChunkDecoder
 		// text
 		scanner.Buffer(nil, 512*1024)
 		for scanner.Scan() && ctx.Err() == nil {
@@ -473,9 +484,20 @@ func lazyStreamHandler(ctx context.Context, resp *http.Response) <-chan *LazyStr
 			if text == "" {
 				continue
 			}
+			frame, chunkErr := chunks.accept([]byte(text))
+			if chunkErr != nil {
+				select {
+				case dataChan <- &LazyStreamData{Err: chunkErr, ErrKind: lazyStreamErrorProtocol}:
+				case <-ctx.Done():
+				}
+				return
+			}
+			if frame == nil {
+				continue
+			}
 			data := &LazyStreamData{}
 			var streamResp LazyChatResponse
-			if err := json.Unmarshal([]byte(text), &streamResp); err != nil {
+			if err := json.Unmarshal(frame, &streamResp); err != nil {
 				data.Err = fmt.Errorf("invalid algorithm stream frame: %w", err)
 				data.ErrKind = lazyStreamErrorProtocol
 			} else {
@@ -485,6 +507,12 @@ func lazyStreamHandler(ctx context.Context, resp *http.Response) <-chan *LazyStr
 			case dataChan <- data:
 			case <-ctx.Done():
 				return
+			}
+		}
+		if chunks.id != "" && scanner.Err() == nil && ctx.Err() == nil {
+			select {
+			case dataChan <- &LazyStreamData{Err: fmt.Errorf("incomplete algorithm chunked message"), ErrKind: lazyStreamErrorProtocol}:
+			case <-ctx.Done():
 			}
 		}
 		if err := scanner.Err(); err != nil && ctx.Err() == nil {
@@ -560,6 +588,7 @@ func buildLazyChatRequest(body map[string]any) *LazyChatRequest {
 	if context, ok := body["document_context"].(map[string]any); ok {
 		req.DocumentContext = context
 	}
+	req.Conversation.AgentProfile, _ = body["agent_profile"].(string)
 	if s, ok := body["session_id"].(string); ok {
 		req.Conversation.SessionID = s
 	}

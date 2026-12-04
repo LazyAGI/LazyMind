@@ -10,6 +10,7 @@ import (
 )
 
 func TestUpdateFormatChannelMigratedFrom758(t *testing.T) {
+	publishedFormatFixture(t)
 	// SQLiteGatewayStore.initialize at 38ef21dca, followed by the current
 	// initializer, differs from a fresh channel database only in this table.
 	dir := filepath.Join("testdata", "update-format")

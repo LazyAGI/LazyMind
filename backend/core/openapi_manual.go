@@ -85,6 +85,12 @@ func manualOpenAPISpec() map[string]any {
 	for path, operations := range formulaExplanationOpenAPIPaths() {
 		paths[path] = operations
 	}
+	for name, schema := range paperGuideOpenAPISchemas() {
+		schemas[name] = schema
+	}
+	for path, operations := range paperGuideOpenAPIPaths() {
+		paths[path] = operations
+	}
 	for name, schema := range paperReadingOpenAPISchemas() {
 		schemas[name] = schema
 	}
@@ -882,7 +888,7 @@ func manualSchemas() map[string]any {
 			prop("mode", enumStringSchema("auto", "fixed")), prop("strategy", strSchema()),
 			prop("task_class", enumStringSchema("simple", "balanced", "complex", "long_context", "fixed", "auto")),
 			prop("reason", enumStringSchema("simple_task", "complex_task", "long_context", "session_sticky", "default_balanced", "retry_same_model", "fixed", "initial_selection", "model_unavailable", "model_fallback")),
-			prop("model_id", strSchema()), prop("provider_id", strSchema()), prop("provider_name", strSchema()),
+			prop("model_id", strSchema()), prop("provider_id", strSchema()), prop("provider_name", strSchema()), prop("provider_display_name", strSchema()), prop("provider_is_custom", boolSchema()),
 			prop("model_name", strSchema()), prop("source", enumStringSchema("own", "shared", "cloud")),
 			prop("selection_version", int64Schema()),
 		),
@@ -919,6 +925,7 @@ func manualSchemas() map[string]any {
 		),
 		"EpisodeMemoryListData": objReq(
 			[]string{"items", "total_size", "next_page_token"},
+			prop("supports_page_number", boolSchema()),
 			prop("items", array(refSchema("EpisodeMemory"))),
 			prop("total_size", int64Schema()),
 			prop("next_page_token", strSchema()),
@@ -954,7 +961,7 @@ func manualSchemas() map[string]any {
 			prop("transport_diagnostic", objReq([]string{"code"}, prop("code", enumStringSchema("upstream_stream_failed", "upstream_stream_timeout")))),
 		),
 		"ChatModelSwitchIdentity": objReq([]string{"candidate_id", "source", "model_id", "provider_group_id"},
-			prop("candidate_id", strSchema()), prop("source", enumStringSchema("own", "shared", "cloud")), prop("model_id", strSchema()), prop("provider_group_id", strSchema()), prop("provider_name", strSchema()), prop("model_name", strSchema())),
+			prop("candidate_id", strSchema()), prop("source", enumStringSchema("own", "shared", "cloud")), prop("model_id", strSchema()), prop("provider_group_id", strSchema()), prop("provider_name", strSchema()), prop("provider_display_name", strSchema()), prop("provider_is_custom", boolSchema()), prop("model_name", strSchema())),
 		"ChatModelSwitchedData":       modelSwitchDataSchema(),
 		"ChatModelOutput":             objReq([]string{"run_id", "call_index"}, prop("run_id", strSchema()), prop("call_index", map[string]any{"type": "integer", "minimum": 0, "description": "Monotonic within this run. Host model calls start at 1; Core uses a closed 0 cursor to bind a new run."}), prop("phase", map[string]any{"type": "string", "enum": []string{"begin", "commit", "rollback"}, "description": "Absent on model content. Boundaries checkpoint, commit, or restore the current call. Fenced delta_mode=replace snapshots replace body, reasoning_content, sources, and exports including explicit empty values. The first resume snapshot hydrates its cursor even when already closed."})),
 		"ChatModelSwitchRecord":       map[string]any{"allOf": []any{refSchema("ChatModelSwitchedData"), objReq([]string{"event_id"}, prop("event_id", strSchema()))}},
@@ -1006,9 +1013,9 @@ func conversationItemSchema(includeSourceContext bool) map[string]any {
 		prop("is_pinned", boolSchema()),
 		prop("history_order", nullableSchema(int64Schema())),
 		prop("models", array(strSchema())),
-		prop("chat_executor", enumStringSchema("lazymind", "codex", "cursor", "workbuddy")),
+		prop("chat_executor", enumStringSchema("lazymind", "codex", "cursor", "workbuddy", "deepseek-harness")),
 		prop("thinking_depth", enumStringSchema("low", "medium", "high", "max")),
-		prop("assistant", enumStringSchema("lazymind", "codex", "cursor", "workbuddy")),
+		prop("assistant", enumStringSchema("lazymind", "codex", "cursor", "workbuddy", "deepseek-harness")),
 		prop("project_key", strSchema()),
 		prop("project_name", strSchema()),
 		prop("parent_conversation_id", nullableSchema(strSchema())),
@@ -1258,6 +1265,7 @@ func manualPaths() map[string]any {
 				param("query", "conversation_id", false, strSchema()),
 				param("query", "status", false, strSchema()), param("query", "task_type", false, strSchema()),
 				param("query", "keyword", false, strSchema()), param("query", "page", false, intSchema()), param("query", "page_size", false, intSchema()),
+				param("query", "workflow_session_id", false, strSchema()),
 			), nil, response(200, "Task-center task page", refSchema("TaskCenterTaskListResponse")),
 		)},
 		"/task-center/tasks/{task_id}/removal-preview": map[string]any{"get": op("Preview removal of a task and related conversations", queryParams(param("path", "task_id", true, strSchema())), nil, response(200, "Removal impact", refSchema("TaskRemovalPreview")))},
@@ -1276,7 +1284,7 @@ func manualPaths() map[string]any {
 			"post": op("Start, pause, resume or retry conversation metadata backfill", nil, jsonBody(objReq([]string{"action"}, prop("action", enumStringSchema("start", "pause", "resume", "retry"))), true), response(200, "Metadata progress", refSchema("ConversationOpeningState"))),
 		},
 		"/conversations/{name}/title": map[string]any{"patch": op("Rename conversation with title revision protection", queryParams(param("path", "name", true, strSchema())), jsonBody(objReq([]string{"display_name", "title_revision"}, prop("display_name", strSchema()), prop("title_revision", int64Schema())), true), response(200, "Updated title", obj(prop("display_name", strSchema()), prop("title_revision", int64Schema()))))},
-		"/conversations":              map[string]any{"get": op("Conversation list", queryParams(param("query", "keyword", false, strSchema()), param("query", "assistant", false, enumStringSchema("lazymind", "codex", "cursor", "workbuddy")), param("query", "page_size", false, intSchema()), param("query", "page_token", false, strSchema()), param("query", "selection_snapshot", false, boolSchema()), param("query", "selection_group_id", false, strSchema())), nil, response(200, "Conversation list", refSchema("ConversationListResponse")))},
+		"/conversations":              map[string]any{"get": op("Conversation list", queryParams(param("query", "keyword", false, strSchema()), param("query", "assistant", false, enumStringSchema("lazymind", "codex", "cursor", "workbuddy", "deepseek-harness")), param("query", "page_size", false, intSchema()), param("query", "page_token", false, strSchema()), param("query", "selection_snapshot", false, boolSchema()), param("query", "selection_group_id", false, strSchema())), nil, response(200, "Conversation list", refSchema("ConversationListResponse")))},
 		"/memory/soul": map[string]any{
 			"get": map[string]any{
 				"summary": "Get current user's Soul memory",
@@ -1416,6 +1424,7 @@ func manualPaths() map[string]any {
 				"parameters": queryParams(
 					param("query", "page_size", false, intSchema()),
 					param("query", "page_token", false, strSchema()),
+					param("query", "page", false, map[string]any{"type": "integer", "minimum": 1, "description": "One-based page number. Mutually exclusive with page_token."}),
 				),
 				"responses": map[string]any{
 					"200": response(200, "Episode Memory page", refSchema("EpisodeMemoryListResponse")),

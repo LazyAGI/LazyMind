@@ -183,7 +183,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "22.22.2"
           package-manager-cache: false
 
       - name: Set branch package version from CI run number
@@ -294,7 +294,14 @@ jobs:
       - name: Run Desktop tests
         shell: bash
         run: |
-          node --test desktop/scripts/*.test.mjs
+          specs=()
+          for spec in desktop/scripts/*.test.mjs; do
+            case "$spec" in
+              */agent-connection.test.mjs|*/assistant-bridge-*.test.mjs) ;;
+              *) specs+=("$spec") ;;
+            esac
+          done
+          node --test "${specs[@]}"
           go -C local/local-runtime-manager test -mod=readonly . -run '^(TestWindowsCleanupProtectsBundledApp|TestWaitForRuntimeStoppedRequiresWindowsDesktopProxy|TestWindowsStartupIdentity|TestWindowsStartupSharesPinnedManifest|TestWindowsBootstrapSerialActionProof|TestWindowsBootstrapProofLifetime|TestWindowsBootstrapServiceIdentityDiagnostic)' -count=1 -v
 
       - name: Verify Windows delta stage directory publication

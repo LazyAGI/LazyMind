@@ -9,8 +9,9 @@ import {
   InfoCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
-  SearchOutlined,
+  ApiOutlined,
   SettingOutlined,
+  SearchOutlined,
 } from "@ant-design/icons";
 import {
   Alert,
@@ -90,6 +91,7 @@ interface Props {
   onSyncModels: (
     provider: AddedProvider,
     group: ProviderConnectionGroup,
+    isCurrent: () => boolean,
   ) => void;
   onEditModel: (
     provider: AddedProvider,
@@ -103,6 +105,7 @@ interface Props {
   ) => void | Promise<boolean>;
   onCheck: (provider: AddedProvider, group: ProviderConnectionGroup) => void;
   checking: Record<string, boolean>;
+  pendingKeyChecks?: Record<string, boolean>;
   onReload: () => Promise<void>;
   onKeySaved?: (
     provider: AddedProvider,
@@ -166,7 +169,6 @@ export function ProviderWorkspace(props: Props) {
   const navigationFocus = useRef<"detail" | "list" | null>(null);
   const [endpointSaving, setEndpointSaving] = useState(false);
   const [savedEndpoint, setSavedEndpoint] = useState<{ providerId: string; baseUrl: string }>();
-  const [keyOpen, setKeyOpen] = useState(false);
   const [keySaving, setKeySaving] = useState(false);
   const [removingKey, setRemovingKey] = useState("");
   const [changingActiveKey, setChangingActiveKey] = useState("");
@@ -197,8 +199,6 @@ export function ProviderWorkspace(props: Props) {
   const activeKeyRequestPending = useRef(false);
   const addKeyRequestPending = useRef(false);
   const [endpointForm] = Form.useForm<{ baseUrl: string }>();
-  const [keyForm] = Form.useForm<{ apiKey: string }>();
-  const keyDraft = useSettingsFormDraft(keyForm, keyOpen, keySaving);
   const endpointValue = Form.useWatch("baseUrl", endpointForm);
   const sourceTemplateId = Form.useWatch("sourceProviderId", providerForm);
   const loadedGroups = useRef(new Set<string>());
@@ -235,6 +235,7 @@ export function ProviderWorkspace(props: Props) {
   // One private compatibility record belongs to each supplier.
   const group = provider?.groups[0];
   const groupKey = provider && group ? `${provider.id}:${group.id}` : "";
+  const keyCheckPending = Boolean(props.checking[groupKey] || props.pendingKeyChecks?.[groupKey]);
   const hasSavedKeys = Boolean(group?.keys.length || group?.apiKeyConfigured);
   const hasEnabledKey = group?.keys.length ? group.keys.some((key) => key.enabled) : Boolean(group?.apiKeyConfigured);
   const keylessCustom = provider ? canDiscoverWithoutApiKey(provider, group) : false;
@@ -348,11 +349,6 @@ export function ProviderWorkspace(props: Props) {
       setEndpointSaving(false);
     }
   };
-  const openAddKey = () => {
-    keyForm.resetFields();
-    setKeyOpen(true);
-    keyDraft.captureSavedValues();
-  };
   const checkSavedKey = (supplier: AddedProvider, groupId: string, isCurrent: () => boolean) => {
     void (async () => {
       try {
@@ -385,7 +381,7 @@ export function ProviderWorkspace(props: Props) {
         await modelProvidersDefaultApi.apiCoreModelProvidersModelProviderIdGroupsGroupIdKeysPost(
           { modelProviderId: provider.id, groupId: group.id },
           withModelProviderJsonOptions({
-            data: { api_key: apiKey.trim() },
+            data: { api_key: apiKey.trim(), activate: true },
             timeout: 180000,
             silentError: true,
           }),
@@ -406,11 +402,6 @@ export function ProviderWorkspace(props: Props) {
         savedGroupId = created.id;
       }
       saved = true;
-      if (activeSupplierId.current === supplierId) {
-        keyDraft.acceptSaved();
-        keyForm.resetFields();
-        setKeyOpen(false);
-      }
       await props.onReload();
       if (activeSupplierId.current === supplierId) message.success(label("keyAdded"));
       if (savedGroupId && activeSupplierId.current === supplierId) {
@@ -454,6 +445,7 @@ export function ProviderWorkspace(props: Props) {
       );
       await props.onReload();
       message.success(label(enabled ? "keyActivated" : "keysDisabled"));
+      if (enabled) props.onCheck(provider, group);
     } catch (error) {
       message.error(getLocalizedErrorMessage(error));
     } finally {
@@ -860,14 +852,12 @@ export function ProviderWorkspace(props: Props) {
                   /> : null}
                   <ProviderKeyManager
                     providerId={provider.id}
-                    providerName={providerDisplayName}
                     groupId={group?.id || ""}
                     keys={group?.keys || []}
-                    disabled={endpointDirty || endpointSaving || keySaving}
+                    disabled={endpointDirty || endpointSaving || keySaving || keyCheckPending}
                     changingKey={changingActiveKey}
                     removingKey={removingKey}
                     removesModelsOnDelete={!provider.isCustom && !["vLLM", "LMDeploy"].includes(getSupplierBrandKey(provider) || "")}
-                    onAdd={openAddKey}
                     onCreate={(apiKey) => addKey({ apiKey })}
                     onDelete={deleteKey}
                     onToggle={changeActiveKey}
@@ -878,22 +868,30 @@ export function ProviderWorkspace(props: Props) {
                         checkSavedKey(provider, group.id, () => activeSupplierId.current === supplierId);
                       }
                     }}
-                    checkAction={
-                      <Button
-                        type="text"
-                        onClick={() => void withProviderModels(props.onCheck)}
-                        disabled={
-                          group?.credentialUnavailable ||
-                          endpointDirty ||
-                          endpointSaving ||
-                          keySaving ||
-                          Boolean(changingActiveKey)
-                        }
-                        loading={initializing || props.checking[groupKey]}
-                      >
-                        {label("checkConnection")}
+                    checkAction={<>
+                      <Tooltip title={label("testConnectionHint")}>
+                        <Button
+                          className="provider-workspace-action"
+                          icon={<ApiOutlined aria-hidden="true" />}
+                          onClick={() => void withProviderModels(props.onCheck)}
+                          disabled={
+                            keyCheckPending ||
+                            group?.credentialUnavailable ||
+                            endpointDirty ||
+                            endpointSaving ||
+                            keySaving ||
+                            Boolean(changingActiveKey)
+                          }
+                          loading={initializing || props.checking[groupKey]}
+                        >
+                          {label("checkConnection")}
+                        </Button>
+                      </Tooltip>
+                      <Button className="provider-workspace-action" icon={<SettingOutlined aria-hidden="true" />} disabled={endpointSaving || Boolean(changingActiveKey)}
+                        onClick={() => confirmEndpointLeave(() => setRequestConfigOpen(true))}>
+                        {label("advancedSettings")}
                       </Button>
-                    }
+                    </>}
                   />
                 </section>
                 <Form
@@ -973,18 +971,6 @@ export function ProviderWorkspace(props: Props) {
                         {label("saveEndpoint")}
                       </Button>
                     ) : null}
-                    <Tooltip title={t("modelProvider.requestConfig.title")}>
-                      <Button
-                        type="text"
-                        className="provider-workspace-icon-button"
-                        aria-label={t("modelProvider.requestConfig.title")}
-                        icon={<SettingOutlined aria-hidden="true" />}
-                        disabled={endpointSaving || Boolean(changingActiveKey)}
-                        onClick={() =>
-                          confirmEndpointLeave(() => setRequestConfigOpen(true))
-                        }
-                      />
-                    </Tooltip>
                   </div>
                   {endpointDirty ? <p>{label("endpointHint")}</p> : null}
                 </Form>
@@ -1010,13 +996,13 @@ export function ProviderWorkspace(props: Props) {
                       />
                       <Tooltip title={label("syncModels")}>
                         <Button
-                          className="provider-workspace-fetch-models"
+                          className="provider-workspace-action provider-workspace-fetch-models"
                           aria-label={label("getModelList")}
                           icon={<ReloadOutlined aria-hidden="true" />}
                           loading={props.modelsLoading[groupKey]}
-                          disabled={initializing || endpointDirty || endpointSaving || props.modelsLoading[groupKey]}
+                          disabled={initializing || endpointDirty || endpointSaving || keySaving || Boolean(changingActiveKey) || keyCheckPending || props.modelsLoading[groupKey]}
                           onClick={() =>
-                            void withProviderModels(props.onSyncModels)
+                            void withProviderModels((supplier, selectedGroup) => props.onSyncModels(supplier, selectedGroup, () => activeSupplierId.current === supplier.id))
                           }
                         >
                           {label("getModelList")}
@@ -1028,7 +1014,7 @@ export function ProviderWorkspace(props: Props) {
                           className="provider-workspace-icon-button"
                           aria-label={t("modelProvider.customModel")}
                           icon={<PlusOutlined aria-hidden="true" />}
-                          disabled={initializing || endpointDirty || endpointSaving || props.modelsLoading[groupKey]}
+                          disabled={initializing || endpointDirty || endpointSaving || keySaving || Boolean(changingActiveKey) || keyCheckPending || props.modelsLoading[groupKey]}
                           onClick={() =>
                             void withProviderModels(props.onAddModel)
                           }
@@ -1248,53 +1234,6 @@ export function ProviderWorkspace(props: Props) {
               </Form.Item>
             </>
           ) : null}
-        </Form>
-      </Modal>
-      <Modal
-        rootClassName={`model-provider-focus-${focusModality}`}
-        title={label("addKey")}
-        open={keyOpen}
-        centered
-        confirmLoading={keySaving}
-        maskClosable={!keySaving}
-        okText={label("addAndCheckKey")}
-        onCancel={() =>
-          keyDraft.confirmClose(() => {
-            setKeyOpen(false);
-            keyForm.resetFields();
-          })
-        }
-        onOk={() => keyForm.submit()}
-        destroyOnHidden
-      >
-        <Form
-          name="supplier-key"
-          form={keyForm}
-          layout="vertical"
-          onFinish={addKey}
-        >
-          <Form.Item
-            label={t("modelProvider.apiKeyLabel")}
-            name="apiKey"
-            rules={[
-              {
-                required: true,
-                whitespace: true,
-                message: t("modelProvider.validation.apiKeyRequired"),
-              },
-              { max: 512, message: t("modelProvider.validation.apiKeyMax") },
-              {
-                pattern: /^\S+$/,
-                message: t("modelProvider.validation.apiKeyNoSpaces"),
-              },
-            ]}
-          >
-            <Input.Password
-              autoComplete="new-password"
-              maxLength={512}
-              visibilityToggle={false}
-            />
-          </Form.Item>
         </Form>
       </Modal>
     </section>

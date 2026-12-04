@@ -56,8 +56,9 @@ class PerPlatformPublication(unittest.TestCase):
         self.events.append(('upload', url))
         self.remote[url] = Path(path_or_fileobj).read_bytes()
 
-    def build(self, version, platform, policy_url):
+    def build(self, version, platform, policy_url, *, profile=PROFILE):
         record = MAKE(version, platform)
+        record['formatProfile'] = profile
         record['config'].update(policyURL=policy_url, publicKeys={'fixture': CONTRACT['PUBLIC']})
         release = record['release']
         folder = self.root / 'builds' / release['releaseId']
@@ -108,10 +109,13 @@ class PerPlatformPublication(unittest.TestCase):
             src = source['release']
             history, evidence = work / 'native-records', work / 'native-reports'
             WRITE(history / src['releaseId'] / 'release.json', source)
-            WRITE(evidence / (src['releaseId'] + '.json'), {
+            report = {
                 'sourceReleaseId': src['releaseId'], 'targetReleaseId': target_id, 'passed': True, 'readOnly': True,
-                'dataProfile': PROFILE, 'fixtureSHA256': 'f' * 64, 'sourceClasses': [source['componentDescriptor']],
-                'targetComponentsSHA256': target['release']['components']['sha256']})
+                'dataProfile': target['formatProfile'], 'fixtureSHA256': 'f' * 64, 'sourceClasses': [source['componentDescriptor']],
+                'targetComponentsSHA256': target['release']['components']['sha256']}
+            if source['formatProfile'] != target['formatProfile']:
+                report['sourceDataProfile'] = source['formatProfile']
+            WRITE(evidence / (src['releaseId'] + '.json'), report)
         PLAN.prepare(current, history, evidence, self.validator, work / 'plan', fetch=self.fetch)
         self.sign(work / 'plan', work)
         return work
@@ -129,16 +133,19 @@ class PerPlatformPublication(unittest.TestCase):
             if event[0] == 'upload' and not event[1].endswith('/policy.json'):
                 self.assertIn(('read', event[1]), self.events[i+1:last_upload])
 
-    def client_check(self, installed, target):
+    def client_decision(self, installed, profile):
         config = installed['config']
         env = dict(os.environ, LAZYMIND_UPDATE_UNIT_CHILD='1', LAZYMIND_UPDATE_UNIT_ARGS='["check"]',
                    LAZYMIND_UPDATE_UNIT_CONFIG=base64.b64encode(json.dumps(config).encode()).decode(),
                    LAZYMIND_UPDATE_UNIT_ROOT=str(self.root / ('account-' + config['platform'])))
         request = {'envelope': json.loads(self.remote[config['policyURL']]),
-                   'state': {'systemVersion': '99.0.0', 'dataProfile': PROFILE, 'components': {}}}
+                   'state': {'systemVersion': '99.0.0', 'dataProfile': profile, 'components': {}}}
         result = subprocess.run([str(self.client), '-test.run=^TestUpdateHelperSubprocess$'], input=json.dumps(request),
                                 env=env, text=True, capture_output=True, check=True)
-        decision = json.loads(result.stdout)
+        return json.loads(result.stdout)
+
+    def client_check(self, installed, target):
+        decision = self.client_decision(installed, installed['formatProfile'])
         self.assertEqual((decision['status'], decision['next']['releaseId']), ('direct', target['release']['releaseId']))
 
     def test_first_and_next_release_need_only_their_platform(self):
@@ -149,6 +156,47 @@ class PerPlatformPublication(unittest.TestCase):
                 self.publish(self.prepare(family + '-A', a))
                 self.publish(self.prepare(family + '-B', b, a))
                 self.client_check(a, b)
+
+    def test_direct_update_keeps_distinct_signed_source_and_target_formats(self):
+        for platform in ('windows', 'darwin'):
+            with self.subTest(platform=platform):
+                url = BASE + f'updates/{platform}/policy.json'
+                source = self.build('1.0.0', platform, url)
+                target = self.build('1.1.0', platform, url, profile='format-v2-' + '9' * 64)
+                self.publish(self.prepare(platform + '-source', source))
+                prior_envelope = self.remote[url]
+                work = self.prepare(platform + '-target', target, source)
+                self.publish(work)
+                decision = self.client_decision(source, source['formatProfile'])
+                self.assertEqual((decision['status'], decision['next']['releaseId']),
+                                 ('direct', target['release']['releaseId']))
+                self.assertEqual(decision['edge']['sourceDataProfiles'], [source['formatProfile']])
+                self.assertEqual(decision['edge']['targetDataProfile'], target['formatProfile'])
+                different_source = self.client_decision(source, target['formatProfile'])
+                self.assertNotIn(different_source['status'], ('direct', 'bridge'))
+
+                # Replacing only the local source record must fail both checks, even
+                # when the substitution makes this look like a same-format update.
+                report_path = work / 'native-reports' / (source['release']['releaseId'] + '.json')
+                original_report = json.loads(report_path.read_bytes())
+                for label, replacement in [('other', 'format-v2-' + '2' * 64), ('target', target['formatProfile']),
+                                           ('missing-evidence', source['formatProfile'])]:
+                    with self.subTest(replacement=label):
+                        report = original_report.copy()
+                        if label == 'missing-evidence':
+                            del report['sourceDataProfile']
+                        WRITE(report_path, report)
+                        changed = {**source, 'formatProfile': replacement}
+                        for records in (work / 'native-records', work / 'plan' / 'records'):
+                            WRITE(records / source['release']['releaseId'] / 'release.json', changed)
+                        with self.assertRaises(PLAN.PlanError):
+                            PLAN.prepare(work / 'current', work / 'native-records', work / 'native-reports',
+                                         self.validator, work / ('invalid-plan-' + label), fetch=lambda _: io.BytesIO(prior_envelope))
+                        output = work / ('invalid-signature-' + label)
+                        output.mkdir()
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            self.sign(work / 'plan', output)
+                        self.assertFalse((output / 'policy.json').exists())
 
     def test_approved_delta_is_uploaded_and_read_back_before_signed_policy(self):
         sidecar = runpy.run_path(str(HERE / 'desktop_delta_feed.py'))

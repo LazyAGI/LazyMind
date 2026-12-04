@@ -162,11 +162,19 @@ already on ModelScope, CI verifies the public policy, downloads that release's
 package and component catalog and checks their hashes before extending its history.
 A public 404 permits the first channel publication. A transport or signature error
 stops the publication.
-A data profile is measured from the actual supported runtime state, not inferred from
-version numbers or a build manifest. Authorize an edge only after verifying compatible
-data and components. Different profiles, downgrades, same-version edges, different native
-signers/platforms and unimplemented migrations are rejected. Client-side component
-preflight remains authoritative for each installed component selection.
+CI checks every eligible historical source for direct upgrades. It builds file deltas for
+the five highest source versions on each platform and architecture. An older source
+with an authorized direct upgrade downloads the target's full installer.
+
+The signed policy binds the measured source and target data profiles separately.
+For a forward upgrade, the target services run their packaged SQLite migrations while
+the update is in progress. The runtime verifies the target profile and service readiness
+before acknowledging completion. A failed migration leaves the transaction incomplete.
+Client-side component and index compatibility checks continue to apply.
+
+Use a dedicated policy URL for migration-capable clients. Existing v2 helpers reject
+an entire policy containing a `forward-v2` edge. Keep their policy readable and provide
+a same-format bridge to a migration-capable client before offering a cross-format upgrade.
 
 Offline commands are `go run ./cmd/update-publisher sign` / `verify` from the runtime
 manager module (use `--help` for flags). The signer checks its output using the existing
@@ -369,6 +377,34 @@ Runtime shutdown and stale-process cleanup use saved process start identities an
 Desktop binds only to `127.0.0.1`. It retains the normal Local/Desktop auto-login flow through `/_local/admin-session`, while LAN auto-login remains disabled.
 
 Local and Desktop share the platform LazyMind data directory so knowledge bases remain available when switching modes, but they cannot run concurrently. Stop Local before opening Desktop and close Desktop before starting Local. Electron also enforces a single Desktop instance.
+
+Desktop and Docker Compose can coexist. Their business services, databases,
+uploads and knowledge stores remain independent. Desktop prefers frontend port
+8091, leaving Compose's default 8090 available even when Desktop starts first;
+explicit port settings and Desktop's automatic port fallback remain supported.
+
+Desktop starts a loopback Agent service under Electron. It serves Workflow
+control and presentation, supervises the Codex and WorkBuddy connectors, and
+runs the external Chat executors. Manage installations, login and connection
+status in Settings → External Agent Integration. Closing the window keeps the
+service available in the background. When Electron exits, its service shuts
+down. Reopen Desktop to restore the connection after an exit.
+
+Desktop upgrades retain the connector home, pairings and native registrations.
+When a bundled connector changes, a healthy release can replace the selected
+release for that host. WorkBuddy has one registration per operating-system
+user. Disconnect it in the owning deployment before connecting it elsewhere.
+
+For optional Docker development, run `make assistant-bridge-start` after
+starting Compose. The developer Bridge uses its own connector home and the
+frontend port of that checkout. Use `make assistant-bridge-stop` from the
+matching checkout and port to stop it. Compose startup and shutdown leave the
+host integration independent. WSL runs the native Windows launcher.
+
+The Local source runtime can use its existing developer Bridge with a
+separate `LAZYMIND_HOME` if Desktop already owns the default connector home.
+Developer Bridge startup chooses an available loopback address when another
+listener is incompatible. Browser clients discover it on ports 19091–19100.
 
 Desktop stages the PPT export scripts into a content-addressed directory under
 the user runtime's `deps/editable-ppt/export-runtime` before linking Node

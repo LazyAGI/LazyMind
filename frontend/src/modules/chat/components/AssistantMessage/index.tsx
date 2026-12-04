@@ -1,3 +1,5 @@
+import { AGENTS } from "@/modules/agentIntegration/catalog";
+import { chatProviderDisplayName } from "@/modules/chat/utils/providerDisplay";
 import KnowledgeConfirmationCard from "../KnowledgeConfirmationCard";
 import type { KnowledgeConfirmation } from "@/modules/chat/types/knowledgeConfirmation";
 import { SourceImportProvider } from "../SourceImports";
@@ -5,7 +7,7 @@ import { ReferenceSourcesButton } from "../SourceImports/ReferenceSources";
 export { ChatSourcePanel } from "../SourceImports/ReferenceSources";
 import { Button, Divider, Flex, message, Modal, Spin, Tooltip } from "antd";
 import { trim, debounce } from "lodash";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useReducer, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -40,6 +42,8 @@ import { askDraftStore } from "@/modules/chat/store/askAnswerDraft";
 import { WorkflowPanel } from "@/modules/chat/components/WorkflowPanel";
 import MultiAnswerDisplay, { type PreferenceType } from "../MultiAnswerDisplay";
 import FeedbackModal from "../FeedbackModal";
+import { TopicExplainerPreviewContext } from "../MarkdownViewer/TopicExplainerPreviewContext";
+import { TOPIC_EXPLAINER_PROFILE } from "../../constants/agentProfile";
 import AskCard from "@/modules/chat/components/AskCard";
 import EnvInputCard from "@/modules/chat/components/EnvInputCard";
 import MailDraftCard, { type MailDraftPreview } from "@/modules/chat/components/MailDraftCard";
@@ -69,10 +73,8 @@ interface FeedbackState {
 }
 
 export function externalProviderDisplayName(provider: string): string {
-  if (provider.toLowerCase() === "workbuddy") {
-    return "WorkBuddy";
-  }
-  return provider.charAt(0).toUpperCase() + provider.slice(1);
+  const id = provider.toLowerCase();
+  return AGENTS.find((agent) => agent.id === id)?.name ?? (provider.charAt(0).toUpperCase() + provider.slice(1));
 }
 
 function ExternalExecutionSummary({
@@ -145,11 +147,13 @@ function ExternalExecutionSummary({
 }
 
 function ModelRouteSummary({ route }: { route?: ChatModelRoute }) {
-  const { t } = useTranslation();
-  if (!route?.provider_name || !route.model_name) {
+  const { t, i18n } = useTranslation();
+  if (!route || !route.model_name) {
     return null;
   }
-  const model = `${route.provider_name} · ${route.model_name}`;
+  const provider = chatProviderDisplayName(route, i18n.language);
+  if (!provider) return null;
+  const model = `${provider} · ${route.model_name}`;
   const label = t(
     route.mode === "auto"
       ? "chat.modelRouteAutoLabel"
@@ -300,6 +304,7 @@ const AssistantMessage = (props: any) => {
     onOpenSideChat,
     hasLaterUserMessage,
   } = props;
+  const profile = useContext(TopicExplainerPreviewContext);
   const currentItemRef = useRef(item);
   currentItemRef.current = item;
   const askDraftKey = JSON.stringify([sessionId, item.history_id || item.id, item.ask_pending?.ask_id]);
@@ -1544,6 +1549,13 @@ const AssistantMessage = (props: any) => {
     );
   }
 
+  const inlineQuestions = profile === TOPIC_EXPLAINER_PROFILE && Boolean(item.ask_pending?.questions?.length);
+  const bottomControls = !item.fork_read_only && (item.ask_pending || index === length - 1) && (
+    <MessagePartBoundary fallback={<span>{t("chat.messageRenderFailed")}</span>}>
+      <MessagePart render={() => renderBottom()} />
+    </MessagePartBoundary>
+  );
+
   return (
     <div
       className="chat-assistant-msg-single-answer-wrap"
@@ -1581,7 +1593,7 @@ const AssistantMessage = (props: any) => {
             ChatConversationsResponseFinishReasonEnum.FinishReasonUnknown &&
             renderError()}
 
-          {}
+          {inlineQuestions && bottomControls}
           {runCompleted && !item.onboardingInfo && renderFooter()}
           {!runCompleted && <div className="chat-assistant-msg-tool-actions">{renderSourceButton(item.sources)}</div>}
           {item.fork_read_only && !item.delta && <span>{t("chat.fork.emptyTerminal")}</span>}
@@ -1592,11 +1604,7 @@ const AssistantMessage = (props: any) => {
             ? () => props.sendMessage?.(t("toolConfiguration.continueMessage")) : undefined}
         />}
         {knowledgeCards}
-        {!item.fork_read_only && (item.ask_pending || index === length - 1) && (
-          <MessagePartBoundary fallback={<span>{t("chat.messageRenderFailed")}</span>}>
-            <MessagePart render={() => renderBottom()} />
-          </MessagePartBoundary>
-        )}
+        {!inlineQuestions && bottomControls}
         {index === length - 1 && workflowSession && sessionId && (
           <WorkflowPanel
             key={sessionId}

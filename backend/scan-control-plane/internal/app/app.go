@@ -142,12 +142,16 @@ func Build(cfg config.Config, options ...BuildOption) (Components, error) {
 	if err != nil {
 		return Components{}, err
 	}
+	var migrateBeforeReady *updateBootstrapContext
 	if bootstrap != nil {
 		if !sameBootstrapPath(cfg.DBDSN, bootstrap.Databases["scan"]) || !sameBootstrapPath(os.Getenv("LAZYMIND_STATE_SQLITE_PATH"), bootstrap.Databases["scan-state"]) {
 			return Components{}, fmt.Errorf("update_bootstrap_invalid")
 		}
 		if err := verifyOwnBootstrapStorage(context.Background(), bootstrap); err != nil {
-			return Components{}, err
+			if os.Getenv("LAZYMIND_UPDATE_BOOTSTRAP_FORWARD") != "1" || !strings.EqualFold(cfg.DBDriver, "sqlite") {
+				return Components{}, err
+			}
+			migrateBeforeReady = bootstrap
 		}
 	}
 
@@ -158,10 +162,10 @@ func Build(cfg config.Config, options ...BuildOption) (Components, error) {
 	for _, option := range options {
 		option(&buildOpts)
 	}
-	return buildSQLComponents(cfg, buildOpts.dbOpener)
+	return buildSQLComponents(cfg, buildOpts.dbOpener, migrateBeforeReady)
 }
 
-func buildSQLComponents(cfg config.Config, opener DBOpener) (Components, error) {
+func buildSQLComponents(cfg config.Config, opener DBOpener, migrateBeforeReady *updateBootstrapContext) (Components, error) {
 	if opener == nil {
 		return Components{}, fmt.Errorf("db opener is required for sql repository")
 	}
@@ -176,7 +180,7 @@ func buildSQLComponents(cfg config.Config, opener DBOpener) (Components, error) 
 	}
 	repo := store.NewSQLRepositoryWithDriver(driver, db)
 	if driver == "sqlite" {
-		if cfg.UpdateBootstrapTx == "" {
+		if cfg.UpdateBootstrapTx == "" || migrateBeforeReady != nil {
 			if err := repo.AutoMigrate(); err != nil {
 				_ = db.Close()
 				return Components{}, fmt.Errorf("migrate sqlite repository: %w", err)
@@ -225,6 +229,12 @@ func buildSQLComponents(cfg config.Config, opener DBOpener) (Components, error) 
 		return Components{}, err
 	} else {
 		adapters.TargetSearchCachePrewarmer = prewarmer
+	}
+	if migrateBeforeReady != nil {
+		if err := verifyOwnBootstrapStorage(context.Background(), migrateBeforeReady); err != nil {
+			_ = db.Close()
+			return Components{}, err
+		}
 	}
 	return adapters, nil
 }

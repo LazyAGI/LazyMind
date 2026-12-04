@@ -110,7 +110,7 @@ type ArtifactGetResult struct {
 	Rendered     bool           `json:"rendered_as_mcp_content,omitempty"`
 }
 
-const workflowStartDescription = "Start a revision-bound Workflow with request_context, known clarification_values and declared file inputs. Get input IDs and types from workflow.get. Files use absolute Connector-local paths or existing resource references and are bound before creation. needs_input returns questions and preparation guidance. started returns session_id and state. Reuse idempotency_key for identical retries and use a new key after changing answers or inputs. The host displays the panel for the bound conversation after session creation."
+const workflowStartDescription = "Start a revision-bound Workflow with request_context, known clarification_values and declared file inputs. Get input IDs and types from workflow.get. Files use absolute Connector-local paths or existing resource references and are bound before creation. needs_input returns questions and preparation guidance. started returns the created session_id. For host-bound starts, binding_status reports pending or confirmed independently. Retry a pending binding with the returned session_id and idempotency_key. Reuse idempotency_key for identical retries and use a new key after changing answers or inputs. The host displays the panel for the bound conversation after session creation."
 
 func Register(server *mcp.Server, client *Client) {
 	readOnly, write := annotations(true), annotations(false)
@@ -129,7 +129,7 @@ func Register(server *mcp.Server, client *Client) {
 			return nil, value, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "workflow.get", Title: "Get a LazyMind Workflow",
-		Description: "Read a published Workflow revision and its startup_contract. Use exact input_materials IDs, package-declared JSON schemas and clarification_fields when starting. input_requirements preserves per-step all/any source alternatives. The current step contract is returned by workflow.step.begin/claim.", Annotations: readOnly},
+		Description: "Read a published Workflow revision and its startup_contract. Use exact input_materials IDs, package-declared JSON schemas and clarification_fields when starting. When asking a clarification with recommended_choice, present that option first as recommended and wait for the user's answer. input_requirements preserves per-step all/any source alternatives. The current step contract is returned by workflow.step.begin/claim.", Annotations: readOnly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input GetInput) (*mcp.CallToolResult, map[string]any, error) {
 			value, err := client.Get(ctx, input.WorkflowID, input.RevisionID)
 			return nil, value, err
@@ -141,6 +141,7 @@ func Register(server *mcp.Server, client *Client) {
 			if err != nil {
 				return nil, InputImportResult{}, err
 			}
+			file = client.prepareMarkdownInput(ctx, input.LocalPath, file)
 			value, err := client.ImportInput(ctx, file.Name, file.MIMEType, file.Hash, file.Base64, int64(file.Size))
 			return nil, value, err
 		})

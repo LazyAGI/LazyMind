@@ -13,13 +13,13 @@ for (const reload of [true, false]) test(`restart stops before starting, coalesc
   const context = vm.createContext({ runtimeRestartPromise: undefined, runtimeStopping: false,
     agentHostRestartTimer: undefined, agentHostStableTimer: undefined,
     runtimeProcess: monitor, runtimeOwnershipHandoffTimeoutMs: 1000, setTimeout, sidecarShutdownEnv: () => ({}), activeWindow: () => ({ isDestroyed: () => false, webContents: { reload() { events.push('reload'); } } }),
-    agentHostProcess: { kill() { events.push('agent-stop'); } }, clearTimeout,
+    agentHostProcess: { stdin: { end() { events.push('agent-stop'); } } }, clearTimeout,
     appendStartupLog() {}, serializeError: String,
     runSidecar: async () => { assert.equal(context.runtimeStopping, true); events.push('down'); await down; },
     detachRuntimeMonitor() { events.push('detach'); },
     startRuntime() { assert.equal(context.runtimeStopping, false); events.push('start'); },
-    waitForRuntimeReady: async () => { events.push('ready'); return { ok: true }; },
-    startAgentHost() { events.push('agent-start'); },
+    waitForRuntimeReady: async () => { events.push('ready'); return { config: { frontendPort: 8092 } }; },
+    startAgentHost(frontendPort) { assert.equal(frontendPort, 8092); events.push('agent-start'); },
   });
   vm.runInContext(fn('restartRuntimeAfterFolderAccessChange', 'function logStartupContext'), context);
   const first = context.restartRuntimeAfterFolderAccessChange(reload ? undefined : { reload: false });

@@ -164,9 +164,18 @@ func toEnrichedDraftResponse(db *gorm.DB, d orm.WorkflowDraft) draftResponse {
 	}
 	if d.WorkflowID != "" {
 		var p orm.WorkflowResource
-		if db.Where("owner_user_id=? AND plugin_id=?", d.CreatedBy, d.WorkflowID).First(&p).Error == nil {
+		// Conversation snapshots share workflow ID and owner with the published
+		// resource; only the canonical user reference owns the formal head.
+		ref := "user:" + d.CreatedBy + ":" + d.WorkflowID
+		if db.Where("plugin_ref=? AND owner_user_id=?", ref, d.CreatedBy).First(&p).Error == nil {
 			resp.Published, resp.PublishedWorkflowRef = true, p.WorkflowRef
 			resp.CurrentRevisionID, resp.CurrentRevisionNo, resp.PublishedStatus = p.HeadRevisionID, p.Version, p.Status
+			// The workflow row combines its authoring draft and formal publication.
+			// A publication from a conversation also updates that row's timestamp,
+			// without changing draft contents or its optimistic-lock version.
+			if p.UpdatedAt.After(d.UpdatedAt) {
+				resp.UpdatedAt = p.UpdatedAt.Format(time.RFC3339)
+			}
 			baseID := d.BaseRevisionID
 			if baseID == "" {
 				baseID = p.HeadRevisionID

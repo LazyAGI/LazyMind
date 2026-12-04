@@ -1,3 +1,4 @@
+import { composerMenuPlacement } from "./composerMenuLayout";
 import { useEffect, useState, useRef } from 'react';
 import { AppstoreOutlined, ArrowRightOutlined, CheckOutlined, DownOutlined, FileTextOutlined, LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { Popover, Spin } from 'antd';
@@ -64,7 +65,7 @@ export default function FeaturedCapabilityMenu({ menuHeight, selectionKey, contr
     if (controls) setSelection(selectionKey, controls.skill.value ? { caseId: controls.skill.value, taskId: controls.task?.value } : undefined);
   }, [controls?.skill.value, controls?.task?.value, selectionKey, setSelection]);
 
-  const options = controls?.skill.options ?? cases.filter(item => item.featured && matchesShowcaseEntryType(item.type, runInBackground ? 'work' : 'chat')).sort((a, b) => a.featured_order - b.featured_order).slice(0, 6).map(item => ({ value: item.id, label: item.title, description: item.description, pageAction: item.page_action }));
+  const options = controls?.skill.options ?? cases.filter(item => item.featured && matchesShowcaseEntryType(item.type, runInBackground ? 'work' : 'chat', item.page_action)).sort((a, b) => a.featured_order - b.featured_order).slice(0, 6).map(item => ({ value: item.id, label: item.title, description: item.description, pageAction: item.page_action }));
   const taskOptions: ShowcaseSelection['skill']['options'] = controls?.task?.options ?? [{ value: '', label: t('showcase.fullCapability') }, ...(selected?.tasks || []).map(task => ({ value: task.id, label: task.title, description: task.description }))];
   const title = controls?.skill.selectedLabel ?? selected?.title;
   const selectedTaskId = controls?.task?.value ?? (selected?.tasks.some(task => task.id === selection?.taskId) ? selection?.taskId : '');
@@ -78,7 +79,7 @@ export default function FeaturedCapabilityMenu({ menuHeight, selectionKey, contr
     triggerRef.current?.focus();
   };
 
-  return <Popover styles={{ body: { height: menuHeight } }} arrow={false} trigger='click' placement='topLeft' open={open && !disabled} onOpenChange={onOpenChange}
+  return <Popover styles={{ body: { height: menuHeight } }} trigger='click' {...composerMenuPlacement} open={open && !disabled} onOpenChange={onOpenChange}
     overlayClassName='chat-composer-menu chat-featured-popover' content={<div ref={menuRef} className='chat-featured-menu'>
       <div className='chat-featured-heading'>
         {level === 'task' ? <button className='chat-featured-back' type='button' onClick={() => setLevel('case')} aria-label={t('chat.featuredBack')}><LeftOutlined aria-hidden /></button> : null}
@@ -91,7 +92,7 @@ export default function FeaturedCapabilityMenu({ menuHeight, selectionKey, contr
         <div className='chat-featured-options' role='listbox' aria-label={level === 'case' ? t('chat.featuredCapabilities') : t('showcase.chooseTask')}>
           {(level === 'case' ? options : taskOptions).map(option => {
             const pagePath = level === 'case'
-              ? showcasePagePath(option.pageAction, runInBackground ? 'work' : 'chat') : undefined;
+              ? showcasePagePath(option.pageAction) : undefined;
             const content = <>
               <span className='chat-featured-option-icon' aria-hidden>{level === 'case' ? <AppstoreOutlined /> : <FileTextOutlined />}</span>
               <span className='chat-featured-option-copy'><strong>{option.label}</strong>{option.description ? <small title={option.description}>{option.description}</small> : null}</span>

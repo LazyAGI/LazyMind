@@ -150,7 +150,7 @@ func mayBeInstalledWindowsPython(name string) bool {
 // Plain file deltas keep the last full install's NSIS uninstaller. A retained
 // executable can therefore match an earlier release instead of the current
 // one. Only a locally cached feed pinned by the current verified policy, on
-// an unrevoked same-profile route to this source, can establish its bytes.
+// an unrevoked route reaching the installed source profile, can establish its bytes.
 func authorizedHistoricalWindowsUninstaller(ctx context.Context, cache string, c Config, d Decision, actual installedManifestEntry, now time.Time) (bool, error) {
 	if d.Source == nil || d.Edge == nil || len(d.Edge.SourceDataProfiles) != 1 {
 		return false, failure("offer_changed", nil)
@@ -180,14 +180,18 @@ func authorizedHistoricalWindowsUninstaller(ctx context.Context, cache string, c
 	if current == nil || current.ID != c.ReleaseID || current.Version != c.Version || current.Package.SHA256 != d.Source.Package.SHA256 || current.Feed.SHA256 != d.Source.Feed.SHA256 {
 		return false, failure("offer_changed", nil)
 	}
-	predecessors := map[string][]string{}
+	type releaseProfile struct{ id, profile string }
+	predecessors := map[releaseProfile][]releaseProfile{}
 	for _, edge := range p.Edges {
-		if edge.MigrationProfile == "format-v2" && edge.TargetDataProfile == d.Edge.SourceDataProfiles[0] && slices.Contains(edge.SourceDataProfiles, edge.TargetDataProfile) && eligible[edge.TargetID] != nil && eligible[edge.SourceID] != nil {
-			predecessors[edge.TargetID] = append(predecessors[edge.TargetID], edge.SourceID)
+		if !validV2Migration(edge) || eligible[edge.TargetID] == nil || eligible[edge.SourceID] == nil {
+			continue
 		}
+		target := releaseProfile{edge.TargetID, edge.TargetDataProfile}
+		predecessors[target] = append(predecessors[target], releaseProfile{edge.SourceID, edge.SourceDataProfiles[0]})
 	}
-	seen := map[string]bool{current.ID: true}
-	queue := []string{current.ID}
+	installed := releaseProfile{current.ID, d.Edge.SourceDataProfiles[0]}
+	seen := map[releaseProfile]bool{installed: true}
+	queue := []releaseProfile{installed}
 	for len(queue) > 0 {
 		id := queue[0]
 		queue = queue[1:]
@@ -200,7 +204,7 @@ func authorizedHistoricalWindowsUninstaller(ctx context.Context, cache string, c
 			}
 			seen[older] = true
 			queue = append(queue, older)
-			inventory, err := signedWindowsDeltaInventory(ctx, cache, eligible[older])
+			inventory, err := signedWindowsDeltaInventory(ctx, cache, eligible[older.id])
 			if err == nil && inventory.uninstaller != nil && *inventory.uninstaller == actual {
 				return true, nil
 			}

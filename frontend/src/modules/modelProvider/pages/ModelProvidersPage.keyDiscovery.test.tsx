@@ -39,7 +39,7 @@ vi.mock("../components/ProviderWorkspace", () => ({ ProviderWorkspace: (props: {
   loading: boolean;
   modelsLoading: Record<string, boolean>;
   onKeySaved?: (provider: AddedProvider, groupId: string, isCurrent: () => boolean) => Promise<void>;
-  onSyncModels: (provider: AddedProvider, group: AddedProvider["groups"][number]) => void;
+  onSyncModels: (provider: AddedProvider, group: AddedProvider["groups"][number], isCurrent: () => boolean) => void;
   onLoadModels: (provider: AddedProvider, group: AddedProvider["groups"][number]) => void;
   onCheck: (provider: AddedProvider, group: AddedProvider["groups"][number]) => void;
 }) => {
@@ -51,7 +51,7 @@ vi.mock("../components/ProviderWorkspace", () => ({ ProviderWorkspace: (props: {
       if (provider) void Promise.resolve(props.onKeySaved?.(provider, group?.id || "store", () => mocks.current)).then(mocks.finished, mocks.failed);
     }}>Key saved</button>
     <button disabled={!provider || !group || props.loading} onClick={() => {
-      if (provider && group) props.onSyncModels(provider, group);
+      if (provider && group) props.onSyncModels(provider, group, () => mocks.current);
     }}>Sync models</button>
     <button disabled={!provider || !group || props.loading} onClick={() => {
       if (provider && group) props.onLoadModels(provider, group);
@@ -83,7 +83,7 @@ beforeEach(() => {
   mocks.groups.mockResolvedValue({ data: { groups: [savedGroup] } });
   mocks.models.mockResolvedValue({ data: { models: [] } });
   mocks.remote.mockResolvedValue({ models: [] });
-  mocks.check.mockResolvedValue({ data: { success: false, reason: "model_not_found" } });
+  mocks.check.mockResolvedValue({ data: { success: true } });
   mocks.add.mockImplementation(async (request: { addModelProviderGroupModelOpenAPIRequest: { name: string; model_type: string } }) => ({ data: { id: `saved-${request.addModelProviderGroupModelOpenAPIRequest.name}`, ...request.addModelProviderGroupModelOpenAPIRequest, is_default: false } }));
   mocks.remove.mockResolvedValue({ data: {} });
 });
@@ -141,6 +141,20 @@ describe("model discovery after verified key save", () => {
     expect(mocks.add).toHaveBeenCalledOnce();
   });
 
+  it("verifies an active key before opening the requested model catalog", async () => {
+    let verified = false;
+    mocks.groups.mockImplementation(async () => ({ data: { groups: [{ ...savedGroup, is_verified: verified }] } }));
+    mocks.check.mockImplementation(async () => {
+      verified = true;
+      return { data: { success: true } };
+    });
+    render(<ModelProviderPage />);
+    const sync = await screen.findByRole("button", { name: "Sync models" });
+    await waitFor(() => expect(sync).toBeEnabled());
+    fireEvent.click(sync);
+    await waitFor(() => expect(mocks.remote).toHaveBeenCalledWith("supplier", "store"));
+    expect(mocks.check).toHaveBeenCalledOnce();
+  });
   it("keeps saved model rows usable while the separate connection check is pending", async () => {
     let finish!: (value: { data: { success: boolean; reason: string } }) => void;
     mocks.groups.mockResolvedValue({ data: { groups: [{ ...savedGroup, is_verified: false }] } });
@@ -314,6 +328,7 @@ describe("model discovery after verified key save", () => {
   });
 
   it("hides cached catalog defaults after a custom supplier fails verification", async () => {
+    mocks.check.mockResolvedValue({ data: { success: false, reason: "model_not_found" } });
     mocks.models.mockResolvedValue({ data: { models: [
       { id: "catalog-default", name: "catalog-default", model_type: "llm", is_default: true },
       { id: "manual-model", name: "manual-model", model_type: "llm", is_default: false },

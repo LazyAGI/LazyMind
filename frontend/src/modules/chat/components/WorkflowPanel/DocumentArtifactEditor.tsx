@@ -1,11 +1,11 @@
 import ExternalLink from '@/components/ExternalLink';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Modal } from 'antd';
+import { cloneElement, type ReactElement, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Image, Modal } from 'antd';
 import { ExclamationCircleOutlined, ExportOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { DocumentProvider, DocumentNumberingResult, DocumentConvertResult } from '@/api/generated/core-client';
 import { useWorkflowStore, type SlotRevision } from '@/modules/chat/store/workflowPanel';
 import { WorkflowSessionApi, type RewriteSelectionPreview, type WriterNumberingState, type WriterNumberingUpdate } from '@/modules/chat/utils/request';
-import { resolveCoreAssetUrl, resolveMarkdownImageUrlFromMap } from '@/modules/knowledge/utils/imageUrl';
+import { resolveCoreAssetUrl, resolveMarkdownImageSourceFromMap, resolveMarkdownImageUrlFromMap } from '@/modules/knowledge/utils/imageUrl';
 import { CLOUD_DOCUMENTS_OBSIDIAN_SETUP_PATH, getCloudDocumentsUrl } from '@/modules/modelProvider/utils/cloudDocumentUrls';
 import i18n from '@/i18n';
 import { normalizePaperHeadingNumbers } from './writerMarkdownAnchors';
@@ -26,6 +26,7 @@ import { WriterProviderIcon } from './DocumentProviderChoice';
 import { pendingImageGroups, keepVerticalImageGroups, imageGroupKey } from './writerImageGroups';
 import type { SlotVersionPopover } from './SlotComponents';
 import { documentImages } from './documentImages';
+import { matchingWriterSourceMaterial } from './writerSourceMaterials';
 import { useDocumentImageDownloads } from './useDocumentImageDownloads';
 
 function unwrap(value: unknown): unknown {
@@ -65,7 +66,9 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
   parentSignatureRef.current = parentSignature;
   const [restoredSelection, setRestoredSelection] = useState<{ superseded: string[]; slot: SlotRevision }>();
   const rollbackPrevious = useRef<string[]>([]);
-  const slot = restoredSelection?.superseded.includes(parentSignature) ? restoredSelection.slot : incomingSlot;
+  const slot = restoredSelection?.superseded.includes(parentSignature)
+    && (incomingSlot.selection_version ?? 0) <= (restoredSelection.slot.selection_version ?? 0)
+    ? restoredSelection.slot : incomingSlot;
   useEffect(() => {
     const selected = restoredSelection?.slot;
     if (selected && parentSignature === JSON.stringify([selected.artifact_id, selected.revision, selected.draft_version])) {
@@ -97,6 +100,7 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
   const dirty = useRef(false);
   const [hasLocalChanges, setHasLocalChanges] = useState(false);
   const seen = useRef('');
+  const selectionVersion = useRef(slot.selection_version ?? 0);
   const retainedPublicationSource = useRef<unknown>();
   const incomingValue = useRef(initial.value);
   incomingValue.current = initial.value;
@@ -104,8 +108,13 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
   const sourceUrl = carrier && typeof carrier === 'object' ? carrier.url || carrier.path : undefined;
   const [value, setValue] = useState<unknown>(initial.value);
   const representation = typeof value === 'string' ? 'markdown' : isWriterDocument(value) ? 'ir' : descriptor.representation;
+  const canDownloadPaperPackage = paperDocument && slot.selected && representation === 'markdown'
+    && (slot.list_index ?? -1) === -1
+    && ['write_document_document', 'revise_document_document', 'redrawn_manuscript_document'].includes(slot.slot_id);
   const [version, setVersion] = useState(initial.revision);
   const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [hasImages, setHasImages] = useState(false);
   useEffect(() => { setHasImages(documentImages(value).length > 0); }, [value]);
   const [providers, setProviders] = useState<DocumentProvider[]>([]);
@@ -150,7 +159,15 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
   const availability = useWriterProviderAvailability(providers.map(provider => provider.id));
   const previewSource = useRef<Baseline>();
 
-  const writerSlot = (['source_document', 'outline_document', 'flat_draft_document', 'draft_document'] as const).find(id => id === slot.slot_id);
+  const writerCheckpoints = !paperDocument && ['draft_document', 'flat_draft_document'].includes(slot.slot_id);
+  const writerSlot = (['source_document', 'source_materials', 'outline_document', 'flat_draft_document', 'draft_document'] as const).find(id => id === slot.slot_id);
+  const sourceMaterial = useWorkflowStore(state => {
+    const session = Object.values(state.sessionByConversation).find(item => item?.session_id === sessionId);
+    return session?.workflow_id === 'writer-workflow'
+      ? matchingWriterSourceMaterial(slot, session.slots ?? []) : undefined;
+  });
+  const mediaSlot = sourceMaterial ? 'source_materials' : writerSlot;
+  const mediaIndex = sourceMaterial?.list_index ?? slot.list_index;
   const mediaRevision = useWorkflowStore(state => {
     const session = Object.values(state.sessionByConversation).find(item => item?.session_id === sessionId);
     if (session?.workflow_id !== 'writer-workflow') return undefined;
@@ -158,16 +175,24 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
       .filter(item => item.selected && ['media_assets', 'resolved_media_assets', 'flat_resolved_media_assets', 'target_document'].includes(item.slot_id))
       .map(item => [item.slot_id, item.artifact_id, item.revision, item.draft_version]));
   });
-  const mediaKey = JSON.stringify([sessionId, slot.artifact_id, slot.revision, slot.draft_version, writerSlot, mediaRevision]);
+  // Keep draft previews stable, but never reuse aliases from another source snapshot.
+  const mediaKey = JSON.stringify([editingKey, mediaSlot, mediaIndex,
+    mediaSlot === 'source_materials' ? sourceMaterial?.artifact_id ?? slot.artifact_id : undefined,
+    mediaSlot === 'source_materials' ? sourceMaterial?.revision ?? slot.revision : undefined]);
   const [media, setMedia] = useState<{ key: string; urls?: Record<string, string> }>();
-  const mediaUrls = boundMediaUrls ?? (media?.key === mediaKey || retainedPublicationSource.current !== undefined ? media?.urls : undefined);
+  const mediaUrls = boundMediaUrls ?? (media?.key === mediaKey && mediaRevision !== undefined ? media?.urls : undefined);
   const latestMediaUrls = useRef(mediaUrls);
   latestMediaUrls.current = mediaUrls;
   const resolveImageUrl = useCallback(async (url: string) => {
+    if (mediaSlot === 'source_materials' && !/^https?:|^data:/i.test(url)
+      && resolveMarkdownImageSourceFromMap(url, mediaUrls) === url) {
+      return 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="240" height="64"><rect width="100%" height="100%" fill="#f5f5f5"/><text x="16" y="38" fill="#666">图片未导入</text></svg>');
+    }
     const resolved = await resolveMarkdownImageUrlFromMap(url, mediaUrls);
     // MDXEditor does not cancel older preview lookups when its handler changes.
     return latestMediaUrls.current === mediaUrls ? resolved : resolveMarkdownImageUrlFromMap(url, latestMediaUrls.current);
-  }, [mediaUrls]);
+  }, [mediaUrls, mediaSlot]);
+  const [previewImage, setPreviewImage] = useState<{ key: string; src: string; alt: string }>();
   const imageDownloads = useDocumentImageDownloads({ scopeKey: editingKey, resolveImage: resolveImageUrl,
     readSource: () => ({ artifactId: latest.current.id, revision: latest.current.revision, draft: latest.current.draft,
       document: getSnapshot?.(editingKey) ?? draftContent.current }),
@@ -175,24 +200,30 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
   const imageDownloadsRef = useRef(imageDownloads); imageDownloadsRef.current = imageDownloads;
 
   useEffect(() => {
-    if (descriptor.representation !== 'markdown' || !writerSlot || mediaRevision === undefined || (slot.list_index ?? -1) >= 0) return;
+    if (descriptor.representation !== 'markdown' || !mediaSlot || mediaRevision === undefined || (mediaSlot !== 'source_materials' && (mediaIndex ?? -1) >= 0)) return;
     const controller = new AbortController();
     // Resolve preview resources only; the editable source keeps its original image references.
-    void WorkflowSessionApi().renderWriterDocument(sessionId, writerSlot, {
-      signal: controller.signal, silentError: true,
-    } as never).then(response => {
-      if (!controller.signal.aborted) setMedia({ key: mediaKey, urls: response.data.code === 0 ? response.data.data.media_urls : undefined });
-    }).catch(() => {
-      if (!controller.signal.aborted) setMedia({ key: mediaKey });
-    });
+    const options = { signal: controller.signal, silentError: true } as never;
+    const request = mediaSlot === 'source_materials'
+      ? WorkflowSessionApi().renderWriterDocument(sessionId, mediaSlot, options, mediaIndex ?? 0)
+      : WorkflowSessionApi().renderWriterDocument(sessionId, mediaSlot, options);
+    void request.then(response => {
+      if (!controller.signal.aborted && response.data.code === 0) setMedia({ key: mediaKey, urls: response.data.data.media_urls });
+    }).catch(() => { /* Keep the current preview if a media refresh fails. */ });
     return () => controller.abort();
-  }, [descriptor.representation, writerSlot, mediaRevision, slot.list_index, sessionId, mediaKey]);
+  }, [descriptor.representation, mediaSlot, mediaRevision, mediaIndex, sessionId, mediaKey]);
 
   useEffect(() => { setPublicationUrl(documentPublicationTargetUrl({ uri: slot.write_back_url, doc_id: slot.provider_document_id }, slot.provider)); }, [slot.write_back_url, slot.provider, slot.provider_document_id]);
 
   useEffect(() => {
     const signature = JSON.stringify([slot.artifact_id, slot.revision, slot.draft_version]);
-    if (seen.current === signature) return;
+    const clock = slot.selection_version;
+    setLoadFailed(false);
+    if ((clock ?? 0) < selectionVersion.current) return;
+    if (seen.current === signature) {
+      selectionVersion.current = clock ?? selectionVersion.current;
+      return;
+    }
     let canceled = false;
     async function load() {
       let content = incomingValue.current;
@@ -201,10 +232,14 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
       }
       if (canceled) return;
       content = paperValue(content);
-      seen.current = signature;
       const next = { id: slot.artifact_id!, revision: slot.revision, draft: slot.draft_version, value: content };
-      // A delayed parent refresh must not undo a save or publication we accepted.
-      if (next.revision < latest.current.revision || (next.revision === latest.current.revision && (next.draft ?? 0) < (latest.current.draft ?? 0))) return;
+      // Undo may select an older content revision at a newer session clock.
+      const previous = external.current;
+      if ((clock ?? 0) < selectionVersion.current || (clock === undefined && next.revision < previous.revision)) return;
+      if (next.id === previous.id && (next.draft ?? 0) < (previous.draft ?? 0)) return;
+      if (typeof content !== 'string' && !isWriterDocument(content)) throw new Error('Invalid document content');
+      selectionVersion.current = clock ?? selectionVersion.current;
+      seen.current = signature;
       external.current = next;
       if (!dirty.current) { latest.current = next; draftContent.current = content; setCurrentSignature(signature); }
       // A publication refresh must not replace the editor holding newer local edits.
@@ -212,9 +247,9 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
         && typeof content !== typeof draftContent.current) return;
       setValue(content); setVersion(next.revision); setLoaded(true);
     }
-    void load().catch(() => { if (!canceled) setError(String(i18n.t('chat.writerIR.saveFailed'))); });
+    void load().catch(() => { if (!canceled) setLoadFailed(true); });
     return () => { canceled = true; };
-  }, [slot.artifact_id, slot.revision, slot.draft_version, sourceUrl, descriptor.representation]);
+  }, [slot.artifact_id, slot.revision, slot.draft_version, slot.selection_version, sourceUrl, descriptor.representation, loadAttempt]);
 
   useEffect(() => {
     if (!descriptor.capabilities.includes('publish_document') || !writable) return;
@@ -225,11 +260,15 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
     return () => { canceled = true; };
   }, [descriptor.capabilities, writable, providerRefresh]);
 
-  const accept = useCallback((id: string, revision: number, draft: number | undefined, content: unknown, submitted: unknown = draftContent.current) => {
+  const accept = useCallback((id: string, revision: number, draft: number | undefined, content: unknown, clock?: number, submitted: unknown = draftContent.current) => {
+    const signature = JSON.stringify([id, revision, draft]);
+    if ((clock ?? 0) < selectionVersion.current && seen.current !== signature) throw rewriteConflict('DRAFT_VERSION_CONFLICT');
+    selectionVersion.current = Math.max(clock ?? 0, selectionVersion.current);
+    seen.current = signature;
     const newerEdits = JSON.stringify(draftContent.current) !== JSON.stringify(submitted);
     const next = { id, revision, draft, value: content };
     latest.current = next; external.current = next;
-    setCurrentSignature(JSON.stringify([id, revision, draft]));
+    setCurrentSignature(signature);
     if (!newerEdits) { dirty.current = false; draftContent.current = content; }
     setHasLocalChanges(dirty.current);
     retainedPublicationSource.current = newerEdits && typeof submitted !== typeof content ? submitted : undefined;
@@ -261,11 +300,7 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
       if (!selected?.artifact_id || !selected.document) throw new Error('selected document unavailable');
       const content = paperValue(await readDocumentValue(selected.artifact_value, selected.document.representation));
       // Replace the save baseline as well as the visible text, before editing resumes.
-      dirty.current = false;
-      draftContent.current = content;
-      retainedPublicationSource.current = undefined;
-      accept(selected.artifact_id, selected.revision, selected.draft_version, content);
-      seen.current = JSON.stringify([selected.artifact_id, selected.revision, selected.draft_version]);
+      accept(selected.artifact_id, selected.revision, selected.draft_version, content, selected.selection_version);
       setRestoredSelection({ superseded: [...rollbackPrevious.current, parentSignatureRef.current], slot: selected });
       setPreview(null); setSelection(null); setError(''); setErrorAction(null);
       setRestoring(false);
@@ -286,7 +321,8 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
       JSON.stringify([latest.current.id, latest.current.revision, latest.current.draft])];
     setRestoring(true);
     try {
-      await useWorkflowStore.getState().rollbackSlotItem(sessionId, slot.slot_id, slot.list_index ?? -1, revision);
+      const restored = await useWorkflowStore.getState().rollbackSlotItem(sessionId, slot.slot_id, slot.list_index ?? -1, revision);
+      revision = typeof restored === 'number' ? restored : revision;
     } catch (error) {
       setRestoring(false);
       throw error;
@@ -305,8 +341,9 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
       numbering_update: numbering, content_type: ir ? 'json' : 'text/markdown', value: artifact, command_id: key(),
     }, { silentError: true } as never);
     const result = response.data.result;
-    if (!response.data.ok || !result?.artifact_id || typeof result.revision !== 'number' || typeof result.draft_version !== 'number') throw new Error('invalid save response');
-    accept(result.artifact_id, result.revision, result.draft_version, unwrap(result.value ?? artifact), content);
+    if (!response.data.ok || !result?.artifact_id || typeof result.revision !== 'number' || (result.draft_version === undefined && result.revision > base)) throw new Error('invalid save response');
+    const savedContent = await readDocumentValue(result.value ?? artifact, ir ? 'ir' : 'markdown');
+    accept(result.artifact_id, result.revision, result.draft_version, savedContent, result.selection_version, content);
     onRefresh?.();
     return latest.current;
   }, [accept, onRefresh]);
@@ -353,16 +390,24 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
   const downloadRef = useRef(beginDownload); downloadRef.current = beginDownload;
   useEffect(() => {
     const convertible = descriptor.capabilities.includes('convert_document');
-    if (!active || !loaded || (!convertible && !hasImages)) return;
+    if (!active || !loaded || (!convertible && !hasImages && !canDownloadPaperPackage)) return;
+    const paperPackage = canDownloadPaperPackage ? imageDownloadsRef.current.paperPackageAction : undefined;
     return registerFooterAction(`${editingKey}:download`, {
-      label: String(i18n.t(downloading || imageDownloads.busy ? 'chat.writerLocal.preparing' : 'chat.slots.download')), icon: 'download', order: 25,
+      label: downloading || imageDownloads.busy ? String(i18n.t('chat.writerLocal.preparing'))
+        : !convertible && !hasImages && paperPackage ? String(paperPackage.label) : String(i18n.t('chat.slots.download')),
+      icon: 'download', order: 25,
       menuLabel: String(i18n.t('chat.writerLocal.chooseDownload')),
-      disabled: downloading || imageDownloads.busy, onClick: () => convertible ? void downloadRef.current('markdown') : imageDownloadsRef.current.showGallery(),
+      disabled: downloading || imageDownloads.busy,
+      onClick: () => {
+        if (convertible) void downloadRef.current('markdown');
+        else if (hasImages) imageDownloadsRef.current.showGallery();
+        else paperPackage?.onClick();
+      },
       menu: [...(convertible ? (['markdown', 'text', 'latex', 'lmd'] as const).map(format => ({ key: format,
         label: String(i18n.t(format === 'lmd' ? 'chat.writerLocal.structure' : `chat.writerCopy.${format}`)), onClick: () => void downloadRef.current(format) })) : []),
-        ...(hasImages ? imageDownloadsRef.current.menu : [])],
+        ...(hasImages ? imageDownloadsRef.current.menu : []), ...(paperPackage ? [paperPackage] : [])],
     });
-  }, [active, loaded, descriptor.capabilities, registerFooterAction, editingKey, downloading, hasImages, imageDownloads.busy]);
+  }, [active, loaded, descriptor.capabilities, registerFooterAction, editingKey, downloading, hasImages, canDownloadPaperPackage, imageDownloads.busy]);
   const applyPreview = async () => {
     if (!preview?.value.commit?.token) return undefined;
     const baseline=previewSource.current;
@@ -374,7 +419,11 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
     const result = response.data.data;
     const fetched = await WorkflowSessionApi().getDocumentArtifact(result.artifact_id);
     const artifact = fetched.data.result;
-    accept(artifact.artifact_id, artifact.revision, artifact.draft_version, unwrap(artifact.value));
+    if (artifact.selected === false) {
+      onRefresh?.();
+      throw rewriteConflict('SELECTION_STALE');
+    }
+    accept(artifact.artifact_id, artifact.revision, artifact.draft_version, unwrap(artifact.value), artifact.selection_version);
     setPreview(null); onRefresh?.(); return artifact.revision;
   };
   const canRewrite = writable && descriptor.capabilities.includes('rewrite_selection') && !selection && !preview;
@@ -438,16 +487,30 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
     });
   }, [active, writable, descriptor.capabilities, registerFooterAction, editingKey, loaded, providers, publicationBlocked, publicationChoices, error, publicationStatus, publicationUrl, slot.provider, slot.write_back_ready, slot.write_back_state, availability.states, currentSignature, slotSignature, hasLocalChanges]);
 
-  if (!loaded) return <div role='status'>{error || '…'}</div>;
+  const loadNotice = loadFailed && <div className='workflow-document-notice' role='alert'>
+    <span className='workflow-document-notice__message'>{i18n.t('chat.slots.documentLoadFailed')}</span>
+    <button type='button' className='workflow-document-notice__action' onClick={() => setLoadAttempt(attempt => attempt + 1)}>
+      <ReloadOutlined aria-hidden='true' />{i18n.t('common.retry')}
+    </button>
+  </div>;
+  if (!loaded) return loadNotice || <div role='status'>{i18n.t('common.loading')}</div>;
   const versionHistory = VersionHistory && sessionId ? <VersionHistory sessionId={sessionId} slotId={slot.slot_id}
     listIndex={slot.list_index ?? -1} revisionCount={revisionCount ?? version} currentRevision={version}
     currentVersionNumber={slot.version_number} currentValue={value} currentChangeSource={slot.change_source}
+    previewKind={writerSlot && !paperDocument ? 'writer' : undefined} resolveImageUrl={resolveImageUrl}
+    beforeOpen={writerCheckpoints ? () => flushEditor.current?.() ?? Promise.resolve(true) : undefined}
     readCurrentValue={() => getSnapshot?.(editingKey) ?? draftContent.current} contentType='text'
     readOnly={!writable} triggerLabel={String(i18n.t('chat.slots.versionHistory'))} onRollback={rollback} /> : undefined;
   return <SlotEditingContext.Provider value={editorContext}><div className={`workflow-slot workflow-slot--artifact${paperDocument ? ' workflow-slot--paper-document' : ''}`}>
-    <div className={`workflow-slot__artifact-body${representation === 'markdown' ? ' workflow-slot__artifact-body--markdown' : ''}`} onClick={imageDownloads.onImageClick}>
+    <div className={`workflow-slot__artifact-body${representation === 'markdown' ? ' workflow-slot__artifact-body--markdown' : ''}`} onClick={event => {
+      const image = event.target;
+      if (!(image instanceof HTMLImageElement) || !event.currentTarget.contains(image) || image.closest('button, a')) return;
+      const src = image.currentSrc || image.getAttribute('src');
+      if (src) setPreviewImage({ key: editingKey, src, alt: image.alt });
+    }}>
     {representation === 'markdown' && typeof value === 'string'
-      ? <MarkdownArtifactEditor renderContext={descriptor.render_context} markdown={value} sourceRevision={version} editingKey={editingKey} readOnly={!writable} allowMultipleParagraphs
+      ? <MarkdownArtifactEditor renderContext={descriptor.render_context} markdown={value} sourceRevision={version} editingKey={editingKey} readOnly={!writable} writerCheckpoints={writerCheckpoints} initialWorkingDraft={slot.change_source === 'human' && writerCheckpoints} allowMultipleParagraphs
+        disableImageSettingsButton={Boolean(writerSlot) && !paperDocument}
         numberingDocument={typeof currentNumbering?.document === 'string' ? currentNumbering.document : undefined}
         resolveImageUrl={resolveImageUrl} onDownloadImage={imageDownloads.downloadImage} onContentChange={edit} numbering={numbering} toolbarActions={versionHistory}
         onRewriteSelection={canRewrite ? (picked) => { if (picked.supported) setSelection({ type: 'markdown', selected_text: picked.text, selectedText: picked.text, paragraph: picked.paragraph, paragraphs: picked.paragraphSelections?.map(item => item.paragraph), startOffset: picked.startOffset, sourceRange: picked.sourceRange, sourceRanges: picked.sourceRanges, anchor: picked.anchor }); } : undefined}
@@ -456,7 +519,7 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
           sessionId, slotId: slot.slot_id, listIndex: slot.list_index ?? -1, preview: preview.value, applyPreview } : null}
         onRewritePreviewApplied={() => setPreview(null)} onRewritePreviewRejected={() => setPreview(null)}
         onSave={async (text, revision, mode, numbering) => { const saved = await save(text, revision, mode, numbering); return { markdown: String(saved.value), revision: saved.revision }; }} />
-      : isWriterDocument(value) ? <WriterIRControl document={value as WriterDocument} sourceRevision={version} editingKey={editingKey} readOnly={!writable} allowMultipleParagraphs
+      : isWriterDocument(value) ? <WriterIRControl document={value as WriterDocument} sourceRevision={version} editingKey={editingKey} readOnly={!writable} writerCheckpoints={writerCheckpoints} initialWorkingDraft={slot.change_source === 'human' && writerCheckpoints} allowMultipleParagraphs
         onDocumentChange={edit} numbering={numbering} toolbarActions={versionHistory}
         onRewriteSelection={canRewrite ? (picked) => setSelection({ type: 'ir', node_id: picked.nodeId, nodeSelections: picked.nodeSelections, selectedText: picked.selectedText, anchor: picked.anchor }) : undefined}
         rewriteDialogOpen={selection !== null}
@@ -465,8 +528,15 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
         onRewritePreviewApplied={() => setPreview(null)} onRewritePreviewRejected={() => setPreview(null)} onSave={async (_source, revised, revision, mode, numbering) => {
           const saved = await save(revised, Number(revision ?? latest.current.revision), mode, numbering);
           return { document: saved.value as WriterDocument, sourceRevision: saved.revision, draftVersion: saved.draft };
-        }} /> : <div role='alert'>{String(i18n.t('chat.writerIR.saveFailed'))}</div>}
+        }} /> : <div role='alert'>{i18n.t('chat.slots.documentLoadFailed')}</div>}
     </div>
+    {loadNotice}
+    {previewImage?.key === editingKey && <Image.PreviewGroup items={[previewImage.src]}
+      preview={{
+        visible: true,
+        imageRender: (image: ReactElement<{ alt?: string }>) => cloneElement(image, { alt: previewImage.alt }),
+        onVisibleChange: (visible: boolean) => { if (!visible) setPreviewImage(undefined); },
+      }} />}
     {imageDownloads.dialog}
     {error && <div className='workflow-document-notice' role='alert'>
       <span className='workflow-document-notice__icon' aria-hidden='true'><ExclamationCircleOutlined /></span>
@@ -505,7 +575,7 @@ export function DocumentArtifactEditor({ slot: incomingSlot, sessionId, readOnly
           if (!keepVertical) return undefined;
           const current = draftContent.current;
           if (typeof current !== 'string' && !isWriterDocument(current)) throw new Error(String(i18n.t('chat.writerIR.saveFailed')));
-          await save(keepVerticalImageGroups(current, pending), latest.current.revision, 'draft');
+          await save(keepVerticalImageGroups(current, pending), latest.current.revision, writerCheckpoints ? 'checkpoint' : 'draft');
           pending.forEach(group => imageGroupReminders.current.add(imageGroupKey(group.images)));
         }
         return { ...latest.current };

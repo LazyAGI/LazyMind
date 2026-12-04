@@ -78,6 +78,26 @@ test("Mac delta reproduces the bundle across releases including link, mode and r
   assert.deepEqual(checkArchives(directory, ["r1", "r5"]), checkArchives(path.join(repeat, "r6"), ["r1", "r5"]));
 });
 
+test("explicit delta sources only build the five newest patches", { skip: process.platform === "win32" }, async t => {
+  const sources = [];
+  for (const patch of [9, 12, 8, 11, 10, 13]) {
+    const id = `r${patch}`;
+    const f = macDeltaFixture(t, id, `1.0.${patch}`, false);
+    await prepare(f);
+    sources.push(path.join(f.output, id));
+  }
+  const next = macDeltaFixture(t, "r14", "1.0.14", true);
+  await prepare({ ...next, deltaSources: sources });
+  const directory = path.join(next.output, "r14");
+  const expected = ["r9", "r10", "r11", "r12", "r13"].sort();
+  assert.deepEqual(fs.readdirSync(path.join(directory, "deltas")).sort(), expected.map(id => id + ".zip"));
+  const feed = JSON.parse(fs.readFileSync(path.join(directory, "feed.json")));
+  assert.deepEqual(Object.keys(feed.fileDelta.sources).sort(), expected);
+  const excluded = sources.find(source => path.basename(source) === "r8");
+  fs.writeFileSync(path.join(excluded, "package.zip"), "changed after staging");
+  await assert.rejects(prepare({ ...next, output: next.output + "-invalid", deltaSources: sources }), /Source package digest mismatch/);
+});
+
 test("Mac delta inputs must agree with both complete release archives", { skip: process.platform === "win32" }, async t => {
   for (const change of ["replaced source package", "target resource changed after packing", "different release with same version"]) {
     await t.test(change, async t => {

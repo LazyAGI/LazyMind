@@ -41,7 +41,7 @@ func bootstrapRecord(t *testing.T, f *updateStateFixture, root, phase string, ta
 	return bootstrapRecordForPlatform(t, f, root, phase, targetCatalog, runtime.GOOS, runtime.GOARCH)
 }
 
-func bootstrapRecordForPlatform(t *testing.T, f *updateStateFixture, root, phase string, targetCatalog []byte, platform, arch string) map[string]any {
+func bootstrapRecordForPlatform(t *testing.T, f *updateStateFixture, root, phase string, targetCatalog []byte, platform, arch string, targetProfile ...string) map[string]any {
 	t.Helper()
 	pub, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -122,10 +122,23 @@ func bootstrapRecordForPlatform(t *testing.T, f *updateStateFixture, root, phase
 		}
 		record[name+"Path"], record[name+"SHA256"], record[name+"Size"] = filename, hexDigest(raw), len(raw)
 	}
+	if len(targetProfile) != 0 {
+		record["targetDataProfile"] = targetProfile[0]
+	}
 	now := time.Now().UTC()
 	policy := bootstrapPolicyPayload(configuration, record, 42, now)
 	envelope := signBootstrapPolicy(t, private, policy)
-	decision, err := desktopupdate.Check(t.Context(), envelope, configuration, state, root, false, now)
+	reader := configuration
+	if len(targetProfile) != 0 {
+		reader.ReleaseID, reader.Version = "source", "1.0.0"
+	}
+	decision, err := desktopupdate.Check(t.Context(), envelope, reader, state, root, false, now)
+	if len(targetProfile) != 0 && (decision.Status != "direct" || decision.Edge == nil ||
+		decision.Edge.SourceID != reader.ReleaseID || decision.Edge.TargetID != "target" ||
+		decision.Edge.MigrationProfile != "forward-v2" || len(decision.Edge.SourceDataProfiles) != 1 ||
+		decision.Edge.SourceDataProfiles[0] != state.DataProfile || decision.Edge.TargetDataProfile != targetProfile[0]) {
+		t.Fatalf("source did not select the signed forward transition: %+v %v", decision, err)
+	}
 	if err != nil || (decision.Status != "direct" && decision.Status != "up_to_date") {
 		t.Fatalf("actual signed acceptance fixture: %+v %v", decision, err)
 	}
@@ -253,8 +266,12 @@ func bootstrapPolicyPayload(configuration desktopupdate.Config, record map[strin
 			class[key] = source[key]
 		}
 	}
+	migration := "format-v2"
+	if record["sourceDataProfile"] != record["targetDataProfile"] {
+		migration = "forward-v2"
+	}
 	policy := map[string]any{"schemaVersion": 2, "minUpdaterProtocol": 2, "trustDomain": configuration.TrustDomain, "audience": configuration.Audience, "channel": configuration.Channel, "policySequence": sequence, "issuedAt": now.Add(-time.Minute).Format(time.RFC3339), "expiresAt": now.Add(time.Hour).Format(time.RFC3339),
-		"releases": []any{release("source", "1.0.0"), release("target", "1.1.0")}, "edges": []any{map[string]any{"sourceReleaseId": "source", "targetReleaseId": "target", "priority": 0, "migrationProfile": "format-v2", "sourceDataProfiles": []string{record["sourceDataProfile"].(string)}, "targetDataProfile": record["targetDataProfile"], "componentTransitions": map[string]any{"rag": map[string]any{"sourceClasses": []any{class}, "targetComponentsSHA256": record["componentsSHA256"]}}}}, "repairAcceptances": []any{}, "revoked": []string{}}
+		"releases": []any{release("source", "1.0.0"), release("target", "1.1.0")}, "edges": []any{map[string]any{"sourceReleaseId": "source", "targetReleaseId": "target", "priority": 0, "migrationProfile": migration, "sourceDataProfiles": []string{record["sourceDataProfile"].(string)}, "targetDataProfile": record["targetDataProfile"], "componentTransitions": map[string]any{"rag": map[string]any{"sourceClasses": []any{class}, "targetComponentsSHA256": record["componentsSHA256"]}}}}, "repairAcceptances": []any{}, "revoked": []string{}}
 	return policy
 }
 

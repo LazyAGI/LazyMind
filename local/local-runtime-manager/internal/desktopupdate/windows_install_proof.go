@@ -80,7 +80,28 @@ func VerifyAndRecordWindowsPolicyInstallation(ctx context.Context, root string, 
 	return nil
 }
 
+// VerifyForwardInstall checks the accepted policy again before admitting writes to the bound databases.
+func VerifyForwardInstall(root string, c Config, record *NativeRecord, now time.Time) error {
+	envelope, err := ReadAcceptedEnvelope(c, root)
+	if err != nil {
+		return err
+	}
+	_, err = signedInstallTarget(envelope, c, record, now)
+	return err
+}
+
 func windowsInstallProofTarget(envelope []byte, c Config, record *NativeRecord, now time.Time) (*Release, error) {
+	target, err := signedInstallTarget(envelope, c, record, now)
+	if err != nil {
+		return nil, err
+	}
+	if target.InstalledManifest == nil || target.InstalledManifest.SHA256 != record.InstalledManifestSHA256 || target.InstalledManifest.Size != record.InstalledManifestSize {
+		return nil, failure("offer_changed", nil)
+	}
+	return target, nil
+}
+
+func signedInstallTarget(envelope []byte, c Config, record *NativeRecord, now time.Time) (*Release, error) {
 	policy, payload, err := decodeSigned(envelope, c)
 	if err != nil {
 		return nil, err
@@ -111,9 +132,7 @@ func windowsInstallProofTarget(envelope []byte, c Config, record *NativeRecord, 
 	target := &policy.Releases[index]
 	if target.Version != record.TargetVersion || target.SigningIdentity != c.SigningIdentity ||
 		target.Package.SHA256 != record.PackageSHA256 || target.Package.Size != record.PackageSize || target.Package.UnpackedBytes != record.PackageUnpackedBytes ||
-		target.Components.SHA256 != record.ComponentsSHA256 || target.Components.Size != record.ComponentsSize ||
-		target.InstalledManifest == nil || target.InstalledManifest.SHA256 != record.InstalledManifestSHA256 ||
-		target.InstalledManifest.Size != record.InstalledManifestSize {
+		target.Components.SHA256 != record.ComponentsSHA256 || target.Components.Size != record.ComponentsSize {
 		return nil, failure("offer_changed", nil)
 	}
 	return target, nil

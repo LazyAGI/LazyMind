@@ -33,6 +33,7 @@ vi.mock("@/runtime/cloud/session", () => ({
 }));
 vi.mock("../api", () => ({
   modelProvidersApi: {
+    apiCoreModelProvidersModelProviderIdGroupsGroupIdModelsModelIdProbePost: async () => ({ data: { status: "passed", code: "ok", elapsed_ms: 5 } }),
     apiCoreModelProvidersGet: mocks.providers,
     apiCoreModelProvidersSelectedModelsGet: mocks.selectedModels,
     apiCoreModelProvidersSelectedProvidersGet: mocks.selectedProviders,
@@ -199,6 +200,7 @@ describe("localized supplier names in real configuration components", () => {
     fireEvent.change(select, { target: { value: "深度求索" } });
     expect(await screen.findByText("other-chat")).toBeInTheDocument();
     fireEvent.click(screen.getByText("other-chat"));
+    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModels).toHaveBeenCalledWith({
       setSelectedModelsOpenAPIRequest: { selections: [{ model_key: "llm", model_id: "chat-2", source: "own" }] },
     }));
@@ -230,8 +232,9 @@ describe("localized supplier names in real configuration components", () => {
     const llmRow = screen.getByRole("group", { name: zhCN.modelProvider.module.llmChatTitle });
     fireEvent.mouseDown(within(llmRow).getByRole("combobox"));
     const model = await screen.findByText("refreshed-private", { selector: ".model-provider-select-copy strong" });
-    expect(model.closest(".model-provider-select-copy")?.querySelector("small")).toHaveTextContent(displayName);
+    expect(screen.getByRole("button", { name: new RegExp(displayName) })).toHaveAttribute("aria-expanded", "true");
     fireEvent.click(model);
+    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModels).toHaveBeenCalledWith({ setSelectedModelsOpenAPIRequest: {
       selections: [{ model_key: "llm", model_id: "refreshed-private", source: "own" }],
     } }));

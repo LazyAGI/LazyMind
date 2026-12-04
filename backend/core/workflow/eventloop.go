@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"lazymind/core/common/executionstatus"
 	"net/http"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/localworkspace"
+	"lazymind/core/log"
 	"lazymind/core/modelconfig"
 	"lazymind/core/state"
 	"lazymind/core/store"
@@ -555,6 +557,21 @@ func launchWorkflowAttempt(
 			Updates(map[string]any{"status": "running", "updated_at": time.Now().UTC()}).Error
 	}
 
+	// Resolve the run's policy for both cold starts and subsequent native steps.
+	reviewRequired := false
+	if params.RevisionID != "" {
+		session, err := GetSession(ctx, db, sessionID)
+		if err != nil {
+			return sessionID, taskID, false, err
+		}
+		graph, err := loadSessionGraph(ctx, db, session)
+		if err != nil {
+			return sessionID, taskID, false, err
+		}
+		params.WorkflowMode = session.WorkflowMode
+		reviewRequired = displaystate.SessionApprovalRequired(*session, graph.Nodes[stepID].Mode == "human", stepID)
+	}
+
 	// Inject artifacts from previous steps into objective, then append retry_hint if present.
 	enrichedObjective := objective
 	if params.RetryHint != "" {
@@ -629,6 +646,9 @@ func launchWorkflowAttempt(
 	}
 	if params.HandOff != nil {
 		rawParamsMap["hand_off"] = *params.HandOff
+		// A handoff without a required review is the user's requested stopping
+		// boundary. Freeze it at dispatch: approval policy can change mid-step.
+		rawParamsMap["wait_for_user"] = *params.HandOff && !reviewRequired
 	}
 	if params.HostedTaskID != "" {
 		rawParamsMap["hosted_task_id"] = params.HostedTaskID
@@ -710,12 +730,15 @@ func launchWorkflowAttempt(
 	if attemptErr != nil {
 		return sessionID, task.ID, false, fmt.Errorf("plugin: allocate attempt: %w", attemptErr)
 	}
-	if _, stepErr := CreateSessionStep(ctx, db, sessionID, stepID, task.ID, attempt); stepErr != nil {
+	step, stepErr := CreateSessionStep(ctx, db, sessionID, stepID, task.ID, attempt)
+	if stepErr != nil {
 		return sessionID, task.ID, false, fmt.Errorf("plugin: create session step: %w", stepErr)
-	} else {
-		fmt.Printf("[plugin] workflow_session_step created conv=%s session=%s step=%s task=%s attempt=%d\n",
-			convID, sessionID, stepID, task.ID, attempt)
 	}
+	if err := db.Model(step).Update("review_required", reviewRequired).Error; err != nil {
+		return sessionID, task.ID, false, err
+	}
+	fmt.Printf("[plugin] workflow_session_step created conv=%s session=%s step=%s task=%s attempt=%d\n",
+		convID, sessionID, stepID, task.ID, attempt)
 	runParams := map[string]any{
 		"workflow_id": workflowID,
 		"step_id":     stepID,
@@ -763,6 +786,23 @@ func OnSubAgentDone(
 	onSSE func(eventType string, payload map[string]any),
 	pctx *WorkflowChatContext,
 ) {
+	status = executionstatus.Normalize(status)
+	// The synchronous Chat tool must not observe the terminal attempt before its
+	// optimization/acceptance callback finishes. Set atomically at dispatch.
+	releaseBoundary := true
+	if status == "succeeded" || status == "failed" || status == "interrupted" || status == "canceled" {
+		defer func() {
+			if !releaseBoundary {
+				return
+			}
+			if err := db.WithContext(context.WithoutCancel(ctx)).Model(&orm.WorkflowSessionStep{}).Where("task_id=? AND adaptive_boundary_pending=?", taskID, true).Update("adaptive_boundary_pending", false).Error; err != nil {
+				fmt.Printf("[workflow] release adaptive boundary task=%s: %v\n", taskID, err)
+				if onSSE != nil && pctx != nil {
+					onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
+				}
+			}
+		}()
+	}
 	if observed, err := observeControlledTaskCompletion(ctx, db, taskID, status, summary, onSSE, pctx); err != nil {
 		// A failed notification read is not a failed execution. Recovery can
 		// replay it; never publish an unfenced workflow failure as a fallback.
@@ -770,6 +810,16 @@ func OnSubAgentDone(
 		return
 	} else if observed {
 		return
+	}
+	if pctx != nil && pctx.HostedTaskID == "" {
+		pending, err := adaptiveBoundaryAssessmentPending(ctx, db, pctx.SessionID, taskID)
+		if err != nil || pending {
+			releaseBoundary = false
+			if err != nil {
+				log.Logger.Warn().Err(err).Str("task_id", taskID).Msg("read workflow boundary ownership failed")
+			}
+			return
+		}
 	}
 	if step, err := GetStepByTaskID(ctx, db, taskID); err == nil && step != nil {
 		if step.TerminalCode == "WORKFLOW_STOP_REQUESTED" {
@@ -789,7 +839,7 @@ func OnSubAgentDone(
 		if step.Validity == "stale" {
 			return
 		}
-		if step.Status != status && (step.Status == "succeeded" || step.Status == "failed" || step.Status == "interrupted" || step.Status == "cancelled" || step.Status == "canceled") {
+		if step.Status != status && (step.Status == "succeeded" || step.Status == "failed" || step.Status == "interrupted" || step.Status == "canceled") {
 			return
 		}
 	}
@@ -886,6 +936,43 @@ func OnSubAgentDone(
 		}
 	}
 
+	boundary, err := coordinateAdaptiveBoundary(ctx, db, pctx.SessionID, taskID, pctx.StepID, status, feedbackStatus, summary, sessionCompleted, stepFailed, pctx.HostedTaskID != "")
+	releaseBoundary = !boundary.AssessmentPending
+	if boundary.Warning != nil {
+		onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": boundary.Warning.Error()})
+	}
+	if err != nil {
+		onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
+		return
+	}
+	if err := dispatchWorkflowBoundary(ctx, db, stateStore, taskID, status, boundary, onSSE, pctx); err != nil {
+		log.Logger.Warn().Err(err).Str("session_id", pctx.SessionID).Msg("workflow boundary delivery failed")
+	}
+}
+
+// Reuse terminal settlement and ordinary advancement after both a live
+// assessment and a recovered assessment. Recovery must not replay task facts.
+func dispatchWorkflowBoundary(ctx context.Context, db *gorm.DB, stateStore state.Store, taskID, status string, boundary adaptiveBoundaryDecision, onSSE func(string, map[string]any), pctx *WorkflowChatContext) error {
+	switch boundary.Action {
+	case adaptiveBoundaryHold:
+		if boundary.WaitingStep != "" {
+			onSSE("step_waiting", map[string]any{"session_id": pctx.SessionID, "step_id": boundary.WaitingStep, "reason": "input_required"})
+		}
+		return nil
+	case adaptiveBoundaryFinished:
+		if err := taskcenter.UpdateTaskStatusBySession(ctx, db, pctx.SessionID, "failed"); err != nil {
+			onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
+			return err
+		}
+		NotifyWorkflowRuntimeUpdated(ctx, db, pctx.SessionID, taskID, "adaptive_finished")
+		onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": "执行已结束，未通过完整验收；已保留最佳结果与验收记录。", "result": boundary.Result, "acceptance": boundary.Acceptance, "reason": boundary.StopReason})
+		go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
+		return nil
+	}
+	adaptiveChanged, assessmentTaskID := boundary.Changed, boundary.AssessmentTaskID
+	sessionCompleted, stepFailed, summary := boundary.Completed, boundary.Failed, boundary.Summary
+	terminalAcceptance := boundary.Acceptance
+
 	if sessionCompleted {
 		// Route freezing can complete the session without UpdateSessionStatus.
 		// Publish the committed terminal state so domain projections (including
@@ -897,9 +984,10 @@ func OnSubAgentDone(
 		onSSE("workflow_completed", map[string]any{
 			"session_id": pctx.SessionID,
 			"step_id":    pctx.StepID,
+			"acceptance": terminalAcceptance,
 		})
 		go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
-		return
+		return nil
 	}
 
 	// Hosted tasks have one durable scheduler, including failure handling. A
@@ -914,51 +1002,68 @@ func OnSubAgentDone(
 			onSSE("step_waiting", map[string]any{"session_id": pctx.SessionID, "step_id": pctx.StepID, "reason": "hosted_task"})
 			go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
 		}
-		return
+		return nil
 	}
 	if status == subagent.StatusSucceeded {
 		session, err := GetSession(ctx, db, pctx.SessionID)
 		if err != nil {
 			onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-			return
+			return err
 		}
 		candidate := *session
 		candidate.Status = SessionStatusWaiting
 		display, err := displaystate.Read(db.WithContext(ctx), candidate)
 		if err != nil {
 			onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-			return
+			return err
 		}
-		if display.ApprovalRequired() {
+		if display.ApprovalRequired() || (session.WorkflowMode == "auto" && display.Reason == "next_step_required") {
 			if err := UpdateSessionStatus(ctx, db, pctx.SessionID, SessionStatusWaiting); err != nil {
 				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-				return
+				return err
 			}
-			onSSE("step_waiting", map[string]any{"session_id": pctx.SessionID, "step_id": display.ApprovalStepID, "reason": "approval_required"})
+			waitingStepID := display.ApprovalStepID
+			if waitingStepID == "" {
+				waitingStepID = pctx.StepID
+			}
+			onSSE("step_waiting", map[string]any{"session_id": pctx.SessionID, "step_id": waitingStepID, "reason": display.Reason})
 			go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
-			return
+			return nil
 		}
 	}
 
-	// Determine mode: use context-level WorkflowMode (set from request body during HandleWorkflowStepCreated).
-	// Falls back to "dynamic" if not set. Env-var defaultMode() is no longer used.
-	mode := pctx.WorkflowMode
-	if mode != "auto" && mode != "dynamic" {
-		mode = "dynamic"
+	// Read the durable user choice: it may have changed while this attempt ran.
+	currentSession, err := GetSession(ctx, db, pctx.SessionID)
+	if err != nil {
+		onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
+		return err
+	}
+	mode := normalizeSessionWorkflowMode(currentSession.WorkflowMode)
+	updatedContext := *pctx
+	updatedContext.WorkflowMode = mode
+	pctx = &updatedContext
+	// Continue an accepted adaptive adjustment without changing the durable approval mode.
+	if adaptiveChanged {
+		mode = "auto"
 	}
 	fmt.Printf("[plugin] sub_agent terminal conv=%s session=%s step=%s task=%s status=%s mode=%s summary_len=%d\n",
 		pctx.ConvID, pctx.SessionID, pctx.StepID, taskID, status, mode, len(summary))
 	if stepFailed && pctx.HandOff != nil && !*pctx.HandOff {
+		if mode == "auto" {
+			if _, err := startNativeChatRecovery(ctx, db, stateStore, pctx.SessionID, onSSE); err != nil {
+				return err
+			}
+		}
 		// The inline advance call returns the failure to its waiting ChatAgent.
 		// Starting another driver turn here races that agent's retry/rewind.
 		go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
-		return
+		return nil
 	}
 	if stepFailed {
 		if mode == "auto" {
-			go advanceAutoMode(context.Background(), db, stateStore, status, summary, onSSE, pctx)
+			go advanceAutoMode(context.Background(), db, stateStore, assessmentTaskID, status, summary, onSSE, pctx)
 		}
-		return
+		return nil
 	}
 
 	handOff := true // legacy tasks only had the hand-off advancement tool by default
@@ -969,10 +1074,21 @@ func OnSubAgentDone(
 		admitted, err := prepareContinuation(ctx, db, pctx.SessionID)
 		if err != nil {
 			onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-			return
+			return err
 		}
 		if !admitted {
-			return
+			return nil
+		}
+		if status == subagent.StatusSucceeded {
+			recovering, err := startNativeChatRecovery(ctx, db, stateStore, pctx.SessionID, onSSE)
+			if err != nil {
+				onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
+				return err
+			}
+			if recovering {
+				go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
+				return nil
+			}
 		}
 		onSSE("step_waiting", map[string]any{
 			"session_id": pctx.SessionID,
@@ -980,7 +1096,7 @@ func OnSubAgentDone(
 			"reason":     "inline_complete",
 		})
 		go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
-		return
+		return nil
 	}
 
 	if mode == "auto" {
@@ -993,19 +1109,19 @@ func OnSubAgentDone(
 				"step_id":    pctx.StepID,
 				"reason":     "interrupted",
 			})
-			return
+			return nil
 		}
 		// Use a detached context: ctx originates from the SubAgent Run loop and is
 		// cancelled as soon as Run returns, before this goroutine loads LLM config.
 		admitted, err := prepareContinuation(ctx, db, pctx.SessionID)
 		if err != nil {
 			onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
-			return
+			return err
 		}
 		if !admitted {
-			return
+			return nil
 		}
-		go advanceAutoMode(context.Background(), db, stateStore, status, summary, onSSE, pctx)
+		go advanceAutoMode(context.Background(), db, stateStore, assessmentTaskID, status, summary, onSSE, pctx)
 	} else {
 		if status == subagent.StatusInterrupted {
 			_ = UpdateSessionStatus(ctx, db, pctx.SessionID, SessionStatusWaiting)
@@ -1020,16 +1136,18 @@ func OnSubAgentDone(
 	}
 	// Write content_snapshot to all selected revisions for this step.
 	go OnSubAgentDoneSnapshot(context.Background(), db, pctx)
+	return nil
 }
 
-// advanceAutoMode calls DriverAgent and forwards its natural-language assessment to ChatAgent.
+// advanceAutoMode reuses the adaptive boundary assessment when enabled; otherwise
+// it calls DriverAgent. ChatAgent receives one assessment per boundary.
 // ChatAgent then decides autonomously whether to advance, retry, or rewind.
 // Go's graph projector determines session completion.
 func advanceAutoMode(
 	ctx context.Context,
 	db *gorm.DB,
 	stateStore state.Store,
-	terminalStatus string,
+	taskID, terminalStatus string,
 	summary string,
 	onSSE func(string, map[string]any),
 	pctx *WorkflowChatContext,
@@ -1044,34 +1162,54 @@ func advanceAutoMode(
 	if sessionErr != nil || sessionBefore == nil {
 		return
 	}
-	step, _ := GetLatestStep(ctx, db, pctx.SessionID, pctx.StepID)
-	attempt := 0
-	if step != nil {
-		attempt = step.Attempt
-	}
-
-	llmConfig, configErr := modelconfig.LoadConversationLLMConfig(ctx, db, pctx.UserID, pctx.ConvID)
-	if configErr != nil {
-		fmt.Printf("[Workflow] load DriverAgent LLM config failed user=%s err=%v\n", pctx.UserID, configErr)
-		_ = UpdateSessionStatus(ctx, db, pctx.SessionID, SessionStatusWaiting)
-		onSSE("step_waiting", map[string]any{
-			"session_id": pctx.SessionID, "step_id": pctx.StepID,
-			"reason": "model_config_unavailable",
-		})
+	driverMsg, reused, err := adaptiveContinuationMessage(ctx, db, *sessionBefore, taskID)
+	if err != nil {
+		onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
 		return
 	}
-	acceptance, driverPrompt := loadWorkflowDriverPolicy(ctx, db, pctx.SessionID, pctx.StepID)
-	artifactsSummary, artifactsErr := buildWorkflowArtifactsSummary(ctx, db, pctx.SessionID, pctx.StepID)
-	if artifactsErr != nil {
-		// An unreadable assessment context must never manufacture a content failure.
-		artifactsSummary = "Current artifacts could not be read. Do not infer missing evidence or rewind upstream from this unavailable context."
-		fmt.Printf("[Workflow] Driver artifact context unavailable session=%s err=%v\n", pctx.SessionID, artifactsErr)
+	checks, checksErr := buildWorkflowPostStepChecks(ctx, db, sessionBefore, pctx.StepID)
+	if checksErr != nil {
+		if err := UpdateSessionStatus(ctx, db, pctx.SessionID, SessionStatusFailed); err != nil {
+			onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": err.Error()})
+			return
+		}
+		onSSE("workflow_error", map[string]any{"session_id": pctx.SessionID, "message": "Could not read post-step check evidence: " + checksErr.Error()})
+		return
 	}
-	driverInput := fmt.Sprintf("Terminal status: %s\nAttempt: %d\n%s", terminalStatus, attempt, summary)
-	driverMsg, fallback := callWorkflowDriverAgent(
-		pctx.WorkflowID, pctx.StepID, driverInput, acceptance, driverPrompt, pctx.SessionID,
-		pctx.HistoryFilesPerTurn, llmConfig, artifactsSummary,
-	)
+	fallback := false
+	if reused {
+		driverMsg += checks
+	}
+	if !reused {
+		step, _ := GetLatestStep(ctx, db, pctx.SessionID, pctx.StepID)
+		attempt := 0
+		if step != nil {
+			attempt = step.Attempt
+		}
+
+		llmConfig, configErr := modelconfig.LoadConversationLLMConfig(ctx, db, pctx.UserID, pctx.ConvID)
+		if configErr != nil {
+			fmt.Printf("[Workflow] load DriverAgent LLM config failed user=%s err=%v\n", pctx.UserID, configErr)
+			_ = UpdateSessionStatus(ctx, db, pctx.SessionID, SessionStatusWaiting)
+			onSSE("step_waiting", map[string]any{
+				"session_id": pctx.SessionID, "step_id": pctx.StepID,
+				"reason": "model_config_unavailable",
+			})
+			return
+		}
+		acceptance, driverPrompt := loadWorkflowDriverPolicy(ctx, db, pctx.SessionID, pctx.StepID)
+		artifactsSummary, artifactsErr := buildWorkflowArtifactsSummary(ctx, db, pctx.SessionID, pctx.StepID)
+		if artifactsErr != nil {
+			// An unreadable assessment context must never manufacture a content failure.
+			artifactsSummary = "Current artifacts could not be read. Do not infer missing evidence or rewind upstream from this unavailable context."
+			fmt.Printf("[Workflow] Driver artifact context unavailable session=%s err=%v\n", pctx.SessionID, artifactsErr)
+		}
+		driverInput := fmt.Sprintf("Terminal status: %s\nAttempt: %d\n%s\n%s", terminalStatus, attempt, summary, checks)
+		driverMsg, fallback = callWorkflowDriverAgent(
+			pctx.WorkflowID, pctx.StepID, driverInput, acceptance, driverPrompt, pctx.SessionID,
+			pctx.HistoryFilesPerTurn, llmConfig, artifactsSummary,
+		)
+	}
 	// Model assessment can outlive a retry, downstream advance, or user stop.
 	// Never inject its stale recovery instructions into the newer session state.
 	sessionAfter, stateErr := GetSession(ctx, db, pctx.SessionID)
@@ -1120,6 +1258,7 @@ func triggerNextChatTurn(
 	convID, sessionID, workflowID, currentStep, workflowMode, userID, syntheticMsg string,
 	onReady func(),
 	syntheticSource string,
+	recovery ...NativeChatRecovery,
 ) {
 	coreURL := common.CoreSelfEndpoint() + "/conversations:chat"
 	workflowCtx := map[string]any{
@@ -1130,6 +1269,9 @@ func triggerNextChatTurn(
 	}
 	if syntheticSource != "" {
 		workflowCtx["synthetic_source"] = syntheticSource
+	}
+	if len(recovery) > 0 {
+		workflowCtx["recovery"] = recovery[0]
 	}
 	reqBody := map[string]any{
 		"query":           syntheticMsg,
@@ -1415,6 +1557,9 @@ func resolveSlotBinding(workflowID, slot string) (slotID, cardinality string) {
 	return "", ""
 }
 
+// Existing DriverAgent request timeout, shared by adaptive quality evaluations.
+const workflowEvaluationTimeout = 2 * time.Minute
+
 func callWorkflowDriverAgent(
 	workflowID, stepID, stepResult, acceptance, driverPrompt, sessionID string,
 	historyFilesPerTurn map[string][]string,
@@ -1422,7 +1567,7 @@ func callWorkflowDriverAgent(
 	artifactsSummary string,
 ) (string, bool) {
 	doCall := func() (string, bool) {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), workflowEvaluationTimeout)
 		defer cancel()
 		body, _ := json.Marshal(map[string]any{
 			"workflow_id": workflowID, "step_id": stepID, "step_result": stepResult,

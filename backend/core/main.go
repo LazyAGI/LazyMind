@@ -658,7 +658,7 @@ func main() {
 	if b, err := loadCoreBootstrap(); err != nil {
 		log.Logger.Error().Msg("update_bootstrap_invalid")
 		os.Exit(1)
-	} else if b != nil {
+	} else if b != nil && !b.forwardMigration() {
 		if err := verifyOwnBootstrapStorage(context.Background(), b); err != nil {
 			log.Logger.Error().Msg("update_bootstrap_invalid")
 			os.Exit(1)
@@ -847,17 +847,29 @@ func run(ctx context.Context) error {
 	modelprovider.SetCredentialKeyManager(credentialKeys)
 	userenv.SetCredentialKeyManager(credentialKeys)
 	vocabulary.SetCloudCredentialKeyManager(credentialKeys)
-	if err := initializeWriteStage(func() error {
+	migrateSchema := func() error {
 		if err := migrate.RunUp(); err != nil {
 			return &startupError{msg: "run SQL migrations", err: err}
 		}
 		if err := episode.Initialize(db.DB); err != nil {
 			return &startupError{msg: "initialize Episode Memory search", err: err}
 		}
+		return nil
+	}
+	if bootstrap.forwardMigration() {
+		if err := migrateSchema(); err != nil {
+			return err
+		}
+		if err := verifyOwnBootstrapStorage(ctx, bootstrap); err != nil {
+			return err
+		}
+	} else if err := initializeWriteStage(migrateSchema); err != nil {
+		return err
+	}
+	if err := initializeWriteStage(func() error {
 		if err := modelprovider.MigrateLegacyAPIKeys(db.DB); err != nil {
 			return &startupError{msg: "migrate model provider credentials", err: err}
 		}
-
 		return nil
 	}); err != nil {
 		return err
@@ -968,6 +980,7 @@ func run(ctx context.Context) error {
 	knowledge_market.RegisterAsyncJobs()
 	doc.RegisterPDFTranslationJobs()
 	doc.RegisterPDFIRJobs()
+	doc.RegisterPaperGuideJobs()
 	workflow.RegisterWorkflowDraftGenerateJob()
 	workflow.RegisterExternalWorkflowTaskJob()
 	workflow.RegisterDocumentPublicationJob()
@@ -1039,6 +1052,8 @@ func run(ctx context.Context) error {
 					LockTTL:         asyncConfig.LockTTL,
 				})
 				backgroundDone = append(backgroundDone, runner.Done(), academic.StartPaperPDFCleanup(runtimeCtx, store.DB()))
+				guideRunner := updateControl.startRunner(runtimeCtx, store.DB(), asyncjob.Options{JobTypes: []string{doc.PaperGuideJobType}, RequireLiveLease: true, Concurrency: 2, SerializeResources: true, PollInterval: asyncConfig.PollInterval, LockTTL: asyncConfig.LockTTL})
+				backgroundDone = append(backgroundDone, guideRunner.Done())
 				readingRunner := updateControl.startRunner(runtimeCtx, store.DB(), asyncjob.Options{JobTypes: []string{doc.ReadingPreparationJob}, Concurrency: 1, SerializeResources: true, PollInterval: asyncConfig.PollInterval, LockTTL: asyncConfig.LockTTL})
 				backgroundDone = append(backgroundDone, readingRunner.Done(), doc.StartReadingPreparation(runtimeCtx, store.DB()))
 				paperChatRunner := updateControl.startRunner(runtimeCtx, store.DB(), asyncjob.Options{JobTypes: []string{academic.ChatLaunchJobType}, Concurrency: asyncConfig.Concurrency, PollInterval: asyncConfig.PollInterval, LockTTL: asyncConfig.LockTTL})
@@ -1051,6 +1066,12 @@ func run(ctx context.Context) error {
 
 				backgroundDone = append(backgroundDone, workflow.StartExternalWorkflowTaskRecovery(runtimeCtx, store.DB()))
 				backgroundDone = append(backgroundDone, workflow.StartWorkflowRepairRecovery(runtimeCtx, store.DB()))
+				reconcileController := func(ctx context.Context, session orm.WorkflowSession) error {
+					return chat.ReconcileNativeWorkflowController(ctx, store.DB(), store.State(), session)
+				}
+				backgroundDone = append(backgroundDone,
+					workflow.StartAdaptiveAssessmentRecovery(runtimeCtx, store.DB(), store.State(), reconcileController),
+					workflow.StartNativeRecoveryDelivery(runtimeCtx, store.DB(), store.State(), reconcileController))
 				backgroundDone = append(backgroundDone, workflow.StartNativeWorkflowStopRecovery(runtimeCtx, store.DB(), store.State()))
 				backgroundDone = append(backgroundDone, conversationgroup.StartTerminalJobReconciler(runtimeCtx, store.DB(), 2*time.Second))
 				backgroundDone = append(backgroundDone, chat.StartConversationTitle(runtimeCtx, store.DB(), func(r *asyncjob.Runner) {

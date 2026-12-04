@@ -260,6 +260,30 @@ func TestNativeStateCompletionRequiresBothPeersAndSameTarget(t *testing.T) {
 	}
 }
 
+func TestForwardMigrationCompletesOnlyWithVerifiedTargetProfile(t *testing.T) {
+	f := newNativeStateFixture(t)
+	source, target := "format-v2-"+strings.Repeat("1", 64), "format-v2-"+strings.Repeat("2", 64)
+	f.record["sourceDataProfile"], f.record["targetDataProfile"] = source, target
+	f.create(t)
+	f.command(t, "installing", map[string]any{
+		"transactionId": f.tx, "dataProfile": source, "componentMode": "absent", "sourcePaused": true, "sourceActive": 0,
+	}, "installing", "")
+	f.command(t, "activated", map[string]any{
+		"transactionId": f.tx, "releaseId": "target", "dataProfile": target, "componentMode": "absent", "components": map[string]string{},
+	}, "activated", "")
+	proof := map[string]any{"transactionId": f.tx, "releaseId": "target", "dataProfile": source,
+		"dirty": false, "components": map[string]string{}, "peers": nativePeerProofs(f.tx)}
+	f.command(t, "complete", proof, "blocked", "update_startup_failed")
+	f.assertOriginalBindings(t)
+	proof["dataProfile"], proof["dirty"] = target, true
+	f.command(t, "complete", proof, "blocked", "update_startup_failed")
+	proof["dirty"] = false
+	f.command(t, "complete", proof, "completed", "")
+	if _, err := os.Stat(f.filename); !os.IsNotExist(err) {
+		t.Fatalf("successful forward migration left an active transaction: %v", err)
+	}
+}
+
 func TestNativeComponentLockChild(t *testing.T) {
 	filename := os.Getenv("LAZYMIND_UNIT_NATIVE_COMPONENT_LOCK")
 	if filename == "" {

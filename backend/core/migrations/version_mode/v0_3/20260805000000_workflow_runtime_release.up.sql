@@ -280,6 +280,8 @@ ALTER TABLE conversations
 ALTER TABLE plugin_sessions ADD COLUMN IF NOT EXISTS origin_host VARCHAR(32) NOT NULL DEFAULT 'lazymind';
 ALTER TABLE plugin_sessions ADD COLUMN IF NOT EXISTS origin_ref VARCHAR(255) NOT NULL DEFAULT '';
 ALTER TABLE plugin_sessions ADD COLUMN IF NOT EXISTS controller_host VARCHAR(32) NOT NULL DEFAULT 'lazymind';
+ALTER TABLE plugin_sessions ADD COLUMN IF NOT EXISTS approval_preferences TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE plugin_sessions ADD COLUMN IF NOT EXISTS approval_mode VARCHAR(16) NOT NULL DEFAULT '';
 ALTER TABLE plugin_sessions ADD COLUMN IF NOT EXISTS workflow_mode VARCHAR(16) NOT NULL DEFAULT 'dynamic';
 CREATE INDEX IF NOT EXISTS idx_plugin_sessions_origin ON plugin_sessions(origin_host, origin_ref);
 
@@ -383,6 +385,8 @@ ALTER TABLE conversations
 ALTER TABLE plugin_sessions ADD COLUMN origin_host varchar(32) NOT NULL DEFAULT 'lazymind';
 ALTER TABLE plugin_sessions ADD COLUMN origin_ref varchar(255) NOT NULL DEFAULT '';
 ALTER TABLE plugin_sessions ADD COLUMN controller_host varchar(32) NOT NULL DEFAULT 'lazymind';
+ALTER TABLE plugin_sessions ADD COLUMN approval_preferences TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE plugin_sessions ADD COLUMN approval_mode VARCHAR(16) NOT NULL DEFAULT '';
 ALTER TABLE plugin_sessions ADD COLUMN workflow_mode varchar(16) NOT NULL DEFAULT 'dynamic';
 CREATE INDEX IF NOT EXISTS idx_plugin_sessions_origin ON plugin_sessions(origin_host, origin_ref);
 
@@ -3860,6 +3864,38 @@ CREATE TABLE workflow_action_jobs (
  updated_at TIMESTAMP NOT NULL
 );
 CREATE INDEX idx_workflow_action_jobs_session ON workflow_action_jobs(session_id);
+
+-- Personal durable paper guides
+CREATE TABLE paper_guides (
+ id VARCHAR(80) PRIMARY KEY, scope_key VARCHAR(64) NOT NULL UNIQUE, owner_id VARCHAR(128) NOT NULL,
+ dataset_id VARCHAR(128) NOT NULL, document_id VARCHAR(128) NOT NULL, language VARCHAR(8) NOT NULL,
+ published_revision_id TEXT NOT NULL DEFAULT '', candidate_revision_id TEXT NOT NULL DEFAULT '',
+ epoch BIGINT NOT NULL DEFAULT 0, change_version BIGINT NOT NULL DEFAULT 0, deleted BOOLEAN NOT NULL DEFAULT FALSE,
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_paper_guides_document ON paper_guides(dataset_id, document_id);
+CREATE INDEX idx_paper_guides_owner ON paper_guides(owner_id);
+CREATE TABLE paper_guide_revisions (
+ id VARCHAR(80) PRIMARY KEY, guide_id VARCHAR(80) NOT NULL, job_id TEXT NOT NULL DEFAULT '', epoch BIGINT NOT NULL DEFAULT 0,
+ idempotency_key TEXT NOT NULL DEFAULT '', source_sha256 TEXT NOT NULL DEFAULT '', ir_digest TEXT NOT NULL DEFAULT '', snapshot_path TEXT NOT NULL DEFAULT '',
+ model_json TEXT NOT NULL DEFAULT '{}', fingerprint TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'draft', stage TEXT NOT NULL DEFAULT 'queued',
+ error_code TEXT NOT NULL DEFAULT '', dependency_id TEXT NOT NULL DEFAULT '', wait_count INTEGER NOT NULL DEFAULT 0,
+ calls_used INTEGER NOT NULL DEFAULT 0, planned_calls INTEGER NOT NULL DEFAULT 0, extract_calls INTEGER NOT NULL DEFAULT 0, recovery_calls INTEGER NOT NULL DEFAULT 0,
+ correction_count INTEGER NOT NULL DEFAULT 0, active_millis BIGINT NOT NULL DEFAULT 0, change_version BIGINT NOT NULL DEFAULT 0,
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_paper_guide_revisions_guide ON paper_guide_revisions(guide_id);
+CREATE TABLE paper_guide_steps (
+ id VARCHAR(80) PRIMARY KEY, revision_id VARCHAR(80) NOT NULL, step_key VARCHAR(160) NOT NULL, input_hash TEXT NOT NULL DEFAULT '',
+ output_json TEXT NOT NULL DEFAULT '', review_json TEXT NOT NULL DEFAULT '', epoch BIGINT NOT NULL DEFAULT 0,
+ version BIGINT NOT NULL DEFAULT 0, published BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ CONSTRAINT idx_paper_guide_step_key UNIQUE(revision_id, step_key)
+);
+CREATE TABLE paper_guide_progress (
+ owner_id VARCHAR(128) NOT NULL, revision_id VARCHAR(80) NOT NULL, section_key TEXT NOT NULL DEFAULT '', block_id TEXT NOT NULL DEFAULT '',
+ "offset" INTEGER NOT NULL DEFAULT 0, mode TEXT NOT NULL DEFAULT 'article', updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(owner_id, revision_id)
+);
 CREATE TABLE reading_usage (
  user_id VARCHAR(255) NOT NULL,
  category VARCHAR(32) NOT NULL,
@@ -3886,3 +3922,113 @@ WHERE job_type = 'document_pdf_ir' AND started_at IS NOT NULL
   AND CAST(payload_json ->> 'automatic' AS TEXT) IN ('true', '1')
   AND COALESCE(payload_json ->> 'source_sha256', '') <> ''
 GROUP BY create_user_id, payload_json ->> 'source_sha256';
+
+-- Freeze existing run preferences before defaults can change.
+-- +migrate Dialect postgres
+UPDATE plugin_sessions SET approval_preferences = COALESCE((
+    SELECT json_object_agg(step_id, approval_required)::text FROM workflow_approval_preferences
+    WHERE user_id = plugin_sessions.create_user_id AND workflow_id = plugin_sessions.plugin_id
+), '{}');
+
+-- +migrate Dialect sqlite
+UPDATE plugin_sessions SET approval_preferences = COALESCE((
+    SELECT json_group_object(step_id, json(CASE WHEN approval_required THEN 'true' ELSE 'false' END)) FROM workflow_approval_preferences
+    WHERE user_id = plugin_sessions.create_user_id AND workflow_id = plugin_sessions.plugin_id
+), '{}');
+
+-- +migrate Dialect postgres,sqlite
+ALTER TABLE plugin_slot_revisions ADD COLUMN ppt_notes_revision_id VARCHAR(36);
+
+ALTER TABLE plugin_revisions ADD COLUMN conversation_session_id VARCHAR(36) NOT NULL DEFAULT '';
+ALTER TABLE plugin_sessions ADD COLUMN adaptive_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE plugin_sessions ADD COLUMN adaptive_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE plugin_sessions ADD COLUMN adaptive_attempt_id VARCHAR(36) NOT NULL DEFAULT '';
+ALTER TABLE plugin_sessions ADD COLUMN adaptive_version_id VARCHAR(36) NOT NULL DEFAULT '';
+CREATE TABLE workflow_conversation_versions (
+ source_version_id VARCHAR(36) NOT NULL DEFAULT '',
+ source_edit_version BIGINT NOT NULL DEFAULT 0,
+ selection VARCHAR(16) NOT NULL DEFAULT 'adopted',
+ trial_json TEXT NOT NULL DEFAULT '{}',
+ comparison_json TEXT NOT NULL DEFAULT '{}',
+ question TEXT NOT NULL DEFAULT '',
+ question_step_id VARCHAR(64) NOT NULL DEFAULT '',
+ answer TEXT NOT NULL DEFAULT '',
+ id VARCHAR(36) PRIMARY KEY,
+ session_id VARCHAR(36) NOT NULL,
+ ordinal INTEGER NOT NULL,
+ display_version VARCHAR(64) NOT NULL,
+ base_resource_id VARCHAR(36) NOT NULL,
+ revision_id VARCHAR(36) NOT NULL,
+ files_json TEXT NOT NULL,
+ summary TEXT NOT NULL,
+ changes_json TEXT NOT NULL,
+ outcome VARCHAR(16) NOT NULL,
+ edit_version BIGINT NOT NULL DEFAULT 1,
+ has_unvalidated_edits BOOLEAN NOT NULL DEFAULT FALSE,
+ published_version VARCHAR(64) NOT NULL DEFAULT '',
+ published_revision_id VARCHAR(36) NOT NULL DEFAULT '',
+ created_at TIMESTAMP NOT NULL,
+ updated_at TIMESTAMP NOT NULL
+);
+CREATE UNIQUE INDEX uk_workflow_conversation_version ON workflow_conversation_versions(session_id, ordinal);
+
+CREATE TABLE workflow_adaptive_runs (
+ requirements_json TEXT NOT NULL DEFAULT '[]',
+ comparisons INTEGER NOT NULL DEFAULT 0,
+ step_evaluation_limit INTEGER NOT NULL DEFAULT 0,
+ reassessment_limit INTEGER NOT NULL DEFAULT 0,
+ final_evaluation_limit INTEGER NOT NULL DEFAULT 0,
+ step_evaluations INTEGER NOT NULL DEFAULT 0,
+ reassessments INTEGER NOT NULL DEFAULT 0,
+ final_evaluations INTEGER NOT NULL DEFAULT 0,
+
+ session_id VARCHAR(36) PRIMARY KEY,
+ criteria_json TEXT NOT NULL,
+ evaluation_limit INTEGER NOT NULL,
+ adjustment_limit INTEGER NOT NULL,
+ execution_limit INTEGER NOT NULL,
+ added_node_limit INTEGER NOT NULL,
+ evaluations INTEGER NOT NULL,
+ adjustments INTEGER NOT NULL,
+ extra_executions INTEGER NOT NULL,
+ added_nodes INTEGER NOT NULL,
+ no_improvement_limit INTEGER NOT NULL,
+ no_improvement INTEGER NOT NULL,
+ reserved_steps_json TEXT NOT NULL DEFAULT '{}',
+ user_recoveries INTEGER NOT NULL DEFAULT 0,
+ user_recovery_steps_json TEXT NOT NULL DEFAULT '{}',
+ stop_reason VARCHAR(64) NOT NULL,
+ result VARCHAR(16) NOT NULL,
+ acceptance VARCHAR(32) NOT NULL,
+ best_assessment_id VARCHAR(36) NOT NULL,
+ last_assessment_id VARCHAR(36) NOT NULL,
+ created_at TIMESTAMP NOT NULL,
+ updated_at TIMESTAMP NOT NULL
+);
+CREATE TABLE workflow_adaptive_assessments (
+ claim_state_version BIGINT NOT NULL DEFAULT 0,
+ boundary_task_id VARCHAR(64) NOT NULL DEFAULT '',
+ lease_expires_at TIMESTAMP,
+ feedback_json TEXT NOT NULL DEFAULT '{}',
+ id VARCHAR(36) PRIMARY KEY,
+ session_id VARCHAR(36) NOT NULL,
+ task_id VARCHAR(64) NOT NULL,
+ version_id VARCHAR(36) NOT NULL,
+ revision_id VARCHAR(36) NOT NULL,
+ scope VARCHAR(64) NOT NULL,
+ phase VARCHAR(16) NOT NULL,
+ verdict VARCHAR(32) NOT NULL,
+ summary TEXT NOT NULL,
+ checks_json TEXT NOT NULL,
+ artifacts_json TEXT NOT NULL,
+ met INTEGER NOT NULL,
+ total INTEGER NOT NULL,
+ complete BOOLEAN NOT NULL,
+ created_at TIMESTAMP NOT NULL
+);
+CREATE UNIQUE INDEX uk_adaptive_assessment_task ON workflow_adaptive_assessments(session_id,task_id);
+CREATE INDEX idx_adaptive_assessment_lease ON workflow_adaptive_assessments(phase, lease_expires_at);
+
+-- Native synchronous callers wait until adaptive terminal processing finishes.
+ALTER TABLE plugin_session_steps ADD COLUMN adaptive_boundary_pending BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE plugin_slot_revisions ADD COLUMN restored_from_revision INTEGER;

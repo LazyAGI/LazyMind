@@ -537,6 +537,7 @@ export default function ModelProviderPage({
   const [remoteModels, setRemoteModels] = useState<RemoteGroupModel[]>([]);
   const [remoteModelsLoading, setRemoteModelsLoading] = useState(false);
   const [catalogTarget, setCatalogTarget] = useState<{ providerId: string; groupId: string; remoteModels?: RemoteGroupModel[]; discoveryError?: string } | null>(null);
+  const [pendingKeyChecks, setPendingKeyChecks] = useState<Record<string, boolean>>({});
   const keyDiscoveryRequests = useRef(new Set<string>());
   const [discoveringGroupIds, setDiscoveringGroupIds] = useState<Record<string, boolean>>({});
   const [contextWindowMode, setContextWindowMode] = useState<"auto" | "manual">(
@@ -1321,27 +1322,25 @@ export default function ModelProviderPage({
     const key = `${provider.id}:${groupId}`;
     if (!isCurrent() || keyDiscoveryRequests.current.has(key)) return;
     keyDiscoveryRequests.current.add(key);
+    setPendingKeyChecks((current) => ({ ...current, [key]: true }));
     let discovered: RemoteGroupModel[] | undefined;
     let added = false;
     const openCatalog = () => {
       if (isCurrent()) setCatalogTarget({ providerId: provider.id, groupId, remoteModels: discovered });
     };
     try {
-      // Read the saved selection: adding a second key must not enable it or
-      // bypass a deliberately disabled supplier's current key.
+      // Check the enabled credential from storage after the mutation.
       const response = await modelProvidersApi.apiCoreModelProvidersModelProviderIdGroupsGet({ modelProviderId: provider.id });
       let savedGroup = unwrapModelProviderData<{ groups?: ApiGroup[] }>(response.data).groups?.find((group) => group.id === groupId);
       const hasEnabledSavedKey = (candidate?: ApiGroup) => Boolean(candidate && (candidate.keys?.length ? candidate.keys.some((key) => key.enabled) : candidate.has_api_key));
       if (!isCurrent() || !savedGroup || !hasEnabledSavedKey(savedGroup)) return;
-      if (!savedGroup.is_verified) {
-        const currentModels = addedProviderListRef.current.find((item) => item.id === provider.id)?.groups.find((group) => group.id === groupId)?.models || [];
-        const canonical = mapApiGroup(provider, savedGroup, []);
-        const verified = await verifyProviderGroup(provider, { ...canonical, models: currentModels }, "", isCurrent);
-        if (!isCurrent() || !verified) return;
-        const refreshed = await modelProvidersApi.apiCoreModelProvidersModelProviderIdGroupsGet({ modelProviderId: provider.id });
-        savedGroup = unwrapModelProviderData<{ groups?: ApiGroup[] }>(refreshed.data).groups?.find((group) => group.id === groupId);
-        if (!isCurrent() || !savedGroup?.is_verified || !hasEnabledSavedKey(savedGroup)) return;
-      }
+      const currentModels = addedProviderListRef.current.find((item) => item.id === provider.id)?.groups.find((group) => group.id === groupId)?.models || [];
+      const canonical = mapApiGroup(provider, savedGroup, []);
+      const verified = await verifyProviderGroup(provider, { ...canonical, models: currentModels }, "", isCurrent);
+      if (!isCurrent() || !verified) return;
+      const refreshed = await modelProvidersApi.apiCoreModelProvidersModelProviderIdGroupsGet({ modelProviderId: provider.id });
+      savedGroup = unwrapModelProviderData<{ groups?: ApiGroup[] }>(refreshed.data).groups?.find((group) => group.id === groupId);
+      if (!isCurrent() || !savedGroup?.is_verified || !hasEnabledSavedKey(savedGroup)) return;
       setDiscoveringGroupIds((current) => ({ ...current, [key]: true }));
       const version = groupModelVersions.current[key] || 0;
       const savedResponse = await modelProvidersApi.apiCoreModelProvidersModelProviderIdGroupsGroupIdModelsGet({ modelProviderId: provider.id, groupId });
@@ -1404,6 +1403,7 @@ export default function ModelProviderPage({
     } finally {
       if (added) void onConfigurationChanged?.();
       keyDiscoveryRequests.current.delete(key);
+      setPendingKeyChecks((current) => { const next = { ...current }; delete next[key]; return next; });
       setDiscoveringGroupIds((current) => { const next = { ...current }; delete next[key]; return next; });
     }
   };
@@ -1640,12 +1640,15 @@ export default function ModelProviderPage({
         modelsLoading={{ ...loadingGroupModelIds, ...discoveringGroupIds }}
         modelsError={modelsError}
         onAddModel={openCustomModelModal}
-        onSyncModels={(provider, group) =>
-          {
-            setCatalogTarget({ providerId: provider.id, groupId: group.id });
-            void loadGroupModels(provider.id, group.id);
+        pendingKeyChecks={pendingKeyChecks}
+        onSyncModels={async (provider, group, isCurrent) => {
+          const hasActiveKey = group.keys.length ? group.keys.some((key) => key.enabled) : group.apiKeyConfigured;
+          if (!group.verified && hasActiveKey && !group.credentialUnavailable) {
+            if (!await verifyProviderGroup(provider, group, "", isCurrent) || !isCurrent()) return;
           }
-        }
+          setCatalogTarget({ providerId: provider.id, groupId: group.id });
+          void loadGroupModels(provider.id, group.id);
+        }}
         onEditModel={openEditModelWindowModal}
         onDeleteModel={(provider, group, model) =>
           deleteCustomModel(provider.id, group.id, model)

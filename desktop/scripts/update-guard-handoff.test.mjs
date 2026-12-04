@@ -38,21 +38,34 @@ test("the actual main entry preserves the resident guard during update shutdown"
   const source = fs.readFileSync(new URL("../electron/src/main.js", import.meta.url), "utf8");
   const runtimeSource = source.slice(source.indexOf("const updateRuntime = createUpdateRuntimeClient("), source.indexOf("const desktopUpdater = createDesktopUpdater("));
   assert.ok(runtimeSource);
-  const guard = {}, calls = [];
+  const stopSource = source.slice(source.indexOf("function stopDesktopUpdateChild("), source.indexOf("let windowHiddenByUser"));
+  const calls = [];
+  const agent = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+  const monitor = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });
+  const guard = { exitCode: null, signalCode: null, kill: () => assert.fail("resident guard was stopped") };
+  agent.stdin = { end: () => calls.push("agent EOF") };
+  agent.kill = () => calls.push("agent killed");
+  monitor.kill = () => calls.push("monitor stopped");
   const context = { module: { exports: {} }, createUpdateRuntimeClient,
     desktopUpdateWork: 0, runtimeRestartPromise: null, inputRecorder: { isActive: () => false }, nativeRecording: null,
     browserRecorders: new Set(), desktopUpdateAdmission: true, runtimeStopping: false,
     agentHostRestartTimer: undefined, agentHostStableTimer: undefined, clearTimeout,
-    agentHostProcess: null, runtimeProcess: null, guardProcess: guard,
+    agentHostProcess: agent, runtimeProcess: monitor, guardProcess: guard, setTimeout,
     agentRecovery: { stop: async () => {} },
     managedBrowser: { clear: async () => calls.push("browser") },
-    stopDesktopUpdateChild: async child => { assert.notEqual(child, guard); },
     runSidecar: async (_command, args) => { calls.push(args[1]); return JSON.stringify(args[1] === "stop" ? { status: "stopped" } : { active: 0, paused: true, epoch: Number(args[3]) }); },
   };
-  vm.runInNewContext(`${runtimeSource}\nmodule.exports=updateRuntime;`, context);
+  vm.runInNewContext(`${stopSource}\n${runtimeSource}\nmodule.exports=updateRuntime;`, context);
   await context.module.exports.pause(7);
-  await context.module.exports.stop(7);
-  assert.deepEqual(calls, ["pause", "browser", "stop"]);
+  const stopping = context.module.exports.stop(7);
+  await settle();
+  monitor.emit("close");
+  await settle();
+  const beforeAgentClosed = [...calls];
+  agent.emit("close");
+  await stopping;
+  assert.deepEqual(beforeAgentClosed, ["pause", "browser", "agent EOF", "monitor stopped"]);
+  assert.deepEqual(calls, [...beforeAgentClosed, "stop"]);
 });
 
 for (const closes of [true, false]) test(`guard child termination ${closes ? "waits for close" : "fails on timeout"}`, async () => {

@@ -23,6 +23,7 @@ vi.mock("react-i18next", async () => {
 
 type ControlTask = KnowledgeMarketTaskDetailOpenAPIResponse & {
   display_state: string; can_cancel: boolean; can_retry: boolean; can_delete: boolean;
+  can_cancel_index?: boolean;
 };
 let current: ControlTask;
 function fixture(): ControlTask {
@@ -121,6 +122,37 @@ describe("knowledge market task control", () => {
     expect(screen.getByText(/1\s*个.*已开始/)).toBeInTheDocument();
     expect(screen.queryByText("已取消", { exact: true })).toBeNull();
     expect(screen.queryByRole("button", { name: "删除" })).toBeNull();
+  });
+  it("cancels only indexing on the completed text installation after confirmation", async () => {
+    current = { ...current, install_state: "installed", display_state: "done", stage: "done", overall_percent: 100,
+      can_cancel: false, can_cancel_index: true,
+      parse: { total: 4, pending: 0, parsing: 0, done: 4, failed: 0, state: "completed" },
+      index_progress: { state: "running", total: 4, done: 1, failed: 0, pending: 2, unknown: 1 } };
+    cancelTask.mockImplementation(async () => {
+      current = { ...current, can_cancel_index: false, index_progress: { ...current.index_progress!, pending: 1 } };
+      return { job_id: "control-job", stop_requested: true, canceled: 1, running: 1, unknown: 1 };
+    });
+
+    await mount();
+    expect(screen.getByText("已完成")).toBeInTheDocument();
+    expect(screen.getByText("100%")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "取消未开始文件" })).toBeNull();
+    await click(screen.getByRole("button", { name: "取消索引" }));
+    expect(cancelTask).not.toHaveBeenCalled();
+    await click(screen.getByRole("button", { name: /^(取消|Cancel)$/ }));
+    expect(cancelTask).not.toHaveBeenCalled();
+
+    await click(screen.getByRole("button", { name: "取消索引" }));
+    await click(screen.getByRole("button", { name: /^(确定|OK)$/ }));
+    expect(cancelTask).toHaveBeenCalledTimes(1);
+    expect(cancelTask).toHaveBeenCalledWith("control-job", "index");
+    expect(screen.getByText("已完成")).toBeInTheDocument();
+    expect(screen.getByText("100%")).toBeInTheDocument();
+    expect(screen.getByText("已索引 1/4 篇")).toBeInTheDocument();
+    expect(screen.getByText(/已取消\s*1\s*[篇个]/)).toBeInTheDocument();
+    expect(screen.getByText(/1\s*[篇个][^，。；]*继续/)).toBeInTheDocument();
+    expect(screen.getByText(/1\s*[篇个][^，。；]*待确认/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "取消索引" })).toBeNull();
   });
   it("does not announce cancellation after an unavailable response", async () => {
     cancelTask.mockRejectedValue(new Error("unavailable"));

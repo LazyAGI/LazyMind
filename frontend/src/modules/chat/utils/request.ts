@@ -452,6 +452,9 @@ export type WriterNumberingUpdate =
   };
 
 export interface RenderWriterDocumentResult {
+  revision?: number;
+  draft_version?: number;
+  selection_version?: number;
   title: string;
   representation: WriterDocumentRepresentation;
   document: RenderedWriterDocument;
@@ -477,7 +480,16 @@ export interface PptHtmlComputedStyle {
   font_weight?: string;
 }
 
+export interface PptTextBlock {
+  occurrence: number;
+  el: string;
+  tag: string;
+  segments: string[];
+  direct_index?: number;
+}
+
 export interface PptHtmlSelectionTarget {
+  text_block?: PptTextBlock;
   el: string;
   index?: number;
   dom_path?: number[];
@@ -492,6 +504,7 @@ export type RewriteSelection =
   | { type: 'markdown'; selected_text: string }
   | {
     type: 'ppt_html';
+    text_block?: PptTextBlock;
     page: number;
     el: string;
     /** 1-based occurrence among elements carrying the same data-el. */
@@ -587,9 +600,27 @@ export interface ExecuteArtifactActionResult {
 
 type PublicationRequestOptions = RawAxiosRequestConfig & { silentError?: boolean };
 
+export interface LogRecord { time: string; event: string }
+
+export interface WorkflowRunLogExport {
+  run_id: string;
+  cutoff: string;
+  scheduling: LogRecord[];
+  agent: LogRecord[];
+  host_required: boolean;
+  host_provider?: string;
+  host_grant?: string;
+}
+
 // Workflow Session API.
 export function WorkflowSessionApi() {
   return {
+    getRunLogs(sessionId: string, cutoffMS: number, options?: PublicationRequestOptions) {
+      return axiosInstance.get<{ result: WorkflowRunLogExport }>(
+        `${coreApiBaseUrl}/workflow-sessions/${encodeURIComponent(sessionId)}/log-export`,
+        { ...options, silentError: true, params: { cutoff_ms: cutoffMS } } as PublicationRequestOptions,
+      );
+    },
     pauseSession(sessionId: string) {
       return axiosInstance.post(`${coreApiBaseUrl}/workflow-sessions/${encodeURIComponent(sessionId)}:pause`);
     },
@@ -697,7 +728,7 @@ export function WorkflowSessionApi() {
     },
     setApprovalPreference(
       sessionId: string,
-      payload: { step_id: string; scope: 'step' | 'following'; approval_required: false },
+      payload: { step_id?: string; scope: 'step' | 'following' | 'session' | 'workflow'; approval_required: boolean; remember?: boolean; expected_state_version?: number },
       options?: RawAxiosRequestConfig,
     ) {
       return axiosInstance.post(
@@ -730,6 +761,12 @@ export function WorkflowSessionApi() {
         `${coreApiBaseUrl}/workflow-sessions/${encodeURIComponent(sessionId)}/slots/${encodeURIComponent(slotId)}/items/idx/${listIndex}`,
         { ...options, data: orderVersion !== undefined ? { order_version: orderVersion } : undefined },
       );
+    },
+    savePptPage(sessionId: string, index: number, body: {
+      slide: {revision: number; draft_version?: number; text?: string};
+      notes?: {list_index: number; revision: number; draft_version?: number; text?: string; file?: {path: string; size: number}};
+    }) {
+      return axiosInstance.patch(`${coreApiBaseUrl}/workflow-sessions/${encodeURIComponent(sessionId)}/slots/preview_html/items/idx/${index}`, {ppt_page_edit: body});
     },
     patchSlotItem(
       sessionId: string,
@@ -860,8 +897,9 @@ export function WorkflowSessionApi() {
     },
     renderWriterDocument(
       sessionId: string,
-      slot: WriterDocumentSlot,
+      slot: WriterDocumentSlot | 'source_materials',
       options?: RawAxiosRequestConfig,
+      listIndex?: number,
     ) {
       return axiosInstance.post<{
         code: number;
@@ -869,7 +907,7 @@ export function WorkflowSessionApi() {
         data: RenderWriterDocumentResult;
       }>(
         `${coreApiBaseUrl}/workflow-sessions/${encodeURIComponent(sessionId)}/writer-document:render`,
-        { slot },
+        { slot, ...(listIndex !== undefined ? { list_index: listIndex } : {}) },
         options,
       );
     },
@@ -1489,6 +1527,7 @@ export interface ChatExecutorDescriptor {
   available: boolean;
   connected?: boolean;
   unavailable_reason?: string;
+  unavailable_reason_code?: 'host_offline' | 'not_installed' | 'not_activated' | 'login_required' | 'model_unavailable' | 'unavailable' | 'inbound_only';
 }
 
 interface ChatExecutorsResponse {
@@ -1713,7 +1752,7 @@ export function ConversationSettingsApi() {
         options,
       );
     },
-    listChatExecutors(options?: RawAxiosRequestConfig) {
+    listChatExecutors(options?: RawAxiosRequestConfig & { silentError?: boolean }) {
       return axiosInstance.get<ChatExecutorsResponse>(
         `${coreApiBaseUrl}/chat/executors`,
         options,

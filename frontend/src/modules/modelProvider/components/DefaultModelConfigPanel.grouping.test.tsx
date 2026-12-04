@@ -49,6 +49,7 @@ vi.mock("../api", () => ({
   previewEmbeddingSwitch: mocks.previewEmbeddingSwitch,
   clearEmbeddingChunks: mocks.clearEmbeddingChunks,
   modelProvidersApi: {
+    apiCoreModelProvidersModelProviderIdGroupsGroupIdModelsModelIdProbePost: async () => ({ data: { status: "passed", code: "ok", elapsed_ms: 5 } }),
     apiCoreModelProvidersGet: mocks.providers,
     apiCoreModelProvidersSelectedModelsGet: mocks.selections,
     apiCoreModelProvidersSelectedProvidersGet: mocks.services,
@@ -140,6 +141,7 @@ const chooseCandidateEmbedding = async () => {
   const select = await readyToSelect("modelProvider.module.embeddingTitle");
   fireEvent.mouseDown(select);
   fireEvent.click(await screen.findByText("New embedding", { selector: "strong" }));
+  fireEvent.click(document.activeElement!);
 };
 
 const expectLocalizedWarning = async (content: string) => {
@@ -497,6 +499,22 @@ describe("default capability configuration groups", () => {
     expect(within(row).queryByText("Old embedding · Demo")).not.toBeInTheDocument();
   });
 
+  it.each(["credentials_unavailable", "disabled", "runtime_unsupported", "future_reason", undefined])(
+    "explains unavailable default models and opens provider settings (%s)", async (reason) => {
+      mocks.selections.mockResolvedValue({ data: { selections: [{
+        ...selectedLlm, availability: "unavailable", unavailable_reason: reason,
+      }] } });
+      renderPanel();
+      const row = await screen.findByRole("group", { name: "modelProvider.module.llmChatTitle" });
+      const alert = within(row).getByRole("alert");
+      const key = ["credentials_unavailable", "disabled", "runtime_unsupported"].includes(reason || "") ? reason : "unknown";
+      expect(alert).toHaveTextContent(`modelProvider.unavailableReasons.${key}`);
+      if (reason) expect(within(alert).queryByText(reason, { exact: true })).not.toBeInTheDocument();
+      fireEvent.click(within(alert).getByRole("button", { name: "modelProvider.configureUnavailableModel" }));
+      expect(mocks.configureProviders).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each(["empty", "error"] as const)("retains a saved embedding when provider setup is %s", async (setupState) => {
     mocks.selections.mockResolvedValue({ data: { selections: [{
       ...selectedEmbedding, availability: "unavailable", unavailable_reason: "credentials_unavailable",
@@ -507,7 +525,7 @@ describe("default capability configuration groups", () => {
     const row = await screen.findByRole("group", { name: "modelProvider.module.embeddingTitle" });
     expect(within(row).getByRole("combobox")).toBeDisabled();
     expect(within(row).getByText("Old embedding · Demo")).toBeInTheDocument();
-    expect(within(row).getByText("credentials_unavailable")).toBeInTheDocument();
+    expect(within(row).getByText("modelProvider.unavailableReasons.credentials_unavailable")).toBeInTheDocument();
     expect(row).not.toHaveClass("is-pending");
   });
 
@@ -934,6 +952,7 @@ describe("default capability configuration groups", () => {
     expect(within(group("modelProvider.module.llmChatTitle")).getByText("Demo model · Demo")).toBeInTheDocument();
     expect(screen.getByText("Other model", { selector: "strong" })).toBeInTheDocument();
     fireEvent.click(screen.getByText("Other model", { selector: "strong" }));
+    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModel).toHaveBeenCalled());
     expect(mocks.saveModel.mock.calls[0][0].setSelectedModelsOpenAPIRequest.selections).toEqual(expect.arrayContaining([
       expect.objectContaining({ model_key: "llm", model_id: "other-model" }),
@@ -1021,7 +1040,7 @@ describe("default capability configuration groups", () => {
     expect(await screen.findByText("Demo model · My gateway")).toBeInTheDocument();
     expect(within(group("modelProvider.module.llmChatTitle")).getByText("Demo model · My gateway").closest(".ant-select-selection-item")?.querySelector("img")).toHaveAttribute("src", "/provider-icons/custom.svg");
     fireEvent.mouseDown(select);
-    await waitFor(()=>expect(document.querySelector(".model-provider-select-option small")).toHaveTextContent("My gateway"));
+    await waitFor(()=>expect(document.querySelector(".model-provider-supplier-group-name")).toHaveTextContent("My gateway"));
     expect(document.querySelector(".model-provider-select-option")).toHaveClass("is-child");
     expect(screen.queryByText(/Legacy connection/)).not.toBeInTheDocument();
     expect(screen.queryByText("My gateway / My gateway")).not.toBeInTheDocument();
@@ -1184,6 +1203,7 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.ttsTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.ttsTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
+    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModel).toHaveBeenCalled());
     expect(group("modelProvider.module.ttsTitle")).toHaveClass("is-pending");
     expect(categoryButton("voice")).toHaveTextContent("0/2");
@@ -1305,6 +1325,7 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.llmChatTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.llmChatTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
+    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModel).toHaveBeenCalled());
     expect(group("modelProvider.module.llmChatTitle")).toHaveClass("is-pending");
     expect(mocks.changed).not.toHaveBeenCalled();
@@ -1318,6 +1339,7 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.ttsTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.ttsTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
+    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.changed).toHaveBeenCalled());
     expect(group("modelProvider.module.ttsTitle")).toHaveClass("is-pending");
   });
@@ -1354,6 +1376,7 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.ttsTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.ttsTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
+    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(group("modelProvider.module.ttsTitle")).not.toHaveClass("is-pending"));
     await act(async () => { resolveRefresh({ data: { selections: [] } }); });
     expect(group("modelProvider.module.ttsTitle")).not.toHaveClass("is-pending");

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import List, Optional
 
 import lazyllm
-from lazyllm import AutoModel, LOG
+from lazyllm import AutoModel, LOG, OnlineChatModule
 from lazyllm.components.formatter import encode_query_with_filepaths
 
 from lazymind.chat.config import (
@@ -153,18 +153,22 @@ def extract_image_description(
     *,
     priority: int = 0,
     instruction: Optional[str] = None,
+    model=None,
 ) -> str:
-    role = select_vision_model_role()
+    if model is None:
+        model = AutoModel(model=select_vision_model_role(), type='vlm')
     started_at = _log_parse_start(file_path, kind='image')
     prompt_instruction = (instruction or VISION_EXTRACT_DEFAULT_INSTRUCTION).strip()
     encoded_query = encode_query_with_filepaths(prompt_instruction, [file_path])
-    vlm = AutoModel(model=role, type='vlm')
-    out = vlm(
+    # Online chat forwards extra kwargs to the provider API. Priority belongs
+    # to the local scheduler and is not a provider request option.
+    scheduler_options = {} if isinstance(model, OnlineChatModule) else {'priority': priority}
+    out = model(
         encoded_query,
         stream_output=False,
         llm_chat_history=[],
         lazyllm_files=None,
-        priority=priority,
+        **scheduler_options,
     )
     body = str(out).strip()
     _log_parse_done(file_path, kind='image', started_at=started_at, body=body)

@@ -1,9 +1,11 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,7 +59,30 @@ func generateCoreFormatFixture(t *testing.T) ([]byte, error) {
 	return os.ReadFile(filename)
 }
 
+// Historical profile assertions use the release's own recipe and owner schemas.
+func publishedFormatFixture(t *testing.T) fs.FS {
+	t.Helper()
+	archive, err := zip.OpenReader(filepath.Join("testdata", "update-format", "published-e5f1ba46.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = archive.Close() })
+	recipe, err := fs.ReadFile(archive, "update-format-v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := updateFormatRecipe
+	updateFormatRecipe = recipe
+	t.Cleanup(func() { updateFormatRecipe = current })
+	return archive
+}
+
 func actualUpdateFormatFixture(t *testing.T, version int) *updateStateFixture {
+	t.Helper()
+	return ownerFormatFixture(t, version, nil)
+}
+
+func ownerFormatFixture(t *testing.T, version int, published fs.FS) *updateStateFixture {
 	t.Helper()
 	f := newUpdateStateFixtureLayout(t)
 	coreFixtureOnce.Do(func() {
@@ -70,7 +95,7 @@ func actualUpdateFormatFixture(t *testing.T, version int) *updateStateFixture {
 		if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if family == "core" {
+		if published == nil && family == "core" {
 			if err := os.WriteFile(filename, coreFixtureBytes, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -85,6 +110,20 @@ func actualUpdateFormatFixture(t *testing.T, version int) *updateStateFixture {
 			t.Fatal(err)
 		}
 		f.databases[family] = database
+		if published != nil && (family == "core" || family == "auth") {
+			schema, err := fs.ReadFile(published, family+".sql")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := database.Exec(string(schema)); err != nil {
+				t.Fatal(err)
+			}
+			// SQLite's dump restores FTS virtual tables using writable_schema.
+			if _, err := database.Exec("PRAGMA writable_schema=RESET"); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
 		if family == "core" {
 			continue
 		}

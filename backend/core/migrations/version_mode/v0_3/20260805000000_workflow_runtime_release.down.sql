@@ -1,3 +1,39 @@
+ALTER TABLE plugin_session_steps DROP COLUMN adaptive_boundary_pending;
+DROP TABLE workflow_adaptive_assessments;
+DROP TABLE workflow_adaptive_runs;
+
+-- Preserve historical snapshots, but restore the published baseline for older runtimes.
+UPDATE plugin_session_steps SET validity='stale' WHERE session_id IN (
+ SELECT session_id FROM workflow_conversation_versions WHERE ordinal > 0
+);
+UPDATE plugin_slot_revisions SET validity='stale', selected=FALSE WHERE session_id IN (
+ SELECT session_id FROM workflow_conversation_versions WHERE ordinal > 0
+);
+UPDATE plugin_sessions SET
+ plugin_revision_id=(SELECT revision_id FROM workflow_conversation_versions WHERE session_id=plugin_sessions.id AND ordinal=0),
+ plugin_revision_no=(SELECT r.revision_no FROM plugin_revisions r JOIN workflow_conversation_versions v ON v.revision_id=r.id WHERE v.session_id=plugin_sessions.id AND v.ordinal=0),
+ plugin_ref=(SELECT p.plugin_ref FROM plugins p JOIN workflow_conversation_versions v ON v.base_resource_id=p.id WHERE v.session_id=plugin_sessions.id AND v.ordinal=0),
+ plugin_tree_hash=(SELECT r.tree_hash FROM plugin_revisions r JOIN workflow_conversation_versions v ON v.revision_id=r.id WHERE v.session_id=plugin_sessions.id AND v.ordinal=0),
+ graph_hash=(SELECT r.graph_hash FROM plugin_revisions r JOIN workflow_conversation_versions v ON v.revision_id=r.id WHERE v.session_id=plugin_sessions.id AND v.ordinal=0),
+ graph_schema_version=(SELECT r.graph_schema_version FROM plugin_revisions r JOIN workflow_conversation_versions v ON v.revision_id=r.id WHERE v.session_id=plugin_sessions.id AND v.ordinal=0),
+ plugin_remote_root=(SELECT 'remote://' || p.relative_root FROM plugins p JOIN workflow_conversation_versions v ON v.base_resource_id=p.id WHERE v.session_id=plugin_sessions.id AND v.ordinal=0),
+ current_step_id='',
+ status='stopped'
+WHERE id IN (SELECT session_id FROM workflow_conversation_versions WHERE ordinal > 0);
+DROP TABLE workflow_conversation_versions;
+ALTER TABLE plugin_revisions DROP COLUMN conversation_session_id;
+ALTER TABLE plugin_sessions DROP COLUMN adaptive_version_id;
+ALTER TABLE plugin_sessions DROP COLUMN adaptive_attempt_id;
+ALTER TABLE plugin_sessions DROP COLUMN adaptive_error;
+ALTER TABLE plugin_sessions DROP COLUMN adaptive_enabled;
+
+ALTER TABLE plugin_slot_revisions DROP COLUMN restored_from_revision;
+DROP TABLE IF EXISTS paper_guide_progress;
+DROP TABLE IF EXISTS paper_guide_steps;
+DROP TABLE IF EXISTS paper_guide_revisions;
+DROP TABLE IF EXISTS paper_guides;
+
+ALTER TABLE plugin_slot_revisions DROP COLUMN ppt_notes_revision_id;
 -- +migrate Dialect postgres,sqlite
 DROP INDEX IF EXISTS idx_reading_job_source;
 DROP INDEX IF EXISTS idx_reading_job_enrollment;
@@ -432,6 +468,8 @@ ALTER TABLE plugins
     DROP COLUMN IF EXISTS source_skill_id;
 DROP INDEX IF EXISTS idx_plugin_sessions_origin;
 ALTER TABLE plugin_sessions
+    DROP COLUMN IF EXISTS approval_preferences,
+    DROP COLUMN IF EXISTS approval_mode,
     DROP COLUMN IF EXISTS workflow_mode,
     DROP COLUMN IF EXISTS controller_host,
     DROP COLUMN IF EXISTS origin_ref,
@@ -616,6 +654,8 @@ ALTER TABLE plugins DROP COLUMN source_skill_revision_id;
 ALTER TABLE plugins DROP COLUMN source_skill_name;
 ALTER TABLE plugins DROP COLUMN source_skill_id;
 DROP INDEX IF EXISTS idx_plugin_sessions_origin;
+ALTER TABLE plugin_sessions DROP COLUMN approval_preferences;
+ALTER TABLE plugin_sessions DROP COLUMN approval_mode;
 ALTER TABLE plugin_sessions DROP COLUMN workflow_mode;
 ALTER TABLE plugin_sessions DROP COLUMN controller_host;
 ALTER TABLE plugin_sessions DROP COLUMN origin_ref;

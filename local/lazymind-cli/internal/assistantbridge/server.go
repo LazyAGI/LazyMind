@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,18 +34,17 @@ import (
 )
 
 const (
-	// Restart older supervisors so upgraded WorkBuddy workers and login routes take effect.
-	bridgeProtocolVersion = "v9"
-	DefaultAddress        = "127.0.0.1:19091"
-	agentLoginTimeout     = 2 * time.Minute
-	bridgeProbeTimeout    = 5 * time.Second
-	clientPlatformHeader  = "X-LazyMind-Client-Platform"
-	platformMismatchCode  = "platform_mismatch"
+	DefaultAddress       = "127.0.0.1:19091"
+	agentLoginTimeout    = 2 * time.Minute
+	bridgeProbeTimeout   = 5 * time.Second
+	clientPlatformHeader = "X-LazyMind-Client-Platform"
+	platformMismatchCode = "platform_mismatch"
 )
 
 type Server struct {
 	codexRecovery       codexRecoveryBroker
 	workbuddyIdentities workbuddyhost.Broker
+	workflowLogs        map[string]*pendingWorkflowLog
 	address             string
 	bridge              *mcpbridge.Bridge
 	executorProbe       bridgeProber
@@ -51,6 +52,10 @@ type Server struct {
 	policy              *executorpolicy.Store
 	mu                  sync.Mutex
 	stop                context.CancelFunc
+	shared              *sharedBridge
+	isolated            bool
+	scope               string
+	desktopOrigin       string
 	loginMu             sync.Mutex
 	logins              map[string]agentLogin
 	loginID             uint64
@@ -82,114 +87,40 @@ func New(address string, bridge *mcpbridge.Bridge, store *credentials.Store, pol
 	}
 	return &Server{
 		address: address, bridge: bridge, executorProbe: bridge, store: store, policy: policy,
+		isolated: os.Getenv("LAZYMIND_BRIDGE_ISOLATED") == "true", scope: developerScope(),
 		logins: make(map[string]agentLogin),
 	}, nil
 }
 
-func Start(ctx context.Context, address string) (map[string]any, error) {
-	self, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
-	if status, healthErr := Health(ctx, address); healthErr == nil {
-		if err := validateBridgeIdentity(status, self); err != nil {
-			return nil, err
+// SetDesktopOwner selects the foreground service before it starts listening.
+func (s *Server) SetDesktopOwner(origin string) error {
+	if origin != "" {
+		identity, err := connectorconfig.OriginIdentity(origin)
+		if err != nil || !localOrigin(origin) {
+			return errors.New("invalid Desktop Agent service origin")
 		}
-		if status["version"] == bridgeProtocolVersion {
-			return status, nil
-		}
-		if err := Stop(ctx, address); err != nil {
-			return nil, err
-		}
+		s.desktopOrigin = identity
 	}
-	home, err := assistantHome()
-	if err != nil {
-		return nil, err
-	}
-	logDir := filepath.Join(home, "logs")
-	if err := os.MkdirAll(logDir, 0o700); err != nil {
-		return nil, err
-	}
-	logPath := filepath.Join(logDir, "assistant-bridge.log")
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	command := exec.Command(self, "assistant", "serve", "--listen", address)
-	command.Env = detachedServiceEnvironment(home)
-	command.SysProcAttr = detachedProcessAttributes()
-	command.Stdout = logFile
-	command.Stderr = logFile
-	if err := command.Start(); err != nil {
-		_ = logFile.Close()
-		return nil, err
-	}
-	_ = command.Process.Release()
-	_ = logFile.Close()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		status, healthErr := Health(ctx, address)
-		if healthErr == nil {
-			if err := validateBridgeIdentity(status, self); err != nil {
-				return nil, err
-			}
-			return status, nil
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return nil, fmt.Errorf("Assistant Bridge did not start; inspect %s", logPath)
-}
-
-func validateBridgeIdentity(status map[string]any, expectedExecutable string) error {
-	platform, _ := status["platform"].(string)
-	platform = strings.ToLower(strings.TrimSpace(platform))
-	if platform == "" {
-		return errors.New("the running Assistant Bridge does not report its platform; stop it before starting this version")
-	}
-	if platform != runtime.GOOS {
-		return fmt.Errorf(
-			"Assistant Bridge is already running on %s; stop it before starting the native %s bridge",
-			platform, runtime.GOOS,
-		)
-	}
-	executable, _ := status["executable"].(string)
-	executable = strings.TrimSpace(executable)
-	if executable == "" || !agentexec.SameExecutable(executable, expectedExecutable) {
-		return errors.New("the running Assistant Bridge belongs to another LazyMind executable; stop it before starting this version")
-	}
+	s.scope = "desktop"
+	s.isolated = true
 	return nil
 }
 
+func Start(ctx context.Context, address string) (map[string]any, error) {
+	return StartWithClient(ctx, address, ClientOptions{})
+}
+
 func Stop(ctx context.Context, address string) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+address+"/v1/shutdown", nil)
-	if err != nil {
-		return err
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		if _, healthErr := Health(ctx, address); healthErr != nil {
-			return nil
-		}
-		return err
-	}
-	_ = response.Body.Close()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return fmt.Errorf("Assistant Bridge stop returned HTTP %d", response.StatusCode)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := Health(ctx, address); err != nil {
-			return nil
-		}
-		timer := time.NewTimer(50 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-	return errors.New("Assistant Bridge did not stop before the deadline")
+	return ReleaseClient(ctx, ClientOptions{})
+}
+
+var bridgeHTTPClient = http.Client{
+	// Probe the listener on a fresh connection after a restart.
+	Transport: &http.Transport{DisableKeepAlives: true},
+	Timeout:   15 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
 }
 
 func Health(ctx context.Context, address string) (map[string]any, error) {
@@ -199,7 +130,7 @@ func Health(ctx context.Context, address string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	response, err := http.DefaultClient.Do(request)
+	response, err := bridgeHTTPClient.Do(request)
 	if err != nil {
 		return nil, err
 	}
@@ -208,28 +139,76 @@ func Health(ctx context.Context, address string) (map[string]any, error) {
 		return nil, fmt.Errorf("Assistant Bridge health returned HTTP %d", response.StatusCode)
 	}
 	var status map[string]any
-	if err := json.NewDecoder(response.Body).Decode(&status); err != nil {
+	if err := decodeBridgeResponse(response.Body, &status); err != nil {
 		return nil, err
+	}
+	if status == nil {
+		return nil, errors.New("Assistant Bridge returned an invalid health response")
 	}
 	status["running"] = true
 	return status, nil
 }
 
-func assistantHome() (string, error) {
-	if configured := strings.TrimSpace(connectorconfig.Value("LAZYMIND_HOME")); configured != "" {
-		return filepath.Abs(configured)
-	}
-	home, err := os.UserHomeDir()
+// DesktopHealth checks a published endpoint before clients use it.
+func DesktopHealth(ctx context.Context, home string, endpoint connectorconfig.DesktopBridgeEndpoint) (map[string]any, error) {
+	target, err := url.Parse(endpoint.URL)
 	if err != nil {
-		return "", err
+		return nil, connectorconfig.ErrDesktopBridgeUnavailable
 	}
-	return filepath.Join(home, ".lazymind"), nil
+	status, err := Health(ctx, target.Host)
+	if err != nil || !compatibleDesktop(status, home) || status["pid"] != float64(endpoint.PID) {
+		return nil, connectorconfig.ErrDesktopBridgeUnavailable
+	}
+	return status, nil
+}
+
+func compatibleDesktop(status map[string]any, home string) bool {
+	return status["scope"] == "desktop" && status["version"] == bridgeProtocol && bridgeMatchesScope(status, home, true)
+}
+
+func decodeBridgeResponse(reader io.Reader, output any) error {
+	const maxResponseSize = 8192
+	body, err := io.ReadAll(io.LimitReader(reader, maxResponseSize+1))
+	if err != nil {
+		return err
+	}
+	if len(body) > maxResponseSize {
+		return errors.New("Assistant Bridge response exceeds size limit")
+	}
+	return json.Unmarshal(body, output)
 }
 
 func (s *Server) Serve(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	s.stop = cancel
+	if !s.isolated {
+		shared, err := newSharedBridge(s)
+		if err != nil {
+			cancel()
+			return err
+		}
+		s.shared = shared
+		go shared.watchOwners(runCtx)
+	}
 	defer cancel()
+	listener, err := net.Listen("tcp", s.address)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	s.address = listener.Addr().String()
+	if s.scope == "desktop" {
+		endpoint := connectorconfig.DesktopBridgeEndpoint{URL: "http://" + s.address, PID: os.Getpid()}
+		if err := connectorconfig.WriteDesktopBridgeEndpoint(s.store.Directory(), endpoint); err != nil {
+			return err
+		}
+		defer func() {
+			if err := connectorconfig.WriteDesktopBridgeEndpoint(s.store.Directory(), connectorconfig.DesktopBridgeEndpoint{}); err != nil {
+				log.Printf("Desktop Agent service endpoint: %v", err)
+			}
+		}()
+	}
+	log.Printf("LazyMind Agent service (%s) listening on %s", s.scope, s.address)
 	defer s.cancelAgentLogins()
 	workerDone := make(chan struct{})
 	go func() {
@@ -248,6 +227,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       30 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return runCtx },
 	}
 	done := make(chan struct{})
 	go func() {
@@ -259,7 +239,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		case <-done:
 		}
 	}()
-	err := httpServer.ListenAndServe()
+	err = httpServer.Serve(listener)
 	close(done)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -281,14 +261,16 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/health", func(writer http.ResponseWriter, _ *http.Request) {
 		executable, _ := os.Executable()
 		writeJSON(writer, http.StatusOK, map[string]any{
-			"ok": true, "pid": os.Getpid(), "version": bridgeProtocolVersion,
+			"ok": true, "pid": os.Getpid(), "version": bridgeProtocol,
 			"platform": runtime.GOOS, "executable": executable,
+			"service": bridgeProduct, "home": s.store.Directory(), "isolated": s.isolated, "scope": s.scope,
 		})
 	})
 	mux.HandleFunc("POST /v1/workflow-runs/{session}/control", s.handleWorkflowControl)
 	mux.HandleFunc("GET /v1/workbuddy/presentation", s.handleWorkBuddyPresentation)
 	mux.HandleFunc("GET /v1/workbuddy/frame", s.handleWorkBuddyFrame)
 	mux.HandleFunc("GET /v1/codex/presentation", s.handleCodexPresentation)
+	mux.HandleFunc("GET /v1/deepseek-harness/presentation", s.handleDSHPresentation)
 	mux.HandleFunc("POST /v1/codex/recovery", s.handleCodexRecovery)
 	mux.HandleFunc("POST /v1/codex/recovery/{request}/accepted/{intent}", s.handleCodexRecovery)
 	mux.HandleFunc("POST /v1/codex/recovery/{request}/complete", s.handleCodexRecovery)
@@ -299,9 +281,16 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/workbuddy/resolve", s.handleWorkBuddyResolve)
 	mux.HandleFunc("GET /v1/workbuddy/identity-requests", s.handleWorkBuddyIdentities)
 	mux.HandleFunc("POST /v1/workbuddy/identity-receipts", s.handleWorkBuddyIdentityReceipt)
+	mux.HandleFunc("POST /v1/workflow-host/conversation", s.handleDSHConversation)
+	mux.HandleFunc("POST /v1/workflow-host/chat/claim", s.handleDSHChatClaim)
+	mux.HandleFunc("POST /v1/workflow-host/chat/{run}/heartbeat", s.handleDSHChatHeartbeat)
+	mux.HandleFunc("POST /v1/workflow-host/chat/{run}/event", s.handleDSHChatEvent)
 	mux.HandleFunc("POST /v1/workflow-host/bind", s.handleWorkflowHostBind)
 	mux.HandleFunc("GET /v1/workflow-host/runs/{session}/control", s.handleWorkflowHostState)
 	mux.HandleFunc("GET /v1/workflow-host/actions", s.handleWorkflowHostActions)
+	mux.HandleFunc("POST /v1/workflow-runs/{session}/host-logs", s.handleWorkflowLogs)
+	mux.HandleFunc("POST /v1/workflow-host/logs/{request}", s.handleWorkflowLogResult)
+	mux.HandleFunc("POST /v1/workflow-host/heartbeat", s.handleDSHRuntimeHeartbeat)
 	mux.HandleFunc("GET /v1/workflow-host/actions/{action}", s.handleWorkflowHostAction)
 	mux.HandleFunc("POST /v1/workflow-host/actions/{action}/claim", s.handleWorkflowHostClaim)
 	mux.HandleFunc("POST /v1/workflow-host/actions/{action}/settle", s.handleWorkflowHostReceipt)
@@ -317,11 +306,22 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("DELETE /v1/bindings/{target}", s.handleExecutableBinding)
 	mux.HandleFunc("POST /v1/session", s.handleSession)
 	mux.HandleFunc("DELETE /v1/session", s.handleSession)
-	mux.HandleFunc("POST /v1/shutdown", func(writer http.ResponseWriter, _ *http.Request) {
-		writeJSON(writer, http.StatusOK, map[string]any{"ok": true})
-		go s.stop()
+	mux.HandleFunc("POST /v1/shutdown", func(writer http.ResponseWriter, request *http.Request) {
+		if s.scope == "desktop" {
+			writeJSON(writer, http.StatusForbidden, map[string]string{"error": "Desktop owns this Agent service"})
+			return
+		}
+		if s.isolated && !s.validLifecycleRequest(request) {
+			writeJSON(writer, http.StatusForbidden, map[string]string{"error": "shared bridge lifecycle credentials required"})
+			return
+		}
+		s.respondAndStop(writer, map[string]any{"ok": true})
 	})
-	return s.allowLocalBrowser(mux)
+	handler := http.Handler(mux)
+	if s.shared != nil {
+		handler = s.shared.wrap(handler)
+	}
+	return s.allowLocalBrowser(handler)
 }
 
 func ankiExecutableCandidates() []string {
@@ -796,6 +796,17 @@ func (s *Server) allowLocalBrowser(next http.Handler) http.Handler {
 			writeJSON(writer, http.StatusForbidden, map[string]string{"error": "Assistant Bridge only accepts local LazyMind pages"})
 			return
 		}
+		if selfWorkflowLogRequest(request, origin) {
+			// The loopback presentation wrapper uses this Bridge's account.
+			// The run grant is still verified by handleWorkflowLogs.
+			request = request.Clone(request.Context())
+			request.Header.Del("Origin")
+			origin = ""
+		}
+		if s.isolated && origin != "" && request.URL.Path != "/v1/health" && !s.originMatchesEnvironment(origin) {
+			writeJSON(writer, http.StatusForbidden, map[string]string{"error": "Assistant Bridge belongs to another deployment"})
+			return
+		}
 		if origin != "" {
 			writer.Header().Set("Access-Control-Allow-Origin", origin)
 			writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, "+clientPlatformHeader)
@@ -821,6 +832,15 @@ func (s *Server) allowLocalBrowser(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(writer, request)
 	})
+}
+
+func selfWorkflowLogRequest(r *http.Request, origin string) bool {
+	if r.Method != http.MethodPost || r.Header.Get("Sec-Fetch-Site") != "same-origin" || !sameOrigin(origin, "http://"+r.Host) {
+		return false
+	}
+	path, prefix := strings.CutPrefix(r.URL.Path, "/v1/workflow-runs/")
+	run, suffix := strings.CutSuffix(path, "/host-logs")
+	return prefix && suffix && presentationID.MatchString(run)
 }
 
 func clientPlatformMismatch(request *http.Request) bool {
@@ -859,4 +879,23 @@ func writeJSON(writer http.ResponseWriter, status int, value any) {
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(status)
 	_ = json.NewEncoder(writer).Encode(value)
+}
+
+func (s *Server) respondAndStop(writer http.ResponseWriter, value map[string]any) {
+	body, err := json.Marshal(value)
+	if err != nil {
+		writeError(writer, err)
+		return
+	}
+	body = append(body, '\n')
+
+	// The process can exit before the handler returns. Send a complete response
+	// without relying on the final chunk or buffered writes from handler cleanup.
+	writer.Header().Set("Content-Type", "application/json")
+	writer.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	_, _ = writer.Write(body)
+	_ = http.NewResponseController(writer).Flush()
+	if s.stop != nil {
+		go s.stop()
+	}
 }

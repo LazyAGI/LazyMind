@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,7 +27,8 @@ function fixture(t, binary) {
     LAZYMIND_HOME: '/invalid/wsl/home', LAZYMIND_LOCAL_BUILD_ROOT: '/invalid/wsl/build',
     LAZYMIND_WSL_BRIDGE_SCRIPT: script, LAZYMIND_WSL_BRIDGE_SOURCE: source,
     BRIDGE_PROBE_LOG: path.join(root, 'calls.jsonl'), BRIDGE_PROBE_MODE: 'success' };
-  const installed = path.join(env.LOCALAPPDATA, 'LazyMind/assistant-bridge/lazymind.exe');
+  const digest = binary ? createHash('sha256').update(readFileSync(binary)).digest('hex') : '';
+  const installed = path.join(env.LOCALAPPDATA, 'LazyMind/assistant-bridge', digest, 'lazymind.exe');
   const run = (action) => spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', wrapper],
     { env: { ...env, LAZYMIND_WSL_BRIDGE_ACTION: action }, encoding: 'utf8', timeout: 30000 });
   const calls = () => readFileSync(env.BRIDGE_PROBE_LOG, 'utf8').trim().split('\n').map(JSON.parse);
@@ -51,16 +53,76 @@ test('Windows PowerShell preserves literal paths and normalizes native failures'
     success(f.run('start'), 'start');
     assert.ok(existsSync(f.installed));
     assert.deepEqual(f.calls().map(call => [call.executable, call.args]), [
-      [f.source, ['assistant', 'stop']], [f.installed, ['assistant', 'start']], [f.installed, ['assistant', 'status']],
+      [f.installed, ['assistant', 'start', '--client-id', `compose:${f.source}:8090`, '--server-url', 'http://localhost:8090']], [f.installed, ['assistant', 'status']],
     ]);
-    assert.ok(f.calls().every(call => call.home === '' && call.buildRoot === ''));
+    assert.ok(f.calls().every(call => call.home === '' && call.buildRoot === '' && call.profile === 'compose-bridge'));
     success(f.run('start'), 'start');
     rmSync(f.source);
     success(f.run('stop'), 'stop');
     assert.equal(f.calls().at(-1).executable, f.installed);
   });
+  await t.test('each sidecar is staged independently and repaired releases get a fresh launcher', t => {
+    const f = fixture(t, binary);
+    success(f.run('start'), 'start');
+    const standalone = f.calls().at(-1).executable;
+    const sidecars = path.join(path.dirname(f.source), 'workflow-connectors');
+    const codex = path.join(sidecars, 'codex');
+    const workbuddy = path.join(sidecars, 'workbuddy');
+    const dsh = path.join(sidecars, 'dsh');
+    mkdirSync(codex, { recursive: true });
+    mkdirSync(workbuddy);
+    mkdirSync(dsh);
+    success(f.run('start'), 'start');
+    const invalid = f.calls().at(-1).executable;
+    assert.notEqual(invalid, standalone);
+    assert.ok(existsSync(path.join(path.dirname(invalid), 'workflow-connectors')));
+    writeFileSync(path.join(dsh, 'connector.json'), 'dsh-manifest');
+    writeFileSync(path.join(dsh, 'dsh-workflow.tgz'), 'dsh-package-v1');
+    writeFileSync(path.join(codex, 'connector.json'), 'codex-manifest');
+    writeFileSync(path.join(codex, 'main.mjs'), 'codex-module');
+    writeFileSync(path.join(workbuddy, 'main.mjs'), 'workbuddy-module');
+
+    const partial = f.run('start');
+    success(partial, 'start');
+    assert.match(partial.stderr, /workbuddy.*connector\.json/i);
+    const partialExecutable = f.calls().at(-1).executable;
+    const partialSidecars = path.join(path.dirname(partialExecutable), 'workflow-connectors');
+    assert.equal(readFileSync(path.join(partialSidecars, 'codex', 'main.mjs'), 'utf8'), 'codex-module');
+    assert.ok(!existsSync(path.join(partialSidecars, 'workbuddy')));
+    assert.equal(readFileSync(path.join(partialSidecars, 'dsh', 'dsh-workflow.tgz'), 'utf8'), 'dsh-package-v1');
+
+    writeFileSync(path.join(workbuddy, 'connector.json'), 'workbuddy-manifest');
+    success(f.run('start'), 'start');
+    const fullExecutable = f.calls().at(-1).executable;
+    assert.notEqual(fullExecutable, partialExecutable);
+    assert.match(path.basename(path.dirname(fullExecutable)), /^[a-f0-9]{64}$/, 'staging key stays fixed with all sidecars');
+    const fullSidecars = path.join(path.dirname(fullExecutable), 'workflow-connectors');
+    assert.equal(readFileSync(path.join(fullSidecars, 'workbuddy', 'main.mjs'), 'utf8'), 'workbuddy-module');
+    success(f.run('start'), 'start');
+    assert.equal(f.calls().at(-1).executable, fullExecutable);
+
+    writeFileSync(path.join(dsh, 'dsh-workflow.tgz'), 'dsh-package-v2');
+    success(f.run('start'), 'start');
+    const upgradedExecutable = f.calls().at(-1).executable;
+    assert.notEqual(upgradedExecutable, fullExecutable);
+    const upgradedSidecars = path.join(path.dirname(upgradedExecutable), 'workflow-connectors');
+    assert.equal(readFileSync(path.join(upgradedSidecars, 'dsh', 'dsh-workflow.tgz'), 'utf8'), 'dsh-package-v2');
+    assert.equal(readFileSync(path.join(upgradedSidecars, 'codex', 'main.mjs'), 'utf8'), 'codex-module');
+    assert.equal(readFileSync(path.join(fullSidecars, 'dsh', 'dsh-workflow.tgz'), 'utf8'), 'dsh-package-v1');
+
+    writeFileSync(path.join(workbuddy, 'main.mjs'), 'modified workbuddy module');
+    success(f.run('start'), 'start');
+    assert.notEqual(f.calls().at(-1).executable, upgradedExecutable);
+  });
   await t.test('stop with no executable is idempotent', t => success(fixture(t).run('stop'), 'stop'));
-  for (const mode of ['missing-script', 'missing-source', 'fail-stop', 'fail-start', 'fail-status', 'invalid-json', 'not-running', 'wrong-platform', 'string-running']) {
+  await t.test('Local startup does not bind to a Compose origin', t => {
+    const f = fixture(t, binary);
+    f.env.LAZYMIND_WSL_BRIDGE_DEPLOYMENT = 'local';
+    success(f.run('start'), 'start');
+    assert.deepEqual(f.calls()[0].args, ['assistant', 'start', '--client-id', `local:${f.source}:8090`]);
+    assert.equal(f.calls()[0].profile, 'desktop');
+  });
+  for (const mode of ['missing-script', 'missing-source', 'fail-start', 'fail-status', 'invalid-json', 'not-running', 'wrong-platform', 'string-running']) {
     await t.test(`start fails truthfully for ${mode}`, t => {
       const f = fixture(t, binary);
       f.env.BRIDGE_PROBE_MODE = mode;
@@ -89,15 +151,24 @@ test('real Windows Bridge starts, reports native staged identity and stops', {
   await new Promise(resolve => listener.close(resolve));
   const f = fixture(t, process.env.LAZYMIND_TEST_BRIDGE_EXE);
   try {
-    success(f.run('start'), 'start');
-    const result = spawnSync(f.installed, ['assistant', 'status'], { encoding: 'utf8', timeout: 10000 });
+    const started = f.run('start');
+    const bridgeLog = path.join(f.env.USERPROFILE, '.lazymind', 'compose-bridge', 'logs', 'assistant-bridge.log');
+    if (started.status !== 0 && existsSync(bridgeLog)) {
+      const recentLog = readFileSync(bridgeLog, 'utf8').slice(-4096).trim();
+      if (recentLog) started.stderr = `${started.stderr || ''}\nBridge log tail:\n${recentLog}`;
+    }
+    success(started, 'start');
+    const env = { ...f.env, LAZYMIND_RUNTIME_PROFILE: 'compose-bridge' };
+    delete env.LAZYMIND_HOME;
+    const result = spawnSync(f.installed, ['assistant', 'status'], { env, encoding: 'utf8', timeout: 10000 });
     assert.equal(result.status, 0, result.stderr);
     const health = JSON.parse(result.stdout);
     assert.equal(health.running, true);
     assert.equal(health.platform, 'windows');
-    assert.equal(health.executable.toLowerCase(), f.installed.toLowerCase());
+    assert.equal(health.scope, 'compose');
+    assert.ok(health.executable.toLowerCase().includes('bridge\\bin\\'), 'daemon uses immutable staging outside the launcher');
     success(f.run('stop'), 'stop');
-    const stopped = spawnSync(f.installed, ['assistant', 'status'], { encoding: 'utf8', timeout: 10000 });
+    const stopped = spawnSync(f.installed, ['assistant', 'status'], { env, encoding: 'utf8', timeout: 10000 });
     assert.notEqual(stopped.status, 0, 'Bridge listener must be closed after stop');
   } finally {
     f.run('stop');

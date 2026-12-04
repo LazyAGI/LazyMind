@@ -69,15 +69,34 @@ function step(
 }
 
 describe("buildOrdinaryTaskTimeline", () => {
-  it("projects paused workflow attempts without counting pauses as failures or changing another session", () => {
-    const stopped = { ...step("stopped", "search", 1, "effective", 0, 10), status: "interrupted" };
+  it("uses the panel's localized stage name only for the matching PPT run", () => {
+    const stages = { sessionId: "session-1", labels: { plan_page_prompts: "每页提示词" } };
+    const row = step("task-1", "plan_page_prompts", 1, "effective", 0, 10);
+    expect(buildOrdinaryTaskTimeline([], [row], BASE_TIME, undefined, undefined, stages).items[0].stageLabel)
+      .toBe("每页提示词");
+    expect(buildOrdinaryTaskTimeline([], [{ ...row, session_id: "other" }], BASE_TIME, undefined, undefined, stages)
+      .items[0].stageLabel).toBeUndefined();
+  });
+
+  it.each(['interrupted', 'canceled', 'cancelled'])("projects paused %s attempts without counting pauses as failures or changing another session", status => {
+    const stopped = { ...step("stopped", "search", 1, "effective", 0, 10), status };
     const paused = buildOrdinaryTaskTimeline([], [stopped], BASE_TIME, undefined, "session-1");
     expect(paused.items[0].state).toBe("paused");
     expect(paused.failedCount).toBe(0);
 
     const unrelated = buildOrdinaryTaskTimeline([], [stopped], BASE_TIME, undefined, "another-session");
-    expect(unrelated.items[0].state).toBe("failed");
-    expect(unrelated.failedCount).toBe(1);
+    expect(unrelated.items[0].state).toBe(status === 'interrupted' ? 'failed' : 'canceled');
+    expect(unrelated.failedCount).toBe(status === 'interrupted' ? 1 : 0);
+    expect(stopped.status).toBe(status);
+  });
+
+  it('shows a hosted user stop as paused without requiring a native subtask row', () => {
+    const stopped = { ...step('hosted', 'prepare', 1, 'effective', 0, 10), status: 'canceled',
+      ordinary: ordinary('hosted', { task_id: null, session_id: 'session-1', status: 'canceled' }) };
+    const timeline = buildOrdinaryTaskTimeline([], [stopped], BASE_TIME, undefined, 'session-1');
+    expect(timeline.items[0].state).toBe('paused');
+    expect(timeline.items[0].task).toBeUndefined();
+    expect(stopped.ordinary.status).toBe('canceled');
   });
 
   it.each(["effective", "stale"] as const)("excludes an interrupted %s old attempt from the current state and failure count", validity => {
@@ -269,16 +288,40 @@ describe("buildOrdinaryTaskTimeline", () => {
     expect(timeline.items[1].task).toBeUndefined();
   });
 
-  it("keeps an all-stale workflow step visible but marks it outdated", () => {
+  it("shows an invalidated downstream step as waiting without reusing its old task details", () => {
     const tasks = [task("stale-task", 1, "succeeded", 0, 10)];
     const steps = [step("stale-task", "old_branch", 1, "stale", 0, 10)];
 
     const timeline = buildOrdinaryTaskTimeline(tasks, steps, BASE_TIME + 20_000);
 
     expect(timeline.items[0]).toMatchObject({
-      state: "outdated",
-      validity: "stale",
+      id: "workflow:session-1:old_branch:pending",
+      state: "waiting",
     });
+    expect(timeline.items[0].task).toBeUndefined();
+    expect(timeline.items[0].step?.step_id).toBe('old_branch');
+    expect(timeline.items[0].ordinary).toBeUndefined();
+    expect(ordinaryTaskDurationSeconds(timeline.items[0])).toBeUndefined();
+    expect(timeline.completedCount).toBe(0);
+    expect(timeline.totalCount).toBe(1);
+    expect(steps[0].validity).toBe('stale');
+  });
+
+  it('uses the pending projection after rewind and replaces it when the downstream step reruns', () => {
+    const old = step('review-old', 'review', 1, 'stale', 0, 10);
+    const pending = ordinary('review', { display_key: 'workflow:session-1:review:pending',
+      task_id: null, session_id: 'session-1', workflow_step_id: 'review', status: 'pending' });
+    old.ordinary = pending;
+    const tasks = [task('review-old', 1, 'succeeded', 0, 10)];
+    const before = buildOrdinaryTaskTimeline(tasks, [old]);
+    expect(before.items[0]).toMatchObject({ state: 'waiting', ordinary: pending });
+    expect(before.items[0].task).toBeUndefined();
+    const retry = { ...step('review-new', 'review', 2, 'effective', 20, 30), status: 'running' };
+    const after = buildOrdinaryTaskTimeline(tasks, [old, retry]);
+    expect(after.items).toHaveLength(1);
+    expect(after.items[0]).toMatchObject({ state: 'running', step: retry });
+    expect(after.items[0].ordinary).toBeUndefined();
+    expect(buildOrdinaryTaskTimeline(tasks, [old, { ...retry, status: 'succeeded' }]).completedCount).toBe(1);
   });
 
   it("uses raw attempts for developer count and logical steps for ordinary count", () => {

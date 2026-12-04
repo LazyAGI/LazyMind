@@ -530,8 +530,6 @@ def check_pair(source, target, old_components, new_components):
             'Source and target must be distinct releases')
     for key in ('platform', 'arch', 'mode', 'audience', 'channel', 'trustDomain', 'policyURL', 'signingIdentity'):
         require(old[key] == new[key], 'Source and target trust differ: ' + key)
-    if source['formatProfile'] != target['formatProfile']:
-        return 'format_mismatch'
     if not set(old_components) <= set(new_components):
         return 'component_removed'
     return None
@@ -665,6 +663,7 @@ def generate_evidence(args):
         evidence.update(passed=False, reason=reason)
     else:
         source_class = {key: old_components['rag'][key] for key in ('tag', 'pythonAbi', 'baseFingerprint', 'packages')}
+        evidence['sourceDataProfile'] = source['formatProfile']
         evidence.update(dataProfile=target['formatProfile'], targetComponentsSHA256=target['release']['components']['sha256'],
                         fixtureSHA256=before, sourceClasses=[source_class], passed=True, readOnly=True)
     if args.source_record_output:

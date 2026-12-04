@@ -63,6 +63,9 @@ override LAZYMIND_CLI_BIN := $(LOCAL_BUILD_DIR)/bin/$(LAZYMIND_CLI_FILENAME)
 LOCAL_WIN_SCRIPT := $(CURDIR)/local/scripts/local-win.ps1
 DESKTOP_WIN_SCRIPT := $(CURDIR)/desktop/scripts/build-windows-x64.ps1
 LAZYMIND_LOCAL_DOWN_TIMEOUT ?= 150s
+LAZYMIND_ASSISTANT_DEPLOYMENT ?= compose
+_ASSISTANT_CLIENT_ARGS = --client-id "$(LAZYMIND_ASSISTANT_DEPLOYMENT):$(CURDIR):$(LAZYMIND_FRONTEND_PORT)" $(if $(filter compose,$(LAZYMIND_ASSISTANT_DEPLOYMENT)),--server-url "http://localhost:$(LAZYMIND_FRONTEND_PORT)")
+_ASSISTANT_PROFILE = $(if $(filter local,$(LAZYMIND_ASSISTANT_DEPLOYMENT)),desktop,compose-bridge)
 comma := ,
 
 # ---------------------------------------------------------------------------
@@ -514,10 +517,8 @@ up: skills-materialize
 	else \
 		echo "✅ file-watcher container enabled"; \
 	fi
-	@$(MAKE) --no-print-directory assistant-bridge-start
 
 down:
-	@$(MAKE) --no-print-directory assistant-bridge-stop
 	@echo "🛑 Stopping default Cloud/Kong compose stack, if present..."
 	@COMPOSE_PROFILES="$(_CLEANUP_COMPOSE_PROFILE_NAMES)" $(_COMPOSE_DEFAULT) $(_COMPOSE_DOWN_ACTION) \
 		$(_COMPOSE_DOWN_SERVICES) || true
@@ -539,7 +540,6 @@ up-build: skills-materialize
 	else \
 		echo "✅ file-watcher container enabled"; \
 	fi
-	@$(MAKE) --no-print-directory assistant-bridge-start
 
 # rbac-auth keepalives the auth-service IP. Recreating auth/core/chat reuses
 # that IP for another container; Kong then POSTs /auth/authorize there, gets
@@ -554,7 +554,31 @@ local-runtime-manager-build:
 	@mkdir -p "$(dir $(LOCAL_RUNTIME_MANAGER_BIN))"
 	@cd local/local-runtime-manager && $(GO) build -buildvcs=false -o "$(LOCAL_RUNTIME_MANAGER_BIN)" .
 
-lazymind-cli-build:
+PNPM ?= pnpm
+.PHONY: workflow-connectors-build
+workflow-connectors-build:
+	@if command -v "$(PNPM)" >/dev/null 2>&1 && node -e 'const [major,minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || major === 22 && minor >= 19 ? 0 : 1)' 2>/dev/null; then \
+		"$(PNPM)" --dir integrations/codex-workflow install --frozen-lockfile --prefer-offline && \
+		"$(PNPM)" --dir integrations/codex-workflow build && \
+		"$(PNPM)" --dir integrations/workbuddy-workflow/connector install --frozen-lockfile --prefer-offline && \
+		"$(PNPM)" --dir integrations/workbuddy-workflow/connector build && \
+		"$(PNPM)" --dir integrations/dsh-workflow install --frozen-lockfile --prefer-offline && \
+		"$(PNPM)" --dir integrations/dsh-workflow bundle && \
+		"$(PNPM)" --dir integrations/dsh-workflow stage-connectors "$(abspath $(dir $(LAZYMIND_CLI_BIN)))"; \
+	else \
+		$(_HOST_DOCKER_PREFIX) docker run --rm $(_HOST_DOCKER_USER_FLAG) \
+			-e COREPACK_HOME=/tmp/corepack -e npm_config_store_dir=/tmp/pnpm-store \
+			-v "$(CURDIR):/src" -w /src "$(DOCKER_MIRROR)node:22.22.2" sh -ec '\
+				corepack pnpm@10.0.0 --dir integrations/codex-workflow install --frozen-lockfile --prefer-offline; \
+				corepack pnpm@10.0.0 --dir integrations/codex-workflow build; \
+				corepack pnpm@10.0.0 --dir integrations/workbuddy-workflow/connector install --frozen-lockfile --prefer-offline; \
+				corepack pnpm@10.0.0 --dir integrations/workbuddy-workflow/connector build; \
+				corepack pnpm@10.0.0 --dir integrations/dsh-workflow install --frozen-lockfile --prefer-offline; \
+				corepack pnpm@10.0.0 --dir integrations/dsh-workflow bundle; \
+				corepack pnpm@10.0.0 --dir integrations/dsh-workflow stage-connectors /src/local/build/bin'; \
+	fi
+
+lazymind-cli-build: workflow-connectors-build
 	@mkdir -p "$(dir $(LAZYMIND_CLI_BIN))"
 	@if command -v "$(GO)" >/dev/null 2>&1; then \
 		cd local/lazymind-cli && $(_HOST_GO_BUILD) build -buildvcs=false -o "$(LAZYMIND_CLI_BIN)" ./cmd/lazymind; \
@@ -573,22 +597,17 @@ lazymind-cli-build:
 		exit 1; \
 	fi
 
-# Development entry point; released LazyMind installs the embedded plugin from
-# the existing Settings > External Agents > Codex connect button.
+# The desktop connect action and this development entry point share the installed Connector.
 .PHONY: codex-workflow-install
-codex-workflow-install:
-	pnpm --dir integrations/codex-workflow install --frozen-lockfile
-	pnpm --dir integrations/codex-workflow build
-	@$(MAKE) --no-print-directory assistant-bridge-start
-	@"$(LAZYMIND_CLI_BIN)" internal agent codex connect
+codex-workflow-install: assistant-bridge-start
+	@LAZYMIND_RUNTIME_PROFILE="$(_ASSISTANT_PROFILE)" "$(LAZYMIND_CLI_BIN)" internal agent codex connect
 
 assistant-bridge-start: lazymind-cli-build
 ifeq ($(HOST_IS_WSL),1)
 	@sh local/scripts/assistant-bridge-wsl.sh start
 else
-	@"$(LAZYMIND_CLI_BIN)" assistant stop >/dev/null
 	@if [ "$(LAZYMIND_CLI_FILENAME)" = "lazymind.exe" ]; then rm -f "$(LOCAL_BUILD_DIR)/bin/lazymind"; fi
-	@"$(LAZYMIND_CLI_BIN)" assistant start >/dev/null
+	@LAZYMIND_RUNTIME_PROFILE="$(_ASSISTANT_PROFILE)" "$(LAZYMIND_CLI_BIN)" assistant start $(_ASSISTANT_CLIENT_ARGS) >/dev/null
 endif
 	@echo "✅ LazyMind 助理桥接器已启动；可在设置 → 外部 Agent 集成中启用本机能力"
 
@@ -597,7 +616,7 @@ ifeq ($(HOST_IS_WSL),1)
 	@sh local/scripts/assistant-bridge-wsl.sh stop
 else
 	@if [ -x "$(LAZYMIND_CLI_BIN)" ]; then \
-		"$(LAZYMIND_CLI_BIN)" assistant stop >/dev/null || true; \
+		LAZYMIND_RUNTIME_PROFILE="$(_ASSISTANT_PROFILE)" "$(LAZYMIND_CLI_BIN)" assistant stop $(_ASSISTANT_CLIENT_ARGS) >/dev/null || true; \
 	fi
 endif
 
@@ -690,14 +709,17 @@ localup: local-up
 
 local-up: skills-materialize local-pandoc local-runtime-manager-build lazymind-cli-build
 	@$(LOCAL_PANDOC_ENV) "$(LOCAL_RUNTIME_MANAGER_BIN)" up
-	@$(MAKE) --no-print-directory assistant-bridge-start
+	@$(MAKE) --no-print-directory assistant-bridge-start LAZYMIND_ASSISTANT_DEPLOYMENT=local || \
+		echo "Local Runtime is running. The optional developer Assistant Bridge could not start."
 
 local-up-lan: skills-materialize local-pandoc local-runtime-manager-build lazymind-cli-build
 	@$(LOCAL_PANDOC_ENV) LAZYMIND_LOCAL_NETWORK_PROFILE=lan LAZYMIND_LOCAL_AUTO_LOGIN_ALLOW_LAN=true "$(LOCAL_RUNTIME_MANAGER_BIN)" up
-	@$(MAKE) --no-print-directory assistant-bridge-start
+	@$(MAKE) --no-print-directory assistant-bridge-start LAZYMIND_ASSISTANT_DEPLOYMENT=local || \
+		echo "Local Runtime is running. The optional developer Assistant Bridge could not start."
 
 local-down:
-	@$(MAKE) --no-print-directory assistant-bridge-stop
+	@$(MAKE) --no-print-directory assistant-bridge-stop LAZYMIND_ASSISTANT_DEPLOYMENT=local || \
+		echo "Could not stop the optional developer Assistant Bridge."
 	@if [ -x "$(LOCAL_RUNTIME_MANAGER_BIN)" ]; then \
 		"$(LOCAL_RUNTIME_MANAGER_BIN)" down; \
 	else \
