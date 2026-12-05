@@ -155,6 +155,7 @@ jobs:
       update_track: ${{ needs.installer_ready && needs.installer_ready.outputs.release_tag && 'tag' || 'branch' }}
       unsigned_update_test: ${{ needs.installer_ready && needs.installer_ready.outputs.official_release == 'false' }}
     secrets:
+      LAZYMIND_UPDATE_POLICY_PRIVATE_KEY: ${{ secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY }}
       MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
 
   build-macos-installer:
