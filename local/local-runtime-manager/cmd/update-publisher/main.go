@@ -40,14 +40,15 @@ type edgePlan struct {
 	RequiredComponents   map[string]string                     `json:"requiredComponents"`
 }
 type plan struct {
-	RepairFormatEvidence map[string]string         `json:"repairFormatEvidence,omitempty"`
-	RepairAcceptances    []update.RepairAcceptance `json:"repairAcceptances,omitempty"`
-	Sequence             uint64                    `json:"policySequence"`
-	IssuedAt             string                    `json:"issuedAt"`
-	ExpiresAt            string                    `json:"expiresAt"`
-	ReleaseIDs           []string                  `json:"releaseIds"`
-	Edges                []edgePlan                `json:"edges"`
-	Revoked              []string                  `json:"revoked"`
+	WindowsTrialMinimumSourceVersion string                    `json:"windowsTrialMinimumSourceVersion,omitempty"`
+	RepairFormatEvidence             map[string]string         `json:"repairFormatEvidence,omitempty"`
+	RepairAcceptances                []update.RepairAcceptance `json:"repairAcceptances,omitempty"`
+	Sequence                         uint64                    `json:"policySequence"`
+	IssuedAt                         string                    `json:"issuedAt"`
+	ExpiresAt                        string                    `json:"expiresAt"`
+	ReleaseIDs                       []string                  `json:"releaseIds"`
+	Edges                            []edgePlan                `json:"edges"`
+	Revoked                          []string                  `json:"revoked"`
 }
 
 func readJSON(name string, value any) error {
@@ -421,10 +422,16 @@ func run(args []string) error {
 			return errors.New("a selected release does not trust the publication signing key")
 		}
 	}
+	if p.WindowsTrialMinimumSourceVersion != "" && *previousPath == "" {
+		return errors.New("Windows trial latest-only verification requires the signed publication history")
+	}
 	if *previousPath != "" {
 		previous, priorKeyID, err := readPublication(*previousPath, config, now, true)
 		if err != nil {
 			return err
+		}
+		if p.WindowsTrialMinimumSourceVersion != "" && *keyID != priorKeyID {
+			return errors.New("Windows trial signing key changed after latest-only verification. Run full verification for the new key.")
 		}
 		// Match the URLs the signer serializes, including their actual encoded size.
 		for i := range policy.Releases {
@@ -469,8 +476,14 @@ func run(args []string) error {
 		return err
 	}
 	for _, id := range p.ReleaseIDs {
-		if _, err = update.ValidatePublication(raw, records[id].Config, now); err != nil {
+		validated, err := update.ValidatePublication(raw, records[id].Config, now)
+		if err != nil {
 			return err
+		}
+		if id == config.ReleaseID && p.WindowsTrialMinimumSourceVersion != "" {
+			if err := update.ValidateWindowsTrialRoutes(validated, config, p.WindowsTrialMinimumSourceVersion); err != nil {
+				return err
+			}
 		}
 	}
 	public, err := json.Marshal(config)

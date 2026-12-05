@@ -14,11 +14,13 @@ import tempfile
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, unquote
-from urllib.request import HTTPRedirectHandler, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 MAX_POLICY_BYTES = 1024 * 1024
 MAX_INSTALLED_MANIFEST_BYTES = 4 * 1024 * 1024
+WINDOWS_TRIAL_BRANCH_POLICY_URL = ('https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/'
+                                   'updates/windows-test/trial-1/in-place/branch/policy.json')
 log = logging.getLogger('desktop-update-publication')
 
 
@@ -71,6 +73,10 @@ def read_remote_policy(fetch, url, *, missing_ok=True):
         raise
 
 
+def envelope_key_id(raw):
+    return json.loads(raw)['keyId']
+
+
 def digest(stream, expected):
     size, hashed = 0, hashlib.sha256()
     while chunk := stream.read(min(1024 * 1024, expected['size'] - size + 1)):
@@ -105,6 +111,49 @@ def verified_read(read, filename):
                 raise
         log.warning('Retrying read of %s after attempt %d/3: %s', filename, attempt, reason)
         time.sleep(2 ** (attempt - 1))
+
+
+def trial_package_metadata(api, repo, policy_destination):
+    root = policy_destination.rsplit('/', 1)[0] + '/releases'
+    try:
+        files = api.legacy.list_repo_files(repo, 'dataset', revision='master', root=root)
+    except Exception as error:
+        cause = error.__cause__ or error
+        if (getattr(cause, 'status_code', None) in (401, 403)
+                or getattr(cause, 'error_code', None) in ('E3001', 'E3002')):
+            raise VerificationError('ModelScope package metadata authorization failed') from None
+        log.warning('ModelScope package metadata unavailable, falling back to full readback')
+        return {}
+    entries = {}
+    for file in files:
+        if isinstance(file, dict) and isinstance(path := file.get('Path'), str) and path.endswith('/package.exe'):
+            entries[path] = None if path in entries else file
+    return entries
+
+
+def verify_trial_package_metadata(fetch, artifact, metadata):
+    if not metadata or metadata.get('IsLFS') is not True:
+        return False
+    size, sha256 = metadata.get('Size'), metadata.get('Sha256')
+    if type(size) is not int or size <= 0 or not isinstance(sha256, str) or not re.fullmatch(r'[0-9a-f]{64}', sha256):
+        return False
+    if size != artifact['size']:
+        raise VerificationError('Historical package metadata size mismatch')
+    if sha256 != artifact['sha256']:
+        raise VerificationError('Historical package metadata SHA-256 mismatch')
+    request = Request(artifact['url'], headers={'Range': 'bytes=0-0'})
+    try:
+        with fetch(request) as stream:
+            if stream.status != 206 or stream.headers.get('Content-Range') != f'bytes 0-0/{size}':
+                return False
+            data = stream.read(2)
+            check_transfer_complete(stream)
+            return len(data) == 1
+    except HTTPError as error:
+        if error.code in (405, 416, 501):
+            error.close()
+            return False
+        raise
 
 
 def check_legacy_windows_history(policy, previous):
@@ -242,8 +291,8 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
     if previous is not None:
         platforms = {r.get('platform') for p in (previous, policy) for r in p['releases']}
         if len(platforms) > 1:
-            next_key = json.loads(envelope)['keyId']
-            if next_key != json.loads(old)['keyId']:
+            next_key = envelope_key_id(envelope)
+            if next_key != envelope_key_id(old):
                 if not validator or not verified_source_records:
                     raise ValueError('Shared policy key rotation requires verified native source records')
                 check(old, historical=True, rotation_key=next_key)
@@ -286,19 +335,35 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
                     seen.add(dest)
                     items.append((patch, dest, file))
             items.append((artifact, target, local))
-    log.info('Verifying existing remote release artifacts')
-    missing = []
-    for artifact, target, local in items:
-        if not verified_read(lambda: verify_remote_artifact(artifact, missing_ok=True), target.rsplit('/', 1)[-1]):
-            if local is None:
-                raise ValueError('Historical artifact missing remotely and locally')
-            missing.append((artifact, target, local))
     if api is None:
         token = os.environ.get('MODELSCOPE_API_TOKEN')
         if not token:
             raise ValueError('MODELSCOPE_API_TOKEN is required')
         from modelscope_hub import HubApi
         api = HubApi(token=token, endpoint='https://modelscope.cn')
+
+    historical_packages = {}
+    if (previous is not None and config.get('mode') == 'windows-policy'
+            and policy_url == WINDOWS_TRIAL_BRANCH_POLICY_URL and envelope_key_id(old) == envelope_key_id(envelope)):
+        historical_packages = {release['package']['url']: release['package'] for release in previous['releases']
+                               if release['platform'] == 'windows'}
+    metadata = trial_package_metadata(api, repo, policy_destination) if historical_packages else {}
+
+    def verify_existing(artifact, target):
+        historical = historical_packages.get(artifact['url']) == artifact
+        if historical and verify_trial_package_metadata(fetch, artifact, metadata.get(target)):
+            log.info('Verified historical trial package metadata for %s', target)
+            return True
+        return verify_remote_artifact(artifact, missing_ok=not historical)
+
+    log.info('Verifying existing remote release artifacts')
+    missing = []
+    for artifact, target, local in items:
+        if not verified_read(lambda: verify_existing(artifact, target), target.rsplit('/', 1)[-1]):
+            if local is None:
+                raise ValueError('Historical artifact missing remotely and locally')
+            missing.append((artifact, target, local))
+
     def upload(source, target):
         api.upload_file(repo_id=repo, repo_type='dataset', path_or_fileobj=str(source), path_in_repo=target,
                         revision='master', commit_message='Publish desktop update artifact')

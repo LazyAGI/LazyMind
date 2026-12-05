@@ -23,8 +23,7 @@ TRUST_FIELDS = ('trustDomain', 'audience', 'channel', 'mode', 'updaterProtocol',
 SOURCE_FIELDS = ('platform', 'arch', 'signingIdentity', 'updaterProtocol')
 RAG_CLASS_FIELDS = ('tag', 'pythonAbi', 'baseFingerprint', 'packages')
 REPOSITORY = r'[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*'
-WINDOWS_TRIAL_BRANCH_POLICY_URL = ('https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/'
-                                   'updates/windows-test/trial-1/in-place/branch/policy.json')
+WINDOWS_TRIAL_MINIMUM_SOURCE_VERSION = '0.0.61'
 
 class PlanError(ValueError):
     """An error message owned by this script rather than any external response."""
@@ -71,8 +70,21 @@ def read_records(directory):
         if (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', rid) or rid in records
                 or record['config']['releaseId'] != rid):
             raise PlanError('Invalid or duplicate release identity')
-        records[rid] = (record, raw)
+        records[rid] = (record, raw, path)
     return records
+
+
+def installed_manifest_key_id(record, record_path):
+    manifest = record_path.with_name('installed-manifest.json')
+    if manifest.is_symlink() or not manifest.is_file():
+        return None
+    expected = record['release']['installedManifest']
+    with manifest.open('rb') as stream:
+        raw = stream.read(expected['size'] + 1)
+    if len(raw) != expected['size'] or hashlib.sha256(raw).hexdigest() != expected['sha256']:
+        raise PlanError('Windows installed manifest differs from the build record')
+    key_id = publisher.envelope_key_id(raw)
+    return key_id if key_id in record['config']['publicKeys'] else None
 
 
 def validate_record(record, expected):
@@ -138,7 +150,7 @@ def verified_edge(pair, source, target, report, baseline):
 
 def validate_publication_identity(records, expected_config):
     expected = json.loads(expected_config)
-    for entry, _ in records.values():
+    for entry, _, _ in records.values():
         if any(entry['config'][key] != expected[key] for key in (*TRUST_FIELDS, 'publicKeys', 'signingIdentity', 'allowedOrigins')):
             raise PlanError('Build identity differs from the selected publication environment')
         files = {'package': 'package.exe' if entry['config']['platform'] == 'windows' else 'package.zip',
@@ -161,6 +173,7 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
     if mode not in modes or config['updaterProtocol'] != 2:
         raise PlanError('Automatic publication requires v2 records in the selected release mode')
     policy_url = config['policyURL']
+    trial_branch = mode == 'windows-policy' and policy_url == publisher.WINDOWS_TRIAL_BRANCH_POLICY_URL
     if expected_config := os.environ.get('LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON'):
         validate_publication_identity(records, expected_config)
     source = re.match(rf'^https://modelscope\.cn/datasets/({REPOSITORY})/resolve/master/', policy_url)
@@ -172,7 +185,7 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
         raise PlanError('Policy URL origin is not pinned by the build')
 
     builds = set()
-    for record, _ in records.values():
+    for record, _, _ in records.values():
         build = record['config']
         validate_record(record, config)
         platform = (build['platform'], build['arch'])
@@ -202,6 +215,7 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
     selected = dict(records)
     pairs, edges = [], []
     sequence = 1
+    latest_trial_only = False
     if previous is None:
         if historical_records or reports:
             raise PlanError('No published policy exists for the requested upgrade source')
@@ -209,7 +223,7 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
         with tempfile.TemporaryDirectory(prefix='lm-published-policy-') as tmp:
             old_path = Path(tmp) / 'policy.json'
             write_bytes(old_path, previous)
-            for target_id, (target, _) in records.items():
+            for target_id, (target, _, target_path) in records.items():
                 config_file = Path(tmp) / 'config.json'
                 config_file.write_text(json.dumps(target['config']), encoding='utf-8')
                 publication = verified_policy(validator, old_path, config_file)
@@ -226,18 +240,20 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
                 # The verifier also checks that the target is newer than the latest matching release.
                 latest = verified_policy(validator, old_path, config_file, source_only=True)
                 revoked = set(publication['revoked'] or [])
-                trial_branch = mode == 'windows-policy' and policy_url == WINDOWS_TRIAL_BRANCH_POLICY_URL
+                sources = [release for release in publication['releases'] if release['releaseId'] not in revoked
+                           and all(release[key] == latest[key] for key in SOURCE_FIELDS)]
                 if trial_branch:
                     semver = runpy.run_path(str(Path(__file__).with_name('desktop-update-delta.py')))['semver']
-                    minimum = semver('0.0.61')
+                    minimum = semver(WINDOWS_TRIAL_MINIMUM_SOURCE_VERSION)
                     if semver(latest['version']) < minimum:
-                        raise PlanError('Windows trial branch requires a published baseline at or above 0.0.61')
-                for source in publication['releases']:
+                        raise PlanError('Windows trial branch requires a published baseline at or above '
+                                        + WINDOWS_TRIAL_MINIMUM_SOURCE_VERSION)
+                    build_key = installed_manifest_key_id(target, target_path)
+                    latest_trial_only = (build_key is not None and build_key == publisher.envelope_key_id(previous)
+                                         and historical_records.keys() <= {latest['releaseId']})
+                    sources = [latest] if latest_trial_only else [r for r in sources if semver(r['version']) >= minimum]
+                for source in sources:
                     source_id = source['releaseId']
-                    if source_id in revoked or any(source[k] != latest[k] for k in SOURCE_FIELDS):
-                        continue
-                    if trial_branch and semver(source['version']) < minimum:
-                        continue
                     baseline = source_id == latest['releaseId']
                     pair = {'sourceReleaseId': source_id, 'targetReleaseId': target_id, 'dataProfile': target['formatProfile']}
                     pairs.append({**pair, 'sourceRelease': source, 'baseline': baseline})
@@ -268,15 +284,18 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
         write_bytes(output / 'previous-envelope.json', previous)
     expected = 'absent' if previous is None else hashlib.sha256(previous).hexdigest()
     write_bytes(output / 'expected-policy-sha256', (expected + '\n').encode('ascii'))
-    for rid, (_, raw) in selected.items():
+    for rid, (_, raw, _) in selected.items():
         folder = output / 'records' / rid
         folder.mkdir(parents=True)
         write_bytes(folder / 'release.json', raw)
     if not verify_source_only:
         now = datetime.now(timezone.utc).replace(microsecond=0)
-        write_json(output / 'plan.json', {'policySequence': sequence, 'issuedAt': now.isoformat(),
+        plan = {'policySequence': sequence, 'issuedAt': now.isoformat(),
             'expiresAt': (now + timedelta(days=validity_days)).isoformat(), 'releaseIds': list(selected),
-            'edges': edges, 'revoked': []})
+            'edges': edges, 'revoked': []}
+        if latest_trial_only:
+            plan['windowsTrialMinimumSourceVersion'] = WINDOWS_TRIAL_MINIMUM_SOURCE_VERSION
+        write_json(output / 'plan.json', plan)
 
 
 def main():
