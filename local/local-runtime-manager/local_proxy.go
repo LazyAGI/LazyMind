@@ -55,7 +55,7 @@ func (m *LocalProxyManager) Run(ctx context.Context, cfg RuntimeConfig, paths Ru
 		Env:  localProxyEnv(cfg, paths),
 	}
 	if res, err := m.runner.Run(ctx, run); err != nil {
-		return fmt.Errorf("local-proxy exited: %w (%s)", err, strings.TrimSpace(res.Stderr))
+		return fmt.Errorf("local-proxy exited: %w (%s)", observedServiceCommandError(err), strings.TrimSpace(res.Stderr))
 	}
 	return nil
 }

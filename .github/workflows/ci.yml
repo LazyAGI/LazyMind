@@ -290,10 +290,13 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25.11'
           cache-dependency-path: |
+            backend/core/go.sum
             local/local-proxy/go.sum
             local/local-runtime-manager/go.sum
             local/lazymind-cli/go.sum
@@ -346,7 +349,29 @@ jobs:
         run: go test ./... -v
       - name: Test Local Runtime Manager
         working-directory: local/local-runtime-manager
-        run: go test ./... -v
+        run: go test ./... -count=1 -v
+      - name: Test Core schema compatibility during desktop upgrade
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        working-directory: backend/core
+        run: >-
+          go test -count=1 -run '^Test(DesktopUpdateCoreFormatFixtureMatchesSchemaOwner|CoreSchemaQuotedLineEndings)$'
+          update_bootstrap.go update_format_recipe.go core_schema_sql.go desktop_update_format_producer_test.go
+      - name: Test in-place macOS update builds
+        if: runner.os == 'macOS'
+        working-directory: local/local-runtime-manager
+        run: >-
+          go test -tags lazymind_unsigned_test -count=1 -v
+          -run '^(TestInPlace|TestCachedUnsignedHelper|TestUnsignedV2|TestVerifyUnsignedV2MacBundle|TestCompletedUnsignedInstall|TestUnsignedWorkspace|TestUnsignedRuntime)'
+          . ./internal/desktopupdate ./cmd/update-helper ./cmd/unsigned-update-helper
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Linux'
+        with:
+          python-version: '3.11'
+      - name: Test signed update history
+        if: runner.os == 'Linux'
+        run: >-
+          python -m unittest -v
+          desktop/scripts/test_update_public_baseline.py
       - name: Test LazyMind Agent Connector
         if: runner.os != 'Windows'
         working-directory: local/lazymind-cli
@@ -389,6 +414,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.11'
+          cache-dependency-path: local/local-runtime-manager/go.sum
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.0.0'
+      - name: Prepare update-helper test dependencies
+        shell: bash
+        working-directory: local/local-runtime-manager
+        run: go list -mod=readonly -deps ./cmd/update-helper > /dev/null
+
+      - name: Install Desktop test dependencies
+        working-directory: desktop/electron
+        run: pnpm install --frozen-lockfile
       - name: Test Desktop shell
         shell: bash
         run: |
@@ -404,6 +444,41 @@ jobs:
           else
             node --test "${specs[@]}"
           fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test desktop update publisher offline
+        run: >-
+          python -m unittest
+          desktop/scripts/test_publish_desktop_update.py
+          desktop/scripts/test_update_publication_transport.py
+          desktop/scripts/test_platform_update_publication.py
+          desktop/scripts/test_macos_release_coordination.py
+          desktop/scripts/test_shared_update_signing_key.py
+          desktop/scripts/test_update_ci_plan.py
+          desktop/scripts/test_core_schema_line_endings.py
+          desktop/scripts/test_desktop_delta_build.py
+          desktop/scripts/test_update_evidence_artifacts.py
+          desktop/scripts/test_update_historical_evidence.py
+
+  test-desktop-index-compatibility:
+    needs: [lint, doc_check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: algorithm/requirements-local.txt
+      - name: Test the desktop reader against a persisted Milvus Lite index
+        run: |
+          python -m pip install -r algorithm/requirements-local.txt
+          python -c 'import milvus_lite'
+          python -m unittest -v desktop/scripts/test_update_native_index_probe.py
 
   test-auth-service:
     needs: [lint, doc_check]
@@ -509,6 +584,10 @@ jobs:
       - name: Test core CI partitioning and aggregation
         if: matrix.shard == 'other'
         run: python3 -m unittest discover -s scripts/tests -p test_core_ci.py
+
+      - name: Prepare the model catalog for Core startup tests
+        if: matrix.shard == 'root' || matrix.shard == 'other'
+        run: python3 frontend/scripts/generate_upstream_model_catalog.py --backend-out backend/core/config/upstream_model_catalog.json
 
       - name: Select core test packages
         shell: bash
