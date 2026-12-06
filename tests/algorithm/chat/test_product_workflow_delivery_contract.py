@@ -58,6 +58,10 @@ def test_chapter_publisher_matches_real_subagent_artifact_contract():
 
     class FakeDB:
         @staticmethod
+        def load_steps(_task_id):
+            return []
+
+        @staticmethod
         def next_artifact_seq(_task_id, _key):
             return 1
 
@@ -90,7 +94,7 @@ def test_chapter_publisher_matches_real_subagent_artifact_contract():
             else:
                 lazyllm.globals['subagent_ctx'] = previous
 
-    assert result['complete'] is True
+    assert result['complete'] is True, result['warnings']
     assert [event['content_type'] for event in events] == ['file', 'file']
     assert [event['seq'] for event in events] == [1, 2]
     assert [event['value']['list_index'] for event in events] == [0, 1]

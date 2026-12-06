@@ -2411,5 +2411,19 @@
   "2006134": {"en-US": "Reuse assessment must cover each candidate exactly once", "zh-CN": "复用评估必须逐一覆盖每个候选且不能重复"},
   "2006135": {"en-US": "Workflow execution is disabled", "zh-CN": "工作流执行已禁用"},
   "2006136": {"en-US": "Input must refer to an external workflow material", "zh-CN": "输入必须引用工作流的外部材料"},
-  "2006137": {"en-US": "Multiple resources require a list material", "zh-CN": "多个资源需要绑定到列表类型材料"}
+  "2006137": {"en-US": "Multiple resources require a list material", "zh-CN": "多个资源需要绑定到列表类型材料"},
+  "2006138": {"en-US": "Replace an existing active requirement and add its replacement separately", "zh-CN": "请替换已有的有效需求，并单独添加替代需求"},
+  "2006139": {"en-US": "Artifact display order could not be read", "zh-CN": "无法读取产物展示顺序"},
+  "2006140": {"en-US": "Requirement IDs must not use the reserved criterion prefix", "zh-CN": "需求 ID 不能使用验收标准的保留前缀"},
+  "2006141": {"en-US": "A single output cannot be replaced within a partial list update", "zh-CN": "列表局部更新不能替换单值产物"},
+  "2006142": {"en-US": "Artifact is outside the requested partial replacement scope", "zh-CN": "产物超出指定的局部替换范围"},
+  "2006143": {"en-US": "Retry must preserve the previous partial replacement scope", "zh-CN": "重试必须保留上一次的局部替换范围"},
+  "2006144": {"en-US": "Partial replacement requires a completed or retryable step attempt", "zh-CN": "局部替换要求步骤已完成或允许重试"},
+  "2006145": {"en-US": "Partial replacement requires a declared list output", "zh-CN": "局部替换要求工作流声明列表产物"},
+  "2006146": {"en-US": "Partial replacement contains an invalid list index", "zh-CN": "局部替换包含无效的列表索引"},
+  "2006147": {"en-US": "Step inputs changed; rerun the entire step instead of a partial replacement", "zh-CN": "步骤输入已变化，请重新执行整个步骤"},
+  "2006148": {"en-US": "Partial replacement must specify every current list output", "zh-CN": "局部替换必须指定当前所有列表产物"},
+  "2006149": {"en-US": "The source artifact has no immutable revision for partial replacement", "zh-CN": "源产物缺少用于局部替换的不可变版本"},
+  "2006150": {"en-US": "The partial replacement index no longer matches the current output", "zh-CN": "局部替换索引与当前产物不匹配"},
+  "2006151": {"en-US": "Partial replacement must select at least one target item", "zh-CN": "局部替换必须至少选择一个目标项"}
 }
