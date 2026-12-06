@@ -24,12 +24,38 @@ def _load_tools_module() -> ModuleType:
     return module
 
 
+def test_package_section_plan_receives_document_target_without_a_hard_cap():
+    from lazymind.document_tools.writing import _bind_section_length_targets
+    instructions = [{'section_title': str(index), 'meta': {}} for index in range(12)]
+    _bind_section_length_targets(instructions, {'constraints': {'target_chars': 1000}})
+    targets = [item['meta']['target_chars'] for item in instructions]
+    assert sum(targets) == 1000
+    assert min(targets) == 83 and max(targets) == 84
+    assert all('max_chars' not in item['meta'] for item in instructions)
+
+
+def test_section_target_allocation_preserves_relative_weights_and_explicit_caps():
+    from lazymind.document_tools.writing import _bind_section_length_targets
+    instructions = [{'meta': {'target_chars': 100, 'max_chars': 150}},
+                    {'meta': {'target_chars': 300, 'max_chars': 450}}, {'meta': {}}]
+    _bind_section_length_targets(instructions, {'constraints': {'target_chars': 600}})
+    assert [item['meta']['target_chars'] for item in instructions] == [100, 300, 200]
+    assert [item['meta'].get('max_chars') for item in instructions] == [150, 450, None]
+    before = json.dumps(instructions)
+    _bind_section_length_targets(instructions, {'constraints': {}})
+    assert json.dumps(instructions) == before
+
+
 @pytest.mark.parametrize(
     ('query', 'expected'),
     [
-        ('写一篇 800 字左右的小说', {'target_chars': 800, 'max_chars': 880}),
+        ('写一篇 800 字左右的小说', {'target_chars': 800}),
         ('写一篇不超过500字的摘要', {'target_chars': 500, 'max_chars': 500}),
         ('写一篇短文', {}),
+        ('写约900字的报告', {'target_chars': 900}),
+        ('写900字的报告', {'target_chars': 900}),
+        ('最多900字', {'target_chars': 900, 'max_chars': 900}),
+        ('900字以内', {'target_chars': 900, 'max_chars': 900}),
     ],
 )
 def test_build_writing_task_extracts_document_length_constraints(query, expected):
@@ -61,7 +87,7 @@ def test_workflow_build_task_is_a_thin_shared_execution_call(monkeypatch, tmp_pa
     task = runtime._read_json_file(path)
 
     assert task['task_id'] == 'session-1'
-    assert task['constraints'] == {'target_chars': 800, 'max_chars': 880}
+    assert task['constraints'] == {'target_chars': 800}
     assert task['output']['representation'] == 'markdown'
 
 
@@ -1198,8 +1224,8 @@ def test_quality_adapter_keeps_requirements_without_persisting_context_query(tmp
     [
         (
             '写一篇 3000 字左右的克苏鲁小说，配一张图',
-            ['目标篇幅：3000 字', '篇幅上限：3300 字', '必须配图', '允许生成新图片'],
-            ['篇幅下限', '2700'],
+            ['目标篇幅：3000 字', '必须配图', '允许生成新图片'],
+            ['篇幅上限', '篇幅下限', '2700'],
         ),
         (
             '写一篇不超过500字的摘要，不要配图，不要生图',
@@ -1403,3 +1429,12 @@ def test_writer_bindings_reject_non_path_transport_and_keep_ambiguous_sources(mo
     }))
     with pytest.raises(ValueError, match='Exactly one'):
         tools.writer_load_local_document('material.md')
+
+
+@pytest.mark.parametrize('brief', ['不配图', '不插图', '不要配图', '无需图片', 'without images'])
+def test_shared_constraints_preserve_no_image_request(brief):
+    from lazymind.document_tools.writing import parse_writer_request_constraints
+    assert parse_writer_request_constraints(brief)['visual_policy'] == {
+        'allow_visuals': False, 'require_visuals': False,
+        'require_input_image_reuse': False, 'allow_image_generation': False,
+    }

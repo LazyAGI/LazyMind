@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -259,6 +260,13 @@ func validateAdaptiveComparison(criteria string, t adaptiveTrial, c *adaptiveCom
 	reqs := map[string]bool{}
 	for _, r := range t.Feedback.Requirements {
 		reqs[r.ID] = true
+	}
+	var fixed []adaptiveCriterion
+	if err := json.Unmarshal([]byte(criteria), &fixed); err != nil {
+		return false, err
+	}
+	for _, criterion := range fixed {
+		reqs["criterion:"+criterion.ID] = true
 	}
 	for _, id := range c.RegressedRequirementIDs {
 		if !reqs[id] {
@@ -592,7 +600,11 @@ func optimizeAdaptiveTrialBoundary(ctx context.Context, db *gorm.DB, s orm.Workf
 	if baseline.Complete && !a.Complete {
 		return reject("候选未恢复完整交付状态，未采用并保留原结果。")
 	}
-	if complete, err := adaptiveComparableArtifacts(baseline.ArtifactsJSON, a.ArtifactsJSON); err != nil {
+	optional, err := adaptiveOptionalIntermediates(ctx, db, s.ID, baseline.RevisionID)
+	if err != nil {
+		return true, false, err
+	}
+	if complete, err := adaptiveComparableArtifacts(baseline.ArtifactsJSON, a.ArtifactsJSON, optional); err != nil {
 		return true, false, err
 	} else if !complete {
 		return reject("候选缺少原结果中的交付物，已恢复原结果。")
@@ -680,7 +692,7 @@ func optimizeAdaptiveTrialBoundary(ctx context.Context, db *gorm.DB, s orm.Workf
 	return true, changed, err
 }
 
-func adaptiveComparableArtifacts(baseline, candidate string) (bool, error) {
+func adaptiveComparableArtifacts(baseline, candidate string, optional ...map[string]bool) (bool, error) {
 	var before, after []adaptiveArtifact
 	if err := json.Unmarshal([]byte(baseline), &before); err != nil {
 		return false, err
@@ -703,12 +715,68 @@ func adaptiveComparableArtifacts(baseline, candidate string) (bool, error) {
 		available[key(a)]++
 	}
 	for _, a := range before {
+		if len(optional) > 0 && optional[0][a.SlotID] {
+			continue
+		}
 		if available[key(a)] == 0 {
 			return false, nil
 		}
 		available[key(a)]--
 	}
 	return true, nil
+}
+
+// Only explicitly hidden, optional, unconsumed machine intermediates may vary
+// in cardinality. Visible outputs, dependencies and user edits remain protected.
+// This is structural eligibility only: the independent comparison still sees
+// both complete bundles and must reject loss of any user-required content.
+func adaptiveOptionalIntermediates(ctx context.Context, db *gorm.DB, sessionID, revisionID string) (map[string]bool, error) {
+	hidden, _, err := ordinarySlotPresentation(ctx, db, revisionID)
+	if err != nil {
+		return nil, err
+	}
+	var revision orm.WorkflowRevision
+	if err := db.First(&revision, "id=?", revisionID).Error; err != nil {
+		return nil, err
+	}
+	var graph graphengine.CompiledStateGraph
+	if err := json.Unmarshal(revision.CompiledGraph, &graph); err != nil {
+		return nil, err
+	}
+	optional := map[string]bool{}
+	for _, node := range graph.Nodes {
+		for _, slot := range node.Outputs {
+			if hidden[slot] && !slices.Contains(node.RequiredOutputs, slot) {
+				optional[slot] = true
+			}
+		}
+	}
+	for _, node := range graph.Nodes {
+		for _, slot := range node.RequiredOutputs {
+			delete(optional, slot)
+		}
+	}
+	for _, node := range graph.Nodes {
+		for _, slot := range append(graphengine.Materials(node.Input), graphengine.Materials(node.SkipIf)...) {
+			delete(optional, slot)
+		}
+		for _, input := range node.OptionalInputs {
+			delete(optional, input.Material)
+		}
+	}
+	for _, edge := range graph.ControlEdges {
+		for _, slot := range graphengine.Materials(edge.Condition) {
+			delete(optional, slot)
+		}
+	}
+	var edited []string
+	if err := db.Model(&orm.WorkflowSlotRevision{}).Where("session_id=? AND change_source<>'ai' AND NOT (change_source='host' AND producer_attempt_id<>'')", sessionID).Distinct().Pluck("slot_id", &edited).Error; err != nil {
+		return nil, err
+	}
+	for _, slot := range edited {
+		delete(optional, slot)
+	}
+	return optional, nil
 }
 
 // Appending new list items is normal execution. Reordering surviving old items

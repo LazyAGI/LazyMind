@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -61,6 +62,9 @@ func TestAdaptiveComparisonRequestOmitsAbsentOptionalLists(t *testing.T) {
 		if string(body["comparison"]) == "null" || body["comparison"] == nil {
 			t.Error("missing comparison payload")
 		}
+		if strings.Contains(string(body["intent"]), "English") || !strings.Contains(string(body["intent"]), "Chinese") {
+			t.Errorf("acceptance must use active requirements only: %s", body["intent"])
+		}
 		for _, key := range []string{"session_id", "step_id", "result", "intent", "workflow_yaml", "state_yaml", "artifacts"} {
 			if _, ok := body[key]; !ok {
 				t.Errorf("missing required field %s", key)
@@ -71,7 +75,9 @@ func TestAdaptiveComparisonRequestOmitsAbsentOptionalLists(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("LAZYMIND_CHAT_SERVICE_URL", server.URL)
-	proposal, err := evaluateAdaptive(t.Context(), adaptiveEvaluation{SessionID: "session", Comparison: &adaptiveComparisonInput{A: json.RawMessage(`[]`), B: json.RawMessage(`[]`)}})
+	proposal, err := evaluateAdaptive(t.Context(), adaptiveEvaluation{SessionID: "session",
+		Intent:     `{"version":2,"constraints":["Chinese"],"superseded":["English"]}`,
+		Comparison: &adaptiveComparisonInput{A: json.RawMessage(`[]`), B: json.RawMessage(`[]`)}})
 	if err != nil || proposal.Comparison == nil {
 		t.Fatalf("comparison request rejected: %v", err)
 	}

@@ -94,18 +94,34 @@ def _render_html(data: bytes) -> bytes:
         with tempfile.TemporaryDirectory(prefix='workflow-html-evidence-') as directory:
             source, output = Path(directory) / 'page.html', Path(directory) / 'page.png'
             source.write_bytes(data)
-            _run([node, str(cli), '--html', str(source), '--out', str(output),
-                  '--viewport', '1600x900', '--wait', '0'], timeout=45)
-            return output.read_bytes()
+            _run([node, str(Path(__file__).with_name('render_html_evidence.mjs')),
+                  str(cli), str(source), str(output)], timeout=45)
+            # One image keeps the per-artifact evidence budget unchanged.
+            views = []
+            for media in ('screen', 'print'):
+                with Image.open(str(output) + '-' + media + '.png') as rendered:
+                    views.append(rendered.convert('RGB'))
+            composite = Image.new('RGB', (max(view.width for view in views),
+                                          sum(view.height for view in views)), 'white')
+            offset = 0
+            for view in views:
+                composite.paste(view, (0, offset))
+                offset += view.height
+            encoded = io.BytesIO()
+            composite.save(encoded, format='PNG')
+            return encoded.getvalue()
     except (ExternalToolError, OSError) as exc:
-        raise AdaptiveEvidenceUnavailable('HTML 产物离线渲染失败，不能以源码代替视觉验收') from exc
+        code = exc.code if isinstance(exc, ExternalToolError) else 'RENDER_OUTPUT_UNAVAILABLE'
+        raise AdaptiveEvidenceUnavailable(f'HTML 产物离线渲染失败（{code}），不能以源码代替视觉验收') from exc
 
 
-def _read_frozen_file(content: dict) -> tuple[bytes, str]:
+def _read_frozen_file(content: dict, workspace: str = '') -> tuple[bytes, str]:
     if content.get('error'):
         raise AdaptiveEvidenceUnavailable('产物内容不可读取：' + content['error'])
     path = Path(content.get('path', '')).resolve()
     roots = [Path(_upload_root()).resolve()]
+    if workspace:
+        roots.append(Path(workspace).resolve())
     if os.environ.get('LAZYMIND_SUBAGENT_WORKSPACE'):
         roots.append(Path(os.environ['LAZYMIND_SUBAGENT_WORKSPACE']).resolve())
     if not any(path.is_relative_to(root) for root in roots):
@@ -175,11 +191,15 @@ def _office_text(data: bytes, suffix: str) -> str:
 
 
 class _Bundle:
-    def __init__(self, side: str):
+    def __init__(self, side: str, workspace: str = '', *, html_renders: dict[str, bytes] | None = None,
+                 render_html: bool = False):
         self.side = side
+        self.workspace = workspace
         self.images: dict[str, dict] = {}
-        self.html_renders: dict[str, bytes] = {}
+        self.html_renders = html_renders if html_renders is not None else {}
         self.remaining_text = MAX_TEXT_CHARS
+        self.render_html = render_html
+        self.html_labels = []
 
     def image(self, data: bytes, label: str) -> str:
         digest = hashlib.sha256(data).hexdigest()
@@ -198,14 +218,21 @@ class _Bundle:
 
     def html(self, data: bytes, label: str) -> dict:
         digest = hashlib.sha256(data).hexdigest()
+        self.html_labels.append(label)
+        if not self.render_html:
+            return {'sourceSha256': digest, 'status': 'not_rendered',
+                    'representation': 'HTML source/structure only; visual appearance has not been checked'}
         if digest not in self.html_renders:
             self.html_renders[digest] = _render_html(data)
         return {'image': self.image(self.html_renders[digest], label), 'sourceSha256': digest,
-                'representation': 'actual offline HTML/CSS pixels at 1600x900; scripts and external resources '
-                                  'disabled; does not prove interaction or script-generated content'}
+                'representation': 'two stacked actual HTML/CSS views at a 1600x900 viewport, capturing the '
+                                  'full visible slide/document root: screen media on top, '
+                                  'print media below. Scripts/external resources disabled. Print media shows '
+                                  'CSS print layout, not physical printer output or pagination; '
+                                  'does not prove interaction'}
 
     def file(self, content: dict, label: str) -> dict:
-        data, suffix = _read_frozen_file(content)
+        data, suffix = _read_frozen_file(content, self.workspace)
         digest = hashlib.sha256(data).hexdigest()
         if suffix in ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'):
             return {'kind': 'image', 'image': self.image(data, label), 'sha256': digest,
@@ -247,7 +274,7 @@ class _Bundle:
                 label += f', artifact={item["id"]}'
             value = item.get('value')
             inline_html = value.get('text') if isinstance(value, dict) else value
-            # Complete HTML documents are visual evidence regardless of slot name.
+            # Complete HTML documents can supply visual evidence on request, regardless of slot name.
             # Ordinary prose, Markdown examples and JSON strings are not documents.
             if isinstance(inline_html, str) and re.match(
                 r'\A[\s\ufeff]*(?:<!--[\s\S]*?-->\s*)*(?:<!doctype\s+html\b|<html(?:\s|>))',
@@ -273,6 +300,9 @@ class _Bundle:
                     'source': 'verified_managed_file',
                     'status': 'saved_and_readable',
                     'sha256': item['inspectedContent']['sha256'],
+                    # Preserve the format fact after anonymizing the locator;
+                    # extension is not proof of content quality or layout.
+                    'fileExtension': Path(content['path']).suffix.lower(),
                 }
                 # Filenames and generation captions are not proof of actual content.
                 item['value'] = {'metadataOnly': True}
@@ -290,22 +320,26 @@ class _Bundle:
         return result
 
 
-def prepare_adaptive_evidence(evidence: dict) -> tuple[dict, list]:
+def prepare_adaptive_evidence(evidence: dict, *, workspace: str = '', render_html: bool = False) -> tuple[dict, list]:
     evidence = deepcopy(evidence)
     bundles = []
+    # Reuse pixels only within this evidence read, after each file's own hash
+    # validation. Independent evaluations keep their own evidence and judgments.
+    html_renders = {}
     if evidence.get('reuse'):
         for step in evidence['reuse']:
             for phase in ('before', 'after', 'outputs'):
-                bundle = _Bundle('reuse_' + step['stepId'] + '_' + phase)
+                bundle = _Bundle('reuse_' + step['stepId'] + '_' + phase, html_renders=html_renders,
+                                 render_html=render_html)
                 step[phase] = bundle.artifacts(step[phase])
                 bundles.append(bundle)
     elif evidence.get('comparison'):
         for side in ('a', 'b'):
-            bundle = _Bundle(side)
+            bundle = _Bundle(side, html_renders=html_renders, render_html=render_html)
             evidence['comparison'][side] = bundle.artifacts(evidence['comparison'][side])
             bundles.append(bundle)
     else:
-        bundle = _Bundle('current')
+        bundle = _Bundle('current', workspace, html_renders=html_renders, render_html=render_html)
         raw = evidence.get('artifacts') or '[]'
         artifacts = json.loads(raw) if isinstance(raw, str) else raw
         if not isinstance(artifacts, list):
@@ -322,6 +356,11 @@ def prepare_adaptive_evidence(evidence: dict) -> tuple[dict, list]:
             ref['image'] = reference_bundle.image(data, 'reference, material=' + ref['materialId'])
             ref['available'] = True
     bundles.append(reference_bundle)
+    html_labels = [label for bundle in bundles for label in bundle.html_labels]
+    if html_labels:
+        evidence['htmlVisualEvidence'] = {
+            'status': 'provided' if render_html else 'not_requested', 'artifacts': html_labels,
+        }
     content = []
     for bundle in bundles:
         for digest, image in bundle.images.items():

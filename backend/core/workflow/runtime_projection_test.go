@@ -144,6 +144,44 @@ func TestSuccessfulStepHandoffPreservesExecutionClock(t *testing.T) {
 	}
 }
 
+func TestFreezeRouteDecisionRetriesContentionAtomically(t *testing.T) {
+	db, _ := setupBatchTransitionSession(t)
+	if db.Dialector.Name() != orm.DriverSQLite {
+		t.Skip("SQLite contention regression")
+	}
+	if err := db.Create(&orm.WorkflowSessionStep{ID: "branch-b-attempt", TaskID: "branch-b-task",
+		SessionID: "batch-session", StepID: "branch_b", Attempt: 1, Status: "succeeded", Validity: "effective"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	const callback = "test:route_projection_busy"
+	if err := db.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if event, ok := tx.Statement.Dest.(*orm.WorkflowEvent); ok && event.SessionID == "batch-session" {
+			attempts++
+			if attempts == 1 {
+				tx.AddError(errors.New("database is locked (5) (SQLITE_BUSY)"))
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Callback().Create().Remove(callback) })
+	if err := freezeRouteDecision(t.Context(), db.DB, "batch-session", "branch_b", "branch-b-task"); err != nil {
+		t.Fatal(err)
+	}
+	var routes []orm.WorkflowRouteDecision
+	if err := db.Where("session_id = ? AND from_step_id = ?", "batch-session", "branch_b").Find(&routes).Error; err != nil {
+		t.Fatal(err)
+	}
+	var events int64
+	if err := db.Model(&orm.WorkflowEvent{}).Where("session_id = ? AND event_type = ?", "batch-session", "workflow.snapshot").Count(&events).Error; err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 || len(routes) != 1 || routes[0].Validity != "effective" || events != 1 {
+		t.Fatalf("attempts=%d routes=%+v snapshots=%d", attempts, routes, events)
+	}
+}
+
 func TestProjectionPreservesInputRequiredQuestion(t *testing.T) {
 	db, session, now := ordinaryFixture(t)
 	for i, code := range []string{"WORKFLOW_INPUT_REQUIRED", "WORKFLOW_STOPPED"} {

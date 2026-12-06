@@ -15,6 +15,7 @@ from pathlib import Path
 import posixpath
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -241,29 +242,62 @@ def _cli(render: bool = False) -> tuple[str, Path]:
 
 
 def _run(command: list[str], timeout: int) -> dict[str, Any]:
+    from .phase_metrics import workflow_phase
+
+    # File-backed output avoids waiting for pipe EOF from an orphan Chromium
+    # child after the launcher exits. Own and reap the entire process group.
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False,
-                                env={**os.environ, 'LAZYMIND_PPT_EXTERNAL_OFFLINE': '1',
-                                     'LAZYMIND_FONT_SUBSET_PYTHON':
-                                         os.environ.get('LAZYMIND_FONT_SUBSET_PYTHON') or sys.executable})
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ExternalToolError('TOOL_EXECUTION_FAILED', 'The configured PPT renderer could not finish.') from exc
-    if result.returncode:
-        # Never return deployment paths or arbitrary process output to the host.
-        raise ExternalToolError('TOOL_EXECUTION_FAILED',
-                                'The configured PPT renderer failed; inspect LazyMind service diagnostics.')
-    payload = {}
-    for line in result.stdout.splitlines():
-        try:
-            candidate = json.loads(line)
-            if isinstance(candidate, dict):
-                payload = candidate
-        except ValueError:
-            continue
-    if payload.get('status') in {'skipped', 'failed'} or payload.get('success') is False:
-        raise ExternalToolError('TOOL_EXECUTION_FAILED',
-                                'PPT rendering was skipped or failed; configure its dependency and retry.')
-    return payload
+        with workflow_phase('renderer_process', timeout_seconds=timeout) as measured:
+            with tempfile.TemporaryFile(mode='w+t') as output, tempfile.TemporaryFile(mode='w+t') as errors:
+                process = subprocess.Popen(
+                    command, stdout=output, stderr=errors, start_new_session=os.name != 'nt',
+                    env={**os.environ, 'LAZYMIND_PPT_EXTERNAL_OFFLINE': '1',
+                         'LAZYMIND_FONT_SUBSET_PYTHON':
+                             os.environ.get('LAZYMIND_FONT_SUBSET_PYTHON') or sys.executable},
+                )
+                try:
+                    process.wait(timeout=timeout)
+                except subprocess.TimeoutExpired as exc:
+                    measured['failure'] = 'deadline'
+                    raise ExternalToolError('RENDER_TIMEOUT',
+                                            f'The configured renderer exceeded {timeout} seconds.') from exc
+                finally:
+                    if os.name == 'nt':
+                        if process.poll() is None:
+                            subprocess.run(['taskkill.exe', '/PID', str(process.pid), '/T', '/F'],
+                                           capture_output=True, check=False, timeout=10)
+                            process.kill()
+                    else:
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    process.wait(timeout=5)
+                measured['returncode'] = process.returncode
+                output.seek(0)
+                payload = {}
+                for line in output:
+                    try:
+                        candidate = json.loads(line)
+                        if isinstance(candidate, dict):
+                            payload = candidate
+                    except ValueError:
+                        continue
+                if (process.returncode or payload.get('status') in {'skipped', 'failed'}
+                        or payload.get('success') is False):
+                    # Preserve a content-free failure category, never raw stderr,
+                    # document text, paths, URLs or credentials in the tool result.
+                    errors.seek(0)
+                    detail = str(payload.get('error', '')) + errors.read()
+                    category = ('browser_timeout' if re.search(r'Timeout|timed out|timeout.*exceeded', detail, re.I)
+                                else 'browser_closed' if re.search(r'closed|crash', detail, re.I)
+                                else 'process_exit')
+                    measured['failure'] = category
+                    raise ExternalToolError('RENDER_' + category.upper(),
+                                            f'The configured renderer failed ({category}, exit {process.returncode}).')
+                return payload
+    except OSError as exc:
+        raise ExternalToolError('RENDER_LAUNCH_FAILED', 'The configured renderer could not be launched.') from exc
 
 
 def ppt_export_html(pages: list[dict[str, Any]], filename: str = 'presentation.pptx') -> dict[str, Any]:

@@ -53,6 +53,7 @@ func (loader DBContextLoader) LoadAttemptContext(ctx context.Context, id string)
 	value.Metadata["conversation_id"] = session.ConversationID
 	value.Metadata["owner_user_id"] = session.CreateUserID
 	value.Metadata["task_id"] = row.TaskID
+	value.Metadata["adaptive_enabled"] = fmt.Sprint(session.AdaptiveEnabled)
 	listMaterials := map[string]bool{}
 	if session.WorkflowRevisionID != "" {
 		var revision orm.WorkflowRevision
@@ -95,11 +96,12 @@ func (loader DBContextLoader) LoadAttemptContext(ctx context.Context, id string)
 					value.TerminalToolsOnly = node.TerminalToolsOnly
 				}
 			}
-			cardinality, err := loader.loadOutputCardinality(ctx, revision.ID, value.DeclaredOutputs)
+			cardinality, visible, err := loader.loadOutputPresentation(ctx, revision.ID, value.DeclaredOutputs)
 			if err != nil {
 				return AttemptContext{}, err
 			}
 			value.OutputCardinality = cardinality
+			value.VisibleOutputs = visible
 		}
 	}
 	// Prior-output aliases are explicit frozen inputs, never current outputs.
@@ -202,39 +204,45 @@ func sameAttemptInputBinding(left, right map[string]any) bool {
 	return true
 }
 
-func (loader DBContextLoader) loadOutputCardinality(ctx context.Context, revisionID string, outputs []string) (map[string]string, error) {
+func (loader DBContextLoader) loadOutputPresentation(ctx context.Context, revisionID string, outputs []string) (map[string]string, []string, error) {
 	var entry orm.WorkflowRevisionEntry
 	err := loader.DB.WithContext(ctx).Where("revision_id = ? AND path = ?", revisionID, "workflow.yaml").First(&entry).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if entry.BlobHash == nil {
-		return nil, gorm.ErrInvalidData
+		return nil, nil, gorm.ErrInvalidData
 	}
 	var blob orm.WorkflowBlob
 	if err := loader.DB.WithContext(ctx).Where("hash = ?", *entry.BlobHash).First(&blob).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var schema struct {
 		Slots []struct {
 			ID          string `yaml:"id"`
 			Cardinality string `yaml:"cardinality"`
+			UserVisible *bool  `yaml:"user_visible"`
+			Exposed     *bool  `yaml:"exposed"`
 		} `yaml:"slots"`
 	}
 	if err := yaml.Unmarshal(blob.Content, &schema); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	declared := make(map[string]bool, len(outputs))
 	for _, output := range outputs {
 		declared[output] = true
 	}
 	result := make(map[string]string, len(outputs))
+	visible := []string{}
 	for _, slot := range schema.Slots {
 		if !declared[slot.ID] {
 			continue
+		}
+		if (slot.UserVisible == nil || *slot.UserVisible) && (slot.Exposed == nil || *slot.Exposed) {
+			visible = append(visible, slot.ID)
 		}
 		if slot.Cardinality == "list" {
 			result[slot.ID] = "list"
@@ -242,5 +250,5 @@ func (loader DBContextLoader) loadOutputCardinality(ctx context.Context, revisio
 			result[slot.ID] = "single"
 		}
 	}
-	return result, nil
+	return result, visible, nil
 }

@@ -635,7 +635,7 @@ def completion_case(monkeypatch, tmp_path):
     def run(*, params=None, output_slots=None, save=None, verdict=None,
             final='Delivered the requested result.', agent_type='document_generation',
             objective='Generate a PDF document and deliver the signed file.', events=(), stopped=None,
-            previous_content_type=None, draft=None):
+            previous_content_type=None, draft=None, drafts=(), publication_barrier=None, sink=None):
         model.share.return_value.return_value = json.dumps(verdict or {
             'completed': True, 'requires_artifact': True, 'artifact_keys': ['document'],
             'reason': 'The requested document was delivered.',
@@ -659,6 +659,8 @@ def completion_case(monkeypatch, tmp_path):
                     yield 'event', event
                 if draft:
                     contexts[-1].write_draft('document', 'text', draft)
+                for key, index, content in drafts:
+                    contexts[-1].write_draft(key, 'text', content, index)
                 if save:
                     key, content_type = save
                     value = 'Useful analysis.'
@@ -669,9 +671,11 @@ def completion_case(monkeypatch, tmp_path):
                 yield 'final', final
 
         monkeypatch.setattr(runner_mod, 'AgentExecutor', Executor)
-        raw = asyncio.run(_collect(runner_mod.run_subagent_stream(
+        stream = runner_mod.run_subagent_stream(
             task['id'], task_spec=task, resume=bool(previous_content_type),
-        )))
+            publication_barrier=publication_barrier,
+        )
+        raw = asyncio.run(_collect(sink(stream) if sink else stream))
         result = _sse_to_events(raw)
         assert raw.endswith('data: [DONE]\n\n')
         return result, model, task
@@ -683,6 +687,58 @@ def _terminal(events):
     terminal = [event for event in events if event['type'] in {'done', 'error'}]
     assert len(terminal) == 1
     return terminal[0]
+
+
+def test_list_draft_boundary_commits_without_waiting_on_its_consumer(completion_case, monkeypatch):
+    import lazyllm
+    from lazymind.chat.workflow.publication_barrier import PublicationBarrier
+    from lazymind.chat.workflow.remote_executor import RemoteWorkflowExecutor
+
+    fence = PublicationBarrier(threading.Event())
+    original_wait = fence.wait
+
+    def wait(flush, timeout=120):
+        # The step-boundary path runs in the consumer's event loop. Any pending
+        # publication here is a self-deadlock, not something to wait 120s for.
+        assert not fence._pending
+        original_wait(flush, timeout)
+
+    monkeypatch.setattr(fence, 'wait', wait)
+    monkeypatch.setattr(runner_mod.subagent_tools, 'get_context', runner_mod.subagent_tools.require_context)
+    client = MagicMock()
+    client.get_slot_order.return_value.result = {'order_list': [7, 3]}
+    monkeypatch.setattr('lazymind.workflow_sdk.WorkflowClient', lambda *a, **kw: client)
+    batches = []
+    monkeypatch.setattr('lazymind.chat.workflow.publication_verification.verify_publication',
+                        lambda ctx, inputs, artifacts, *args: batches.append(artifacts) or {})
+    executor = RemoteWorkflowExecutor()
+
+    async def sink(stream):
+        async for frame in executor._verified_publications(
+            stream, {'attempt_id': 'attempt', 'required_outputs': ['document']}, {}, '', {}, threading.Event(),
+        ):
+            event = executor._parse_frame(frame)
+            if event and event.get('type') == 'artifact':
+                fence.committed(event['slot'], event['seq'])
+            yield frame
+
+    previous_config = lazyllm.globals.get('agentic_config') or {}
+    lazyllm.globals['agentic_config'] = {'workflow_session_id': 'session'}
+    try:
+        result, _, _ = completion_case(
+            agent_type='workflow_step', output_slots=['document'],
+            params={'session_id': 'session', 'required_output_artifact_keys': ['document'],
+                    'output_slot_types': {'document': 'text'}},
+            drafts=[('document', 7, 'first revised item'), ('document', 3, 'second revised item')],
+            publication_barrier=fence, sink=sink,
+        )
+    finally:
+        lazyllm.globals['agentic_config'] = previous_config
+    assert _terminal(result)['status'] == 'succeeded'
+    assert not fence._pending
+    assert len(batches) == 1 and len(batches[0]) == 2
+    assert sorted(item['value']['list_index'] for item in batches[0]) == [3, 7]
+    client.get_slot_order.assert_not_called()
 
 
 def test_reported_input_conflict_cannot_pass_with_an_already_saved_final_output(completion_case):
@@ -909,12 +965,15 @@ async def test_missing_resumed_file_is_not_completion_evidence(monkeypatch, tmp_
 @pytest.mark.parametrize('agent_type', ['research'])
 async def test_cancel_during_completion_review_discards_late_success(monkeypatch, tmp_path, agent_type):
     evaluation_started = threading.Event()
+    release_evaluation = threading.Event()
+    evaluation_finished = threading.Event()
 
     class SlowModel:
         def share(self, **_kwargs):
             def call(_prompt):
                 evaluation_started.set()
-                time.sleep(0.2)
+                assert release_evaluation.wait(5), "test did not release the independent evaluator"
+                evaluation_finished.set()
                 return json.dumps({
                     'completed': True,
                     'requires_artifact': False,
@@ -930,19 +989,16 @@ async def test_cancel_during_completion_review_discards_late_success(monkeypatch
         return False
 
     monkeypatch.setattr(runner_mod, 'make_cancel_stop_condition', lambda: cancel_check)
-    evaluation_boundary = 0.0
-
-    async def before_final():
-        nonlocal evaluation_boundary
-        evaluation_boundary = asyncio.get_running_loop().time()
-
-    raw, events = await _run_completion_review_scenario(
-        monkeypatch, tmp_path, SlowModel(), before_final=before_final, agent_type=agent_type,
-    )
-
-    assert asyncio.get_running_loop().time() - evaluation_boundary < 0.15
+    try:
+        raw, events = await asyncio.wait_for(_run_completion_review_scenario(
+            monkeypatch, tmp_path, SlowModel(), agent_type=agent_type,
+        ), timeout=2)
+        assert not evaluation_finished.is_set(), 'cancellation waited for the late evaluator result'
+    finally:
+        release_evaluation.set()
+        if evaluation_started.is_set():
+            assert await asyncio.to_thread(evaluation_finished.wait, 2)
     assert _terminal(events)['status'] == 'interrupted'
-    await asyncio.sleep(0.25)
     assert not any(event['status'] == 'succeeded' for event in events if 'status' in event)
     assert 'Late success must be ignored.' not in raw
 
@@ -1400,18 +1456,36 @@ async def test_workflow_acceptance_checks_prior_records_and_reports_lookup_failu
 
 
 def test_cancel_after_draft_publication_cannot_emit_success(monkeypatch, completion_case):
-    calls = 0
+    published = threading.Event()
+    publish = runner_mod.subagent_tools._publish_artifact
+
+    def publish_then_stop(*args, **kwargs):
+        result = publish(*args, **kwargs)
+        published.set()
+        return result
 
     def check(_):
-        nonlocal calls
-        calls += 1
-        if calls == 2:
+        if published.is_set():
             raise runner_mod.UserCancelledError('stopped after artifact publication')
 
+    monkeypatch.setattr(runner_mod.subagent_tools, '_publish_artifact', publish_then_stop)
     monkeypatch.setattr(runner_mod, 'make_cancel_stop_condition', lambda: check)
     events, model, _ = completion_case(output_slots=['document'], draft='Completed analysis.')
     assert any(event['type'] == 'artifact' for event in events)
     assert _terminal(events)['status'] == 'interrupted'
+    model.share.assert_not_called()
+
+
+def test_draft_commit_failure_cannot_report_old_output_as_success(monkeypatch, completion_case):
+    def fail_commit(*args, **kwargs):
+        raise RuntimeError('draft storage unavailable')
+
+    monkeypatch.setattr(runner_mod.subagent_tools, '_publish_artifact', fail_commit)
+    events, model, _ = completion_case(output_slots=['document'], draft='Corrected analysis.')
+    terminal = _terminal(events)
+    assert terminal['status'] == 'failed'
+    assert 'draft storage unavailable' in str(terminal)
+    assert not any(e.get('status') == 'succeeded' for e in events if e['type'] == 'done')
     model.share.assert_not_called()
 
 
@@ -2302,6 +2376,32 @@ def test_rebuild_history_skips_observation_for_string_tool_results():
     history = runner_mod._rebuild_history_from_steps(db, 't1')
     assert history[1]['content'] == 'plain tool output'
     assert runner_mod.TOOL_OBSERVATION_KEY not in history[1]
+
+
+def test_rebuild_history_keeps_publisher_pair_across_host_verification():
+    db = FakeDB()
+    db.steps = [
+        {'role': 'assistant', 'content': {'tool_calls': [
+            {'id': 'publisher', 'name': 'publish_document', 'args': {}},
+        ]}},
+        {'role': 'assistant', 'content': {'tool_calls': [
+            {'id': 'publication-' + 'x' * 80, 'name': 'workflow_verify_publication', 'args': {}},
+        ]}},
+        {'role': 'tool', 'content': {'tool_results': [
+            {'tool_call_id': 'publication-' + 'x' * 80, 'name': 'workflow_verify_publication', 'result': 'checked'},
+        ]}},
+        {'role': 'tool', 'content': {'tool_results': [
+            {'tool_call_id': 'publisher', 'name': 'publish_document', 'result': 'saved'},
+        ]}},
+    ]
+    for step in db.steps:
+        step['task_id'] = 't1'
+    history = runner_mod._rebuild_history_from_steps(db, 't1')
+    assert len(history) == 2
+    assert history[0]['tool_calls'][0]['id'] == history[1]['tool_call_id'] == 'publisher'
+    assert history[1]['content'] == 'saved'
+    # Evidence remains persisted for the independent acceptance reader.
+    assert len(db.steps) == 4
 
 
 def test_rebuild_history_orphan_tool_result_dropped():

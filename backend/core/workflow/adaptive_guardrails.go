@@ -63,6 +63,9 @@ type adaptiveArtifact struct {
 func ensureAdaptiveRun(tx *gorm.DB, s orm.WorkflowSession) (orm.WorkflowAdaptiveRun, error) {
 	var run orm.WorkflowAdaptiveRun
 	err := tx.First(&run, "session_id=?", s.ID).Error
+	if err == nil {
+		return synchronizeAdaptiveIntent(tx, s, run)
+	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return run, err
 	}

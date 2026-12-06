@@ -11,6 +11,51 @@ import (
 func groundedFeedback() *adaptiveFeedback {
 	return &adaptiveFeedback{Requirements: []adaptiveRequirement{{ID: "r1", Kind: "preference", Source: "intent", Quote: "concise", Meaning: "Use concise language"}}, Gaps: []adaptiveGap{{ID: "g1", RequirementID: "r1", StepID: "a", ArtifactIDs: []string{"source-old"}, Evidence: "The source repeats identical facts.", ExpectedImprovement: "Remove redundant repetition without losing facts."}}}
 }
+
+func TestAdaptiveFixedCriterionCanGroundRepairWithoutRewritingFrozenDemands(t *testing.T) {
+	request := adaptiveEvaluation{Intent: `{"text":"Keep it concise"}`,
+		Artifacts:    `[{"id":"source-old","slotId":"source","stepId":"a","value":"verbose"}]`,
+		Criteria:     []adaptiveCriterion{{ID: "a:0", Requirement: "No internal JSON in visible output."}},
+		Requirements: groundedFeedback().Requirements}
+	proposal := updateProposal()
+	proposal.Feedback = groundedFeedback()
+	proposal.Feedback.Gaps[0].RequirementID = "criterion:a:0"
+	proposal.Operations[0].GapID = "g1"
+	if err := validateAdaptiveFeedback(request, proposal); err != nil {
+		t.Fatal(err)
+	}
+	if len(proposal.Feedback.Requirements) != 1 || proposal.Feedback.Requirements[0].ID != "r1" {
+		t.Fatal("repair changed frozen requirements")
+	}
+	proposal.Feedback.Gaps[0].RequirementID = "criterion:invented"
+	if err := validateAdaptiveFeedback(request, proposal); err == nil {
+		t.Fatal("invented criterion authorized repair")
+	}
+	proposal.Feedback.Requirements[0].ID = "criterion:a:0"
+	if err := validateAdaptiveFeedback(request, proposal); err == nil {
+		t.Fatal("model shadowed authoritative criterion")
+	}
+}
+
+func TestAdaptiveComparisonRejectsFixedCriterionRegression(t *testing.T) {
+	criteria := `[{"id":"user_goal","requirement":"goal"},{"id":"a:0","requirement":"source"}]`
+	trial := adaptiveTrial{Feedback: *groundedFeedback()}
+	trial.Feedback.Gaps[0].RequirementID = "criterion:a:0"
+	comparison := &adaptiveComparison{Preferred: "b", Reason: "observed improvement",
+		A: testAdaptiveVerdict("needs_improvement", 1), B: testAdaptiveVerdict("passed", 2),
+		ImprovedGapIDs: []string{"g1"}}
+	if adopted, err := validateAdaptiveComparison(criteria, trial, comparison, "b"); err != nil || !adopted {
+		t.Fatalf("grounded criterion repair rejected: %v %v", adopted, err)
+	}
+	comparison.RegressedRequirementIDs = []string{"criterion:user_goal"}
+	if adopted, err := validateAdaptiveComparison(criteria, trial, comparison, "b"); err != nil || adopted {
+		t.Fatalf("fixed criterion regression adopted: %v %v", adopted, err)
+	}
+	comparison.RegressedRequirementIDs = []string{"criterion:invented"}
+	if _, err := validateAdaptiveComparison(criteria, trial, comparison, "b"); err == nil {
+		t.Fatal("invented criterion accepted in comparison")
+	}
+}
 func TestAdaptiveFeedbackRequiresGroundedAuthority(t *testing.T) {
 	request := adaptiveEvaluation{Intent: `{"text":"Keep it concise"}`, Artifacts: `[{"id":"source-old","slotId":"source","stepId":"a","value":"verbose"}]`}
 	proposal := updateProposal()

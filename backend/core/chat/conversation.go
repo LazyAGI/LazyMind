@@ -835,7 +835,8 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			// It is deliberately not exposed as a model-fillable Workflow parameter.
 			retryContext, _ := reqBody["workflow_context"].(map[string]any)
 			syntheticSource, _ := retryContext["synthetic_source"].(string)
-			if retryContext != nil && syntheticSource == "" && userExplicitlyRequestedWorkflowRetry(displayQuery) {
+			if retryContext != nil && syntheticSource == "" && (userExplicitlyRequestedWorkflowRetry(displayQuery) ||
+				userRequestedFailedWorkflowContinuation(activeSess, displayQuery)) {
 				retryContext["user_authorized_retry"] = true
 				reqBody["workflow_context"] = retryContext
 			}
@@ -850,6 +851,20 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			reqBody["workflow_context"] = existing
 			if _, hasPreflight := existing["workflow_preflight"]; !hasPreflight {
 				fmt.Printf("[WORKFLOW_CONTEXT_CLEARED] conversation_id=%s no request-addressable session in DB\n", convID)
+			}
+		}
+	}
+	if enabled, _ := reqBody["enable_workflow"].(bool); !specialized && !target.IsRegeneration && enabled && reqBody["workflow_clarification"] == nil {
+		context, _ := reqBody["workflow_context"].(map[string]any)
+		if context["session_id"] == nil || context["session_id"] == "" {
+			continuation, err := workflowUnstartedContinuation(r.Context(), db, histories, displayQuery,
+				userID, convID, mentionedResources.WorkflowRefs)
+			if err != nil {
+				common.ReplyErr(w, "load workflow startup context failed", http.StatusInternalServerError)
+				return
+			}
+			if continuation != nil {
+				reqBody["workflow_clarification"] = continuation
 			}
 		}
 	}
@@ -1056,6 +1071,7 @@ func workflowSessionAvailableForRequest(session *orm.WorkflowSession, raw map[st
 }
 
 var previousWorkflowTaskContinuation = regexp.MustCompile(`^(?:请)?继续(?:完成|执行)?(?:上一轮|上次|之前|原来|原先|刚才|刚刚)(?:的)?(?:同一)?任务(?:[，,。；;！!\s]|$)`)
+var currentWorkflowTaskContinuation = regexp.MustCompile(`^(?:请)?(?:继续|接着)(?:完成|执行|修订|核验)(?:这份|这个|当前)[^，,。；;！!？?\n]+(?:[，,。；;！!？?\n]|$)`)
 
 // Bind an explicit same-task follow-up to its durable session. This only resolves
 // the target of a chat request; display state, admission and Continue stay unchanged.
@@ -1078,7 +1094,9 @@ func workflowExplicitTaskContinuation(session *orm.WorkflowSession, raw map[stri
 			return false
 		}
 	}
-	return isExactWorkflowContinue(query) || previousWorkflowTaskContinuation.MatchString(strings.TrimSpace(query))
+	value := strings.TrimSpace(query)
+	return isExactWorkflowContinue(value) || previousWorkflowTaskContinuation.MatchString(value) ||
+		currentWorkflowTaskContinuation.MatchString(value)
 }
 
 func userExplicitlyRequestedWorkflowRetry(query string) bool {
@@ -1097,6 +1115,23 @@ func userExplicitlyRequestedWorkflowRetry(query string) bool {
 		}
 	}
 	return false
+}
+
+var failedWorkflowContinuation = regexp.MustCompile(`(?i)^(?:(?:请)?(?:继续|接着)(?:吧|执行|生成|完成)?|(?:请)?(?:继续|接着)(?:完成|执行|生成)(?:这份|这个|当前|剩余|未完成|上述|上次的|之前的)[^，,；;。！？!?\n]*|(?:please\s+)?(?:continue|resume)(?:\s+(?:this|the\s+(?:current|unfinished|remaining))\s+[^.!?\n]+)?)[。.!！\s]*$`)
+
+// A current-task continuation can retry a failed run once. It must never turn
+// an ordinary active/completed/paused turn into permission to rerun work, nor
+// change the native pause, approval or admission checks.
+func userRequestedFailedWorkflowContinuation(session *orm.WorkflowSession, query string) bool {
+	if session == nil || session.Dismissed || session.Status != workflow.SessionStatusFailed {
+		return false
+	}
+	for _, denied := range []string{"不要", "别", "先不", "但", "do not", "don't", " but "} {
+		if strings.Contains(strings.ToLower(query), denied) {
+			return false
+		}
+	}
+	return failedWorkflowContinuation.MatchString(strings.TrimSpace(query))
 }
 
 // ResumeChat text POST /api/v1/conversations:resumeChat

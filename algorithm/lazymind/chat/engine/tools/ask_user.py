@@ -256,6 +256,14 @@ def question_card_payload(questions, title=None, description=None, workflow=None
 
 def emit_question_card(questions, title=None, description=None, workflow=None) -> str:
     payload = question_card_payload(questions, title, description, workflow)
+    # Persist the Host's full startup brief across generic questions as well as
+    # workflow-owned cards. Model arguments cannot replace this provenance.
+    from lazyllm import globals
+    config = globals.get('agentic_config') or {}
+    if workflow is None and config.get('enable_workflow', True) and not config.get('workflow_session_id'):
+        request = str(config.get('workflow_current_query') or config.get('query') or '').strip()
+        if request:
+            payload['original_request'] = request
     _write_agent_data('ask_pending', **payload)
     return f'Question sent to user (ask_id={payload["ask_id"]}). Waiting for answer on next turn.'
 

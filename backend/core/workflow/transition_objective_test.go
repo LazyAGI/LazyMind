@@ -102,7 +102,7 @@ func containsAll(text string, needles ...string) bool {
 
 func TestSessionIntentTextRetainsStructuredActiveDemands(t *testing.T) {
 	got := sessionIntentText(`{"version":2,"revision":3,"goal":"画一只白猫","deliverable":"正方形图片","execution_mode":"auto","constraints":["蓝色背景","三颗黄色星星"],"corrections":["不要文字"],"emphasized_points":["只要一只猫"],"superseded":["黑猫绿底"],"unrelated":"not a demand"}`)
-	want := "Goal:\n画一只白猫\n\nDeliverable:\n正方形图片\n\nConstraints:\n蓝色背景\n三颗黄色星星\n\nCorrections:\n不要文字\n\nEmphasized points:\n只要一只猫"
+	want := "Goal:\n画一只白猫\n\nDeliverable:\n正方形图片\n\nConstraints:\n蓝色背景\n三颗黄色星星\n\nCorrections:\n不要文字\n\nEmphasized points:\n只要一只猫\n\nApply corrections in order: later corrections override conflicting earlier requirements; preserve all unaffected requirements."
 	if got != want {
 		t.Fatalf("lost active intent or revived old constraints: %q", got)
 	}

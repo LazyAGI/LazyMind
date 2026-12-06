@@ -35,6 +35,9 @@ type adaptiveEvaluation struct {
 }
 
 func evaluateAdaptive(ctx context.Context, request adaptiveEvaluation) (adaptiveProposal, error) {
+	// Execution and independent acceptance must read the same active intent.
+	// Retired requirements are audit history, not additional acceptance criteria.
+	request.Intent = string(mustJSON(map[string]string{"text": sessionIntentText(request.Intent)}))
 	body, err := json.Marshal(request)
 	if err != nil {
 		return adaptiveProposal{}, err

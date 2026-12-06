@@ -65,6 +65,9 @@ func validateAdaptiveFeedback(request adaptiveEvaluation, proposal adaptivePropo
 	}
 	requirements := map[string]adaptiveRequirement{}
 	for _, r := range f.Requirements {
+		if strings.HasPrefix(r.ID, "criterion:") {
+			return fmt.Errorf("criterion requirement IDs are reserved for fixed runtime criteria")
+		}
 		if r.ID == "" || len(r.ID) > 64 || r.Quote == "" || len(r.Quote) > 2000 || strings.TrimSpace(r.Meaning) == "" || len(r.Meaning) > 2000 || !strings.Contains(sources[r.Source], r.Quote) {
 			return fmt.Errorf("requirement %s lacks a verifiable source quote", r.ID)
 		}
@@ -80,6 +83,13 @@ func validateAdaptiveFeedback(request adaptiveEvaluation, proposal adaptivePropo
 	}
 	if len(request.Requirements) > 0 && !reflect.DeepEqual(request.Requirements, f.Requirements) {
 		return fmt.Errorf("frozen demand basis cannot be rewritten by the optimizer")
+	}
+	// Fixed acceptance is independently frozen by Core. Initial model extraction
+	// must not make an omitted acceptance clause ineligible for later repair.
+	for _, criterion := range request.Criteria {
+		id := "criterion:" + criterion.ID
+		requirements[id] = adaptiveRequirement{ID: id, Kind: "constraint", Source: criterion.ID,
+			Quote: criterion.Requirement, Meaning: criterion.Requirement}
 	}
 	var artifacts []adaptiveArtifact
 	if err := json.Unmarshal([]byte(request.Artifacts), &artifacts); err != nil {

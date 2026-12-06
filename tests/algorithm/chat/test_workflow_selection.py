@@ -1293,7 +1293,7 @@ def test_existing_session_tools_inject_protocol_and_concurrency_fields():
         )
 
     advance = _tool(contribution, 'advance_step')
-    assert list(inspect.signature(advance).parameters) == ['step_ids', 'request_quote', 'repair_evidence']
+    assert list(inspect.signature(advance).parameters) == ['step_ids', 'request_quote', 'repair_evidence', 'partial_indices']
     assert list(inspect.signature(_tool(contribution, 'get_workflow_state')).parameters) == []
     assert advance(['draft']) == {'status': 'succeeded'}
     args = toolkit.advance_step.call_args.args
@@ -1397,6 +1397,90 @@ def test_model_frontier_omits_package_prompts_but_preserves_routing_and_approval
     frontier = _compact_model_frontier({'projection': state, 'ready_steps': ['review']})
     assert frontier['projection']['projection'] == projection
     assert 'graph' not in frontier['projection']
+
+
+def test_adjusted_receipt_keeps_action_and_control_without_duplicate_projections():
+    from copy import deepcopy
+    from lazymind.chat.workflow.workflow_manager import _compact_model_frontier
+
+    state = {'state_version': 12, 'status': 'active',
+             'display': {'status': 'waiting', 'approval_step_id': 'review'},
+             'adaptive_run': {'result': 'running', 'acceptance': 'unknown'},
+             'projection': {'nodes': {'old': {'prompt': 'large' * 10000}}}}
+    receipt = {'outcome': 'workflow_adjusted', 'status': 'active', 'state_version': 9,
+               'workflow_state': state, 'projection': state['projection'],
+               'ready_steps': ['review'], 'ready_step_details': [
+                   {'step_id': 'review', 'mode': 'human', 'requires_approval': True}],
+               'superseded_attempts': ['old-attempt'],
+               'next_action': {'tool': 'advance_step_and_hand_off'},
+               'command_id': 'command'}
+    before = deepcopy(receipt)
+    result = _compact_model_frontier(receipt)
+    assert receipt == before
+    assert result['outcome'] == 'workflow_adjusted'
+    assert result['ready_steps'] == ['review']
+    assert result['ready_step_details'] == receipt['ready_step_details']
+    assert result['next_action'] == receipt['next_action']
+    assert result['workflow_state']['state_version'] == 12
+    assert result['workflow_state']['display'] == state['display']
+    assert result['workflow_state']['adaptive_run'] == state['adaptive_run']
+    assert result['superseded_attempts'] == ['old-attempt']
+    assert result['command_id'] == 'command'
+    assert len(str(result)) < 1500
+
+
+@pytest.mark.parametrize('status,source,query,expected', [
+    ('completed', None, '把结果表增加一列负责人', 'session-1'),
+    ('active', None, '把结果表增加一列负责人', ''),
+    ('stopped', None, '把结果表增加一列负责人', ''),
+    ('failed', None, '把结果表增加一列负责人', ''),
+    ('completed', 'driver', '继续处理', ''),
+    ('completed', 'adaptive_answer', '继续处理', ''),
+    ('completed', None, '', ''),
+])
+def test_new_revision_origin_uses_host_turn_start_boundary(status, source, query, expected):
+    with patch('lazymind.chat.workflow.workflow_manager._client') as factory:
+        factory.return_value.get_state.return_value = {'status': status, 'projection': {}}
+        result = resolve_workflow_injection(
+            {'session_id': 'session-1', 'workflow_id': 'generic-report', 'synthetic_source': source},
+            current_query=query,
+        )
+    assert result.agentic_config_patch['workflow_completed_user_turn'] == expected
+
+
+@pytest.mark.parametrize('handoff', [False, True])
+@pytest.mark.parametrize('bound_session', ['session-1', 'other-session'])
+def test_completed_user_revision_is_one_shot_and_preserves_content(handoff, bound_session):
+    from lazymind.chat.workflow import workflow_manager as workflows
+
+    query = '把结果表增加一列负责人，其余内容不变'
+    cfg = lazyllm.globals['agentic_config']
+    cfg['workflow_completed_user_turn'] = bound_session
+    frontier = {'state_version': 7, 'ready_steps': [], 'rewindable_steps': ['render']}
+    receipt = {'accepted': True, 'status': 'completed', 'outcome': 'workflow_completed'}
+    toolkit = MagicMock()
+    toolkit.get_ready_steps.return_value = frontier
+    toolkit.advance_step.return_value = receipt
+    with patch.object(workflows, '_client') as factory:
+        client = factory.return_value
+        client.get_ready_steps.return_value = frontier
+        client.advance.return_value.result = receipt
+        tool = (workflows._handoff_tool('session-1', user_input=query) if handoff else next(
+            t for t in workflows._safe_session_tools(toolkit, 'session-1', user_input=query)
+            if t.__name__ == 'advance_step'))
+        origins = []
+        for _ in range(2):
+            tool('render' if handoff else ['render'], partial_indices={'pages': [3], 'notes': [3]})
+            if handoff:
+                command = client.advance.call_args.args[0]
+                origins.append(command.retry_origin)
+                assert command.steps[0].user_input == query
+                assert command.steps[0].partial_indices == {'pages': [3], 'notes': [3]}
+            else:
+                origins.append(toolkit.advance_step.call_args.kwargs['retry_origin'])
+                assert toolkit.advance_step.call_args.args[2][0].user_input == query
+                assert toolkit.advance_step.call_args.args[2][0].partial_indices == {'pages': [3], 'notes': [3]}
+    assert origins == (['user', 'automatic'] if bound_session == 'session-1' else ['automatic', 'automatic'])
 
 
 @pytest.mark.parametrize('query', [

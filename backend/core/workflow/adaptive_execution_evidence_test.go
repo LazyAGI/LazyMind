@@ -2,11 +2,135 @@ package workflow
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
+	"gorm.io/gorm"
 	"lazymind/core/common/orm"
 )
+
+func TestAdaptiveContractReceiptsRequireSuccessfulRecordedCallsAndBoundText(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		ok, called bool
+		size       int
+	}{
+		{"successful", true, true, 40}, {"failed", false, true, 40},
+		{"unmatched", true, false, 40}, {"bounded", true, true, 16001},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := json.Marshal(map[string]any{"tool_results": []any{map[string]any{
+				"name": "load_contract", "tool_call_id": "call", "result": map[string]any{"ok": test.ok,
+					"value": map[string]any{"contract_text": strings.Repeat("字", test.size), "contract_sha256": strings.Repeat("a", 64), "private": "must-not-leak"}},
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			records := []orm.SubAgentStep{{Role: "tool", Content: result}}
+			if test.called {
+				records = append(records, orm.SubAgentStep{Role: "assistant", Content: json.RawMessage(`{"tool_calls":[{"name":"load_contract","id":"call","args":{}}]}`)})
+			}
+			receipts, _, err := adaptiveToolReceipts(records)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := receipts[0].Contract
+			if (got != nil) != (test.ok && test.called) {
+				t.Fatalf("unexpected contract: %+v", got)
+			}
+			if got != nil && (len([]rune(got.Text)) != min(test.size, 16000) || got.Truncated != (test.size > 16000)) {
+				t.Fatalf("unbounded contract: %+v", got)
+			}
+			raw, _ := json.Marshal(receipts)
+			if strings.Contains(string(raw), "must-not-leak") {
+				t.Fatal("private tool field leaked")
+			}
+		})
+	}
+}
+
+func TestPublicationVerificationOnlyAttestsSelectedUneditedOutputs(t *testing.T) {
+	for _, state := range []string{"current", "edited", "replaced", "wrong_attempt"} {
+		t.Run(state, func(t *testing.T) {
+			db, s, _, _ := adaptiveFixture(t)
+			if err := db.Create(&orm.SubAgentTask{ID: "verify-task", AgentType: "workflow_step", Status: "succeeded", InputSlots: json.RawMessage(`[]`), OutputSlots: json.RawMessage(`[]`)}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&orm.WorkflowSessionStep{ID: "verify-attempt", SessionID: s.ID, StepID: "a", TaskID: "verify-task", Status: "succeeded", Validity: "effective"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			seq := 1
+			row := orm.WorkflowSlotRevision{ID: "verified-output", SessionID: s.ID, SlotID: "source", ProducerAttemptID: "verify-attempt", ArtifactSeq: &seq, ChangeSource: "host", Validity: "effective", Selected: true}
+			if state == "edited" {
+				row.ChangeSource = "human"
+			}
+			if state == "replaced" {
+				seq = 2
+			}
+			if err := db.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+			attemptID := "verify-attempt"
+			if state == "wrong_attempt" {
+				attemptID = "unrelated-attempt"
+			}
+			record := map[string]any{"tool_results": []any{map[string]any{"name": "workflow_verify_publication", "result": map[string]any{"ok": true, "verification": map[string]any{
+				"source": "independent_prepublication_check", "stepId": "a", "attemptId": attemptID, "revision": "private-revision",
+				"outputs": []any{map[string]any{"slot": "source", "seq": 1, "sha256": strings.Repeat("a", 64)}},
+			}}}}}
+			body, err := json.Marshal(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&orm.SubAgentStep{ID: "verification-receipt", TaskID: "verify-task", Role: "tool", Content: body}).Error; err != nil {
+				t.Fatal(err)
+			}
+			evidence, err := captureAdaptiveExecutionEvidence(db, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := evidence.Steps[0].Receipts[0].Verification
+			if (got != nil) != (state == "current") {
+				t.Fatalf("unexpected attestation for %s: %+v", state, got)
+			}
+			if got != nil && (got.AttemptID == attemptID || got.Revision == "private-revision") {
+				t.Fatal("comparison leaked raw run/revision identity")
+			}
+		})
+	}
+}
+
+func TestAdaptiveEvidenceUsesPersistedDisplayOrderNotStorageIndex(t *testing.T) {
+	db, s, _, _ := adaptiveFixture(t)
+	for _, index := range []int{4, 9, 12} {
+		if err := db.Create(&orm.WorkflowSlotRevision{ID: fmt.Sprintf("item-%d", index), SessionID: s.ID,
+			SlotID: "pages", ListIndex: &index, ChangeSource: "host", Validity: "effective", Selected: true}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Create(&orm.WorkflowSlotOrder{SessionID: s.ID, SlotID: "pages", OrderList: json.RawMessage(`[9,4]`)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := captureAdaptiveExecutionEvidence(db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, record := range evidence.Materials {
+		if record.SlotID != "pages" {
+			continue
+		}
+		seen++
+		want, found := map[int]int{9: 1, 4: 2}[*record.ListIndex]
+		if (record.SortOrder != nil) != found || (found && *record.SortOrder != want) {
+			t.Fatalf("incorrect display-order evidence: %+v", record)
+		}
+	}
+	if seen != 3 {
+		t.Fatalf("missing material records: %d", seen)
+	}
+}
 
 func TestAdaptiveExecutionEvidenceIsFrozenAndBoundToAnonymousSide(t *testing.T) {
 	db, s, v := adaptiveTrialFixture(t)
@@ -195,5 +319,93 @@ func TestAdaptiveEvidencePreservesExecutionAndMaterialIdentity(t *testing.T) {
 	again, err := captureAdaptiveExecutionEvidence(db, s)
 	if err != nil || again.Materials[0].Key != after.Materials[0].Key {
 		t.Fatal("stable stored material lost identity", err)
+	}
+}
+
+func TestReusedPublicationEvidenceFollowsOnlyExactImmutableRevisions(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprint(changed), func(t *testing.T) {
+			db, s, _, _ := adaptiveFixture(t)
+			seq, index, revision := 1, 0, 1
+			old := orm.WorkflowSessionStep{ID: "old-verified", SessionID: s.ID, StepID: "a", TaskID: "old-task", Status: "succeeded", Validity: "stale"}
+			current := orm.WorkflowSessionStep{ID: "new-verified", SessionID: s.ID, StepID: "a", Status: "succeeded", Validity: "effective"}
+			source := orm.WorkflowSlotRevision{ID: "old-page", SessionID: s.ID, SlotID: "pages", StepID: "a", ListIndex: &index, Revision: revision, ProducerAttemptID: old.ID, ArtifactSeq: &seq, ChangeSource: "host", ContentSnapshot: json.RawMessage(`{"text":"original"}`)}
+			kept := source
+			kept.ID = "kept-page"
+			kept.ProducerAttemptID = current.ID
+			kept.Revision = 2
+			kept.RestoredFromRevision = &revision
+			kept.ChangeSource = "reuse"
+			kept.ArtifactSeq = nil
+			if changed {
+				kept.ContentSnapshot = json.RawMessage(`{"text":"changed"}`)
+			}
+			body, _ := json.Marshal(map[string]any{"tool_results": []any{map[string]any{"name": "workflow_verify_publication", "result": map[string]any{"ok": true, "verification": map[string]any{"source": "independent_prepublication_check", "attemptId": old.ID, "stepId": "a", "revision": "old-revision", "outputs": []any{map[string]any{"slot": "pages", "seq": 1, "sha256": "digest"}, map[string]any{"slot": "pages", "seq": 2, "sha256": "other"}}}}}}})
+			for _, v := range []any{&old, &current, &source, &orm.SubAgentTask{ID: old.TaskID, AgentType: "workflow_step", InputSlots: json.RawMessage(`[]`), OutputSlots: json.RawMessage(`[]`)}, &orm.SubAgentStep{ID: "old-check", TaskID: old.TaskID, Role: "tool", Content: body}} {
+				if err := db.Create(v).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := reusedPublicationEvidence(db, s.ID, current, []orm.WorkflowSlotRevision{kept})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed {
+				if len(got) != 0 {
+					t.Fatal("changed bytes inherited attestation")
+				}
+				return
+			}
+			if len(got) != 1 || len(got[0].Outputs) != 1 || got[0].Outputs[0].Seq != 1 || got[0].AttemptID == old.ID {
+				t.Fatalf("invalid inherited evidence: %+v", got)
+			}
+		})
+	}
+}
+
+func TestReusedPublicationEvidenceBatchesAncestryReads(t *testing.T) {
+	db, session, _, _ := adaptiveFixture(t)
+	old := orm.WorkflowSessionStep{ID: "batch-old", SessionID: session.ID, StepID: "a", TaskID: "batch-task", Status: "succeeded", Validity: "stale"}
+	current := orm.WorkflowSessionStep{ID: "batch-new", SessionID: session.ID, StepID: "a", Status: "succeeded", Validity: "effective"}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(db.Create(&old).Error)
+	must(db.Create(&orm.SubAgentTask{ID: old.TaskID, AgentType: "workflow_step", InputSlots: json.RawMessage(`[]`), OutputSlots: json.RawMessage(`[]`)}).Error)
+	materials := []orm.WorkflowSlotRevision{}
+	verified := []adaptiveVerifiedMaterial{}
+	for i := 0; i < 12; i++ {
+		seq, firstRevision, secondRevision := i+1, 1, 2
+		source := orm.WorkflowSlotRevision{ID: fmt.Sprintf("source-%d", i), SessionID: session.ID, SlotID: "pages", StepID: "a", ListIndex: &i,
+			Revision: 1, ProducerAttemptID: old.ID, ArtifactSeq: &seq, ChangeSource: "host", ContentSnapshot: json.RawMessage(`{"text":"same"}`)}
+		must(db.Create(&source).Error)
+		middle := source
+		middle.ID, middle.Revision, middle.ChangeSource, middle.ArtifactSeq = fmt.Sprintf("middle-%d", i), 2, "reuse", nil
+		middle.RestoredFromRevision = &firstRevision
+		must(db.Create(&middle).Error)
+		kept := middle
+		kept.ID, kept.Revision, kept.ProducerAttemptID = fmt.Sprintf("kept-%d", i), 3, current.ID
+		kept.RestoredFromRevision = &secondRevision
+		materials = append(materials, kept)
+		verified = append(verified, adaptiveVerifiedMaterial{Slot: "pages", Seq: seq, SHA256: "digest"})
+	}
+	body, err := json.Marshal(map[string]any{"tool_results": []any{map[string]any{"name": "workflow_verify_publication",
+		"result": map[string]any{"ok": true, "verification": map[string]any{"source": "independent_prepublication_check",
+			"attemptId": old.ID, "stepId": "a", "revision": "r1", "outputs": verified}}}}})
+	must(err)
+	must(db.Create(&orm.SubAgentStep{ID: "batch-check", TaskID: old.TaskID, Role: "tool", Content: body}).Error)
+	reads := 0
+	must(db.Callback().Query().Before("gorm:query").Register("count_publication_parents", func(tx *gorm.DB) {
+		if tx.Statement.Schema != nil && tx.Statement.Schema.Name == "WorkflowSlotRevision" {
+			reads++
+		}
+	}))
+	got, err := reusedPublicationEvidence(db, session.ID, current, materials)
+	must(err)
+	if reads != 2 || len(got) != 1 || len(got[0].Outputs) != 12 {
+		t.Fatalf("expected two reads with all twelve proofs: reads=%d receipts=%+v", reads, got)
 	}
 }

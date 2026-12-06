@@ -36,6 +36,7 @@ type AttemptContext struct {
 	DeclaredOutputs         []string            `json:"declared_outputs,omitempty"`
 	DeclaredOutputTypes     map[string]string   `json:"declared_output_types,omitempty"`
 	RequiredOutputs         []string            `json:"required_outputs,omitempty"`
+	VisibleOutputs          []string            `json:"visible_outputs,omitempty"`
 	OutputCardinality       map[string]string   `json:"output_cardinality,omitempty"`
 	Capabilities            []string            `json:"capabilities,omitempty"`
 	LegacyTools             []string            `json:"legacy_tools,omitempty"`

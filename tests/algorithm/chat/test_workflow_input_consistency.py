@@ -41,6 +41,28 @@ def test_cannot_report_an_undeclared_input(context, key):
     assert not input_conflict_failure(context)
 
 
+def test_own_prior_output_is_repaired_here_without_disabling_real_input_conflicts(context):
+    alias = 'adaptive_source__verification'
+    context.input_slots.append(alias)
+    context.params['remote_prior_outputs'] = {alias: 'verification'}
+    context.params['remote_input_bindings'][alias] = {'source_revision_id': 'old-own-output'}
+    with pytest.raises(ToolExecutionError, match='own earlier output'):
+        tools.report_workflow_input_conflict(alias, 'Old output says 13', 'Use current source value 12')
+    assert not input_conflict_failure(context)
+    prepared = tools._prepare_artifact('verification', 'Corrected output: 12', 'text')
+    assert prepared.key == 'verification'
+    tools.report_workflow_input_conflict('ledger', 'Upstream source is wrong', 'Correct upstream ledger')
+    assert input_conflict_failure(context)
+
+
+def test_alias_spelling_alone_cannot_bypass_upstream_conflict(context):
+    alias = 'adaptive_source__ledger'
+    context.input_slots.append(alias)
+    context.params['remote_input_bindings'][alias] = {'source_revision_id': 'upstream'}
+    tools.report_workflow_input_conflict(alias, 'Incorrect upstream data', 'Fix producing step')
+    assert input_conflict_failure(context)
+
+
 def test_cannot_report_an_unbound_input(context):
     context.params['remote_input_bindings'] = {}
     with pytest.raises(ToolExecutionError, match='frozen binding'):

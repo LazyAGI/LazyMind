@@ -44,6 +44,37 @@ def feedback():
                       'evidence': 'Missing citations', 'expectedImprovement': 'Citations support each fact'}]}
 
 
+@pytest.mark.parametrize('frozen', [False, True])
+@pytest.mark.parametrize('observed', [False, True])
+def test_fixed_criterion_remains_repairable_after_requirement_freeze(frozen, observed):
+    value = feedback()
+    value['gaps'][0]['requirementId'] = 'criterion:draft:0'
+    if frozen:
+        value.pop('requirements')
+    payload = {'feedback': value, 'assessment': assessment(), 'summary': 'Repair output format', 'operations': []}
+    context = {'session_id': 'fixed-criterion', 'intent': 'facts',
+               'criteria': [{'id': 'draft:0', 'requirement': 'No internal JSON in visible output.'}]}
+    if observed:
+        context['mechanism_version'] = 1
+        payload['assessment'].pop('verdict')
+    if frozen:
+        context['requirements'] = feedback()['requirements']
+    with patch('lazyllm.AutoModel') as model, patch('lazymind.model_config.inject_model_config'):
+        model.return_value.share.return_value.return_value = json.dumps(payload)
+        result = optimize_workflow(context)
+    assert result['feedback']['gaps'][0]['requirementId'] == 'criterion:draft:0'
+    assert result['feedback']['requirements'] == feedback()['requirements']
+    model.return_value.share.return_value.assert_called_once()
+
+
+def test_criterion_reference_cannot_self_authorize_without_host_context():
+    value = feedback()
+    value['gaps'][0]['requirementId'] = 'criterion:draft:0'
+    with pytest.raises(ValidationError, match='explicit user requirement'):
+        OptimizationProposal.model_validate({'feedback': value, 'assessment': assessment(),
+                                             'summary': 'Repair', 'operations': []})
+
+
 def assessment(verdict='needs_improvement'):
     status = {'passed': 'met', 'needs_improvement': 'unmet', 'unknown': 'unknown', 'blocked': 'unknown'}[verdict]
     return {'verdict': verdict, 'checks': [
@@ -495,9 +526,22 @@ def test_evaluation_wait_cannot_hide_defects_or_acceptance(case):
     elif case == 'duplicate':
         payload['waitForSteps'] = ['verify', 'verify']
     else:
-        payload['stop'] = {'testedTrialIds': []}
+        payload['stop'] = {'testedTrialIds': ['failed-a', 'failed-b']}
     with pytest.raises(ValidationError):
         ScheduledOptimizationProposal.model_validate(payload)
+
+
+@pytest.mark.parametrize('stop', [{}, {'testedTrialIds': [], 'unavailableStepIds': []}])
+def test_waiting_with_an_empty_stop_plan_preserves_unknown_acceptance(stop):
+    from lazymind.chat.workflow.adaptive_optimizer import ScheduledOptimizationProposal
+    payload = {'feedback': {**feedback(), 'gaps': []}, 'assessment': {'checks': assessment('unknown')['checks']},
+               'summary': '等待实际验收产物', 'operations': [], 'waitForSteps': ['verify'], 'stop': stop}
+    result = ScheduledOptimizationProposal.model_validate(payload)
+    assert result.assessment.verdict == 'unknown'
+    assert result.waitForSteps == ['verify']
+    assert not result.operations and not result.feedback.gaps
+    assert result.stop is None
+    assert 'stop' not in result.model_dump(exclude_defaults=True)
 
 
 def test_independent_comparison_does_not_receive_wait_plan():
@@ -540,3 +584,49 @@ def test_frozen_requirement_reference_correction_is_bounded_and_revalidated(corr
     assert '"enum": ["r1"]' in first
     assert second.startswith(first)
     assert 'previous proposal was rejected' in second
+
+
+@pytest.mark.parametrize('phase', ['planning', 'comparison', 'reuse'])
+@pytest.mark.parametrize('visual', [False, True])
+def test_html_evidence_is_selected_before_the_single_evaluation(phase, visual):
+    import io
+    from PIL import Image
+
+    encoded = io.BytesIO()
+    Image.new('RGB', (32, 32), 'blue').save(encoded, format='PNG')
+    item = {'id': 'report', 'slotId': 'report', 'value': '<html><body>4 x 6 = 24</body></html>'}
+    context = {'session_id': 'preflight', 'intent': 'Verify arithmetic totals.'}
+    criteria = [{'id': 'presentation', 'requirement': 'Ensure the layout has no clipping.'}] if visual else []
+    context['criteria'] = criteria
+    if phase == 'comparison':
+        context['comparison'] = {'a': [item], 'b': [item]}
+        verdict = {'preferred': 'tie', 'reason': 'Same verified content', 'a': assessment('passed'),
+                   'b': assessment('passed'), 'improvedGapIds': [], 'regressedRequirementIds': []}
+    elif phase == 'reuse':
+        context['criteria'] = []
+        context['reuse'] = [{'stepId': 'report', 'before': [], 'after': [], 'outputs': [item],
+                             'contract': {'acceptance_criteria': [c['requirement'] for c in criteria]}}]
+        verdict = {'decisions': [{'stepId': 'report', 'reuse': True, 'reason': 'Content still matches requirements'}]}
+    else:
+        context['artifacts'] = [item]
+        verdict = {'assessment': assessment('passed'), 'feedback': feedback(), 'operations': [], 'summary': 'Checked'}
+    with patch('lazyllm.AutoModel') as model, patch('lazymind.model_config.inject_model_config'), patch(
+        'lazymind.vision_model.main_model_supports_vision', return_value=True,
+    ), patch('lazymind.chat.workflow.adaptive_evidence._render_html') as render:
+        def render_before_evaluation(_):
+            model.return_value.share.return_value.assert_not_called()
+            return encoded.getvalue()
+        render.side_effect = render_before_evaluation
+        model.return_value.share.return_value.return_value = json.dumps(verdict)
+        result = optimize_workflow(context)
+    if phase == 'reuse':
+        assert result == {'reuse': verdict['decisions']}
+    else:
+        assert result.get('comparison', result)['a' if phase == 'comparison' else 'assessment']['verdict'] == 'passed'
+    calls = model.return_value.share.return_value.call_args_list
+    assert len(calls) == 1
+    assert render.call_count == int(visual)
+    assert bool(calls[0].kwargs.get('llm_chat_history')) is visual
+    assert ('provided' if visual else 'not_requested') in calls[0].args[0]
+    assert 'Never claim visual acceptance from source alone' in calls[0].args[0]
+    assert 'requestHtmlVisualEvidence' not in calls[0].args[0]

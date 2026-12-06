@@ -4701,6 +4701,17 @@ func intentRevision(doc map[string]any) int {
 }
 
 func applyIntentOperations(doc map[string]any, operations []IntentOperation) (map[string]any, error) {
+	// Validate the complete batch on a copy: a later invalid operation must not
+	// mutate the caller's baseline or archive a requirement that never existed.
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	var working map[string]any
+	if err := json.Unmarshal(raw, &working); err != nil {
+		return nil, err
+	}
+	doc = working
 	doc = normalizeIntentDocument(doc)
 	for _, operation := range operations {
 		op := strings.TrimSpace(operation.Op)
@@ -4728,11 +4739,18 @@ func applyIntentOperations(doc map[string]any, operations []IntentOperation) (ma
 		}
 		if op == "supersede" {
 			remaining := make([]any, 0, len(items))
+			matched := false
 			for _, item := range items {
 				text := strings.TrimSpace(fmt.Sprint(item))
+				if text == value {
+					matched = true
+				}
 				if text != "" && text != value {
 					remaining = append(remaining, text)
 				}
+			}
+			if !matched || field == "superseded" {
+				return nil, fmt.Errorf("supersede requires an existing active item in %q; add the replacement separately", field)
 			}
 			doc[field] = remaining
 			superseded, _ := doc["superseded"].([]any)

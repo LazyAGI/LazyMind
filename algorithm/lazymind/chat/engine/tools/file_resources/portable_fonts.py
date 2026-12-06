@@ -132,6 +132,32 @@ def package_html_fonts(html, family, records, text=''):
     key = hashlib.sha256(family.casefold().encode()).hexdigest()[:24]
     pattern = rf'<style\b[^>]*\bid=["\']lazymind-portable-font-{key}["\'][^>]*>[\s\S]*?</style>'
     html = re.sub(pattern, '', html, flags=re.I)
+    # Authored CSS may repeat the exact Host resource before we package it.
+    # Keeping both makes file-origin renderers load the unmanaged relative URL
+    # as well as the resolved managed face, causing document.fonts.load to fail.
+    # Remove only identical basic faces; custom sources/ranges/descriptors stay.
+    def deduplicate(match):
+        def face(rule):
+            declarations = {}
+            for declaration in rule[1].split(';'):
+                if not declaration.strip():
+                    continue
+                key, separator, value = declaration.partition(':')
+                if not separator or key.strip().lower() in declarations:
+                    return rule[0]
+                declarations[key.strip().lower()] = value.strip()
+            if set(declarations) != {'font-family', 'font-weight', 'font-style', 'src'}:
+                return rule[0]
+            if declarations['font-family'].strip('"\'').casefold() != family.casefold():
+                return rule[0]
+            source = re.fullmatch(r'url\(\s*(["\']?)(/static-files/presentation-fonts/[a-f0-9]{64}\.(?:ttf|otf))\1\s*\)', declarations['src'])
+            if source and any(source[2].endswith('/' + record['file'])
+                              and declarations['font-weight'] == str(record['weight'])
+                              and declarations['font-style'] == record['style'] for record in records):
+                return ''
+            return rule[0]
+        return re.sub(r'@font-face\s*\{([^{}]*)\}', face, match[0], flags=re.I)
+    html = re.sub(r'<style\b[^>]*>[\s\S]*?</style>', deduplicate, html, flags=re.I)
     blocks = [font_face_css(family, record) for record in records]
     block = (f'<style id="lazymind-portable-font-{key}" data-lazymind-font-required="true">'
              + ''.join(blocks) + '</style>')

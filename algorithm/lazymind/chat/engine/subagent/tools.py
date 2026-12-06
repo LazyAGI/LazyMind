@@ -463,18 +463,8 @@ def _prepare_artifact(key: str, value: Any, content_type: str = 'text',
             ctx.draft_path(key)
         except ValueError as exc:
             raise ToolExecutionError('ARTIFACT_ARGUMENT_INVALID: ' + str(exc)) from exc
-        policy = (ctx.params or {}).get('workflow_runtime') or {}
-        publisher_owned_slots = {
-            str(slot).strip()
-            for slot in (policy.get('publisher_owned_slots') or [])
-            if str(slot).strip()
-        } if isinstance(policy, dict) else set()
-        if key in publisher_owned_slots and not internal_publish:
-            raise ToolExecutionError(
-                f'Workflow slot {key!r} is publisher-owned. Use the package-declared '
-                'publisher tool; it writes the correct existing list_index and revision '
-                'automatically. Do not save this slot directly.',
-            )
+        if not internal_publish:
+            _validate_generic_artifact_write(ctx, key)
         if (ctx.agent_type == 'workflow_step' or ctx.output_slots) and key not in ctx.output_slots:
             raise ToolExecutionError(
                 f'ARTIFACT_ARGUMENT_INVALID: Artifact key {key!r} is not declared for this step. '
@@ -597,7 +587,8 @@ def resolve_artifact_files(arguments: dict) -> object:
 def report_workflow_input_conflict(input_key: str, evidence: str, correction: str) -> Dict[str, Any]:
     """Reject a wrong upstream input instead of fixing only a downstream copy.
 
-    input_key must be a declared input of this step. Cite original-source evidence
+    input_key must be an upstream declared input of this step, not a read-only
+    snapshot of this step's own prior output being revised. Cite original-source evidence
     and the required correction, including any assumption that must be clarified.
     This records a failed check, does not modify artifacts, and cannot be withdrawn
     within this attempt. Stop after reporting; the main agent owns producer repair.
@@ -605,6 +596,14 @@ def report_workflow_input_conflict(input_key: str, evidence: str, correction: st
     ctx = require_context()
     if ctx.agent_type != 'workflow_step' or input_key not in ctx.input_slots:
         raise ToolExecutionError('Input conflict must name a declared input of this Workflow step.')
+    prior_output = (ctx.params.get('remote_prior_outputs') or {}).get(input_key)
+    if prior_output in ctx.output_slots:
+        raise ToolExecutionError(
+            f'{input_key!r} is this step\'s own earlier output, not an upstream input. '
+            f'Revise its known defects into the declared output {prior_output!r} using the current '
+            'bound inputs and runtime instructions. Keep the source snapshot read-only; '
+            'do not delegate this step\'s repair to an upstream producer.',
+        )
     if not evidence.strip() or not correction.strip() or len(evidence) + len(correction) > 6000:
         raise ToolExecutionError('Provide nonempty source evidence and correction, at most 6000 characters together.')
     binding = (ctx.params.get('remote_input_bindings') or {}).get(input_key)
@@ -1146,6 +1145,9 @@ def _workflow_client() -> Any:
     import lazyllm
     from lazymind.config import config
     from lazymind.workflow_sdk import WorkflowClient
+    ctx = get_context()
+    if ctx is not None and ctx.agent_type == 'workflow_step' and ctx.emit:
+        ctx.emit({'type': 'publication_read_barrier'})
     cfg = lazyllm.globals.get('agentic_config') or {}
     return WorkflowClient(
         str(config['core_api_url']).rstrip('/'), str(cfg.get('user_id') or ''),
@@ -1176,6 +1178,17 @@ def _get_public_workflow_artifacts(
             'message': f"No artifact found for key '{key}' in workflow session {session_id}.",
         }
     return artifact_output({'status': 'ok', 'key': key, 'artifacts': artifacts})
+
+
+def _validate_generic_artifact_write(ctx, key: str) -> None:
+    policy = (ctx.params or {}).get('workflow_runtime') or {}
+    owned = policy.get('publisher_owned_slots') or [] if isinstance(policy, dict) else []
+    if key in {str(slot).strip() for slot in owned}:
+        raise ToolExecutionError(
+            f'Workflow slot {key!r} is publisher-owned. Use the package-declared '
+            'publisher tool to apply and publish the correction; it preserves the '
+            'existing list_index and revision. Generic saves and draft patches cannot publish this slot.',
+        )
 
 
 def patch_artifact(
@@ -1213,6 +1226,7 @@ def patch_artifact(
         Confirmation of success, or an error with instructions for recovery.
     """
     ctx = require_context()
+    _validate_generic_artifact_write(ctx, key)
 
     decoded_patch, decode_error = _decode_patch_payload(patch)
     if decode_error:

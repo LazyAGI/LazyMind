@@ -19,15 +19,16 @@ class StopReceiptRuntime:
 @pytest.mark.parametrize('prior_outputs', [False, True])
 @pytest.mark.parametrize('compact_objective', [False, True])
 @pytest.mark.parametrize('paper_contract', [False, True])
+@pytest.mark.parametrize('adaptive', [False, True])
 async def test_native_executor_consumes_pinned_shared_skills_and_constraints(
-        monkeypatch, tmp_path, compact_objective, paper_contract, prior_outputs):
+        monkeypatch, tmp_path, compact_objective, paper_contract, prior_outputs, adaptive):
     from unittest.mock import AsyncMock
     from lazymind.chat.engine.subagent import runner
 
     worker = RemoteWorkflowExecutor()
     runtime = AsyncMock()
     runtime.context.return_value = {
-        'metadata': {'task_id': 'shared-task'}, 'inputs': {},
+        'metadata': {'task_id': 'shared-task', 'adaptive_enabled': str(adaptive).lower()}, 'inputs': {},
         'instruction': 'User confirmed East. Use this answer once; do not ask again.',
         'execution': {
             'version': '1', 'constraints': ['Keep the exact requested page count.'],
@@ -62,11 +63,14 @@ async def test_native_executor_consumes_pinned_shared_skills_and_constraints(
         if compact_objective:
             assert 'Runtime objective:\nPreserve the supplied source facts.' in task['objective']
         assert 'Keep the exact requested page count.' in task['objective']
+        from lazymind.chat.workflow.acceptance_policy import REQUIREMENT_INTERPRETATION
+        assert (REQUIREMENT_INTERPRETATION in task['objective']) is adaptive
         assert task['objective'].count('User confirmed East. Use this answer once; do not ask again.') == 1
         assert 'Pinned workflow Skill (scenario/execution.md):\nInspect the actual output.' in task['objective']
         assert task['params']['tools_only'] is True
         if prior_outputs:
             assert 'adaptive_source__image' in task['input_slots']
+            assert task['params']['remote_prior_outputs'] == {'adaptive_source__image': 'image'}
             assert 'Read-only sources from BEFORE' in task['objective']
             assert 'get_artifact' in task['objective']
             assert 'adaptive_source__image' not in task['output_slots']
@@ -1431,8 +1435,9 @@ def test_optional_public_stages_reach_core_before_terminal(monkeypatch, tmp_path
     if with_display:
         expected['public_display'] = display
     assert ('progress', expected) in calls
-    assert calls.index(('complete', None)) < next(i for i, (kind, value) in enumerate(calls)
-                                                if kind == 'event' and value['type'] == 'done')
+    done_index = next(i for i, (kind, value) in enumerate(calls)
+                      if kind == 'event' and value['type'] == 'done')
+    assert calls.index(('complete', None)) < done_index
 
 
 @pytest.mark.asyncio

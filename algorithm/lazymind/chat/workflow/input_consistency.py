@@ -40,6 +40,10 @@ a corrected downstream copy and claim the workflow is consistent. Only the produ
 revise that artifact through the normal rewind/retry path. Do not report a conflict for harmless
 formatting differences, or mere lack of evidence: preserve uncertainty and request essential
 clarification using the existing input mechanism. Never invent missing facts to obtain a pass.
+An own_prior_output_for_revision binding is a read-only snapshot of THIS step's earlier
+output, not an upstream authority. Its known defects are the reason for the current revision.
+Correct them into this step's declared outputs under the current authoritative inputs and
+runtime instructions; do not report an upstream conflict against that snapshot itself.
 '''
 
 

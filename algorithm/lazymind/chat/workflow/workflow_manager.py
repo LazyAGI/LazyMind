@@ -317,11 +317,17 @@ def _handoff_tool(
                                 for value in (session, user_input)) else 'UNDECLARED')
 
     @_register_host_file(capability)
-    def advance_step_and_hand_off(step_id: str, request_quote: str = '') -> Union[str, Dict[str, Any]]:
+    def advance_step_and_hand_off(step_id: str, request_quote: str = '',
+                                  partial_indices: Optional[Dict[str, List[int]]] = None) -> Union[str, Dict[str, Any]]:
         """Execute one Ready Workflow step, then hand off for result approval.
 
         For an explicit rerun request, quote only its control clause in request_quote,
         excluding content amendments. Leave it empty for ordinary forward execution.
+        For a local edit to list outputs of a succeeded step, read list_artifacts first.
+        Pass partial_indices mapping every existing output slot to exact list_index values
+        to replace (empty list preserves that entire slot). Unlisted/unknown indices are
+        rejected. Untargeted items are carried forward unchanged by Runtime; use a full
+        rerun when inputs changed or the request changes the whole collection.
         """
         selected_session_id = session() if callable(session) else session
         selected_session_id = str(selected_session_id or '').strip()
@@ -377,6 +383,8 @@ def _handoff_tool(
                         selected_session_id), [step_id], current_user_input)
                     if pending:
                         return pending
+                user_revision = (cfg.get('workflow_completed_user_turn') == selected_session_id
+                                 and step_id in rewindable)
                 response = client.advance(AdvanceRequest(
                     session_id=selected_session_id,
                     expected_state_version=int(frontier.get('state_version') or 0),
@@ -384,19 +392,21 @@ def _handoff_tool(
                         step_id=step_id,
                         user_input=current_user_input,
                         runtime_instruction=' '.join(focus_hints),
+                        partial_indices=partial_indices or {},
                     )],
                     handoff=True,
                     workflow_mode=(
                         'auto' if cfg.get('workflow_mode') == 'auto' else 'dynamic'
                     ),
                     retry_origin=(
-                        'user' if bool(cfg.get('user_authorized_workflow_retry'))
+                        'user' if bool(cfg.get('user_authorized_workflow_retry')) or user_revision
                         else 'automatic'
                     ),
                 ))
                 result = dict(response.result)
                 if result.get('accepted') is True:
                     cfg.pop('user_authorized_workflow_retry', None)
+                    cfg.pop('workflow_completed_user_turn', None)
                 if state_refreshed:
                     result.update(_state_refresh_notice())
                 if result.get('accepted') is True:
@@ -465,6 +475,17 @@ def _compact_model_frontier(result: Dict[str, Any]) -> Dict[str, Any]:
     carries the authoritative nodes, edge conditions and target classes needed
     by the agent; sending both causes tool spilling and extra file-reading turns.
     """
+    if result.get('outcome') == 'workflow_adjusted':
+        # An adjustment returns control to the coordinator. Replaying both full
+        # projections can spill the actionable outcome behind old attempt data.
+        # Keep the receipt and authoritative frontier; the panel still receives
+        # the original Core projection through its own API.
+        compact = _compact_transition_result(result)
+        state = result.get('workflow_state') or {}
+        compact['workflow_state'] = {key: state[key] for key in (
+            'session_id', 'state_version', 'status', 'display', 'adaptive_run',
+        ) if key in state}
+        return compact
     compact = dict(result)
     for key in ('projection', 'workflow_state'):
         value = compact.get(key)
@@ -768,18 +789,24 @@ def _safe_session_tools(
         )
 
     @_register_host_file(capability)
-    def advance_step(step_ids: List[str], request_quote: str = '', repair_evidence: str = '') -> Dict[str, Any]:
+    def advance_step(step_ids: List[str], request_quote: str = '', repair_evidence: str = '',
+                     partial_indices: Optional[Dict[str, List[int]]] = None) -> Dict[str, Any]:
         """Execute exactly one Runtime-returned target; never batch or parallelize steps.
 
         For an explicit rerun request, quote only its control clause in request_quote,
         excluding content amendments. Leave it empty for ordinary forward execution.
+        For a local edit to list outputs of a succeeded step, read list_artifacts first.
+        Pass partial_indices mapping every existing output slot to exact list_index values
+        to replace (empty list preserves that entire slot). Unlisted/unknown indices are
+        rejected. Untargeted items are carried forward unchanged by Runtime; use a full
+        rerun when inputs changed or the request changes the whole collection.
         For a failed verification, use an exact rewindable producer target and quote
         the reported input-conflict evidence in repair_evidence. Repair is attempt-only;
         preserve the original user request, then rerun affected downstream verification.
         """
-        return execute_step(step_ids, request_quote, repair_evidence=repair_evidence)
+        return execute_step(step_ids, request_quote, repair_evidence=repair_evidence, partial_indices=partial_indices)
 
-    def execute_step(step_ids, request_quote='', *, frontier=None, repair_evidence=''):
+    def execute_step(step_ids, request_quote='', *, frontier=None, repair_evidence='', partial_indices=None):
         bounded = frontier is not None
         requested = [str(value).strip() for value in step_ids if str(value).strip()]
         selected_session_id = session_id()
@@ -847,6 +874,8 @@ def _safe_session_tools(
                         selected_session_id), requested, current_user_input)
                     if pending:
                         return pending
+                user_revision = (cfg.get('workflow_completed_user_turn') == selected_session_id
+                                 and len(requested) == 1 and requested[0] in rewindable)
                 user_retry = bool(cfg.get('user_authorized_workflow_retry'))
                 result = toolkit.advance_step(
                     selected_session_id, int(frontier.get('state_version') or 0),
@@ -855,20 +884,22 @@ def _safe_session_tools(
                             step_id=value,
                             user_input=current_user_input,
                             runtime_instruction=' '.join(focus_hints),
+                            partial_indices=partial_indices or {},
                         )
                         for value in requested
                     ],
                     retry_origin=retry_origin or (
-                        'user' if bool(cfg.get('user_authorized_workflow_retry'))
+                        'user' if user_retry or user_revision
                         else 'automatic'
                     ),
                     workflow_mode=(
                         'auto' if cfg.get('workflow_mode') == 'auto' else 'dynamic'
                     ),
                 )
-                if user_retry:
+                if user_retry or user_revision:
                     # Consume authorization even when a post-step checkpoint stops the turn.
                     cfg.pop('user_authorized_workflow_retry', None)
+                    cfg.pop('workflow_completed_user_turn', None)
                 if state_refreshed:
                     result = {**result, **_state_refresh_notice()}
                 if checkpoint and result.get('outcome') == 'step_succeeded' and len(requested) == 1:
@@ -2609,7 +2640,7 @@ def _workflow_trigger_tools(
             workflow_ref,
             revision_id,
             trigger_query,
-            trigger_query != str(current_query or '').strip(),
+            bool(clarification) or trigger_query != str(current_query or '').strip(),
             package_hint,
             any(kind in {'text', 'json'} for kind in input_types_hint.values()),
             item.get('runtime'),
@@ -2708,6 +2739,8 @@ def resolve_workflow_injection(
 
     context = workflow_context if isinstance(workflow_context, dict) else {}
     if clarification and not context.get('session_id'):
+        current_query = (str(clarification.get('original_request') or current_query)
+                         + '\n\nClarification answers:\n' + current_query)
         ref = str(clarification.get('workflow_ref') or '')
         if any(item.get('workflow_ref') == ref for item in (workflow_catalog or [])):
             allowed_workflow_refs = [ref]
@@ -2722,8 +2755,6 @@ def resolve_workflow_injection(
             if pinned_revision:
                 workflow_activations = [{**item, 'revision_id': pinned_revision} if item.get('workflow_ref') == ref
                                         else item for item in (workflow_activations or [])]
-            current_query = (str(clarification.get('original_request') or current_query)
-                             + '\n\nClarification answers:\n' + current_query)
     session_id = str(context.get('session_id') or '')
     workflow_id = str(context.get('workflow_id') or context.get('workflow_ref') or '')
     revision_id = str(context.get('revision_id') or '')
@@ -2875,6 +2906,15 @@ def resolve_workflow_injection(
         *toolkit.tools(),
     ]
     projection = _state(session_id) if session_id else {}
+    # Freeze the turn's starting boundary. A new user-requested revision of a
+    # completed run is not an autonomous retry from its previous optimization
+    # round. Only the first projected rewind may use this existing user path;
+    # reaching completion later in this turn cannot grant another allowance.
+    patch['workflow_completed_user_turn'] = (
+        session_id if session_id and projection.get('status') == 'completed'
+        and current_query.strip() and not context.get('synthetic_source')
+        and not context.get('native_continuation') else ''
+    )
     tools = AgentWorkflowToolProjection(
         session_id=session_id,
         session_status=str(projection.get('status') or context.get('status') or ''),
@@ -2985,7 +3025,10 @@ def resolve_workflow_injection(
                 'write replacement content in chat and do not use generic file/artifact '
                 'tools. Call get_ready_steps, select the matching exact rewindable_steps or continue_steps '
                 'target, and call advance_step so Runtime starts a new step attempt and '
-                'publishes a new Workflow artifact revision. '
+                'publishes a new Workflow artifact revision. For edits confined to some items of '
+                'list outputs, first read list_artifacts and pass partial_indices to advance_step '
+                '(or handoff), covering all current output lists. Runtime carries the unselected '
+                'items forward unchanged. Omit the selector only for a full replacement. '
             )
             completed_edit_routing = str(
                 runtime_policy.get('completed_edit_routing') or ''

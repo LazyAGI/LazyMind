@@ -211,7 +211,7 @@ def test_writer_artifact_timing_preserves_batch_preflight(monkeypatch, tmp_path,
         params={'workflow_id': 'writer-workflow', 'revision_id': 'baseline'},
         workspace_path=str(tmp_path), input_slots=[],
         output_slots=['draft_document', 'section_instructions'],
-        db=SimpleNamespace(next_artifact_seq=lambda *args: 1), emit=events.append,
+        db=SimpleNamespace(next_artifact_seq=lambda *args: 1, load_steps=lambda *args: []), emit=events.append,
     )
     monkeypatch.setattr(context, 'get_context', lambda: ctx)
     monkeypatch.setattr(tools, 'require_context', lambda: ctx)

@@ -400,7 +400,7 @@ func persistRouteDecision(ctx context.Context, db *gorm.DB, sessionID, from, att
 }
 
 func freezeRouteDecision(ctx context.Context, db *gorm.DB, sessionID, from, taskID string) error {
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
 		session, err := artifactgraph.LockSession(tx, sessionID)
 		if err != nil {
 			return err

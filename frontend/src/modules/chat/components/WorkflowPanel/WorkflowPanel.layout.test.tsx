@@ -993,7 +993,11 @@ describe('shared workflow compact layout', () => {
     render(<WorkflowPanel conversationId='layout-test' />);
     const trigger = screen.getByRole('button', { name: '工作流操作' });
     fireEvent.click(trigger);
-    fireEvent.click(await screen.findByRole('menuitem', { name: /用户意图/ }));
+    const intentItem = await screen.findByRole('menuitem', { name: /用户意图/ });
+    const exportItem = screen.getByRole('menuitem', { name: /导出日志/ });
+    expect(exportItem.compareDocumentPosition(intentItem) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '导出日志' })).not.toBeInTheDocument();
+    fireEvent.click(intentItem);
     const dialog = screen.getByRole('dialog', { name: '用户意图' });
     expect(dialog).toHaveTextContent('保留原文和图片');
     // The panel clips its contents even when no artifacts have given it height.

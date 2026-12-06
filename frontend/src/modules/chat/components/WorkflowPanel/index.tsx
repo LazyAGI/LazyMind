@@ -31,6 +31,8 @@ import {
   ArrowLeftOutlined,
   MoreOutlined,
   InfoCircleOutlined,
+  DownloadOutlined,
+  LoadingOutlined,
   FullscreenOutlined,
   FullscreenExitOutlined,
   RightOutlined,
@@ -94,7 +96,7 @@ import { useArtifactPreview } from '../ArtifactPreview/context';
 import { useWorkflowViewState } from './useWorkflowViewState';
 import { resolveWorkflowActiveTabIndex, resolveWorkflowRealTabIndex, workflowTabMatchesStep } from './workflowFollowMode';
 import { PaperAnalysisCharts } from './PaperAnalysisCharts';
-import { WorkflowLogExportButton } from './WorkflowLogExportButton';
+import { useWorkflowLogExport } from './useWorkflowLogExport';
 import './WorkflowPanel.scss';
 
 const PageGroupContext = React.createContext<{ tabs: TabDef[]; pages: Record<string, number>; select: (group: string, page: number) => void }>({ tabs: [], pages: {}, select: () => {} });
@@ -2040,6 +2042,7 @@ export function WorkflowPanel({
     }
   }, [session, dismissing, anySlotEditing, refresh, t, onDismissed, bumpDismissedRefresh, conversationId]);
   const [intentOpen, setIntentOpen] = useState(false);
+  const logExport = useWorkflowLogExport(session.session_id);
 
   const handleSlotEditingChange = useCallback((key: string, editing: boolean) => {
     if (editing) {
@@ -2520,7 +2523,6 @@ export function WorkflowPanel({
           </span>
         </div>
           <div className='workflow-panel__header-tools'>
-          <WorkflowLogExportButton key={session.session_id} runId={session.session_id} />
           <WorkflowVersionsToolbar state={versions.state ?? { sessionId: session.session_id, enabled: false, currentVersionId: null, versions: [] }}
             loading={versions.loading} error={versions.error} onRetry={() => void versions.refresh()}
             onEnabledChange={versions.setEnabled} onSelect={version => navigate(`/memory-management/workflows/conversations/${encodeURIComponent(session.session_id)}/versions/${encodeURIComponent(version.id)}`)} />
@@ -2555,6 +2557,9 @@ export function WorkflowPanel({
             <div className='workflow-panel__intent-btn-wrap'>
               <Dropdown trigger={['click']} menu={{
                 items: [
+                  { key: 'logs', label: t('chat.workflowLogsExport'),
+                    icon: logExport.busy ? <LoadingOutlined /> : <DownloadOutlined />,
+                    disabled: logExport.busy, onClick: () => void logExport.exportLogs() },
                   { key: 'intent', label: t('chat.workflowIntentBtn'), icon: <InfoCircleOutlined />, onClick: () => setIntentOpen(true) },
                 ],
               }}>

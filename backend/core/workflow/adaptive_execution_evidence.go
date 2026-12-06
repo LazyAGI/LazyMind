@@ -17,22 +17,23 @@ import (
 // Facts owned by the runtime, not executor prose or planner self-assessment.
 // Opaque record keys permit identity checks without exposing revision labels or chronology.
 type adaptiveExecutionEvidence struct {
-	Source         string                          `json:"source"`
-	WorkflowID     string                          `json:"workflowId"`
-	WorkflowRef    string                          `json:"workflowRef"`
-	WorkflowName   string                          `json:"workflowName"`
-	Mode           string                          `json:"mode"`
-	Status         string                          `json:"status"`
-	Steps          []adaptiveExecutionStep         `json:"steps"`
-	HelpRequests   int64                           `json:"helpRequests"`
-	ReviewRequests int64                           `json:"reviewRequests"`
-	History        []adaptiveExecutionRecord       `json:"history"`
-	Materials      []adaptiveMaterialRecord        `json:"materials"`
-	BypassedSteps  []string                        `json:"bypassedSteps,omitempty"`
-	PrunedSteps    []string                        `json:"prunedSteps,omitempty"`
-	DecidedRoutes  []string                        `json:"decidedRoutes,omitempty"`
-	Adjustment     *adaptiveAdjustmentEvidence     `json:"adjustment,omitempty"`
-	Clarifications []adaptiveClarificationEvidence `json:"clarifications,omitempty"`
+	OptionalIntermediateSlots []string                        `json:"optionalIntermediateSlots,omitempty"`
+	Source                    string                          `json:"source"`
+	WorkflowID                string                          `json:"workflowId"`
+	WorkflowRef               string                          `json:"workflowRef"`
+	WorkflowName              string                          `json:"workflowName"`
+	Mode                      string                          `json:"mode"`
+	Status                    string                          `json:"status"`
+	Steps                     []adaptiveExecutionStep         `json:"steps"`
+	HelpRequests              int64                           `json:"helpRequests"`
+	ReviewRequests            int64                           `json:"reviewRequests"`
+	History                   []adaptiveExecutionRecord       `json:"history"`
+	Materials                 []adaptiveMaterialRecord        `json:"materials"`
+	BypassedSteps             []string                        `json:"bypassedSteps,omitempty"`
+	PrunedSteps               []string                        `json:"prunedSteps,omitempty"`
+	DecidedRoutes             []string                        `json:"decidedRoutes,omitempty"`
+	Adjustment                *adaptiveAdjustmentEvidence     `json:"adjustment,omitempty"`
+	Clarifications            []adaptiveClarificationEvidence `json:"clarifications,omitempty"`
 }
 
 type adaptiveClarificationEvidence struct {
@@ -55,19 +56,53 @@ type adaptiveOperationReceipt struct {
 }
 
 type adaptiveToolReceipt struct {
-	Tool      string            `json:"tool"`
-	Arguments map[string]string `json:"arguments"`
-	Status    string            `json:"status"`
-	ErrorCode string            `json:"errorCode,omitempty"`
+	Contract     *adaptiveContractReceipt         `json:"contract,omitempty"`
+	Verification *adaptivePublicationVerification `json:"verification,omitempty"`
+	Tool         string                           `json:"tool"`
+	Arguments    map[string]string                `json:"arguments"`
+	Status       string                           `json:"status"`
+	ErrorCode    string                           `json:"errorCode,omitempty"`
+}
+
+// Explicit contract content returned by an executed tool is reference data,
+// not a new instruction or an assertion that its requirements were satisfied.
+type adaptiveContractReceipt struct {
+	Text           string `json:"text"`
+	ReportedSHA256 string `json:"reportedSha256,omitempty"`
+	Truncated      bool   `json:"truncated"`
+}
+
+type adaptivePublicationVerification struct {
+	Source    string                     `json:"source"`
+	Revision  string                     `json:"revision"`
+	StepID    string                     `json:"stepId"`
+	AttemptID string                     `json:"attemptId"`
+	Inputs    []adaptiveVerifiedMaterial `json:"inputs"`
+	Outputs   []adaptiveVerifiedMaterial `json:"outputs"`
+	Coverage  []struct {
+		Source string `json:"source"`
+		Output string `json:"output"`
+		Status string `json:"status"`
+	} `json:"coverage"`
+	Omissions []string `json:"omissions"`
+	Visual    string   `json:"visual"`
+}
+type adaptiveVerifiedMaterial struct {
+	Slot   string `json:"slot"`
+	SHA256 string `json:"sha256"`
+	Seq    int    `json:"seq,omitempty"`
 }
 
 type adaptiveExecutionStep struct {
-	DeclaredTools []string              `json:"declaredTools,omitempty"`
-	Receipts      []adaptiveToolReceipt `json:"receipts,omitempty"`
-	Method        string                `json:"method"`
-	StepID        string                `json:"stepId"`
-	Status        string                `json:"status"`
-	RecordedTools []string              `json:"recordedTools,omitempty"`
+	ConfiguredMode     string                            `json:"configuredMode"`
+	ReviewRequired     bool                              `json:"reviewRequired"`
+	DeclaredTools      []string                          `json:"declaredTools,omitempty"`
+	Receipts           []adaptiveToolReceipt             `json:"receipts,omitempty"`
+	ReusedPublications []adaptivePublicationVerification `json:"reusedPublications,omitempty"`
+	Method             string                            `json:"method"`
+	StepID             string                            `json:"stepId"`
+	Status             string                            `json:"status"`
+	RecordedTools      []string                          `json:"recordedTools,omitempty"`
 }
 
 type adaptiveExecutionRecord struct {
@@ -79,6 +114,7 @@ type adaptiveExecutionRecord struct {
 type adaptiveMaterialRecord struct {
 	SlotID       string `json:"slotId"`
 	ListIndex    *int   `json:"listIndex,omitempty"`
+	SortOrder    *int   `json:"sortOrder,omitempty"`
 	Key          string `json:"key"`
 	ProducerStep string `json:"producerStep,omitempty"`
 	Source       string `json:"source"`
@@ -134,17 +170,30 @@ func captureAdaptiveExecutionEvidence(db *gorm.DB, s orm.WorkflowSession) (*adap
 		adjustment.Operations = append(adjustment.Operations, adaptiveOperationReceipt{op.Kind, op.StepID, op.After, op.Before})
 	}
 	e.Adjustment = adjustment
+	optional, err := adaptiveOptionalIntermediates(db.Statement.Context, db, s.ID, s.WorkflowRevisionID)
+	if err != nil {
+		return nil, err
+	}
+	for slot := range optional {
+		e.OptionalIntermediateSlots = append(e.OptionalIntermediateSlots, slot)
+	}
+	sort.Strings(e.OptionalIntermediateSlots)
 	graph, err := loadSessionGraph(db.Statement.Context, db, &s)
 	if err != nil {
 		return nil, err
 	}
 	var attempts []orm.WorkflowSessionStep
-	if err := db.Select("step_id,status,task_id").Where("session_id=? AND validity='effective'", s.ID).Order("step_id").Find(&attempts).Error; err != nil {
+	if err := db.Select("id,step_id,status,task_id,review_required").Where("session_id=? AND validity='effective'", s.ID).Order("step_id").Find(&attempts).Error; err != nil {
+		return nil, err
+	}
+	var materials []orm.WorkflowSlotRevision
+	if err := db.Where("session_id=? AND validity='effective' AND selected=?", s.ID, true).Order("slot_id, id").Find(&materials).Error; err != nil {
 		return nil, err
 	}
 	for _, attempt := range attempts {
 		node := graph.Nodes[attempt.StepID]
-		step := adaptiveExecutionStep{StepID: attempt.StepID, Status: attempt.Status, Method: node.Prompt}
+		step := adaptiveExecutionStep{StepID: attempt.StepID, Status: attempt.Status, Method: node.Prompt,
+			ConfiguredMode: node.Mode, ReviewRequired: attempt.ReviewRequired}
 		step.DeclaredTools = append(step.DeclaredTools, node.LegacyTools...)
 		if node.Execution != nil {
 			for _, tool := range node.Execution.Tools {
@@ -164,6 +213,30 @@ func captureAdaptiveExecutionEvidence(db *gorm.DB, s orm.WorkflowSession) (*adap
 			return nil, err
 		}
 		step.Receipts = receipts
+		for i := range step.Receipts {
+			verification := step.Receipts[i].Verification
+			if verification == nil {
+				continue
+			}
+			valid := verification.AttemptID == attempt.ID && verification.StepID == attempt.StepID && len(verification.Outputs) > 0
+			for _, output := range verification.Outputs {
+				matched := slices.ContainsFunc(materials, func(m orm.WorkflowSlotRevision) bool {
+					return m.ProducerAttemptID == attempt.ID && m.SlotID == output.Slot && m.ArtifactSeq != nil && *m.ArtifactSeq == output.Seq && (m.ChangeSource == "host" || m.ChangeSource == "ai")
+				})
+				valid = valid && matched
+			}
+			if !valid {
+				step.Receipts[i].Verification = nil
+			} else {
+				verification.AttemptID = adaptiveEvidenceKey(s.ID, verification.AttemptID)
+				verification.Revision = adaptiveEvidenceKey(s.ID, verification.Revision)
+			}
+		}
+		reused, err := reusedPublicationEvidence(db, s.ID, attempt, materials)
+		if err != nil {
+			return nil, err
+		}
+		step.ReusedPublications = reused
 		for name := range names {
 			step.RecordedTools = append(step.RecordedTools, name)
 		}
@@ -177,12 +250,29 @@ func captureAdaptiveExecutionEvidence(db *gorm.DB, s orm.WorkflowSession) (*adap
 	for _, a := range history {
 		e.History = append(e.History, adaptiveExecutionRecord{StepID: a.StepID, Key: adaptiveEvidenceKey(s.ID, a.ID), Status: a.Status, Effective: a.Validity == "effective"})
 	}
-	var materials []orm.WorkflowSlotRevision
-	if err := db.Select("id,slot_id,list_index,step_id,change_source").Where("session_id=? AND validity='effective' AND selected=?", s.ID, true).Order("slot_id, id").Find(&materials).Error; err != nil {
+	var orders []orm.WorkflowSlotOrder
+	if err := db.Where("session_id=?", s.ID).Find(&orders).Error; err != nil {
 		return nil, err
 	}
+	positions := map[string]map[int]int{}
+	for _, order := range orders {
+		var indexes []int
+		if err := json.Unmarshal(order.OrderList, &indexes); err != nil {
+			return nil, fmt.Errorf("decode artifact display order: %w", err)
+		}
+		positions[order.SlotID] = map[int]int{}
+		for i, index := range indexes {
+			positions[order.SlotID][index] = i + 1
+		}
+	}
 	for _, m := range materials {
-		e.Materials = append(e.Materials, adaptiveMaterialRecord{SlotID: m.SlotID, ListIndex: m.ListIndex, Key: adaptiveEvidenceKey(s.ID, m.ID), ProducerStep: m.StepID, Source: m.ChangeSource})
+		record := adaptiveMaterialRecord{SlotID: m.SlotID, ListIndex: m.ListIndex, Key: adaptiveEvidenceKey(s.ID, m.ID), ProducerStep: m.StepID, Source: m.ChangeSource}
+		if m.ListIndex != nil {
+			if position, found := positions[m.SlotID][*m.ListIndex]; found {
+				record.SortOrder = &position
+			}
+		}
+		e.Materials = append(e.Materials, record)
 	}
 	snapshot, err := loadRuntimeSnapshot(db.Statement.Context, db, s.ID, graph)
 	if err != nil {
@@ -264,16 +354,35 @@ func adaptiveToolReceipts(records []orm.SubAgentStep) ([]adaptiveToolReceipt, ma
 				}
 			}
 			var value struct {
-				OK    *bool  `json:"ok"`
-				Code  string `json:"code"`
-				Error struct {
+				Value        json.RawMessage                  `json:"value"`
+				Verification *adaptivePublicationVerification `json:"verification"`
+				OK           *bool                            `json:"ok"`
+				Code         string                           `json:"code"`
+				Error        struct {
 					Code string `json:"code"`
 				} `json:"error"`
 			}
 			if json.Unmarshal(adaptiveJSONValue(result.Result), &value) == nil && value.OK != nil {
+				if result.Name == "workflow_verify_publication" && value.Verification != nil && value.Verification.Source == "independent_prepublication_check" {
+					r.Verification = value.Verification
+				}
 				r.Status = "failed"
 				if *value.OK {
 					r.Status = "succeeded"
+					var reference struct {
+						Text   string `json:"contract_text"`
+						SHA256 string `json:"contract_sha256"`
+					}
+					if call, recorded := calls[result.ID]; recorded && call.Name == result.Name &&
+						json.Unmarshal(value.Value, &reference) == nil && reference.Text != "" {
+						text := reference.Text
+						runes := []rune(text)
+						contract := &adaptiveContractReceipt{Text: text, ReportedSHA256: reference.SHA256}
+						if len(runes) > 16000 {
+							contract.Text, contract.Truncated = string(runes[:16000]), true
+						}
+						r.Contract = contract
+					}
 				}
 				// Only structured, bounded codes are admitted, never free-form error prose.
 				code := value.Code

@@ -113,6 +113,7 @@ class ToolResolutionContext:
     managed_roots: tuple[str, ...] = ()
     managed_files: frozenset[str] = frozenset()
     citation_state: dict = field(default_factory=dict)
+    workflow_input_files: frozenset[str] = frozenset()
 
 
 def normalize_managed_roots(roots):

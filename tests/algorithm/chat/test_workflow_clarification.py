@@ -765,3 +765,51 @@ def test_startup_question_stops_the_agent_before_another_model_round(startup_too
     assert 'workflow' in events[0][1]
     assert toolkit.prepare_workflow.call_count == (source == 'core')
     client.get_state.assert_not_called()
+
+
+def test_generic_clarification_keeps_full_brief_through_trigger_and_next_card(startup_tools):
+    import lazyllm
+    from lazymind.chat.workflow import workflow_manager as manager
+    from lazymind.chat.engine.tools.ask_user import emit_question_card
+
+    _build, client, toolkit, events = startup_tools
+    original = '两间会议室容量6和10人，工作日9至18点，修改冲突必须保留原预约。'
+    runtime = {'clarification_fields': [
+        {'id': 'format', 'question': '交付格式？', 'type': 'text', 'required': True, 'reason': '选择格式'},
+    ]}
+    item = {'workflow_id': 'generic', 'workflow_ref': 'builtin:generic', 'revision_id': 'r1', 'runtime': runtime}
+    client.get_workflow.return_value.result = {
+        'revision_id': 'r1', 'runtime': runtime,
+        'compiled_graph': {'material_types': {}, 'material_producers': {}},
+    }
+    previous = lazyllm.globals.get('agentic_config')
+    lazyllm.globals['agentic_config'] = {'enable_workflow': True}
+    try:
+        contribution = manager.resolve_workflow_injection(
+            None, current_query='没有额外文档，依据上条需求。', workflow_catalog=[item],
+            workflow_activations=[manager.workflow_activation_from_catalog_item(item)],
+            clarification={'original_request': original},
+        )
+        lazyllm.globals['agentic_config'].update(contribution.agentic_config_patch)
+        trigger = next(tool for entry in contribution.tools for tool in entry.get('tools', [])
+                       if tool.__name__ == 'trigger_generic_workflow')
+        trigger(request_context='Original request: summary\nClarification answers: no files')
+        assert original in events[-1][1]['workflow']['original_request']
+        assert '没有额外文档' in events[-1][1]['workflow']['original_request']
+        result = trigger(input_bindings={'format': 'HTML'}, request_context='shortened')
+        assert result['session_id'] == 'session-1'
+        submitted = toolkit.prepare_workflow.call_args.kwargs['request_context']
+        assert original in submitted and '没有额外文档' in submitted
+        assert 'summary' not in submitted and 'shortened' not in submitted
+        # A second generic question carries the merged brief, without forcing
+        # a workflow identity or treating the earlier answer as a new task.
+        lazyllm.globals['agentic_config'].pop('workflow_session_id', None)
+        emit_question_card([{'id': 'date', 'text': '哪天交付？', 'type': 'text', 'reason': '确定交付日期'}])
+        assert original in events[-1][1]['original_request']
+        assert '没有额外文档' in events[-1][1]['original_request']
+        assert 'workflow' not in events[-1][1]
+    finally:
+        if previous is None:
+            lazyllm.globals.pop('agentic_config', None)
+        else:
+            lazyllm.globals['agentic_config'] = previous

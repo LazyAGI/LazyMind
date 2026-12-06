@@ -561,6 +561,76 @@ def test_call_quota_and_authorization_compose_without_counting_denied_calls():
     assert authorization_calls == ['denied', 'allowed']
 
 
+def test_workflow_input_path_validation_does_not_spend_execution_budget(tmp_path):
+    from lazyllm.tools.agent import ToolManager, HostFileIntent, HostFileResolution
+    from lazymind.chat.engine.agent_runtime.tool_call_guard import ToolCallQuota, ToolArgumentRetryExhausted
+    from lazymind.chat.engine.tools.workspace_context import ToolResolutionContext
+
+    source = tmp_path / 'current' / 'inputs' / 'context.json'
+    source.parent.mkdir(parents=True)
+    source.write_text('{}')
+    typo = tmp_path / 'misspelled' / 'inputs' / source.name
+    effects = []
+
+    @fc_register(host_file=lambda args: HostFileResolution(
+        dict(args), (HostFileIntent(args['context_path'], 'read'),)))
+    def revise_document(context_path: str):
+        '''Revise a document using its input context.
+
+        Args:
+            context_path (str): Existing input context file.
+        '''
+        effects.append(context_path)
+        return source.read_text()
+
+    def middleware():
+        return ToolExecutionMiddleware(
+            ToolManager([revise_document]), call_quota=ToolCallQuota({'revise_document': 1}),
+            tool_context=ToolResolutionContext(workflow_input_files=frozenset({str(source)})),
+        )
+
+    def call(path, identity):
+        return {'id': identity, 'function': {'name': 'revise_document', 'arguments': {'context_path': str(path)}}}
+
+    runtime = middleware()
+    # A bad locator must not reserve a slot against a valid call in the same batch.
+    batch = runtime.execute_with_records([call(typo, 'bad'), call(source, 'correct')])
+    assert batch.records[0].disposition is ToolExecutionDisposition.SKIPPED
+    assert str(source) in batch.results[0]['value']
+    assert batch.records[1].disposition is ToolExecutionDisposition.EXECUTED
+    assert effects == [str(source)]
+    assert 'call cap' in str(runtime.execute_with_records(call(source, 'again')).results)
+
+    runtime = middleware()
+    for i in range(3):
+        batch = runtime.execute_with_records(call(typo, str(i)))
+        assert batch.records[0].disposition is ToolExecutionDisposition.SKIPPED
+    with pytest.raises(ToolArgumentRetryExhausted):
+        runtime.execute_with_records(call(source, 'after-exhaustion'))
+    assert effects == [str(source)]
+
+
+def test_workflow_path_preflight_does_not_validate_output_destinations(tmp_path):
+    from dataclasses import replace
+    from lazyllm.tools.agent import HostFileIntent
+    from lazymind.chat.engine.tools.workspace_context import ToolResolutionContext
+    runtime = ToolExecutionMiddleware(None, tool_context=ToolResolutionContext(
+        workflow_input_files=frozenset({str(tmp_path / 'inputs' / 'context.json')})))
+    for arguments in ({'output_path': str(tmp_path / 'output' / 'context.json')},
+                      {'instruction': str(tmp_path / 'wrong' / 'inputs' / 'context.json')},
+                      {'context_path': str(tmp_path / 'inputs' / 'unrelated.json')}):
+        assert runtime._workflow_input_path_error(_prepared(arguments=arguments)) is None
+    # Directory and filename resemblance never turn a write/delete into a read.
+    for operation in ('write', 'delete'):
+        path = str(tmp_path / 'new' / 'inputs' / 'context.json')
+        call = replace(_prepared(arguments={'target': path}), host_files=(HostFileIntent(path, operation),))
+        assert runtime._workflow_input_path_error(call) is None
+    # Read semantics also work without an "inputs" directory or a *_path parameter.
+    path = str(tmp_path / 'misspelled' / 'context.json')
+    call = replace(_prepared(arguments={'document': path}), host_files=(HostFileIntent(path, 'read'),))
+    assert runtime._workflow_input_path_error(call)['ok'] is False
+
+
 def test_cached_window_repeat_survives_other_batches_and_resets_per_execution():
     monitor = ExactRepeatMonitor()
     target = 'workspace://tool_spills/result.txt'

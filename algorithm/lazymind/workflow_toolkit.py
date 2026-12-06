@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import tempfile
 import types
 import uuid
@@ -76,7 +77,8 @@ def materialize_workflow_package(
     only scripts/*.py from an in-memory pseudo path breaks those tools even though Core
     returned the complete pinned package.  The tree hash makes this cache immutable.
     """
-    identity = json.dumps([workflow_id, revision_id, tree_hash], separators=(',', ':'))
+    runtime_root = os.environ.get('LAZYMIND_RUNTIME_ROOT', '').strip()
+    identity = json.dumps([workflow_id, revision_id, tree_hash, runtime_root], separators=(',', ':'))
     # Keep the cache root short so bundled relative paths fit on Windows.
     key = hashlib.sha256(identity.encode('utf-8')).hexdigest()[:32]
     root = Path(tempfile.gettempdir()) / 'lm-wf' / key
@@ -104,7 +106,59 @@ def materialize_workflow_package(
             os.replace(temporary.name, target)
         finally:
             Path(temporary.name).unlink(missing_ok=True)
+    _materialize_installed_dependencies(root, files, runtime_root)
     return root
+
+
+def _materialize_installed_dependencies(root: Path, files: Dict[str, Any], runtime_root: str) -> None:
+    """Bind exact, already installed Node bundles to an immutable package.
+
+    No install scripts, network resolution, workflow IDs or source-checkout paths
+    are involved. Copying keeps an in-flight revision independent of host upgrades.
+    """
+    if not runtime_root:
+        return
+    installed = Path(runtime_root) / 'deps'
+    for name in sorted(files):
+        if Path(name).name != 'package-lock.json':
+            continue
+        directory = (root / name).parent
+        manifest = directory / 'package.json'
+        if not manifest.is_file() or (directory / 'node_modules').is_dir():
+            continue
+        prefix = str(Path(name).parent / 'node_modules') + '/'
+        if any(path.startswith(prefix) for path in files):
+            continue  # A vendored dependency tree belongs to the pinned package.
+        lock_bytes, manifest_bytes = (root / name).read_bytes(), manifest.read_bytes()
+        lock = json.loads(lock_bytes)
+        dependencies = json.loads(manifest_bytes).get('dependencies') or {}
+        for bundle in sorted(installed.glob('*/package-lock.json')):
+            bundle_manifest = bundle.parent / 'package.json'
+            modules = bundle.parent / 'node_modules'
+            if (not bundle_manifest.is_file() or not modules.is_dir()
+                    or bundle.read_bytes() != lock_bytes or bundle_manifest.read_bytes() != manifest_bytes):
+                continue
+            for dependency in dependencies:
+                package = modules / dependency / 'package.json'
+                if not package.resolve().is_relative_to(modules.resolve()):
+                    raise RuntimeError(f'Unsafe installed dependency path: {dependency}')
+                expected = (lock.get('packages') or {}).get('node_modules/' + dependency, {}).get('version')
+                if not expected or not package.is_file() or json.loads(package.read_bytes()).get('version') != expected:
+                    raise RuntimeError(f'Installed dependency does not match the pinned lock: {dependency}')
+            staging = Path(tempfile.mkdtemp(prefix='.dependencies-', dir=directory))
+            try:
+                shutil.copytree(modules, staging / 'node_modules', symlinks=False)
+                if bundle.read_bytes() != lock_bytes or bundle_manifest.read_bytes() != manifest_bytes:
+                    raise RuntimeError('Installed dependency bundle changed during materialization')
+                try:
+                    os.rename(staging / 'node_modules', directory / 'node_modules')
+                except OSError:
+                    if not (directory / 'node_modules').is_dir():
+                        raise
+                    # Another loader atomically installed the same pinned bundle.
+            finally:
+                shutil.rmtree(staging)
+            break
 
 
 def load_workflow_package_tools(
@@ -537,14 +591,18 @@ class HostWorkflowToolkit:
                 'instruction': (
                     'Workflow is complete; summarize the final result to the user.'
                     if completed else
-                    'Continue in this same ChatAgent turn by selecting exactly one ID from the '
-                    'returned ready_steps. Never batch IDs or start Workflow SubAgents in '
-                    'parallel; wait for each terminal result before selecting the next step. '
-                    'Stop only for a terminal state, required user input, explicit user '
-                    'boundary, or a failed step decision. If the next Ready '
-                    'Workflow step requires human approval, execute it with advance_step_and_hand_off; '
-                    'approval happens after that step runs, for its result, so do not ask whether '
-                    'to execute the step.'
+                    ('Core committed a dynamic adjustment. Superseded attempts are previous versions, '
+                     'not execution failures. The workflow remains active; use the returned Ready frontier '
+                     'to execute the new revision within the authorized scope. '
+                     if superseded else '')
+                    + ('Continue in this same ChatAgent turn by selecting exactly one ID from the '
+                       'returned ready_steps. Never batch IDs or start Workflow SubAgents in '
+                       'parallel; wait for each terminal result before selecting the next step. '
+                       'Stop only for a terminal state, required user input, explicit user '
+                       'boundary, or a failed step decision. If the next Ready '
+                       'Workflow step requires human approval, execute it with advance_step_and_hand_off; '
+                       'approval happens after that step runs, for its result, so do not ask whether '
+                       'to execute the step.')
                 ),
             },
             'command_id': resolved_command_id,

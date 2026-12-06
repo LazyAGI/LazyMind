@@ -103,7 +103,7 @@ func TestCanonicalQueuePreservesLaunchAndCurrentRequirements(t *testing.T) {
 		t.Run(validator, func(t *testing.T) {
 			db := dispatchDB(t, true)
 			seedDispatchStep(t, db, "paper-context")
-			params := map[string]any{"launch_user_input": "Only supplied sources; no simulation", "current_user_input": "Continue in English",
+			params := map[string]any{"launch_user_input": "Only supplied sources; no simulation", "current_user_input": "Continue in English", "partial_indices": map[string][]int{"pages": {3}, "notes": {}},
 				"workflow_runtime": map[string]any{"execution": map[string]any{"version": "1", "steps": map[string]any{"step": map[string]any{"output_validator": validator}}}}}
 			raw, err := json.Marshal(params)
 			if err != nil {
@@ -122,6 +122,9 @@ func TestCanonicalQueuePreservesLaunchAndCurrentRequirements(t *testing.T) {
 			var value executor.AttemptContext
 			if err := json.Unmarshal(outbox.PayloadJSON, &value); err != nil {
 				t.Fatal(err)
+			}
+			if len(value.PartialSelector["pages"]) != 1 || value.PartialSelector["pages"][0] != 3 || value.PartialSelector["notes"] == nil {
+				t.Fatalf("partial scope lost: %+v", value.PartialSelector)
 			}
 			if value.LaunchRequest != params["launch_user_input"] || value.UserRequest != params["current_user_input"] {
 				t.Fatalf("requirements lost: %+v", value)

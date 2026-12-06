@@ -628,6 +628,10 @@ def _workflow_material_bindings_section(params: Dict[str, Any]) -> str:
         revision_binding = (params.get('remote_input_bindings') or {}).get(slot)
         if revision_binding is not None:
             bindings[str(slot)]['revision_binding'] = revision_binding
+        prior_output = (params.get('remote_prior_outputs') or {}).get(slot)
+        if prior_output:
+            bindings[str(slot)]['role'] = 'own_prior_output_for_revision'
+            bindings[str(slot)]['publish_correction_to'] = prior_output
     return '\n'.join((
         'These are typed Workflow material bindings, not user-uploaded attachments.',
         'For kind=value, pass the exact value to scalar tool arguments. For kind=reference, '
@@ -1319,6 +1323,7 @@ async def run_subagent_stream(
     model_fallback_current_id: str = '',
     model_fallback_candidates: Optional[List[Dict[str, Any]]] = None,
     model_fallback_initial_switch: Optional[Dict[str, Any]] = None,
+    publication_barrier=None,
 ):
     """Async generator yielding Task SSE lines.
 
@@ -1451,6 +1456,13 @@ async def run_subagent_stream(
 
     def _emit(ev: Dict[str, Any]) -> None:
         event_type = ev.get('type')
+        if event_type == 'publication_read_barrier':
+            if publication_barrier is not None:
+                publication_barrier.wait(lambda: loop.call_soon_threadsafe(
+                    stream_events.put_nowait, {'type': 'publication_barrier'}))
+            return
+        if event_type == 'artifact' and publication_barrier is not None:
+            publication_barrier.emitted(ev.get("slot"), ev.get("seq", 1))
         if event_type == 'think' and not include_reasoning:
             return
         if (
@@ -1632,6 +1644,12 @@ async def run_subagent_stream(
                       for value in (values or ())),
                 ]),
                 citation_state=agentic_config['citation_state'],
+                workflow_input_files=normalize_managed_files([
+                    path
+                    for key, value in (params.get('remote_inputs') or {}).items()
+                    if (params.get('remote_input_transports') or {}).get(key) == 'path'
+                    for path in (value if isinstance(value, list) else [value])
+                ]) if effective_agent_type == 'workflow_step' else frozenset(),
             ),
         )
 
@@ -1951,9 +1969,14 @@ async def run_subagent_stream(
             yield 'data: [DONE]\n\n'
             return
 
-        # Commit valid required drafts before enforcing the delivery contract.
-        if required_output_keys:
-            _auto_flush_drafts(ctx, db)
+        # Drain the verifier's preceding batch before any boundary-time inventory
+        # read. The consumer commits it while this generator is suspended; waiting
+        # synchronously here would block the very consumer that must acknowledge it.
+        if publication_barrier is not None:
+            yield _sse({'type': 'publication_barrier'})
+        if cancel_check is not None:
+            cancel_check(None)
+        _auto_flush_drafts(ctx, db)
 
         # Completeness check: every required output key must have at least one artifact.
         saved = set(ctx.saved_keys())
@@ -1964,6 +1987,8 @@ async def run_subagent_stream(
             ev = emitted.pop(0)
             ev['task_id'] = task_id
             yield _sse(ev)
+        if publication_barrier is not None:
+            yield _sse({'type': 'publication_barrier'})
         artifacts = [*db.load_artifacts(task_id), *ctx.local_artifacts()]
         # Workflow acceptance checks publication records only. A saved locator or
         # resumed record is sufficient; do not open bodies or rejudge their content.
@@ -2045,12 +2070,6 @@ async def run_subagent_stream(
                 return
 
         cost = round(time.time() - start_time, 3)
-        # Auto-flush any pending drafts before emitting done.
-        _auto_flush_drafts(ctx, db)
-        while emitted:
-            ev = emitted.pop(0)
-            ev['task_id'] = task_id
-            yield _sse(ev)
         if cancel_check is not None:
             cancel_check(None)
         yield _sse({
@@ -2123,6 +2142,7 @@ def _auto_flush_drafts(ctx: 'SubAgentContext', db: Any) -> None:
     _, required_keys = resolve_output_contract(ctx.agent_type, ctx.output_slots, ctx.params)
     required = set(required_keys)
     saved = set(ctx.saved_keys())
+    prepared = []
     for base_key, list_index, original_type, content in ctx.list_pending_drafts():
         if required:
             if base_key not in required and base_key not in saved:
@@ -2139,15 +2159,18 @@ def _auto_flush_drafts(ctx: 'SubAgentContext', db: Any) -> None:
                 base_key, ctx.task_id,
             )
             continue
-        try:
-            sort_order = (list_index + 1) if list_index is not None else None
-            subagent_tools._save_artifact(
-                base_key, content, content_type=original_type, sort_order=sort_order,
-            )
-            ctx.delete_draft(base_key, list_index)
-            LOG.info('[SubAgent] auto-flushed draft key=%r for task=%s', base_key, ctx.task_id)
-        except Exception as exc:
-            LOG.warning('[SubAgent] auto-flush draft key=%r failed: %s', base_key, exc)
+        # Draft identities already contain durable indices, not UI positions.
+        # Preserve the same generic-write admission as save_artifacts, then use
+        # the Host's known index without reading or guessing the display order.
+        subagent_tools._validate_generic_artifact_write(ctx, base_key)
+        prepared.append((base_key, list_index, subagent_tools._prepare_artifact(
+            base_key, content, content_type=original_type, internal_publish=True, publisher_list_index=list_index,
+        )))
+    # Prepare the whole batch before emitting its first item, like save_artifacts.
+    for base_key, list_index, artifact in prepared:
+        subagent_tools._publish_artifact(artifact)
+        ctx.delete_draft(base_key, list_index)
+        LOG.info('[SubAgent] auto-flushed draft key=%r for task=%s', base_key, ctx.task_id)
 
 
 def _coerce_str_list(value: Any) -> List[str]:
@@ -2407,6 +2430,21 @@ def _rebuild_history_from_steps(db: Any, task_id: str) -> List[Dict[str, Any]]:
     for step in steps:
         role = step.get('role')
         content = step.get('content') or {}
+        # Host publication checks are durable acceptance evidence, not Agent
+        # turns. They may occur between a publisher call and its result; replaying
+        # them would split that exchange and discard an already completed call.
+        if role == 'assistant':
+            records = (content.get('assistant_message') or content).get('tool_calls') or []
+        elif role == 'tool':
+            records = content.get('tool_results') or []
+        else:
+            records = []
+        if records and all(
+            (record.get('name') or (record.get('function') or {}).get('name')) == 'workflow_verify_publication'
+            and str(record.get('id') or record.get('tool_call_id') or '').startswith('publication-')
+            for record in records
+        ):
+            continue
         if role == 'assistant':
             if pending_ids:
                 break

@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 
 import lazyllm
 import pytest
@@ -200,10 +199,51 @@ def test_concurrent_public_requests_keep_their_own_pinned_package(no_model):
 
 @pytest.mark.parametrize('configured', ['', '/configured/python'])
 def test_export_font_subset_uses_service_python_or_explicit_override(monkeypatch, configured):
-    observed = []
     monkeypatch.setenv('LAZYMIND_FONT_SUBSET_PYTHON', configured)
-    monkeypatch.setattr(ppt.subprocess, 'run', lambda command, **kwargs: (
-        observed.append(kwargs) or SimpleNamespace(returncode=0, stdout='{"status":"ok"}')))
-    assert ppt._run(['node', 'configured-exporter'], 30) == {'status': 'ok'}
-    assert observed[0]['env']['LAZYMIND_FONT_SUBSET_PYTHON'] == (configured or sys.executable)
-    assert observed[0]['env']['LAZYMIND_PPT_EXTERNAL_OFFLINE'] == '1'
+    result = ppt._run([sys.executable, '-c',
+                       'import os,json; print(json.dumps({"python":os.environ["LAZYMIND_FONT_SUBSET_PYTHON"],'
+                       '"offline":os.environ["LAZYMIND_PPT_EXTERNAL_OFFLINE"]}))'], 10)
+    assert result == {'python': configured or sys.executable, 'offline': '1'}
+
+
+@pytest.mark.parametrize('exit_code', [0, 7])
+def test_renderer_reaps_descendants_even_when_launcher_has_exited(tmp_path, exit_code):
+    import os
+    import subprocess
+
+    if os.name == 'nt':
+        pytest.skip('POSIX process-group lifecycle regression')
+    pid_file = tmp_path / 'child.pid'
+    script = (
+        'import subprocess,sys,json,pathlib; '
+        'p=subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"]); '
+        f'pathlib.Path({str(pid_file)!r}).write_text(str(p.pid)); '
+        'print(json.dumps({"status":"ok"}),flush=True); '
+        f'sys.exit({exit_code})'
+    )
+    if exit_code:
+        with pytest.raises(ppt.ExternalToolError) as failure:
+            ppt._run([sys.executable, '-c', script], 10)
+        assert failure.value.code == 'RENDER_PROCESS_EXIT'
+    else:
+        assert ppt._run([sys.executable, '-c', script], 10) == {'status': 'ok'}
+    pid = int(pid_file.read_text())
+    # Reparented processes may briefly remain zombies before the OS reaps them.
+    status = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+    assert not status or status.startswith('Z')
+
+
+def test_renderer_timeout_is_distinct_and_does_not_retry(caplog):
+    with caplog.at_level('INFO'), pytest.raises(ppt.ExternalToolError) as failure:
+        ppt._run([sys.executable, '-c', 'import time; time.sleep(60)'], 0.1)
+    assert failure.value.code == 'RENDER_TIMEOUT'
+    assert sum('"failure": "deadline"' in r.message for r in caplog.records) == 1
+
+
+def test_renderer_failure_is_classified_without_exposing_child_output():
+    script = ('import json; print(json.dumps({"status":"failed",'
+              '"error":"page.screenshot: Timeout exceeded SECRET"})); raise SystemExit(1)')
+    with pytest.raises(ppt.ExternalToolError) as failure:
+        ppt._run([sys.executable, '-c', script], 10)
+    assert failure.value.code == 'RENDER_BROWSER_TIMEOUT'
+    assert 'SECRET' not in str(failure.value)

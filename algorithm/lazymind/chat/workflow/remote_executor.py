@@ -169,6 +169,8 @@ class RemoteWorkflowExecutor:
             failure_code = 'LAZYMIND_EXECUTION_FAILED'
             terminal_event: Optional[Dict[str, Any]] = None
             post_step_checkpoint = None
+            from .publication_barrier import PublicationBarrier
+            publication_barrier = PublicationBarrier(lease_lost)
             try:
                 from lazymind.chat.engine.subagent.runner import run_subagent_stream
                 params = dict(spec.get('params') or {})
@@ -194,6 +196,7 @@ class RemoteWorkflowExecutor:
                 params['remote_input_types'] = input_types
                 params['remote_input_transports'] = input_transports
                 params['remote_input_value_slots'] = direct_value_slots
+                params['remote_prior_outputs'] = dict(context.get('prior_outputs') or {})
                 task.update({
                     'id': task_id,
                     'params': params,
@@ -219,6 +222,9 @@ class RemoteWorkflowExecutor:
                     }
 
                 shared_instructions = [str(value) for value in execution.get('constraints', [])]
+                if metadata.get('adaptive_enabled') == 'true':
+                    from .acceptance_policy import REQUIREMENT_INTERPRETATION
+                    shared_instructions.append(REQUIREMENT_INTERPRETATION)
                 # Core's immutable attempt context owns runtime-only instructions
                 # (including answered clarification and adaptive trial evidence).
                 # execution_spec.params predates dispatch and does not contain
@@ -233,10 +239,17 @@ class RemoteWorkflowExecutor:
                     shared_instructions.append(
                         'Read-only sources from BEFORE this adaptive trial (not current outputs): '
                         + json.dumps(prior_outputs, ensure_ascii=False)
-                        + '. Read these exact input aliases with get_artifact before transforming prior output. '
+                        + '. For prior content you need to revise, use these exact input aliases with get_artifact '
+                        'if its full value is not already supplied in the bound inputs. Do not reread every '
+                        'unchanged configuration value. '
                         'The normal output slots were invalidated for this new attempt; do not use '
                         'find_artifact on those output slots to locate the old source. Publish new results '
-                        'only to the original declared output slots; never overwrite the source file.')
+                        'only to the original declared output slots; never overwrite the source file. '
+                        'These are YOUR OWN earlier outputs supplied as revision sources, not upstream '
+                        'authority. Correct their known defects in the new outputs according to the current '
+                        'bound inputs and runtime amendments. Do not report_workflow_input_conflict on '
+                        'these aliases or delegate their repair to an upstream producer: this step owns '
+                        'that repair. Real conflicts in other steps\' bound outputs must still be reported.')
                 for skill in execution.get('skill_files', []):
                     shared_instructions.append(
                         f"Pinned workflow Skill ({skill['path']}):\n{skill['content']}")
@@ -293,6 +306,7 @@ class RemoteWorkflowExecutor:
                     initial_steps = list(spec.get('steps') or [])
                     stream = run_subagent_stream(
                         task_id=task_id,
+                        publication_barrier=publication_barrier,
                         resume=bool(initial_steps),
                         model_config=spec.get('llm_config'),
                         tool_config=spec.get('tool_config'),
@@ -311,6 +325,10 @@ class RemoteWorkflowExecutor:
                     frames = bounded_frames(
                         stream, params, lambda: self._cancel_subagent(task_id),
                     ) if policy_for(params) else stream
+                    if metadata.get('adaptive_enabled') == 'true' and context.get('acceptance_criteria'):
+                        frames = self._verified_publications(
+                            frames, context, inputs, workspace, spec.get('llm_config'), lease_lost,
+                        )
                     async with aclosing(frames):
                         async for frame in frames:
                             event = self._parse_frame(frame)
@@ -335,6 +353,9 @@ class RemoteWorkflowExecutor:
                                 await self.runtime.artifact(client, attempt_id, lease, artifact)
                                 artifacts.append(artifact)
                                 check_artifacts.append(check_artifact or artifact)
+                                publication_barrier.committed(artifact["slot"], artifact["seq"])
+                            elif kind == 'publication_barrier':
+                                continue
                             elif kind not in {'done', 'error'}:
                                 await self.runtime.task_event(client, task_id, lease, event)
 
@@ -385,6 +406,7 @@ class RemoteWorkflowExecutor:
                     'type': 'error', 'status': 'failed', 'message': failure,
                 }
             finally:
+                publication_barrier.close()
                 stopped.set()
                 heartbeat_thread.join(timeout=1)
 
@@ -421,6 +443,56 @@ class RemoteWorkflowExecutor:
                 # Runtime terminal state wins first; the ordinary LazyMind event is
                 # then persisted and invokes existing Chat handoff/synthetic hooks.
                 await self.runtime.task_event(client, task_id, lease, terminal_event)
+
+    async def _verified_publications(self, frames, context, inputs, workspace, llm_config, lease_lost):
+        """Keep one tool's contiguous publication batch together, preserving checkpoints."""
+        from .publication_verification import verify_publication
+        pending = []
+        checked = set(context.get('required_outputs') or []) | set(context.get('visible_outputs') or [])
+
+        async def flush():
+            artifacts = [{key: event.get(key) for key in ('slot', 'content_type', 'seq', 'value')}
+                         for _, event in pending if event.get('slot') in checked]
+            if artifacts:
+                receipt = await asyncio.to_thread(
+                    verify_publication, context, inputs, artifacts, workspace, llm_config,
+                )
+                # These receipts are replayed as tool calls after recovery. Keep
+                # their IDs within provider limits even for long output names.
+                identity = json.dumps([context['attempt_id'], artifacts[0]['slot'], artifacts[0]['seq']])
+                call_id = 'publication-' + hashlib.sha256(identity.encode()).hexdigest()[:48]
+                calls = {'type': 'tool_calls', 'tool_calls': [{
+                    'id': call_id, 'name': 'workflow_verify_publication', 'args': {},
+                }]}
+                results = {'type': 'tool_results', 'tool_results': [{
+                    'tool_call_id': call_id, 'name': 'workflow_verify_publication',
+                    'result': json.dumps({'ok': True, 'verification': receipt}, ensure_ascii=False),
+                }]}
+                results['durable_tool_results'] = results['tool_results']
+                if not lease_lost.is_set():
+                    for event in (calls, results):
+                        yield 'data: ' + json.dumps(event, ensure_ascii=False) + '\n\n'
+            if not lease_lost.is_set():
+                for frame, _ in pending:
+                    yield frame
+            pending.clear()
+
+        async with aclosing(frames):
+            async for frame in frames:
+                event = self._parse_frame(frame)
+                if event and event.get('type') == 'artifact':
+                    pending.append((frame, event))
+                    continue
+                if pending:
+                    if self._was_interrupted(event) or lease_lost.is_set():
+                        pending.clear()
+                    else:
+                        async for output in flush():
+                            yield output
+                yield frame
+            if pending and not lease_lost.is_set():
+                async for output in flush():
+                    yield output
 
     @staticmethod
     def _was_interrupted(event: Optional[Dict[str, Any]]) -> bool:
