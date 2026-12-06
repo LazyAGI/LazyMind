@@ -136,6 +136,7 @@ def package_html_fonts(html, family, records, text=''):
     # Keeping both makes file-origin renderers load the unmanaged relative URL
     # as well as the resolved managed face, causing document.fonts.load to fail.
     # Remove only identical basic faces; custom sources/ranges/descriptors stay.
+
     def deduplicate(match):
         def face(rule):
             declarations = {}
@@ -150,7 +151,10 @@ def package_html_fonts(html, family, records, text=''):
                 return rule[0]
             if declarations['font-family'].strip('"\'').casefold() != family.casefold():
                 return rule[0]
-            source = re.fullmatch(r'url\(\s*(["\']?)(/static-files/presentation-fonts/[a-f0-9]{64}\.(?:ttf|otf))\1\s*\)', declarations['src'])
+            source = re.fullmatch(
+                r'url\(\s*(["\']?)(/static-files/presentation-fonts/[a-f0-9]{64}\.(?:ttf|otf))\1\s*\)',
+                declarations['src'],
+            )
             if source and any(source[2].endswith('/' + record['file'])
                               and declarations['font-weight'] == str(record['weight'])
                               and declarations['font-style'] == record['style'] for record in records):

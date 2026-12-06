@@ -54,11 +54,6 @@
     "path": "workflows/test-workflow",
     "updated_at": "2026-11-13T13:45:03+08:00"
   },
-  "c56e7c1350481bed6d783e9d1272b7c842b07cc4dc7beb6b54434d9227b8e44f": {
-    "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
-    "path": "workflows/product_solution_delivery",
-    "updated_at": "2026-11-13T13:45:03+08:00"
-  },
   "dec6d90886069237bb68b4af139fb1cc2d61a9c9d4c6299cfda609d952297ea3": {
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
     "path": "workflows/academic_research_pipeline",
@@ -68,5 +63,10 @@
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
     "path": "workflows/superpowers-reliability",
     "updated_at": "2026-11-13T13:45:03+08:00"
+  },
+  "e70507734c0ec37f3db7c2d23b020ee26b6ac230ebd3bc814cd0cf5552f7e7db": {
+    "commit": "a7abacd58eb49e1cd1a5af79a9da0f26dfceb9e3",
+    "path": "workflows/product_solution_delivery",
+    "updated_at": "2026-12-07T00:58:12+08:00"
   }
 }

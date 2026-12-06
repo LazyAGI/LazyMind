@@ -1462,7 +1462,7 @@ async def run_subagent_stream(
                     stream_events.put_nowait, {'type': 'publication_barrier'}))
             return
         if event_type == 'artifact' and publication_barrier is not None:
-            publication_barrier.emitted(ev.get("slot"), ev.get("seq", 1))
+            publication_barrier.emitted(ev.get('slot'), ev.get('seq', 1))
         if event_type == 'think' and not include_reasoning:
             return
         if (

@@ -353,7 +353,7 @@ class RemoteWorkflowExecutor:
                                 await self.runtime.artifact(client, attempt_id, lease, artifact)
                                 artifacts.append(artifact)
                                 check_artifacts.append(check_artifact or artifact)
-                                publication_barrier.committed(artifact["slot"], artifact["seq"])
+                                publication_barrier.committed(artifact['slot'], artifact['seq'])
                             elif kind == 'publication_barrier':
                                 continue
                             elif kind not in {'done', 'error'}:
