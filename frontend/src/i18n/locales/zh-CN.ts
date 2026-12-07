@@ -2511,6 +2511,7 @@ const zhCN = {
     },
     setupFeedback: {
       environmentMismatch: "现有接入配置属于其他 LazyMind 环境。请核对当前环境，再重新配置接入。",
+      codexSwitchDeployment: "Codex 已有其他部署的接入配置。打开开关可切换到当前部署。",
       workbuddyRegistrationOccupied: "WorkBuddy 已连接到另一套 LazyMind 部署。请先在原部署中断开，再连接到这里。",
       readFailed: "无法读取接入配置，请重新检测。",
       enableFailed: "开启失败，请重试。",
@@ -2769,6 +2770,7 @@ const zhCN = {
     statusTimedOut: "检测 Agent 状态超时。请刷新后重试。",
     bridgeUnavailable: "本机 Agent 服务不可用。请打开 LazyMind Desktop，或在开发环境中运行 make assistant-bridge-start。",
     bridgePlatformMismatch: "当前页面与助理桥接器运行在不同操作系统中。Windows + WSL/Docker 场景请停止 WSL/Linux 桥接器，并启动 Windows 原生桥接器。",
+    bridgeVersionMismatch: "本机助理桥接器与当前页面版本不匹配。请从运行此页面的 LazyMind 工作副本启动助理桥接器，然后重新检测。",
     dshExecutorConnect: "请先通过安装引导连接 DSH 插件",
     dshExecutorWaiting: "正在等待 DSH 插件提供对话执行服务，请确认已安装最新版插件并打开 DSH",
     executorDetectionReady: "本机检测服务已就绪",

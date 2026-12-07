@@ -202,7 +202,8 @@ down. Reopen Desktop to restore the connection after an exit.
 Desktop upgrades retain the connector home, pairings and native registrations.
 When a bundled connector changes, a healthy release can replace the selected
 release for that host. WorkBuddy has one registration per operating-system
-user. Disconnect it in the owning deployment before connecting it elsewhere.
+user. Turn on WorkBuddy in the target deployment to switch the registration.
+Approve the new MCP registration in WorkBuddy if prompted.
 
 For optional Docker development, run `make assistant-bridge-start` after
 starting Compose. The developer Bridge uses its own connector home and the
@@ -210,8 +211,12 @@ frontend port of that checkout. Use `make assistant-bridge-stop` from the
 matching checkout and port to stop it. Compose startup and shutdown leave the
 host integration independent. WSL runs the native Windows launcher.
 
-The Local source runtime can use its existing developer Bridge with a
-separate `LAZYMIND_HOME` if Desktop already owns the default connector home.
+The Local source runtime automatically uses a separate `local-bridge` connector
+directory when Desktop owns the default connector home, including after
+Desktop is uninstalled. Start and stop the Local Bridge from the same checkout.
+Local startup stages the Bridge from that checkout and automatically replaces
+an older Bridge registered solely for this Local deployment. A restart within
+the same connector directory retains its credentials and Agent registrations.
 Developer Bridge startup chooses an available loopback address when another
 listener is incompatible. Browser clients discover it on ports 19091–19100.
 

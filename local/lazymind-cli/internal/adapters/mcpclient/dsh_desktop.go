@@ -471,6 +471,13 @@ func (a *Adapter) changeDSHProfile(ctx context.Context, source *workflowconnecto
 		if err = lockPatch(); err != nil {
 			return err
 		}
+		state, err := readDSHConfig(a.dshConfigPath(), a.self, a.home, a.hostID)
+		if err != nil {
+			return err
+		}
+		if (state.configured && !state.owned) || state.workflowMismatch {
+			return nil
+		}
 	}
 	patch, err := snapshotDSHFile(a.dshConfigPath())
 	if err != nil {
@@ -594,6 +601,9 @@ func (a *Adapter) changeDSHDesktop(ctx context.Context, connect bool) agentinteg
 	s = a.dshDesktopStatusWithRuntime(runtime)
 	a.inspectConfiguration(&s)
 	if connect && !s.CanConnect {
+		return s
+	}
+	if !connect && !s.CanDisconnect {
 		return s
 	}
 	var source *workflowconnector.Installation

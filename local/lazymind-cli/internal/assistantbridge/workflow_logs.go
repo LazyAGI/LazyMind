@@ -109,9 +109,9 @@ func (s *Server) handleWorkflowLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job := &pendingWorkflowLog{read: read, pair: pair, entries: make(chan []workflowHostLog, 1)}
-	s.mu.Lock()
+	s.workflowLogsMu.Lock()
 	if s.workflowLogs[pair.ConnectorID] != nil {
-		s.mu.Unlock()
+		s.workflowLogsMu.Unlock()
 		writeJSON(w, http.StatusConflict, map[string]string{"code": "LOG_HOST_BUSY"})
 		return
 	}
@@ -119,11 +119,11 @@ func (s *Server) handleWorkflowLogs(w http.ResponseWriter, r *http.Request) {
 		s.workflowLogs = make(map[string]*pendingWorkflowLog)
 	}
 	s.workflowLogs[pair.ConnectorID] = job
-	s.mu.Unlock()
+	s.workflowLogsMu.Unlock()
 	defer func() {
-		s.mu.Lock()
+		s.workflowLogsMu.Lock()
 		delete(s.workflowLogs, pair.ConnectorID)
-		s.mu.Unlock()
+		s.workflowLogsMu.Unlock()
 	}()
 
 	select {
@@ -135,8 +135,8 @@ func (s *Server) handleWorkflowLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) takeWorkflowLogRead(pair workflowhost.Pairing) *workflowLogRead {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.workflowLogsMu.Lock()
+	defer s.workflowLogsMu.Unlock()
 	job := s.workflowLogs[pair.ConnectorID]
 	if job == nil || job.sent || job.pair != pair {
 		return nil
@@ -157,8 +157,8 @@ func (s *Server) handleWorkflowLogResult(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "LOG_HOST_INVALID_RESULT"})
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.workflowLogsMu.Lock()
+	defer s.workflowLogsMu.Unlock()
 	job := s.workflowLogs[pair.ConnectorID]
 	if job == nil || !job.sent || job.pair != pair || job.read.ID != r.PathValue("request") {
 		writeJSON(w, http.StatusNotFound, map[string]string{"code": "LOG_HOST_REQUEST_EXPIRED"})

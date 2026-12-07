@@ -501,7 +501,7 @@ func runAssistant(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		}
 		return printJSON(stdout, status)
 	case "status":
-		status, err := assistantbridge.Health(ctx, *address)
+		status, err := assistantbridge.DeveloperHealth(ctx, *address)
 		if err != nil {
 			return err
 		}
@@ -527,19 +527,10 @@ func serveAssistant(ctx context.Context, address string, desktop bool, stderr io
 			return err
 		}
 		defer unlock()
-	}
-	// Fresh installs need the packaged sources. Existing installations keep
-	// their selected release until the user confirms an upgrade.
-	if self, selfErr := os.Executable(); selfErr == nil {
-		var packageErr error
-		if desktop {
-			packageErr = workflowconnector.ProvisionDesktop(ctx, store.Directory(), self)
-		} else {
-			packageErr = workflowconnector.Provision(ctx, store.Directory(), self, false)
-		}
-		if packageErr != nil {
-			_, _ = fmt.Fprintln(stderr, "Workflow Connector package:", packageErr)
-		}
+	} else if owned, err := connectorconfig.DesktopBridgeRecorded(store.Directory()); err != nil {
+		return err
+	} else if owned {
+		return errors.New("LazyMind Desktop owns this connector home; use assistant start to select a Local Bridge directory")
 	}
 	bridge, err := mcpbridge.New(store)
 	if err != nil {
@@ -562,16 +553,27 @@ func serveAssistant(ctx context.Context, address string, desktop bool, stderr io
 	if err != nil {
 		return err
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	hostDone := make(chan struct{})
-	defer func() { cancel(); <-hostDone }()
-	go func() {
-		defer close(hostDone)
-		if hostErr := runAgentHosts(runCtx, api, policy, []string{"codex", "cursor", "workbuddy"}, "", stderr); hostErr != nil && runCtx.Err() == nil {
+	provision := func(ctx context.Context) {
+		// Fresh installs need the packaged sources. Existing installations keep
+		// their selected release until the user confirms an upgrade.
+		if self, selfErr := os.Executable(); selfErr == nil {
+			var packageErr error
+			if desktop {
+				packageErr = workflowconnector.ProvisionDesktop(ctx, store.Directory(), self)
+			} else {
+				packageErr = workflowconnector.Provision(ctx, store.Directory(), self, false)
+			}
+			if packageErr != nil {
+				_, _ = fmt.Fprintln(stderr, "Workflow Connector package:", packageErr)
+			}
+		}
+	}
+	runHosts := func(ctx context.Context) {
+		if hostErr := runAgentHosts(ctx, api, policy, []string{"codex", "cursor", "workbuddy"}, "", stderr); hostErr != nil && ctx.Err() == nil {
 			_, _ = fmt.Fprintln(stderr, "LazyMind Assistant host stopped:", hostErr)
 		}
-	}()
-	return server.Serve(runCtx)
+	}
+	return server.Serve(ctx, provision, runHosts)
 }
 
 func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) error {

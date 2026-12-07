@@ -120,7 +120,7 @@ test('Windows PowerShell preserves literal paths and normalizes native failures'
     f.env.LAZYMIND_WSL_BRIDGE_DEPLOYMENT = 'local';
     success(f.run('start'), 'start');
     assert.deepEqual(f.calls()[0].args, ['assistant', 'start', '--client-id', `local:${f.source}:8090`]);
-    assert.equal(f.calls()[0].profile, 'desktop');
+    assert.equal(f.calls()[0].profile, 'local-bridge');
   });
   for (const mode of ['missing-script', 'missing-source', 'fail-start', 'fail-status', 'invalid-json', 'not-running', 'wrong-platform', 'string-running']) {
     await t.test(`start fails truthfully for ${mode}`, t => {

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"lazymind/agentconnector/internal/adapters/codex"
@@ -44,6 +45,7 @@ const (
 type Server struct {
 	codexRecovery       codexRecoveryBroker
 	workbuddyIdentities workbuddyhost.Broker
+	workflowLogsMu      sync.Mutex // Lets workflow polls proceed while agent actions wait for readiness.
 	workflowLogs        map[string]*pendingWorkflowLog
 	address             string
 	bridge              *mcpbridge.Bridge
@@ -56,11 +58,21 @@ type Server struct {
 	isolated            bool
 	scope               string
 	desktopOrigin       string
+	upgradeLaunch       string
+	upgradeParent       *bridgeUpgradeParent
 	loginMu             sync.Mutex
 	logins              map[string]agentLogin
 	loginID             uint64
 
 	loginOverride func(context.Context, string) error
+}
+
+type bridgeUpgradeParent struct {
+	pid       int
+	address   string
+	root      string
+	launchID  string
+	committed atomic.Bool
 }
 
 type agentLogin struct {
@@ -178,19 +190,40 @@ func decodeBridgeResponse(reader io.Reader, output any) error {
 	return json.Unmarshal(body, output)
 }
 
-func (s *Server) Serve(ctx context.Context) error {
+func (s *Server) Serve(ctx context.Context, provision, runAgentHosts func(context.Context)) error {
 	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	s.stop = cancel
+	if launch := os.Getenv(bridgeUpgradeEnv); s.scope == "local" && launch != "" {
+		role, launchID, ok := strings.Cut(launch, "/")
+		if !ok || launchID == "" {
+			return errors.New("invalid Assistant Bridge upgrade launch")
+		}
+		s.upgradeLaunch = launchID
+		if s.isolated {
+			parentPID, endpoint, _ := strings.Cut(role, "@")
+			address, parentLaunch, _ := strings.Cut(endpoint, "@")
+			pid, err := strconv.Atoi(parentPID)
+			host, _, addressErr := net.SplitHostPort(address)
+			ip := net.ParseIP(host)
+			root, rootErr := connectorconfig.RootHome(s.store.Directory())
+			if err != nil || pid <= 0 || addressErr != nil || !ip.IsLoopback() || rootErr != nil || parentLaunch == "" {
+				return errors.New("invalid Assistant Bridge upgrade parent")
+			}
+			s.upgradeParent = &bridgeUpgradeParent{pid: pid, address: address, root: root, launchID: parentLaunch}
+		}
+	}
+	if s.upgradeLaunch == "" {
+		provision(runCtx)
+	}
 	if !s.isolated {
 		shared, err := newSharedBridge(s)
 		if err != nil {
-			cancel()
 			return err
 		}
 		s.shared = shared
 		go shared.watchOwners(runCtx)
 	}
-	defer cancel()
 	listener, err := net.Listen("tcp", s.address)
 	if err != nil {
 		return err
@@ -210,18 +243,38 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 	log.Printf("LazyMind Agent service (%s) listening on %s", s.scope, s.address)
 	defer s.cancelAgentLogins()
-	workerDone := make(chan struct{})
+	workersDone := make(chan struct{})
 	go func() {
-		defer close(workerDone)
-		workbuddyhost.Supervise(runCtx, s.store.Directory(), "http://"+s.address, s.store.AccountScope)
+		defer close(workersDone)
+		ticker := time.NewTicker(75 * time.Millisecond)
+		for s.upgradePending(runCtx) {
+			select {
+			case <-runCtx.Done():
+				ticker.Stop()
+				return
+			case <-ticker.C:
+			}
+		}
+		ticker.Stop()
+		if runCtx.Err() != nil {
+			return
+		}
+		// An aborted candidate must leave package selection and Core work to
+		// the restored process.
+		if s.upgradeLaunch != "" {
+			provision(runCtx)
+		}
+		var workers sync.WaitGroup
+		workers.Go(func() { runAgentHosts(runCtx) })
+		workers.Go(func() {
+			workbuddyhost.Supervise(runCtx, s.store.Directory(), "http://"+s.address, s.store.AccountScope)
+		})
+		workers.Go(func() {
+			codexhost.Supervise(runCtx, s.store.Directory(), "http://"+s.address, s.store.AccountScope)
+		})
+		workers.Wait()
 	}()
-	defer func() { cancel(); <-workerDone }()
-	codexDone := make(chan struct{})
-	go func() {
-		defer close(codexDone)
-		codexhost.Supervise(runCtx, s.store.Directory(), "http://"+s.address, s.store.AccountScope)
-	}()
-	defer func() { cancel(); <-codexDone }()
+	defer func() { cancel(); <-workersDone }()
 	httpServer := &http.Server{
 		Addr:              s.address,
 		Handler:           s.routes(),
@@ -247,6 +300,23 @@ func (s *Server) Serve(ctx context.Context) error {
 	return err
 }
 
+func (s *Server) upgradePending(ctx context.Context) bool {
+	if s.shared != nil {
+		return s.shared.upgradePending.Load()
+	}
+	parent := s.upgradeParent
+	if parent == nil || parent.committed.Load() {
+		return false
+	}
+	status, err := Health(ctx, parent.address)
+	if err != nil || status["pid"] != float64(parent.pid) || status["upgrade_launch"] != parent.launchID || status["upgrade_pending"] == true ||
+		!currentDeveloperBridge(status, parent.root, false) {
+		return true
+	}
+	parent.committed.Store(true)
+	return false
+}
+
 func (s *Server) cancelAgentLogins() {
 	s.loginMu.Lock()
 	defer s.loginMu.Unlock()
@@ -258,13 +328,24 @@ func (s *Server) cancelAgentLogins() {
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/health", func(writer http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /v1/health", func(writer http.ResponseWriter, request *http.Request) {
 		executable, _ := os.Executable()
-		writeJSON(writer, http.StatusOK, map[string]any{
+		status := map[string]any{
 			"ok": true, "pid": os.Getpid(), "version": bridgeProtocol,
 			"platform": runtime.GOOS, "executable": executable,
 			"service": bridgeProduct, "home": s.store.Directory(), "isolated": s.isolated, "scope": s.scope,
-		})
+		}
+		if s.scope == "local" {
+			owned, err := connectorconfig.DesktopBridgeRecorded(s.store.Directory())
+			status["desktop_owned_home"] = owned || err != nil
+		}
+		if s.upgradePending(request.Context()) {
+			status["upgrade_pending"] = true
+		}
+		if s.upgradeLaunch != "" {
+			status["upgrade_launch"] = s.upgradeLaunch
+		}
+		writeJSON(writer, http.StatusOK, status)
 	})
 	mux.HandleFunc("POST /v1/workflow-runs/{session}/control", s.handleWorkflowControl)
 	mux.HandleFunc("GET /v1/workbuddy/presentation", s.handleWorkBuddyPresentation)
@@ -306,7 +387,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("DELETE /v1/bindings/{target}", s.handleExecutableBinding)
 	mux.HandleFunc("POST /v1/session", s.handleSession)
 	mux.HandleFunc("DELETE /v1/session", s.handleSession)
-	mux.HandleFunc("POST /v1/shutdown", func(writer http.ResponseWriter, request *http.Request) {
+	shutdown := func(writer http.ResponseWriter, request *http.Request) {
 		if s.scope == "desktop" {
 			writeJSON(writer, http.StatusForbidden, map[string]string{"error": "Desktop owns this Agent service"})
 			return
@@ -315,11 +396,27 @@ func (s *Server) routes() http.Handler {
 			writeJSON(writer, http.StatusForbidden, map[string]string{"error": "shared bridge lifecycle credentials required"})
 			return
 		}
+		if pid := request.PathValue("pid"); pid != "" &&
+			(pid != strconv.Itoa(os.Getpid()) || request.PathValue("launch") != s.upgradeLaunch) {
+			writeJSON(writer, http.StatusConflict, map[string]string{"error": "Assistant Bridge process has changed"})
+			return
+		}
 		s.respondAndStop(writer, map[string]any{"ok": true})
-	})
+	}
+	mux.HandleFunc("POST /v1/shutdown", shutdown)
+	mux.HandleFunc("POST /v1/shutdown/{pid}/{launch}", shutdown)
 	handler := http.Handler(mux)
 	if s.shared != nil {
 		handler = s.shared.wrap(handler)
+	} else if s.upgradeParent != nil {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodOptions && r.URL.Path != "/v1/health" &&
+				!strings.HasPrefix(r.URL.Path, "/v1/shutdown/") && s.upgradePending(r.Context()) {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Assistant Bridge upgrade is not committed"})
+				return
+			}
+			mux.ServeHTTP(w, r)
+		})
 	}
 	return s.allowLocalBrowser(handler)
 }
