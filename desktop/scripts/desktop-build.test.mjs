@@ -1045,7 +1045,7 @@ test("Windows storage template changes use a locked dependency patch and the sta
   const root = path.dirname(electronPackage);
   const absolutePatch = path.resolve(root, patch);
   assert.ok(absolutePatch.startsWith(`${path.join(root, "patches")}${path.sep}`));
-  const source = readFileSync(absolutePatch, "utf8");
+  const source = readFileSync(absolutePatch, "utf8").replace(/\r\n/g, "\n");
   const installerInit = source.split(/^diff --git /m).find((diff) => diff.startsWith("a/templates/nsis/installer.nsi "));
   assert.match(
     installerInit ?? "",
