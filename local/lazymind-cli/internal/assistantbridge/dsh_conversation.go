@@ -82,14 +82,10 @@ func (s *Server) handleDSHConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		since, err := s.policy.EnabledSince(pair.Provider)
+		revision, err := s.policy.ActivationRevision(pair.Provider)
 		if err != nil {
 			writeError(w, err)
 			return
-		}
-		var revision string
-		if !since.IsZero() {
-			revision = since.UTC().Format(time.RFC3339Nano)
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"revision": revision})
 		return

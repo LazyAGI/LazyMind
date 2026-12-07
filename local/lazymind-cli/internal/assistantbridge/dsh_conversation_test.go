@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -86,6 +87,14 @@ func TestDSHConversationRelaysOnlyWithCurrentAccountAndPairedProfile(t *testing.
 		}
 		return *access.Revision
 	}
+	// Simulate a filesystem that records both activations in the same clock tick.
+	setSameMarkerTime := func() {
+		t.Helper()
+		stamp := time.Unix(1_700_000_000, 0)
+		if err := os.Chtimes(filepath.Join(home, "executor-policy", pair.Provider+".enabled"), stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if accessRevision() != "" {
 		t.Fatal("MCP pairing alone must not grant transcript access")
 	}
@@ -104,6 +113,7 @@ func TestDSHConversationRelaysOnlyWithCurrentAccountAndPairedProfile(t *testing.
 	if status := submit(pair.Token, body); status != 200 || calls != 1 || received.HostID != "real-host" || len(received.Sessions) != 1 {
 		t.Fatalf("valid credential: status=%d upstream=%d", status, calls)
 	}
+	setSameMarkerTime()
 	enabledRevision := accessRevision()
 	if enabledRevision == "" {
 		t.Fatal("enabled executor must allow polling for native conversations")
@@ -136,6 +146,7 @@ func TestDSHConversationRelaysOnlyWithCurrentAccountAndPairedProfile(t *testing.
 	if status := submit(pair.Token, body); status != http.StatusOK {
 		t.Fatalf("reenabled executor failed to import: status=%d", status)
 	}
+	setSameMarkerTime()
 	if revision := accessRevision(); revision == "" || revision == enabledRevision {
 		t.Fatal("a reactivation must invalidate the plugin's per-thread revision cache")
 	}

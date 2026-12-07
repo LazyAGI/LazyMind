@@ -1,12 +1,14 @@
 package executorpolicy
 
 import (
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
+
+	"lazymind/agentconnector/internal/localfile"
 )
 
 var providers = []string{"codex", "cursor", "workbuddy", "deepseek-harness"}
@@ -58,24 +60,28 @@ func New(home string) (*Store, error) {
 }
 
 func (s *Store) Enabled(provider string) (bool, error) {
-	since, err := s.EnabledSince(provider)
-	return !since.IsZero(), err
+	revision, err := s.ActivationRevision(provider)
+	return revision != "", err
 }
 
-// EnabledSince distinguishes a new activation even if the plugin missed the disabled interval.
-func (s *Store) EnabledSince(provider string) (time.Time, error) {
+// ActivationRevision is empty when disabled and changes on each activation.
+func (s *Store) ActivationRevision(provider string) (string, error) {
 	path, err := s.providerPath(provider)
 	if err != nil {
-		return time.Time{}, err
+		return "", err
 	}
-	info, err := os.Stat(path + ".enabled")
+	body, err := os.ReadFile(path + ".enabled")
 	if errors.Is(err, os.ErrNotExist) {
-		return time.Time{}, nil
+		return "", nil
 	}
 	if err != nil {
-		return time.Time{}, err
+		return "", err
 	}
-	return info.ModTime(), nil
+	if len(body) == 0 {
+		// Older versions marked an enabled executor with an empty file.
+		return "legacy", nil
+	}
+	return string(body), nil
 }
 
 func (s *Store) SetEnabled(provider string, enabled bool) (Status, error) {
@@ -94,17 +100,7 @@ func (s *Store) SetEnabled(provider string, enabled bool) (Status, error) {
 		s.notify()
 		return Status{Provider: provider}, nil
 	}
-	if err := os.MkdirAll(s.directory, 0o700); err != nil {
-		return Status{}, err
-	}
-	file, err := os.OpenFile(enabledPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return Status{}, err
-	}
-	if err := file.Close(); err != nil {
-		return Status{}, err
-	}
-	if err := os.Chmod(enabledPath, 0o600); err != nil {
+	if err := localfile.Write(enabledPath, []byte(rand.Text()), 0o600); err != nil {
 		return Status{}, err
 	}
 	s.notify()
