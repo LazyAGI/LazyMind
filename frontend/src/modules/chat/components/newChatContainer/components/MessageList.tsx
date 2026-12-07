@@ -13,6 +13,7 @@ import {
 } from "@ant-design/icons";
 import { RoleTypes } from "@/modules/chat/constants/common";
 import AssistantMessage from "../../AssistantMessage";
+import PaperFollowUps from "./PaperFollowUps";
 import ChatImages from "../../ChatImages";
 import ChatFiles from "../../ChatFiles";
 import type { PreferenceType } from "../../MultiAnswerDisplay";
@@ -124,6 +125,7 @@ function UserMessageWithMentions({ text, mentions }: { text: string; mentions?: 
 }
 
 interface MessageListProps {
+  paperFollowUps?: boolean;
   onFork?: (historyId: string) => void;
   forkPending?: boolean;
   messageList: any[];
@@ -312,6 +314,7 @@ function mailboxDraftKey(draft: any) {
 }
 
 const MessageList: React.FC<MessageListProps> = ({
+  paperFollowUps = false,
   onFork,
   forkPending,
   messageList,
@@ -346,6 +349,8 @@ const MessageList: React.FC<MessageListProps> = ({
 }) => {
   const { t } = useTranslation();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const latestAssistantIndex = messageList.findLastIndex(message =>
+    message.role === RoleTypes.ASSISTANT && !message.archived_failure);
   const latestMailCards = useMemo(() => {
     const latest = new Map<string, number>();
     messageList.forEach((message, index) => {
@@ -693,6 +698,19 @@ const MessageList: React.FC<MessageListProps> = ({
                       item.answers.length >= 2
                     )
                   }
+                />
+              )}
+              {paperFollowUps && item.role === RoleTypes.ASSISTANT && historyId && (
+                <PaperFollowUps
+                  key={`paper-followups-${sessionId}-${historyId}`}
+                  conversationId={sessionId}
+                  historyId={historyId}
+                  questions={item.prompt_questions}
+                  completed={item.finish_reason === "FINISH_REASON_STOP" && (!item.run_status || item.run_status === "completed")}
+                  latest={index === latestAssistantIndex}
+                  busy={chatBusy}
+                  hasAnswer={Boolean(String(item.delta || "").trim())}
+                  onSelect={question => sendMessage(question, true)}
                 />
               )}
             </div>

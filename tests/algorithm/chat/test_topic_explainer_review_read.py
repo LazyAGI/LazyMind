@@ -148,4 +148,3 @@ def test_authoring_source_reaches_real_profile_in_one_complete_window(tmp_path, 
                               TOOL_OBSERVATION_KEY: {'version': 1, 'ok': True, 'value': result, 'error': ''}}],
                              1, runtime_state=state)
     assert (prior + current)[0]['content'] == content
-

@@ -260,7 +260,8 @@ it.each([false,true])('gates the notes and vocabulary reader tool by the existin
     act(()=>{(surfaces.viewer.onPdfNoteHighlightClick as (id:string)=>void)('note-id');});
     expect(screen.getByRole('tab',{name:/^Notes$|^笔记$/})).toHaveAttribute('aria-selected','true');
   }else expect(screen.queryByTestId('document-vocabulary')).not.toBeInTheDocument();
-  expect(container.querySelectorAll('.paper-workspace-dock button')).toHaveLength(3);
+  expect(screen.getByRole('button', {name: '研读结果'})).toBeVisible();
+  expect(container.querySelectorAll('.paper-workspace-dock button')).toHaveLength(4);
   expect(screen.queryByRole('button',{name:/Document details|文档详情/})).toBeNull();
 });
 
