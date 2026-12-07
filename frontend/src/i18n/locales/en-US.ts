@@ -5759,6 +5759,8 @@ const enUS = {
     uploadSizeLimit100MB: "Uploaded file size cannot exceed 100 MB",
     maxThreeFilesAndImages: "You can upload up to 3 files or images",
     fileUploadFailedRetry: "File upload failed, please try again",
+    markdownImageLimitExceeded_one: "{{count}} local image in “{{filename}}” exceeded the {{limit}}-image import limit and was skipped.",
+    markdownImageLimitExceeded_other: "{{count}} local images in “{{filename}}” exceeded the {{limit}}-image import limit and were skipped.",
     uploadProgressLog: "Upload progress: {{percentage}}%",
     fileUploadFailedLog: "File upload failed:",
     chunkUploadInitFailedNoUploadId:

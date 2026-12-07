@@ -5675,6 +5675,7 @@ const zhCN = {
     uploadSizeLimit100MB: "上传文件大小不能超过 100 MB",
     maxThreeFilesAndImages: "最多只能上传 3 个文件或图片",
     fileUploadFailedRetry: "文件上传失败，请重试",
+    markdownImageLimitExceeded: "“{{filename}}”中有 {{count}} 张本地图片超出 {{limit}} 张的导入上限，未导入。",
     uploadProgressLog: "上传进度: {{percentage}}%",
     fileUploadFailedLog: "文件上传失败:",
     chunkUploadInitFailedNoUploadId: "初始化上传失败：未返回 upload_id",

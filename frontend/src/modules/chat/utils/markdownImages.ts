@@ -1,5 +1,7 @@
 import MarkdownIt from 'markdown-it';
+import { message } from 'antd';
 import { axiosInstance } from '@/components/request';
+import i18n from '@/i18n';
 import { coreApiUrl } from '@/runtime/apiBase';
 
 const parser = new MarkdownIt() as MarkdownIt & { validateLink: (value: string) => boolean };
@@ -8,6 +10,7 @@ const validateLink = parser.validateLink.bind(parser);
 parser.validateLink = value => /^file:/i.test(value) || validateLink(value);
 // Optional image work must not hold up the Markdown upload indefinitely.
 const imageTimeoutMs = 5000;
+const markdownImageLimit = 32;
 interface ImageToken { type: string; attrGet: (name: string) => string | null; children?: ImageToken[] }
 export interface LocalMarkdownImage { source: string; name: string; mime_type: string; content_base64: string }
 
@@ -21,7 +24,7 @@ export function localMarkdownImageSources(text: string): string[] {
     }
   };
   visit(parser.parse(text, {}) as ImageToken[]);
-  return [...images].slice(0, 32);
+  return [...images];
 }
 
 function bounded<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -36,13 +39,24 @@ export async function prepareMarkdownUpload(file: File): Promise<File> {
   if (!/\.(?:md|markdown)$/i.test(file.name)) return file;
   try {
     const text = await bounded(file.text(), imageTimeoutMs);
-    const references = localMarkdownImageSources(text);
-    if (!references.length) return file;
+    const sources = localMarkdownImageSources(text);
+    if (!sources.length) return file;
+    const references = sources.slice(0, markdownImageLimit);
+    const warnings: string[] = [];
+    const skippedCount = sources.length - references.length;
+    if (skippedCount > 0) {
+      const warning = i18n.t('chat.markdownImageLimitExceeded', {
+        filename: file.name,
+        count: skippedCount,
+        limit: markdownImageLimit,
+      });
+      warnings.push(warning);
+      void message.warning(warning);
+    }
     const deadline = Date.now() + Math.max(30000, Math.min(180000, references.length * 10000));
     // Match Desktop's per-image read budget and allow 5s for IPC overhead.
     const collectTimeoutMs = Math.max(15000, Math.min(120000, references.length * 5000)) + 5000;
     const images: Array<{ source: string; resource_id: string }> = [];
-    const warnings: string[] = [];
     const collect = window.lazymindDesktop?.collectMarkdownImages;
     let collected: { images: LocalMarkdownImage[]; warnings: string[] } = { images: [], warnings: [] };
     if (collect) {
@@ -53,7 +67,7 @@ export async function prepareMarkdownUpload(file: File): Promise<File> {
     }
     warnings.push(...collected.warnings);
     const imported = new Map<string, string>();
-    for (const image of collected.images.slice(0, 32)) {
+    for (const image of collected.images.slice(0, markdownImageLimit)) {
       try {
         const remaining = deadline - Date.now();
         if (remaining <= 0) { warnings.push('引用图片收集超时，已使用成功导入的图片。'); break; }
