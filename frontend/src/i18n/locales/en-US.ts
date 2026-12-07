@@ -5735,6 +5735,7 @@ const enUS = {
     unpinConversationSuccess: "Conversation unpinned",
     pinConversationFailed: "Could not update the pinned state. Please retry.",
     filterConversationType: "Filter conversation source",
+    loadingConversationSources: "Checking conversation sources…",
     lazyMindConversation: "LazyMind conversations",
     selectAtLeastOneConvType: "Please select at least one",
     selectConversationToExport: "Please select conversations to export first",

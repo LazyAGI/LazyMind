@@ -5652,6 +5652,7 @@ const zhCN = {
     unpinConversationSuccess: "已取消置顶",
     pinConversationFailed: "置顶状态更新失败，请重试",
     filterConversationType: "筛选对话来源",
+    loadingConversationSources: "正在检测对话来源…",
     lazyMindConversation: "LazyMind 对话",
     selectAtLeastOneConvType: "请至少选择一个",
     selectConversationToExport: "请先选择要导出的会话",

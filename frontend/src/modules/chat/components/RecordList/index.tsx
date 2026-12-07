@@ -1,7 +1,7 @@
 import { TASKS_REMOVED_EVENT, WORKFLOW_TASKS_CHANGED } from '@/modules/taskCenter/events';
 import { getLocalizedErrorMessage } from "@/components/request";
 import { AGENTS } from "@/modules/agentIntegration/catalog";
-import { readAgentIntegrationStatus } from "@/runtime/desktopBridge";
+import { executorIntegrationPolicies } from "@/runtime/desktopBridge";
 import {
   DndContext, PointerSensor, KeyboardSensor, closestCenter, pointerWithin, useSensor, useSensors,
   type DragEndEvent, type DragStartEvent, type DragOverEvent, type DragMoveEvent, type CollisionDetection,
@@ -85,7 +85,6 @@ import {
   CHAT_CONVERSATION_ACTIVITY_EVENT,
   CHAT_CONVERSATION_FILTER_EVENT,
   readChatConversationFilters,
-  readKnownConversationSources,
   rememberConversationSources,
   selectChatConversationSources,
   type ChatConversationActivityDetail,
@@ -253,31 +252,41 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
     const [conversationFilters, setConversationFilters] = useState(readChatConversationFilters);
     const conversationFiltersRef = useRef(conversationFilters);
     conversationFiltersRef.current = conversationFilters;
-    const [knownSources, setKnownSources] = useState(readKnownConversationSources);
-    const [dshConfigured, setDshConfigured] = useState(false);
-    const visibleSources = [...new Set([
-      "lazymind", "deepseek-harness",
-      ...knownSources,
-      ...(conversationFilters.sources ?? []),
-    ])].filter(source => source !== "deepseek-harness" || dshConfigured);
-    const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
-    const inspectDsh = filterPopoverOpen || conversationFilters.sources?.includes("deepseek-harness") === true;
+    const knownSources = useRef<string[]>([]);
+    const [visibleSources, setVisibleSources] = useState<string[] | null>(null);
+    const [filterState, setFilterState] = useState<"closed" | "preparing" | "open">("closed");
+    const filterPopoverOpen = filterState === "open";
+    const discoverSources = filterState !== "closed";
     useEffect(() => {
-      if (!inspectDsh) return;
-      let current = true;
-      void readAgentIntegrationStatus("deepseek-harness").then(status => {
-        if (!current || status?.agent !== "deepseek-harness" || status.inspection_unavailable || status.state === "error") return;
-        const configured = status.state === "enabled" && status.enabled !== false
-          && status.connection?.mcp_enabled !== false && status.issue?.code !== "pairing_account_mismatch";
-        setDshConfigured(configured);
+      if (!discoverSources) {
+        setVisibleSources(null);
+        return;
+      }
+      const controller = new AbortController();
+      void Promise.all([
+        ConversationSettingsApi().listChatExecutors({ signal: controller.signal, silentError: true }).catch(() => undefined),
+        executorIntegrationPolicies(),
+      ]).then(([response, policies]) => {
+        if (controller.signal.aborted) return;
+        const catalog = response?.data.data.executors;
+        const connected = catalog?.filter(executor => executor.connected).map(executor => executor.id) ?? [];
         const selected = conversationFiltersRef.current.sources;
-        if (!configured && selected?.includes("deepseek-harness")) {
-          const remaining = selected.filter(source => source !== "deepseek-harness");
+        const discovered = rememberConversationSources([...connected, ...(selected ?? [])]);
+        const options = new Set(["lazymind", ...knownSources.current, ...discovered]);
+        for (const id of ["codex", "deepseek-harness"] as const) {
+          const enabled = policies.ok ? policies.data[id]?.enabled : undefined;
+          const executor = catalog?.find(item => item.id === id);
+          const disabled = enabled === false || (enabled === undefined && executor?.unavailable_reason_code === "not_activated");
+          if (disabled || (catalog ? !executor?.connected : !selected?.includes(id))) options.delete(id);
+        }
+        setVisibleSources([...options]);
+        if (selected?.some(id => !options.has(id))) {
+          const remaining = selected.filter(id => options.has(id));
           selectChatConversationSources(remaining.length ? remaining : ["lazymind"]);
         }
       });
-      return () => { current = false; };
-    }, [filterPopoverOpen, inspectDsh]);
+      return () => controller.abort();
+    }, [discoverSources]);
     const scrollableTargetId = compact
       ? "sidebarConversationScrollableDiv"
       : "scrollableDiv";
@@ -347,28 +356,13 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
     const { setNewMessage } = useChatNewMessageStore();
 
     useEffect(() => {
-      if (!filterPopoverOpen) return;
-      const controller = new AbortController();
-      ConversationSettingsApi().listChatExecutors({ signal: controller.signal, silentError: true }).then((response) => {
-        if (controller.signal.aborted) return;
-        setKnownSources(rememberConversationSources([
-          ...response.data.data.executors.filter((executor) => executor.connected).map((executor) => executor.id),
-          ...(conversationFiltersRef.current.sources ?? []),
-        ]));
-      }).catch(() => {
-        // Persisted and listed sources remain usable if host discovery is unavailable.
-      });
-      return () => controller.abort();
-    }, [filterPopoverOpen]);
-
-    useEffect(() => {
       const handleFilterChange = (event: Event) => {
         const next = (event as CustomEvent<ChatConversationFilters>).detail;
         if (next?.filter !== "normal" && next?.filter !== "task") return;
-        if (next.filter !== conversationFiltersRef.current.filter) setFilterPopoverOpen(false);
-        setKnownSources(rememberConversationSources([
+        if (next.filter !== conversationFiltersRef.current.filter) setFilterState("closed");
+        knownSources.current = rememberConversationSources([
           ...(conversationFiltersRef.current.sources ?? []), ...(next.sources ?? []),
-        ]));
+        ]);
         conversationFiltersRef.current = next;
         setConversationFilters(next);
         setHistoryList([]);
@@ -615,6 +609,15 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
       void getHistory({ isFirst: true, searchText: keyword, preserveWindow: true, silent: true });
       return true;
     };
+    const hasDSHRows = historyList.some(item => item.assistant === 'deepseek-harness');
+    useEffect(() => {
+      if (!hasDSHRows) return;
+      const timer = window.setInterval(() => {
+        if (!document.hidden) refreshWhenIdle.current();
+      }, 15_000);
+      return () => window.clearInterval(timer);
+    }, [hasDSHRows]);
+
     useEffect(() => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const refresh = () => {
@@ -742,7 +745,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
           token = next;
         } while (preserveWindow && token && conversations.length < visibleCount);
         rememberView();
-        setKnownSources(rememberConversationSources(conversations.map(conversation => conversation.assistant || "lazymind")));
+        knownSources.current = rememberConversationSources(conversations.map(conversation => conversation.assistant || "lazymind"));
         setHistoryList(previous => sortConversationHistory([...new Map((isMore && !replaceHistory ? [...previous, ...conversations] : conversations).map(item => [item.conversation_id, item])).values()]));
         setPageToken(token);
         historyRefreshRequiredRef.current = false;
@@ -825,7 +828,11 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
             is_pinned: pinned,
             pinned_at: pinned ? res.data?.pinned_at : null,
           }));
-          getHistory({ isFirst: true });
+          if (conversation.group_id) {
+            emitConversationGroupsChanged();
+          } else {
+            getHistory({ isFirst: true });
+          }
           message.success(
             t(
               pinned
@@ -1355,6 +1362,8 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
 
     const hasGlobalToolbar = compact && !hideHeader && showBatchActions;
     const splitSections = compact && (Boolean(groupSection) || hasGlobalToolbar);
+    const prepareSourceFilter = () => setFilterState(state => state === "closed" ? "preparing" : state);
+    const cancelSourcePreparation = () => setFilterState(state => state === "preparing" ? "closed" : state);
     const toolbarActions = showBatchActions ? (
       <div className="record-toolbar-actions">
         {showBatchExport ? (
@@ -1377,31 +1386,37 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
           <>
             <Popover
               open={filterPopoverOpen}
-              onOpenChange={setFilterPopoverOpen}
+              onOpenChange={open => setFilterState(open ? "open" : "closed")}
               trigger="click"
               placement="bottomRight"
               content={
-                <div style={{ minWidth: 140 }}>
+                <div style={{ width: 180, maxWidth: "calc(100vw - 48px)" }}>
                   <div style={{ marginBottom: 6, fontWeight: 500, fontSize: 12, color: '#666' }}>{t("chat.filterConversationType")}</div>
-                  <Checkbox.Group
-                    value={conversationFilters.sources ?? visibleSources}
-                    onChange={(vals) => {
-                      const next = vals as string[];
-                      if (next.length === 0) {
-                        message.warning(t("chat.selectAtLeastOneConvType"));
-                        return;
-                      }
-                      selectChatConversationSources(next);
-                    }}
-                    style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
-                  >
-                    {visibleSources.map((source) => (
-                      <Checkbox key={source} value={source}>
-                        {source === "lazymind" ? t("chat.lazyMindConversation")
-                          : AGENTS.find(agent => agent.id === source)?.conversationSourceLabel ?? source}
-                      </Checkbox>
-                    ))}
-                  </Checkbox.Group>
+                  {visibleSources === null ? (
+                    <div role="status" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <Spin size="small" />{t("chat.loadingConversationSources")}
+                    </div>
+                  ) : (
+                    <Checkbox.Group
+                      value={conversationFilters.sources ?? visibleSources}
+                      onChange={(vals) => {
+                        const next = vals as string[];
+                        if (next.length === 0) {
+                          message.warning(t("chat.selectAtLeastOneConvType"));
+                          return;
+                        }
+                        selectChatConversationSources(next);
+                      }}
+                      style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+                    >
+                      {visibleSources.map((source) => (
+                        <Checkbox key={source} value={source}>
+                          {source === "lazymind" ? t("chat.lazyMindConversation")
+                            : AGENTS.find(agent => agent.id === source)?.conversationSourceLabel ?? source}
+                        </Checkbox>
+                      ))}
+                    </Checkbox.Group>
+                  )}
                 </div>
               }
             >
@@ -1409,6 +1424,10 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
                 size="small"
                 type="text"
                 icon={<FilterOutlined />}
+                onMouseEnter={prepareSourceFilter}
+                onMouseLeave={cancelSourcePreparation}
+                onFocus={prepareSourceFilter}
+                onBlur={cancelSourcePreparation}
                 aria-label={t("chat.filterConversationType")}
                 title={filterPopoverOpen ? undefined : t("chat.filterConversationType")}
                 style={{ padding: '0 4px' }}

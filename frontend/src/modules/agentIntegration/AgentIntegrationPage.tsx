@@ -246,6 +246,7 @@ export default function AgentIntegrationPage({ agentId }: { agentId?: string | n
     let stopped = false;
     let inFlight = false;
     let policyRefreshPending = false;
+    let hostCheckFailed = false;
     const markUnavailable = () => setStatuses(unavailableInspections);
     const check = async () => {
       if (stopped || inFlight || statusDeadlineReached.current || document.visibilityState !== "visible" || pendingAgentActions.current.size || refreshInFlight.current) return;
@@ -256,17 +257,21 @@ export default function AgentIntegrationPage({ agentId }: { agentId?: string | n
       try {
         // The plugin reports execution readiness to Core separately from its local MCP connection.
         const [result, hosts, policies] = await Promise.all([
-          agentIntegrationStatuses().catch(() => undefined),
+          (async () => {
+            const status = await agentIntegrationStatuses().catch(() => undefined);
+            if (status?.ok || status?.reason === ASSISTANT_BRIDGE_PLATFORM_MISMATCH) return status;
+            await new Promise(resolve => window.setTimeout(resolve, BRIDGE_RETRY_DELAYS_MS[0]));
+            if (stopped || version !== refreshVersion.current) return;
+            return agentIntegrationStatuses().catch(() => undefined);
+          })(),
           ConversationSettingsApi().listChatExecutors({ silentError: true }).catch(() => undefined),
           recheckPolicy ? executorIntegrationPolicies().catch(() => undefined) : undefined,
         ]);
         if (stopped || version !== refreshVersion.current || pendingAgentActions.current.size) return;
         if (result?.ok) setStatuses(result.data); else markUnavailable();
-        if (result && !result.ok && result.reason === "agent_status_timeout") {
-          statusDeadlineReached.current = true;
-          setStatusTimedOut(true);
-        }
-        setExecutors(hosts?.data.data.executors ?? []);
+        if (hosts) setExecutors(hosts.data.data?.executors ?? []);
+        else if (hostCheckFailed) setExecutors([]);
+        hostCheckFailed = !hosts;
         if (policies?.ok) setExecutorPolicies(policies.data);
       } finally { inFlight = false; }
     };
