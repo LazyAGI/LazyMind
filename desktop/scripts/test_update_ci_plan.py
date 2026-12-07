@@ -202,6 +202,31 @@ class HistoricalReleasePlanTests(unittest.TestCase):
         self.assertEqual(plan['revoked'], [])
         self.assertEqual((self.root / 'sign/previous-envelope.json').read_bytes(), b'signed history')
 
+    def test_windows_trial_same_key_publishes_direct_66_to_70(self):
+        versions = ('0.0.61', '0.0.62', '0.0.63', '0.0.65', '0.0.66', '0.0.67', '0.0.68', '0.0.69', '0.0.70')
+        records = self.seed_windows_policy(versions, 'updates/windows-test/trial-1/in-place/branch/')
+        target = self.c['release']
+        target_dir = self.root / 'current' / target['releaseId']
+        envelope = json.dumps({'keyId': 'windows-qa-1'}).encode()
+        (target_dir / 'installed-manifest.json').write_bytes(envelope)
+        target['installedManifest'].update(size=len(envelope), sha256=hashlib.sha256(envelope).hexdigest())
+        write_json(target_dir / 'release.json', self.c)
+        fetch_policy = lambda _: io.BytesIO(envelope)
+
+        # The first CI job has no historical build records. It must still
+        # schedule native checks for every eligible source in the signed policy.
+        pairs = self.prepare(verify_source_only=True, use_history=False, fetch=fetch_policy, output_name='verify')
+        self.assertEqual([pair['sourceRelease']['version'] for pair in pairs], list(versions[:-1]))
+        self.assertEqual([pair['sourceRelease']['version'] for pair in pairs if pair['baseline']], ['0.0.69'])
+
+        for source in records[:-1]:
+            reason = 'index_incompatible' if source['release']['version'] == '0.0.63' else None
+            self.report(source, incompatible=reason)
+        plan = self.prepare(fetch=fetch_policy)
+        versions_by_id = {record['release']['releaseId']: record['release']['version'] for record in records}
+        direct = {(versions_by_id[edge['sourceReleaseId']], versions_by_id[edge['targetReleaseId']]) for edge in plan['edges']}
+        self.assertEqual(direct, {(source, '0.0.70') for source in versions[:-1] if source != '0.0.63'})
+
     def test_another_windows_channel_keeps_pre_61_sources(self):
         self.seed_windows_policy(('0.0.57', '0.0.63', '0.0.64'))
         pairs = self.prepare(verify_source_only=True)

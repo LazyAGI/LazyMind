@@ -74,17 +74,15 @@ def read_records(directory):
     return records
 
 
-def installed_manifest_key_id(record, record_path):
+def check_installed_manifest_digest(record, record_path):
     manifest = record_path.with_name('installed-manifest.json')
     if manifest.is_symlink() or not manifest.is_file():
-        return None
+        return
     expected = record['release']['installedManifest']
     with manifest.open('rb') as stream:
         raw = stream.read(expected['size'] + 1)
     if len(raw) != expected['size'] or hashlib.sha256(raw).hexdigest() != expected['sha256']:
         raise PlanError('Windows installed manifest differs from the build record')
-    key_id = publisher.envelope_key_id(raw)
-    return key_id if key_id in record['config']['publicKeys'] else None
 
 
 def validate_record(record, expected):
@@ -215,7 +213,6 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
     selected = dict(records)
     pairs, edges = [], []
     sequence = 1
-    latest_trial_only = False
     if previous is None:
         if historical_records or reports:
             raise PlanError('No published policy exists for the requested upgrade source')
@@ -248,10 +245,8 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
                     if semver(latest['version']) < minimum:
                         raise PlanError('Windows trial branch requires a published baseline at or above '
                                         + WINDOWS_TRIAL_MINIMUM_SOURCE_VERSION)
-                    build_key = installed_manifest_key_id(target, target_path)
-                    latest_trial_only = (build_key is not None and build_key == publisher.envelope_key_id(previous)
-                                         and historical_records.keys() <= {latest['releaseId']})
-                    sources = [latest] if latest_trial_only else [r for r in sources if semver(r['version']) >= minimum]
+                    check_installed_manifest_digest(target, target_path)
+                    sources = [r for r in sources if semver(r['version']) >= minimum]
                 for source in sources:
                     source_id = source['releaseId']
                     baseline = source_id == latest['releaseId']
@@ -293,8 +288,6 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
         plan = {'policySequence': sequence, 'issuedAt': now.isoformat(),
             'expiresAt': (now + timedelta(days=validity_days)).isoformat(), 'releaseIds': list(selected),
             'edges': edges, 'revoked': []}
-        if latest_trial_only:
-            plan['windowsTrialMinimumSourceVersion'] = WINDOWS_TRIAL_MINIMUM_SOURCE_VERSION
         write_json(output / 'plan.json', plan)
 
 
