@@ -5,7 +5,7 @@ from pydantic import BaseModel
 
 from .paper import formula_prompt, visual_prompt
 from .schemas import FormulaInput, FormulaOutput, VisualInput, VisualOutput
-from . import paper_explainer
+from . import paper_explainer, paper_questions
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,10 @@ class TaskSpec:
 
 
 TASKS = {
+    'paper.reader.questions': TaskSpec(
+        'paper-questions-v1', paper_questions.QuestionsInput, paper_questions.QuestionsOutput,
+        paper_questions.questions_prompt, max_output_bytes=16000, prefer_native_json=True,
+    ),
     'paper.explainer.plan': TaskSpec(
         paper_explainer.EXPLAINER_VERSION, paper_explainer.PlanInput, paper_explainer.Plan,
         paper_explainer.plan_prompt, validate_output=paper_explainer.bind_plan,

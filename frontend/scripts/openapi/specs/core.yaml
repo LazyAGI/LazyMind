@@ -3953,6 +3953,8 @@ components:
                 source_seq:
                     nullable: true
                     type: integer
+                summary:
+                    type: string
                 thinking_depth:
                     enum:
                         - low
@@ -12151,6 +12153,10 @@ components:
                         - figure
                         - table
                     type: string
+                results:
+                    items:
+                        $ref: '#/components/schemas/ReadingStudyResult'
+                    type: array
                 running:
                     minimum: 0
                     type: integer
@@ -12259,6 +12265,10 @@ components:
             type: object
         ReadingPreparationRequest:
             properties:
+                regenerate:
+                    type: boolean
+                resume_job:
+                    type: string
                 scopes:
                     items:
                         enum:
@@ -12286,14 +12296,24 @@ components:
                     type: string
                 model_requests:
                     type: integer
+                parse_status:
+                    type: string
                 progress_current:
                     type: integer
                 progress_total:
                     type: integer
+                round_completed:
+                    additionalProperties:
+                        type: integer
+                    type: object
                 scopes:
                     items:
                         type: string
                     type: array
+                source_sha256:
+                    description: Original PDF SHA-256; a supplied request hash must match the current source or the server returns409 before cache/model access.
+                    pattern: ^[a-fA-F0-9]{64}$
+                    type: string
                 status:
                     enum:
                         - not_requested
@@ -12305,6 +12325,20 @@ components:
                     type: string
             required:
                 - status
+            type: object
+        ReadingStudyResult:
+            properties:
+                block_id:
+                    type: string
+                explanation:
+                    oneOf:
+                        - $ref: '#/components/schemas/PDFFormulaExplanation'
+                        - $ref: '#/components/schemas/PDFVisualExplanation'
+                summary:
+                    type: string
+            required:
+                - block_id
+                - summary
             type: object
         ReadingProviderSelection:
             properties:
@@ -26105,6 +26139,28 @@ paths:
                   required: false
                   schema:
                     type: string
+                - in: query
+                  name: view
+                  required: false
+                  schema:
+                    enum:
+                        - document_preview_history
+                    type: string
+                - in: query
+                  name: source_dataset_id
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: source_document_id
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: conversation_id
+                  required: false
+                  schema:
+                    type: string
             responses:
                 "200":
                     content:
@@ -28619,6 +28675,83 @@ paths:
                 "200":
                     description: OK
             summary: GET /datasets/{dataset}/documents/{document}/pdf-capabilities
+    /api/core/datasets/{dataset}/documents/{document}/paper-questions:
+        post:
+            parameters:
+                - in: query
+                  name: language
+                  required: true
+                  schema:
+                    enum:
+                        - en
+                        - zh
+                    type: string
+                - in: path
+                  name: dataset
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: document
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        properties:
+                                            paper_type:
+                                                enum:
+                                                    - empirical
+                                                    - review
+                                                    - theory
+                                                    - qualitative
+                                                    - unknown
+                                                type: string
+                                            questions:
+                                                items:
+                                                    properties:
+                                                        angle:
+                                                            enum:
+                                                                - process
+                                                                - findings
+                                                            type: string
+                                                        description:
+                                                            type: string
+                                                        question:
+                                                            type: string
+                                                        title:
+                                                            type: string
+                                                    required:
+                                                        - title
+                                                        - description
+                                                        - question
+                                                        - angle
+                                                    type: object
+                                                type: array
+                                        required:
+                                            - paper_type
+                                            - questions
+                                        type: object
+                                type: object
+                    description: Paper type and up to two validated questions; empty slots use localized defaults
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid language
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Paper unavailable
+            summary: Generate grounded deep-reading questions for the current paper
     /api/core/datasets/{dataset}/documents/{document}/pdf-ir:
         get:
             parameters:
@@ -28909,6 +29042,11 @@ paths:
     /api/core/datasets/{dataset}/documents/{document}/reading-preparation:
         get:
             parameters:
+                - description: Include the saved explanation for this block
+                  in: query
+                  name: block
+                  schema:
+                    type: string
                 - in: path
                   name: dataset
                   required: true
@@ -28941,7 +29079,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
                     description: Generation prohibited by personal policy
-            summary: Read durable preparation progress and accounted model requests
+            summary: Read preparation progress and saved study results
     /api/core/datasets/{dataset}/documents/{document}/segments:
         get:
             parameters:
@@ -29100,7 +29238,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
                     description: Generation prohibited by personal policy
-            summary: Explicitly prepare this document; scopes only; preserves existing outputs
+            summary: Prepare or resume this paper, or explicitly regenerate its readings
     /api/core/datasets/{dataset}/documents/{document}:read:
         get:
             parameters:

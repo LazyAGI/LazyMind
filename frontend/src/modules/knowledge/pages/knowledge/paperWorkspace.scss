@@ -7,6 +7,12 @@
   --paper-border: var(--color-border, #dfe6ef);
   --paper-accent: var(--color-primary, #006ae6);
   --paper-tint: var(--color-primary-bg, #e8f3fd);
+  --paper-dock-surface: rgba(244, 247, 250, .68);
+  --paper-dock-hover: rgba(231, 239, 246, .84);
+  --paper-dock-active: rgba(214, 228, 239, .82);
+  --paper-dock-border: rgba(139, 157, 176, .42);
+  --paper-dock-ink: #52677a;
+  --paper-dock-active-ink: #304f6a;
   width: 100%;
   min-width: 0;
   background: var(--paper-canvas);
@@ -48,9 +54,9 @@
   .paper-pane-divider::after { content: ''; position: absolute; inset: 40% 3px; border-radius: 4px; background: transparent; transition: background .15s; }
   .paper-pane-divider:hover::after, .paper-pane-divider:focus-visible::after { background: var(--paper-accent); }
   .paper-workspace-dock { position: absolute; z-index: 90; right: 14px; bottom: 14px; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 0; pointer-events: none; }
-  .paper-workspace-dock button { pointer-events: auto; box-shadow: 0 2px 8px #1f293714; display: grid; place-items: center; width: 52px; height: 52px; border-radius: 50%; border: 1px solid var(--paper-border); background: var(--paper-surface); color: var(--paper-muted); cursor: pointer; font-size: 21px; transition: background .15s, color .15s; }
-  .paper-workspace-dock button:hover { color: var(--paper-accent); background: var(--paper-tint); }
-  .paper-workspace-dock button[aria-pressed=true] { background: var(--paper-accent); border-color: var(--paper-accent); color: white; }
+  .paper-workspace-dock button { pointer-events: auto; box-shadow: 0 2px 8px #1f29370d; display: grid; place-items: center; width: 52px; height: 52px; border-radius: 50%; border: 1px solid var(--paper-dock-border); background: var(--paper-dock-surface); color: var(--paper-dock-ink); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); cursor: pointer; font-size: 21px; transition: background .15s, color .15s, border-color .15s; }
+  .paper-workspace-dock button:hover { color: var(--paper-dock-active-ink); background: var(--paper-dock-hover); }
+  .paper-workspace-dock button[aria-pressed=true] { background: var(--paper-dock-active); border-color: var(--paper-dock-border); color: var(--paper-dock-active-ink); }
   button:focus-visible, .paper-pane-divider:focus-visible { outline: 2px solid var(--paper-accent); outline-offset: 2px; }
   .paper-reader-sidebar { color: var(--paper-ink); }
   .paper-reader-sidebar > header { border-color: var(--paper-border); }

@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
+import { ChatServiceApi } from "@/modules/chat/utils/request";
+import { buildChatMessageListFromHistory } from "@/modules/chat/utils/message";
 import PdfTemporaryChat, { type PdfTemporaryChatHandle } from "./index";
 import { ChatConversationsRequestActionEnum } from "@/api/generated/chatbot-client";
 
@@ -32,6 +34,7 @@ const chatActions = vi.hoisted(() => ({
   allowLocalWorkspace: undefined as boolean | undefined,
   composer: {} as Record<string, unknown>,
   createNewChat: vi.fn(),
+  replaceMessageList: vi.fn(),
   sendMessage: vi.fn().mockResolvedValue(true),
   prepareMessage: vi.fn(),
 }));
@@ -44,6 +47,7 @@ vi.mock("@/modules/chat/components/newChatContainer", async () => {
       chatActions.composer = composer;
       React.useImperativeHandle(ref, () => ({
         createNewChat: chatActions.createNewChat,
+        replaceMessageList: chatActions.replaceMessageList,
         sendMessage: chatActions.sendMessage,
         prepareMessage: chatActions.prepareMessage,
       }));
@@ -389,7 +393,7 @@ it.each([ChatConversationsRequestActionEnum.ChatActionNext,ChatConversationsRequ
  const payload=JSON.parse(requests.options[0].payload);
  expect(payload.action).toBe(action);
  expect(payload.surface).toBe('knowledge_document_preview');
- expect(payload.document_context).toEqual({dataset_id:'paper-dataset',document_id:'current-paper',file_name:'current.pdf'});
+ expect(payload.document_context).toEqual({dataset_id:'paper-dataset',document_id:'current-paper',file_name:'current.pdf',paper_assistant:true});
  expect(payload.conversation.search_config.dataset_list).toEqual([{id:'paper-dataset'}]);
  expect(payload.input).toEqual([{query:'Explain the core contribution of this paper.'}]);
 });
@@ -398,7 +402,7 @@ it.each([ChatConversationsRequestActionEnum.ChatActionNext,ChatConversationsRequ
 describe("paper assistant workspace", () => {
   it("prepares each suggested question without sending it", () => {
     render(<PdfTemporaryChat datasetId="d" documentId="suggestions" fileName="paper.pdf" paperMode onClose={vi.fn()} />);
-    for (const label of ["How the method works", "Why these designs", "What the experiments show", "Where it may not apply"]) {
+    for (const label of ["Research overview", "Core concepts and ideas", "How the paper unfolds", "Evidence for conclusions"]) {
       fireEvent.click(screen.getByRole("button", { name: new RegExp(label) }));
       expect(chatActions.prepareMessage).toHaveBeenLastCalledWith({ text: expect.any(String), appendCitations: true });
     }
@@ -436,8 +440,8 @@ it("localizes paper assistant and suggested questions in Chinese", async () => {
   render(<PdfTemporaryChat datasetId="d" documentId="p" fileName="p.pdf" paperMode onClose={vi.fn()} />);
   await screen.findByText("论文已就绪");
   expect(screen.getByText("论文助手")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", {name:/方法怎么运作/}));
-  expect(chatActions.prepareMessage).toHaveBeenLastCalledWith({text: expect.stringContaining("输入"), appendCitations:true});
+  fireEvent.click(screen.getByRole("button", {name:/研究内容概览/}));
+  expect(chatActions.prepareMessage).toHaveBeenLastCalledWith({text: expect.stringContaining("研究对象"), appendCitations:true});
   expect(screen.queryByText("Make sense of this paper")).toBeNull();
 });
 
@@ -445,17 +449,17 @@ it("grounds each paper prompt in the current paper and asks for distinct evidenc
   locale.language = "zh-CN";
   render(<PdfTemporaryChat datasetId="d" documentId="grounded-prompts" fileName="paper.pdf" paperMode onClose={vi.fn()} />);
   const cases = [
-    ["方法怎么运作", ["输入", "输出", "训练", "推理"]],
-    ["关键设计为何有效", ["机制", "公式", "原文"]],
-    ["实验支持了什么", ["数据集", "指标", "消融", "实验条件"]],
-    ["边界与待核查处", ["作者", "实验", "推断", "不要虚构"]],
+    ["研究内容概览", ["研究对象", "总体思路", "贡献"]],
+    ["核心概念与观点", ["核心概念", "主要观点", "首次出现"]],
+    ["论文如何展开", ["核心问题", "论证", "步骤"]],
+    ["结论依据是什么", ["材料", "论据", "结论"]],
   ] as const;
   for (const [label, terms] of cases) {
     fireEvent.click(screen.getByRole("button", { name: new RegExp(label) }));
     const prepared = chatActions.prepareMessage.mock.lastCall?.[0];
     expect(prepared).toMatchObject({ appendCitations: true });
     for (const term of terms) expect(prepared.text).toContain(term);
-    expect(prepared.text).toContain("当前论文");
+    expect(prepared.text).not.toMatch(/baseline|消融/);
   }
   expect(chatActions.sendMessage).not.toHaveBeenCalled();
 });
@@ -484,19 +488,18 @@ it('sends quick explanation with the selected passage and current paper context'
  });
 });
 
-it('starts on-demand parsing before auto-sending a quick explanation',async()=>{
- getDocumentParseStatus.mockResolvedValueOnce({status:'not_requested'}).mockResolvedValueOnce({status:'parsed'});
- ensureDocumentParsed.mockResolvedValueOnce({status:'parsing'});
+it('answers a paper selection without waiting for a separate parse job',async()=>{
+ getDocumentParseStatus.mockResolvedValueOnce({status:'not_requested'});
  render(<PdfTemporaryChat datasetId="paper-library" documentId="paper-2" fileName="paper.pdf" paperMode selection={{source:'pdf',text:'key result',page:2,quickExplain:true}} onClose={vi.fn()}/>);
- await waitFor(()=>expect(ensureDocumentParsed).toHaveBeenCalledOnce());
  await waitFor(()=>expect(chatActions.sendMessage).toHaveBeenCalledOnce());
+ expect(ensureDocumentParsed).not.toHaveBeenCalled();
  expect(chatActions.sendMessage).toHaveBeenCalledWith(expect.objectContaining({citeMessage:'key result',document_context:expect.objectContaining({document_id:'paper-2'})}));
 });
 
 it('leaves a quick explanation as a draft when parsing cannot start',async()=>{
  getDocumentParseStatus.mockResolvedValueOnce({status:'not_requested'});
  ensureDocumentParsed.mockResolvedValueOnce({status:'not_requested'});
- render(<PdfTemporaryChat datasetId="paper-library" documentId="paper-3" fileName="paper.pdf" paperMode selection={{source:'pdf',text:'model term',quickExplain:true}} onClose={vi.fn()}/>);
+ render(<PdfTemporaryChat datasetId="paper-library" documentId="paper-3" fileName="paper.pdf" selection={{source:'pdf',text:'model term',quickExplain:true}} onClose={vi.fn()}/>);
  await waitFor(()=>expect(ensureDocumentParsed).toHaveBeenCalledOnce());
  await waitFor(()=>expect(chatActions.prepareMessage).toHaveBeenCalledOnce());
  expect(chatActions.sendMessage).not.toHaveBeenCalled();
@@ -592,4 +595,53 @@ it("keeps B's prepare busy until B settles after A's old request settles", async
   expect(screen.getByRole("button", { name: /Prepare document/ })).not.toHaveClass("ant-btn-loading");
   expect(getDocumentParseStatus).toHaveBeenCalledTimes(3);
   expect(ensureDocumentParsed).toHaveBeenNthCalledWith(2, "dataset-a", "document-b");
+});
+
+it("uses the verified paper structure without polling for semantic chunks", () => {
+  render(<PdfTemporaryChat datasetId="kb" documentId="ir-only" fileName="paper.pdf" paperMode paperSourceReady onClose={vi.fn()}/>);
+  expect(chatActions.composer.canChat).toBe(true);
+  expect(getDocumentParseStatus).not.toHaveBeenCalled();
+});
+
+it("restores a complete paged chat atomically and clears the previous selection only after success", async () => {
+  const ref = createRef<PdfTemporaryChatHandle>();
+  const onChange = vi.fn();
+  const onClear = vi.fn();
+  const getHistory = vi.fn().mockResolvedValueOnce({data: {history: [{id:"new"}], next_page_token:"older"}})
+    .mockRejectedValueOnce(new Error("older page failed"));
+  const api = {conversationServiceGetConversationHistory: getHistory, conversationServiceGetChatStatus: vi.fn().mockResolvedValue({data:{}})};
+  vi.mocked(ChatServiceApi).mockReturnValue(api as unknown as ReturnType<typeof ChatServiceApi>);
+  const row = { conversation_id:"other", display_name:"Attention", summary:"", update_time:"" };
+  render(<PdfTemporaryChat ref={ref} paperMode paperSourceReady datasetId="d" documentId="atomic" fileName="paper.pdf"
+    selection={{source:"pdf", text:"original excerpt", page:1}} onClearSelection={onClear} onConversationChange={onChange} onClose={vi.fn()} />);
+  await act(async () => { expect(await ref.current!.openConversation(row)).toBe(false); });
+  expect(chatActions.createNewChat).not.toHaveBeenCalled();
+  expect(onChange).not.toHaveBeenCalled();
+  expect(onClear).not.toHaveBeenCalled();
+  expect(screen.getByText("original excerpt")).toBeInTheDocument();
+
+  getHistory.mockResolvedValueOnce({data:{history:[{id:"new"}],next_page_token:"older"}})
+    .mockResolvedValueOnce({data:{history:[{id:"new"},{id:"old"}]}});
+  await act(async () => { expect(await ref.current!.openConversation(row)).toBe(true); });
+  expect(buildChatMessageListFromHistory).toHaveBeenCalledWith([{id:"new"},{id:"old"}],{isGenerating:false});
+  expect(onChange).toHaveBeenCalledWith("other","Attention");
+  expect(onClear).toHaveBeenCalledOnce();
+  expect(chatActions.prepareMessage).toHaveBeenCalledWith({text:"",citeMessages:[]});
+  expect(screen.queryByText("original excerpt")).toBeNull();
+});
+
+it("ignores a late history response after the reader starts a new conversation", async () => {
+  const ref = createRef<PdfTemporaryChatHandle>();
+  let resolve!: (value: unknown) => void;
+  vi.mocked(ChatServiceApi).mockReturnValue({
+    conversationServiceGetConversationHistory: () => new Promise(done => { resolve = done; }),
+    conversationServiceGetChatStatus: () => Promise.resolve({data:{}}),
+  } as unknown as ReturnType<typeof ChatServiceApi>);
+  const changed = vi.fn();
+  render(<PdfTemporaryChat ref={ref} datasetId="d" documentId="late" fileName="p.pdf" onClose={vi.fn()} onConversationChange={changed} />);
+  const request = ref.current!.openConversation({conversation_id:"old",display_name:"A",summary:"",update_time:""});
+  act(() => ref.current!.startNewConversation());
+  await act(async () => { resolve({data:{history:[]}}); expect(await request).toBe(false); });
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(changed).toHaveBeenCalledWith(undefined);
 });
