@@ -130,7 +130,11 @@ export function splitThinkingContent(
   };
 }
 
-export function splitModelOutputContent(rawText?: string, rawReasoningContent?: string): ThinkingSplitResult {
+export function splitModelOutputContent(
+  rawText?: string,
+  rawReasoningContent?: string,
+  { includePendingPreview = true } = {},
+): ThinkingSplitResult {
   // A run may contain answer text before a later tool round. Only tagged
   // previews are reasoning; moving the entire prefix hides earlier answers.
   const previews: string[] = [];
@@ -140,7 +144,7 @@ export function splitModelOutputContent(rawText?: string, rawReasoningContent?: 
       return "";
     })
     .replace(/<(?:tp|trp)\b[^>]*>[\s\S]*$/, (block) => {
-      previews.push(block);
+      if (includePendingPreview) previews.push(block);
       return "";
     });
   return {

@@ -1799,6 +1799,104 @@ def workflow_input_runtime():
         yield trigger, toolkit, holder, importer, resource
 
 
+@pytest.fixture
+def paper_research_launch(tmp_path):
+    filenames = ['previous.md', 'bert.md', 'roberta.md']
+    paths = [tmp_path / name for name in filenames]
+    for path in paths:
+        path.write_text(path.stem)
+    lazyllm.globals['agentic_config'].update({
+        'files': [str(path) for path in paths],
+        'current_turn_seq': 2,
+        'history_files_per_turn': {'1': [str(paths[0])], '2': [str(path) for path in paths[1:]]},
+    })
+    client, toolkit = MagicMock(), MagicMock()
+    client.get_workflow.return_value.result = {
+        'workflow_id': 'paper-writing', 'revision_id': 'pinned',
+        'compiled_graph': {
+            'material_types': {'research_materials': 'file'},
+            'material_producers': {'research_materials': {'kind': 'external'}},
+            'material_cardinalities': {'research_materials': 'list'},
+        },
+    }
+    toolkit.prepare_workflow.return_value = {'session_id': 'session'}
+    client.get_state.return_value = {'session_id': 'session', 'projection': {'ready': ['literature_review']}}
+    resources = {str(path): {'resource_id': path.stem, 'revision': 1, 'content_hash': f'sha256:{path.stem}'}
+                 for path in paths}
+
+    def trigger_for(request, holder=None):
+        return _workflow_trigger_tools([{
+            'workflow_id': 'paper-writing', 'workflow_ref': 'builtin:paper-writing',
+            'revision_id': 'pinned', 'tool_name': 'trigger_paper_writing_workflow',
+        }], {'builtin:paper-writing'}, request, 'conversation', holder if holder is not None else {})[0]
+
+    with patch('lazymind.chat.workflow.workflow_manager._client', return_value=client), patch(
+        'lazymind.chat.workflow.workflow_manager.HostWorkflowToolkit', return_value=toolkit,
+    ), patch(
+        'lazymind.chat.workflow.workflow_manager._import_attachment', side_effect=resources.__getitem__,
+    ) as importer:
+        yield trigger_for, toolkit, importer, resources
+
+
+@pytest.mark.parametrize('request_text,bindings', [
+    ('Compare roberta.md and bert.md.', {'research_materials': '["roberta.md", "bert.md"]'}),
+    ('Compare the papers. research_materials=["roberta.md", "bert.md"]', {}),
+    ('Compare the papers. research_materials=["roberta.md", "bert.md"]', {'research_materials': 'bert.md'}),
+])
+def test_paper_launch_keeps_order_of_current_research_files(paper_research_launch, tmp_path, request_text, bindings):
+    trigger_for, toolkit, importer, resources = paper_research_launch
+    result = trigger_for(request_text)(input_bindings=bindings)
+    paths = [str(tmp_path / 'roberta.md'), str(tmp_path / 'bert.md')]
+    assert [call.args[0] for call in importer.call_args_list] == paths
+    expected = {'research_materials': [resources[path] for path in paths]}
+    assert toolkit.prepare_workflow.call_args.kwargs['input_bindings'] == expected
+    assert result['input_bindings'] == expected
+
+
+def test_paper_launch_preserves_single_research_filename_binding(paper_research_launch, tmp_path):
+    trigger_for, toolkit, importer, resources = paper_research_launch
+    trigger_for('Write an outline using bert.md.')(input_bindings={'research_materials': 'bert.md'})
+    path = str(tmp_path / 'bert.md')
+    importer.assert_called_once_with(path)
+    assert toolkit.prepare_workflow.call_args.kwargs['input_bindings'] == {'research_materials': resources[path]}
+
+
+@pytest.mark.parametrize('names', [
+    ['bert.md', 'previous.md'], ['bert.md', 'unknown.md'], ['bert.md', 'robert'],
+    [], ['bert.md', 42], ['bert.md', ' bert.md '],
+])
+def test_paper_launch_rejects_invalid_research_list_before_import(paper_research_launch, names):
+    trigger_for, toolkit, importer, _ = paper_research_launch
+    encoded = json.dumps(names)
+    trigger = trigger_for(f'Compare these papers. research_materials={encoded}')
+    with pytest.raises(WorkflowClientError):
+        trigger(input_bindings={'research_materials': encoded})
+    importer.assert_not_called()
+    toolkit.prepare_workflow.assert_not_called()
+
+
+def test_paper_research_rebind_preserves_order_and_resumes_a_partial_recovery(paper_research_launch, tmp_path):
+    trigger_for, toolkit, _, resources = paper_research_launch
+    trigger = trigger_for('Use research_materials=["bert.md","roberta.md"]', {'session_id': 'session'})
+    first = {'MaterialID': 'research_materials', 'ContentHash': 'sha256:bert',
+             'CreatedByCommandID': 'paper-research:0'}
+    second = {'MaterialID': 'research_materials', 'ContentHash': 'sha256:roberta',
+              'CreatedByCommandID': 'paper-research:1'}
+    toolkit.list_workflow_inputs.return_value = {'inputs': [first]}
+    trigger()
+    toolkit.bind_workflow_input.assert_called_once_with(
+        'session', 'research_materials', resources[str(tmp_path / 'roberta.md')], command_id='paper-research:1',
+    )
+    toolkit.list_workflow_inputs.return_value = {'inputs': [first, second]}
+    trigger()
+    assert toolkit.bind_workflow_input.call_count == 1
+    toolkit.list_workflow_inputs.return_value = {'inputs': [second, first]}
+    with pytest.raises(WorkflowClientError, match='different content'):
+        trigger()
+    assert toolkit.bind_workflow_input.call_count == 1
+    toolkit.prepare_workflow.assert_not_called()
+
+
 def test_minimax_wire_schema_and_correction_preserve_input(workflow_input_runtime):
     trigger, toolkit, holder, importer, resource = workflow_input_runtime
     manager = ToolManager(tools=[trigger])
