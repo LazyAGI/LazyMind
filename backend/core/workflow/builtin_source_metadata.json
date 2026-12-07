@@ -1,9 +1,4 @@
 {
-  "1533c301bbe2526a68101e50e340a1f1886ed84d3fb2707b1c211cc54373035b": {
-    "commit": "178bcdd471dd1cb93193435320506cf232e51ab1",
-    "path": "workflows/paper-writing",
-    "updated_at": "2026-12-04T14:13:23+08:00"
-  },
   "1fc1c47cb85590a881807f3e49d87ab36cc6b879e3f76640cbb2299479e2a0d1": {
     "commit": "295489a64ee97fc4baa2235996f87f744fbf95ee",
     "path": "workflows/paper-writing",
@@ -19,45 +14,15 @@
     "path": "workflows/superpowers-brief-showcase",
     "updated_at": "2026-11-13T13:45:03+08:00"
   },
-  "40f416676ccee9205f21ba5b4432a5c062ca2bca8d34efc8406de1f8caab7fd8": {
-    "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
-    "path": "workflows/paper_expansion",
-    "updated_at": "2026-11-13T13:45:03+08:00"
-  },
-  "4c6a8f8ff51de9d9f16c84413c5811f9c1267fc67365f25fcd56a094ed6f0759": {
-    "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
-    "path": "workflows/paper_workflow_mock",
-    "updated_at": "2026-11-13T13:45:03+08:00"
-  },
-  "555a4a706cae1ad6130d8b077e3d9c7ee0c0f47ce5a6a2f3b294744dc14633be": {
-    "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
-    "path": "workflows/bid_tech_proposal_writer",
-    "updated_at": "2026-11-13T13:45:03+08:00"
-  },
   "5dea2cf719aeb6720de8403cf8b69d30fcd455462a07097002504253a84be7ad": {
     "commit": "b1cc4bef8c81410755ae6109d69161ade3e17a4e",
     "path": "workflows/bid_tech_proposal_writer",
     "updated_at": "2026-12-02T16:40:31+08:00"
   },
-  "6cea6857413bc1055ca2b200eec022c7c71bf1360b681d02b64c4cba9afe85c6": {
-    "commit": "d18096c85126abc8198480952b43ae952b5391a0",
-    "path": "workflows/image-workflow-v2",
-    "updated_at": "2026-11-20T15:39:03+08:00"
-  },
-  "7bd0b05b2558f0ef3735b19f612883b0831cbcd7ddf54e5307c45e5bd5df99f3": {
-    "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
-    "path": "workflows/paper_ppt_with_reflection_mock",
-    "updated_at": "2026-11-13T13:45:03+08:00"
-  },
   "95c88dc7f614f494d6cfb00d59ef21a68ac5fb4c4d2133ed8198e3a67b84370a": {
     "commit": "d18096c85126abc8198480952b43ae952b5391a0",
     "path": "workflows/image-workflow",
     "updated_at": "2026-11-20T15:39:03+08:00"
-  },
-  "98d854fa1a28f27e200b9d255bfa639dcce67493141b71a97de66a6143bfeedf": {
-    "commit": "699dcfe748a8da106b7efdcb1e93acc80e18506a",
-    "path": "workflows/ppt-workflow",
-    "updated_at": "2026-12-04T14:09:34+08:00"
   },
   "9fef501182e5e93f2e1729d22a332cd1351d4e3cdbfc972c1f9c9ea948f153e5": {
     "commit": "8eccbe8aaa448a0f6fa06fcab954bdbb09aba8af",
@@ -84,25 +49,15 @@
     "path": "workflows/paper_ppt_with_reflection_mock",
     "updated_at": "2026-12-02T16:40:31+08:00"
   },
-  "d4ffdc337cefbd6600ad7c6cadbaa91f3b70b42d30cbadb89e6d7f17b7f769a2": {
-    "commit": "b1cc4bef8c81410755ae6109d69161ade3e17a4e",
-    "path": "workflows/product_solution_delivery",
-    "updated_at": "2026-12-02T16:40:31+08:00"
-  },
-  "dec6d90886069237bb68b4af139fb1cc2d61a9c9d4c6299cfda609d952297ea3": {
-    "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
-    "path": "workflows/academic_research_pipeline",
-    "updated_at": "2026-11-13T13:45:03+08:00"
-  },
   "e680f6c25369c8f6bb5b9ba3fb5af3ce28501d1a4a06d8254edb1ac3e6b71307": {
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
     "path": "workflows/superpowers-reliability",
     "updated_at": "2026-11-13T13:45:03+08:00"
   },
-  "e70507734c0ec37f3db7c2d23b020ee26b6ac230ebd3bc814cd0cf5552f7e7db": {
-    "commit": "a7abacd58eb49e1cd1a5af79a9da0f26dfceb9e3",
+  "e8692fe05601943008f36bf69c2b35ec6e8b201a6081e8721d5b8130a056dc03": {
+    "commit": "5758852aa8b7a5fffb450511453e66894a0a1990",
     "path": "workflows/product_solution_delivery",
-    "updated_at": "2026-12-07T00:58:12+08:00"
+    "updated_at": "2026-12-07T08:52:26+08:00"
   },
   "f4f2e8a9ff14b7bf30131e2c11367f374a9b370f4014f316306a08cfbe73dd94": {
     "commit": "b1cc4bef8c81410755ae6109d69161ade3e17a4e",

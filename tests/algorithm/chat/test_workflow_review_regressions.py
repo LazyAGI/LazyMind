@@ -29,7 +29,8 @@ def image_context(tmp_path):
     ctx = SubAgentContext('task', 'conversation', 'workflow_step', 'edit image',
         {'remote_inputs': {}, 'output_slot_types': {'authoritative_image': 'image', 'edit_contract': 'json'}},
         str(tmp_path), ['source_image'], ['authoritative_image', 'edit_contract'],
-        SimpleNamespace(next_artifact_seq=lambda *a: 1, load_artifacts=lambda *a, **k: []), events.append)
+        SimpleNamespace(next_artifact_seq=lambda *a: 1, load_artifacts=lambda *a, **k: [],
+                        load_steps=lambda *a: []), events.append)
     set_context(ctx)
     lazyllm.globals['agentic_config'] = {'workflow_session_id': 'session'}
     try:
