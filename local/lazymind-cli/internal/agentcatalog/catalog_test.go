@@ -112,7 +112,7 @@ func TestCodexSessionsUseRolloutProjectAuthority(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sessions, err := CodexSessions(context.Background())
+	sessions, err := CodexSessions(context.Background(), home, map[string]struct{}{threadID: {}})
 	if err != nil || len(sessions) != 1 {
 		t.Fatalf("sessions=%#v err=%v", sessions, err)
 	}
@@ -125,7 +125,7 @@ func TestCodexSessionsUseRolloutProjectAuthority(t *testing.T) {
 	}
 }
 
-func TestCodexSessionsFollowDesktopNavigationAndExcludeArchives(t *testing.T) {
+func TestCodexSessionsUseNativeThreadListAndDesktopGrouping(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CODEX_HOME", home)
 	activeDirectory := filepath.Join(home, "sessions", "2026", "08", "22")
@@ -148,7 +148,8 @@ func TestCodexSessionsFollowDesktopNavigationAndExcludeArchives(t *testing.T) {
 	}
 	writeSession(activeDirectory, "desktop-active")
 	writeSession(activeDirectory, "desktop-projectless")
-	writeSession(activeDirectory, "removed-from-navigation")
+	writeSession(activeDirectory, "missing-desktop-assignment")
+	writeSession(activeDirectory, "missing-native-thread")
 	writeSession(archivedDirectory, "desktop-archived")
 	state := map[string]any{
 		"local-projects": map[string]any{
@@ -174,7 +175,10 @@ func TestCodexSessionsFollowDesktopNavigationAndExcludeArchives(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "session_index.jsonl"), []byte(titleIndex), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sessions, err := CodexSessions(context.Background())
+	threadIDs := map[string]struct{}{
+		"desktop-active": {}, "desktop-projectless": {}, "missing-desktop-assignment": {},
+	}
+	sessions, err := CodexSessions(context.Background(), home, threadIDs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,13 +186,14 @@ func TestCodexSessionsFollowDesktopNavigationAndExcludeArchives(t *testing.T) {
 	for _, session := range sessions {
 		byThread[session.ThreadID] = session
 	}
-	if len(byThread) != 2 || byThread["desktop-active"].ProjectName != "Desktop Project" ||
+	if len(byThread) != 3 || byThread["desktop-active"].ProjectName != "Desktop Project" ||
 		byThread["desktop-active"].DisplayName != "Renamed Desktop Session" ||
-		byThread["desktop-projectless"].ProjectName != "最近" {
+		byThread["desktop-projectless"].ProjectName != "最近" ||
+		byThread["missing-desktop-assignment"].ProjectName != "desktop" {
 		t.Fatalf("sessions=%#v", sessions)
 	}
-	if _, exists := byThread["removed-from-navigation"]; exists {
-		t.Fatal("session removed from Codex Desktop navigation was imported")
+	if _, exists := byThread["missing-native-thread"]; exists {
+		t.Fatal("session absent from the native thread list was imported")
 	}
 	if _, exists := byThread["desktop-archived"]; exists {
 		t.Fatal("archived Codex session was imported")
@@ -200,8 +205,8 @@ func TestCodexSessionsFollowDesktopNavigationAndExcludeArchives(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".codex-global-state.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CodexSessions(context.Background()); err == nil {
-		t.Fatal("malformed Codex Desktop state was silently treated as an empty catalog")
+	if sessions, err := CodexSessions(context.Background(), home, threadIDs); err != nil || len(sessions) != 3 {
+		t.Fatalf("malformed Desktop grouping changed native membership: sessions=%#v err=%v", sessions, err)
 	}
 }
 
@@ -232,7 +237,10 @@ func TestWorkBuddySessionsUseNativeCWD(t *testing.T) {
 	home := t.TempDir()
 	setTestUserHome(t, home)
 	t.Setenv("LAZYMIND_HOME", filepath.Join(home, ".lazymind"))
-	directory := filepath.Join(home, ".workbuddy", "projects", "project")
+	profile := filepath.Join(home, "WorkBuddy Profile")
+	t.Setenv("WORKBUDDY_CONFIG_DIR", profile)
+	index := newWorkBuddyTestIndex(t, profile)
+	directory := filepath.Join(profile, "projects", "project")
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -242,8 +250,15 @@ func TestWorkBuddySessionsUseNativeCWD(t *testing.T) {
 		t.Fatal(err)
 	}
 	managedID := "managed-workbuddy-session"
-	managed := `{"sessionId":"` + managedID + `","cwd":"` + filepath.Join(home, ".lazymind", "agent-workspaces", "managed") + `"}` + "\n"
-	if err := os.WriteFile(filepath.Join(directory, managedID+".jsonl"), []byte(managed), 0o600); err != nil {
+	execSessionFixture(t, index, `INSERT INTO sessions VALUES
+		(?, NULL, 'completed', 0, 0), (?, NULL, 'completed', 0, 0)`, threadID, managedID)
+	managed, err := json.Marshal(map[string]string{
+		"sessionId": managedID, "cwd": filepath.Join(home, ".lazymind", "agent-workspaces", "managed"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(directory, managedID+".jsonl"), managed, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sessions, err := WorkBuddySessions(context.Background())
@@ -253,16 +268,24 @@ func TestWorkBuddySessionsUseNativeCWD(t *testing.T) {
 	if sessions[0].ThreadID != threadID || sessions[0].ProjectKey == "" || sessions[0].ProjectName != "LazyRAG" {
 		t.Fatalf("session=%#v", sessions[0])
 	}
+	workspace, found, err := Workspace(t.Context(), "workbuddy", threadID)
+	if err != nil || !found || workspace != "/Users/example/LazyRAG" {
+		t.Fatalf("workspace=%q found=%v err=%v", workspace, found, err)
+	}
 }
 
 func TestWorkBuddySessionsImportOnlyRealLazyMindTranscriptTurns(t *testing.T) {
 	home := t.TempDir()
 	setTestUserHome(t, home)
-	directory := filepath.Join(home, ".workbuddy", "projects", "project")
+	t.Setenv("WORKBUDDY_CONFIG_DIR", "")
+	profile := filepath.Join(home, ".workbuddy")
+	index := newWorkBuddyTestIndex(t, profile)
+	directory := filepath.Join(profile, "projects", "project")
 	if err := os.MkdirAll(directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	threadID := "workbuddy-session-1"
+	execSessionFixture(t, index, `INSERT INTO sessions VALUES (?, NULL, 'completed', 0, 0)`, threadID)
 	content := strings.Join([]string{
 		`{"type":"session-meta","sessionId":"` + threadID + `"}`,
 		`{"sessionId":"` + threadID + `","cwd":"/Users/example/LazyRAG"}`,
@@ -322,6 +345,7 @@ func TestCursorSessionsUseTranscriptIdentityAndProjectDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	metadataFreeID := "054018c0-df9a-4167-b73d-98ca5e6bb80a"
+	execSessionFixture(t, newCursorTestIndex(t), `INSERT INTO composerHeaders VALUES (?, 0, 0)`, metadataFreeID)
 	metadataFreeDirectory := filepath.Join(project, "agent-transcripts", metadataFreeID)
 	if err := os.MkdirAll(metadataFreeDirectory, 0o700); err != nil {
 		t.Fatal(err)
@@ -378,6 +402,7 @@ func TestCursorSessionsDiscoverCurrentTranscriptsWithoutLegacyChatMetadata(t *te
 		t.Fatal(err)
 	}
 	threadID := "c6708b10-6d03-4aa9-8809-8a8befbd06bc"
+	execSessionFixture(t, newCursorTestIndex(t), `INSERT INTO composerHeaders VALUES (?, 0, 0)`, threadID)
 	directory := filepath.Join(
 		home, ".cursor", "projects", cursorWorkspaceSlug(workspace),
 		"agent-transcripts", threadID,

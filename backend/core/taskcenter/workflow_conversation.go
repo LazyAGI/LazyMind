@@ -71,12 +71,9 @@ func EnsureExternalWorkflowConversation(ctx context.Context, tx *gorm.DB, sessio
 	if task.ArchivedAt != nil {
 		return nil
 	}
-	title := session.WorkflowRef
-	if title == "" {
-		title = session.WorkflowID
-	}
-	if task.Title != nil && strings.TrimSpace(*task.Title) != "" {
-		title = *task.Title
+	title, err := externalWorkflowConversationTitle(ctx, tx, session)
+	if err != nil {
+		return err
 	}
 	ext, _ := json.Marshal(map[string]string{"external_workflow_session_id": session.ID})
 	conversation := orm.Conversation{ID: conversationID, DisplayName: title, TitleSource: "user",
@@ -97,6 +94,38 @@ func EnsureExternalWorkflowConversation(ctx context.Context, tx *gorm.DB, sessio
 	return tx.WithContext(ctx).Model(&orm.TaskCenterTask{}).
 		Where("id = ? AND user_id = ? AND conversation_id = ?", task.ID, session.CreateUserID, task.ConversationID).
 		UpdateColumn("conversation_id", conversationID).Error
+}
+
+func externalWorkflowConversationTitle(ctx context.Context, tx *gorm.DB, session orm.WorkflowSession) (string, error) {
+	var intent struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal([]byte(session.IntentContext), &intent) == nil {
+		// The preparation handler appends confirmed inputs to the original request.
+		request, _, _ := strings.Cut(intent.Text, "\n\nConfirmed workflow parameters:\n")
+		request = strings.TrimSpace(request)
+		if request != "" && !strings.HasPrefix(request, "<send_user_message>") {
+			title, _, _ := strings.Cut(request, "\n")
+			title = strings.TrimSpace(title)
+			if runes := []rune(title); len(runes) > 100 {
+				return string(runes[:100]) + "…", nil
+			}
+			return title, nil
+		}
+	}
+	if session.WorkflowRef == "" {
+		return session.WorkflowID, nil
+	}
+	var resource orm.WorkflowResource
+	if err := tx.WithContext(ctx).Select("name").
+		Where("plugin_ref = ? AND (owner_user_id = ? OR owner_user_id = '')", session.WorkflowRef, session.CreateUserID).
+		Find(&resource).Error; err != nil {
+		return "", err
+	}
+	if name := strings.TrimSpace(resource.Name); name != "" {
+		return name, nil
+	}
+	return session.WorkflowRef, nil
 }
 
 // RecoverExternalWorkflowConversations exposes historical runs when their owner
