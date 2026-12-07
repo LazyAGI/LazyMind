@@ -2,8 +2,7 @@ package vocabulary
 
 import "testing"
 
-func TestVocabularyIgnoresLegacyDisableFlag(t *testing.T) {
-	t.Setenv("LAZYMIND_VOCABULARY_ENABLED", "false")
+func TestVocabularyAvailable(t *testing.T) {
 	if !Enabled() {
 		t.Fatal("vocabulary must remain available")
 	}

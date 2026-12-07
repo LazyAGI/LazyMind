@@ -2,7 +2,7 @@
 
 Open a PDF in the paper reading workspace and switch between **Guide / Original**. A guide opens with Paper Summary, Problem and Bottlenecks, and The Big Idea. Two to four paper-specific method chapters lead into Experimental Results. Up to two optional deep dives follow the results, then Limitations and Glossary close the guide. This gives 8–12 chapters in the selected language.
 
-To enable generation in Docker Compose, set `LAZYMIND_PAPER_GUIDE_ENABLED=true` in the deployment environment and recreate Core with that configuration. Generation defaults to disabled and also requires the user’s paper-guide reading preference. Authorized readers can still open previously published guides when generation is disabled.
+Generate a guide on demand with a configured study model and the paper-guide reading preference enabled. Reading an existing guide requires access to the document.
 
 ## Fast generation
 
