@@ -776,7 +776,7 @@ jobs:
           . (Join-Path $env:GITHUB_WORKSPACE 'installer-volume-workflow/desktop/scripts/windows-installer-volume.ps1')
           $runDirectory = "D:\lm-volume-$([guid]::NewGuid().ToString('N'))"
           "LAZYMIND_TEST_VOLUME_RUN_DIRECTORY=$runDirectory" | Add-Content -LiteralPath $env:GITHUB_ENV
-          $volume = Initialize-WindowsInstallerSmokeVolume -RunDirectory $runDirectory
+          $volume = Initialize-WindowsInstallerSmokeVolume -RunDirectory $runDirectory -UseDedicatedVolume
           $storageRoot = $volume.StorageRoot
           "LAZYMIND_TEST_STORAGE_ROOT=$storageRoot" | Add-Content -LiteralPath $env:GITHUB_ENV
           $env:INSTALL_ARGUMENTS = "$env:INSTALL_ARGUMENTS /D=$storageRoot"

@@ -24,17 +24,22 @@ function Read-InstallerVolumeFunctions([string]$Source) {
     $ast = [System.Management.Automation.Language.Parser]::ParseInput($Source, [ref]$tokens, [ref]$errors)
     Assert-True ($errors.Count -eq 0) ($errors.Message -join '; ')
     $functions = @($ast.EndBlock.Statements)
-    $names = @('Initialize-WindowsInstallerSmokeVolume', 'Clear-WindowsInstallerSmokeVolume')
+    $accessHelper = 'Set-WindowsInstallerSmokeVolumeAccess'
+    $names = @('Initialize-WindowsInstallerSmokeVolume', 'Clear-WindowsInstallerSmokeVolume', $accessHelper)
     Assert-True ($null -eq $ast.BeginBlock -and $null -eq $ast.ProcessBlock -and $null -eq $ast.ParamBlock -and
         -not $ast.UsingStatements -and -not $ast.ScriptRequirements -and
-        $functions.Count -eq $names.Count) 'The test loads only the two installer-volume function declarations.'
+        $functions.Count -eq $names.Count) 'The test loads only the installer-volume function declarations.'
     foreach ($function in $functions) {
         Assert-True ($function -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
             $function.Name -in $names) 'The installer-volume script must not execute commands while being loaded.'
     }
-    Assert-True (@($functions.Name | Select-Object -Unique).Count -eq $names.Count) 'The two volume entry points must be distinct.'
+    Assert-True (@($functions.Name | Select-Object -Unique).Count -eq $names.Count) 'The volume functions must be distinct.'
     $definitions = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
     Assert-True ($definitions.Count -eq $names.Count) 'The test cannot load functions that could shadow its command doubles.'
+    # Keep the Windows-only ACL implementation out of the mock volume test.
+    $sourceUnderTest = ($functions | Where-Object Name -ne $accessHelper | ForEach-Object { $_.Extent.Text }) -join "`n"
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($sourceUnderTest, [ref]$tokens, [ref]$errors)
+    Assert-True ($errors.Count -eq 0) ($errors.Message -join '; ')
     $sharedAssignments = $ast.FindAll({ param($node)
         $node -is [System.Management.Automation.Language.AssignmentStatementAst] -and
         $node.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
@@ -48,7 +53,7 @@ function Read-InstallerVolumeFunctions([string]$Source) {
     $allowed = @('Get-CimInstance', 'Get-Disk', 'Get-DiskImage', 'Mount-DiskImage', 'Initialize-Disk',
         'New-Partition', 'Format-Volume', 'Dismount-DiskImage', 'diskpart.exe',
         'Open-WindowsInstallerImageFile', 'Close-WindowsInstallerImageFile', 'Remove-WindowsInstallerImageFile',
-        'Join-Path', 'Test-Path', 'Get-Content', 'Set-Content', 'New-Item', 'Remove-Item',
+        'Join-Path', 'Test-Path', 'Get-Content', 'Set-Content', 'New-Item', 'Remove-Item', $accessHelper,
         'ForEach-Object', 'Where-Object', 'Select-Object', 'Out-Null', 'Write-Host', 'Write-Warning')
     foreach ($command in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.CommandAst] }, $true)) {
         Assert-True ($command.GetCommandName() -in $allowed -and
@@ -66,7 +71,7 @@ function Read-InstallerVolumeFunctions([string]$Source) {
                 "Unsafe member call in volume helper: $($call.Extent.Text)"
         }
     }
-    return [scriptblock]::Create($Source)
+    return [scriptblock]::Create($sourceUnderTest)
 }
 
 function Assert-InstallerRunGate([string]$Run) {
@@ -120,7 +125,8 @@ function Assert-InstallerRunGate([string]$Run) {
     $gate = [scriptblock]::Create("$($stop[0].Extent.Text)`n$span")
     $observed = @{ Setup = 0; Launch = 0; FailSetup = $false }
     $runDirectory = 'D:\mock-volume-run'
-    function Initialize-WindowsInstallerSmokeVolume($RunDirectory) {
+    function Initialize-WindowsInstallerSmokeVolume($RunDirectory, [switch]$UseDedicatedVolume) {
+        Assert-True $UseDedicatedVolume 'The workflow must isolate the installer from existing drive permissions.'
         $observed.Setup++
         if ($observed.FailSetup) { throw 'injected volume setup failure' }
         [pscustomobject]@{ StorageRoot = 'V:\mock-install-root'; ImagePath = 'D:\mock-volume-run\volume.vhdx' }
@@ -213,11 +219,13 @@ function Invoke-VolumeCase([string]$Mode, [scriptblock]$Helper) {
     $replaceAfterDetach = $Mode -in @('replace-after-detach', 'replace-after-detach-volume')
     $replaced = $replaceBeforeCleanup -or $replaceAfterDetach
 
-    if ($Mode -ne 'reuse') { $existingVolume.FileSystem = 'ReFS' }
+    if ($Mode -notin @('reuse', 'dedicated')) { $existingVolume.FileSystem = 'ReFS' }
     if ($Mode -eq 'system-disk') { $imageDisk.IsSystem = $true; $imageDisk.IsBoot = $true }
     if ($Mode -eq 'existing-disk') { $imageDisk.Number = 4 }
     if ($Mode -eq 'non-raw') { $imageDisk.PartitionStyle = 'GPT'; $imageDisk.NumberOfPartitions = 1 }
     if ($Mode -eq 'system-volume') { $imageVolume.DeviceID = $systemVolume.DeviceID }
+    if ($Mode -eq 'backing-volume') { $imageVolume.DeviceID = $existingVolume.DeviceID }
+    if ($Mode -eq 'existing-letter') { $partition.DriveLetter = 'D' }
     if ($Mode -eq 'system-backing') { $existingVolume.DeviceID = $systemVolume.DeviceID }
 
     function Assert-Mock($Condition, [string]$Message) {
@@ -328,6 +336,12 @@ function Invoke-VolumeCase([string]$Mode, [scriptblock]$Helper) {
         if ($Mode -eq 'format-error') { throw 'injected format failure' }
         $imageVolume
     }
+    function Set-WindowsInstallerSmokeVolumeAccess($VolumeRoot) {
+        $state.Calls.Add('set-access')
+        Assert-Mock ($VolumeRoot -eq 'V:\' -and $state.Calls.Contains('format')) `
+            'Only the new formatted volume may receive the installer ACL.'
+        if ($Mode -eq 'access-error') { throw 'injected failure setting the test volume ACL' }
+    }
     function Dismount-DiskImage($ImagePath) {
         $state.Calls.Add('detach')
         Assert-Mock ($ImagePath -eq $state.ImagePath -and $state.Attached) 'Only the test-owned attached image may be detached.'
@@ -381,8 +395,8 @@ function Invoke-VolumeCase([string]$Mode, [scriptblock]$Helper) {
     try {
         $env:RUNNER_ENVIRONMENT = if ($Mode -like 'self-hosted*') { 'self-hosted' } else { 'github-hosted' }
         $env:SystemDrive = 'C:'
-        if ($Mode -in @('reuse', 'refs') -or $replaced) {
-            $result = Initialize-WindowsInstallerSmokeVolume -RunDirectory $runDirectory
+        if ($Mode -in @('reuse', 'refs', 'dedicated') -or $replaced) {
+            $result = Initialize-WindowsInstallerSmokeVolume -RunDirectory $runDirectory -UseDedicatedVolume:($Mode -eq 'dedicated')
             $expectedDrive = if ($Mode -eq 'reuse') { 'D:' } else { 'V:' }
             Assert-True ($result.StorageRoot -like "$expectedDrive\*" -and $result.StorageRoot -ne "$expectedDrive\" -and
                 $result.StorageRoot -notmatch '(?:^|[\\/])\.\.(?:[\\/]|$)') `
@@ -396,8 +410,11 @@ function Invoke-VolumeCase([string]$Mode, [scriptblock]$Helper) {
                 'traversal' { 'run.directory|unsafe|canonical|traversal|invalid.*path' }
                 'non-raw' { 'raw|blank|partition' }
                 'system-volume' { 'system|separate|independent' }
+                'backing-volume' { 'new and separate' }
+                'existing-letter' { 'new drive letter' }
                 'mount-error' { 'injected failure after mount took effect' }
                 'format-error' { 'injected format failure' }
+                'access-error' { 'injected failure setting the test volume ACL' }
                 'identity-capture-error' { 'injected image identity capture failure' }
                 default { 'disk|vhdx|image' }
             }
@@ -441,9 +458,11 @@ function Invoke-VolumeCase([string]$Mode, [scriptblock]$Helper) {
 
         $expected = switch ($Mode) {
             { $_ -in @('reuse', 'self-hosted', 'system-backing', 'traversal') } { '' }
-            { $_ -in @('refs', 'format-error', 'system-volume') } { 'create,mount,initialize,partition,format,detach,delete-image' }
-            { $replaceBeforeCleanup } { 'create,mount,initialize,partition,format' }
-            { $replaceAfterDetach } { 'create,mount,initialize,partition,format,detach' }
+            { $_ -in @('refs', 'dedicated', 'access-error') } { 'create,mount,initialize,partition,format,set-access,detach,delete-image' }
+            { $_ -in @('format-error', 'system-volume', 'backing-volume') } { 'create,mount,initialize,partition,format,detach,delete-image' }
+            'existing-letter' { 'create,mount,initialize,partition,detach,delete-image' }
+            { $replaceBeforeCleanup } { 'create,mount,initialize,partition,format,set-access' }
+            { $replaceAfterDetach } { 'create,mount,initialize,partition,format,set-access,detach' }
             'identity-capture-error' { 'create' }
             default { 'create,mount,detach,delete-image' }
         }
@@ -476,11 +495,13 @@ Assert-True (Test-Path -LiteralPath $helperPath -PathType Leaf) 'Test dependency
 $unmocked = @'
 function Initialize-WindowsInstallerSmokeVolume { Storage\Get-Disk }
 function Clear-WindowsInstallerSmokeVolume { }
+function Set-WindowsInstallerSmokeVolumeAccess { }
 '@
 Assert-Throws { Read-InstallerVolumeFunctions $unmocked } 'The test permitted a cmdlet that bypasses the mock.' 'Unsafe or unmocked command'
 $helper = Read-InstallerVolumeFunctions (Get-Content -LiteralPath $helperPath -Raw)
-$modes = @('reuse', 'refs', 'self-hosted', 'system-backing', 'traversal', 'no-disk', 'ambiguous-disk',
-    'system-disk', 'existing-disk', 'non-raw', 'system-volume', 'mount-error', 'format-error',
+$modes = @('reuse', 'refs', 'dedicated', 'self-hosted', 'system-backing', 'traversal', 'no-disk', 'ambiguous-disk',
+    'system-disk', 'existing-disk', 'non-raw', 'system-volume', 'backing-volume', 'existing-letter',
+    'mount-error', 'format-error', 'access-error',
     'replaced-detached', 'replaced-mounted', 'replaced-mounted-file-id',
     'replace-after-detach', 'replace-after-detach-volume', 'identity-capture-error')
 if ($VolumeCase) {

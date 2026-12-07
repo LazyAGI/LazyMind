@@ -1,4 +1,18 @@
-function Initialize-WindowsInstallerSmokeVolume([string]$RunDirectory) {
+function Set-WindowsInstallerSmokeVolumeAccess([string]$VolumeRoot) {
+    $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetOwner($owner)
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in @($owner, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+        [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))) {
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+            $sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+        $acl.AddAccessRule($rule)
+    }
+    Set-Acl -LiteralPath $VolumeRoot -AclObject $acl -ErrorAction Stop
+}
+
+function Initialize-WindowsInstallerSmokeVolume([string]$RunDirectory, [switch]$UseDedicatedVolume) {
     # DiskPart receives this path as script text. Only allow a dedicated,
     # single directory directly below a drive letter.
     if ($RunDirectory -notmatch '^([a-z]:)\\[a-z0-9_-]+$') {
@@ -20,9 +34,12 @@ function Initialize-WindowsInstallerSmokeVolume([string]$RunDirectory) {
         $_.DriveType -eq 3 -and $_.DriveLetter -match '^[a-z]:$' -and $_.DriveLetter -ne $systemDrive -and
         $_.DeviceID -and $_.DeviceID -ne $systemId
     })
-    $ntfs = @($fixedVolumes | Where-Object FileSystem -eq 'NTFS')
-    $volume = $ntfs | Where-Object DriveLetter -eq $backingDrive | Select-Object -First 1
-    if (-not $volume) { $volume = $ntfs | Select-Object -First 1 }
+    $volume = $null
+    if (-not $UseDedicatedVolume) {
+        $ntfs = @($fixedVolumes | Where-Object FileSystem -eq 'NTFS')
+        $volume = $ntfs | Where-Object DriveLetter -eq $backingDrive | Select-Object -First 1
+        if (-not $volume) { $volume = $ntfs | Select-Object -First 1 }
+    }
 
     $imagePath = ''
     if (-not $volume) {
@@ -87,13 +104,16 @@ function Initialize-WindowsInstallerSmokeVolume([string]$RunDirectory) {
         if ($null -eq $partition -or $partition.DiskNumber -ne $disk.Number -or $partition.DriveLetter -notmatch '^[a-z]$') {
             throw 'Could not verify the new installer test partition.'
         }
-        Format-Volume -Partition $partition -FileSystem NTFS -NewFileSystemLabel 'LazyMind installer test' -Confirm:$false | Out-Null
         $targetDrive = "$($partition.DriveLetter):"
+        if ($targetDrive -in $volumes.DriveLetter) { throw 'The installer test partition must have a new drive letter.' }
+        Format-Volume -Partition $partition -FileSystem NTFS -NewFileSystemLabel 'LazyMind installer test' -Confirm:$false | Out-Null
         $formatted = @(Get-CimInstance -ClassName Win32_Volume -Filter "DriveLetter='$targetDrive'")
         if ($formatted.Count -ne 1 -or $formatted[0].DriveType -ne 3 -or $formatted[0].FileSystem -ne 'NTFS' -or
-            $targetDrive -eq $systemDrive -or -not $formatted[0].DeviceID -or $formatted[0].DeviceID -eq $systemId) {
-            throw 'The installer test volume must be a separate fixed NTFS volume, distinct from the system volume.'
+            -not $formatted[0].DeviceID -or $formatted[0].DeviceID -in $volumes.DeviceID) {
+            throw 'The installer test volume must be a new and separate fixed NTFS volume.'
         }
+        # The native installer trusts only storage roots with known owners and writers.
+        Set-WindowsInstallerSmokeVolumeAccess -VolumeRoot "$targetDrive\"
         $volume = $formatted[0]
     }
 
