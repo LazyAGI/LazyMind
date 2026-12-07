@@ -160,7 +160,13 @@ func writeInstallSession(stage string, session installSession) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(stage, "session-*.tmp")
+	var file *os.File
+	for range 100 {
+		file, err = createPrivateStorageFile(installerTempName(stage, "session-", ".tmp"), session.Owner)
+		if !os.IsExist(err) {
+			break
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -352,14 +358,14 @@ func prepareFreshDirectories(layout installLayout, sid string) error {
 			return err
 		}
 	}
-	if err := writeFreshMarker(filepath.Join(layout.App, storagepath.AppMarker), ""); err != nil {
+	if err := writeFreshMarker(filepath.Join(layout.App, storagepath.AppMarker), sid, ""); err != nil {
 		return err
 	}
-	return writeFreshMarker(filepath.Join(layout.Data, storagepath.OwnerMarker), sid+"\n")
+	return writeFreshMarker(filepath.Join(layout.Data, storagepath.OwnerMarker), sid, sid+"\n")
 }
 
-func writeFreshMarker(name, contents string) error {
-	file, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+func writeFreshMarker(name, sid, contents string) error {
+	file, err := createPrivateStorageFile(name, sid)
 	if err != nil {
 		return err
 	}

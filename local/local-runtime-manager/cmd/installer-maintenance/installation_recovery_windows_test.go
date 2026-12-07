@@ -18,6 +18,78 @@ const (
 	recoveryUninstaller = "verified embedded uninstaller"
 )
 
+func TestStorageFreshInstallOwnsStagingAndMarkers(t *testing.T) {
+	teststorage.New(t)
+	sid := teststorage.SID(t)
+	base := t.TempDir()
+	t.Setenv("LOCALAPPDATA", filepath.Join(base, "Local"))
+	root := filepath.Join(base, "storage")
+	app, data := filepath.Join(root, "App"), filepath.Join(root, "Data")
+	manifest := filepath.Join(base, "payload.json")
+	payload := fmt.Sprintf(`{"version":1,"files":[{"path":"LazyMind.exe","size":%d,"sha256":"%x"}]}`,
+		len(recoveryExecutable), sha256.Sum256([]byte(recoveryExecutable)))
+	writeStorageFile(t, manifest, payload)
+	uninstaller := filepath.Join(base, "uninstaller.exe")
+	writeStorageFile(t, uninstaller, recoveryUninstaller)
+	opts := commandOptions{
+		InstallDir: app, TempDir: base, MinimumFreeSpaceMB: 1, MaximumRelativeLength: 16,
+		Output: filepath.Join(base, "layout.ini"), Manifest: manifest, Uninstaller: uninstaller,
+		InstallerPID: uint32(os.Getpid()), InstallVersion: "1.0.0", ShortcutName: "LazyMind",
+		ShippedAppBytes: uint64(len(recoveryExecutable)), ExpandedPythonBytes: 1,
+	}
+	if err := prepareInstallation(opts); err != nil {
+		t.Fatalf("prepare fresh storage: %v", err)
+	}
+	pending, err := pendingFreshSession()
+	if err != nil || pending.Stage == "" {
+		t.Fatalf("missing fresh install session: %v", err)
+	}
+	if err := markInstallation(commandOptions{InstallDir: app, StageDir: pending.Stage}); err != nil {
+		t.Fatalf("prepare payload staging: %v", err)
+	}
+	for _, name := range []string{
+		pending.Stage,
+		filepath.Join(pending.Stage, "session.json"),
+		filepath.Join(pending.Stage, "7z-out"),
+		filepath.Join(app, teststorage.AppMarker),
+		filepath.Join(data, teststorage.OwnerMarker),
+	} {
+		if err := privateOwner(name, sid); err != nil {
+			t.Errorf("installer-created object must belong to the current user: %v", err)
+		}
+	}
+}
+
+func TestStorageLegacyInstallCreatesOwnedApp(t *testing.T) {
+	t.Run("reinstall preflight", func(t *testing.T) {
+		teststorage.New(t)
+		local := t.TempDir()
+		app := filepath.Join(local, "Programs", "LazyMind")
+		opts := commandOptions{InstallDir: app, TempDir: local, MinimumFreeSpaceMB: 1, MaximumRelativeLength: 16}
+		if err := installerPreflight(opts); err != nil {
+			t.Fatalf("preflight for a missing App: %v", err)
+		}
+		if err := privateOwner(app, teststorage.SID(t)); err != nil {
+			t.Fatalf("App created during preflight: %v", err)
+		}
+	})
+	t.Run("after the old App is moved", func(t *testing.T) {
+		teststorage.New(t)
+		local := t.TempDir()
+		t.Setenv("LOCALAPPDATA", local)
+		app := filepath.Join(local, "Programs", "LazyMind")
+		layout := recoverySession(t, installLayout{
+			Mode: "legacy", Storage: app, App: app, Data: filepath.Join(local, "LazyMind"),
+		})
+		if err := markInstallation(commandOptions{InstallDir: app, StageDir: layout.Stage}); err != nil {
+			t.Fatalf("prepare replacement App: %v", err)
+		}
+		if err := privateOwner(app, teststorage.SID(t)); err != nil {
+			t.Fatalf("App created before extracting the replacement: %v", err)
+		}
+	})
+}
+
 func TestStorageFreshInstallRecoveryPreservesExistingDirectories(t *testing.T) {
 	_, layout := freshRecoverySession(t, true)
 	writeStorageFile(t, filepath.Join(layout.Stage, "unfinished-package.7z"), "partial package")
@@ -134,7 +206,7 @@ func TestStorageUpgradeRecoveryRestoresBackupAndRegistration(t *testing.T) {
 	if err := os.Rename(app, filepath.Join(layout.Stage, "old-app")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(app, 0o700); err != nil {
+	if err := createPrivateDirectory(app, teststorage.SID(t)); err != nil {
 		t.Fatal(err)
 	}
 	writeStorageFile(t, filepath.Join(app, "LazyMind.exe"), "incomplete upgrade")
@@ -179,7 +251,9 @@ func freshRecoverySession(t *testing.T, existingDirectories bool) (*teststorage.
 	if err := writeAppFlag(layout.App, sid); err != nil {
 		t.Fatal(err)
 	}
-	writeStorageFile(t, filepath.Join(layout.Data, teststorage.OwnerMarker), sid+"\n")
+	if err := writeFreshMarker(filepath.Join(layout.Data, teststorage.OwnerMarker), sid, sid+"\n"); err != nil {
+		t.Fatal(err)
+	}
 	return r, layout
 }
 
@@ -194,8 +268,13 @@ func recoverySession(t *testing.T, layout installLayout) installLayout {
 			t.Errorf("restore working directory: %v", err)
 		}
 	})
-	layout.Stage = filepath.Join(layout.Storage, ".install-tmp", "install-recovery-test")
-	if err := createPrivateDirectory(layout.Stage, teststorage.SID(t)); err != nil {
+	sid := teststorage.SID(t)
+	stageParent := filepath.Join(filepath.Dir(layout.App), ".install-tmp")
+	if err := createPrivateDirectory(stageParent, sid); err != nil {
+		t.Fatal(err)
+	}
+	layout.Stage, err = createPrivateInstallStage(stageParent, sid)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := createSession(layout); err != nil {

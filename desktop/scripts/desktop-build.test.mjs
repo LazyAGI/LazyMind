@@ -1046,17 +1046,25 @@ test("Windows storage template changes use a locked dependency patch and the sta
   const absolutePatch = path.resolve(root, patch);
   assert.ok(absolutePatch.startsWith(`${path.join(root, "patches")}${path.sep}`));
   const source = readFileSync(absolutePatch, "utf8").replace(/\r\n/g, "\n");
-  const installerInit = source.split(/^diff --git /m).find((diff) => diff.startsWith("a/templates/nsis/installer.nsi "));
+  const patches = source.split(/^diff --git /m);
+  const installerInit = patches.find((diff) => diff.startsWith("a/templates/nsis/installer.nsi "));
   assert.match(
     installerInit ?? "",
     /^-  SetOutPath \$INSTDIR\n\+  !ifdef BUILD_UNINSTALLER\n\+    SetOutPath \$INSTDIR\n\+  !else\n(?:\+    ;[^\n]*\n)*\+    SetOutPath "\$TEMP"\n\+  !endif$/m,
     "installer initialization must leave the selected storage root for the maintenance helper to create",
   );
+  const installSection = patches.find((diff) => diff.startsWith("a/templates/nsis/installSection.nsh "));
+  assert.match(installSection ?? "", /^-SetOutPath \$INSTDIR\n\+!insertmacro LMPrepareExtract$/m,
+    "the maintenance helper must recreate App before NSIS changes into it after uninstalling the old program");
+  const extraction = patches.find((diff) => diff.startsWith("a/templates/nsis/include/extractAppPackage.nsh "));
+  assert.doesNotMatch(extraction ?? "", /^\+\s*!insertmacro LMPrepareExtract$/m,
+    "prepare extraction exactly once, before NSIS writes to App");
   const changedPaths = [...source.matchAll(/^\+\+\+ b\/(.+)$/gm)].map((match) => match[1]);
   assert.deepEqual([...new Set(changedPaths)].sort(), [
     "templates/nsis/assistedInstaller.nsh",
     "templates/nsis/include/extractAppPackage.nsh",
     "templates/nsis/include/installer.nsh",
+    "templates/nsis/installSection.nsh",
     "templates/nsis/installer.nsi",
     "templates/nsis/multiUser.nsh",
     "templates/nsis/uninstaller.nsh",

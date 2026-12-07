@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path"
 	"path/filepath"
@@ -379,12 +380,67 @@ func createPrivateDirectory(name, sid string) error {
 }
 
 func createDirectoryWithPrivateACL(name, sid string) (*windows.SECURITY_DESCRIPTOR, error) {
-	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;OICI;FA;;;" + sid + ")(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	attributes, err := privateStorageSecurityAttributes(sid)
 	if err != nil {
 		return nil, err
 	}
-	attributes := windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
-	return sd, windows.CreateDirectory(windows.StringToUTF16Ptr(name), &attributes)
+	return attributes.SecurityDescriptor, windows.CreateDirectory(windows.StringToUTF16Ptr(name), &attributes)
+}
+
+func privateStorageSecurityAttributes(sid string) (windows.SecurityAttributes, error) {
+	// Windows may otherwise make Administrators the owner even when the
+	// object's access rules are inherited from a private parent.
+	sd, err := windows.SecurityDescriptorFromString("O:" + sid + "D:P(A;OICI;FA;;;" + sid + ")(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+	if err != nil {
+		return windows.SecurityAttributes{}, err
+	}
+	return windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}, nil
+}
+
+func createPrivateStorageFile(name, sid string) (*os.File, error) {
+	attributes, err := privateStorageSecurityAttributes(sid)
+	if err != nil {
+		return nil, err
+	}
+	filename, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := windows.CreateFile(filename, windows.GENERIC_WRITE, 0, &attributes,
+		windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "create", Path: name, Err: err}
+	}
+	return os.NewFile(uintptr(handle), name), nil
+}
+
+func installerTempName(parent, prefix, suffix string) string {
+	return filepath.Join(parent, fmt.Sprintf("%s%d%s", prefix, rand.Uint32(), suffix))
+}
+
+func createPrivateInstallStage(parent, sid string) (string, error) {
+	for range 100 {
+		stage := installerTempName(parent, "install-", "")
+		_, err := createDirectoryWithPrivateACL(stage, sid)
+		if err == nil {
+			return stage, nil
+		}
+		if !os.IsExist(err) {
+			return "", &os.PathError{Op: "mkdir", Path: stage, Err: err}
+		}
+	}
+	return "", &os.PathError{Op: "mkdir staging directory", Path: parent, Err: os.ErrExist}
+}
+
+func createInstallAppIfMissing(app string) error {
+	if _, err := os.Stat(app); !os.IsNotExist(err) {
+		return err
+	}
+	sid, err := currentUserSID()
+	if err != nil {
+		return err
+	}
+	return createPrivateDirectory(app, sid)
 }
 
 func safeStorageAncestors(root, sid string) error {
@@ -522,7 +578,7 @@ func writeAppFlag(app, sid string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	file, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	file, err := createPrivateStorageFile(name, sid)
 	if err != nil {
 		return err
 	}
@@ -681,7 +737,7 @@ func prepareInstallationLocked(opts commandOptions) error {
 	if err := createPrivateDirectory(stageParent, sid); err != nil {
 		return err
 	}
-	layout.Stage, err = os.MkdirTemp(stageParent, "install-")
+	layout.Stage, err = createPrivateInstallStage(stageParent, sid)
 	if err != nil {
 		return err
 	}
@@ -871,8 +927,12 @@ func markInstallation(opts commandOptions) error {
 			return errors.New("payload target does not match the pending installation")
 		}
 		return withInstallRecoveryLock(func() error {
-			_, err := authenticatedFreshSession(pending)
-			return err
+			session, err := authenticatedFreshSession(pending)
+			if err != nil {
+				return err
+			}
+			// NSIS extracts into this directory under its own process token.
+			return createPrivateDirectory(filepath.Join(pending.Stage, "7z-out"), session.Owner)
 		})
 	}
 	session, err := readSession(opts.StageDir, opts.InstallDir)
@@ -933,7 +993,7 @@ func markInstallation(opts commandOptions) error {
 		}
 		return writeAppFlag(opts.InstallDir, session.Owner)
 	}
-	return nil
+	return createInstallAppIfMissing(opts.InstallDir)
 }
 
 func removeUpgradeProgram(opts commandOptions, stop func(string, string) ([]runningProcess, error)) error {

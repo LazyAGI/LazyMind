@@ -56,13 +56,21 @@ func storageFixture(t *testing.T) (*teststorage.Registry, string, string, string
 	legacy := filepath.Join(base, "Local", "LazyMind")
 	root := filepath.Join(base, "QA Tools", "中文")
 	app, data := filepath.Join(root, "App"), filepath.Join(root, "Data")
-	for _, dir := range []string{legacy, app, data} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(legacy, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sid := teststorage.SID(t)
+	for _, dir := range []string{app, data} {
+		if err := createPrivateDirectory(dir, sid); err != nil {
 			t.Fatal(err)
 		}
 	}
-	writeStorageFile(t, filepath.Join(app, teststorage.AppMarker), "")
-	writeStorageFile(t, filepath.Join(data, teststorage.OwnerMarker), teststorage.SID(t))
+	if err := writeFreshMarker(filepath.Join(app, teststorage.AppMarker), sid, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFreshMarker(filepath.Join(data, teststorage.OwnerMarker), sid, sid+"\n"); err != nil {
+		t.Fatal(err)
+	}
 	r.SetString(teststorage.DataKey, "DataRoot", data)
 	r.SetString(teststorage.InstallKey, "InstallLocation", app)
 	return r, legacy, app, data

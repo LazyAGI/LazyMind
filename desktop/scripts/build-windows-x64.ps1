@@ -615,6 +615,7 @@ if (require(builderPackage).version !== '24.13.3' || require(libPackage).version
 const root = path.dirname(libPackage);
 for (const [file, token] of [
   ['templates/nsis/assistedInstaller.nsh', 'Call LMPrepareInstall'],
+  ['templates/nsis/installSection.nsh', '!insertmacro LMPrepareExtract'],
   ['templates/nsis/include/extractAppPackage.nsh', '$LMStageRoot'],
   ['templates/nsis/include/installer.nsh', 'LazyMind has no consumer'],
 ]) if (!fs.readFileSync(path.join(root, file), 'utf8').includes(token)) throw new Error('Storage template patch was not applied: ' + file);

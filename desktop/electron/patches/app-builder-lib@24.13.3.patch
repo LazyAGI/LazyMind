@@ -26,16 +26,9 @@ index b7f475265..5245aab62 100644
    !endif
  
 diff --git a/templates/nsis/include/extractAppPackage.nsh b/templates/nsis/include/extractAppPackage.nsh
-index f5470bf52..02be7981b 100644
 --- a/templates/nsis/include/extractAppPackage.nsh
 +++ b/templates/nsis/include/extractAppPackage.nsh
-@@ -1,4 +1,5 @@
- !macro extractEmbeddedAppPackage
-+  !insertmacro LMPrepareExtract
-   !ifdef COMPRESS
-     SetCompress off
-   !endif
-@@ -66,37 +67,56 @@
+@@ -66,37 +66,56 @@
  !macroend
  
  !macro arm64_app_files
@@ -100,7 +93,7 @@ index f5470bf52..02be7981b 100644
  
    # Retry counter
    StrCpy $R1 0
-@@ -105,7 +125,8 @@
+@@ -105,7 +124,8 @@
      IntOp $R1 $R1 + 1
  
      # Attempt to copy files in atomic way
@@ -110,7 +103,7 @@ index f5470bf52..02be7981b 100644
      IfErrors 0 DoneExtract7za
  
      DetailPrint `Can't modify "${PRODUCT_NAME}"'s files.`
-@@ -113,21 +134,12 @@
+@@ -113,21 +133,12 @@
        # Try copying a few times before asking for a user action.
        Goto RetryExtract7za
      ${else}
@@ -135,7 +128,7 @@ index f5470bf52..02be7981b 100644
      Quit
  
    RetryExtract7za:
-@@ -135,4 +147,7 @@
+@@ -135,4 +146,7 @@
      Goto LoopExtract7za
  
    DoneExtract7za:
@@ -193,6 +186,14 @@ index 8282a6fc5..2a85edce2 100644
 +  ${EndIf}
 +
    !ifmacrodef customUnInstall
+diff --git a/templates/nsis/installSection.nsh b/templates/nsis/installSection.nsh
+--- a/templates/nsis/installSection.nsh
++++ b/templates/nsis/installSection.nsh
+@@ -60,3 +60,3 @@
+-SetOutPath $INSTDIR
++!insertmacro LMPrepareExtract
+
+ !ifdef UNINSTALLER_ICON
 diff --git a/templates/nsis/installer.nsi b/templates/nsis/installer.nsi
 --- a/templates/nsis/installer.nsi
 +++ b/templates/nsis/installer.nsi

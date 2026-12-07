@@ -275,7 +275,7 @@ func startUninstall(opts commandOptions, stop func(string, string) ([]runningPro
 	if err := createPrivateDirectory(parent, sid); err != nil {
 		return pending, err
 	}
-	pending.Stage, err = os.MkdirTemp(parent, "install-")
+	pending.Stage, err = createPrivateInstallStage(parent, sid)
 	if err != nil {
 		return pending, err
 	}

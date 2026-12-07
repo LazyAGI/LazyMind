@@ -465,6 +465,9 @@ func installerPreflight(opts commandOptions) error {
 			if err := storageVolume(directory); err != nil {
 				return fmt.Errorf("installation volume: %w", err)
 			}
+			if err := createInstallAppIfMissing(directory); err != nil {
+				return fmt.Errorf("prepare installation directory %q: %w", directory, err)
+			}
 		}
 		if err := ensureWritableDirectory(directory); err != nil {
 			return fmt.Errorf("%s directory %q is not writable: %w", label, directory, err)
@@ -517,7 +520,7 @@ func installationPathLengths(opts commandOptions) error {
 		name          string
 		length, limit int
 	}
-	// Go 1.26 os.MkdirTemp uses a decimal uint32 suffix (at most 10 digits).
+	// The staging directory uses a decimal uint32 suffix (at most 10 digits).
 	// Reserve that maximum for stable limits across consecutive installations;
 	// also include the actual allocated path if its toolchain ever makes it longer.
 	stage := filepath.Join(filepath.Dir(opts.InstallDir), ".install-tmp", "install-4294967295")
