@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>图书馆到期提醒与按时归还：一周试点</title>
+  <style>
+    :root {
+      color-scheme: light;
+      background: #fff;
+      color: #191919;
+      font: 16px/1.55 Georgia, "Times New Roman", serif;
+      font-synthesis: none;
+    }
+    :root:lang(zh) {
+      font-family: "Songti SC", "Noto Serif CJK SC", SimSun, serif;
+      line-height: 1.7;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 55rem; margin: auto; padding: clamp(.8rem, 3vw, 1.8rem) clamp(.9rem, 4.5vw, 2.6rem) 2.5rem; }
+    header p, figcaption, .category, summary, .modes, .note, .return-link, .proof-label {
+      font: .81rem/1.45 system-ui, sans-serif;
+    }
+    h1, h2, h3, p, figure, blockquote, dl, dd, fieldset { margin: 0; }
+    h1, h2, h3 { line-height: 1.3; }
+    header p, .category, figcaption, .note { color: #505050; }
+    h1 { font-size: clamp(1.35rem, 4vw, 2rem); margin: .18rem 0 .55rem; }
+    h2 { font-size: 1.12rem; }
+    h3 { font-size: 1rem; }
+    .modes {
+      border: 0;
+      border-block: 1px solid #939393;
+      padding: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1.2rem;
+    }
+    .modes label { cursor: pointer; padding: .38rem .12rem; border-bottom: 2px solid transparent; }
+    .modes label:has(input:checked) { border-color: #191919; font-weight: 700; }
+    .modes label:has(input:focus-visible), a:focus-visible, summary:focus-visible {
+      outline: 2px solid #555; outline-offset: 2px;
+    }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .workspace { display: grid; gap: 1.25rem 2rem; align-items: start; padding-block: 1rem; }
+    .manuscript > p, .clean p { margin-top: .35rem; }
+    .manuscript a { color: inherit; text-decoration: underline dotted; text-underline-offset: .21em; }
+    .marker { font: 700 .66rem/1 system-ui, sans-serif; vertical-align: super; margin-inline-start: .12rem; }
+    :where(main:not(:has(#cause-comment:target, #cause-claim:target))) #rate-claim,
+    main:has(#cause-comment:target, #cause-claim:target) #cause-claim {
+      text-decoration-style: solid;
+      text-decoration-thickness: 1.5px;
+    }
+    .comment { scroll-margin-top: 1rem; padding-inline-start: .9rem; border-inline-start: 2px solid #333; }
+    .comment h2 { margin-bottom: .32rem; }
+    .comment .category { display: block; margin-bottom: .25rem; }
+    .comment blockquote { margin-top: .2rem; }
+    .proof-label { margin: .75rem 0 .15rem; font-weight: 650; }
+    .count-figure { margin-block: .65rem; }
+    .count-figure svg { display: block; width: min(19rem, 100%); height: auto; }
+    figcaption { margin-top: .24rem; }
+    table { border-collapse: collapse; width: 100%; margin: .65rem 0; border-block: 1px solid #555; font-size: .9rem; }
+    caption { text-align: start; font-weight: 700; padding-bottom: .2rem; }
+    td, th { padding: .24rem .3rem; text-align: start; vertical-align: top; }
+    thead { border-bottom: 1px solid #aaa; }
+    .edits { display: grid; grid-template-columns: max-content 1fr; gap: .35rem .6rem; margin: .55rem 0; }
+    .edits dt { font: .78rem/1.6 system-ui, sans-serif; color: #444; }
+    del { color: #505050; text-decoration-thickness: 1px; }
+    ins { font-weight: 600; text-underline-offset: .16em; }
+    .return-link { color: inherit; text-underline-offset: .18em; }
+    #cause-comment, .clean { display: none; }
+    main:has(#cause-comment:target, #cause-claim:target) #cause-comment { display: block; }
+    main:has(#cause-comment:target, #cause-claim:target) #rate-comment { display: none; }
+    main:has(#clean-view:checked) .workspace, main:has(#clean-view:checked) .review-summary { display: none; }
+    main:has(#clean-view:checked) .clean { display: block; }
+    .clean { max-width: 44rem; margin-block: 1.05rem; }
+    .clean h2:not(:first-child) { margin-top: 1.05rem; }
+    details { border-top: 1px solid #aaa; padding-top: .65rem; }
+    summary { cursor: pointer; font-weight: 650; }
+    details p { margin-top: .4rem; }
+    @media (min-width: 45rem) {
+      .workspace { grid-template-columns: minmax(0, .95fr) minmax(0, 1.2fr); }
+    }
+    @media (max-width: 27rem) {
+      main { padding-inline: .85rem; }
+      .workspace { gap: .85rem; }
+      .edits { grid-template-columns: 1fr; gap: .1rem; }
+    }
+    @media print {
+      main .modes, main .workspace, main .review-summary { display: none; }
+      main .clean { display: block; }
+    }
+    .manuscript .note { margin-top: .38rem; }
+    .review-summary h3 { margin-top: .85rem; }
+  </style>
+</head>
+<body>
+  <main class="paper-document">
+    <header>
+      <p>教学稿件 · 编辑修订示例</p>
+      <h1>图书馆到期提醒与按时归还：一周试点</h1>
+    </header>
+
+    <fieldset class="modes">
+      <legend class="sr-only">稿件视图</legend>
+      <label><input class="sr-only" id="annotated-view" type="radio" name="view" aria-controls="annotated-manuscript" checked> 批注稿</label>
+      <label><input class="sr-only" id="clean-view" type="radio" name="view" aria-controls="clean-manuscript"> 修订清稿</label>
+    </fieldset>
+
+    <div class="workspace" id="annotated-manuscript">
+      <section class="manuscript" aria-labelledby="submitted-heading">
+        <h2 id="submitted-heading">送审摘要</h2>
+        <p>本试点考察到期提醒与按时归还之间的关系。<a id="rate-claim" href="#rate-comment" aria-label="20 笔借阅中有 80% 按时归还。 查看批注 R1">20 笔借阅中有 80% 按时归还。<sup class="marker" aria-hidden="true">R1</sup></a><a id="cause-claim" href="#cause-comment" aria-label="到期提醒提高了按时归还率。 查看批注 R2">到期提醒提高了按时归还率。<sup class="marker" aria-hidden="true">R2</sup></a></p>
+        <p class="note">点击带下划线的原句可查看批注。</p>
+      </section>
+
+      <section id="rate-comment" class="comment" tabindex="-1" aria-labelledby="rate-heading">
+        <span class="category">R1 · 数值核对</span>
+        <h2 id="rate-heading">用分子和分母复核归还率</h2>
+        <p>结果段给出了按时和逾期的笔数，12 除以 20 得到 60%。修订时应把分子和观察单位一起写进摘要，使读者能复算该比例。</p>
+        <h3 class="proof-label">稿件依据 · 结果段</h3>
+        <blockquote>20 笔借阅中，12 笔按时归还，8 笔逾期归还。</blockquote>
+        <figure class="count-figure">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 15" role="img" aria-labelledby="count-description">
+            <title id="count-description">每格代表一笔借阅，实心为按时归还，空心为逾期归还。</title>
+            <rect x="1" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="14" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="27" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="40" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="53" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="66" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="79" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="92" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="105" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="118" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="131" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="144" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="157" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+            <rect x="170" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+            <rect x="183" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+            <rect x="196" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+            <rect x="209" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+            <rect x="222" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+            <rect x="235" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+            <rect x="248" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+          </svg>
+          <figcaption>按时 12 笔 · 逾期 8 笔 · 共 20 笔借阅</figcaption>
+        </figure>
+        <h3 class="proof-label">采纳的修订</h3>
+        <dl class="edits">
+          <dt>删去</dt><dd><del>80% 按时归还</del></dd>
+          <dt>写入</dt><dd><ins>12 笔按时归还（60%）</ins></dd>
+        </dl>
+        <a class="return-link" href="#rate-claim">返回批注原句</a>
+      </section>
+
+      <section id="cause-comment" class="comment" tabindex="-1" aria-labelledby="cause-heading">
+        <span class="category">R2 · 效果主张待核实</span>
+        <h2 id="cause-heading">把效果判断限定在试点设计内</h2>
+        <p>审稿意见要求核实“提高”这个动词的依据。查阅方法段可见，本试点只记录了收到提醒后的归还情况，同期对照和实施前的归还率都缺失。</p>
+        <h3 class="proof-label">稿件依据 · 方法段</h3>
+        <blockquote>试点没有设置未接收提醒的对照组，也没有收集提醒服务启用前的按时归还率。</blockquote>
+        <table>
+          <caption>稿件中可用于比较的记录</caption>
+          <thead><tr><th scope="col">组别或时段</th><th scope="col">按时归还情况</th></tr></thead>
+          <tbody>
+            <tr><td>收到提醒的借阅</td><td>12/20（60%）</td></tr>
+            <tr><td>同期未收到提醒的借阅</td><td>未设对照组</td></tr>
+            <tr><td>提醒服务实施前</td><td>未收集归还率</td></tr>
+          </tbody>
+        </table>
+        <h3 class="proof-label">采纳的修订</h3>
+        <dl class="edits">
+          <dt>删去</dt><dd><del>到期提醒提高了按时归还率。</del></dd>
+          <dt>写入</dt><dd><ins>这一比例描述的是收到提醒的借阅记录。现有设计无法估计提醒改变按时归还率的幅度。</ins></dd>
+        </dl>
+        <a class="return-link" href="#cause-claim">返回批注原句</a>
+      </section>
+    </div>
+
+    <section class="clean" id="clean-manuscript" aria-labelledby="clean-heading">
+      <h2 id="clean-heading">摘要</h2>
+      <p>本试点考察到期提醒与按时归还之间的关系。20 笔借阅中有 12 笔按时归还（60%）。这一比例描述的是收到提醒的借阅记录。现有设计无法估计提醒改变按时归还率的幅度。</p>
+      <h2>方法</h2>
+      <p>某图书馆邀请同意接收到期提醒的读者参与。纳入同一周到期的 20 笔借阅，每笔均在到期前一天发送相同提醒。研究人员根据系统记录核对实际归还日期，把在到期日或此前归还的借阅计为按时归还。试点没有设置未接收提醒的对照组，也没有收集提醒服务启用前的按时归还率。</p>
+      <h2>结果</h2>
+      <p>20 笔借阅中，12 笔按时归还，8 笔逾期归还。结果按借阅笔数统计。</p>
+      <h2>讨论</h2>
+      <p>单周观察描述了参加试点的借阅情况。读者自愿参与，且所有纳入的借阅均收到了同样的提醒。后续工作可记录可比较的对照数据。</p>
+    </section>
+
+    <details class="review-summary">
+      <summary>查看审稿意见的处理与来源</summary>
+      <p>审稿意见据论文写作工作流生成的英文报告整理并译为中文。稿件与借阅记录为教学构造。编辑对照结果和方法段复核后，在样稿中采纳了 R1、R2。</p>
+      <h3>R3 · 结构建议</h3>
+      <p>审稿人另建议把“结果按借阅笔数统计”从结果段移至方法段。本次修订保留原位置。</p>
+    </details>
+  </main>
+</body>
+</html>

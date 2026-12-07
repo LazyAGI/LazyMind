@@ -713,6 +713,16 @@ export function hydrateWorkflowUI(raw: unknown, fallbackName?: string): Workflow
   if (spec.id === 'ppt-workflow' && spec.source_type === 'builtin' && Array.isArray(ui.tabs)) {
     ui = restoreLegacyPptMaterialImages(ui, slotDefs);
   }
+  // Pinned paper packages already contain the full plan, but older UI settings hide its future stages.
+  if (spec.id === 'paper-writing' && spec.source_type === 'builtin'
+      && ui.hide_skipped_steps && ui.hide_unstarted_steps && Array.isArray(ui.tabs)) {
+    ui = {
+      ...ui,
+      hide_unstarted_steps: false,
+      tabs: ui.tabs.map(tab => tab.step_id === 'data_analysis' && !tab.hide_when_step_skipped
+        ? { ...tab, hide_when_step_skipped: 'experiment' } : tab),
+    };
+  }
 
   const name = typeof spec.name === 'string' ? spec.name : fallbackName;
   const metadata = slotDefs.size ? { slotDefinitions: [...slotDefs.values()] } : {};

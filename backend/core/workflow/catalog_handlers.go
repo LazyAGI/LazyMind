@@ -59,6 +59,7 @@ func loadWorkflowCatalogSpec(r *http.Request, refOrID, revisionID string, includ
 	delete(spec, "updated_at")
 	delete(spec, "source_commit")
 	if pkg.SourceType == "builtin" {
+		spec["revision_id"] = pkg.RevisionID
 		if source, ok := builtinWorkflowSources[pkg.TreeHash]; ok {
 			spec["updated_at"] = source.UpdatedAt
 			spec["source_commit"] = source.Commit
@@ -68,7 +69,7 @@ func loadWorkflowCatalogSpec(r *http.Request, refOrID, revisionID string, includ
 		applyWorkflowCatalogLocale(spec, r.Header.Get("Accept-Language"))
 		return workflowCatalogSpec{
 			"id": pkg.WorkflowID, "name": spec["name"], "source_type": pkg.SourceType,
-			"status": "published", "revision_no": pkg.RevisionNo,
+			"status": "published", "revision_id": pkg.RevisionID, "revision_no": pkg.RevisionNo,
 			"ui": spec["ui"], "slots": spec["slots"], "steps": spec["steps"],
 		}, nil
 	}
@@ -99,25 +100,29 @@ func workflowScriptsRaw(files map[string][]byte) string {
 	return string(body)
 }
 
-func applyWorkflowCatalogLocale(spec workflowCatalogSpec, acceptLanguage string) {
-	locales := catalogStringMap(spec["i18n"])
-	if len(locales) == 0 {
-		return
-	}
+// workflowTranslation selects presentation metadata for the requested UI language.
+func workflowTranslation[T any](locales map[string]T, acceptLanguage string) T {
 	language := strings.ToLower(strings.TrimSpace(strings.Split(acceptLanguage, ",")[0]))
-	var selected map[string]any
 	for key, value := range locales {
 		keyLower := strings.ToLower(key)
 		if language == keyLower || (len(language) >= 2 && strings.HasPrefix(keyLower, language[:2])) {
-			selected = catalogStringMap(value)
-			break
+			return value
 		}
 	}
+	var zero T
+	return zero
+}
+
+func applyWorkflowCatalogLocale(spec workflowCatalogSpec, acceptLanguage string) {
+	selected := catalogStringMap(workflowTranslation(catalogStringMap(spec["i18n"]), acceptLanguage))
 	if selected == nil {
 		return
 	}
 	if name, ok := selected["name"].(string); ok && name != "" {
 		spec["name"] = name
+	}
+	if description, ok := selected["description"].(string); ok && description != "" {
+		spec["description"] = description
 	}
 	applyCatalogLabels(spec["steps"], selected["steps"])
 	applyCatalogLabels(spec["slots"], selected["slots"])

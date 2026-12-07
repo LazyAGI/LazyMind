@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en-US">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Library Due-Date Reminders and On-Time Returns</title>
+  <style>
+    :root {
+      color-scheme: light;
+      background: #fff;
+      color: #191919;
+      font: 16px/1.55 Georgia, "Times New Roman", serif;
+      font-synthesis: none;
+    }
+    :root:lang(zh) {
+      font-family: "Songti SC", "Noto Serif CJK SC", SimSun, serif;
+      line-height: 1.7;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 55rem; margin: auto; padding: clamp(.8rem, 3vw, 1.8rem) clamp(.9rem, 4.5vw, 2.6rem) 2.5rem; }
+    header p, figcaption, .category, summary, .modes, .note, .return-link, .proof-label {
+      font: .81rem/1.45 system-ui, sans-serif;
+    }
+    h1, h2, h3, p, figure, blockquote, dl, dd, fieldset { margin: 0; }
+    h1, h2, h3 { line-height: 1.3; }
+    header p, .category, figcaption, .note { color: #505050; }
+    h1 { font-size: clamp(1.35rem, 4vw, 2rem); margin: .18rem 0 .55rem; }
+    h2 { font-size: 1.12rem; }
+    h3 { font-size: 1rem; }
+    .modes {
+      border: 0;
+      border-block: 1px solid #939393;
+      padding: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1.2rem;
+    }
+    .modes label { cursor: pointer; padding: .38rem .12rem; border-bottom: 2px solid transparent; }
+    .modes label:has(input:checked) { border-color: #191919; font-weight: 700; }
+    .modes label:has(input:focus-visible), a:focus-visible, summary:focus-visible {
+      outline: 2px solid #555; outline-offset: 2px;
+    }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    .workspace { display: grid; gap: 1.25rem 2rem; align-items: start; padding-block: 1rem; }
+    .manuscript > p, .clean p { margin-top: .35rem; }
+    .manuscript a { color: inherit; text-decoration: underline dotted; text-underline-offset: .21em; }
+    .marker { font: 700 .66rem/1 system-ui, sans-serif; vertical-align: super; margin-inline-start: .12rem; }
+    :where(main:not(:has(#cause-comment:target, #cause-claim:target))) #rate-claim,
+    main:has(#cause-comment:target, #cause-claim:target) #cause-claim {
+      text-decoration-style: solid;
+      text-decoration-thickness: 1.5px;
+    }
+    .comment { scroll-margin-top: 1rem; padding-inline-start: .9rem; border-inline-start: 2px solid #333; }
+    .comment h2 { margin-bottom: .32rem; }
+    .comment .category { display: block; margin-bottom: .25rem; }
+    .comment blockquote { margin-top: .2rem; }
+    .proof-label { margin: .75rem 0 .15rem; font-weight: 650; }
+    .count-figure { margin-block: .65rem; }
+    .count-figure svg { display: block; width: min(19rem, 100%); height: auto; }
+    figcaption { margin-top: .24rem; }
+    table { border-collapse: collapse; width: 100%; margin: .65rem 0; border-block: 1px solid #555; font-size: .9rem; }
+    caption { text-align: start; font-weight: 700; padding-bottom: .2rem; }
+    td, th { padding: .24rem .3rem; text-align: start; vertical-align: top; }
+    thead { border-bottom: 1px solid #aaa; }
+    .edits { display: grid; grid-template-columns: max-content 1fr; gap: .35rem .6rem; margin: .55rem 0; }
+    .edits dt { font: .78rem/1.6 system-ui, sans-serif; color: #444; }
+    del { color: #505050; text-decoration-thickness: 1px; }
+    ins { font-weight: 600; text-underline-offset: .16em; }
+    .return-link { color: inherit; text-underline-offset: .18em; }
+    #cause-comment, .clean { display: none; }
+    main:has(#cause-comment:target, #cause-claim:target) #cause-comment { display: block; }
+    main:has(#cause-comment:target, #cause-claim:target) #rate-comment { display: none; }
+    main:has(#clean-view:checked) .workspace, main:has(#clean-view:checked) .review-summary { display: none; }
+    main:has(#clean-view:checked) .clean { display: block; }
+    .clean { max-width: 44rem; margin-block: 1.05rem; }
+    .clean h2:not(:first-child) { margin-top: 1.05rem; }
+    details { border-top: 1px solid #aaa; padding-top: .65rem; }
+    summary { cursor: pointer; font-weight: 650; }
+    details p { margin-top: .4rem; }
+    @media (min-width: 45rem) {
+      .workspace { grid-template-columns: minmax(0, .95fr) minmax(0, 1.2fr); }
+    }
+    @media (max-width: 27rem) {
+      main { padding-inline: .85rem; }
+      .workspace { gap: .85rem; }
+      .edits { grid-template-columns: 1fr; gap: .1rem; }
+    }
+    @media print {
+      main .modes, main .workspace, main .review-summary { display: none; }
+      main .clean { display: block; }
+    }
+    .manuscript .note { margin-top: .38rem; }
+    .review-summary h3 { margin-top: .85rem; }
+  </style>
+</head>
+<body>
+  <main class="paper-document">
+    <header>
+      <p>Teaching manuscript · Editorial revision</p>
+      <h1>Library Due-Date Reminders and On-Time Returns</h1>
+    </header>
+
+    <fieldset class="modes">
+      <legend class="sr-only">Manuscript view</legend>
+      <label><input class="sr-only" id="annotated-view" type="radio" name="view" aria-controls="annotated-manuscript" checked> Annotated manuscript</label>
+      <label><input class="sr-only" id="clean-view" type="radio" name="view" aria-controls="clean-manuscript"> Clean revision</label>
+    </fieldset>
+
+    <div class="workspace" id="annotated-manuscript">
+      <section class="manuscript" aria-labelledby="submitted-heading">
+        <h2 id="submitted-heading">Submitted abstract</h2>
+        <p>This pilot examined the relationship between reminders and on-time returns. <a id="rate-claim" href="#rate-comment" aria-label="Of 20 loans, 80% were returned on time. Read comment R1">Of 20 loans, 80% were returned on time.<sup class="marker" aria-hidden="true">R1</sup></a> <a id="cause-claim" href="#cause-comment" aria-label="The reminders increased the on-time return rate. Read comment R2">The reminders increased the on-time return rate.<sup class="marker" aria-hidden="true">R2</sup></a></p>
+        <p class="note">Select a marked sentence to read its review.</p>
+      </section>
+
+      <section id="rate-comment" class="comment" tabindex="-1" aria-labelledby="rate-heading">
+        <span class="category">R1 · Numerical discrepancy</span>
+        <h2 id="rate-heading">Correct the denominator-based percentage</h2>
+        <p>The Results give the two counts needed to check the abstract. Dividing 12 by 20 gives 60%. Keep the numerator and observational unit in the revision.</p>
+        <h3 class="proof-label">Evidence · Results</h3>
+        <blockquote>Of the 20 loans, 12 were returned on time and 8 were returned late.</blockquote>
+        <figure class="count-figure">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 15" role="img" aria-labelledby="count-description">
+            <title id="count-description">Each cell represents one loan. Filled cells denote on-time returns and open cells denote late returns.</title>
+            <rect x="1" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="14" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="27" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="40" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="53" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="66" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="79" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="92" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="105" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="118" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="131" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="144" y="2" width="10" height="10" fill="#333" stroke="#333"/>
+            <rect x="157" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+            <rect x="170" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+            <rect x="183" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+            <rect x="196" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+            <rect x="209" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+            <rect x="222" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+            <rect x="235" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+            <rect x="248" y="2" width="10" height="10" fill="#fff" stroke="#333"/>
+          </svg>
+          <figcaption>12 on time · 8 late · 20 loans in total</figcaption>
+        </figure>
+        <h3 class="proof-label">Accepted edit</h3>
+        <dl class="edits">
+          <dt>Removed</dt><dd><del>80%</del></dd>
+          <dt>Inserted</dt><dd><ins>12 (60%)</ins></dd>
+        </dl>
+        <a class="return-link" href="#rate-claim">Return to the marked sentence</a>
+      </section>
+
+      <section id="cause-comment" class="comment" tabindex="-1" aria-labelledby="cause-heading">
+        <span class="category">R2 · Claim flagged for verification</span>
+        <h2 id="cause-heading">Qualify the effectiveness claim</h2>
+        <p>The review requested evidence for the verb “increased”. Checking Methods establishes that neither a contemporaneous comparison rate nor an earlier rate was collected.</p>
+        <h3 class="proof-label">Evidence · Methods</h3>
+        <blockquote>The pilot included no comparison group without reminders and collected no on-time return rate from before the service started.</blockquote>
+        <table>
+          <caption>Comparison data available in the manuscript</caption>
+          <thead><tr><th scope="col">Group or period</th><th scope="col">On-time returns</th></tr></thead>
+          <tbody>
+            <tr><td>Loans receiving a reminder</td><td>12/20 (60%)</td></tr>
+            <tr><td>Contemporaneous loans without reminders</td><td>No comparison group</td></tr>
+            <tr><td>Before the service began</td><td>No rate recorded</td></tr>
+          </tbody>
+        </table>
+        <h3 class="proof-label">Accepted edit</h3>
+        <dl class="edits">
+          <dt>Removed</dt><dd><del>The reminders increased the on-time return rate.</del></dd>
+          <dt>Inserted</dt><dd><ins>The observed rate describes loans that received reminders. The design cannot estimate how much reminders changed the on-time return rate.</ins></dd>
+        </dl>
+        <a class="return-link" href="#cause-claim">Return to the marked sentence</a>
+      </section>
+    </div>
+
+    <section class="clean" id="clean-manuscript" aria-labelledby="clean-heading">
+      <h2 id="clean-heading">Abstract</h2>
+      <p>This pilot examined the relationship between reminders and on-time returns. Of 20 loans, 12 (60%) were returned on time. The observed rate describes loans that received reminders. The design cannot estimate how much reminders changed the on-time return rate.</p>
+      <h2>Methods</h2>
+      <p>A library invited readers who agreed to receive reminders to participate. The pilot included 20 loans due within one week. The library sent the same reminder one day before each loan was due. Staff checked the return date against the due date in the circulation system. They counted a loan returned on or before its due date as on time. The pilot included no comparison group without reminders and collected no on-time return rate from before the service started.</p>
+      <h2>Results</h2>
+      <p>Of the 20 loans, 12 were returned on time and 8 were returned late. The unit of observation was a loan.</p>
+      <h2>Discussion</h2>
+      <p>The observation describes participating loans during one week. Readers volunteered, and all included loans received the same reminder. A follow-up study could collect comparable observations from a control group.</p>
+    </section>
+
+    <details class="review-summary">
+      <summary>Review decisions and provenance</summary>
+      <p>The comments are edited from the Paper Writing workflow’s English review of this fictional teaching manuscript. The sample revision applies R1 and R2 after checking them against Results and Methods.</p>
+      <h3>R3 · Optional structural edit</h3>
+      <p>The reviewer also suggested moving “The unit of observation was a loan” from Results to Methods. This revision leaves that sentence in Results.</p>
+    </details>
+  </main>
+</body>
+</html>

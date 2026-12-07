@@ -334,6 +334,16 @@
       gap: 8px;
       width: 100%;
 
+      .chat-input-example-attachments {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        color: #52647e;
+        font-size: 12px;
+        line-height: 1.5;
+      }
+
       .cite-message-preview-list {
         display: flex;
         flex-direction: column;

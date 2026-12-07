@@ -36,6 +36,7 @@ export interface ChatImperativeProps {
     driverMessage: string,
   ) => void;
   focusInput?: () => void;
+  getLatestMessageText?: () => string | undefined;
 }
 
 export interface ChatContainerProps {
@@ -49,6 +50,7 @@ export interface ChatContainerProps {
   forkPending?: boolean;
   canChat?: boolean;
   initialCard?: ReactNode;
+  messageFooter?: ReactNode;
   sessionId?: string;
   launchAgentProfile?: AgentProfile;
   onOpenSSE: (
