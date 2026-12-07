@@ -25,7 +25,6 @@
   }
 
   .workflow-slot__text,
-  .ppt-prompt-document__body,
   .workflow-slot__artifact-body--markdown,
   .writer-markdown-editor__surface {
     max-height: none;
@@ -1268,11 +1267,16 @@
     background: #fff;
     overflow: hidden;
 
+    > .workflow-slot--markdown-document,
     > .workflow-slot--artifact:not(.workflow-slot--pending):not(.workflow-slot--error) {
       padding: 0;
       border: 0;
       border-radius: 0;
       gap: 0;
+    }
+
+    > .workflow-slot--markdown-document {
+      background: transparent;
     }
 
     .workflow-slot__artifact-body {
@@ -5280,19 +5284,11 @@
   gap: 4px;
 }
 
-.workflow-panel__tabs:has(.workflow-panel__tab-current) {
-  align-items: flex-start;
-
-  .workflow-panel__tab { align-items: flex-start; min-height: 36px; padding-top: 4px; }
-  .workflow-panel__tab-badge { margin-top: 5px; }
-  .workflow-panel__tab-separator { margin-top: 8px; }
-  .workflow-panel__step-status { margin-top: 7px; }
-}
-
 .workflow-panel__tab-current {
-  display: block;
-  width: 4px;
-  height: 4px;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 4px;
   flex-shrink: 0;
   border-radius: 50%;
   background: #2563eb;

@@ -1,6 +1,7 @@
-import { useEffect, useReducer, useState } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { AGENTS } from '@/modules/agentIntegration/catalog';
+import { executorIntegrationPolicies } from '@/runtime/desktopBridge';
 import { ConversationSettingsApi, type ChatExecutorDescriptor } from '../utils/request';
 
 export function buildExecutorCatalog(
@@ -13,19 +14,21 @@ export function buildExecutorCatalog(
     id: 'lazymind', display_name: 'LazyMind', kind: 'internal',
     available: true, installed: true, host_online: true,
   }];
+  const known = new Set(['lazymind']);
   for (const agent of AGENTS) {
+    known.add(agent.id);
+    if (!agent.executorName) continue;
     const status = live.get(agent.id);
-    catalog.push(status && agent.executorName ? {
+    catalog.push(status ? {
       ...status, display_name: agent.name,
       available: status.available === true && status.host_online === true && status.installed === true,
     } : {
       id: agent.id, display_name: agent.name, kind: 'external',
       available: false, installed: false, host_online: false,
-      unavailable_reason_code: agent.executorName ? 'unavailable' : 'inbound_only',
+      unavailable_reason_code: 'unavailable',
       unavailable_reason: unavailableReason,
     });
   }
-  const known = new Set(catalog.map(executor => executor.id));
   for (const executor of live.values()) {
     if (!known.has(executor.id)) catalog.push(executor);
   }
@@ -73,6 +76,7 @@ export function useChatExecutors(active: boolean) {
   const [executors, setExecutors] = useState<ChatExecutorDescriptor[]>([]);
   const [loading, setLoading] = useState(active);
   const [error, setError] = useState(false);
+  const locallyDisabled = useRef(new Set<string>());
 
   useEffect(() => {
     if (!active) {
@@ -82,15 +86,26 @@ export function useChatExecutors(active: boolean) {
       return;
     }
     const controller = new AbortController();
+    const policies = executorIntegrationPolicies();
     let timer: number | undefined;
     const load = async () => {
       try {
-        const response = await ConversationSettingsApi().listChatExecutors({
-          silentError: true, signal: controller.signal,
-        });
+        const [response, local] = await Promise.all([
+          ConversationSettingsApi().listChatExecutors({ silentError: true, signal: controller.signal }),
+          policies,
+        ]);
         if (controller.signal.aborted) return;
+        if (local.ok) {
+          locallyDisabled.current = new Set(Object.entries(local.data)
+            .filter(([, policy]) => policy?.enabled === false)
+            .map(([id]) => id));
+        }
         const values = response.data.data.executors;
-        setExecutors(values.filter(item => item && typeof item.id === 'string' && typeof item.display_name === 'string'));
+        setExecutors(values
+          .filter(item => item && typeof item.id === 'string' && typeof item.display_name === 'string')
+          .map(item => item.available && locallyDisabled.current.has(item.id)
+            ? { ...item, available: false, unavailable_reason_code: 'not_activated' }
+            : item));
         setError(false);
       } catch {
         if (controller.signal.aborted) return;

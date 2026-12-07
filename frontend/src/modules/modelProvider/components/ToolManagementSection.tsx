@@ -724,7 +724,7 @@ export default function ToolManagementSection({ description, initialQuery = "", 
 
   return (
     <section className={`model-provider-service-category model-provider-tool-management-section${layout === "settings" ? " is-settings-layout" : ""}`}>
-      <div className="model-provider-service-category-top">
+      <div className="model-provider-service-category-top" data-overview-anchor={view === "builtin" ? "builtin-tools" : undefined}>
         <div className="model-provider-service-category-head model-provider-tool-category-title">
           <span>{view === "mcp" ? <CloudServerOutlined /> : <ToolOutlined />}</span>
           <div>

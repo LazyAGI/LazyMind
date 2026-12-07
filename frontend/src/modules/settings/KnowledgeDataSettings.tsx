@@ -191,7 +191,8 @@ export default function KnowledgeDataSettings({
         {visibleGroups.map((group) => {
           const includesDirectories = group.id === "retrieval";
           const { registered, enabled } = knowledgeGroupCounts(group, toolsByID, documentDirectoriesEnabled);
-          return <section className={`settings-knowledge-group is-${group.id}`} key={group.id}>
+          return <section className={`settings-knowledge-group is-${group.id}`}
+            key={group.id} data-overview-anchor={toolsLoading ? undefined : `knowledge:${group.id}`}>
             <header className="settings-knowledge-group-head">
               <span>{group.icon}</span>
               <div><h2 ref={group.id === targetGroup ? targetHeading : undefined} tabIndex={-1}>{group.title}</h2><p>{group.description}</p></div>

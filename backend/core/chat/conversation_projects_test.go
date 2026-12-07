@@ -156,3 +156,76 @@ func canonicalProjectWorkspacePath(t *testing.T, root string) string {
 	}
 	return canonical
 }
+
+func TestDeleteOrdinaryGroupTrashesMembersAndAllowsIndividualRestore(t *testing.T) {
+	db := newConversationTestDB(t)
+	store.Init(db.DB, nil, nil)
+	t.Cleanup(func() { store.Init(nil, nil, nil) })
+	const uid = "group-owner"
+	group := orm.ConversationGroup{ID: "ordinary", UserID: uid, Name: "group", NormalizedName: "group"}
+	if err := db.Create(&group).Error; err != nil {
+		t.Fatal(err)
+	}
+	yesterday := time.Now().UTC().Add(-24 * time.Hour).Truncate(time.Second)
+	expiry := yesterday.Add(30 * 24 * time.Hour)
+	for _, id := range []string{"active", "archived", "previously-trashed", "outside"} {
+		conv := orm.Conversation{ID: id, BaseModel: orm.BaseModel{CreateUserID: uid}}
+		switch id {
+		case "archived":
+			conv.ArchivedAt = &yesterday
+		case "previously-trashed":
+			conv.DeletedAt, conv.TrashExpiresAt = &yesterday, &expiry
+		}
+		if err := db.Create(&conv).Error; err != nil {
+			t.Fatal(err)
+		}
+		if id != "outside" {
+			if err := db.Create(&orm.ConversationGroupMember{ConversationID: id, GroupID: group.ID, UserID: uid}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	read := func(id string) orm.Conversation {
+		t.Helper()
+		var conv orm.Conversation
+		if err := db.Where("id=?", id).Take(&conv).Error; err != nil {
+			t.Fatal(err)
+		}
+		return conv
+	}
+	remove := func(user string, want int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		DeleteConversationGroup(rec, sidechatRequest(http.MethodDelete, "/", user, "", map[string]string{"group_id": group.ID}))
+		if rec.Code != want {
+			t.Fatalf("delete as %s: %d %s", user, rec.Code, rec.Body.String())
+		}
+	}
+	remove("other-user", http.StatusNotFound)
+	remove(uid, http.StatusOK)
+	remove(uid, http.StatusNotFound)
+	for _, id := range []string{"active", "archived"} {
+		conv := read(id)
+		if conv.DeletedAt == nil || conv.TrashExpiresAt == nil || conv.TrashExpiresAt.Sub(*conv.DeletedAt) != 30*24*time.Hour || conv.ArchivedAt != nil {
+			t.Fatalf("%s did not enter Trash with a 30-day expiry", id)
+		}
+	}
+	if old := read("previously-trashed"); old.TrashExpiresAt == nil || !old.TrashExpiresAt.Equal(expiry) {
+		t.Fatal("group deletion changed an existing trash deadline")
+	}
+	if read("outside").DeletedAt != nil {
+		t.Fatal("group deletion trashed an unrelated conversation")
+	}
+	rec := httptest.NewRecorder()
+	RestoreConversation(rec, sidechatRequest(http.MethodPost, "/", uid, "", map[string]string{"name": "active", "conversation_id": "active"}))
+	if rec.Code != http.StatusOK || read("active").DeletedAt != nil || read("archived").DeletedAt == nil {
+		t.Fatalf("individual restore: %d %s", rec.Code, rec.Body.String())
+	}
+	var count int64
+	if err := db.Model(&orm.ConversationGroupMember{}).Where("group_id=?", group.ID).Count(&count).Error; err != nil || count != 0 {
+		t.Fatalf("ordinary group memberships after restore: count=%d err=%v", count, err)
+	}
+	if err := db.Take(&group).Error; err != nil || group.DeletedAt == nil {
+		t.Fatalf("ordinary group unexpectedly restored: %v", err)
+	}
+}

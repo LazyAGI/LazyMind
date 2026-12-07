@@ -156,6 +156,15 @@
   background: radial-gradient(circle at 12% 12%, rgba(47, 109, 246, .12), transparent 28%), linear-gradient(135deg, #f7faff 0%, #eef4ff 42%, #f8fafc 100%);
 }
 .settings-reference-scroll { min-height: 0; height: 100%; overflow: auto; overscroll-behavior: contain; }
+// Inset shading stays visible at the edge of a clipped scroll pane.
+@keyframes settings-overview-flash {
+  from { box-shadow: inset 0 0 0 2px rgba(53, 121, 237, .7), inset 0 0 0 100vmax rgba(61, 133, 255, .12); }
+}
+[data-overview-highlight]:not(.settings-knowledge-group),
+.settings-knowledge-group[data-overview-highlight]::after {
+  animation: settings-overview-flash 2s ease-out;
+  @media (prefers-reduced-motion: reduce) { animation-timing-function: step-end; }
+}
 .settings-reference-loading { width: min(960px, calc(100% - 56px)); margin: 30px auto; padding: 24px; border: 1px solid rgba(211, 223, 239, .92); border-radius: 16px; background: rgba(255, 255, 255, .96); }
 .settings-reference-error { width: min(620px, calc(100% - 56px)); margin: 70px auto; }
 
@@ -524,12 +533,23 @@
 .settings-knowledge-groups { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 14px; }
 .settings-knowledge-capability-flow { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 14px; }
 .settings-knowledge-group {
+  position: relative;
+  isolation: isolate;
   min-width: 0;
   overflow: hidden;
   border: 1px solid #d7e3f2;
   border-radius: 12px;
   background: rgba(255, 255, 255, .96);
   box-shadow: none;
+}
+// Paint over the header and rows together while keeping their controls clickable.
+.settings-knowledge-group:is([data-overview-highlight], .is-target)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  pointer-events: none;
 }
 .settings-knowledge-group-head {
   display: grid;
@@ -1150,9 +1170,11 @@
 .settings-admin-entry h2 { margin: 0 0 6px; font-size: 18px; }
 .settings-admin-entry p { margin: 0; color: var(--settings-muted); line-height: 1.6; }
 
-.settings-check-results { margin-top: 18px; overflow: hidden; border: 1px solid rgba(211, 223, 239, .9); border-radius: 14px; background: rgba(255, 255, 255, .94); box-shadow: 0 8px 20px rgba(15, 23, 42, .04); }
-.settings-check-results h2 { margin: 0; padding: 14px 18px; border-bottom: 1px solid #e8eef6; color: #334155; font-size: 14px; }
-.settings-check-result { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto auto; align-items: center; gap: 10px; min-height: 54px; padding: 10px 18px; border-bottom: 1px solid #edf1f6; }
+.settings-check-results { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content max-content; column-gap: 10px; margin-top: 18px; overflow: hidden; border: 1px solid rgba(211, 223, 239, .9); border-radius: 14px; background: rgba(255, 255, 255, .94); box-shadow: 0 8px 20px rgba(15, 23, 42, .04); }
+.settings-check-results h2 { grid-column: 1 / -1; margin: 0; padding: 14px 18px; border-bottom: 1px solid #e8eef6; color: #334155; font-size: 14px; }
+.settings-check-result { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; min-height: 54px; padding: 10px 18px; border-bottom: 1px solid #edf1f6; }
+.settings-check-result > span:first-child { width: 20px; }
+.settings-check-results .settings-check-result > .ant-tag { display: inline-flex; align-items: center; justify-self: start; padding-inline: 8px; }
 .settings-check-result:last-child { border-bottom: 0; }
 .settings-check-result > span { color: var(--settings-green); }
 .settings-check-result > span:has(.anticon-warning) { color: #c57b10; }
@@ -1479,7 +1501,8 @@
   .settings-admin-entry { grid-template-columns: 44px minmax(0, 1fr); gap: 14px; padding: 16px; }
   .settings-admin-entry .settings-section-icon { width: 44px; height: 44px; }
   .settings-admin-entry .ant-btn { grid-column: 1 / -1; justify-self: start; }
-  .settings-check-result { grid-template-columns: 20px minmax(0, 1fr); padding: 10px 14px; }
+  .settings-check-results { grid-template-columns: max-content minmax(0, 1fr); }
+  .settings-check-result { row-gap: 10px; padding: 10px 14px; }
   .settings-check-result > .ant-tag,
   .settings-check-result > button { grid-column: 2; justify-self: start; }
   .settings-diagnostics-notice { grid-template-columns: auto minmax(0, 1fr); }

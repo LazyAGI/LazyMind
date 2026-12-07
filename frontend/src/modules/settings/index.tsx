@@ -53,6 +53,7 @@ import { setDeveloperModeActive } from "@/utils/developerMode";
 import { setSensitiveWordFilterEnabled } from "@/utils/sensitiveWordFilter";
 import { setPerformanceStatsEnabled as cachePerformanceStatsEnabled } from "@/utils/performanceStatsPreference";
 import MemoryCapabilitySettings, { MemoryCapabilityOverview } from "./MemoryCapabilitySettings";
+import { useOverviewHighlight } from "./useOverviewHighlight";
 import { useMemoryCapabilities } from "./useMemoryCapabilities";
 import { SettingsOverviewCard, SettingsOverviewRow } from "./SettingsOverviewCard";
 import { SettingsOverviewModuleRows } from "./SettingsOverviewModules";
@@ -364,6 +365,7 @@ function SettingsPageContent() {
 	  return () => window.removeEventListener(LAZYMIND_CLOUD_SESSION_CHANGED_EVENT, handleCloudSessionChanged);
 	}, [refreshCloudVisibility]);
   useEffect(() => { headingRef.current?.focus(); }, [section]);
+  const overviewContent = useOverviewHighlight(!loading && !loadError);
 
   const filteredGroups = useMemo(() => {
     const query = keyword.trim().toLowerCase();
@@ -489,6 +491,11 @@ function SettingsPageContent() {
   );
 
   const renderDashboard = () => {
+    const open = (params: Record<string, string>, target?: string) => {
+      const next = settingsRouteParams(searchParams, params);
+      if (params.provider_id) next.set("provider_id", params.provider_id);
+      setSearchParams(next, target ? { state: { overviewModule: target } } : undefined);
+    };
     const sections = overview?.sections || [];
     const get = (id: string) => sections.find((item) => item.id === id) || sectionFallback(id as SectionID, t);
     const models = sections.find((item) => item.id === "models");
@@ -502,21 +509,17 @@ function SettingsPageContent() {
           : t("settingsPage.overview.modelServicesDesc"),
         rows: <OverviewModelServiceRows
           section={models}
-          onConfigure={(providerId) => {
-            const params = settingsRouteParams(searchParams, { section: "models", view: "providers" });
-            if (providerId) params.set("provider_id", providerId);
-            setSearchParams(params);
-          }}
-          onConfigureService={(service, item) => setSearchParams(settingsRouteParams(searchParams, {
-            section: "model_defaults", service, editor: "service", item,
-          }))}
+          onConfigure={(providerId) => providerId
+            ? open({ section: "models", view: "providers", provider_id: providerId })
+            : selectSection("models")}
+          onConfigureService={(service, item) => open({ section: "model_defaults", service, editor: "service", item })}
         />,
       },
       model_defaults: {
         description: t("settingsPage.overview.modelsDesc"),
         rows: [
           <QuickModelSettings canConfigureEmbedding={isAdmin} key="quick-models" onSaved={syncOverview} />,
-          dashboardRow(t("settingsPage.controls.documentParsing.title"), t("settingsPage.overview.documentParsingDesc"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => setSearchParams(settingsRouteParams(searchParams, { section: "model_defaults", service: "parsing" }))}>{t("settingsPage.quickConfig")}</Button>),
+          dashboardRow(t("settingsPage.controls.documentParsing.title"), t("settingsPage.overview.documentParsingDesc"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => open({ section: "model_defaults", service: "parsing" })}>{t("settingsPage.quickConfig")}</Button>),
         ],
       },
       tasks: {
@@ -530,7 +533,7 @@ function SettingsPageContent() {
       knowledge: {
         description: t("settingsPage.overview.knowledgeDesc"),
         rows: <OverviewKnowledgeRows documentDirectoriesEnabled={overview?.controls.document_directories_enabled}
-          onConfigure={(group) => setSearchParams(settingsRouteParams(searchParams, { section: "knowledge", group }))} />,
+          onConfigure={(group) => open({ section: "knowledge", group }, `knowledge:${group}`)} />,
       },
       memory: {
         description: t("settingsPage.overview.memoryDesc"),
@@ -547,8 +550,8 @@ function SettingsPageContent() {
       system_tools: {
         description: t("settingsPage.overview.systemToolsDesc"),
         rows: [
-          dashboardRow(t("settingsPage.overview.builtinTools"), t("settingsPage.overview.builtinToolsDesc"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => selectSection("system_tools")}>{t("settingsPage.manageTools")}</Button>),
-          dashboardRow(t("settingsPage.overview.localDeps"), t("settingsPage.overview.localDepsDesc"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => selectSection("system_tools")}>{hasLocalDependencies ? t("settingsPage.checkDeps") : t("settingsPage.cloudHosted")}</Button>),
+          dashboardRow(t("settingsPage.overview.builtinTools"), t("settingsPage.overview.builtinToolsDesc"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => open({ section: "system_tools" }, hasLocalDependencies ? "builtin-tools" : undefined)}>{t("settingsPage.manageTools")}</Button>),
+          dashboardRow(t("settingsPage.overview.localDeps"), t("settingsPage.overview.localDepsDesc"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => open({ section: "system_tools" }, hasLocalDependencies ? "dependencies" : undefined)}>{hasLocalDependencies ? t("settingsPage.checkDeps") : t("settingsPage.cloudHosted")}</Button>),
         ],
       },
       mcp: {
@@ -592,7 +595,7 @@ function SettingsPageContent() {
         description: t("settingsPage.overview.diagnosticsDesc"),
         rows: [
           dashboardRow(t("settingsPage.checkAll"), t("settingsPage.overview.checkAllDesc"), <Button className="settings-dashboard-quick-action" size="small" loading={checking} onClick={() => { selectSection("diagnostics"); void handleCheckAll(); }}>{t("settingsPage.check")}</Button>),
-          dashboardRow(t("settingsPage.overview.recentResults"), checks ? t("settingsPage.overview.recentResultsReady", { count: checks.length }) : t("settingsPage.overview.recentResultsEmpty"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => selectSection("diagnostics")}>{t("settingsPage.viewResults")}</Button>),
+          dashboardRow(t("settingsPage.overview.recentResults"), checks ? t("settingsPage.overview.recentResultsReady", { count: checks.length }) : t("settingsPage.overview.recentResultsEmpty"), <Button className="settings-dashboard-quick-action" size="small" onClick={() => open({ section: "diagnostics" }, checks ? "results" : undefined)}>{t("settingsPage.viewResults")}</Button>),
         ],
       },
       developer: {
@@ -747,6 +750,7 @@ function SettingsPageContent() {
         <span>{t("settingsPage.diagnostics.notice")}</span>
         <em>{t("settingsPage.diagnostics.lastChecked", { time: lastCheckedLabel })}</em>
       </div>
+      {checks && <CheckResults checks={checks} onLocate={selectSection} />}
       <section className="settings-diagnostics-section" aria-label={t("settingsPage.diagnostics.connectionStatus")}>
         <h2>{t("settingsPage.diagnostics.connectionStatus")}</h2>
         <div className="settings-diagnostics-list">
@@ -1102,7 +1106,7 @@ function SettingsPageContent() {
       </div>
     </aside>
     <section className="settings-reference-content" aria-busy={loading}>
-      <div className="settings-reference-scroll">
+      <div className="settings-reference-scroll" {...overviewContent}>
         {loading ? (
           <div className="settings-reference-loading"><Skeleton active paragraph={{ rows: 12 }} /></div>
         ) : loadError ? (
@@ -1125,7 +1129,7 @@ function CheckResults({ checks, onLocate }: { checks: SettingsCheckResult[]; onL
   const { t } = useTranslation();
   return (
     <section className="settings-check-results" role="status" aria-live="polite">
-      <h2>{t("settingsPage.lastCheck")}</h2>
+      <h2 data-overview-anchor="results">{t("settingsPage.lastCheck")}</h2>
       {checks.map((result) => (
         <div className="settings-check-result" key={result.id}>
           <span>{result.status === "attention" ? <WarningFilled /> : <CheckCircleFilled />}</span>

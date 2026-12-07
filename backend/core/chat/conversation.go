@@ -2230,6 +2230,10 @@ func GetConversationDetail(w http.ResponseWriter, r *http.Request) {
 		"project_key":           source.ProjectKey,
 		"project_name":          source.ProjectName,
 	}
+	if source.Assistant == ChatExecutorDSH && source.InactiveImport {
+		// Keep the imported transcript readable without offering a native continuation.
+		conversationItem["chat_executor"] = ChatExecutorLazyMind
+	}
 	if err := mergeForkMetadata(r.Context(), db, c, conversationItem); err != nil {
 		forkReplyError(w, err)
 		return
@@ -2731,9 +2735,10 @@ func ListConversations(w http.ResponseWriter, r *http.Request) {
 }
 
 type conversationSource struct {
-	Assistant   string
-	ProjectKey  string
-	ProjectName string
+	InactiveImport bool
+	Assistant      string
+	ProjectKey     string
+	ProjectName    string
 }
 
 func conversationSourceFor(ctx context.Context, db *gorm.DB, owner, conversationID string) (conversationSource, error) {
@@ -2756,6 +2761,7 @@ func conversationSources(ctx context.Context, db *gorm.DB, owner string, convers
 		return values, nil
 	}
 	type sourceRow struct {
+		InactiveImport bool   `gorm:"column:inactive_import"`
 		ConversationID string `gorm:"column:conversation_id"`
 		Provider       string `gorm:"column:provider"`
 		ProjectKey     string `gorm:"column:project_key"`
@@ -2763,10 +2769,9 @@ func conversationSources(ctx context.Context, db *gorm.DB, owner string, convers
 	}
 	var rows []sourceRow
 	if err := db.WithContext(ctx).Table("external_agent_bindings AS bindings").
-		Select("bindings.conversation_id, bindings.provider, sessions.project_key, sessions.project_name").
+		Select("bindings.conversation_id, bindings.provider, sessions.project_key, sessions.project_name, (NOT bindings.managed_by_lazymind AND sessions.id IS NULL) AS inactive_import").
 		Joins("LEFT JOIN external_agent_sessions AS sessions ON sessions.owner_user_id = bindings.created_by_user_id AND sessions.provider = bindings.provider AND sessions.host_id = bindings.host_id AND sessions.provider_thread_id = bindings.provider_thread_id AND sessions.active = ?", true).
 		Where("bindings.created_by_user_id = ? AND bindings.conversation_id IN ?", owner, conversationIDs).
-		Where("(bindings.provider <> ? OR bindings.managed_by_lazymind = ?)", ChatExecutorDSH, false).
 		Order("bindings.created_at ASC, bindings.id ASC").
 		Scan(&rows).Error; err != nil {
 		return nil, err
@@ -2777,7 +2782,7 @@ func conversationSources(ctx context.Context, db *gorm.DB, owner string, convers
 		}
 		if values[row.ConversationID].Assistant == ChatExecutorLazyMind {
 			values[row.ConversationID] = conversationSource{
-				Assistant: row.Provider, ProjectKey: row.ProjectKey, ProjectName: row.ProjectName,
+				Assistant: row.Provider, ProjectKey: row.ProjectKey, ProjectName: row.ProjectName, InactiveImport: row.InactiveImport,
 			}
 		}
 	}

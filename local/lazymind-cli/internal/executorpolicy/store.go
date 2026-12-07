@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 var providers = []string{"codex", "cursor", "workbuddy", "deepseek-harness"}
@@ -57,16 +58,24 @@ func New(home string) (*Store, error) {
 }
 
 func (s *Store) Enabled(provider string) (bool, error) {
+	since, err := s.EnabledSince(provider)
+	return !since.IsZero(), err
+}
+
+// EnabledSince distinguishes a new activation even if the plugin missed the disabled interval.
+func (s *Store) EnabledSince(provider string) (time.Time, error) {
 	path, err := s.providerPath(provider)
 	if err != nil {
-		return false, err
+		return time.Time{}, err
 	}
-	if _, err := os.Stat(path + ".enabled"); err == nil {
-		return true, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return false, err
+	info, err := os.Stat(path + ".enabled")
+	if errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, nil
 	}
-	return false, nil
+	if err != nil {
+		return time.Time{}, err
+	}
+	return info.ModTime(), nil
 }
 
 func (s *Store) SetEnabled(provider string, enabled bool) (Status, error) {

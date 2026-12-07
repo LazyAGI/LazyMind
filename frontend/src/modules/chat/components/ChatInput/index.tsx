@@ -1724,9 +1724,6 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                       classNames={{ root: "chat-composer-menu chat-add-resource-popover" }}
                       content={
                         <div id={addMenuId} className="chat-add-resource-menu">
-                          <button type="button" onClick={() => { setAddMenuOpen(false); setRecordingOpen(true); }}>
-                            <VideoCameraOutlined className="chat-add-resource-menu-icon" />{t("recording.title")}
-                          </button>
                             <button
                               type="button"
                               onClick={() => {
@@ -1744,21 +1741,6 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                               <PaperClipOutlined className="chat-add-resource-menu-icon" />
                               {t("chat.addAttachment")}
                             </button>
-                          {showSkillDeposit && isChatContent && (
-                            <Tooltip title={skillDepositTooltip}>
-                              <span className="chat-add-resource-menu-tooltip-anchor">
-                                <button
-                                  type="button"
-                                  disabled={isSkillDepositDisabled}
-                                  aria-disabled={isSkillDepositDisabled}
-                                  onClick={handleSkillDeposit}
-                                >
-                                  <BulbOutlined className="chat-add-resource-menu-icon" />
-                                  {t("chat.skillDeposit")}
-                                </button>
-                              </span>
-                            </Tooltip>
-                          )}
                           {allowKnowledgeBaseSelection ? (
                             <Tooltip title={knowledgeBaseEnabled ? undefined : knowledgeBaseDisabledReason}>
                               <span className="chat-add-resource-menu-tooltip-anchor">
@@ -1780,6 +1762,24 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                               </span>
                             </Tooltip>
                           ) : null}
+                          {showSkillDeposit && isChatContent && (
+                            <Tooltip title={skillDepositTooltip}>
+                              <span className="chat-add-resource-menu-tooltip-anchor">
+                                <button
+                                  type="button"
+                                  disabled={isSkillDepositDisabled}
+                                  aria-disabled={isSkillDepositDisabled}
+                                  onClick={handleSkillDeposit}
+                                >
+                                  <BulbOutlined className="chat-add-resource-menu-icon" />
+                                  {t("chat.skillDeposit")}
+                                </button>
+                              </span>
+                            </Tooltip>
+                          )}
+                          <button type="button" onClick={() => { setAddMenuOpen(false); setRecordingOpen(true); }}>
+                            <VideoCameraOutlined className="chat-add-resource-menu-icon" />{t("recording.title")}
+                          </button>
                           <button
                             type="button"
                             onClick={() => {

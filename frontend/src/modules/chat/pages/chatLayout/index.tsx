@@ -1073,6 +1073,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         className={expandedRailTab === "chat" ? "active" : ""} onClick={() => setExpandedRailTab("chat")}>
         {railDisplay?.status === "running" ? <LoadingOutlined aria-label={railStatus} /> : <MessageOutlined aria-hidden />}
         <span>{t("chat.workflowRailConversation")}</span>
+        {railDisplay?.status === "waiting_input" && <span className="expanded-rail-tabs__count">{t("chat.workflowReplyNeeded")}</span>}
       </button>
       <button type="button" data-drag-handle role="tab" aria-selected={expandedRailTab === "tasks"} aria-controls="workflow-task-content"
         className={expandedRailTab === "tasks" ? "active" : ""} onClick={openTaskPanel}>

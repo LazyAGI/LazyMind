@@ -7,6 +7,32 @@ import (
 	"lazymind/core/common/orm"
 )
 
+func TestUnpinLegacyOrdinaryGroupMember(t *testing.T) {
+	db := newConversationTestDB(t).DB
+	pinnedAt := time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)
+	group := orm.ConversationGroup{ID: "group", UserID: "u1", Kind: "group", Name: "Group", NormalizedName: "group"}
+	for _, row := range []any{
+		&orm.Conversation{ID: "member", PinnedAt: &pinnedAt, BaseModel: orm.BaseModel{CreateUserID: "u1"}},
+		&group,
+		&orm.ConversationGroupMember{ConversationID: "member", GroupID: group.ID, UserID: "u1", Revision: 4},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := updateConversationPin(t.Context(), db, "u1", "member", false); err != nil {
+		t.Fatal(err)
+	}
+	var saved orm.Conversation
+	if err := db.Where("id = ?", "member").Take(&saved).Error; err != nil || saved.PinnedAt != nil {
+		t.Fatalf("expected pin timestamp to be cleared, got %v (err=%v)", saved.PinnedAt, err)
+	}
+	var member orm.ConversationGroupMember
+	if err := db.Where("conversation_id = ?", saved.ID).Take(&member).Error; err != nil || member.GroupID != group.ID || member.Revision != 4 {
+		t.Fatalf("expected original membership, got %+v (err=%v)", member, err)
+	}
+}
+
 func TestConversationPinLeavesOrdinaryGroupWithoutChangingActivity(t *testing.T) {
 	for _, kind := range []string{"group", "project"} {
 		t.Run(kind, func(t *testing.T) {

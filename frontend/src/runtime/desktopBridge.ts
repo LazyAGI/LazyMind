@@ -520,6 +520,19 @@ export async function agentIntegrationStatuses(refreshInstallations = false): Pr
   }
 }
 
+export async function readAgentIntegrationStatus(agent: DesktopAgent): Promise<DesktopAgentIntegrationStatus | undefined> {
+  if (getDesktopBridge()?.agentIntegrationStatuses) {
+    const result = await agentIntegrationStatuses();
+    return result.ok ? result.data[agent] : undefined;
+  }
+  try {
+    await syncCurrentLocalAssistantSession();
+    return await assistantBridgeJSON<DesktopAgentIntegrationStatus>(`/agents/${agent}`, undefined, AGENT_STATUS_TIMEOUT_MS);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function agentIntegrationAction(agent: DesktopAgent, action: DesktopAgentIntegrationAction): Promise<DesktopAgentIntegrationResult> {
   const bridge = getDesktopBridge();
   try {

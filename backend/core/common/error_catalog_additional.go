@@ -395,6 +395,8 @@ func init() {
 	registerAdditionalError("host_id and lease_token are required", http.StatusBadRequest, 2002055)
 	registerAdditionalError("host_id, lease_token and event_id are required", http.StatusBadRequest, 2002056)
 	registerAdditionalError("unsupported external chat event", http.StatusBadRequest, 2002057)
+	registerAdditionalErrorAlias("dsh connector must sync this conversation before it can resume", "Sync this DeepSeek Harness conversation before continuing it", http.StatusConflict, 2006109)
+	registerAdditionalErrorAlias("dsh thread is no longer available", "This DeepSeek Harness conversation is no longer available", http.StatusConflict, 2006110)
 	registerAdditionalError("external chat lease is no longer owned by this host", http.StatusConflict, 2002058)
 	registerAdditionalError("external chat event_id conflicts with an existing event", http.StatusConflict, 2002059)
 	registerAdditionalError("external chat store is unavailable", http.StatusServiceUnavailable, 2002060)

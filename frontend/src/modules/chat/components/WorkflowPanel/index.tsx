@@ -101,12 +101,28 @@ const PageGroupContext = React.createContext<{ tabs: TabDef[]; pages: Record<str
 const EMPTY_TASK_CENTER_TASKS: SubAgentTask[] = [];
 const EMPTY_WORKFLOW_UI: WorkflowUI = {};
 
+function visibleIntentText(text: string): string {
+  const marker = '\n\nConfirmed workflow parameters:\n';
+  const parts = text.split(marker);
+  while (parts.length > 1) {
+    const suffix = parts[parts.length - 1].trim();
+    if (!suffix.startsWith('{')) break;
+    try {
+      JSON.parse(suffix);
+    } catch {
+      break;
+    }
+    parts.pop();
+  }
+  return parts.join(marker);
+}
+
 /** Parse a JSON intent context string and return the text field, or '' if empty/invalid. */
 function parseIntentText(raw?: string): string {
   if (!raw || raw === '{}') return '';
   try {
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    return (parsed as Record<string, unknown>).text as string ?? '';
+    return typeof parsed?.text === 'string' ? visibleIntentText(parsed.text) : '';
   } catch {
     return '';
   }
@@ -144,7 +160,7 @@ function IntentPopover({
   const wrapRef = useRef<HTMLDivElement>(null);
   const globalText =
     parseIntentText(session.intent_context)
-    || parseSelectedSlotText(session, 'user_intent_summary', true);
+    || visibleIntentText(parseSelectedSlotText(session, 'user_intent_summary', true));
   const stepIntents = (session.steps ?? [])
     .filter((s) => !!parseIntentText(s.intent_context))
     .map((s, idx) => ({
@@ -2703,11 +2719,11 @@ export function WorkflowPanel({
                   )}
                   <span className='workflow-panel__tab-text'>
                     <span className='workflow-panel__tab-label'>{tab.label}</span>
-                    {isCurrentUnselectedTab && (
-                      <span className='workflow-panel__tab-current' role='img'
-                        aria-label={t('chat.workflowCurrentStep')} title={t('chat.workflowCurrentStep')} />
-                    )}
                   </span>
+                  {isCurrentUnselectedTab && (
+                    <span className='workflow-panel__tab-current' role='img'
+                      aria-label={t('chat.workflowCurrentStep')} title={t('chat.workflowCurrentStep')} />
+                  )}
                   {!['pending', 'succeeded', 'skipped'].includes(stepStatus) && !isCurrentUnselectedTab && (
                     <span
                       className={`workflow-panel__step-status workflow-panel__step-status--${stepStatus}`}
