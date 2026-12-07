@@ -1,5 +1,5 @@
 id: ppt-workflow
-name: AI PPT Planner
+name: AI presentation planner
 preflight_disabled: true
 description: >
   Plan a presentation from a user request, collect useful source material,
@@ -994,7 +994,7 @@ ui:
 
 i18n:
   zh-CN:
-    name: AI PPT 规划
+    name: AI PPT 规划与生成
     steps:
       analyze_requirements: {label: 需求分析}
       collect_materials: {label: 收集素材}

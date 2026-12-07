@@ -165,7 +165,7 @@ export function useChatConversation({
   const ffmpegPromptOpenRef = useRef(false);
   const continuedMediaCapabilityFailuresRef = useRef<Set<string>>(new Set());
   const runtimeWaitAbortRef = useRef<AbortController | null>(null);
-  const runtimeWaitInProgressRef = useRef(false);
+  const pendingResumeRef = useRef<AbortController | null>(null);
   const regenerateInProgressRef = useRef(false);
   const mediaCapabilityCheckInProgressRef = useRef(false);
   const pendingClientConversationIdRef = useRef("");
@@ -348,6 +348,7 @@ export function useChatConversation({
     return () => {
       for (const timer of modelFallbackTimersRef.current.values()) clearTimeout(timer);
       modelFallbackTimersRef.current.clear();
+      cancelPendingResume();
       runtimeWaitAbortRef.current?.abort();
       unsubscribeTasks();
       unsubscribeWorkflow();
@@ -389,13 +390,12 @@ export function useChatConversation({
 
   async function waitForChatRuntime(
     operation: RuntimeWaitingOperation = "chat",
+    controller = new AbortController(),
   ) {
-    if (runtimeWaitInProgressRef.current) {
+    if (runtimeWaitAbortRef.current) {
       return false;
     }
 
-    runtimeWaitInProgressRef.current = true;
-    const controller = new AbortController();
     runtimeWaitAbortRef.current = controller;
 
     try {
@@ -415,9 +415,8 @@ export function useChatConversation({
     } finally {
       if (runtimeWaitAbortRef.current === controller) {
         runtimeWaitAbortRef.current = null;
+        setRuntimeWaiting(false);
       }
-      runtimeWaitInProgressRef.current = false;
-      setRuntimeWaiting(false);
     }
   }
 
@@ -778,7 +777,7 @@ export function useChatConversation({
       currentEntry.timer = null;
       currentEntry.attempt = nextAttempt;
       void openResumeSSE(conversationId, true).then((opened) => {
-        if (!opened) {
+        if (!opened && streamRecoveryRegistryRef.current.get(conversationId) === currentEntry) {
           void handleStreamRecoveryFailure(conversationId, 0);
         }
       });
@@ -1470,19 +1469,38 @@ export function useChatConversation({
     }
   }
 
+  function cancelPendingResume() {
+    const controller = pendingResumeRef.current;
+    if (!controller) return;
+    pendingResumeRef.current = null;
+    controller.abort();
+    if (runtimeWaitAbortRef.current === controller) {
+      runtimeWaitAbortRef.current = null;
+      setRuntimeWaiting(false);
+    }
+    onRequestPendingChange?.(false);
+  }
+
   async function openResumeSSE(
     conversationId: string,
     isRecoveryCycle = false,
   ): Promise<boolean> {
     if (
       !onOpenResumeSSE ||
+      currentConversationIdRef.current !== conversationId ||
+      pendingResumeRef.current ||
       isModelSelectionSaving?.() ||
       isWorkspacePermissionSaving?.()
     ) {
       return false;
     }
+    const controller = new AbortController();
+    pendingResumeRef.current = controller;
     onRequestPendingChange?.(true);
-    if (!(await waitForChatRuntime())) {
+    const ready = await waitForChatRuntime("chat", controller);
+    if (pendingResumeRef.current !== controller) return false;
+    if (!ready) {
+      pendingResumeRef.current = null;
       if (!isRecoveryCycle) {
         void handleStreamRecoveryFailure(conversationId, 0);
       }
@@ -1490,6 +1508,7 @@ export function useChatConversation({
       return false;
     }
     if (isModelSelectionSaving?.() || isWorkspacePermissionSaving?.()) {
+      pendingResumeRef.current = null;
       onRequestPendingChange?.(false);
       return false;
     }
@@ -1499,7 +1518,6 @@ export function useChatConversation({
     activeStreamRef.current = true;
     setLoading(true);
     setIsStreaming(true);
-    currentConversationIdRef.current = conversationId;
 
     const callbacks: Record<string, (e: CustomEvent) => void> = {
       message: (e) => onMessage(e),
@@ -1520,6 +1538,10 @@ export function useChatConversation({
       );
       const sse =
         sseOrPromise instanceof Promise ? await sseOrPromise : sseOrPromise;
+      if (pendingResumeRef.current !== controller) {
+        sse?.close?.();
+        return false;
+      }
       sseRef.current = sse;
 
       streamManager.registerStream(conversationId, sse, callbacks, undefined, {
@@ -1533,6 +1555,7 @@ export function useChatConversation({
       streamManager.saveMessageList(conversationId, currentList);
       return true;
     } catch (error) {
+      if (pendingResumeRef.current !== controller) return false;
       console.error("Failed to open resume SSE:", error);
       rollbackFailedStreamOpen(conversationId, sseRef.current);
       if (!isRecoveryCycle) {
@@ -1540,6 +1563,8 @@ export function useChatConversation({
       }
       onRequestPendingChange?.(false);
       return false;
+    } finally {
+      if (pendingResumeRef.current === controller) pendingResumeRef.current = null;
     }
   }
 
@@ -1830,7 +1855,7 @@ export function useChatConversation({
     }
     if (
       activeStreamRef.current ||
-      runtimeWaitInProgressRef.current ||
+      runtimeWaitAbortRef.current ||
       loading ||
       isModelSelectionSaving?.() ||
       isWorkspacePermissionSaving?.()
@@ -2164,7 +2189,10 @@ export function useChatConversation({
   function replaceMessageList(id: string, list: any[], preserveScroll = false) {
     const userEdit = getUserEdit();
     const previousConversationId = currentConversationIdRef.current;
-    if (previousConversationId !== id) clearModelFallbackNotifications();
+    if (previousConversationId !== id) {
+      cancelPendingResume();
+      clearModelFallbackNotifications();
+    }
     if (previousConversationId === id) scroll.trackNewContent(messageListRef.current, list);
     if (previousConversationId && previousConversationId !== id) {
       userEdit?.persistCurrentUserMessageEditDraft(previousConversationId);
@@ -2245,6 +2273,7 @@ export function useChatConversation({
   }
 
   function createNewChat() {
+    cancelPendingResume();
     clearModelFallbackNotifications();
     chatInputRef.current?.clearFiles();
     setFileList([]);
@@ -2334,7 +2363,7 @@ export function useChatConversation({
     if (
       activeStreamRef.current ||
       loading ||
-      runtimeWaitInProgressRef.current ||
+      runtimeWaitAbortRef.current ||
       regenerateInProgressRef.current ||
       isModelSelectionSaving?.() ||
       isWorkspacePermissionSaving?.()

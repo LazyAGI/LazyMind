@@ -51,6 +51,7 @@ export interface BuiltinWorkflow {
   id: string;
   name: string;
   description: string;
+  revision_id?: string;
   steps: BuiltinWorkflowStep[];
   status?: 'published';
   revision_no?: number;

@@ -47,7 +47,7 @@ function task(id: string, title: string, resultTitle: string, template = "generi
   };
 }
 
-function showcaseCase(tasks: ReturnType<typeof task>[]): ShowcaseCase {
+function showcaseCase(tasks: ShowcaseCase["tasks"]): ShowcaseCase {
   return {
     id: "demo",
     source_url: "https://skillhub.example/demo",
@@ -87,6 +87,7 @@ function renderDetail(initialEntry: DetailInitialEntry = "/agent/chat/cases/demo
         <Route path="/agent/chat/cases/:caseId" element={<DetailPage />} />
         <Route path="/agent/chat/cases" element={<LocationProbe />} />
         <Route path="/agent/chat/home" element={<LocationProbe />} />
+        <Route path="/memory-management/workflows/builtin/:id" element={<LocationProbe />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -130,6 +131,48 @@ describe("Showcase DetailPage", () => {
     fireEvent.click(backButton);
 
     expect(await screen.findByText("/agent/chat/home?from=featured")).toBeInTheDocument();
+  });
+
+  it("opens the bound paper workflow from its case details", async () => {
+    getShowcaseCaseMock.mockResolvedValue({
+      ...showcaseCase([task("outline", "Paper outline", "Paper draft")]),
+      type: "workflow",
+      workflow_ref: "builtin:paper-writing",
+    });
+    renderDetail();
+
+    expect(await screen.findByRole("button", { name: "showcase.detail.loadExample" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("link", { name: "showcase.detail.viewWorkflow" }));
+
+    expect(await screen.findByText("/memory-management/workflows/builtin/paper-writing")).toBeInTheDocument();
+  });
+
+  it("distinguishes Writer examples from the canonical workflow and loads the selected example", async () => {
+    const weekly = { name: "inspection-notes.md", url: "/showcase-assets/writer-workflow/2.0.0/inspection-notes.md" };
+    const outline = { name: "workshop-outline.md", url: "/showcase-assets/writer-workflow/2.0.0/workshop-outline.md" };
+    getShowcaseCaseMock.mockResolvedValue({
+      ...showcaseCase([
+        { ...task("weekly", "Inspection report", "Example report"), attachments: [weekly] },
+        { ...task("outline", "Follow an outline", "Example outline"), attachments: [outline] },
+      ]),
+      id: "writer-workflow",
+      type: "workflow",
+      workflow_ref: "builtin:writer-workflow",
+    });
+    renderDetail();
+
+    expect(await screen.findByRole("link", { name: "showcase.detail.viewWorkflow" }))
+      .toHaveAttribute("href", "/memory-management/workflows/builtin/writer-workflow");
+    expect(screen.getByRole("heading", { name: "showcase.detail.examplePreview" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: weekly.name })).toHaveAttribute("href", weekly.url);
+    fireEvent.click(screen.getByRole("button", { name: /Follow an outline/ }));
+    expect(screen.queryByRole("link", { name: weekly.name })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: outline.name })).toHaveAttribute("href", outline.url);
+    expect(screen.getByRole("link", { name: "showcase.detail.downloadExampleAttachment" })).toHaveAttribute("download", outline.name);
+    fireEvent.click(screen.getByRole("button", { name: "showcase.detail.loadExample" }));
+
+    expect(await screen.findByText("/agent/chat/home?showcase_case=writer-workflow&showcase_task=outline&showcase_entry=work"))
+      .toBeInTheDocument();
   });
 
   it("falls back to the capability center when opened directly", async () => {

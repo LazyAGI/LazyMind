@@ -26,7 +26,6 @@ type SourceLoader interface {
 }
 type Service struct {
 	ChapterConcurrency int // Defaults to four; bounded to eight.
-	FeatureEnabled     func() bool
 	Repo               Repository
 	Source             SourceLoader
 	Authorize          func(context.Context, Scope, bool) error
@@ -120,10 +119,7 @@ func (s Service) Status(ctx context.Context, scope Scope) (StatusResponse, error
 	}
 	out.CanRead = true
 	e := s.Authorize(ctx, scope, true)
-	out.Enabled = !errors.Is(e, ErrDisabled)
-	if s.FeatureEnabled != nil {
-		out.Enabled = s.FeatureEnabled()
-	}
+	out.Enabled = true
 	out.CanGenerate = e == nil
 	if e != nil {
 		out.UnavailableReason = e.Error()

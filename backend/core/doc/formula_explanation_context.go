@@ -33,6 +33,7 @@ type formulaStep struct {
 	Inferred    bool     `json:"inferred"`
 }
 type formulaExplanation struct {
+	notSaved     bool
 	Summary      string            `json:"summary"`
 	Reading      string            `json:"reading,omitempty"`
 	DisplayLatex string            `json:"display_latex,omitempty"`

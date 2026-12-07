@@ -47,7 +47,6 @@ func startChatToolsTestServer(t *testing.T, handler http.Handler) string {
 
 func TestVocabularyIsRegisteredAsSystemTools(t *testing.T) {
 	db := newToolsTestDB(t)
-	t.Setenv("LAZYMIND_VOCABULARY_ENABLED", "true")
 	t.Setenv("LAZYMIND_BROWSER_ENABLED", "false")
 	t.Setenv("LAZYMIND_KNOWLEDGE_MANAGEMENT_ENABLED", "false")
 	body := map[string]any{}
@@ -85,13 +84,6 @@ func TestVocabularyIsRegisteredAsSystemTools(t *testing.T) {
 		if present == disabled {
 			t.Fatalf("disabled=%v config=%v", disabled, body)
 		}
-	}
-	t.Setenv("LAZYMIND_VOCABULARY_ENABLED", "false")
-	if err := applySystemMCPConfig("u1", body); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := body["system_mcp_config"]; !ok {
-		t.Fatal("legacy deployment flag must not hide vocabulary tools")
 	}
 }
 

@@ -20,6 +20,15 @@ class TitleRequest(BaseModel):
     options: dict[str, Any] = Field(default_factory=dict)
 
 
+class PaperFollowUpsRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    question: str = Field(min_length=1, max_length=2000)
+    answer: str = Field(min_length=1, max_length=5000)
+    language: Literal['zh', 'en'] = 'zh'
+    llm_config: dict[str, Any] = Field(default_factory=dict)
+    options: dict[str, Any] = Field(default_factory=dict)
+
+
 class TitleBatchInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str = Field(min_length=1)

@@ -98,6 +98,13 @@ func TestReadingCapabilityCachesAreCurrentValidAndUserScoped(t *testing.T) {
 	if err != nil || got[0].Completed != 1 || got[1].Completed != 1 || got[2].Completed != 0 {
 		t.Fatalf("counts: %+v %v", got, err)
 	}
+	if len(got[0].Results) != 1 || got[0].Results[0].BlockID != "f" || got[0].Results[0].Explanation != nil {
+		t.Fatalf("unexpected list entry: %+v", got[0])
+	}
+	detail, err := readReadingCapabilities(state, source, "ds", "doc", "alice", nil, "v")
+	if err != nil || len(detail[1].Results) != 1 || detail[1].Results[0].Summary != "A saved image reading" || detail[1].Results[0].Explanation == nil || detail[0].Results[0].Explanation != nil {
+		t.Fatalf("unexpected selected detail: %+v %v", detail, err)
+	}
 	for _, scope := range []struct{ user, doc string }{{"bob", "doc"}, {"alice", "other"}} {
 		got, err = readReadingCapabilities(state, source, "ds", scope.doc, scope.user, nil)
 		if err != nil || got[0].Completed != 0 || got[1].Completed != 0 {

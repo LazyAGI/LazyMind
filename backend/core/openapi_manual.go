@@ -111,6 +111,21 @@ func manualOpenAPISpec() map[string]any {
 
 func manualSchemas() map[string]any {
 	return map[string]any{
+		"ScheduleDependencyResponse": objReq([]string{"id", "source_schedule_id", "source_name", "window_type", "incomplete_policy", "max_wait_seconds"},
+			prop("id", strSchema()), prop("source_schedule_id", strSchema()), prop("source_name", strSchema()),
+			prop("window_type", strSchema()), prop("content_types", array(strSchema())), prop("incomplete_policy", strSchema()), prop("max_wait_seconds", intSchema())),
+		"ScheduleResponse": objReq([]string{"id", "user_id", "name", "remark", "cron_expr", "timezone", "prompt_template", "group_position", "enabled", "run_count", "next_run_at", "created_at"},
+			prop("id", strSchema()), prop("user_id", strSchema()), prop("name", strSchema()), prop("remark", strSchema()),
+			prop("cron_expr", strSchema()), prop("timezone", strSchema()), prop("prompt_template", strSchema()),
+			prop("kb_ids", array(strSchema())), prop("file_ids", array(strSchema())), prop("group_id", strSchema()),
+			prop("group_position", intSchema()), prop("dependencies", nullableSchema(array(refSchema("ScheduleDependencyResponse")))),
+			prop("enabled", boolSchema()), prop("run_count", intSchema()), prop("last_run_at", strSchema()), prop("next_run_at", strSchema()), prop("created_at", strSchema())),
+		"ScheduleListResponse": objReq([]string{"items", "total"}, prop("items", array(refSchema("ScheduleResponse"))), prop("total", intSchema())),
+		"ScheduleRunResponse":  objReq([]string{"task_id", "conversation_id"}, prop("task_id", strSchema()), prop("conversation_id", strSchema()), prop("status", strSchema())),
+		"AutomationGroupResponse": objReq([]string{"id", "name", "remark", "timezone", "enabled", "created_at", "task_count"},
+			prop("id", strSchema()), prop("name", strSchema()), prop("remark", strSchema()), prop("timezone", strSchema()),
+			prop("enabled", boolSchema()), prop("created_at", strSchema()), prop("task_count", intSchema())),
+		"AutomationGroupListResponse":  objReq([]string{"items", "total"}, prop("items", array(refSchema("AutomationGroupResponse"))), prop("total", intSchema())),
 		"AutomationGroupCreateRequest": objReq([]string{"name"}, prop("name", strSchema()), prop("remark", strSchema()), prop("timezone", strSchema())),
 		"ScheduleMoveRequest":          obj(prop("group_id", nullableSchema(strSchema())), prop("position", intSchema())),
 		"ChatExport": objReq([]string{"index", "title", "filename", "content_type", "start", "end", "export_id"},
@@ -879,7 +894,7 @@ func manualSchemas() map[string]any {
 		),
 		"ConversationHistoryItem": obj(prop("exports", array(refSchema("ChatExport"))),
 			prop("fork_read_only", boolSchema()),
-			prop("seq", intSchema()), prop("query", strSchema()), prop("result", strSchema()), prop("id", strSchema()), prop("feed_back", intSchema()), prop("sources", array(obj())), prop("input", array(obj())), prop("reasoning_content", strSchema()), prop("thinking_time_s", int64Schema()), prop("reason", strSchema()), prop("expected_answer", strSchema()), prop("create_time", strSchema()), prop("run_id", strSchema()), prop("run_status", strSchema()), prop("run_terminal", refSchema("RunTerminal")), prop("performance_metrics", refSchema("RunPerformanceMetrics")), prop("failed_attempts", array(refSchema("FailedRunAttempt"))), prop("execution", refSchema("ExternalExecutionProjection")), prop("model_route", refSchema("ChatModelRoute")), prop("model_switches", array(refSchema("ChatModelSwitchRecord"))), prop("model_output", refSchema("ChatModelOutput")),
+			prop("seq", intSchema()), prop("query", strSchema()), prop("result", strSchema()), prop("id", strSchema()), prop("feed_back", intSchema()), prop("sources", array(obj())), prop("input", array(obj())), prop("reasoning_content", strSchema()), prop("thinking_time_s", int64Schema()), prop("reason", strSchema()), prop("expected_answer", strSchema()), prop("create_time", strSchema()), prop("run_id", strSchema()), prop("run_status", strSchema()), prop("prompt_questions", array(strSchema())), prop("run_terminal", refSchema("RunTerminal")), prop("performance_metrics", refSchema("RunPerformanceMetrics")), prop("failed_attempts", array(refSchema("FailedRunAttempt"))), prop("execution", refSchema("ExternalExecutionProjection")), prop("model_route", refSchema("ChatModelRoute")), prop("model_switches", array(refSchema("ChatModelSwitchRecord"))), prop("model_output", refSchema("ChatModelOutput")),
 		),
 		"ConversationDetailResponse":      obj(prop("conversation", refSchema("ConversationDetailItem"))),
 		"ConversationHistoryListResponse": obj(prop("older_page_token", strSchema()), prop("newer_page_token", strSchema()), prop("conversation_id", strSchema()), prop("name", strSchema()), prop("history", array(refSchema("ConversationHistoryItem"))), prop("total_size", int64Schema()), prop("next_page_token", strSchema())),
@@ -984,6 +999,7 @@ func conversationItemSchema(includeSourceContext bool) map[string]any {
 		prop("display_name", strSchema()),
 		prop("title_revision", int64Schema()),
 		prop("metadata_pending", boolSchema()),
+		prop("summary", strSchema()),
 		prop("fork_origin", nullableSchema(refSchema("ConversationForkOrigin"))),
 		prop("fork_capability", refSchema("ConversationForkCapability")),
 		prop("has_fork_descendants", boolSchema()),
@@ -1152,6 +1168,12 @@ func manualPaths() map[string]any {
 			nil,
 			response(200, "Chat history page ordered by seq descending; may include in-flight turns from Redis", refSchema("ConversationHistoryListResponse")),
 		)},
+		"/conversations/{conversation_id}/histories/{history_id}:prompt-questions": map[string]any{"post": op(
+			"Generate three follow-up questions for one completed paper answer",
+			[]map[string]any{param("path", "conversation_id", true, strSchema()), param("path", "history_id", true, strSchema())},
+			nil,
+			response(200, "Suggested questions", obj(prop("questions", array(strSchema())))),
+		)},
 		"/conversations/{name}:trail": map[string]any{"get": op(
 			"List conversation trail metadata (paginated)",
 			conversationTrailListParams(),
@@ -1225,11 +1247,14 @@ func manualPaths() map[string]any {
 		)},
 		"/schedules": map[string]any{"get": op(
 			"List schedules", queryParams(param("query", "include_disabled", false, boolSchema())), nil,
-			map[string]any{"description": "Schedules"},
+			response(200, "Schedules", refSchema("ScheduleListResponse")),
 		)},
-		"/automation-groups": map[string]any{"post": op(
-			"Create an automation group", nil, jsonBody(refSchema("AutomationGroupCreateRequest"), true), map[string]any{"description": "Automation group"},
-		)},
+		"/automation-groups": map[string]any{
+			"get":  op("List automation groups", nil, nil, response(200, "Automation groups", refSchema("AutomationGroupListResponse"))),
+			"post": op("Create an automation group", nil, jsonBody(refSchema("AutomationGroupCreateRequest"), true), response(200, "Automation group", refSchema("AutomationGroupResponse"))),
+		},
+		"/schedules/{schedule_id}:enable":  map[string]any{"post": op("Enable schedule", queryParams(param("path", "schedule_id", true, strSchema())), nil, response(200, "Schedule", refSchema("ScheduleResponse")))},
+		"/schedules/{schedule_id}:run-now": map[string]any{"post": op("Run schedule now", queryParams(param("path", "schedule_id", true, strSchema())), nil, response(200, "Scheduled run", refSchema("ScheduleRunResponse")))},
 		"/schedules/{schedule_id}:move": map[string]any{"post": op(
 			"Move a schedule to an automation group", queryParams(param("path", "schedule_id", true, strSchema())),
 			jsonBody(refSchema("ScheduleMoveRequest"), true), map[string]any{"description": "Schedule moved"},
@@ -1266,7 +1291,7 @@ func manualPaths() map[string]any {
 			"post": op("Start, pause, resume or retry conversation metadata backfill", nil, jsonBody(objReq([]string{"action"}, prop("action", enumStringSchema("start", "pause", "resume", "retry"))), true), response(200, "Metadata progress", refSchema("ConversationOpeningState"))),
 		},
 		"/conversations/{name}/title": map[string]any{"patch": op("Rename conversation with title revision protection", queryParams(param("path", "name", true, strSchema())), jsonBody(objReq([]string{"display_name", "title_revision"}, prop("display_name", strSchema()), prop("title_revision", int64Schema())), true), response(200, "Updated title", obj(prop("display_name", strSchema()), prop("title_revision", int64Schema()))))},
-		"/conversations":              map[string]any{"get": op("Conversation list", queryParams(param("query", "keyword", false, strSchema()), param("query", "assistant", false, enumStringSchema("lazymind", "codex", "cursor", "workbuddy", "deepseek-harness")), param("query", "page_size", false, intSchema()), param("query", "page_token", false, strSchema()), param("query", "selection_snapshot", false, boolSchema()), param("query", "selection_group_id", false, strSchema())), nil, response(200, "Conversation list", refSchema("ConversationListResponse")))},
+		"/conversations":              map[string]any{"get": op("Conversation list", queryParams(param("query", "keyword", false, strSchema()), param("query", "assistant", false, enumStringSchema("lazymind", "codex", "cursor", "workbuddy", "deepseek-harness")), param("query", "page_size", false, intSchema()), param("query", "page_token", false, strSchema()), param("query", "selection_snapshot", false, boolSchema()), param("query", "selection_group_id", false, strSchema()), param("query", "view", false, enumStringSchema("document_preview_history")), param("query", "source_dataset_id", false, strSchema()), param("query", "source_document_id", false, strSchema()), param("query", "conversation_id", false, strSchema())), nil, response(200, "Conversation list", refSchema("ConversationListResponse")))},
 		"/memory/soul": map[string]any{
 			"get": map[string]any{
 				"summary": "Get current user's Soul memory",

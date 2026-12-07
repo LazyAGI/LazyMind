@@ -14,6 +14,7 @@ vi.mock('./pdfPinStore',async original=>({...await original<typeof import('./pdf
 vi.mock('./PdfVisualStudy',()=>({PdfVisualStudy:({autoExplain}:{autoExplain:boolean})=> <aside aria-label="visual-study" data-auto-explain={String(autoExplain)}/> }));
 vi.mock('./PdfFormulaStudy',()=>({PdfFormulaStudy:()=> <aside aria-label="formula-study"/>}));
 import RenderPdf from './RenderPdf';
+import * as readingApi from '@/modules/knowledge/api/readingPreparation';
 import {readPdfPinBoard,writePdfPinBoard} from './pdfPinStore';
 import {AUTH_USER_CHANGE_EVENT} from '@/components/auth';
 function render(ui:ReactNode){const view=renderView(ui);const tools=screen.queryByRole('button',{name:'阅读工具'});if(tools)fireEvent.click(tools);return view;}
@@ -796,4 +797,56 @@ it('shows only selectable document content in a control-free metadata preview',a
  viewport.scrollTop=1000;fireEvent.scroll(viewport);
  expect(viewport.scrollTop).toBe(1000);
  expect(report).toHaveBeenLastCalledWith(expect.objectContaining({page:2}));
+});
+
+it('uses the result list for source location and opens the original study dialog', async () => {
+  const item = {block_id:'formula', summary:'作者对两组结果取平均值'};
+  const get = vi.spyOn(readingApi,'getReadingPreparation').mockImplementation(async (_ds,_doc,id) => ({
+    status:'succeeded', source_sha256:'hash',
+    capabilities:[{id:'formula',status:'succeeded',completed:1,total:1,results:[id ? {...item,explanation:{summary:item.summary,symbols:[],steps:[{text:'逐项求和后除以组数',inferred:false,evidence_ids:[]}],evidence:[],warnings:[]}} : item]}],
+  }));
+  const prepare = vi.spyOn(readingApi,'prepareReading');
+  const host = globalThis.document.createElement('aside');
+  globalThis.document.body.append(host);
+  const open = vi.fn();
+  const props = {fileData:'paper.pdf',pdfIRTarget:target,pdfSourceHash:'hash',onOpenStudyResults:open};
+  const view = render(<RenderPdf {...props} studyResultsHost={host}/>);
+  try {
+    fireEvent.click(await screen.findByRole('button',{name:/公式（原文未编号）/}));
+    expect(screen.getByRole('dialog',{name:'原文解读'})).toBeInTheDocument();
+    expect(screen.getByRole('complementary',{name:'formula-study'})).toBeInTheDocument();
+    expect(host).not.toHaveTextContent(item.summary);
+    expect(host).not.toHaveTextContent('逐项求和后除以组数');
+    expect(view.container.querySelector('.pdf-study-highlight')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'关闭原文解读'}));
+    const viewport = view.container.querySelector('.pdf-reader-with-study')!.firstElementChild as HTMLElement;
+    viewport.scrollTop=312;
+    view.rerender(<RenderPdf {...props} studyResultsHost={null}/>);
+    expect(view.container.querySelector('.pdf-study-highlight')).toBeNull();
+    expect(viewport.scrollTop).toBe(312);
+    fireEvent.click(screen.getByRole('button',{name:'pdfFormula.view'}));
+    expect(screen.getByRole('dialog',{name:'原文解读'})).toBeInTheDocument();
+    expect(open).not.toHaveBeenCalled();
+    expect(prepare).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();host.remove();get.mockRestore();prepare.mockRestore();
+  }
+});
+
+it('opens a table result in the original visual study dialog', async () => {
+  const get = vi.spyOn(readingApi,'getReadingPreparation').mockResolvedValue({
+    status:'succeeded',source_sha256:'hash',capabilities:[{id:'table',status:'succeeded',completed:1,total:1,results:[{block_id:'table',summary:'表格对比结果'}]}],
+  });
+  const host = globalThis.document.createElement('aside');
+  globalThis.document.body.append(host);
+  const view = render(<RenderPdf fileData="table-result.pdf" pdfIRTarget={target} pdfSourceHash="hash" onOpenStudyResults={()=>{}} studyResultsHost={host}/>);
+  try {
+    fireEvent.click(await screen.findByRole('button',{name:/表（原文未编号）/}));
+    expect(screen.getByRole('dialog',{name:'原文解读'})).toBeInTheDocument();
+    expect(screen.getByRole('complementary',{name:'visual-study'})).toBeInTheDocument();
+    expect(host).not.toHaveTextContent('表格对比结果');
+    expect(view.container.querySelector('.pdf-study-highlight')).toBeInTheDocument();
+  } finally {
+    view.unmount();host.remove();get.mockRestore();
+  }
 });

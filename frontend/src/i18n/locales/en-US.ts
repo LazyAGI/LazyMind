@@ -1,9 +1,10 @@
 import notifications from './notifications-en-US';
+import desktopUpdates from './desktop-updates-en-US';
 import { evolutionControlsEn } from "@/modules/selfEvolution/shared/controlTranslations";
 import { enUSErrorMessages } from "./error-codes";
 
 const enUS = {
-
+  desktopUpdates,
   nodeDependency: {
     "guidePrerequisite": "Requires Node.js 22.19 or later. An existing compatible version can be used directly.",
     "title": "Node.js runtime",
@@ -3057,6 +3058,10 @@ const enUS = {
     loadedCase: "Case loaded: {{title}}",
     uploadSuggestion: "Suggested upload: {{hint}}",
     promptReady: "You can edit the prompt before starting the conversation",
+    exampleAttachmentsHint: "You can edit the prompt or replace the example attachments before sending.",
+    preparingExampleAttachments: "Loading example attachments…",
+    exampleAttachmentsFailed: "Some example attachments could not be added. Make room if needed, then retry, or choose Full capability to start with your own files.",
+    retryExampleAttachments: "Retry attachments",
     preparingCapability: "Preparing the featured capability. You can send when it is ready.",
     capabilityPrepareFailed: "The featured capability could not be prepared. Go back and try again.",
     retryCapabilityPrepare: "Retry",
@@ -3069,12 +3074,18 @@ const enUS = {
     selectFunction: "Choose a function",
     functionPrefix: "Function · ",
     fullCapability: "Full capability",
+    fullWritingCapabilityPrompt: "Use the full capabilities of \"{{title}}\" for the writing task I describe next. Ask for any source material or requirements you need to proceed.",
     fullCapabilityPrompt: "Use the full capabilities of \"{{title}}\" to complete the task I provide next. You may combine these functions: {{capabilities}}. Ask for any essential missing information before proceeding.",
     capabilitySeparator: ", ",
     taskSelectionHint: "Choose a task before starting the conversation",
     selectedSkill: "Selected featured Skill",
     detail: {
       back: "Back",
+      viewWorkflow: "View workflow",
+      loadExample: "Load this example",
+      examplePreview: "Example preview",
+      exampleAttachments: "Example attachments",
+      downloadExampleAttachment: "Download {{name}}",
       outputLabel: "Output: {{output}}",
       taskReplay: "Task execution replay",
       demo: "Case demo",
@@ -12532,6 +12543,16 @@ const enUS = {
     "updatedAt": "Updated {{time}}",
     "refresh": "Refresh",
     "noRecords": "No research records yet",
+    "expansionCompleted": "Paper expansion complete. Found {{count}} related papers.",
+    "fulltextFailure": {
+      "identity": "The file could not be verified as this paper. Check the title and upload the matching PDF.",
+      "parse": "The full text could not be read. Check that the PDF opens and contains readable text, then upload it again.",
+      "restricted": "The source restricts access to the full text. Try the original paper page or upload the PDF manually.",
+      "rateLimit": "The source is receiving too many requests. Try again later or upload the PDF manually.",
+      "missing": "No downloadable full text was found at the source. Check the original paper page or upload the PDF manually.",
+      "connection": "The full-text service did not respond. Try again later or upload the PDF manually.",
+      "unknown": "The full text could not be retrieved. Try again or upload a PDF from the original paper page."
+    },
     "viewResult": "View expansion results",
     "resultTitle": "Paper expansion results",
     "returnExpansion": "Return to paper expansion",
@@ -12756,7 +12777,7 @@ const enUS = {
     "retryContent": "Retry full text",
     "fetchContent": "Get full text",
     "retryMissingContents": "Retry unavailable full text ({{count}})",
-    "retryContentFailed": "Full-text retry failed",
+    "retryContentFailed": "The retry request failed. Please try again shortly.",
     "retryContentsFailed": "Could not start full-text retrieval for: {{titles}}",
     "contentReason": "View reason",
     "downloadedCount": "PDF acquired for {{count}} papers",

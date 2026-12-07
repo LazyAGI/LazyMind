@@ -47,6 +47,7 @@ import {
 } from "@/modules/showcase/api";
 import {
   buildShowcaseLaunchParams,
+  isWritingShowcase,
   matchesShowcaseEntryType,
   parseShowcaseEntryType,
   showcaseEntryType as resolveShowcaseEntryType,
@@ -63,6 +64,12 @@ import { readSkillLaunch } from "../../utils/skillLaunch";
 
 const FULL_CAPABILITY_TASK_VALUE = "__full_capability__";
 const QUICK_SELECT_CAPABILITY_LIMIT = 5;
+
+function resolveShowcaseTask(item: ShowcaseCase | null, taskId?: string | null) {
+  if (!item || taskId === FULL_CAPABILITY_TASK_VALUE) return undefined;
+  const task = item.tasks.find((candidate) => candidate.id === taskId);
+  return task ?? (isWritingShowcase(item) ? item.tasks[0] : undefined);
+}
 
 function readRunInBackgroundMode() {
   return readChatConversationFilters().filter === "task";
@@ -216,15 +223,17 @@ const NewChatPage = () => {
     task?: ShowcaseCaseTask,
   ) => {
     if (task) return task.prompt;
+    if (isWritingShowcase(item)) return t("showcase.fullWritingCapabilityPrompt", { title: item.title });
     if (item.tasks.length === 1) return item.tasks[0].prompt;
     const capabilities = item.tasks
       .map((candidate) => candidate.title)
       .join(t("showcase.capabilitySeparator"));
     return t("showcase.fullCapabilityPrompt", { title: item.title, capabilities });
   }, [t]);
-  const selectedShowcaseTask = showcaseTaskId
-    ? showcaseCase?.tasks.find((task) => task.id === showcaseTaskId)
-    : undefined;
+  const selectedShowcaseTask = resolveShowcaseTask(showcaseCase, showcaseTaskId);
+  const selectedShowcaseTaskParam = showcaseTaskId === FULL_CAPABILITY_TASK_VALUE
+    ? showcaseTaskId
+    : selectedShowcaseTask?.id;
   const selectedShowcasePrompt = useMemo(
     () => showcaseCase ? resolveShowcasePrompt(showcaseCase, selectedShowcaseTask) : "",
     [resolveShowcasePrompt, selectedShowcaseTask, showcaseCase],
@@ -396,7 +405,9 @@ const NewChatPage = () => {
     const controller = new AbortController();
     setShowcaseCasesLoading(true);
     listShowcaseCases({}, { signal: controller.signal })
-      .then((response) => setShowcaseCases(response.cases ?? []))
+      .then((response) => {
+        if (!controller.signal.aborted) setShowcaseCases(response.cases ?? []);
+      })
       .catch(() => {
         if (!controller.signal.aborted) {
           setShowcaseCases([]);
@@ -429,12 +440,12 @@ const NewChatPage = () => {
     }
     applyShowcaseEntryMode(resolvedEntryType);
     if (requestedShowcaseEntry !== resolvedEntryType
-      || (showcaseTaskId && !selectedShowcaseTask)) {
+      || showcaseTaskId !== (selectedShowcaseTaskParam ?? null)) {
       setSearchParams(
         buildShowcaseLaunchParams(
           showcaseCase.id,
           showcaseCase.type,
-          selectedShowcaseTask?.id,
+          selectedShowcaseTaskParam,
         ),
         { replace: true },
       );
@@ -445,8 +456,8 @@ const NewChatPage = () => {
     navigate,
     officialKnowledgeId,
     requestedShowcaseEntry,
-    selectedShowcaseTask,
     selectedShowcasePrompt,
+    selectedShowcaseTaskParam,
     setSearchParams,
     showcaseCase,
     showcaseCaseId,
@@ -484,11 +495,10 @@ const NewChatPage = () => {
       navigate(pagePath);
       return;
     }
-    const task = taskId && taskId !== FULL_CAPABILITY_TASK_VALUE
-      ? item.tasks.find((candidate) => candidate.id === taskId)
-      : undefined;
+    const task = resolveShowcaseTask(item, taskId);
+    const selectedTaskParam = taskId === FULL_CAPABILITY_TASK_VALUE ? taskId : task?.id;
     setInputValue(resolveShowcasePrompt(item, task));
-    setSearchParams(buildShowcaseLaunchParams(item.id, item.type, task?.id));
+    setSearchParams(buildShowcaseLaunchParams(item.id, item.type, selectedTaskParam));
   };
 
   const handleFeaturedCaseTry = (item: ShowcaseCase) => {
@@ -691,6 +701,7 @@ const NewChatPage = () => {
 
   const showcaseSelection: ShowcaseSelection = {
     onClear: () => setSearchParams({}, { replace: true }),
+    showTasksOnOpen: Boolean(showcaseCase && isWritingShowcase(showcaseCase)),
     skill: {
       value: showcaseCase?.id,
       selectedLabel: showcaseCase?.title,
@@ -870,9 +881,13 @@ const NewChatPage = () => {
                   {showcaseCase ? (
                     <div className="showcase-template-banner" role="status">
                       <div>
-                        <strong>{t("showcase.loadedCase", { title: showcaseCase.title })}</strong>
+                        <strong>{t("showcase.loadedCase", {
+                          title: isWritingShowcase(showcaseCase) && selectedShowcaseTask ? selectedShowcaseTask.title : showcaseCase.title,
+                        })}</strong>
                         <span>
-                          {showcaseCase.attachment_hint
+                          {selectedShowcaseTask?.attachments?.length
+                            ? t("showcase.exampleAttachmentsHint")
+                            : showcaseCase.attachment_hint && (!isWritingShowcase(showcaseCase) || selectedShowcaseTask)
                             ? t("showcase.uploadSuggestion", { hint: showcaseCase.attachment_hint })
                             : t("showcase.promptReady")}
                         </span>
@@ -881,7 +896,7 @@ const NewChatPage = () => {
                         type="button"
                         onClick={() => {
                           setInputValue("");
-                          newChatInputRef.current?.clearFiles();
+                          if (!isWritingShowcase(showcaseCase)) newChatInputRef.current?.clearFiles();
                           setSearchParams({}, { replace: true });
                         }}
                       >
@@ -937,6 +952,7 @@ const NewChatPage = () => {
                     initialConversationSettings={pendingConversationSettings}
                     runInBackground={runInBackground}
                     showcaseSelection={isTopicExplainer || (!showcaseCase && transferredDraft?.featuredSelection) ? undefined : showcaseSelection}
+                    showcaseAttachments={!isChatContent && !showcaseCasesLoading ? selectedShowcaseTask?.attachments : undefined}
                     boundMentions={showcaseBoundMentions}
                     showPromptSuggestions={!isTopicExplainer && !showcaseCase}
                   />

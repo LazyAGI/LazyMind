@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en-US">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Locker Zero</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #fffefa;
+      --ink: #26221e;
+      --muted: #60564b;
+      --line: #d7cfc3;
+      --accent: #704a31;
+      --serif: Georgia, "Songti SC", "Noto Serif CJK SC", SimSun, serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.65 var(--serif); }
+    .reading-page { max-width: 46rem; margin-inline: auto; padding: .9rem clamp(1rem, 4.5vw, 2.5rem) 2.65rem; }
+    header { border-top: 2px solid var(--ink); padding-top: .45rem; }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: clamp(2rem, 6.4vw, 3.45rem); line-height: 1.15; padding: .28rem 0 .45rem; }
+    h2 { font-size: 1.25rem; line-height: 1.3; }
+    h3 { font-size: 1rem; line-height: 1.45; }
+    .meta, nav, .scene-no, .edit-tools, .sample-note, summary, .back {
+      font-family: system-ui, "PingFang SC", sans-serif;
+    }
+    .meta, .sample-note, .scene-no { font-size: .77rem; color: var(--muted); }
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .18rem .9rem;
+      border-block: 1px solid var(--line);
+      padding: .32rem 0;
+      font-size: .8rem;
+    }
+    nav a { text-decoration: none; padding-block: .18rem; }
+    nav a:last-child { margin-inline-start: auto; text-decoration: underline; }
+    a { color: var(--accent); text-underline-offset: .18em; }
+    a:hover { text-decoration: underline; }
+    a:focus-visible, label:has(input:focus-visible), summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+    }
+    [tabindex="-1"] { scroll-margin-top: .8rem; }
+    .scene { margin-top: 1.9rem; }
+    .scene:first-child { margin-top: .82rem; }
+    .scene-top {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: .35rem 1rem;
+      margin-bottom: .48rem;
+    }
+    .scene-no { margin-inline-end: .38em; font-weight: 500; white-space: nowrap; }
+    .manuscript p, .version p { line-height: 1.67; }
+    .manuscript p + p, #posting-test + p { margin-top: .68rem; }
+    :lang(zh-CN) .manuscript p, :lang(zh-CN) .version p { line-height: 1.82; }
+    .sample-note { margin-top: .65rem; }
+    .edit-tools { display: flex; gap: .4rem .8rem; align-items: baseline; flex-wrap: wrap; font-size: .78rem; }
+    .edit-tools label { display: inline-flex; gap: .3rem; align-items: center; color: var(--accent); cursor: pointer; }
+    .edit-tools input { accent-color: var(--accent); margin: 0; }
+    .passage-trial { display: none; border-inline-start: 2px solid var(--accent); padding-inline-start: .7rem; }
+    .scene:has(#pov-trial:checked) .passage-original { display: none; }
+    .scene:has(#pov-trial:checked) .passage-trial { display: block; }
+    .editor, .production {
+      margin-top: 1.8rem;
+      padding-top: .8rem;
+      border-top: 1px solid var(--line);
+    }
+    .editor > p { margin-top: .38rem; }
+    .versions {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: .8rem 1.15rem;
+      margin: .7rem 0;
+    }
+    .version { border-block-start: 1px solid var(--line); padding-block-start: .38rem; }
+    .version p { margin-top: .32rem; }
+    .back { display: inline-block; margin-top: .5rem; font-size: .83rem; }
+    summary { cursor: pointer; color: var(--accent); font-weight: 650; font-size: .86rem; }
+    details h3 { margin-top: .7rem; }
+    details p { margin-top: .22rem; }
+    details ol { margin-block: .4rem 0; padding-inline-start: 1.45rem; }
+    @media (max-width: 25rem) {
+      nav a:last-child { margin-inline-start: 0; }
+      .versions { grid-template-columns: 1fr; }
+    }
+    @media print {
+      body { background: white; }
+      nav, .edit-tools, .editor, .production { display: none; }
+    }
+  </style>
+</head>
+<body>
+<main class="reading-page">
+  <header>
+    <p class="meta">Young adult mystery · Sample manuscript</p>
+    <h1>Locker Zero</h1>
+  </header>
+  <nav aria-label="Scenes and revision">
+    <a href="#act-1">The seal</a>
+    <a href="#act-2">The shelf</a>
+    <a href="#act-3">The test</a>
+    <a href="#act-4">The credit</a>
+    <a href="#revision">Revision comparison</a>
+  </nav>
+
+  <article class="manuscript" aria-label="Locker Zero">
+    <section class="scene" id="act-1" aria-labelledby="act-1-title" tabindex="-1">
+      <div class="scene-top">
+        <h2 id="act-1-title"><span class="scene-no">Act I</span> The seal</h2>
+      </div>
+      <p>Half an hour before closing, Anning took down the sign that said Open Tomorrow. After today, trains would leave from the new station across the river. The old one would keep its benches and its clock, with nobody left to wind it.</p>
+      <p>She had just wiped the glass on locker zero. It had been empty then. By the time she came back with the tin of exhibition pencils, a paper boat, folded almost flat, lay on the locker floor.</p>
+      <p>She had signed the seal across the glass door that morning. The tail of her signature ran from paper to wood in one unbroken stroke. She put her nose to the glass. Someone had pressed a pencil hard into the side of the boat. <q>Turn the map over before you turn out the lights.</q></p>
+      <p>The map at the end of the room showed two branches of the river, one fat and one thin. A duck’s foot stood for the ferry landing. The label read <q>Drawn by Stationmaster Shen, 1978.</q> Anning had copied it from the catalogue. The photograph from last year’s exhibition showed the same credit. It had taken her four tries to get the duck’s foot right on the exhibition poster. She had copied the name in a second.</p>
+    </section>
+
+    <section class="scene" id="act-2" aria-labelledby="act-2-title" tabindex="-1">
+      <div class="scene-top">
+        <h2 id="act-2-title"><span class="scene-no">Act II</span> The shelf</h2>
+      </div>
+      <p>Mr Lu came for the keys. He crouched by the locker and pointed to the tiny V missing from the edge of the boat. Anning knew that tooth mark. Passengers borrowed her pencils to copy the time of the last train, then sometimes handed back their slips along with the pencils. A surprising number of the slips had that nick. She had always pictured a child chewing them.</p>
+      <p>In the waiting hall, a woman with a shopping basket was writing an address on the public shelf under the timetable. She pushed the paper forward. A corner caught on a flat tack at the back. When she eased it free, there was that little V. She rubbed it flat with her thumb as if she did this every day.</p>
+      <p>The locker stood on the other side of the wall. Anning laid her ear against the wood. Earlier, when she was collecting the pencils, she had heard a sharp tap followed by a dull one. She had taken them for a walking stick striking the floor, then the heel of a shoe.</p>
+    </section>
+
+    <section class="scene" id="act-3" aria-labelledby="act-3-title" tabindex="-1">
+      <div class="scene-top">
+        <h2 id="act-3-title"><span class="scene-no">Act III</span> The test</h2>
+        <div class="edit-tools">
+          <label><input id="pov-trial" type="checkbox" aria-controls="posting-test"> Try first person in the manuscript</label>
+        </div>
+      </div>
+      <div id="posting-test" aria-live="polite" aria-atomic="true">
+        <p class="passage-original">Anning folded a spoiled exhibit label in half and in half again, then pushed it along the shelf into the gap. The edge caught on the tack and tore into a small nick. She let go. Two taps came through the wood, first sharp and then dull.</p>
+        <p class="passage-trial">I folded the spoiled label in half, then in half again, and pushed it to the back of the shelf. The paper snagged. My fingertip found the fresh nick where the tack had torn it. I let go with my ear against the wood. Tick. Then a thud, so close behind that I was still holding my breath.</p>
+      </div>
+      <p>Back in the gallery, a white square lay beside the boat. She could see her own misspelled <q>rivver</q> on it. At her request Mr Lu shone his torch from the shelf. A blade of light appeared at the top corner of the locker. The light came through the old ticket return. The timetable hid most of the opening now, leaving just a slit at the back of the shelf. The folded paper had struck the sloping tin and slid onto the wooden bottom. Mr Lu remembered putting a new tack in the shelf. It had been years since passengers came here to hand back cardboard tickets.</p>
+    </section>
+
+    <section class="scene" id="act-4" aria-labelledby="act-4-title" tabindex="-1">
+      <div class="scene-top">
+        <h2 id="act-4-title"><span class="scene-no">Act IV</span> The credit</h2>
+      </div>
+      <p>They eased the map off its hooks. Behind it, in a thin brown envelope, was half a sheet of squared paper. Three names occupied three lines: Zhao He, Yu Zhen, Fang Qiu. Riverbend Middle School, Year Nine. Below them was Shen’s signature in blue ink, next to the words <q>Received by</q> and a date in October 1978. The last character of Fang Qiu’s name was faint. Anning lowered the torch until the indentations from the pencil cast tiny shadows. Then she read the three names aloud.</p>
+      <p>The woman with the basket was still on the bench. At the name Fang Qiu, she put her hand on the shelf. She had drawn the duck’s foot, she said. The girls had wanted a mark a visitor could point to when the street names at the crossroads made no sense. Anning asked about the boat. <q>Last time I spoke up, they told me to bring proof.</q> Fang looked at the back of the map. <q>I wanted you to turn it over for yourselves.</q></p>
+      <p>Anning kept the old label. On its reverse she wrote the three names and the date Shen had received the drawing. She stood the card on its edge next to the map, where both sides could be read, and secured the squared paper beside it. The last train had gone by then. The window held the reflections of three people in a quiet room. Fang bent to read every line before she picked up her basket.</p>
+    </section>
+  </article>
+
+  <section class="editor" id="revision" aria-labelledby="revision-title" tabindex="-1">
+    <h2 id="revision-title">Revision comparison</h2>
+    <p><strong>Editor’s request.</strong> Revise just the opening paragraph of Act III into first person. Keep the folded paper, the notch, and both taps. Save the explanation of the route for the next paragraph.</p>
+    <div class="versions">
+      <section class="version" aria-labelledby="original-title">
+        <h3 id="original-title">Original · Third person</h3>
+        <p>Anning folded a spoiled exhibit label in half and in half again, then pushed it along the shelf into the gap. The edge caught on the tack and tore into a small nick. She let go. Two taps came through the wood, first sharp and then dull.</p>
+      </section>
+      <section class="version" aria-labelledby="trial-title">
+        <h3 id="trial-title">Trial · First person</h3>
+        <p>I folded the spoiled label in half, then in half again, and pushed it to the back of the shelf. The paper snagged. My fingertip found the fresh nick where the tack had torn it. I let go with my ear against the wood. Tick. Then a thud, so close behind that I was still holding my breath.</p>
+      </section>
+    </div>
+    <p>The original follows Anning from the outside. The trial moves closer to her senses, letting readers feel the paper snag and hear both sounds in the order she does.</p>
+    <a class="back" href="#act-3">Back to Act III · The test</a>
+  </section>
+
+  <footer class="production">
+    <details>
+      <summary>Read the editorial brief and the four-act outline</summary>
+      <h3>Editorial brief</h3>
+      <p>A fictional commission for an anthology for readers ages 13–17. A signed paper seal stays intact while a mysterious note appears inside a railway locker. Plant the notch, the public writing shelf, and two distinct sounds before Anning tests the paper’s route. Verify the disputed credit from the map itself.</p>
+      <p class="sample-note">Commission file · mystery-editor-brief.en-US.md</p>
+      <h3>Four-act outline</h3>
+      <ol>
+        <li><strong>The seal</strong> · An intact signature across the seal makes the front door an unlikely route.</li>
+        <li><strong>The shelf</strong> · The edge of the note, a tack, and two sounds point to the writing shelf.</li>
+        <li><strong>The test</strong> · A marked exhibit label reproduces both sounds and turns up behind the glass.</li>
+        <li><strong>The credit</strong> · The names on the map’s reverse let Anning correct the display and retain the old label.</li>
+      </ol>
+    </details>
+  </footer>
+</main>
+</body>
+</html>
