@@ -263,6 +263,11 @@ var HostBridge = class {
 //#endregion
 //#region src/bridge.ts
 var DshBridge = class extends HostBridge {
+	async conversationAccessRevision(signal) {
+		const { revision } = await this.request("/conversation", signal);
+		if (typeof revision !== "string") throw new Error("Missing conversation access policy");
+		return revision;
+	}
 	claimChat(status, signal) {
 		return this.request("/chat/claim", signal, status);
 	}
@@ -1263,30 +1268,58 @@ function projectConversation(header, events, pairing) {
 		turns
 	};
 }
-async function pollNativeConversations(ctx, pairing, sync, signal) {
+async function visibleNativeSessions(ctx, pairing, signal) {
+	const { items } = await ctx.sessionController.list({}, signal);
+	const archived = new Set(ctx.workspaceRegistry.archivedSessionIds);
+	return items.filter((row) => !row.blank && row.origin !== "subagent" && !archived.has(row.sessionId) && !isManagedThread(row.sessionId, pairing));
+}
+async function pollNativeConversations(ctx, pairing, sync, reconcile, accessRevision, signal) {
+	let lastAccess;
+	let lastCatalog;
 	const synced = /* @__PURE__ */ new Map();
+	async function syncCatalog() {
+		const revision = await accessRevision(signal);
+		if (signal.aborted) return;
+		if (revision !== lastAccess) {
+			synced.clear();
+			lastCatalog = void 0;
+			if (!revision) await reconcile(null, signal);
+			lastAccess = revision;
+		}
+		if (!revision) return;
+		const items = await visibleNativeSessions(ctx, pairing, signal);
+		const visible = new Set(items.map((row) => row.sessionId));
+		for (const id of synced.keys()) if (!visible.has(id)) synced.delete(id);
+		const ids = [...visible].sort();
+		const catalog = JSON.stringify(ids);
+		if (!signal.aborted && catalog !== lastCatalog) try {
+			await reconcile(ids, signal);
+			lastCatalog = catalog;
+		} catch {
+			if (!signal.aborted) ctx.logger.warn("LazyMind conversation visibility sync failed");
+		}
+		for (const row of items) {
+			if (signal.aborted) return;
+			if (row.running) {
+				synced.delete(row.sessionId);
+				continue;
+			}
+			const revision$1 = row.updatedAt + "/" + (row.projections?.asOfSeq ?? "");
+			if (synced.get(row.sessionId) === revision$1) continue;
+			try {
+				const { session, events, inheritedEventCount } = await ctx.sessionQuery.readSession(row.sessionId);
+				if (signal.aborted) return;
+				const snapshot = projectConversation(session, events.slice(inheritedEventCount), pairing);
+				if (snapshot) await sync(snapshot, signal);
+				synced.set(row.sessionId, revision$1);
+			} catch {
+				if (!signal.aborted) ctx.logger.warn("LazyMind conversation history sync failed");
+			}
+		}
+	}
 	while (!signal.aborted) {
 		try {
-			const { items } = await ctx.sessionController.list({}, signal);
-			for (const row of items) {
-				if (signal.aborted) return;
-				if (row.running) {
-					synced.delete(row.sessionId);
-					continue;
-				}
-				if (row.blank || row.origin === "subagent" || isManagedThread(row.sessionId, pairing)) continue;
-				const revision = row.updatedAt + "/" + (row.projections?.asOfSeq ?? "");
-				if (synced.get(row.sessionId) === revision) continue;
-				try {
-					const { session, events, inheritedEventCount } = await ctx.sessionQuery.readSession(row.sessionId);
-					if (signal.aborted) return;
-					const snapshot = projectConversation(session, events.slice(inheritedEventCount), pairing);
-					if (snapshot) await sync(snapshot, signal);
-					synced.set(row.sessionId, revision);
-				} catch {
-					if (!signal.aborted) ctx.logger.warn("LazyMind conversation history sync failed");
-				}
-			}
+			await syncCatalog();
 		} catch {
 			if (!signal.aborted) ctx.logger.warn("LazyMind conversation list unavailable");
 		}
@@ -1828,8 +1861,7 @@ async function executeChat(ctx, bridge, pairing, run, lifetime) {
 		if (run.action !== "finalize") {
 			if (native) {
 				if (run.action === "start" || id.startsWith("session-lm-")) throw new ChatFailure("DSH thread does not belong to this connection");
-				const { items } = await ctx.sessionController.list({}, signal);
-				if (!items.some((row) => row.sessionId === id && !row.blank && row.origin !== "subagent")) throw new ChatFailure("DSH thread is unavailable");
+				if (!(await visibleNativeSessions(ctx, pairing, signal)).some((row) => row.sessionId === id)) throw new ChatFailure("DSH thread is unavailable");
 			}
 			if (!run.provider_thread_id) {
 				if (run.action !== "start" && run.action !== "regenerate") throw new ChatFailure("Missing DSH thread");
@@ -1914,7 +1946,7 @@ async function pollChat(ctx, bridge, pairing, signal) {
 
 //#endregion
 //#region src/connector-build.ts
-const connectorBuild = "0.1.6+c24b8206241d3a04";
+const connectorBuild = "0.1.6+c5529a8ccbcb426d";
 
 //#endregion
 //#region src/binding-rpc.ts
@@ -1978,7 +2010,8 @@ const inject = [
 	"tools",
 	"agents",
 	"sessionController",
-	"sessionQuery"
+	"sessionQuery",
+	"workspaceRegistry"
 ];
 /** Pairing and live addresses are resolved together; inherited endpoint env is ignored. */
 async function apply(ctx, config) {
@@ -2029,7 +2062,7 @@ async function apply(ctx, config) {
 			const history = pollNativeConversations(ctx, pairing, (snapshot, signal) => host.syncConversation({
 				...snapshot,
 				can_resume: true
-			}, signal), runtimeLifetime.signal);
+			}, signal), (visible, signal) => host.syncConversation(visible === null ? { session_access_enabled: false } : { visible_thread_ids: visible }, signal), (signal) => host.conversationAccessRevision(signal), runtimeLifetime.signal);
 			const polling = pollChat(ctx, host, pairing, runtimeLifetime.signal);
 			presentation = {
 				serverName: current.serverName,

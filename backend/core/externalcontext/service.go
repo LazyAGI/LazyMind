@@ -414,6 +414,24 @@ func (s *Service) DisableSessionCatalog(ctx context.Context, owner, provider str
 		Updates(map[string]any{"active": false, "updated_at": s.now()}).Error
 }
 
+// ReconcileDSHSessionCatalog hides missing native sessions without removing imported history.
+func (s *Service) ReconcileDSHSessionCatalog(ctx context.Context, owner, hostID string, visible []string) error {
+	if !validIdentity(owner, 255) || !validIdentity(hostID, 128) || visible == nil || len(visible) > 32000 {
+		return ErrInvalidSource
+	}
+	for _, id := range visible {
+		if !validIdentity(id, 128) || strings.TrimSpace(id) != id {
+			return ErrInvalidSource
+		}
+	}
+	q := s.db.WithContext(ctx).Model(&orm.ExternalAgentSession{}).
+		Where("owner_user_id = ? AND provider = ? AND host_id = ? AND active = ?", owner, "deepseek-harness", hostID, true)
+	if len(visible) > 0 {
+		q = q.Where("provider_thread_id NOT IN ?", visible)
+	}
+	return q.Updates(map[string]any{"active": false, "updated_at": s.now()}).Error
+}
+
 func (s *Service) SyncSessionCatalog(
 	ctx context.Context,
 	owner, provider, hostID string,

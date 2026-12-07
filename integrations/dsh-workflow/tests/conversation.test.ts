@@ -42,6 +42,65 @@ it('signs actual runtime context and replaces injected fields without altering m
   expect(wrapped.output.presentationMeta?.({}, {})).toMatchObject({ lazymind_conversation_connector: pairing.connector_id })
 })
 
+it('reconciles an empty visible catalog on reconnect only after a successful listing', async () => {
+  vi.useFakeTimers()
+  const lifetime = new AbortController()
+  const list = vi.fn(async () => ({ items: [{ sessionId: 'archived', blank: false }] }))
+    .mockRejectedValueOnce(new Error('source unavailable'))
+  const ctx = { workspaceRegistry: { archivedSessionIds: ['archived'] }, sessionController: { list }, logger: { warn: vi.fn() } }
+  const sync = vi.fn(), reconcile = vi.fn()
+  const done = pollNativeConversations(ctx as unknown as Context, { connector_id: 'host', token: 'test' }, sync, reconcile, async () => 'enabled', lifetime.signal)
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reconcile).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(reconcile).toHaveBeenCalledWith([], lifetime.signal)
+    expect(sync).not.toHaveBeenCalled()
+  } finally {
+    lifetime.abort()
+    await done
+    vi.useRealTimers()
+  }
+})
+
+it('reads native history only with execution access and backfills unchanged sessions after reactivation', async () => {
+  vi.useFakeTimers()
+  const lifetime = new AbortController()
+  let revision = ''
+  const access = vi.fn(async () => revision)
+  const list = vi.fn(async () => ({ items: [{ sessionId: 'plain', updatedAt: 1 }] }))
+  const readSession = vi.fn(async () => ({
+    session: { id: 'plain', createdAt: 0 }, inheritedEventCount: 0, events: [user('one', 'hello'), assistant('answer')],
+  }))
+  const ctx = { workspaceRegistry: { archivedSessionIds: [] }, sessionController: { list }, sessionQuery: { readSession }, logger: { warn: vi.fn() } }
+  const sync = vi.fn(), reconcile = vi.fn()
+  const done = pollNativeConversations(ctx as unknown as Context, { connector_id: 'host', token: 'test' },
+    sync, reconcile, access, lifetime.signal)
+  try {
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(reconcile.mock.calls).toEqual([[null, lifetime.signal]])
+    expect(list).not.toHaveBeenCalled()
+    expect(readSession).not.toHaveBeenCalled()
+    revision = 'first'
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(sync).toHaveBeenCalledTimes(1)
+    revision = 'second' // off and back on between two polls
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(sync).toHaveBeenCalledTimes(2)
+    revision = ''
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(reconcile).toHaveBeenLastCalledWith(null, lifetime.signal)
+    expect(readSession).toHaveBeenCalledTimes(2)
+    access.mockRejectedValueOnce(new Error('policy unavailable'))
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(list).toHaveBeenCalledTimes(3)
+  } finally {
+    lifetime.abort()
+    await done
+    vi.useRealTimers()
+  }
+})
+
 it('backfills ordinary visible sessions and retries failures without duplicating unchanged sessions', async () => {
   vi.useFakeTimers()
   const lifetime = new AbortController()
@@ -60,8 +119,9 @@ it('backfills ordinary visible sessions and retries failures without duplicating
       assistant('already streamed by LazyMind')],
   }))
   const sync = vi.fn(async (_snapshot: { thread_id: string }) => {}).mockRejectedValueOnce(new Error('temporarily offline'))
-  const ctx = { sessionController: { list }, sessionQuery: { readSession }, logger: { warn: vi.fn() } }
-  const done = pollNativeConversations(ctx as unknown as Context, pairing, sync, lifetime.signal)
+  const ctx = { workspaceRegistry: { archivedSessionIds: [] as string[] }, sessionController: { list }, sessionQuery: { readSession }, logger: { warn: vi.fn() } }
+  const reconcile = vi.fn(async (_ids: string[] | null) => {})
+  const done = pollNativeConversations(ctx as unknown as Context, pairing, sync, reconcile, async () => 'enabled', lifetime.signal)
   try {
     await vi.advanceTimersByTimeAsync(0)
     expect(sync.mock.calls.map(([snapshot]) => snapshot.thread_id)).toEqual(['retry', 'plain'])
@@ -70,7 +130,21 @@ it('backfills ordinary visible sessions and retries failures without duplicating
     rows[5].running = false
     await vi.advanceTimersByTimeAsync(30_000)
     expect(sync.mock.calls.map(([snapshot]) => snapshot.thread_id)).toEqual(['retry', 'plain', 'retry', 'plain', 'live'])
-    expect(readSession.mock.calls.map(([id]) => id)).toEqual(['retry', 'plain', 'retry', 'plain', 'live'])
+    expect(reconcile.mock.calls).toEqual([[['live', 'plain', 'retry'], lifetime.signal]])
+    ctx.workspaceRegistry.archivedSessionIds.push('plain')
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(reconcile).toHaveBeenLastCalledWith(['live', 'retry'], lifetime.signal)
+    ctx.workspaceRegistry.archivedSessionIds.pop()
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(reconcile).toHaveBeenLastCalledWith(['live', 'plain', 'retry'], lifetime.signal)
+    expect(sync.mock.calls.at(-1)?.[0].thread_id).toBe('plain')
+    rows.splice(1, 1)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(reconcile).toHaveBeenLastCalledWith(['live', 'retry'], lifetime.signal)
+    rows.push(row('plain', 5))
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(sync.mock.calls.at(-1)?.[0].thread_id).toEqual('plain')
+    expect(readSession.mock.calls.slice(0, 5).map(([id]) => id)).toEqual(['retry', 'plain', 'retry', 'plain', 'live'])
   } finally {
     lifetime.abort()
     await done

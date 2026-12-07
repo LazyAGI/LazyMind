@@ -33,13 +33,14 @@ function fixture() {
       groups: [{id: 'dsh', models: [{id: 'default'}]}] })),
     cancel: vi.fn(), updateQueue: vi.fn(),
   }
-  const ctx = { sessionController: controller } as unknown as Context
+  const workspaceRegistry = { archivedSessionIds: [] as string[] }
+  const ctx = { workspaceRegistry, sessionController: controller } as unknown as Context
   const bridge = {
     claimChat: vi.fn(async (_status: unknown, _signal: AbortSignal) => ({run: null as ChatRun | null})),
     heartbeatChat: vi.fn(async () => ({ stop_requested: false })),
     publishChat: vi.fn(async (_r: ChatRun, _id: string, _e: ChatEvent) => {}),
   }
-  return { lifetime, events, session, agent, ctx, controller, bridge }
+  return { lifetime, events, session, agent, ctx, controller, workspaceRegistry, bridge }
 }
 
 it('binds before prompting, returns only real text, and resumes the same DSH session', async () => {
@@ -69,6 +70,15 @@ it('continues an existing visible native root without creating a thread or repla
   expect(f.controller.prompt).toHaveBeenCalledOnce()
   expect(f.controller.prompt).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-native' }), expect.anything())
   expect(f.bridge.publishChat.mock.calls.at(-1)?.[2].type).toBe('completed')
+})
+
+it('rejects a still-persisted native session archived in DSH', async () => {
+  const f = fixture()
+  f.session.header.id = f.session.id = 'archived-native'
+  f.workspaceRegistry.archivedSessionIds.push(f.session.id)
+  await executeChat(f.ctx, f.bridge, pair, { ...run, action: 'resume', provider_thread_id: f.session.id }, f.lifetime.signal)
+  expect(f.controller.prompt).not.toHaveBeenCalled()
+  expect(f.bridge.publishChat.mock.calls.at(-1)?.[2].type).toBe('failed')
 })
 
 it('rejects native threads outside the visible root catalog', async () => {

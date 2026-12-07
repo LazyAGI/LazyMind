@@ -1,5 +1,6 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-workspace'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { waitUntil } from '../../workflow-agent-core/src/request-retry'
@@ -75,35 +76,70 @@ function projectConversation(
     native_updated_at: new Date(updated).toISOString(), turns }
 }
 
+export async function visibleNativeSessions(ctx: Context, pairing: Pairing, signal: AbortSignal) {
+  const { items } = await ctx.sessionController.list({}, signal)
+  // DSH keeps archived transcripts in the session store and tracks visibility in the workspace registry.
+  const archived = new Set(ctx.workspaceRegistry.archivedSessionIds)
+  return items.filter(row => !row.blank && row.origin !== 'subagent' &&
+    !archived.has(row.sessionId) && !isManagedThread(row.sessionId, pairing))
+}
+
 // Read the same visible catalog as DSH, including closed sessions, without starting their agents.
 export async function pollNativeConversations(
   ctx: Context, pairing: Pairing,
   sync: (snapshot: NativeConversation, signal: AbortSignal) => Promise<void>,
+  reconcile: (visible: string[] | null, signal: AbortSignal) => Promise<void>,
+  accessRevision: (signal: AbortSignal) => Promise<string>,
   signal: AbortSignal,
 ): Promise<void> {
+  let lastAccess: string | undefined
+  let lastCatalog: string | undefined
   const synced = new Map<string, string>()
+  async function syncCatalog() {
+    const revision = await accessRevision(signal)
+    if (signal.aborted) return
+    if (revision !== lastAccess) {
+      synced.clear()
+      lastCatalog = undefined
+      if (!revision) await reconcile(null, signal)
+      lastAccess = revision
+    }
+    if (!revision) return
+    const items = await visibleNativeSessions(ctx, pairing, signal)
+    const visible = new Set<string>(items.map(row => row.sessionId))
+    for (const id of synced.keys()) if (!visible.has(id)) synced.delete(id)
+    const ids = [...visible].sort()
+    const catalog = JSON.stringify(ids)
+    if (!signal.aborted && catalog !== lastCatalog) {
+      try {
+        await reconcile(ids, signal)
+        lastCatalog = catalog
+      } catch {
+        if (!signal.aborted) ctx.logger.warn('LazyMind conversation visibility sync failed')
+      }
+    }
+    for (const row of items) {
+      if (signal.aborted) return
+      if (row.running) {
+        synced.delete(row.sessionId)
+        continue
+      }
+      const revision = row.updatedAt + '/' + (row.projections?.asOfSeq ?? '')
+      if (synced.get(row.sessionId) === revision) continue
+      try {
+        const { session, events, inheritedEventCount } = await ctx.sessionQuery.readSession(row.sessionId)
+        if (signal.aborted) return
+        const snapshot = projectConversation(session, events.slice(inheritedEventCount), pairing)
+        if (snapshot) await sync(snapshot, signal)
+        synced.set(row.sessionId, revision)
+      } catch {
+        if (!signal.aborted) ctx.logger.warn('LazyMind conversation history sync failed')
+      }
+    }
+  }
   while (!signal.aborted) {
     try {
-      const { items } = await ctx.sessionController.list({}, signal)
-      for (const row of items) {
-        if (signal.aborted) return
-        if (row.running) {
-          synced.delete(row.sessionId)
-          continue
-        }
-        if (row.blank || row.origin === 'subagent' || isManagedThread(row.sessionId, pairing)) continue
-        const revision = row.updatedAt + '/' + (row.projections?.asOfSeq ?? '')
-        if (synced.get(row.sessionId) === revision) continue
-        try {
-          const { session, events, inheritedEventCount } = await ctx.sessionQuery.readSession(row.sessionId)
-          if (signal.aborted) return
-          const snapshot = projectConversation(session, events.slice(inheritedEventCount), pairing)
-          if (snapshot) await sync(snapshot, signal)
-          synced.set(row.sessionId, revision)
-        } catch {
-          if (!signal.aborted) ctx.logger.warn('LazyMind conversation history sync failed')
-        }
-      }
+      await syncCatalog()
     } catch {
       if (!signal.aborted) ctx.logger.warn('LazyMind conversation list unavailable')
     }

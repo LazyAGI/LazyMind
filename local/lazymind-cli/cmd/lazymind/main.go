@@ -367,7 +367,11 @@ func runInternalExecutor(ctx context.Context, args []string, stdout io.Writer) e
 	default:
 		return fmt.Errorf("unsupported %s executor action %q", provider, action)
 	}
-	status, err := policy.SetEnabled(provider, enabled)
+	store, err := credentials.NewStore("", "")
+	if err != nil {
+		return err
+	}
+	status, err := assistantbridge.SetExecutorEnabled(ctx, policy, store, provider, enabled)
 	if err != nil {
 		return err
 	}

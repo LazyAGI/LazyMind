@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { BridgeError, type ChatEvent, type ChatRun, type DshBridge, type Pairing } from './bridge'
-import { isManagedThread, managedThreadId, visibleText } from './conversation'
+import { isManagedThread, managedThreadId, visibleNativeSessions, visibleText } from './conversation'
 import { object, readControl, workflowOperation } from './protocol'
 
 declare module '@deepseek-ai/dsh-session/types' {
@@ -125,8 +125,8 @@ export async function executeChat(ctx: Context, bridge: ChatTransport, pairing: 
     if (run.action !== 'finalize') {
       if (native) {
         if (run.action === 'start' || id.startsWith('session-lm-')) throw new ChatFailure('DSH thread does not belong to this connection')
-        const { items } = await ctx.sessionController.list({}, signal)
-        if (!items.some(row => row.sessionId === id && !row.blank && row.origin !== 'subagent')) throw new ChatFailure('DSH thread is unavailable')
+        const items = await visibleNativeSessions(ctx, pairing, signal)
+        if (!items.some(row => row.sessionId === id)) throw new ChatFailure('DSH thread is unavailable')
       }
       if (!run.provider_thread_id) {
         if (run.action !== 'start' && run.action !== 'regenerate') throw new ChatFailure('Missing DSH thread')

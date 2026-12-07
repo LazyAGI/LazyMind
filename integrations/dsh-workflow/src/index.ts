@@ -17,7 +17,7 @@ const processStartedAt = Math.round(Date.now() - process.uptime() * 1000)
 const processInstance = randomUUID()
 
 export type Config = ConnectionConfig
-export const inject = ['tools', 'agents', 'sessionController', 'sessionQuery']
+export const inject = ['tools', 'agents', 'sessionController', 'sessionQuery', 'workspaceRegistry']
 
 /** Pairing and live addresses are resolved together; inherited endpoint env is ignored. */
 export async function apply(ctx: Context, config: Config): Promise<void> {
@@ -61,7 +61,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
       const heartbeat = current.configRevision && pairing.runtime_revision
         ? reportRuntime(host, runtimeHeaders, runtimeLifetime.signal)
         : Promise.resolve()
-      const history = pollNativeConversations(ctx, pairing, (snapshot, signal) => host.syncConversation({ ...snapshot, can_resume: true }, signal), runtimeLifetime.signal)
+      const history = pollNativeConversations(ctx, pairing,
+        (snapshot, signal) => host.syncConversation({ ...snapshot, can_resume: true }, signal),
+        (visible, signal) => host.syncConversation(visible === null ? { session_access_enabled: false } : { visible_thread_ids: visible }, signal),
+        signal => host.conversationAccessRevision(signal),
+        runtimeLifetime.signal)
       const polling = pollChat(ctx, host, pairing, runtimeLifetime.signal)
       presentation = { serverName: current.serverName, webUrl: current.webUrl }
       binding = { lookup: host.lookupBinding('deepseek-harness'), config: presentation }
