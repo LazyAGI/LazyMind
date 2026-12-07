@@ -94,3 +94,11 @@ func TestMetadataOnlyServerSnapshotIsUsedWithoutChangingLocalOverrides(t *testin
 		t.Fatalf("automatic data became local overrides: %s %v", saved.MetadataJSON, err)
 	}
 }
+
+func TestLegacyUploadPlaceholdersAreMissingInEffectiveMetadata(t *testing.T) {
+	entry := orm.PaperLibraryEntry{ImportMethod: "upload", MetadataJSON: json.RawMessage(`{"authors":["CNKI","张华"],"venue":"未标注"}`)}
+	got, err := mergeMetadata(entry, orm.AcademicWork{}, nil)
+	if err != nil || got.Venue != "" || !reflect.DeepEqual(got.Authors, []string{"张华"}) {
+		t.Fatalf("effective metadata = %+v, err = %v", got, err)
+	}
+}

@@ -1,8 +1,9 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('build', 'installer', 'resume', 'resume-installer', 'doctor', 'clean', 'clean-all')]
-    [string]$Action = 'build'
+    [ValidateSet('build', 'installer', 'stage-policy-installer', 'pack-policy-installer', 'resume', 'resume-installer', 'doctor', 'clean', 'clean-all')]
+    [string]$Action = 'build',
+    [string]$Prepackaged
 )
 
 $ErrorActionPreference = 'Stop'
@@ -98,6 +99,7 @@ function Initialize-Environment {
     $env:UV_PYTHON_INSTALL_DIR = Join-Path $runtimeRoot 'runtimes\python'
     $env:LAZYMIND_DESKTOP_RUNTIME_STAGE = $runtimeRoot
     $env:LAZYMIND_DESKTOP_OUTPUT_DIR = $distRoot
+    $env:LAZYMIND_NSIS_CAPTURE_UNINSTALLER = '0'
     $env:LAZYMIND_DESKTOP_WINDOWS_ICON = Join-Path $targetRoot 'LazyMind.ico'
     $env:LAZYMIND_DESKTOP_WINDOWS_LAUNCHER = $desktopLauncherPath
     $env:LAZYMIND_DESKTOP_INSTALLER_RESOURCES = $installerResourcesRoot
@@ -155,7 +157,7 @@ function Invoke-Doctor {
     Assert-Command 'git.exe' 'Install Git for Windows.'
     Assert-Command 'go.exe' 'Install Go 1.27.3 or newer.'
     Assert-Command 'uv.exe' 'Install uv.'
-    Assert-Command 'node.exe' 'Install Node.js 20 or newer.'
+    Assert-Command 'node.exe' 'Install Node.js 22.19 or newer.'
     Assert-Command 'pnpm.cmd' 'Install pnpm.'
     Write-Host 'Windows x64 Desktop build prerequisites are available (CGO is disabled).'
 }
@@ -195,14 +197,21 @@ function Invoke-NativeWithRetry(
     }
 }
 
-function Invoke-WindowsPackagingWithRetry([ValidateSet('zip', 'nsis')][string]$Target) {
+function Invoke-WindowsPackagingWithRetry([ValidateSet('zip', 'nsis', 'dir')][string]$Target, [string]$Prepackaged) {
     $maximumAttempts = 3
     for ($attempt = 1; $attempt -le $maximumAttempts; $attempt++) {
         try {
             # pnpm run sets npm_execpath to pnpm.cjs, which electron-builder 24's
             # native rebuilder tries to execute as a Windows binary. pnpm exec
             # launches the same CLI without that lifecycle-script environment.
-            Invoke-Native 'pnpm.cmd' @('exec', 'electron-builder', '--config', 'electron-builder.config.cjs', '--win', $Target, '--x64', '--publish', 'never') $electronRoot
+            if ($Prepackaged) {
+                # The per-user installer must not add resources/elevate.exe after manifest signing.
+                Invoke-Native 'pnpm.cmd' @('exec', 'electron-builder', '--config', 'electron-builder.config.cjs', '-c.nsis.packElevateHelper=false', '--win', 'nsis', '--x64', '--prepackaged', $Prepackaged, '--publish', 'never') $electronRoot
+            } elseif ($Target -eq 'dir') {
+                Invoke-Native 'pnpm.cmd' @('exec', 'electron-builder', '--config', 'electron-builder.config.cjs', '--win', '--x64', '--dir', '--publish', 'never') $electronRoot
+            } else {
+                Invoke-Native 'pnpm.cmd' @('exec', 'electron-builder', '--config', 'electron-builder.config.cjs', '--win', $Target, '--x64', '--publish', 'never') $electronRoot
+            }
             return
         } catch {
             if ($attempt -eq $maximumAttempts) {
@@ -211,18 +220,26 @@ function Invoke-WindowsPackagingWithRetry([ValidateSet('zip', 'nsis')][string]$T
             $delaySeconds = 10 * $attempt
             Write-Warning "Windows packaging attempt $attempt/$maximumAttempts failed: $($_.Exception.Message)"
             Write-Host "Retrying Windows packaging in $delaySeconds seconds; completed Electron and builder downloads remain cached."
-            Remove-GeneratedPath (Join-Path $distRoot 'win-unpacked')
-            Remove-GeneratedPath (Join-Path $distRoot 'LazyMind-windows-x64-installer.exe')
+            if (-not $Prepackaged) {
+                Remove-GeneratedPath (Join-Path $distRoot 'win-unpacked')
+            }
+            Remove-GeneratedPath (Join-Path $env:LAZYMIND_DESKTOP_OUTPUT_DIR 'LazyMind-windows-x64-installer.exe')
+            if ($Prepackaged) {
+                Remove-GeneratedPath (Join-Path $env:LAZYMIND_DESKTOP_OUTPUT_DIR 'embedded-uninstaller.exe')
+            }
             Start-Sleep -Seconds $delaySeconds
         }
     }
 }
 
-function Build-GoBinary([string]$Directory, [string]$Output, [string[]]$Package = @('.'), [switch]$WindowsGUI) {
+function Build-GoBinary([string]$Directory, [string]$Output, [string[]]$Package = @('.'), [switch]$WindowsGUI, [string]$UpdateConfiguration) {
     New-Item -ItemType Directory -Force -Path (Split-Path $Output) | Out-Null
     $buildArgs = $goBuildArgs
     if ($WindowsGUI) {
         $buildArgs = @('-trimpath', '-buildvcs=false', '-ldflags=-s -w -H=windowsgui')
+        if ($UpdateConfiguration) {
+            $buildArgs[2] += " -X main.embeddedConfig=$UpdateConfiguration"
+        }
     }
     Invoke-NativeWithRetry 'Go module download/build' 'go.exe' (@('build') + $buildArgs + @('-o', $Output) + $Package) $Directory
 }
@@ -371,15 +388,22 @@ function New-DeferredPythonRuntimeStage {
             if (-not (Test-Path -LiteralPath $source.Root -PathType Container)) {
                 throw "Bundled Python source directory is missing: $($source.Root)"
             }
-            foreach ($file in Get-ChildItem -LiteralPath $source.Root -Recurse -File -Force) {
-                $relativePath = $file.FullName.Substring($source.Root.Length).TrimStart('\').Replace('\', '/')
-                $entryName = "$($source.Prefix)/$relativePath"
-                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                    $archive,
-                    $file.FullName,
-                    $entryName,
-                    [IO.Compression.CompressionLevel]::NoCompression
-                ) | Out-Null
+            # Compare release payloads by bytes. Directory enumeration order and
+            # source mtimes vary across clean Windows builds of identical dependencies.
+            [string[]]$relativePaths = @(Get-ChildItem -LiteralPath $source.Root -Recurse -File -Force | ForEach-Object {
+                $_.FullName.Substring($source.Root.Length).TrimStart('\').Replace('\', '/')
+            })
+            [Array]::Sort($relativePaths, [StringComparer]::Ordinal)
+            foreach ($relativePath in $relativePaths) {
+                $entry = $archive.CreateEntry("$($source.Prefix)/$relativePath", [IO.Compression.CompressionLevel]::NoCompression)
+                $entry.LastWriteTime = [DateTimeOffset]::new(2000, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+                $inputFile = [IO.File]::OpenRead((Join-Path $source.Root $relativePath))
+                try {
+                    $entryStream = $entry.Open()
+                    try { $inputFile.CopyTo($entryStream) } finally { $entryStream.Dispose() }
+                } finally {
+                    $inputFile.Dispose()
+                }
             }
         }
     } finally {
@@ -403,7 +427,121 @@ function Assert-WindowsPythonComponent {
     )
 }
 
-function Finalize-Desktop([ValidateSet('zip', 'installer')][string]$PackageKind = 'zip') {
+function Assert-UpdateBuildConfiguration {
+    $updateSigningMode = if ($env:WIN_CSC_LINK -or $env:CSC_LINK) { 'authenticode' } else { 'none' }
+    $updateArguments = @(
+        (Join-Path $repoRoot 'desktop\scripts\prepare-update-build-config.mjs'),
+        '--platform', 'windows', '--arch', 'amd64', '--signing-mode', $updateSigningMode,
+        '--package', (Join-Path $electronRoot 'package.json')
+    )
+    Invoke-Native 'node.exe' ($updateArguments + @('--verify-helper', (Join-Path $runtimeRoot 'bin\lazymind-update-helper.exe')))
+    $configuration = & node.exe @updateArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to prepare public update build configuration' }
+    return ($configuration -join '').Trim()
+}
+
+function Move-FinalWindowsInstaller {
+    $builderInstaller = Join-Path $distRoot 'LazyMind-windows-x64-installer.exe'
+    $finalInstaller = Join-Path $distRoot (New-WindowsInstallerFileName)
+    if (-not (Test-Path -LiteralPath $builderInstaller -PathType Leaf)) {
+        throw "Electron Builder did not produce $builderInstaller"
+    }
+    Move-Item -LiteralPath $builderInstaller -Destination $finalInstaller -Force
+    Write-Host "Windows installer: $finalInstaller"
+}
+
+function Pack-SealedWindowsInstaller([string]$Prepackaged) {
+    $expected = Join-Path $distRoot 'win-unpacked'
+    if (-not $Prepackaged -or [IO.Path]::GetFullPath($Prepackaged) -ne $expected -or $env:WIN_CSC_LINK -or $env:CSC_LINK) {
+        throw 'Expected the sealed Windows policy application and no Authenticode inputs'
+    }
+    Invoke-Native 'node.exe' @((Join-Path $repoRoot 'desktop\scripts\windows-policy-release.mjs'), '--app-root', $Prepackaged, '--verify')
+    $manifestPath = Join-Path $Prepackaged 'resources\installed-manifest.json'
+    $manifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash
+    $identity = & (Join-Path $Prepackaged 'resources\runtime\bin\lazymind-update-helper.exe') config | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $identity.status -ne 'enabled' -or $identity.config.mode -ne 'windows-policy') {
+        throw 'Expected a sealed Windows release identity'
+    }
+    # An older prepackaged helper can still produce an ordinary full installer.
+    $supportsFileDelta = $false
+    $capabilityRaw = & (Join-Path $Prepackaged 'resources\runtime\bin\lazymind-update-helper.exe') file-delta-capability
+    if ($LASTEXITCODE -eq 0) {
+        $capability = $capabilityRaw | ConvertFrom-Json
+        if ($capability.releaseId -cne $identity.config.releaseId -or $capability.windowsFileDelta -ne 1) {
+            throw 'File-delta capability differs from the sealed Windows release'
+        }
+        $supportsFileDelta = $true
+    }
+    $emptyDirectories = @(
+        foreach ($dir in [IO.Directory]::EnumerateDirectories($expected, '*', [IO.SearchOption]::AllDirectories)) {
+            if ([IO.Directory]::GetFileSystemEntries($dir).Length -eq 0) {
+                $dir.Substring($expected.Length + 1).Replace('\', '/')
+            }
+        }
+    )
+    # Keep electron-builder's intermediate uninstaller, NSIS output, and receipt
+    # in one private build directory, including when two packers run concurrently.
+    $packDir = Join-Path $targetRoot ('policy-pack-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $packDir | Out-Null
+    try {
+        $packResources = Join-Path $packDir 'installer-resources'
+        Copy-Item -LiteralPath $installerResourcesRoot -Destination $packResources -Recurse
+        $env:LAZYMIND_DESKTOP_INSTALLER_RESOURCES = $packResources
+        $env:LAZYMIND_DESKTOP_OUTPUT_DIR = $packDir
+        $env:LAZYMIND_NSIS_CAPTURE_UNINSTALLER = '1'
+        # Prepackaged builds bypass electron-builder's afterPack/afterSign hooks.
+        Invoke-Native 'node.exe' @((Join-Path $repoRoot 'desktop\scripts\write-windows-storage-metadata.cjs'), $Prepackaged, $packResources)
+        Invoke-WindowsPackagingWithRetry 'nsis' -Prepackaged $Prepackaged
+        if ((Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash -ne $manifestHash) {
+            throw 'Installed manifest changed during packaging'
+        }
+        $uninstaller = Get-Item -LiteralPath (Join-Path $packDir 'embedded-uninstaller.exe')
+        if ($uninstaller.Length -le 0 -or ($uninstaller.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Missing regular NSIS uninstaller in the sealed build'
+        }
+        $installer = Join-Path $packDir 'LazyMind-windows-x64-installer.exe'
+        $proof = @{
+            releaseId = $identity.config.releaseId
+            packageSHA256 = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+            installedManifestSHA256 = $manifestHash.ToLowerInvariant()
+            emptyDirectories = $emptyDirectories
+            windowsUninstaller = @{
+                size = $uninstaller.Length
+                sha256 = (Get-FileHash -LiteralPath $uninstaller.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+        }
+        if ($supportsFileDelta) { $proof['windowsFileDelta'] = 1 }
+        $proof | ConvertTo-Json -Compress | Set-Content -LiteralPath "$installer.build.json" -Encoding utf8
+        $finalPath = Join-Path $distRoot (New-WindowsInstallerFileName)
+        # The EXE appears in dist only after the matching receipt is in place.
+        # File.Move never overwrites another packer's output.
+        [IO.File]::Move("$installer.build.json", "$finalPath.build.json")
+        try { [IO.File]::Move($installer, $finalPath) }
+        catch {
+            [IO.File]::Delete("$finalPath.build.json")
+            throw
+        }
+        Write-Host "Windows installer: $finalPath"
+    } finally {
+        $env:LAZYMIND_DESKTOP_INSTALLER_RESOURCES = $installerResourcesRoot
+        $env:LAZYMIND_DESKTOP_OUTPUT_DIR = $distRoot
+        $env:LAZYMIND_NSIS_CAPTURE_UNINSTALLER = '0'
+        Remove-GeneratedPath $packDir
+    }
+}
+
+function Finalize-Desktop([ValidateSet('zip', 'installer', 'policy-stage')][string]$PackageKind = 'zip') {
+    # Resume must not stamp a new identity onto old staged binaries. Re-evaluate
+    # the current config/signing route, compare the helper, and require rebuild
+    # on any change, before staging or packaging mutates the previous output.
+    $updateConfig = Assert-UpdateBuildConfiguration
+    $windowsPolicy = $false
+    if ($updateConfig) {
+        $windowsPolicy = ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($updateConfig)) | ConvertFrom-Json).mode -eq 'windows-policy'
+    }
+    if ($windowsPolicy -ne ($PackageKind -eq 'policy-stage')) {
+        throw 'A Windows policy installer requires the separate stage, seal and prepackaged actions'
+    }
     $finalZipName = New-WindowsZipFileName
     Materialize-PythonAliases
     Prune-PythonTree (Join-Path $runtimeRoot 'runtimes\python')
@@ -462,7 +600,8 @@ function Finalize-Desktop([ValidateSet('zip', 'installer')][string]$PackageKind 
         (Join-Path $electronRoot 'assets\LazyMind.icns'),
         $env:LAZYMIND_DESKTOP_WINDOWS_ICON
     )
-    Build-GoBinary (Join-Path $repoRoot 'local\local-runtime-manager') $desktopLauncherPath @('.\cmd\desktop-launcher') -WindowsGUI
+    $launcherConfig = if ($windowsPolicy) { $updateConfig } else { '' }
+    Build-GoBinary (Join-Path $repoRoot 'local\local-runtime-manager') $desktopLauncherPath @('.\cmd\desktop-launcher') -WindowsGUI -UpdateConfiguration $launcherConfig
     Assert-WindowsGUISubsystem $desktopLauncherPath
     Invoke-NativeWithRetry 'Electron dependency install' 'pnpm.cmd' @('install', '--frozen-lockfile', '--prefer-offline') $electronRoot
     $verifyStoragePatch = @'
@@ -485,7 +624,7 @@ for (const [file, token] of [
     Remove-GeneratedPath (Join-Path $distRoot 'LazyMind-win-x64.zip')
     Remove-GeneratedPath (Join-Path $distRoot 'LazyMind-windows-x64.zip')
     Remove-GeneratedPath (Join-Path $distRoot 'LazyMind-windows-x64-installer.exe')
-    if ($PackageKind -eq 'installer') {
+    if ($PackageKind -ne 'zip') {
         Remove-GeneratedPath $installerResourcesRoot
         New-Item -ItemType Directory -Force -Path $installerResourcesRoot | Out-Null
         $longestRuntimeRelativePath = Get-ChildItem -LiteralPath $runtimeRoot -Recurse -File |
@@ -531,14 +670,12 @@ for (const [file, token] of [
         Set-Content -LiteralPath (Join-Path $installerResourcesRoot 'lazymind-installer-metadata.nsh') -Value $installerMetadata -NoNewline
         Build-GoBinary (Join-Path $repoRoot 'local\local-runtime-manager') (Join-Path $installerResourcesRoot 'lazymind-installer-maintenance.exe') @('.\cmd\installer-maintenance')
         $env:LAZYMIND_DESKTOP_RUNTIME_STAGE = New-DeferredPythonRuntimeStage
-        Invoke-WindowsPackagingWithRetry 'nsis'
-        $builderInstaller = Join-Path $distRoot 'LazyMind-windows-x64-installer.exe'
-        $finalInstaller = Join-Path $distRoot (New-WindowsInstallerFileName)
-        if (-not (Test-Path -LiteralPath $builderInstaller -PathType Leaf)) {
-            throw "Electron Builder did not produce $builderInstaller"
+        if ($windowsPolicy) {
+            Invoke-WindowsPackagingWithRetry 'dir'
+            return
         }
-        Move-Item -LiteralPath $builderInstaller -Destination $finalInstaller -Force
-        Write-Host "Windows installer: $finalInstaller"
+        Invoke-WindowsPackagingWithRetry 'nsis'
+        Move-FinalWindowsInstaller
         return
     }
     Invoke-WindowsPackagingWithRetry 'zip'
@@ -558,7 +695,7 @@ for (const [file, token] of [
     Write-Host "Portable ZIP: $finalZip"
 }
 
-function Build-Desktop([ValidateSet('zip', 'installer')][string]$PackageKind = 'zip') {
+function Build-Desktop([ValidateSet('zip', 'installer', 'policy-stage')][string]$PackageKind = 'zip') {
     Invoke-Doctor
     Remove-GeneratedPath $targetRoot
     New-Item -ItemType Directory -Force -Path (Join-Path $runtimeRoot 'bin') | Out-Null
@@ -582,8 +719,21 @@ function Build-Desktop([ValidateSet('zip', 'installer')][string]$PackageKind = '
     $desktopManager = Join-Path $runtimeRoot 'bin\local-runtime-manager.exe'
     Build-GoBinary (Join-Path $repoRoot 'local\local-runtime-manager') $desktopManager -WindowsGUI
     Assert-WindowsGUISubsystem $desktopManager
-    Invoke-Native 'pnpm.cmd' @('install', '--frozen-lockfile', '--prefer-offline') (Join-Path $repoRoot 'integrations\workbuddy-workflow\connector')
-    Invoke-Native 'pnpm.cmd' @('build') (Join-Path $repoRoot 'integrations\workbuddy-workflow\connector')
+    $updateSigningMode = if ($env:WIN_CSC_LINK -or $env:CSC_LINK) { 'authenticode' } else { 'none' }
+    $updateBuildConfig = & node (Join-Path $repoRoot 'desktop\scripts\prepare-update-build-config.mjs') --platform windows --arch amd64 --signing-mode $updateSigningMode --package (Join-Path $repoRoot 'desktop\electron\package.json')
+    if ($LASTEXITCODE -ne 0) { throw 'Unable to prepare public update build configuration' }
+    $updateBuildConfig = ($updateBuildConfig -join '').Trim()
+    $updateHelper = Join-Path $runtimeRoot 'bin\lazymind-update-helper.exe'
+    Invoke-NativeWithRetry 'Build update helper' 'go.exe' @('build', '-trimpath', '-buildvcs=false', "-ldflags=-s -w -X main.embeddedConfig=$updateBuildConfig", '-o', $updateHelper, '.\cmd\update-helper') (Join-Path $repoRoot 'local\local-runtime-manager')
+    Invoke-Native $updateHelper @('config') $repoRoot
+    foreach ($project in @('integrations\codex-workflow', 'integrations\workbuddy-workflow\connector')) {
+        Invoke-Native 'pnpm.cmd' @('install', '--frozen-lockfile', '--prefer-offline') (Join-Path $repoRoot $project)
+        Invoke-Native 'pnpm.cmd' @('build') (Join-Path $repoRoot $project)
+    }
+    $dshConnector = Join-Path $repoRoot 'integrations\dsh-workflow'
+    Invoke-Native 'pnpm.cmd' @('install', '--frozen-lockfile', '--prefer-offline') $dshConnector
+    Invoke-Native 'pnpm.cmd' @('bundle') $dshConnector
+    Invoke-Native 'pnpm.cmd' @('stage-connectors', (Join-Path $runtimeRoot 'bin')) $dshConnector
     Build-GoBinary (Join-Path $repoRoot 'local\lazymind-cli') (Join-Path $runtimeRoot 'bin\lazymind.exe') @('.\cmd\lazymind')
     Build-GoBinary (Join-Path $repoRoot 'local\local-proxy') (Join-Path $runtimeRoot 'bin\local-proxy.exe') @('.\cmd\local-proxy')
     Build-GoBinary (Join-Path $repoRoot 'backend\core') (Join-Path $runtimeRoot 'bin\core.exe')
@@ -601,7 +751,6 @@ function Build-Desktop([ValidateSet('zip', 'installer')][string]$PackageKind = '
 
     Write-Host '==> Building frontend desktop dist'
     $env:VITE_LAZYMIND_MODE = 'desktop'
-    $env:VITE_VOCABULARY_ENABLED = 'true'
     Invoke-NativeWithRetry 'Frontend dependency install' 'pnpm.cmd' @('install', '--frozen-lockfile', '--prefer-offline') (Join-Path $repoRoot 'frontend')
     Invoke-Native 'pnpm.cmd' @('build') (Join-Path $repoRoot 'frontend')
 
@@ -672,6 +821,8 @@ switch ($Action) {
     'doctor' { Invoke-Doctor }
     'build' { Build-Desktop }
     'installer' { Build-Desktop 'installer' }
+    'stage-policy-installer' { Build-Desktop 'policy-stage' }
+    'pack-policy-installer' { Pack-SealedWindowsInstaller $Prepackaged }
     'resume' { Invoke-Doctor; Finalize-Desktop }
     'resume-installer' { Invoke-Doctor; Finalize-Desktop 'installer' }
     'clean' {

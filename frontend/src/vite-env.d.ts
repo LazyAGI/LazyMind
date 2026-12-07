@@ -3,7 +3,6 @@
 interface ImportMetaEnv {
   readonly VITE_API_BASE_URL: string;
   readonly VITE_LAZYMIND_MODE?: string;
-  readonly VITE_VOCABULARY_ENABLED?: string;
   readonly VITE_HIDE_EVO?: string;
   readonly VITE_APP_LOGO?: string;
   readonly VITE_APP_CHAT_TITLE?: string;
@@ -19,6 +18,9 @@ declare global {
   interface Window {
     BASENAME?: string;
     lazymindDesktop?: {
+      collectMarkdownImages?: (file: File, references: string[]) => Promise<{
+        images: import('./modules/chat/utils/markdownImages').LocalMarkdownImage[]; warnings: string[];
+      }>;
       appVersion?: () => Promise<string>;
       recordingNativeStart?: () => Promise<{ session_id: string; startedAt: number }>;
       recordingNativeStop?: (id: string) => Promise<import("./modules/chat/components/SkillRecording/nativeCapture").NativeRecordingResult>;

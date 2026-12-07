@@ -29,7 +29,7 @@
   .workflow-slot--paper-expansion { flex: 1 1 0; height: 100%; }
 }
 @media (max-width: 1000px) {
-  .workflow-panel.workflow-panel--paper-expansion.workflow-panel--expanded { right: 16px; }
+  .workflow-panel.workflow-panel--paper-expansion.workflow-panel--expanded { right: 0; }
 }
 .paper-workflow-result {
   display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; min-width: 0;
@@ -141,4 +141,18 @@
   .markdown-body > :first-child { margin-top: 0; }
   .markdown-body h2 { margin-top: 28px; }
   .markdown-body p { margin: 12px 0; }
+}
+
+.paper-workflow-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 16px;
+  margin: 4px 16px 12px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  strong { color: var(--color-text); font-size: 16px; }
 }

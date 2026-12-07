@@ -82,7 +82,7 @@ func (m *CoreServiceManager) Run(ctx context.Context, cfg RuntimeConfig, paths R
 
 	waitErr := make(chan error, 1)
 	go func() {
-		waitErr <- cmd.Wait()
+		waitErr <- waitForServiceCommand(cmd)
 	}()
 
 	if err := waitForCoreServiceHealth(ctx, cfg.LocalProxy.CoreHostPort, coreServiceHealthTimeout, waitErr); err != nil {
@@ -206,7 +206,6 @@ func coreServiceEnv(cfg RuntimeConfig, paths RuntimePaths) ([]string, error) {
 	preferredBrowser := strings.TrimSpace(os.Getenv("LAZYMIND_BROWSER_PREFERRED_DEVICE_BROWSER"))
 	environment := []string{
 		"LAZYMIND_RUNTIME_MODE=local",
-		"LAZYMIND_VOCABULARY_ENABLED=" + envText("LAZYMIND_VOCABULARY_ENABLED", "true"),
 		"LAZYMIND_VOCABULARY_ANKI_SYNC_ENABLED=" + envText("LAZYMIND_VOCABULARY_ANKI_SYNC_ENABLED", "true"),
 		"LAZYMIND_CLOUD_BASE_URL=" + strings.TrimSpace(os.Getenv("LAZYMIND_CLOUD_BASE_URL")),
 		"LAZYMIND_CLOUD_TOKEN_STORE=" + cloudTokenStoreMode(cfg.Profile),
@@ -277,7 +276,8 @@ func coreServiceEnv(cfg RuntimeConfig, paths RuntimePaths) ([]string, error) {
 	}
 	environment = append(environment, pythonComponentEnvironment(paths, cfg.Algorithm.RAGDisabled)...)
 	environment = append(environment, managedTempEnv(paths)...)
-	return append(environment, feishuCLIRuntimeEnv(paths)...), nil
+	environment = append(environment, feishuCLIRuntimeEnv(paths)...)
+	return append(environment, bootstrapStateEnvironment(cfg, "core-state")...), nil
 }
 
 func feishuCLIRuntimeEnv(paths RuntimePaths) []string {
@@ -348,7 +348,7 @@ func waitForCoreServiceHealth(ctx context.Context, port int, timeout time.Durati
 		select {
 		case err := <-waitErr:
 			if err == nil {
-				return fmt.Errorf("core exited before becoming healthy")
+				return cleanPreReadyExit("core exited before becoming healthy")
 			}
 			return fmt.Errorf("core exited before becoming healthy: %w", err)
 		case <-ctx.Done():

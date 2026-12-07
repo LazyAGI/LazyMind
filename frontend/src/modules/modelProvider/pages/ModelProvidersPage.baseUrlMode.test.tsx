@@ -170,11 +170,7 @@ describe("supplier endpoints and direct setup", () => {
         name: "modelProvider.workspace.checkConnection",
       }),
     ).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "modelProvider.keyManager.manage" }));
-    const manager = within(await screen.findByRole("dialog"));
-    expect(manager.getByRole("button", { name: "modelProvider.workspace.addKey" })).toBeDisabled();
-    fireEvent.click(manager.getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "modelProvider.workspace.addKey" })).toBeDisabled();
     fireEvent.click(
       screen.getByRole("button", {
         name: "modelProvider.workspace.saveEndpoint",

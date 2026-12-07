@@ -56,6 +56,15 @@ const MaxAutomaticWorkflowStepAttempts = controlpolicy.MaxAutomaticStepAttempts
 // Format failures may restart once. Persisted attempts keep this budget across
 // agent recreation and service restarts; explicit user retries remain separate.
 func AutomaticWorkflowStepAttemptLimit(ctx context.Context, db *gorm.DB, sessionID, stepID string) (int, error) {
+	var latest orm.WorkflowSessionStep
+	result := db.WithContext(ctx).Where("session_id=? AND step_id=?", sessionID, stepID).
+		Order("attempt DESC").Limit(1).Find(&latest)
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	if latest.Status == "failed" && latest.TerminalCode == "WORKFLOW_TOOL_NON_RETRYABLE" {
+		return 0, nil
+	}
 	var count int64
 	err := db.WithContext(ctx).Model(&orm.WorkflowSessionStep{}).
 		Where("session_id=? AND step_id=? AND status=? AND terminal_code=?", sessionID, stepID, "failed", "TOOL_ARGUMENT_RETRY_EXHAUSTED").Count(&count).Error
@@ -119,6 +128,10 @@ func (r *Repository) ListWorkflowPackages(ctx context.Context, owner string) ([]
 func (r *Repository) GetWorkflowPackage(ctx context.Context, owner, refOrID, revisionID string) (WorkflowPackage, error) {
 	var resource orm.WorkflowResource
 	query := r.db.WithContext(ctx).Where("status = 'active' AND (owner_user_id = ? OR owner_user_id = '')", owner)
+	if revisionID != "" {
+		query = r.db.WithContext(ctx).Where("((status = 'active' AND (owner_user_id = ? OR owner_user_id = '')) OR (status = 'conversation' AND owner_user_id = ?))", owner, owner).
+			Where("id IN (SELECT plugin_resource_id FROM plugin_revisions WHERE id = ?)", revisionID)
+	}
 	if _, err := uuid.Parse(refOrID); err == nil {
 		query = query.Where("plugin_ref = ? OR plugin_id = ? OR id = ?", refOrID, refOrID, refOrID)
 	} else {
@@ -167,7 +180,7 @@ func (r *Repository) GetWorkflowPackage(ctx context.Context, owner, refOrID, rev
 	for _, key := range keys {
 		ordered[key] = files[key]
 	}
-	return WorkflowPackage{ResourceID: resource.ID, WorkflowRef: resource.WorkflowRef, WorkflowID: resource.WorkflowID,
+	return WorkflowPackage{ConversationSessionID: revision.ConversationSessionID, ResourceID: resource.ID, WorkflowRef: resource.WorkflowRef, WorkflowID: resource.WorkflowID,
 		Name: resource.Name, Description: resource.Description, WhenToUse: resource.WhenToUse,
 		SourceType: resource.SourceType, RevisionID: revision.ID, RevisionNo: revision.RevisionNo,
 		TreeHash: revision.TreeHash, GraphHash: revision.GraphHash, GraphVersion: revision.GraphSchemaVersion,
@@ -323,9 +336,17 @@ func (r *Repository) resolveArtifact(ctx context.Context, revision orm.WorkflowS
 	return append(json.RawMessage(nil), revision.ContentSnapshot...), "json", nil, 0, nil
 }
 
+// WithSelectionVersion reads the row and its selection clock in the same snapshot.
+// A historical row must not inherit the clock of the currently selected revision.
+func WithSelectionVersion(db *gorm.DB) *gorm.DB {
+	return db.Select(`*, CASE WHEN selected THEN
+		(SELECT state_version FROM plugin_sessions WHERE id = plugin_slot_revisions.session_id)
+		ELSE 0 END AS selection_version`)
+}
+
 func (r *Repository) ReadArtifact(ctx context.Context, owner, artifactID string) (Artifact, error) {
 	var revision orm.WorkflowSlotRevision
-	if err := r.db.WithContext(ctx).Where("id = ?", artifactID).First(&revision).Error; err != nil {
+	if err := WithSelectionVersion(r.db.WithContext(ctx)).Where("id = ?", artifactID).First(&revision).Error; err != nil {
 		return Artifact{}, ErrNotFound
 	}
 	if err := r.AuthorizeSession(ctx, revision.SessionID, owner); err != nil {
@@ -337,7 +358,7 @@ func (r *Repository) ReadArtifact(ctx context.Context, owner, artifactID string)
 	}
 	return Artifact{ID: revision.ID, SessionID: revision.SessionID, SlotID: revision.SlotID,
 		Slot: revision.Slot, StepID: revision.StepID, Attempt: revision.Attempt,
-		ProducerAttemptID: revision.ProducerAttemptID, Revision: revision.Revision,
+		ProducerAttemptID: revision.ProducerAttemptID, Revision: revision.Revision, SelectionVersion: revision.SelectionVersion,
 		ListIndex: revision.ListIndex, Selected: revision.Selected, Validity: revision.Validity,
 		ChangeSource: revision.ChangeSource, ContentType: contentType, Value: value, DraftVersion: draftVersion,
 		Caption: caption, Deleted: revision.Validity == "deleted", CreatedAt: revision.CreatedAt}, nil
@@ -698,6 +719,9 @@ var InitializeHostSession func(context.Context, *gorm.DB, orm.WorkflowSession, W
 func (r *Repository) createHostSession(ctx context.Context, owner, sessionID, conversationID, originHost,
 	originRef, controllerHost string, workflow WorkflowPackage, workflowMode, triggerHistoryID, intentContext string,
 	bindings []InputBinding, control ControlSettings) (orm.WorkflowSession, bool, error) {
+	if workflow.ConversationSessionID != "" && workflow.ConversationSessionID != sessionID {
+		return orm.WorkflowSession{}, false, ErrPermissionDenied
+	}
 	if control.Protocol != "" {
 		if control.Protocol != controlpolicy.Protocol || controllerHost != "external-agent" {
 			return orm.WorkflowSession{}, false, repositoryError("CONTROL_PROTOCOL_UNSUPPORTED")
@@ -732,8 +756,10 @@ func (r *Repository) createHostSession(ctx context.Context, owner, sessionID, co
 		}
 		var existing orm.WorkflowSession
 		if err := tx.Where("id = ?", sessionID).First(&existing).Error; err == nil {
+			// A saved or user-selected approval mode supersedes the preparation's
+			// mode. Replaying creation must preserve that run's current setting.
 			if existing.CreateUserID != owner || existing.WorkflowRevisionID != workflow.RevisionID ||
-				existing.ConversationID != conversationID || existing.WorkflowMode != workflowMode {
+				existing.ConversationID != conversationID || (existing.ApprovalMode == "" && existing.WorkflowMode != workflowMode) {
 				return ErrIdempotencyConflict
 			}
 			if triggerHistoryID != "" && existing.TriggerHistoryID == "" {
@@ -776,6 +802,9 @@ func (r *Repository) createHostSession(ctx context.Context, owner, sessionID, co
 				TriggerHistoryID: triggerHistoryID,
 				WorkflowMode:     workflowMode, Status: "active", CreateUserID: owner,
 				CreatedAt: now, UpdatedAt: now}
+			if err := ApplySavedApprovalMode(tx, &created); err != nil {
+				return err
+			}
 			if control.Protocol != "" {
 				binding, err := json.Marshal(controlstore.Binding{Required: control.BindingRequired, Provider: control.Provider})
 				if err != nil {
@@ -848,6 +877,7 @@ func (r *Repository) UpdateSessionIntent(ctx context.Context, sessionID, intentC
 }
 
 type TaskAttemptStatus struct {
+	Validity      string `json:"validity,omitempty"`
 	TaskID        string `json:"task_id"`
 	StepID        string `json:"step_id"`
 	Status        string `json:"status"`
@@ -971,7 +1001,7 @@ func attemptFailureReason(
 	summaries map[string]string,
 	toolFailures map[string]string,
 ) string {
-	if row.Status != "failed" && row.Status != "cancelled" && row.Status != "interrupted" {
+	if row.Status != "failed" && row.Status != "canceled" && row.Status != "interrupted" {
 		return ""
 	}
 	if reason := strings.TrimSpace(toolFailures[row.TaskID]); reason != "" {
@@ -1029,8 +1059,8 @@ func (r *Repository) WaitTaskStatuses(ctx context.Context, sessionID string, tas
 		terminal := len(rows) == len(taskIDs)
 		for _, row := range rows {
 			statuses[row.TaskID] = TaskAttemptStatus{TaskID: row.TaskID, StepID: row.StepID,
-				Status: row.Status, Attempt: row.Attempt, TerminalCode: row.TerminalCode}
-			if row.Status != "succeeded" && row.Status != "failed" && row.Status != "cancelled" && row.Status != "interrupted" {
+				Status: row.Status, Attempt: row.Attempt, TerminalCode: row.TerminalCode, Validity: row.Validity}
+			if (row.AdaptiveBoundaryPending && (row.Status == "succeeded" || row.Status == "failed")) || (row.Status != "succeeded" && row.Status != "failed" && row.Status != "canceled" && row.Status != "interrupted") {
 				terminal = false
 			}
 		}

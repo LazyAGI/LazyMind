@@ -1,9 +1,11 @@
+import { ReadOutlined } from '@ant-design/icons';
 import PaperReadingWorkspace from "@/modules/knowledge/components/PaperReadingWorkspace";
 import ExternalLink from '@/components/ExternalLink';
 import { createPdfScrollSync } from "@/components/ui/pdfScrollSync";
 import FileUtils from "@/modules/knowledge/utils/file";
 import { TIME_FORMAT } from "@/modules/knowledge/constants/common";
-import { Button, Input, message, Modal, Popover, Segmented, Tag, Tooltip, Select, Switch, Spin } from "antd";
+import { Alert, Button, Input, message, Modal, Popover, Segmented, Tag, Tooltip, Select, Switch, Spin } from "antd";
+import { isAxiosError } from "axios";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
 import type { ChangeEvent, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -18,15 +20,14 @@ import {
   CopyOutlined,
   CloseOutlined,
   FileImageOutlined,
-  HistoryOutlined,
   MenuOutlined,
   MessageOutlined,
   SnippetsOutlined,
 } from "@ant-design/icons";
 import { isPaperLibrary } from "../../paper/store";
+import { safePaperUrl } from "../../paper/model";
 import moment from "moment";
 import { Doc } from "@/api/generated/core-client";
-import type { Conversation } from "@/api/generated/chatbot-client";
 import { Segment } from "@/api/generated/knowledge-client";
 
 import type { Dataset as KnowledgeDataset } from "@/api/generated/knowledge-client";
@@ -58,9 +59,8 @@ import {listPdfDocumentHighlights,savePdfSelectionNote} from '@/modules/knowledg
 import type { DocumentChatSelection } from "@/modules/knowledge/components/PdfTemporaryChat/types";
 import PdfTemporaryChat from "@/modules/knowledge/components/PdfTemporaryChat";
 import type { PdfTemporaryChatHandle } from "@/modules/knowledge/components/PdfTemporaryChat";
-import { readCachedPdfChat, touchCachedPdfChat } from "@/modules/knowledge/components/PdfTemporaryChat/cache";
+import HistoryMenu from "@/modules/knowledge/components/PdfTemporaryChat/HistoryMenu";
 import { localizeErrorCode } from "@/components/request";
-import { ChatServiceApi } from "@/modules/chat/utils/request";
 import { TranslationUnavailableError } from "@/modules/knowledge/api/translation";
 import { translationProviderDisplayName } from "@/modules/modelProvider/translationProviderNames";
 import { getTranslationProgressLabel, resolveDocumentTranslationProvider, useDocumentTranslationService, usePdfSelectionTranslation } from "./translationUiState";
@@ -106,6 +106,8 @@ import "./paperWorkspace.scss";
 type KnowledgeDetail = Doc & {
   file_url?: string;
   download_file_url?: string;
+  prebuilt_source_path?: string;
+  prebuilt_source_url?: string;
 };
 
 type KnowledgeDatasetWithProcessingLevel = KnowledgeDataset & {
@@ -161,6 +163,7 @@ const KnowledgeDocumentContent = () => {
   const { knowledgeBaseId = "", knowledgeId = "" } = useParams();
   const documentKey=`${knowledgeBaseId}:${knowledgeId}`;
   const knowledgeDetail=loadedDocument?.key===documentKey?loadedDocument.detail:undefined;
+  const prebuiltSourcePath = knowledgeDetail?.prebuilt_source_path?.trim();
   const currentDataset=useDatasetPermissionStore(state=>state.currentDataset);
   const requestedDatasetId=useDatasetPermissionStore(state=>state.requestedDatasetId);
   const datasetError=useDatasetPermissionStore(state=>state.datasetError);
@@ -174,9 +177,11 @@ const KnowledgeDocumentContent = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const [segmentDetail, setSegmentDetail] = useState<Segment>();
+  const [missingCitation, setMissingCitation] = useState<{ group: string; segmentId: string }>();
   const [developerActive, setDeveloperActive] = useState(isDeveloperModeActive);
   const fileViewerRef = useRef<FileViewerRef>(null);
   const [guideMode, setGuideMode] = useState(false);
+  const [documentActionsOpen, setDocumentActionsOpen] = useState(false);
   const [guidePreviousPdfPosition,setGuidePreviousPdfPosition]=useState<{page:number;progress:number}>();
   useEffect(()=>setGuidePreviousPdfPosition(undefined),[knowledgeBaseId,knowledgeId]);
   const [sourceMounted, setSourceMounted] = useState(false);
@@ -186,6 +191,7 @@ const KnowledgeDocumentContent = () => {
   const [exportingImagePdf, setExportingImagePdf] = useState(false);
   const [documentChatSelection, setDocumentChatSelection] =
     useState<DocumentChatSelection | null>(null);
+  const [studyResultsHost, setStudyResultsHost] = useState<HTMLDivElement | null>(null);
   const [previewSideTab, setPreviewSideTab] = useState("chat");
   const [translationPanelMode, setTranslationPanelMode] = useState<"selection" | "document">("selection");
   const [paperDetailsOpened, setPaperDetailsOpened] = useState(false);
@@ -208,7 +214,9 @@ const KnowledgeDocumentContent = () => {
     try { localStorage.setItem("paper-reader:assistant-width", String(width)); } catch { /* Reading remains usable without storage. */ }
   };
   const [paperIR, setPaperIR] = useState<PdfIRDocument>();
+  const paperSourceReady = useMemo(() => paperIR?.blocks.some(block => Boolean(block.text?.trim() || block.latex?.trim() || block.table?.rows?.length || block.image?.captions?.length)), [paperIR]);
   const [pdfNavigateTo, setPdfNavigateTo] = useState<{id:string;requestId:number}>();
+  const [pdfQuoteRequest, setPdfQuoteRequest] = useState<{ quote: string; requestId: number }>();
   const [pdfNavigateToPage, setPdfNavigateToPage] = useState<{page:number;requestId:number}>();
   const [pdfNavigateToPosition,setPdfNavigateToPosition]=useState<{page:number;progress:number;requestId:number;sourceLocator?:boolean;bbox?:number[]}>();
   useEffect(()=>{
@@ -253,7 +261,7 @@ const KnowledgeDocumentContent = () => {
     const observer=new ResizeObserver(entries=>update(entries[0]?.contentRect.width||0));observer.observe(element);
     return()=>observer.disconnect();
   }, [documentReady]);
-  useEffect(()=>{setPaperDetailsOpened(false);setPanelLayout("right");setPreviewSideTab("chat");setPaperIR(undefined);setNativePdfOutline([]);setPdfNavigateTo(undefined);setPdfNavigateToPage(undefined);setPdfNavigateToPosition(undefined);setPaperNavTab("outline");},[knowledgeBaseId,knowledgeId]);
+  useEffect(()=>{setPdfQuoteRequest(undefined);setPaperDetailsOpened(false);setPanelLayout("right");setPreviewSideTab("chat");setPaperIR(undefined);setNativePdfOutline([]);setPdfNavigateTo(undefined);setPdfNavigateToPage(undefined);setPdfNavigateToPosition(undefined);setPaperNavTab("outline");},[knowledgeBaseId,knowledgeId]);
   const navigatePaperPage=useCallback((page:number)=>{setPdfNavigateToPage({page,requestId:++navigationSequence.current});},[]);
   const navigatePaperBlock=useCallback((id:string)=>{
     setPdfNavigateTo({id,requestId:++navigationSequence.current});
@@ -263,9 +271,9 @@ const KnowledgeDocumentContent = () => {
     Array<{ label: ReactNode; value: string }>
   >([]);
   const [showSegmentSequence, setShowSegmentSequence] = useState(true);
-  const [documentChatHistory, setDocumentChatHistory] = useState<Conversation[]>([]);
-  const [selectedDocumentConversation, setSelectedDocumentConversation] = useState<string>();
-  const [chatHistoryPopoverOpen, setChatHistoryPopoverOpen] = useState(false);
+  const [activeDocumentChat, setActiveDocumentChat] = useState<{ documentKey: string; id: string; title?: string }>();
+  const activeChat = activeDocumentChat?.documentKey === documentKey ? activeDocumentChat : undefined;
+  const zh = i18n.language.startsWith("zh");
   const {
     configured: translationConfigured,
     provider: translationProvider,
@@ -372,8 +380,10 @@ const KnowledgeDocumentContent = () => {
   const [revisionLoading, setRevisionLoading] = useState(false);
   const [revisionTranslatingWith, setRevisionTranslatingWith] = useState<"api" | "llm">();
   const cancelledPdfJobsRef = useRef(new Set<string>());
+  const prebuiltSegmentsReady =
+    Boolean(prebuiltSourcePath) && datasetIdentified && knowledgeDetail?.processing_status === "ready";
   const canShowSegments =
-    developerActive && processingLevelSupportsSegments(processingLevel);
+    (developerActive || prebuiltSegmentsReady) && processingLevelSupportsSegments(processingLevel);
 
   const refreshPdfCapabilities = useCallback(async () => {
     if (!knowledgeBaseId || !knowledgeId) return;
@@ -464,34 +474,6 @@ const KnowledgeDocumentContent = () => {
     setVocabularyPhrase(selection);
     setVocabularyWord(words[0]);
   }, []);
-
-  const refreshDocumentChatHistory = useCallback(() => {
-    if (!knowledgeId) return;
-    ChatServiceApi().conversationServiceListConversations(
-      { pageSize: 100 },
-      {
-        params: {
-          include_ephemeral: true,
-          source_type: "pdf_preview",
-          source_document_id: knowledgeId,
-          is_task_conv: false,
-        },
-        silentError: true,
-      } as never,
-    ).then((response) => {
-      const conversations = response.data.conversations || [];
-      setDocumentChatHistory(conversations);
-      const cached = readCachedPdfChat(knowledgeId);
-      if (cached && conversations.some((item) => item.conversation_id === cached.conversationId)) {
-        setSelectedDocumentConversation((current) => current || cached.conversationId);
-      }
-    }).catch(() => {});
-  }, [knowledgeId]);
-
-  useEffect(() => {
-    setSelectedDocumentConversation(undefined);
-    refreshDocumentChatHistory();
-  }, [refreshDocumentChatHistory]);
 
   const askPdfSelection = useCallback((selection: PdfTextSelection & Pick<DocumentChatSelection, "quickExplain">) => {
 
@@ -615,6 +597,7 @@ const KnowledgeDocumentContent = () => {
   const segmentId = useMemo(() => {
     return searchParams.get("segement_id") || "";
   }, [searchParams]);
+  const hasCitationLookup = Boolean(segmentId && (group || prebuiltSourcePath));
 
   useEffect(() => {
     let cancelled = false;
@@ -660,24 +643,29 @@ const KnowledgeDocumentContent = () => {
     };
   }, []);
 
-  const getSegmentDetail = useCallback(() => {
-    if (group && segmentId) {
-      SegmentServiceApi()
-        .segmentServiceGetSegment({
-          dataset: knowledgeBaseId,
-          document: knowledgeId,
-          segment: segmentId,
-          group: group,
-        })
-        .then((res) => {
-          setSegmentDetail(res.data);
-        });
-    }
-  }, [group, segmentId, knowledgeBaseId, knowledgeId]);
-
   useEffect(() => {
-    getSegmentDetail();
-  }, [group, segmentId, getSegmentDetail]);
+    setSegmentDetail(undefined);
+    setMissingCitation(undefined);
+    if (!hasCitationLookup) return;
+
+    const controller = new AbortController();
+    void SegmentServiceApi()
+      .segmentServiceGetSegment({
+        dataset: knowledgeBaseId,
+        document: knowledgeId,
+        segment: segmentId,
+        group: group || undefined,
+      }, { signal: controller.signal })
+      .then((res) => {
+        if (!controller.signal.aborted) setSegmentDetail(res.data);
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted && isAxiosError(error) && error.response?.status === 404) {
+          setMissingCitation({ group, segmentId });
+        }
+      });
+    return () => controller.abort();
+  }, [group, hasCitationLookup, knowledgeBaseId, knowledgeId, segmentId]);
 
   const originalPreviewFile = useMemo(() => {
     const filePath = /\.pdf$/i.test(knowledgeDetail?.display_name || "")
@@ -994,8 +982,16 @@ const KnowledgeDocumentContent = () => {
     t,
   ]);
 
+  const prebuiltSourceUrl = prebuiltSourcePath ? safePaperUrl(knowledgeDetail?.prebuilt_source_url) : undefined;
   const documentMetadata = [
-          { label: t("knowledge.source"), value: t("knowledge.localFile") },
+          {
+            label: t("knowledge.source"),
+            value: prebuiltSourceUrl ? (
+              <ExternalLink href={prebuiltSourceUrl} rel="noreferrer noopener" target="_blank">
+                {prebuiltSourcePath}
+              </ExternalLink>
+            ) : prebuiltSourcePath || t("knowledge.localFile"),
+          },
           {
             label: t("knowledge.createTime"),
             value: moment(knowledgeDetail?.create_time).format(TIME_FORMAT),
@@ -1005,7 +1001,7 @@ const KnowledgeDocumentContent = () => {
             value: knowledgeDetail?.creator || "-",
           },
           {
-            label: t("knowledge.originalFile"),
+            label: t(prebuiltSourcePath ? "knowledge.documentTextFile" : "knowledge.originalFile"),
             value: (
               <ExternalLink
                 href={isPdfDocument ? originalPreviewFile : previewFile}
@@ -1042,9 +1038,14 @@ const KnowledgeDocumentContent = () => {
 
   const readerBackButton = <button className="paper-library-back" type="button" onClick={()=>navigate(`/lib/knowledge/detail/${knowledgeBaseId}${["aiwrite","aireview","chat"].includes(searchParams.get("from")||"")?"?from=aiwrite":""}`)}><ArrowLeftOutlined/><span>{isPaperDocument ? (i18n.language.startsWith("zh")?"论文集":"Paper collection") : (getKbDetail()?.display_name || t("layout.knowledgeBase"))}</span></button>;
   const readerDocumentActions = (readingTools?: React.ReactNode) => <div className="paper-workspace-header-actions">
-    <Popover trigger="click" placement="bottomRight" overlayClassName="paper-document-actions-popover" content={<div className="paper-document-actions">
+    <Popover open={documentActionsOpen} onOpenChange={setDocumentActionsOpen} trigger="click" placement="bottomRight" overlayClassName="paper-document-actions-popover" content={<div className="paper-document-actions">
       <strong>{knowledgeDetail?.display_name}</strong>
       <div>{pageTitle}</div>
+      {isPaperDocument && !guideMode && <Button type="text" icon={<InfoCircleOutlined/>} onClick={() => {
+        setDocumentActionsOpen(false);
+        setPreviewSideTab("info");
+        setPreviewSideCollapsed(false);
+      }}>{t("paperTasks.paperInfo")}</Button>}
       {readingTools}
       {!isPaperDocument && <dl className="paper-document-metadata">{documentMetadata.filter(item=>!item.hidden).map(item=><div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>}
       {developerActive && <div><code>{knowledgeId}</code><Button type="text" icon={<CopyOutlined/>} aria-label={t("common.copy")} onClick={async()=>{try{await writeTextToClipboard(knowledgeId);message.success(t("knowledge.copySuccess"));}catch{message.error(t("knowledge.copyFailedManual"));}}}/></div>}
@@ -1074,10 +1075,22 @@ const KnowledgeDocumentContent = () => {
           ir={paperIR} getPdfData={getGuidePdfData} getPdfVersion={getGuidePdfVersion} onModeChange={setGuideMode}
           auxiliaryOpen={!previewSideCollapsed} auxiliaryTab={previewSideTab}
           onAuxiliary={tab=>{setPreviewSideCollapsed(!tab);if(tab){setPreviewSideTab(tab);if(tab==="chat")setActivatedDocumentChatKey(documentKey);}}}
+          onPaperCitation={target => {
+            const requestId = ++navigationSequence.current;
+            if ("page" in target) {
+              setPdfQuoteRequest(undefined);
+              setPdfNavigateToPage({page: target.page, requestId});
+            } else {
+              setPdfQuoteRequest({quote: target.quote, requestId});
+            }
+          }}
           onReturnSource={guidePreviousPdfPosition?()=>{setPdfNavigateToPosition({...guidePreviousPdfPosition,requestId:++navigationSequence.current});setGuidePreviousPdfPosition(undefined);}:undefined}
           onNavigate={e=>{setGuidePreviousPdfPosition(pdfViewPosition);setPdfNavigateTo(undefined);const bbox=e.locator.kind==="page"?undefined:e.locator.bbox;setPdfNavigateToPosition({page:e.locator.page+1,progress:Math.max(0,(bbox?.[1]||0)-.1),requestId:++navigationSequence.current,sourceLocator:true,bbox});}}
           source={(readingModeSwitch) => <>        <div ref={sourcePaneRef} className="knowledge-preview-file-column paper-reader-pane">
           {!isPdfDocument && <header className="document-reader-header">{readerBackButton}<span title={knowledgeDetail?.display_name}>{knowledgeDetail?.display_name}</span>{readerDocumentActions()}</header>}
+          {prebuiltSourcePath && missingCitation?.group === group && missingCitation.segmentId === segmentId && (
+            <Alert banner showIcon type="warning" message={t("knowledge.missingHistoricalCitation")} />
+          )}
           {isPdfDocument && !guideMode && <PaperOutlineRail document={paperIR} nativeOutline={nativePdfOutline} currentPage={pdfViewPosition.page} onNavigate={navigatePaperBlock} onNavigatePage={navigatePaperPage}/> }
             <FileViewer
               ref={fileViewerRef}
@@ -1087,9 +1100,12 @@ const KnowledgeDocumentContent = () => {
               pdfHeaderCenter={readingModeSwitch}
               pdfHeaderEnd={readerDocumentActions}
               pdfIRTarget={isPaperDocument ? {dataset: knowledgeBaseId, document: knowledgeId, canWrite: hasWritePermission} : undefined}
+              studyResultsHost={studyResultsHost}
+              onOpenStudyResults={isPaperDocument ? () => {setPreviewSideTab("study");setPreviewSideCollapsed(false);} : undefined}
               onPdfIRDocumentChange={setPaperIR}
               onPdfOutlineChange={setNativePdfOutline}
               pdfNavigateTo={pdfNavigateTo}
+              pdfQuoteRequest={pdfQuoteRequest}
               pdfNavigateToPage={pdfNavigateToPage}
               pdfNavigateToPosition={pdfNavigateToPosition}
               pdfNoteHighlights={savedNotes?.key===`${knowledgeBaseId}/${knowledgeId}`?savedNotes.highlights:[]}
@@ -1136,24 +1152,26 @@ const KnowledgeDocumentContent = () => {
           auxiliary={<>        <div ref={panelRef} style={panelLayout==="floating"?{"--paper-panel-x":`${floatingPosition.x}px`,"--paper-panel-y":`${floatingPosition.y}px`} as React.CSSProperties:undefined} className={`paper-chat-pane knowledge-preview-panel-column${previewSideCollapsed?" is-collapsed":""}`} aria-hidden={previewSideCollapsed}>
           {knowledgeDetail&&<>
             <div className="paper-chat-open-content">
-              <div className="paper-chat-toolbar" tabIndex={panelLayout==='floating'?0:undefined} aria-label={panelLayout==='floating'?(i18n.language.startsWith("zh")?"移动浮动面板":"Move floating panel"):undefined}
+              <div className={`paper-chat-toolbar${previewSideTab === "chat" && isPaperDocument ? " paper-chat-toolbar--assistant" : ""}`} tabIndex={panelLayout==='floating'?0:undefined} aria-label={panelLayout==='floating'?(i18n.language.startsWith("zh")?"移动浮动面板":"Move floating panel"):undefined}
                 onPointerDown={event=>{if(panelLayout!=='floating'||event.button!==0||!event.currentTarget.contains(event.target as Node)||(event.target as HTMLElement).closest('button,input,select,.ant-segmented'))return;panelDrag.current={x:event.clientX,y:event.clientY,left:floatingPosition.x,top:floatingPosition.y};event.currentTarget.setPointerCapture(event.pointerId);}}
                 onPointerMove={event=>{const start=panelDrag.current;if(start)moveFloatingPanel(start.left+event.clientX-start.x,start.top+event.clientY-start.y);}}
                 onPointerUp={()=>{panelDrag.current=undefined;}} onPointerCancel={()=>{panelDrag.current=undefined;}} onLostPointerCapture={()=>{panelDrag.current=undefined;}}
                 onKeyDown={event=>{if(panelLayout!=='floating'||event.target!==event.currentTarget)return;const offset=event.key==='ArrowLeft'?[-24,0]:event.key==='ArrowRight'?[24,0]:event.key==='ArrowUp'?[0,-24]:event.key==='ArrowDown'?[0,24]:undefined;if(offset){event.preventDefault();moveFloatingPanel(floatingPosition.x+offset[0],floatingPosition.y+offset[1]);}}}
-              ><strong>{previewSideTab==="navigation"?<MenuOutlined/>:previewSideTab==="translation"?<TranslationOutlined/>:previewSideTab==="info"?<InfoCircleOutlined/>:previewSideTab==="notes"?<EditOutlined/>:<MessageOutlined/>} {previewSideTab==="navigation" ? t("paperShell.documentNavigation") : previewSideTab==="translation" ? (i18n.language.startsWith("zh") ? "翻译" : "Translation") : previewSideTab==="info" ? (i18n.language.startsWith("zh") ? "论文信息" : "Paper information") : previewSideTab==="notes" ? paperNotesLabel : isPaperDocument?t("paperShell.assistant",{defaultValue:"Paper assistant"}):t("paperShell.documentAssistant",{defaultValue:"Document assistant"})}</strong>{previewSideTab === "translation" && (<div className="knowledge-translation-modes knowledge-translation-modes--header"><Segmented size="small" value={translationPanelMode} options={[{label:"划词翻译",value:"selection"},{label:"全文翻译",value:"document"}]} onChange={(value: string | number) => {
+              ><strong title={previewSideTab === "chat" ? activeChat?.title : undefined}>{previewSideTab==="study"?<ReadOutlined/>:previewSideTab==="navigation"?<MenuOutlined/>:previewSideTab==="translation"?<TranslationOutlined/>:previewSideTab==="info"?<InfoCircleOutlined/>:previewSideTab==="notes"?<EditOutlined/>:<MessageOutlined/>} {previewSideTab==="study" ? "研读结果" : previewSideTab==="navigation" ? t("paperShell.documentNavigation") : previewSideTab==="translation" ? (i18n.language.startsWith("zh") ? "翻译" : "Translation") : previewSideTab==="info" ? (i18n.language.startsWith("zh") ? "论文信息" : "Paper information") : previewSideTab==="notes" ? paperNotesLabel : activeChat?.title || (isPaperDocument?t("paperShell.assistant",{defaultValue:"Paper assistant"}):t("paperShell.documentAssistant",{defaultValue:"Document assistant"}))}</strong>{previewSideTab === "translation" && (<div className="knowledge-translation-modes knowledge-translation-modes--header"><Segmented size="small" value={translationPanelMode} options={[{label:"划词翻译",value:"selection"},{label:"全文翻译",value:"document"}]} onChange={(value: string | number) => {
                   if (value === "document") showFullTranslation();
                   else setTranslationPanelMode("selection");
                 }} /></div>)}<div className="paper-chat-toolbar-actions">
-                {previewSideTab === "chat" && <Button type="text" icon={<PlusOutlined/>} aria-label={t("knowledge.pdfChatNew")} onClick={()=>paperChatRef.current?.startNewConversation()}/>}
-                {previewSideTab === "chat" && <Popover trigger="click" placement="bottomRight" open={chatHistoryPopoverOpen} onOpenChange={setChatHistoryPopoverOpen} content={<Select allowClear className="knowledge-preview-chat-history-select" placeholder={t("knowledge.pdfChatHistoryPlaceholder")} value={selectedDocumentConversation} options={documentChatHistory.map(conversation=>({value:conversation.conversation_id||"",label:`${conversation.display_name||t("knowledge.pdfChatPanelLabel")} · ${moment(conversation.update_time).format("MM-DD HH:mm")}`})).filter(option=>Boolean(option.value))} onChange={(value:string|undefined)=>{setSelectedDocumentConversation(value||undefined);if(value)touchCachedPdfChat(knowledgeId,value);setChatHistoryPopoverOpen(false);}}/>}>
-                  <Button type="text" icon={<HistoryOutlined/>} aria-label={t("paperShell.history",{defaultValue:"Conversation history"})}/>
-                </Popover>}
-                <PaperPanelLayoutMenu value={panelLayout} onChange={choosePanelLayout}/><Button type="text" icon={<CloseOutlined/>} aria-label={isPaperDocument?t("paperShell.collapseChat",{defaultValue:"Collapse assistant"}):t("paperShell.collapseDocumentAssistant",{defaultValue:"Collapse document assistant"})} onClick={()=>setPreviewSideCollapsed(true)}/>
+                {previewSideTab === "chat" && <>
+                  <Button type="text" size="small" icon={<PlusOutlined aria-hidden/>} onClick={() => paperChatRef.current?.startNewConversation()}>{zh ? "新建对话" : "New chat"}</Button>
+                  <HistoryMenu key={documentKey} dataset={knowledgeBaseId} document={knowledgeId} active={activeChat?.id} zh={zh}
+                    onSelect={row => paperChatRef.current?.openConversation(row) ?? Promise.resolve(false)} />
+                </>}
+                <PaperPanelLayoutMenu value={panelLayout} onChange={choosePanelLayout}/><Button type="text" icon={<CloseOutlined/>} title={previewSideTab === "chat" && isPaperDocument ? (zh ? "关闭论文助手" : "Close paper assistant") : undefined} aria-label={previewSideTab==="study"?"关闭研读结果":isPaperDocument && previewSideTab === "chat" ? (zh ? "关闭论文助手" : "Close paper assistant") : isPaperDocument?t("paperShell.collapseChat",{defaultValue:"Collapse assistant"}):t("paperShell.collapseDocumentAssistant",{defaultValue:"Collapse document assistant"})} onClick={()=>setPreviewSideCollapsed(true)}/>
               </div></div>
+              {isPaperDocument && previewSideTab === "study" && !previewSideCollapsed && <div className="paper-assistant-pane" ref={setStudyResultsHost}/>}
               {!isPaperDocument && <div className="paper-assistant-pane document-navigation-pane" hidden={previewSideTab !== "navigation"}>
           <PaperReaderSidebar paperMode={datasetIdentified&&isPaperLibrary(currentDataset?.scene)} currentPage={pdfViewPosition.page} isPdf={isPdfDocument} document={paperIR} nativeOutline={nativePdfOutline} activeTab={paperNavTab} onTabChange={setPaperNavTab} onNavigate={navigatePaperBlock} onNavigatePage={navigatePaperPage} onCollapse={()=>setPreviewSideCollapsed(true)} referenceCount={referenceCount}
-            segments={canShowSegments&&knowledgeDetail?<><div className="paper-segment-options"><Select value={segmentViewKey||undefined} options={segmentViewOptions} onChange={setSegmentViewKey}/><label>{t("knowledge.sequence")} <Switch size="small" checked={showSegmentSequence} onChange={setShowSegmentSequence}/></label></div><KnowledgeTabs knowledgeDetail={knowledgeDetail} onGetItemInfo={setSegmentDetail} onAskSegment={askSegment} activeKey={segmentViewKey} onActiveKeyChange={setSegmentViewKey} onOptionsChange={handleSegmentViewOptionsChange} showSequence={showSegmentSequence}/></>:undefined}
+            segments={canShowSegments&&knowledgeDetail?<><div className="paper-segment-options"><Select value={segmentViewKey||undefined} options={segmentViewOptions} onChange={setSegmentViewKey}/><label>{t("knowledge.sequence")} <Switch size="small" checked={showSegmentSequence} onChange={setShowSegmentSequence}/></label></div><KnowledgeTabs knowledgeDetail={knowledgeDetail} onGetItemInfo={setSegmentDetail} onAskSegment={developerActive ? askSegment : undefined} activeKey={segmentViewKey} onActiveKeyChange={setSegmentViewKey} onOptionsChange={handleSegmentViewOptionsChange} showSequence={showSegmentSequence}/></>:undefined}
           />
               </div>}
               <div className="paper-assistant-pane" hidden={previewSideTab !== "translation"}>
@@ -1175,7 +1193,7 @@ const KnowledgeDocumentContent = () => {
               </div>
               {paperDetailsOpened && <div className="paper-assistant-pane" hidden={previewSideTab !== "info" && previewSideTab !== "notes"}><PaperReaderDetails documentVocabulary={isVocabularyEnabled()?<DocumentVocabularyPanel documentId={knowledgeId} refreshToken={vocabularyRefreshToken}/>:undefined} datasetId={knowledgeBaseId} documentId={knowledgeId} fileName={knowledgeDetail.display_name||""} canWrite={hasWritePermission} refreshToken={notesRevision} selectedNoteId={selectedNoteId} initialTab={previewSideTab==="notes"?paperNotesTab:"info"} onTabChange={setPaperNotesTab} onNoteDeleted={id=>{setSelectedNoteId(current=>current===id?undefined:current);setSavedNotes(current=>current?{...current,highlights:current.highlights.filter(item=>item.id!==id)}:current);}} onNavigatePage={page=>{setPdfNavigateToPage({page,requestId:++navigationSequence.current});}} onNavigateNote={source=>{setPdfNavigateToPosition({page:source.page,progress:Math.max(0,(source.rects?.[0]?.[1]??0)-.12),requestId:++navigationSequence.current});}}/></div>}
               <div className="paper-assistant-pane" hidden={previewSideTab !== "chat"}>
-              {(isPaperDocument || activatedDocumentChatKey===documentKey) && <PdfTemporaryChat newConversationInToolbar ref={paperChatRef} key={`${knowledgeBaseId}:${knowledgeId}`} paperMode={isPaperDocument} onClearSelection={()=>setDocumentChatSelection(null)} onNavigateSelection={selection=>{if(selection.page){handlePdfViewPositionChange({page:selection.page,progress:0});setPdfNavigateToPage({page:selection.page,requestId:++navigationSequence.current});}}} datasetId={knowledgeBaseId} documentId={knowledgeId} fileName={knowledgeDetail.display_name||""} selection={documentChatSelection||undefined} conversationToLoad={selectedDocumentConversation} onConversationChange={setSelectedDocumentConversation} onHistoryChange={refreshDocumentChatHistory} onClose={()=>{setDocumentChatSelection(null);setPreviewSideCollapsed(true);}}/>}
+              {(isPaperDocument || activatedDocumentChatKey===documentKey) && <PdfTemporaryChat paperSourceReady={paperSourceReady} newConversationInToolbar ref={paperChatRef} key={`${knowledgeBaseId}:${knowledgeId}`} paperMode={isPaperDocument} onClearSelection={()=>setDocumentChatSelection(null)} onNavigateSelection={selection=>{if(selection.page){handlePdfViewPositionChange({page:selection.page,progress:0});setPdfNavigateToPage({page:selection.page,requestId:++navigationSequence.current});}}} datasetId={knowledgeBaseId} documentId={knowledgeId} fileName={knowledgeDetail.display_name||""} selection={documentChatSelection||undefined} onConversationChange={(id, title) => setActiveDocumentChat(id ? { documentKey, id, title } : undefined)} onClose={()=>{setDocumentChatSelection(null);setPreviewSideCollapsed(true);}}/>}
               </div>
             </div>
 
@@ -1184,7 +1202,7 @@ const KnowledgeDocumentContent = () => {
 </>}
           dock={<>        <PaperToolDock label={i18n.language.startsWith("zh")?"阅读工具":"Reading tools"} activeTool={previewSideCollapsed ? undefined : previewSideTab}
           tools={[
-            ...(isPaperDocument?[{id:"notes",label:paperNotesLabel,icon:<EditOutlined/>}]:[]),
+            ...(isPaperDocument?[{id:"study",label:"研读结果",icon:<ReadOutlined/>},{id:"notes",label:paperNotesLabel,icon:<EditOutlined/>}]:[]),
             ...(!isPaperDocument?[{id:"navigation",label:t("paperShell.documentNavigation"),icon:<MenuOutlined/>}]:[]),
             {id:"translation",label:i18n.language.startsWith("zh")?"翻译":"Translation",icon:<TranslationOutlined/>},
             {id:"chat",label:t(isPaperDocument?"paperShell.assistant":"paperShell.documentAssistant"),icon:<MessageOutlined/>},

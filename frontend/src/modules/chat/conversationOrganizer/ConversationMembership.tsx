@@ -1,3 +1,4 @@
+import { EditOutlined, PushpinOutlined, PushpinFilled, FolderOutlined, InboxOutlined, DeleteOutlined } from "@ant-design/icons";
 import { Button, Dropdown, Modal, message } from "antd";
 import { ChatServiceApi } from "@/modules/chat/utils/request";
 import ArchiveConversationModal from "@/modules/chat/components/ArchiveConversationModal";
@@ -25,11 +26,11 @@ export default function ConversationMembership({ conversationId, groupId, groupK
   return <>
     {modalContextHolder}
     <Dropdown destroyPopupOnHide overlayClassName={conversationMenuClassName(conversationId)} trigger={["hover", "click", "contextMenu"]} open={menuOpen} onOpenChange={onMenuOpenChange} menu={{ rootClassName: conversationMenuClassName(conversationId), onClick: ({ domEvent }) => { domEvent.stopPropagation(); onMenuOpenChange?.(false); }, items: [
-      ...(!groupId || groupKind === "project" ? [{ key: "pin", label: t(pinned ? "chat.unpinConversation" : "chat.pinConversation"), onClick: async () => { await ChatServiceApi().conversationServiceSetPinned(conversationId, !pinned); emitConversationGroupsChanged(); } }] : []),
-      { key: "rename", label: t("conversationOrganizer.renameConversation"), onClick: onRename },
-      ...(groupKind === "project" ? [] : [{ key: "move", label: t("conversationOrganizer.adjustMembership"), disabled, children: conversationGroupSubmenu({ conversationId, groupId, title, isTaskConv }, () => setOpen(true)) }]),
-      { key: "archive", label: t("settingsPage.recovery.archiveAction"), disabled, onClick: () => setArchiveOpen(true) },
-      { key: "trash", label: t("common.delete"), disabled, danger: true, onClick: async () => { await modal.confirm({
+      { key: "rename", icon: <EditOutlined aria-hidden />, label: t("conversationOrganizer.renameConversation"), onClick: onRename },
+      ...(!groupId || groupKind === "project" ? [{ key: "pin", icon: pinned ? <PushpinFilled aria-hidden /> : <PushpinOutlined aria-hidden />, label: t(pinned ? "chat.unpinConversation" : "chat.pinConversation"), onClick: async () => { await ChatServiceApi().conversationServiceSetPinned(conversationId, !pinned); emitConversationGroupsChanged(); } }] : []),
+      ...(groupKind === "project" ? [] : [{ key: "move", icon: <FolderOutlined aria-hidden />, label: t("conversationOrganizer.groups"), disabled, children: conversationGroupSubmenu({ conversationId, groupId, title, isTaskConv }, () => setOpen(true)) }]),
+      { key: "archive", icon: <InboxOutlined aria-hidden />, label: t("settingsPage.recovery.archiveAction"), disabled, onClick: () => setArchiveOpen(true) },
+      { key: "trash", icon: <DeleteOutlined aria-hidden />, label: t("common.delete"), disabled, danger: true, onClick: async () => { await modal.confirm({
         className: "conversation-trash-confirm",
         width: 420,
         title: t("settingsPage.recovery.moveToTrashTitle"),

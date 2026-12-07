@@ -115,6 +115,8 @@ class WorkflowAgentContribution:
     # This callback is never exposed as a model tool.
     bind_successor: Optional[Callable[[Dict[str, Any]], None]] = None
     pending_ask: Optional[Dict[str, Any]] = None
+    # Only Core-admitted, exact lifecycle controls can use this host path.
+    continuation_tools: Optional[List[Any]] = None
 
     @property
     def required_tool_names(self) -> tuple[str, ...]:
@@ -144,7 +146,7 @@ def _step_request_input(bound_input: Optional[str], session_id: str, request_quo
 
     cfg = _agentic_config()
     current_input = str(
-        bound_input or cfg.get('workflow_current_query') or cfg.get('query') or ''
+        bound_input if bound_input is not None else cfg.get('workflow_current_query') or cfg.get('query') or ''
     ).strip()
     if request_quote:
         if not request_quote.strip() or request_quote not in current_input:
@@ -254,10 +256,6 @@ def _handoff_tool(
                 'WORKFLOW_SESSION_NOT_INITIALIZED',
                 'Call the selected trigger Workflow tool before using Session tools.',
             )
-        if checkpoint:
-            waiting = checkpoint.guard(selected_session_id, [step_id])
-            if waiting:
-                return _result_text(waiting)
         client = _client()
         state_refreshed = False
         for attempt in range(2):
@@ -265,6 +263,13 @@ def _handoff_tool(
             paused = _paused_workflow_result(frontier)
             if paused:
                 return paused
+            pending = _adaptive_input_required_result(frontier)
+            if pending:
+                return pending
+            if checkpoint and attempt == 0:
+                waiting = checkpoint.guard(selected_session_id, [step_id])
+                if waiting:
+                    return _result_text(waiting)
             allowed = set(frontier.get('ready_steps') or [])
             allowed.update(frontier.get('retryable_steps') or [])
             rewindable = set(frontier.get('rewindable_steps') or [])
@@ -447,7 +452,7 @@ def _compact_transition_result(result: Dict[str, Any]) -> Dict[str, Any]:
         or workflow_state.get('status') == 'completed'
         or compact.get('status') == 'completed'
     )
-    if completed:
+    if completed and compact.get('status') != 'failed':
         compact['status'] = 'completed'
         compact.setdefault('outcome', 'workflow_completed')
     elif not compact.get('status') and workflow_state.get('status'):
@@ -544,7 +549,7 @@ def _with_terminal_agent_control(result: Dict[str, Any], workflow_id: str = '', 
     paused = _paused_workflow_result(result)
     if paused:
         return paused
-    pending = _input_required_result(result)
+    pending = _adaptive_input_required_result(result) or _input_required_result(result)
     if pending:
         return {**result, **pending}
     # A material boundary needs a user-visible result, not guessed replacement input.
@@ -555,6 +560,11 @@ def _with_terminal_agent_control(result: Dict[str, Any], workflow_id: str = '', 
         return {**result, '_agent_control': {
             'stop': True, 'reason': 'workflow_material_check_failed',
             'final_text': '本步骤的材料检查未通过，已停止自动推进并保留原输入。请在工作流查看失败原因；检查材料或修复后可重试。',
+        }}
+    if result.get('outcome') == 'workflow_acceptance_failed':
+        return {**result, '_agent_control': {
+            'stop': True, 'reason': 'workflow_acceptance_failed',
+            'final_text': '本次执行未通过最终验收，已保留产物和验收记录。你可以查看原因后再次手动重试。',
         }}
     workflow_state = result.get('workflow_state')
     workflow_state = workflow_state if isinstance(workflow_state, dict) else {}
@@ -581,7 +591,9 @@ def _with_terminal_agent_control(result: Dict[str, Any], workflow_id: str = '', 
     if not completed:
         # Paper retries intentionally end the turn; other workflows continue
         # after success, but a failed retry must not trigger another attempt.
-        if user_retry and (workflow_id == 'paper-writing' or result.get('outcome') != 'step_succeeded'):
+        if user_retry and (
+            workflow_id == 'paper-writing' or result.get('outcome') not in {'step_succeeded', 'workflow_adjusted'}
+        ):
             return {**result, '_agent_control': result.get('_agent_control') or {
                 'stop': True, 'reason': 'workflow_retry_completed',
                 'final_text': '本次重试已执行，请在工作流中查看结果。',
@@ -605,6 +617,27 @@ def _approval_blocked_result(error: WorkflowClientError) -> Optional[Dict[str, A
             '_agent_control': {'stop': True, 'reason': 'workflow_approval_required', 'final_text': notice}}
 
 
+def _adaptive_input_required_result(result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The workflow panel owns a durable adaptive question; Chat must not ask it again."""
+    states = (result, result.get('projection'), result.get('workflow_state'))
+    pending = any(
+        isinstance(state, dict) and isinstance(state.get('display'), dict)
+        and state['display'].get('status') == 'waiting_input'
+        and (state['display'].get('input_request') or {}).get('adaptive') is True
+        for state in states
+    )
+    if not pending:
+        return None
+    notice = '工作流等待补充信息，请在工作流面板回答后继续。'
+    return {
+        **result, 'status': 'waiting', 'outcome': 'workflow_input_required',
+        'ready_steps': [], 'retryable_steps': [], 'rewindable_steps': [], 'continue_steps': [],
+        'next_action': {'tool': None, 'instruction': 'Wait for the answer in the workflow panel. Do not call ask_user.'},
+        'user_notice': notice,
+        '_agent_control': {'stop': True, 'reason': 'workflow_input_required', 'final_text': notice},
+    }
+
+
 def _input_required_result(
     result: Dict[str, Any], requested: Optional[List[str]] = None, current_input: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
@@ -624,7 +657,7 @@ def _input_required_result(
             continue
         latest = max(effective, key=lambda item: item.get('attempt', 0))
         pending = latest.get('input_required')
-        if latest.get('status') != 'cancelled' or not isinstance(pending, dict) or not pending.get('question'):
+        if latest.get('status') != 'canceled' or not isinstance(pending, dict) or not pending.get('question'):
             continue
         text = str(current_input or '').strip()
         retry_only = text.rstrip('。.!！').lower() in {'重试', '重新执行', 'retry', 're-run', 'rerun', 'try again'}
@@ -643,6 +676,7 @@ def _safe_session_tools(
     user_input: Optional[Union[str, Callable[[], str]]] = None,
     checkpoint: Optional[InputCheckpoint] = None,
     workflow_context: Optional[Dict[str, Any]] = None,
+    retry_origin: Optional[str] = None,
 ) -> List[Any]:
     """Model tools whose protocol and concurrency parameters are Host-injected."""
     capability = (
@@ -669,13 +703,15 @@ def _safe_session_tools(
     def get_workflow_state() -> Dict[str, Any]:
         """Read this conversation's authoritative Workflow state."""
         result = toolkit.get_workflow_state(session_id())
-        return _paused_workflow_result(result) or result
+        return _paused_workflow_result(result) or _adaptive_input_required_result(result) or result
 
     @_register_host_file(capability)
     def get_ready_steps() -> Dict[str, Any]:
         """Read exact forward, retryable, and rewindable targets for this Session."""
         result = toolkit.get_ready_steps(session_id())
-        return _compact_model_frontier(_paused_workflow_result(result) or result)
+        return _compact_model_frontier(
+            _paused_workflow_result(result) or _adaptive_input_required_result(result) or result,
+        )
 
     @_register_host_file(capability)
     def advance_step(step_ids: List[str], request_quote: str = '') -> Dict[str, Any]:
@@ -686,16 +722,19 @@ def _safe_session_tools(
         """
         requested = [str(value).strip() for value in step_ids if str(value).strip()]
         selected_session_id = session_id()
-        if checkpoint:
-            waiting = checkpoint.guard(selected_session_id, requested)
-            if waiting:
-                return waiting
         state_refreshed = False
         for attempt in range(2):
             frontier = toolkit.get_ready_steps(selected_session_id)
             paused = _paused_workflow_result(frontier)
             if paused:
                 return paused
+            pending = _adaptive_input_required_result(frontier)
+            if pending:
+                return pending
+            if checkpoint and attempt == 0:
+                waiting = checkpoint.guard(selected_session_id, requested)
+                if waiting:
+                    return waiting
             allowed = set(frontier.get('ready_steps') or [])
             allowed.update(frontier.get('retryable_steps') or [])
             rewindable = set(frontier.get('rewindable_steps') or [])
@@ -748,7 +787,7 @@ def _safe_session_tools(
                         )
                         for value in requested
                     ],
-                    retry_origin=(
+                    retry_origin=retry_origin or (
                         'user' if bool(cfg.get('user_authorized_workflow_retry'))
                         else 'automatic'
                     ),
@@ -1791,6 +1830,46 @@ def _normalize_trigger_input_bindings(value: Optional[Union[Dict[str, str], str]
     return value
 
 
+def _paper_research_filenames(binding: str, request: str) -> Optional[List[str]]:
+    """Honor an explicit request selector, or the trigger's ordered string-encoded list."""
+    selector = re.search(r'(?<!\w)research_materials\s*=\s*(?=\[)', request)
+    binding = binding.strip()
+    if not selector and not (binding.startswith('[') and binding.endswith(']')):
+        return None
+    try:
+        names = (json.JSONDecoder().raw_decode(request[selector.end():])[0]
+                 if selector else json.loads(binding))
+    except (ValueError, RecursionError) as exc:
+        raise WorkflowClientError('WORKFLOW_INPUT_INVALID',
+                                  'research_materials needs a JSON array of exact filenames.') from exc
+    if (not isinstance(names, list) or not names
+            or any(not isinstance(name, str) or not name.strip() for name in names)
+            or len({name.strip() for name in names}) != len(names)):
+        raise WorkflowClientError('WORKFLOW_INPUT_INVALID',
+                                  'research_materials needs a nonempty list of distinct filenames.')
+    if not selector and any(name not in request for name in names):
+        raise WorkflowClientError('ATTACHMENT_NOT_SELECTED',
+                                  'Use only the research filenames named in the initiating request.')
+    return names
+
+
+def _resolve_paper_research_paths(names: List[str]) -> List[str]:
+    from lazymind.chat.engine.tools.file_resources.resolver import resolve_attachment_path
+
+    config = _agentic_config()
+    turn = config.get('current_turn_seq') if config.get('history_files_per_turn') else None
+    if turn is None and config.get('history_files_per_turn'):
+        raise WorkflowClientError('ATTACHMENT_NOT_SELECTED',
+                                  'Cannot determine the current turn for the research attachments.')
+    paths = []
+    for name in names:
+        path, error = resolve_attachment_path(name, turn=turn)
+        if error or not path:
+            raise WorkflowClientError('ATTACHMENT_NOT_SELECTED', error or 'Research attachment was not found.')
+        paths.append(path)
+    return paths
+
+
 def _workflow_trigger_tools(
     activations: List[Dict[str, Any]], allowed_refs: set[str], current_query: str = '',
     conversation_id: str = '', session_holder: Optional[Dict[str, Any]] = None,
@@ -1885,8 +1964,14 @@ def _workflow_trigger_tools(
                     if _is_explicit_merged_request_context(supplied_context)
                     else bound_query or supplied_context
                 )
+                research_filenames = None
                 if bound_id == 'paper-writing':
                     from lazymind.document_tools.paper.analysis.attachments import workflow_input_bindings
+                    research_filenames = _paper_research_filenames(
+                        input_bindings.get('research_materials', ''), bound_query,
+                    )
+                    if research_filenames is not None:
+                        input_bindings = {**input_bindings, 'research_materials': json.dumps(research_filenames)}
                     input_bindings = workflow_input_bindings(input_bindings, effective_context)
                 existing_session_id = str(
                     (session_holder or {}).get('session_id') or '',
@@ -2024,6 +2109,10 @@ def _workflow_trigger_tools(
                         # their Workflow defaults instead of blocking startup.
                         continue
                     material_type = input_types.get(str(material_id), '')
+                    if material_id == 'research_materials' and research_filenames is not None:
+                        paths = _resolve_paper_research_paths(research_filenames)
+                        resolved_bindings[material_id] = [_import_attachment(path) for path in paths]
+                        continue
                     if material_type in {'text', 'json'}:
                         resolved_bindings[material_id] = _import_text_binding(
                             str(material_id), binding,
@@ -2059,23 +2148,38 @@ def _workflow_trigger_tools(
                 if existing_session_id:
                     # Recovery may supply inputs after an earlier empty launch.
                     # Reuse the session, but never silently replace its inputs.
-                    existing = {
-                        str(item.get('material_id') or item.get('MaterialID')): item
-                        for item in (toolkit.list_workflow_inputs(existing_session_id).get('inputs') or [])
-                    }
-                    for material_id, resource in resolved_bindings.items():
-                        previous = existing.get(material_id)
-                        previous_hash = (previous.get('content_hash') or previous.get(
-                            'ContentHash')) if previous else None
-                        if previous and previous_hash != resource.get('content_hash'):
+                    existing = {}
+                    for item in toolkit.list_workflow_inputs(existing_session_id).get('inputs') or []:
+                        key = str(item.get('material_id') or item.get('MaterialID'))
+                        existing.setdefault(key, []).append(item)
+                    missing_resources = []
+                    for material_id, value in resolved_bindings.items():
+                        ordered = isinstance(value, list)
+                        resources = value if ordered else [value]
+                        previous = existing.get(material_id, [])
+                        if not ordered:
+                            previous = previous[-1:]
+                        pinned = [item.get('content_hash') or item.get('ContentHash') for item in previous]
+                        hashes = [resource.get('content_hash') for resource in resources]
+                        # Recover an interrupted append only when our own commands pinned this prefix.
+                        partial_recovery = ordered and all(
+                            (item.get('created_by_command_id') or item.get('CreatedByCommandID'))
+                            == f'paper-research:{index}' for index, item in enumerate(previous)
+                        )
+                        if (
+                            pinned != hashes[:len(pinned)]
+                            or (pinned and len(pinned) < len(hashes) and not partial_recovery)
+                        ):
                             raise WorkflowClientError(
                                 'WORKFLOW_INPUT_CONFLICT',
                                 f'{material_id} is already bound to different content; '
                                 'use explicit input revision recovery.',
                             )
-                    for material_id, resource in resolved_bindings.items():
-                        if material_id not in existing:
-                            toolkit.bind_workflow_input(existing_session_id, material_id, resource)
+                        for index in range(len(previous), len(resources)):
+                            command = {'command_id': f'paper-research:{index}'} if ordered else {}
+                            missing_resources.append((material_id, resources[index], command))
+                    for material_id, resource, command in missing_resources:
+                        toolkit.bind_workflow_input(existing_session_id, material_id, resource, **command)
                     prepared = {'session_id': existing_session_id}
                 else:
                     prepared = toolkit.prepare_workflow(
@@ -2258,7 +2362,11 @@ def _workflow_trigger_tools(
                     'paper_input when the request unambiguously selects one JSON attachment.'
                     ' For research-topic entry and drafting, Markdown background materials are imported '
                     'directly from conversation attachments. Omit paper_input for these Markdown materials. '
-                    'Do not read or transcribe them before launching the research-topic step.'
+                    'Do not read or transcribe them before launching the research-topic step. '
+                    'For multiple research_materials selected by exact filename in the current request, use '
+                    'one string containing a JSON array of the filenames, preserving their order. If the '
+                    'request provides research_materials=[...], the Host binds that selection. '
+                    'Keep source restrictions in the request. Do not bind paper_source_policy.'
                 )
         trigger_workflow.__doc__ = (
             'Initialize this Workflow. Arguments are input_bindings, request_context and clarification_extractions. '
@@ -2721,6 +2829,11 @@ def resolve_workflow_injection(
             # through its accepted structured result, never merely by tool name.
             tools, [action.tool.__name__ for action in completed_actions],
             patch, runtime_context, runtime_policy, bind_successor,
+            continuation_tools=(
+                _safe_session_tools(toolkit, selected_session_id, user_input='',
+                                    checkpoint=checkpoint, workflow_context=session_holder, retry_origin='user')
+                if context.get('native_continuation') in {'resume', 'approve'} else None
+            ),
         )
 
     del disabled_builtin_workflows

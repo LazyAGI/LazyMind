@@ -5,7 +5,9 @@ import {
   ArrowRightOutlined,
   CheckOutlined,
   CompressOutlined,
+  DownloadOutlined,
   ExpandOutlined,
+  PaperClipOutlined,
   UserOutlined,
 } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
@@ -17,8 +19,12 @@ import {
   type ShowcaseCaseResult,
   type ShowcaseCaseTask,
 } from "./api";
-import { buildShowcaseLaunchPath, parseShowcaseEntryType, showcasePagePath, SHOWCASE_ENTRY_QUERY_PARAM } from "./classification";
-import { readChatConversationFilters } from "@/modules/chat/constants/chat";
+import {
+  buildShowcaseLaunchPath,
+  isWritingShowcase,
+  showcaseBuiltinWorkflowId,
+  showcasePagePath,
+} from "./classification";
 import "./index.scss";
 
 const REPLAY_INITIAL_DELAY_MS = 480;
@@ -187,8 +193,6 @@ export default function DetailPage() {
   const { caseId = "" } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const entryType = parseShowcaseEntryType(new URLSearchParams(location.search).get(SHOWCASE_ENTRY_QUERY_PARAM))
-    ?? (readChatConversationFilters().filter === "task" ? "work" : "chat");
   const taskSectionRef = useRef<HTMLElement>(null);
   const taskListRef = useRef<HTMLDivElement>(null);
   const [item, setItem] = useState<ShowcaseCase | null>(null);
@@ -210,7 +214,8 @@ export default function DetailPage() {
     setHasError(false);
     getShowcaseCase(caseId, { signal: controller.signal })
       .then((nextItem) => {
-        const pagePath = showcasePagePath(nextItem.page_action, entryType);
+        if (controller.signal.aborted) return;
+        const pagePath = showcasePagePath(nextItem.page_action);
         if (pagePath) {
           navigate(pagePath, { replace: true });
           return;
@@ -230,7 +235,7 @@ export default function DetailPage() {
         }
       });
     return () => controller.abort();
-  }, [caseId, locale, entryType, navigate]);
+  }, [caseId, locale, navigate]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -290,7 +295,7 @@ export default function DetailPage() {
   }
 
   const startCase = () => {
-    navigate(buildShowcaseLaunchPath(item.id, item.type, selectedTaskId));
+    navigate(buildShowcaseLaunchPath(item.id, item.type, selectedTask.id));
   };
   const returnTo = safeShowcaseReturnPath(
     (location.state as { showcaseReturnTo?: unknown } | null)?.showcaseReturnTo,
@@ -303,6 +308,8 @@ export default function DetailPage() {
   };
   const isReplayComplete = visibleSteps >= replaySteps.length;
   const activeResult = selectedTask.result;
+  const isHTMLPreview = activeResult.template === "html_preview_v1";
+  const isPaperPreview = isHTMLPreview && item.id === "paper-writing";
   const currentCaseIndex = galleryCases.findIndex((entry) => entry.id === item.id);
   const previousCase = currentCaseIndex > 0 ? galleryCases[currentCaseIndex - 1] : undefined;
   const nextCase = currentCaseIndex >= 0 && currentCaseIndex < galleryCases.length - 1
@@ -310,6 +317,8 @@ export default function DetailPage() {
     : undefined;
   const sourceURL = item.source_url.trim();
   const hasExternalSource = /^https?:\/\//i.test(sourceURL);
+  const workflowId = showcaseBuiltinWorkflowId(item);
+  const isWritingWorkflow = isWritingShowcase(item);
 
   return (
     <main className={`showcase-page showcase-detail-page${isResultExpanded ? " is-result-expanded" : ""}${isAnimationSkipped ? " is-animation-skipped" : ""}${isReplayComplete ? " is-animation-complete" : ""}`}>
@@ -337,9 +346,16 @@ export default function DetailPage() {
           </h1>
           <p>{item.detail_description}</p>
         </div>
-        <button type="button" className="showcase-detail-try-button" onClick={startCase}>
-          {t("showcase.try")}
-        </button>
+        <div className="showcase-detail-actions">
+          {isWritingWorkflow ? (
+            <Link className="showcase-detail-workflow-link" to={`/memory-management/workflows/builtin/${workflowId}`}>
+              {t("showcase.detail.viewWorkflow")}
+            </Link>
+          ) : null}
+          <button type="button" className="showcase-detail-try-button" onClick={startCase}>
+            {t(isWritingWorkflow ? "showcase.detail.loadExample" : "showcase.try")}
+          </button>
+        </div>
       </header>
 
       {(item.tasks?.length || 0) > 1 ? (
@@ -395,6 +411,23 @@ export default function DetailPage() {
               <strong><UserOutlined aria-hidden="true" />{t("showcase.detail.userTask")}</strong>
               <p>{selectedTask.prompt_short}</p>
             </div>
+            {selectedTask.attachments?.length ? (
+              <section className="showcase-example-attachments" aria-labelledby="showcase-example-attachments-heading">
+                <h3 id="showcase-example-attachments-heading">
+                  <PaperClipOutlined aria-hidden="true" />{t("showcase.detail.exampleAttachments")}
+                </h3>
+                <ul>
+                  {selectedTask.attachments.map(({ name, url }) => (
+                    <li key={url}>
+                      <ExternalLink href={url} target="_blank" rel="noopener noreferrer" title={name}>{name}</ExternalLink>
+                      <ExternalLink href={url} download={name} aria-label={t("showcase.detail.downloadExampleAttachment", { name })}>
+                        <DownloadOutlined aria-hidden="true" />
+                      </ExternalLink>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
             <ol className="showcase-replay-steps" aria-label={t("showcase.executionFlow")}>
               {replaySteps.map((step, index) => {
                 const isVisible = index < visibleSteps;
@@ -418,7 +451,7 @@ export default function DetailPage() {
         <article className="showcase-workbench-panel showcase-result-panel">
           <header className="showcase-panel-header">
             <div>
-              <h2>{t("showcase.detail.finalOutput")}</h2>
+              <h2>{t(isWritingWorkflow ? "showcase.detail.examplePreview" : "showcase.detail.finalOutput")}</h2>
               <span>{selectedTask.output_label}</span>
             </div>
             <button type="button" onClick={toggleResultExpanded}>
@@ -426,8 +459,8 @@ export default function DetailPage() {
               {isResultExpanded ? <CompressOutlined aria-hidden="true" /> : <ExpandOutlined aria-hidden="true" />}
             </button>
           </header>
-          <div className={`showcase-result-body${activeResult.template === "html_preview_v1" ? " is-html-preview" : ""}`}>
-            <div className={`showcase-result-document showcase-result-document-enter${activeResult.template === "html_preview_v1" ? " is-html-preview" : ""}`}>
+          <div className={`showcase-result-body${isHTMLPreview ? " is-html-preview" : ""}${isPaperPreview ? " is-paper-preview" : ""}`}>
+            <div className={`showcase-result-document showcase-result-document-enter${isHTMLPreview ? " is-html-preview" : ""}`}>
               <ResultContent result={activeResult} steps={replaySteps} />
             </div>
           </div>

@@ -230,7 +230,7 @@ func (s WorkflowControlService) execute(ctx context.Context, owner, sessionID st
 			// This explicit user action supersedes completed-execution notifications,
 			// but must not replay an earlier user continuation with an unknown outcome.
 			settled := tx.Model(&orm.WorkflowSessionStep{}).Select("id").Where("session_id = ? AND status IN ?", session.ID,
-				[]string{"succeeded", "failed", "cancelled", "interrupted"})
+				[]string{"succeeded", "failed", "canceled", "cancelled", "interrupted"})
 			if err := tx.Model(&orm.WorkflowHostAction{}).Where("session_id = ? AND kind = 'continue' AND execution_id IN (?) AND consumed_at IS NULL", session.ID, settled).
 				Updates(map[string]any{"consumed_at": time.Now().UTC(), "status": gorm.Expr("CASE WHEN status = 'pending' THEN 'superseded' ELSE status END")}).Error; err != nil {
 				return err
@@ -326,7 +326,7 @@ func (s WorkflowControlService) execute(ctx context.Context, owner, sessionID st
 }
 
 // Resume is one user operation: restore admission and schedule the next execution.
-// Reviews remain a barrier; cancelled executions get fresh attempts and leases.
+// Reviews remain a barrier; canceled executions get fresh attempts and leases.
 func resumeWorkflowExecution(ctx context.Context, tx *gorm.DB, session *orm.WorkflowSession, commandID string, receipt *WorkflowControlReceipt) error {
 	state, err := controlstore.Read(tx, *session)
 	if err != nil {
@@ -358,7 +358,7 @@ func resumeWorkflowExecution(ctx context.Context, tx *gorm.DB, session *orm.Work
 		return err
 	}
 	var cancelled []orm.WorkflowSessionStep
-	if err := tx.Where("session_id = ? AND validity = 'effective' AND status IN ?", session.ID, []string{"cancelled", "interrupted"}).Order("created_at ASC, id ASC").Find(&cancelled).Error; err != nil {
+	if err := tx.Where("session_id = ? AND validity = 'effective' AND status IN ?", session.ID, []string{"canceled", "cancelled", "interrupted"}).Order("created_at ASC, id ASC").Find(&cancelled).Error; err != nil {
 		return err
 	}
 	target, operation := "", "execute"
@@ -462,7 +462,7 @@ func confirmWorkflowReview(ctx context.Context, tx *gorm.DB, session *orm.Workfl
 		return err
 	}
 	if command.PreferenceScope != "" {
-		if _, err := saveWorkflowApprovalPreference(tx, owner, session.WorkflowID, review.StepID, command.PreferenceScope); err != nil {
+		if err := saveApprovalContinuationPreference(tx, session, review.StepID, command.PreferenceScope); err != nil {
 			return err
 		}
 	}
@@ -576,6 +576,9 @@ func (h WorkflowControlHandler) Read(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		dto := toSessionDTO(session)
+		if err := enrichApprovalPreference(tx, session, &dto); err != nil {
+			return err
+		}
 		revisions, err := LoadDisplaySlots(r.Context(), tx, session.ID)
 		if err != nil {
 			return err

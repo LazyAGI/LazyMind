@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -48,23 +49,53 @@ type pythonCatalog struct {
 }
 
 type PythonComponentStatus struct {
-	ID               string `json:"id"`
-	Installed        bool   `json:"installed"`
-	Active           bool   `json:"active"`
-	RestartRequired  bool   `json:"restartRequired"`
-	InstallSupported bool   `json:"installSupported"`
-	Installing       bool   `json:"installing"`
-	Filename         string `json:"filename,omitempty"`
-	URL              string `json:"url,omitempty"`
-	FallbackURL      string `json:"fallbackUrl,omitempty"`
-	SizeBytes        int64  `json:"sizeBytes,omitempty"`
-	UnpackedBytes    int64  `json:"unpackedBytes,omitempty"`
-	Message          string `json:"message,omitempty"`
-	InstallMethod    string `json:"installMethod,omitempty"`
+	InstalledRevision string `json:"installedRevision,omitempty"`
+	ID                string `json:"id"`
+	Installed         bool   `json:"installed"`
+	Active            bool   `json:"active"`
+	RestartRequired   bool   `json:"restartRequired"`
+	InstallSupported  bool   `json:"installSupported"`
+	Installing        bool   `json:"installing"`
+	Filename          string `json:"filename,omitempty"`
+	URL               string `json:"url,omitempty"`
+	FallbackURL       string `json:"fallbackUrl,omitempty"`
+	SizeBytes         int64  `json:"sizeBytes,omitempty"`
+	UnpackedBytes     int64  `json:"unpackedBytes,omitempty"`
+	Message           string `json:"message,omitempty"`
+	InstallMethod     string `json:"installMethod,omitempty"`
 }
 
-var pythonComponentIDs = []string{"rag", "cluster"}
-var pythonComponentLocks = map[string]*sync.Mutex{"rag": {}, "cluster": {}}
+type pythonComponentRule struct {
+	id          string
+	modules     []string
+	fromOverlay bool
+	timeout     time.Duration
+	install     sync.Mutex
+}
+
+var pythonComponentRules = []pythonComponentRule{
+	{id: "rag", modules: []string{"lazyllm.tools.rag", "pymilvus", "milvus_lite", "spacy"}, timeout: 2 * time.Minute},
+	// The first UMAP import initializes Numba's cache on the local machine.
+	{id: "cluster", modules: []string{"llvmlite", "numba", "pynndescent", "umap"}, fromOverlay: true, timeout: 4 * time.Minute},
+}
+
+var pythonComponentIDs = func() []string {
+	ids := make([]string, len(pythonComponentRules))
+	for i := range pythonComponentRules {
+		ids[i] = pythonComponentRules[i].id
+	}
+	return ids
+}()
+
+func pythonComponentRuleFor(id string) *pythonComponentRule {
+	for i := range pythonComponentRules {
+		if pythonComponentRules[i].id == id {
+			return &pythonComponentRules[i]
+		}
+	}
+	return nil
+}
+
 var pythonComponentDigest = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func loadPythonCatalog() (*pythonCatalog, error) {
@@ -163,9 +194,12 @@ func pythonComponentStatus(root string, catalog *pythonCatalog, id string) Pytho
 	status.SizeBytes, status.UnpackedBytes = entry.SizeBytes, entry.UnpackedBytes
 	status.InstallSupported = IsLocalRuntime() && os.Getenv("LAZYMIND_ALGORITHM_PYTHON") != ""
 	status.Installed = pythonComponentInstalled(root, entry)
+	if status.Installed {
+		status.InstalledRevision = entry.Revision
+	}
 	status.Active = status.Installed && PythonComponentActive(id)
 	status.RestartRequired = status.Installed && !status.Active
-	if lock := pythonComponentLocks[id]; lock.TryLock() {
+	if lock := &pythonComponentRuleFor(id).install; lock.TryLock() {
 		lock.Unlock()
 	} else {
 		status.Installing = true
@@ -241,28 +275,29 @@ func verifyPythonComponent(ctx context.Context, dir string, entry PythonComponen
 	if python == "" {
 		return errors.New("bundled Python is unavailable")
 	}
-	code := `import os, site, sys
+	rule := pythonComponentRuleFor(entry.ID)
+	if rule == nil {
+		return errors.New("unknown Python dependency")
+	}
+	modules, err := json.Marshal(rule.modules)
+	if err != nil {
+		return err
+	}
+	code := `import importlib, json, os, site, sys
 source = os.path.join(sys.argv[3], "lazyllm")
 if os.path.isdir(os.path.join(source, "lazyllm")):
     sys.path.insert(0, source)
 site.addsitedir(sys.argv[1])
-if sys.argv[2] == "cluster":
-    import llvmlite, numba, pynndescent, umap
-    root = os.path.realpath(sys.argv[1])
-    for module in (llvmlite, numba, pynndescent, umap):
+root = os.path.realpath(sys.argv[1])
+for name in json.loads(sys.argv[2]):
+    module = importlib.import_module(name)
+    if sys.argv[4] == "true":
         if os.path.commonpath((root, os.path.realpath(module.__file__))) != root:
-            raise ImportError(f"{module.__name__} was not loaded from the clustering bundle")
-else:
-    import lazyllm.tools.rag, pymilvus, milvus_lite, spacy
+            raise ImportError(f"{name} was not loaded from the component bundle")
 `
-	verifyTimeout := 2 * time.Minute
-	if entry.ID == "cluster" {
-		// The first UMAP import initializes Numba's cache on the local machine.
-		verifyTimeout = 4 * time.Minute
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, verifyTimeout)
+	checkCtx, cancel := context.WithTimeout(ctx, rule.timeout)
 	defer cancel()
-	command := exec.CommandContext(checkCtx, python, "-I", "-B", "-c", code, filepath.Join(dir, "site-packages"), entry.ID, os.Getenv("LAZYMIND_ALGORITHM_SOURCE"))
+	command := exec.CommandContext(checkCtx, python, "-I", "-B", "-c", code, filepath.Join(dir, "site-packages"), string(modules), os.Getenv("LAZYMIND_ALGORITHM_SOURCE"), strconv.FormatBool(rule.fromOverlay))
 	if output, err := command.CombinedOutput(); err != nil {
 		return fmt.Errorf("dependency import verification failed: %w (%s)", err, strings.TrimSpace(string(output)))
 	}
@@ -395,11 +430,12 @@ func InstallPythonComponent(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "invalid dependency install request", http.StatusBadRequest)
 		return
 	}
-	lock, ok := pythonComponentLocks[request.ID]
-	if !ok {
+	rule := pythonComponentRuleFor(request.ID)
+	if rule == nil {
 		common.ReplyErr(w, "unknown Python dependency", http.StatusBadRequest)
 		return
 	}
+	lock := &rule.install
 	if !lock.TryLock() {
 		common.ReplyErr(w, "dependency installation is already running", http.StatusConflict)
 		return
@@ -415,11 +451,52 @@ func InstallPythonComponent(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	if catalog != nil && request.ID == "rag" && os.Getenv("LAZYMIND_COMPONENT_MAINTENANCE_MANAGER") != "" {
+		probe, err := acquireComponentWriter(root)
+		if err != nil {
+			common.ReplyErr(w, "update_transaction_busy", http.StatusConflict)
+			return
+		}
+		releaseComponentLock(probe)
+		resources := os.Getenv("LAZYMIND_RUNTIME_RESOURCES_ROOT")
+		command := exec.CommandContext(r.Context(), os.Getenv("LAZYMIND_COMPONENT_MAINTENANCE_MANAGER"), "install-component", "--profile", "desktop", "--runtime-root", root, "--resources-root", resources, "--repo-root", filepath.Join(resources, "app"), "--owner-token", os.Getenv("LAZYMIND_RUNTIME_OWNER_TOKEN"))
+		var output boundedComponentResponse
+		command.Stdout = &output
+		command.Stderr = io.Discard
+		err = command.Run()
+		var response struct{ Status, Reason string }
+		if err != nil || json.Unmarshal(output.raw, &response) != nil || response.Status != "installed" {
+			common.ReplyErr(w, "component_install_failed", http.StatusServiceUnavailable)
+			return
+		}
+		entry := installedPythonDescriptor(root, catalog.Components[request.ID])
+		catalog.Components[request.ID] = entry
+		common.ReplyOK(w, pythonComponentStatus(root, catalog, request.ID))
+		return
+	}
+	// Legacy/local callers share the same physical writer mutex as OTA.
+	writer, err := acquireComponentWriter(root)
+	if err != nil {
+		common.ReplyErr(w, "update_transaction_busy", http.StatusConflict)
+		return
+	}
+	defer func() { releaseComponentLock(writer) }()
+	updater, err := componentUpdaterRoot()
+	if err != nil {
+		common.ReplyErr(w, "component_state_unknown", http.StatusServiceUnavailable)
+		return
+	}
+	if _, err := os.Lstat(filepath.Join(updater, "native-v2", "active.json")); !os.IsNotExist(err) {
+		common.ReplyErr(w, "update_transaction_busy", http.StatusConflict)
+		return
+	}
 	if catalog == nil {
 		if request.ID != "rag" {
 			common.ReplyErr(w, "dependency is not available for this runtime", http.StatusNotFound)
 			return
 		}
+		releaseComponentLock(writer)
+		writer = nil
 		installer := os.Getenv("LAZYMIND_SOURCE_COMPONENT_INSTALLER")
 		source := os.Getenv("LAZYMIND_ALGORITHM_SOURCE")
 		if installer == "" || source == "" {
@@ -457,7 +534,8 @@ func InstallPythonComponent(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Minute)
 	defer cancel()
-	if err := installPythonComponent(ctx, root, entry, entry.URL); err != nil {
+	env := PythonComponentMaintenanceContext{RuntimeRoot: root, ResourcesRoot: os.Getenv("LAZYMIND_RUNTIME_RESOURCES_ROOT"), UpdaterRoot: updater, Python: os.Getenv("LAZYMIND_ALGORITHM_PYTHON"), AlgorithmSource: os.Getenv("LAZYMIND_ALGORITHM_SOURCE")}
+	if err := installRequestedPythonComponent(ctx, env, entry); err != nil {
 		common.ReplyErr(w, err.Error(), http.StatusBadRequest)
 		return
 	}

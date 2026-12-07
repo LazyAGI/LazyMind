@@ -1,7 +1,7 @@
 schema_version: 2
 id: academic_research_pipeline
 type: workflow
-version: 1.1.0
+version: 1.2.0
 status: published
 default_locale: zh-CN
 provider: LazyMind
@@ -10,10 +10,10 @@ workflow:
   workflow_ref: builtin:academic_research_pipeline
 
 placement:
-  home: true
-  hot: true
+  home: false
+  hot: false
   gallery: true
-  order: 20
+  order: 121
 
 classification:
   category: 信息分析
@@ -29,6 +29,9 @@ assets:
     role: cover
   paper_demo:
     file: assets/academic-paper-demo.html
+    role: result
+  paper_demo_en:
+    file: assets/academic-paper-demo-en.html
     role: result
 
 presentation:

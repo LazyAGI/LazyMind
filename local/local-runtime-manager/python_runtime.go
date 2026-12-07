@@ -212,23 +212,21 @@ func resolveExistingPathSymlinks(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	resolved, err := filepath.EvalSymlinks(abs)
-	if err == nil {
-		return resolved, nil
-	}
-	missing := []string{}
-	current := abs
-	for {
-		if resolved, err := filepath.EvalSymlinks(current); err == nil {
+	var missing []string
+	for current := abs; ; current = filepath.Dir(current) {
+		resolved, err := resolveExistingFilesystemPath(current)
+		if err == nil {
 			parts := append([]string{resolved}, reverseStrings(missing)...)
 			return filepath.Join(parts...), nil
 		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			return abs, nil
+		if !os.IsNotExist(err) || filepath.Dir(current) == current {
+			return "", err
+		}
+		if _, statErr := os.Lstat(current); !os.IsNotExist(statErr) {
+			// An existing link with an unavailable target is not a missing suffix.
+			return "", err
 		}
 		missing = append(missing, filepath.Base(current))
-		current = parent
 	}
 }
 

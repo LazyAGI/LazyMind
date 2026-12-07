@@ -248,6 +248,9 @@ func ensureConversation(ctx context.Context, db *gorm.DB, convID, displayName st
 	var c orm.Conversation
 	err := db.Where("id = ? AND create_user_id = ?", convID, userID).First(&c).Error
 	if err == nil {
+		if _, appErr := resolveAgentProfile(conversationSettings, &c); appErr != nil {
+			return nil, 0, appErr
+		}
 		if c.DeletedAt != nil {
 			return nil, 0, errConversationInTrash
 		}
@@ -306,6 +309,10 @@ func ensureConversation(ctx context.Context, db *gorm.DB, convID, displayName st
 	if occupied > 0 {
 		return nil, 0, errConversationUnavailable
 	}
+	profile, appErr := resolveAgentProfile(conversationSettings, nil)
+	if appErr != nil {
+		return nil, 0, appErr
+	}
 	c = orm.Conversation{
 		ID:           convID,
 		DisplayName:  displayName,
@@ -345,6 +352,12 @@ func ensureConversation(ctx context.Context, db *gorm.DB, convID, displayName st
 	// All fields are written once so the conversation owns a stable execution
 	// policy without per-request fallback queries.
 	settings := resolveInitialConversationSettings(ctx, db, userID, runInBackground, requestedThinkingDepth, conversationSettings)
+	if profile == topicExplainerProfile {
+		c.Ext, _ = json.Marshal(map[string]string{"agent_profile": profile})
+		settings.chatExecutor = ChatExecutorLazyMind
+		settings.enableWorkflow = false
+		settings.enableSubagent = false
+	}
 	c.EnableWorkflow = &settings.enableWorkflow
 	c.WorkflowMode = &settings.workflowMode
 	c.EnableSubagent = &settings.enableSubagent
@@ -594,29 +607,34 @@ func buildHistoryMessages(histories []orm.ChatHistory, askAnswersStructured map[
 			out = append(out, map[string]any{"role": "assistant", "canonical_messages": canonical, "history_seq": h.Seq})
 			continue
 		}
-		if timeline := steeringTimelineFromHistory(h); len(timeline.Items) > 0 {
-			start := 0
-			for _, boundary := range timeline.Items {
-				if boundary.Offset > start {
-					out = append(out, map[string]any{
-						"role": "assistant", "content": h.Result[start:boundary.Offset], "history_seq": h.Seq,
-					})
-				}
-				out = append(out, map[string]any{"role": "user", "content": boundary.Text, "history_seq": h.Seq})
-				start = boundary.Offset
-			}
-			// The pending ask belongs to the last segment. Preserve the existing
-			// ask-answer rewrite, whose changes occur after all steering boundaries.
-			if strings.HasPrefix(assistantContent, h.Result[:start]) {
-				assistantContent = assistantContent[start:]
-			} else {
-				assistantContent = h.Result[start:]
-			}
-		}
-		out = append(out, map[string]any{
-			"role": "assistant", "content": assistantContent, "history_seq": h.Seq,
-		})
+		out = appendVisibleAssistantHistory(out, h, assistantContent)
 	}
+	return out
+}
+
+func appendVisibleAssistantHistory(out []map[string]any, h orm.ChatHistory, assistantContent string) []map[string]any {
+	if timeline := steeringTimelineFromHistory(h); len(timeline.Items) > 0 {
+		start := 0
+		for _, boundary := range timeline.Items {
+			if boundary.Offset > start {
+				out = append(out, map[string]any{
+					"role": "assistant", "content": h.Result[start:boundary.Offset], "history_seq": h.Seq,
+				})
+			}
+			out = append(out, map[string]any{"role": "user", "content": boundary.Text, "history_seq": h.Seq})
+			start = boundary.Offset
+		}
+		// The pending ask belongs to the last segment. Preserve the existing
+		// ask-answer rewrite, whose changes occur after all steering boundaries.
+		if strings.HasPrefix(assistantContent, h.Result[:start]) {
+			assistantContent = assistantContent[start:]
+		} else {
+			assistantContent = h.Result[start:]
+		}
+	}
+	out = append(out, map[string]any{
+		"role": "assistant", "content": assistantContent, "history_seq": h.Seq,
+	})
 	return out
 }
 
@@ -1018,7 +1036,7 @@ func buildChatHistoryExtWithTrail(
 			SyntheticSource  string          `json:"synthetic_source"`
 		}
 		if json.Unmarshal(target.Existing.Ext, &previous) == nil {
-			if previous.SyntheticSource != "" {
+			if previous.SyntheticSource != "" && (previous.SyntheticSource != "adaptive_answer" || isAdaptiveAnswerRegeneration(raw, query, target)) {
 				ext["synthetic_source"] = previous.SyntheticSource
 			}
 			if len(previous.Trail) > 0 {
@@ -1543,9 +1561,57 @@ func sanitizeMailDraftUploads(value any) []map[string]any {
 var AcademicConversationContext func(context.Context, *gorm.DB, string, string) string
 var AcademicConversationUpdated func(context.Context, *gorm.DB, string)
 
+// Regeneration reuses the selection the reader asked about, even if they have
+// since dismissed it or highlighted a different passage in the same PDF.
+func restorePaperSelectionForRegeneration(document map[string]any, target chatPersistTarget) {
+	if !target.IsRegeneration || target.Existing == nil {
+		return
+	}
+	var saved struct {
+		Document map[string]any `json:"document_context"`
+	}
+	if json.Unmarshal(target.Existing.Ext, &saved) != nil || saved.Document == nil ||
+		saved.Document["dataset_id"] != document["dataset_id"] || saved.Document["document_id"] != document["document_id"] {
+		return
+	}
+	for _, key := range []string{"selected_text", "paragraph_text", "page", "bbox", "segment_id", "segment_number", "segment_group", "expand_paper_context"} {
+		delete(document, key)
+		if value, ok := saved.Document[key]; ok {
+			document[key] = value
+		}
+	}
+	if enabled, ok := saved.Document["paper_assistant"].(bool); ok && !enabled {
+		document["paper_assistant"] = false
+	}
+}
+
+// isPaperAssistantTurn identifies the reader's document-only question path.
+func isPaperAssistantTurn(body map[string]any) bool {
+	context, _ := body["document_context"].(map[string]any)
+	paper, _ := context["paper_assistant"].(bool)
+	dataset, _ := context["dataset_id"].(string)
+	document, _ := context["document_id"].(string)
+	return body["surface"] == "knowledge_document_preview" && paper && strings.TrimSpace(dataset) != "" && strings.TrimSpace(document) != ""
+}
+
 func buildChatRequestBody(ctx context.Context, db *gorm.DB, convID, sessionID, query string, histories []orm.ChatHistory, raw map[string]any, resourceContext *evolution.ChatResourceContext, userID string, currentSeq int) map[string]any {
 	if strings.TrimSpace(sessionID) == "" {
 		sessionID = upstreamSessionID(convID)
+	}
+	if isPaperAssistantTurn(raw) {
+		// The reader has one source. Rehydrate visible turns (including steering)
+		// without replaying tools, workspace summaries or unrelated skill receipts.
+		history := make([]map[string]any, 0, 2*len(histories))
+		for _, h := range histories {
+			history = append(history, map[string]any{"role": "user", "content": h.RawContent, "history_seq": h.Seq})
+			history = appendVisibleAssistantHistory(history, h, h.Result)
+		}
+		return map[string]any{
+			"query": query, "user_query": query, "session_id": sessionID, "conversation_id": convID,
+			"user_id": strings.TrimSpace(userID), "current_turn_seq": currentSeq, "history": history,
+			"surface": raw["surface"], "document_context": raw["document_context"],
+			"thinking_depth": resolveThinkingDepth(ctx, db, convID, userID, raw), "use_memory": false,
+		}
 	}
 	useMemory := resolveUseMemory(raw, resourceContext)
 	mode := "auto"
@@ -1575,12 +1641,16 @@ func buildChatRequestBody(ctx context.Context, db *gorm.DB, convID, sessionID, q
 		ctx, db, convID, userID, histories, historyMessages,
 	)
 	historyMessages = prependConversationSourceContext(ctx, db, convID, historyMessages)
-	historyMessages = appendPersistedSkillInvocations(historyMessages, resourceContext)
+	specialized := raw["agent_profile"] == topicExplainerProfile
+	if !specialized {
+		historyMessages = appendPersistedSkillInvocations(historyMessages, resourceContext)
+	}
 	body := map[string]any{
 		"query":            query,
 		"user_query":       query,
 		"session_id":       sessionID,
 		"conversation_id":  convID,
+		"agent_profile":    raw["agent_profile"],
 		"history":          historyMessages,
 		"filters":          raw["filters"],
 		"files":            filesMap,
@@ -1668,6 +1738,8 @@ func buildChatRequestBody(ctx context.Context, db *gorm.DB, convID, sessionID, q
 			}
 		}
 		body["workflow_context"] = mergedPC
+		// Execution shortcuts are granted only after Core admits a native control.
+		delete(mergedPC, "native_continuation")
 	}
 	if resourceContext != nil {
 		body["disabled_tools"] = toolpolicy.Merge(
@@ -1990,6 +2062,14 @@ func handleNonStreamChat(
 			}
 		}
 	}()
+	if stateStore != nil && requestUsesRunDecision(reqBody) {
+		stopLease, err := startNativeControllerLease(runCtx, stateStore, convID, historyID, runID, cancel)
+		if err != nil {
+			common.ReplyErr(w, "failed to acquire native controller lease", http.StatusServiceUnavailable)
+			return
+		}
+		defer stopLease()
+	}
 	chunks, _, err := StreamChatUpstream(runCtx, baseURL, reqBody)
 	if err != nil {
 		event := failedRunEvent(runID, "upstream_request_failed", false)
@@ -2240,7 +2320,27 @@ func handleStreamChat(
 	w.Header().Set("Connection", "keep-alive")
 	common.SetLanguageResponseHeaders(w, r.Header.Get("Accept-Language"))
 
+	var recovery *workflow.NativeChatRecovery
+	if wc, ok := reqBody["workflow_context"].(map[string]any); ok && wc["recovery"] != nil {
+		encoded, err := json.Marshal(wc["recovery"])
+		if err == nil {
+			err = json.Unmarshal(encoded, &recovery)
+		}
+		if err == nil && (recovery == nil || dualReply || target.IsRegeneration || target.HistoryID != "") {
+			err = fmt.Errorf("workflow recovery requires a fresh single Chat run")
+		}
+		if err == nil {
+			err = workflow.ValidateNativeRecoveryRequest(reqCtx, db, userIDFromChatRequestBody(reqBody), convID, *recovery)
+		}
+		if err != nil {
+			common.ReplyErr(w, err.Error(), http.StatusConflict)
+			return
+		}
+	}
 	historyID := target.HistoryID
+	if recovery != nil {
+		historyID = recovery.HistoryID
+	}
 	if historyID == "" {
 		historyID = newID("h_")
 	}
@@ -2355,20 +2455,18 @@ func handleStreamChat(
 		go cancelChatOnStop(chatCtx, stateStore, convID, historyID, chatCancel)
 	}
 
-	if workflowContext, ok := reqBody["workflow_context"].(map[string]any); ok && workflowContext["recovery"] != nil {
-		encoded, encodeErr := json.Marshal(workflowContext["recovery"])
-		var recovery workflow.NativeChatRecovery
-		err := encodeErr
-		if err == nil {
-			err = json.Unmarshal(encoded, &recovery)
+	if stateStore != nil && !dualReply && requestUsesRunDecision(reqBody) {
+		stopLease, err := startNativeControllerLease(chatCtx, stateStore, convID, historyID, primaryRunID, chatCancel)
+		if err != nil {
+			terminal, persistedID := failPreStreamChatRuns(chatCtx, db, stateStore, convID, false, registeredRuns, target, historyExt, "controller_lease_unavailable")
+			replyChatTerminalError(w, "failed to acquire native controller lease", http.StatusServiceUnavailable, terminal, persistedID)
+			return
 		}
-		if dualReply {
-			err = fmt.Errorf("workflow recovery requires a single Chat run")
-		}
-		var version int64
-		if err == nil {
-			version, err = workflow.AdmitNativeChatRecovery(chatCtx, db, userIDFromChatRequestBody(reqBody), convID, historyID, recovery)
-		}
+		defer stopLease()
+	}
+
+	if recovery != nil {
+		version, err := workflow.AdmitNativeChatRecovery(chatCtx, db, userIDFromChatRequestBody(reqBody), convID, historyID, *recovery)
 		if err != nil {
 			terminal, persistedID := failPreStreamChatRuns(chatCtx, db, stateStore, convID, dualReply, registeredRuns, target, historyExt, "workflow_recovery_rejected")
 			replyChatTerminalError(w, err.Error(), http.StatusConflict, terminal, persistedID)
@@ -2393,6 +2491,12 @@ func handleStreamChat(
 			replyChatTerminalError(w, err.Error(), http.StatusConflict, terminal, persistedID)
 			return
 		}
+		if (control.Kind == "resume" || control.Kind == "approve") && isExactWorkflowContinue(query) {
+			workflowContext, _ := reqBody["workflow_context"].(map[string]any)
+			if workflowContext != nil {
+				workflowContext["native_continuation"] = control.Kind
+			}
+		}
 		defer func() {
 			finishCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -2400,6 +2504,15 @@ func handleStreamChat(
 				log.Logger.Error().Err(err).Str("session_id", control.SessionID).Msg("failed to settle workflow control turn")
 			}
 		}()
+		markAdaptiveAnswerContinuation(reqBody, *control)
+		if control.Kind == "adaptive_answer" {
+			historyExt, err = adaptiveAnswerHistoryExt(historyExt)
+			if err != nil {
+				terminal, persistedID := failPreStreamChatRuns(chatCtx, db, stateStore, convID, dualReply, registeredRuns, target, historyExt, "invalid_history_metadata")
+				replyChatTerminalError(w, err.Error(), http.StatusInternalServerError, terminal, persistedID)
+				return
+			}
+		}
 	}
 	w.WriteHeader(http.StatusOK)
 	if !dualReply {
@@ -2407,6 +2520,21 @@ func handleStreamChat(
 		return
 	}
 	streamDualAnswer(chatCtx, reqCtx, w, flusher, db, stateStore, baseURL, reqBody, convID, query, historyID, secondaryHistoryID, target, historyExt)
+}
+
+// Only an admitted, persisted clarification may label its wake-up message as
+// control input. Ordinary user messages keep their full intent-editing authority.
+func markAdaptiveAnswerContinuation(reqBody map[string]any, control workflow.NativeControlCommand) {
+	if control.Kind != "adaptive_answer" {
+		return
+	}
+	workflowContext, _ := reqBody["workflow_context"].(map[string]any)
+	if workflowContext == nil {
+		workflowContext = map[string]any{}
+	}
+	workflowContext["session_id"] = control.SessionID
+	workflowContext["synthetic_source"] = "adaptive_answer"
+	reqBody["workflow_context"] = workflowContext
 }
 
 func failPreStreamChatRuns(ctx context.Context, db *gorm.DB, stateStore state.Store, convID string, dualReply bool, runs [][2]string, target chatPersistTarget, historyExt json.RawMessage, code string) (*RunTerminal, string) {
@@ -5239,6 +5367,11 @@ func validAskAnswerValue(kind string, value any, choices []string, otherText str
 func finishRegisteredChatRun(parent context.Context, stateStore state.Store, convID, historyID, runID string) {
 	ctx, cancel := terminalWriteContext(parent)
 	defer cancel()
+	defer func() {
+		if err := cleanupNativeControllerLease(ctx, stateStore, convID, historyID, runID); err != nil {
+			log.Logger.Error().Err(err).Str("run_id", runID).Msg("native controller lease cleanup failed")
+		}
+	}()
 	current, err := getChatStatus(ctx, stateStore, convID, historyID)
 	if err == nil && (current.RunID != runID || current.Status != "generating") {
 		return

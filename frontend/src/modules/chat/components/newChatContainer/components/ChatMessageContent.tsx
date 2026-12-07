@@ -10,13 +10,21 @@ import { ChatConversationsResponseFinishReasonEnum } from "@/api/generated/chatb
 import MarkdownViewer from "@/modules/chat/components/MarkdownViewer";
 import { runStatusTitleKey } from "@/modules/chat/components/RunStatusCard";
 import { getCitationSources } from "@/modules/chat/utils/sourceAdapter";
+import { stripAskUserReceipt } from "@/modules/chat/utils/message";
 import { RoleTypes } from "@/modules/chat/constants/common";
-import { formatThinkingForDisplay, summarizeSearchToolsFromText } from "@/modules/chat/utils/thinking";
+import { formatThinkingForDisplay, hasThinkingPreviewTags, splitModelOutputContent, summarizeSearchToolsFromText } from "@/modules/chat/utils/thinking";
 import { useTranslation } from "react-i18next";
 import ChatImages from "../../ChatImages";
 import ChatFiles from "../../ChatFiles";
 import { getCiteMessages } from "../utils/citeMessage";
 import MessageArtifactLinks from '../../ArtifactPreview/MessageArtifactLinks';
+
+const PAPER_PROGRESS_LABELS: Record<string, string> = {
+  paper_expansion: "paperTasks.recordsExpansion",
+  expand_and_screen: "paperTasks.expansionDepth.steps.search",
+  screen_and_supplement: "paperTasks.expansionDepth.steps.screen",
+  analyze_relations: "paperTasks.expansionDepth.steps.analyze",
+};
 
 const ThinkIcon = new URL("../../../assets/images/think.png", import.meta.url)
   .href;
@@ -82,6 +90,20 @@ export default function ChatMessageContent({
 }: ChatMessageContentProps) {
   const sources = getCitationSources(item.sources);
   const { t } = useTranslation();
+  // Controller reasoning and tool progress arrive separately. For a paper workflow,
+  // use only previews from the output channel, including when restoring older turns.
+  const paperOutput = item.paperExpansionTurn
+    ? splitModelOutputContent(item.raw_delta ?? item.delta, undefined, { includePendingPreview: false })
+    : undefined;
+  const thinking = paperOutput
+    ? paperOutput.reasoning_content.replace(
+      /\b(paper_expansion|expand_and_screen|screen_and_supplement|analyze_relations)\b/g,
+      id => t(PAPER_PROGRESS_LABELS[id]),
+    )
+    : item.reasoning_content;
+  const answer = item.display_delta || (paperOutput && !item.model_output && hasThinkingPreviewTags(item.raw_delta)
+    ? stripAskUserReceipt(paperOutput.content, Boolean(item.ask_pending))
+    : item.delta);
   const thinkingKey = uniqueKey || item.history_id || item.id || "default";
   const citeMessageList =
     item.role === RoleTypes.USER ? getCiteMessages(item) : [];
@@ -104,7 +126,7 @@ export default function ChatMessageContent({
         ? "chat.thinkingDone"
         : "chat.thinking";
   const isCollapsed = isThinkingCollapsed(thinkingKey, !isStreaming);
-  const searchSummary = summarizeSearchToolsFromText(
+  const searchSummary = !paperOutput && summarizeSearchToolsFromText(
     item.raw_delta || item.reasoning_content,
   );
   const conversationIntent =
@@ -180,28 +202,31 @@ export default function ChatMessageContent({
           </span>
         </Tooltip>
       ) : null}
-      {item.reasoning_content && (
+      {paperOutput && !thinking && !answer && isStreaming && <Spin size="small" />}
+      {thinking && (
         <>
-          <div
+          <button
+            type="button"
+            aria-expanded={!isCollapsed}
             className="chat-think-status"
             onClick={() => onToggleThinkingCollapse(thinkingKey, isCollapsed)}
           >
             <img src={ThinkIcon} className="chat-think-icon" alt="" />
             <span className="chat-think-title">
-              {t(thinkingTitleKey)}
+              {t(paperOutput ? "paperTasks.overview.progress" : thinkingTitleKey)}
               {searchSummary ? ` · ${searchSummary}` : ""}
-              {thinkingDuration ? ` (${thinkingDuration})` : ""}
+              {!paperOutput && thinkingDuration ? ` (${thinkingDuration})` : ""}
             </span>
             {isCollapsed ? (
               <UpOutlined className="chat-arrow-icon" />
             ) : (
               <DownOutlined className="chat-arrow-icon" />
             )}
-          </div>
+          </button>
           <div className={isCollapsed ? "chat-collapse" : "chat-expand"}>
             <div className="chat-think-text">
               <MarkdownViewer sources={sources} IS_STREAMING={isStreaming}>
-                {formatThinkingForDisplay(item.reasoning_content)}
+                {formatThinkingForDisplay(thinking)}
               </MarkdownViewer>
             </div>
             {!item.delta && isStreaming && <Spin />}
@@ -209,7 +234,7 @@ export default function ChatMessageContent({
         </>
       )}
       <div className="chat-text">
-        {renderMarkdown(item.display_delta || item.delta)}
+        {renderMarkdown(answer)}
       </div>
       {item.role !== RoleTypes.USER && !isStreaming && !item.fork_read_only && conversationId && (item.history_id || item.id) &&
         <MessageArtifactLinks conversationId={conversationId} historyId={item.history_id || item.id}

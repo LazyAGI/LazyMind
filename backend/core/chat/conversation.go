@@ -383,6 +383,12 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, fmt.Sprintf("%s: %v", "failed to ensure conversation", err), http.StatusInternalServerError)
 		return
 	}
+	raw["agent_profile"] = conversationAgentProfile(*conversationRecord)
+	specialized := raw["agent_profile"] == topicExplainerProfile
+	if specialized && workflowControl != nil {
+		common.ReplyErr(w, "topic explanation does not support workflow controls", http.StatusConflict)
+		return
+	}
 	applyForkRequestDefaults(raw, *conversationRecord, hasExplicitSearchConfig)
 	isSidechat := isSidechatConversation(*conversationRecord)
 	if isSidechat {
@@ -465,10 +471,20 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target := resolvePersistTarget(histories, raw, seq)
+	if isPaperAssistantTurn(raw) {
+		document := raw["document_context"].(map[string]any)
+		if conversationRecord.SourceType != "pdf_preview" || isSidechat ||
+			conversationRecord.SourceDatasetID != document["dataset_id"] ||
+			conversationRecord.SourceDocumentID != document["document_id"] {
+			common.ReplyErr(w, "paper assistant source does not match this conversation", http.StatusBadRequest)
+			return
+		}
+		restorePaperSelectionForRegeneration(document, target)
+	}
 	upstreamHistories := historiesForUpstream(histories, target)
 	sessionID := upstreamSessionID(convID)
 	skillSelectionHandled := false
-	if !target.IsRegeneration {
+	if !specialized && !target.IsRegeneration {
 		resolution, err := submitSkillAmbiguitySelection(r.Context(), db, histories, raw["ask_answers_structured"])
 		if err != nil {
 			common.ReplyErr(w, err.Error(), http.StatusConflict)
@@ -480,68 +496,77 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 			skillSelectionHandled = true
 		}
 	}
-	resourceContext, err := evolution.BuildChatResourceContext(r.Context(), db, userID, userName, sessionID)
-	if err != nil {
-		common.ReplyErr(w, fmt.Sprintf("%s: %v", "build chat resource context failed", err), http.StatusInternalServerError)
-		return
+	paperTurn := isPaperAssistantTurn(raw)
+	var resourceContext *evolution.ChatResourceContext
+	var mentionedResources resolvedChatMentions
+	if !paperTurn && !specialized {
+		resourceContext, err = evolution.BuildChatResourceContext(r.Context(), db, userID, userName, sessionID)
+		if err != nil {
+			common.ReplyErr(w, fmt.Sprintf("%s: %v", "build chat resource context failed", err), http.StatusInternalServerError)
+			return
+		}
+		restoreWorkflowClarificationKnowledgeBaseMentions(raw, histories)
 	}
-	restoreWorkflowClarificationKnowledgeBaseMentions(raw, histories)
-	query, mentionedResources, err := applyChatMentions(r.Context(), db, raw, userID, convID, sessionID, query, resourceContext)
-	if err != nil {
-		var earlyFlusher http.Flusher
-		if stream {
-			var ok bool
-			earlyFlusher, ok = w.(http.Flusher)
-			if !ok {
-				common.ReplyErr(w, "streaming not supported", http.StatusInternalServerError)
+	if !paperTurn {
+		query, mentionedResources, err = applyChatMentions(r.Context(), db, raw, userID, convID, sessionID, query, resourceContext)
+		if err != nil {
+			var earlyFlusher http.Flusher
+			if stream {
+				var ok bool
+				earlyFlusher, ok = w.(http.Flusher)
+				if !ok {
+					common.ReplyErr(w, "streaming not supported", http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("Cache-Control", "no-cache")
+				w.Header().Set("Connection", "keep-alive")
+				common.SetLanguageResponseHeaders(w, r.Header.Get("Accept-Language"))
+			}
+			if maybeReplySkillAmbiguity(r.Context(), db, store.State(), w, earlyFlusher, convID, displayQuery, target, raw, histories, err, stream) {
 				return
 			}
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.Header().Set("Cache-Control", "no-cache")
-			w.Header().Set("Connection", "keep-alive")
-			common.SetLanguageResponseHeaders(w, r.Header.Get("Accept-Language"))
-		}
-		if maybeReplySkillAmbiguity(r.Context(), db, store.State(), w, earlyFlusher, convID, displayQuery, target, raw, histories, err, stream) {
-			return
-		}
-		common.ReplyErr(w, err.Error(), http.StatusForbidden)
-		return
-	}
-	bindingCandidates := uniqueStrings(append(append([]string{}, resourceContext.AvailableSkills...), resourceContext.SearchableSkills...))
-	explicitSkillNames, err := resolveExplicitSkillBindings(raw, bindingCandidates, resourceContext.SkillAliases)
-	if err != nil {
-		var appErr *common.AppError
-		if errors.As(err, &appErr) {
-			common.ReplyAppErr(w, appErr)
-		} else {
-			common.ReplyErr(w, err.Error(), http.StatusBadRequest)
-		}
-		return
-	}
-	mentionedResources.SkillNames = uniqueStrings(append(explicitSkillNames, mentionedResources.SkillNames...))
-	if len(mentionedResources.WorkflowRefs) > 1 {
-		common.ReplyErr(w, "at most one workflow mention is allowed per turn", http.StatusBadRequest)
-		return
-	}
-	if len(mentionedResources.WorkflowRefs) == 1 {
-		if active, activeErr := workflow.GetLatestSession(r.Context(), db, convID); activeErr == nil &&
-			!workflowSessionTerminal(active) && active.WorkflowRef != mentionedResources.WorkflowRefs[0] {
-			common.ReplyErr(w, "another workflow session is active; finish or close it before mentioning a different workflow", http.StatusConflict)
+			common.ReplyErr(w, err.Error(), http.StatusForbidden)
 			return
 		}
 	}
-	dbDisabledTools, err := listDisabledToolNames(r.Context(), db, userID)
-	if err != nil {
-		common.ReplyErr(w, "query disabled tools failed", http.StatusInternalServerError)
-		return
-	}
-	resourceContext.DisabledTools = toolpolicy.Merge(
-		resourceContext.DisabledTools, mentionedResources.ExcludedToolNames,
-	)
-	resourceContext.DisabledTools = applyMentionedTools(resourceContext.DisabledTools, mentionedResources.ToolNames)
-	if len(dbDisabledTools) > 0 {
-		// A setting-level pause must not be bypassed by an explicit @tool mention.
-		resourceContext.DisabledTools = toolpolicy.Merge(resourceContext.DisabledTools, dbDisabledTools)
+	if !paperTurn && !specialized {
+		bindingCandidates := uniqueStrings(append(append([]string{}, resourceContext.AvailableSkills...), resourceContext.SearchableSkills...))
+		explicitSkillNames, err := resolveExplicitSkillBindings(raw, bindingCandidates, resourceContext.SkillAliases)
+		if err != nil {
+			var appErr *common.AppError
+			if errors.As(err, &appErr) {
+				common.ReplyAppErr(w, appErr)
+			} else {
+				common.ReplyErr(w, err.Error(), http.StatusBadRequest)
+			}
+			return
+		}
+		mentionedResources.SkillNames = uniqueStrings(append(explicitSkillNames, mentionedResources.SkillNames...))
+		if len(mentionedResources.WorkflowRefs) > 1 {
+			common.ReplyErr(w, "at most one workflow mention is allowed per turn", http.StatusBadRequest)
+			return
+		}
+		if len(mentionedResources.WorkflowRefs) == 1 {
+			if active, activeErr := workflow.GetLatestSession(r.Context(), db, convID); activeErr == nil &&
+				!workflowSessionTerminal(active) && active.WorkflowRef != mentionedResources.WorkflowRefs[0] {
+				common.ReplyErr(w, "another workflow session is active; finish or close it before mentioning a different workflow", http.StatusConflict)
+				return
+			}
+		}
+		dbDisabledTools, err := listDisabledToolNames(r.Context(), db, userID)
+		if err != nil {
+			common.ReplyErr(w, "query disabled tools failed", http.StatusInternalServerError)
+			return
+		}
+		resourceContext.DisabledTools = toolpolicy.Merge(
+			resourceContext.DisabledTools, mentionedResources.ExcludedToolNames,
+		)
+		resourceContext.DisabledTools = applyMentionedTools(resourceContext.DisabledTools, mentionedResources.ToolNames)
+		if len(dbDisabledTools) > 0 {
+			// A setting-level pause must not be bypassed by an explicit @tool mention.
+			resourceContext.DisabledTools = toolpolicy.Merge(resourceContext.DisabledTools, dbDisabledTools)
+		}
 	}
 	if target.IsRegeneration {
 		if err := clearModelContext(r.Context(), db, convID); err != nil {
@@ -550,10 +575,13 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	reqBody := buildChatRequestBody(r.Context(), db, convID, sessionID, query, upstreamHistories, raw, resourceContext, userID, target.Seq)
-	if !target.IsRegeneration {
+	if !specialized && !target.IsRegeneration {
 		if continuation := workflowAskContinuation(histories, askAnswersStructuredFromRaw(raw)); continuation != nil {
 			reqBody["workflow_clarification"] = continuation
 		}
+	}
+	if specialized {
+		conversationRecord.ChatExecutor = ChatExecutorLazyMind
 	}
 	executor, validExecutor := normalizeChatExecutor(conversationRecord.ChatExecutor)
 	if !validExecutor {
@@ -617,8 +645,10 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		reqBody["history"] = history
 	}
 
-	if cnt, err := subagent.CountByConversation(r.Context(), db, convID); err == nil && cnt > 0 {
-		reqBody["has_subagents"] = true
+	if !paperTurn && !specialized {
+		if cnt, err := subagent.CountByConversation(r.Context(), db, convID); err == nil && cnt > 0 {
+			reqBody["has_subagents"] = true
+		}
 	}
 	// Reconcile workflow_context with the DB-authoritative active session.
 	// Rules:
@@ -666,26 +696,30 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, fmt.Sprintf("%s: %v", "load chat runtime config failed", err), http.StatusInternalServerError)
 		return
 	}
-	applyMCPRuntimeConfig(r.Context(), db, userID, reqBody)
-	// Resolve persisted confirmation before loading credentials, so an unreadable
-	// variable can still be deleted and cannot be injected into this continuation.
-	if !target.IsRegeneration {
-		continuation, err := submitUserEnvDeletion(r.Context(), db, userID, histories, raw["ask_answers_structured"])
-		if err != nil {
-			common.ReplyErr(w, err.Error(), http.StatusConflict)
+	if !paperTurn && !specialized {
+		applyMCPRuntimeConfig(r.Context(), db, userID, reqBody)
+		// Resolve persisted confirmation before loading credentials, so an unreadable
+		// variable can still be deleted and cannot be injected into this continuation.
+		if !target.IsRegeneration {
+			continuation, err := submitUserEnvDeletion(r.Context(), db, userID, histories, raw["ask_answers_structured"])
+			if err != nil {
+				common.ReplyErr(w, err.Error(), http.StatusConflict)
+				return
+			}
+			if continuation != "" {
+				continuation = displayQuery + "\n\n[Environment variable deletion result]\n" + continuation
+				reqBody["query"] = continuation
+				reqBody["user_query"] = continuation
+			}
+		}
+		if err := applyUserEnvironmentRuntimeConfig(r.Context(), db, userID, reqBody); err != nil {
+			replyUserEnvError(w, err)
 			return
 		}
-		if continuation != "" {
-			continuation = displayQuery + "\n\n[Environment variable deletion result]\n" + continuation
-			reqBody["query"] = continuation
-			reqBody["user_query"] = continuation
-		}
 	}
-	if err := applyUserEnvironmentRuntimeConfig(r.Context(), db, userID, reqBody); err != nil {
-		replyUserEnvError(w, err)
-		return
-	}
-	if basicChatOnly {
+	if specialized {
+		applyTopicExplainerPolicy(reqBody)
+	} else if basicChatOnly || paperTurn {
 		applyBasicChatOnlyPolicy(reqBody)
 	} else {
 		// resolveWorkflowModeWithFallback determines the effective workflow_mode for this request.
@@ -831,6 +865,20 @@ func ChatConversations(w http.ResponseWriter, r *http.Request) {
 				fmt.Printf("[WORKFLOW_CONTEXT_CLEARED] conversation_id=%s no request-addressable session in DB\n", convID)
 			}
 		}
+	}
+	if specialized {
+		if appErr := validateTopicExplainerFiles(r.Context(), db, r, userID, reqBody); appErr != nil {
+			common.ReplyAppErr(w, appErr)
+			return
+		}
+	}
+	if isAdaptiveAnswerRegeneration(raw, displayQuery, target) {
+		context, _ := reqBody["workflow_context"].(map[string]any)
+		if context == nil {
+			context = map[string]any{}
+		}
+		context["synthetic_source"] = "adaptive_answer"
+		reqBody["workflow_context"] = context
 	}
 	recordDatasetUsageForChat(r.Context(), raw, reqBody, userID, userName, target.IsRegeneration)
 	historyExt := buildChatHistoryExtWithTrail(raw, displayQuery, histories, target)
@@ -1030,7 +1078,7 @@ func userExplicitlyRequestedWorkflowRetry(query string) bool {
 			return false
 		}
 	}
-	for _, prefix := range []string{"重试", "再试", "重新执行", "请重试", "帮我重试", "retry", "try again", "rerun"} {
+	for _, prefix := range []string{"重试", "再试", "重新执行", "请重新执行步骤 ", "请重试", "帮我重试", "retry", "try again", "rerun", "please re-run step "} {
 		if strings.HasPrefix(value, prefix) {
 			return true
 		}
@@ -1880,6 +1928,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 	var modelRoute *chatModelRoute
 	var failedAttempts []failedRunAttempt
 	var modelSwitches []ModelSwitchRecord
+	var promptQuestions []string
 	if len(h.Ext) > 0 {
 		var ext struct {
 			Input                  any                 `json:"input"`
@@ -1896,6 +1945,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 			ModelRoute             *chatModelRoute     `json:"model_route"`
 			ModelSwitches          []ModelSwitchRecord `json:"model_switches"`
 			FailedAttempts         []failedRunAttempt  `json:"failed_run_attempts"`
+			PromptQuestions        []string            `json:"prompt_questions"`
 		}
 		if err := json.Unmarshal(h.Ext, &ext); err == nil {
 			input = ext.Input
@@ -1911,6 +1961,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 			modelRoute = ext.ModelRoute
 			modelSwitches = ext.ModelSwitches
 			failedAttempts = ext.FailedAttempts
+			promptQuestions = ext.PromptQuestions
 		}
 	}
 	item := map[string]any{
@@ -1930,6 +1981,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 		"thinking_time_s":   h.ThinkingDurationS,
 		"run_id":            h.RunID,
 		"run_status":        h.RunStatus,
+		"prompt_questions":  promptQuestions,
 	}
 	hydrateSteeringTimeline(h, item)
 	if len(knowledgeConfirmations) > 0 {
@@ -2539,6 +2591,10 @@ func ListConversations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	db := store.DB()
+	if r.URL.Query().Get("view") == "document_preview_history" {
+		listDocumentPreviewHistory(w, r, db, userID, offset, pageSize)
+		return
+	}
 	if err := taskcenter.RecoverExternalWorkflowConversations(r.Context(), db, userID); err != nil {
 		common.ReplyErr(w, "load external workflow results failed", http.StatusInternalServerError)
 		return
@@ -2555,11 +2611,11 @@ func ListConversations(w http.ResponseWriter, r *http.Request) {
 	q = q.Where("conversations.id IN (?)", sourceIDs)
 	assistantFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("assistant")))
 	if assistantFilter != "" {
-		if normalized, valid := normalizeChatExecutor(assistantFilter); !valid || normalized != assistantFilter {
-			common.ReplyErr(w, "assistant must be 'lazymind', 'codex', 'cursor', or 'workbuddy'", http.StatusBadRequest)
+		sourceIDs, err := common.ConversationSourceIDs(db, userID, assistantFilter)
+		if err != nil || strings.Contains(assistantFilter, ",") {
+			common.ReplyErr(w, "assistant must be a supported conversation source", http.StatusBadRequest)
 			return
 		}
-		sourceIDs, _ := common.ConversationSourceIDs(db, userID, assistantFilter)
 		q = q.Where("conversations.id IN (?)", sourceIDs)
 	}
 	if keyword != "" {
@@ -2758,12 +2814,13 @@ func conversationSources(ctx context.Context, db *gorm.DB, owner string, convers
 		Select("bindings.conversation_id, bindings.provider, sessions.project_key, sessions.project_name").
 		Joins("LEFT JOIN external_agent_sessions AS sessions ON sessions.owner_user_id = bindings.created_by_user_id AND sessions.provider = bindings.provider AND sessions.host_id = bindings.host_id AND sessions.provider_thread_id = bindings.provider_thread_id AND sessions.active = ?", true).
 		Where("bindings.created_by_user_id = ? AND bindings.conversation_id IN ?", owner, conversationIDs).
+		Where("(bindings.provider <> ? OR bindings.managed_by_lazymind = ?)", ChatExecutorDSH, false).
 		Order("bindings.created_at ASC, bindings.id ASC").
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
-		if !isExternalChatProvider(row.Provider) {
+		if !common.ExternalConversationSource(row.Provider) {
 			continue
 		}
 		if values[row.ConversationID].Assistant == ChatExecutorLazyMind {

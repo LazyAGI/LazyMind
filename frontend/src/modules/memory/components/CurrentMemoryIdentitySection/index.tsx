@@ -32,6 +32,8 @@ import {
   type MemoryPatch,
 } from "../../currentMemoryApi";
 import {
+  documentValueAt,
+  hasIdentityFieldValue,
   isCurrentMemoryResourceNotFound,
 } from "../../currentMemoryViewModel";
 import {
@@ -97,33 +99,6 @@ const localizedText = (
     labels?.["en-US"] ||
     fallback
   );
-};
-
-const documentValueAt = (
-  document: MemoryDocument,
-  path: string,
-): IdentityFieldValue | undefined => {
-  let current: unknown = document;
-  for (const part of path.split(".")) {
-    if (
-      !current ||
-      Array.isArray(current) ||
-      typeof current !== "object" ||
-      !(part in current)
-    ) {
-      return undefined;
-    }
-    current = (current as Record<string, unknown>)[part];
-  }
-  if (
-    current === null ||
-    typeof current === "string" ||
-    (Array.isArray(current) &&
-      current.every((item) => typeof item === "string"))
-  ) {
-    return current as IdentityFieldValue;
-  }
-  return undefined;
 };
 
 const valuesForSummaryRole = (
@@ -465,11 +440,7 @@ function IdentityDocumentCard({
     snapshot,
     i18n.resolvedLanguage || i18n.language,
   );
-  const configuredCount = fields.filter((field) =>
-    Array.isArray(field.value)
-      ? field.value.length > 0
-      : Boolean(field.value?.trim()),
-  ).length;
+  const configuredCount = fields.filter((field) => hasIdentityFieldValue(field.value)).length;
 
   return (
     <>

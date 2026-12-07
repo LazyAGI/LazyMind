@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en-US">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Appointment reminder pilot review</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #172727;
+      --muted: #4a5e5e;
+      --accent: #25544b;
+      --line: #ced9d6;
+      --tint: #edf4f1;
+      color: var(--ink);
+      background: #fff;
+      font: 15px/1.55 system-ui, -apple-system, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 48rem; margin: 0 auto; padding: clamp(1rem, 4vw, 2.25rem) clamp(.85rem, 4vw, 2.5rem) 2.5rem; }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font: 700 clamp(1.5rem, 5vw, 2.35rem)/1.08 Georgia, serif; margin: .23em 0 .3em; }
+    h2 { font-size: 1.13rem; line-height: 1.35; margin-bottom: .45rem; }
+    h3 { font-size: 1rem; line-height: 1.4; }
+    p + p { margin-top: .6rem; }
+    a { color: var(--accent); text-underline-offset: .2em; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .meta, .note { color: var(--muted); font-size: .82rem; }
+    .meta strong { color: var(--accent); }
+    .recommendation { border-inline-start: 3px solid var(--accent); padding-inline-start: .75rem; margin: .75rem 0 .7rem; }
+    .recommendation strong { color: var(--accent); }
+    .cite { font-size: .79em; white-space: nowrap; }
+    .cohorts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; margin: 0 0 .25rem; }
+    .cohorts > div { border-block-start: 1px solid var(--line); padding: .34rem .1rem 0; }
+    .cohorts dt { font-size: .8rem; color: var(--muted); }
+    .cohorts dd { margin: .02rem 0; font-size: .88rem; }
+    .cohorts dd strong { font-size: 1.17rem; font-variant-numeric: tabular-nums; }
+    .window { display: block; width: 100%; max-width: 10rem; height: .24rem; margin: .22rem 0; background: var(--tint); }
+    .window::after { content: ""; display: block; width: var(--observed); height: 100%; background: var(--accent); }
+    article > section, aside { margin-top: 1.25rem; border-top: 1px solid var(--line); padding-top: .8rem; }
+    table { width: 100%; border-collapse: collapse; margin: .6rem 0 .55rem; font-size: .87rem; line-height: 1.45; }
+    caption { font-weight: 650; text-align: start; margin-bottom: .25rem; }
+    thead { border-block: 1px solid var(--line); }
+    th, td { vertical-align: top; text-align: start; padding: .43rem .35rem; border-bottom: 1px solid var(--line); }
+    .time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .sources { list-style: none; padding: 0; margin: .5rem 0 0; }
+    .sources li { border-top: 1px solid var(--line); padding: .6rem .35rem; scroll-margin-top: .4rem; }
+    .sources li:target { border-inline-start: 3px solid var(--accent); background: var(--tint); padding-inline-start: .55rem; }
+    .sources h3 + p { margin-top: .25rem; }
+    .sources .back { display: inline-block; margin-top: .25rem; font-size: .8rem; }
+    summary { color: var(--accent); cursor: pointer; font-weight: 650; }
+    details > ol { padding-inline-start: 1.35rem; font-size: .9rem; }
+    @media (max-width: 420px) {
+      :root { font-size: 14px; }
+      th, td { padding-inline: .22rem; overflow-wrap: anywhere; }
+      .lead-role { display: block; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <article>
+      <header>
+        <p class="meta"><strong>Expansion review pre-read</strong> · November 30, 2026</p>
+        <h1>Appointment reminder pilot review</h1>
+        <p class="recommendation"><strong>Recommendation: hold expansion.</strong> Keep both cohorts active. Fang Cheng will decide at 14:00 after reviewing matched 48-hour counts and evidence that distinguishes Save from Publish. <a class="cite" href="#e05" aria-label="E05, handover and decision schedule">[E05]</a></p>
+        <dl class="cohorts" aria-label="Stores that saved a template and length of observation">
+          <div>
+            <dt>First cohort <a class="cite" href="#e02" aria-label="E02, first admin export">[E02]</a></dt>
+            <dd><strong>18 / 20</strong> stores saved</dd>
+            <dd><span class="window" style="--observed:100%" aria-hidden="true"></span>48 hours observed</dd>
+          </div>
+          <div>
+            <dt>Second cohort <a class="cite" href="#e03" aria-label="E03, second admin export">[E03]</a></dt>
+            <dd><strong>24 / 40</strong> stores saved</dd>
+            <dd><span class="window" style="--observed:50%" aria-hidden="true"></span>24 hours observed</dd>
+          </div>
+        </dl>
+        <p class="note">The bars show observation time. Compare save rates once both cohorts have a 48-hour count.</p>
+      </header>
+
+      <section id="pilot" aria-labelledby="pilot-heading">
+        <h2 id="pilot-heading">What the pilot set out to test</h2>
+        <p>Fang Cheng approved two cohorts covering 60 stores to test whether staff could save an appointment reminder template without help. The admin exports establish that a store saved at least one template. They contain no information on whether staff received assistance. Save and Publish are separate events, and any further expansion requires Fang Cheng’s authorization. <a class="cite" href="#e01" aria-label="E01, pilot agreement">[E01]</a> <a class="cite" href="#e02" aria-label="E02, first admin export">[E02]</a> <a class="cite" href="#e03" aria-label="E03, second admin export">[E03]</a></p>
+      </section>
+
+      <section id="cohorts" aria-labelledby="cohorts-heading">
+        <h2 id="cohorts-heading">What each cohort shows</h2>
+        <table>
+          <caption>Distinct stores with at least one save</caption>
+          <thead>
+            <tr><th scope="col">Cohort</th><th scope="col">Saved / access</th><th scope="col">Window</th><th scope="col">Access to export (local)</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">First <a class="cite" href="#e02" aria-label="E02, first admin export">[E02]</a></th><td>18 / 20</td><td>48 h</td><td>Nov 23, 09:00 to Nov 25, 09:00</td></tr>
+            <tr><th scope="row">Second <a class="cite" href="#e03" aria-label="E03, second admin export">[E03]</a></th><td>24 / 40</td><td>24 h</td><td>Nov 26, 09:00 to Nov 27, 09:00</td></tr>
+          </tbody>
+        </table>
+        <p>The second cohort had one less day to record its first save. Comparing the two proportions today would combine any cohort difference with a difference in time available. Both exports lack publish counts. <a class="cite" href="#e02" aria-label="E02, first admin export">[E02]</a> <a class="cite" href="#e03" aria-label="E03, second admin export">[E03]</a></p>
+        <p>Four Save-versus-Publish tickets came from three stores in the second cohort. One store raised two tickets. Those questions give the team a concrete place to investigate confusing wording. The support queue cannot establish how common the confusion was or whether those stores eventually published. <a class="cite" href="#e04" aria-label="E04, support queue">[E04]</a></p>
+      </section>
+
+      <section id="decision" aria-labelledby="decision-heading">
+        <h2 id="decision-heading">Whether to expand</h2>
+        <p>Keep the current rollout in place until the 14:00 review on November 30. Use equal observation windows to compare saves, then read the original ticket questions alongside the test-account screens and event logs. The counts address uptake, the questions expose what stores found unclear, and the test shows how the interface records the two actions. The test-account evidence cannot establish actual store publish totals. <a class="cite" href="#e04" aria-label="E04, support queue">[E04]</a> <a class="cite" href="#e05" aria-label="E05, handover and decision schedule">[E05]</a></p>
+        <p>Fang Cheng will review the three deliverables and record whether to expand or continue the hold. The expansion decision is pending. <a class="cite" href="#e01" aria-label="E01, pilot agreement">[E01]</a> <a class="cite" href="#e05" aria-label="E05, handover and decision schedule">[E05]</a></p>
+      </section>
+
+      <section id="owners" aria-labelledby="owners-heading">
+        <h2 id="owners-heading">Owners and sign-off</h2>
+        <table>
+          <caption>November 30 deliverables and acceptance checks <a class="cite" href="#e05" aria-label="E05, handover and decision schedule">[E05]</a></caption>
+          <thead><tr><th scope="col">Due</th><th scope="col">Owner</th><th scope="col">Deliverable</th><th scope="col">Verification</th></tr></thead>
+          <tbody>
+            <tr><th scope="row" class="time">10:00</th><td>Shen Yao <span class="lead-role">· Analytics</span></td><td>Matched 48-hour save counts</td><td>Both cohorts show distinct-store numerators, denominators and export timestamps.</td></tr>
+            <tr><th scope="row" class="time">11:00</th><td>Luo Lan <span class="lead-role">· Support</span></td><td>Original ticket questions, grouped by store</td><td>All four tickets appear under the three stores that opened them.</td></tr>
+            <tr><th scope="row" class="time">12:00</th><td>Xu Ming <span class="lead-role">· Engineering</span></td><td>Screens and event logs for a test-account save and publish</td><td>Each screen is paired with its corresponding logged action.</td></tr>
+            <tr><th scope="row" class="time">14:00</th><td>Fang Cheng <span class="lead-role">· Product</span></td><td>Recorded expansion decision</td><td>All three inputs reviewed and the decision to expand or hold recorded.</td></tr>
+          </tbody>
+        </table>
+      </section>
+    </article>
+
+    <aside aria-labelledby="evidence-heading">
+      <h2 id="evidence-heading">Evidence register</h2>
+      <p class="note">Reference draft based on fictional pilot records. Source: rollout-evidence.en-US.md. All times are local.</p>
+      <ol class="sources">
+        <li id="e01" tabindex="-1">
+          <h3>E01 · Pilot agreement · Nov 20</h3>
+          <p>Fang Cheng approved two cohorts to test independent template saving. Save and Publish are separately logged. Fang Cheng must authorize further expansion.</p>
+          <a class="back" href="#pilot">Back to pilot scope</a>
+        </li>
+        <li id="e02" tabindex="-1">
+          <h3>E02 · Admin export · Nov 23–25</h3>
+          <p>Access began at 09:00 on Nov 23 for 20 stores. By 09:00 on Nov 25, 18 distinct stores had saved a template at least once.</p>
+          <a class="back" href="#cohorts">Back to cohort findings</a>
+        </li>
+        <li id="e03" tabindex="-1">
+          <h3>E03 · Admin export · Nov 26–27</h3>
+          <p>Access began at 09:00 on Nov 26 for 40 additional stores. By 09:00 on Nov 27, 24 had saved a template at least once. Neither export contains publish counts.</p>
+          <a class="back" href="#cohorts">Back to cohort findings</a>
+        </li>
+        <li id="e04" tabindex="-1">
+          <h3>E04 · Support queue · Nov 27, 17:00 cutoff</h3>
+          <p>Three second-cohort stores opened four tickets about Save versus Publish. One store opened two tickets. Subsequent publication is unrecorded in the tickets.</p>
+          <a class="back" href="#cohorts">Back to cohort findings</a>
+        </li>
+        <li id="e05" tabindex="-1">
+          <h3>E05 · Handover · Nov 27, 17:30</h3>
+          <p>On Nov 30, analytics will deliver matched 48-hour counts by 10:00, support will group and quote tickets by 11:00, and engineering will supply paired test screens and logs by 12:00. Fang Cheng will review and record a decision at 14:00. Keep the current scope until then.</p>
+          <a class="back" href="#decision">Back to expansion recommendation</a>
+        </li>
+      </ol>
+    </aside>
+
+    <aside>
+      <details>
+        <summary>Inspect the lead’s outline</summary>
+        <p class="note">Source: rollout-lead-outline.en-US.md. Prepared for the product, engineering, support and analytics leads.</p>
+        <ol>
+          <li><strong>What the pilot set out to test</strong> · Who participated, the action under test and the authority for expansion.</li>
+          <li><strong>What each cohort shows</strong> · Numerator, denominator and observation window, plus support tickets.</li>
+          <li><strong>Whether to expand</strong> · Recommendation, decision maker and the evidence they need.</li>
+          <li><strong>Owners and sign-off</strong> · Deliverables, deadlines and how to verify completion.</li>
+        </ol>
+      </details>
+    </aside>
+  </main>
+</body>
+</html>

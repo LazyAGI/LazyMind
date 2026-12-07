@@ -22,8 +22,10 @@ describe("conversation group picker", () => {
   });
   it("marks the current group and allows moving a grouped conversation back to free", async () => {
     render(<ConversationGroupPicker conversation={{ conversationId: "chat", groupId: "g0" }} onCreate={vi.fn()} />);
-    expect(await screen.findByRole("button", { name: /Group 0/ })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "conversationOrganizer.freeConversation" }));
+    const current = await screen.findByRole("button", { name: "Group 0" });
+    expect(current).toBeDisabled();
+    expect(current).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "conversationOrganizer.removeFromGroup" }));
     await waitFor(() => expect(api.removeConversation).toHaveBeenCalledWith("g0", "chat"));
   });
   it("keeps creation available when search has no matches", async () => {

@@ -3,10 +3,12 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"lazymind/core/common/executionstatus"
 	"lazymind/core/workflow/publication"
 	"os"
 	"sort"
@@ -102,6 +104,9 @@ func CreateSession(ctx context.Context, db *gorm.DB, in CreateSessionInput) (*or
 		CreateUserID:     in.CreateUserID,
 		CreatedAt:        now,
 		UpdatedAt:        now,
+	}
+	if err := workflowstore.ApplySavedApprovalMode(db.WithContext(ctx), s); err != nil {
+		return nil, err
 	}
 	if err := db.WithContext(ctx).Create(s).Error; err != nil {
 		return nil, err
@@ -318,6 +323,24 @@ func prepareContinuation(ctx context.Context, db *gorm.DB, sessionID string) (bo
 		}
 		// Dynamic hand-off can continue, but edited inputs still require an explicit user command.
 		inputsChanged := view.Status == "waiting" && view.Reason == "inputs_changed"
+		if inputsChanged {
+			projected, err := projectSession(ctx, tx, &session)
+			if err != nil {
+				return err
+			}
+			// Starting the controller is not a blanket execution grant. It needs
+			// at least one ready reserved target; dispatch checks every target again.
+			reserved, err := adaptiveContinuationTargets(tx, session)
+			if err != nil {
+				return err
+			}
+			for _, target := range projected.Projection.Ready {
+				if reserved[target] {
+					inputsChanged = false
+					break
+				}
+			}
+		}
 		if view.Status == "paused" || view.ApprovalRequired() || inputsChanged || session.Status == "pausing" || session.Status == SessionStatusCompleted {
 			return nil
 		}
@@ -395,9 +418,17 @@ func UpdateSessionStatus(ctx context.Context, db *gorm.DB, sessionID, status str
 				return nil
 			}
 			if session.WorkflowRevisionID != "" {
-				// Yielding execution is not a user pause. Use the same graph facts
-				// as protocol completion to retain preparation and review barriers.
-				return reconcileRunStatus(ctx, tx, &session)
+				// An explicit post-step handoff ends controller preparation. Read
+				// its durable boundary before reconciling an otherwise active run.
+				candidate := session
+				candidate.Status = SessionStatusWaiting
+				display, err := displaystate.Read(tx, candidate)
+				if err != nil {
+					return err
+				}
+				if display.Reason != "next_step_required" {
+					return reconcileRunStatus(ctx, tx, &session)
+				}
 			}
 		}
 		fields := map[string]any{}
@@ -453,6 +484,7 @@ func CreateSessionStep(ctx context.Context, db *gorm.DB, sessionID, stepID, task
 // Terminal states are first-writer-wins: once a step has been interrupted by the
 // user, delayed start/done/error frames from the SubAgent stream cannot revive it.
 func UpdateStepStatus(ctx context.Context, db *gorm.DB, taskID, status string) error {
+	status = executionstatus.Normalize(status)
 	return common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
 		var rows []orm.WorkflowSessionStep
 		if err := tx.Where("task_id = ?", taskID).Find(&rows).Error; err != nil {
@@ -460,7 +492,7 @@ func UpdateStepStatus(ctx context.Context, db *gorm.DB, taskID, status string) e
 		}
 		for _, row := range rows {
 			if row.Status == status || row.Validity == "stale" || row.Status == "succeeded" || row.Status == "failed" ||
-				row.Status == "interrupted" || row.Status == "cancelled" || row.Status == "canceled" {
+				row.Status == "interrupted" || row.Status == "canceled" {
 				continue
 			}
 			var session orm.WorkflowSession
@@ -472,7 +504,7 @@ func UpdateStepStatus(ctx context.Context, db *gorm.DB, taskID, status string) e
 			}
 			q := tx.Model(&orm.WorkflowSessionStep{}).Where("id = ? AND status <> ?", row.ID, status).
 				Where("NOT (status = ? AND terminal_code = ?)", StepStatusInterrupted, "WORKFLOW_STOPPED")
-			terminal := []string{StepStatusSucceeded, StepStatusFailed, StepStatusInterrupted, "cancelled", "canceled"}
+			terminal := []string{StepStatusSucceeded, StepStatusFailed, StepStatusInterrupted, "canceled", "cancelled"}
 			if status == StepStatusRunning || status == StepStatusSucceeded || status == StepStatusFailed || status == StepStatusInterrupted {
 				q = q.Where("status NOT IN ?", terminal)
 			}
@@ -484,7 +516,7 @@ func UpdateStepStatus(ctx context.Context, db *gorm.DB, taskID, status string) e
 			if updated.RowsAffected == 0 {
 				continue
 			}
-			payload, _ := json.Marshal(map[string]any{"attempt_id": row.ID, "status": status})
+			payload, _ := json.Marshal(map[string]any{"attempt_id": row.ID, "status": status, "terminal_code": row.TerminalCode})
 			if err := tasktiming.PersistWorkflowEvent(tx, &orm.WorkflowEvent{SessionID: row.SessionID, OwnerUserID: session.CreateUserID, ContractVersion: "workflow.v1", EventType: "attempt.patch", EntityID: row.ID, StateVersion: session.StateVersion, PayloadJSON: payload, CreatedAt: now}); err != nil {
 				return err
 			}
@@ -1087,9 +1119,7 @@ func LoadSlotVersions(ctx context.Context, db *gorm.DB,
 	return rows, nil
 }
 
-// RollbackSlotRevision switches the selected flag to the target revision.
-// The target revision becomes selected=TRUE; the previously selected revision becomes selected=FALSE.
-// No new revision row is created.
+// RollbackSlotRevision restores a Writer final as a new version. Other slots select the target revision.
 func RollbackSlotRevision(ctx context.Context, db *gorm.DB,
 	sessionID, slotID string, listIndex *int,
 	targetRevision int, _ string) (*orm.WorkflowSlotRevision, error) {
@@ -1119,7 +1149,62 @@ func selectSlotRevision(ctx context.Context, db *gorm.DB,
 			First(&target).Error; err != nil {
 			return err
 		}
+		if target.PPTNotesRevisionID != nil && slotID == "preview_html" {
+			var notes orm.WorkflowSlotRevision
+			if err := tx.Where("id = ? AND session_id = ? AND slot_id = ?", *target.PPTNotesRevisionID, sessionID, "preview_notes").First(&notes).Error; err != nil {
+				return err
+			}
+			if _, err := selectSlotRevision(ctx, tx, sessionID, notes.SlotID, notes.ListIndex, notes.Revision, changeSource); err != nil {
+				return err
+			}
+			// Selecting the notes may advance the session event version.
+			session, err = lockArtifactMutationSession(tx, sessionID)
+			if err != nil {
+				return err
+			}
+		}
 		if target.Selected {
+			return nil
+		}
+		if changeSource == "rollback" && session.WorkflowID == "writer-workflow" && listIndex == nil && isWriterFinalSlot(slotID) {
+			if target.ChangeSource == "human" {
+				return ErrConflict
+			}
+			raw, err := LoadSlotRevisionValue(ctx, tx, target)
+			if err != nil {
+				return err
+			}
+			content, failure := document.ReadContent(raw, "", func() (bool, error) { return true, nil })
+			if failure != nil || content == nil {
+				return documentFailure("DOCUMENT_INVALID", 400)
+			}
+			restored, err := json.Marshal(map[string]any{"schema": content.Schema, "data": content.Value})
+			if err != nil {
+				return err
+			}
+			var current orm.WorkflowSlotRevision
+			if err := itemQuery().Where("selected = ?", true).First(&current).Error; err != nil {
+				return err
+			}
+			if current.RestoredFromRevision != nil && *current.RestoredFromRevision == targetRevision {
+				target = current
+				return nil
+			}
+			var draft int64
+			if current.HumanArtifactID != nil {
+				if err := tx.Model(&orm.WorkflowHumanArtifact{}).Where("id = ?", *current.HumanArtifactID).Pluck("draft_version", &draft).Error; err != nil {
+					return err
+				}
+			}
+			ct := "json"
+			if content.Representation == "markdown" {
+				ct = "text/markdown"
+			}
+			row, err := writeSlotRevisionWithHumanArtifact(ctx, tx, sessionID, slotID, current.Slot, current.StepID, current.Attempt, "single", nil, ct, restored, nil, "writer_restore", &current.Revision, &draft, false, nil, slotWriteOptions{restoredFromRevision: &targetRevision})
+			if err != nil {
+				return err
+			}
+			target = *row
 			return nil
 		}
 		var currentIDs []string
@@ -1164,7 +1249,7 @@ func selectSlotRevision(ctx context.Context, db *gorm.DB,
 // Falls back to list_index ASC for slots that have no order row.
 func LoadSelectedSlots(ctx context.Context, db *gorm.DB, sessionID string) ([]orm.WorkflowSlotRevision, error) {
 	var rows []orm.WorkflowSlotRevision
-	if err := db.WithContext(ctx).
+	if err := workflowstore.WithSelectionVersion(db.WithContext(ctx)).
 		Where("session_id = ? AND selected = ?", sessionID, true).
 		Order("slot_id ASC, list_index ASC").
 		Find(&rows).Error; err != nil {
@@ -1257,7 +1342,7 @@ func LoadDisplaySlots(ctx context.Context, db *gorm.DB, sessionID string) ([]orm
 	}
 	if controlstore.Controlled(session) {
 		var rows []orm.WorkflowSlotRevision
-		if err := db.WithContext(ctx).Where("session_id = ? AND selected = ? AND validity = ?", sessionID, true, "effective").Order("slot_id ASC, list_index ASC").Find(&rows).Error; err != nil {
+		if err := workflowstore.WithSelectionVersion(db.WithContext(ctx)).Where("session_id = ? AND selected = ? AND validity = ?", sessionID, true, "effective").Order("slot_id ASC, list_index ASC").Find(&rows).Error; err != nil {
 			return nil, err
 		}
 		rows, err := controlstore.PresentationSlots(db.WithContext(ctx), rows)
@@ -1490,7 +1575,9 @@ func updateSelectedHumanArtifactValue(
 		}
 		draftVersion = *expectedDraftVersion + 1
 		updated = true
-		return appendArtifactUpsertEvent(tx, session, &selected, draftVersion, time.Now().UTC())
+		err = appendArtifactUpsertEvent(tx, session, &selected, draftVersion, time.Now().UTC())
+		selected.SelectionVersion = session.StateVersion
+		return err
 	})
 	if err != nil {
 		return nil, 0, false, err
@@ -1515,6 +1602,14 @@ func WriteSlotRevisionWithHumanArtifact(
 	return writeSlotRevisionWithHumanArtifact(ctx, db, sessionID, slotID, artifactKey, stepID, attempt, cardinality, listIndex, contentType, value, caption, changeSource, expectedRevision, expectedDraftVersion, false, nil)
 }
 
+type slotWriteOptions struct {
+	writerCheckpoint     bool
+	outlineScope         bool
+	numberingOnly        bool
+	preserveNotesFile    bool
+	restoredFromRevision *int
+}
+
 func writeSlotRevisionWithHumanArtifact(
 	ctx context.Context, db *gorm.DB,
 	sessionID, slotID, artifactKey, stepID string, attempt int,
@@ -1524,10 +1619,12 @@ func writeSlotRevisionWithHumanArtifact(
 	expectedRevision *int, expectedDraftVersion *int64,
 	preserveConsumers bool,
 	preservedProducer *orm.WorkflowSlotRevision,
-	outlineSave ...bool,
+	options ...slotWriteOptions,
 ) (*orm.WorkflowSlotRevision, error) {
-	outlineScope := len(outlineSave) > 0 && outlineSave[0]
-	numberingOnly := len(outlineSave) > 1 && outlineSave[1]
+	var opts slotWriteOptions
+	if len(options) > 0 {
+		opts = options[0]
+	}
 
 	if changeSource == "" {
 		changeSource = "human"
@@ -1557,6 +1654,9 @@ func writeSlotRevisionWithHumanArtifact(
 		if err != nil {
 			return err
 		}
+		if opts.writerCheckpoint && session.WorkflowID == "writer-workflow" {
+			changeSource = "writer_edit"
+		}
 		if expectedRevision == nil && changeSource != "provider_sync" {
 			value, err = document.PreserveProviderMetadata(nil, value, contentType)
 			if err != nil {
@@ -1584,7 +1684,12 @@ func writeSlotRevisionWithHumanArtifact(
 				if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 					return err
 				}
-				value, err = document.PreserveProviderMetadata(previous, value, contentType)
+				if opts.preserveNotesFile {
+					// The page editor has verified this upload and retained the original carrier metadata.
+					value = common.PreserveDocumentProviderMetadata(previous, value)
+				} else {
+					value, err = document.PreserveProviderMetadata(previous, value, contentType)
+				}
 				if err != nil {
 					return err
 				}
@@ -1607,6 +1712,21 @@ func writeSlotRevisionWithHumanArtifact(
 					return ErrDraftVersionConflict
 				}
 			}
+			if changeSource == "writer_edit" {
+				previous, err := matchingWriterVersion(ctx, tx, current, contentType, value)
+				if err != nil {
+					return err
+				}
+				if previous != nil {
+					if !previous.Selected {
+						if _, err := selectSlotRevision(ctx, tx, sessionID, slotID, nil, previous.Revision, "writer_edit"); err != nil {
+							return err
+						}
+					}
+					revisionID = previous.ID
+					return nil
+				}
+			}
 		}
 		replacedRevisionIDs, err := selectedRevisionIDsForReplacement(
 			tx, sessionID, slotID, cardinality, listIndex,
@@ -1614,11 +1734,11 @@ func writeSlotRevisionWithHumanArtifact(
 		if err != nil {
 			return err
 		}
-		replacedRevisionIDs, err = outlineSaveRevisionIDs(tx, sessionID, outlineScope, replacedRevisionIDs...)
+		replacedRevisionIDs, err = outlineSaveRevisionIDs(tx, sessionID, opts.outlineScope, replacedRevisionIDs...)
 		if err != nil {
 			return err
 		}
-		if numberingOnly || preserveConsumers && slotID == "target_document" && changeSource == "provider_sync" {
+		if opts.numberingOnly || preserveConsumers && slotID == "target_document" && changeSource == "provider_sync" {
 			err = artifactgraph.CheckConsumers(ctx, tx, sessionID, replacedRevisionIDs...)
 		} else if preservedProducer == nil {
 			err = artifactgraph.InvalidateConsumers(ctx, tx, sessionID, replacedRevisionIDs...)
@@ -1674,18 +1794,19 @@ func writeSlotRevisionWithHumanArtifact(
 			}
 		}
 		row := &orm.WorkflowSlotRevision{
-			ID:              "psr_" + common.GenerateID(),
-			SessionID:       sessionID,
-			SlotID:          slotID,
-			Revision:        revision,
-			ListIndex:       finalListIndex,
-			Selected:        true,
-			ChangeSource:    changeSource,
-			HumanArtifactID: &artifactID,
-			Slot:            artifactKey,
-			StepID:          stepID,
-			Attempt:         attempt,
-			CreatedAt:       now,
+			ID:                   "psr_" + common.GenerateID(),
+			SessionID:            sessionID,
+			SlotID:               slotID,
+			Revision:             revision,
+			ListIndex:            finalListIndex,
+			Selected:             true,
+			ChangeSource:         changeSource,
+			RestoredFromRevision: opts.restoredFromRevision,
+			HumanArtifactID:      &artifactID,
+			Slot:                 artifactKey,
+			StepID:               stepID,
+			Attempt:              attempt,
+			CreatedAt:            now,
 		}
 		revisionID = row.ID
 		if err := tx.Create(row).Error; err != nil {
@@ -1702,7 +1823,7 @@ func writeSlotRevisionWithHumanArtifact(
 	}
 
 	var result orm.WorkflowSlotRevision
-	err := db.WithContext(ctx).
+	err := workflowstore.WithSelectionVersion(db.WithContext(ctx)).
 		Where("id = ?", revisionID).
 		First(&result).Error
 	return &result, err
@@ -1806,6 +1927,36 @@ func outlineSaveRevisionIDs(tx *gorm.DB, sessionID string, outlineScope bool, cu
 	return ids, nil
 }
 
+// Compare the completed edit group with its last visible version, including an
+// edit followed by undo after the working draft was persisted.
+func matchingWriterVersion(ctx context.Context, tx *gorm.DB, current orm.WorkflowSlotRevision, contentType string, value json.RawMessage) (*orm.WorkflowSlotRevision, error) {
+	previous := current
+	if current.ChangeSource == "human" {
+		previous = orm.WorkflowSlotRevision{}
+		result := tx.Where("session_id = ? AND slot_id = ? AND list_index IS NULL AND validity = ? AND revision < ? AND change_source <> ?", current.SessionID, current.SlotID, "effective", current.Revision, "human").Order("revision DESC").Take(&previous)
+		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		if result.Error != nil {
+			return nil, result.Error
+		}
+	}
+	raw, err := LoadSlotRevisionValue(ctx, tx, previous)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	hint := func() (bool, error) { return true, nil }
+	prior, _ := document.ReadContent(raw, "", hint)
+	next, _ := document.ReadContent(value, contentType, hint)
+	if prior == nil || next == nil || prior.Schema != next.Schema || !bytes.Equal(prior.Value, next.Value) {
+		return nil, nil
+	}
+	return &previous, nil
+}
+
 func saveHumanArtifactValue(ctx context.Context, db *gorm.DB,
 	sessionID, slotID, artifactKey, stepID string, attempt int, cardinality string, listIndex *int,
 	contentType string, value json.RawMessage, caption *string, baseRevision *int, baseDraft *int64, draft, outlineScope, numberingOnly bool,
@@ -1815,8 +1966,9 @@ func saveHumanArtifactValue(ctx context.Context, db *gorm.DB,
 		return nil, 0, false, err
 	}
 	value = frozen
+	reusedSnapshot := false
 	defer func() {
-		if err != nil && directory != "" {
+		if (err != nil || reusedSnapshot) && directory != "" {
 			_ = os.RemoveAll(directory)
 		}
 	}()
@@ -1827,6 +1979,7 @@ func saveHumanArtifactValue(ctx context.Context, db *gorm.DB,
 		revision = nil
 		version = 0
 		inPlace = false
+		reusedSnapshot = false
 		if draft {
 			var err error
 			revision, version, inPlace, err = updateSelectedHumanArtifactValue(ctx, tx, sessionID, slotID, listIndex, contentType, value, caption, baseRevision, baseDraft, outlineScope, numberingOnly)
@@ -1835,9 +1988,17 @@ func saveHumanArtifactValue(ctx context.Context, db *gorm.DB,
 			}
 		}
 		var err error
-		revision, err = writeSlotRevisionWithHumanArtifact(ctx, tx, sessionID, slotID, artifactKey, stepID, attempt, cardinality, listIndex, contentType, value, caption, "human", baseRevision, baseDraft, false, nil, outlineScope, numberingOnly)
+		opts := slotWriteOptions{outlineScope: outlineScope, numberingOnly: numberingOnly, writerCheckpoint: !draft && isWriterFinalSlot(slotID) && listIndex == nil}
+		revision, err = writeSlotRevisionWithHumanArtifact(ctx, tx, sessionID, slotID, artifactKey, stepID, attempt, cardinality, listIndex, contentType, value, caption, "human", baseRevision, baseDraft, false, nil, opts)
 		if err == nil {
 			version = 1
+			if opts.writerCheckpoint && baseRevision != nil && revision.Revision <= *baseRevision {
+				reusedSnapshot = true
+				version = 0
+				if revision.HumanArtifactID != nil {
+					err = tx.Model(&orm.WorkflowHumanArtifact{}).Where("id = ?", *revision.HumanArtifactID).Pluck("draft_version", &version).Error
+				}
+			}
 		}
 		return err
 	})

@@ -1428,7 +1428,7 @@ describe("useChatConversation regeneration recovery", () => {
     const initial = { id: "h2", seq: 2, query: "current question", result: "current answer" };
     const older = {
       id: "h1", seq: 1, query: "older question", result: "final answer",
-      failed_attempts: [{ run_id: "run-1", result: "partial failed answer", run_status: "failed" }],
+      failed_attempts: [{ run_id: "run-1", result: "partial failed answer", run_status: "failed" as const }],
     };
     const { result } = renderConversation();
     act(() => {
@@ -2113,7 +2113,7 @@ describe("useChatConversation regeneration recovery", () => {
       onRequestPendingChange,
     });
 
-    let send: Promise<void> | undefined;
+    let send: Promise<boolean> | undefined;
     act(() => {
       send = result.current.sendMessage({ text: "pending question" });
     });
@@ -2587,7 +2587,7 @@ describe("useChatConversation regeneration recovery", () => {
     } }) }));
 
     expect(result.current.isStreaming).toBe(false);
-    expect(result.current.messageList[result.current.messageList.length - 1]).toMatchObject({ delta: "partial answer", run_status: "failed" });
+    expect(result.current.messageList[result.current.messageList.length - 1]).toMatchObject({ delta: "partial answer", run_status: "failed" as const });
     expect(stream.close).toHaveBeenCalled();
     expect(result.current.streamRecovery.status).toBe("idle");
   });
@@ -2669,6 +2669,38 @@ describe("useChatConversation regeneration recovery", () => {
       unmount();
     },
   );
+
+  it("keeps the selected conversation's stream when an earlier runtime wait finishes", async () => {
+    let ready!: () => void;
+    waitForRuntimeCapabilityMock.mockReturnValueOnce(new Promise<void>(resolve => { ready = resolve; }));
+    const onResume = vi.fn(() => createMockStream().stream);
+    const { result } = renderConversation({ onOpenResumeSSE: onResume });
+    act(() => result.current.replaceMessageList("first", []));
+    let first!: Promise<boolean>;
+    act(() => { first = result.current.openResumeSSE("first"); });
+    act(() => result.current.replaceMessageList("next", []));
+    await act(async () => { expect(await result.current.openResumeSSE("next")).toBe(true); });
+    await act(async () => { ready(); expect(await first).toBe(false); });
+    expect(onResume.mock.calls).toHaveLength(1);
+    expect(onResume).toHaveBeenCalledWith("next", {}, expect.anything());
+    expect(result.current.currentConversationIdRef.current).toBe("next");
+    expect(result.current.isStreaming).toBe(true);
+  });
+
+  it("closes an unregistered resume stream that arrives after starting a new chat", async () => {
+    const { stream } = createMockStream();
+    let opened!: (value: typeof stream) => void;
+    const onResume = vi.fn(() => new Promise<typeof stream>(resolve => { opened = resolve; }));
+    const { result } = renderConversation({ onOpenResumeSSE: onResume });
+    act(() => result.current.replaceMessageList("previous", []));
+    let resume!: Promise<boolean>;
+    await act(async () => { resume = result.current.openResumeSSE("previous"); });
+    act(() => result.current.createNewChat());
+    await act(async () => { opened(stream); expect(await resume).toBe(false); });
+    expect(stream.close).toHaveBeenCalledOnce();
+    expect(streamManager.hasActiveStream("previous")).toBe(false);
+    expect(result.current.currentConversationIdRef.current).toBe("");
+  });
 
   it("keeps temporary resume endpoint failures recoverable", async () => {
     const { stream, listeners } = createMockStream();

@@ -1,3 +1,4 @@
+import { fulltextFailureKey } from './fulltextFailure';
 import { externalLinkProps } from '@/runtime/externalNavigation';
 import { useCallback, useEffect, useId, useRef, useState, type ChangeEvent, type Key } from 'react';
 import { createPortal } from 'react-dom';
@@ -32,7 +33,7 @@ interface Props {
     canImport: boolean;
     selectionError?: string;
     onImportSubmitted: () => void;
-    actionsContainer?: HTMLElement | null;
+    historyContainer?: HTMLElement | null;
     onNotification?: (notice: PaperNotification) => void;
     onNotificationResolved?: (id: string) => void;
 }
@@ -79,12 +80,13 @@ function reviewInstruction(topic: string, additional: string) {
     return [topic.trim() && `综述主题：${topic.trim()}`, additional.trim() && `补充要求：${additional.trim()}`].filter(Boolean).join('\n\n');
 }
 
-export default function PaperTasks({ dataset, selected, selectedTitles = [], selectionError, canImport, onImportSubmitted, actionsContainer, onNotification, onNotificationResolved }: Props) {
+export default function PaperTasks({ dataset, selected, selectedTitles = [], selectionError, canImport, onImportSubmitted, historyContainer, onNotification, onNotificationResolved }: Props) {
     const { t } = useTranslation();
     const paperDetailsId = useId();
     const navigate = useNavigate();
     const [params, setParams] = useSearchParams();
     const [launch, setLaunch] = useState<{ kind: PaperTask; direction: boolean }>();
+    const [openTaskMenu, setOpenTaskMenu] = useState<'expansion' | 'review'>();
     const [instruction, setInstruction] = useState('');
     const [expansionEnabled, setExpansionEnabled] = useState(false);
     const [topicBusy, setTopicBusy] = useState(false);
@@ -246,7 +248,7 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
                     const noticeId = `expansion-content:${id}:${content.paper_id}`;
                     if (content.status === 'failed' && content.error) {
                         const paper = result.record.result.papers.find(item => item.paper.paper_id === content.paper_id)?.paper;
-                        onNotification?.({ id: noticeId, title: `《${paper?.title || content.paper_id}》全文获取失败`, message: content.error, action: { label: '查看扩展结果', closeOnClick: true, onClick: () => openDetail(id).catch(() => {}) } });
+                        onNotification?.({ id: noticeId, title: `《${paper?.title || content.paper_id}》全文获取失败`, message: t(fulltextFailureKey(content.error)), action: { label: '查看扩展结果', closeOnClick: true, onClick: () => openDetail(id).catch(() => {}) } });
                     } else onNotificationResolved?.(noticeId);
                 }
             }
@@ -404,13 +406,13 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
                 else {
                     const title = target.record.result.papers.find(item => item.paper.paper_id === id)?.paper.title || id;
                     failedTitles.push(title);
-                    onNotification?.({ id: `content-retry:${id}`, title: `《${title}》全文重试失败`, message: result.reason instanceof Error ? result.reason.message : t('paperTasks.retryContentFailed') });
+                    onNotification?.({ id: `content-retry:${id}`, title: `《${title}》全文重试失败`, message: t('paperTasks.retryContentFailed') });
                 }
             });
             setActionError(!onNotification && failedTitles.length ? t('paperTasks.retryContentsFailed', { titles: failedTitles.join('、') }) : '');
             if (detailTarget.current === target.record.id) await openDetail(target.record.id);
         } catch (error) {
-            if (!onNotification) setActionError(error instanceof Error ? error.message : t('paperTasks.retryContentFailed'));
+            if (!onNotification) setActionError(t('paperTasks.retryContentFailed'));
         } finally {
             if (history && detailTarget.current !== target.record.id) void refreshHistory(true);
             setRetryingContents(false);
@@ -586,22 +588,29 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
         : !canImport ? t('paperTasks.importForbidden') : !confirmationEligible.length ? t('paperTasks.noImportableSelection') : '';
     const activeTask = launch?.kind;
     const reviewDetail = detail?.record.goal === 'review';
+    const papersFirst = resultReady && !reviewDetail && detail?.record.budget_mode === 'fast';
+    const researchDetails = detail && <>
+        <ExpansionDetails key={`details-${detail.record.id}`} detail={detail} onRefresh={() => openDetail(detail.record.id)} onStart={id => goChat(id, detail.record.goal === 'review')} />
+        {resultReady && <GeneratedContents key={detail.record.id} items={detail.handoffs} onOpen={goChat} onReview={openReviewRecord} />}
+    </>;
     const actions = <div className="paper-library-task-actions" role="group" aria-label="论文工具">
-            <Dropdown trigger={['click']} placement="topLeft" menu={{ items: [
+            <Tooltip title={openTaskMenu === 'expansion' ? undefined : t('paperTasks.expansionHint')} trigger={['hover', 'focus']}>
+                <span><Dropdown onOpenChange={open => setOpenTaskMenu(open ? 'expansion' : undefined)} trigger={['click']} placement="bottomLeft" menu={{ items: [
                 { key: 'direction', label: t('paperTasks.expandDirection'), disabled: selected.length > 0, title: selected.length ? t('paperTasks.clearForDirection') : undefined, onClick: () => openLaunch('expansion', true) },
                 { type: 'divider' },
                 { key: 'papers', className: 'paper-library-task-selection-action', label: <Tooltip title={selectedPaperTaskError || undefined} placement="right"><span className="paper-library-task-selection-label">{t('paperTasks.expandPapers')}</span></Tooltip>, disabled: !!selectedPaperTaskError, onClick: () => openLaunch('expansion', false) },
-            ] }}><Button type="text" className={`paper-library-task-action ${activeTask === 'expansion' ? 'is-active' : ''}`} icon={<BranchesOutlined aria-hidden />} aria-pressed={activeTask === 'expansion'}>{taskLabel('expansion')} <DownOutlined aria-hidden /></Button></Dropdown>
-            <Dropdown trigger={['click']} placement="topLeft" menu={{ items: [
+            ] }}><Button type="text" className={`paper-library-task-action ${activeTask === 'expansion' ? 'is-active' : ''}`} icon={<BranchesOutlined aria-hidden />} aria-pressed={activeTask === 'expansion'}>{taskLabel('expansion')} <DownOutlined aria-hidden /></Button></Dropdown></span></Tooltip>
+            <Tooltip title={openTaskMenu === 'review' ? undefined : t('paperTasks.reviewHint')} trigger={['hover', 'focus']}>
+                <span><Dropdown onOpenChange={open => setOpenTaskMenu(open ? 'review' : undefined)} trigger={['click']} placement="bottomLeft" menu={{ items: [
                 { key: 'history', label: t('paperTasks.reviewHistory'), onClick: openHistory },
                 { key: 'direction', label: t('paperTasks.reviewDirection'), disabled: selected.length > 0, title: selected.length ? t('paperTasks.clearForDirection') : undefined, onClick: () => openLaunch('review', true) },
                 { type: 'divider' },
                 { key: 'papers', className: 'paper-library-task-selection-action', label: <Tooltip title={selectedPaperTaskError || undefined} placement="right"><span className="paper-library-task-selection-label">{t('paperTasks.reviewPapers')}</span></Tooltip>, disabled: !!selectedPaperTaskError, onClick: () => openLaunch('review', false) },
-            ] }}><Button type="text" className={`paper-library-task-action ${activeTask === 'review' ? 'is-active' : ''}`} icon={<ReadOutlined aria-hidden />} aria-pressed={activeTask === 'review'}>{taskLabel('review')} <DownOutlined aria-hidden /></Button></Dropdown>
-            <Tooltip title={selectedPaperTaskError || undefined} placement="right"><span><Button type="text" className={`paper-library-task-action ${activeTask === 'reflection' ? 'is-active' : ''}`} icon={<EditOutlined aria-hidden />} aria-pressed={activeTask === 'reflection'} disabled={!!selectedPaperTaskError} onClick={() => openLaunch('reflection', false)}>{taskLabel('reflection')}</Button></span></Tooltip>
-            <Tooltip title={selectedPaperTaskError || undefined} placement="right"><span><Button type="text" className={`paper-library-task-action ${activeTask === 'ppt' ? 'is-active' : ''}`} icon={<FundProjectionScreenOutlined aria-hidden />} aria-pressed={activeTask === 'ppt'} disabled={!!selectedPaperTaskError} onClick={() => openLaunch('ppt', false)}>{taskLabel('ppt')}</Button></span></Tooltip>
-            <Button type="text" className="paper-library-task-action" icon={<HistoryOutlined aria-hidden />} onClick={openHistory}>{t('paperTasks.records')}</Button>
+            ] }}><Button type="text" className={`paper-library-task-action ${activeTask === 'review' ? 'is-active' : ''}`} icon={<ReadOutlined aria-hidden />} aria-pressed={activeTask === 'review'}>{taskLabel('review')} <DownOutlined aria-hidden /></Button></Dropdown></span></Tooltip>
+            <Tooltip title={[t('paperTasks.reflectionHint'), selectedPaperTaskError].filter(Boolean).join(' ')} trigger={['hover', 'focus']}><span tabIndex={selectedPaperTaskError ? 0 : undefined}><Button type="text" className={`paper-library-task-action ${activeTask === 'reflection' ? 'is-active' : ''}`} icon={<EditOutlined aria-hidden />} aria-pressed={activeTask === 'reflection'} disabled={!!selectedPaperTaskError} onClick={() => openLaunch('reflection', false)}>{taskLabel('reflection')}</Button></span></Tooltip>
+            <Tooltip title={[t('paperTasks.pptHint'), selectedPaperTaskError].filter(Boolean).join(' ')} trigger={['hover', 'focus']}><span tabIndex={selectedPaperTaskError ? 0 : undefined}><Button type="text" className={`paper-library-task-action ${activeTask === 'ppt' ? 'is-active' : ''}`} icon={<FundProjectionScreenOutlined aria-hidden />} aria-pressed={activeTask === 'ppt'} disabled={!!selectedPaperTaskError} onClick={() => openLaunch('ppt', false)}>{taskLabel('ppt')}</Button></span></Tooltip>
         </div>;
+    const historyAction = <Button type="text" className="paper-library-task-action" icon={<HistoryOutlined aria-hidden />} onClick={openHistory}>{t('paperTasks.records')}</Button>;
     const confirmDeleteExpansion = () => {
         if (!detail) return;
         Modal.confirm({
@@ -618,7 +627,8 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
         ...reviewSelection.invalid.map(item => ({ id: item.document_id, title: selectedTitles[selected.indexOf(item.document_id)] || item.document_id })),
     ] : selected.map((id, index) => ({ id, title: selectedTitles[index] || id }));
     return <>
-        {actionsContainer ? createPortal(actions, actionsContainer) : actions}
+        {actions}
+        {historyContainer ? createPortal(historyAction, historyContainer) : historyAction}
         <Modal destroyOnHidden okButtonProps={{ disabled: topicBusy || (directReview && (selectionLoading || !!selectionFailure || eligibleReviewPapers.length < 2)) }} okText={launch?.kind === 'review' ? t('paperTasks.reviewFlow.writing') : launch?.kind === 'expansion' ? t('paperTasks.expansionDepth.start') : t('paperTasks.start')} cancelText={t('paperTasks.cancel')} open={!!launch}
             title={launch ? taskLabel(launch.kind) : ''} className={launch && ['expansion', 'review'].includes(launch.kind) ? 'paper-task-launch-modal' : undefined} width={launch && ['expansion', 'review'].includes(launch.kind) ? 660 : 520}
             closable={!busy && !topicBusy} maskClosable={!busy && !topicBusy} keyboard={!busy && !topicBusy} onCancel={() => !busy && !topicBusy && setLaunch(undefined)} onOk={() => void submit()} confirmLoading={busy}>
@@ -685,8 +695,7 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
                     <div className="paper-expansion-navigation">
                         <Button type="link" disabled={detail.chat_status !== 'available'} onClick={() => goChat(detail.record.conversation_id, reviewDetail)}>{t(reviewDetail ? 'paperTasks.reviewFlow.openChat' : 'paperTasks.overview.openChat')}</Button>
                     </div>
-                    <ExpansionDetails key={`details-${detail.record.id}`} detail={detail} onRefresh={() => openDetail(detail.record.id)} onStart={id => goChat(id, detail.record.goal === 'review')} />
-                    {resultReady && <GeneratedContents key={detail.record.id} items={detail.handoffs} onOpen={goChat} onReview={openReviewRecord} />}
+                    {!papersFirst && researchDetails}
                     {resultReady && source && <>
                     <div className="paper-expansion-papers-summary"><Typography.Text strong>{t('paperTasks.paperCount', { count: papers.length })}</Typography.Text><Typography.Text type="secondary">{t('paperTasks.downloadedCount', { count: papers.filter(item => source.contents.some(content => content.paper_id === item.paper.paper_id && content.quality?.downloaded)).length })} · {t('paperTasks.availableCount', { count: available })}{processing > 0 && <> · {t('paperTasks.processingFulltextCount', { count: processing })}</>}</Typography.Text></div>
                     <div className="paper-expansion-result-toolbar">
@@ -788,7 +797,7 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
                         { title: t('paperTasks.fullText'), width: 140, render: (_: unknown, item: WorkflowPaper) => {
                             const content = source.contents.find(entry => entry.paper_id === item.paper.paper_id);
                             return <Space direction="vertical"><span>{contentStatus(source, item.paper.paper_id)}</span>
-                                {content?.error && <Tooltip title={content.error} trigger={['hover', 'focus']}><Typography.Text type="secondary" tabIndex={0}>{t('paperTasks.contentReason')}</Typography.Text></Tooltip>}
+                                {content?.error && <Tooltip title={t(fulltextFailureKey(content.error))} trigger={['hover', 'focus']}><Typography.Text type="secondary" tabIndex={0}>{t('paperTasks.contentReason')}</Typography.Text></Tooltip>}
                                 {retryableContents.some(paper => paper.paper.paper_id === item.paper.paper_id) && <Button disabled={retryingContents || source.record.version !== detail.record.version}
                                     onClick={() => void retryContents(source, [item.paper.paper_id])}>{t(content ? 'paperTasks.retryContent' : 'paperTasks.fetchContent')}</Button>}
                             </Space>;
@@ -807,6 +816,7 @@ export default function PaperTasks({ dataset, selected, selectedTitles = [], sel
                         } },
                     ]} />
                     </>}
+                    {papersFirst && researchDetails}
                 </>}
                 <Modal open={resultReady && !!confirmation} width={640} className="paper-expansion-confirmation" title={t(confirmation?.kind === 'review' ? 'paperTasks.reviewConfirmTitle' : 'paperTasks.bulkImportTitle')}
                     onCancel={() => !busy && !topicBusy && setConfirmation(undefined)} onOk={() => confirmation?.kind === 'review' ? void submitReview() : confirmation && void submitImport(confirmation.source, confirmationEligible, confirmation.requestKey)}

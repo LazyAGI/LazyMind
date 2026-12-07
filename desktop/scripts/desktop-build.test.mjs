@@ -229,7 +229,7 @@ test("Docker prepares history samples at runtime without coupling the Core image
   assert.match(compose.replace(/\r?\n/g, "\r\n"), completedInitDependency);
 });
 
-test("Docker startup builds a native Windows Assistant Bridge", () => {
+test("The optional Docker Assistant Bridge builds a native Windows executable", () => {
   const source = readFileSync(rootMakefile, "utf8");
 
   assert.match(source, /ifeq \(\$\(OS\),Windows_NT\)[\s\S]*LAZYMIND_CLI_FILENAME := lazymind\.exe/);
@@ -238,9 +238,13 @@ test("Docker startup builds a native Windows Assistant Bridge", () => {
   assert.match(source, /_HOST_DOCKER_PREFIX := MSYS_NO_PATHCONV=1/);
   assert.match(source, /\$\(_HOST_DOCKER_USER_FLAG\)[\s\S]*GOOS="\$\(HOST_GOOS\)"/);
   assert.match(source, /local\/build\/bin\/\$\(LAZYMIND_CLI_FILENAME\)/);
+  for (const target of ["up", "up-build", "down"]) {
+    const recipe = source.split(new RegExp(`^${target}:[^\n]*`, "m"))[1].split(/^\S/m)[0];
+    assert.doesNotMatch(recipe, /assistant-bridge-/);
+  }
 });
 
-test("WSL Docker startup launches a native Windows Assistant Bridge", () => {
+test("The optional WSL launcher starts a native Windows Assistant Bridge", () => {
   const source = readFileSync(rootMakefile, "utf8");
   const launcher = readFileSync(windowsAssistantBridgeScript, "utf8");
 
@@ -313,9 +317,6 @@ test("Windows installer accepts development and release package versions", () =>
 test("Windows installer force-stops LazyMind before invoking an old uninstaller", () => {
   const source = readFileSync(installerScript, "utf8");
   const check = nsisMacro(source, "customCheckAppRunning");
-  const install = nsisMacro(source, "customInstall");
-  const remove = nsisMacro(source, "customRemoveFiles");
-  const uninstall = nsisMacro(source, "customUnInstall");
 
   assert.match(
     check,
@@ -325,7 +326,23 @@ test("Windows installer force-stops LazyMind before invoking an old uninstaller"
   assert.match(check, /\$0 == 10[\s\S]*force-stop --install-dir "\$INSTDIR"[\s\S]*Goto LMCheckStopped/);
   assert.doesNotMatch(check, /MB_RETRYCANCEL|LMCloseApp/);
   assert.match(source, /LangString LMProcessScanFailed[\s\S]*LangString LMForceStopFailed/);
+});
+
+test("Windows uninstall data purge requires an explicit choice and never runs for an update", () => {
+  const source = readFileSync(installerScript, "utf8");
+  const install = nsisMacro(source, "customInstall");
+  const uninstallInit = nsisMacro(source, "customUnInit");
+  const remove = nsisMacro(source, "customRemoveFiles");
+  const uninstall = nsisMacro(source, "customUnInstall");
+
   assert.match(install, /purge-local-data --install-dir "\$INSTDIR"/);
+  assert.match(uninstallInit, /StrCpy \$UninstallDataChoice "keep"/, "ordinary silent uninstall must default to keeping data");
+  assert.match(
+    uninstallInit,
+    /\$\{GetOptions\} \$0 "--purge-lazymind-local-data" \$1\s+\$\{IfNot\} \$\{Errors\}\s+\$\{IfNot\} \$\{isUpdated\}\s+StrCpy \$UninstallDataChoice "purge"/,
+    "an explicit silent purge flag must not become a purge when /S --updated is also present",
+  );
+  assert.match(source, /\$\{NSD_Check\} \$UninstallKeepRadio/, "interactive uninstall must default to keeping data");
   assert.match(remove, /remove-program --install-dir "\$INSTDIR"/);
   assert.match(remove, /\$\{ElseIf\} \$UninstallDataChoice == "purge"\s+StrCpy \$7 '\$7 --purge'/);
   assert.match(uninstall, /verify-uninstalled/);
@@ -418,7 +435,7 @@ test("Windows CI treats branches as non-tags without leaking git probe failures"
   assert.match(source, /os: windows-2022[\s\S]*install_arguments: "\/S --simple-install"[\s\S]*verify_installer_warmup: false[\s\S]*smoke_timeout_ms: 1800000/);
   assert.match(source, /os: windows-2025[\s\S]*install_arguments: "\/S --full-install"[\s\S]*verify_installer_warmup: true[\s\S]*smoke_timeout_ms: 300000/);
   assert.match(source, /workflow_call:/);
-  assert.doesNotMatch(source, /push:\s*\n\s*tags:/);
+  assert.doesNotMatch(source, /^  push:/m);
   assert.match(source, /permissions:\s*\n\s*contents:\s*read/);
   assert.match(source, /artifact_name:\s*\$\{\{ steps\.package\.outputs\.artifact_name \}\}/);
   assert.match(source, /"artifact_name=\$outputName"/);
@@ -426,9 +443,10 @@ test("Windows CI treats branches as non-tags without leaking git probe failures"
     source,
     /name:\s*\$\{\{ needs\.build-windows-installer\.outputs\.artifact_name \}\}/,
   );
+  assert.match(source, /name: Checkout\s*\n\s*uses: actions\/checkout@v\d+\s*\n\s*with:\s*\n\s*ref: \$\{\{ env\.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && github\.sha \|\| inputs\.git_ref \|\| github\.ref \}\}/);
   assert.match(
     source,
-    /test-windows-installer:[\s\S]*name: Checkout smoke test scripts[\s\S]*ref: \$\{\{ inputs\.git_ref \|\| github\.ref \}\}[\s\S]*name: Download the exact installer built above/,
+    /test-windows-installer:[\s\S]*name: Checkout smoke test scripts[\s\S]*ref: \$\{\{ env\.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && github\.sha \|\| inputs\.git_ref \|\| github\.ref \}\}[\s\S]*name: Download the exact installer built above/,
   );
   assert.match(source, /Start-Process -FilePath \$env:INSTALLER_PATH -ArgumentList \$env:INSTALL_ARGUMENTS -Wait/);
   assert.match(source, /!matrix\.verify_installer_warmup \|\| steps\.installer_warmup\.outcome == 'success'/);
@@ -573,11 +591,8 @@ test("macOS distribution build signs packages while CI owns notarization sequenc
   assert.match(builderSource, /notarize:\s*false/);
   assert.match(builderSource, /sign:\s*macSigningMode === "developer-id"/);
   assert.doesNotMatch(builderSource, /signIgnore:/);
-  assert.match(
-    source,
-    /SIGNING_MODE}" == "adhoc"[\s\S]*codesign --force --deep --sign - "\$\{APP_PATH\}"/,
-    "local macOS builds must apply an explicit ad-hoc bundle signature",
-  );
+  assert.match(builderSource, /await adhocSignAppBundle\(appPath\)/);
+  assert.doesNotMatch(source, /codesign --force --deep --sign - "\$\{APP_PATH\}"/);
   assert.doesNotMatch(source, /notarytool submit[\s\S]*--wait/);
   assert.doesNotMatch(source, /stapler staple/);
   for (const privatePath of ["/.env", "/.lazymind-local", "/data", "/volumes", "/local/config.env"]) {
@@ -611,7 +626,8 @@ test("macOS CI requires credentials only for official LazyAGI releases", () => {
     source,
     /CSC_LINK: \$\{\{ steps\.release\.outputs\.official_release == 'true' && secrets\.MAC_CSC_LINK \|\| '' \}\}/,
   );
-  assert.match(source, /OFFICIAL_REPOSITORY: \$\{\{ github\.repository == 'LazyAGI\/LazyMind' \}\}/);
+  assert.match(source, /SIGNING_MODE: \$\{\{ inputs\.signing_mode/);
+  assert.match(source, /OFFICIAL_REPOSITORY: .*github\.repository == 'LazyAGI\/LazyMind'/);
   assert.match(source, /official_release=true/);
   assert.match(source, /Non-official build: using ad-hoc signing and skipping notarization/);
   assert.match(source, /name: Submit app ZIP for notarization\s*\n\s*if: steps\.release\.outputs\.official_release == 'true'/);
@@ -664,12 +680,12 @@ test("macOS CI notarizes ZIP then DMG and fails when notarization times out", ()
   assert.match(buildWorkflow, /retry_stapler validate "\$\{app_path\}"/);
   assert.match(buildWorkflow, /stapler staple "\$\{final_path\}"/);
   assert.match(buildWorkflow, /stapler validate "\$\{final_path\}"/);
-  assert.match(buildWorkflow, /test-macos-installer:/);
+  assert.doesNotMatch(buildWorkflow, /^  test-macos-installer:/m);
   assert.match(buildWorkflow, /name:\s*Install application from DMG/);
   assert.match(buildWorkflow, /name:\s*Run installed application smoke/);
   assert.match(
     buildWorkflow,
-    /name:\s*Run installed application smoke[\s\S]*LAZYMIND_DESKTOP_RUNTIME_ROOT="\$\{smoke_root\}" node desktop\/scripts\/packaged-app-smoke\.mjs/,
+    /name:\s*Run installed application smoke[\s\S]*LAZYMIND_DESKTOP_RUNTIME_ROOT="\$\{smoke_root\}" node \.ci-tools\/desktop\/scripts\/packaged-app-smoke\.mjs/,
   );
   assert.doesNotMatch(buildWorkflow, /gh release (?:create|upload)/);
   assert.match(buildWorkflow, /name:\s*Verify packaged runtime cleanup after artifact upload/);
@@ -682,13 +698,13 @@ test("macOS CI notarizes ZIP then DMG and fails when notarization times out", ()
 });
 
 test("desktop release builds each platform once and publishes only after both pass", () => {
-  const source = readFileSync(desktopReleaseWorkflow, "utf8");
+  const source = readFileSync(desktopReleaseWorkflow, "utf8").replace(/\r\n/g, "\n");
 
   assert.match(source, /push:\s*\n\s*tags:\s*\n\s*- "v\*"/);
   assert.match(source, /macos:[\s\S]*uses: \.\/\.github\/workflows\/macos-installer\.yml/);
   assert.match(source, /windows:[\s\S]*uses: \.\/\.github\/workflows\/windows-installer\.yml/);
   assert.match(source, /release:[\s\S]*needs:\s*\n\s*- macos\s*\n\s*- windows/);
-  assert.match(source, /release:\s*\n\s*name: Create draft desktop release\s*\n\s*if: \$\{\{ !contains\(github\.ref_name, '-'\) \}\}/);
+  assert.match(source, /\n  release:\n[^\n]*\n    if: \$\{\{ !contains\(github\.ref_name, '-'\) \}\}/);
   assert.match(source, /release:[\s\S]*permissions:[\s\S]*contents: write/);
   assert.match(source, /GH_REPO: \$\{\{ github\.repository \}\}/);
   assert.match(source, /name: Download tested macOS installer/);
@@ -793,8 +809,8 @@ test("Desktop warmup reports bundled history extraction before Core starts", () 
 
 test("selected Desktop folders become dynamic allowed roots without confirmation or restart", () => {
   const source = readFileSync(electronMainScript, "utf8");
-  const start = source.indexOf('ipcMain.handle("lazymind:authorizeLocalFolders"');
-  const end = source.indexOf('ipcMain.handle("lazymind:selectFolder"', start);
+  const start = source.indexOf('handleDesktopWork("lazymind:authorizeLocalFolders"');
+  const end = source.indexOf('handleDesktopWork("lazymind:selectFolder"', start);
   const handler = source.slice(start, end);
   assert.ok(start >= 0 && end > start);
   assert.match(handler, /replaceFileWatcherAllowedRoots\([\s\S]*saveAccessState\([\s\S]*allowedRoots/);
@@ -821,8 +837,8 @@ test("Desktop waits for the previous runtime monitor to close before restarting"
 
 test("Desktop discovery asks for consent before choosing roots and skips protected content folders", () => {
   const source = readFileSync(electronMainScript, "utf8");
-  const start = source.indexOf('ipcMain.handle("lazymind:chooseLocalDiscoveryRoots"');
-  const end = source.indexOf('ipcMain.handle("lazymind:discoverLocalFolders"', start);
+  const start = source.indexOf('handleDesktopWork("lazymind:chooseLocalDiscoveryRoots"');
+  const end = source.indexOf('handleDesktopWork("lazymind:discoverLocalFolders"', start);
   const handler = source.slice(start, end);
   assert.ok(start >= 0 && end > start);
   assert.ok(
@@ -853,7 +869,7 @@ test("Desktop does not create the Chat window after quitting or moving to backgr
 
   assert.match(
     createWindow,
-    /const status = await waitForDesktopHomeReady\(\);\s*if \(isQuitting \|\| windowHiddenByUser \|\| nextStartupWindow\.isDestroyed\(\)\) \{\s*return;\s*\}[\s\S]*startAttempt:[\s\S]*createHiddenRendererAttempt/,
+    /const status = await waitForDesktopHomeReady\(\);\s*if \(isQuitting\) return;\s*startAgentHost\(status\.config\.frontendPort\);\s*if \(windowHiddenByUser \|\| nextStartupWindow\.isDestroyed\(\)\) return;[\s\S]*startAttempt:[\s\S]*createHiddenRendererAttempt/,
     "quit and background state must be rechecked before creating the hidden Chat window",
   );
   assert.match(
@@ -937,12 +953,12 @@ test("Desktop supervises the external Agent host until the application quits", (
   );
   assert.match(
     source,
-    /function beginFastQuit[\s\S]*clearTimeout\(agentHostRestartTimer\)[\s\S]*agentHostProcess\?\.kill\(\)/,
+    /function beginFastQuit[\s\S]*clearTimeout\(agentHostRestartTimer\)[\s\S]*agentHostProcess\?\.stdin\.end\(\)/,
     "application shutdown must disable supervision before stopping the Agent host",
   );
   assert.match(
     source,
-    /"agent", "host", "run", "--provider", "all", "--owner-pid", String\(process\.pid\)/,
+    /"assistant", "serve", "--desktop", "--owner-pid", String\(process\.pid\)[\s\S]*?stdio: \["pipe", "ignore", "pipe"\]/,
     "the Agent host must self-terminate if Desktop exits without running cleanup",
   );
 });
@@ -1035,6 +1051,7 @@ test("Windows storage template changes use a locked dependency patch and the sta
     "templates/nsis/assistedInstaller.nsh",
     "templates/nsis/include/extractAppPackage.nsh",
     "templates/nsis/include/installer.nsh",
+    "templates/nsis/multiUser.nsh",
     "templates/nsis/uninstaller.nsh",
   ].sort());
   assert.doesNotMatch(

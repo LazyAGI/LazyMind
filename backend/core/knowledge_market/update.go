@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,12 +31,15 @@ const (
 // updateJobPayload carries everything the async update job needs. Force is
 // reserved so a future admin/UI path can skip the change check and re-import.
 type updateJobPayload struct {
-	MarketItemID string `json:"market_item_id"`
-	UserID       string `json:"user_id"`
-	UserName     string `json:"user_name"`
-	Revision     string `json:"revision,omitempty"`
-	Force        bool   `json:"force,omitempty"`
-	RetryOnly    bool   `json:"retry_only,omitempty"`
+	MarketItemID      string           `json:"market_item_id"`
+	UserID            string           `json:"user_id"`
+	UserName          string           `json:"user_name"`
+	Revision          string           `json:"revision,omitempty"`
+	Force             bool             `json:"force,omitempty"`
+	RetryOnly         bool             `json:"retry_only,omitempty"`
+	PrebuiltFrom      *prebuiltRelease `json:"prebuilt_from,omitempty"`
+	PrebuiltTarget    *prebuiltRelease `json:"prebuilt_target,omitempty"`
+	PrebuiltDatasetID string           `json:"prebuilt_dataset_id,omitempty"`
 }
 
 // updateAllJobPayload is the one-click update-all batch payload.
@@ -59,13 +63,24 @@ func MarketUpdate(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "market_item_id and X-User-Id are required", http.StatusBadRequest)
 		return
 	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	digests, provided := query["preview_digest"]
+	if err != nil || provided && (len(digests) != 1 || !validPrebuiltHash(digests[0])) {
+		common.ReplyErr(w, "invalid update preview digest", http.StatusBadRequest)
+		return
+	}
+	previewDigest := query.Get("preview_digest")
 	install, err := loadInstall(r, db, userID, marketItemID)
 	if err != nil {
 		replyServiceError(w, err)
 		return
 	}
 	if install == nil {
-		common.ReplyErr(w, "knowledge base is not installed", http.StatusNotFound)
+		if previewDigest != "" {
+			replyStaleUpdatePreview(w)
+		} else {
+			common.ReplyErr(w, "knowledge base is not installed", http.StatusNotFound)
+		}
 		return
 	}
 	var item orm.KnowledgeMarketItem
@@ -83,17 +98,26 @@ func MarketUpdate(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "knowledge base task is running, retry later", http.StatusConflict)
 		return
 	}
+	payload := updateJobPayload{
+		MarketItemID: marketItemID,
+		UserID:       userID,
+		UserName:     userName,
+		Revision:     item.PackageRevision,
+	}
+	if installed := decodeInstallConfig(install).Prebuilt; installed != nil {
+		if !pinPrebuiltUpdate(w, r, db, &item, install, installed, previewDigest, &payload) {
+			return
+		}
+	} else if previewDigest != "" {
+		replyStaleUpdatePreview(w)
+		return
+	}
 	job, err := enqueueMarketItem(r.Context(), db, asyncjob.EnqueueRequest{
 		JobType:        updateJobType,
 		ResourceType:   "knowledge_market_item",
 		ResourceID:     marketItemID,
 		IdempotencyKey: "kb_update:" + marketItemID + ":" + userID,
-		Payload: updateJobPayload{
-			MarketItemID: marketItemID,
-			UserID:       userID,
-			UserName:     userName,
-			Revision:     item.PackageRevision,
-		},
+		Payload:        payload,
 		MaxAttempts:    2,
 		CreateUserID:   userID,
 		CreateUserName: userName,
@@ -103,7 +127,12 @@ func MarketUpdate(w http.ResponseWriter, r *http.Request) {
 		SkipSucceeded: true,
 	}, "")
 	if err != nil {
-		replyServiceError(w, err)
+		if previewDigest != "" && (errors.Is(err, errMarketSourceChanged) || errors.Is(err, errMarketNotInstalled) ||
+			errors.Is(err, gorm.ErrRecordNotFound)) {
+			replyStaleUpdatePreview(w)
+		} else {
+			replyServiceError(w, err)
+		}
 		return
 	}
 	common.ReplyOK(w, map[string]any{"job_id": job.ID, "state": "pending"})
@@ -187,6 +216,13 @@ func HandleUpdateJob(ctx context.Context, job asyncjob.Job, reporter asyncjob.Re
 	if install == nil || strings.TrimSpace(install.DatasetID) == "" {
 		return skippedUpdateResult("not_installed")
 	}
+	if payload.PrebuiltFrom != nil {
+		return handlePrebuiltUpdate(ctx, db, job, reporter, payload, install)
+	}
+	oldCfg := decodeInstallConfig(install)
+	if oldCfg.Prebuilt != nil {
+		return skippedUpdateResult("prebuilt_update_unavailable")
+	}
 	var ds orm.Dataset
 	if err := db.WithContext(ctx).Where("id = ? AND deleted_at IS NULL", install.DatasetID).Take(&ds).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -210,7 +246,6 @@ func HandleUpdateJob(ctx context.Context, job asyncjob.Job, reporter asyncjob.Re
 		return failUpdate(ctx, db, payload, errors.New("knowledge base has no package url"))
 	}
 
-	oldCfg := decodeInstallConfig(install)
 	isGit := strings.HasSuffix(strings.ToLower(packageURL), ".git")
 	hasDocs, err := datasetHasDocuments(ctx, db, ds.ID)
 	if err != nil {
@@ -437,6 +472,10 @@ func marketItemHasUpdate(ctx context.Context, item *orm.KnowledgeMarketItem, ins
 	if item == nil || install == nil {
 		return false, nil
 	}
+	cfg := decodeInstallConfig(install)
+	if cfg.Prebuilt != nil {
+		return false, nil
+	}
 	parse := parseProgress((&http.Request{}).WithContext(ctx), store.DB(), install)
 	if parseIsActive(parse) {
 		return false, nil
@@ -444,7 +483,6 @@ func marketItemHasUpdate(ctx context.Context, item *orm.KnowledgeMarketItem, ins
 	if parse.Failed > 0 {
 		return true, nil
 	}
-	cfg := decodeInstallConfig(install)
 	if strings.TrimSpace(install.DatasetID) != "" {
 		hasDocs, err := datasetHasDocuments(ctx, store.DB(), install.DatasetID)
 		if err != nil {
@@ -490,6 +528,13 @@ func decodeUpdatePayload(raw json.RawMessage) (updateJobPayload, error) {
 	payload.Revision = strings.TrimSpace(payload.Revision)
 	if payload.MarketItemID == "" || payload.UserID == "" {
 		return payload, errors.New("invalid update payload")
+	}
+	if hasPrebuiltUpdatePins(payload) &&
+		(payload.PrebuiltFrom == nil || payload.PrebuiltTarget == nil || payload.PrebuiltDatasetID == "" ||
+			!validPrebuiltRelease(payload.PrebuiltFrom, payload.MarketItemID) ||
+			!validPrebuiltRelease(payload.PrebuiltTarget, payload.MarketItemID) ||
+			payload.PrebuiltFrom.URL != payload.PrebuiltTarget.URL) {
+		return payload, errors.New("invalid prebuilt update payload")
 	}
 	return payload, nil
 }

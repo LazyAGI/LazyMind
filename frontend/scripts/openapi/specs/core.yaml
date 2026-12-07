@@ -980,6 +980,8 @@ components:
                     items:
                         type: string
                     type: array
+                replace_attachment_id:
+                    type: string
                 revision:
                     format: int64
                     type: integer
@@ -2200,6 +2202,9 @@ components:
                     type: integer
                 selected:
                     type: boolean
+                selection_version:
+                    format: int64
+                    type: integer
                 session_id:
                     type: string
                 slot:
@@ -2409,6 +2414,43 @@ components:
                     type: string
             required:
                 - name
+            type: object
+        AutomationGroupListResponse:
+            properties:
+                items:
+                    items:
+                        $ref: '#/components/schemas/AutomationGroupResponse'
+                    type: array
+                total:
+                    type: integer
+            required:
+                - items
+                - total
+            type: object
+        AutomationGroupResponse:
+            properties:
+                created_at:
+                    type: string
+                enabled:
+                    type: boolean
+                id:
+                    type: string
+                name:
+                    type: string
+                remark:
+                    type: string
+                task_count:
+                    type: integer
+                timezone:
+                    type: string
+            required:
+                - id
+                - name
+                - remark
+                - timezone
+                - enabled
+                - created_at
+                - task_count
             type: object
         BatchAddACLData:
             properties:
@@ -3670,6 +3712,20 @@ components:
                 - attempt_status
                 - execution_id
             type: object
+        ConfiguredModelSupplier:
+            properties:
+                brand_key:
+                    type: string
+                id:
+                    type: string
+                is_custom:
+                    type: boolean
+                name:
+                    type: string
+            required:
+                - id
+                - name
+            type: object
         Control:
             properties:
                 next_step:
@@ -3854,6 +3910,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 chat_executor:
                     enum:
@@ -3861,6 +3918,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 chat_times:
                     format: int64
@@ -3932,6 +3990,8 @@ components:
                 source_seq:
                     nullable: true
                     type: integer
+                summary:
+                    type: string
                 thinking_depth:
                     enum:
                         - low
@@ -4523,6 +4583,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 chat_executor:
                     enum:
@@ -4530,6 +4591,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 chat_times:
                     format: int64
@@ -6546,6 +6608,10 @@ components:
                     type: string
                 pdf_convert_result:
                     type: string
+                prebuilt_source_path:
+                    type: string
+                prebuilt_source_url:
+                    type: string
                 processing_error:
                     $ref: '#/components/schemas/ProcessingDiagnostic'
                 processing_status:
@@ -7389,6 +7455,8 @@ components:
                           type: object
                 image_reference:
                     type: string
+                paper_package:
+                    type: boolean
             required:
                 - base_revision
                 - document
@@ -9276,6 +9344,83 @@ components:
                 - upload_mode
                 - upload_state
             type: object
+        InstallIndexProgress:
+            properties:
+                done:
+                    type: integer
+                failed:
+                    type: integer
+                pending:
+                    type: integer
+                state:
+                    enum:
+                        - waiting
+                        - running
+                        - succeeded
+                        - partial_failed
+                        - failed
+                        - unknown
+                        - canceled
+                    type: string
+                total:
+                    type: integer
+                unknown:
+                    type: integer
+            required:
+                - done
+                - failed
+                - pending
+                - state
+                - total
+                - unknown
+            type: object
+        InstallPreview:
+            properties:
+                chunk_count:
+                    type: integer
+                document_count:
+                    type: integer
+                item_id:
+                    type: string
+                manifest_sha256:
+                    type: string
+                size_bytes:
+                    format: int64
+                    type: integer
+                vector_index:
+                    $ref: '#/components/schemas/InstallPreviewVectorIndex'
+                version:
+                    type: string
+            required:
+                - chunk_count
+                - document_count
+                - item_id
+                - manifest_sha256
+                - size_bytes
+                - vector_index
+                - version
+            type: object
+        InstallPreviewVectorIndex:
+            properties:
+                available:
+                    type: boolean
+                confirmation_token:
+                    type: string
+                model_name:
+                    type: string
+            required:
+                - available
+            type: object
+        InstallRequest:
+            properties:
+                confirmation_token:
+                    type: string
+                processing_level:
+                    enum:
+                        - chunked
+                        - indexed
+                    type: string
+            type: object
         KBListResult:
             properties:
                 list:
@@ -10892,6 +11037,10 @@ components:
                     items:
                         $ref: '#/components/schemas/PaperLibraryAttachment'
                     type: array
+                collectionTags:
+                    items:
+                        type: string
+                    type: array
                 folders:
                     items:
                         $ref: '#/components/schemas/PaperLibraryFolder'
@@ -11223,6 +11372,48 @@ components:
             required:
                 - result
                 - workflow_revision
+            type: object
+        PrebuiltUpdatePreview:
+            properties:
+                added:
+                    items:
+                        type: string
+                    type: array
+                changed:
+                    items:
+                        type: string
+                    type: array
+                document_titles:
+                    additionalProperties:
+                        type: string
+                    type: object
+                download_bytes:
+                    format: int64
+                    type: integer
+                has_update:
+                    type: boolean
+                installed_version:
+                    type: string
+                preview_digest:
+                    type: string
+                removed:
+                    items:
+                        type: string
+                    type: array
+                target_version:
+                    type: string
+                unchanged_count:
+                    type: integer
+            required:
+                - added
+                - changed
+                - download_bytes
+                - has_update
+                - installed_version
+                - preview_digest
+                - removed
+                - target_version
+                - unchanged_count
             type: object
         PreferenceOrganizerPass:
             properties:
@@ -11999,6 +12190,10 @@ components:
                         - figure
                         - table
                     type: string
+                results:
+                    items:
+                        $ref: '#/components/schemas/ReadingStudyResult'
+                    type: array
                 running:
                     minimum: 0
                     type: integer
@@ -12107,6 +12302,10 @@ components:
             type: object
         ReadingPreparationRequest:
             properties:
+                regenerate:
+                    type: boolean
+                resume_job:
+                    type: string
                 scopes:
                     items:
                         enum:
@@ -12134,14 +12333,24 @@ components:
                     type: string
                 model_requests:
                     type: integer
+                parse_status:
+                    type: string
                 progress_current:
                     type: integer
                 progress_total:
                     type: integer
+                round_completed:
+                    additionalProperties:
+                        type: integer
+                    type: object
                 scopes:
                     items:
                         type: string
                     type: array
+                source_sha256:
+                    description: Original PDF SHA-256; a supplied request hash must match the current source or the server returns409 before cache/model access.
+                    pattern: ^[a-fA-F0-9]{64}$
+                    type: string
                 status:
                     enum:
                         - not_requested
@@ -12153,6 +12362,20 @@ components:
                     type: string
             required:
                 - status
+            type: object
+        ReadingStudyResult:
+            properties:
+                block_id:
+                    type: string
+                explanation:
+                    oneOf:
+                        - $ref: '#/components/schemas/PDFFormulaExplanation'
+                        - $ref: '#/components/schemas/PDFVisualExplanation'
+                summary:
+                    type: string
+            required:
+                - block_id
+                - summary
             type: object
         ReadingProviderSelection:
             properties:
@@ -12594,6 +12817,44 @@ components:
                 - requested_at
                 - running_attempt_count
             type: object
+        ScheduleDependencyResponse:
+            properties:
+                content_types:
+                    items:
+                        type: string
+                    type: array
+                id:
+                    type: string
+                incomplete_policy:
+                    type: string
+                max_wait_seconds:
+                    type: integer
+                source_name:
+                    type: string
+                source_schedule_id:
+                    type: string
+                window_type:
+                    type: string
+            required:
+                - id
+                - source_schedule_id
+                - source_name
+                - window_type
+                - incomplete_policy
+                - max_wait_seconds
+            type: object
+        ScheduleListResponse:
+            properties:
+                items:
+                    items:
+                        $ref: '#/components/schemas/ScheduleResponse'
+                    type: array
+                total:
+                    type: integer
+            required:
+                - items
+                - total
+            type: object
         ScheduleMoveRequest:
             properties:
                 group_id:
@@ -12642,6 +12903,75 @@ components:
                 - configured
                 - revision
                 - config
+            type: object
+        ScheduleResponse:
+            properties:
+                created_at:
+                    type: string
+                cron_expr:
+                    type: string
+                dependencies:
+                    items:
+                        $ref: '#/components/schemas/ScheduleDependencyResponse'
+                    nullable: true
+                    type: array
+                enabled:
+                    type: boolean
+                file_ids:
+                    items:
+                        type: string
+                    type: array
+                group_id:
+                    type: string
+                group_position:
+                    type: integer
+                id:
+                    type: string
+                kb_ids:
+                    items:
+                        type: string
+                    type: array
+                last_run_at:
+                    type: string
+                name:
+                    type: string
+                next_run_at:
+                    type: string
+                prompt_template:
+                    type: string
+                remark:
+                    type: string
+                run_count:
+                    type: integer
+                timezone:
+                    type: string
+                user_id:
+                    type: string
+            required:
+                - id
+                - user_id
+                - name
+                - remark
+                - cron_expr
+                - timezone
+                - prompt_template
+                - group_position
+                - enabled
+                - run_count
+                - next_run_at
+                - created_at
+            type: object
+        ScheduleRunResponse:
+            properties:
+                conversation_id:
+                    type: string
+                status:
+                    type: string
+                task_id:
+                    type: string
+            required:
+                - task_id
+                - conversation_id
             type: object
         SearchDatasetMemberRequest:
             properties:
@@ -12871,6 +13201,16 @@ components:
                 - title
                 - type
             type: object
+        ShowcaseCaseAttachment:
+            properties:
+                name:
+                    type: string
+                url:
+                    type: string
+            required:
+                - name
+                - url
+            type: object
         ShowcaseCaseListResponse:
             properties:
                 cases:
@@ -12981,6 +13321,10 @@ components:
             type: object
         ShowcaseCaseTask:
             properties:
+                attachments:
+                    items:
+                        $ref: '#/components/schemas/ShowcaseCaseAttachment'
+                    type: array
                 description:
                     type: string
                 id:
@@ -15396,6 +15740,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 enable_subagent:
                     type: boolean
@@ -15420,6 +15765,7 @@ components:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 enable_subagent:
                     type: boolean
@@ -16228,11 +16574,27 @@ components:
             properties:
                 job_id:
                     type: string
+                parent_job_id:
+                    description: Public installation task to follow for an index retry. The job_id can identify an internal index job.
+                    type: string
                 state:
                     type: string
             required:
                 - job_id
                 - state
+            type: object
+        knowledgeMarketInstallPreviewOpenAPIResponse:
+            properties:
+                code:
+                    type: integer
+                data:
+                    $ref: '#/components/schemas/InstallPreview'
+                message:
+                    type: string
+            required:
+                - code
+                - data
+                - message
             type: object
         knowledgeMarketInstallsOpenAPIResponse:
             properties:
@@ -16265,6 +16627,8 @@ components:
                     type: string
                 name:
                     type: string
+                prebuilt_installed:
+                    type: boolean
                 updated_at:
                     type: string
             required:
@@ -16339,6 +16703,19 @@ components:
                 - page_size
                 - total
             type: object
+        knowledgeMarketPrebuiltUpdatePreviewOpenAPIResponse:
+            properties:
+                code:
+                    type: integer
+                data:
+                    $ref: '#/components/schemas/PrebuiltUpdatePreview'
+                message:
+                    type: string
+            required:
+                - code
+                - data
+                - message
+            type: object
         knowledgeMarketTaskCancelOpenAPIResponse:
             properties:
                 canceled:
@@ -16370,6 +16747,8 @@ components:
                     type: integer
                 can_cancel:
                     type: boolean
+                can_cancel_index:
+                    type: boolean
                 can_delete:
                     type: boolean
                 can_retry:
@@ -16386,6 +16765,8 @@ components:
                     type: string
                 icon:
                     type: string
+                index_progress:
+                    $ref: '#/components/schemas/InstallIndexProgress'
                 install_state:
                     type: string
                 job_id:
@@ -16523,6 +16904,8 @@ components:
             properties:
                 can_cancel:
                     type: boolean
+                can_cancel_index:
+                    type: boolean
                 can_delete:
                     type: boolean
                 can_retry:
@@ -16541,6 +16924,8 @@ components:
                     type: string
                 icon:
                     type: string
+                index_progress:
+                    $ref: '#/components/schemas/InstallIndexProgress'
                 install_state:
                     type: string
                 job_id:
@@ -17841,6 +18226,12 @@ components:
                 enabled:
                     format: int64
                     type: integer
+                external_services:
+                    format: int64
+                    type: integer
+                model_providers:
+                    format: int64
+                    type: integer
                 runnable:
                     format: int64
                     type: integer
@@ -17853,6 +18244,8 @@ components:
             required:
                 - configured
                 - enabled
+                - external_services
+                - model_providers
                 - runnable
                 - total
                 - verified
@@ -17901,6 +18294,10 @@ components:
                     type: boolean
                 id:
                     type: string
+                model_supplier_preview:
+                    items:
+                        $ref: '#/components/schemas/ConfiguredModelSupplier'
+                    type: array
                 raw_enabled:
                     type: boolean
                 route:
@@ -19261,6 +19658,9 @@ components:
                     type: integer
                 selected:
                     type: boolean
+                selection_version:
+                    format: int64
+                    type: integer
                 slot:
                     type: string
                 slot_id:
@@ -19691,6 +20091,8 @@ components:
                     type: string
                 user_preference_configured:
                     type: boolean
+                user_profile_configured:
+                    type: boolean
                 workflow_trust_notice_dismissed:
                     type: boolean
                 workflows_enabled:
@@ -19709,6 +20111,7 @@ components:
                 - task_center_enabled
                 - updated_at
                 - user_preference_configured
+                - user_profile_configured
                 - workflow_trust_notice_dismissed
                 - workflows_enabled
             type: object
@@ -22074,6 +22477,35 @@ paths:
             summary: Atomically remove selected entries while retaining materials and history
             tags:
                 - AcademicWorkflows
+    /api/core/academic/library/tags:delete:
+        post:
+            parameters:
+                - in: query
+                  name: target_dataset_id
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            properties:
+                                tag:
+                                    type: string
+                            required:
+                                - tag
+                            type: object
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/PaperLibraryChanges'
+                    description: Delete a library tag and its paper associations
+            summary: Delete a library tag and its paper associations
+            tags:
+                - AcademicWorkflows
     /api/core/academic/mock-handoffs/{handoff_id}:submit:
         post:
             parameters:
@@ -22351,6 +22783,61 @@ paths:
                                 type: object
                     description: Search scholarly sources; continue one source with its task-bound cursor only
             summary: Search scholarly sources; continue one source with its task-bound cursor only
+            tags:
+                - AcademicWorkflows
+    /api/core/academic/pdf-metadata:recognize:
+        post:
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            properties:
+                                dataset_id:
+                                    type: string
+                                page_images:
+                                    items:
+                                        type: string
+                                    type: array
+                                text:
+                                    type: string
+                            required:
+                                - dataset_id
+                                - text
+                            type: object
+                required: true
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    abstract:
+                                        type: string
+                                    arxiv_id:
+                                        type: string
+                                    authors:
+                                        items:
+                                            type: string
+                                        type: array
+                                    doi:
+                                        type: string
+                                    kind:
+                                        enum:
+                                            - paper
+                                            - other
+                                            - unknown
+                                        type: string
+                                    title:
+                                        type: string
+                                    venue:
+                                        type: string
+                                    year:
+                                        type: integer
+                                required:
+                                    - kind
+                                type: object
+                    description: Recognize printed PDF bibliography before upload
+            summary: Recognize printed PDF bibliography before upload
             tags:
                 - AcademicWorkflows
     /api/core/academic/references:resolve:
@@ -23635,8 +24122,12 @@ paths:
         get:
             responses:
                 "200":
-                    description: OK
-            summary: GET /automation-groups
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/AutomationGroupListResponse'
+                    description: Automation groups
+            summary: List automation groups
         post:
             requestBody:
                 content:
@@ -23646,6 +24137,10 @@ paths:
                 required: true
             responses:
                 "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/AutomationGroupResponse'
                     description: Automation group
             summary: Create an automation group
     /api/core/automation-groups/{group_id}:
@@ -25774,6 +26269,7 @@ paths:
                         - codex
                         - cursor
                         - workbuddy
+                        - deepseek-harness
                     type: string
                 - in: query
                   name: page_size
@@ -25792,6 +26288,28 @@ paths:
                     type: boolean
                 - in: query
                   name: selection_group_id
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: view
+                  required: false
+                  schema:
+                    enum:
+                        - document_preview_history
+                    type: string
+                - in: query
+                  name: source_dataset_id
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: source_document_id
+                  required: false
+                  schema:
+                    type: string
+                - in: query
+                  name: conversation_id
                   required: false
                   schema:
                     type: string
@@ -28309,6 +28827,83 @@ paths:
                 "200":
                     description: OK
             summary: GET /datasets/{dataset}/documents/{document}/pdf-capabilities
+    /api/core/datasets/{dataset}/documents/{document}/paper-questions:
+        post:
+            parameters:
+                - in: query
+                  name: language
+                  required: true
+                  schema:
+                    enum:
+                        - en
+                        - zh
+                    type: string
+                - in: path
+                  name: dataset
+                  required: true
+                  schema:
+                    type: string
+                - in: path
+                  name: document
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                properties:
+                                    data:
+                                        properties:
+                                            paper_type:
+                                                enum:
+                                                    - empirical
+                                                    - review
+                                                    - theory
+                                                    - qualitative
+                                                    - unknown
+                                                type: string
+                                            questions:
+                                                items:
+                                                    properties:
+                                                        angle:
+                                                            enum:
+                                                                - process
+                                                                - findings
+                                                            type: string
+                                                        description:
+                                                            type: string
+                                                        question:
+                                                            type: string
+                                                        title:
+                                                            type: string
+                                                    required:
+                                                        - title
+                                                        - description
+                                                        - question
+                                                        - angle
+                                                    type: object
+                                                type: array
+                                        required:
+                                            - paper_type
+                                            - questions
+                                        type: object
+                                type: object
+                    description: Paper type and up to two validated questions; empty slots use localized defaults
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid language
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Paper unavailable
+            summary: Generate grounded deep-reading questions for the current paper
     /api/core/datasets/{dataset}/documents/{document}/pdf-ir:
         get:
             parameters:
@@ -28599,6 +29194,11 @@ paths:
     /api/core/datasets/{dataset}/documents/{document}/reading-preparation:
         get:
             parameters:
+                - description: Include the saved explanation for this block
+                  in: query
+                  name: block
+                  schema:
+                    type: string
                 - in: path
                   name: dataset
                   required: true
@@ -28631,7 +29231,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
                     description: Generation prohibited by personal policy
-            summary: Read durable preparation progress and accounted model requests
+            summary: Read preparation progress and saved study results
     /api/core/datasets/{dataset}/documents/{document}/segments:
         get:
             parameters:
@@ -28790,7 +29390,7 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/ErrorResponse'
                     description: Generation prohibited by personal policy
-            summary: Explicitly prepare this document; scopes only; preserves existing outputs
+            summary: Prepare or resume this paper, or explicitly regenerate its readings
     /api/core/datasets/{dataset}/documents/{document}:read:
         get:
             parameters:
@@ -31109,9 +31709,9 @@ paths:
             summary: Get knowledge market item details
             tags:
                 - knowledge-market
-    /api/core/knowledge-market/items/{market_item_id}:install:
-        post:
-            description: Enqueues a background install job that downloads the package, creates a personal dataset and submits every file to the parsing/vectorizing pipeline. Returns the job id; progress is polled via GET /knowledge-market/tasks/{job_id}. Conflicts with an in-flight install/update of the same item return 409.
+    /api/core/knowledge-market/items/{market_item_id}/install-preview:
+        get:
+            description: Returns verified release counts and embedding model availability. If the model is ready, the response includes a short-lived confirmation value for this user, release, and model. Previewing has no installation side effects.
             parameters:
                 - in: path
                   name: market_item_id
@@ -31123,18 +31723,140 @@ paths:
                     content:
                         application/json:
                             schema:
+                                $ref: '#/components/schemas/knowledgeMarketInstallPreviewOpenAPIResponse'
+                    description: Prebuilt knowledge market installation preview
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: User or market item ID is missing
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Published market item not found or prebuilt preview is unavailable
+                "502":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Release metadata is invalid or unavailable
+            summary: Preview installation of a prebuilt knowledge base
+            tags:
+                - knowledge-market
+    /api/core/knowledge-market/items/{market_item_id}/update-preview:
+        get:
+            description: Compares verified release manifests and reports changed source document IDs and the size of the required chunk objects. This read-only operation does not download chunk objects, enqueue tasks, or modify the installed knowledge base.
+            parameters:
+                - in: path
+                  name: market_item_id
+                  required: true
+                  schema:
+                    type: string
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/knowledgeMarketPrebuiltUpdatePreviewOpenAPIResponse'
+                    description: Prebuilt knowledge market update preview
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: User or market item ID is missing
+                "403":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Dataset access denied
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Published or installed knowledge base not found
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Prebuilt installation is not eligible for preview or its release source changed
+                "502":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Release metadata is invalid or unavailable
+            summary: Preview changes to an installed prebuilt knowledge base
+            tags:
+                - knowledge-market
+    /api/core/knowledge-market/items/{market_item_id}:install:
+        post:
+            description: Enqueues the install job. Prebuilt items default to text chunks. An indexed request requires a valid confirmation value from the install preview and records the confirmed model and release for the job. Prebuilt jobs currently import text chunks. An empty body preserves the existing original-source install behavior. Poll progress at GET /knowledge-market/tasks/{job_id}.
+            parameters:
+                - in: path
+                  name: market_item_id
+                  required: true
+                  schema:
+                    type: string
+            requestBody:
+                content:
+                    application/json:
+                        schema:
+                            $ref: '#/components/schemas/InstallRequest'
+                required: false
+            responses:
+                "200":
+                    content:
+                        application/json:
+                            schema:
                                 $ref: '#/components/schemas/knowledgeMarketInstallOpenAPIResponse'
                     description: Install job enqueued
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid install request or missing confirmation
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Published market item not found
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Install conflict or confirmation must be renewed
+                "502":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Release metadata is invalid or unavailable
             summary: Install an official knowledge base
             tags:
                 - knowledge-market
     /api/core/knowledge-market/items/{market_item_id}:update:
         post:
-            description: 'Enqueues a background update job (strategy A: clear old documents then import the new package). No-change updates finish with updated=false and write nothing. Conflicts with an in-flight install/update of the same item return 409; not-installed items return 404.'
+            description: Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
             parameters:
                 - in: path
                   name: market_item_id
                   required: true
+                  schema:
+                    type: string
+                - description: Require the same installed and target releases returned by the read-only update preview.
+                  in: query
+                  name: preview_digest
+                  required: false
                   schema:
                     type: string
             responses:
@@ -31144,6 +31866,24 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/knowledgeMarketInstallOpenAPIResponse'
                     description: Update job enqueued
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Invalid update preview digest
+                "404":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Published or installed knowledge base not found
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: The update preview changed or the installation is busy
             summary: Update one installed official knowledge base
             tags:
                 - knowledge-market
@@ -31277,12 +32017,20 @@ paths:
                 - knowledge-market
     /api/core/knowledge-market/tasks/{job_id}:cancel:
         post:
-            description: Stops the current user's latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
+            description: Without a scope, stops the current user's latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
             parameters:
                 - in: path
                   name: job_id
                   required: true
                   schema:
+                    type: string
+                - description: Cancel only indexing started by this installation. Omit to stop file submission or cancel waiting files.
+                  in: query
+                  name: scope
+                  required: false
+                  schema:
+                    enum:
+                        - index
                     type: string
             responses:
                 "200":
@@ -31291,6 +32039,12 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/knowledgeMarketTaskCancelOpenAPIResponse'
                     description: Cancellation outcome
+                "400":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/knowledgeMarketTaskErrorOpenAPIResponse'
+                    description: Invalid cancellation scope
                 "401":
                     content:
                         application/json:
@@ -31321,12 +32075,12 @@ paths:
                             schema:
                                 $ref: '#/components/schemas/knowledgeMarketTaskErrorOpenAPIResponse'
                     description: Cancellation service unavailable
-            summary: Stop further submission and cancel waiting files
+            summary: Stop further submission and cancel waiting processing or indexing
             tags:
                 - knowledge-market
     /api/core/knowledge-market/tasks/{job_id}:retry:
         post:
-            description: Enqueues new work for the current user's failed or partially failed task. Successful files are retained. Active or successful tasks return 409.
+            description: Retries failed file processing while retaining successful files. For an indexed prebuilt installation, resubmits only confirmed indexing failures or work that was never sent. The parent_job_id identifies the public task to follow. Recovering an already accepted receipt without submitting new work returns the original installation job_id with state succeeded. Active or ineligible work returns 409.
             parameters:
                 - in: path
                   name: job_id
@@ -31339,8 +32093,14 @@ paths:
                         application/json:
                             schema:
                                 $ref: '#/components/schemas/knowledgeMarketInstallOpenAPIResponse'
-                    description: Retry enqueued
-            summary: Retry a failed knowledge market task
+                    description: Retry accepted or an original receipt recovered
+                "409":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ErrorResponse'
+                    description: Active or ineligible work
+            summary: Retry knowledge market processing or indexing
             tags:
                 - knowledge-market
     /api/core/knowledge-market:update-all:
@@ -34992,6 +35752,10 @@ paths:
                     type: boolean
             responses:
                 "200":
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ScheduleListResponse'
                     description: Schedules
             summary: List schedules
         post:
@@ -35036,12 +35800,7 @@ paths:
                     content:
                         application/json:
                             schema:
-                                properties:
-                                    id:
-                                        type: string
-                                    name:
-                                        type: string
-                                type: object
+                                $ref: '#/components/schemas/ScheduleResponse'
                     description: Schedule
             summary: Save schedule and optional notification draft atomically
             tags:
@@ -35106,12 +35865,7 @@ paths:
                     content:
                         application/json:
                             schema:
-                                properties:
-                                    id:
-                                        type: string
-                                    name:
-                                        type: string
-                                type: object
+                                $ref: '#/components/schemas/ScheduleResponse'
                     description: Schedule
             summary: Save schedule and optional notification draft atomically
             tags:
@@ -35365,8 +36119,12 @@ paths:
                     type: string
             responses:
                 "200":
-                    description: OK
-            summary: POST /schedules/{schedule_id}:enable
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ScheduleResponse'
+                    description: Schedule
+            summary: Enable schedule
     /api/core/schedules/{schedule_id}:move:
         post:
             parameters:
@@ -35395,8 +36153,12 @@ paths:
                     type: string
             responses:
                 "200":
-                    description: OK
-            summary: POST /schedules/{schedule_id}:run-now
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ScheduleRunResponse'
+                    description: Scheduled run
+            summary: Run schedule now
     /api/core/settings/checks:
         post:
             responses:

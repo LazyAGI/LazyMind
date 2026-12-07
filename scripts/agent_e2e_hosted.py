@@ -20,6 +20,7 @@ import agent_e2e as e2e
 import agent_e2e_platform as platform
 
 ROOT = Path(__file__).resolve().parents[1]
+WORKBUDDY_RELEASE = '5.11.4.44121853'
 
 
 def run(command, *, cwd=ROOT, env=None, timeout=1800):
@@ -254,20 +255,7 @@ def setup_codex_windows_sandbox(p, command):
     return home
 
 
-def install_agents(p):
-    """Install pinned vendor distributions, without a desktop login dependency."""
-    p.output.mkdir(parents=True, exist_ok=True)
-    tools = p.root / 'agent-tools'
-    tools.mkdir(exist_ok=True)
-    for name in ('package.json', 'package-lock.json'):
-        shutil.copy2(ROOT / 'scripts/ci-agent-tools' / name, tools / name)
-    npm = shutil.which('npm.cmd' if platform.IS_WINDOWS else 'npm')
-    node = shutil.which('node')
-    npm_command = [node, str(Path(npm).parent / 'node_modules/npm/bin/npm-cli.js')] if platform.IS_WINDOWS else [npm]
-    run([*npm_command, 'ci', '--no-audit', '--no-fund'], cwd=tools, timeout=900)
-    modules = tools / 'node_modules'
-    commands = {'codex': [node, str(modules / '@openai/codex/bin/codex.js')],
-                'deepseek-harness': [node, str(modules / '@deepseek-ai/dsh/lib/bin.js')]}
+def download_workbuddy(root):
     # These URLs and hashes are the vendor's public /v2/update metadata.
     # Keep a fixed version; do not silently follow a new latest installer.
     distributions = {
@@ -275,18 +263,84 @@ def install_agents(p):
         'win32-x64-user': ('exe', '38841a16a766e488eeba9adf322b92239e69cbb7a309dac7a35fee495496441c')}
     target = 'win32-x64-user' if platform.IS_WINDOWS else 'darwin-x64'
     ext, digest = distributions[target]
-    url = f'https://download.codebuddy.ai/workbuddy/saas/{target}/WorkBuddy-{target}-5.11.4.44121853-0026dff0.{ext}'
-    archive = p.root / ('workbuddy-download.' + ext)
-    print('Downloading official WorkBuddy 5.11.4.44121853 for ' + target, flush=True)
+    url = f'https://download.codebuddy.ai/workbuddy/saas/{target}/WorkBuddy-{target}-{WORKBUDDY_RELEASE}-0026dff0.{ext}'
+    archive = root / ('workbuddy-download.' + ext)
+    print(f'Downloading official WorkBuddy {WORKBUDDY_RELEASE} for {target}', flush=True)
     with urllib.request.urlopen(url, timeout=120) as response, archive.open('wb') as stream:
         shutil.copyfileobj(response, stream)
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
-        raise RuntimeError('Official WorkBuddy installer SHA-256 mismatch')
+    with archive.open('rb') as stream:
+        if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
+            raise RuntimeError('Official WorkBuddy installer SHA-256 mismatch')
+    return archive, digest
+
+
+def install_workbuddy_windows(archive, destination):
+    # The vendor executable is NSIS 3.11. /D= must be the last argument.
+    run([str(archive), '/S', '/D=' + str(destination)], timeout=600)
+
+
+def verify_workbuddy_desktop(p):
+    """Install the pinned desktop release and exercise native auto-discovery."""
+    if sys.platform not in ('win32', 'darwin'):
+        raise RuntimeError('WorkBuddy desktop verification requires a macOS or Windows hosted runner')
+    archive, digest = download_workbuddy(p.root)
+    print('Verified official WorkBuddy package SHA-256: ' + digest, flush=True)
+    if platform.IS_WINDOWS:
+        installed = p.root / 'workbuddy-desktop'
+        if installed.exists():
+            raise RuntimeError('WorkBuddy test installation directory already exists')
+        install_workbuddy_windows(archive, installed)
+        expected = installed / 'WorkBuddyAI.exe'
+        if not expected.is_file():
+            raise RuntimeError(f'Official installer did not install {expected}')
+    else:
+        unpacked = p.root / 'workbuddy-unpacked'
+        run(['/usr/bin/ditto', '-x', '-k', str(archive), str(unpacked)], timeout=600)
+        bundle = unpacked / 'WorkBuddy AI.app'
+        if not (bundle / 'Contents/Resources/app.asar').is_file():
+            raise RuntimeError(f'Official ZIP did not contain the desktop bundle {bundle}')
+        expected = Path.home() / 'Applications' / bundle.name
+        if os.path.lexists(expected):
+            raise RuntimeError('WorkBuddy is already installed at the intended test path')
+        expected.parent.mkdir(parents=True, exist_ok=True)
+        run(['/usr/bin/ditto', str(bundle), str(expected)], timeout=600)
+    # The fourth segment identifies the official release build. The desktop
+    # manifest records its three-part version.
+    env = dict(os.environ, LAZYMIND_TEST_WORKBUDDY_DESKTOP=str(expected),
+               LAZYMIND_TEST_WORKBUDDY_DESKTOP_VERSION=WORKBUDDY_RELEASE.rsplit('.', 1)[0])
+    name = 'TestInstalledWorkBuddyDesktopDiscovery'
+    result = subprocess.run(
+        ['go', 'test', './internal/workbuddyhost', '-count=1', '-json', '-run', f'^{name}$'],
+        cwd=ROOT / 'local/lazymind-cli', env=env, timeout=600, stdout=subprocess.PIPE, encoding='utf-8',
+    )
+    print(result.stdout, end='', flush=True)
+    result.check_returncode()
+    events = (json.loads(line) for line in result.stdout.splitlines() if line.startswith('{'))
+    if not any(event.get('Test') == name and event.get('Action') == 'pass' for event in events):
+        raise RuntimeError(f'{name} did not run and pass')
+    archive.unlink()
+
+
+def install_npm_agent(p, agent, node):
+    tools = p.root / 'agent-tools' / agent
+    tools.mkdir(parents=True, exist_ok=True)
+    for name in ('package.json', 'package-lock.json'):
+        shutil.copy2(ROOT / 'scripts/ci-agent-tools' / agent / name, tools / name)
+    npm = shutil.which('npm.cmd' if platform.IS_WINDOWS else 'npm')
+    if not npm:
+        raise RuntimeError('npm is required to install ' + agent)
+    npm_command = [node, str(Path(npm).parent / 'node_modules/npm/bin/npm-cli.js')] if platform.IS_WINDOWS else [npm]
+    run([*npm_command, 'ci', '--no-audit', '--no-fund'], cwd=tools, timeout=900)
+    entrypoints = {'codex': '@openai/codex/bin/codex.js',
+                   'deepseek-harness': '@deepseek-ai/dsh/lib/bin.js'}
+    return [node, str(tools / 'node_modules' / entrypoints[agent])]
+
+
+def install_workbuddy(p, node):
+    archive, digest = download_workbuddy(p.root)
     buddy = p.root / 'workbuddy'
     if platform.IS_WINDOWS:
-        # Verified in the vendor executable: Nullsoft.NSIS.exehead / NSIS 3.11.
-        # NSIS requires /D= last; the hosted runner's temp root has no spaces.
-        run([str(archive), '/S', '/D=' + str(buddy)], timeout=600)
+        install_workbuddy_windows(archive, buddy)
     else:
         with zipfile.ZipFile(archive) as source:
             # Only the genuine bundled CLI is needed for headless CI.
@@ -303,24 +357,44 @@ def install_agents(p):
         # Give public layout clues, without dumping app files or user data.
         print('WorkBuddy CLI candidates: ' + json.dumps([str(x.relative_to(buddy)) for x in buddy.rglob('*codebuddy*')][:20]))
         raise RuntimeError('Expected one genuine WorkBuddy bundled CLI')
-    commands['workbuddy'] = [node, str(launchers[0])]
     archive.unlink()
-    env = dict(os.environ)
-    env.update(DSH_HOME=str(p.root / 'dsh'), WORKBUDDY_CONFIG_DIR=str(p.root / 'workbuddy-config'))
-    subprocess.run(commands['deepseek-harness'] + ['--profile', 'lazymind-ci', '--from-default-profile', 'headless', '--dump-config'],
-                   env=env, timeout=120, check=True, stdout=subprocess.DEVNULL)
-    e2e.private_config(p.root / 'agent-commands.json', json.dumps(commands))
+    return [node, str(launchers[0])], digest
+
+
+def install_agents(p, agent='all'):
+    """Install pinned vendor distributions for the selected Agent or full suite."""
+    p.output.mkdir(parents=True, exist_ok=True)
+    node = shutil.which('node')
+    if not node:
+        raise RuntimeError('Node.js is required to install Agent CLIs')
+
+    commands = {}
+    workbuddy_digest = None
+    exported_paths = {'HOSTED_ROOT': p.root, 'LAZYMIND_CI_AGENT_COMMANDS': p.root / 'agent-commands.json'}
+    for name in e2e.AGENTS if agent == 'all' else (agent,):
+        if name == 'workbuddy':
+            commands[name], workbuddy_digest = install_workbuddy(p, node)
+            exported_paths['WORKBUDDY_CONFIG_DIR'] = p.root / 'workbuddy-config'
+        else:
+            commands[name] = install_npm_agent(p, name, node)
+        if name == 'deepseek-harness':
+            dsh_home = p.root / 'dsh'
+            subprocess.run(commands[name] + ['--profile', 'lazymind-ci', '--from-default-profile', 'headless', '--dump-config'],
+                           env={**os.environ, 'DSH_HOME': str(dsh_home)}, timeout=120, check=True, stdout=subprocess.DEVNULL)
+            exported_paths['DSH_HOME'] = dsh_home
+
     versions = {name: e2e.version(command) for name, command in commands.items()}
-    sandbox_home = setup_codex_windows_sandbox(p, commands['codex']) if platform.IS_WINDOWS else None
-    e2e.write_json(p.output / 'installed-agents.json', {'versions': versions, 'workbuddy_distribution_sha256': digest,
-                   'codex_windows_sandbox': 'elevated setup passed' if sandbox_home else 'not applicable'})
     if any(value == 'unavailable' for value in versions.values()):
         raise RuntimeError('An installed Agent could not report its version')
+    sandbox_home = None
+    if platform.IS_WINDOWS and 'codex' in commands:
+        sandbox_home = setup_codex_windows_sandbox(p, commands['codex'])
+        exported_paths['LAZYMIND_CI_CODEX_HOME'] = sandbox_home
+    e2e.private_config(exported_paths['LAZYMIND_CI_AGENT_COMMANDS'], json.dumps(commands))
+    e2e.write_json(p.output / 'installed-agents.json', {'versions': versions, 'workbuddy_distribution_sha256': workbuddy_digest,
+                   'codex_windows_sandbox': 'elevated setup passed' if sandbox_home else 'not applicable'})
     with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as stream:
-        if sandbox_home:
-            stream.write(f'LAZYMIND_CI_CODEX_HOME={sandbox_home}\n')
-        for key, value in {'HOSTED_ROOT': p.root, 'LAZYMIND_CI_AGENT_COMMANDS': p.root / 'agent-commands.json',
-                           'DSH_HOME': p.root / 'dsh', 'WORKBUDDY_CONFIG_DIR': p.root / 'workbuddy-config'}.items():
+        for key, value in exported_paths.items():
             stream.write(f'{key}={value}\n')
 
 
@@ -328,7 +402,8 @@ def main():
     if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted':
         raise SystemExit('This bootstrap runs only on a disposable GitHub Actions VM.')
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('start', 'stop', 'diagnose', 'install-agents'))
+    parser.add_argument('action', choices=('start', 'stop', 'diagnose', 'install-agents', 'verify-workbuddy-desktop'))
+    parser.add_argument('--agent', choices=('all', *e2e.AGENTS), default='all', help='Agent CLI to install')
     parser.add_argument('--root', type=Path, default=Path(os.environ['RUNNER_TEMP']) / 'lazymind-hosted')
     args = parser.parse_args()
     root = args.root.resolve()
@@ -337,7 +412,12 @@ def main():
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding='utf-8')
-    {'start': start, 'stop': stop, 'diagnose': diagnose, 'install-agents': install_agents}[args.action](paths(root))
+    p = paths(root)
+    if args.action == 'install-agents':
+        install_agents(p, args.agent)
+    else:
+        {'start': start, 'stop': stop, 'diagnose': diagnose,
+         'verify-workbuddy-desktop': verify_workbuddy_desktop}[args.action](p)
 
 
 if __name__ == '__main__':

@@ -24,6 +24,10 @@ func TestDurableDisplayStates(t *testing.T) {
 		{name: "dynamic next step", session: "waiting", workflowMode: "dynamic", host: "lazymind", params: `{"hand_off":true,"workflow_mode":"dynamic","session_id":"session","step_id":"step"}`, step: "succeeded", mode: "auto", want: "waiting", reason: "next_step_required"},
 		{name: "dynamic skips approval", session: "waiting", workflowMode: "dynamic", host: "lazymind", params: `{"hand_off":true,"workflow_mode":"dynamic","session_id":"session","step_id":"step"}`, step: "succeeded", mode: "human", skip: true, want: "waiting", reason: "next_step_required"},
 		{name: "dynamic real approval", session: "waiting", workflowMode: "dynamic", step: "succeeded", mode: "human", want: "waiting", reason: "approval_required"},
+		{name: "auto explicit handoff", session: "waiting", workflowMode: "auto", host: "lazymind", params: `{"hand_off":true,"wait_for_user":true,"workflow_mode":"auto","session_id":"session","step_id":"step"}`, step: "succeeded", want: "waiting", reason: "next_step_required"},
+		{name: "review handoff switched to auto", session: "waiting", workflowMode: "auto", host: "lazymind", params: `{"hand_off":true,"wait_for_user":false,"workflow_mode":"dynamic","session_id":"session","step_id":"step"}`, step: "succeeded", want: "failed", reason: "no_advance"},
+		{name: "explicit boundary survives policy change", session: "waiting", workflowMode: "auto", host: "lazymind", params: `{"hand_off":true,"wait_for_user":true,"workflow_mode":"dynamic","session_id":"session","step_id":"step"}`, step: "succeeded", want: "waiting", reason: "next_step_required"},
+		{name: "failed explicit handoff", session: "waiting", workflowMode: "auto", host: "lazymind", params: `{"hand_off":true,"wait_for_user":true,"session_id":"session","step_id":"step"}`, step: "failed", want: "failed"},
 		{name: "auto still must advance", session: "waiting", workflowMode: "auto", step: "succeeded", want: "failed"},
 		{name: "external host still must advance", session: "waiting", workflowMode: "dynamic", host: "external-agent", step: "succeeded", want: "failed"},
 		{name: "dynamic without handoff", session: "waiting", workflowMode: "dynamic", host: "lazymind", step: "succeeded", want: "failed"},
@@ -76,6 +80,7 @@ func TestDurableDisplayStates(t *testing.T) {
 				}
 			}
 			if sample.skip {
+				session.ApprovalPreferences = map[string]bool{"*": false}
 				if err := db.Create(&orm.WorkflowApprovalPreference{UserID: "owner", WorkflowID: "workflow", StepID: "*", ApprovalRequired: false}).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -201,6 +206,41 @@ func TestParallelReviewUsesEffectiveAttemptAndUnstartedSuccessor(t *testing.T) {
 	}
 }
 
+func TestAdaptiveHelpDisplayOwnsPendingQuestion(t *testing.T) {
+	db := orm.MigrateTestDB(t, &orm.WorkflowSessionStep{}, &orm.WorkflowConversationVersion{}, &orm.WorkflowApprovalPreference{})
+	session := orm.WorkflowSession{ID: "session", Status: "active", WorkflowMode: "dynamic", AdaptiveVersionID: "version"}
+	version := orm.WorkflowConversationVersion{ID: "version", SessionID: session.ID, QuestionStepID: "write", Question: "东馆还是西馆？"}
+	if err := db.Create(&version).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"dynamic", "auto", "dynamic"} {
+		session.WorkflowMode = mode
+		view, err := Read(db.DB, session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode == "auto" {
+			if view.InputRequest != nil || view.Status == "waiting_input" {
+				t.Fatalf("automatic mode must not request input: %+v", view)
+			}
+			continue
+		}
+		if view.Status != "waiting_input" || view.InputStepID != "write" || view.InputRequest == nil || !view.InputRequest.Adaptive || view.InputRequest.ArtifactID != version.ID {
+			t.Fatalf("missing durable question identity: %+v", view)
+		}
+		if view.InputRequest.Questions[0]["text"] != version.Question {
+			t.Fatalf("wrong question: %+v", view.InputRequest)
+		}
+	}
+	if err := db.Model(&version).Update("answer", "东馆").Error; err != nil {
+		t.Fatal(err)
+	}
+	view, err := Read(db.DB, session)
+	if err != nil || view.InputRequest != nil || view.Status == "waiting_input" {
+		t.Fatalf("answered question must clear on reload: %+v err=%v", view, err)
+	}
+}
+
 func TestInputCheckpointDisplayLifecycle(t *testing.T) {
 	for _, sample := range []struct {
 		name, status, payload, want string
@@ -250,6 +290,9 @@ func TestInputCheckpointDisplayLifecycle(t *testing.T) {
 				}
 				if (view.InputStepID == "collect") != (sample.want == "waiting_input") {
 					t.Fatalf("wrong input checkpoint owner: %+v", view)
+				}
+				if sample.want == "waiting_input" && (view.InputRequest == nil || view.InputRequest.Adaptive) {
+					t.Fatalf("ordinary checkpoint must retain its ownership: %+v", view)
 				}
 			}
 		})

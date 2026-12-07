@@ -1,8 +1,6 @@
 !include "LogicLib.nsh"
 !include "nsDialogs.nsh"
-!include "WordFunc.nsh"
 !include "FileFunc.nsh"
-!insertmacro VersionCompare
 !insertmacro GetParameters
 !insertmacro GetOptions
 !include "${BUILD_RESOURCES_DIR}\lazymind-installer-metadata.nsh"
@@ -22,6 +20,13 @@
     Var LMCommitted
     Var LMRequestedDirectory
     Var LMPayloadManifest
+    !if "$%LAZYMIND_NSIS_CAPTURE_UNINSTALLER%" == "1"
+      ; The final Windows compiler receives the completed uninstaller. Both File
+      ; directives must embed the exact copy retained for the packaging receipt.
+      ; !execute uses CreateProcess on Windows, without a command shell.
+      !execute `node.exe -e "require('fs').copyFileSync(process.argv[1],require('path').join(process.env.LAZYMIND_DESKTOP_OUTPUT_DIR,'embedded-uninstaller.exe'))" -- "${UNINSTALLER_OUT_FILE}"` = 0
+      !define /redef UNINSTALLER_OUT_FILE "$%LAZYMIND_DESKTOP_OUTPUT_DIR%\embedded-uninstaller.exe"
+    !endif
     Var InstallDataChoice
     Var InstallTypeChoice
     Var InstallSimpleRadio
@@ -69,6 +74,8 @@
   LangString LMPreflightFailed ${LANG_SIMPCHINESE} "无法使用当前安装目录或临时目录。请检查下方详情中的权限、可用空间与路径问题。"
   LangString LMDowngradeBlocked ${LANG_ENGLISH} "A newer LazyMind version is already installed. Downgrade is blocked to protect local data."
   LangString LMDowngradeBlocked ${LANG_SIMPCHINESE} "已安装更高版本的 LazyMind。为保护本地数据，禁止降级安装。"
+  LangString LMVersionInvalid ${LANG_ENGLISH} "LazyMind cannot safely compare the installed and candidate versions. Setup cannot continue."
+  LangString LMVersionInvalid ${LANG_SIMPCHINESE} "无法可靠比较已安装版本与候选版本，安装程序无法继续。"
   LangString LMUpgradePurgeBlocked ${LANG_ENGLISH} "Upgrades always keep Local AppData. Remove --purge-lazymind-local-data and retry."
   LangString LMUpgradePurgeBlocked ${LANG_SIMPCHINESE} "升级始终保留 Local AppData。请移除 --purge-lazymind-local-data 后重试。"
   LangString LMInstallTypePageTitle ${LANG_ENGLISH} "Installation type"
@@ -275,13 +282,24 @@
   ReadRegStr $InstalledVersion HKCU "${UNINSTALL_REGISTRY_KEY}" "DisplayVersion"
   ReadRegStr $LegacyUninstallString HKCU "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
   ${If} $InstalledVersion != ""
-    ${VersionCompare} $InstalledVersion "${VERSION}" $0
-    ${If} $0 == "1"
+    nsExec::ExecToStack '"$InstallerHelper" compare-versions --installed "$InstalledVersion" --candidate "${VERSION}"'
+    Pop $0
+    Pop $1
+    ${If} $0 != 0
+      MessageBox MB_OK|MB_ICONSTOP "$(LMVersionInvalid)" /SD IDOK
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+    ${If} $1 == "1"
       MessageBox MB_OK|MB_ICONSTOP "$(LMDowngradeBlocked)" /SD IDOK
       SetErrorLevel 2
       Quit
-    ${ElseIf} $0 == "2"
+    ${ElseIf} $1 == "-1"
       StrCpy $IsManualUpgrade "1"
+    ${ElseIf} $1 != "0"
+      MessageBox MB_OK|MB_ICONSTOP "$(LMVersionInvalid)" /SD IDOK
+      SetErrorLevel 2
+      Quit
     ${EndIf}
   ${EndIf}
 

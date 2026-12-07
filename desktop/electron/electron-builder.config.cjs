@@ -1,8 +1,13 @@
 const childProcess = require("node:child_process");
+const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const util = require("node:util");
-const { createHash } = require("node:crypto");
+const { writeNativeUpdateMetadata } = require("../scripts/native-update-metadata.cjs");
+const { writeWindowsStorageMetadata } = require("../scripts/write-windows-storage-metadata.cjs");
+const updateBuild = require("../scripts/unsigned-update-build.cjs");
+const unsignedTest = updateBuild.readUnsignedTestBuildConfig();
+const productName = "LazyMind";
 
 const execFile = util.promisify(childProcess.execFile);
 const delay = (milliseconds) => new Promise((resolve) => {
@@ -31,6 +36,7 @@ const extraResources = [
   {
     from: runtimeStage,
     to: "runtime",
+    filter: ["**/*", ...(unsignedTest ? [] : ["!bin/unsigned-update-helper"])],
   },
 ];
 
@@ -122,7 +128,7 @@ async function developerIdSigningContext(context) {
 function stageEmbeddedRuntime(appOutDir) {
   const runtimeRoot = path.join(
     appOutDir,
-    "LazyMind.app",
+    `${productName}.app`,
     "Contents",
     "Resources",
     "runtime",
@@ -147,6 +153,24 @@ function restoreEmbeddedRuntime(appOutDir) {
   fs.renameSync(staged.stagedRuntime, staged.runtimeRoot);
   stagedRuntimePaths.delete(appOutDir);
   return staged.runtimeRoot;
+}
+
+function refreshSignedRuntimeChecksums(runtimeRoot) {
+  const checksum = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+  const manifestPath = path.join(runtimeRoot, "manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  const executableSuffix = manifest.platform === "windows" ? ".exe" : "";
+  const bin = path.join(runtimeRoot, "bin");
+  // CLI identity pins refer to signed bytes. Refresh them before hashing the
+  // manifest's entire tracked set, which also contains these pin files.
+  for (const name of fs.readdirSync(bin).filter((name) => name.endsWith(".sha256"))) {
+    const executable = name.slice(0, -".sha256".length) + executableSuffix;
+    fs.writeFileSync(path.join(bin, name), `${checksum(path.join(bin, executable))}\n`);
+  }
+  for (const name of Object.keys(manifest.checksums)) {
+    manifest.checksums[name] = checksum(path.join(runtimeRoot, name));
+  }
+  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
 async function adhocSignAppBundle(appPath) {
@@ -202,11 +226,11 @@ async function splitPythonComponents(runtimeRoot) {
       throw new Error(`Bundled Python architecture does not match native build: ${machine.trim()}`);
     }
     if (process.env.LAZYMIND_DESKTOP_DEFER_PYTHON !== "false") {
-      // A fixed published bundle may have been signed by another team (or ad-hoc).
-      // Developer ID builds must split the binaries signed above in this build.
+      // Match CI: pair components with the current resolved base by default.
+      // Deferred clustering and Developer ID builds require fresh components.
       const deferCluster = process.env.LAZYMIND_DESKTOP_DEFER_CLUSTER !== "false";
       const rebuild = macSigningMode === "developer-id"
-        || process.env.LAZYMIND_DESKTOP_REBUILD_PYTHON_COMPONENTS === "true"
+        || process.env.LAZYMIND_DESKTOP_REBUILD_PYTHON_COMPONENTS !== "false"
         || deferCluster;
       const published = componentArch === "arm64" && !rebuild;
       const componentArgs = [
@@ -252,7 +276,7 @@ async function signAndStageEmbeddedRuntime(context) {
   if (!targetMachine || targetMachine !== nativeMachine) {
     throw new Error("Mac runtime packaging requires a native host matching the Electron target");
   }
-  const appPath = path.join(context.appOutDir, "LazyMind.app");
+  const appPath = path.join(context.appOutDir, `${productName}.app`);
   const runtimeRoot = path.join(appPath, "Contents", "Resources", "runtime");
 
   if (macSigningMode === "developer-id") {
@@ -326,20 +350,28 @@ async function signAndStageEmbeddedRuntime(context) {
   console.log("Ad-hoc signing Electron app bundle");
   await adhocSignAppBundle(appPath);
   restoreEmbeddedRuntime(context.appOutDir);
+  refreshSignedRuntimeChecksums(runtimeRoot);
   await codesignWithRetry(["--force", "--sign", "-", "--timestamp=none", appPath], appPath);
   await execFile("/usr/bin/codesign", ["--verify", "--deep", "--strict", appPath]);
   console.log("Restored embedded runtime and resealed the outer ad-hoc app signature");
 }
 
 async function restoreRuntimeAndFinalizeSignature(context) {
-  writeWindowsStorageMetadata(context);
+  if (context.electronPlatformName === "win32") {
+    refreshSignedRuntimeChecksums(path.join(context.appOutDir, "resources", "runtime"));
+    if (context.targets?.some((target) => target.name === "nsis")) {
+      writeWindowsStorageMetadata(context.appOutDir, process.env.LAZYMIND_DESKTOP_INSTALLER_RESOURCES);
+    }
+    return;
+  }
   if (context.electronPlatformName !== "darwin" || macSigningMode !== "developer-id") {
     return;
   }
 
-  restoreEmbeddedRuntime(context.appOutDir);
+  const runtimeRoot = restoreEmbeddedRuntime(context.appOutDir);
+  refreshSignedRuntimeChecksums(runtimeRoot);
 
-  const appPath = path.join(context.appOutDir, "LazyMind.app");
+  const appPath = path.join(context.appOutDir, `${productName}.app`);
   const { entitlements, identity, keychainFile } = await developerIdSigningContext(context);
   const signArgs = [
     "--sign",
@@ -419,51 +451,13 @@ function installMacDesktopLauncher(context) {
   console.log(`Installed macOS startup launcher; Electron runtime: ${path.basename(electronExecutable)}`);
 }
 
-function writeWindowsStorageMetadata(context) {
-  if (context.electronPlatformName !== "win32" || !context.targets?.some((target) => target.name === "nsis")) return;
-  const metadataPath = path.join(process.env.LAZYMIND_DESKTOP_INSTALLER_RESOURCES || "", "lazymind-installer-metadata.nsh");
-  let metadata = fs.readFileSync(metadataPath, "utf8");
-  let shippedBytes = 0;
-  let longestPath = 0;
-  const files = [];
-  const buffer = Buffer.alloc(1024 * 1024);
-  const pending = [context.appOutDir];
-  while (pending.length) {
-    const directory = pending.pop();
-    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-      const file = path.join(directory, entry.name);
-      if (entry.isSymbolicLink()) throw new Error(`Installer payload contains a directory link: ${file}`);
-      if (entry.isDirectory()) pending.push(file);
-      else if (entry.isFile()) {
-        const relativePath = path.relative(context.appOutDir, file);
-        const size = fs.statSync(file).size;
-        const hash = createHash("sha256");
-        const descriptor = fs.openSync(file, "r");
-        try {
-          let length;
-          while ((length = fs.readSync(descriptor, buffer, 0, buffer.length, null)) > 0) {
-            hash.update(buffer.subarray(0, length));
-          }
-        } finally {
-          fs.closeSync(descriptor);
-        }
-        files.push({ path: relativePath.split(path.sep).join("/"), size, sha256: hash.digest("hex") });
-        shippedBytes += size;
-        longestPath = Math.max(longestPath, relativePath.length);
-      }
-    }
-  }
-  const declaredPath = Number(metadata.match(/!define LAZYMIND_MAX_RELATIVE_PATH_LENGTH (\d+)/)?.[1] || 0);
-  metadata = metadata.replace(/!define LAZYMIND_MAX_RELATIVE_PATH_LENGTH \d+/, `!define LAZYMIND_MAX_RELATIVE_PATH_LENGTH ${Math.max(declaredPath, longestPath)}`);
-  metadata = metadata.replace(/^!define LAZYMIND_SHIPPED_APP_BYTES .*\r?\n?/m, "");
-  fs.writeFileSync(metadataPath, `${metadata.trimEnd()}\n!define LAZYMIND_SHIPPED_APP_BYTES ${shippedBytes}\n`);
-  fs.writeFileSync(path.join(path.dirname(metadataPath), "lazymind-payload.json"), JSON.stringify({ version: 1, files }));
-}
-
 async function preparePackagedDesktop(context) {
   installWindowsDesktopLauncher(context);
-  writeWindowsStorageMetadata(context);
+  if (context.electronPlatformName === "win32" && context.targets?.some((target) => target.name === "nsis")) {
+    writeWindowsStorageMetadata(context.appOutDir, process.env.LAZYMIND_DESKTOP_INSTALLER_RESOURCES);
+  }
   installMacDesktopLauncher(context);
+  await writeNativeUpdateMetadata(context);
   await signAndStageEmbeddedRuntime(context);
 }
 
@@ -478,10 +472,13 @@ module.exports = {
   beforePack: async (context) => {
     if (context.electronPlatformName !== "darwin") return;
     const identity = macSigningMode === "developer-id" ? (await developerIdSigningContext(context)).identity : "-";
-    require("../scripts/build-recording-helper.cjs").buildRecordingHelper({ arch: context.arch === 0 ? "x64" : "arm64", identity });
+    const arch = { 1: "x64", 3: "arm64" }[context.arch];
+    if (!arch) throw new Error(`Unsupported macOS recording helper architecture: ${context.arch}`);
+    require("../scripts/build-recording-helper.cjs").buildRecordingHelper({ arch, identity });
   },
   appId: "ai.lazymind.desktop",
-  productName: "LazyMind",
+  productName,
+  ...(unsignedTest ? { extraMetadata: { lazymindUnsignedTest: true, lazymindSharedAdhoc: Boolean(updateBuild.sharedInstallerTrack(unsignedTest)) } } : {}),
   artifactName: "LazyMind-${os}-${arch}.${ext}",
   asar: true,
   asarUnpack: ["node_modules/uiohook-napi/**/*", "node_modules/node-gyp-build/**/*"],
@@ -491,6 +488,7 @@ module.exports = {
   },
   files: [
     "src/**/*",
+    ...(unsignedTest ? [] : ["!src/unsigned-test-*.js"]),
     "assets/**/*",
     "package.json",
   ],

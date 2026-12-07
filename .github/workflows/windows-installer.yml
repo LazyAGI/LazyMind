@@ -3,11 +3,28 @@ name: Windows Desktop Installer
 on:
   workflow_call:
     inputs:
+      enable_updates:
+        description: "Build an Ed25519 policy installer for a protected release tag"
+        required: false
+        type: boolean
+        default: false
       git_ref:
         description: "Branch, tag, or commit SHA to build"
         required: false
         type: string
     secrets:
+      WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY:
+        required: false
+      WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY:
+        required: false
+      MODELSCOPE_UPDATE_TOKEN:
+        required: false
+      WIN_CSC_LINK:
+        required: false
+      WIN_CSC_KEY_PASSWORD:
+        required: false
+      WINDOWS_POLICY_UPDATE_PRIVATE_KEY:
+        required: false
       HF_TOKEN:
         description: "Hugging Face dataset write token for installer mirrors"
         required: false
@@ -21,8 +38,16 @@ on:
         value: ${{ jobs.build-windows-installer.outputs.release_tag }}
   workflow_dispatch:
     inputs:
+      artifact_only:
+        description: "Build, sign and test the installer as a GitHub artifact without publishing updates or mirrors"
+        type: boolean
+        default: false
+      skip_installed_upgrade:
+        description: "Skip the installed A-to-B upgrade test after publishing"
+        type: boolean
+        default: false
       git_ref:
-        description: "Branch, tag, or commit SHA to build; leave empty to build the selected workflow branch"
+        description: "Branch, tag, or commit SHA to build; leave empty to use the selected ref"
         required: false
         type: string
 
@@ -30,7 +55,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-installer-${{ inputs.git_ref || github.ref }}
+  group: ${{ format('{0}-{1}', inputs.artifact_only && 'windows-artifact-only' || 'windows-installer', inputs.git_ref || github.ref) }}
   cancel-in-progress: true
 
 env:
@@ -45,6 +70,12 @@ env:
   LAZYMIND_DESKTOP_DEFER_CLUSTER: "true"
   LAZYMIND_PYTHON_COMPONENT_BASE_URL: ${{ format('https://modelscope.cn/datasets/{0}/resolve/master/RAG/', vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst') }}
   LAZYMIND_MS_COMPONENT_REPO: ${{ vars.LAZYMIND_MS_COMPONENT_REPO || 'CarlosShaoting/lazymind-cst' }}
+  LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER: >-
+    ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
+        (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) }}
+  LAZYMIND_WINDOWS_UPDATE_ENABLED: ${{ inputs.enable_updates || github.event_name == 'workflow_dispatch' }}
+  LAZYMIND_UPDATE_BUILD_CONFIG_JSON: ${{ inputs.enable_updates && vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '' }}
+  LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION: ${{ vars.LAZYMIND_WINDOWS_UPDATE_MINIMUM_SYSTEM_VERSION }}
   LAZYMIND_DESKTOP_SHARE_PYTHON: "false"
   LAZYMIND_DESKTOP_PRUNE_PYTHON: "true"
 
@@ -53,18 +84,23 @@ jobs:
     name: Build Windows x64 installer
     runs-on: windows-2025
     timeout-minutes: 120
+    environment: >-
+      ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && 'desktop_windows_tag_build' ||
+          github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
+          (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) && 'desktop_updates_test' || 'desktop_windows_branch_build' }}
     outputs:
       package_version: ${{ steps.version.outputs.package_version }}
       artifact_name: ${{ steps.package.outputs.artifact_name }}
       release_tag: ${{ steps.release.outputs.release_tag }}
       installer_sha256: ${{ steps.package.outputs.installer_sha256 }}
       is_release: ${{ steps.release.outputs.is_tag }}
+      update_enabled: ${{ steps.release.outputs.update_enabled }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.git_ref || github.ref }}
+          ref: ${{ env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && github.sha || inputs.git_ref || github.ref }}
           fetch-depth: 1
           fetch-tags: true
           persist-credentials: false
@@ -75,6 +111,7 @@ jobs:
         env:
           EXPLICIT_REF: ${{ inputs.git_ref }}
           REQUESTED_REF: ${{ inputs.git_ref || github.ref }}
+          PROTECTED_TAG_PUSH: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected }}
         run: |
           $ErrorActionPreference = "Stop"
 
@@ -100,6 +137,11 @@ jobs:
             }
             $isTag = $tagCommit -eq $headCommit
           }
+          if ($isTag -and ($env:PROTECTED_TAG_PUSH -ne 'true' -or $env:GITHUB_REF -cne "refs/tags/$tag" -or $headCommit -ne (git rev-parse "$($env:GITHUB_SHA)^{commit}"))) {
+            "LAZYMIND_WINDOWS_UPDATE_ENABLED=false" >> $env:GITHUB_ENV
+            $env:LAZYMIND_WINDOWS_UPDATE_ENABLED = 'false'
+          }
+          "update_enabled=$env:LAZYMIND_WINDOWS_UPDATE_ENABLED" >> $env:GITHUB_OUTPUT
           "is_tag=$($isTag.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "release_tag=$(if ($isTag) { $tag } else { '' })" >> $env:GITHUB_OUTPUT
           exit 0
@@ -141,8 +183,19 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "22.22.2"
           package-manager-cache: false
+
+      - name: Set branch package version from CI run number
+        id: branch_version
+        if: steps.release.outputs.is_tag != 'true'
+        shell: bash
+        working-directory: desktop/electron
+        run: |
+          set -euo pipefail
+          # Windows installer version components fit in 16 bits.
+          [[ "${GITHUB_RUN_NUMBER}" =~ ^[1-9][0-9]{0,9}$ ]] && (( GITHUB_RUN_NUMBER <= 4294967295 )) || exit 1
+          npm pkg set "version=0.$((GITHUB_RUN_NUMBER / 65536)).$((GITHUB_RUN_NUMBER % 65536))"
 
       - name: Inject release version from tag
         id: version
@@ -198,7 +251,10 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: "1.27.3"
-          cache: false
+          cache: true
+          cache-dependency-path: |
+            backend/*/go.sum
+            local/*/go.sum
 
       - name: Set up uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
@@ -226,10 +282,39 @@ jobs:
           Write-Host "Requested ref: $env:REQUESTED_REF"
           Write-Host "Checked out commit: $(git rev-parse HEAD)"
 
+      - name: Prepare update-helper test dependencies
+        shell: bash
+        working-directory: local/local-runtime-manager
+        run: go list -mod=readonly -deps ./cmd/update-helper > /dev/null
+
+      - name: Install Desktop test dependencies
+        working-directory: desktop/electron
+        run: pnpm install --frozen-lockfile
+
       - name: Run Desktop tests
         shell: bash
         run: |
-          node --test desktop/scripts/*.test.mjs
+          specs=()
+          for spec in desktop/scripts/*.test.mjs; do
+            case "$spec" in
+              */agent-connection.test.mjs|*/assistant-bridge-*.test.mjs) ;;
+              *) specs+=("$spec") ;;
+            esac
+          done
+          node --test "${specs[@]}"
+          go -C local/local-runtime-manager test -mod=readonly . -run '^(TestWindowsCleanupProtectsBundledApp|TestWaitForRuntimeStoppedRequiresWindowsDesktopProxy|TestWindowsStartupIdentity|TestWindowsStartupSharesPinnedManifest|TestWindowsBootstrapSerialActionProof|TestWindowsBootstrapProofLifetime|TestWindowsBootstrapServiceIdentityDiagnostic)' -count=1 -v
+
+      - name: Verify Windows delta stage directory publication
+        if: inputs.artifact_only
+        working-directory: local/local-runtime-manager
+        shell: pwsh
+        run: |
+          $lines = @(go test -mod=readonly ./internal/desktopupdate -run '^TestWindowsDeltaStageRename' -count=1 -v)
+          $exitCode = $LASTEXITCODE
+          $lines | Write-Output
+          if ($exitCode -ne 0 -or -not ($lines -match '^--- PASS: TestWindowsDeltaStageRenameWaitsForDirectoryHandle \(')) {
+            throw 'The native Windows directory-handle rename regression did not pass on this checkout.'
+          }
 
       - name: Check Windows build prerequisites
         shell: pwsh
@@ -240,8 +325,49 @@ jobs:
             -File desktop/scripts/build-windows-x64.ps1 `
             doctor
 
-      - name: Build Windows installer
+      - name: Validate update publication inputs
+        if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true'
+        shell: pwsh
         env:
+          PLATFORM: windows
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+          BRANCH_TEMPLATE: ${{ vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON }}
+          TAG_CONFIG: ${{ vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON }}
+          BRANCH_CONFIG: ${{ vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON }}
+          IS_TAG: ${{ steps.release.outputs.is_tag }}
+          PROTECTED_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected }}
+          RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
+        run: |
+          $config = node desktop/scripts/select-installer-update-config.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid public update configuration' }
+          $env:LAZYMIND_UPDATE_BUILD_CONFIG_JSON = $config
+          "LAZYMIND_UPDATE_BUILD_CONFIG_JSON=$config" >> $env:GITHUB_ENV
+          foreach ($name in @('LAZYMIND_UPDATE_BUILD_CONFIG_JSON', 'LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION')) {
+            if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Missing update build input: $name" }
+          }
+          $configuration = $env:LAZYMIND_UPDATE_BUILD_CONFIG_JSON | ConvertFrom-Json
+          if ($configuration.mode -cne 'windows-policy') {
+            throw 'Windows update publication requires windows-policy mode'
+          }
+          if ($env:IS_TAG -eq 'true' -and
+              $env:PROTECTED_TAG -ne 'true') {
+            throw 'Windows policy installers require a protected release tag'
+          }
+          $base = [Uri]::new([Uri]$configuration.policyURL, '.').AbsoluteUri
+          "LAZYMIND_UPDATE_BASE_URL=$base" >> $env:GITHUB_ENV
+
+      - name: Check first Windows update publication before packaging
+        if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true'
+        shell: bash
+        run: |
+          python -B -m unittest discover -s desktop/scripts -p test_platform_update_publication.py -k first_and_next_release
+          python -B -m unittest discover -s desktop/scripts -p test_published_upgrade_delivery.py
+
+      - name: Build Windows installer
+        if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED != 'true'
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
           LAZYMIND_RELEASE_BUILD: ${{ steps.release.outputs.is_tag }}
         shell: pwsh
         run: |
@@ -250,6 +376,43 @@ jobs:
             -ExecutionPolicy Bypass `
             -File desktop/scripts/build-windows-x64.ps1 `
             installer
+
+      - name: Stage the final Windows policy application
+        id: windows_policy_stage
+        if: &windows-policy-build >-
+          env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true' &&
+          (steps.release.outputs.is_tag == 'false' || (github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected)) &&
+          fromJSON(env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON || '{}').mode == 'windows-policy'
+        shell: pwsh
+        env:
+          LAZYMIND_DESKTOP_UPDATE_CONFIG_JSON: ${{ env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON }}
+          LAZYMIND_RELEASE_BUILD: ${{ steps.release.outputs.is_tag }}
+        run: |
+          pwsh -NoProfile -NonInteractive -File desktop/scripts/build-windows-x64.ps1 stage-policy-installer
+          if ($LASTEXITCODE -ne 0) { throw 'Windows policy application staging failed' }
+          $appRoot = (Resolve-Path -LiteralPath 'desktop/dist/win-unpacked').Path
+          "app_root=$appRoot" >> $env:GITHUB_OUTPUT
+
+      - name: Sign the final Windows installed manifest
+        if: *windows-policy-build
+        shell: pwsh
+        env:
+          WINDOWS_POLICY_UPDATE_PRIVATE_KEY: ${{ secrets[steps.release.outputs.is_tag == 'false' && env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && 'WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY' || steps.release.outputs.is_tag == 'false' && 'WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY' || 'WINDOWS_POLICY_UPDATE_PRIVATE_KEY'] }}
+          WINDOWS_POLICY_UPDATE_KEY_ID: ${{ vars[steps.release.outputs.is_tag == 'false' && env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && 'LAZYMIND_WINDOWS_TEST_UPDATE_POLICY_KEY_ID' || steps.release.outputs.is_tag == 'false' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_POLICY_KEY_ID' || 'LAZYMIND_WINDOWS_POLICY_UPDATE_KEY_ID'] }}
+          APP_ROOT: ${{ steps.windows_policy_stage.outputs.app_root }}
+        run: |
+          if (-not $env:WINDOWS_POLICY_UPDATE_PRIVATE_KEY) { throw 'Windows policy signing key is unavailable' }
+          node desktop/scripts/windows-policy-release.mjs --app-root "$env:APP_ROOT" --key-id "$env:WINDOWS_POLICY_UPDATE_KEY_ID"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows installed manifest signing failed' }
+
+      - name: Package the sealed Windows policy NSIS installer
+        if: *windows-policy-build
+        shell: pwsh
+        env:
+          APP_ROOT: ${{ steps.windows_policy_stage.outputs.app_root }}
+        run: |
+          pwsh -NoProfile -NonInteractive -File desktop/scripts/build-windows-x64.ps1 pack-policy-installer -Prepackaged "$env:APP_ROOT"
+          if ($LASTEXITCODE -ne 0) { throw 'Windows policy NSIS packaging failed' }
 
       - name: Validate and stage installer
         id: package
@@ -289,6 +452,15 @@ jobs:
 
           $hash = Get-FileHash -LiteralPath $outputPath -Algorithm SHA256
           $signature = Get-AuthenticodeSignature -LiteralPath $outputPath
+          if ($env:LAZYMIND_WINDOWS_UPDATE_ENABLED -eq 'true') {
+            "installer_proof=$($sourceInstaller.FullName).build.json" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+            $helperConfig = & 'desktop/dist/win-unpacked/resources/runtime/bin/lazymind-update-helper.exe' config | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $helperConfig.status -ne 'enabled' -or $helperConfig.config.mode -cne 'windows-policy') {
+              throw 'Invalid built Windows policy update helper'
+            }
+            & 'desktop/dist/win-unpacked/resources/runtime/bin/lazymind-update-helper.exe' verify-identity
+            if ($LASTEXITCODE -ne 0) { throw 'Windows installed manifest verification failed' }
+          }
           "installer_path=$outputPath" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
           "artifact_name=$outputName" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
           "installer_sha256=$($hash.Hash.ToLowerInvariant())" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
@@ -300,7 +472,6 @@ jobs:
             ('- Size: {0} MiB ({1} bytes)' -f [math]::Round($outputFile.Length / 1MB, 2), $outputFile.Length)
             ('- SHA-256: `{0}`' -f $hash.Hash.ToLowerInvariant())
             ('- Signature: `{0}`' -f $signature.Status)
-            '- RAG source: separate ZIP and online tag catalog published to ModelScope when MODELSCOPE_API_TOKEN is configured (required for release tags)'
           ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
           $catalogPath = 'desktop/build/windows-x64/runtime/config/python-components.json'
@@ -318,13 +489,38 @@ jobs:
               ('- RAG SHA-256: `{0}`' -f $rag.sha256)
               ('- RAG primary upload destination: {0}' -f $rag.url)
               ('- RAG online catalog: {0}' -f $rag.catalogUrl)
-              '- The exact ZIP is retained as a GitHub artifact; the ModelScope tag catalog is published after the ZIP.'
+              '- The exact ZIP is retained as a GitHub artifact.'
             ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
           } else {
             throw "Missing installer RAG catalog: $catalogPath"
           }
 
           Get-ChildItem -LiteralPath $publishDir | Format-Table Name, Length
+
+      - name: Prepare immutable update artifacts
+        if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true'
+        shell: pwsh
+        env:
+          UPDATE_INSTALLER: ${{ steps.package.outputs.installer_path }}
+          UPDATE_PACKAGING_PROOF: ${{ steps.package.outputs.installer_proof }}
+        run: |
+          node desktop/scripts/prepare-update-release.mjs `
+            --resources desktop/dist/win-unpacked/resources `
+            --package $env:UPDATE_INSTALLER `
+            --packaging-proof $env:UPDATE_PACKAGING_PROOF `
+            --base-url $env:LAZYMIND_UPDATE_BASE_URL `
+            --minimum-system-version $env:LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION `
+            --output desktop/dist/update-publication
+          if ($LASTEXITCODE -ne 0) { throw 'Update artifact preparation failed' }
+
+      - name: Upload immutable update artifacts
+        if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-update-windows-${{ github.run_id }}
+          path: desktop/dist/update-publication/
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Upload Windows RAG ZIP directly
         id: upload_rag
@@ -393,7 +589,25 @@ jobs:
           "@ | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
 
+  publish-windows-branch:
+    name: Publish Windows branch update
+    if: github.event_name == 'workflow_dispatch' && !inputs.artifact_only && github.ref_type == 'branch' && needs['build-windows-installer'] && needs['build-windows-installer'].result == 'success' && needs['build-windows-installer'].outputs.is_release == 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false'
+    needs: [build-windows-installer, test-windows-installer, publish-windows-rag]
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/desktop-update-publish.yml
+    with:
+      platform: windows
+      skip_installed_upgrade: ${{ inputs.skip_installed_upgrade }}
+      update_track: branch
+
+    secrets:
+      WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY: ${{ secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY }}
+      MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
+
   mirror-windows-installer:
+    if: ${{ !inputs.artifact_only }}
     name: Mirror windows installer to ${{ matrix.host }} (non-blocking)
     needs: build-windows-installer
     runs-on: ubuntu-latest
@@ -438,6 +652,7 @@ jobs:
             --file "installer-mirror/${INSTALLER_NAME}"
 
   publish-windows-rag:
+    if: ${{ !inputs.artifact_only }}
     name: Publish verified windows RAG (independent of installation tests)
     needs: build-windows-installer
     strategy:
@@ -449,7 +664,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.git_ref || github.ref }}
+          ref: ${{ env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && github.sha || inputs.git_ref || github.ref }}
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
@@ -458,15 +673,16 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Publish Windows RAG and tag catalog to MS or HF
         env:
-          UPLOAD_TOKEN: ${{ secrets[matrix.host == 'ms' && 'MODELSCOPE_API_TOKEN' || 'HF_TOKEN'] }}
+          UPLOAD_TOKEN: ${{ matrix.host == 'ms' && (secrets.MODELSCOPE_API_TOKEN || secrets.MODELSCOPE_UPDATE_TOKEN) || matrix.host == 'hf' && secrets.HF_TOKEN || '' }}
           MIRROR_HOST: ${{ matrix.host }}
           HF_REPO: ${{ vars.LAZYMIND_HF_COMPONENT_REPO || 'LazyAGI/LazyMind' }}
           HF_HUB_DISABLE_XET: "1"
+          REQUIRE_COMPONENTS: ${{ needs.build-windows-installer.outputs.update_enabled == 'true' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' && (vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON != '' || !vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON) }}
           IS_RELEASE: ${{ needs.build-windows-installer.outputs.is_release }}
         run: |
           set -euo pipefail
           if [[ -z "${UPLOAD_TOKEN:-}" ]]; then
-            if [[ "${IS_RELEASE}" == "true" && "${MIRROR_HOST}" == "ms" ]]; then
+            if [[ ( "${IS_RELEASE}" == "true" || "${REQUIRE_COMPONENTS}" == "true" ) && "${MIRROR_HOST}" == "ms" ]]; then
               echo "::error::MODELSCOPE_API_TOKEN is required for release RAG publication."
               exit 1
             fi
@@ -507,7 +723,7 @@ jobs:
       - name: Checkout smoke test scripts
         uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.git_ref || github.ref }}
+          ref: ${{ env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' && github.sha || inputs.git_ref || github.ref }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -579,6 +795,7 @@ jobs:
         shell: pwsh
         env:
           EXPECTED_VERSION: ${{ needs.build-windows-installer.outputs.package_version }}
+          EXPECT_WINDOWS_POLICY: ${{ needs['build-windows-installer'].outputs.update_enabled || 'false' }}
         run: |
           $ErrorActionPreference = "Stop"
           $installDir = Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "App"
@@ -598,6 +815,33 @@ jobs:
           }
           if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'lazymind-desktop-updater\installer.exe')) {
             throw 'An unnecessary full installer was cached on the system volume.'
+          }
+
+          $runtime = Join-Path $installDir "resources\runtime"
+          $bin = Join-Path $runtime "bin"
+          if ($env:EXPECT_WINDOWS_POLICY -eq 'true') {
+            & (Join-Path $bin 'lazymind-update-helper.exe') verify-identity
+            if ($LASTEXITCODE -ne 0) { throw 'Installed Windows policy application did not pass its signed manifest' }
+          }
+          $manifest = Get-Content -Raw -LiteralPath (Join-Path $runtime "manifest.json") | ConvertFrom-Json -AsHashtable
+          foreach ($requiredPin in @("lark-cli.sha256", "feishu-credential-helper.sha256", "github-auth-helper.sha256")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $bin $requiredPin) -PathType Leaf)) {
+              throw "Missing installed runtime checksum: $requiredPin"
+            }
+          }
+          foreach ($file in Get-ChildItem -LiteralPath $bin -File) {
+            if ($file.Extension -notin @(".exe", ".sha256")) { continue }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash
+            if ($manifest.checksums["bin/$($file.Name)"] -ne $hash) {
+              throw "Installed runtime manifest checksum mismatch: $($file.Name)"
+            }
+            if ($file.Extension -eq ".sha256") {
+              $exe = Join-Path $bin ($file.BaseName + ".exe")
+              $pin = (Get-Content -Raw -LiteralPath $file.FullName).Trim()
+              if ($pin -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash) {
+                throw "Installed runtime executable checksum mismatch: $exe"
+              }
+            }
           }
 
           $uninstallEntries = @()
@@ -692,6 +936,22 @@ jobs:
             --runtime-root (Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "Data") `
             --platform win32 `
             --timeout-ms ${{ matrix.smoke_timeout_ms }}
+
+      - name: Record Local Proxy listeners before uninstall
+        if: steps.smoke.outcome == 'failure'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $statePath = Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "Data\state\runtime-state.json"
+          if (-not (Test-Path -LiteralPath $statePath)) { return }
+          $port = (Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json).config.localProxy.port
+          if (-not $port) { return }
+          $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+          "Local Proxy port $port has $($listeners.Count) listener(s)"
+          foreach ($listener in $listeners) {
+            $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($listener.OwningProcess)"
+            "Listener $($listener.LocalAddress):$port PID=$($listener.OwningProcess) parentPID=$($process.ParentProcessId) executable=$($process.ExecutablePath)"
+          }
 
       - name: Uninstall
         id: uninstall

@@ -21,6 +21,8 @@ type ProcessComposeManager struct {
 	execPath string
 }
 
+const processComposeStatesPath = "/processes"
+
 const processComposePackage = "github.com/f1bonacc1/process-compose@v1.116.0"
 
 func NewProcessComposeManager(r CommandRunner, execPath string) *ProcessComposeManager {
@@ -28,11 +30,12 @@ func NewProcessComposeManager(r CommandRunner, execPath string) *ProcessComposeM
 }
 
 type processComposeConfig struct {
-	Version         string                           `yaml:"version"`
-	IsStrict        bool                             `yaml:"is_strict"`
-	OrderedShutdown bool                             `yaml:"ordered_shutdown"`
-	Shell           *processComposeShell             `yaml:"shell,omitempty"`
-	Processes       map[string]processComposeProcess `yaml:"processes"`
+	Version             string                           `yaml:"version"`
+	IsStrict            bool                             `yaml:"is_strict"`
+	OrderedShutdown     bool                             `yaml:"ordered_shutdown"`
+	DisableEnvExpansion bool                             `yaml:"disable_env_expansion"`
+	Shell               *processComposeShell             `yaml:"shell,omitempty"`
+	Processes           map[string]processComposeProcess `yaml:"processes"`
 }
 
 type processComposeShell struct {
@@ -88,6 +91,9 @@ func (m *ProcessComposeManager) WriteGeneratedConfig(w io.Writer, repoRoot strin
 		Version:         "0.5",
 		IsStrict:        true,
 		OrderedShutdown: true,
+		// The runtime has already resolved these values. Expansion collapses
+		// the Windows path escapes in the bootstrap storage JSON.
+		DisableEnvExpansion: true,
 		Processes: map[string]processComposeProcess{
 			sqliteServerProcessName: {
 				WorkingDir: repoRoot,
@@ -287,7 +293,7 @@ func runtimeCommandEnv(paths RuntimePaths, cfg RuntimeConfig) []string {
 }
 
 func runtimeProcessEnvironment(base []string, cfg RuntimeConfig, plan runtimeProcessPlan, processName string) []string {
-	env := append([]string(nil), base...)
+	env := append(append([]string(nil), base...), updateBootstrapEnvironment(cfg)...)
 	if processName == chatProcessName {
 		env = append(env,
 			"LAZYLLM_OBSIDIAN_VAULT_PATH="+envText("LAZYLLM_OBSIDIAN_VAULT_PATH", ""),
@@ -343,6 +349,10 @@ func withEnvOverrides(env []string, overrides ...string) []string {
 }
 
 func (m *ProcessComposeManager) Up(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) error {
+	return m.startSupervisor(ctx, cfg, paths, nil, "")
+}
+
+func (m *ProcessComposeManager) startSupervisor(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths, server *startupIdentityServer, resultsDir string) error {
 	if err := m.EnsureBinary(ctx, paths); err != nil {
 		return err
 	}
@@ -361,13 +371,25 @@ func (m *ProcessComposeManager) Up(ctx context.Context, cfg RuntimeConfig, paths
 		}
 		cmd := exec.Command(processComposeCommand(paths), args...)
 		cmd.Dir = paths.RepoRoot
+		locator := ""
+		if server != nil {
+			locator = server.locator
+		}
 		cmd.Env = append(os.Environ(), processComposeRuntimeEnv(paths)...)
+		attempt := ""
+		if resultsDir != "" {
+			attempt = filepath.Base(resultsDir)
+		}
+		cmd.Env = append(cmd.Env, startupIdentityEnv+"="+locator, bootstrapResultsEnv+"="+attempt)
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
 		configureChildProcess(cmd, true)
 		if err := cmd.Start(); err != nil {
 			_ = logFile.Close()
 			return fmt.Errorf("process-compose up failed: %w", err)
+		}
+		if server != nil {
+			server.serve(cmd.Process.Pid)
 		}
 		if err := os.WriteFile(paths.ProcessComposePIDFile, []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600); err != nil {
 			_ = killAlgorithmProcess(cmd.Process)
@@ -377,6 +399,9 @@ func (m *ProcessComposeManager) Up(ctx context.Context, cfg RuntimeConfig, paths
 		registerLocalProcess(paths, processComposeServiceName, cmd.Process.Pid, []int{cfg.ProcessComposePort}, append([]string{processComposeCommand(paths)}, args...))
 		go func() {
 			_ = cmd.Wait()
+			if server != nil {
+				server.cancel()
+			}
 			_ = logFile.Close()
 			_ = os.Remove(paths.ProcessComposePIDFile)
 			unregisterLocalProcess(paths, processComposeServiceName, cmd.Process.Pid)
@@ -423,7 +448,7 @@ func (m *ProcessComposeManager) Down(ctx context.Context, cfg RuntimeConfig, pat
 }
 
 func (m *ProcessComposeManager) ProbeAPI(port int, timeout time.Duration) bool {
-	url := "http://127.0.0.1:" + strconv.Itoa(port) + "/api/v1/processes"
+	url := "http://127.0.0.1:" + strconv.Itoa(port) + processComposeStatesPath
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return false

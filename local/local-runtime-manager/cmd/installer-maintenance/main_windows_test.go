@@ -173,6 +173,18 @@ func TestParseCommandOptions(t *testing.T) {
 	}
 }
 
+func TestParseUpgradeRemovalRejectsPurge(t *testing.T) {
+	installDir := filepath.Join(t.TempDir(), "Programs", "LazyMind")
+	args := []string{"remove-program", "--install-dir", installDir, "--upgrade"}
+	opts, err := parseCommandOptions(args)
+	if err != nil || !opts.Upgrade || opts.Purge {
+		t.Fatalf("upgrade removal options = %#v, err = %v", opts, err)
+	}
+	if _, err := parseCommandOptions(append(args, "--purge")); err == nil {
+		t.Fatal("upgrade with data purge was accepted")
+	}
+}
+
 func TestWindowsPathLengthCountsUTF16CodeUnits(t *testing.T) {
 	if got := windowsPathLength(`C:\用户\LazyMind`); got != 14 {
 		t.Fatalf("windowsPathLength = %d, want 14", got)

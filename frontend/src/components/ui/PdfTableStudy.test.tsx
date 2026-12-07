@@ -10,6 +10,15 @@ const props={sourceKey:'source',blocks:[block],allBlocks:[block,mention],selecte
 beforeAll(async()=>{await i18n.changeLanguage('en-US');});
 afterEach(()=>{vi.useRealTimers();vi.restoreAllMocks();});
 describe('safe PDF table reading',()=>{
+ it('keeps the selected table and cells in a compact popup without source sections, a catalog, or extraction warnings',()=>{
+  render(<PdfTableStudy {...props} compact selected={{...block,table:{...block.table!,warnings:['Check extraction']}}}/>);
+  expect(screen.getByRole('table')).toBeInTheDocument();
+  expect(screen.queryByRole('combobox',{name:'Table catalog'})).not.toBeInTheDocument();
+  expect(screen.queryByText('In the paper')).not.toBeInTheDocument();
+  expect(screen.queryByText(mention.text!)).not.toBeInTheDocument();
+  expect(screen.queryByText('Check extraction')).not.toBeInTheDocument();
+  expect(screen.queryByText(/Cells are extracted from the PDF/)).not.toBeInTheDocument();
+ });
  it('places merged cells and derives only explicit header associations',()=>{
   const rows=layoutTable(block.table!);
   expect(rows[1][0].column).toBe(1);

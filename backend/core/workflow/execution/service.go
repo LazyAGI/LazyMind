@@ -43,9 +43,9 @@ func normalizeOutcome(value string) (string, error) {
 	case "failure", "failed":
 		return "failed", nil
 	case "cancel", "cancelled", "canceled":
-		return "cancelled", nil
+		return "canceled", nil
 	default:
-		return "", controlstore.Reject("INVALID_OUTCOME", "outcome must be succeeded, failed or cancelled")
+		return "", controlstore.Reject("INVALID_OUTCOME", "outcome must be succeeded, failed or canceled")
 	}
 }
 
@@ -64,6 +64,11 @@ func (s *Service) Complete(ctx context.Context, owner, sessionID, attemptID stri
 	canonical := input
 	canonical.ExecutionHandle = ""
 	canonical.Outcome = status
+	// Receipt digests retain their historical encoding so cancellation replays
+	// accepted before this spelling change remain idempotent.
+	if status == "canceled" {
+		canonical.Outcome = "cancelled"
+	}
 	body, err := json.Marshal(canonical)
 	if err != nil {
 		return CompletionResult{}, err

@@ -88,8 +88,8 @@ func TestDBContextLoaderBuildsNeutralPinnedAttempt(t *testing.T) {
 		Attempt: 2, TaskID: "task-1", Status: "queued", Validity: "effective", CreatedAt: now, UpdatedAt: now}).Error; err != nil {
 		t.Fatal(err)
 	}
-	payload, _ := json.Marshal(AttemptContext{Operation: "retry", Objective: "updated objective",
-		Inputs: map[string]any{"images": map[string]any{"source_revision_id": "stale-provisional"}}})
+	payload, _ := json.Marshal(AttemptContext{PriorOutputs: map[string]string{"adaptive_source__images": "images"}, Operation: "retry", Objective: "updated objective",
+		Inputs: map[string]any{"adaptive_source__images": map[string]any{"source_type": "artifact", "source_revision_id": "prior-image"}, "images": map[string]any{"source_revision_id": "stale-provisional"}}})
 	if err := db.Create(&orm.WorkflowOutbox{ID: "outbox-1", AttemptID: "attempt-1", SessionID: "session-1",
 		PayloadJSON: payload, Status: "pending", CreatedAt: now, UpdatedAt: now}).Error; err != nil {
 		t.Fatal(err)
@@ -149,6 +149,9 @@ func TestDBContextLoaderBuildsNeutralPinnedAttempt(t *testing.T) {
 	}
 	if value.Metadata["task_id"] != "task-1" || value.Metadata["controller_host"] != "lazymind" {
 		t.Fatalf("metadata=%v", value.Metadata)
+	}
+	if value.DeclaredInputTypes["adaptive_source__images"] != "image" || value.DeclaredInputTransports["adaptive_source__images"] != "path" || value.Inputs["adaptive_source__images"].(map[string]any)["source_revision_id"] != "prior-image" {
+		t.Fatal("trial checkpoint lost its input identity or type")
 	}
 	input := value.Inputs["brief"].(map[string]any)
 	if input["source_id"] != "input-1" || input["source_revision_id"] != "resource-binding-1" {

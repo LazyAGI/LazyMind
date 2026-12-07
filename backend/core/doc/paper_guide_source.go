@@ -18,14 +18,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
-func PaperGuideEnabled() bool {
-	enabled, _ := strconv.ParseBool(os.Getenv("LAZYMIND_PAPER_GUIDE_ENABLED"))
-	return enabled
-}
 func paperGuideCaller(ctx context.Context, user string) (DatasetCatalogCaller, error) {
 	identity, e := common.GetCurrentIdentity(ctx, user)
 	if e != nil {
@@ -48,9 +43,6 @@ func authorizePaperGuide(ctx context.Context, scope paperguide.Scope, generate b
 	}
 	if generate {
 		if !paperGuideEligible(dataset, row) {
-			return paperguide.ErrDisabled
-		}
-		if !PaperGuideEnabled() {
 			return paperguide.ErrDisabled
 		}
 		if readingpolicy.Check(ctx, store.DB(), scope.OwnerID, readingpolicy.PaperGuide) != nil {

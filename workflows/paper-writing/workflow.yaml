@@ -33,10 +33,14 @@ when_to_use: >
   and measurement attachments to research_materials, not seed_pool or manuscript_file. Do not put local file
   paths in paper_input.writing_materials. seed_pool accepts only an existing paper-material-pool.v2 JSON pool.
   Steps extract research_materials into source passages and complete tables. write_outline publishes an editable
-  outline and requires user confirmation before write_document. Stop after the outline even when the launch
-  request also asks for a complete manuscript or peer review. Continue only after the user confirms the outline.
+  outline. For an outline-only request or an explicit request to stop after the outline, use
+  advance_step_and_hand_off to end the turn after publication. Otherwise, for a requested manuscript, use the
+  outline's effective requires_approval from ready_step_details or projection.nodes.write_outline. If approval
+  is required, use advance_step_and_hand_off for write_outline and wait for approval. If approval is skipped,
+  use advance_step for write_outline and proceed to write_document in the same turn as soon as Runtime reports
+  it ready.
   Choose peer_review only when the user requests a review; uploading or having a manuscript does not request
-  review. Use write_document only to draft from the confirmed outline. Use revise_document for all
+  review. Use write_document to draft from the Runtime-selected outline. Use revise_document for all
   existing-manuscript edits. Respect native approval checkpoints. On Continue, resume the earliest unfinished
   requested stage. Pass the current editing request unchanged through the existing request_context/user_input
   mechanism. Direct edits go to revise_document and use the public Writer to plan changes from that request. For
@@ -49,16 +53,16 @@ when_to_use: >
   from editing, clarify the intended action before execution. Keep the file's request; pass additions through
   request_context. review_request is for peer review. Ask which manuscript to review only when multiple
   attachments make the target ambiguous. Never substitute a filename or summary for the manuscript. For
-  complete-paper tasks, call finish after the last requested stage is approved. If optional review-driven
-  revision yields no accepted change, deliver the current valid manuscript. After the requested steps succeed
-  and their artifacts are published, acknowledge completion in one short sentence in the user's language and
-  direct them to the workflow. For the last step requested in the current turn, call the existing
+  complete-paper tasks, call finish after the last requested stage succeeds and any required approvals are met.
+  If optional review-driven revision yields no accepted change, deliver the current valid manuscript. After the
+  requested steps succeed and their artifacts are published, acknowledge completion in one short sentence in
+  the user's language and direct them to the workflow. For the last step requested in the current turn, call the existing
   advance_step_and_hand_off tool so execution publishes its result without another Chat model round. For earlier
   requested steps, use advance_step and continue only along the requested path; do not hand off early in a
   multi-step task. Do not repeat the document, review, or JSON, or list issues, conclusions, or next-step
   options. Do not call list_artifacts, read_artifact, read_file_resource, or similar tools merely to summarize,
   repeat, or reconfirm successfully published artifacts. Read results when explicitly asked to explain them;
-  continue subsequent steps when explicitly requested, then acknowledge briefly once the current request is
+  continue the remaining requested steps as Runtime permits, then acknowledge briefly once the current request is
   fulfilled. For a review-only request, stop after successful review without automatically revising or finishing
   the workflow. On failure or missing required input, explain the actual cause and wait for user action; do not
   claim success. Never automatically retry a failed step or reread its error files to plan another attempt.
@@ -669,7 +673,6 @@ ui:
   follow_mode:
     default: following
   hide_skipped_steps: true
-  hide_unstarted_steps: true
   slots:
     seed_pool: {widgetType: json-block, readOnly: false, collapsed: false}
     research_topic_document: {widgetType: text-markdown, readOnly: false}
@@ -718,6 +721,7 @@ ui:
         - {id: experiment_code}
         - {id: experiment_results}
     - id: data_analysis
+      hide_when_step_skipped: experiment
       step_id: data_analysis
       label: "数据分析"
       layout: list
@@ -768,3 +772,74 @@ ui:
       layout: list
       slots:
         - {id: finish_document}
+
+i18n:
+  en-US:
+    name: Paper Writing
+    description: >-
+      Develop a research topic, review literature, prepare and analyze data, draft, review, or revise a paper,
+      and record reading reflections. Run lightweight experiments within the limits of the environment and use
+      their results for further analysis and charts.
+    steps:
+      research_topic: {label: Research Topic}
+      literature_review: {label: Literature Review}
+      refine_topic: {label: Refine Topic}
+      experiment: {label: Experimental Data Preparation}
+      data_analysis: {label: Data Analysis}
+      write_outline: {label: Paper Outline}
+      write_document: {label: Paper Draft}
+      peer_review: {label: Mock Peer Review}
+      revise_document: {label: Paper Revision}
+      reading_reflection: {label: Reading Reflection}
+      finish: {label: Finish}
+    tabs:
+      research_topic: {label: Research Topic}
+      literature_review: {label: Literature Review}
+      refine_topic: {label: Refine Topic}
+      experiment: {label: Experimental Data Preparation}
+      data_analysis: {label: Data Analysis}
+      write_outline: {label: Paper Outline}
+      write_document: {label: Paper Draft}
+      peer_review: {label: Mock Peer Review}
+      revise_document: {label: Paper Revision}
+      reading_reflection: {label: Reading Reflection}
+      finish: {label: Completion Summary}
+    slots:
+      experiment_question: {label: Research Question}
+      manuscript_file: {label: Manuscript File}
+      manuscript_text: {label: Manuscript Text}
+      paper_topic: {label: Paper Topic}
+      review_request: {label: Review Request}
+      experiment_execution: {label: Experiment Execution Preference}
+      research_materials: {label: Original Research Materials}
+      seed_pool: {label: Input Materials Pool}
+      research_topic_pool: {label: Research Topic Materials}
+      research_topic_document: {label: Research Topic}
+      literature_review_pool: {label: Literature Review Materials}
+      literature_review_document: {label: Literature Review}
+      refine_topic_pool: {label: Topic Refinement Materials}
+      refine_topic_document: {label: Refine Topic}
+      experiment_pool: {label: Experiment Materials}
+      experiment_document: {label: Experimental Data Preparation}
+      experiment_code: {label: Experiment and Data Bundle}
+      experiment_results: {label: Experiment Results and Sources}
+      data_analysis_pool: {label: Data Analysis Materials}
+      data_analysis_document: {label: Data Analysis}
+      redrawn_manuscript_document: {label: Manuscript with Updated Figures}
+      write_outline_pool: {label: Outline Materials}
+      write_outline_document: {label: Paper Outline}
+      write_document_pool: {label: Drafting Materials}
+      write_document_document: {label: Paper Draft}
+      peer_review_pool: {label: Peer Review Materials}
+      peer_review_document: {label: Mock Peer Review}
+      peer_review_data: {label: Structured Review Comments}
+      revise_document_pool: {label: Revision Materials}
+      revise_document_document: {label: Paper Revision}
+      revision_fact_check_document: {label: Post-revision Fact Check}
+      reading_reflection_pool: {label: Reading Reflection Materials}
+      reading_reflection_document: {label: Reading Reflection}
+      analysis_execution: {label: Statistical Analysis Log}
+      analysis_chart: {label: Analysis Charts}
+      finish_document: {label: Completion Summary}
+      paper_source_policy: {label: Literature Source Scope}
+      paper_execution_policy: {label: Simulated Data Permission}

@@ -6,7 +6,7 @@ import { IdentityAvatar } from '@/modules/identityAvatar';
 import type { WorkflowSession } from '@/modules/chat/store/workflowPanel';
 import '@/modules/chat/components/newChatContainer/index.scss';
 
-function requestText(context: string | undefined, fallback: string | undefined): string {
+export function requestText(context: string | undefined, fallback: string | undefined): string {
   if (!context?.trim()) return fallback || '';
   try {
     const value = JSON.parse(context);

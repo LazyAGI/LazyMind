@@ -1,4 +1,39 @@
-import type { PreferenceMemoryItem, PreferenceMemoryList, PreferenceOrganizerTask } from "./currentMemoryApi";
+import type { CurrentMemorySnapshot, MemoryDocument, PreferenceMemoryItem, PreferenceMemoryList, PreferenceOrganizerTask } from "./currentMemoryApi";
+
+export const documentValueAt = (
+  document: MemoryDocument,
+  path: string,
+): string | string[] | null | undefined => {
+  let current: unknown = document;
+  for (const part of path.split(".")) {
+    if (
+      !current ||
+      Array.isArray(current) ||
+      typeof current !== "object" ||
+      !(part in current)
+    ) {
+      return undefined;
+    }
+    current = (current as Record<string, unknown>)[part];
+  }
+  if (
+    current === null ||
+    typeof current === "string" ||
+    (Array.isArray(current) &&
+      current.every((item) => typeof item === "string"))
+  ) {
+    return current as string | string[] | null;
+  }
+  return undefined;
+};
+
+export const hasIdentityFieldValue = (value: string | string[] | null | undefined) =>
+  Array.isArray(value) ? value.some((item) => Boolean(item.trim())) : Boolean(value?.trim());
+
+export const hasConfiguredProfile = (snapshot: CurrentMemorySnapshot<MemoryDocument>) =>
+  snapshot.presentation.sections.some((section) =>
+    section.fields.some((field) => hasIdentityFieldValue(documentValueAt(snapshot.document, field.path))),
+  );
 
 export type PreferenceBudgetTone = "normal" | "warning" | "full" | "error";
 

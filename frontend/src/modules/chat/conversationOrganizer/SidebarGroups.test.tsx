@@ -1,4 +1,4 @@
-import { act, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { ConfigProvider } from "antd";
 import { useState } from "react";
@@ -49,7 +49,6 @@ describe("group sidebar", () => {
         { conversation_id: "invalid", display_name: "无效时间", membership_revision: 1, updated_at: "invalid" },
       ],
       nextPageToken: "",
-      total: 3,
     });
     render(<MemoryRouter><SidebarGroups groups={[groups[0]]} onEdit={vi.fn()} onRemove={vi.fn()} batchSelection={batch ? { checkedIds: [], onToggle: vi.fn(), onToggleMany: vi.fn() } : undefined} /></MemoryRouter>);
     const dated = (await screen.findByText("有时间")).closest(".conversation-group-member")!;
@@ -63,30 +62,30 @@ describe("group sidebar", () => {
   it("reads collapse state from the backend instead of legacy browser storage", async () => {
     localStorage.setItem("lazymind:collapsed-conversation-groups:sidebar-owner", '["b"]');
     render(<MemoryRouter><SidebarGroups groups={[{ ...groups[0], collapsed: true }, { ...groups[1], collapsed: false }]} onEdit={vi.fn()} onRemove={vi.fn()} /></MemoryRouter>);
-    expect(await screen.findByTitle("旅行")).toHaveAttribute("aria-expanded", "false");
-    expect(screen.getByTitle("学习")).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByRole("button", { name: "旅行" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "学习" })).toHaveAttribute("aria-expanded", "true");
     expect(screen.queryByText("a对话0")).not.toBeInTheDocument();
   });
 
   it("saves both collapse and expansion through the placement API", async () => {
     const view = renderGroups();
-    fireEvent.click(await screen.findByTitle("旅行"));
+    fireEvent.click(await screen.findByRole("button", { name: "旅行" }));
     await waitFor(() => expect(api.updateGroupPlacement).toHaveBeenCalledWith("a", { collapsed: true }));
-    await waitFor(() => expect(screen.getByTitle("旅行")).toHaveAttribute("aria-expanded", "false"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "旅行" })).toHaveAttribute("aria-expanded", "false"));
     expect(api.emitConversationGroupsChanged).toHaveBeenCalled();
     expect(localStorage.getItem("lazymind:collapsed-conversation-groups:sidebar-owner")).toBeNull();
     view.unmount();
     render(<MemoryRouter><SidebarGroups groups={[{ ...groups[0], collapsed: true }]} onEdit={vi.fn()} onRemove={vi.fn()} /></MemoryRouter>);
-    fireEvent.click(await screen.findByTitle("旅行"));
+    fireEvent.click(await screen.findByRole("button", { name: "旅行" }));
     await waitFor(() => expect(api.updateGroupPlacement).toHaveBeenLastCalledWith("a", { collapsed: false }));
-    await waitFor(() => expect(screen.getByTitle("旅行")).toHaveAttribute("aria-expanded", "true"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "旅行" })).toHaveAttribute("aria-expanded", "true"));
   });
 
   it("keeps the saved state on failure and allows retry without duplicate in-flight requests", async () => {
     let reject!: (reason: Error) => void;
     vi.mocked(api.updateGroupPlacement).mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
     renderGroups();
-    const button = await screen.findByTitle("旅行");
+    const button = await screen.findByRole("button", { name: "旅行" });
     fireEvent.click(button);
     fireEvent.click(button);
     expect(api.updateGroupPlacement).toHaveBeenCalledTimes(1);
@@ -102,21 +101,28 @@ describe("group sidebar", () => {
   it("applies refreshed server state and temporarily expands search results without saving", async () => {
     const renderSidebar = (collapsed: boolean, searchText = "") => <MemoryRouter><SidebarGroups groups={[{ ...groups[0], collapsed }]} searchText={searchText} onEdit={vi.fn()} onRemove={vi.fn()} /></MemoryRouter>;
     const view = render(renderSidebar(false));
-    expect(await screen.findByTitle("旅行")).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByRole("button", { name: "旅行" })).toHaveAttribute("aria-expanded", "true");
     view.rerender(renderSidebar(true));
-    expect(screen.getByTitle("旅行")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "旅行" })).toHaveAttribute("aria-expanded", "false");
     view.rerender(renderSidebar(true, "旅行"));
-    await waitFor(() => expect(screen.getByTitle("旅行")).toHaveAttribute("aria-expanded", "true"));
+    await waitFor(() => expect(screen.getByRole("button", { name: "旅行" })).toHaveAttribute("aria-expanded", "true"));
     view.rerender(renderSidebar(true));
-    expect(screen.getByTitle("旅行")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "旅行" })).toHaveAttribute("aria-expanded", "false");
     expect(api.updateGroupPlacement).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("saves ordinary group pin changes from pinned=%s", async pinned => {
     render(<MemoryRouter><SidebarGroups groups={[{ ...groups[0], pinned }]} onEdit={vi.fn()} onRemove={vi.fn()} /></MemoryRouter>);
-    await screen.findByTitle("旅行");
+    await screen.findByRole("button", { name: "旅行" });
     expect(Boolean(screen.queryByText("conversationOrganizer.pinnedGroups"))).toBe(pinned);
     fireEvent.click(screen.getByRole("button", { name: "conversationOrganizer.groupMore 旅行" }));
+    const actions = within(await screen.findByRole("menu")).getAllByRole("menuitem");
+    expect(actions.map(action => action.textContent)).toEqual([
+      pinned ? "conversationOrganizer.unpinGroup" : "conversationOrganizer.pinGroup",
+      "conversationOrganizer.editGroup", "conversationOrganizer.removeGroup",
+    ]);
+    expect(actions.every(action => action.querySelector(".anticon"))).toBe(true);
+    expect(actions[2]).toHaveClass("ant-dropdown-menu-item-danger");
     fireEvent.click(await screen.findByRole("menuitem", { name: pinned ? /conversationOrganizer\.unpinGroup/ : /conversationOrganizer\.pinGroup/ }));
     await waitFor(() => expect(api.updateGroupPlacement).toHaveBeenCalledWith("a", { pinned: !pinned }));
     expect(api.emitConversationGroupsChanged).toHaveBeenCalled();
@@ -124,9 +130,9 @@ describe("group sidebar", () => {
 
   it("places pinned groups before ordinary groups and preserves their collapsed state", async () => {
     const view = render(<MemoryRouter><SidebarGroups groups={[groups[0], { ...groups[1], pinned: true, collapsed: true }]} onEdit={vi.fn()} onRemove={vi.fn()} /></MemoryRouter>);
-    await screen.findByTitle("旅行");
+    await screen.findByRole("button", { name: "旅行" });
     expect(Array.from(view.container.querySelectorAll(".conversation-group-name")).map(node => node.textContent)).toEqual(["学习", "旅行"]);
-    expect(screen.getByTitle("学习")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "学习" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("b对话0")).not.toBeInTheDocument();
   });
 
@@ -134,16 +140,16 @@ describe("group sidebar", () => {
     const project = { ...groups[0], kind: "project", path: "/work/project" } as api.ConversationGroup;
     render(<MemoryRouter><SidebarGroups groups={[project]} onEdit={vi.fn()} onRemove={vi.fn()} /></MemoryRouter>);
     const member = await screen.findByText("a对话0");
-    const projectButton = screen.getByTitle("/work/project");
+    const projectButton = screen.getByRole("button", { name: project.name });
     expect(projectButton.querySelector('[data-icon="folder-open"]')).not.toBeNull();
     expect(member.closest(".conversation-group-member")).toHaveAttribute("draggable", "false");
     fireEvent.drop(projectButton.closest(".conversation-group")!, { dataTransfer: transfer(CONVERSATION_DRAG, JSON.stringify({ id: "free-chat" })) });
     expect(api.assignConversation).not.toHaveBeenCalled();
   });
 
-  it.each(["group", "project"])("opens the rename dialog from a %s member's context menu", async kind => {
+  it.each(["group", "project"] as const)("opens the rename dialog from a %s member's context menu", async kind => {
     render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter><SidebarGroups groups={[{ ...groups[0], kind }]} onEdit={vi.fn()} onRemove={vi.fn()} /></MemoryRouter></ConfigProvider>);
-    const title = await screen.findByRole("button", { name: "a对话0", exact: true });
+    const title = await screen.findByRole("button", { name: "a对话0" });
     fireEvent.contextMenu(title.closest(".conversation-group-member")!);
     fireEvent.click(await screen.findByRole("menuitem", { name: "conversationOrganizer.renameConversation" }));
     const input = await screen.findByRole("textbox", { name: "conversationRename.name" });
@@ -154,7 +160,7 @@ describe("group sidebar", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(input).toHaveValue("a对话0");
     fireEvent.keyDown(input, { key: "Escape" });
-    expect(screen.getByRole("button", { name: "a对话0", exact: true })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "a对话0" })).toBeInTheDocument();
   });
 
   it.each(["group", "project"])("dismisses a %s member's context menu when the pointer leaves without entering the button", async kind => {
@@ -185,12 +191,12 @@ describe("group sidebar", () => {
     expect(local).toBePartiallyChecked();
     fireEvent.click(local);
     await waitFor(() => expect(local).toBeChecked());
-    fireEvent.click(screen.getByTitle('旅行'));
-    await waitFor(() => expect(screen.getByTitle('旅行')).toHaveAttribute('aria-expanded', 'false'));
+    fireEvent.click(screen.getByRole("button", { name: '旅行' }));
+    await waitFor(() => expect(screen.getByRole("button", { name: '旅行' })).toHaveAttribute('aria-expanded', 'false'));
     await waitFor(() => expect(local).toBeEnabled());
     fireEvent.click(local);
     await waitFor(() => expect(local).not.toBeChecked());
-    fireEvent.click(screen.getByTitle('旅行'));
+    fireEvent.click(screen.getByRole("button", { name: '旅行' }));
     expect(await screen.findByRole('checkbox', { name: 'a-1' })).not.toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'b-0' })).toBeChecked();
   });
@@ -547,7 +553,7 @@ describe("group sidebar", () => {
     expect(sixth).toBeChecked();
     fireEvent.click(sixth);
     expect(batchSelection.onToggle).toHaveBeenCalledWith('a-5', false);
-    const group = screen.getByTitle('旅行');
+    const group = screen.getByRole("button", { name: '旅行' });
     fireEvent.drop(group.closest('.conversation-group')!, { dataTransfer: transfer(CONVERSATION_DRAG, JSON.stringify({ id: 'free-chat' })) });
     expect(api.assignConversation).not.toHaveBeenCalled();
     expect(group.closest('[draggable]')).toHaveAttribute('draggable', 'false');
@@ -559,7 +565,7 @@ describe("group sidebar", () => {
   });
   it('keeps the group bubble icon while expanding and collapsing members', async () => {
     renderGroups();
-    const group = await screen.findByTitle('旅行');
+    const group = await screen.findByRole("button", { name: '旅行' });
     expect(group).toHaveAttribute('aria-expanded', 'true');
     expect(group.querySelector('[data-icon="message"]')).not.toBeNull();
     fireEvent.click(group);
@@ -578,7 +584,7 @@ describe("group sidebar", () => {
   });
   it("moves a conversation without reordering members and persists group placement", async () => {
     renderGroups();
-    const target = (await screen.findByTitle("旅行")).closest(".conversation-group")!;
+    const target = (await screen.findByRole("button", { name: "旅行" })).closest(".conversation-group")!;
     fireEvent.drop(target, { dataTransfer: transfer(CONVERSATION_DRAG, JSON.stringify({ id: "free-chat" })) });
     await waitFor(() => expect(api.assignConversation).toHaveBeenCalledWith("a", "free-chat"));
     expect(api.updateGroupPlacement).not.toHaveBeenCalled();
@@ -587,7 +593,7 @@ describe("group sidebar", () => {
   });
   it('saves member drop positions within a group and across groups in one request', async () => {
     renderGroups();
-    const row = (await screen.findByRole('button', { name: 'a对话1', exact: true })).closest('.conversation-group-member')!;
+    const row = (await screen.findByRole('button', { name: 'a对话1' })).closest('.conversation-group-member')!;
     vi.spyOn(row, 'getBoundingClientRect').mockReturnValue({ top: 100, height: 32 } as DOMRect);
     fireEvent.dragOver(row, { clientY: 105, dataTransfer: transfer(CONVERSATION_DRAG, JSON.stringify({ id: 'a-0', groupId: 'a' })) });
     expect(row).toHaveClass('member-drop-before');
@@ -604,13 +610,13 @@ describe("group sidebar", () => {
   it('does not commit a failed drop or allow member drops in batch mode', async () => {
     vi.mocked(api.assignConversation).mockRejectedValueOnce(new Error('save failed'));
     const { rerender } = renderGroups();
-    const row = (await screen.findByRole('button', { name: 'a对话1', exact: true })).closest('.conversation-group-member')!;
+    const row = (await screen.findByRole('button', { name: 'a对话1' })).closest('.conversation-group-member')!;
     const dataTransfer = transfer(CONVERSATION_DRAG, JSON.stringify({ id: 'b-0', groupId: 'b' }));
     fireEvent.drop(row, { dataTransfer });
     await waitFor(() => expect(api.assignConversation).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(row).toHaveAttribute('draggable', 'true'));
     expect(api.emitConversationGroupsChanged).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'b对话0', exact: true })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'b对话0' })).toBeInTheDocument();
     rerender(<MemoryRouter><SidebarGroups groups={groups} batchSelection={{ checkedIds: [], onToggle: vi.fn(), onToggleMany: vi.fn() }} onEdit={vi.fn()} onRemove={vi.fn()} /></MemoryRouter>);
     fireEvent.drop(await screen.findByRole('checkbox', { name: 'a对话1' }), { dataTransfer });
     expect(api.assignConversation).toHaveBeenCalledTimes(1);
@@ -618,7 +624,7 @@ describe("group sidebar", () => {
   });
   it("disables drag mutations while searching", async () => {
     renderGroups("旅行");
-    const target = (await screen.findByTitle("旅行")).closest(".conversation-group")!;
+    const target = (await screen.findByRole("button", { name: "旅行" })).closest(".conversation-group")!;
     fireEvent.drop(target, { dataTransfer: transfer(CONVERSATION_DRAG, JSON.stringify({ id: "free-chat" })) });
     expect(api.assignConversation).not.toHaveBeenCalled();
   });
@@ -641,7 +647,7 @@ describe("group sidebar", () => {
 it("rejects conversation drops into projects and keeps project members immovable", async () => {
  const project = { ...groups[0], kind: "project" as const, path: "/code/demo" };
  render(<MemoryRouter><SidebarGroups groups={[project]} onEdit={vi.fn()} onRemove={vi.fn()} /></MemoryRouter>);
- const target = (await screen.findByTitle("/code/demo")).closest(".conversation-group")!;
+ const target = (await screen.findByRole("button", { name: project.name })).closest(".conversation-group")!;
  fireEvent.drop(target, { dataTransfer: transfer(CONVERSATION_DRAG, JSON.stringify({ id: "free-chat" })) });
  expect(api.assignConversation).not.toHaveBeenCalled();
  const member = await screen.findByText("a对话0");
@@ -670,7 +676,7 @@ it.each([
   vi.mocked(api.getConversationGroup).mockImplementation(async id => ({ group: mixed.find(g => g.id === id)!, conversations: [], nextPageToken: "" }));
   render(<MemoryRouter><SidebarGroups groups={mixed} onEdit={vi.fn()} onRemove={vi.fn()} /></MemoryRouter>);
   const targetGroup = mixed.find(group => group.id === targetID)!;
-  const target = (await screen.findByTitle(targetGroup.path || targetGroup.name)).closest(".conversation-group")!;
+  const target = (await screen.findByRole("button", { name: targetGroup.name })).closest(".conversation-group")!;
   vi.spyOn(target.querySelector(".conversation-group-row")!, "getBoundingClientRect").mockReturnValue({ top: 100, height: 32 } as DOMRect);
   fireEvent.drop(target, { dataTransfer: transfer(GROUP_DRAG, "task") });
   expect(api.updateGroupPlacement).not.toHaveBeenCalled();

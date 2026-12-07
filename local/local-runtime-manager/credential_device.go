@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/storagepath"
 )
 
@@ -253,6 +254,17 @@ func windowsCredentialRoot(paths RuntimePaths) string {
 }
 
 func credentialIdentityLocation(paths RuntimePaths) (string, string, error) {
+	if desktopupdate.UnsignedTestBuild {
+		testPaths, _, err := unsignedRuntimeLocations()
+		if err != nil {
+			return "", "", err
+		}
+		filename := filepath.Join(testPaths.Profile, "credential-device.json")
+		if err := desktopupdate.NoUnsignedPathAliases(filename); err != nil {
+			return "", "", err
+		}
+		return filename, "", nil
+	}
 	if localRoot := paths.explicitWindowsLocalRoot; localRoot != "" {
 		installedRoot, independent, err := storagepath.ResolveExplicitLocal(localRoot, defaultRuntimePathLayout().DataRoot)
 		if err != nil {

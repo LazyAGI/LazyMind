@@ -380,6 +380,15 @@ steps:
 
       Plan a coherent narrative with page-specific claims, supporting facts, mechanisms,
       comparisons and transitions. Respect the confirmed scope/count, including one page.
+      For status or decision briefs, cross-check the progress, risk, action and
+      summary pages against the original decision for each item. Keep its
+      current status separate from its authorized action, owner, deadline and
+      conditions. Include a short attributable source passage in the working
+      material for exceptions or changed commitments. An incomplete item has
+      no implied deadline. Never extend one item's decision to a whole group.
+      For a selected foreground figure, write its placement on the intended page
+      as ![caption](registered-filename.png). List comparison/gallery figures
+      in display order. Name the original table number when planning a redraw.
       Preserve every selected paper, requested reflection and source attribution. Use
       the source prerequisite order for academic decks. Missing optional materials do
       not block a self-contained request; missing facts remain explicit gaps.
@@ -472,6 +481,8 @@ steps:
       4. Assets: approved evidence images, background binding and intended use. Reuse
       real asset references; explicitly state when no external image is needed.
 
+      Preserve the item-level scope of confirmed decisions, deferrals and
+      unresolved questions in both the visible copy and the speaker note.
       Each prompt must be self-contained for page generation, beyond simply copying
       its outline. Preserve all approved technical claims, mechanisms and conditions
       as visible content or labelled figures. Notes cannot replace the explanation
@@ -501,8 +512,15 @@ steps:
       when editing a card and update it when replacing foreground materials.
       Report a required missing image and recover collection before generating.
       For a new deck or unfinished planning in LazyMind, call ppt_plan_page_prompts
-      with the saved output_format and the shared global_style. It checkpoints each prompt
-      and speaker note and resumes from the first missing page after a failure.
+      with ONLY the saved output_format and the shared global_style. Do not pass
+      pages, page_prompts, page_components, total_minutes, total_seconds or
+      speaker_notes_source_schema_version. The tool reads the approved outline,
+      timing and assets itself, authors and publishes the separate speaker notes,
+      checkpoints each prompt, and resumes from the first missing page after a failure.
+      Retry with the same two arguments; never invent extra arguments to repair a
+      model response. Empty/invalid JSON is a model-output failure, not a missing
+      tool parameter. After the tool's bounded repair fails, report the cause and
+      wait for the user's retry or model change instead of repeatedly calling it.
       If the model provider stops returning content and the call times out, report
       the provider response timeout and suggest retrying later or switching provider.
       If finish=length, report that the provider truncated the output at its limit.
@@ -513,8 +531,9 @@ steps:
       prompts. Use the allocated duration and cumulative range; explain the page's
       purpose, key points, intuition, evidence and transition in natural language.
       Multiple useful sentences (often 120+ Chinese characters) are preferable to
-      one-line notes, but do not pad or recite long formula source. Publish
-      speaker_notes_source as a UTF-8 JSON file with schema_version=1 and ordered
+      one-line notes, but do not pad or recite long formula source. In external
+      execution without ppt_plan_page_prompts, publish speaker_notes_source as a
+      UTF-8 JSON file with schema_version=1 and ordered
       pages=[{page: 1, text: '...'}, ...]. Generation attaches these scripts verbatim.
       For insert/delete/reorder, remap the saved scripts to the final page order,
       preserve unedited script bodies and keep the total speaking budget.

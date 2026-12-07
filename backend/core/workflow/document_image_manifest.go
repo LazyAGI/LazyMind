@@ -41,35 +41,21 @@ func documentImageReferences(raw json.RawMessage) ([]imageReference, string, err
 	if len(bytes.TrimSpace(raw)) > 0 && bytes.TrimSpace(raw)[0] == '"' && json.Unmarshal(raw, &markdown) == nil {
 		source := []byte(markdown)
 		root := goldmark.DefaultParser().Parse(text.NewReader(source))
-		var htmlSource bytes.Buffer
 		_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 			if !entering {
 				return ast.WalkContinue, nil
 			}
 			switch n := node.(type) {
 			case *ast.Image:
-				add(imageReference{Source: html.UnescapeString(string(util.UnescapePunctuations(n.Destination))), Alt: string(n.Text(source))})
+				add(markdownImageReference(n, source))
 			case *ast.Heading:
 				if title == "" {
 					title = string(n.Text(source))
 				}
-			case *ast.RawHTML:
-				for i := 0; i < n.Segments.Len(); i++ {
-					segment := n.Segments.At(i)
-					htmlSource.Write(segment.Value(source))
-				}
-				appendHTMLImageReferences(htmlSource.Bytes(), add)
-				htmlSource.Reset()
-			case *ast.HTMLBlock:
-				for i := 0; i < n.Lines().Len(); i++ {
-					segment := n.Lines().At(i)
-					htmlSource.Write(segment.Value(source))
-				}
-				if n.HasClosure() {
-					htmlSource.Write(n.ClosureLine.Value(source))
-				}
-				appendHTMLImageReferences(htmlSource.Bytes(), add)
-				htmlSource.Reset()
+			case *ast.RawHTML, *ast.HTMLBlock:
+				walkHTMLImageReferences(markdownHTMLSource(markdownHTMLSegments(node), source), func(ref imageReference, _ int, _ []byte) {
+					add(ref)
+				})
 			}
 			return ast.WalkContinue, nil
 		})
@@ -147,9 +133,39 @@ func documentImageReferences(raw json.RawMessage) ([]imageReference, string, err
 	return refs, imageExportName(title), nil
 }
 
-func appendHTMLImageReferences(source []byte, add func(imageReference)) {
+func markdownImageReference(image *ast.Image, source []byte) imageReference {
+	return imageReference{
+		Source: html.UnescapeString(string(util.UnescapePunctuations(image.Destination))),
+		Alt:    string(image.Text(source)),
+	}
+}
+
+func markdownHTMLSegments(node ast.Node) []text.Segment {
+	switch n := node.(type) {
+	case *ast.RawHTML:
+		return n.Segments.Sliced(0, n.Segments.Len())
+	case *ast.HTMLBlock:
+		lines := n.Lines().Sliced(0, n.Lines().Len())
+		if n.HasClosure() {
+			lines = append(lines[:len(lines):len(lines)], n.ClosureLine)
+		}
+		return lines
+	}
+	return nil
+}
+
+func markdownHTMLSource(segments []text.Segment, source []byte) []byte {
+	var raw []byte
+	for _, segment := range segments {
+		raw = append(raw, segment.Value(source)...)
+	}
+	return raw
+}
+
+func walkHTMLImageReferences(source []byte, add func(imageReference, int, []byte)) {
 	tokens := xhtml.NewTokenizer(bytes.NewReader(source))
 	ignored := 0
+	offset := 0
 	for {
 		kind := tokens.Next()
 		if kind == xhtml.ErrorToken {
@@ -158,6 +174,8 @@ func appendHTMLImageReferences(source []byte, add func(imageReference)) {
 			}
 			return
 		}
+		start := offset
+		offset += len(tokens.Raw())
 		if kind != xhtml.StartTagToken && kind != xhtml.SelfClosingTagToken && kind != xhtml.EndTagToken {
 			continue
 		}
@@ -183,7 +201,7 @@ func appendHTMLImageReferences(source []byte, add func(imageReference)) {
 				ref.Alt = attribute.Val
 			}
 		}
-		add(ref)
+		add(ref, start, source[start:offset])
 	}
 }
 

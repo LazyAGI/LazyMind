@@ -15,6 +15,8 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/releaseversion"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/storagepath"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/winfile"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/winprocess"
@@ -52,6 +54,8 @@ type runningProcess struct {
 
 type commandOptions struct {
 	Command               string
+	InstalledVersion      string
+	CandidateVersion      string
 	InstallDir            string
 	TempDir               string
 	MinimumFreeSpaceMB    uint64
@@ -78,6 +82,15 @@ func main() {
 	opts, err := parseCommandOptions(os.Args[1:])
 	if err != nil {
 		fatalf("%v", err)
+	}
+	if opts.Command == "compare-versions" {
+		order, err := releaseversion.Compare(opts.InstalledVersion, opts.CandidateVersion)
+		if err != nil {
+			fatalf("%v", err)
+		}
+		// nsExec consumes exactly -1/0/1, with no newline or locale-dependent text.
+		_, _ = fmt.Fprint(os.Stdout, order)
+		return
 	}
 	switch opts.Command {
 	case "commit-install", "rollback-install", "recover-install", "plan-uninstall", "remove-program", "unregister-uninstall", "verify-uninstalled":
@@ -222,7 +235,36 @@ func runInstallerRemoval(opts commandOptions, stop func(string, string) ([]runni
 			}
 			return removeUpgradeProgram(opts, stop)
 		}
-		return runRecoverableUninstall(opts, pending, stop, removeQuarantine)
+		remove := func() error {
+			return runRecoverableUninstall(opts, pending, stop, removeQuarantine)
+		}
+		if pending.Stage != "" {
+			session, err := authenticateUninstall(pending)
+			if err != nil {
+				return err
+			}
+			if session.Removal.Purge {
+				return desktopupdate.WithWindowsUninstallPurge(context.Background(), filepath.Join(session.App, "resources", "runtime"), session.Data, remove)
+			}
+		} else if opts.Purge {
+			legacy, err := localAppDataRoot()
+			if err != nil {
+				return err
+			}
+			app, err := trustedInstallDir(legacy, opts.InstallDir)
+			if err != nil {
+				return err
+			}
+			data, installed, err := storagepath.Resolve("")
+			if err != nil {
+				return err
+			}
+			if !installed {
+				data = legacy
+			}
+			return desktopupdate.WithWindowsUninstallPurge(context.Background(), filepath.Join(app, "resources", "runtime"), data, remove)
+		}
+		return remove()
 	})
 }
 
@@ -250,7 +292,7 @@ func runInstallerFinish(opts commandOptions, rollback bool) error {
 
 func parseCommandOptions(args []string) (commandOptions, error) {
 	if len(args) == 0 {
-		return commandOptions{}, errors.New("usage: lazymind-installer-maintenance preflight|check-stopped|force-stop|purge-local-data [options]")
+		return commandOptions{}, errors.New("usage: lazymind-installer-maintenance preflight|check-stopped|force-stop|purge-local-data|remove-program|compare-versions [options]")
 	}
 	opts := commandOptions{Command: args[0]}
 	for index := 1; index < len(args); index++ {
@@ -325,6 +367,17 @@ func parseCommandOptions(args []string) (commandOptions, error) {
 			opts.Upgrade = true
 		case "--purge":
 			opts.Purge = true
+		case "--installed", "--candidate":
+			name := args[index]
+			index++
+			if index >= len(args) || args[index] == "" {
+				return commandOptions{}, fmt.Errorf("%s requires a version", name)
+			}
+			if name == "--installed" {
+				opts.InstalledVersion = args[index]
+			} else {
+				opts.CandidateVersion = args[index]
+			}
 		case "--install-dir":
 			index++
 			if index >= len(args) || strings.TrimSpace(args[index]) == "" {
@@ -387,6 +440,12 @@ func parseCommandOptions(args []string) (commandOptions, error) {
 	}
 	if (opts.Command == "mark-install" || opts.Command == "commit-install" || opts.Command == "rollback-install") && (opts.StageDir == "" || opts.InstallDir == "") {
 		return opts, errors.New("installation session requires --install-dir and --stage-dir")
+	}
+	if opts.Command == "compare-versions" && (opts.InstalledVersion == "" || opts.CandidateVersion == "") {
+		return commandOptions{}, errors.New("compare-versions requires --installed and --candidate")
+	}
+	if opts.Command == "remove-program" && opts.Upgrade && opts.Purge {
+		return opts, errors.New("an upgrade must preserve user data")
 	}
 	return opts, nil
 }

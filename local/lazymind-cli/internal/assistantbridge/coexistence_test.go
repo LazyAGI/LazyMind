@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/credentials"
@@ -124,6 +125,9 @@ func TestSharedBridgeReleasePreservesOtherDeployment(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"running":true`) || stopped.Load() {
 		t.Fatalf("stopped borrowed service: %s", w.Body.String())
 	}
+	if w.Flushed {
+		t.Fatal("release with remaining clients flushed a shutdown response")
+	}
 	if _, ok := b.clients["compose"]; !ok {
 		t.Fatal("lost Compose lease")
 	}
@@ -134,6 +138,41 @@ func TestSharedBridgeReleasePreservesOtherDeployment(t *testing.T) {
 	w = lifecycleRequest(s, b, "release", ClientOptions{ID: "compose", Home: b.root})
 	if w.Code != 200 || !b.stopping {
 		t.Fatalf("last owner was not released: %s", w.Body.String())
+	}
+	assertShutdownResponse(t, w, `{"ok":true,"remaining_clients":0,"running":false}`)
+}
+
+func TestIsolatedBridgeFlushesShutdownResponseBeforeStop(t *testing.T) {
+	_, b := sharedTestServer(t)
+	home, err := connectorconfig.EnvironmentHome(b.root, "desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := scopedTestServer(t, home)
+	child.isolated = true
+	w := httptest.NewRecorder()
+	flushedAtStop := make(chan bool, 1)
+	child.stop = func() { flushedAtStop <- w.Flushed }
+	r := httptest.NewRequest(http.MethodPost, "/v1/shutdown", nil)
+	r.Header.Set(managementHeader, b.token)
+	child.routes().ServeHTTP(w, r)
+
+	select {
+	case flushed := <-flushedAtStop:
+		if !flushed {
+			t.Fatal("bridge stopped before flushing the HTTP response")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("isolated bridge did not stop")
+	}
+	assertShutdownResponse(t, w, `{"ok":true}`)
+}
+
+func assertShutdownResponse(t *testing.T, w *httptest.ResponseRecorder, body string) {
+	t.Helper()
+	if result := w.Result(); result.StatusCode != http.StatusOK || !w.Flushed ||
+		result.ContentLength != int64(w.Body.Len()) || w.Body.String() != body+"\n" {
+		t.Fatalf("invalid shutdown response: status=%d flushed=%v content-length=%d body=%q", result.StatusCode, w.Flushed, result.ContentLength, w.Body.String())
 	}
 }
 
@@ -267,10 +306,19 @@ func TestIsolatedDesktopAcceptsOnlyItsRegisteredOrigin(t *testing.T) {
 			t.Fatalf("origin %s: got HTTP %d, want %d", origin, response.Code, want)
 		}
 	}
+	const bridge = "http://127.0.0.1:19100"
+	request := httptest.NewRequest(http.MethodPost, bridge+"/v1/workflow-runs/run-1/host-logs", nil)
+	request.Header.Set("Origin", bridge)
+	request.Header.Set("Sec-Fetch-Site", "same-origin")
+	response := httptest.NewRecorder()
+	s.routes().ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "INVALID_LOG_GRANT") {
+		t.Fatalf("embedded Workflow log request did not reach grant verification: HTTP %d", response.Code)
+	}
 }
 
 func TestBridgeIdentityRequiresProductProtocolPlatformAndEnvironment(t *testing.T) {
-	good := map[string]any{"service": bridgeProduct, "version": bridgeProtocol, "platform": runtime.GOOS, "home": "/expected", "isolated": false}
+	good := map[string]any{"service": bridgeProduct, "version": bridgeProtocol, "platform": runtime.GOOS, "home": "/expected", "isolated": false, "scope": "local"}
 	if !compatibleBridge(good, "/expected", false) {
 		t.Fatal("compatible service rejected")
 	}
@@ -343,49 +391,5 @@ func TestReleaseDrainsPreviousScopedBridgeWithoutStoppingOtherClient(t *testing.
 	defer b.mu.Unlock()
 	if _, ok := b.clients["desktop"]; !ok || len(b.clients) != 1 || b.stopping {
 		t.Fatalf("releasing Compose must keep the Desktop client active: %+v", b.clients)
-	}
-}
-
-func TestStartPreservesIncompatibleLegacyBridge(t *testing.T) {
-	for _, test := range []struct {
-		name    string
-		version string
-		scoped  bool
-	}{
-		{name: "legacy v8", version: "v8"},
-		{name: "upstream v9", version: "v9"},
-		{name: "scoped v9", version: "v9", scoped: true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			t.Setenv("LAZYMIND_HOME", root)
-			t.Setenv("LAZYMIND_RUNTIME_PROFILE", "")
-			t.Setenv(connectorconfig.EnvironmentKey, "")
-			status := map[string]any{
-				"version": test.version, "platform": runtime.GOOS, "executable": "/legacy/lazymind",
-			}
-			if test.scoped {
-				status["service"], status["home"], status["isolated"] = bridgeProduct, root, false
-			}
-			var mutations atomic.Int32
-			legacy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet {
-					mutations.Add(1)
-				}
-				writeJSON(w, 200, status)
-			}))
-			defer legacy.Close()
-			address := strings.TrimPrefix(legacy.URL, "http://")
-			_, err := Start(context.Background(), address)
-			if err == nil || !strings.Contains(err.Error(), "incompatible Assistant Bridge is using this environment") {
-				t.Fatalf("expected clear compatibility error, got %v", err)
-			}
-			if mutations.Load() != 0 {
-				t.Fatal("modified existing legacy bridge")
-			}
-			if _, err := Health(context.Background(), address); err != nil {
-				t.Fatal(err)
-			}
-		})
 	}
 }

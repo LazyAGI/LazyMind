@@ -384,7 +384,7 @@ describe('MarkdownArtifactEditor MDX compatibility', () => {
   it.each([12, 40])('keeps the unordered heading control connected to the heading across a %spx gutter', async (gutter) => {
     render(<MarkdownArtifactEditor markdown={'<a id="block-sec-1"></a>\n## Heading'}
       sourceRevision={1} onSave={async () => 1}
-      numbering={{ entries: { 'sec-1': { mode: 'unordered', label: '' } } }} />);
+      numbering={{ ordered_style: 'hierarchical', entries: { 'sec-1': { mode: 'unordered', label: '' } } }} />);
     const surface = document.querySelector<HTMLElement>('.writer-markdown-editor__surface')!;
     vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({ ...rect(), left: 100, width: 400 });
     const heading = document.createElement('h2');
@@ -967,7 +967,7 @@ describe('MarkdownArtifactEditor rewrite selection highlight', () => {
       <MarkdownArtifactEditor
         markdown={markdown}
         sourceRevision={1}
-        numbering={{ entries: { 'sec-1': { label } } }}
+        numbering={{ ordered_style: 'hierarchical', entries: label === undefined ? {} : { 'sec-1': { label } } }}
         onSave={onSave}
       />
     );
@@ -1254,6 +1254,29 @@ describe('MarkdownArtifactEditor autosave', () => {
     fireEvent.input(editable);
     expect(snapshot?.()).toBe('Unsaved copy snapshot');
     expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('groups Writer edits across working-draft autosaves until five seconds after the last edit', async () => {
+    vi.useFakeTimers();
+    const save = vi.fn(async (_text: string, base: number, _mode?: string) => base + 1);
+    const view = render(<MarkdownArtifactEditor markdown='Initial' sourceRevision={1} writerCheckpoints onSave={save} />);
+    try {
+      const field = screen.getByTestId('markdown-editable');
+      const type = (text: string) => { field.textContent = text; fireEvent.input(field); };
+      const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      type('First edit');
+      await advance(1500);
+      type('Last edit');
+      await advance(4999);
+      expect(save.mock.calls.map(call => call[2])).toEqual(['draft', 'draft']);
+      await advance(1);
+      expect(save).toHaveBeenLastCalledWith('Last edit', 3, 'checkpoint', undefined);
+      await advance(6000);
+      expect(save).toHaveBeenCalledTimes(3);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
   });
 
   it('uses a checkpoint when pending edits are flushed at a version boundary', async () => {

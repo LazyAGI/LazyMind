@@ -1,9 +1,11 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { ConfigProvider } from "antd";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
 import CaseCard from "./CaseCard";
 import type { ShowcaseCase } from "./api";
+import "./index.scss";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => {
@@ -11,11 +13,14 @@ vi.mock("react-i18next", () => ({
       "showcase.viewDetail": "查看详情",
       "showcase.try": "试一试",
       "showcase.experienceNow": "立即体验",
+      "showcase.openPaperLibrary": "打开论文集",
+      "showcase.startTopicExplainer": "开始讲解",
       "showcase.cardTagsLabel": "能力标签",
       "showcase.filters.capability.chat": "聊天",
       "showcase.filters.capability.work": "任务",
       "showcase.filters.technology.skill": "技能",
       "showcase.filters.technology.workflow": "工作流",
+      "showcase.filters.technology.page": "页面",
       "showcase.workflowHotBadge": "HOT",
     };
     return {
@@ -70,6 +75,54 @@ function LocationStateProbe() {
 }
 
 describe("CaseCard", () => {
+  it("reveals a truncated title after one second and preserves its click action", async () => {
+    vi.useFakeTimers();
+    try {
+      const onTry = vi.fn();
+      const view = render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter><CaseCard item={item} onTry={onTry} /></MemoryRouter></ConfigProvider>);
+      const title = screen.getByRole('heading', { name: item.title });
+      Object.defineProperties(title, { scrollWidth: { value: 280 }, clientWidth: { value: 120 } });
+      const link = title.closest('a')!;
+      fireEvent.mouseEnter(link);
+      await act(async () => { vi.advanceTimersByTime(999); });
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+      await act(async () => { vi.advanceTimersByTime(1); });
+      expect(screen.getByRole('tooltip')).toHaveTextContent(item.title);
+      fireEvent.click(link);
+      expect(onTry).toHaveBeenCalledWith(item);
+      fireEvent.mouseLeave(link);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not show a tooltip for a complete title or a brief hover", async () => {
+    vi.useFakeTimers();
+    try {
+      const view = render(<MemoryRouter><CaseCard item={item} /></MemoryRouter>);
+      const title = screen.getByRole('heading', { name: item.title });
+      let width = 280;
+      Object.defineProperties(title, { scrollWidth: { value: 280 }, clientWidth: { get: () => width } });
+      const link = title.closest('a')!;
+      fireEvent.mouseEnter(link);
+      await act(async () => { vi.advanceTimersByTime(1200); });
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+      fireEvent.mouseLeave(link);
+      width = 120;
+      fireEvent.mouseEnter(link);
+      await act(async () => { vi.advanceTimersByTime(500); });
+      fireEvent.mouseLeave(link);
+      await act(async () => { vi.advanceTimersByTime(1200); });
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("uses the card body for try and keeps the corner action for details", () => {
     const onTry = vi.fn();
     render(
@@ -109,9 +162,31 @@ describe("CaseCard", () => {
     );
   });
 
-  it.each(["chat", "work"] as const)("opens paper collections directly and preserves %s", (entryType) => {
+  it.each([
+    ["paper-writing", "file-pen-line"],
+    ["writer-workflow", "feather"],
+  ])("shows the %s workflow badge in the gallery and hides it on the home card", (workflowId, icon) => {
+    const workflowCard = { ...item, id: workflowId, type: "workflow" as const, workflow_ref: `builtin:${workflowId}` };
+    const view = render(
+      <MemoryRouter>
+        <div className="showcase-featured-grid"><CaseCard item={workflowCard} /></div>
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByRole("img", { name: "任务" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "查看详情" })).toHaveAttribute("href", `/agent/chat/cases/${workflowId}`);
+    view.rerender(
+      <MemoryRouter>
+        <div className="showcase-gallery-grid"><CaseCard item={workflowCard} primaryAction="details" /></div>
+      </MemoryRouter>,
+    );
+    const iconBadge = screen.getByRole("img", { name: "任务" });
+    expect(iconBadge.firstElementChild).toHaveAttribute("data-workflow-icon", icon);
+  });
+
+  it.each(["chat", "work"] as const)("opens the filtered library directly from %s", (entryType) => {
     render(<MemoryRouter><CaseCard item={{ ...item, id: "paper-reading", title: "论文阅读", type: "page", page_action: "open_paper_library", tasks: [] }} primaryAction="details" entryType={entryType} /></MemoryRouter>);
-    expect(screen.getByRole("link", { name: /论文阅读/ })).toHaveAttribute("href", `/lib/knowledge/list?scene=academic_papers&showcase_entry=${entryType}`);
+    expect(screen.getByRole("link", { name: /论文阅读/ })).toHaveAttribute("href", "/lib/knowledge/list?scene=academic_papers");
     expect(screen.queryByRole("link", { name: /查看详情/ })).not.toBeInTheDocument();
   });
 
@@ -191,5 +266,43 @@ describe("CaseCard", () => {
       </MemoryRouter>,
     );
     expect(screen.getAllByRole("img", { name: "HOT" })).toHaveLength(4);
+  });
+
+  it("maps page action label and target path per page_action", () => {
+    render(
+      <MemoryRouter>
+        <CaseCard
+          item={{
+            ...item,
+            id: "paper-reading",
+            title: "论文阅读",
+            type: "page",
+            page_action: "open_paper_library",
+            tasks: [],
+          }}
+          entryType="chat"
+        />
+        <CaseCard
+          item={{
+            ...item,
+            id: "topic-explainer",
+            title: "知识讲解",
+            type: "page",
+            page_action: "open_topic_explainer",
+            tasks: [],
+          }}
+          entryType="chat"
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole("link", { name: /打开论文集/ })).toHaveAttribute(
+      "href",
+      "/lib/knowledge/list?scene=academic_papers",
+    );
+    expect(screen.getByRole("link", { name: /开始讲解/ })).toHaveAttribute(
+      "href",
+      "/agent/chat/home?agent_profile=topic_explainer",
+    );
   });
 });

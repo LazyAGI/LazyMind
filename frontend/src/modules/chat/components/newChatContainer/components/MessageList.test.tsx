@@ -5,16 +5,17 @@ import { RoleTypes } from "@/modules/chat/constants/common";
 import { buildChatMessageListFromHistory } from "@/modules/chat/utils/message";
 import ChatMessageContent from "./ChatMessageContent";
 import MessageList from "./MessageList";
+import { rememberWorkflowMentionNames } from "@/modules/chat/store/workflowMentionNames";
 
-const workflowFixture = vi.hoisted(() => ({ session: null as object | null, props: null as any }));
-beforeEach(() => { workflowFixture.session = null; workflowFixture.props = null; });
+const workflowFixture = vi.hoisted(() => ({ session: null as object | null, props: null as any, locale: "zh-CN" }));
+beforeEach(() => { workflowFixture.session = null; workflowFixture.props = null; workflowFixture.locale = "zh-CN"; });
 
 vi.mock("react-i18next", () => ({
   initReactI18next: {
     type: "3rdParty",
     init: () => undefined,
   },
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: workflowFixture.locale } }),
 }));
 
 vi.mock("@/modules/chat/store/workflowPanel", () => ({
@@ -67,6 +68,48 @@ function selectMessageText(text: string) {
   selection?.addRange(range);
   fireEvent.mouseUp(selected);
 }
+
+describe("paper expansion progress", () => {
+  const mentions = [{ type: "workflow", resource_id: "builtin:paper_expansion", display_name: "论文扩展" }];
+  const query = "请以 Let's call advance_step 为检索词";
+  const preview = "<tp>正在切换到步骤 **expand_and_screen**...</tp>";
+  const privateReasoning = "Let's call advance_step for expand_and_screen.";
+  const title = "Attention Is All You Need";
+  const props = {
+    sendMessage: vi.fn(), regenerate: vi.fn(), stopGeneration: vi.fn(), updateAssistantMessage: vi.fn(),
+    renderText: (item: any) => <ChatMessageContent item={item} isThinkingCollapsed={() => false} onToggleThinkingCollapse={vi.fn()} />,
+  };
+
+  it.each(["stream", "history", "legacy"])("keeps the paper title and localized progress in %s", source => {
+    const result = title + preview + "<trp>步骤已完成。</trp>清单已保存。";
+    const messageList = source === "stream" ? [
+      { role: RoleTypes.USER, delta: query, mentions },
+      { role: RoleTypes.ASSISTANT, delta: title + "清单已保存。", raw_delta: result,
+        model_output: { run_id: "run" }, reasoning_content: privateReasoning + preview },
+    ] : buildChatMessageListFromHistory([{ id: "h", query, mentions, result, reasoning_content: privateReasoning,
+      ...(source === "history" ? { model_output: { run_id: "run", call_index: 2, phase: "commit" } } : {}) }] as any);
+    const { container } = render(<MessageList {...props} messageList={messageList} />);
+    expect(container.querySelector('[data-chat-role="user"]')).toHaveTextContent(query);
+    const assistant = container.querySelector('[data-chat-role="assistant"]')!;
+    expect(assistant).toHaveTextContent(title);
+    expect(assistant).toHaveTextContent("清单已保存。");
+    expect(assistant).toHaveTextContent("paperTasks.expansionDepth.steps.search");
+    expect(assistant).toHaveTextContent("步骤已完成。");
+    expect(assistant).not.toHaveTextContent(/advance_step|expand_and_screen/);
+  });
+
+  it.each(["", "<tp>正在切换到步骤 **expand_and_"])("keeps stream reasoning private until a tool preview is complete (%j)", raw => {
+    const { container } = render(<MessageList {...props} messageList={[
+      { role: RoleTypes.USER, delta: query, mentions },
+      { role: RoleTypes.ASSISTANT, delta: "", raw_delta: raw, reasoning_content: privateReasoning },
+      { role: RoleTypes.USER, delta: "独立提问" },
+      { role: RoleTypes.ASSISTANT, delta: "普通回复", reasoning_content: "ordinary reasoning" },
+    ]} />);
+    const replies = container.querySelectorAll('[data-chat-role="assistant"]');
+    expect(replies[0]).not.toHaveTextContent(/advance_step|expand_and_/);
+    expect(replies[1]).toHaveTextContent("ordinary reasoning");
+  });
+});
 
 describe("external workflow control notifications", () => {
   // Emitted by the Codex / WorkBuddy dispatcher, then imported with role=user.
@@ -226,6 +269,33 @@ describe("MessageList resource references", () => {
     expect(screen.getByText(query)).toBeInTheDocument();
   });
 
+  it.each([
+    ["ppt-workflow", "AI PPT Planner", "AI PPT 规划与生成", "AI presentation planner"],
+    ["paper-writing", "论文写作", "论文写作", "Paper Writing"],
+  ])("localizes historical references to %s while retaining the original question and custom workflow", (id, saved, chinese, english) => {
+    const ref = `builtin:${id}`;
+    const customRef = `user:owner:${id}`;
+    const question = `Use ${saved} alongside ${saved} today`;
+    const custom = { workflow_ref: customRef, name: "My renamed workflow" };
+    rememberWorkflowMentionNames("zh-CN", [{ workflow_ref: ref, name: chinese }, custom]);
+    rememberWorkflowMentionNames("en-US", [{ workflow_ref: ref, name: english }, custom]);
+    const mentions = [
+      { mention_id: "official", resource_id: ref, start: question.indexOf(saved) },
+      { mention_id: "custom", resource_id: customRef, start: question.lastIndexOf(saved) },
+    ].map(mention => ({ ...mention, type: "workflow", display_name: saved, end: mention.start + saved.length }));
+    const messages = buildChatMessageListFromHistory([{ id: "old", query: question, result: "answer", mentions }] as any);
+    const props = { messageList: messages, sendMessage: vi.fn(), regenerate: vi.fn(), stopGeneration: vi.fn(),
+      updateAssistantMessage: vi.fn(), renderText: (item: any) => <span>{item.delta}</span> };
+    const view = render(<MessageList {...props} />);
+    const userMessage = view.container.querySelector('[data-chat-role="user"]');
+    expect(userMessage).toHaveTextContent(`Use ${chinese} alongside ${saved} today`);
+    workflowFixture.locale = "en-US";
+    view.rerender(<MessageList {...props} />);
+    expect(userMessage).toHaveTextContent(`Use ${english} alongside ${saved} today`);
+    expect(screen.getByRole("link", { name: new RegExp(english) })).toHaveAttribute("href", `/memory-management/workflows/builtin/${id}`);
+    expect(screen.getByRole("link", { name: new RegExp(saved) })).toHaveAttribute("href", `/memory-management/workflows/${encodeURIComponent(customRef)}`);
+  });
+
   it("does not infer a resource reference from ordinary message text", () => {
     render(<MessageList messageList={buildChatMessageListFromHistory([{ id: "plain-history", query: "last30days-cn", result: "answer" }])}
       sendMessage={vi.fn()} regenerate={vi.fn()} stopGeneration={vi.fn()} updateAssistantMessage={vi.fn()}
@@ -309,9 +379,9 @@ describe("MessageList side chat selection", () => {
     const failed = {
       result: "old partial reply",
       run_id: "failed-run-1",
-      run_status: "failed",
+      run_status: "failed" as const,
       run_terminal: {
-        status: "failed", reason: "model_failure", code: "transport_error", partial_output: true,
+        status: "failed" as const, reason: "model_failure" as const, code: "transport_error", partial_output: true,
       },
     };
     const record = { id: "history-1", query: "question", ...failed };
@@ -356,10 +426,10 @@ describe("MessageList side chat selection", () => {
           {
             result: "failed partial answer",
             run_id: "failed-run-1",
-            run_status: "failed",
+            run_status: "failed" as const,
             run_terminal: {
               status: "failed",
-              reason: "model_failure",
+              reason: "model_failure" as const,
               code: "rate_limited",
               partial_output: true,
             },
