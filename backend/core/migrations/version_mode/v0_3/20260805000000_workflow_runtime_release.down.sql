@@ -1,3 +1,5 @@
+DROP TABLE IF EXISTS paper_draft_sections;
+
 ALTER TABLE plugin_session_steps DROP COLUMN adaptive_boundary_pending;
 DROP TABLE workflow_adaptive_assessments;
 DROP TABLE workflow_adaptive_runs;

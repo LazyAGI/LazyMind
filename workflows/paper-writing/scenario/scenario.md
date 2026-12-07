@@ -45,8 +45,9 @@ When paper_input is bound, use it; validation failure must not trigger a fallbac
 
 Select the algorithm node matching the user's goal without requiring preceding steps.
 Review requests enter peer_review directly. Code initializes materials before execution; there is no prepare step.
-F6 reviews only the submitted manuscript, its related references and figures actually used in it.
-Do not supply experiment plans, analysis reports, raw data, research notes, execution metadata or writing constraints
+F6 reviews the submitted manuscript, its related references, figures actually used in it, and bound initial research
+materials (research question/design, background notes, supplied data tables, data provenance) in bounded batches.
+Do not supply upstream LLM-generated drafts (evidence, analysis reports, experiment prose, outlines, or constraints)
 as review context. Missing publisher-specific reference/figure markers are review findings, not entry requirements.
 Follow the requested stages and Runtime's effective approval checkpoints. When the next stage is unspecified,
 wait for the user's selection. Finish is available at any point.

@@ -339,8 +339,9 @@ steps:
     prompt: |
       Draft from the outline revision selected by Runtime and the bound evidence. Preserve required sections,
       requested language/length, real citations, exact measurements, units, source conditions and figure bindings. Explain
-      gaps where they matter; no fabricated results. Check the actual complete manuscript and repair before
-      submission. Output manuscript text. Read the complete pinned
+      gaps where they matter and preserve the actual evidence. Read draft_sections and write only pending
+      chapters. Save each complete chapter with paper_save_section and submit the assembled manuscript.
+      Read the complete pinned
       scenario/execution.md and this step method before acting. Call paper_prepare_inputs to read actual inputs,
       output fields and schemas; use paper_read_material for full source pages. You are the executing Agent:
       perform the reasoning, generation, checking and finite repair yourself. Do not call run_paper_step or ask
@@ -349,7 +350,7 @@ steps:
       bundle to the controller for publication and completion. Never substitute a source filename or a summary for
       its content. Program validation does not establish scientific correctness. Stop at the current user-review
       boundary and do not claim approval.
-    tools: [paper_prepare_inputs, paper_read_material, paper_knowledge_documents, paper_knowledge_read, paper_submit_candidate, paper_read_result]
+    tools: [paper_prepare_inputs, paper_save_section, paper_read_material, paper_knowledge_documents, paper_knowledge_read, paper_submit_candidate, paper_read_result]
     terminal_tools: [paper_submit_candidate]
     inputs:
       - material: seed_pool
@@ -400,22 +401,29 @@ steps:
     route: choice
     tools_only: true
     prompt: |
-      Review only the current bound manuscript and its actual references/figures. Judge method, evidence,
-      analysis, structure, language and citations. Return ReviewResult in review_result; provide exact quotes and
-      locations or explicit whole/missing-content locations. Stable IDs, source hashes and deterministic fact
-      checks are assigned by the tool, not invented. Distinguish facts, advice and insufficient evidence. A review
-      does not authorize manuscript edits.  Read the complete pinned scenario/execution.md and this step method
-      before acting. Call paper_prepare_inputs to read actual inputs, output fields and schemas; use
-      paper_read_material for full source pages. You are the executing Agent: perform the reasoning, generation,
-      checking and finite repair yourself. Do not call run_paper_step or ask LazyMind for model responses. Keep
-      source and computation receipts. Native execution finishes through paper_submit_candidate; external
-      execution uses paper_prepare_candidate and returns its exact artifact bundle to the controller for
-      publication and completion. Never substitute a source filename or a summary for its content. Program
-      validation does not establish scientific correctness. Stop at the current user-review boundary and do not
-      claim approval.
+      Review the current bound manuscript, its actual references/figures, and any bound initial research
+      materials in bounded batches rather than one single-pack check. Follow review_batches from
+      paper_prepare_inputs: load input:manuscript into the stable prefix when include_full_manuscript is true, read each
+      review_batch:<batch_id> sequentially via paper_read_material(material_id=read_id, previous_notes=...) following
+      batch_progress and next_batch so completed-batch findings persist to review_notes on disk before the
+      previous batch payload is released, and compare manuscript claims against initial_materials with exact
+      sections, verbatim quotes, and concrete discrepancies (no vague generalizations). Return one complete,
+      non-duplicate ReviewResult in review_result; provide exact quotes and locations or explicit
+      whole/missing-content locations. Stable IDs, source hashes and deterministic fact checks are assigned by
+      the tool, not invented. Distinguish facts, advice and insufficient evidence. A review does not authorize
+      manuscript edits.  Read the complete pinned scenario/execution.md and this step method before acting. Call
+      paper_prepare_inputs to read actual inputs, output fields and schemas; use paper_read_material for full
+      source pages. You are the executing Agent: perform the reasoning, generation, checking and finite repair
+      yourself. Do not call run_paper_step or ask LazyMind for model responses. Keep source and computation
+      receipts. Native execution finishes through paper_submit_candidate; external execution uses
+      paper_prepare_candidate and returns its exact artifact bundle to the controller for publication and
+      completion. Never substitute a source filename or a summary for its content. Program validation does not
+      establish scientific correctness. Stop at the current user-review boundary and do not claim approval.
     tools: [paper_prepare_inputs, paper_read_material, paper_knowledge_documents, paper_knowledge_read, paper_submit_candidate, paper_read_result]
     terminal_tools: [paper_submit_candidate]
     inputs:
+      - {material: research_materials, required: false, transport: path}
+      - {material: experiment_question, required: false, transport: path}
       - {material: seed_pool, required: false, transport: path}
       - {material: paper_input, required: false, transport: path}
       - {material: manuscript_file, required: false, transport: path}

@@ -212,6 +212,8 @@ runtime:
         tools:
         - name: paper_prepare_inputs
           source: package
+        - name: paper_save_section
+          source: package
         - name: paper_read_material
           source: package
         - name: paper_knowledge_documents
@@ -503,14 +505,14 @@ runtime:
         paper_submit_candidate: 3
         paper_read_material: 80
     write_document:
-      rounds: 32
+      rounds: 64
       timeout: 1800
       tool_calls:
         paper_prepare_candidate: 3
         paper_submit_candidate: 3
         paper_read_material: 80
     peer_review:
-      rounds: 32
+      rounds: 64
       timeout: 1200
       tool_calls:
         paper_prepare_candidate: 3
@@ -575,6 +577,7 @@ tool_scripts:
   - paper_prepare_inputs
   - paper_read_material
   - paper_prepare_candidate
+  - paper_save_section
   - paper_import_sources
   - paper_search
   - paper_read_paper

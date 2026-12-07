@@ -23,6 +23,10 @@ func TestAddDictionaryWordWithSingleSQLiteConnection(t *testing.T) {
 	if err := s.db.Create(&sense).Error; err != nil {
 		t.Fatal(err)
 	}
+	// Selecting a dictionary entry loads the bundled indexes before the save request.
+	if _, err := s.LookupDictionary(t.Context(), entry.Language, entry.Term); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	result, err := s.AddWord(ctx, "u", AddWordRequest{Provider: "local", Term: "Reasoning", Language: "en", DictionaryEntryID: entry.ID, Sentence: "Reasoning segmentation results among LISA and previous related works.", DatasetID: "papers", DocumentID: "lisa"})

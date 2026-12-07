@@ -1,13 +1,13 @@
 {
-  "1fc1c47cb85590a881807f3e49d87ab36cc6b879e3f76640cbb2299479e2a0d1": {
-    "commit": "295489a64ee97fc4baa2235996f87f744fbf95ee",
-    "path": "workflows/paper-writing",
-    "updated_at": "2026-12-04T15:18:21+08:00"
-  },
   "2095a9d940dd400243fb75e6cf6dc26cfa23576840b8d6b9d5662675841502f0": {
     "commit": "b1cc4bef8c81410755ae6109d69161ade3e17a4e",
     "path": "workflows/paper_workflow_mock",
     "updated_at": "2026-12-02T16:40:31+08:00"
+  },
+  "295020e9a6635a3cb8e5705ed59984a524a49e8ce6a2c4bfed2218b21dc14a6d": {
+    "commit": "74bb5a9724c8d92615e235b26207966344900a7b",
+    "path": "workflows/paper-writing",
+    "updated_at": "2026-12-07T15:28:05+08:00"
   },
   "353ba291ec8d5a31042bf5eb7e71bd27f0d1524a2be97e45ac292e5ef95235c5": {
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",

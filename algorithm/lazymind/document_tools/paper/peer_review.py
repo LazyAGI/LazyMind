@@ -100,7 +100,12 @@ def review_scope(result: ReviewResult, inputs: dict) -> tuple[list[str], list[st
             limitations.append(f'文献 {label} 为节选、截断或全文覆盖不明的文本；不能声明全文支持已核实。')
         elif coverage == 'metadata':
             limitations.append(f'文献 {label} 仅有题录，未提供可核读的正文或摘要，无法核验具体主张支持。')
-    limitations.append('仅审查成稿及所提供的相关文献和图表；未联网检索、查重或复现实验，不构成期刊录用判断。')
+    initial_materials = inputs.get('initial_materials') or []
+    if initial_materials:
+        supplied.append(f'初始研究材料（{len(initial_materials)} 项）')
+        limitations.append('仅审查成稿、所提供的初始研究材料及相关文献和图表；未联网检索、查重或复现实验，不构成期刊录用判断。')
+    else:
+        limitations.append('仅审查成稿及所提供的相关文献和图表；未联网检索、查重或复现实验，不构成期刊录用判断。')
     limitations.append('事实核对仅覆盖列出的原文与来源；主审模型自报不等于核实。独立全文核读会标明方法与范围，仍不构成确定性证明。'
                        '论证与语言建议不阻断交付；未核实事项仍需保留，不能标记为已解决。')
     return list(dict.fromkeys(supplied)), list(dict.fromkeys(limitations))
