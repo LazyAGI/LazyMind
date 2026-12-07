@@ -222,6 +222,23 @@ describe("RecordList conversation pinning", () => {
     expect(mocks.setPinned).not.toHaveBeenCalled();
   });
 
+  it.each([{ pinned_at: olderConversation.update_time }, { is_pinned: true }])(
+    "can unpin a legacy ordinary-group member from the pinned list (%j)", async (pinState) => {
+      mocks.listConversations.mockResolvedValue({ data: { conversations: [
+        { ...olderConversation, group_id: "group-1", ...pinState },
+      ] } });
+      mocks.setPinned.mockResolvedValue({ data: { is_pinned: false, pinned_at: null } });
+      renderRecordList();
+      const title = await screen.findByText(olderConversation.display_name);
+      expect(title.closest(".record-group")).toHaveTextContent("已置顶");
+      fireEvent.click(moreActionsFor(olderConversation.display_name));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "取消置顶" }));
+      await waitFor(() => expect(mocks.setPinned).toHaveBeenCalledWith(olderConversation.conversation_id, false));
+      expect(emitConversationGroupsChanged).toHaveBeenCalled();
+      expect(screen.queryByText("已置顶")).not.toBeInTheDocument();
+    },
+  );
+
   it.each([false, true])("keeps global actions above all conversations and the organizer beside recent conversations (pinned=%s)", async (pinned) => {
     mocks.listConversations.mockResolvedValue({ data: { conversations: [
       { ...newerConversation, ...(pinned ? { pinned_at: newerConversation.update_time, is_pinned: true } : {}) },

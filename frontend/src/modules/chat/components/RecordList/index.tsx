@@ -1090,7 +1090,7 @@ const RecordList = forwardRef<RecordListImperativeProps, IRecordList>(
       const ownershipActionItems: MenuProps["items"] = relation
         ? []
         : [
-            ...(!item.group_id || item.group_kind === "project" ? [{
+            ...(pinned || !item.group_id || item.group_kind === "project" ? [{
               key: pinned ? "unpin" : "pin",
               icon: pinned ? <PushpinFilled aria-hidden /> : <PushpinOutlined aria-hidden />,
               label: t(
