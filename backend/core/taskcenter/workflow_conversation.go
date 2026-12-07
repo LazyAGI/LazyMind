@@ -118,7 +118,8 @@ func externalWorkflowConversationTitle(ctx context.Context, tx *gorm.DB, session
 	}
 	var resource orm.WorkflowResource
 	if err := tx.WithContext(ctx).Select("name").
-		Where("plugin_ref = ? AND (owner_user_id = ? OR owner_user_id = '')", session.WorkflowRef, session.CreateUserID).
+		Where(&orm.WorkflowResource{WorkflowRef: session.WorkflowRef}).
+		Where("(owner_user_id = ? OR owner_user_id = '')", session.CreateUserID).
 		Find(&resource).Error; err != nil {
 		return "", err
 	}
