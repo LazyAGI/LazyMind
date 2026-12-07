@@ -10,6 +10,7 @@ import i18n from '@/i18n';
 import { hydrateWorkflowUI, type SlotRevision, type TabDef, type WorkflowSession, type WorkflowUI } from '@/modules/chat/store/workflowPanel';
 import { taskStepProgress, workflowPlannedSteps } from '@/modules/taskCenter/useTaskSteps';
 import { SlotEditingContext, WorkflowPanelTabActiveContext, type SlotEditingContextValue } from './slotEditingContext';
+import { AcademicSummaryContext } from '@/modules/knowledge/components/PaperTasks/academicSummaryContext';
 import { WorkflowPanel } from './index';
 import { controlActions, externalPanelAction, externalContinuationStep, type WorkflowActionIntent, type WorkflowPanelActionIntent, type WorkflowControlView } from '@/modules/chat/utils/workflowControl';
 import { loadWorkflowRunSnapshot } from '@/modules/chat/utils/loadWorkflowRun';
@@ -180,6 +181,28 @@ async function waitForCompletedContinueButton() {
 }
 
 describe('shared workflow compact layout', () => {
+  it('keeps a single-step automatic expansion inline and replaces the empty body with its result summary', async () => {
+    fixture.ui = { source_type: 'builtin', tabs: [fixture.ui.tabs![1]] };
+    fixture.session.workflow_id = 'paper_expansion';
+    fixture.session.status = 'active';
+    fixture.session.projection!.display!.status = 'running';
+    const page = (completed: boolean) => <AcademicSummaryContext.Provider value={{
+      kind: 'expansion', dataset_id: 'papers', status: completed ? 'completed' : 'running', version: 1, paper_count: 4, ready_count: 2,
+    }}><WorkflowPanel conversationId='layout-test' /></AcademicSummaryContext.Provider>;
+    const view = render(page(false));
+    await waitFor(() => expect(fixture.fetchWorkflowUI).toHaveBeenCalled());
+    await waitFor(() => expect(view.container.querySelector('.workflow-panel__body')).toBeNull());
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(document.querySelector('.workflow-panel--expanded')).toBeNull();
+    fixture.session = { ...fixture.session, status: 'completed', projection: { ...fixture.session.projection!,
+      display: { status: 'completed', reason: 'completed', approval_step_id: '' } } };
+    view.rerender(page(true));
+    expect(await screen.findByText(i18n.t('paperTasks.paperCount', { count: 4 }))).toBeVisible();
+    expect(screen.getByText(i18n.t('paperTasks.availableCount', { count: 2 }))).toBeVisible();
+    expect(screen.queryByRole('group', { name: '回退到步骤：' })).toBeNull();
+    expect(view.container.querySelector('.workflow-panel__body')).toBeNull();
+  });
+
   it.each(['tabs', 'auto-grid'] as const)('preserves the body flex sizing chain for %s in compact and expanded modes', async layout => {
     if (layout === 'auto-grid') fixture.ui.tabs = [];
     render(<WorkflowPanel conversationId='layout-test' />);

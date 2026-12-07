@@ -2,7 +2,6 @@ export type RuntimeMode = "cloud" | "local" | "desktop";
 
 export interface RuntimeEnv {
   VITE_LAZYMIND_MODE?: string;
-  VITE_VOCABULARY_ENABLED?: string;
 }
 
 const RUNTIME_MODES = new Set<RuntimeMode>(["cloud", "local", "desktop"]);
@@ -43,7 +42,7 @@ export function isDesktopRuntime(): boolean {
   return getRuntimeMode() === "desktop";
 }
 
-// Vocabulary is available in every runtime. The legacy build flag is ignored.
-export function isVocabularyEnabled(_env?: RuntimeEnv): boolean {
+// Vocabulary is available in every runtime.
+export function isVocabularyEnabled(): boolean {
   return true;
 }

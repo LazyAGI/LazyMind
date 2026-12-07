@@ -470,8 +470,6 @@ function sidecarEnv() {
     LAZYMIND_NODE_EXECUTABLE: process.execPath,
     LAZYMIND_NODE_RUN_AS_NODE: "true",
     VITE_LAZYMIND_MODE: "desktop",
-    VITE_VOCABULARY_ENABLED: "true",
-    LAZYMIND_VOCABULARY_ENABLED: "true",
     PYTHONDONTWRITEBYTECODE: "1",
     LAZYMIND_FILE_WATCHER_EXTRA_ALLOWED_ROOTS_JSON: JSON.stringify(localFolderAccess.allowedRoots),
   };

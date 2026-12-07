@@ -162,3 +162,14 @@ it('updates the selected count and confirms only chosen directions', async () =>
   fireEvent.click(screen.getByRole('button', { name: '确认方向并开始拓展' }));
   await waitFor(() => expect(confirmExpansion).toHaveBeenCalledWith('exp', expect.objectContaining({ selected_directions: ['检索评估'] })));
 });
+
+it.each([
+  ['初步调研未完成，请检查模型或检索配置后重试', '本次未生成可用的初步调研结果，正式拓展尚未开始。当次记录未保存具体失败原因，可在原记录中重试。'],
+  ['模型结束了初步调研，但未提交有效的结构化调研结果。可在原记录中重试。', '模型结束了初步调研，但未提交有效的结构化调研结果。可在原记录中重试。'],
+])('shows the recorded failure and offers a retry for %s', async (error, expected) => {
+  const failed = { ...detail, record: { ...detail.record, status: 'preparation_failed', preparation: { ...detail.record.preparation!, error } } };
+  render(<PreparationPanel detail={failed} onRefresh={vi.fn()} onStart={vi.fn()} />);
+  expect(screen.getByRole('alert')).toHaveTextContent(expected);
+  fireEvent.click(screen.getByRole('button', { name: '在原记录中重试初步调研' }));
+  await waitFor(() => expect(submitPreparation).toHaveBeenCalledWith('exp', expect.objectContaining({ action: 'retry', revision: 3 })));
+});
