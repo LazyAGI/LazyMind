@@ -203,8 +203,11 @@ class PreparationRequest(BaseModel):
 async def prepare_expansion(payload: PreparationRequest,
                             token: Annotated[Optional[str], Header(alias=INTERNAL_TOKEN_HEADER)] = None):
     require_internal_token(token)
-    from lazymind.chat.service.academic_preparation import run_preparation
-    return await asyncio.to_thread(run_preparation, payload.model_dump())
+    from lazymind.chat.service.academic_preparation import PreparationResultMissing, run_preparation
+    try:
+        return await asyncio.to_thread(run_preparation, payload.model_dump())
+    except PreparationResultMissing as exc:
+        raise HTTPException(502, detail={'code': 'preparation_result_missing'}) from exc
 
 
 class AcademicSearchRequest(BaseModel):

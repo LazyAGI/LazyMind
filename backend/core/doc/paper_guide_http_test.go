@@ -79,7 +79,7 @@ func guideRequest(method, body, user string, vars map[string]string) *http.Reque
 	vars["document"] = "guide-doc"
 	return mux.SetURLVars(r, vars)
 }
-func TestPaperGuideHTTPGateReuseModelOverrideAndACL(t *testing.T) {
+func TestPaperGuideHTTPDefaultAvailabilityReuseModelOverrideAndACL(t *testing.T) {
 	db, hash, _ := guideHTTPFixture(t)
 	req := `{"language":"zh","expected_source_hash":"` + hash + `","model_ref":"own:b","idempotency_key":"one"}`
 	call := func(user string) *httptest.ResponseRecorder {
@@ -87,10 +87,14 @@ func TestPaperGuideHTTPGateReuseModelOverrideAndACL(t *testing.T) {
 		GeneratePaperGuide(w, guideRequest("POST", req, user, nil))
 		return w
 	}
-	if w := call("owner"); w.Code != 403 {
-		t.Fatalf("default gate: %d %s", w.Code, w.Body)
+	get := httptest.NewRecorder()
+	GetPaperGuide(get, guideRequest("GET", "", "owner", nil))
+	var status struct {
+		Data paperguide.StatusResponse `json:"data"`
 	}
-	t.Setenv("LAZYMIND_PAPER_GUIDE_ENABLED", "true")
+	if err := json.Unmarshal(get.Body.Bytes(), &status); get.Code != 200 || err != nil || !status.Data.Enabled {
+		t.Fatalf("guide unavailable by default: %d %s", get.Code, get.Body)
+	}
 	w := call("owner")
 	if w.Code != 202 {
 		t.Fatalf("generate: %d %s", w.Code, w.Body)
@@ -113,14 +117,13 @@ func TestPaperGuideHTTPGateReuseModelOverrideAndACL(t *testing.T) {
 	if strings.Contains(revision.ModelJSON, "secret") || strings.Contains(w.Body.String(), "fixture.invalid") {
 		t.Fatal("secret or endpoint leaked")
 	}
-	t.Setenv("LAZYMIND_PAPER_GUIDE_ENABLED", "false")
 	if w = call("owner"); w.Code != 200 {
-		t.Fatalf("disabled cached guide unavailable: %d %s", w.Code, w.Body)
+		t.Fatalf("cached guide unavailable: %d %s", w.Code, w.Body)
 	}
 	if w = call("stranger"); w.Code != 404 {
 		t.Fatalf("cross-owner access: %d %s", w.Code, w.Body)
 	}
-	get := httptest.NewRecorder()
+	get = httptest.NewRecorder()
 	GetPaperGuide(get, guideRequest("GET", "", "owner", nil))
 	if get.Code != 200 || get.Header().Get("ETag") == "" {
 		t.Fatalf("status %d %s", get.Code, get.Body)
@@ -149,7 +152,6 @@ func TestPaperGuideHTTPGateReuseModelOverrideAndACL(t *testing.T) {
 
 func TestPaperGuideHTTPRevalidatesStatusWhenOnlyCurrentIRChanges(t *testing.T) {
 	db, hash, _ := guideHTTPFixture(t)
-	t.Setenv("LAZYMIND_PAPER_GUIDE_ENABLED", "true")
 	generated := httptest.NewRecorder()
 	GeneratePaperGuide(generated, guideRequest("POST", `{"expected_source_hash":"`+hash+`","model_ref":"own:a","idempotency_key":"revalidate"}`, "owner", nil))
 	var initial struct {
@@ -286,7 +288,6 @@ func TestPaperGuideReaderCanGenerateButCannotPrepareMissingIR(t *testing.T) {
 	}
 	aclIndependenceGrant(t, db, "guide-ds", "reader", acl.PermissionDatasetRead)
 	db.Model(&orm.UserSelectedModel{}).Where("user_id = ?", "owner").Update("share", true)
-	t.Setenv("LAZYMIND_PAPER_GUIDE_ENABLED", "true")
 	body := `{"expected_source_hash":"` + hash + `","model_ref":"shared:a","idempotency_key":"reader-one"}`
 	response := httptest.NewRecorder()
 	GeneratePaperGuide(response, guideRequest("POST", body, "reader", nil))
@@ -314,7 +315,6 @@ func TestPaperGuideReaderCanGenerateButCannotPrepareMissingIR(t *testing.T) {
 
 func TestPaperGuideGeneralPDFRejectsGenerationAndResume(t *testing.T) {
 	db, hash, _ := guideHTTPFixture(t)
-	t.Setenv("LAZYMIND_PAPER_GUIDE_ENABLED", "true")
 	db.Model(&orm.Dataset{}).Where("id = ?", "guide-ds").Update("scene", "general")
 	body := `{"expected_source_hash":"` + hash + `","model_ref":"own:a","idempotency_key":"general"}`
 	w := httptest.NewRecorder()
@@ -381,7 +381,6 @@ func TestPaperGuideSharedReaderCheckpointDoesNotResolveGroupsInTransaction(t *te
 		t.Fatal(err)
 	}
 	aclIndependenceGrant(t, db, "guide-ds", "reader", acl.PermissionDatasetRead)
-	t.Setenv("LAZYMIND_PAPER_GUIDE_ENABLED", "true")
 	service := paperGuideService()
 	scope := paperguide.Scope{OwnerID: "reader", DatasetID: "guide-ds", DocumentID: "guide-doc", Language: "zh"}
 	rev, err := service.Repo.Create(t.Context(), paperguide.CreateRevision{Scope: scope, SourceSHA256: hash, Model: paperguide.ModelIdentity{ID: "fixture"}})
@@ -476,7 +475,6 @@ func TestPaperGuideCatalogPathDoesNotReuseLegacySnapshot(t *testing.T) {
 
 func TestPaperGuideOldContractReportsRegenerationWithoutSourceChange(t *testing.T) {
 	db, hash, _ := guideHTTPFixture(t)
-	t.Setenv("LAZYMIND_PAPER_GUIDE_ENABLED", "true")
 	body := `{"expected_source_hash":"` + hash + `","model_ref":"own:a","idempotency_key":"old-contract"}`
 	w := httptest.NewRecorder()
 	GeneratePaperGuide(w, guideRequest("POST", body, "owner", nil))
@@ -510,7 +508,6 @@ func TestPaperGuideHTTPQualityStopPreservesPublishedCheckpoints(t *testing.T) {
 	for _, stage := range []string{"paused", "canceled"} {
 		t.Run(stage, func(t *testing.T) {
 			db, hash, _ := guideHTTPFixture(t)
-			t.Setenv("LAZYMIND_PAPER_GUIDE_ENABLED", "true")
 			t.Setenv("LAZYMIND_CHAT_SERVICE_URL", "http://fixture.invalid")
 			providerCalls := 0
 			previous := http.DefaultTransport
@@ -667,7 +664,6 @@ func TestPaperGuideHTTPResumePreservesExistingEligibility(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, hash, source := guideHTTPFixture(t)
-			t.Setenv("LAZYMIND_PAPER_GUIDE_ENABLED", "true")
 			generate := func(key string, regenerate bool) {
 				t.Helper()
 				w := httptest.NewRecorder()
@@ -814,7 +810,6 @@ func TestPaperGuideClientContractFailuresReachRunnerAsEvidenceErrors(t *testing.
 					t.Fatal(err)
 				}
 			}
-			t.Setenv("LAZYMIND_PAPER_GUIDE_ENABLED", "true")
 			t.Setenv("LAZYMIND_CHAT_SERVICE_URL", "http://fixture.invalid")
 			previous := http.DefaultTransport
 			calls := 0
@@ -1018,7 +1013,6 @@ func TestFlashpapersHTTPTaskVersion(t *testing.T) {
 
 func TestGenerationDoesNotQueueAnUnreadableFrozenSnapshot(t *testing.T) {
 	db, hash, _ := guideHTTPFixture(t)
-	t.Setenv("LAZYMIND_PAPER_GUIDE_ENABLED", "true")
 	svc := paperGuideService()
 	scope := paperguide.Scope{OwnerID: "owner", DatasetID: "guide-ds", DocumentID: "guide-doc", Language: "zh"}
 	state, err := svc.Source.Load(t.Context(), scope, true)

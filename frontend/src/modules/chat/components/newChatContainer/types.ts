@@ -49,6 +49,7 @@ export interface ChatContainerProps {
   forkPending?: boolean;
   canChat?: boolean;
   initialCard?: ReactNode;
+  messageFooter?: ReactNode;
   sessionId?: string;
   launchAgentProfile?: AgentProfile;
   onOpenSSE: (

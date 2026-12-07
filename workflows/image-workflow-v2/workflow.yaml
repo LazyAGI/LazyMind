@@ -1,5 +1,5 @@
 id: image-workflow-v2
-name: AI Image Production V2
+name: Creative images and meme generation
 description: >
   Locally customized image production workflow with three final-deliverable
   routes: ordinary image generation, authoritative-source local editing, and
@@ -254,7 +254,7 @@ ui:
 
 i18n:
   zh-CN:
-    name: AI 图片生产 V2
+    name: 创意图片与表情包生成
     steps:
       classify_request: {label: 识别最终交付物}
       ordinary_prepare: {label: 准备普通生图}

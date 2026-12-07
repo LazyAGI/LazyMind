@@ -35,6 +35,7 @@ import ImageUpload, {
   allowedFileTypes,
   allowedTextTypes,
   allowedUploadTypes,
+  EXAMPLE_FILE_UID_PREFIX,
   ImageUploadImperativeProps,
   OnBeforeAddFilesResult,
 } from "../ImageUpload";
@@ -56,6 +57,8 @@ import PromptModal, { PromptImperativeProps } from "../PromptModal";
 import { appendPromptToDraft } from "../PromptModal/promptLibrary";
 import ChatConfigModal from "./ChatConfigModal";
 import { useWorkflowSelection } from "./useWorkflowSelection";
+import { useShowcaseAttachments } from "./useShowcaseAttachments";
+import type { ShowcaseCaseAttachment } from "@/modules/showcase/api";
 import type { ConversationRuntimeSettings } from "../../utils/request";
 import { WorkflowSessionApi } from "../../utils/request";
 import { useWorkflowStore } from "@/modules/chat/store/workflowPanel";
@@ -290,6 +293,7 @@ function DismissedWorkflowRestoreButton({
 }
 
 const MAX_UPLOAD_FILES = 3;
+const isExampleAttachment = (file: ComposerFileCandidate) => file.id.startsWith(`upload:${EXAMPLE_FILE_UID_PREFIX}`);
 export const SKILL_DEPOSIT_MIN_USER_TURNS = 3;
 export const SKILL_DEPOSIT_MIN_TOOL_CALL_TURNS = 8;
 
@@ -475,6 +479,7 @@ interface ChatInputProps {
   lockedWorkflowMode?: 'auto' | 'dynamic';
   /** Optional case-driven category selectors shown in the welcome composer. */
   showcaseSelection?: ShowcaseSelection;
+  showcaseAttachments?: readonly ShowcaseCaseAttachment[];
   /** Resources bound by a curated experience and included in every send. */
   boundMentions?: ChatMention[];
   multimodalEmbeddingReady?: boolean | null;
@@ -537,6 +542,7 @@ export interface ShowcaseSelection {
   onClear?: () => void;
   skill: ShowcaseSelectControl;
   task?: ShowcaseSelectControl;
+  showTasksOnOpen?: boolean;
 }
 
 export interface SkillDepositStats {
@@ -641,6 +647,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       hasWorkflowSession,
       lockedWorkflowMode,
       showcaseSelection,
+      showcaseAttachments,
       boundMentions = [],
       runInBackground = false,
       showThinkingDepth = true,
@@ -699,6 +706,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
     }, []);
     const [workspacePermissionMode, setWorkspacePermissionMode] = useState<WorkspacePermissionMode>("ask_as_needed");
     const fileListRef = useRef<ImageUploadImperativeProps | null>(null);
+    const showcaseAttachmentLoad = useShowcaseAttachments(showcaseAttachments, fileListRef);
+    const showcaseAttachmentsPending = showcaseAttachmentLoad.status === "preparing" || showcaseAttachmentLoad.status === "failed";
     const knowledgeSelectorRef = useRef<ChatSelectorImperativeProps | null>(null);
     const promptRef = useRef<PromptImperativeProps>(null);
     const batchChatRef = useRef<BatchChatImperativeProps | null>(null);
@@ -859,8 +868,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       featuredSelection: { caseId: string };
     }) => {
       const modeDraft = { ...draft, files: composerFiles.filter(file =>
-        file.id.startsWith('upload:') && Boolean(file.input?.uri)
-        || draft.mentions.some(mention => mention.type === 'file' && mention.resource_id === file.id),
+        !isExampleAttachment(file) && (file.id.startsWith('upload:') && Boolean(file.input?.uri)
+        || draft.mentions.some(mention => mention.type === 'file' && mention.resource_id === file.id)),
       ) };
       useChatInputStore.getState().setModeDraft(modeDraft);
       useChatInputStore.getState().saveInputContent(NEW_CHAT_INPUT_DRAFT_KEY, draft.text, draft.mentions);
@@ -880,7 +889,10 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
           || !innerRef.current?.getClientRects().length) return;
         const capabilityBindings = [...boundMentions, ...featuredMentions].filter(mention => mention.type === 'skill' || mention.type === 'workflow');
         const draft = textAreaRef.current?.getDraftWithoutMentions(capabilityBindings) ?? { text: value, mentions: [...mentions] };
-        detail.draft = { ...draft, files: composerFiles.filter(file => file.id.startsWith('upload:') && Boolean(file.input?.uri) || draft.mentions.some(mention => mention.type === 'file' && mention.resource_id === file.id)) };
+        detail.draft = { ...draft, files: composerFiles.filter(file =>
+          !isExampleAttachment(file) && (file.id.startsWith('upload:') && Boolean(file.input?.uri)
+          || draft.mentions.some(mention => mention.type === 'file' && mention.resource_id === file.id)),
+        ) };
         useChatInputStore.getState().setModeDraft(detail.draft);
         useChatInputStore.getState().saveInputContent(NEW_CHAT_INPUT_DRAFT_KEY, draft.text, draft.mentions);
         useChatInputStore.getState().saveInputFiles(NEW_CHAT_INPUT_DRAFT_KEY, detail.draft.files.filter((file: ComposerFileCandidate) => file.id.startsWith('upload:')));
@@ -1055,10 +1067,12 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       if (inputDraftKey !== undefined) {
         const store = useChatInputStore.getState();
         const previousFiles = uploaderDraft.files;
-        uploaderDraft.files = new Map(list.map(file => [`upload:${file.uid}`, file.uri]));
+        // Catalog files belong to the active case.
+        const draftFiles = list.filter(file => !file.uid.startsWith(EXAMPLE_FILE_UID_PREFIX));
+        uploaderDraft.files = new Map(draftFiles.map(file => [`upload:${file.uid}`, file.uri]));
         // Apply only this upload event's changes. Replaying its whole list
         // would restore files removed or sent by a newer composer instance.
-        const completed = list.filter(file => file.uri && previousFiles.get(`upload:${file.uid}`) !== file.uri);
+        const completed = draftFiles.filter(file => file.uri && previousFiles.get(`upload:${file.uid}`) !== file.uri);
         const completedIds = new Set(completed.map(file => `upload:${file.uid}`));
         store.saveInputFiles(inputDraftKey, [
           ...(store.inputFiles[inputDraftKey] ?? []).filter(file => !completedIds.has(file.id)
@@ -1158,9 +1172,9 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
 
     const hasKB = (chatConfig?.knowledgeBaseId?.length ?? 0) > 0;
     const onBeforeAddFiles = useCallback(
-      (newFiles: File[], currentFiles: { name: string }[]) => {
+      (newFiles: File[], currentFiles: { name: string }[], preserveExisting?: boolean) => {
         const result = preprocessUpload(newFiles, [...currentFiles, ...transferredUploads], hasKB, t);
-        if (result.clearFirst) removeTransferredFiles(transferredUploads.map(file => file.id));
+        if (result?.clearFirst && !preserveExisting) removeTransferredFiles(transferredUploads.map(file => file.id));
         return result;
       },
       [hasKB, t, transferredUploads, removeTransferredFiles],
@@ -1191,6 +1205,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       modelSelectionSaving ||
       (runInBackground && (workspacePermissionSaving || !projectValid)) ||
       resolvingSkillWorkflow ||
+      showcaseAttachmentsPending ||
       !hasSendableDraft ||
       isUploading;
     const shouldShowPromptSuggestions =
@@ -1620,6 +1635,17 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
           <div className="input-top">
             <div className="input-field">
               <ShowChatFileList fileList={displayedFiles} onRemove={uid => uid.startsWith("upload:") ? removeTransferredFiles([uid]) : removeImage(uid)} />
+              {showcaseAttachmentLoad.status === "preparing" ? (
+                <div className="chat-input-example-attachments" role="status">
+                  <LoadingOutlined aria-hidden="true" spin />
+                  {t("showcase.preparingExampleAttachments")}
+                </div>
+              ) : showcaseAttachmentLoad.status === "failed" ? (
+                <div className="chat-input-example-attachments" role="alert">
+                  <span>{t("showcase.exampleAttachmentsFailed")}</span>
+                  <Button size="small" onClick={showcaseAttachmentLoad.retry}>{t("showcase.retryExampleAttachments")}</Button>
+                </div>
+              ) : null}
               {normalizedCiteMessages.length > 0 && (
                 <div className="cite-message-preview-list">
                   {normalizedCiteMessages.map((messageText, index) => (
@@ -1925,7 +1951,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                   )}
                   {composerVariant !== "paper" && <div className="input-bottom-actions-right-item">
                     <ContextUsageButton
-                      disabled={disabled || isUploading || isStreaming || featuredBusy || prepareReferences().unavailable}
+                      disabled={disabled || isUploading || isStreaming || featuredBusy || showcaseAttachmentsPending || prepareReferences().unavailable}
                       resetKey={`${previewAgentProfile ?? sessionId ?? "new"}:${contextUsageReset}`}
                       staleKey={JSON.stringify({
                         text: value,
