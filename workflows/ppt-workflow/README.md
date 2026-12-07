@@ -285,6 +285,13 @@ artifact-size limits still apply; large fonts can cause an explicit size error.
 
 ### Final PPTX quality checks
 
+The algorithm image includes LibreOffice Impress and language fonts for final
+PPTX rendering. Rebuild the environment image when adopting this dependency
+change. Local/Desktop deployments need LibreOffice on PATH, the standard macOS
+application, or an explicit `LAZYMIND_LIBREOFFICE_PATH` executable. Missing
+renderers return `unavailable` with the original fallback; HTML preview alone
+cannot satisfy final PPTX quality acceptance.
+
 `ppt_export_deck` renders the converted PPTX and uses the native visual-review
 path before returning its quality result. Local repairs adjust geometry only on
 reported problem pages, preserving all text, fonts, notes and other package
