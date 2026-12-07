@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -157,20 +158,22 @@ func canonicalProjectWorkspacePath(t *testing.T, root string) string {
 	return canonical
 }
 
-func TestDeleteOrdinaryGroupTrashesMembersAndAllowsIndividualRestore(t *testing.T) {
+func TestDeleteOrdinaryGroupUngroupsMembersAndPreservesConversations(t *testing.T) {
 	db := newConversationTestDB(t)
 	store.Init(db.DB, nil, nil)
 	t.Cleanup(func() { store.Init(nil, nil, nil) })
-	const uid = "group-owner"
-	group := orm.ConversationGroup{ID: "ordinary", UserID: uid, Name: "group", NormalizedName: "group"}
+	const uid = "u1"
+	group := orm.ConversationGroup{ID: "ordinary", UserID: uid, Name: "group", NormalizedName: "group", Pinned: true}
 	if err := db.Create(&group).Error; err != nil {
 		t.Fatal(err)
 	}
 	yesterday := time.Now().UTC().Add(-24 * time.Hour).Truncate(time.Second)
 	expiry := yesterday.Add(30 * 24 * time.Hour)
-	for _, id := range []string{"active", "archived", "previously-trashed", "outside"} {
+	for _, id := range []string{"active", "pinned", "archived", "previously-trashed", "outside"} {
 		conv := orm.Conversation{ID: id, BaseModel: orm.BaseModel{CreateUserID: uid}}
 		switch id {
+		case "pinned":
+			conv.PinnedAt = &yesterday
 		case "archived":
 			conv.ArchivedAt = &yesterday
 		case "previously-trashed":
@@ -204,11 +207,17 @@ func TestDeleteOrdinaryGroupTrashesMembersAndAllowsIndividualRestore(t *testing.
 	remove("other-user", http.StatusNotFound)
 	remove(uid, http.StatusOK)
 	remove(uid, http.StatusNotFound)
-	for _, id := range []string{"active", "archived"} {
+	for _, id := range []string{"active", "pinned", "archived"} {
 		conv := read(id)
-		if conv.DeletedAt == nil || conv.TrashExpiresAt == nil || conv.TrashExpiresAt.Sub(*conv.DeletedAt) != 30*24*time.Hour || conv.ArchivedAt != nil {
-			t.Fatalf("%s did not enter Trash with a 30-day expiry", id)
+		if conv.DeletedAt != nil || conv.TrashExpiresAt != nil {
+			t.Fatalf("%s was moved to Trash", id)
 		}
+	}
+	if pinned := read("pinned").PinnedAt; pinned == nil || !pinned.Equal(yesterday) {
+		t.Fatal("group deletion changed the individual pin")
+	}
+	if archived := read("archived").ArchivedAt; archived == nil || !archived.Equal(yesterday) {
+		t.Fatal("group deletion changed the archived state")
 	}
 	if old := read("previously-trashed"); old.TrashExpiresAt == nil || !old.TrashExpiresAt.Equal(expiry) {
 		t.Fatal("group deletion changed an existing trash deadline")
@@ -216,16 +225,20 @@ func TestDeleteOrdinaryGroupTrashesMembersAndAllowsIndividualRestore(t *testing.
 	if read("outside").DeletedAt != nil {
 		t.Fatal("group deletion trashed an unrelated conversation")
 	}
+	visible := orderedConversationIDs(t, "")
+	if !slices.Contains(visible, "active") || !slices.Contains(visible, "pinned") || slices.Contains(visible, "archived") {
+		t.Fatalf("unexpected conversation history after ungrouping: %v", visible)
+	}
 	rec := httptest.NewRecorder()
-	RestoreConversation(rec, sidechatRequest(http.MethodPost, "/", uid, "", map[string]string{"name": "active", "conversation_id": "active"}))
-	if rec.Code != http.StatusOK || read("active").DeletedAt != nil || read("archived").DeletedAt == nil {
-		t.Fatalf("individual restore: %d %s", rec.Code, rec.Body.String())
+	GetConversationDetail(rec, sidechatRequest(http.MethodGet, "/", uid, "", map[string]string{"name": "active"}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("open ungrouped conversation: %d %s", rec.Code, rec.Body.String())
 	}
 	var count int64
 	if err := db.Model(&orm.ConversationGroupMember{}).Where("group_id=?", group.ID).Count(&count).Error; err != nil || count != 0 {
-		t.Fatalf("ordinary group memberships after restore: count=%d err=%v", count, err)
+		t.Fatalf("ordinary group memberships after deletion: count=%d err=%v", count, err)
 	}
 	if err := db.Take(&group).Error; err != nil || group.DeletedAt == nil {
-		t.Fatalf("ordinary group unexpectedly restored: %v", err)
+		t.Fatalf("ordinary group was not deleted: %v", err)
 	}
 }

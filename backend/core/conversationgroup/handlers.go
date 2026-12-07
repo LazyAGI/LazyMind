@@ -399,7 +399,7 @@ func UpdateGroup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"group": groupDTO(updated, count)})
 }
 
-// DeleteGroupTx retires the locked group after its conversations have been moved to trash.
+// DeleteGroupTx ungroups members of an ordinary group and retires the locked group.
 // Project memberships survive so restoring a conversation can restore its project.
 func DeleteGroupTx(tx *gorm.DB, group *orm.ConversationGroup, now time.Time) error {
 	updates := map[string]any{"deleted_at": now, "updated_at": now}
