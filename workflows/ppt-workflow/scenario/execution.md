@@ -56,11 +56,13 @@ to the current step's acceptance criteria. Review actual rendered pixels when a
 visual check is performed; never infer success from filenames or dimensions.
 Use an available image-understanding tool when the executing model cannot inspect
 pixels. Report unavailable checks and unresolved findings. Keep the last usable
-version while repairing any visible content or styling, in both native PPTX and HTML.
-Re-render and review candidates without a fixed round limit. Stop on passed review,
-cancellation, unavailable checks, model failure or repeated versions. Native PPTX visual review is
-advisory after a valid delivery; optional missing material images do not block
-collection. Background visual review is advisory and does not block publication.
+version while repairing visible content or styling during HTML review or native
+authoring. Re-render and review candidates. Stop on passed review, cancellation,
+unavailable checks, model failure or repeated versions. The final PPTX delivery
+gate below uses bounded local geometry repairs. A structurally valid fallback
+remains available when that gate cannot pass; its availability is separate from
+quality acceptance. Optional missing material images do not block collection.
+Background visual review is advisory and does not block publication.
 
 Core validates and persists submitted artifacts and owns workflow state and
 revision checks. Execution evidence must truthfully state which checks ran;
