@@ -193,6 +193,18 @@ index 8282a6fc5..2a85edce2 100644
 +  ${EndIf}
 +
    !ifmacrodef customUnInstall
+diff --git a/templates/nsis/installer.nsi b/templates/nsis/installer.nsi
+--- a/templates/nsis/installer.nsi
++++ b/templates/nsis/installer.nsi
+@@ -44,2 +44,7 @@ Function .onInit
+-  SetOutPath $INSTDIR
++  !ifdef BUILD_UNINSTALLER
++    SetOutPath $INSTDIR
++  !else
++    ; The maintenance helper creates the selected storage directory with its private ACL.
++    SetOutPath "$TEMP"
++  !endif
+   ${LogSet} on
 diff --git a/templates/nsis/multiUser.nsh b/templates/nsis/multiUser.nsh
 --- a/templates/nsis/multiUser.nsh
 +++ b/templates/nsis/multiUser.nsh

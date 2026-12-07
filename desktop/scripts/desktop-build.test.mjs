@@ -1046,11 +1046,18 @@ test("Windows storage template changes use a locked dependency patch and the sta
   const absolutePatch = path.resolve(root, patch);
   assert.ok(absolutePatch.startsWith(`${path.join(root, "patches")}${path.sep}`));
   const source = readFileSync(absolutePatch, "utf8");
+  const installerInit = source.split(/^diff --git /m).find((diff) => diff.startsWith("a/templates/nsis/installer.nsi "));
+  assert.match(
+    installerInit ?? "",
+    /^-  SetOutPath \$INSTDIR\n\+  !ifdef BUILD_UNINSTALLER\n\+    SetOutPath \$INSTDIR\n\+  !else\n(?:\+    ;[^\n]*\n)*\+    SetOutPath "\$TEMP"\n\+  !endif$/m,
+    "installer initialization must leave the selected storage root for the maintenance helper to create",
+  );
   const changedPaths = [...source.matchAll(/^\+\+\+ b\/(.+)$/gm)].map((match) => match[1]);
   assert.deepEqual([...new Set(changedPaths)].sort(), [
     "templates/nsis/assistedInstaller.nsh",
     "templates/nsis/include/extractAppPackage.nsh",
     "templates/nsis/include/installer.nsh",
+    "templates/nsis/installer.nsi",
     "templates/nsis/multiUser.nsh",
     "templates/nsis/uninstaller.nsh",
   ].sort());
