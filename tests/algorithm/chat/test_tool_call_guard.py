@@ -596,7 +596,8 @@ def test_workflow_input_path_validation_does_not_spend_execution_budget(tmp_path
     # A bad locator must not reserve a slot against a valid call in the same batch.
     batch = runtime.execute_with_records([call(typo, 'bad'), call(source, 'correct')])
     assert batch.records[0].disposition is ToolExecutionDisposition.SKIPPED
-    assert str(source) in batch.results[0]['value']
+    candidates = batch.results[0]['value'].split('Bound files with this filename: ', 1)[1]
+    assert json.loads(candidates) == [str(source)]
     assert batch.records[1].disposition is ToolExecutionDisposition.EXECUTED
     assert effects == [str(source)]
     assert 'call cap' in str(runtime.execute_with_records(call(source, 'again')).results)

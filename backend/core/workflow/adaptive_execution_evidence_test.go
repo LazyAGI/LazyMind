@@ -346,6 +346,14 @@ func TestReusedPublicationEvidenceFollowsOnlyExactImmutableRevisions(t *testing.
 					t.Fatal(err)
 				}
 			}
+			// Runtime evidence uses persisted revisions on both sides. PostgreSQL
+			// normalizes JSONB formatting when the snapshot is stored.
+			if err := db.Create(&kept).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.First(&kept, "id = ?", kept.ID).Error; err != nil {
+				t.Fatal(err)
+			}
 			got, err := reusedPublicationEvidence(db, s.ID, current, []orm.WorkflowSlotRevision{kept})
 			if err != nil {
 				t.Fatal(err)
@@ -389,9 +397,10 @@ func TestReusedPublicationEvidenceBatchesAncestryReads(t *testing.T) {
 		kept := middle
 		kept.ID, kept.Revision, kept.ProducerAttemptID = fmt.Sprintf("kept-%d", i), 3, current.ID
 		kept.RestoredFromRevision = &secondRevision
-		materials = append(materials, kept)
+		must(db.Create(&kept).Error)
 		verified = append(verified, adaptiveVerifiedMaterial{Slot: "pages", Seq: seq, SHA256: "digest"})
 	}
+	must(db.Where("session_id = ? AND producer_attempt_id = ?", session.ID, current.ID).Find(&materials).Error)
 	body, err := json.Marshal(map[string]any{"tool_results": []any{map[string]any{"name": "workflow_verify_publication",
 		"result": map[string]any{"ok": true, "verification": map[string]any{"source": "independent_prepublication_check",
 			"attemptId": old.ID, "stepId": "a", "revision": "r1", "outputs": verified}}}}})

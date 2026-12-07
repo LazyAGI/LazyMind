@@ -3,6 +3,7 @@ package workflow
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -60,7 +61,11 @@ func TestPartialReplacementPreservesUntouchedItemsAndFencesOldProducer(t *testin
 		t.Fatalf("selected=%d", len(selected))
 	}
 	for _, row := range selected {
-		if row.ProducerAttemptID != next.ID || *row.ListIndex == 1 || row.Revision != 2 || string(row.ContentSnapshot) != `{"text":"original"}` {
+		var content map[string]string
+		if err := json.Unmarshal(row.ContentSnapshot, &content); err != nil {
+			t.Fatal(err)
+		}
+		if row.ProducerAttemptID != next.ID || *row.ListIndex == 1 || row.Revision != 2 || !maps.Equal(content, map[string]string{"text": "original"}) {
 			t.Fatalf("bad carry: %+v", row)
 		}
 	}
@@ -143,13 +148,17 @@ func TestPartialRetryRestoresScopeAndRetainsUntouchedOutputs(t *testing.T) {
 					t.Fatalf("kept %d outputs", len(rows))
 				}
 				for _, row := range rows {
-					if row.ProducerAttemptID != next.AttemptID || *row.ListIndex == 1 || string(row.ContentSnapshot) != `{"text":"unchanged"}` {
+					var content map[string]string
+					must(json.Unmarshal(row.ContentSnapshot, &content))
+					if row.ProducerAttemptID != next.AttemptID || *row.ListIndex == 1 || !maps.Equal(content, map[string]string{"text": "unchanged"}) {
 						t.Fatalf("changed retained output: %+v", row)
 					}
 				}
 				var order orm.WorkflowSlotOrder
 				must(db.First(&order, "session_id = ? AND slot_id = ?", old.SessionID, "pages").Error)
-				if string(order.OrderList) != "[0,1,2]" {
+				var indices []int
+				must(json.Unmarshal(order.OrderList, &indices))
+				if !slices.Equal(indices, []int{0, 1, 2}) {
 					t.Fatalf("order changed: %s", order.OrderList)
 				}
 			})
