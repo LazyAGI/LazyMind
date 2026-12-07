@@ -47,7 +47,7 @@ func TestWorkBuddySessionsUseNativeVisibility(t *testing.T) {
 	t.Setenv("WORKBUDDY_CONFIG_DIR", "")
 	profile := filepath.Join(home, ".workbuddy")
 	index := newWorkBuddyTestIndex(t, profile)
-	execSessionFixture(t, index, `INSERT INTO sessions VALUES
+	execSessionFixture(t, index, `INSERT INTO sessions (id, deleted_at, status, is_playground, is_background_automation) VALUES
 		('home', NULL, 'completed', 1, NULL),
 		('deleted', 1787334456295, 'completed', 0, 0),
 		('archived', NULL, 'archived', 0, 0),
@@ -67,6 +67,35 @@ func TestWorkBuddySessionsUseNativeVisibility(t *testing.T) {
 	assertCatalogThreads(t, sessions, err, "home", "released")
 }
 
+func TestWorkBuddySessionsUseCurrentNativeTitle(t *testing.T) {
+	home := t.TempDir()
+	setTestUserHome(t, home)
+	t.Setenv("WORKBUDDY_CONFIG_DIR", "")
+	profile := filepath.Join(home, ".workbuddy")
+	index := newWorkBuddyTestIndex(t, profile)
+	execSessionFixture(t, index, `INSERT INTO sessions (id, status, is_playground, title, custom_title)
+		VALUES ('workbuddy-thread', 'completed', 1, '原生标题', '测试A')`)
+	writeSessionFixture(t, filepath.Join(profile, "projects", "sample", "workbuddy-thread.jsonl"),
+		`{"sessionId":"workbuddy-thread","cwd":"/workspace"}`+"\n"+
+			`{"type":"message","role":"user","id":"turn-1","content":[{"type":"input_text","text":"首条用户消息"}]}`+"\n")
+
+	expectTitle := func(want string) {
+		t.Helper()
+		sessions, err := WorkBuddySessions(t.Context())
+		assertCatalogThreads(t, sessions, err, "workbuddy-thread")
+		if got := sessions[0].DisplayName; got != want {
+			t.Fatalf("display name = %q, want %q", got, want)
+		}
+	}
+	expectTitle("测试A")
+	execSessionFixture(t, index, `UPDATE sessions SET custom_title='测试B' WHERE id='workbuddy-thread'`)
+	expectTitle("测试B")
+	execSessionFixture(t, index, `UPDATE sessions SET custom_title=? WHERE id='workbuddy-thread'`, " \t ")
+	expectTitle("原生标题")
+	execSessionFixture(t, index, `UPDATE sessions SET title=NULL, custom_title=NULL WHERE id='workbuddy-thread'`)
+	expectTitle("首条用户消息")
+}
+
 func newCursorTestIndex(t *testing.T) *sql.DB {
 	t.Helper()
 	config := t.TempDir()
@@ -84,7 +113,7 @@ func newWorkBuddyTestIndex(t *testing.T, profile string) *sql.DB {
 	t.Helper()
 	return newTestSessionIndex(t, filepath.Join(profile, "workbuddy.db"), `CREATE TABLE sessions (
 		id TEXT PRIMARY KEY, deleted_at INTEGER, status TEXT NOT NULL, is_playground INTEGER NOT NULL,
-		is_background_automation INTEGER)`)
+		is_background_automation INTEGER, title TEXT, custom_title TEXT)`)
 }
 
 func newTestSessionIndex(t *testing.T, path, schema string) *sql.DB {

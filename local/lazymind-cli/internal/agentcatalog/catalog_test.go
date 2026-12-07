@@ -250,7 +250,7 @@ func TestWorkBuddySessionsUseNativeCWD(t *testing.T) {
 		t.Fatal(err)
 	}
 	managedID := "managed-workbuddy-session"
-	execSessionFixture(t, index, `INSERT INTO sessions VALUES
+	execSessionFixture(t, index, `INSERT INTO sessions (id, deleted_at, status, is_playground, is_background_automation) VALUES
 		(?, NULL, 'completed', 0, 0), (?, NULL, 'completed', 0, 0)`, threadID, managedID)
 	managed, err := json.Marshal(map[string]string{
 		"sessionId": managedID, "cwd": filepath.Join(home, ".lazymind", "agent-workspaces", "managed"),
@@ -285,7 +285,7 @@ func TestWorkBuddySessionsImportOnlyRealLazyMindTranscriptTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	threadID := "workbuddy-session-1"
-	execSessionFixture(t, index, `INSERT INTO sessions VALUES (?, NULL, 'completed', 0, 0)`, threadID)
+	execSessionFixture(t, index, `INSERT INTO sessions (id, status, is_playground) VALUES (?, 'completed', 0)`, threadID)
 	content := strings.Join([]string{
 		`{"type":"session-meta","sessionId":"` + threadID + `"}`,
 		`{"sessionId":"` + threadID + `","cwd":"/Users/example/LazyRAG"}`,

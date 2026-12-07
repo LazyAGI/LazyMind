@@ -15,7 +15,7 @@ const cursorSessionVisibilitySQL = `SELECT composerId,
 	COALESCE(isArchived, 0) = 0 AND COALESCE(isSubagent, 0) = 0
 	FROM composerHeaders`
 
-const workBuddySessionVisibilitySQL = `SELECT id, 1 FROM sessions
+const workBuddySessionTitlesSQL = `SELECT id, custom_title, title FROM sessions
 	WHERE (deleted_at IS NULL OR deleted_at < 0)
 	AND status <> 'archived'`
 
@@ -32,7 +32,7 @@ func cursorDesktopVisibility(ctx context.Context) (map[string]bool, error) {
 	return querySessionVisibility(ctx, db, cursorSessionVisibilitySQL)
 }
 
-func workBuddyVisibility(ctx context.Context, profile string) (map[string]bool, error) {
+func workBuddyVisibleTitles(ctx context.Context, profile string) (map[string]string, error) {
 	db, err := openSessionIndex(filepath.Join(profile, "workbuddy.db"))
 	if err != nil || db == nil {
 		return nil, err
@@ -52,7 +52,25 @@ func workBuddyVisibility(ctx context.Context, profile string) (map[string]bool, 
 	if hasReleaseColumn {
 		ordinary += " OR released_from_automation_id IS NOT NULL"
 	}
-	return querySessionVisibility(ctx, db, workBuddySessionVisibilitySQL+" AND ("+ordinary+")")
+	rows, err := db.QueryContext(ctx, workBuddySessionTitlesSQL+" AND ("+ordinary+")")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	titles := make(map[string]string)
+	for rows.Next() {
+		var id string
+		var customTitle, nativeTitle sql.NullString
+		if err := rows.Scan(&id, &customTitle, &nativeTitle); err != nil {
+			return nil, err
+		}
+		title := strings.TrimSpace(customTitle.String)
+		if title == "" {
+			title = strings.TrimSpace(nativeTitle.String)
+		}
+		titles[id] = title
+	}
+	return titles, rows.Err()
 }
 
 func openSessionIndex(filename string) (*sql.DB, error) {

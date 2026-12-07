@@ -248,11 +248,11 @@ func WorkBuddySessions(ctx context.Context) ([]chatagent.NativeSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	visibility, err := workBuddyVisibility(ctx, profile)
+	titles, err := workBuddyVisibleTitles(ctx, profile)
 	if err != nil {
 		return nil, err
 	}
-	if len(visibility) == 0 {
+	if len(titles) == 0 {
 		return nil, ctx.Err()
 	}
 	root := filepath.Join(profile, "projects")
@@ -265,10 +265,14 @@ func WorkBuddySessions(ctx context.Context) ([]chatagent.NativeSession, error) {
 			return fs.SkipAll
 		}
 		meta, ok := workBuddySessionMeta(path)
-		if !ok || !visibility[meta.ID] || isLazyMindWorkspace(meta.CWD) {
+		title, visible := titles[meta.ID]
+		if !ok || !visible || isLazyMindWorkspace(meta.CWD) {
 			return nil
 		}
 		if session, ok := nativeSession(path, "workbuddy", meta.CWD, "", true); ok {
+			if title != "" {
+				session.DisplayName = title
+			}
 			byThread[meta.ID] = session
 		}
 		return nil
