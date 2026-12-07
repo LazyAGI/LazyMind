@@ -1,4 +1,5 @@
 """Render native PPTX pages and review their pixels with the declared vision model."""
+import hashlib
 import json
 import os
 import shutil
@@ -12,6 +13,7 @@ from .pptx_layout_edit import apply_layout_repairs, layout_snapshot  # noqa: F40
 
 def render_pages(source: Path, root: Path) -> list[Path]:
     import fitz
+    from .pptx_rendered_checks import page_findings
 
     binary = os.getenv('LAZYMIND_LIBREOFFICE_PATH') or shutil.which('soffice') or shutil.which('libreoffice')
     if not binary and sys.platform == 'darwin':
@@ -39,21 +41,47 @@ def render_pages(source: Path, root: Path) -> list[Path]:
     )
     if result.returncode or not pdf.is_file():
         raise RuntimeError('PPTX screenshot conversion failed: ' + result.stderr.decode(errors='replace')[-500:])
-    images = []
+    images, findings = [], []
+    layout = layout_snapshot(source)
     with fitz.open(pdf) as document:
+        if len(document) != len(layout):
+            raise RuntimeError('PPTX renderer did not produce every slide exactly once')
         for index, page in enumerate(document):
             image = root / f'page-{index + 1:03d}.png'
             scale = 1600 / max(page.rect.width, page.rect.height)
             page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False).save(image)
             images.append(image)
+            findings.append({'page': index + 1, 'issues': page_findings(
+                page.get_texttrace(), page.get_drawings(), layout[index]),
+                'image_sha256': hashlib.sha256(image.read_bytes()).hexdigest()})
     if not images:
         raise RuntimeError('PPTX renderer returned no pages')
+    (root / 'rendered-checks.json').write_text(json.dumps({
+        'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest(), 'pages': findings,
+        'scope': 'conservative rendered cross-object text overlaps and opaque rectangles',
+    }, ensure_ascii=False), encoding='utf-8')
     return images
 
 
-def review_pages(images: list[Path], vision_call, layout=None) -> dict:
+def review_pages(images: list[Path], vision_call, layout=None, *, source_sha256=None) -> dict:
     if not images or (layout is not None and len(images) != len(layout)):
         raise ValueError('Screenshots must cover every slide exactly once')
+    if any(not Path(image).is_file() or Path(image).stat().st_size == 0 for image in images):
+        raise ValueError('Visual review requires actual nonempty screenshot files')
+    rendered = {}
+    manifest = Path(images[0]).parent / 'rendered-checks.json'
+    if manifest.is_file():
+        checks = json.loads(manifest.read_text(encoding='utf-8'))
+        if source_sha256 is not None and checks.get('source_sha256') != source_sha256:
+            raise ValueError('Rendered checks belong to a different PPTX revision')
+        records = checks.get('pages', [])
+        if len(records) != len(images):
+            raise ValueError('Rendered checks must cover every screenshot')
+        for number, (image, record) in enumerate(zip(images, records), 1):
+            if (record['page'] != number
+                    or record['image_sha256'] != hashlib.sha256(Path(image).read_bytes()).hexdigest()):
+                raise ValueError('Rendered checks do not match these screenshot bytes')
+            rendered[number] = record['issues']
     reviews = []
     for offset in range(0, len(images), 4):
         batch = images[offset:offset + 4]
@@ -97,6 +125,10 @@ def review_pages(images: list[Path], vision_call, layout=None) -> dict:
                     if (not isinstance(targets, list)
                             or any(type(target) is not int or target not in ids for target in targets)):
                         raise ValueError('Visual reviewer must use inspected shape_ids')
+        for page in pages:
+            page['issues'].extend(rendered.get(page['page'], []))
         reviews.extend(pages)
     return {'status': 'needs_revision' if any(page['issues'] for page in reviews) else 'passed',
-            'pages': reviews, 'reviewed_pages': len(reviews)}
+            'pages': reviews, 'reviewed_pages': len(reviews),
+            'rendered_geometry_status': (
+                ('conflict' if any(rendered.values()) else 'clear') if rendered else 'unavailable')}

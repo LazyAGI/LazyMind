@@ -73,6 +73,42 @@ def test_incomplete_page_pair_does_not_start_export(tools, monkeypatch):
         tools.ppt_export_deck()
 
 
+def test_html_export_reviews_the_final_pptx_before_returning(tools, monkeypatch, tmp_path):
+    import hashlib
+    monkeypatch.setattr(tools, '_ui_slot_order_list', lambda _: [1])
+    monkeypatch.setattr(tools, '_resolve_artifact_text', lambda _, slot, **kw: (
+        '<html><body>Approved paragraph</body></html>' if slot == 'preview_html' else 'Saved notes', 'text'))
+    monkeypatch.setattr(external_ppt_tools, '_cli', lambda: ('node', tmp_path / 'export.mjs'))
+
+    def exporter(command, **kwargs):
+        directory = Path(command[command.index('--deck-dir') + 1])
+        prs = Presentation()
+        prs.slides.add_slide(prs.slide_layouts[6])
+        prs.save(directory / 'presentation.pptx')
+        return SimpleNamespace(returncode=0, stderr='', stdout='{"status":"ok"}')
+
+    checked = []
+
+    def review(output, root, tool_name, **options):
+        assert Presentation(output).slides
+        assert tool_name == 'ppt_export_deck'
+        assert options == {'layout_only': True, 'max_repairs': 2}
+        checked.append(output)
+        return {'status': 'needs_revision', 'quality_status': 'needs_revision',
+                'final_sha256': hashlib.sha256(output.read_bytes()).hexdigest(),
+                'pages': [{'page': 1, 'issues': [{'problem': 'overlap'}]}],
+                'delivery_preserved': True, 'cost': {'model_requests': 1}}
+
+    monkeypatch.setattr(tools.subprocess, 'run', exporter)
+    monkeypatch.setattr(tools, '_deliver_native_pptx', review)
+    monkeypatch.setattr(tools, '_save_artifact', lambda **kw: {'ok': True})
+    result = tools.ppt_export_deck()
+    assert len(checked) == 1
+    assert result['visual_review']['quality_status'] == 'needs_revision'
+    assert result['visual_review']['cost']['model_requests'] == 1
+    assert result['visual_review']['final_sha256'] == hashlib.sha256(checked[0].read_bytes()).hexdigest()
+
+
 @pytest.mark.parametrize('stem', ['page_001_background', 'unrelated_image'])
 def test_export_repairs_only_missing_bound_background_suffix(tools, monkeypatch, tmp_path, stem):
     import base64

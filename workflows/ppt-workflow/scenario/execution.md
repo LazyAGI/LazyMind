@@ -65,3 +65,11 @@ collection. Background visual review is advisory and does not block publication.
 Core validates and persists submitted artifacts and owns workflow state and
 revision checks. Execution evidence must truthfully state which checks ran;
 Core acceptance does not turn an unperformed semantic/visual check into success.
+
+For final PPTX quality acceptance, inspect rendered final-file bytes even when
+an HTML preview was already checked. External executors use ppt_review_pptx and
+its returned PNGs/generation requests with the existing executing model. Respect
+that tool's local repair budget. Keep its final file hash, quality status and
+render/replay cost receipts together. Unavailable checks and unresolved findings
+retain a fallback file; they cannot be recorded as a passed visual check or as
+an accepted result in a quality comparison.

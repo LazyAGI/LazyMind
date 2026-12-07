@@ -14,7 +14,7 @@ from typing import Any, get_type_hints
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 import yaml
 
-from . import external_pdf_tools, external_ppt_tools, smoke_tools
+from . import external_pdf_tools, external_ppt_tools, external_ppt_review, smoke_tools
 from . import paper_tools as paper_adapter
 from .paper_tools import PAPER_BINDING
 from .external_ppt_tools import ExternalToolError
@@ -32,6 +32,13 @@ _REGISTRY = {
     name: ('scripts/external_tools.py', PPT_BINDING, getattr(external_ppt_tools, name))
     for name in ('ppt_export_html', 'ppt_inspect_pptx', 'ppt_render_html')
 }
+PPT_REVIEW_BINDING = '''"""Final PPTX review; the external host owns model responses."""
+from lazymind.chat.workflow.external_ppt_review import ppt_review_pptx
+
+__all__ = ['ppt_review_pptx']
+'''
+_REGISTRY['ppt_review_pptx'] = ('scripts/external_ppt_review_tools.py', PPT_REVIEW_BINDING,
+                                external_ppt_review.ppt_review_pptx)
 PDF_BINDING = '''"""Audited model-free PDF operations; source bytes come from pinned inputs."""
 from lazymind.chat.workflow.external_pdf_tools import pdf_extract_images, pdf_read_text
 '''

@@ -283,6 +283,25 @@ artifact-size limits still apply; large fonts can cause an explicit size error.
   its dependency bundle is detected; container deployments use
   `LAZYMIND_OUTPUT_EDITABLE_PPT=true`.
 
+### Final PPTX quality checks
+
+`ppt_export_deck` renders the converted PPTX and uses the native visual-review
+path before returning its quality result. Local repairs adjust geometry only on
+reported problem pages, preserving all text, fonts, notes and other package
+parts. Candidates are rendered and reviewed again before adoption. Original
+files survive missing renderers, failed reviews and unsuccessful repairs.
+
+External executors use `ppt_review_pptx` on the final PPTX bytes. Its pending
+response contains rendered PNGs and a hash-bound generation request. The host
+inspects those PNGs with its own model and replays accumulated responses. The
+adapter never calls another provider. `quality_status=passed` identifies the
+reviewed file by `final_sha256`; `needs_revision` and `unavailable` return the
+original fallback without claiming visual approval. Rendered text geometry
+adds conservative overflow, cross-object overlap and opaque-rectangle findings
+to the model review. Ambiguous text ownership and complex graphics still require
+pixel inspection. Render/replay time and request counts are reported; provider
+usage and charges belong to the host's model ledger.
+
 
 ## Cloud font and presentation asset libraries
 

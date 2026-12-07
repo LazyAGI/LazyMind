@@ -136,6 +136,8 @@ runtime:
           source: package
         - name: ppt_inspect_pptx
           source: package
+        - name: ppt_review_pptx
+          source: package
   trigger_inputs: [template_pptx, uploaded_materials]
   publisher_owned_slots:
     - reflection_markdown
@@ -537,6 +539,8 @@ tool_scripts:
     functions: [ppt_prepare_page, ppt_compute_timing, ppt_order_papers]
   - path: scripts/external_tools.py
     functions: [ppt_inspect_pptx, ppt_render_html]
+  - path: scripts/external_ppt_review_tools.py
+    functions: [ppt_review_pptx]
   - path: scripts/tools.py
     functions:
       - ppt_source_connections

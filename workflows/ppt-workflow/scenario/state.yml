@@ -781,6 +781,16 @@ steps:
       - Check overflow, clipping, text/graphic collisions, font readability, image
       presence, aspect ratios and chart labels. Preserve natural glyph widths;
       never stretch text/images with unequal scale to fill a box.
+      - For a PPTX deliverable, review the FINAL PPTX bytes, including after HTML
+      conversion. An HTML preview does not verify PowerPoint text reflow.
+      In external execution use ppt_review_pptx with those bytes. Inspect every
+      returned PNG using the same executing model, then replay its generation_request
+      with accumulated generation_responses. Keep the existing agent assignment.
+      The tool binds findings to rendered-image and PPTX hashes, repairs geometry
+      only on problem pages, and re-renders candidates before adoption. Use the
+      returned final file only when quality_status is passed; unavailable or
+      needs_revision retains a fallback file and is not a passed quality check.
+      Record review/repair requests and all render/replay costs in the run ledger.
       - Use the supplied review/repair prompts only for this phase. Allow changes to any visible content or styling in native PPTX and HTML,
       including fonts, colors, images, charts, tables, backgrounds and structure.
       Re-render and review each candidate with no fixed repair-round limit. Stop on
