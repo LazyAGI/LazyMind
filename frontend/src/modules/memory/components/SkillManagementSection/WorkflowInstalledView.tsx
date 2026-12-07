@@ -142,7 +142,7 @@ export default function WorkflowInstalledView({
   useEffect(() => {
     void loadList();
     return () => { listRequest.current++ };
-  }, [loadList]);
+  }, [loadList, currentLocale]);
 
   const handleDelete = (row: WorkflowDraftRecord) => {
     Modal.confirm({

@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	_ "golang.org/x/image/webp"
 	"gopkg.in/yaml.v3"
@@ -49,7 +50,10 @@ const (
 
 	maxImageAssetBytes = 10 << 20
 	maxHTMLAssetBytes  = 20 << 20
+	maxInputAssetBytes = 256 << 10
 	maxExperienceBytes = 64 << 20
+	inputAssetRole     = "input"
+	markdownAssetMIME  = "text/markdown"
 	htmlAssetMIME      = "text/html"
 	orderingFilename   = "ordering.yaml"
 )
@@ -60,12 +64,12 @@ var (
 	versionPattern            = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
 	htmlAssetReferencePattern = regexp.MustCompile(`\{\{asset_url:([a-z0-9]+(?:[a-z0-9_-]*[a-z0-9])?)\}\}`)
 
-	allowedAssetRoles      = map[string]struct{}{"cover": {}, "result": {}}
+	allowedAssetRoles      = map[string]struct{}{"cover": {}, "result": {}, inputAssetRole: {}}
 	allowedFeaturedTypes   = map[string]struct{}{TypeChat: {}, TypeWork: {}, TypeWorkflow: {}, TypePage: {}}
 	allowedPageActions     = map[string]struct{}{PageActionOpenPaperLibrary: {}, PageActionOpenTopicExplainer: {}}
 	allowedImageAssetMIMEs = map[string]struct{}{"image/gif": {}, "image/jpeg": {}, "image/png": {}, "image/webp": {}}
-	allowedAssetMIMEs      = map[string]struct{}{"image/gif": {}, "image/jpeg": {}, "image/png": {}, "image/webp": {}, htmlAssetMIME: {}}
-	assetMIMEByExtension   = map[string]string{".gif": "image/gif", ".jpeg": "image/jpeg", ".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".html": htmlAssetMIME}
+	allowedAssetMIMEs      = map[string]struct{}{"image/gif": {}, "image/jpeg": {}, "image/png": {}, "image/webp": {}, htmlAssetMIME: {}, markdownAssetMIME: {}}
+	assetMIMEByExtension   = map[string]string{".gif": "image/gif", ".jpeg": "image/jpeg", ".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".html": htmlAssetMIME, ".md": markdownAssetMIME}
 	allowedOutputTypes     = map[string]struct{}{
 		"dashboard": {}, "document": {}, "images": {}, "meeting": {},
 		"report": {}, "slides": {}, "table": {}, "web": {},
@@ -189,8 +193,9 @@ type FeaturedTaskSelector struct {
 }
 
 type FeaturedTaskLaunch struct {
-	PromptShort string `yaml:"prompt_short" json:"prompt_short"`
-	Prompt      string `yaml:"prompt" json:"prompt"`
+	PromptShort string   `yaml:"prompt_short" json:"prompt_short"`
+	Prompt      string   `yaml:"prompt" json:"prompt"`
+	Attachments []string `yaml:"attachments,omitempty" json:"attachments,omitempty"`
 }
 
 type FeaturedTaskReplay struct {
@@ -460,6 +465,11 @@ func (c Catalog) ShowcaseCases(locale string) []ShowcaseCase {
 		}
 		caseTasks := make([]ShowcaseCaseTask, 0, len(tasks))
 		for _, task := range tasks {
+			var attachments []ShowcaseCaseAttachment
+			for _, assetID := range task.Launch.Attachments {
+				asset := definition.Assets[assetID]
+				attachments = append(attachments, ShowcaseCaseAttachment{Name: inputAssetFilename(asset), URL: asset.URL})
+			}
 			caseTasks = append(caseTasks, ShowcaseCaseTask{
 				ID:          task.ID,
 				Title:       task.Selector.Title,
@@ -467,6 +477,7 @@ func (c Catalog) ShowcaseCases(locale string) []ShowcaseCase {
 				OutputLabel: task.Selector.OutputLabel,
 				PromptShort: task.Launch.PromptShort,
 				Prompt:      task.Launch.Prompt,
+				Attachments: attachments,
 				Steps:       append([]ShowcaseCaseStep(nil), task.Replay.Steps...),
 				Result:      task.Result,
 			})
@@ -590,6 +601,12 @@ func inspectAssets(definition *FeaturedDefinition) error {
 		if err != nil {
 			return definitionFailure("asset %s has invalid MIME: %v", assetID, err)
 		}
+		if asset.Role == inputAssetRole {
+			if mimeType != "text/plain" || !utf8.Valid(body) {
+				return definitionFailure("input asset %s must contain UTF-8 Markdown", assetID)
+			}
+			mimeType = markdownAssetMIME
+		}
 		if _, ok := allowedAssetMIMEs[mimeType]; !ok {
 			return definitionFailure("asset %s has unsupported MIME %q", assetID, mimeType)
 		}
@@ -684,6 +701,9 @@ func materializeHTMLAsset(asset FeaturedAsset, assets map[string]FeaturedAsset) 
 }
 
 func assetSizeLimit(mimeType string) int64 {
+	if mimeType == markdownAssetMIME {
+		return maxInputAssetBytes
+	}
 	if mimeType == htmlAssetMIME {
 		return maxHTMLAssetBytes
 	}
@@ -693,6 +713,20 @@ func assetSizeLimit(mimeType string) int64 {
 func isImageAssetMIME(mimeType string) bool {
 	_, ok := allowedImageAssetMIMEs[mimeType]
 	return ok
+}
+
+func inputAssetFilename(asset FeaturedAsset) string {
+	if asset.File != "" {
+		return path.Base(asset.File)
+	}
+	if len(asset.SHA256) != sha256.Size*2 {
+		return ""
+	}
+	name, ok := strings.CutPrefix(path.Base(asset.URL), asset.SHA256[:12]+"-")
+	if !ok {
+		return ""
+	}
+	return name
 }
 
 func safeAssetPath(value string) (string, error) {
@@ -829,6 +863,9 @@ func validateDefinition(definition FeaturedDefinition, compiled bool) error {
 		if _, ok := allowedAssetRoles[asset.Role]; !ok {
 			return definitionFailure("asset %s has invalid role %q", assetID, asset.Role)
 		}
+		if (asset.Role == inputAssetRole) != (asset.MIME == markdownAssetMIME) {
+			return definitionFailure("asset %s must pair the input role with Markdown", assetID)
+		}
 		if asset.MIME != htmlAssetMIME && len(asset.Dependencies) != 0 {
 			return definitionFailure("non-HTML asset %s must not define dependencies", assetID)
 		}
@@ -928,18 +965,13 @@ func validateWorkflowRef(raw string) error {
 }
 
 func validateAssetUsage(definition FeaturedDefinition) error {
-	used := map[string]struct{}{definition.Presentation.Card.CoverAsset: {}}
-	for _, task := range definition.Tasks {
-		if task.Result.ImageAsset != "" {
-			used[task.Result.ImageAsset] = struct{}{}
-		}
-		if task.Result.HTMLAsset != "" {
-			used[task.Result.HTMLAsset] = struct{}{}
-		}
-	}
-	for _, content := range definition.Locales {
-		used[content.Presentation.Card.CoverAsset] = struct{}{}
-		for _, task := range content.Tasks {
+	used := make(map[string]struct{})
+	mark := func(presentation FeaturedPresentation, tasks []FeaturedTask) {
+		used[presentation.Card.CoverAsset] = struct{}{}
+		for _, task := range tasks {
+			for _, assetID := range task.Launch.Attachments {
+				used[assetID] = struct{}{}
+			}
 			if task.Result.ImageAsset != "" {
 				used[task.Result.ImageAsset] = struct{}{}
 			}
@@ -947,6 +979,10 @@ func validateAssetUsage(definition FeaturedDefinition) error {
 				used[task.Result.HTMLAsset] = struct{}{}
 			}
 		}
+	}
+	mark(definition.Presentation, definition.Tasks)
+	for _, content := range definition.Locales {
+		mark(content.Presentation, content.Tasks)
 	}
 	for assetID := range used {
 		asset, ok := definition.Assets[assetID]
@@ -959,7 +995,7 @@ func validateAssetUsage(definition FeaturedDefinition) error {
 	}
 	for assetID := range definition.Assets {
 		if _, ok := used[assetID]; !ok {
-			return definitionFailure("asset %s is not referenced by any presentation or result", assetID)
+			return definitionFailure("asset %s is not referenced by any presentation, launch, or result", assetID)
 		}
 	}
 	return nil
@@ -1002,6 +1038,21 @@ func validateExperience(presentation FeaturedPresentation, tasks []FeaturedTask,
 		seen[task.ID] = struct{}{}
 		if task.Selector.Title == "" || task.Selector.Description == "" || task.Selector.OutputLabel == "" || task.Launch.PromptShort == "" || task.Launch.Prompt == "" {
 			return definitionFailure("task %s selector and launch fields are required", task.ID)
+		}
+		attachmentNames := make(map[string]struct{}, len(task.Launch.Attachments))
+		for _, assetID := range task.Launch.Attachments {
+			asset, ok := assets[assetID]
+			if !ok || asset.Role != inputAssetRole {
+				return definitionFailure("task %s attachment %q must reference an input asset", task.ID, assetID)
+			}
+			name := inputAssetFilename(asset)
+			if !validAssetFile(name) || strings.ContainsAny(name, "?#%") {
+				return definitionFailure("task %s attachment %q has an invalid filename", task.ID, assetID)
+			}
+			if _, duplicate := attachmentNames[name]; duplicate {
+				return definitionFailure("task %s has duplicate attachment filename %q", task.ID, name)
+			}
+			attachmentNames[name] = struct{}{}
 		}
 		if len(task.Replay.Steps) == 0 {
 			return definitionFailure("task %s must contain at least one replay step", task.ID)

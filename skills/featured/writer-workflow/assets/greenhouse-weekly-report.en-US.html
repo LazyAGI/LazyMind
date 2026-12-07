@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en-US">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Check A-17 during Monday’s first watering</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #1b2823;
+      --subtle: #52615a;
+      --line: #cdd8d0;
+      --accent: #215840;
+      --wash: #f3f7f3;
+      --alert: #785318;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #fff;
+      color: var(--ink);
+      font: 1rem/1.62 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    main {
+      max-width: 48rem;
+      margin: auto;
+      padding: clamp(.9rem, 3.7vw, 2.75rem);
+    }
+    h1, h2, h3, p { margin: 0; }
+    h1 {
+      margin: .28rem 0 .32rem;
+      font: 700 clamp(1.38rem, 4.8vw, 2.28rem)/1.2 Georgia, "Songti SC", serif;
+      letter-spacing: -.014em;
+    }
+    h2 { font-size: 1.12rem; }
+    a { color: var(--accent); text-underline-offset: .18em; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .context, .meta, .note {
+      color: var(--subtle);
+      font-size: .8rem;
+    }
+    .context { color: var(--accent); font-weight: 650; }
+    .status {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .25rem 1.2rem;
+      border-top: 2px solid var(--accent);
+      border-bottom: 1px solid var(--line);
+      padding: .5rem 0;
+      margin-top: .72rem;
+      font-size: .82rem;
+    }
+    .status strong { margin-inline-end: .24em; }
+    .pending { color: var(--alert); }
+    .closed { color: var(--accent); }
+    .schedule {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      border-bottom: 1px solid var(--line);
+    }
+    .schedule li { padding: .52rem .55rem .55rem 0; }
+    .schedule li + li { border-inline-start: 1px solid var(--line); padding-inline-start: .72rem; }
+    .schedule time {
+      margin-inline-end: .32em;
+      font-weight: 750;
+      font-variant-numeric: tabular-nums;
+      color: var(--accent);
+    }
+    .schedule li > span { display: block; font-size: .84rem; color: var(--subtle); }
+    .draft { margin-top: 1.05rem; }
+    .draft p { margin-top: .52rem; }
+    .citations { color: var(--subtle); font-size: .77em; white-space: normal; }
+    .citations a { display: inline-block; white-space: nowrap; }
+    .history, .source { margin-top: 1.35rem; }
+    .timeline {
+      list-style: none;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      margin: .48rem 0 0;
+      padding: 0;
+      border: 1px solid var(--line);
+      border-top-color: var(--accent);
+    }
+    .timeline li {
+      padding: .46rem .54rem;
+      font-size: .83rem;
+      line-height: 1.45;
+    }
+    .timeline li + li { border-inline-start: 1px solid var(--line); }
+    .timeline a { display: block; width: fit-content; font-weight: 650; }
+    .timeline strong { display: block; margin-top: .18rem; }
+    .timeline small { display: block; margin-top: .14rem; color: var(--subtle); font-size: .88em; }
+    .source > p { margin-top: .25rem; }
+    .file { overflow-wrap: anywhere; }
+    .records { list-style: none; padding: 0; margin: .65rem 0 0; }
+    .records li { padding: .58rem .48rem; border-top: 1px solid var(--line); }
+    .records li:target { background: var(--wash); box-shadow: inset 3px 0 var(--accent); }
+    .records h3 { font-size: .87rem; color: var(--accent); }
+    .records p { margin-top: .17rem; font-size: .88rem; }
+    .records a { font-size: .77rem; }
+    :target { scroll-margin-block-start: .5rem; }
+    @media (max-width: 31rem) {
+      .timeline { grid-template-columns: 1fr 1fr; }
+      .timeline li:nth-child(3) { border-inline-start: 0; }
+      .timeline li:nth-child(n+3) { border-top: 1px solid var(--line); }
+    }
+    @media (max-width: 22rem) {
+      .schedule { grid-template-columns: 1fr; }
+      .schedule li + li { border-inline-start: 0; border-top: 1px solid var(--line); padding-inline-start: 0; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <article aria-labelledby="title">
+      <header id="handover" tabindex="-1">
+        <p class="context">Greenhouse facilities · Shift handover</p>
+        <h1 id="title">Check A-17 during Monday’s first watering</h1>
+        <p class="meta">For the incoming supervisor · Monday, November 30, 2026 · Editorial sample</p>
+      </header>
+      <section class="status" aria-label="Handover status">
+        <p><strong>A-17 / W-31</strong> <span class="pending">Work order open</span></p>
+        <p><strong>B-04</strong> <span class="closed">Timed start verified, entry closed</span></p>
+      </section>
+      <ol class="schedule" aria-label="Monday shift actions">
+        <li><time datetime="2026-11-30T07:40">07:40</time> <strong>Lin Qing</strong><span>Observe and log the joint during irrigation</span></li>
+        <li><time datetime="2026-11-30T08:15">08:15</time> <strong>Zhou Yan</strong><span>Check spare fit and decide whether to replace it</span></li>
+      </ol>
+      <section class="draft" aria-labelledby="draft-heading">
+        <h2 id="draft-heading">Read-aloud handover</h2>
+        <p>Work order W-31 is open for the A-17 irrigation joint at bed three in the east row of Zone A. Check it during the first watering. The joint first dripped last Monday. After tightening it on Tuesday, the crew saw the joint and the paper beneath it stay dry for a full irrigation cycle and closed the work order. The same joint dripped again on Friday, so W-31 was reopened. The joint looked dry on Sunday with the water off. It still needs a running-water check. <span class="citations">(<a href="#G01">G01</a>, <a href="#G02">G02</a>, <a href="#G05">G05</a>, <a href="#G07">G07</a>)</span></p>
+        <p>At 07:40 today, Lin Qing will observe and record the joint during watering. At 08:15, Zhou Yan will check the spare against the joint and use the new observation to decide whether to replace the fitting. The spare found on Saturday is still packaged. Its fit and the cause of the repeat leak remain unknown. <span class="citations">(<a href="#G06">G06</a>, <a href="#G07">G07</a>)</span></p>
+        <p>Keep the existing lighting schedule for Zone B. Wang He reset B-04 to automatic mode on Wednesday and verified that it switched the lights on at the scheduled time on Thursday. The lighting entry is closed. <span class="citations">(<a href="#G03">G03</a>, <a href="#G04">G04</a>)</span></p>
+      </section>
+      <section class="history" aria-labelledby="history-heading">
+        <h2 id="history-heading">A-17 work-order history</h2>
+        <ol class="timeline">
+          <li><a href="#G01">Nov 23 · G01</a><strong>Opened</strong><small>Dripped during irrigation</small></li>
+          <li><a href="#G02">Nov 24 · G02</a><strong>Closed</strong><small>Dry during irrigation after tightening</small></li>
+          <li><a href="#G05">Nov 27 · G05</a><strong>Reopened</strong><small>Dripped again during irrigation</small></li>
+          <li><a href="#G07">Nov 29 · G07</a><strong>Still open</strong><small>Dry with the water off</small></li>
+        </ol>
+      </section>
+      <section class="source" aria-labelledby="source-heading">
+        <h2 id="source-heading">Shift log and evidence</h2>
+        <p class="note">Fictional shift records from November 23–29. All times are local to the greenhouse.</p>
+        <p class="note file"><code>greenhouse-shift-log.en-US.md</code></p>
+        <ol class="records">
+          <li id="G01" tabindex="-1">
+            <h3>G01 · Mon 23 Nov, 07:45 · Lin Qing</h3>
+            <p>During morning irrigation, drops formed under joint A-17 in Zone A, bed three of the east row. Opened work order W-31.</p>
+            <a href="#handover">Back to handover</a>
+          </li>
+          <li id="G02" tabindex="-1">
+            <h3>G02 · Tue 24 Nov, 08:10 · Zhou Yan</h3>
+            <p>Tightened A-17 and watched one complete irrigation cycle. The joint and the paper underneath stayed dry. Closed W-31 on that observation.</p>
+            <a href="#handover">Back to handover</a>
+          </li>
+          <li id="G03" tabindex="-1">
+            <h3>G03 · Wed 25 Nov, 16:40 · Wang He</h3>
+            <p>The Zone B supplemental lights did not start on schedule. Reset timer B-04, returned it to automatic mode and requested a check tomorrow.</p>
+            <a href="#handover">Back to handover</a>
+          </li>
+          <li id="G04" tabindex="-1">
+            <h3>G04 · Thu 26 Nov, 16:30 · Wang He</h3>
+            <p>Saw B-04 turn the lights on automatically at the scheduled time. Closed the lighting entry.</p>
+            <a href="#handover">Back to handover</a>
+          </li>
+          <li id="G05" tabindex="-1">
+            <h3>G05 · Fri 27 Nov, 07:50 · Lin Qing</h3>
+            <p>During morning irrigation at bed three of the east row, a bead formed on the same A-17 joint and fell. Reopened W-31. Cause unknown.</p>
+            <a href="#handover">Back to handover</a>
+          </li>
+          <li id="G06" tabindex="-1">
+            <h3>G06 · Sat 28 Nov, 10:20 · Zhou Yan</h3>
+            <p>Found a packaged fitting labeled A-17 in the spares cupboard. Its dimensions have yet to be checked at the joint. No part was installed.</p>
+            <a href="#handover">Back to handover</a>
+          </li>
+          <li id="G07" tabindex="-1">
+            <h3>G07 · Sun 29 Nov, 18:10 · Lin Qing</h3>
+            <p>Irrigation was off during rounds. The joint was dry outside. No running-water check on this shift. W-31 remains open. On Monday, Lin Qing will observe and record the joint during the 07:40 cycle. At 08:15 Zhou Yan will check the spare’s dimensions and decide whether to replace the fitting in light of the observation.</p>
+            <a href="#handover">Back to handover</a>
+          </li>
+        </ol>
+      </section>
+    </article>
+  </main>
+</body>
+</html>

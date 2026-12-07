@@ -206,3 +206,7 @@ ui:
     - id: relation_analysis
     - id: expansion_report
     - id: expansion_result
+
+i18n:
+  en-US:
+    name: Automatic paper expansion
