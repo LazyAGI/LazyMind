@@ -2255,6 +2255,13 @@
   color: #344158;
 }
 
+.chat-add-resource-popover .ant-popover-inner {
+  width: max-content;
+  min-width: min(172px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  padding-inline: 16px;
+}
+
 .chat-composer-menu .ant-popover-inner-content {
   max-width: 100%;
   height: 100%;
