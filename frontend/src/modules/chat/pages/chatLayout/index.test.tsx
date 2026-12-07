@@ -48,6 +48,7 @@ const mocks = vi.hoisted(() => ({
   workflowSessions: {} as Record<string, any>,
   workflowUIs: {} as Record<string, WorkflowUI>,
   fetchWorkflowUI: vi.fn(),
+  syncSessionSearchConfig: vi.fn(),
   refreshConversationExecution: vi.fn(),
   subscribeConvEvents: vi.fn(),
   unsubscribeConvEvents: vi.fn(),
@@ -258,10 +259,10 @@ vi.mock("@/modules/chat/store/workflowPanel", () => {
     focusedTabByConversation: {},
     focusedSortOrderByConversation: {},
     fetchWorkflowUI: mocks.fetchWorkflowUI,
-    syncSessionSearchConfig: vi.fn(),
+    syncSessionSearchConfig: mocks.syncSessionSearchConfig,
   };
   return {
-    buildWorkflowSearchConfig: () => ({}),
+    buildWorkflowSearchConfig: (config: unknown) => config,
     filterWorkflowTabs: (tabs: unknown[]) => tabs,
     draftStore: { flushAllDrafts: vi.fn() },
     useWorkflowStore: Object.assign(
@@ -325,6 +326,27 @@ describe("ChatLayout conversation loading", () => {
     mocks.getConversationHistory.mockImplementation(({ name }: { name: string }) =>
       Promise.resolve({ data: { history: [{ conversation: name }] } }),
     );
+  });
+
+  it("opens a stopped workflow without persisting its restored knowledge selection", async () => {
+    mocks.workflowSessions.source = {
+      session_id: "workflow-session", status: "waiting", phase: "interrupted",
+      runtime_error_code: "WORKFLOW_STOPPED", steps: [], slots: [],
+    };
+    mocks.getConversationDetail.mockResolvedValue({ data: { conversation: {
+      conversation_id: "source", search_config: { dataset_list: [{ id: "saved" }] },
+    } } });
+    const props = { conversationId: "source", setIsChatContent: vi.fn(), setChatConfigFn: vi.fn(), canChat: true };
+    const { rerender } = render(<ChatLayout {...props} initchatConfig={{}} />);
+    await waitFor(() => expect(mocks.latestChatContainerProps.chatConfig.knowledgeBaseId).toEqual(["saved"]));
+    rerender(<ChatLayout {...props} initchatConfig={{ knowledgeBaseId: ["saved"] }} />);
+    expect(mocks.syncSessionSearchConfig).not.toHaveBeenCalled();
+
+    act(() => mocks.latestChatContainerProps.setChatConfig({ knowledgeBaseId: ["selected"] }));
+    expect(mocks.syncSessionSearchConfig).toHaveBeenCalledOnce();
+    expect(mocks.syncSessionSearchConfig).toHaveBeenCalledWith("source", "workflow-session", {
+      knowledgeBaseId: ["selected"],
+    });
   });
 
   it("does not reset a newly mounted chat before it receives a real id", () => {
