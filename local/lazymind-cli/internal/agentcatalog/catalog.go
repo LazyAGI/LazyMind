@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"lazymind/agentconnector/internal/chatagent"
@@ -87,8 +88,8 @@ func CodexProject(threadID string) (string, string) {
 	return ProjectPath("codex", meta.CWD, "")
 }
 
-func CodexSessions(ctx context.Context, home string, threadIDs map[string]struct{}) ([]chatagent.NativeSession, error) {
-	if len(threadIDs) == 0 {
+func CodexSessions(ctx context.Context, home string, threadTimestamps map[string]time.Time) ([]chatagent.NativeSession, error) {
+	if len(threadTimestamps) == 0 {
 		return nil, ctx.Err()
 	}
 	projects := codexDesktopProjects(home)
@@ -101,19 +102,23 @@ func CodexSessions(ctx context.Context, home string, threadIDs map[string]struct
 		if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
 			return nil
 		}
-		if ctx.Err() != nil || len(byThread) == len(threadIDs) {
+		if ctx.Err() != nil || len(byThread) == len(threadTimestamps) {
 			return fs.SkipAll
 		}
 		meta, ok := codexSessionMeta(path)
 		if !ok {
 			return nil
 		}
-		if _, visible := threadIDs[meta.ID]; !visible {
+		updatedAt, visible := threadTimestamps[meta.ID]
+		if !visible {
 			return nil
 		}
 		session, ok := nativeSession(path, "codex", meta.CWD, "", true)
 		if !ok {
 			return nil
+		}
+		if !updatedAt.IsZero() {
+			session.NativeUpdated = updatedAt
 		}
 		if project, grouped := projects[meta.ID]; grouped {
 			session.ProjectKey, session.ProjectName = Project("codex", project.Reference, project.Name)
@@ -292,7 +297,7 @@ func CursorSessions(ctx context.Context) ([]chatagent.NativeSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	desktop, err := cursorDesktopVisibility(ctx)
+	desktop, err := cursorDesktopSessions(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +324,8 @@ func CursorSessions(ctx context.Context) ([]chatagent.NativeSession, error) {
 			return nil
 		}
 		chat := byID[threadID]
-		visible, hasDesktopEntry := desktop[threadID]
+		native, hasDesktopEntry := desktop[threadID]
+		visible := native.visible
 		if !hasDesktopEntry {
 			visible = chat.HasConversation
 		}
@@ -337,6 +343,9 @@ func CursorSessions(ctx context.Context) ([]chatagent.NativeSession, error) {
 		}
 		if session, ok := nativeSession(path, "cursor", projectReference, projectName, true); ok &&
 			len(session.Turns) > 0 {
+			if native.title != "" {
+				session.DisplayName = native.title
+			}
 			byThread[threadID] = session
 		}
 		return nil

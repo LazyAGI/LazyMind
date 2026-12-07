@@ -21,14 +21,14 @@ func ListSessions(ctx context.Context, configured string) ([]chatagent.NativeSes
 	if err != nil {
 		return nil, err
 	}
-	threadIDs, err := listCodexThreads(ctx, candidate.path, home)
+	threadTimestamps, err := listCodexThreads(ctx, candidate.path, home)
 	if err != nil {
 		return nil, fmt.Errorf("list Codex sessions: %w", err)
 	}
-	return agentcatalog.CodexSessions(ctx, home, threadIDs)
+	return agentcatalog.CodexSessions(ctx, home, threadTimestamps)
 }
 
-func listCodexThreads(parent context.Context, binary, home string) (map[string]struct{}, error) {
+func listCodexThreads(parent context.Context, binary, home string) (map[string]time.Time, error) {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	command, err := agentexec.Command(ctx, binary, "app-server", "--listen", "stdio://")
@@ -63,7 +63,7 @@ func listCodexThreads(parent context.Context, binary, home string) (map[string]s
 		return nil, err
 	}
 
-	threads := map[string]struct{}{}
+	threads := make(map[string]time.Time)
 	params := map[string]any{
 		"archived":       false,
 		"modelProviders": []string{},
@@ -72,7 +72,8 @@ func listCodexThreads(parent context.Context, binary, home string) (map[string]s
 	for id := 2; ; id++ {
 		var page struct {
 			Data []struct {
-				ID string `json:"id"`
+				ID        string `json:"id"`
+				UpdatedAt int64  `json:"updatedAt"`
 			} `json:"data"`
 			NextCursor string `json:"nextCursor"`
 		}
@@ -80,7 +81,11 @@ func listCodexThreads(parent context.Context, binary, home string) (map[string]s
 			return nil, err
 		}
 		for _, thread := range page.Data {
-			threads[thread.ID] = struct{}{}
+			var updatedAt time.Time
+			if thread.UpdatedAt != 0 {
+				updatedAt = time.Unix(thread.UpdatedAt, 0).UTC()
+			}
+			threads[thread.ID] = updatedAt
 		}
 		if page.NextCursor == "" {
 			return threads, nil

@@ -112,7 +112,7 @@ func TestCodexSessionsUseRolloutProjectAuthority(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sessions, err := CodexSessions(context.Background(), home, map[string]struct{}{threadID: {}})
+	sessions, err := CodexSessions(context.Background(), home, map[string]time.Time{threadID: {}})
 	if err != nil || len(sessions) != 1 {
 		t.Fatalf("sessions=%#v err=%v", sessions, err)
 	}
@@ -175,10 +175,10 @@ func TestCodexSessionsUseNativeThreadListAndDesktopGrouping(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "session_index.jsonl"), []byte(titleIndex), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	threadIDs := map[string]struct{}{
+	threadTimestamps := map[string]time.Time{
 		"desktop-active": {}, "desktop-projectless": {}, "missing-desktop-assignment": {},
 	}
-	sessions, err := CodexSessions(context.Background(), home, threadIDs)
+	sessions, err := CodexSessions(context.Background(), home, threadTimestamps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestCodexSessionsUseNativeThreadListAndDesktopGrouping(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, ".codex-global-state.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if sessions, err := CodexSessions(context.Background(), home, threadIDs); err != nil || len(sessions) != 3 {
+	if sessions, err := CodexSessions(context.Background(), home, threadTimestamps); err != nil || len(sessions) != 3 {
 		t.Fatalf("malformed Desktop grouping changed native membership: sessions=%#v err=%v", sessions, err)
 	}
 }
@@ -345,7 +345,7 @@ func TestCursorSessionsUseTranscriptIdentityAndProjectDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	metadataFreeID := "054018c0-df9a-4167-b73d-98ca5e6bb80a"
-	execSessionFixture(t, newCursorTestIndex(t), `INSERT INTO composerHeaders VALUES (?, 0, 0)`, metadataFreeID)
+	execSessionFixture(t, newCursorTestIndex(t), `INSERT INTO composerHeaders (composerId, isArchived, isSubagent) VALUES (?, 0, 0)`, metadataFreeID)
 	metadataFreeDirectory := filepath.Join(project, "agent-transcripts", metadataFreeID)
 	if err := os.MkdirAll(metadataFreeDirectory, 0o700); err != nil {
 		t.Fatal(err)
@@ -402,7 +402,7 @@ func TestCursorSessionsDiscoverCurrentTranscriptsWithoutLegacyChatMetadata(t *te
 		t.Fatal(err)
 	}
 	threadID := "c6708b10-6d03-4aa9-8809-8a8befbd06bc"
-	execSessionFixture(t, newCursorTestIndex(t), `INSERT INTO composerHeaders VALUES (?, 0, 0)`, threadID)
+	execSessionFixture(t, newCursorTestIndex(t), `INSERT INTO composerHeaders (composerId, isArchived, isSubagent) VALUES (?, 0, 0)`, threadID)
 	directory := filepath.Join(
 		home, ".cursor", "projects", cursorWorkspaceSlug(workspace),
 		"agent-transcripts", threadID,

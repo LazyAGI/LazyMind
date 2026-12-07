@@ -27,7 +27,7 @@ func TestCursorSessionsTrackDesktopIndexWithRetainedTranscripts(t *testing.T) {
 	}
 	writeSessionFixture(t, filepath.Join(home, ".cursor", "chats", "sample", "cli", "meta.json"),
 		`{"hasConversation":true,"cwd":"/workspace"}`)
-	execSessionFixture(t, index, `INSERT INTO composerHeaders VALUES
+	execSessionFixture(t, index, `INSERT INTO composerHeaders (composerId, isArchived, isSubagent) VALUES
 		('archive-next', 0, 0), ('delete-next', 0, 0), ('desktop', 0, 0)`)
 	sessions, err := CursorSessions(t.Context())
 	assertCatalogThreads(t, sessions, err, "archive-next", "delete-next", "desktop", "cli")
@@ -35,10 +35,34 @@ func TestCursorSessionsTrackDesktopIndexWithRetainedTranscripts(t *testing.T) {
 	execSessionFixture(t, index, `UPDATE composerHeaders SET isArchived=1 WHERE composerId='archive-next'`)
 	execSessionFixture(t, index, `DELETE FROM composerHeaders WHERE composerId='delete-next'`)
 	writeTranscript("subagent")
-	execSessionFixture(t, index, `INSERT INTO composerHeaders VALUES ('subagent', 0, 1)`)
+	execSessionFixture(t, index, `INSERT INTO composerHeaders (composerId, isArchived, isSubagent) VALUES ('subagent', 0, 1)`)
 
 	sessions, err = CursorSessions(t.Context())
 	assertCatalogThreads(t, sessions, err, "desktop", "cli")
+}
+
+func TestCursorSessionsUseCurrentDesktopTitle(t *testing.T) {
+	home := t.TempDir()
+	setTestUserHome(t, home)
+	index := newCursorTestIndex(t)
+	execSessionFixture(t, index, `INSERT INTO composerHeaders (composerId, isArchived, isSubagent, value)
+		VALUES ('desktop', 0, 0, '{"name":"测试会话A"}')`)
+	writeSessionFixture(t, filepath.Join(home, ".cursor", "projects", "sample", "agent-transcripts", "desktop", "desktop.jsonl"),
+		`{"role":"user","message":{"content":[{"type":"text","text":"首条用户消息"}]}}`+"\n")
+
+	expectTitle := func(want string) {
+		t.Helper()
+		sessions, err := CursorSessions(t.Context())
+		assertCatalogThreads(t, sessions, err, "desktop")
+		if got := sessions[0].DisplayName; got != want {
+			t.Fatalf("display name = %q, want %q", got, want)
+		}
+	}
+	expectTitle("测试会话A")
+	execSessionFixture(t, index, `UPDATE composerHeaders SET value='{"name":"测试会话B"}' WHERE composerId='desktop'`)
+	expectTitle("测试会话B")
+	execSessionFixture(t, index, `UPDATE composerHeaders SET value='{}' WHERE composerId='desktop'`)
+	expectTitle("首条用户消息")
 }
 
 func TestWorkBuddySessionsUseNativeVisibility(t *testing.T) {
@@ -105,8 +129,8 @@ func newCursorTestIndex(t *testing.T) *sql.DB {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return newTestSessionIndex(t, filepath.Join(config, "Cursor", "User", "globalStorage", "state.vscdb"),
-		`CREATE TABLE composerHeaders (composerId TEXT PRIMARY KEY, isArchived INTEGER, isSubagent INTEGER)`)
+	return newTestSessionIndex(t, filepath.Join(config, "Cursor", "User", "globalStorage", "state.vscdb"), `CREATE TABLE composerHeaders (
+		composerId TEXT PRIMARY KEY, isArchived INTEGER, isSubagent INTEGER, value TEXT)`)
 }
 
 func newWorkBuddyTestIndex(t *testing.T, profile string) *sql.DB {

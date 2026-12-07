@@ -8,11 +8,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestChatRunnerListsNativeCodexThreadsAcrossPages(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "codex")
 	t.Setenv("CODEX_HOME", home)
+	rolloutModifiedAt := time.Date(2026, time.November, 30, 12, 0, 0, 0, time.UTC)
 	for _, thread := range []struct {
 		id        string
 		directory string
@@ -23,11 +25,14 @@ func TestChatRunnerListsNativeCodexThreadsAcrossPages(t *testing.T) {
 		{"archived", "archived_sessions"},
 		{"subagent", "sessions"},
 	} {
-		writeExecutable(t, home, filepath.Join(thread.directory, "rollout-"+thread.id+".jsonl"), strings.Join([]string{
+		rollout := writeExecutable(t, home, filepath.Join(thread.directory, "rollout-"+thread.id+".jsonl"), strings.Join([]string{
 			fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"cwd":"/current/Project"}}`, thread.id),
 			`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Check the report"}]}}`,
 			`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The report is ready."}]}}`,
 		}, "\n")+"\n")
+		if err := os.Chtimes(rollout, rolloutModifiedAt, rolloutModifiedAt); err != nil {
+			t.Fatal(err)
+		}
 	}
 	writeExecutable(t, home, ".codex-global-state.json", `{
 		"local-projects": {"project": {"id": "project", "name": "Assigned project"}},
@@ -58,6 +63,11 @@ func TestChatRunnerListsNativeCodexThreadsAcrossPages(t *testing.T) {
 		t.Fatalf("discovered threads %v, want %v", ids, want)
 	}
 	wantProjects := map[string]string{"assigned": "Assigned project", "recent": "最近", "unassigned": "Project"}
+	wantUpdatedAt := map[string]time.Time{
+		"assigned":   time.Date(2026, time.November, 17, 12, 30, 0, 0, time.UTC),
+		"recent":     time.Date(2026, time.November, 18, 13, 45, 0, 0, time.UTC),
+		"unassigned": rolloutModifiedAt,
+	}
 	for _, session := range sessions {
 		if session.ProjectName != wantProjects[session.ThreadID] || session.ProjectKey == "" ||
 			session.TurnCount != 1 || len(session.Turns) != 1 ||
@@ -66,6 +76,9 @@ func TestChatRunnerListsNativeCodexThreadsAcrossPages(t *testing.T) {
 		}
 		if session.ThreadID == "assigned" && session.DisplayName != "Renamed report" {
 			t.Fatalf("assigned thread title = %q", session.DisplayName)
+		}
+		if want := wantUpdatedAt[session.ThreadID]; !session.NativeUpdated.Equal(want) {
+			t.Errorf("thread %s updated at %s, want %s", session.ThreadID, session.NativeUpdated, want)
 		}
 	}
 }
@@ -128,8 +141,8 @@ func serveCatalogFixture() error {
 		cursor string
 		result json.RawMessage
 	}{
-		{"", json.RawMessage(`{"data":[{"id":"assigned"}],"nextCursor":"page-2"}`)},
-		{"page-2", json.RawMessage(`{"data":[{"id":"recent"},{"id":"unassigned"}],"nextCursor":null}`)},
+		{"", json.RawMessage(`{"data":[{"id":"assigned","updatedAt":1794918600}],"nextCursor":"page-2"}`)},
+		{"page-2", json.RawMessage(`{"data":[{"id":"recent","updatedAt":1795009500},{"id":"unassigned"}],"nextCursor":null}`)},
 	} {
 		if err := read("thread/list"); err != nil {
 			return err

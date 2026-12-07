@@ -11,15 +11,21 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const cursorSessionVisibilitySQL = `SELECT composerId,
-	COALESCE(isArchived, 0) = 0 AND COALESCE(isSubagent, 0) = 0
+const cursorDesktopSessionsSQL = `SELECT composerId,
+	COALESCE(isArchived, 0) = 0 AND COALESCE(isSubagent, 0) = 0,
+	json_extract(value, '$.name')
 	FROM composerHeaders`
 
 const workBuddySessionTitlesSQL = `SELECT id, custom_title, title FROM sessions
 	WHERE (deleted_at IS NULL OR deleted_at < 0)
 	AND status <> 'archived'`
 
-func cursorDesktopVisibility(ctx context.Context) (map[string]bool, error) {
+type cursorDesktopSession struct {
+	visible bool
+	title   string
+}
+
+func cursorDesktopSessions(ctx context.Context) (map[string]cursorDesktopSession, error) {
 	config, err := os.UserConfigDir()
 	if err != nil {
 		return nil, err
@@ -29,7 +35,22 @@ func cursorDesktopVisibility(ctx context.Context) (map[string]bool, error) {
 		return nil, err
 	}
 	defer db.Close()
-	return querySessionVisibility(ctx, db, cursorSessionVisibilitySQL)
+	rows, err := db.QueryContext(ctx, cursorDesktopSessionsSQL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	sessions := make(map[string]cursorDesktopSession)
+	for rows.Next() {
+		var id string
+		var visible bool
+		var title sql.NullString
+		if err := rows.Scan(&id, &visible, &title); err != nil {
+			return nil, err
+		}
+		sessions[id] = cursorDesktopSession{visible: visible, title: strings.TrimSpace(title.String)}
+	}
+	return sessions, rows.Err()
 }
 
 func workBuddyVisibleTitles(ctx context.Context, profile string) (map[string]string, error) {
@@ -85,24 +106,6 @@ func openSessionIndex(filename string) (*sql.DB, error) {
 	}
 	address := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
 	return sql.Open("sqlite", address.String())
-}
-
-func querySessionVisibility(ctx context.Context, db *sql.DB, query string) (map[string]bool, error) {
-	rows, err := db.QueryContext(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	visibility := make(map[string]bool)
-	for rows.Next() {
-		var id string
-		var visible bool
-		if err := rows.Scan(&id, &visible); err != nil {
-			return nil, err
-		}
-		visibility[id] = visible
-	}
-	return visibility, rows.Err()
 }
 
 // WorkBuddyProfile resolves the data directory shared by the runner and catalog.
