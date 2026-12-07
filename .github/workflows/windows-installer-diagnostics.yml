@@ -88,11 +88,36 @@ jobs:
           }
 
           . ./desktop/scripts/windows-installer-image-file.ps1
-          . ./desktop/scripts/windows-installer-volume.ps1
+          $helpers = Get-Content -Raw ./desktop/scripts/windows-installer-volume.ps1
+          $selectExisting = 'if (-not $volume) { $volume = $ntfs | Select-Object -First 1 }'
+          if ([regex]::Matches($helpers, [regex]::Escape($selectExisting)).Count -ne 1) {
+            throw 'Could not select the existing disposable VHDX creation path.'
+          }
+          # Use the existing isolated VHDX path even when the backing drive is NTFS.
+          . ([scriptblock]::Create($helpers.Replace($selectExisting, '$volume = $null')))
           $volumeRun = "D:\lm-volume-$([guid]::NewGuid().ToString('N'))"
           try {
+            $sidType = [System.Security.Principal.SecurityIdentifier]
+            $backingOwner = (Get-Acl -LiteralPath 'D:\').GetOwner($sidType)
+            Write-Host "Backing D: volume owner SID: $($backingOwner.Value)"
             $volume = Initialize-WindowsInstallerSmokeVolume -RunDirectory $volumeRun
             $root = $volume.StorageRoot
+            $volumeRoot = [IO.Path]::GetPathRoot($root)
+            if (-not $volume.ImagePath -or (Split-Path -Parent $volume.ImagePath) -ne $volumeRun -or
+                $volumeRoot -in @('D:\', "$env:SystemDrive\")) {
+              throw 'Refusing to set permissions anywhere except the new disposable volume.'
+            }
+            $owner = [Security.Principal.WindowsIdentity]::GetCurrent().User
+            $acl = [Security.AccessControl.DirectorySecurity]::new()
+            $acl.SetOwner($owner)
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($sid in @($owner, [Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+                [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))) {
+              $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+                $sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+              $acl.AddAccessRule($rule)
+            }
+            Set-Acl -LiteralPath $volumeRoot -AclObject $acl
             $app = Join-Path $root 'App'
             Write-Host "Testing storage path $root"
             Invoke-InstallerHelper 'recover-install' @()
