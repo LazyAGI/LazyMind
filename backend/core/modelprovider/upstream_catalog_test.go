@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,12 +89,19 @@ func TestUpstreamModelUsesTypedMetadataAndExactInputLimit(t *testing.T) {
 
 func TestBundledUpstreamCatalogHasModalities(t *testing.T) {
 	path := "../config/upstream_model_catalog.json"
-	if _, err := os.Stat(path); err != nil {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
 		t.Skip("upstream catalog is fetched at image build time and is not checked in")
 	}
-	catalog, err := loadUpstreamCatalog("../config/upstream_model_catalog.json")
 	if err != nil {
-		t.Fatalf("load upstream catalog: %v", err)
+		t.Fatal(err)
+	}
+	var catalog struct {
+		upstreamCatalogFile
+		Sources []string `json:"sources"`
+	}
+	if err := json.Unmarshal(raw, &catalog); err != nil {
+		t.Fatal(err)
 	}
 	var found *upstreamCatalogModel
 	for i := range catalog.Providers["Claude"] {
@@ -109,8 +117,14 @@ func TestBundledUpstreamCatalogHasModalities(t *testing.T) {
 	if !containsModality(found.Input, "image") || !containsModality(found.Input, "text") || !containsModality(found.Output, "text") {
 		t.Fatalf("unexpected modalities: %+v", found)
 	}
-	if len(catalog.Providers["OpenRouter"]) == 0 {
-		t.Fatal("OpenRouter catalog is empty")
+	router := catalog.Providers["OpenRouter"]
+	if router == nil {
+		t.Fatal("upstream catalog is missing the OpenRouter model list")
+	}
+	for _, source := range catalog.Sources {
+		if strings.HasPrefix(source, "https://openrouter.ai/") && len(router) == 0 {
+			t.Fatal("catalog lists OpenRouter as a source but contains no OpenRouter models")
+		}
 	}
 }
 
