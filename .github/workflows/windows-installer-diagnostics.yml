@@ -1,4 +1,4 @@
-name: Replay existing Windows installer
+name: Validate installer fix with existing Windows payload
 
 on:
   push:
@@ -10,7 +10,240 @@ permissions:
   contents: read
 
 jobs:
+  repack:
+    name: Test the native fix and wrap the existing application with NSIS
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      MIRROR_PROFILE: intl
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.3"
+          cache-dependency-path: local/local-runtime-manager/go.sum
+
+      - name: Reproduce the fault and verify the same test with the fix
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $testPatch = @'
+          ZGlmZiAtLWdpdCBhL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50ZW5hbmNlL2lu
+          c3RhbGxhdGlvbl9yZWNvdmVyeV93aW5kb3dzX3Rlc3QuZ28gYi9sb2NhbC9sb2NhbC1ydW50aW1lLW1hbmFnZXIvY21k
+          L2luc3RhbGxlci1tYWludGVuYW5jZS9pbnN0YWxsYXRpb25fcmVjb3Zlcnlfd2luZG93c190ZXN0LmdvCmluZGV4IDY5
+          YmE4Y2ViMy4uMTA1NjI3MTc2IDEwMDY0NAotLS0gYS9sb2NhbC9sb2NhbC1ydW50aW1lLW1hbmFnZXIvY21kL2luc3Rh
+          bGxlci1tYWludGVuYW5jZS9pbnN0YWxsYXRpb25fcmVjb3Zlcnlfd2luZG93c190ZXN0LmdvCisrKyBiL2xvY2FsL2xv
+          Y2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50ZW5hbmNlL2luc3RhbGxhdGlvbl9yZWNvdmVyeV93
+          aW5kb3dzX3Rlc3QuZ28KQEAgLTE4LDcgKzE4LDcgQEAgY29uc3QgKAogCXJlY292ZXJ5VW5pbnN0YWxsZXIgPSAidmVy
+          aWZpZWQgZW1iZWRkZWQgdW5pbnN0YWxsZXIiCiApCiAKLWZ1bmMgVGVzdFN0b3JhZ2VGcmVzaEluc3RhbGxPd25zU3Rh
+          Z2luZ0FuZE1hcmtlcnModCAqdGVzdGluZy5UKSB7CitmdW5jIFRlc3RTdG9yYWdlRnJlc2hJbnN0YWxsUHVibGlzaGVz
+          VmVyaWZpZWRQYXlsb2FkKHQgKnRlc3RpbmcuVCkgewogCXRlc3RzdG9yYWdlLk5ldyh0KQogCXNpZCA6PSB0ZXN0c3Rv
+          cmFnZS5TSUQodCkKIAliYXNlIDo9IHQuVGVtcERpcigpCkBAIC01OCw2ICs1OCwxOSBAQCBmdW5jIFRlc3RTdG9yYWdl
+          RnJlc2hJbnN0YWxsT3duc1N0YWdpbmdBbmRNYXJrZXJzKHQgKnRlc3RpbmcuVCkgewogCQkJdC5FcnJvcmYoImluc3Rh
+          bGxlci1jcmVhdGVkIG9iamVjdCBtdXN0IGJlbG9uZyB0byB0aGUgY3VycmVudCB1c2VyOiAldiIsIGVycikKIAkJfQog
+          CX0KKwlzb3VyY2UgOj0gZmlsZXBhdGguSm9pbihwZW5kaW5nLlN0YWdlLCAiN3otb3V0IiwgIkxhenlNaW5kLmV4ZSIp
+          CisJd3JpdGVTdG9yYWdlRmlsZSh0LCBzb3VyY2UsIHJlY292ZXJ5RXhlY3V0YWJsZSkKKwlvcHRzLlN0YWdlRGlyID0g
+          cGVuZGluZy5TdGFnZQorCWlmIGVyciA6PSBwdWJsaXNoSW5zdGFsbFBheWxvYWQob3B0cyk7IGVyciAhPSBuaWwgewor
+          CQl0LkZhdGFsZigicHVibGlzaCBleHRyYWN0ZWQgZmlsZXMgdG8gQXBwOiAldiIsIGVycikKKwl9CisJcmVxdWlyZVJl
+          Y292ZXJ5UGF0aEFic2VudCh0LCBzb3VyY2UpCisJcmVxdWlyZVJlY292ZXJ5RmlsZSh0LCBmaWxlcGF0aC5Kb2luKGFw
+          cCwgIkxhenlNaW5kLmV4ZSIpLCByZWNvdmVyeUV4ZWN1dGFibGUpCisJcmVxdWlyZVJlY292ZXJ5RmlsZSh0LCBmaWxl
+          cGF0aC5Kb2luKGFwcCwgZnJlc2hVbmluc3RhbGxlciksIHJlY292ZXJ5VW5pbnN0YWxsZXIpCisJaWYgZXJyIDo9IHJ1
+          bkluc3RhbGxlclJvbGxiYWNrKG9wdHMpOyBlcnIgIT0gbmlsIHsKKwkJdC5GYXRhbGYoInJvbGwgYmFjayBiZWZvcmUg
+          dGhlIGluc3RhbGxlciByZWdpc3RlcnMgQXBwOiAldiIsIGVycikKKwl9CisJcmVxdWlyZVJlY292ZXJ5UGF0aEFic2Vu
+          dCh0LCBhcHApCiB9CiAKIGZ1bmMgVGVzdFN0b3JhZ2VMZWdhY3lJbnN0YWxsQ3JlYXRlc093bmVkQXBwKHQgKnRlc3Rp
+          bmcuVCkgewo=
+          '@
+          $fixPatch = @'
+          ZGlmZiAtLWdpdCBhL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50ZW5hbmNlL2lu
+          c3RhbGxhdGlvbl9yZWNvdmVyeV93aW5kb3dzLmdvIGIvbG9jYWwvbG9jYWwtcnVudGltZS1tYW5hZ2VyL2NtZC9pbnN0
+          YWxsZXItbWFpbnRlbmFuY2UvaW5zdGFsbGF0aW9uX3JlY292ZXJ5X3dpbmRvd3MuZ28KaW5kZXggZjJjYjhlMWMwLi44
+          M2VlZDViOTggMTAwNjQ0Ci0tLSBhL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50
+          ZW5hbmNlL2luc3RhbGxhdGlvbl9yZWNvdmVyeV93aW5kb3dzLmdvCisrKyBiL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFu
+          YWdlci9jbWQvaW5zdGFsbGVyLW1haW50ZW5hbmNlL2luc3RhbGxhdGlvbl9yZWNvdmVyeV93aW5kb3dzLmdvCkBAIC01
+          NTcsOCArNTU3LDkgQEAgZnVuYyBtb3ZlSW5zdGFsbEhhbmRsZShoYW5kbGUgd2luZG93cy5IYW5kbGUsIGRlc3RpbmF0
+          aW9uIHN0cmluZywgdm9sdW1lIHVpbnQzMiwKIAlpZiBleHBlY3RlZFBhcmVudCAhPSBuaWwgJiYgcGFyZW50SUQgIT0g
+          KmV4cGVjdGVkUGFyZW50IHsKIAkJcmV0dXJuIGVycm9ycy5OZXcoInRoZSBtb3ZlIGRlc3RpbmF0aW9uIGRpcmVjdG9y
+          eSB3YXMgcmVwbGFjZWQiKQogCX0KLQkvLyBGSUxFX1JFTkFNRV9JTkZPIHJlbmFtZXMgdGhlIHZlcmlmaWVkIGhhbmRs
+          ZSBvbiBOVEZTLiBXaXRoIHplcm8gZmxhZ3MKLQkvLyBpdCBjYW5ub3Qgb3ZlcndyaXRlIGEgZGVzdGluYXRpb24gb3Ig
+          ZmFsbCBiYWNrIHRvIGEgc3RyZWFtZWQgY29weS4KKwkvLyBVc2UgdGhlIG5hdGl2ZSByZW5hbWUgQVBJIGZvciBhIGRl
+          c3RpbmF0aW9uIHJlbGF0aXZlIHRvIHRoZSBwaW5uZWQKKwkvLyBkaXJlY3RvcnkgaGFuZGxlLiBUaGUgV2luMzIgd3Jh
+          cHBlciByZWplY3RzIHRoaXMgY29tYmluYXRpb24gb24gV2luZG93cworCS8vIFNlcnZlci4gWmVybyBmbGFncyBwcmV2
+          ZW50IG92ZXJ3cml0aW5nIGFuIGV4aXN0aW5nIGRlc3RpbmF0aW9uLgogCXR5cGUgZmlsZVJlbmFtZUluZm8gc3RydWN0
+          IHsKIAkJRmxhZ3MgICAgICAgICAgdWludDMyCiAJCVJvb3QgICAgICAgICAgIHdpbmRvd3MuSGFuZGxlCkBAIC01NzUs
+          NyArNTc2LDExIEBAIGZ1bmMgbW92ZUluc3RhbGxIYW5kbGUoaGFuZGxlIHdpbmRvd3MuSGFuZGxlLCBkZXN0aW5hdGlv
+          biBzdHJpbmcsIHZvbHVtZSB1aW50MzIsCiAJaW5mby5Sb290ID0gcGFyZW50CiAJaW5mby5GaWxlTmFtZUxlbmd0aCA9
+          IHVpbnQzMigobGVuKG5hbWUpIC0gMSkgKiAyKQogCWNvcHkodW5zYWZlLlNsaWNlKCZpbmZvLkZpbGVOYW1lLCBsZW4o
+          bmFtZSkpLCBuYW1lKQotCWlmIGVyciA6PSB3aW5kb3dzLlNldEZpbGVJbmZvcm1hdGlvbkJ5SGFuZGxlKGhhbmRsZSwg
+          d2luZG93cy5GaWxlUmVuYW1lSW5mbywgJmJ1ZmZlclswXSwgdWludDMyKGxlbihidWZmZXIpKSk7IGVyciAhPSBuaWwg
+          eworCXZhciBzdGF0dXMgd2luZG93cy5JT19TVEFUVVNfQkxPQ0sKKwlpZiBlcnIgOj0gd2luZG93cy5OdFNldEluZm9y
+          bWF0aW9uRmlsZShoYW5kbGUsICZzdGF0dXMsICZidWZmZXJbMF0sIHVpbnQzMihsZW4oYnVmZmVyKSksIHdpbmRvd3Mu
+          RmlsZVJlbmFtZUluZm9ybWF0aW9uKTsgZXJyICE9IG5pbCB7CisJCWlmIGNvZGUsIG9rIDo9IGVyci4od2luZG93cy5O
+          VFN0YXR1cyk7IG9rIHsKKwkJCWVyciA9IGNvZGUuRXJybm8oKQorCQl9CiAJCXJldHVybiBmbXQuRXJyb3JmKCJwdWJs
+          aXNoICVzOiAldyIsIGRlc3RpbmF0aW9uLCBlcnIpCiAJfQogCXJldHVybiBuaWwK
+          '@
+          # The embedded patches match the local regression and fix byte for byte.
+          foreach ($part in @($testPatch, $fixPatch)) {
+            $patchFile = Join-Path $env:RUNNER_TEMP 'candidate.patch'
+            [IO.File]::WriteAllBytes($patchFile, [Convert]::FromBase64String($part))
+            git apply --recount --ignore-space-change $patchFile
+            if ($LASTEXITCODE -ne 0) { throw 'Could not apply the reviewed candidate patch.' }
+            Push-Location local/local-runtime-manager
+            try {
+              if ($part -eq $testPatch) {
+                $before = & go test -v -count=1 -run '^TestStorage' ./cmd/installer-maintenance 2>&1
+                $beforeExit = $LASTEXITCODE
+                $before | ForEach-Object { Write-Host $_ }
+                if ($beforeExit -eq 0 -or -not ($before -match 'publish extracted files to App:.*The parameter is incorrect')) {
+                  throw 'The regression did not reproduce the installer publication failure.'
+                }
+              } else {
+                go test -v -count=1 -run '^TestStorage' ./cmd/installer-maintenance
+                if ($LASTEXITCODE -ne 0) { throw 'Installer storage tests failed with the candidate.' }
+                $resources = Join-Path $env:GITHUB_WORKSPACE 'desktop/build/windows-x64/installer-resources'
+                New-Item -Path $resources -ItemType Directory -Force | Out-Null
+                $env:CGO_ENABLED = '0'
+                go build -trimpath -buildvcs=false '-ldflags=-s -w' -o (Join-Path $resources 'lazymind-installer-maintenance.exe') ./cmd/installer-maintenance
+                if ($LASTEXITCODE -ne 0) { throw 'Could not build the candidate installer maintenance helper.' }
+              }
+            } finally {
+              Pop-Location
+            }
+          }
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22.22.2"
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47967121313
+          artifact-ids: 16127372024
+          digest-mismatch: error
+          path: ${{ runner.temp }}/source-installer
+
+      - name: Prepare the already-built signed application
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scratch = Join-Path $env:RUNNER_TEMP 'source-installer'
+          $installer = Join-Path $scratch 'LazyMind-windows-x64-installer-0.0.77-af62532a.exe'
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $installer).Hash -ne '57d5c1e20769982e01093555c5621d5c359adcad7963a6751f5983fe56ccf252') {
+            throw 'Wrong source installer.'
+          }
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          & $sevenZip e -y -r "-o$scratch" $installer 'app-64.7z'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not recover the original compressed application.' }
+          $archive = Join-Path $scratch 'app-64.7z'
+          $app = Join-Path $env:GITHUB_WORKSPACE 'desktop/dist/win-unpacked'
+          New-Item -Path $app -ItemType Directory -Force | Out-Null
+          & $sevenZip x -y "-o$app" $archive
+          if ($LASTEXITCODE -ne 0) { throw 'Could not unpack the signed application.' }
+          # Read the four size and path inputs compiled into the signed NSIS installer.
+          $env:LM_DIAGNOSTIC_INSTALLER = $installer
+          $readMetadata = @'
+          const fs = require('node:fs');
+          const zlib = require('node:zlib');
+          const prefix = Buffer.alloc(1024 * 1024);
+          const fd = fs.openSync(process.env.LM_DIAGNOSTIC_INSTALLER, 'r');
+          fs.readSync(fd, prefix, 0, prefix.length, 0);
+          fs.closeSync(fd);
+          const signature = Buffer.from('efbeadde4e756c6c736f6674496e7374', 'hex');
+          const start = prefix.indexOf(signature) - 4;
+          if (start < 0) throw new Error('NSIS first header not found');
+          const block = start + 28;
+          const size = prefix.readUInt32LE(block);
+          const end = block + 4 + (size & 0x7fffffff);
+          if (end > prefix.length) throw new Error('NSIS header extends beyond the read window');
+          const raw = prefix.subarray(block + 4, end);
+          const header = size >>> 31 ? zlib.inflateRawSync(raw) : raw;
+          const pattern = /--minimum-free-space-mb (\d+) --maximum-relative-path-length (\d+) --shipped-app-bytes (\d+) --expanded-python-bytes (\d+)/;
+          const match = pattern.exec(header.toString('utf16le')) ?? pattern.exec(header.subarray(1).toString('utf16le'));
+          if (!match) throw new Error('Could not read the installer preparation arguments');
+          console.log(JSON.stringify(match.slice(1)));
+          '@
+          $metadata = node -e $readMetadata
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the NSIS preparation arguments.' }
+          $limits = $metadata | ConvertFrom-Json
+          $resources = Join-Path $env:GITHUB_WORKSPACE 'desktop/build/windows-x64/installer-resources'
+          @(
+            "!define LAZYMIND_MIN_FREE_SPACE_MB $($limits[0])"
+            "!define LAZYMIND_MAX_RELATIVE_PATH_LENGTH $($limits[1])"
+            "!define LAZYMIND_SHIPPED_APP_BYTES $($limits[2])"
+            "!define LAZYMIND_EXPANDED_PYTHON_BYTES $($limits[3])"
+          ) | Set-Content -LiteralPath (Join-Path $resources 'lazymind-installer-metadata.nsh')
+          "LAZYMIND_REPLAY_ARCHIVE=$archive" >> $env:GITHUB_ENV
+
+      - name: Install the locked Electron packager
+        shell: pwsh
+        working-directory: desktop/electron
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          corepack enable
+          corepack prepare pnpm@10.0.0 --activate
+          npm pkg set 'version=0.0.77'
+          pnpm install --frozen-lockfile --prefer-offline
+
+      - name: Wrap the original compressed application with the candidate helper
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $packagerOverride = @'
+          const fs = require('node:fs')
+          const path = require('node:path')
+          const {createRequire} = require('node:module')
+          const req = createRequire(path.resolve('desktop/electron/package.json'))
+          const packager = createRequire(req.resolve('electron-builder/package.json'))
+          if (packager('app-builder-lib/package.json').version !== '24.13.3') throw new Error('Unexpected packager version')
+          const target = path.join(path.dirname(packager.resolve('app-builder-lib/package.json')), 'out/targets/nsis/NsisTarget.js')
+          const content = fs.readFileSync(target, 'utf8')
+          const original = /^([ ]*)await \(0, archive_1\.archive\)\(format, archiveFile, appOutDir, isBuildDifferentialAware.+;$/gm
+          if (Array.from(content.matchAll(original)).length !== 1) throw new Error('Could not identify the 7-Zip compression call')
+          fs.writeFileSync(target, content.replace(original, "$1if (format !== '7z' || isBuildDifferentialAware || this.isWebInstaller) throw new Error('Unexpected packaging mode');\n$1await require('node:fs').promises.copyFile(process.env.LAZYMIND_REPLAY_ARCHIVE, archiveFile);"))
+          '@
+          node -e $packagerOverride
+          node desktop/scripts/generate-windows-icon.mjs desktop/electron/assets/LazyMind.icns desktop/build/windows-x64/LazyMind.ico
+          $app = Join-Path $env:GITHUB_WORKSPACE 'desktop/dist/win-unpacked'
+          pwsh -NoProfile -NonInteractive -File desktop/scripts/build-windows-x64.ps1 pack-policy-installer -Prepackaged $app
+          $files = @(Get-ChildItem -LiteralPath desktop/dist -File -Filter 'LazyMind-windows-x64-installer-*.exe')
+          if ($files.Count -ne 1) { throw 'Expected exactly one candidate installer.' }
+          $candidate = $files[0].FullName
+          $inspection = Join-Path $env:RUNNER_TEMP 'candidate-inspection'
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          & $sevenZip e -y -r "-o$inspection" $candidate 'app-64.7z' 'lazymind-installer-maintenance.exe'
+          foreach ($pair in @(
+            @{ Original = $env:LAZYMIND_REPLAY_ARCHIVE; Extracted = 'app-64.7z' },
+            @{ Original = 'desktop/build/windows-x64/installer-resources/lazymind-installer-maintenance.exe'; Extracted = 'lazymind-installer-maintenance.exe' }
+          )) {
+            if ((Get-FileHash -LiteralPath $pair.Original).Hash -ne (Get-FileHash -LiteralPath (Join-Path $inspection $pair.Extracted)).Hash) {
+              throw "Unexpected candidate package contents: $($pair.Extracted)"
+            }
+          }
+          "path=$candidate" >> $env:GITHUB_OUTPUT
+          "sha256=$((Get-FileHash -LiteralPath $candidate).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package.outputs.path }}
+          name: candidate-windows-installer
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
   test-windows-installer:
+    needs: repack
     name: Install, verify, and uninstall (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -46,12 +279,10 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Download the installer from the failed run
+      - name: Download the candidate installer
         uses: actions/download-artifact@v8
         with:
-          github-token: ${{ github.token }}
-          run-id: 47967121313
-          artifact-ids: 16127372024
+          name: candidate-windows-installer
           digest-mismatch: error
           path: installer-under-test
 
@@ -59,7 +290,7 @@ jobs:
         id: installer
         shell: pwsh
         env:
-          EXPECTED_SHA256: 57d5c1e20769982e01093555c5621d5c359adcad7963a6751f5983fe56ccf252
+          EXPECTED_SHA256: ${{ needs.repack.outputs.sha256 }}
         run: |
           $ErrorActionPreference = "Stop"
           $installer = @(Get-ChildItem -LiteralPath installer-under-test -File -Filter "*.exe")
@@ -284,97 +515,6 @@ jobs:
           $retainedData = (Get-ItemProperty -LiteralPath 'HKCU:\Software\LazyMind\DesktopStorage').DataRoot
           if ($retainedData -ne (Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT 'Data') -or -not (Test-Path -LiteralPath $retainedData)) {
             throw 'Default uninstall failed to preserve the selected application data.'
-          }
-
-      - name: Diagnose extraction and publication with the existing installer
-        if: always() && steps.install.outcome == 'failure' && env.LAZYMIND_TEST_STORAGE_ROOT != ''
-        shell: pwsh
-        env:
-          INSTALLER_PATH: ${{ steps.installer.outputs.path }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $false
-          $installer = $env:INSTALLER_PATH
-          $scratch = Join-Path $env:RUNNER_TEMP 'lazymind-payload-diagnostic'
-          New-Item -Path $scratch -ItemType Directory | Out-Null
-          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
-          & $sevenZip e -y -r "-o$scratch" $installer 'lazymind-installer-maintenance.exe' 'lazymind-upgrade-uninstaller.exe' 'lazymind-payload.json' 'app-64.7z'
-          if ($LASTEXITCODE -ne 0) { throw 'Could not extract the maintenance helper and embedded payload.' }
-          $helper = Join-Path $scratch 'lazymind-installer-maintenance.exe'
-          $uninstaller = Join-Path $scratch 'lazymind-upgrade-uninstaller.exe'
-          $manifest = Join-Path $scratch 'lazymind-payload.json'
-          $archive = Join-Path $scratch 'app-64.7z'
-          $layout = Join-Path $scratch 'layout.ini'
-          foreach ($file in @($helper, $uninstaller, $manifest, $archive)) {
-            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing embedded file $file" }
-          }
-
-          # Read the four size and path inputs compiled into the signed NSIS installer.
-          $env:LM_DIAGNOSTIC_INSTALLER = $installer
-          $readMetadata = @'
-          const fs = require('node:fs');
-          const zlib = require('node:zlib');
-          const prefix = Buffer.alloc(1024 * 1024);
-          const fd = fs.openSync(process.env.LM_DIAGNOSTIC_INSTALLER, 'r');
-          fs.readSync(fd, prefix, 0, prefix.length, 0);
-          fs.closeSync(fd);
-          const signature = Buffer.from('efbeadde4e756c6c736f6674496e7374', 'hex');
-          const start = prefix.indexOf(signature) - 4;
-          if (start < 0) throw new Error('NSIS first header not found');
-          const block = start + 28;
-          const size = prefix.readUInt32LE(block);
-          const end = block + 4 + (size & 0x7fffffff);
-          if (end > prefix.length) throw new Error('NSIS header extends beyond the read window');
-          const raw = prefix.subarray(block + 4, end);
-          const header = size >>> 31 ? zlib.inflateRawSync(raw) : raw;
-          const pattern = /--minimum-free-space-mb (\d+) --maximum-relative-path-length (\d+) --shipped-app-bytes (\d+) --expanded-python-bytes (\d+)/;
-          const match = pattern.exec(header.toString('utf16le')) ?? pattern.exec(header.subarray(1).toString('utf16le'));
-          if (!match) throw new Error('Could not read the installer preparation arguments');
-          console.log(JSON.stringify(match.slice(1)));
-          '@
-          $metadata = node -e $readMetadata
-          if ($LASTEXITCODE -ne 0) { throw 'Could not read the NSIS preparation arguments.' }
-          $limits = $metadata | ConvertFrom-Json
-
-          function Invoke-InstallerHelper([string]$Command, [string[]]$Arguments) {
-            Write-Host "::group::$Command"
-            try {
-              & $helper $Command @Arguments
-              if ($LASTEXITCODE -ne 0) { throw "$Command exited with code $LASTEXITCODE" }
-            } finally {
-              Write-Host '::endgroup::'
-            }
-          }
-
-          $root = Join-Path (Split-Path -Parent $env:LAZYMIND_TEST_STORAGE_ROOT) 'lm-payload-diagnostic'
-          $app = Join-Path $root 'App'
-          Invoke-InstallerHelper 'recover-install' @()
-          Invoke-InstallerHelper 'plan-install' @('--install-dir', $root, '--requested-dir', $root, '--output', $layout)
-          if (-not (Select-String -LiteralPath $layout -Pattern '^mode=new$' -Quiet)) {
-            throw 'Expected a fresh installation for the payload diagnostic.'
-          }
-          Invoke-InstallerHelper 'prepare-install' @(
-            '--install-dir', $app, '--temp-dir', $env:TEMP,
-            '--minimum-free-space-mb', $limits[0], '--maximum-relative-path-length', $limits[1],
-            '--shipped-app-bytes', $limits[2], '--expanded-python-bytes', $limits[3],
-            '--manifest', $manifest, '--output', $layout, '--installer-pid', "$PID",
-            '--expected-uninstaller', $uninstaller, '--install-version', '0.0.77',
-            '--shortcut-name', 'LazyMind', '--publisher', 'LazyAGI'
-          )
-          $stage = (Select-String -LiteralPath $layout -Pattern '^stage=(.+)$').Matches[0].Groups[1].Value
-          try {
-            Invoke-InstallerHelper 'check-stopped' @()
-            Invoke-InstallerHelper 'mark-install' @('--install-dir', $app, '--stage-dir', $stage)
-            $payload = Join-Path $stage '7z-out'
-            if (-not (Test-Path -LiteralPath $payload -PathType Container)) {
-              throw 'The maintenance helper did not create the private payload directory.'
-            }
-            & $sevenZip x -y "-o$payload" $archive
-            if ($LASTEXITCODE -ne 0) { throw 'Embedded 7-Zip payload could not be extracted.' }
-            Invoke-InstallerHelper 'verify-payload' @('--payload-dir', $payload, '--manifest', $manifest)
-            Invoke-InstallerHelper 'publish-install-payload' @('--install-dir', $app, '--stage-dir', $stage, '--expected-uninstaller', $uninstaller)
-          } finally {
-            Invoke-InstallerHelper 'rollback-install' @('--install-dir', $app, '--stage-dir', $stage)
           }
 
       - name: Collect installer diagnostics
