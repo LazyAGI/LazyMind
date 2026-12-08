@@ -28,6 +28,10 @@ class VerificationError(ValueError):
     """A verification failure with a locally defined, safe-to-log message."""
 
 
+class ArtifactIntegrityError(VerificationError):
+    """A response body differs from the signed size or digest."""
+
+
 class PinnedRedirects(HTTPRedirectHandler):
     def __init__(self, origins):
         self.origins = {origin.rstrip('/') for origin in origins}
@@ -77,21 +81,23 @@ def envelope_key_id(raw):
     return json.loads(raw)['keyId']
 
 
-def digest(stream, expected):
+def digest(stream, expected, *, write=None):
     size, hashed = 0, hashlib.sha256()
     while chunk := stream.read(min(1024 * 1024, expected['size'] - size + 1)):
         size += len(chunk)
         if size > expected['size']:
-            raise VerificationError('Artifact size mismatch')
+            raise ArtifactIntegrityError(f'Artifact size mismatch: expected {expected["size"]} bytes, received at least {size}')
         hashed.update(chunk)
+        if write is not None:
+            write(chunk)
     check_transfer_complete(stream)
     if size != expected['size']:
-        raise VerificationError('Artifact size mismatch')
+        raise ArtifactIntegrityError(f'Artifact size mismatch: expected {expected["size"]} bytes, received {size}')
     if hashed.hexdigest() != expected['sha256']:
-        raise VerificationError('Artifact SHA-256 hash mismatch')
+        raise ArtifactIntegrityError('Artifact SHA-256 hash mismatch')
 
 
-def verified_read(read, filename):
+def verified_read(read, filename, *, retry_integrity=False):
     for attempt in range(1, 4):
         try:
             return read()
@@ -103,9 +109,15 @@ def verified_read(read, filename):
                 retry = error.code in (404, 408, 429, 500, 502, 503, 504)
                 error.close()
             else:
-                reason = str(error) if isinstance(error, VerificationError) else type(cause).__name__
+                if isinstance(error, VerificationError):
+                    reason = str(error)
+                elif isinstance(cause, IncompleteRead):
+                    reason = 'Artifact size mismatch: incomplete transfer'
+                else:
+                    reason = type(cause).__name__
                 retry = isinstance(cause, (TimeoutError, ConnectionError, IncompleteRead)) or (
-                    isinstance(cause, socket.gaierror) and cause.errno == socket.EAI_AGAIN)
+                    isinstance(cause, socket.gaierror) and cause.errno == socket.EAI_AGAIN) or (
+                    retry_integrity and isinstance(error, ArtifactIntegrityError))
             if not retry or attempt == 3:
                 log.error('Read of %s failed (attempt %d/3): %s', filename, attempt, reason)
                 raise

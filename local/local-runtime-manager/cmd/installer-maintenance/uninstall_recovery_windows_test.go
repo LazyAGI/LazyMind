@@ -18,6 +18,34 @@ const uninstallTestExecutable = "the installed uninstaller"
 
 var errUninstallTestInterrupted = errors.New("synthetic interruption after removing one quarantined file")
 
+func TestStorageKeepUninstallRemovesReadOnlyProgramFile(t *testing.T) {
+	f := newUninstallRecoveryFixture(t)
+	license := filepath.Join(f.app, "LICENSE")
+	writeStorageFile(t, license, "read-only program license")
+	retainedLink := filepath.Join(f.data, "linked-license.txt")
+	if err := os.Link(license, retainedLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(license, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.retry(t, "QuietUninstallString"); err != nil {
+		t.Fatalf("move program with a read-only file: %v", err)
+	}
+	stage := f.keepRecoveryStage(t)
+	quarantined := filepath.Join(stage, "old-app", "LICENSE")
+	attributes, err := windows.GetFileAttributes(windows.StringToUTF16Ptr(quarantined))
+	if err != nil || attributes&windows.FILE_ATTRIBUTE_READONLY == 0 {
+		t.Fatalf("quarantined license must still be read-only: attributes=%#x, error=%v", attributes, err)
+	}
+	f.completeUninstall(t, stage, false)
+	requireRecoveryFile(t, retainedLink, "read-only program license")
+	attributes, err = windows.GetFileAttributes(windows.StringToUTF16Ptr(retainedLink))
+	if err != nil || attributes&windows.FILE_ATTRIBUTE_READONLY == 0 {
+		t.Fatalf("retained link must stay read-only: attributes=%#x, error=%v", attributes, err)
+	}
+}
+
 func TestStorageKeepUninstallRetainsRetryEntryThroughPartialUnregistration(t *testing.T) {
 	f := newUninstallRecoveryFixture(t)
 	if err := f.retry(t, "UninstallString"); err != nil {

@@ -217,12 +217,39 @@ class HistoricalEvidenceTests(unittest.TestCase):
                     return io.BytesIO(content)
 
                 with patch.object(sys, 'argv', argv), patch.object(OpenerDirector, 'open', side_effect=fetch), \
-                        patch.object(subprocess, 'run', side_effect=AssertionError('Executed an unverified package')):
-                    with self.assertRaisesRegex(ValueError, '(?i)size|sha-?256|digest|hash|integrity'):
+                        patch.object(subprocess, 'run', side_effect=AssertionError('Executed an unverified package')), \
+                        patch('time.sleep'), self.assertLogs('desktop-update-publication') as log:
+                    with self.assertRaises(ValueError):
                         PROBE['main']()
-                self.assertIn(damaged_url, requested)
+                self.assertEqual(requested.count(damaged_url), 3)
+                name = damaged_url.rsplit('/', 1)[1]
+                mismatch = 'size mismatch' if wrong_size else 'SHA-256 hash mismatch'
+                self.assertIn(f'Read of {name} failed (attempt 3/3): Artifact {mismatch}', log.output[-1])
                 self.assertFalse(args.output.exists())
                 self.assertFalse(args.source_record_output.exists())
+
+    def test_short_historical_download_is_retried_without_reusing_partial_bytes(self):
+        args = self.pair()
+        source = json.loads(args.published_source.read_text())
+        target = json.loads((args.target / 'release.json').read_text())
+        destination = self.root / 'download'
+        destination.mkdir()
+        requested = []
+
+        def fetch(url, **kwargs):
+            name = url.rsplit('/', 1)[1]
+            requested.append(name)
+            raw = (args.source / name).read_bytes()
+            if name == 'package.zip' and requested.count(name) == 1:
+                raw = raw[:-1]
+            return io.BytesIO(raw)
+
+        with patch.object(OpenerDirector, 'open', side_effect=fetch), patch('time.sleep'), \
+                self.assertLogs('desktop-update-publication') as log:
+            package, _ = PROBE['download_source'](source, target, destination)
+        self.assertEqual(requested, ['components.json', 'package.zip', 'package.zip'])
+        self.assertEqual(package.read_bytes(), (args.source / package.name).read_bytes())
+        self.assertIn('Retrying read of package.zip after attempt 1/3: Artifact size mismatch', log.output[0])
 
 
 if __name__ == '__main__':

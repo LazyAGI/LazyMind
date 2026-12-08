@@ -490,6 +490,28 @@ def index_worker(python, command, fixture, overlay, runtime, abi):
     return row['id'] == EXPECTED_ID
 
 
+def download_source_artifact(publisher, opener, path, artifact):
+    def read():
+        try:
+            response = opener.open(artifact['url'], timeout=60)
+        except HTTPError as error:
+            if path.name == 'feed.json' and error.code == 404:
+                error.close()
+                return  # A missing optional delta baseline still allows a full upgrade.
+            raise
+        created = False
+        try:
+            with response as stream, path.open('xb') as file:
+                created = True
+                publisher.digest(stream, artifact, write=file.write)
+        except BaseException:
+            if created:
+                path.unlink()
+            raise
+
+    publisher.verified_read(read, path.name, retry_integrity=True)
+
+
 def download_source(release, target, directory, *, include_feed=False):
     config = target['config']
     require(all(release[key] == config[key] for key in ('platform', 'arch', 'signingIdentity', 'updaterProtocol')),
@@ -517,22 +539,7 @@ def download_source(release, target, directory, *, include_feed=False):
         require(type(limit) is int and limit > 0 and SHA256.fullmatch(artifact['sha256']), 'Invalid artifact size or SHA-256')
         metadata_limit = publisher.MAX_INSTALLED_MANIFEST_BYTES if path.name == 'installed-manifest.json' else MAX_METADATA
         require(path == package or limit <= metadata_limit, path.name + ' exceeds the size limit')
-        digest = hashlib.sha256()
-        size = 0
-        try:
-            response = opener.open(url, timeout=60)
-        except HTTPError as error:
-            if path.name == 'feed.json' and error.code == 404:
-                error.close()
-                continue  # A missing optional delta baseline still allows a full upgrade.
-            raise
-        with response as stream, path.open('xb') as file:
-            while chunk := stream.read(min(1024 * 1024, limit - size + 1)):
-                size += len(chunk)
-                require(size <= limit, path.name + ' exceeds signed size')
-                digest.update(chunk)
-                file.write(chunk)
-        require(size == limit and digest.hexdigest() == artifact['sha256'], path.name + ' size or SHA-256 mismatch')
+        download_source_artifact(publisher, opener, path, artifact)
     return package, catalog
 
 

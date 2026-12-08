@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/storagepath"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/winfile"
@@ -648,7 +649,19 @@ func removeUninstallObject(path string, expected uninstallObject) error {
 			return fmt.Errorf("uninstall object changed before deletion: %s", path)
 		}
 		deleteFile := byte(1)
-		return windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &deleteFile, 1)
+		if err := windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &deleteFile, 1); err != nil {
+			var info windows.ByHandleFileInformation
+			if dir || !errors.Is(err, windows.ERROR_ACCESS_DENIED) ||
+				windows.GetFileInformationByHandle(handle, &info) != nil || info.FileAttributes&windows.FILE_ATTRIBUTE_READONLY == 0 {
+				return fmt.Errorf("mark %s for uninstall deletion: %w", path, err)
+			}
+			// Delete the authenticated link without changing attributes on other hard links.
+			flags := uint32(windows.FILE_DISPOSITION_DELETE | windows.FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE)
+			if err := windows.SetFileInformationByHandle(handle, windows.FileDispositionInfoEx, (*byte)(unsafe.Pointer(&flags)), uint32(unsafe.Sizeof(flags))); err != nil {
+				return fmt.Errorf("mark read-only file %s for uninstall deletion: %w", path, err)
+			}
+		}
+		return nil
 	}, winfile.RetryOptions{MaxWait: purgeRetryLimit})
 }
 
