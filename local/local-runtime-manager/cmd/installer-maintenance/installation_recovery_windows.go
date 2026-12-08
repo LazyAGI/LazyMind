@@ -557,8 +557,9 @@ func moveInstallHandle(handle windows.Handle, destination string, volume uint32,
 	if expectedParent != nil && parentID != *expectedParent {
 		return errors.New("the move destination directory was replaced")
 	}
-	// FILE_RENAME_INFO renames the verified handle on NTFS. With zero flags
-	// it cannot overwrite a destination or fall back to a streamed copy.
+	// Use the native rename API for a destination relative to the pinned
+	// directory handle. The Win32 wrapper rejects this combination on Windows
+	// Server. Zero flags prevent overwriting an existing destination.
 	type fileRenameInfo struct {
 		Flags          uint32
 		Root           windows.Handle
@@ -575,7 +576,11 @@ func moveInstallHandle(handle windows.Handle, destination string, volume uint32,
 	info.Root = parent
 	info.FileNameLength = uint32((len(name) - 1) * 2)
 	copy(unsafe.Slice(&info.FileName, len(name)), name)
-	if err := windows.SetFileInformationByHandle(handle, windows.FileRenameInfo, &buffer[0], uint32(len(buffer))); err != nil {
+	var status windows.IO_STATUS_BLOCK
+	if err := windows.NtSetInformationFile(handle, &status, &buffer[0], uint32(len(buffer)), windows.FileRenameInformation); err != nil {
+		if code, ok := err.(windows.NTStatus); ok {
+			err = code.Errno()
+		}
 		return fmt.Errorf("publish %s: %w", destination, err)
 	}
 	return nil

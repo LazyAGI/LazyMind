@@ -18,10 +18,11 @@ const (
 	recoveryUninstaller = "verified embedded uninstaller"
 )
 
-func TestStorageFreshInstallOwnsStagingAndMarkers(t *testing.T) {
+func TestStorageFreshInstallPublishesVerifiedPayload(t *testing.T) {
 	teststorage.New(t)
 	sid := teststorage.SID(t)
 	base := t.TempDir()
+	t.Chdir(".") // Rollback moves the process out of App and into the temporary storage root.
 	t.Setenv("LOCALAPPDATA", filepath.Join(base, "Local"))
 	root := filepath.Join(base, "storage")
 	app, data := filepath.Join(root, "App"), filepath.Join(root, "Data")
@@ -58,6 +59,19 @@ func TestStorageFreshInstallOwnsStagingAndMarkers(t *testing.T) {
 			t.Errorf("installer-created object must belong to the current user: %v", err)
 		}
 	}
+	source := filepath.Join(pending.Stage, "7z-out", "LazyMind.exe")
+	writeStorageFile(t, source, recoveryExecutable)
+	opts.StageDir = pending.Stage
+	if err := publishInstallPayload(opts); err != nil {
+		t.Fatalf("publish extracted files to App: %v", err)
+	}
+	requireRecoveryPathAbsent(t, source)
+	requireRecoveryFile(t, filepath.Join(app, "LazyMind.exe"), recoveryExecutable)
+	requireRecoveryFile(t, filepath.Join(app, freshUninstaller), recoveryUninstaller)
+	if err := runInstallerRollback(opts); err != nil {
+		t.Fatalf("roll back before the installer registers App: %v", err)
+	}
+	requireRecoveryPathAbsent(t, app)
 }
 
 func TestStorageLegacyInstallCreatesOwnedApp(t *testing.T) {
