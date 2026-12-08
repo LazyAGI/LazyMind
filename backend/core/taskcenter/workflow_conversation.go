@@ -175,7 +175,7 @@ func RecoverExternalWorkflowConversations(ctx context.Context, db *gorm.DB, owne
 	}
 	placeholderTitles := externalWorkflowPlaceholderTitles(db, owner).Select("1").
 		Joins("JOIN task_center_tasks linked ON linked.conversation_id = conversations.id AND linked.user_id = conversations.create_user_id").
-		Where("linked.plugin_session_id = plugin_sessions.id AND linked.archived_at IS NULL")
+		Where("linked.plugin_session_id = plugin_sessions.id AND linked.archived_at IS NULL") // workflow-naming: persistence
 	var sessions []orm.WorkflowSession
 	if err := db.WithContext(ctx).Where("create_user_id = ? AND origin_host = ? AND controller_host = ? AND dismissed = ?",
 		owner, "external-agent", "external-agent", false).
