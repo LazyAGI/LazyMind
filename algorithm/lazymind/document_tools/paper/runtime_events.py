@@ -313,7 +313,13 @@ class AgentCandidatePreview:
         self.pending = []
         self.events = PaperRuntimeEvents(self.pending.append, self.slot)
         self.calls = {}
+        self.section_prefix = None
         self.last_parse = 0.0
+
+    def saved_prefix(self, markdown):
+        self.section_prefix = markdown
+        self.events.preview(markdown)
+        return self.drain()
 
     def drain(self):
         events = self.pending[:]
@@ -335,7 +341,10 @@ class AgentCandidatePreview:
         tag = event.get('tag')
         if tag == 'tool_calls':
             self.flush()
-            self.events.finish_preview()
+            terminal = any(call['name'] in ('paper_submit_candidate', 'paper_prepare_candidate')
+                           for call in self.calls.values())
+            if self.section_prefix is None or terminal:
+                self.events.finish_preview()
             self.calls.clear()
         elif tag == 'tool_call_delta':
             try:
@@ -349,10 +358,12 @@ class AgentCandidatePreview:
                 call = self.calls.setdefault(index, {'name': '', 'arguments': ''})
                 function = fragment.get('function') or {}
                 call['name'] += function.get('name') or ''
-                if call['name'] not in ('paper_submit_candidate', 'paper_prepare_candidate'):
+                section = self.field == 'manuscript' and call['name'] == 'paper_save_section'
+                if not section and call['name'] not in ('paper_submit_candidate', 'paper_prepare_candidate'):
                     continue
                 if not call['arguments']:
-                    self.events.restart('')
+                    if self.section_prefix is None and not section:
+                        self.events.restart('')
                     self.last_parse = 0.0
                 call['arguments'] += function.get('arguments') or ''
                 # A preview failure must not fail a usable manuscript.
@@ -366,10 +377,19 @@ class AgentCandidatePreview:
         from json_repair import loads
         self.last_parse = time.monotonic()
         for call in self.calls.values():
-            if call['name'] not in ('paper_submit_candidate', 'paper_prepare_candidate') or not call['arguments']:
+            section = self.field == 'manuscript' and call['name'] == 'paper_save_section'
+            if not section and call['name'] not in ('paper_submit_candidate', 'paper_prepare_candidate'):
+                continue
+            if not call['arguments']:
                 continue
             try:
                 value = loads(call['arguments'], stream_stable=True)
+                if section and isinstance(value, dict):
+                    chapter = value.get('markdown')
+                    if isinstance(chapter, str):
+                        prefix = self.section_prefix + '\n\n' if self.section_prefix else ''
+                        self.events.preview(prefix + chapter)
+                    continue
                 output = value.get('output') if isinstance(value, dict) else None
                 text = output.get(self.field) if isinstance(output, dict) else None
                 if isinstance(text, str):

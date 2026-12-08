@@ -12,6 +12,7 @@ func TestAddDictionaryWordWithSingleSQLiteConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	sqlDB.SetMaxOpenConns(1)
 	sqlDB.SetMaxIdleConns(1)
 	selectLocal(t, s)
@@ -21,6 +22,10 @@ func TestAddDictionaryWordWithSingleSQLiteConnection(t *testing.T) {
 	}
 	sense := DictionarySense{ID: "sense", EntryID: entry.ID, Translation: "推理", PartOfSpeech: "noun"}
 	if err := s.db.Create(&sense).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Selecting a dictionary entry loads the bundled indexes before the save request.
+	if _, err := s.LookupDictionary(t.Context(), entry.Language, entry.Term); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)

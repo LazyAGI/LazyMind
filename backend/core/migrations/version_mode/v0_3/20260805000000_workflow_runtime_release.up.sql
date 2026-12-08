@@ -835,6 +835,7 @@ CREATE TABLE IF NOT EXISTS external_agent_bindings (
     provider VARCHAR(32) NOT NULL,
     host_id VARCHAR(128) NOT NULL DEFAULT 'host-legacy',
     provider_thread_id VARCHAR(128) NOT NULL,
+    execution_host_id VARCHAR(128) NOT NULL DEFAULT '',
     managed_by_lazymind BOOLEAN NOT NULL DEFAULT FALSE,
     created_by_user_id VARCHAR(255) NOT NULL,
     created_at TIMESTAMP NOT NULL,
@@ -1308,6 +1309,7 @@ CREATE TABLE IF NOT EXISTS external_agent_bindings (
     provider VARCHAR(32) NOT NULL,
     host_id VARCHAR(128) NOT NULL,
     provider_thread_id VARCHAR(128) NOT NULL,
+    execution_host_id VARCHAR(128) NOT NULL DEFAULT '',
     managed_by_lazymind BOOLEAN NOT NULL DEFAULT FALSE,
     created_by_user_id VARCHAR(255) NOT NULL,
     created_at DATETIME NOT NULL,
@@ -4032,3 +4034,13 @@ CREATE INDEX idx_adaptive_assessment_lease ON workflow_adaptive_assessments(phas
 -- Native synchronous callers wait until adaptive terminal processing finishes.
 ALTER TABLE plugin_session_steps ADD COLUMN adaptive_boundary_pending BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE plugin_slot_revisions ADD COLUMN restored_from_revision INTEGER;
+
+CREATE TABLE IF NOT EXISTS paper_draft_sections (
+    session_id VARCHAR(36) NOT NULL REFERENCES plugin_sessions(id) ON DELETE CASCADE,
+    scope_id VARCHAR(64) NOT NULL,
+    section_id INTEGER NOT NULL,
+    markdown TEXT NOT NULL,
+    sha256 VARCHAR(64) NOT NULL,
+    metadata TEXT NOT NULL,
+    PRIMARY KEY (scope_id, section_id)
+);

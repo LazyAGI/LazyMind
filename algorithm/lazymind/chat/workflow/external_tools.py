@@ -159,7 +159,9 @@ def _selected(request: ExternalToolRequest, *, listing: bool = False, files=None
                                     f'Package tool {name!r} needs an explicit LazyMind service adapter.')
         path, binding, function = entry
         valid_binding = files.get(path) == binding.encode()
-        if is_paper and name != 'paper_import_sources':
+        if is_paper and name != 'paper_save_section':
+            valid_binding = valid_binding or files.get(path) == paper_adapter.PREVIOUS_PAPER_BINDING.encode()
+        if is_paper and name not in {'paper_import_sources', 'paper_save_section'}:
             valid_binding = valid_binding or files.get(path) == paper_adapter.LEGACY_PAPER_BINDING.encode()
         if owners.get(name) != path or not valid_binding:
             raise ExternalToolError('TOOL_NOT_ALLOWED', 'The package tool binding is not an audited service adapter.')

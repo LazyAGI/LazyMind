@@ -1,9 +1,10 @@
 import notifications from './notifications-zh-CN';
+import desktopUpdates from './desktop-updates-zh-CN';
 import { evolutionControlsZh } from "@/modules/selfEvolution/shared/controlTranslations";
 import { zhCNErrorMessages } from "./error-codes";
 
 const zhCN = {
-
+  desktopUpdates,
   nodeDependency: {
     "guidePrerequisite": "需要 Node.js 22.19 或更高版本，已安装的兼容版本可直接使用。",
     "title": "Node.js 运行环境",
@@ -4491,6 +4492,9 @@ const zhCN = {
       invalid: "请输入有效的 HEX、RGB 或 RGBA 颜色值。",
     },
     writerImageGroups: {
+      insertBefore: "在此之前插入图片",
+      insertAfter: "在此之后插入图片",
+      insertInside: "插入到此区块内",
       merge: "合并为滑动图组",
       title: "图片展示方式",
       setSliding: "设为滑动图组",
@@ -4692,6 +4696,7 @@ const zhCN = {
       },
     },
     writerMarkdown: {
+      exitEditing: "退出编辑",
       documentRegion: "Markdown 文档",
       uploadImage: {
         dialogTitle: "图片设置",
@@ -5180,6 +5185,7 @@ const zhCN = {
     workflowStatusInputsChanged: "等待重新生成",
     workflowRegenerate: "重新生成",
     workflowStatusWaiting: "等待审批",
+    workflowReplyNeeded: "待回复",
     workflowStatusWaitingInput: "等待用户输入",
     workflowStatusNextStep: "等待下一步",
     workflowStatusStartFailed: "启动失败",
@@ -5648,6 +5654,7 @@ const zhCN = {
     unpinConversationSuccess: "已取消置顶",
     pinConversationFailed: "置顶状态更新失败，请重试",
     filterConversationType: "筛选对话来源",
+    loadingConversationSources: "正在检测对话来源…",
     lazyMindConversation: "LazyMind 对话",
     selectAtLeastOneConvType: "请至少选择一个",
     selectConversationToExport: "请先选择要导出的会话",
@@ -11762,7 +11769,7 @@ const zhCN = {
     batchProgress: "正在整理第 {{current}}/{{total}} 批",
     cancelConfirm: "确定取消本次整理？", cancelConfirmHint: "取消后不会应用本次整理结果，会话将保持原来的归属。", confirmCancel: "确认取消", continueOrganizing: "继续整理",
     groups: "对话组", newGroup: "新建对话组", editGroup: "编辑对话组", groupName: "组名",
-    scope: "收录范围（选填）", save: "保存", removeGroup: "移除组", moveToGroup: "移入对话组",
+    scope: "收录范围（选填）", save: "保存", removeGroup: "删除对话组", moveToGroup: "移入对话组",
     removeFromGroup: "移出当前组", newAndMove: "新建组并归入", organize: "整理会话",
     recentResult: "最近一次整理", more: "整理选项", title: "历史会话整理", noResult: "还没有整理结果",
     assigned: "已归组", free: "暂未归组", keepFree: "保持未归组", done: "整理完成",
@@ -11778,8 +11785,8 @@ const zhCN = {
     deleteLocked: "整理期间，开始整理时已有的自由会话暂不可删除、归档或移动分组；仍可查看和继续聊天，新建会话不受影响。",
     namesLocked: "整理期间暂不可新建或重命名分组",
     nameDuplicate: "这个组名已经存在", scopeHint: "说明这个组适合收录哪些对话；编辑不会迁移已有成员。", failedHint: "对话和对话组保持原样。", canceledHint: "快照已解锁，对话归属没有改变。", summary: "已归组 {{organized}} · 未归组 {{free}} · 跳过 {{skipped}}", corrected: "已调整", editGroupShort: "编辑组", undo: "撤销本次整理", createAndMove: "创建并归入", movedTo: "已移入“{{name}}”", newAndMoveEllipsis: "新建组并归入…", createdAndMoved: "已新建“{{name}}”并归入对话",
-    created: "对话组已创建", updated: "对话组已更新", removeConfirm: "移除“{{name}}”？",
-    removeHint: "组内对话会恢复为未归组；置顶和归档状态都会保留。",
+    created: "对话组已创建", updated: "对话组已更新", removeConfirm: "删除对话组“{{name}}”？",
+    removeHint: "删除后，组内对话将保留，并回到未分组。",
     expandGroup: "展开对话组 {{name}}", collapseGroup: "收起对话组 {{name}}", newChatInGroup: "在组内新建对话",
     newChatInNamedGroup: "在 {{name}} 中新建对话", groupMore: "{{name}} 的更多操作", noUnpinned: "组内还没有未置顶对话",
     selectAllInGroup: "全选 {{name}} 中的对话",

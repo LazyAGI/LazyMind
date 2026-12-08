@@ -280,6 +280,27 @@ describe('shared workflow compact layout', () => {
     },
   );
 
+  it('keeps the running stage marker beside its label when switching tabs', async () => {
+    fixture.session.status = 'active';
+    fixture.session.steps![1].status = 'running';
+    fixture.session.projection = {
+      display: { status: 'running', reason: 'running', approval_step_id: '' },
+      past: ['prepare'], current: ['write_document'],
+    };
+    render(<WorkflowPanel conversationId='layout-test' />);
+    const draft = await screen.findByRole('tab', { name: /成稿/, selected: true });
+    const label = within(draft).getByText('成稿').parentElement;
+    expect(draft.querySelector('.workflow-panel__step-status--running')?.previousElementSibling).toBe(label);
+
+    fireEvent.click(screen.getByRole('tab', { name: /写作准备/ }));
+    await screen.findByRole('tab', { name: /写作准备/, selected: true });
+    expect(within(draft).getByRole('img', { name: '当前' }).previousElementSibling).toBe(label);
+
+    fireEvent.click(draft);
+    await screen.findByRole('tab', { name: /成稿/, selected: true });
+    expect(draft.querySelector('.workflow-panel__step-status--running')?.previousElementSibling).toBe(label);
+  });
+
   it('preserves a tab selected before the initial follow effect runs', async () => {
     fixture.ui.tabs!.push({ id: 'optional', label: '可选步骤', slots: [] });
     fixture.session.projection!.nodes = { optional: {
@@ -1009,6 +1030,20 @@ describe('shared workflow compact layout', () => {
     const footer = screen.getByRole('group', { name: '工作流会话操作' });
     expect(within(footer).getByRole('button', { name: '写作准备' })).toBeVisible();
     expect(within(footer).getByRole('button', { name: '成稿' })).toBeVisible();
+  });
+
+  it.each([
+    ['生成四页\n\nClarification answers:\n输出格式？HTML', '\n\nConfirmed workflow parameters:\n{"slide_count":"4","format":"html"}\n\nConfirmed workflow parameters:\n{"format":"html","slide_count":"4"}'],
+    ['按样例写作\n{"sections":["引言","正文"]}', '\n\nConfirmed workflow parameters:\n{"word_target":500}'],
+    ['请保留以下 JSON：\n{"caption":"示例"}', ''],
+    ['说明\n\nConfirmed workflow parameters:\n{"draft":true}\n还有补充', ''],
+  ])('shows user intent without trailing execution parameters (%#)', async (visible, suffix) => {
+    fixture.session.intent_context = JSON.stringify({ text: visible + suffix });
+    render(<WorkflowPanel conversationId='layout-test' />);
+    fireEvent.click(screen.getByRole('button', { name: '工作流操作' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /用户意图/ }));
+    const dialog = screen.getByRole('dialog', { name: '用户意图' });
+    expect(within(dialog).getByText(visible, { normalizer: text => text })).toBeInTheDocument();
   });
 
   it('opens user intent from the menu and returns focus when dismissed with Escape', async () => {
@@ -1809,7 +1844,7 @@ describe('external workflow surface boundary', () => {
           id: 'review', step_id: 'prepare', execution_id: 'old-attempt', status: 'pending', version: 1, manifest_hash: 'hash',
         }] : [],
         active_executions: 0, active_execution_ids: [], admission: { can_begin: false },
-        binding: { bound: true, generation: 1 },
+        binding: { bound: true },
         delivery: scenario === 'delivery-pending' ? { kind: 'continue', status: 'accepted' } : null,
         available_actions: ['save', 'continue', 'resume', 'rewind', 'retry', 'confirm', 'confirm_and_continue'],
       } as WorkflowControlView;
@@ -1912,7 +1947,7 @@ describe('external workflow surface boundary', () => {
     const control = {
       protocol: 'workflow.control.v1', session_id: 'layout-test', state_version: 2,
       continuation: 'awaiting_executor', reviews: [], active_executions: 1, active_execution_ids: ['attempt-1'],
-      admission: { can_begin: false }, binding: { bound: true, generation: 1 }, delivery: null,
+      admission: { can_begin: false }, binding: { bound: true }, delivery: null,
       available_actions: ['stop'],
     } as WorkflowControlView;
     const execute = vi.fn(async () => {});
@@ -1936,7 +1971,7 @@ describe('external workflow surface boundary', () => {
     const control = {
       protocol: 'workflow.control.v1', session_id: 'layout-test', state_version: 2,
       continuation: 'awaiting_user', reviews: [review], active_executions: 0, active_execution_ids: [],
-      admission: { can_begin: false }, binding: { bound: true, generation: 1 }, delivery: null,
+      admission: { can_begin: false }, binding: { bound: true }, delivery: null,
       available_actions: ['confirm', 'confirm_and_continue', 'rewind'],
     } as WorkflowControlView;
     const execute = vi.fn(async () => {});
@@ -1957,7 +1992,7 @@ describe('external workflow surface boundary', () => {
     const control = {
       protocol: 'workflow.control.v1', session_id: 'layout-test', state_version: 1,
       continuation: 'completed', reviews: [], active_executions: 0, active_execution_ids: [],
-      admission: { can_begin: false }, binding: { bound: true, generation: 1 }, delivery: null,
+      admission: { can_begin: false }, binding: { bound: true }, delivery: null,
       available_actions: ['rewind'],
     } as WorkflowControlView;
     render(<WorkflowPanel conversationId='layout-test' embedded onRefresh={vi.fn(async () => {})}
@@ -2006,7 +2041,7 @@ describe('external workflow surface boundary', () => {
     const control = {
       protocol: 'workflow.control.v1', session_id: 'layout-test', state_version: 1,
       continuation: 'completed', reviews: [], active_executions: 0, active_execution_ids: [],
-      admission: { can_begin: false }, binding: { bound: true, generation: 1 }, delivery: null,
+      admission: { can_begin: false }, binding: { bound: true }, delivery: null,
       available_actions: ['rewind'],
     } as WorkflowControlView;
     render(<WorkflowPanel conversationId='layout-test'

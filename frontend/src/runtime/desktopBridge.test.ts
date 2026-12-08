@@ -19,6 +19,7 @@ import {
   agentExecutableBindings,
   authorizeLocalWorkspace,
   agentIntegrationStatuses,
+  readAgentIntegrationStatus,
   agentIntegrationAction,
   bindAgentExecutable,
   executorIntegrationAction,
@@ -57,6 +58,24 @@ describe("browser Assistant Bridge session synchronization", () => {
     const fetchMock = mockBridgeRequests().mockResolvedValue(new Response(JSON.stringify({ agents: {} }), { status: 200 }));
     await agentIntegrationStatuses(true);
     expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:19091/v1/agents?refresh_installations=true", expect.anything());
+  });
+
+  it("reads only the requested agent from the browser bridge", async () => {
+    mocks.user.mockReturnValue(null);
+    const status = { agent: "deepseek-harness", state: "ready", enabled: false };
+    const fetchMock = mockBridgeRequests().mockResolvedValue(Response.json(status));
+    await expect(readAgentIntegrationStatus("deepseek-harness")).resolves.toEqual(status);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:19091/v1/agents/deepseek-harness", expect.anything());
+  });
+
+  it("reads the requested agent through the native desktop bridge when available", async () => {
+    mocks.user.mockReturnValue(null);
+    const status = { agent: "deepseek-harness", state: "enabled" };
+    Object.defineProperty(window, "lazymindDesktop", {
+      configurable: true, value: { agentIntegrationStatuses: async () => ({ agents: { "deepseek-harness": status } }) },
+    });
+    await expect(readAgentIntegrationStatus("deepseek-harness")).resolves.toEqual(status);
   });
 
   it("passes the Electron status timeout through to the Agent settings page", async () => {

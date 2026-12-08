@@ -20,7 +20,8 @@ FIELDS = {
     'data_analysis': ('data', 'experiment', 'data_context', 'study_design', 'result_meta'),
     'write_document': ('papers', 'question', 'evidence', 'analysis', 'charts', 'outline', 'manuscript',
                        'review', 'review_data', 'selected_issue_ids', 'writing_materials', 'media_assets'),
-    'peer_review': ('manuscript', 'papers', 'charts'),
+    'peer_review': ('manuscript', 'papers', 'charts', 'writing_materials', 'question',
+                    'source_data', 'data', 'study_design', 'data_context', 'result_meta'),
     'reading_reflection': ('papers', 'evidence'),
 }
 FIELDS['write_outline'] = FIELDS['write_document']
@@ -268,6 +269,8 @@ def validate_input(step, value):
         allowed.add('constraints')
     if module == 'experiment':
         allowed.add('input_is_demo')
+    if module == 'peer_review':
+        allowed.add('initial_materials')
     if not isinstance(value, dict) or set(value) - allowed:
         raise ValueError(f'{step} 输入含未知字段')
     text(value.get('topic'), 'topic')
@@ -277,7 +280,13 @@ def validate_input(step, value):
         from .review.inputs import select_materials
         if value.get('manuscript') is not None:
             text(value['manuscript'], 'manuscript')
+        for raw_field in ('writing_materials', 'question', 'source_data', 'data',
+                          'study_design', 'data_context', 'result_meta'):
+            if value.get(raw_field) is not None:
+                validate_value(raw_field, value[raw_field])
         value = select_materials(value)
+        fields = ('manuscript', 'papers', 'charts',
+                  *(('initial_materials',) if value.get('initial_materials') else ()))
     result = {'topic': value['topic'], 'request': value.get('request', '')}
     if module == 'experiment' and 'input_is_demo' in value:
         if type(value['input_is_demo']) is not bool:
@@ -296,7 +305,7 @@ def validate_input(step, value):
     elif 'mode' in value:
         raise ValueError(f'{step} 不接受 mode')
     for field in fields:
-        item = value.get(field, [] if field in ('papers', 'charts', 'selected_issue_ids') else None)
+        item = value.get(field, [] if field in ('papers', 'charts', 'selected_issue_ids', 'initial_materials') else None)
         if field == 'papers':
             item = normalize_papers(item)
         if (module in {'write_outline', 'write_document', 'revise_document'} and item is not None
@@ -322,6 +331,15 @@ def validate_input(step, value):
                 for key in ('id', 'title', 'caption', 'svg'):
                     text(chart.get(key), f'chart.{key}')
             unique([chart['id'] for chart in item], 'chart.id')
+        elif module == 'peer_review' and field == 'initial_materials':
+            if not isinstance(item, list):
+                raise ValueError('initial_materials 必须是列表')
+            for entry in item:
+                if not isinstance(entry, dict):
+                    raise ValueError('initial_materials 条目必须是对象')
+                for key in ('id', 'title', 'text'):
+                    text(entry.get(key), f'initial_material.{key}')
+            unique([entry['id'] for entry in item], 'initial_material.id')
         elif item is not None or field in ('charts', 'selected_issue_ids'):
             validate_value(field, item, allow_metadata=module == 'peer_review')
         result[field] = copy.deepcopy(item)
