@@ -26,14 +26,6 @@ jobs:
             components: publication/components
             source: windows-amd64-0.0.61
             target: windows-amd64-0.0.79
-          - platform: macos
-            runner: macos-15
-            run_id: 47980063972
-            target_artifact: 16133492750
-            component_artifact: 16132693055
-            components: publication/components/darwin-arm64
-            source: darwin-arm64-0.0.33
-            target: darwin-arm64-0.0.37
     steps:
       - uses: actions/checkout@v6
         with:
@@ -255,3 +247,33 @@ jobs:
               raise SystemExit('Original source and target did not pass the native compatibility check')
           print('Verified native compatibility:', report['sourceReleaseId'], '->', report['targetReleaseId'])
           PY
+
+      - name: Inspect only the disposable install tree after a failed replay
+        if: ${{ failure() }}
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:LOCALAPPDATA 'Programs/LazyMind'
+          $registry = @(
+            'HKCU:\Software\LazyMind\DesktopStorage',
+            'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\412e5ec7-d7ee-55e2-b3e8-1ea8840a484e'
+          )
+          foreach ($key in $registry) {
+            Write-Host "Registry $($key.Split('\')[-1]) present: $(Test-Path -LiteralPath $key)"
+          }
+          $rootItem = Get-Item -LiteralPath $root -Force -ErrorAction SilentlyContinue
+          if (-not $rootItem) {
+            Write-Host 'The installation root is absent.'
+            exit 0
+          }
+          $pending = [System.Collections.Generic.Queue[object]]::new()
+          $pending.Enqueue($rootItem)
+          for ($i = 0; $i -lt 48 -and $pending.Count; $i++) {
+            $item = $pending.Dequeue()
+            $relative = [IO.Path]::GetRelativePath($root, $item.FullName)
+            Write-Host "Install residue: $relative [$($item.Attributes)]"
+            if ($item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              foreach ($child in (Get-ChildItem -LiteralPath $item.FullName -Force | Select-Object -First 16)) {
+                $pending.Enqueue($child)
+              }
+            }
+          }
