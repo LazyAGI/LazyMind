@@ -1,0 +1,459 @@
+name: Replay existing Windows installer
+
+on:
+  push:
+    branches: [fix-1116]
+    paths: [.github/workflows/windows-installer-diagnostics.yml]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  test-windows-installer:
+    name: Install, verify, and uninstall (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            install_arguments: "/S --simple-install"
+            verify_installer_warmup: false
+            smoke_timeout_ms: 1800000
+          - os: windows-2025
+            install_arguments: "/S --full-install"
+            verify_installer_warmup: true
+            smoke_timeout_ms: 300000
+
+    steps:
+      - name: Checkout smoke test scripts
+        uses: actions/checkout@v6
+        with:
+          ref: af62532a089f4ff250749153a820b52c370701f9
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout volume helper for this workflow
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: installer-volume-workflow
+          sparse-checkout: |
+            desktop/scripts/windows-installer-volume.ps1
+            desktop/scripts/windows-installer-image-file.ps1
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download the installer from the failed run
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47967121313
+          artifact-ids: 16127372024
+          digest-mismatch: error
+          path: installer-under-test
+
+      - name: Resolve installer under test
+        id: installer
+        shell: pwsh
+        env:
+          EXPECTED_SHA256: 57d5c1e20769982e01093555c5621d5c359adcad7963a6751f5983fe56ccf252
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = @(Get-ChildItem -LiteralPath installer-under-test -File -Filter "*.exe")
+          if ($installer.Count -ne 1) {
+            throw "Expected exactly one downloaded installer; found $($installer.Count)"
+          }
+
+          $actualHash = (Get-FileHash -LiteralPath $installer[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $env:EXPECTED_SHA256) {
+            throw "Downloaded installer hash mismatch: expected $env:EXPECTED_SHA256, got $actualHash"
+          }
+          "path=$($installer[0].FullName)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+
+      - name: Install
+        id: install
+        continue-on-error: true
+        shell: pwsh
+        env:
+          INSTALLER_PATH: ${{ steps.installer.outputs.path }}
+          INSTALL_ARGUMENTS: ${{ matrix.install_arguments }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          "Installer arguments: $env:INSTALL_ARGUMENTS"
+          . (Join-Path $env:GITHUB_WORKSPACE 'installer-volume-workflow/desktop/scripts/windows-installer-image-file.ps1')
+          . (Join-Path $env:GITHUB_WORKSPACE 'installer-volume-workflow/desktop/scripts/windows-installer-volume.ps1')
+          $runDirectory = "D:\lm-volume-$([guid]::NewGuid().ToString('N'))"
+          "LAZYMIND_TEST_VOLUME_RUN_DIRECTORY=$runDirectory" | Add-Content -LiteralPath $env:GITHUB_ENV
+          $volume = Initialize-WindowsInstallerSmokeVolume -RunDirectory $runDirectory -UseDedicatedVolume
+          $storageRoot = $volume.StorageRoot
+          "LAZYMIND_TEST_STORAGE_ROOT=$storageRoot" | Add-Content -LiteralPath $env:GITHUB_ENV
+          $env:INSTALL_ARGUMENTS = "$env:INSTALL_ARGUMENTS /D=$storageRoot"
+          $install = Start-Process -FilePath $env:INSTALLER_PATH -ArgumentList $env:INSTALL_ARGUMENTS -Wait -PassThru
+          "Installer test storage: $storageRoot"
+          "Installer exit code: $($install.ExitCode)"
+          if ($install.ExitCode -ne 0) {
+            $unsignedExitCode = [uint32]$install.ExitCode
+            throw "Installer exited with code $($install.ExitCode) (0x$($unsignedExitCode.ToString('X8')))"
+          }
+
+      - name: Verify installed files and registry
+        id: verify
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: '0.0.77'
+          EXPECT_WINDOWS_POLICY: 'true'
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installDir = Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "App"
+          $app = Join-Path $installDir "LazyMind.exe"
+          $uninstaller = Join-Path $installDir "Uninstall LazyMind.exe"
+          foreach ($requiredFile in @($app, $uninstaller)) {
+            if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
+              throw "Installed file is missing: $requiredFile"
+            }
+          }
+          $actualData = (Get-ItemProperty -LiteralPath 'HKCU:\Software\LazyMind\DesktopStorage').DataRoot
+          if ([IO.Path]::GetFullPath($actualData) -ne (Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT 'Data')) {
+            throw 'The actual DataRoot does not match the selected storage volume.'
+          }
+          if ((Get-Item -LiteralPath (Join-Path $installDir '.lazymind-installed')).Length -ne 0) {
+            throw 'The installer-managed App flag is missing or invalid.'
+          }
+          if (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'lazymind-desktop-updater\installer.exe')) {
+            throw 'An unnecessary full installer was cached on the system volume.'
+          }
+
+          $runtime = Join-Path $installDir "resources\runtime"
+          $bin = Join-Path $runtime "bin"
+          if ($env:EXPECT_WINDOWS_POLICY -eq 'true') {
+            & (Join-Path $bin 'lazymind-update-helper.exe') verify-identity
+            if ($LASTEXITCODE -ne 0) { throw 'Installed Windows policy application did not pass its signed manifest' }
+          }
+          $manifest = Get-Content -Raw -LiteralPath (Join-Path $runtime "manifest.json") | ConvertFrom-Json -AsHashtable
+          foreach ($requiredPin in @("lark-cli.sha256", "feishu-credential-helper.sha256", "github-auth-helper.sha256")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $bin $requiredPin) -PathType Leaf)) {
+              throw "Missing installed runtime checksum: $requiredPin"
+            }
+          }
+          foreach ($file in Get-ChildItem -LiteralPath $bin -File) {
+            if ($file.Extension -notin @(".exe", ".sha256")) { continue }
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash
+            if ($manifest.checksums["bin/$($file.Name)"] -ne $hash) {
+              throw "Installed runtime manifest checksum mismatch: $($file.Name)"
+            }
+            if ($file.Extension -eq ".sha256") {
+              $exe = Join-Path $bin ($file.BaseName + ".exe")
+              $pin = (Get-Content -Raw -LiteralPath $file.FullName).Trim()
+              if ($pin -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash) {
+                throw "Installed runtime executable checksum mismatch: $exe"
+              }
+            }
+          }
+
+          $uninstallEntries = @()
+          foreach ($view in @([Microsoft.Win32.RegistryView]::Registry64, [Microsoft.Win32.RegistryView]::Registry32)) {
+            $baseKey = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryHive]::CurrentUser, $view)
+            try {
+              $uninstallKey = $baseKey.OpenSubKey("Software\Microsoft\Windows\CurrentVersion\Uninstall")
+              if ($null -eq $uninstallKey) {
+                "HKCU $view uninstall key does not exist"
+                continue
+              }
+              try {
+                foreach ($subkeyName in $uninstallKey.GetSubKeyNames()) {
+                  $subkey = $uninstallKey.OpenSubKey($subkeyName)
+                  try {
+                    $displayName = [string]$subkey.GetValue("DisplayName", "")
+                    $displayVersion = [string]$subkey.GetValue("DisplayVersion", "")
+                    $uninstallString = [string]$subkey.GetValue("UninstallString", "")
+                    if ($displayName -like "*LazyMind*") {
+                      "Found uninstall entry: view=$view key=$subkeyName name=$displayName version=$displayVersion command=$uninstallString"
+                    }
+                    if ($displayName -eq "LazyMind") {
+                      $uninstallEntries += [pscustomobject]@{
+                        View = $view
+                        Key = $subkeyName
+                        DisplayVersion = $displayVersion
+                        UninstallString = $uninstallString
+                      }
+                    }
+                  } finally {
+                    if ($null -ne $subkey) { $subkey.Dispose() }
+                  }
+                }
+              } finally {
+                $uninstallKey.Dispose()
+              }
+            } finally {
+              $baseKey.Dispose()
+            }
+          }
+          $uninstallEntries = @($uninstallEntries | Sort-Object Key -Unique)
+          if ($uninstallEntries.Count -ne 1) {
+            throw "Expected one LazyMind uninstall registry entry; found $($uninstallEntries.Count)"
+          }
+          if ([string]$uninstallEntries[0].DisplayVersion -ne $env:EXPECTED_VERSION) {
+            throw "Registry version mismatch: expected $env:EXPECTED_VERSION, got $($uninstallEntries[0].DisplayVersion)"
+          }
+
+          $productVersion = (Get-Item -LiteralPath $app).VersionInfo.ProductVersion
+          if ($env:EXPECTED_VERSION -notmatch '^(\d+)\.(\d+)\.(\d+)') {
+            throw "Cannot derive Windows ProductVersion from release version: $env:EXPECTED_VERSION"
+          }
+          $expectedProductVersion = "$($Matches[1]).$($Matches[2]).$($Matches[3]).0"
+          if ($productVersion -ne $expectedProductVersion) {
+            throw "Executable ProductVersion mismatch: expected $expectedProductVersion, got $productVersion"
+          }
+
+      - name: Verify installer warmup result
+        id: installer_warmup
+        if: steps.verify.outcome == 'success' && matrix.verify_installer_warmup
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $metricsPath = Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "Data\Logs\desktop\startup-metrics-latest.json"
+          if (-not (Test-Path -LiteralPath $metricsPath -PathType Leaf)) {
+            throw "Installer warmup metrics are missing: $metricsPath"
+          }
+          $metrics = Get-Content -LiteralPath $metricsPath -Raw | ConvertFrom-Json
+          if ($metrics.launchKind -ne "installer-warmup") {
+            throw "Unexpected installer warmup launch kind: $($metrics.launchKind)"
+          }
+          if ($metrics.outcome -ne "success") {
+            throw "Installer warmup failed: outcome=$($metrics.outcome), failureCode=$($metrics.failureCode)"
+          }
+          "Installer warmup completed successfully in $($metrics.completedMs)ms"
+
+      - name: Run packaged application smoke
+        id: smoke
+        if: steps.verify.outcome == 'success' && (!matrix.verify_installer_warmup || steps.installer_warmup.outcome == 'success')
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $app = Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "App\LazyMind.exe"
+          # Reproduce shells launched by another Electron application. Without
+          # the native launcher this makes the packaged app run as Node and
+          # exit before its main process can create logs or a window.
+          $env:ELECTRON_RUN_AS_NODE = "1"
+          node desktop/scripts/packaged-app-smoke.mjs `
+            --app $app `
+            --runtime-root (Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "Data") `
+            --platform win32 `
+            --timeout-ms ${{ matrix.smoke_timeout_ms }}
+
+      - name: Record Local Proxy listeners before uninstall
+        if: steps.smoke.outcome == 'failure'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $statePath = Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "Data\state\runtime-state.json"
+          if (-not (Test-Path -LiteralPath $statePath)) { return }
+          $port = (Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json).config.localProxy.port
+          if (-not $port) { return }
+          $listeners = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
+          "Local Proxy port $port has $($listeners.Count) listener(s)"
+          foreach ($listener in $listeners) {
+            $process = Get-CimInstance Win32_Process -Filter "ProcessId = $($listener.OwningProcess)"
+            "Listener $($listener.LocalAddress):$port PID=$($listener.OwningProcess) parentPID=$($process.ParentProcessId) executable=$($process.ExecutablePath)"
+          }
+
+      - name: Uninstall
+        id: uninstall
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installDir = Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT "App"
+          $app = Join-Path $installDir "LazyMind.exe"
+          $uninstaller = Join-Path $installDir "Uninstall LazyMind.exe"
+          $uninstall = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0) {
+            throw "Uninstaller exited with code $($uninstall.ExitCode)"
+          }
+          if (Test-Path -LiteralPath $app) {
+            throw "LazyMind.exe remains after uninstall: $app"
+          }
+          $retainedData = (Get-ItemProperty -LiteralPath 'HKCU:\Software\LazyMind\DesktopStorage').DataRoot
+          if ($retainedData -ne (Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT 'Data') -or -not (Test-Path -LiteralPath $retainedData)) {
+            throw 'Default uninstall failed to preserve the selected application data.'
+          }
+
+      - name: Diagnose extraction and publication with the existing installer
+        if: always() && steps.install.outcome == 'failure' && env.LAZYMIND_TEST_STORAGE_ROOT != ''
+        shell: pwsh
+        env:
+          INSTALLER_PATH: ${{ steps.installer.outputs.path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $installer = $env:INSTALLER_PATH
+          $scratch = Join-Path $env:RUNNER_TEMP 'lazymind-payload-diagnostic'
+          New-Item -Path $scratch -ItemType Directory | Out-Null
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          & $sevenZip e -y -r "-o$scratch" $installer 'lazymind-installer-maintenance.exe' 'lazymind-upgrade-uninstaller.exe' 'lazymind-payload.json' 'app-64.7z'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract the maintenance helper and embedded payload.' }
+          $helper = Join-Path $scratch 'lazymind-installer-maintenance.exe'
+          $uninstaller = Join-Path $scratch 'lazymind-upgrade-uninstaller.exe'
+          $manifest = Join-Path $scratch 'lazymind-payload.json'
+          $archive = Join-Path $scratch 'app-64.7z'
+          $layout = Join-Path $scratch 'layout.ini'
+          foreach ($file in @($helper, $uninstaller, $manifest, $archive)) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing embedded file $file" }
+          }
+
+          # Read the four size and path inputs compiled into the signed NSIS installer.
+          $env:LM_DIAGNOSTIC_INSTALLER = $installer
+          $readMetadata = @'
+          const fs = require('node:fs');
+          const zlib = require('node:zlib');
+          const prefix = Buffer.alloc(1024 * 1024);
+          const fd = fs.openSync(process.env.LM_DIAGNOSTIC_INSTALLER, 'r');
+          fs.readSync(fd, prefix, 0, prefix.length, 0);
+          fs.closeSync(fd);
+          const signature = Buffer.from('efbeadde4e756c6c736f6674496e7374', 'hex');
+          const start = prefix.indexOf(signature) - 4;
+          if (start < 0) throw new Error('NSIS first header not found');
+          const block = start + 28;
+          const size = prefix.readUInt32LE(block);
+          const end = block + 4 + (size & 0x7fffffff);
+          if (end > prefix.length) throw new Error('NSIS header extends beyond the read window');
+          const raw = prefix.subarray(block + 4, end);
+          const header = size >>> 31 ? zlib.inflateRawSync(raw) : raw;
+          const pattern = /--minimum-free-space-mb (\d+) --maximum-relative-path-length (\d+) --shipped-app-bytes (\d+) --expanded-python-bytes (\d+)/;
+          const match = pattern.exec(header.toString('utf16le')) ?? pattern.exec(header.subarray(1).toString('utf16le'));
+          if (!match) throw new Error('Could not read the installer preparation arguments');
+          console.log(JSON.stringify(match.slice(1)));
+          '@
+          $metadata = node -e $readMetadata
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the NSIS preparation arguments.' }
+          $limits = $metadata | ConvertFrom-Json
+
+          function Invoke-InstallerHelper([string]$Command, [string[]]$Arguments) {
+            Write-Host "::group::$Command"
+            try {
+              & $helper $Command @Arguments
+              if ($LASTEXITCODE -ne 0) { throw "$Command exited with code $LASTEXITCODE" }
+            } finally {
+              Write-Host '::endgroup::'
+            }
+          }
+
+          $root = Join-Path (Split-Path -Parent $env:LAZYMIND_TEST_STORAGE_ROOT) 'lm-payload-diagnostic'
+          $app = Join-Path $root 'App'
+          Invoke-InstallerHelper 'recover-install' @()
+          Invoke-InstallerHelper 'plan-install' @('--install-dir', $root, '--requested-dir', $root, '--output', $layout)
+          if (-not (Select-String -LiteralPath $layout -Pattern '^mode=new$' -Quiet)) {
+            throw 'Expected a fresh installation for the payload diagnostic.'
+          }
+          Invoke-InstallerHelper 'prepare-install' @(
+            '--install-dir', $app, '--temp-dir', $env:TEMP,
+            '--minimum-free-space-mb', $limits[0], '--maximum-relative-path-length', $limits[1],
+            '--shipped-app-bytes', $limits[2], '--expanded-python-bytes', $limits[3],
+            '--manifest', $manifest, '--output', $layout, '--installer-pid', "$PID",
+            '--expected-uninstaller', $uninstaller, '--install-version', '0.0.77',
+            '--shortcut-name', 'LazyMind', '--publisher', 'LazyAGI'
+          )
+          $stage = (Select-String -LiteralPath $layout -Pattern '^stage=(.+)$').Matches[0].Groups[1].Value
+          try {
+            Invoke-InstallerHelper 'check-stopped' @()
+            Invoke-InstallerHelper 'mark-install' @('--install-dir', $app, '--stage-dir', $stage)
+            $payload = Join-Path $stage '7z-out'
+            if (-not (Test-Path -LiteralPath $payload -PathType Container)) {
+              throw 'The maintenance helper did not create the private payload directory.'
+            }
+            & $sevenZip x -y "-o$payload" $archive
+            if ($LASTEXITCODE -ne 0) { throw 'Embedded 7-Zip payload could not be extracted.' }
+            Invoke-InstallerHelper 'verify-payload' @('--payload-dir', $payload, '--manifest', $manifest)
+            Invoke-InstallerHelper 'publish-install-payload' @('--install-dir', $app, '--stage-dir', $stage, '--expected-uninstaller', $uninstaller)
+          } finally {
+            Invoke-InstallerHelper 'rollback-install' @('--install-dir', $app, '--stage-dir', $stage)
+          }
+
+      - name: Collect installer diagnostics
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $diagnostics = Join-Path $PWD "installer-diagnostics"
+          New-Item -ItemType Directory -Force -Path $diagnostics | Out-Null
+          $roots = @(
+            (Join-Path $env:LOCALAPPDATA "LazyMind\Logs"),
+            (Join-Path $env:TEMP "LazyMind")
+          )
+          if ($env:LAZYMIND_TEST_STORAGE_ROOT) { $roots += Join-Path $env:LAZYMIND_TEST_STORAGE_ROOT 'Data\Logs' }
+          foreach ($root in $roots) {
+            if (-not (Test-Path -LiteralPath $root)) { continue }
+            "Diagnostic root: $root"
+            Get-ChildItem -LiteralPath $root -Recurse -Force -ErrorAction Continue |
+              Select-Object FullName, Length, LastWriteTime |
+              Format-Table -AutoSize
+            $safeName = ($root -replace '[:\\/ ]', '_').Trim('_')
+            foreach ($file in @(Get-ChildItem -LiteralPath $root -File -Recurse -ErrorAction Continue | Where-Object { $_.Extension -eq '.log' -or $_.Name -like 'startup-metrics*.json' })) {
+              $relative = $file.FullName.Substring($root.Length).TrimStart('\')
+              $destination = Join-Path (Join-Path $diagnostics $safeName) $relative
+              New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+              Copy-Item -LiteralPath $file.FullName -Destination $destination -Force -ErrorAction Continue
+            }
+          }
+          Get-Process | Where-Object { $_.ProcessName -match 'LazyMind|electron|python|node' } |
+            Select-Object ProcessName, Id, Path, StartTime |
+            Format-Table -AutoSize |
+            Out-String |
+            Set-Content -LiteralPath (Join-Path $diagnostics "processes.txt")
+
+      - name: Upload installer diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-diagnostics-${{ matrix.os }}
+          path: installer-diagnostics
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Clean installer test volume
+        id: volume_cleanup
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ($env:LAZYMIND_TEST_VOLUME_RUN_DIRECTORY) {
+            . (Join-Path $env:GITHUB_WORKSPACE 'installer-volume-workflow/desktop/scripts/windows-installer-image-file.ps1')
+            . (Join-Path $env:GITHUB_WORKSPACE 'installer-volume-workflow/desktop/scripts/windows-installer-volume.ps1')
+            Clear-WindowsInstallerSmokeVolume -RunDirectory $env:LAZYMIND_TEST_VOLUME_RUN_DIRECTORY
+          }
+
+      - name: Report installer test result
+        if: always()
+        shell: pwsh
+        env:
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+          INSTALLER_WARMUP_OUTCOME: ${{ steps.installer_warmup.outcome }}
+          REQUIRE_INSTALLER_WARMUP: ${{ matrix.verify_installer_warmup }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          UNINSTALL_OUTCOME: ${{ steps.uninstall.outcome }}
+          VOLUME_CLEANUP_OUTCOME: ${{ steps.volume_cleanup.outcome }}
+        run: |
+          $outcomes = [ordered]@{
+            install = $env:INSTALL_OUTCOME
+            verify = $env:VERIFY_OUTCOME
+            smoke = $env:SMOKE_OUTCOME
+            uninstall = $env:UNINSTALL_OUTCOME
+            volume_cleanup = $env:VOLUME_CLEANUP_OUTCOME
+          }
+          if ($env:REQUIRE_INSTALLER_WARMUP -eq "true") {
+            $outcomes["installer_warmup"] = $env:INSTALLER_WARMUP_OUTCOME
+          }
+          $outcomes.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" }
+          $failures = @($outcomes.GetEnumerator() | Where-Object { $_.Value -ne "success" })
+          if ($failures.Count -gt 0) {
+            throw "Installer test stages failed or were skipped: $($failures.Key -join ', ')"
+          }
