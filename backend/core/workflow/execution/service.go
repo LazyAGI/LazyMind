@@ -107,16 +107,26 @@ func (s *Service) Complete(ctx context.Context, owner, sessionID, attemptID stri
 			return err
 		}
 		contract.ExecutionHandle = input.ExecutionHandle
+		control := input.Control
 		if status == "succeeded" {
 			if err := executor.ValidateRequiredOutputs(ctx, tx, contract); err != nil {
 				return controlstore.Reject("REQUIRED_OUTPUT_MISSING", err.Error())
+			}
+			if control == nil || strings.TrimSpace(control.NextStep) == "" {
+				route, err := workflowcore.ResolveImagePostprocessControl(ctx, tx, session, contract)
+				if err != nil {
+					return err
+				}
+				if route != nil {
+					control = route
+				}
 			}
 		}
 		failure := ""
 		if status == "failed" {
 			failure = strings.TrimSpace(input.Summary)
 		}
-		terminal, err := json.Marshal(executor.Result{Error: failure, PostStepCheckpoint: input.PostStepCheckpoint, Summary: strings.TrimSpace(input.Summary), ExecutorRef: strings.TrimSpace(input.ExecutorRef), Control: input.Control})
+		terminal, err := json.Marshal(executor.Result{Error: failure, PostStepCheckpoint: input.PostStepCheckpoint, Summary: strings.TrimSpace(input.Summary), ExecutorRef: strings.TrimSpace(input.ExecutorRef), Control: control})
 		if err != nil {
 			return err
 		}
