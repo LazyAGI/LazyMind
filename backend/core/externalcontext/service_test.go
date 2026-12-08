@@ -4,6 +4,9 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+	"time"
+
+	"lazymind/core/common/orm"
 )
 
 func TestNormalizeCodexUserMessageStripsTransportEnvelope(t *testing.T) {
@@ -58,5 +61,58 @@ func TestNormalizeCodexUserMessageStoresTransferredImage(t *testing.T) {
 	uri, _ := inputs[1]["uri"].(string)
 	if !strings.HasPrefix(uri, "/static-files/external-agent-attachments/") {
 		t.Fatalf("image uri = %q", uri)
+	}
+}
+
+func TestCursorResyncRestoresNativeConversationDateWithoutTurnTimestamp(t *testing.T) {
+	db := orm.MigrateTestDB(t,
+		&orm.ChatHistory{}, &orm.Conversation{}, &orm.ExternalAgentBinding{},
+		&orm.ExternalAgentSession{}, &orm.ExternalChatRun{}, &orm.UserChatSettings{},
+	).DB
+	service := New(db)
+	nativeUpdatedAt := time.Date(2026, 9, 21, 12, 0, 0, 0, time.UTC)
+	clock := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+	service.now = func() time.Time { return clock }
+	session := NativeSession{
+		ThreadID: "cursor-thread", ProjectKey: "project", ProjectName: "Project",
+		DisplayName: "Old conversation", NativeUpdated: nativeUpdatedAt,
+		Turns: []NativeTurn{{ID: "turn-1", User: "Read the document", Assistant: "Done"}},
+	}
+	sync := func() {
+		t.Helper()
+		if updated, err := service.SyncSessionCatalog(t.Context(), "user-1", "cursor", "host-1", []NativeSession{session}, true); err != nil || updated != 1 {
+			t.Fatalf("sync returned updated=%d err=%v", updated, err)
+		}
+	}
+	sync()
+	var conversation orm.Conversation
+	if err := db.Take(&conversation).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Reproduce an already imported conversation whose activity date was
+	// overwritten by the previous sync.
+	if err := db.Model(&conversation).UpdateColumn("updated_at", clock).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	clock = clock.Add(time.Hour)
+	sync()
+	if err := db.Take(&conversation).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !conversation.UpdatedAt.Equal(nativeUpdatedAt) {
+		t.Fatalf("conversation date after resync = %s, want native date %s", conversation.UpdatedAt, nativeUpdatedAt)
+	}
+
+	latestTurnAt := clock.Add(-30 * time.Minute)
+	session.Turns = append(session.Turns, NativeTurn{
+		ID: "turn-2", User: "Update the document", Assistant: "Updated", CreatedAt: latestTurnAt,
+	})
+	sync()
+	if err := db.Take(&conversation).Error; err != nil {
+		t.Fatal(err)
+	}
+	if !conversation.UpdatedAt.Equal(latestTurnAt) {
+		t.Fatalf("conversation date after new turn = %s, want turn date %s", conversation.UpdatedAt, latestTurnAt)
 	}
 }

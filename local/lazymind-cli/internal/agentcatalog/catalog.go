@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"lazymind/agentconnector/internal/chatagent"
@@ -42,8 +43,9 @@ type cachedCodexSessionTitles struct {
 }
 
 type cursorChat struct {
-	ID  string
-	CWD string
+	ID              string
+	CWD             string
+	HasConversation bool
 }
 
 func Project(provider, reference, name string) (string, string) {
@@ -72,12 +74,7 @@ func ProjectPath(provider, path, name string) (string, string) {
 }
 
 func CodexProject(threadID string) (string, string) {
-	home := codexHome()
-	if projects, authoritative, err := codexDesktopProjects(home); err == nil && authoritative {
-		project, ok := projects[strings.TrimSpace(threadID)]
-		if !ok {
-			return "", ""
-		}
+	if project, ok := codexDesktopProjects(codexHome())[strings.TrimSpace(threadID)]; ok {
 		return Project("codex", project.Reference, project.Name)
 	}
 	path := CodexRolloutPath(threadID)
@@ -91,15 +88,11 @@ func CodexProject(threadID string) (string, string) {
 	return ProjectPath("codex", meta.CWD, "")
 }
 
-func CodexSessions(ctx context.Context) ([]chatagent.NativeSession, error) {
-	home := codexHome()
-	if home == "" {
-		return nil, nil
+func CodexSessions(ctx context.Context, home string, threadTimestamps map[string]time.Time) ([]chatagent.NativeSession, error) {
+	if len(threadTimestamps) == 0 {
+		return nil, ctx.Err()
 	}
-	projects, authoritative, err := codexDesktopProjects(home)
-	if err != nil {
-		return nil, err
-	}
+	projects := codexDesktopProjects(home)
 	titles, err := codexSessionTitles(home)
 	if err != nil {
 		return nil, err
@@ -109,22 +102,25 @@ func CodexSessions(ctx context.Context) ([]chatagent.NativeSession, error) {
 		if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
 			return nil
 		}
-		if ctx.Err() != nil || len(byThread) >= maxSessions {
+		if ctx.Err() != nil || len(byThread) == len(threadTimestamps) {
 			return fs.SkipAll
 		}
 		meta, ok := codexSessionMeta(path)
 		if !ok {
 			return nil
 		}
-		project, visible := projects[meta.ID]
-		if authoritative && !visible {
+		updatedAt, visible := threadTimestamps[meta.ID]
+		if !visible {
 			return nil
 		}
 		session, ok := nativeSession(path, "codex", meta.CWD, "", true)
 		if !ok {
 			return nil
 		}
-		if authoritative {
+		if !updatedAt.IsZero() {
+			session.NativeUpdated = updatedAt
+		}
+		if project, grouped := projects[meta.ID]; grouped {
 			session.ProjectKey, session.ProjectName = Project("codex", project.Reference, project.Name)
 		}
 		if title := titles[meta.ID]; title != "" {
@@ -187,24 +183,24 @@ func codexSessionTitles(home string) (map[string]string, error) {
 	return titles, nil
 }
 
-func codexDesktopProjects(home string) (map[string]codexDesktopProject, bool, error) {
+func codexDesktopProjects(home string) map[string]codexDesktopProject {
+	if home == "" {
+		return nil
+	}
 	path := filepath.Join(home, ".codex-global-state.json")
 	info, err := os.Stat(path)
-	if os.IsNotExist(err) {
-		return nil, false, nil
-	}
 	if err != nil {
-		return nil, true, err
+		return nil
 	}
 	if cached, ok := codexDesktopProjectCache.Load(path); ok {
 		entry := cached.(cachedCodexDesktopProjects)
 		if entry.size == info.Size() && entry.modTime == info.ModTime().UnixNano() {
-			return entry.projects, true, nil
+			return entry.projects
 		}
 	}
 	body, err := os.ReadFile(path)
 	if err != nil {
-		return nil, true, err
+		return nil
 	}
 	var state struct {
 		Projects map[string]struct {
@@ -218,7 +214,7 @@ func codexDesktopProjects(home string) (map[string]codexDesktopProject, bool, er
 		Projectless []string `json:"projectless-thread-ids"`
 	}
 	if err := json.Unmarshal(body, &state); err != nil {
-		return nil, true, err
+		return nil
 	}
 	projects := make(map[string]codexDesktopProject, len(state.Assignments)+len(state.Projectless))
 	for threadID, assignment := range state.Assignments {
@@ -249,15 +245,22 @@ func codexDesktopProjects(home string) (map[string]codexDesktopProject, bool, er
 	codexDesktopProjectCache.Store(path, cachedCodexDesktopProjects{
 		modTime: info.ModTime().UnixNano(), size: info.Size(), projects: projects,
 	})
-	return projects, true, nil
+	return projects
 }
 
 func WorkBuddySessions(ctx context.Context) ([]chatagent.NativeSession, error) {
-	home, err := os.UserHomeDir()
+	profile, err := WorkBuddyProfile()
 	if err != nil {
 		return nil, err
 	}
-	root := filepath.Join(home, ".workbuddy", "projects")
+	titles, err := workBuddyVisibleTitles(ctx, profile)
+	if err != nil {
+		return nil, err
+	}
+	if len(titles) == 0 {
+		return nil, ctx.Err()
+	}
+	root := filepath.Join(profile, "projects")
 	byThread := map[string]chatagent.NativeSession{}
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
@@ -267,10 +270,14 @@ func WorkBuddySessions(ctx context.Context) ([]chatagent.NativeSession, error) {
 			return fs.SkipAll
 		}
 		meta, ok := workBuddySessionMeta(path)
-		if !ok || isLazyMindWorkspace(meta.CWD) {
+		title, visible := titles[meta.ID]
+		if !ok || !visible || isLazyMindWorkspace(meta.CWD) {
 			return nil
 		}
 		if session, ok := nativeSession(path, "workbuddy", meta.CWD, "", true); ok {
+			if title != "" {
+				session.DisplayName = title
+			}
 			byThread[meta.ID] = session
 		}
 		return nil
@@ -287,6 +294,10 @@ func WorkBuddySessions(ctx context.Context) ([]chatagent.NativeSession, error) {
 
 func CursorSessions(ctx context.Context) ([]chatagent.NativeSession, error) {
 	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	desktop, err := cursorDesktopSessions(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -312,8 +323,17 @@ func CursorSessions(ctx context.Context) ([]chatagent.NativeSession, error) {
 		if entry.Name() != threadID+".jsonl" {
 			return nil
 		}
+		chat := byID[threadID]
+		native, hasDesktopEntry := desktop[threadID]
+		visible := native.visible
+		if !hasDesktopEntry {
+			visible = chat.HasConversation
+		}
+		if !visible {
+			return nil
+		}
 		projectReference, projectName, workspaceFound := cursorTranscriptProject(path, home)
-		if chat, found := byID[threadID]; found && strings.TrimSpace(chat.CWD) != "" {
+		if chat.CWD != "" {
 			projectReference = filepath.Clean(chat.CWD)
 			projectName = filepath.Base(projectReference)
 			workspaceFound = true
@@ -323,6 +343,9 @@ func CursorSessions(ctx context.Context) ([]chatagent.NativeSession, error) {
 		}
 		if session, ok := nativeSession(path, "cursor", projectReference, projectName, true); ok &&
 			len(session.Turns) > 0 {
+			if native.title != "" {
+				session.DisplayName = native.title
+			}
 			byThread[threadID] = session
 		}
 		return nil
@@ -352,11 +375,12 @@ func cursorChats(ctx context.Context, home string) ([]cursorChat, error) {
 			return nil
 		}
 		var meta struct {
-			CWD string `json:"cwd"`
+			CWD             string `json:"cwd"`
+			HasConversation bool   `json:"hasConversation"`
 		}
 		threadID := filepath.Base(filepath.Dir(path))
 		if json.Unmarshal(body, &meta) == nil && validSessionID(threadID) && strings.TrimSpace(meta.CWD) != "" {
-			chats = append(chats, cursorChat{ID: threadID, CWD: filepath.Clean(meta.CWD)})
+			chats = append(chats, cursorChat{ID: threadID, CWD: filepath.Clean(meta.CWD), HasConversation: meta.HasConversation})
 		}
 		return nil
 	})

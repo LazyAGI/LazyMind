@@ -15,6 +15,11 @@ import (
 
 const ExternalWorkflowConversationSource = "external_workflow"
 
+const (
+	externalWorkflowConfirmationTag = "<send_user_message>"
+	confirmedWorkflowParameters     = "Confirmed workflow parameters:"
+)
+
 // ExternalWorkflowSessionID identifies a result-only conversation, not a host
 // binding. The runtime's conversation scope and external identity stay intact.
 func ExternalWorkflowSessionID(conversation orm.Conversation) string {
@@ -63,6 +68,11 @@ func EnsureExternalWorkflowConversation(ctx context.Context, tx *gorm.DB, sessio
 		if task.ConversationID != conversationID {
 			return nil
 		}
+		if task.ArchivedAt == nil {
+			if err := repairExternalWorkflowConversationTitle(ctx, tx, session, conversationID); err != nil {
+				return err
+			}
+		}
 		return tx.WithContext(ctx).Model(&orm.Conversation{}).
 			Where("id = ? AND create_user_id = ? AND source_type = ? AND deleted_at IS NULL AND archived_at IS NULL AND updated_at < ?",
 				conversationID, session.CreateUserID, ExternalWorkflowConversationSource, artifactTime).
@@ -71,12 +81,9 @@ func EnsureExternalWorkflowConversation(ctx context.Context, tx *gorm.DB, sessio
 	if task.ArchivedAt != nil {
 		return nil
 	}
-	title := session.WorkflowRef
-	if title == "" {
-		title = session.WorkflowID
-	}
-	if task.Title != nil && strings.TrimSpace(*task.Title) != "" {
-		title = *task.Title
+	title, err := externalWorkflowConversationTitle(ctx, tx, session)
+	if err != nil {
+		return err
 	}
 	ext, _ := json.Marshal(map[string]string{"external_workflow_session_id": session.ID})
 	conversation := orm.Conversation{ID: conversationID, DisplayName: title, TitleSource: "user",
@@ -99,18 +106,85 @@ func EnsureExternalWorkflowConversation(ctx context.Context, tx *gorm.DB, sessio
 		UpdateColumn("conversation_id", conversationID).Error
 }
 
+func externalWorkflowConversationTitle(ctx context.Context, tx *gorm.DB, session orm.WorkflowSession) (string, error) {
+	var intent struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal([]byte(session.IntentContext), &intent) == nil {
+		// The preparation handler appends confirmed inputs to the original request.
+		request, _, _ := strings.Cut(intent.Text, "\n\n"+confirmedWorkflowParameters+"\n")
+		request = strings.TrimSpace(request)
+		if request != "" && !strings.HasPrefix(request, externalWorkflowConfirmationTag) {
+			title, _, _ := strings.Cut(request, "\n")
+			title = strings.TrimSpace(title)
+			if runes := []rune(title); len(runes) > 100 {
+				return string(runes[:100]) + "…", nil
+			}
+			return title, nil
+		}
+	}
+	if session.WorkflowRef == "" {
+		return session.WorkflowID, nil
+	}
+	var resource orm.WorkflowResource
+	if err := tx.WithContext(ctx).Select("name").
+		Where(&orm.WorkflowResource{WorkflowRef: session.WorkflowRef}).
+		Where("(owner_user_id = ? OR owner_user_id = '')", session.CreateUserID).
+		Find(&resource).Error; err != nil {
+		return "", err
+	}
+	if name := strings.TrimSpace(resource.Name); name != "" {
+		return name, nil
+	}
+	return session.WorkflowRef, nil
+}
+
+func externalWorkflowPlaceholderTitles(db *gorm.DB, owner string) *gorm.DB {
+	return db.Model(&orm.Conversation{}).
+		Where("conversations.create_user_id = ? AND conversations.source_type = ?", owner, ExternalWorkflowConversationSource).
+		Where("conversations.deleted_at IS NULL AND conversations.archived_at IS NULL AND conversations.title_revision = 0").
+		Where("(SUBSTR(conversations.display_name, 1, ?) = ? OR conversations.display_name = ?)",
+			len(externalWorkflowConfirmationTag), externalWorkflowConfirmationTag, confirmedWorkflowParameters)
+}
+
+func repairExternalWorkflowConversationTitle(ctx context.Context, tx *gorm.DB, session orm.WorkflowSession, conversationID string) error {
+	query := externalWorkflowPlaceholderTitles(tx.WithContext(ctx), session.CreateUserID).
+		Where("conversations.id = ?", conversationID).Session(&gorm.Session{})
+	var conversation orm.Conversation
+	if err := query.Find(&conversation).Error; err != nil {
+		return err
+	}
+	if ExternalWorkflowSessionID(conversation) != session.ID {
+		return nil
+	}
+	title, err := externalWorkflowConversationTitle(ctx, tx, session)
+	if err != nil || title == "" {
+		return err
+	}
+	return query.Where("conversations.display_name = ?", conversation.DisplayName).
+		UpdateColumns(map[string]any{"display_name": title, "title_revision": gorm.Expr("title_revision + 1")}).Error
+}
+
 // RecoverExternalWorkflowConversations exposes historical runs when their owner
 // next opens Chat. Only stored outputs qualify; no execution is started here.
 func RecoverExternalWorkflowConversations(ctx context.Context, db *gorm.DB, owner string) error {
 	if owner == "" || !db.Migrator().HasTable(&orm.WorkflowSession{}) ||
-		!db.Migrator().HasTable(&orm.WorkflowSlotRevision{}) || !db.Migrator().HasTable(&orm.TaskCenterTask{}) {
+		!db.Migrator().HasTable(&orm.WorkflowSlotRevision{}) || !db.Migrator().HasTable(&orm.TaskCenterTask{}) ||
+		!db.Migrator().HasTable(&orm.Conversation{}) {
 		return nil
 	}
+	placeholderTitles := externalWorkflowPlaceholderTitles(db, owner).Select("1").
+		Joins("JOIN task_center_tasks linked ON linked.conversation_id = conversations.id AND linked.user_id = conversations.create_user_id").
+		Where("linked.plugin_session_id = plugin_sessions.id AND linked.archived_at IS NULL") // workflow-naming: persistence
 	var sessions []orm.WorkflowSession
 	if err := db.WithContext(ctx).Where("create_user_id = ? AND origin_host = ? AND controller_host = ? AND dismissed = ?",
 		owner, "external-agent", "external-agent", false).
 		Where("EXISTS (SELECT 1 FROM plugin_slot_revisions outputs WHERE outputs.session_id = plugin_sessions.id AND outputs.validity <> ?)", "deleted").
-		Where("NOT EXISTS (SELECT 1 FROM task_center_tasks linked WHERE linked.plugin_session_id = plugin_sessions.id AND ((linked.conversation_id <> '' AND linked.conversation_id <> plugin_sessions.conversation_id) OR linked.archived_at IS NOT NULL))").
+		Where(`(NOT EXISTS (
+			SELECT 1 FROM task_center_tasks linked
+			WHERE linked.plugin_session_id = plugin_sessions.id
+			AND ((linked.conversation_id <> '' AND linked.conversation_id <> plugin_sessions.conversation_id) OR linked.archived_at IS NOT NULL)
+		) OR EXISTS (?))`, placeholderTitles).
 		Order("created_at DESC, id ASC").Limit(100).Find(&sessions).Error; err != nil {
 		return err
 	}
