@@ -4,15 +4,15 @@
     "path": "workflows/paper_workflow_mock",
     "updated_at": "2026-12-02T16:40:31+08:00"
   },
-  "295020e9a6635a3cb8e5705ed59984a524a49e8ce6a2c4bfed2218b21dc14a6d": {
-    "commit": "74bb5a9724c8d92615e235b26207966344900a7b",
-    "path": "workflows/paper-writing",
-    "updated_at": "2026-12-07T15:28:05+08:00"
-  },
   "353ba291ec8d5a31042bf5eb7e71bd27f0d1524a2be97e45ac292e5ef95235c5": {
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
     "path": "workflows/superpowers-brief-showcase",
     "updated_at": "2026-11-13T13:45:03+08:00"
+  },
+  "535dc439e3078b422de1cd20385f048baebf3ec469754d4a495fffd3ea54e36c": {
+    "commit": "e9959f6ade07e024de6ec486e7755375ecebc83d",
+    "path": "workflows/paper-writing",
+    "updated_at": "2026-12-08T16:11:19+08:00"
   },
   "5dea2cf719aeb6720de8403cf8b69d30fcd455462a07097002504253a84be7ad": {
     "commit": "b1cc4bef8c81410755ae6109d69161ade3e17a4e",
@@ -24,6 +24,11 @@
     "path": "workflows/image-workflow",
     "updated_at": "2026-11-20T15:39:03+08:00"
   },
+  "98bc3db155ed874297d6d86c486d4eaba0cb478af53a65bab55da50aa935bdc3": {
+    "commit": "818d572e7e16e058f036ea46454d2cd266d1072c",
+    "path": "workflows/ppt-workflow",
+    "updated_at": "2026-12-08T14:45:52+08:00"
+  },
   "9fef501182e5e93f2e1729d22a332cd1351d4e3cdbfc972c1f9c9ea948f153e5": {
     "commit": "8eccbe8aaa448a0f6fa06fcab954bdbb09aba8af",
     "path": "workflows/writer-workflow",
@@ -33,11 +38,6 @@
     "commit": "b1cc4bef8c81410755ae6109d69161ade3e17a4e",
     "path": "workflows/academic_research_pipeline",
     "updated_at": "2026-12-02T16:40:31+08:00"
-  },
-  "aee8910ccee0963c89946bcc39a2e982acd3f42b5bd7f7f58aefd991a2ffb386": {
-    "commit": "295489a64ee97fc4baa2235996f87f744fbf95ee",
-    "path": "workflows/ppt-workflow",
-    "updated_at": "2026-12-04T15:18:21+08:00"
   },
   "c180309d804e1a43a5ef27cad362e572dc7214e353bc03a9520e79e24b9eba97": {
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
