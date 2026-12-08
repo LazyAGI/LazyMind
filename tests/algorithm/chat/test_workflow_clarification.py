@@ -463,7 +463,7 @@ def startup_tools(monkeypatch):
     monkeypatch.setattr('lazymind.chat.engine.tools.ask_user._write_agent_data',
                         lambda tag, **payload: events.append((tag, payload)))
 
-    def build(runtime, request, history=None, *, workflow_id='writer-workflow', session_holder=None):
+    def build(runtime, request, history=None, *, workflow_id='writer-workflow', session_holder=None, clarification=None):
         client.get_workflow.return_value.result = {
             'revision_id': 'revision-1', 'runtime': runtime,
             'compiled_graph': {'material_types': {}, 'material_producers': {}},
@@ -473,11 +473,167 @@ def startup_tools(monkeypatch):
             'workflow_id': workflow_id, 'workflow_ref': ref, 'revision_id': 'revision-1', 'runtime': runtime,
         })
         return manager._workflow_trigger_tools(
-            [activation], {ref}, current_query=request, conversation_history=history,
+            [activation], {ref}, current_query=request, conversation_history=history, clarification=clarification,
             session_holder=session_holder if session_holder is not None else {},
         )[0]
 
     return build, client, toolkit, events
+
+
+@pytest.mark.parametrize('needs_clarification', [False, True])
+def test_paper_startup_asks_only_for_missing_requirements(startup_tools, needs_clarification):
+    build, _, toolkit, events = startup_tools
+    request = '写一篇关于多智能体的英文论文，全文 6000 词。'
+    inputs = {'paper_writing_scope': 'new_paper', 'paper_language': 'en', 'word_target': '6000 词'}
+    if needs_clarification:
+        inputs['research_direction_options'] = json.dumps(['协作中的任务分配', '失败恢复'])
+    else:
+        request += '计划投 CHI，研究任务分配的失败恢复，引用 30 篇参考文献。'
+        inputs.update(target_venue='CHI', research_direction='任务分配的失败恢复', reference_count='30')
+    trigger = build(policy('paper-writing'), request, workflow_id='paper-writing')
+
+    result = trigger(input_bindings=inputs)
+
+    if needs_clarification:
+        toolkit.prepare_workflow.assert_not_called()
+        [event] = events
+        assert event[0] == 'ask_pending'
+        [venue, direction, references] = event[1]['questions']
+        assert venue['id'] == 'target_venue' and venue['choice_policy'] == 'fixed'
+        assert venue['choices'] == [
+            '暂无特定目标（按通用学术标准）', 'NeurIPS', 'ICML', 'ICLR', 'ACL', 'EMNLP',
+            'CVPR', 'ICCV', 'ECCV', 'IEEE / ACM Transactions', 'Nature / Science',
+            '医学/临床顶刊（NEJM / Lancet 等）', '中文核心期刊（CSCD / CSSCI）', '__ask_user_other__',
+        ]
+        assert direction['id'] == 'research_direction'
+        assert direction['choices'] == ['协作中的任务分配', '失败恢复', '__ask_user_other__']
+        assert references['id'] == 'reference_count'
+        assert references['choices'] == [
+            '12–20 篇（默认）', '20–30 篇（可能耗时更长）', '30–40 篇（可能耗时更长）', '__ask_user_other__',
+        ]
+    else:
+        assert result['outcome'] == 'ready'
+        assert not events
+        assert toolkit.prepare_workflow.call_args.kwargs['clarification_values'] == inputs
+
+
+def test_paper_startup_infers_scope_when_omitted_and_preserves_review_venue_slot(startup_tools, monkeypatch):
+    from lazymind.chat.workflow import workflow_manager as manager
+
+    build, client, toolkit, events = startup_tools
+    monkeypatch.setattr(manager, '_import_text_binding', lambda name, value: {'name': name, 'text': value})
+
+    # Omitting paper_writing_scope for a new paper must not silently skip all clarification questions.
+    trigger = build(policy('paper-writing'), '写一篇关于多智能体的论文。', workflow_id='paper-writing')
+    result = trigger(input_bindings={})
+    assert result['outcome'] == 'waiting_for_input'
+    toolkit.prepare_workflow.assert_not_called()
+    assert [q['id'] for q in events[-1][1]['questions']] == [
+        'target_venue', 'research_direction', 'paper_language', 'word_target', 'reference_count',
+    ]
+
+    # Other existing-manuscript tasks still preserve an explicit venue without asking review questions.
+    events.clear()
+    review_trigger = build(
+        policy('paper-writing'), '请按 NeurIPS 格式调整这篇论文。', workflow_id='paper-writing',
+    )
+    client.get_workflow.return_value.result['compiled_graph'] = {
+        'material_types': {'manuscript_text': 'text', 'target_venue': 'text'},
+        'material_producers': {'manuscript_text': {'kind': 'external'}, 'target_venue': {'kind': 'external'}},
+    }
+    review_result = review_trigger(input_bindings={
+        'manuscript_text': '# Paper\n\nBody.',
+        'target_venue': 'NeurIPS',
+    })
+    assert review_result['outcome'] == 'ready'
+    assert not events
+    call_kwargs = toolkit.prepare_workflow.call_args.kwargs
+    assert call_kwargs['clarification_values'] == {'paper_writing_scope': 'existing_task'}
+    assert call_kwargs['input_bindings']['target_venue'] == {'name': 'target_venue', 'text': 'NeurIPS'}
+
+
+@pytest.mark.parametrize('scope,request_text,supplied,answer,expected', [
+    ('existing_task', '审核这篇论文', '', 'ACL', 'ACL'),
+    ('peer_review', '审核这篇论文', 'general', '暂无特定目标（按通用学术标准）', 'general'),
+    ('peer_review', '审核这篇论文', 'ICML', '自定义期刊', '自定义期刊'),
+    ('peer_review', '计划投 ACL，帮我审稿', 'ACL', None, 'ACL'),
+    ('peer_review', '请按通用学术标准审稿', 'general', None, 'general'),
+])
+def test_peer_review_confirms_only_submission_venue(startup_tools, monkeypatch, scope, request_text,
+                                                    supplied, answer, expected):
+    from lazymind.chat.workflow import workflow_manager as manager
+
+    build, client, toolkit, events = startup_tools
+    monkeypatch.setattr(manager, '_import_text_binding', lambda name, value: {'text': value})
+    monkeypatch.setattr(manager, '_resolve_workflow_attachment', lambda name: (name, None))
+    monkeypatch.setattr(manager, '_import_attachment', lambda name: {'filename': name})
+    runtime = policy('paper-writing')
+    inputs = {'paper_writing_scope': scope, 'manuscript_file': 'paper-v7.pdf', 'target_venue': supplied,
+              'review_request': '检查实验'}
+    types = {'manuscript_file': 'file', 'target_venue': 'text', 'review_request': 'text'}
+
+    def run(clarification=None):
+        trigger = build(runtime, request_text, workflow_id='paper-writing', clarification=clarification)
+        client.get_workflow.return_value.result['compiled_graph'] = {
+            'material_types': types, 'material_producers': {key: {'kind': 'external'} for key in types},
+        }
+        return trigger(input_bindings=inputs)['outcome']
+
+    if answer is not None:
+        assert run() == 'waiting_for_input'
+        toolkit.prepare_workflow.assert_not_called()
+        [(tag, card)] = events
+        [question] = card['questions']
+        assert tag == 'ask_pending' and question['id'] == 'target_venue'
+        assert 'ACL' in question['choices'] and question['allow_other']
+        values = {'paper_writing_scope': 'peer_review', 'target_venue': answer}
+        assert run({'workflow_ref': 'builtin:paper-writing', 'values': values}) == 'ready'
+    else:
+        assert run() == 'ready'
+        assert not events
+    materials = toolkit.prepare_workflow.call_args.kwargs['input_bindings']
+    assert materials['target_venue']['text'] == expected
+    assert materials['review_request']['text'] == '检查实验'
+    assert materials['manuscript_file']['filename'] == 'paper-v7.pdf'
+
+
+def test_paper_review_resumes_from_acl_answer_with_tagged_tool_argument(startup_tools, monkeypatch):
+    from lazyllm.tools.agent.toolsManager import ModuleTool
+    from lazymind.chat.workflow import workflow_manager as manager
+
+    build, client, toolkit, events = startup_tools
+    confirmed = {'paper_writing_scope': 'peer_review', 'target_venue': 'ACL'}
+    trigger = build(policy('paper-writing'), '从专业审稿人角度，审核这篇论文', workflow_id='paper-writing',
+                    clarification={'workflow_ref': 'builtin:paper-writing', 'values': confirmed})
+    types = {'manuscript_file': 'file', 'review_request': 'text', 'target_venue': 'text'}
+    client.get_workflow.return_value.result['compiled_graph'] = {
+        'material_types': types, 'material_producers': {key: {'kind': 'external'} for key in types},
+    }
+    monkeypatch.setattr(manager, '_resolve_workflow_attachment', lambda name: (name, None))
+    monkeypatch.setattr(manager, '_import_attachment', lambda path: {'filename': path})
+    monkeypatch.setattr(manager, '_import_text_binding', lambda name, value: {'text': value})
+    bindings = ('<paper_writing_scope>peer_review</paper_writing_scope>'
+                '<manuscript_file>paper-v7.pdf</manuscript_file><target_venue>ACL</target_venue>'
+                '<review_request>检查方法与实验</review_request>')
+    tool = ModuleTool(apply_func=trigger, schema_func=trigger)
+    assert tool.forward({'input_bindings': bindings})['outcome'] == 'ready'
+    assert not events
+    toolkit.prepare_workflow.assert_called_once()
+    assert toolkit.prepare_workflow.call_args.kwargs['input_bindings'] == {
+        'manuscript_file': {'filename': 'paper-v7.pdf'}, 'target_venue': {'text': 'ACL'},
+        'review_request': {'text': '检查方法与实验'},
+    }
+
+
+@pytest.mark.parametrize('bindings', [
+    '<target_venue>ACL</target_venue><target_venue>ICML</target_venue>',
+    '<target_venue>ACLtarget_venue>',
+    '<target_venue><value>ACL</value></target_venue>',
+])
+def test_paper_rejects_ambiguous_tagged_bindings(bindings):
+    from lazymind.document_tools.paper.writing.startup import tagged_bindings
+    with pytest.raises(ValueError, match='Retry using a JSON object'):
+        tagged_bindings(bindings)
 
 
 @pytest.mark.parametrize('brief,model_choice,count_evidence', [

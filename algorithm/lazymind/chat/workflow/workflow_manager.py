@@ -1950,6 +1950,10 @@ def _workflow_trigger_tools(
                 request_context: Optional[str] = None,
                 clarification_extractions: Optional[Dict[str, List[Dict[str, str]]]] = None,
             ) -> Dict[str, Any]:
+                if (bound_id == 'paper-writing' and isinstance(input_bindings, str)
+                        and input_bindings.lstrip().startswith('<')):
+                    from lazymind.document_tools.paper.writing.startup import tagged_bindings
+                    input_bindings = tagged_bindings(input_bindings)
                 input_bindings = _normalize_trigger_input_bindings(input_bindings)
                 # The Host-composed query is authoritative. A clearly marked
                 # original-request + clarification envelope remains supported
@@ -2028,8 +2032,16 @@ def _workflow_trigger_tools(
                 )
                 semantic_values = {}
                 resolved_attachment_paths = {}
-                if managed(runtime):
+                if managed(runtime) and not (bound_id == 'paper-writing' and existing_session_id):
                     previous = dict((bound_clarification or {}).get('values') or {})
+                    paper_startup = None
+                    if bound_id == 'paper-writing' and 'paper_writing_scope' in clarification_ids:
+                        from lazymind.document_tools.paper.writing import startup as paper_startup
+                        scope = next(field for field in _runtime_clarification_fields(runtime)
+                                     if field['id'] == 'paper_writing_scope')
+                        input_bindings = paper_startup.startup_bindings(
+                            input_bindings, bound_query, supports_review='peer_review' in scope.get('choices', ()),
+                        )
                     for field in _runtime_clarification_fields(runtime):
                         attachment = field.get('attachment') or {}
                         material_id = attachment.get('material_id')
@@ -2059,6 +2071,8 @@ def _workflow_trigger_tools(
                     semantic_values, missing = resolve_fields(
                         runtime, bound_query, input_bindings, previous, clarification_extractions,
                     )
+                    if paper_startup:
+                        semantic_values, missing = paper_startup.prepare_clarification(semantic_values, missing)
                     if missing:
                         from lazyllm.tools.agent.base import _write_agent_data
                         card = startup_card(missing, startup_metadata(
@@ -2075,8 +2089,12 @@ def _workflow_trigger_tools(
                                                    'final_text': '请补充问题卡片中的必要信息后继续。'}}
                     # Never append a second, model-guessed copy of fields after
                     # the resolver's canonical values (especially explicit opt-ins).
-                    input_bindings = {key: value for key, value in input_bindings.items()
-                                      if key not in clarification_ids or input_types.get(key) in {'file', 'image'}}
+                    preserve_venue = paper_startup and 'target_venue' not in semantic_values
+                    input_bindings = {
+                        key: value for key, value in input_bindings.items()
+                        if key not in clarification_ids or input_types.get(key) in {'file', 'image'}
+                        or (preserve_venue and key == 'target_venue' and input_types.get(key) in {'text', 'json'})
+                    }
                     # Import defaults and submitted scalars through the existing
                     # typed material transport. Lists remain JSON, never filenames.
                     for key, value in semantic_values.items():

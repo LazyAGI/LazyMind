@@ -71,8 +71,8 @@ def normalize_constraints(value):
         raise ValueError('constraints 字段不合法')
     result = copy.deepcopy(DEFAULT_CONSTRAINTS)
     result.update(copy.deepcopy(value))
-    if result['paper_language'] not in ('zh-CN', 'en'):
-        raise ValueError('paper_language 必须是 zh-CN 或 en')
+    text(result['paper_language'], 'paper_language')
+    result['paper_language'] = result['paper_language'].strip()
     target = result['word_target']
     if target is not None and (type(target) is not int or target <= 0):
         raise ValueError('word_target 必须是正整数或 null')

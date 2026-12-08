@@ -31,7 +31,7 @@ _WHOLE = re.compile(r'全文|整篇|正文|论文|初稿|成稿|paper|manuscript
 SECTION_NAMES['evaluation'] += ('评价', '实证', r'\bempirical\b')
 
 
-def _explicit(request):
+def _explicit(request, *, infer_english_from_length=True):
     value = {}
     for match in _LENGTH.finditer(request):
         # Commas do not reset the subject: a review's language/length stays local to that review.
@@ -53,7 +53,7 @@ def _explicit(request):
             match['scale'].lower()]
         if number.is_integer() and number > 0:
             value['word_target'] = int(number)
-            if match['unit'].lower().startswith('word'):
+            if infer_english_from_length and match['unit'].lower().startswith('word'):
                 value['paper_language'] = 'en'
     languages = list(re.finditer(
         r'(?P<language>英文|中文)(?:学术)?(?:论文|初稿|成稿|稿件)|'
@@ -101,7 +101,8 @@ def resolve_constraints(constraints, request, *, current_request=''):
     for key, value in extracted.items():
         if original.get(key) in (None, []):
             result[key] = value
-    update = _explicit(str(current_request or ''))
+    update = _explicit(str(current_request or ''),
+                       infer_english_from_length=result['paper_language'] in ('zh-CN', 'en'))
     required = update.pop('required_sections', [])
     result.update(update)
     result['required_sections'] = list(dict.fromkeys(result['required_sections'] + required))

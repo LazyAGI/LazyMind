@@ -447,7 +447,7 @@ def _prepare_sections(plan, outline, constraints):
     if actual != expected:
         raise ValueError('Writer section plan does not match the supplied outline.')
     target = constraints['word_target']
-    unit = 'words' if constraints['paper_language'] == 'en' else 'chinese_characters'
+    unit = {'en': 'words', 'zh-CN': 'chinese_characters'}.get(constraints['paper_language'])
     # Prefer confirmed outline budgets over a fresh section planner's weights.
     # English targets remain word counts; the final audit uses the academic counter.
     weights = [max(1, int(item['meta'].get('target_chars') or 1)) for item in instructions]
@@ -471,7 +471,7 @@ def _prepare_sections(plan, outline, constraints):
         meta.pop('count_unit', None)
         for heading in item.get('heading_structure') or []:
             heading.pop('target_chars', None)
-        if target is not None:
+        if target is not None and unit:
             cumulative = target * sum(weights[:index + 1]) // sum(weights)
             budget = cumulative - assigned
             assigned = cumulative
@@ -481,7 +481,7 @@ def _prepare_sections(plan, outline, constraints):
             )
             if unit == 'chinese_characters' and budget > 0:
                 meta.update(target_chars=budget, max_chars=int(budget * 1.1))
-        else:
+        elif target is None:
             item['required_points'].append(SECTION_NO_TARGET_INSTRUCTIONS)
         item['fact_constraints'].append(SECTION_CONTENT_INSTRUCTIONS)
     return plan

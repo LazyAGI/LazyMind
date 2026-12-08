@@ -116,13 +116,26 @@ Background documents are not papers and must not appear in the reference section
 Select essential findings and keep each method description brief. Respect user-marked importance.
 Use only the selected sources; do not add papers mentioned in relation descriptions or old reviews.
 Use Markdown headings without section-number prefixes; the editor numbers headings automatically.
-Present a synthesis supported by evidence, compare relevant methods and results, and explain research gaps
-and material limitations. Include verbatim excerpts and their locations only when they fit the length budget.
-Distinguish source findings, your synthesis, and research suggestions.
-Start with the title and review body directly. Do not add a preamble, blockquote or per-paper notice
-about retrieval, missing full text, abstract-only reading, source counts or execution status at the beginning.
-When evidence limitations matter to a claim, explain them briefly where that claim is discussed;
-never present an abstract or excerpt as full-text verification.
+Write in the analytical prose style of a top-tier journal/conference paper (e.g., Nature, CHI, ACL) or graduate
+thesis, not an internal survey report or material inventory. Organize the review around 2–4 thematic or analytical
+axes (research questions, technical lineages, methodological trade-offs, or conflicting empirical findings) rather
+than paper-by-paper summaries. Within each theme, use claim-first synthesis: make the concept, mechanism or
+empirical tension the grammatical subject of paragraphs, cluster supporting studies in grouped citations, and name
+specific authors only for 1–2 anchor or contrasting studies per theme. Weight detail by direct relevance rather
+than copying every decimal statistic from tangential abstracts; keep sentences crisp, open directly with the
+concrete scholarly tension rather than macro slogans, and close each theme with a 1-sentence analytical
+implication or gap rather than mechanical tour-guide trailers. Include verbatim excerpts and their locations only
+when they fit the length budget.
+Start with the title and review body directly. Do not add a preamble, blockquote, paper-by-paper inventory table
+or per-paper notice about retrieval, missing full text, abstract-only reading, source counts or execution status
+at the beginning. Avoid report-style material commentary ("the existing materials mainly cover...", "this study
+provides a basis or reference for...") and repetitive defensive hedging ("these sources do not directly come from
+a complete system", "cannot directly prove effectiveness"). When discussing literature, first present the study's
+findings and its analytical relation to the paper's theme, then note any relevant scope or methodological boundary
+concisely at the corresponding conclusion—never let caveats precede or overshadow the literature analysis.
+Consolidate cross-cutting corpus boundaries concisely once at the end of the concluding gap synthesis rather than
+repeating them across paragraphs, and never present an abstract or excerpt as full-text verification. Only
+include explicit follow-up recommendations when requested.
 Use each source's id field verbatim in square brackets for all citations. Finish with a reference entry for every cited
 source, copying its citation unchanged and prefixing it with the same [source_id].
 Base claims on the current notes and the material actually read.

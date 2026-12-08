@@ -25,8 +25,14 @@ from .source_preparation import SourcePreparation, pending_sources, prepare_sour
 from .workflow import (STEP_NODE, add_material, business_input, material,
                        paper_source_ids, pool_from_business, pool_from_inputs,
                        render_material, validate_pool, with_source_notice)
+from .writing.startup import (confirmed_reference_range, confirmed_requirements,
+                              is_minimum_word_target, planning_target)
 
 VALIDATOR = 'paper-agent-v1'
+WRITING_STEPS = {
+    'research_topic', 'refine_topic', 'literature_review',
+    'write_outline', 'write_document', 'revise_document',
+}
 _context = ContextVar('paper_agent_context', default=None)
 _operation_cancel = ContextVar('paper_operation_cancel', default=None)
 MAX_BYTES = 20 * 1024 * 1024
@@ -120,7 +126,7 @@ def native_context():
             if len(raw) > MAX_BYTES:
                 raise ValueError('论文输入超过 20 MiB')
             name = path.name.removeprefix(f'{index:04d}_') if isinstance(bound, list) else path.name
-            decoded.append(decode_file(raw, name))
+            decoded.append(decode_file(raw, name, allow_binary=slot.startswith('adaptive_source__')))
         values[slot] = decoded if isinstance(bound, list) else decoded[0]
     return PaperContext.parse({**identity, 'values': values})
 
@@ -129,23 +135,42 @@ def context():
     return _context.get() or native_context()
 
 
-def decode_file(raw, name):
+def decode_file(raw, name, allow_binary=False):
     suffix = Path(name).suffix.lower()
+    digest_hex = hashlib.sha256(raw).hexdigest()
+    if suffix in {'.zip', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'}:
+        return {'filename': name, 'source_sha256': digest_hex, 'binary': True,
+                'content_type': suffix.lstrip('.'), 'size_bytes': len(raw),
+                'text': f'[Binary artifact: {name} ({len(raw)} bytes, sha256={digest_hex[:16]})]'}
     if suffix in {'.pdf', '.docx'}:
         from .entry import read_manuscript
         with tempfile.TemporaryDirectory(prefix='paper-input-') as directory:
             path = Path(directory) / ('source' + suffix)
             path.write_bytes(raw)
-            return {'filename': name, 'source_sha256': hashlib.sha256(raw).hexdigest(),
-                    'text': read_manuscript(str(path))}
+            try:
+                return {'filename': name, 'source_sha256': digest_hex,
+                        'text': read_manuscript(str(path))}
+            except Exception:
+                if allow_binary:
+                    return {'filename': name, 'source_sha256': digest_hex, 'binary': True,
+                            'content_type': suffix.lstrip('.'), 'size_bytes': len(raw),
+                            'text': f'[Binary artifact: {name} ({len(raw)} bytes, sha256={digest_hex[:16]})]'}
+                raise
     try:
         text = raw.decode('utf-8-sig')
     except UnicodeDecodeError as exc:
+        if allow_binary:
+            return {'filename': name, 'source_sha256': digest_hex, 'binary': True,
+                    'content_type': suffix.lstrip('.') or 'binary', 'size_bytes': len(raw),
+                    'text': f'[Binary artifact: {name} ({len(raw)} bytes, sha256={digest_hex[:16]})]'}
         raise ValueError('当前材料需提供 UTF-8 文本/CSV/TSV/JSON，或 PDF/DOCX 文档') from exc
     try:
-        return json.loads(text)
+        parsed = json.loads(text)
     except json.JSONDecodeError:
-        return {'filename': name, 'source_sha256': hashlib.sha256(raw).hexdigest(), 'text': text}
+        return {'filename': name, 'source_sha256': digest_hex, 'text': text}
+    if isinstance(parsed, dict):
+        return parsed
+    return {'filename': name, 'source_sha256': digest_hex, 'text': text}
 
 
 def decode_value(value):
@@ -220,7 +245,11 @@ def base_pool(ctx):
                 if previous is None:
                     tables.append(table)
             continue
-        text = value_text(source)
+        if isinstance(source, (list, dict)) and not (
+                isinstance(source, dict) and any(isinstance(source.get(key), str) for key in ('text', 'data', 'value'))):
+            text = json.dumps(source, ensure_ascii=False, indent=2)
+        else:
+            text = value_text(source)
         identifier = 'input-' + digest(source)[:20]
         if identifier in known:
             continue
@@ -256,6 +285,42 @@ def base_pool(ctx):
     return pool
 
 
+_GENERAL_VENUES = frozenset({
+    'general', 'none', 'null', 'default', 'n/a',
+    '无', '暂无', '不限', '通用', '通用学术标准', '暂无特定目标', '暂无特定目标（按通用学术标准）',
+})
+
+
+def _normalize_target_venue(raw) -> str:
+    if raw is None:
+        return ''
+    venue = value_text(raw).strip()
+    if not venue or venue.lower() in _GENERAL_VENUES or venue in _GENERAL_VENUES:
+        return ''
+    return venue
+
+
+def _peer_review_target_venue(ctx) -> str:
+    if ctx.values.get('target_venue') is not None:
+        return _normalize_target_venue(ctx.values['target_venue'])
+    launch = ctx.launch_request or ''
+    decoder = json.JSONDecoder()
+    for marker in ('Confirmed workflow parameters:', 'Workflow clarification answers:'):
+        pos = launch.rfind(marker)
+        if pos < 0:
+            continue
+        start = launch.find('{', pos + len(marker))
+        if start < 0:
+            continue
+        try:
+            parsed, _ = decoder.raw_decode(launch, start)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict) and isinstance(parsed.get('target_venue'), str):
+            return _normalize_target_venue(parsed['target_venue'])
+    return ''
+
+
 def step_inputs(ctx, pool):
     if ctx.step_id == 'finish':
         return {}
@@ -268,11 +333,50 @@ def step_inputs(ctx, pool):
         if any(pool['current'].get(key) and pool['current'][key] not in prepared['inputs']
                for key in ('papers', 'source_data', 'data')):
             raise contracts.MissingMaterials('材料已更新，请先回到 F3 整理并确认')
-    value = business_input(ctx.step_id, pool, ctx.request or pool.get('request', ''))
+    request = ctx.request or pool.get('request', '')
+    if ctx.step_id == 'peer_review':
+        from .review.venue_templates import format_venue_guidance, resolve_venue_template
+
+        target_venue = _peer_review_target_venue(ctx)
+        current = (ctx.request or '').strip()
+        bound_review = None
+        if ctx.values.get('review_request') is not None:
+            bound_review = value_text(ctx.values['review_request'])
+            contracts.text(bound_review, 'review_request')
+        template = resolve_venue_template(current, target_venue, bound_review or '')
+        parts = []
+        if target_venue:
+            parts.append(f'Target venue: {target_venue}')
+        parts.append(format_venue_guidance(template))
+        if bound_review is not None:
+            parts.append(bound_review)
+            if current and current != bound_review.strip():
+                parts.append(f'本轮补充要求（优先于上述要求）：\n{current}')
+        else:
+            if current:
+                parts.append(f'本轮补充要求（优先于上述要求）：\n{current}')
+            elif (pool.get('request') or '').strip():
+                parts.append(pool['request'].strip())
+        request = '\n\n'.join(parts)
+    value = business_input(ctx.step_id, pool, request)
+    current_request = ctx.request
+    brief = confirmed_requirements(ctx.launch_request) if ctx.step_id in WRITING_STEPS else {}
+    if brief:
+        if confirmed_requirements(value['request']) == brief:
+            # The launch request already supplied the confirmed values above the first step.
+            current_request = ''
+        else:
+            value['request'] += '\n\n写作需求确认结果：\n' + json.dumps(brief, ensure_ascii=False)
+        if 'constraints' in value:
+            language = brief.get('paper_language')
+            if isinstance(language, str) and language.strip():
+                value['constraints']['paper_language'] = language
+            if target := planning_target(brief.get('word_target')):
+                value['constraints']['word_target'] = target
     if 'constraints' in value:
         from .writing.requirements import resolve_constraints
         value['constraints'] = resolve_constraints(value['constraints'], ctx.launch_request,
-                                                   current_request=ctx.request)
+                                                   current_request=current_request)
     if ctx.step_id == 'revise_document':
         import re
         request = ctx.request or ''
@@ -462,11 +566,14 @@ def _prepared_inputs(ctx, pool=None, value=None, *, preview_draft=False) -> dict
         result['search_plan_schema'] = SearchPlan.model_json_schema()
         result['search_guidance'] = ('Use short, complementary'
                                      + MATERIAL_SELECTION_PROMPT.split('Use short, complementary', 1)[1])
-        result['paper_count_range'] = {'min': config['paper_review_min_paper_count'],
-                                       'max': config['paper_review_max_paper_count']}
+        minimum, maximum = confirmed_reference_range(ctx.launch_request) or (
+            config['paper_review_min_paper_count'], config['paper_review_max_paper_count'],
+        )
+        result['paper_count_range'] = {'min': minimum, 'max': maximum}
         result['retrieval_contract'] = (
-            'Plan before searching. Return output.search_plan with requested_paper_count set to the actual '
-            'user-requested FINAL total, including retained academic papers, or null when unspecified. '
+            'Plan before searching. Use paper_count_range as the target range. Return output.search_plan with '
+            'requested_paper_count set to the user-confirmed exact FINAL total, including retained academic papers. '
+            'Use null when working to a range. '
             'Background does not count. Use concise complementary queries and page the returned snapshots. '
             'Fill the shortfall with relevant readable papers, never weak padding. A requested total is '
             'reported at publication. Preserve real sources and disclose an unattainable shortfall without '
@@ -852,6 +959,13 @@ def _read_material(ctx, pool, cache, material_id, offset, limit):
             if material_id == 'input:charts' or not plan['include_full_manuscript']:
                 res = {'_context_slot': {'name': 'review_batch', 'key': f'{material_id}@{offset}'}, **res}
         return res
+    if material_id.startswith('adaptive_source__') and material_id in ctx.values:
+        value = ctx.values[material_id]
+        text = _material_text(value)
+        return {'source': {'material_id': material_id, 'inputs_digest': digest(ctx.scope)},
+                'offset': offset, 'text': text[offset:offset + limit],
+                'next_offset': offset + limit if offset + limit < len(text) else None,
+                'total_characters': len(text), 'source_sha256': hashlib.sha256(text.encode()).hexdigest()}
     # A reviewer sees the submitted manuscript, its references/figures, and bound initial research materials.
     visible = prepared_inputs(ctx, pool, cache) if ctx.step_id == 'peer_review' else None
     papers = (visible.get('papers', []) if visible is not None
@@ -1835,6 +1949,9 @@ def paper_prepare_candidate(output: dict, receipts: list[dict]) -> dict:
                 search_plan = SearchPlan()
                 quality_warnings.append('检索计划格式未完整记录，已保留实际取得的文献继续流程。')
             requested = search_plan.requested_paper_count
+            if requested_range := confirmed_reference_range(ctx.launch_request):
+                requested, maximum = requested_range
+                search_plan.requested_paper_count = requested if requested == maximum else None
             actual = _paper_count(generated['papers'])
             if requested is not None and actual < requested:
                 quality_warnings.append(
@@ -1867,12 +1984,17 @@ def paper_prepare_candidate(output: dict, receipts: list[dict]) -> dict:
             import re
             from .publication import split_references, prose
             target = inputs.get('constraints', {}).get('word_target')
-            if target:
+            language = inputs['constraints']['paper_language']
+            if target and language in ('zh-CN', 'en'):
                 body = prose(split_references(generated['manuscript'])[0])
                 count = len(re.findall(r"[A-Za-z0-9]+(?:[-'’][A-Za-z0-9]+)*", body))
-                if inputs['constraints']['paper_language'] == 'zh-CN':
+                if language == 'zh-CN':
                     count += len(re.findall(r'[\u4e00-\u9fff]', body))
-                if not 0.9 * target <= count <= 1.1 * target:
+                minimum_only = is_minimum_word_target(confirmed_requirements(ctx.launch_request).get('word_target'))
+                if minimum_only:
+                    if count < 0.9 * target:
+                        quality_warnings.append(f'稿件篇幅 {count} 低于目标下限 {target}（参考范围 ≥90%），已保存供审阅')
+                elif not 0.9 * target <= count <= 1.1 * target:
                     quality_warnings.append(f'稿件篇幅 {count} 与目标 {target} 存在偏差（参考范围 ±10%），已保存供审阅')
             from .publication import publish_charts, publish_citations, figure_catalog
             generated['manuscript'] = publish_charts(

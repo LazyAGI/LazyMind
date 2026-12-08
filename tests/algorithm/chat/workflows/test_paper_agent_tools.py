@@ -184,6 +184,152 @@ def test_reviewer_cannot_read_hidden_pool_or_data_attachments(paper_context, dat
         assert tools.paper_read_material('dataset')['text'] == dataset['text']
 
 
+def test_peer_review_preserves_bound_review_request_slot(paper_context):
+    pool = pool_from_business({'topic': 'Review', 'request': '写作要求', 'manuscript': '# Paper\n\nBody.'})
+    bound = {'filename': 'review_request.txt', 'source_sha256': '0' * 64, 'text': '重点核查实验与结论'}
+
+    ctx = replace(paper_context, step_id='peer_review', request='',
+                  values={'seed_pool': pool, 'review_request': bound})
+    with tools.paper_scope(ctx):
+        req = tools.paper_prepare_inputs()['input']['request']
+        assert 'Built-in venue review template (General Academic Peer Review' in req
+        assert req.endswith('重点核查实验与结论')
+
+    same_ctx = replace(ctx, request='重点核查实验与结论')
+    with tools.paper_scope(same_ctx):
+        req = tools.paper_prepare_inputs()['input']['request']
+        assert req.count('重点核查实验与结论') == 1
+
+    extra_ctx = replace(ctx, request='重点核查消融实验')
+    with tools.paper_scope(extra_ctx):
+        combined = tools.paper_prepare_inputs()['input']['request']
+        assert '重点核查实验与结论' in combined and '重点核查消融实验' in combined
+
+    blank_ctx = replace(ctx, values={'seed_pool': pool, 'review_request': '   '})
+    with tools.paper_scope(blank_ctx):
+        with pytest.raises(ValueError, match='review_request'):
+            tools.paper_prepare_inputs()
+
+
+def test_peer_review_injects_target_venue_from_slot_or_launch_request(paper_context):
+    pool = pool_from_business({'topic': 'Review', 'request': '写作要求', 'manuscript': '# Paper\n\nBody.'})
+
+    # Bound slot survives a generic multi-step peer-review turn request and injects matching template.
+    slot_ctx = replace(
+        paper_context, step_id='peer_review', request='帮我模拟审稿',
+        values={'seed_pool': pool, 'target_venue': {
+            'filename': 'target_venue.txt', 'source_sha256': '0' * 64, 'text': 'NeurIPS',
+        }},
+    )
+    with tools.paper_scope(slot_ctx):
+        req = tools.paper_prepare_inputs()['input']['request']
+        assert req.startswith('Target venue: NeurIPS')
+        assert 'Built-in venue review template (AI/ML Top Conference' in req
+        assert 'OpenReview' in req
+        assert '帮我模拟审稿' in req
+
+    # Fallback extracts target_venue from launch_request clarification parameters.
+    launch_ctx = replace(
+        paper_context, step_id='peer_review', request='帮我审稿',
+        launch_request='写一篇论文\n\nConfirmed workflow parameters:\n{"target_venue": "IEEE TPAMI", "paper_language": "en"}',
+        values={'seed_pool': pool},
+    )
+    with tools.paper_scope(launch_ctx):
+        req = tools.paper_prepare_inputs()['input']['request']
+        assert req.startswith('Target venue: IEEE TPAMI')
+        assert 'Built-in venue review template (IEEE / ACM Transactions' in req
+        assert '帮我审稿' in req
+
+    # Default sentinel "general" injects the built-in general template without a Target venue prefix.
+    general_ctx = replace(
+        paper_context, step_id='peer_review', request='检查方法与实验',
+        launch_request='Confirmed workflow parameters:\n{"target_venue": "general"}',
+        values={'seed_pool': pool, 'target_venue': 'general'},
+    )
+    with tools.paper_scope(general_ctx):
+        req = tools.paper_prepare_inputs()['input']['request']
+        assert 'Target venue:' not in req
+        assert 'Built-in venue review template (General Academic Peer Review' in req
+        assert '检查方法与实验' in req
+
+    # Current-turn venue overrides startup venue template selection.
+    override_ctx = replace(
+        paper_context, step_id='peer_review', request='改按 ACL 标准审稿',
+        values={'seed_pool': pool, 'target_venue': 'NeurIPS', 'review_request': '重点核查实验设计'},
+    )
+    with tools.paper_scope(override_ctx):
+        req = tools.paper_prepare_inputs()['input']['request']
+        assert 'Target venue: NeurIPS' in req
+        assert 'Built-in venue review template (NLP Top Conference' in req
+        assert '重点核查实验设计' in req
+        assert '改按 ACL 标准审稿' in req
+
+    # Unknown venue passes Target venue and falls back to the general template layout.
+    unknown_ctx = replace(
+        paper_context, step_id='peer_review', request='帮我审稿',
+        values={'seed_pool': pool, 'target_venue': 'Journal of Unfamiliar Studies'},
+    )
+    with tools.paper_scope(unknown_ctx):
+        req = tools.paper_prepare_inputs()['input']['request']
+        assert req.startswith('Target venue: Journal of Unfamiliar Studies')
+        assert 'Built-in venue review template (General Academic Peer Review' in req
+
+
+@pytest.mark.parametrize(('venue', 'expected_id'), [
+    ('NIPS', 'ml_top_conf'),
+    ('NeurIPS 2026', 'ml_top_conf'),
+    ('ACL', 'nlp_conf'),
+    ('EMNLP', 'nlp_conf'),
+    ('CVPR', 'cv_conf'),
+    ('IEEE Transactions on Neural Networks', 'ieee_acm_trans'),
+    ('Nature', 'nature_science'),
+    ('Nature Communications', 'nature_science'),
+    ('The Lancet', 'medical_clinical'),
+    ('NPJ Digital Medicine', 'medical_clinical'),
+    ('计算机学报', 'chinese_core'),
+    ('中文核心期刊', 'chinese_core'),
+    ('Journal of Foo Bar', None),
+])
+def test_builtin_venue_template_matching(venue, expected_id):
+    from lazymind.document_tools.paper.review.venue_templates import match_venue_in_request, match_venue_template
+
+    matched = match_venue_template(venue)
+    assert (matched.id if matched else None) == expected_id
+    # Guard against common English words triggering Nature/Science in free-form requests.
+    assert match_venue_in_request('Evaluate the nature of science and cell behavior in section 2.') is None
+    assert match_venue_in_request('准备投 Nature，请严格审稿').id == 'nature_science'
+
+
+@pytest.mark.parametrize(('choice', 'expected_template'), [
+    ('暂无特定目标（按通用学术标准）', 'General Academic Peer Review'),
+    ('NeurIPS', 'AI/ML Top Conference'),
+    ('ACL', 'NLP Top Conference'),
+    ('CVPR', 'Computer Vision Top Conference'),
+    ('IEEE / ACM Transactions', 'IEEE / ACM Transactions'),
+    ('Nature / Science', 'High-Impact Multidisciplinary Journal'),
+    ('医学/临床顶刊（NEJM / Lancet 等）', 'Medical / Clinical Journal'),
+    ('中文核心期刊（CSCD / CSSCI）', 'Chinese Core / Top Domestic Journal'),
+])
+def test_startup_target_venue_choices_connect_to_peer_review_templates(paper_context, choice, expected_template):
+    import json
+
+    pool = pool_from_business({'topic': 'Review', 'request': '写作要求', 'manuscript': '# Paper\n\nBody.'})
+    canonical = 'general' if choice == '暂无特定目标（按通用学术标准）' else choice
+    brief = {'paper_writing_scope': 'new_paper', 'target_venue': canonical}
+    launch = '写一篇论文\n\nConfirmed workflow parameters:\n' + json.dumps(brief, ensure_ascii=False)
+    ctx = replace(paper_context, step_id='peer_review', request='帮我模拟审稿',
+                  launch_request=launch, values={'seed_pool': pool})
+    with tools.paper_scope(ctx):
+        req = tools.paper_prepare_inputs()['input']['request']
+        if isinstance(req, dict):
+            req = tools.paper_read_material(req['material_id'])['text']
+    assert f'Built-in venue review template ({expected_template}' in req
+    if canonical == 'general':
+        assert 'Target venue:' not in req
+    else:
+        assert req.startswith(f'Target venue: {canonical}')
+
+
 def test_external_worker_cannot_submit_or_forge_a_publication(paper_context):
     with tools.paper_scope(paper_context):
         with pytest.raises(ValueError, match='不能保存'):
@@ -207,6 +353,7 @@ def test_finish_and_native_json_envelopes(paper_context):
 def test_all_step_inputs_are_model_free_and_versioned(paper_context, monkeypatch, prepared_analysis_pool, step):
     import json
     from pathlib import Path
+
     def no_model(*args, **kwargs):
         raise AssertionError('A paper operation must not ask Runtime to generate content')
     monkeypatch.setattr('lazyllm.AutoModel', no_model)
@@ -277,8 +424,8 @@ def test_launch_source_limits_survive_followup_and_old_lease_is_rejected(paper_c
 def test_revision_patches_use_actual_source_ranges_and_preserve_unchanged_text():
     source = '# Paper\n\n## Methods\nActual data.\n\n## Limitations\nSmall sample.\n'
     plan = {'scope': 'span', 'instructions': [{'modify_type': 'update', 'target_scope': 'fragment',
-                             'content_ref': {'heading_path': ['Paper', 'Limitations']},
-                             'locator_text': 'Small sample.', 'instruction': 'Clarify scope.'}]}
+                                               'content_ref': {'heading_path': ['Paper', 'Limitations']},
+                                               'locator_text': 'Small sample.', 'instruction': 'Clarify scope.'}]}
     patches = {'replacements': [{'old_string': 'Small sample.', 'new_string': 'Small sample; no generalization.'}]}
     inputs = {'manuscript': source}
     assert tools.apply_revision(inputs, None, None) == source
@@ -294,7 +441,7 @@ def test_review_and_unchanged_revision_build_fresh_hashes(paper_context):
     manuscript = '# Paper\n\n## Methods\nLimited observations.\n'
     pool = pool_from_business({'topic': 'Paper', 'manuscript': manuscript})
     candidate = {'review_result': {'summary': 'Limited supplied evidence.', 'issues': [],
-                                  'limitations': ['No independent experiment was performed.']},
+                                   'limitations': ['No independent experiment was performed.']},
                  'literature_readings': {'readings': []}}
     for step in ('peer_review', 'revise_document'):
         ctx = replace(paper_context, step_id=step, values={'seed_pool': pool})
@@ -386,7 +533,8 @@ def test_real_external_registry_uses_same_candidate_function(paper_context):
 
 def test_literature_publication_preserves_real_source_identity(paper_context):
     source = {'id': 'ref-real', 'title': 'Actual source', 'text': 'A real supplied passage.',
-              'citation': 'Author. Actual source. 2025.', 'reading': {'content_type': 'provided_text', 'truncated': False}}
+              'citation': 'Author. Actual source. 2025.',
+              'reading': {'content_type': 'provided_text', 'truncated': False}}
     ctx = replace(paper_context, step_id='literature_review',
                   values={'seed_pool': pool_from_business({'topic': 'Study', 'papers': [source]})})
     with tools.paper_scope(ctx):
@@ -459,7 +607,7 @@ def test_manuscript_quality_checks_warn_without_blocking_publication(paper_conte
     pool = pool_from_business({'topic': 'Study', 'evidence': 'Known evidence',
                               'constraints': {'paper_language': 'en', 'word_target': 5000,
                                               'required_sections': ['conclusion']},
-                              'outline': '# Study\n\n## Methods\nDescribe observations.'})
+                               'outline': '# Study\n\n## Methods\nDescribe observations.'})
     ctx = replace(paper_context, step_id='write_document', values={'seed_pool': pool})
     manuscript = '# Study\n\n### Observations\n' + 'evidence ' * words
     with tools.paper_scope(ctx):
@@ -497,8 +645,8 @@ def test_revision_preview_and_submission_bind_the_final_reference_bytes(paper_co
     pool = pool_from_business({'topic': 'Study', 'manuscript': manuscript, 'papers': [source]})
     ctx = replace(paper_context, step_id='revise_document', values={'seed_pool': pool})
     plan = {'scope': 'span', 'instructions': [{'modify_type': 'update', 'target_scope': 'fragment',
-                                             'content_ref': {'heading_path': ['Paper', 'Methods']},
-                                             'locator_text': 'Limited observations.', 'instruction': 'Cite source.'}]}
+                                               'content_ref': {'heading_path': ['Paper', 'Methods']},
+                                               'locator_text': 'Limited observations.', 'instruction': 'Cite source.'}]}
     replacements = {'replacements': [{'old_string': 'Limited observations.',
                                       'new_string': 'Limited observations [文献:p1].'}]}
     with tools.paper_scope(ctx):
@@ -579,8 +727,8 @@ def test_native_plot_handoff_materializes_the_returned_png(paper_context, prepar
     pool = prepared_analysis_pool(fixture['input'])
     finding = fixture['output']['analysis']['findings'][0]
     finding['calculation'] = json.dumps({'label': 'Score difference', 'metric': 'Score',
-                                       'method': 'Difference', 'scope': 'Two supplied records',
-                                       'coordinates': {}, 'comparison': 'evidence - baseline'})
+                                         'method': 'Difference', 'scope': 'Two supplied records',
+                                         'coordinates': {}, 'comparison': 'evidence - baseline'})
     add_material(pool, 'analysis', fixture['output']['analysis'], [], [])
     source = tmp_path / 'pool.json'
     source.write_text(json.dumps(pool))
@@ -590,9 +738,10 @@ def test_native_plot_handoff_materializes_the_returned_png(paper_context, prepar
                              objective='Inspect plot', workspace_path=str(tmp_path), input_slots=['seed_pool'],
                              output_slots=[], db=None, emit=lambda _event: None,
                              params={'_paper_execution': identity,
-                                                      'remote_inputs': {'seed_pool': str(source)}})
+                                     'remote_inputs': {'seed_pool': str(source)}})
     png = b'\x89PNG\r\n\x1a\ncontrolled-image-bytes'
     chart = {**fixture['output']['charts'][0], 'style': 'point_interval'}
+
     def executed(payload, **kwargs):
         assert payload['table']['rows'] == fixture['input']['data']['rows']
         return {'svg': chart['svg'], 'exports': {'png': base64.b64encode(png).decode()}}
@@ -726,7 +875,6 @@ def test_existing_table_references_preserve_all_measurements(paper_context, no_c
     assert output == original
 
 
-
 def test_experiment_publication_includes_actual_rows_and_complete_downloads(paper_context):
     import io
     import json
@@ -767,6 +915,7 @@ def test_experiment_publication_includes_actual_rows_and_complete_downloads(pape
     assert tools.verify_publication(ctx, bundle['artifacts']) == {'valid': True}
     assert output == original
 
+
 def test_raw_table_import_survives_literature_filtering_without_duplicates(paper_context):
     from lazymind.document_tools.paper.workflow import add_material
     attachment = {'filename': 'observations.csv', 'text': 'score\n2\n3\n'}
@@ -797,7 +946,7 @@ def test_native_raw_file_decoding_matches_external_and_keeps_table_type(paper_co
     identity = asdict(replace(paper_context, step_id='experiment'))
     identity.pop('values')
     native = SimpleNamespace(params={'_paper_execution': identity,
-                                    'remote_inputs': {'research_materials': [str(path)]}})
+                                     'remote_inputs': {'research_materials': [str(path)]}})
     monkeypatch.setattr('lazymind.chat.engine.subagent.context.require_context', lambda: native)
     native_context = tools.native_context()
     external_context = tools.PaperContext.parse({**identity, 'values': {'research_materials': [{
@@ -826,7 +975,8 @@ def test_chart_receipts_publish_exact_executed_svg_without_model_copying(paper_c
         charts.append(receipt)
     with tools.paper_scope(ctx):
         bundle = tools.paper_prepare_candidate({**fixture['output'], 'charts': charts,
-                                               'analysis': {'receipt': analysis, 'summary': 'Observed descriptive contrast.',
+                                               'analysis': {'receipt': analysis,
+                                                            'summary': 'Observed descriptive contrast.',
                                                             'limitations': ['No causal evidence.']}}, receipts)
         invalid = {**fixture['output'], 'analysis': {'receipt': analysis, 'row_count': 999}}
         with pytest.raises(ValueError, match='不得替换执行事实'):
@@ -911,7 +1061,7 @@ def test_native_and_registered_external_adapter_share_preparation(paper_context,
     pool = copy.deepcopy(paper_context.values['seed_pool'])
     from lazymind.document_tools.paper.workflow import add_material
     add_material(pool, 'papers', [{'id': 'p1', 'title': 'Source', 'text': 'Actual source. ' * 2000,
-                                 'citation': 'Source.'}], [], [])
+                                   'citation': 'Source.'}], [], [])
     if step == 'experiment':
         add_material(pool, 'source_data', {'tables': [{
             'id': 'observed', 'description': 'Actual observations',
@@ -923,7 +1073,7 @@ def test_native_and_registered_external_adapter_share_preparation(paper_context,
     identity = asdict(ctx)
     identity.pop('values')
     native = SimpleNamespace(params={'_paper_execution': identity,
-                                    'remote_inputs': {'seed_pool': str(path)}})
+                                     'remote_inputs': {'seed_pool': str(path)}})
     monkeypatch.setattr('lazymind.chat.engine.subagent.context.require_context', lambda: native)
     native_index = tools.paper_prepare_inputs()
     package = Path(__file__).resolve().parents[4] / 'workflows/paper-writing'
@@ -954,12 +1104,12 @@ def test_native_and_registered_external_adapter_share_preparation(paper_context,
     assert path.read_text() == json.dumps(pool)
 
 
-
 def test_search_uses_shared_multi_source_api_and_reads_actual_abstract(paper_context, monkeypatch):
     from lazymind.document_tools.paper.review import search
     calls = []
     candidates = [{'id': f'paper-{n}', 'title': f'Study {n}', 'source': 'crossref',
                    'abstract': f'Actual abstract {n}'} for n in range(4)]
+
     def retrieve(query, **kwargs):
         calls.append((query, kwargs))
         return {'papers': candidates, 'sources': [{'source': 'crossref', 'status': 'ok'},

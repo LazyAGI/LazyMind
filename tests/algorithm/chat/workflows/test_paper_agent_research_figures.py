@@ -42,6 +42,57 @@ def test_requested_coverage_preserves_real_sources_and_never_blocks(context, cou
     assert [paper['text'] for paper in material(pool, 'papers')['content']] == [p['text'] for p in papers]
 
 
+@pytest.mark.parametrize(('raw_count', 'expected'), [
+    ('20–30 篇（可能耗时更长）', {'min': 20, 'max': 30}),
+    ('至少 25 篇', {'min': 25, 'max': 25}),
+    ('30 篇以上', {'min': 30, 'max': 30}),
+    ('20 to 30 papers', {'min': 20, 'max': 30}),
+])
+def test_confirmed_reference_range_reaches_literature_review(context, raw_count, expected):
+    brief = {'paper_writing_scope': 'new_paper', 'reference_count': raw_count}
+    launch_request = 'Write about interactive writing.\n\nConfirmed workflow parameters:\n' + json.dumps(brief)
+    prepared = tools._prepared_inputs(replace(context, launch_request=launch_request))
+
+    assert prepared['paper_count_range'] == expected
+
+
+def test_confirmed_custom_language_reaches_outline_document_and_revision(context):
+    brief = {'paper_writing_scope': 'new_paper', 'paper_language': '日语', 'word_target': '4000 words'}
+    launch = 'Write about interactive writing.\n\nConfirmed workflow parameters:\n' + json.dumps(brief)
+    pool = pool_from_business({'topic': 'Interactive writing', 'writing_materials': 'Source notes.'})
+    ctx = replace(context, values={'seed_pool': pool}, step_id='write_outline', request=launch, launch_request=launch)
+    with tools.paper_scope(ctx):
+        outline = tools.paper_prepare_inputs()['input']['constraints']
+    assert (outline['paper_language'], outline['word_target']) == ('日语', 4000)
+
+    add_material(pool, 'outline', '# 対話型の執筆\n\n## はじめに', [], [])
+    ctx = replace(ctx, step_id='write_document', request='Change the full paper to 3000 words.')
+    with tools.paper_scope(ctx):
+        document = tools.paper_prepare_inputs()['input']['constraints']
+    assert (document['paper_language'], document['word_target']) == ('日语', 3000)
+
+    add_material(pool, 'manuscript', '# 対話型の執筆\n\n## はじめに\n本文。', [], [])
+    revise_ctx = replace(ctx, step_id='revise_document', request='Refine the introduction.')
+    with tools.paper_scope(revise_ctx):
+        revision = tools.paper_prepare_inputs()['input']['constraints']
+    assert (revision['paper_language'], revision['word_target']) == ('日语', 4000)
+
+
+def test_open_lower_bound_word_target_allows_longer_manuscripts(context):
+    from lazymind.document_tools.paper.writing.startup import is_minimum_word_target, planning_target
+
+    assert planning_target('1 万字以上') == 10000
+    assert is_minimum_word_target('1 万字以上') is True
+    assert is_minimum_word_target('6000–8000 字') is False
+    brief = {'paper_writing_scope': 'new_paper', 'paper_language': 'zh-CN', 'word_target': '1 万字以上'}
+    launch = '写一篇长论文。\n\nConfirmed workflow parameters:\n' + json.dumps(brief, ensure_ascii=False)
+    pool = pool_from_business({'topic': 'Long paper', 'outline': '# 标题\n\n## 引言\n内容。'})
+    ctx = replace(context, values={'seed_pool': pool}, step_id='write_document', request=launch, launch_request=launch)
+    with tools.paper_scope(ctx):
+        prepared = tools.paper_prepare_candidate({'manuscript': '# 标题\n\n## 引言\n' + '文' * 12000}, receipts=[])
+    assert not any('存在偏差' in w or '低于目标下限' in w for w in prepared['quality_warnings'])
+
+
 def test_search_exposes_complementary_sources_and_reuses_snapshot(context, monkeypatch):
     from lazymind.document_tools.paper.review import materials, search
     calls = []
