@@ -3,15 +3,12 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
-	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/winfile"
 	"golang.org/x/sys/windows"
 )
 
@@ -77,8 +74,5 @@ func replaceRuntimeState(from, to string) error {
 	if err != nil {
 		return err
 	}
-	// A polling reader can briefly hold the destination without delete sharing.
-	return winfile.RetryOperation(context.Background(), func() error {
-		return windows.MoveFileEx(source, target, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
-	}, winfile.RetryOptions{MaxWait: time.Second, InitialDelay: 10 * time.Millisecond})
+	return windows.MoveFileEx(source, target, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
 }
