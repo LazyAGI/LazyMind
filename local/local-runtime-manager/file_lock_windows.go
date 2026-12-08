@@ -85,13 +85,18 @@ func openRuntimeState(name string) (*os.File, error) {
 }
 
 func replaceRuntimeState(from, to string) error {
-	source, err := windows.UTF16PtrFromString(from)
+	dir := filepath.Dir(to)
+	source, err := filepath.Rel(dir, from)
 	if err != nil {
 		return err
 	}
-	target, err := windows.UTF16PtrFromString(to)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
-	return windows.MoveFileEx(source, target, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+	defer root.Close()
+	// Go's directory-relative rename uses FILE_RENAME_POSIX_SEMANTICS on
+	// Windows: unlike MoveFileEx, it can replace a file with open shared readers.
+	// The temporary file's contents were already synced before this publication.
+	return root.Rename(source, filepath.Base(to))
 }
