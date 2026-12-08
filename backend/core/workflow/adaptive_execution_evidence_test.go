@@ -51,7 +51,11 @@ func TestAdaptiveEvidenceSharesPinnedExecutionSkills(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"a", "b"} {
-		if err := db.Create(&orm.WorkflowSessionStep{ID: id, SessionID: s.ID, TaskID: id, StepID: id, Status: "succeeded", Validity: "effective", ExecutorHost: "external-agent"}).Error; err != nil {
+		host := "external-agent"
+		if id == "b" {
+			host = "lazymind"
+		}
+		if err := db.Create(&orm.WorkflowSessionStep{ID: id, SessionID: s.ID, TaskID: id, StepID: id, Status: "succeeded", Validity: "effective", ExecutorHost: host}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -63,7 +67,11 @@ func TestAdaptiveEvidenceSharesPinnedExecutionSkills(t *testing.T) {
 		t.Fatalf("missing, duplicated or unpinned Skills: %+v", evidence.Skills)
 	}
 	for _, step := range evidence.Steps {
-		if step.ExecutorHost != "external-agent" || len(step.SkillPaths) != 1 || len(step.Constraints) != 1 || len(step.Receipts) != 0 {
+		wantHost, wantMode := "external-agent", "shared_external"
+		if step.StepID == "b" {
+			wantHost, wantMode = "lazymind", "native"
+		}
+		if step.ExecutorHost != wantHost || step.BindingMode != wantMode || len(step.SkillPaths) != 1 || len(step.Constraints) != 1 || len(step.Receipts) != 0 {
 			t.Fatalf("contract lost or execution receipt fabricated: %+v", step)
 		}
 	}

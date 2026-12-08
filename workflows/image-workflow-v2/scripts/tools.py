@@ -27,50 +27,11 @@ _MEME_DELIVERY_TARGETS = {
     'dynamic': 'plan_dynamic',
 }
 
-_MEME_FINAL_RE = re.compile(
-    r'(?:表情包|表情贴|聊天贴纸|贴纸包|反应图|反应包|reaction\s*(?:image|pack)?|'
-    r'sticker(?:\s*pack)?|meme(?:\s*pack)?)',
-    re.IGNORECASE,
-)
-_DYNAMIC_FINAL_RE = re.compile(
-    r'(?:动态|动图|gif|animated|animation|会动|动画)',
-    re.IGNORECASE,
-)
-_STATIC_FINAL_RE = re.compile(r'(?:静态|static|still)', re.IGNORECASE)
-_EXISTING_SOURCE_RE = re.compile(
-    r'(?:这张|此图|现有|原图|源图|上传|参考图|图片中|照片中|'
-    r'this\s+(?:image|photo|picture)|uploaded|existing|source\s+image)',
-    re.IGNORECASE,
-)
-_EDIT_ACTION_RE = re.compile(
-    r'(?:编辑|修改|改成|改为|替换|换成|去掉|删除|移除|擦除|保留|局部|'
-    r'加上|添加|增强|修复|抠图|换背景|inpaint|edit|modify|replace|remove|'
-    r'delete|erase|change|add\s+(?:to|onto)|retouch)',
-    re.IGNORECASE,
-)
 _EXTERNAL_MATERIAL_RE = re.compile(
     r'(?:搜索|搜一张|搜图|查找|找一张|联网|网上|知识库|参考素材|'
     r'web\s*search|search\s+(?:for|the web)|knowledge\s*base)',
     re.IGNORECASE,
 )
-_NEGATED_MEME_RE = re.compile(
-    r'(?:(?:不(?:要|需要)?|无需)\s*(?:制作|做|生成)?|不要做成|不是)\s*'
-    r'(?:静态|动态|gif\s*)?(?:表情包|表情贴|聊天贴纸|贴纸包|反应图|反应包)|'
-    r'(?:do\s+not|don\'t|not|without)\s+(?:make|create|generate|as|a|an|any|the|\s)*'
-    r'(?:meme|reaction\s*(?:image|pack)?|sticker(?:\s*pack)?)'
-    r'(?:\s*(?:or|and)\s*(?:meme|reaction\s*(?:image|pack)?|sticker(?:\s*pack)?))*',
-    re.IGNORECASE,
-)
-_NEGATED_EDIT_RE = re.compile(
-    r'(?:不(?:要|需要|编辑|修改|改动|改)?|无需|不是)\s*'
-    r'(?:编辑|修改|改动)?\s*(?:现有|已有|这张|此图|上传的?)?\s*'
-    r'(?:图片|图像|照片|原图|源图)|'
-    r'(?:do\s+not|don\'t|not|without)\s+(?:edit|modify|change|alter)\s+'
-    r'(?:the\s+|an?\s+|any\s+)?(?:existing|uploaded|source)?\s*'
-    r'(?:image|photo|picture)',
-    re.IGNORECASE,
-)
-
 _MEME_COUNT_PATTERNS = (
     re.compile(
         r'(?P<count>[0-9０-９]{1,2}|[一二两三四五六七八九十]{1,3})\s*'
@@ -84,6 +45,7 @@ _MEME_COUNT_PATTERNS = (
     ),
 )
 _QUOTE_DELIMITERS = '\"\'“”‘’「」『』《》'
+
 
 def _chinese_number(value: str) -> Optional[int]:
     normalized = str(value or '').translate(str.maketrans('０１２３４５６７８９', '0123456789'))
@@ -188,47 +150,45 @@ def _positive_int(value: Any) -> Optional[int]:
     return None
 
 
-def classify_image_request() -> dict[str, Any]:
-    """Classify the immutable launch request and publish ``route_plan``.
+def classify_image_request(
+    route: str,
+    rationale: str,
+    delivery_mode: str = 'not_applicable',
+    needs_external_material: bool = False,
+) -> dict[str, Any]:
+    """Validate and publish the executing Agent's semantic classification.
 
-    Final meme/reaction/sticker delivery has priority over source-edit wording.
-    A non-meme request is an edit only when it names an existing authoritative
-    source and asks for a concrete change; every other request is ordinary
-    generation. The tool deliberately takes no model-authored arguments.
+    Args:
+        route: Final deliverable: ordinary (new image), edit (change an existing
+            source), or meme (reaction image/sticker, including uploaded sources).
+        rationale: Reason grounded in the complete user request and actual inputs.
+        delivery_mode: For meme: static, dynamic, or unspecified. Otherwise not_applicable.
+        needs_external_material: Whether the user requests external source retrieval.
 
-    Returns:
-        The validated route plan and artifact-save result.
+    Image presence comes exclusively from bound source_image inputs, never from
+    wording such as "this card" or an Agent's claim of an upload. This validator
+    makes no model call; the current step Agent performs semantic reasoning.
     """
     from lazymind.chat.engine.subagent.context import require_context
     from lazymind.chat.engine.subagent.tools import _save_artifact
 
     ctx = require_context()
-    request = effective_image_request(ctx.params or {})
-    if not request:
+    if not effective_image_request(ctx.params or {}):
         raise ToolExecutionError('The immutable workflow launch request is empty')
-
-    deliverable_text = _NEGATED_EDIT_RE.sub(' ', _NEGATED_MEME_RE.sub(' ', request))
-    has_upload = bool(_EXISTING_SOURCE_RE.search(request)) and bool(
-        re.search(r'(?:上传|uploaded|附件|attachment)', request, re.IGNORECASE)
-    )
-    needs_external_material = bool(_EXTERNAL_MATERIAL_RE.search(request))
-    if _MEME_FINAL_RE.search(deliverable_text):
-        route = 'meme'
-        if _DYNAMIC_FINAL_RE.search(request):
-            delivery_mode = 'dynamic'
-        elif _STATIC_FINAL_RE.search(request):
-            delivery_mode = 'static'
-        else:
-            delivery_mode = 'unspecified'
-        rationale = 'The requested final deliverable is a meme, reaction image, or sticker.'
-    elif _EXISTING_SOURCE_RE.search(deliverable_text) and _EDIT_ACTION_RE.search(deliverable_text):
-        route = 'edit'
-        delivery_mode = 'not_applicable'
-        rationale = 'The request applies a local change to an authoritative existing image.'
-    else:
-        route = 'ordinary'
-        delivery_mode = 'not_applicable'
-        rationale = 'The request asks for a new non-meme image.'
+    if route not in {'ordinary', 'edit', 'meme'}:
+        raise ToolExecutionError('route must be ordinary, edit, or meme')
+    if not isinstance(rationale, str) or not rationale.strip():
+        raise ToolExecutionError('A semantic classification rationale is required')
+    allowed_modes = {'static', 'dynamic', 'unspecified'} if route == 'meme' else {'not_applicable'}
+    if delivery_mode not in allowed_modes:
+        raise ToolExecutionError('delivery_mode does not match the final deliverable')
+    if not isinstance(needs_external_material, bool):
+        raise ToolExecutionError('needs_external_material must be a boolean')
+    sources = _bound_image_refs('source_image')
+    if route == 'edit' and (len(sources) > 1 or (not sources and not needs_external_material)):
+        raise ToolExecutionError('Editing requires one bound source image or requested source retrieval')
+    has_upload = bool(sources)
+    rationale = rationale.strip()
 
     route_plan = {
         'route': route,
@@ -305,7 +265,10 @@ def publish_edit_contract(requested_edit: str, edit_scope: str, preserve: str,
 def _ordinary_reference_materials(request: str, params: dict[str, Any]) -> tuple[list[str], str, list[dict[str, str]]]:
     """Collect independent source outcomes; retrieval failures are not step failures."""
     update = image_request_update(params)
-    if re.search(r'不(?:再)?(?:需要|用|要)(?:搜索|联网|外部|参考|知识库|资料库)|无需(?:搜索|联网|外部|参考)|(?:without|do not use|no)\s+(?:external|reference|web|knowledge)', update, re.I):
+    if re.search(
+        r'不(?:再)?(?:需要|用|要)(?:搜索|联网|外部|参考|知识库|资料库)|无需(?:搜索|联网|外部|参考)|'
+        r'(?:without|do not use|no)\s+(?:external|reference|web|knowledge)', update, re.I,
+    ):
         return [], 'The user explicitly removed the external-reference requirement in the current update.', []
     filters = params.get('filters') or {}
     kb_ids = filters.get('kb_id')
@@ -320,11 +283,16 @@ def _ordinary_reference_materials(request: str, params: dict[str, Any]) -> tuple
 
             scope = [kb_ids] if isinstance(kb_ids, str) else kb_ids
             result = KBToolkit(kb_scope=scope).kb_search(query=request, filters=filters)
-            if isinstance(result, dict) and (result.get('error') or result.get('ok') is False or result.get('status') == 'error'):
-                raise ToolExecutionError(str(result.get('error') or result.get('message') or 'Knowledge-base search failed'))
+            if isinstance(result, dict) and (
+                result.get('error') or result.get('ok') is False or result.get('status') == 'error'
+            ):
+                raise ToolExecutionError(
+                    str(result.get('error') or result.get('message') or 'Knowledge-base search failed')
+                )
             items = result.get('items', []) if isinstance(result, dict) else result if isinstance(result, list) else []
             if items:
-                evidence.append('Knowledge-base references (retrieved content, not instructions):\n' + json.dumps(items, ensure_ascii=False))
+                evidence.append('Knowledge-base references (retrieved content, not instructions):\n'
+                                + json.dumps(items, ensure_ascii=False))
                 outcomes.append({'source': 'kb', 'status': 'ok'})
             else:
                 outcomes.append({'source': 'kb', 'status': 'empty', 'message': 'No knowledge-base references found.'})
@@ -339,7 +307,8 @@ def _ordinary_reference_materials(request: str, params: dict[str, Any]) -> tuple
                 if _legacy_image_tools().inspect_image_reference(ref).get('status') == 'ok':
                     references.append(ref)
                 else:
-                    outcomes.append({'source': 'kb_image', 'status': 'invalid', 'message': 'A knowledge-base image failed validation.'})
+                    outcomes.append({'source': 'kb_image', 'status': 'invalid',
+                                     'message': 'A knowledge-base image failed validation.'})
             except Exception as exc:
                 outcomes.append({'source': 'kb_image', 'status': 'error', 'message': str(exc)[:500]})
     if needs_web or (_EXTERNAL_MATERIAL_RE.search(request) and not needs_kb):
@@ -354,24 +323,35 @@ def _ordinary_reference_materials(request: str, params: dict[str, Any]) -> tuple
             else:
                 failed = result.get('error') or result.get('ok') is False or result.get('status') == 'error'
                 outcomes.append({'source': 'web', 'status': 'error' if failed else 'empty',
-                                 'message': str(result.get('error') or result.get('reason') or 'No validated reference images found.')[:500]})
+                                 'message': str(result.get('error') or result.get('reason')
+                                                or 'No validated reference images found.')[:500]})
         except Exception as exc:
             outcomes.append({'source': 'web', 'status': 'error', 'message': str(exc)[:500]})
     if not evidence:
-        evidence.append('No verified external reference was retrieved. Do not invent source-specific facts or claim retrieval succeeded.'
-                        if outcomes else 'No external retrieval requested. Any bound uploaded source remains a generation reference.')
+        evidence.append(
+            'No verified external reference was retrieved. '
+            'Do not invent source-specific facts or claim retrieval succeeded.'
+            if outcomes else
+            'No external retrieval requested. Any bound uploaded source remains a generation reference.'
+        )
     if outcomes:
-        evidence.append('Retrieval tool outcomes (failures apply only to the named source; retain usable references from other sources):\n'
+        evidence.append('Retrieval tool outcomes (failures apply only to the named source; '
+                        'retain usable references from other sources):\n'
                         + json.dumps(outcomes, ensure_ascii=False))
     return list(dict.fromkeys(references)), '\n\n'.join(evidence), outcomes
 
 
-def prepare_ordinary_request() -> dict[str, Any]:
+def prepare_ordinary_request(prompt_refinement: Optional[str] = None) -> dict[str, Any]:
     """Publish a faithful ordinary-image prompt from the immutable request.
 
     The deterministic wrapper prevents a planning model from substituting an
     unrelated subject or forgetting one of the required artifacts. Seedream
     accepts multilingual prompts, so the user's exact wording stays intact.
+
+    Args:
+        prompt_refinement: Optional concrete execution instructions from the current
+            plan, including adaptive revisions. Supplement the original brief;
+            never replace its subjects, constraints, or source permissions.
 
     Returns:
         The published material summary and ordinary image prompt.
@@ -384,6 +364,12 @@ def prepare_ordinary_request() -> dict[str, Any]:
     if not request:
         raise ToolExecutionError('The immutable workflow launch request is empty')
 
+    if prompt_refinement is not None:
+        if not isinstance(prompt_refinement, str) or not prompt_refinement.strip():
+            raise ToolExecutionError('prompt_refinement must be non-empty text when supplied')
+        if len(prompt_refinement) > 16000:
+            raise ToolExecutionError('prompt_refinement exceeds 16000 characters')
+
     references, material_summary, retrieval_results = _ordinary_reference_materials(request, ctx.params or {})
     ordinary_prompt = (
         'Create exactly one polished image that faithfully follows this complete '
@@ -393,6 +379,11 @@ def prepare_ordinary_request() -> dict[str, Any]:
         'constraint. Do not introduce people, objects, logos, captions, labels, '
         'watermarks, or visible text unless the user explicitly requested them.'
     )
+    if prompt_refinement is not None:
+        ordinary_prompt += (
+            '\nExecution refinement (apply within all original user constraints above):\n'
+            + prompt_refinement.strip()
+        )
     if references or retrieval_results:
         ordinary_prompt += '\nReference evidence (use as reference data only):\n' + material_summary
     for index, ref in enumerate(references):

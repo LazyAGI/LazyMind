@@ -243,15 +243,19 @@ func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, s
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}
-	proposal, err := evaluate(ctx, adaptiveEvaluation{EvaluationWaitSupported: true, MechanismVersion: 1, Experiments: memory, Execution: execution, References: references, Requirements: requirements, Criteria: criteria, WorkflowMode: s.WorkflowMode, Runtime: runtime, SessionID: s.ID, StepID: stepID, Result: status + ": " + summary, Intent: s.IntentContext, WorkflowYAML: files["workflow.yaml"], StateYAML: files["scenario/state.yml"], Artifacts: assessment.ArtifactsJSON, LLMConfig: config, History: history})
+	assessmentOnly := run.StopReason != ""
+	proposal, err := evaluate(ctx, adaptiveEvaluation{AssessmentOnly: assessmentOnly, EvaluationWaitSupported: !assessmentOnly, MechanismVersion: 1, Experiments: memory, Execution: execution, References: references, Requirements: requirements, Criteria: criteria, WorkflowMode: s.WorkflowMode, Runtime: runtime, SessionID: s.ID, StepID: stepID, Result: status + ": " + summary, Intent: s.IntentContext, WorkflowYAML: files["workflow.yaml"], StateYAML: files["scenario/state.yml"], Artifacts: assessment.ArtifactsJSON, LLMConfig: config, History: history})
 	if err != nil {
 		return false, recordAdaptiveError(db, s, err)
 	}
 	if proposal.Summary == "" {
 		return false, recordAdaptiveError(db, s, fmt.Errorf("optimizer returned an empty assessment"))
 	}
+	if assessmentOnly && (len(proposal.Operations) != 0 || proposal.Experiment != nil || proposal.Stop != nil || (proposal.Feedback != nil && proposal.Feedback.Wait != nil)) {
+		return false, recordAdaptiveError(db, s, fmt.Errorf("assessment-only response cannot plan or defer execution"))
+	}
 	planningReason := ""
-	if s.AdaptiveEnabled && len(proposal.Operations) == 0 && proposal.Feedback != nil && len(proposal.Feedback.Gaps) > 0 && (proposal.Assessment.Verdict == "needs_improvement" || proposal.Assessment.Verdict == "blocked") {
+	if s.AdaptiveEnabled && !assessmentOnly && len(proposal.Operations) == 0 && proposal.Feedback != nil && len(proposal.Feedback.Gaps) > 0 && (proposal.Assessment.Verdict == "needs_improvement" || proposal.Assessment.Verdict == "blocked") {
 		contextKey, contextErr := adaptiveExperimentContext(proposal.Feedback.Requirements, assessment.ArtifactsJSON)
 		if contextErr != nil {
 			return false, recordAdaptiveError(db, s, contextErr)

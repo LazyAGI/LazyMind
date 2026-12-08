@@ -282,44 +282,48 @@ describe('shared workflow compact layout', () => {
 
   it('preserves a tab selected before the initial follow effect runs', async () => {
     fixture.ui.tabs!.push({ id: 'optional', label: '可选步骤', slots: [] });
-    fixture.session.projection!.nodes = { optional: {
-      execution: 'none', branch: 'pruned', validity: 'effective', requires_approval: false, reachability: 'unreachable', readiness: 'not_applicable',
-    } };
-    // Select the newly mounted tab before passive effects synchronize runtime progress.
+    // Select a visible future tab before passive effects synchronize runtime progress.
     fixture.onSlotMount.mockImplementationOnce(() => {
       screen.getByRole('tab', { name: /可选步骤/ }).click();
     });
     render(<WorkflowPanel conversationId='layout-test' />);
 
-    const panel = await screen.findByRole('tabpanel', { name: /可选步骤/ });
-    expect(within(panel).getByText('本次流程的分支决策跳过了此步骤，无需等待执行结果。')).toBeVisible();
+    expect(await screen.findByRole('tabpanel', { name: /可选步骤/ })).toBeVisible();
     expect(screen.getByRole('button', { name: '自由浏览' })).toHaveAttribute('aria-pressed', 'false');
   });
 
-  it.each(['pruned', 'bypassed'])('explains a %s step in native Chat without waiting for nonexistent output', async branch => {
+  it.each(['pruned', 'bypassed'])('hides an unexecuted %s branch even when the package opts out', async branch => {
+    fixture.ui.hide_skipped_steps = false;
     fixture.ui.tabs!.push({ id: 'prompts', step_id: 'plan_prompts', label: '每页提示词', layout: 'composite', slots: [{ id: 'prompts', label: '每页提示词', type: 'text' }],
       skip_reason: '本次选择了快速生成，因此跳过提示词规划，直接生成幻灯片。' });
     fixture.session.projection!.nodes = { plan_prompts: {
       execution: 'none', branch, validity: 'effective', requires_approval: false, reachability: 'unreachable', readiness: 'not_applicable',
     } };
     render(<WorkflowPanel conversationId='layout-test' />);
-    const tab = await screen.findByRole('tab', { name: /每页提示词/ });
-    expect(tab.querySelector('.workflow-panel__step-status')).toBeNull();
-    fireEvent.click(tab);
-    const panel = screen.getByRole('tabpanel', { name: /每页提示词/ });
-    expect(within(panel).getByText('已跳过')).toBeVisible();
-    expect(within(panel).getByText(/本次选择了快速生成/)).toBeVisible();
-    expect(within(panel).queryByText('正在等待步骤结果…')).not.toBeInTheDocument();
+    await screen.findByRole('tab', { name: '成稿' });
+    expect(screen.queryByRole('tab', { name: /每页提示词/ })).not.toBeInTheDocument();
+    expect(screen.queryByText('已跳过')).not.toBeInTheDocument();
+    expect(fixture.session.projection!.nodes!.plan_prompts.branch).toBe(branch);
+    expect(fixture.pause).not.toHaveBeenCalled();
   });
 
-  it('explains skipped steps with a generic branch reason when the pinned package has no custom reason', async () => {
+  it('removes a selected branch when excluded and restores it when the runtime reopens it', async () => {
+    fixture.ui.hide_skipped_steps = false;
     fixture.ui.tabs!.push({ id: 'optional', label: '可选步骤', slots: [] });
-    fixture.session.projection!.nodes = { optional: {
-      execution: 'none', branch: 'pruned', validity: 'effective', requires_approval: false, reachability: 'unreachable', readiness: 'not_applicable',
-    } };
-    render(<WorkflowPanel conversationId='layout-test' />);
+    const view = render(<WorkflowPanel conversationId='layout-test' />);
     fireEvent.click(await screen.findByRole('tab', { name: /可选步骤/ }));
-    expect(within(screen.getByRole('tabpanel', { name: /可选步骤/ })).getByText('本次流程的分支决策跳过了此步骤，无需等待执行结果。')).toBeVisible();
+    expect(screen.getByRole('tabpanel', { name: /可选步骤/ })).toBeVisible();
+    fixture.session = { ...fixture.session, projection: { ...fixture.session.projection, nodes: { optional: {
+      execution: 'none', branch: 'pruned', validity: 'effective', requires_approval: false, reachability: 'unreachable', readiness: 'not_applicable',
+    } } } };
+    view.rerender(<WorkflowPanel conversationId='layout-test' />);
+    await waitFor(() => expect(screen.queryByRole('tab', { name: /可选步骤/ })).not.toBeInTheDocument());
+    expect(screen.queryByRole('tabpanel', { name: /可选步骤/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('tab', { selected: true })).toBeVisible();
+    fixture.session = { ...fixture.session, projection: { ...fixture.session.projection, nodes: {} } };
+    view.rerender(<WorkflowPanel conversationId='layout-test' />);
+    expect(await screen.findByRole('tab', { name: /可选步骤/ })).toBeVisible();
+    expect(fixture.pause).not.toHaveBeenCalled();
   });
 
   it.each(['research_topic', 'peer_review'])('matches the paper stage list and task progress from %s', async entry => {

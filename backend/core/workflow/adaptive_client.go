@@ -12,6 +12,7 @@ import (
 )
 
 type adaptiveEvaluation struct {
+	AssessmentOnly          bool                       `json:"assessment_only,omitempty"`
 	EvaluationWaitSupported bool                       `json:"evaluation_wait_supported,omitempty"`
 	Reuse                   []adaptiveReuseRequest     `json:"reuse,omitempty"`
 	MechanismVersion        int                        `json:"mechanism_version,omitempty"`

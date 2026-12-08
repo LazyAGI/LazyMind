@@ -107,5 +107,6 @@ it('shares opt-in visibility while retaining completed, current and material-bac
     projection: { past: ['done'], current: ['running'], pruned: ['skipped'] } } as Parameters<typeof workflowTabsForAudience>[1];
   expect(workflowTabsForAudience(ui, session, true).map(tab => tab.id)).toEqual(['done', 'running', 'material']);
   expect(workflowTabsForAudience(ui, { ...session, workflow_mode: 'auto' }, true).map(tab => tab.id)).toEqual(['done', 'running', 'material']);
-  expect(workflowTabsForAudience({ ...ui, hide_skipped_steps: false, hide_unstarted_steps: false }, session, true)).toHaveLength(5);
+  expect(workflowTabsForAudience({ ...ui, hide_skipped_steps: false, hide_unstarted_steps: false }, session, true)
+    .map(tab => tab.id)).toEqual(['done', 'running', 'future', 'material']);
 });

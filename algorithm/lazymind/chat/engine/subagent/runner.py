@@ -265,9 +265,19 @@ async def merge_agent_and_stream_events(
 
         # Deliver callbacks queued immediately before the tool/agent future completed.
         await asyncio.sleep(0)
-        if stream_task is not None and stream_task.done():
-            yield 'stream', stream_task.result()
+        if stream_task is not None:
+            # Stop the competing getter before draining. The downstream sink
+            # may suspend this generator for verification; a live getter could
+            # consume the next artifact during that suspension and lose it in
+            # cleanup. Preserve an item it already took before cancellation.
+            if not stream_task.done():
+                stream_task.cancel()
+            result, = await asyncio.gather(stream_task, return_exceptions=True)
             stream_task = None
+            if not isinstance(result, asyncio.CancelledError):
+                if isinstance(result, BaseException):
+                    raise result
+                yield 'stream', result
         while not stream_events.empty():
             yield 'stream', stream_events.get_nowait()
         if agent_error is not None:

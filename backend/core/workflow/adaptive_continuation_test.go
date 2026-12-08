@@ -194,9 +194,6 @@ func TestAdaptiveAutoContinuationDoesNotEvaluateTwice(t *testing.T) {
 			if mode == "disabled" {
 				expectedDriver, expectedEvaluation = 1, 0
 			}
-			if mode == "budget_stopped" {
-				expectedEvaluation = 0
-			}
 			if withChecks {
 				evidence := message
 				if mode == "disabled" {

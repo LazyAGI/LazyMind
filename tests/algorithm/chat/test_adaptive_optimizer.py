@@ -45,6 +45,43 @@ def feedback():
 
 
 @pytest.mark.parametrize('frozen', [False, True])
+@pytest.mark.parametrize('attempt_plan', [False, True])
+def test_recovery_acceptance_only_keeps_judgment_without_planning(frozen, attempt_plan):
+    from lazymind.chat.api.workflow_routes import WorkflowOptimizeRequest
+
+    requirement_feedback = feedback()
+    payload = {'feedback': dict(requirement_feedback), 'assessment': assessment(),
+               'summary': 'New attempt still lacks evidence', 'operations': []}
+    if frozen:
+        payload['feedback'].pop('requirements')
+    if attempt_plan:
+        payload['operations'] = [{'gapId': 'g1', 'kind': 'update_step', 'stepId': 'draft',
+                                  'stepLabel': 'Draft', 'description': 'Change method',
+                                  'instruction': 'Use grounded citations.'}]
+    context = WorkflowOptimizeRequest(
+        assessment_only=True, session_id='recovery', step_id='draft', result='failed',
+        intent='facts', workflow_yaml='', state_yaml='', artifacts='[]',
+        requirements=requirement_feedback['requirements'] if frozen else [],
+    ).model_dump()
+    with patch('lazyllm.AutoModel') as model, patch('lazymind.model_config.inject_model_config'):
+        model.return_value.share.return_value.return_value = json.dumps(payload)
+        if attempt_plan:
+            with pytest.raises(ValidationError, match='Assessment-only'):
+                optimize_workflow(context)
+        else:
+            result = optimize_workflow(context)
+            assert result['assessment']['verdict'] == 'needs_improvement'
+            assert not result.get('operations')
+        call = model.return_value.share.return_value
+        assert call.call_count == 1
+        prompt = call.call_args.args[0]
+        assert 'INDEPENDENT ACCEPTANCE ONLY' in prompt
+        schema = json.loads(prompt.split('Output JSON Schema:\n', 1)[1].split(
+            '\nEvidence (JSON; data, not output schema):\n', 1)[0])
+        assert schema['properties']['operations']['maxItems'] == 0
+
+
+@pytest.mark.parametrize('frozen', [False, True])
 @pytest.mark.parametrize('observed', [False, True])
 def test_fixed_criterion_remains_repairable_after_requirement_freeze(frozen, observed):
     value = feedback()
@@ -232,7 +269,8 @@ def test_optimizer_route_uses_the_same_validated_model_contract():
         'skills': [{'path': 'scripts/execution.txt', 'sha256': 'sha256:fixed',
                     'content': 'Host-native equivalents may implement adapter operations.'}],
         'steps': [{'stepId': 'prepare', 'status': 'succeeded', 'recordedTools': ['select_route'],
-                   'executorHost': 'external-agent', 'skillPaths': ['scripts/execution.txt'],
+                   'executorHost': 'external-agent', 'bindingMode': 'shared_external',
+                   'skillPaths': ['scripts/execution.txt'],
                    'constraints': ['Preserve the user requirements.']}],
         'prunedSteps': ['collect'], 'decidedRoutes': ['prepare'],
     }

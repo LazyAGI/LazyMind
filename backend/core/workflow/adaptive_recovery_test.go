@@ -28,6 +28,50 @@ func exhaustAdaptiveRun(t *testing.T, db *gorm.DB, s orm.WorkflowSession) orm.Wo
 	return run
 }
 
+func TestAdaptiveRecoveredAttemptGetsFreshIndependentAssessmentAfterPlanningStops(t *testing.T) {
+	for _, reason := range []string{"planner_no_candidate", "execution_budget", "no_improvement"} {
+		t.Run(reason, func(t *testing.T) {
+			db, s := adaptiveEvaluatorFixture(t)
+			calls := 0
+			evaluate := func(_ context.Context, request adaptiveEvaluation) (adaptiveProposal, error) {
+				calls++
+				if calls == 2 && (!request.AssessmentOnly || request.EvaluationWaitSupported) {
+					t.Fatal("recovered attempt must be independently checked without reopening planning")
+				}
+				return adaptiveProposal{Summary: "Independent input check still fails", Assessment: testAdaptiveVerdict("needs_improvement", 0)}, nil
+			}
+			if _, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "before-recovery", "a", "failed", "conflicting input", evaluate); err != nil {
+				t.Fatal(err)
+			}
+			run := adaptiveResult(t, db, s)
+			run.Result, run.StopReason = "partial", reason
+			if err := db.Save(&run).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.First(&s, "id=?", s.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := beginAdaptiveUserRecovery(t.Context(), db, s); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if _, err := optimizeAdaptiveBoundary(t.Context(), db, s.ID, "after-recovery", "a", "failed", "new attempt evidence", evaluate); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var fresh orm.WorkflowAdaptiveAssessment
+			if err := db.Where("session_id=? AND boundary_task_id=?", s.ID, "after-recovery").First(&fresh).Error; err != nil {
+				t.Fatal(err)
+			}
+			after := adaptiveResult(t, db, s)
+			if calls != 2 || fresh.Phase != "completed" || fresh.Verdict != "needs_improvement" ||
+				after.LastAssessmentID != fresh.ID || after.StopReason != reason || after.Adjustments != run.Adjustments || after.Reassessments != run.Reassessments+1 {
+				t.Fatalf("recovery reused acceptance or reopened planning: calls=%d assessment=%+v run=%+v", calls, fresh, after)
+			}
+		})
+	}
+}
+
 func TestAdaptiveExplicitContinueCanExecuteReadyStepAfterTrialRollback(t *testing.T) {
 	for _, origin := range []string{"automatic", "user"} {
 		t.Run(origin, func(t *testing.T) {

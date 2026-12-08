@@ -16,8 +16,9 @@ describe('runtime skipped tab visibility', () => {
   const tabs = ['topic', 'review', 'analysis'].map(id => ({ id, label: id, slots: [] }));
   const projection: WorkflowRuntimeProjection = { pruned: ['topic'], bypassed: ['analysis'] };
 
-  it('is opt-in and hides only explicitly skipped steps', () => {
-    expect(filterWorkflowTabs(tabs, [], undefined, { projection })).toEqual(tabs);
+  it('hides explicitly excluded branches independently of package display preferences', () => {
+    expect(filterWorkflowTabs(tabs, [], undefined, { projection }).map(t => t.id)).toEqual(['review']);
+    expect(filterWorkflowTabs(tabs, [], undefined, { projection }, false).map(t => t.id)).toEqual(['review']);
     expect(filterWorkflowTabs(tabs, [], undefined, { projection }, true).map(t => t.id)).toEqual(['review']);
     expect(filterWorkflowTabs(tabs, [], undefined, undefined, true)).toEqual(tabs);
   });

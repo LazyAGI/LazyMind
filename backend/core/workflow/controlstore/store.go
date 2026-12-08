@@ -207,6 +207,10 @@ func Read(tx *gorm.DB, session orm.WorkflowSession) (*Snapshot, error) {
 			return nil, err
 		}
 	}
+	result.AutomaticRetrySteps, err = filterAdaptiveRetries(tx, session, result.AutomaticRetrySteps)
+	if err != nil {
+		return nil, err
+	}
 	result.Continuation, result.Admission = controlpolicy.Decide(controlpolicy.Facts{Status: session.Status,
 		Dismissed: session.Dismissed, PendingInput: result.InputRequest != nil, PendingReviews: pending, ActiveAttempts: outstanding, NativeAttempts: int64(len(result.NativeExecutionIDs)),
 		BindingRequired: binding.Required, Bound: result.Binding.Bound, AutomaticRetryAvailable: len(result.AutomaticRetrySteps) > 0, AssessmentPending: assessments > 0})

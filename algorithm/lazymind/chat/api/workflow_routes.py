@@ -738,6 +738,7 @@ async def export_ppt_from_html(req: PptExportRequest):
 
 
 class WorkflowOptimizeRequest(BaseModel):
+    assessment_only: bool = False
     evaluation_wait_supported: bool = False
     reuse: List[Dict[str, Any]] = Field(default_factory=list, max_length=8)
     mechanism_version: int = 0

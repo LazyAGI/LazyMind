@@ -3,8 +3,9 @@ name: Creative images and meme generation
 description: >
   Locally customized image production workflow with three final-deliverable
   routes: ordinary image generation, authoritative-source local editing, and
-  static or dynamic meme-pack production. Ordinary generation and local editing
-  use LazyMind's built-in Baoyu adapter pinned to Seedream 5.0; meme production
+  static or dynamic meme-pack production. Ordinary generation uses LazyMind's
+  configured image model roles; local editing uses the Baoyu adapter pinned to
+  Seedream 5.0. Meme production
   keeps the existing native LazyMind media toolchain and establishes an
   approved canonical character and extracts one grounded visual identity lock
   before state planning. The same lock is reused unchanged for every dynamic key
@@ -16,7 +17,8 @@ description: >
 
 when_to_use: >
   Prefer the original image-workflow for general image generation and editing
-  with configured model roles. Choose V2 explicitly for Seedream 5.0 or reviewed
+  with configured model roles. V2 also uses configured models for ordinary images;
+  choose it for Seedream 5.0 local editing or reviewed
   multi-state meme production. Use for static memes, animated
   GIF stickers, reaction images, or multi-state meme packs that benefit from
   explicit planning and review. Final meme delivery overrides whether a source

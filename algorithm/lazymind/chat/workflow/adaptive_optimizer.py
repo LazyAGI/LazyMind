@@ -178,6 +178,9 @@ class OptimizationProposal(ProposalBody):
 
     @model_validator(mode='after')
     def standalone_execution_actions(self, info: ValidationInfo):
+        if (info.context or {}).get('assessment_only') and (
+                self.operations or self.experiment is not None or self.stop is not None):
+            raise ValueError('Assessment-only response cannot plan execution')
         if len(self.operations) > 1 and any(op.kind in ('skip_step', 'request_help') for op in self.operations):
             raise ValueError('skip_step and request_help must be standalone operations')
         requirements = {r.id: r for r in self.feedback.requirements}
@@ -289,6 +292,18 @@ tool wrappers, evaluate the permitted business method and actual outputs; do not
 LazyMind wrapper call solely because its name appears in the shared prompt. Preserve explicit
 user-required tools, process requirements and independent checks. An allowed equivalent is
 not proof that it ran: absent required execution evidence remains unknown.
+bindingMode is the runtime-selected binding scope, not a permission inferred from an output:
+- native: preserve the native tool/publisher restrictions. A shared contract's host-equivalent
+  allowance does not grant the native executor permission to bypass its bound tools.
+- shared_external: native tool bindings were not applied. Interpret wrapper-specific call,
+  tool-only and publisher-ownership wording in method/workflow YAML in the scope specified by
+  the pinned shared Skills. When those Skills permit host equivalents, a native wrapper's
+  prohibition on manually publishing/rewriting its outputs is not a ban on the external
+  executor preparing and publishing the same declared business outputs through its contract.
+  Preserve shared constraints, explicit user-required methods and actual tool availability;
+  this does not grant arbitrary tools, script editing or changes to immutable source data.
+An absent bindingMode is not evidence of an external-equivalent allowance; consult the
+executorHost and pinned contract without inventing permission.
 hostEvidence contains native tool receipts collected by the paired connector from the
 actual step worker, checked against its parent session and immutable execution contract.
 Its complete flag attests coverage of that closed worker turn, not task correctness or
@@ -446,6 +461,12 @@ repair, not merely that the workflow definition changed:
 - step_skipped: for skip_step only; requires the persisted runtime bypass.
 - step_executed: for insert_step/rerun_step only; requires a new successful attempt.
 Do not use a material check as a substitute for verifying an intended tool/method change.
+Missing consumer tool-argument receipts disqualify tool_input_changed for that consumer,
+not every upstream repair. Before declaring no executable candidate, check whether an
+authorized upstream text/data producer can change its declared output under its actual
+binding scope, verify that change with material_changed, and rerun the affected consumers.
+Do not claim that publishing was rejected unless an actual rejection is recorded. A proposed
+repair still needs a causal hypothesis and independent outcome comparison, not mere rewording.
 Multiple checks are conjunctive. Only use fields appropriate to the chosen kind; others empty.
 Execution checks establish observable implementation, NOT semantic improvement. An independent
 comparison still decides whether the user's requirement was better met.
@@ -700,7 +721,8 @@ def optimize_workflow(context: dict[str, Any]) -> dict[str, Any]:
                    'Core-facing verdicts are computed from checks: unmet -> needs_improvement; '
                    'otherwise unknown -> unknown; otherwise passed. '
                    'Infrastructure/strategy stopping is separate from content acceptance.\n')
-    scheduled = (observed and not comparison and context.get('evaluation_wait_supported')
+    assessment_only = bool(context.get('assessment_only')) and not comparison and not reuse
+    scheduled = (observed and not comparison and not assessment_only and context.get('evaluation_wait_supported')
                  and config['workflow_evaluation_wait_enabled'])
     if scheduled:
         response_model = ScheduledRefinementProposal if frozen_requirements else ScheduledOptimizationProposal
@@ -718,8 +740,17 @@ only, never acceptance: Core wakes on ANY named step, failure, changed user cont
 and independently validates and compares repaired outputs. It does not skip execution or approvals.
 '''
     output_schema = response_model.model_json_schema()
+    if assessment_only:
+        output_schema['properties']['operations']['maxItems'] = 0
+        output_schema['properties']['experiment'] = {'type': 'null', 'default': None}
+        output_schema['properties']['stop'] = {'type': 'null', 'default': None}
+        policy += ('\nThis request is INDEPENDENT ACCEPTANCE ONLY. Evaluate the actual current '
+                   'attempt and artifacts against the unchanged requirements. Planning is stopped; '
+                   'do not search for another strategy or defer this assessment. Return operations: [], '
+                   'experiment: null and stop: null. Report unmet or unknown checks honestly; '
+                   'a previous verdict is not evidence that this new attempt passed.\n')
     criterion_ids = {'criterion:' + item['id'] for item in context.get('criteria') or []}
-    validation_context = {'criterion_requirement_ids': criterion_ids}
+    validation_context = {'criterion_requirement_ids': criterion_ids, 'assessment_only': assessment_only}
     if frozen_requirements and not reuse:
         # Requirements are frozen by Core. A generic string schema invited the
         # planner to invent new IDs at final delivery, which then failed after
@@ -735,7 +766,7 @@ and independently validates and compares repaired outputs. It does not skip exec
     lazyllm.locals._init_sid(sid=sid)
     try:
         inject_model_config(context.get('llm_config'))
-        phase = 'reuse' if reuse else 'comparison' if comparison else 'planning'
+        phase = 'reuse' if reuse else 'comparison' if comparison else 'acceptance' if assessment_only else 'planning'
         enabled = config['workflow_phase1_enabled']
         reference_policy = (
             '\nArtifact value/inspectedContent with evidenceContentRef refers to the exact '

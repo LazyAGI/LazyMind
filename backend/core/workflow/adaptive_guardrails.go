@@ -16,6 +16,7 @@ import (
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/store"
+	"lazymind/core/workflow/controlpolicy"
 	"lazymind/core/workflow/controlstore"
 	"lazymind/core/workflow/displaystate"
 	"lazymind/core/workflow/graphengine"
@@ -229,10 +230,8 @@ func claimAdaptiveAssessment(ctx context.Context, tx *gorm.DB, s orm.WorkflowSes
 			return run, orm.WorkflowAdaptiveAssessment{}, false, tx.Save(&run).Error
 		}
 	} else {
-		// Exhausting rechecks stops amendments, but each new step retains its first assessment.
-		if run.StopReason != "" && run.StopReason != "evaluation_budget" {
-			return run, orm.WorkflowAdaptiveAssessment{}, false, tx.Save(&run).Error
-		}
+		// Amendment stopping and independent acceptance have separate budgets.
+		// An authorized recovery still needs a fresh verdict for its new attempt.
 		exhausted := previous > 0 && run.Reassessments >= run.ReassessmentLimit
 		exhausted = exhausted || previous == 0 && run.StepEvaluations >= run.StepEvaluationLimit
 		if exhausted {
@@ -471,8 +470,10 @@ func reserveAdaptiveExecutions(tx *gorm.DB, s orm.WorkflowSession, stepIDs []str
 	if err != nil {
 		return err
 	}
-	if run.Result != "running" {
-		return adaptiveBudgetError{"finished"}
+	budget := controlpolicy.AdaptiveExecutionBudget{Result: run.Result, StopReason: run.StopReason,
+		ExtraExecutions: run.ExtraExecutions, ExecutionLimit: run.ExecutionLimit}
+	if reason := budget.BlockReason(0, 0, 0); reason != "" {
+		return adaptiveBudgetError{reason}
 	}
 	var baseline orm.WorkflowConversationVersion
 	if err := tx.Where("session_id=?", s.ID).Order("ordinal").First(&baseline).Error; err != nil {
@@ -515,11 +516,8 @@ func reserveAdaptiveExecutions(tx *gorm.DB, s orm.WorkflowSession, stepIDs []str
 			}
 		}
 	}
-	if unreserved > 0 && run.StopReason != "" {
-		return adaptiveBudgetError{run.StopReason}
-	}
-	if extra > 0 && run.ExtraExecutions+extra+len(reserved) > run.ExecutionLimit {
-		return adaptiveBudgetError{"execution_budget"}
+	if reason := budget.BlockReason(extra, unreserved, len(reserved)); reason != "" {
+		return adaptiveBudgetError{reason}
 	}
 	raw, err := json.Marshal(reserved)
 	if err != nil {

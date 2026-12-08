@@ -98,6 +98,7 @@ type adaptiveVerifiedMaterial struct {
 type adaptiveExecutionStep struct {
 	HostEvidence       *adaptiveHostEvidence             `json:"hostEvidence,omitempty"`
 	ExecutorHost       string                            `json:"executorHost,omitempty"`
+	BindingMode        string                            `json:"bindingMode"`
 	SkillPaths         []string                          `json:"skillPaths,omitempty"`
 	Constraints        []string                          `json:"constraints,omitempty"`
 	ConfiguredMode     string                            `json:"configuredMode"`
@@ -225,8 +226,12 @@ func captureAdaptiveExecutionEvidence(db *gorm.DB, s orm.WorkflowSession) (*adap
 	skillPaths := []string{}
 	for _, attempt := range attempts {
 		node := graph.Nodes[attempt.StepID].ForExecutor(attempt.ExecutorHost)
+		bindingMode := "native"
+		if attempt.ExecutorHost == "external-agent" && node.Execution.Supported() {
+			bindingMode = "shared_external"
+		}
 		step := adaptiveExecutionStep{StepID: attempt.StepID, Status: attempt.Status, Method: node.Prompt,
-			ConfiguredMode: node.Mode, ReviewRequired: attempt.ReviewRequired, ExecutorHost: attempt.ExecutorHost}
+			ConfiguredMode: node.Mode, ReviewRequired: attempt.ReviewRequired, ExecutorHost: attempt.ExecutorHost, BindingMode: bindingMode}
 		var result executor.Result
 		if attempt.ResultJSON != "" {
 			if err := json.Unmarshal([]byte(attempt.ResultJSON), &result); err != nil {
