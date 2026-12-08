@@ -1647,34 +1647,39 @@ func waitForBootstrapStartup(ctx context.Context, paths RuntimePaths, expected *
 	reported := false
 	for {
 		state, err := readRuntimeState(paths.StateFile)
-		if err != nil && !os.IsNotExist(err) {
+		switch {
+		case startupManifestBusy(err):
+			// Windows can briefly block reads while the worker replaces the state file.
+			// Wait for the next poll before making an ownership or readiness decision.
+		case err != nil && !os.IsNotExist(err):
 			return nil, err
-		}
-		actual := state.Config.UpdateBootstrap
-		matches := actual != nil && actual.TransactionID == expected.TransactionID && state.OwnerToken == expected.Owner
-		if matches {
-			if !runtimeMatchesBootstrap(state, paths, expected) {
-				return nil, updateStateFailure("runtime_owner_mismatch")
-			}
-			// Ready monitors retain the lock until stopped. A stopped or failed
-			// snapshot can still precede the next worker's starting write.
-			if state.OverallStatus == "ready" {
-				return &state, nil
-			}
-		}
-		live, err := bootstrapWorkerAlive(paths)
-		if err != nil {
-			return nil, err
-		}
-		if !live {
+		default:
+			actual := state.Config.UpdateBootstrap
+			matches := actual != nil && actual.TransactionID == expected.TransactionID && state.OwnerToken == expected.Owner
 			if matches {
-				return &state, nil
+				if !runtimeMatchesBootstrap(state, paths, expected) {
+					return nil, updateStateFailure("runtime_owner_mismatch")
+				}
+				// Ready monitors retain the lock until stopped. A stopped or failed
+				// snapshot can still precede the next worker's starting write.
+				if state.OverallStatus == "ready" {
+					return &state, nil
+				}
 			}
-			return nil, nil
-		}
-		if !reported {
-			_, _ = io.WriteString(diagnostics, "waiting for the existing bootstrap startup to finish\n")
-			reported = true
+			live, err := bootstrapWorkerAlive(paths)
+			if err != nil {
+				return nil, err
+			}
+			if !live {
+				if matches {
+					return &state, nil
+				}
+				return nil, nil
+			}
+			if !reported {
+				_, _ = io.WriteString(diagnostics, "waiting for the existing bootstrap startup to finish\n")
+				reported = true
+			}
 		}
 		select {
 		case <-ctx.Done():
