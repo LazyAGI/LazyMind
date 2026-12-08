@@ -90,7 +90,9 @@ func TestStorageLegacyInstallCreatesOwnedApp(t *testing.T) {
 	t.Run("after the old App is moved", func(t *testing.T) {
 		teststorage.New(t)
 		local := t.TempDir()
-		t.Setenv("LOCALAPPDATA", local)
+		originalLookup := lookupLocalAppData
+		t.Cleanup(func() { lookupLocalAppData = originalLookup })
+		lookupLocalAppData = func() (string, error) { return local, nil }
 		app := filepath.Join(local, "Programs", "LazyMind")
 		layout := recoverySession(t, installLayout{
 			Mode: "legacy", Storage: app, App: app, Data: filepath.Join(local, "LazyMind"),
@@ -241,10 +243,13 @@ func TestStorageUpgradeRecoveryRestoresBackupAndRegistration(t *testing.T) {
 func freshRecoverySession(t *testing.T, existingDirectories bool) (*teststorage.Registry, installLayout) {
 	t.Helper()
 	r := teststorage.New(t)
-	root := t.TempDir()
+	sid := teststorage.SID(t)
+	root := filepath.Join(t.TempDir(), "storage")
+	if err := createPrivateDirectory(root, sid); err != nil {
+		t.Fatal(err)
+	}
 	layout := installLayout{Mode: "new", Storage: root, App: filepath.Join(root, "App"), Data: filepath.Join(root, "Data")}
 	writeStorageFile(t, filepath.Join(root, "personal.txt"), "existing user file")
-	sid := teststorage.SID(t)
 	createDirectories := func() {
 		t.Helper()
 		for _, dir := range []string{layout.App, layout.Data} {
