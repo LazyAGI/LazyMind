@@ -301,7 +301,8 @@ func testLocalStartupUpgrade(t *testing.T, tc localUpgradeCase) {
 	})
 	status, err := assistantbridge.StartWithClient(t.Context(), address, client)
 	if tc.failEndpoint {
-		if err == nil || !strings.Contains(err.Error(), "bridge-endpoint.json") {
+		var publishErr *os.PathError
+		if !errors.As(err, &publishErr) || publishErr.Path != rootEndpoint {
 			t.Fatalf("expected endpoint publication failure: %v", err)
 		}
 		parent, err := assistantbridge.Health(t.Context(), address)

@@ -247,7 +247,11 @@ func WriteBridgeEndpoint(home string, endpoint BridgeEndpoint) error {
 	if err != nil {
 		return err
 	}
-	return localfile.Write(filepath.Join(home, "bridge-endpoint.json"), body, 0600)
+	path := filepath.Join(home, "bridge-endpoint.json")
+	if err := localfile.Write(path, body, 0600); err != nil {
+		return &os.PathError{Op: "publish Bridge endpoint", Path: path, Err: err}
+	}
+	return nil
 }
 
 const desktopBridgeEndpointFile = "desktop-bridge-endpoint.json"
