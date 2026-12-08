@@ -1,4 +1,4 @@
-name: Identify the legacy Windows uninstall error
+name: Verify cleanup of read-only Windows program files
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   uninstall:
-    name: Inspect the existing installer and its recovery helper
+    name: Test read-only uninstall with the original Windows artifact
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -30,38 +30,87 @@ jobs:
           artifact-ids: 16133555660
           digest-mismatch: error
           path: publication/current
-      - name: Build the baseline helper with file-operation diagnostics
+      - name: Exercise the candidate maintenance helper in Windows unit tests
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-project --python 3.11 python - <<'PY'
-          from pathlib import Path
-
-          p = Path('local/local-runtime-manager/cmd/installer-maintenance/uninstall_recovery_windows.go')
-          s = p.read_text()
-          start = s.index('func removeUninstallObject(')
-          end = s.index('func checkUninstallRegistrationRemoved(', start)
-          body = s[start:end]
-          before = 'if err != nil {\n\t\t\treturn err\n\t\t}\n\t\tdefer windows.CloseHandle(handle)'
-          assert body.count(before) == 1
-          body = body.replace(before, before.replace('return err', 'return fmt.Errorf("open %s for deletion: %w (%#v)", filepath.Base(path), err, err)'))
-          before = 'return windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &deleteFile, 1)'
-          assert body.count(before) == 1
-          body = body.replace(before, 'if err := windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &deleteFile, 1); err != nil {\n\t\t\treturn fmt.Errorf("set deletion disposition for %s: %w (%#v)", filepath.Base(path), err, err)\n\t\t}\n\t\treturn nil')
-          body = body.replace('MaxWait: purgeRetryLimit', 'MaxWait: 3 * time.Second')
-          p.write_text((s[:start] + body + s[end:]).replace('"strings"', '"strings"\n\t"time"', 1))
+          uv run --no-project --python 3.11 python - <<'PY' | git apply --ignore-space-change -
+          import base64, sys
+          patch = '''
+          ZGlmZiAtLWdpdCBhL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50ZW5hbmNlL3VuaW5z
+          dGFsbF9yZWNvdmVyeV93aW5kb3dzLmdvIGIvbG9jYWwvbG9jYWwtcnVudGltZS1tYW5hZ2VyL2NtZC9pbnN0YWxsZXItbWFp
+          bnRlbmFuY2UvdW5pbnN0YWxsX3JlY292ZXJ5X3dpbmRvd3MuZ28KaW5kZXggZDc5Mzk0N2ZmLi42Mjc1NWNkNWQgMTAwNjQ0
+          Ci0tLSBhL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50ZW5hbmNlL3VuaW5zdGFsbF9y
+          ZWNvdmVyeV93aW5kb3dzLmdvCisrKyBiL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50
+          ZW5hbmNlL3VuaW5zdGFsbF9yZWNvdmVyeV93aW5kb3dzLmdvCkBAIC0zLDYgKzMsNyBAQCBwYWNrYWdlIG1haW4KIGltcG9y
+          dCAoCiAJImNvbnRleHQiCiAJImNyeXB0by9zaGEyNTYiCisJImVuY29kaW5nL2JpbmFyeSIKIAkiZW5jb2RpbmcvaGV4Igog
+          CSJlbmNvZGluZy9qc29uIgogCSJlcnJvcnMiCkBAIC02NDgsNyArNjQ5LDIwIEBAIGZ1bmMgcmVtb3ZlVW5pbnN0YWxsT2Jq
+          ZWN0KHBhdGggc3RyaW5nLCBleHBlY3RlZCB1bmluc3RhbGxPYmplY3QpIGVycm9yIHsKIAkJCXJldHVybiBmbXQuRXJyb3Jm
+          KCJ1bmluc3RhbGwgb2JqZWN0IGNoYW5nZWQgYmVmb3JlIGRlbGV0aW9uOiAlcyIsIHBhdGgpCiAJCX0KIAkJZGVsZXRlRmls
+          ZSA6PSBieXRlKDEpCi0JCXJldHVybiB3aW5kb3dzLlNldEZpbGVJbmZvcm1hdGlvbkJ5SGFuZGxlKGhhbmRsZSwgd2luZG93
+          cy5GaWxlRGlzcG9zaXRpb25JbmZvLCAmZGVsZXRlRmlsZSwgMSkKKwkJaWYgZXJyIDo9IHdpbmRvd3MuU2V0RmlsZUluZm9y
+          bWF0aW9uQnlIYW5kbGUoaGFuZGxlLCB3aW5kb3dzLkZpbGVEaXNwb3NpdGlvbkluZm8sICZkZWxldGVGaWxlLCAxKTsgZXJy
+          ICE9IG5pbCB7CisJCQl2YXIgaW5mbyB3aW5kb3dzLkJ5SGFuZGxlRmlsZUluZm9ybWF0aW9uCisJCQlpZiBkaXIgfHwgIWVy
+          cm9ycy5JcyhlcnIsIHdpbmRvd3MuRVJST1JfQUNDRVNTX0RFTklFRCkgfHwKKwkJCQl3aW5kb3dzLkdldEZpbGVJbmZvcm1h
+          dGlvbkJ5SGFuZGxlKGhhbmRsZSwgJmluZm8pICE9IG5pbCB8fCBpbmZvLkZpbGVBdHRyaWJ1dGVzJndpbmRvd3MuRklMRV9B
+          VFRSSUJVVEVfUkVBRE9OTFkgPT0gMCB7CisJCQkJcmV0dXJuIGZtdC5FcnJvcmYoIm1hcmsgJXMgZm9yIHVuaW5zdGFsbCBk
+          ZWxldGlvbjogJXciLCBwYXRoLCBlcnIpCisJCQl9CisJCQkvLyBEZWxldGUgdGhlIGF1dGhlbnRpY2F0ZWQgbGluayB3aXRo
+          b3V0IGNoYW5naW5nIGF0dHJpYnV0ZXMgb24gb3RoZXIgaGFyZCBsaW5rcy4KKwkJCXZhciBmbGFncyBbNF1ieXRlCisJCQli
+          aW5hcnkuTGl0dGxlRW5kaWFuLlB1dFVpbnQzMihmbGFnc1s6XSwgd2luZG93cy5GSUxFX0RJU1BPU0lUSU9OX0RFTEVURXx3
+          aW5kb3dzLkZJTEVfRElTUE9TSVRJT05fSUdOT1JFX1JFQURPTkxZX0FUVFJJQlVURSkKKwkJCWlmIGVyciA6PSB3aW5kb3dz
+          LlNldEZpbGVJbmZvcm1hdGlvbkJ5SGFuZGxlKGhhbmRsZSwgd2luZG93cy5GaWxlRGlzcG9zaXRpb25JbmZvRXgsICZmbGFn
+          c1swXSwgdWludDMyKGxlbihmbGFncykpKTsgZXJyICE9IG5pbCB7CisJCQkJcmV0dXJuIGZtdC5FcnJvcmYoIm1hcmsgcmVh
+          ZC1vbmx5IGZpbGUgJXMgZm9yIHVuaW5zdGFsbCBkZWxldGlvbjogJXciLCBwYXRoLCBlcnIpCisJCQl9CisJCX0KKwkJcmV0
+          dXJuIG5pbAogCX0sIHdpbmZpbGUuUmV0cnlPcHRpb25ze01heFdhaXQ6IHB1cmdlUmV0cnlMaW1pdH0pCiB9CiAKZGlmZiAt
+          LWdpdCBhL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50ZW5hbmNlL3VuaW5zdGFsbF9y
+          ZWNvdmVyeV93aW5kb3dzX3Rlc3QuZ28gYi9sb2NhbC9sb2NhbC1ydW50aW1lLW1hbmFnZXIvY21kL2luc3RhbGxlci1tYWlu
+          dGVuYW5jZS91bmluc3RhbGxfcmVjb3Zlcnlfd2luZG93c190ZXN0LmdvCmluZGV4IDczODljOWI1YS4uNmI3MWJkNTJjIDEw
+          MDY0NAotLS0gYS9sb2NhbC9sb2NhbC1ydW50aW1lLW1hbmFnZXIvY21kL2luc3RhbGxlci1tYWludGVuYW5jZS91bmluc3Rh
+          bGxfcmVjb3Zlcnlfd2luZG93c190ZXN0LmdvCisrKyBiL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFs
+          bGVyLW1haW50ZW5hbmNlL3VuaW5zdGFsbF9yZWNvdmVyeV93aW5kb3dzX3Rlc3QuZ28KQEAgLTE4LDYgKzE4LDM0IEBAIGNv
+          bnN0IHVuaW5zdGFsbFRlc3RFeGVjdXRhYmxlID0gInRoZSBpbnN0YWxsZWQgdW5pbnN0YWxsZXIiCiAKIHZhciBlcnJVbmlu
+          c3RhbGxUZXN0SW50ZXJydXB0ZWQgPSBlcnJvcnMuTmV3KCJzeW50aGV0aWMgaW50ZXJydXB0aW9uIGFmdGVyIHJlbW92aW5n
+          IG9uZSBxdWFyYW50aW5lZCBmaWxlIikKIAorZnVuYyBUZXN0U3RvcmFnZUtlZXBVbmluc3RhbGxSZW1vdmVzUmVhZE9ubHlQ
+          cm9ncmFtRmlsZSh0ICp0ZXN0aW5nLlQpIHsKKwlmIDo9IG5ld1VuaW5zdGFsbFJlY292ZXJ5Rml4dHVyZSh0KQorCWxpY2Vu
+          c2UgOj0gZmlsZXBhdGguSm9pbihmLmFwcCwgIkxJQ0VOU0UiKQorCXdyaXRlU3RvcmFnZUZpbGUodCwgbGljZW5zZSwgInJl
+          YWQtb25seSBwcm9ncmFtIGxpY2Vuc2UiKQorCXJldGFpbmVkTGluayA6PSBmaWxlcGF0aC5Kb2luKGYuZGF0YSwgImxpbmtl
+          ZC1saWNlbnNlLnR4dCIpCisJaWYgZXJyIDo9IG9zLkxpbmsobGljZW5zZSwgcmV0YWluZWRMaW5rKTsgZXJyICE9IG5pbCB7
+          CisJCXQuRmF0YWwoZXJyKQorCX0KKwlpZiBlcnIgOj0gb3MuQ2htb2QobGljZW5zZSwgMG80NDQpOyBlcnIgIT0gbmlsIHsK
+          KwkJdC5GYXRhbChlcnIpCisJfQorCWlmIGVyciA6PSBmLnJldHJ5KHQsICJRdWlldFVuaW5zdGFsbFN0cmluZyIpOyBlcnIg
+          IT0gbmlsIHsKKwkJdC5GYXRhbGYoIm1vdmUgcHJvZ3JhbSB3aXRoIGEgcmVhZC1vbmx5IGZpbGU6ICV2IiwgZXJyKQorCX0K
+          KwlzdGFnZSA6PSBmLmtlZXBSZWNvdmVyeVN0YWdlKHQpCisJcXVhcmFudGluZWQgOj0gZmlsZXBhdGguSm9pbihzdGFnZSwg
+          Im9sZC1hcHAiLCAiTElDRU5TRSIpCisJYXR0cmlidXRlcywgZXJyIDo9IHdpbmRvd3MuR2V0RmlsZUF0dHJpYnV0ZXMod2lu
+          ZG93cy5TdHJpbmdUb1VURjE2UHRyKHF1YXJhbnRpbmVkKSkKKwlpZiBlcnIgIT0gbmlsIHx8IGF0dHJpYnV0ZXMmd2luZG93
+          cy5GSUxFX0FUVFJJQlVURV9SRUFET05MWSA9PSAwIHsKKwkJdC5GYXRhbGYoInF1YXJhbnRpbmVkIGxpY2Vuc2UgbXVzdCBz
+          dGlsbCBiZSByZWFkLW9ubHk6IGF0dHJpYnV0ZXM9JSN4LCBlcnJvcj0ldiIsIGF0dHJpYnV0ZXMsIGVycikKKwl9CisJZi5j
+          b21wbGV0ZVVuaW5zdGFsbCh0LCBzdGFnZSwgZmFsc2UpCisJcmVxdWlyZVJlY292ZXJ5RmlsZSh0LCByZXRhaW5lZExpbmss
+          ICJyZWFkLW9ubHkgcHJvZ3JhbSBsaWNlbnNlIikKKwlhdHRyaWJ1dGVzLCBlcnIgPSB3aW5kb3dzLkdldEZpbGVBdHRyaWJ1
+          dGVzKHdpbmRvd3MuU3RyaW5nVG9VVEYxNlB0cihyZXRhaW5lZExpbmspKQorCWlmIGVyciAhPSBuaWwgfHwgYXR0cmlidXRl
+          cyZ3aW5kb3dzLkZJTEVfQVRUUklCVVRFX1JFQURPTkxZID09IDAgeworCQl0LkZhdGFsZigicmV0YWluZWQgbGluayBtdXN0
+          IHN0YXkgcmVhZC1vbmx5OiBhdHRyaWJ1dGVzPSUjeCwgZXJyb3I9JXYiLCBhdHRyaWJ1dGVzLCBlcnIpCisJfQorfQorCiBm
+          dW5jIFRlc3RTdG9yYWdlS2VlcFVuaW5zdGFsbFJldGFpbnNSZXRyeUVudHJ5VGhyb3VnaFBhcnRpYWxVbnJlZ2lzdHJhdGlv
+          bih0ICp0ZXN0aW5nLlQpIHsKIAlmIDo9IG5ld1VuaW5zdGFsbFJlY292ZXJ5Rml4dHVyZSh0KQogCWlmIGVyciA6PSBmLnJl
+          dHJ5KHQsICJVbmluc3RhbGxTdHJpbmciKTsgZXJyICE9IG5pbCB7Cg==
+          '''
+          sys.stdout.buffer.write(base64.b64decode(''.join(patch.split()), validate=True))
           PY
-          (cd local/local-runtime-manager && GOWORK=off go build -mod=readonly -o "$RUNNER_TEMP/inspect-uninstall.exe" ./cmd/installer-maintenance)
+          cd local/local-runtime-manager
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          export LAZYMIND_TEST_DISPOSABLE_ACCOUNT_SID=$(pwsh -NoProfile -Command '[Security.Principal.WindowsIdentity]::GetCurrent().User.Value' | tr -d '\r')
+          GOWORK=off go test -v -mod=readonly ./cmd/installer-maintenance -run '^TestStorage(KeepUninstall|PurgeUninstall)' -count=1 -timeout 5m
+          GOWORK=off go build -mod=readonly -o "$RUNNER_TEMP/candidate-uninstall.exe" ./cmd/installer-maintenance
 
-      - name: Inspect the error in the existing uninstaller's recovery transaction
+      - name: Resume the original installer's authenticated uninstall with the candidate helper
         shell: bash
         run: |
           set -euo pipefail
           uv run --no-project --python 3.11 python -u - <<'PY'
+          import json
           import os
           from pathlib import Path
           import runpy
           import shutil
+          import stat
           import subprocess
           import tempfile
           import winreg
@@ -89,27 +138,43 @@ jobs:
                   copied = Path(temp) / uninstaller.name
                   shutil.copy2(uninstaller, copied)
                   recipe['run_windows_installer'](copied, f'/S _?={install_dir}', timeout=260)
-              recipe['remove_empty_install_tree'](install_dir)
-              assert fixture.read_text(encoding='ascii') == 'Disposable legacy data fixture', 'Keep uninstall changed legacy data'
-          except Exception as exc:
-              print('Uninstall diagnostic:', recipe['failure_summary'](exc))
-              if install_dir.is_dir():
-                  for residue in sorted(install_dir.iterdir())[:16]:
-                      print('Install residue:', residue.name)
+          except subprocess.CalledProcessError as exc:
+              summary = recipe['failure_summary'](exc)
+              assert 'NSIS exit code: 3' in summary, summary
+              print('Reproduced the original packaged uninstaller failure:', summary)
+          else:
+              raise AssertionError('The original packaged uninstaller unexpectedly succeeded')
+
+          def pending_uninstall():
               try:
                   with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\LazyMind\DesktopUninstallRecovery',
                                       0, winreg.KEY_QUERY_VALUE | winreg.KEY_WOW64_64KEY) as key:
-                      has_pending = bool(winreg.QueryValueEx(key, 'Pending')[0])
+                      return json.loads(winreg.QueryValueEx(key, 'Pending')[0])
               except FileNotFoundError:
-                  has_pending = False
-              print('Uninstall recovery receipt present:', has_pending)
-              if has_pending:
-                  receipt = Path(os.environ['RUNNER_TEMP']) / 'inspect-uninstall.exe'
-                  retry = subprocess.run([str(receipt), 'verify-uninstalled'], capture_output=True, text=True, timeout=20)
-                  print('Baseline helper exit:', retry.returncode)
-                  error = retry.stderr.strip().replace(str(local), '<local-app-data>')
-                  if error:
-                      print('Baseline helper error:', error)
-              raise SystemExit(1)
-          print('Legacy install was removed and legacy data was preserved')
+                  return None
+
+          pending = pending_uninstall()
+          assert pending and Path(pending['App']) == install_dir, 'No pending uninstall for the installed package'
+          stage = Path(pending['Stage'])
+          assert stage.parent == install_dir.parent / '.install-tmp' and stage.name.startswith('install-')
+          backup = stage / 'old-app'
+          read_only_licenses = []
+          for parent, names, files in os.walk(backup):
+              names[:] = [name for name in names if not (Path(parent, name).lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)]
+              for name in files:
+                  if name.casefold() == 'license':
+                      file = Path(parent, name)
+                      attributes = file.lstat().st_file_attributes
+                      if attributes & stat.FILE_ATTRIBUTE_READONLY and not attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                          read_only_licenses.append(file.relative_to(backup))
+          assert read_only_licenses, 'No staged read-only LICENSE was found'
+          for file in read_only_licenses:
+              print('Staged read-only LICENSE:', file)
+
+          helper = Path(os.environ['RUNNER_TEMP']) / 'candidate-uninstall.exe'
+          subprocess.run([str(helper), 'verify-uninstalled'], check=True, timeout=240)
+          recipe['remove_empty_install_tree'](install_dir)
+          assert not os.path.lexists(stage) and pending_uninstall() is None, 'Uninstall recovery was not finished'
+          assert fixture.read_text(encoding='ascii') == 'Disposable legacy data fixture', 'Keep uninstall changed legacy data'
+          print('Candidate removed the installed program, cleared the receipt and preserved legacy data')
           PY
