@@ -33,31 +33,38 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Expected a disposable GitHub-hosted runner.' }
+          $env:LAZYMIND_TEST_DISPOSABLE_ACCOUNT_SID = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          # All four tests exercise production publication or removal through the changed rename operation.
+          $renameTests = '^TestStorage(FreshInstallPublishesVerifiedPayload|KeepUninstallRetainsRetryEntryThroughPartialUnregistration|PurgeUninstallContinuesOnlyAfterConfirmation|PurgeUninstallRejectsAReplacedQuarantine)$'
           $testPatch = @'
           ZGlmZiAtLWdpdCBhL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50ZW5hbmNlL2lu
           c3RhbGxhdGlvbl9yZWNvdmVyeV93aW5kb3dzX3Rlc3QuZ28gYi9sb2NhbC9sb2NhbC1ydW50aW1lLW1hbmFnZXIvY21k
           L2luc3RhbGxlci1tYWludGVuYW5jZS9pbnN0YWxsYXRpb25fcmVjb3Zlcnlfd2luZG93c190ZXN0LmdvCmluZGV4IDY5
-          YmE4Y2ViMy4uMTA1NjI3MTc2IDEwMDY0NAotLS0gYS9sb2NhbC9sb2NhbC1ydW50aW1lLW1hbmFnZXIvY21kL2luc3Rh
+          YmE4Y2ViMy4uZWExYTkyMzIxIDEwMDY0NAotLS0gYS9sb2NhbC9sb2NhbC1ydW50aW1lLW1hbmFnZXIvY21kL2luc3Rh
           bGxlci1tYWludGVuYW5jZS9pbnN0YWxsYXRpb25fcmVjb3Zlcnlfd2luZG93c190ZXN0LmdvCisrKyBiL2xvY2FsL2xv
           Y2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50ZW5hbmNlL2luc3RhbGxhdGlvbl9yZWNvdmVyeV93
-          aW5kb3dzX3Rlc3QuZ28KQEAgLTE4LDcgKzE4LDcgQEAgY29uc3QgKAogCXJlY292ZXJ5VW5pbnN0YWxsZXIgPSAidmVy
-          aWZpZWQgZW1iZWRkZWQgdW5pbnN0YWxsZXIiCiApCiAKLWZ1bmMgVGVzdFN0b3JhZ2VGcmVzaEluc3RhbGxPd25zU3Rh
-          Z2luZ0FuZE1hcmtlcnModCAqdGVzdGluZy5UKSB7CitmdW5jIFRlc3RTdG9yYWdlRnJlc2hJbnN0YWxsUHVibGlzaGVz
-          VmVyaWZpZWRQYXlsb2FkKHQgKnRlc3RpbmcuVCkgewogCXRlc3RzdG9yYWdlLk5ldyh0KQogCXNpZCA6PSB0ZXN0c3Rv
-          cmFnZS5TSUQodCkKIAliYXNlIDo9IHQuVGVtcERpcigpCkBAIC01OCw2ICs1OCwxOSBAQCBmdW5jIFRlc3RTdG9yYWdl
-          RnJlc2hJbnN0YWxsT3duc1N0YWdpbmdBbmRNYXJrZXJzKHQgKnRlc3RpbmcuVCkgewogCQkJdC5FcnJvcmYoImluc3Rh
-          bGxlci1jcmVhdGVkIG9iamVjdCBtdXN0IGJlbG9uZyB0byB0aGUgY3VycmVudCB1c2VyOiAldiIsIGVycikKIAkJfQog
-          CX0KKwlzb3VyY2UgOj0gZmlsZXBhdGguSm9pbihwZW5kaW5nLlN0YWdlLCAiN3otb3V0IiwgIkxhenlNaW5kLmV4ZSIp
-          CisJd3JpdGVTdG9yYWdlRmlsZSh0LCBzb3VyY2UsIHJlY292ZXJ5RXhlY3V0YWJsZSkKKwlvcHRzLlN0YWdlRGlyID0g
-          cGVuZGluZy5TdGFnZQorCWlmIGVyciA6PSBwdWJsaXNoSW5zdGFsbFBheWxvYWQob3B0cyk7IGVyciAhPSBuaWwgewor
-          CQl0LkZhdGFsZigicHVibGlzaCBleHRyYWN0ZWQgZmlsZXMgdG8gQXBwOiAldiIsIGVycikKKwl9CisJcmVxdWlyZVJl
-          Y292ZXJ5UGF0aEFic2VudCh0LCBzb3VyY2UpCisJcmVxdWlyZVJlY292ZXJ5RmlsZSh0LCBmaWxlcGF0aC5Kb2luKGFw
-          cCwgIkxhenlNaW5kLmV4ZSIpLCByZWNvdmVyeUV4ZWN1dGFibGUpCisJcmVxdWlyZVJlY292ZXJ5RmlsZSh0LCBmaWxl
-          cGF0aC5Kb2luKGFwcCwgZnJlc2hVbmluc3RhbGxlciksIHJlY292ZXJ5VW5pbnN0YWxsZXIpCisJaWYgZXJyIDo9IHJ1
-          bkluc3RhbGxlclJvbGxiYWNrKG9wdHMpOyBlcnIgIT0gbmlsIHsKKwkJdC5GYXRhbGYoInJvbGwgYmFjayBiZWZvcmUg
-          dGhlIGluc3RhbGxlciByZWdpc3RlcnMgQXBwOiAldiIsIGVycikKKwl9CisJcmVxdWlyZVJlY292ZXJ5UGF0aEFic2Vu
-          dCh0LCBhcHApCiB9CiAKIGZ1bmMgVGVzdFN0b3JhZ2VMZWdhY3lJbnN0YWxsQ3JlYXRlc093bmVkQXBwKHQgKnRlc3Rp
-          bmcuVCkgewo=
+          aW5kb3dzX3Rlc3QuZ28KQEAgLTE4LDEwICsxOCwxMSBAQCBjb25zdCAoCiAJcmVjb3ZlcnlVbmluc3RhbGxlciA9ICJ2
+          ZXJpZmllZCBlbWJlZGRlZCB1bmluc3RhbGxlciIKICkKIAotZnVuYyBUZXN0U3RvcmFnZUZyZXNoSW5zdGFsbE93bnNT
+          dGFnaW5nQW5kTWFya2Vycyh0ICp0ZXN0aW5nLlQpIHsKK2Z1bmMgVGVzdFN0b3JhZ2VGcmVzaEluc3RhbGxQdWJsaXNo
+          ZXNWZXJpZmllZFBheWxvYWQodCAqdGVzdGluZy5UKSB7CiAJdGVzdHN0b3JhZ2UuTmV3KHQpCiAJc2lkIDo9IHRlc3Rz
+          dG9yYWdlLlNJRCh0KQogCWJhc2UgOj0gdC5UZW1wRGlyKCkKKwl0LkNoZGlyKCIuIikgLy8gUm9sbGJhY2sgbW92ZXMg
+          dGhlIHByb2Nlc3Mgb3V0IG9mIEFwcCBhbmQgaW50byB0aGUgdGVtcG9yYXJ5IHN0b3JhZ2Ugcm9vdC4KIAl0LlNldGVu
+          digiTE9DQUxBUFBEQVRBIiwgZmlsZXBhdGguSm9pbihiYXNlLCAiTG9jYWwiKSkKIAlyb290IDo9IGZpbGVwYXRoLkpv
+          aW4oYmFzZSwgInN0b3JhZ2UiKQogCWFwcCwgZGF0YSA6PSBmaWxlcGF0aC5Kb2luKHJvb3QsICJBcHAiKSwgZmlsZXBh
+          dGguSm9pbihyb290LCAiRGF0YSIpCkBAIC01OCw2ICs1OSwxOSBAQCBmdW5jIFRlc3RTdG9yYWdlRnJlc2hJbnN0YWxs
+          T3duc1N0YWdpbmdBbmRNYXJrZXJzKHQgKnRlc3RpbmcuVCkgewogCQkJdC5FcnJvcmYoImluc3RhbGxlci1jcmVhdGVk
+          IG9iamVjdCBtdXN0IGJlbG9uZyB0byB0aGUgY3VycmVudCB1c2VyOiAldiIsIGVycikKIAkJfQogCX0KKwlzb3VyY2Ug
+          Oj0gZmlsZXBhdGguSm9pbihwZW5kaW5nLlN0YWdlLCAiN3otb3V0IiwgIkxhenlNaW5kLmV4ZSIpCisJd3JpdGVTdG9y
+          YWdlRmlsZSh0LCBzb3VyY2UsIHJlY292ZXJ5RXhlY3V0YWJsZSkKKwlvcHRzLlN0YWdlRGlyID0gcGVuZGluZy5TdGFn
+          ZQorCWlmIGVyciA6PSBwdWJsaXNoSW5zdGFsbFBheWxvYWQob3B0cyk7IGVyciAhPSBuaWwgeworCQl0LkZhdGFsZigi
+          cHVibGlzaCBleHRyYWN0ZWQgZmlsZXMgdG8gQXBwOiAldiIsIGVycikKKwl9CisJcmVxdWlyZVJlY292ZXJ5UGF0aEFi
+          c2VudCh0LCBzb3VyY2UpCisJcmVxdWlyZVJlY292ZXJ5RmlsZSh0LCBmaWxlcGF0aC5Kb2luKGFwcCwgIkxhenlNaW5k
+          LmV4ZSIpLCByZWNvdmVyeUV4ZWN1dGFibGUpCisJcmVxdWlyZVJlY292ZXJ5RmlsZSh0LCBmaWxlcGF0aC5Kb2luKGFw
+          cCwgZnJlc2hVbmluc3RhbGxlciksIHJlY292ZXJ5VW5pbnN0YWxsZXIpCisJaWYgZXJyIDo9IHJ1bkluc3RhbGxlclJv
+          bGxiYWNrKG9wdHMpOyBlcnIgIT0gbmlsIHsKKwkJdC5GYXRhbGYoInJvbGwgYmFjayBiZWZvcmUgdGhlIGluc3RhbGxl
+          ciByZWdpc3RlcnMgQXBwOiAldiIsIGVycikKKwl9CisJcmVxdWlyZVJlY292ZXJ5UGF0aEFic2VudCh0LCBhcHApCiB9
+          CiAKIGZ1bmMgVGVzdFN0b3JhZ2VMZWdhY3lJbnN0YWxsQ3JlYXRlc093bmVkQXBwKHQgKnRlc3RpbmcuVCkgewo=
           '@
           $fixPatch = @'
           ZGlmZiAtLWdpdCBhL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50ZW5hbmNlL2lu
@@ -96,14 +103,14 @@ jobs:
             Push-Location local/local-runtime-manager
             try {
               if ($part -eq $testPatch) {
-                $before = & go test -v -count=1 -run '^TestStorage' ./cmd/installer-maintenance 2>&1
+                $before = & go test -v -count=1 -run $renameTests ./cmd/installer-maintenance 2>&1
                 $beforeExit = $LASTEXITCODE
                 $before | ForEach-Object { Write-Host $_ }
                 if ($beforeExit -eq 0 -or -not ($before -match 'publish extracted files to App:.*The parameter is incorrect')) {
                   throw 'The regression did not reproduce the installer publication failure.'
                 }
               } else {
-                go test -v -count=1 -run '^TestStorage' ./cmd/installer-maintenance
+                go test -v -count=1 -run $renameTests ./cmd/installer-maintenance
                 if ($LASTEXITCODE -ne 0) { throw 'Installer storage tests failed with the candidate.' }
                 $resources = Join-Path $env:GITHUB_WORKSPACE 'desktop/build/windows-x64/installer-resources'
                 New-Item -Path $resources -ItemType Directory -Force | Out-Null
