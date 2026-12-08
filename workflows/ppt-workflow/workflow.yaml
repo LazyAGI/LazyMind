@@ -130,6 +130,8 @@ runtime:
         tools:
         - name: builtin:multimodal
           source: global
+        - name: ppt_build_native_text
+          source: package
         - name: ppt_prepare_page
           source: package
         - name: ppt_render_html
@@ -533,6 +535,8 @@ tool_scripts:
     functions: [pdf_read_text, pdf_extract_images]
   - path: scripts/external_image_tools.py
     functions: [ppt_download_material_image]
+  - path: scripts/external_native_tools.py
+    functions: [ppt_build_native_text]
   - path: scripts/external_generation_tools.py
     functions: [ppt_prepare_page, ppt_compute_timing, ppt_order_papers]
   - path: scripts/external_tools.py
