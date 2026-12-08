@@ -77,14 +77,40 @@ def test_final_pptx_review_is_declared_in_the_actual_external_step():
                                   })
     # Supply the other declared bindings too: the real catalog checks all audited
     # package tools before exposing the new tool, preserving the existing boundary.
-    from lazymind.chat.workflow.external_tools import PPT_BINDING, GENERATION_BINDING
+    from lazymind.chat.workflow.external_tools import PPT_BINDING, GENERATION_BINDING, NATIVE_TEXT_BINDING
     files.update({'scripts/external_tools.py': PPT_BINDING.encode(),
+                  'scripts/external_native_tools.py': NATIVE_TEXT_BINDING.encode(),
                   'scripts/external_generation_tools.py': GENERATION_BINDING.encode()})
     request.tree_hash = package_tree_hash(files)
     request.package['files'] = {name: base64.b64encode(raw).decode() for name, raw in files.items()}
     catalog = {item['name']: item for item in list_external_tools(request)['tools']}
     assert 'ppt_review_pptx' in catalog
     assert catalog['ppt_review_pptx']['input_schema']['required'] == ['content_base64']
+
+
+@pytest.mark.parametrize('entry', ['ppt_build_native_text', 'ppt_export_html'])
+def test_external_builders_return_retained_bytes_without_inventing_pixel_approval(deck, renderer, monkeypatch, entry):
+    from lazymind.chat.engine.tools.file_resources import native_presentation
+    from lazymind.chat.workflow import external_ppt_tools as tools
+
+    raw = base64.b64decode(deck)
+    monkeypatch.setattr(native_presentation, 'build_native_pptx',
+                        lambda slides, output, **kwargs: output.write_bytes(raw))
+    monkeypatch.setattr(tools, '_cli', lambda: ('node', Path('/installed/export.mjs')))
+
+    def export(command, timeout):
+        root = Path(command[command.index('--deck-dir') + 1])
+        (root / 'result.pptx').write_bytes(raw)
+        return {'failed': 0}
+
+    monkeypatch.setattr(tools, '_run', export)
+    result = (tools.ppt_build_native_text([{'title': 'Keep', 'bullets': []}] * 2) if entry == 'ppt_build_native_text'
+              else tools.ppt_export_html([{'html': '<html><body>Keep</body></html>'}] * 2))
+    assert result['ok'] is False and result['quality_status'] == 'unavailable'
+    assert result['max_repairs'] == 2 and result['cost']['model_requests'] == 0
+    assert result['cost']['render_calls'] == 1
+    assert result['final_sha256'] == hashlib.sha256(raw).hexdigest()
+    assert base64.b64decode(result['files'][0]['content_base64']) == raw
 
 
 def test_review_repair_and_rereview_bind_final_bytes_and_preserve_other_parts(deck, renderer):

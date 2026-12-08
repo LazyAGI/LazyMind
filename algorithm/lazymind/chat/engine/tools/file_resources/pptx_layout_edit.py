@@ -111,6 +111,11 @@ def apply_layout_repairs(source: Path, output: Path, plan: dict, *, source_sha25
                 props.insert(0, transform)
         if transform is None:
             raise ValueError('Shape transform is missing')
+        if kind in {'pic', 'grpSp'}:
+            original_w, original_h = item['box'][2:]
+            if min(original_w, original_h) <= 0 or not math.isclose(
+                    w * original_h, h * original_w, rel_tol=0.00001):
+                raise ValueError('Layout repair must preserve picture and group aspect ratios')
         for tag, attributes in [('off', {'x': x, 'y': y}), ('ext', {'cx': w, 'cy': h})]:
             node = transform.find(f'a:{tag}', NS)
             if node is None:

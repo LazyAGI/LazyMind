@@ -583,13 +583,16 @@ def test_external_native_build_preserves_order_notes_and_subsets_each_face_once(
     import base64
     import io
     from lazymind.chat.engine.tools.file_resources import pptx_font_embedding as embedding
+    from lazymind.chat.engine.tools.file_resources import pptx_visual_review as visual
     from lazymind.chat.workflow.external_ppt_tools import ppt_build_native_text
     subset = Mock(wraps=embedding.eot_data)
     monkeypatch.setattr(embedding, 'eot_data', subset)
+    monkeypatch.setattr(visual, 'render_pages', Mock(side_effect=RuntimeError('renderer unavailable')))
     slides = [{'title': 'Title 2', 'bullets': ['正文', 'Body'], 'notes': 'Keep notes'},
               {'title': 'Title 1', 'bullets': ['text']}]
     result = ppt_build_native_text(slides, 'Test Font')
     assert result['page_count'] == 2
+    assert result['ok'] is False and result['quality_status'] == 'unavailable'
     assert subset.call_count == 1
     output = result['files'][0]
     raw = base64.b64decode(output['content_base64'], validate=True)
@@ -608,13 +611,16 @@ def test_external_native_build_uses_an_embeddable_default_font(deck, tmp_path, m
     import base64
     import io
     from lazymind.chat.engine.tools.file_resources import font_library, presentation_edit
+    from lazymind.chat.engine.tools.file_resources import pptx_visual_review as visual
     from lazymind.chat.workflow.external_ppt_tools import ExternalToolError, ppt_build_native_text
 
     family = 'Noto Sans CJK SC'
     font_library.register_font(make_font(tmp_path, family=family))
     monkeypatch.setattr(presentation_edit, 'available_font_families', lambda: {family})
+    monkeypatch.setattr(visual, 'render_pages', Mock(side_effect=RuntimeError('renderer unavailable')))
     slides = [{'title': 'Title', 'bullets': ['正文'], 'notes': 'Keep notes'}]
     result = ppt_build_native_text(slides)
+    assert result['ok'] is False and result['quality_status'] == 'unavailable'
     raw = base64.b64decode(result['files'][0]['content_base64'], validate=True)
     slide = Presentation(io.BytesIO(raw)).slides[0]
     assert slide.shapes.title.text_frame.paragraphs[0].runs[0].font.name == family

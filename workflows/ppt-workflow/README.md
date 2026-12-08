@@ -296,8 +296,9 @@ Every final PPTX path follows `runtime/prompts/final_pptx_review.md`: render the
 exact final bytes, review actual pixels, allow at most two geometry-only repair
 attempts on problem pages, and re-render/review before adoption. Text, fonts,
 notes, data and unrelated package parts remain unchanged. The native publishers,
-HTML export, on-demand HTTP export and optional external adapter share one
+HTML export, external native text writer, on-demand HTTP export and optional external adapter share one
 `DeliveryReview` implementation. Only frozen, reviewed bytes can be adopted.
+Picture and group resizing must preserve aspect ratios, including grouped text.
 Unsuccessful native terminal tools retain the original file and raise the
 existing typed tool error, so publication alone cannot complete quality review.
 
@@ -306,6 +307,8 @@ capabilities. `ppt_review_pptx` is optional when those capabilities are missing;
 its pending response contains actual PNGs and a hash-bound model request. The
 host supplies its own responses. The adapter never selects another provider.
 Both routes use the same prompts, repair scope and maximum budget.
+External builders without a pixel reviewer return unaccepted fallback files;
+the host must review them before publishing an accepted delivery.
 
 An HTTP/panel export without an active review executor performs deterministic
 render checks but cannot certify pixels or run model-driven repairs. It returns
