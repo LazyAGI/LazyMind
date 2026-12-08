@@ -126,7 +126,7 @@ func TestWindowsPolicyPublicLauncherVerifiesRecoveryBeforeCreatingAppProcess(t *
 			defer cancel()
 			command := exec.CommandContext(ctx, launcher, args...)
 			command.Env = append(os.Environ(), recoveryLaunchMarker+"="+marker, "LAZYMIND_RECOVERY_TEST_UPDATER="+f.native.root,
-				"LAZYMIND_RECOVERY_TEST_BOOT="+boot, "LOCALAPPDATA="+work)
+				"LAZYMIND_RECOVERY_TEST_BOOT="+boot, "LOCALAPPDATA="+work, "TMP="+work, "TEMP="+work)
 			if wantFailure == "" {
 				if out, err := command.CombinedOutput(); err != nil {
 					t.Fatalf("valid reinstalled target failed at public entry: %v %s", err, out)
@@ -141,7 +141,8 @@ func TestWindowsPolicyPublicLauncherVerifiesRecoveryBeforeCreatingAppProcess(t *
 			}
 			defer command.Wait()
 			defer cancel() // Close the real launcher's error dialog without touching any other process.
-			log := filepath.Join(work, "LazyMind", "Logs", "desktop", "desktop-launcher.log")
+			// Startup recovery can fail before the installed log directory is resolved.
+			log := filepath.Join(work, "LazyMind-bootstrap", "desktop-launcher.log")
 			if err := pollHandoffProcess(ctx, func() bool {
 				raw, _ := os.ReadFile(log)
 				return strings.Contains(string(raw), wantFailure)
