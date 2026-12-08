@@ -14,11 +14,6 @@
     "path": "workflows/superpowers-brief-showcase",
     "updated_at": "2026-11-13T13:45:03+08:00"
   },
-  "4d28c364cfe0914709fcee65d2e132b4ab2422cba0b3864357b0676cbee42226": {
-    "commit": "2020e9877bc669f2a74e7d36a21550258bb87461",
-    "path": "workflows/ppt-workflow",
-    "updated_at": "2026-12-07T20:36:03+08:00"
-  },
   "5dea2cf719aeb6720de8403cf8b69d30fcd455462a07097002504253a84be7ad": {
     "commit": "b1cc4bef8c81410755ae6109d69161ade3e17a4e",
     "path": "workflows/bid_tech_proposal_writer",
@@ -38,6 +33,11 @@
     "commit": "b1cc4bef8c81410755ae6109d69161ade3e17a4e",
     "path": "workflows/academic_research_pipeline",
     "updated_at": "2026-12-02T16:40:31+08:00"
+  },
+  "af86d3f0442c4ae26c29ca2c6357321113bccdfd29da96ed9d237069a7770049": {
+    "commit": "927586077a690667158da3aa0790df3d8db45b98",
+    "path": "workflows/ppt-workflow",
+    "updated_at": "2026-12-08T23:02:20+08:00"
   },
   "c180309d804e1a43a5ef27cad362e572dc7214e353bc03a9520e79e24b9eba97": {
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
