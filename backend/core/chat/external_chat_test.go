@@ -1058,6 +1058,87 @@ func TestDisablingSessionAccessHidesEveryImportedProviderConversation(t *testing
 	}
 }
 
+func TestExternalSessionCatalogSnapshotHidesRemovedConversation(t *testing.T) {
+	_, db := newExternalChatTestApplication(t)
+	store.Init(db, nil, nil)
+	t.Cleanup(func() { store.Init(nil, nil, nil) })
+
+	const owner, host, provider = "user-1", "host-1", ChatExecutorCursor
+	sessions := []externalcontext.NativeSession{
+		{
+			ThreadID: "removed-thread", ProjectKey: "project", ProjectName: "Project", DisplayName: "Removed",
+			Turns: []externalcontext.NativeTurn{{ID: "removed-turn", User: "First question", Assistant: "First answer"}},
+		},
+		{
+			ThreadID: "visible-thread", ProjectKey: "project", ProjectName: "Project", DisplayName: "Visible",
+			Turns: []externalcontext.NativeTurn{{ID: "visible-turn", User: "Second question", Assistant: "Second answer"}},
+		},
+	}
+	syncSnapshot := func(snapshot []externalcontext.NativeSession) {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{"host_id": host, "sessions": snapshot, "reset": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/external-chat/providers/"+provider+"/sessions:sync", strings.NewReader(string(payload)))
+		request.Header.Set("X-User-Id", owner)
+		response := httptest.NewRecorder()
+		SyncExternalAgentSessions(response, mux.SetURLVars(request, map[string]string{"provider": provider}))
+		if response.Code != http.StatusOK {
+			t.Fatalf("sync status=%d body=%s", response.Code, response.Body.String())
+		}
+	}
+	assertListed := func(want ...string) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, "/conversations?assistants="+provider+"&is_task_conv=false", nil)
+		request.Header.Set("X-User-Id", owner)
+		response := httptest.NewRecorder()
+		ListConversations(response, request)
+		var page struct {
+			Conversations []struct {
+				ID string `json:"conversation_id"`
+			} `json:"conversations"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || response.Code != http.StatusOK {
+			t.Fatalf("list status=%d body=%s error=%v", response.Code, response.Body.String(), err)
+		}
+		got := make(map[string]int, len(page.Conversations))
+		for _, conversation := range page.Conversations {
+			got[conversation.ID]++
+		}
+		expected := make(map[string]int, len(want))
+		for _, id := range want {
+			expected[id]++
+		}
+		if !maps.Equal(got, expected) {
+			t.Fatalf("listed conversations=%v, want %v", got, expected)
+		}
+	}
+
+	syncSnapshot(sessions)
+	var bindings []orm.ExternalAgentBinding
+	if err := db.Where("created_by_user_id = ? AND provider = ? AND host_id = ?", owner, provider, host).Find(&bindings).Error; err != nil {
+		t.Fatal(err)
+	}
+	ids := make(map[string]string, len(bindings))
+	for _, binding := range bindings {
+		ids[binding.ProviderThreadID] = binding.ConversationID
+	}
+	removed, visible := ids[sessions[0].ThreadID], ids[sessions[1].ThreadID]
+	if removed == "" || visible == "" || removed == visible {
+		t.Fatalf("expected two separate conversation bindings, got %v", ids)
+	}
+	assertListed(removed, visible)
+
+	syncSnapshot(sessions[1:])
+	assertListed(visible)
+	var history orm.ChatHistory
+	if err := db.Where("conversation_id = ?", removed).Take(&history).Error; err != nil ||
+		history.Content != "First question" || history.Result != "First answer" {
+		t.Fatalf("removed conversation history=%#v, error=%v", history, err)
+	}
+}
+
 func TestExternalConversationThreadPrefersBindingOverRunHistory(t *testing.T) {
 	app, db := newExternalChatTestApplication(t)
 	now := time.Now().UTC()

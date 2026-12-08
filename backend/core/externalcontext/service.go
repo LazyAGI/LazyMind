@@ -661,8 +661,7 @@ func (s *Service) importNativeSession(
 		createdAt := turn.CreatedAt.UTC()
 		if createdAt.IsZero() {
 			createdAt = now
-		}
-		if conversationUpdatedAt.IsZero() || createdAt.After(conversationUpdatedAt) {
+		} else if conversationUpdatedAt.IsZero() || createdAt.After(conversationUpdatedAt) {
 			conversationUpdatedAt = createdAt
 		}
 		identity := owner + "\x00" + provider + "\x00" + hostID + "\x00" + session.ThreadID + "\x00" + turn.ID

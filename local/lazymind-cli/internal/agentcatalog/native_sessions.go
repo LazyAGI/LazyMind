@@ -107,13 +107,14 @@ func ResolveInvocation(provider, toolName string, now time.Time) (InvocationSour
 	if provider != "cursor" && provider != "workbuddy" || toolName == "" {
 		return InvocationSource{}, false
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return InvocationSource{}, false
-	}
-	root := filepath.Join(home, ".workbuddy", "projects")
+	var home, root string
 	cursorByID := map[string]cursorChat{}
 	if provider == "cursor" {
+		var err error
+		home, err = os.UserHomeDir()
+		if err != nil {
+			return InvocationSource{}, false
+		}
 		root = filepath.Join(home, ".cursor", "projects")
 		chats, err := cursorChats(context.Background(), home)
 		if err != nil {
@@ -122,6 +123,12 @@ func ResolveInvocation(provider, toolName string, now time.Time) (InvocationSour
 		for _, chat := range chats {
 			cursorByID[chat.ID] = chat
 		}
+	} else {
+		profile, err := WorkBuddyProfile()
+		if err != nil {
+			return InvocationSource{}, false
+		}
+		root = filepath.Join(profile, "projects")
 	}
 	cutoff := now.Add(-5 * time.Minute)
 	bestPath := ""
@@ -265,21 +272,27 @@ func WorkBuddyTranscriptPath(ctx context.Context, threadID string) (string, erro
 }
 
 func findNativeSessionPath(ctx context.Context, provider, threadID string) (string, error) {
-	if provider == "codex" {
+	var root string
+	switch provider {
+	case "codex":
 		return CodexRolloutPath(threadID), ctx.Err()
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	root := filepath.Join(home, ".workbuddy", "projects")
-	if provider == "cursor" {
+	case "cursor":
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
 		root = filepath.Join(home, ".cursor", "projects")
-	} else if provider != "workbuddy" {
+	case "workbuddy":
+		profile, err := WorkBuddyProfile()
+		if err != nil {
+			return "", err
+		}
+		root = filepath.Join(profile, "projects")
+	default:
 		return "", nil
 	}
 	found := ""
-	err = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil || entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
 			return nil
 		}

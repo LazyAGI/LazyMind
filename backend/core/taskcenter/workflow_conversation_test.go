@@ -148,6 +148,62 @@ func TestExternalWorkflowConversationDoesNotReviveUserHiddenResults(t *testing.T
 	}
 }
 
+func TestExternalWorkflowConversationRepairsLegacyTitle(t *testing.T) {
+	const legacyTitle = "<send_user_message>\n确认执行\n</send_user_message>"
+	for _, scenario := range []string{"open chat", "publish again", "manually renamed"} {
+		t.Run(scenario, func(t *testing.T) {
+			db := orm.MigrateTestDB(t, &orm.Conversation{}, &orm.TaskCenterTask{}, &orm.WorkflowSession{}, &orm.WorkflowSlotRevision{})
+			now := time.Now().UTC().Truncate(time.Second)
+			session := orm.WorkflowSession{ID: "run", CreateUserID: "owner", OriginHost: "external-agent",
+				ControllerHost: "external-agent", WorkflowID: "ppt", IntentContext: `{"text":"论文四页总结"}`,
+				CreatedAt: now, UpdatedAt: now}
+			if err := db.Create(&session).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&orm.WorkflowSlotRevision{ID: "output", SessionID: session.ID,
+				SlotID: "outline", Slot: "outline", Revision: 1, Validity: "effective", CreatedAt: now}).Error; err != nil {
+				t.Fatal(err)
+			}
+			publish := func(at time.Time) error {
+				return db.Transaction(func(tx *gorm.DB) error { return EnsureExternalWorkflowConversation(t.Context(), tx, session, at) })
+			}
+			if err := publish(now); err != nil {
+				t.Fatal(err)
+			}
+			conversationID := externalWorkflowConversationID(session.CreateUserID, session.ID)
+			revision, wantTitle := int64(0), "论文四页总结"
+			if scenario == "manually renamed" {
+				revision, wantTitle = 1, legacyTitle
+			}
+			if err := db.Model(&orm.Conversation{}).Where("id = ?", conversationID).
+				UpdateColumns(map[string]any{"display_name": legacyTitle, "title_revision": revision}).Error; err != nil {
+				t.Fatal(err)
+			}
+			wantActivity := now
+			if scenario == "publish again" {
+				wantActivity = now.Add(time.Minute)
+				if err := publish(wantActivity); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				for range 2 {
+					if err := RecoverExternalWorkflowConversations(t.Context(), db.DB, session.CreateUserID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var result orm.Conversation
+			if err := db.Take(&result, "id = ?", conversationID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if result.DisplayName != wantTitle || result.TitleRevision != 1 || !result.UpdatedAt.Equal(wantActivity) {
+				t.Fatalf("title=%q revision=%d activity=%s, want %q revision=1 activity=%s",
+					result.DisplayName, result.TitleRevision, result.UpdatedAt, wantTitle, wantActivity)
+			}
+		})
+	}
+}
+
 func TestExternalWorkflowConversationRejectsUnrelatedMetadata(t *testing.T) {
 	ext, _ := json.Marshal(map[string]string{"external_workflow_session_id": "run"})
 	conversation := orm.Conversation{ID: "unrelated", SourceType: ExternalWorkflowConversationSource, Ext: ext,
