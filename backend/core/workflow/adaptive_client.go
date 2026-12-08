@@ -53,14 +53,30 @@ func evaluateAdaptive(ctx context.Context, request adaptiveEvaluation) (adaptive
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		if resp.StatusCode == http.StatusUnprocessableEntity {
+		if resp.StatusCode == http.StatusUnprocessableEntity || resp.StatusCode == http.StatusServiceUnavailable {
 			var failure struct {
 				Detail struct {
-					Code string `json:"code"`
+					Code    string `json:"code"`
+					Failure struct {
+						Code string `json:"code"`
+					} `json:"failure"`
 				} `json:"detail"`
 			}
 			if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&failure); err == nil {
 				switch failure.Detail.Code {
+				case "WORKFLOW_OPTIMIZER_MODEL_FAILED":
+					switch failure.Detail.Failure.Code {
+					case "balance_exhausted", "quota_exhausted", "usage_limit_exceeded", "organization_spend_limit_exceeded", "project_spend_limit_exceeded":
+						return adaptiveProposal{}, fmt.Errorf("动态评估模型额度不足，评估未完成；恢复额度后可继续")
+					case "rate_limited", "concurrency_limited":
+						return adaptiveProposal{}, fmt.Errorf("动态评估模型暂时限流，评估未完成；稍后可继续")
+					case "authentication_failed", "permission_denied":
+						return adaptiveProposal{}, fmt.Errorf("动态评估模型鉴权或权限异常，请检查模型配置后继续")
+					case "request_timeout":
+						return adaptiveProposal{}, fmt.Errorf("动态评估模型请求超时，评估未完成；稍后可继续")
+					default:
+						return adaptiveProposal{}, fmt.Errorf("动态评估模型调用失败，评估未完成；请检查模型服务后继续")
+					}
 				case "WORKFLOW_OPTIMIZER_INVALID_OUTPUT":
 					return adaptiveProposal{}, fmt.Errorf("模型返回的调整方案格式不符合要求，本次方案未应用")
 				case "WORKFLOW_OPTIMIZER_EVIDENCE_UNAVAILABLE":

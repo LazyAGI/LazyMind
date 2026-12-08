@@ -115,6 +115,9 @@ func commitAdaptiveChange(ctx context.Context, db *gorm.DB, expected orm.Workflo
 		if err := controlstore.InvalidateAttempts(tx, &s, attempts); err != nil {
 			return err
 		}
+		if err := rewireAdaptiveInsertions(tx, s, proposal); err != nil {
+			return err
+		}
 		if err := applyAdaptiveSkips(ctx, tx, &s, proposal); err != nil {
 			return err
 		}

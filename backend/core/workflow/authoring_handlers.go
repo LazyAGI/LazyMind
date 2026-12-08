@@ -164,6 +164,7 @@ type CreateAuthoringDraftRequest struct {
 
 // Task facts belong to the draft, never to the published reusable package.
 type AuthoringTaskContext struct {
+	ExternalRef    string   `json:"external_ref,omitempty"`
 	ConversationID string   `json:"conversation_id"`
 	HistoryID      string   `json:"history_id,omitempty"`
 	Requests       []string `json:"requests"`
@@ -173,14 +174,21 @@ type AuthoringTaskContext struct {
 // validateAuthoringTaskContext applies the same ownership checks to creation and
 // first binding of an imported draft. No task facts enter the published package.
 func validateAuthoringTaskContext(w http.ResponseWriter, r *http.Request, c *AuthoringTaskContext) bool {
-	if c.ConversationID == "" || len(c.Requests) == 0 {
-		common.ReplyErr(w, "task context requires conversation and requests", 400)
+	if (c.ConversationID == "" && c.ExternalRef == "") || len(c.Requests) == 0 {
+		common.ReplyErr(w, "task context requires conversation or external_ref and requests", 400)
 		return false
 	}
 	userID := common.UserID(r)
 	if scope := workflowstore.ConversationScope(r.Context()); scope != "" && scope != c.ConversationID {
 		common.ReplyErr(w, "forbidden", 403)
 		return false
+	}
+	if c.ConversationID == "" {
+		if c.HistoryID != "" {
+			common.ReplyErr(w, "history requires conversation", 400)
+			return false
+		}
+		return true
 	}
 	var count int64
 	if err := store.DB().WithContext(r.Context()).Model(&orm.Conversation{}).Where("id=? AND create_user_id=?", c.ConversationID, userID).Count(&count).Error; err != nil {
@@ -420,7 +428,7 @@ func UpdateAuthoringWorkflowDraftFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if source.ConversationID != "" {
+	if source.ConversationID != "" || source.ExternalRef != "" {
 		if scope := workflowstore.ConversationScope(r.Context()); scope != "" && source.ConversationID != scope {
 			common.ReplyErr(w, "forbidden", 403)
 			return
@@ -430,7 +438,7 @@ func UpdateAuthoringWorkflowDraftFile(w http.ResponseWriter, r *http.Request) {
 		if !validateAuthoringTaskContext(w, r, incoming) {
 			return
 		}
-		if source.ConversationID != "" {
+		if source.ConversationID != "" || source.ExternalRef != "" {
 			// Binding is immutable. Amendments use RequestUpdate, never replacement
 			// of the original task or its attachments/history identity.
 			existing, _ := json.Marshal(source)
@@ -443,7 +451,7 @@ func UpdateAuthoringWorkflowDraftFile(w http.ResponseWriter, r *http.Request) {
 			source = *incoming
 		}
 	}
-	if source.ConversationID != "" {
+	if source.ConversationID != "" || source.ExternalRef != "" {
 		if body.RequestUpdate != "" && (len(source.Requests) == 0 || source.Requests[len(source.Requests)-1] != body.RequestUpdate) {
 			source.Requests = append(source.Requests, body.RequestUpdate)
 		}

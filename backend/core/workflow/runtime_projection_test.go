@@ -5,18 +5,46 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"gorm.io/gorm"
 
 	"lazymind/core/common/orm"
+	"lazymind/core/store"
 	"lazymind/core/tasktiming"
 	"lazymind/core/workflow/artifactgraph"
 	"lazymind/core/workflow/graphengine"
 )
+
+func TestProjectionReadsDismissedRunWithoutRestoringOrResumingIt(t *testing.T) {
+	db, _ := setupBatchTransitionSession(t)
+	store.Init(db.DB, nil, nil)
+	t.Cleanup(func() { store.Init(nil, nil, nil) })
+	if err := db.Model(&orm.WorkflowSession{}).Where("id = ?", "batch-session").Updates(map[string]any{
+		"dismissed": true, "status": "stopped",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	req := mux.SetURLVars(httptest.NewRequest(http.MethodGet, "/workflow-sessions/batch-session/projection", nil), map[string]string{"session_id": "batch-session"})
+	rec := httptest.NewRecorder()
+	GetSessionProjection(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state_version":4`) {
+		t.Fatalf("historical projection=%d %s", rec.Code, rec.Body.String())
+	}
+	var session orm.WorkflowSession
+	if err := db.First(&session, "id = ?", "batch-session").Error; err != nil {
+		t.Fatal(err)
+	}
+	if !session.Dismissed || session.Status != "stopped" || session.StateVersion != 4 {
+		t.Fatalf("read changed panel or execution state: %+v", session)
+	}
+}
 
 func TestReadStepProgressKeepsHistoricalAttemptsAfterRevisionRemoval(t *testing.T) {
 	db, _ := setupBatchTransitionSession(t)

@@ -81,6 +81,24 @@ def assessment(verdict='needs_improvement'):
         {'id': 'user_goal', 'status': status, 'evidence': 'Verified source or missing evidence'}]}
 
 
+def test_terminal_insertion_retains_typed_deliverables():
+    from lazymind.chat.workflow.adaptive_optimizer import OptimizationOperation
+    operation = {'gapId': 'g1', 'kind': 'insert_step', 'stepId': 'deliver', 'stepLabel': '交付',
+                 'description': '交付实际产物', 'instruction': 'Use the supplied artifact to produce the requested files.',
+                 'after': 'draft', 'before': '__end__',
+                 'outputs': [{'id': 'preview', 'label': 'Preview', 'type': 'file', 'cardinality': 'single'},
+                             {'id': 'images', 'label': 'Images', 'type': 'image', 'cardinality': 'list'}],
+                 'acceptanceCriteria': ['The requested files exist and preserve the original source.']}
+    parsed = OptimizationOperation.model_validate(operation).model_dump()
+    assert parsed['outputs'] == operation['outputs']
+    assert parsed['before'] == '__end__'
+    for mutation in ({'kind': 'update_step'}, {'acceptanceCriteria': []},
+                     {'outputs': [operation['outputs'][0], operation['outputs'][0]]},
+                     {'outputs': [{**operation['outputs'][0], 'type': 'executable'}]}):
+        with pytest.raises(ValidationError):
+            OptimizationOperation.model_validate({**operation, **mutation})
+
+
 def test_no_change_is_explicit():
     result = parse_proposal(json.dumps({'feedback': feedback(), 'summary': '符合要求',
                                        'operations': [], 'assessment': assessment('passed')}))
@@ -211,7 +229,11 @@ def test_optimizer_route_uses_the_same_validated_model_contract():
     execution = {
         'source': 'workflow_runtime', 'workflowRef': 'builtin:demo', 'mode': 'auto',
         'status': 'completed', 'helpRequests': 0,
-        'steps': [{'stepId': 'prepare', 'status': 'succeeded', 'recordedTools': ['select_route']}],
+        'skills': [{'path': 'scripts/execution.txt', 'sha256': 'sha256:fixed',
+                    'content': 'Host-native equivalents may implement adapter operations.'}],
+        'steps': [{'stepId': 'prepare', 'status': 'succeeded', 'recordedTools': ['select_route'],
+                   'executorHost': 'external-agent', 'skillPaths': ['scripts/execution.txt'],
+                   'constraints': ['Preserve the user requirements.']}],
         'prunedSteps': ['collect'], 'decidedRoutes': ['prepare'],
     }
     request = WorkflowOptimizeRequest(execution=execution, session_id='s', step_id='draft', result='succeeded',
@@ -246,6 +268,29 @@ def test_optimizer_route_exposes_model_failure():
         with pytest.raises(HTTPException) as error:
             asyncio.run(workflow_optimize(request))
     assert error.value.status_code == 503
+
+
+def test_optimizer_route_preserves_safe_model_failure_classification():
+    import asyncio
+    from fastapi import HTTPException
+    from lazyllm.module.llms.onlinemodule.base.model_outcome import (
+        ModelCallError, ModelCallTerminal, ModelFailure, ModelFailureCode, ModelFailureOrigin)
+    from lazymind.chat.api.workflow_routes import workflow_optimize, WorkflowOptimizeRequest
+
+    failure = ModelFailure(origin=ModelFailureOrigin.PROVIDER,
+                           code=ModelFailureCode.BALANCE_EXHAUSTED,
+                           provider_error_code='PRIVATE_PROVIDER_DETAIL')
+    error = ModelCallError('PRIVATE_ERROR_BODY', ModelCallTerminal(
+        model_call_id='call', attempt_count=1, kind='failed', has_semantic_output=False, failure=failure))
+    request = WorkflowOptimizeRequest(session_id='s', step_id='draft', result='succeeded',
+                                      intent='facts only', workflow_yaml='id: demo',
+                                      state_yaml='steps: {}', artifacts='')
+    with patch('lazymind.chat.workflow.adaptive_optimizer.optimize_workflow', side_effect=error):
+        with pytest.raises(HTTPException) as raised:
+            asyncio.run(workflow_optimize(request))
+    assert raised.value.status_code == 503
+    assert raised.value.detail['failure']['code'] == 'balance_exhausted'
+    assert 'PRIVATE' not in json.dumps(raised.value.detail)
 
 
 def test_optimizer_route_distinguishes_invalid_output_without_exposing_artifacts():
@@ -588,7 +633,8 @@ def test_frozen_requirement_reference_correction_is_bounded_and_revalidated(corr
 
 @pytest.mark.parametrize('phase', ['planning', 'comparison', 'reuse'])
 @pytest.mark.parametrize('visual', [False, True])
-def test_html_evidence_is_selected_before_the_single_evaluation(phase, visual):
+@pytest.mark.parametrize('downloads', [False, True])
+def test_html_evidence_is_selected_before_the_single_evaluation(phase, visual, downloads):
     import io
     from PIL import Image
 
@@ -596,6 +642,8 @@ def test_html_evidence_is_selected_before_the_single_evaluation(phase, visual):
     Image.new('RGB', (32, 32), 'blue').save(encoded, format='PNG')
     item = {'id': 'report', 'slotId': 'report', 'value': '<html><body>4 x 6 = 24</body></html>'}
     context = {'session_id': 'preflight', 'intent': 'Verify arithmetic totals.'}
+    if downloads:
+        context['intent'] += ' Verify downloads.'
     criteria = [{'id': 'presentation', 'requirement': 'Ensure the layout has no clipping.'}] if visual else []
     context['criteria'] = criteria
     if phase == 'comparison':
@@ -613,9 +661,10 @@ def test_html_evidence_is_selected_before_the_single_evaluation(phase, visual):
     with patch('lazyllm.AutoModel') as model, patch('lazymind.model_config.inject_model_config'), patch(
         'lazymind.vision_model.main_model_supports_vision', return_value=True,
     ), patch('lazymind.chat.workflow.adaptive_evidence._render_html') as render:
-        def render_before_evaluation(_):
+        def render_before_evaluation(_, **kwargs):
             model.return_value.share.return_value.assert_not_called()
-            return encoded.getvalue()
+            assert kwargs == {'screenshots': visual, 'downloads': downloads}
+            return encoded.getvalue() if visual else None, {'total': 0, 'inspected': 0, 'items': []}
         render.side_effect = render_before_evaluation
         model.return_value.share.return_value.return_value = json.dumps(verdict)
         result = optimize_workflow(context)
@@ -625,7 +674,7 @@ def test_html_evidence_is_selected_before_the_single_evaluation(phase, visual):
         assert result.get('comparison', result)['a' if phase == 'comparison' else 'assessment']['verdict'] == 'passed'
     calls = model.return_value.share.return_value.call_args_list
     assert len(calls) == 1
-    assert render.call_count == int(visual)
+    assert render.call_count == int(visual or downloads)
     assert bool(calls[0].kwargs.get('llm_chat_history')) is visual
     assert ('provided' if visual else 'not_requested') in calls[0].args[0]
     assert 'Never claim visual acceptance from source alone' in calls[0].args[0]

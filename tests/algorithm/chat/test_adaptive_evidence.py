@@ -75,7 +75,8 @@ def test_small_structured_values_remain_structured_and_consume_shared_budget():
 
 
 def test_four_html_pages_and_upstream_prompts_remain_available_to_acceptance(images, monkeypatch):
-    monkeypatch.setattr('lazymind.chat.workflow.adaptive_evidence._render_html', lambda _: images[0].read_bytes())
+    monkeypatch.setattr('lazymind.chat.workflow.adaptive_evidence._render_html',
+                        lambda _, **kwargs: (images[0].read_bytes(), {'total': 0, 'inspected': 0, 'items': []}))
     # A normal four-page deck used ~29k of prompts and ~40k of HTML, before
     # adding notes and requirements. All are needed, including late route flags.
     values = (['页面提示词' * 1500 for _ in range(4)]
@@ -129,9 +130,9 @@ def test_html_evidence_renders_frozen_content_once_and_keeps_source_limits(image
     page.write_text(source)
     calls = []
 
-    def render(data):
+    def render(data, **kwargs):
         calls.append(data)
-        return images[0].read_bytes()
+        return images[0].read_bytes(), {'total': 0, 'inspected': 0, 'items': []}
 
     monkeypatch.setattr(reader, '_render_html', render)
     raw = {'artifacts': [artifact(page, 'file'),
@@ -142,7 +143,7 @@ def test_html_evidence_renders_frozen_content_once_and_keeps_source_limits(image
     assert evidence['artifacts'][0]['inspectedContent']['text'] == source
     rendered = evidence['artifacts'][1]['renderedContent']
     assert rendered['sourceSha256'] == hashlib.sha256(source.encode()).hexdigest()
-    assert 'does not prove interaction' in rendered['representation']
+    assert 'not prove interaction' in rendered['representation']
     assert 'artifact=file' in history[0]['content'][0]['text']
     assert 'artifact=inline' in history[0]['content'][0]['text']
     assert 'renderedContent' not in raw['artifacts'][1]
@@ -169,7 +170,7 @@ def test_comparison_reuses_identical_pixels_but_rechecks_files_and_rerenders_nex
     from lazymind.chat.workflow import adaptive_evidence as reader
     page = images[0].with_suffix('.html')
     page.write_text('<html><body>Same evidence</body></html>')
-    render = MagicMock(return_value=images[0].read_bytes())
+    render = MagicMock(return_value=(images[0].read_bytes(), {'total': 0, 'inspected': 0, 'items': []}))
     monkeypatch.setattr(reader, '_render_html', render)
     raw = {'comparison': {'a': [artifact(page, 'a')], 'b': [artifact(page, 'b')]}}
     result, history = prepare_adaptive_evidence(raw, render_html=True)
@@ -521,11 +522,44 @@ def test_html_render_includes_sibling_roots_in_screen_and_print():
       @media print { .wrapper { height:700px; } .slide { height:900px; } }
     </style></head><body><div class="wrapper">First section</div>
     <div class="slide">Second section outside wrapper</div></body></html>'''
-    with Image.open(io.BytesIO(_render_html(html))) as rendered:
+    with Image.open(io.BytesIO(_render_html(html)[0])) as rendered:
         assert rendered.size == (1600, 2900)
         assert rendered.getpixel((50, 1200)) == (0, 0, 255)
         assert rendered.getpixel((50, 1350)) == (255, 0, 0)
         assert rendered.getpixel((50, 2800)) == (0, 0, 255)
+
+
+@pytest.mark.skipif(not os.environ.get('LAZYMIND_PPT_EXPORT_CLI'),
+                    reason='Requires the installed offline HTML renderer')
+def test_html_download_evidence_observes_actual_bytes_without_enabling_scripts_or_network():
+    from lazymind.chat.workflow.adaptive_evidence import _render_html
+
+    expected = b'Actual offline file bytes'
+    payload = base64.b64encode(expected).decode('ascii')
+    html = (f'<html><body><a download="sample.txt" href="data:text/plain;base64,{payload}">Download</a>'
+            '<a download="remote.txt" href="https://example.invalid/private">Remote</a>'
+            '<a download="local.txt" href="file:///etc/passwd">Local</a>'
+            '<a download="hidden.txt" style="display:none" href="data:text/plain,hidden">Hidden</a>'
+            '<script>document.querySelector("a").href="data:text/plain,changed";</script>'
+            '</body></html>').encode()
+    _, downloads = _render_html(html, downloads=True)
+    assert downloads['total'] == downloads['inspected'] == 4
+    actual, remote, local, hidden = downloads['items']
+    assert actual['status'] == 'downloaded'
+    assert actual['filename'] == 'sample.txt'
+    assert actual['sha256'] == hashlib.sha256(expected).hexdigest()
+    assert actual['bytes'] == len(expected)
+    assert remote['status'] == local['status'] == 'not_checked'
+    assert hidden['status'] == 'failed'
+
+
+def test_html_download_observations_reach_independent_evidence(images, monkeypatch):
+    from lazymind.chat.workflow import adaptive_evidence as reader
+    observed = {'total': 1, 'inspected': 1, 'items': [{'status': 'downloaded', 'sha256': 'actual-bytes'}]}
+    monkeypatch.setattr(reader, '_render_html', lambda _, **kwargs: (images[0].read_bytes(), observed))
+    prepared, _ = prepare_adaptive_evidence(
+        {'artifacts': [{'value': '<html>preview</html>'}]}, render_html=True, check_downloads=True)
+    assert prepared['artifacts'][0]['renderedContent']['downloadChecks'] == observed
 
 
 @pytest.mark.parametrize('context, expected', [
@@ -571,3 +605,46 @@ def test_html_preflight_recomputes_after_requirement_changes():
     assert needs_html_visual_evidence(context) is True
     context['criteria'].clear()
     assert needs_html_visual_evidence(context) is False
+
+
+@pytest.mark.parametrize('context, expected', [
+    ({'intent': '检查布局，文字不能遮挡。'}, False),
+    ({'intent': '核对内容与逻辑。', 'artifacts': [{'value': '请点击下载'}]}, False),
+    ({'intent': '检查布局，不需要验证下载。'}, False),
+    ({'intent': 'Verify layout; do not test downloads.'}, False),
+    ({'intent': '两张 PNG 可以分别下载。'}, True),
+    ({'criteria': [{'requirement': 'Download buttons must deliver the corresponding PNG bytes.'}]}, True),
+    ({'reuse': [{'contract': {'acceptance_criteria': ['下载文件须与成图一致']}}]}, True),
+    ({'requirements': [{'kind': 'inference', 'meaning': '应该支持下载'}]}, False),
+])
+def test_download_preflight_uses_requirements_not_artifact_claims(context, expected):
+    from lazymind.chat.workflow.acceptance_policy import needs_html_download_evidence
+    assert needs_html_download_evidence(context) is expected
+
+
+def test_download_only_evidence_does_not_claim_visual_acceptance(monkeypatch):
+    from lazymind.chat.workflow import adaptive_evidence as reader
+    calls = []
+
+    def inspect(data, **flags):
+        calls.append(flags)
+        return None, {'total': 1, 'inspected': 1, 'items': [{'status': 'downloaded', 'sha256': 'actual'}]}
+
+    monkeypatch.setattr(reader, '_render_html', inspect)
+    result, images = prepare_adaptive_evidence(
+        {'artifacts': [{'value': '<html>download</html>'}]}, check_downloads=True)
+    assert calls == [{'screenshots': False, 'downloads': True}]
+    assert not images
+    assert result['htmlVisualEvidence']['status'] == 'not_requested'
+    assert result['artifacts'][0]['renderedContent']['downloadChecks']['inspected'] == 1
+
+
+@pytest.mark.skipif(not os.environ.get('LAZYMIND_PPT_EXPORT_CLI'),
+                    reason='Requires the installed offline HTML renderer')
+def test_layout_only_does_not_click_downloads():
+    from lazymind.chat.workflow.adaptive_evidence import _render_html
+    html = (b'<html><a download="hidden.txt" style="display:none" '
+            b'href="data:text/plain,hidden">Hidden download</a></html>')
+    pixels, downloads = _render_html(html)
+    assert pixels
+    assert downloads == {'status': 'not_requested', 'inspected': 0, 'items': []}

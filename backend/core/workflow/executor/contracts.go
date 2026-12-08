@@ -102,6 +102,7 @@ type PostStepCheckpoint struct {
 }
 
 type Result struct {
+	HostEvidence       *HostEvidence       `json:"host_evidence,omitempty"`
 	Error              string              `json:"error,omitempty"`
 	PostStepCheckpoint *PostStepCheckpoint `json:"post_step_checkpoint,omitempty"`
 	Summary            string              `json:"summary,omitempty"`
@@ -120,6 +121,9 @@ type ArtifactSink interface {
 }
 
 type Completion struct {
+	HostEvidence       *HostEvidence       `json:"host_evidence,omitempty"`
+	HostConnectorID    string              `json:"-"`
+	HostCredential     string              `json:"-"`
 	PostStepCheckpoint *PostStepCheckpoint `json:"post_step_checkpoint,omitempty"`
 	ExecutionHandle    string              `json:"execution_handle"`
 	Outcome            string              `json:"outcome"`

@@ -1035,7 +1035,7 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			if err := carryPartialOutputs(tx, attempt, preservedOutputs); err != nil {
 				return err
 			}
-			if session.AdaptiveVersionID != "" && !controlstore.Controlled(session) {
+			if session.AdaptiveVersionID != "" && adaptiveHostSupported(session) {
 				if err := tx.Model(&attempt).Update("adaptive_boundary_pending", true).Error; err != nil {
 					return err
 				}

@@ -763,6 +763,7 @@ class WorkflowOptimizeRequest(BaseModel):
 @router.post('/api/workflow/optimize', summary='Evaluate a conversation workflow amendment')
 async def workflow_optimize(req: WorkflowOptimizeRequest):
     import asyncio
+    from lazyllm.module.llms.onlinemodule.base.model_outcome import ModelCallError
     from lazymind.chat.workflow.adaptive_optimizer import optimize_workflow
     from lazymind.chat.workflow.adaptive_evidence import AdaptiveEvidenceUnavailable
     from lazymind.vision_model import VisionModelUnavailable
@@ -773,6 +774,14 @@ async def workflow_optimize(req: WorkflowOptimizeRequest):
         raise HTTPException(status_code=422, detail={
             'code': 'WORKFLOW_OPTIMIZER_EVIDENCE_UNAVAILABLE',
             'message': str(exc),
+        }) from exc
+    except ModelCallError as exc:
+        failure = exc.terminal.failure
+        logger.warning('Workflow model failed for %s: %s', req.session_id,
+                       failure.public_dict() if failure else 'unclassified')
+        raise HTTPException(status_code=503, detail={
+            'code': 'WORKFLOW_OPTIMIZER_MODEL_FAILED',
+            'failure': failure.public_dict() if failure else {},
         }) from exc
     except ValidationError as exc:
         failures = [{'path': error['loc'], 'type': error['type'], 'message': error['msg']}

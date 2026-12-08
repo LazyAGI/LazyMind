@@ -11,6 +11,22 @@ vi.mock('@/modules/chat/utils/sse', () => ({ XHRStates: { CLOSED: 2 }, SSE: clas
  addEventListener(name: string, callback: Function) { this.listeners[name] = callback; }
 } }));
 afterEach(() => { streams.length = 0; vi.useRealTimers(); });
+it('reports a permanent stream error without reconnecting or refreshing a rejected snapshot', async () => {
+ vi.useFakeTimers();
+ const reload = vi.fn();
+ const failed = vi.fn();
+ const close = watchWorkflowRun('dismissed', reload, failed);
+ streams[0].listeners.open({});
+ streams[0].listeners.readystatechange({ readyState: 2 });
+ streams[0].listeners.error({ data: JSON.stringify({ code: 'PERMISSION_DENIED', message: 'Run unavailable', retryable: false }) });
+ await Promise.resolve();
+ vi.advanceTimersByTime(10000);
+ expect(streams).toHaveLength(1);
+ expect(streams[0].close).toHaveBeenCalled();
+ expect(reload).not.toHaveBeenCalled();
+ expect(failed).toHaveBeenCalledWith('Run unavailable');
+ close();
+});
 it.each(['timeout', 'readystatechange'])('reconnects after %s and replays the completion without a page refresh', async (type) => {
  vi.useFakeTimers();
  const update = vi.fn();

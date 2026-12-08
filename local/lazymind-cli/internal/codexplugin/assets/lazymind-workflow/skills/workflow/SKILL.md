@@ -8,6 +8,21 @@ state guidance. Discover the selected Workflow and execute its pinned step
 contract. Read its complete prompt, Skills, inputs, outputs and acceptance
 criteria before working. Business requirements come from that contract.
 
+For enabled workflow requests, first compare the complete task with workflow.list.
+Reuse an existing workflow that meets the task; do not duplicate it. When a similar
+workflow is insufficient, inspect workflow.get with include_files before adapting
+its pinned package into a new draft. For a coordinated reusable task with no match,
+or an explicit request to create a workflow, use workflow.draft.create/update with
+complete files and durable request_context. Inspect returned diagnostics, then use
+workflow.draft.start for an unpublished editable initial version. Never publish
+without the user's explicit request. Preserve the draft ID and version on retries.
+
+Use workflow.start adaptive_enabled when dynamic optimization is requested. Core
+runs the existing independent evaluator and revision comparison; workers do not
+submit acceptance verdicts. While control.continuation is awaiting_assessment,
+do not start or retry business steps. The final adaptive_run.acceptance determines
+whether independent acceptance passed; completed execution alone is not a pass.
+
 When asking a startup question, use the workflow's recommended_choice from
 workflow.get or workflow.start when present. In a Codex choice card, put it first
 and mark it as recommended using the host tool's label convention. Wait for the
@@ -20,7 +35,12 @@ root coordinates workers, proxies tools and publishes their results; the worker
 performs the business work. Execute directly only when subagents are unavailable
 or the user explicitly requests it. Give each worker the complete contract and
 resolved inputs in a fresh context without inherited controller history. Keep controller credentials and
-the execution_handle out of worker instructions and inherited context. Workers can
+the execution_handle out of worker instructions and inherited context. Have the fresh worker
+read the complete step contract file before execution and await its completion before
+reporting the actual native worker reference as executor_ref. The paired Connector collects
+native tool receipts; never construct or invent those receipts in prompts or summaries.
+If completion reports evidence_unavailable, disclose that process verification is incomplete;
+do not replace independent acceptance with the worker's self-check. Workers can
 request declared tool calls through the root, which returns actual tool results;
 the executing Agent still owns research, generation, checking and repair.
 

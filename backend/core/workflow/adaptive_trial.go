@@ -139,7 +139,7 @@ func finishAdaptiveTrialCapture(tx *gorm.DB, t *adaptiveTrial, p adaptiveProposa
 		targets[op.StepID] = true
 		// A new intermediate report is not the repaired deliverable. Wait for
 		// the existing consumer to execute with that report before comparing.
-		if op.Kind == "insert_step" {
+		if op.Kind == "insert_step" && op.Before != "__end__" {
 			targets[op.Before] = true
 		}
 	}

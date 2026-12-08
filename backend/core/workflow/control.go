@@ -595,6 +595,24 @@ func (h WorkflowControlHandler) Read(w http.ResponseWriter, r *http.Request) {
 		for i := range steps {
 			dto.Steps = append(dto.Steps, toStepDTO(&steps[i]))
 		}
+		// External attempts have no native SubAgent task row. Reuse the public
+		// execution projection for their timing, artifacts and recorded activity.
+		ordinary, err := projectOrdinarySession(r.Context(), tx, session)
+		if err != nil {
+			return err
+		}
+		if err := paginateOrdinaryProjection(&ordinary, r); err != nil {
+			return err
+		}
+		dto.OrdinaryTasks, dto.OrdinaryRuns, dto.OrdinaryRevision = ordinary.Tasks, ordinary.Runs, ordinary.Revision
+		for i := range dto.Steps {
+			for j := range ordinary.Tasks {
+				if id := ordinary.Tasks[j].AttemptID; id != nil && *id == dto.Steps[i].ID {
+					dto.Steps[i].Ordinary = &ordinary.Tasks[j]
+					break
+				}
+			}
+		}
 		result = map[string]any{"control": projection.Control, "session": dto, "projection": projection.Projection, "display": projection.Display}
 		return nil
 	})

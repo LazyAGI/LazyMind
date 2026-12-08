@@ -19,6 +19,8 @@ func TestAdaptiveOptimizerDistinguishesInvalidOutputFromServiceFailure(t *testin
 		{"unreadable_evidence", 422, `{"detail":{"code":"WORKFLOW_OPTIMIZER_EVIDENCE_UNAVAILABLE"}}`, "产物内容无法完整读取或未配置可用视觉模型，本次未判定通过或采用调整"},
 		{"invalid_request", 422, `{"detail":[{"msg":"invalid request"}]}`, "workflow optimizer returned HTTP 422"},
 		{"unavailable", 503, `PRIVATE_PROVIDER_DIAGNOSTIC`, "workflow optimizer returned HTTP 503"},
+		{"model_quota", 503, `{"detail":{"code":"WORKFLOW_OPTIMIZER_MODEL_FAILED","failure":{"code":"balance_exhausted","provider_message":"PRIVATE"}}}`, "动态评估模型额度不足，评估未完成；恢复额度后可继续"},
+		{"model_auth", 503, `{"detail":{"code":"WORKFLOW_OPTIMIZER_MODEL_FAILED","failure":{"code":"authentication_failed"}}}`, "动态评估模型鉴权或权限异常，请检查模型配置后继续"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0

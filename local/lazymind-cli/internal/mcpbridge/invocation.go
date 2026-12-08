@@ -182,7 +182,7 @@ func invocationSourceMessage(toolName string, arguments json.RawMessage) string 
 	}
 	keys := []string{}
 	switch toolName {
-	case "workflow.start":
+	case "workflow.start", "workflow.draft.create":
 		keys = []string{"request_context"}
 	case "knowledge.search", "cloud_document.search":
 		keys = []string{"query"}

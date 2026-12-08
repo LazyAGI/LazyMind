@@ -93,6 +93,13 @@ describe('workflow audience visibility', () => {
   });
 });
 
+it('hides pruned branches by default without hiding future or executed steps', () => {
+  const ui = hydrateWorkflowUI({ ui: { tabs: ['done', 'running', 'skipped', 'future'].map(id => ({ id, slots: [{ id }] })) } });
+  const session = { slots: [], projection: { past: ['done'], current: ['running'], pruned: ['skipped'] } } as Parameters<typeof workflowTabsForAudience>[1];
+  expect(workflowTabsForAudience(ui, session, false).map(tab => tab.id)).toEqual(['done', 'running', 'future']);
+  expect(session.projection?.pruned).toEqual(['skipped']);
+});
+
 it('shares opt-in visibility while retaining completed, current and material-backed steps', () => {
   const ui = hydrateWorkflowUI({ ui: { hide_skipped_steps: true, hide_unstarted_steps: true,
     tabs: ['done', 'running', 'skipped', 'future', 'material'].map(id => ({ id, slots: [{ id }] })) } });

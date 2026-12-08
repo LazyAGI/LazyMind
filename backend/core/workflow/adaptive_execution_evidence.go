@@ -11,12 +11,14 @@ import (
 
 	"gorm.io/gorm"
 	"lazymind/core/common/orm"
+	"lazymind/core/workflow/executor"
 	"lazymind/core/workflow/graphengine"
 )
 
 // Facts owned by the runtime, not executor prose or planner self-assessment.
 // Opaque record keys permit identity checks without exposing revision labels or chronology.
 type adaptiveExecutionEvidence struct {
+	Skills                    []executor.SkillFile            `json:"skills,omitempty"`
 	OptionalIntermediateSlots []string                        `json:"optionalIntermediateSlots,omitempty"`
 	Source                    string                          `json:"source"`
 	WorkflowID                string                          `json:"workflowId"`
@@ -94,6 +96,10 @@ type adaptiveVerifiedMaterial struct {
 }
 
 type adaptiveExecutionStep struct {
+	HostEvidence       *adaptiveHostEvidence             `json:"hostEvidence,omitempty"`
+	ExecutorHost       string                            `json:"executorHost,omitempty"`
+	SkillPaths         []string                          `json:"skillPaths,omitempty"`
+	Constraints        []string                          `json:"constraints,omitempty"`
 	ConfiguredMode     string                            `json:"configuredMode"`
 	ReviewRequired     bool                              `json:"reviewRequired"`
 	DeclaredTools      []string                          `json:"declaredTools,omitempty"`
@@ -103,6 +109,32 @@ type adaptiveExecutionStep struct {
 	StepID             string                            `json:"stepId"`
 	Status             string                            `json:"status"`
 	RecordedTools      []string                          `json:"recordedTools,omitempty"`
+}
+
+// Keep chronology and native session identities out of blind comparisons.
+type adaptiveHostEvidence struct {
+	Source   string             `json:"source"`
+	Complete bool               `json:"complete"`
+	Calls    []adaptiveHostCall `json:"calls"`
+}
+type adaptiveHostCall struct {
+	Tool         string `json:"tool"`
+	Status       string `json:"status"`
+	Executable   string `json:"executable,omitempty"`
+	InputPreview string `json:"inputPreview,omitempty"`
+	InputOmitted bool   `json:"inputOmitted,omitempty"`
+}
+
+func projectAdaptiveHostEvidence(e *executor.HostEvidence) *adaptiveHostEvidence {
+	if e == nil {
+		return nil
+	}
+	result := &adaptiveHostEvidence{Source: e.Source, Complete: e.Complete, Calls: []adaptiveHostCall{}}
+	for _, call := range e.Calls {
+
+		result.Calls = append(result.Calls, adaptiveHostCall{Tool: call.Tool, Status: call.Status, Executable: call.Executable, InputPreview: call.InputPreview, InputOmitted: call.InputOmitted})
+	}
+	return result
 }
 
 type adaptiveExecutionRecord struct {
@@ -183,19 +215,29 @@ func captureAdaptiveExecutionEvidence(db *gorm.DB, s orm.WorkflowSession) (*adap
 		return nil, err
 	}
 	var attempts []orm.WorkflowSessionStep
-	if err := db.Select("id,step_id,status,task_id,review_required").Where("session_id=? AND validity='effective'", s.ID).Order("step_id").Find(&attempts).Error; err != nil {
+	if err := db.Select("id,step_id,status,task_id,review_required,executor_host,result_json").Where("session_id=? AND validity='effective'", s.ID).Order("step_id").Find(&attempts).Error; err != nil {
 		return nil, err
 	}
 	var materials []orm.WorkflowSlotRevision
 	if err := db.Where("session_id=? AND validity='effective' AND selected=?", s.ID, true).Order("slot_id, id").Find(&materials).Error; err != nil {
 		return nil, err
 	}
+	skillPaths := []string{}
 	for _, attempt := range attempts {
-		node := graph.Nodes[attempt.StepID]
+		node := graph.Nodes[attempt.StepID].ForExecutor(attempt.ExecutorHost)
 		step := adaptiveExecutionStep{StepID: attempt.StepID, Status: attempt.Status, Method: node.Prompt,
-			ConfiguredMode: node.Mode, ReviewRequired: attempt.ReviewRequired}
+			ConfiguredMode: node.Mode, ReviewRequired: attempt.ReviewRequired, ExecutorHost: attempt.ExecutorHost}
+		var result executor.Result
+		if attempt.ResultJSON != "" {
+			if err := json.Unmarshal([]byte(attempt.ResultJSON), &result); err != nil {
+				return nil, err
+			}
+			step.HostEvidence = projectAdaptiveHostEvidence(result.HostEvidence)
+		}
 		step.DeclaredTools = append(step.DeclaredTools, node.LegacyTools...)
 		if node.Execution != nil {
+			step.SkillPaths, step.Constraints = node.Execution.Skills, node.Execution.Constraints
+			skillPaths = append(skillPaths, node.Execution.Skills...)
 			for _, tool := range node.Execution.Tools {
 				step.DeclaredTools = append(step.DeclaredTools, tool.Name)
 			}
@@ -242,6 +284,14 @@ func captureAdaptiveExecutionEvidence(db *gorm.DB, s orm.WorkflowSession) (*adap
 		}
 		sort.Strings(step.RecordedTools)
 		e.Steps = append(e.Steps, step)
+	}
+	// Supply the same immutable, hash-verified Skills the executor received.
+	// Deduplicate shared Skills so independent assessment does not pay for a
+	// repeated copy per step, and never substitute the editable package HEAD.
+	sort.Strings(skillPaths)
+	e.Skills, err = executor.LoadRevisionSkillFiles(db.Statement.Context, db, s.WorkflowRevisionID, slices.Compact(skillPaths))
+	if err != nil {
+		return nil, err
 	}
 	var history []orm.WorkflowSessionStep
 	if err := db.Select("id,step_id,status,validity").Where("session_id=?", s.ID).Order("step_id, id").Find(&history).Error; err != nil {

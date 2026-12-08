@@ -21,6 +21,7 @@ const (
 // The coordinator owns adaptive decisions. The event loop owns delivery,
 // task lifecycle notifications and ordinary workflow advancement.
 type adaptiveBoundaryDecision struct {
+	StateVersion                                                           int64
 	Action                                                                 adaptiveBoundaryAction
 	Changed, Completed, Failed                                             bool
 	AssessmentPending                                                      bool
@@ -110,5 +111,10 @@ func settleAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionID string, 
 			d.Action = adaptiveBoundaryFinished
 		}
 	}
+	current, err := GetSession(ctx, db, sessionID)
+	if err != nil {
+		return d, err
+	}
+	d.StateVersion = current.StateVersion
 	return d, nil
 }

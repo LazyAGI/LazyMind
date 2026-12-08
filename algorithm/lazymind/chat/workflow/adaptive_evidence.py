@@ -82,7 +82,7 @@ def _inline_evidence_fonts(data: bytes) -> bytes:
     return rendered
 
 
-def _render_html(data: bytes) -> bytes:
+def _render_html(data: bytes, *, screenshots: bool = True, downloads: bool = False) -> tuple[bytes | None, dict]:
     """Render frozen bytes with the existing network/file/script-blocked adapter."""
     from .external_ppt_tools import ExternalToolError, _cli, _run
 
@@ -94,8 +94,11 @@ def _render_html(data: bytes) -> bytes:
         with tempfile.TemporaryDirectory(prefix='workflow-html-evidence-') as directory:
             source, output = Path(directory) / 'page.html', Path(directory) / 'page.png'
             source.write_bytes(data)
-            _run([node, str(Path(__file__).with_name('render_html_evidence.mjs')),
-                  str(cli), str(source), str(output)], timeout=45)
+            flags = ([] if screenshots else ['--no-screenshots']) + (['--check-downloads'] if downloads else [])
+            inspection = _run([node, str(Path(__file__).with_name('render_html_evidence.mjs')),
+                               str(cli), str(source), str(output), *flags], timeout=45)
+            if not screenshots:
+                return None, inspection['downloads']
             # One image keeps the per-artifact evidence budget unchanged.
             views = []
             for media in ('screen', 'print'):
@@ -109,7 +112,7 @@ def _render_html(data: bytes) -> bytes:
                 offset += view.height
             encoded = io.BytesIO()
             composite.save(encoded, format='PNG')
-            return encoded.getvalue()
+            return encoded.getvalue(), inspection['downloads']
     except (ExternalToolError, OSError) as exc:
         code = exc.code if isinstance(exc, ExternalToolError) else 'RENDER_OUTPUT_UNAVAILABLE'
         raise AdaptiveEvidenceUnavailable(f'HTML 产物离线渲染失败（{code}），不能以源码代替视觉验收') from exc
@@ -191,14 +194,15 @@ def _office_text(data: bytes, suffix: str) -> str:
 
 
 class _Bundle:
-    def __init__(self, side: str, workspace: str = '', *, html_renders: dict[str, bytes] | None = None,
-                 render_html: bool = False):
+    def __init__(self, side: str, workspace: str = '', *, html_renders: dict | None = None,
+                 render_html: bool = False, check_downloads: bool = False):
         self.side = side
         self.workspace = workspace
         self.images: dict[str, dict] = {}
         self.html_renders = html_renders if html_renders is not None else {}
         self.remaining_text = MAX_TEXT_CHARS
         self.render_html = render_html
+        self.check_downloads = check_downloads
         self.html_labels = []
 
     def image(self, data: bytes, label: str) -> str:
@@ -219,17 +223,23 @@ class _Bundle:
     def html(self, data: bytes, label: str) -> dict:
         digest = hashlib.sha256(data).hexdigest()
         self.html_labels.append(label)
-        if not self.render_html:
-            return {'sourceSha256': digest, 'status': 'not_rendered',
-                    'representation': 'HTML source/structure only; visual appearance has not been checked'}
-        if digest not in self.html_renders:
-            self.html_renders[digest] = _render_html(data)
-        return {'image': self.image(self.html_renders[digest], label), 'sourceSha256': digest,
-                'representation': 'two stacked actual HTML/CSS views at a 1600x900 viewport, capturing the '
-                                  'full visible slide/document root: screen media on top, '
-                                  'print media below. Scripts/external resources disabled. Print media shows '
-                                  'CSS print layout, not physical printer output or pagination; '
-                                  'does not prove interaction'}
+        result = {'sourceSha256': digest, 'status': 'not_rendered',
+                  'representation': 'HTML source/structure only; visual appearance has not been checked',
+                  'downloadChecks': {'status': 'not_requested', 'inspected': 0, 'items': []}}
+        if not self.render_html and not self.check_downloads:
+            return result
+        key = (digest, self.render_html, self.check_downloads)
+        if key not in self.html_renders:
+            self.html_renders[key] = _render_html(data, screenshots=self.render_html, downloads=self.check_downloads)
+        pixels, downloads = self.html_renders[key]
+        result['downloadChecks'] = downloads
+        if self.render_html:
+            result.update(image=self.image(pixels, label), status='rendered',
+                          representation='Two stacked actual full-document HTML/CSS views at a 1600x900 viewport: '
+                          'screen then print media. Scripts/external resources disabled. Print media is not '
+                          'physical pagination. Pixels do not prove interaction; downloadChecks separately '
+                          'records requested native downloads, not a general interaction verdict.')
+        return result
 
     def file(self, content: dict, label: str) -> dict:
         data, suffix = _read_frozen_file(content, self.workspace)
@@ -320,7 +330,8 @@ class _Bundle:
         return result
 
 
-def prepare_adaptive_evidence(evidence: dict, *, workspace: str = '', render_html: bool = False) -> tuple[dict, list]:
+def prepare_adaptive_evidence(evidence: dict, *, workspace: str = '', render_html: bool = False,
+                              check_downloads: bool = False) -> tuple[dict, list]:
     evidence = deepcopy(evidence)
     bundles = []
     # Reuse pixels only within this evidence read, after each file's own hash
@@ -330,16 +341,17 @@ def prepare_adaptive_evidence(evidence: dict, *, workspace: str = '', render_htm
         for step in evidence['reuse']:
             for phase in ('before', 'after', 'outputs'):
                 bundle = _Bundle('reuse_' + step['stepId'] + '_' + phase, html_renders=html_renders,
-                                 render_html=render_html)
+                                 render_html=render_html, check_downloads=check_downloads)
                 step[phase] = bundle.artifacts(step[phase])
                 bundles.append(bundle)
     elif evidence.get('comparison'):
         for side in ('a', 'b'):
-            bundle = _Bundle(side, html_renders=html_renders, render_html=render_html)
+            bundle = _Bundle(side, html_renders=html_renders, render_html=render_html, check_downloads=check_downloads)
             evidence['comparison'][side] = bundle.artifacts(evidence['comparison'][side])
             bundles.append(bundle)
     else:
-        bundle = _Bundle('current', workspace, html_renders=html_renders, render_html=render_html)
+        bundle = _Bundle('current', workspace, html_renders=html_renders,
+                         render_html=render_html, check_downloads=check_downloads)
         raw = evidence.get('artifacts') or '[]'
         artifacts = json.loads(raw) if isinstance(raw, str) else raw
         if not isinstance(artifacts, list):
@@ -358,6 +370,9 @@ def prepare_adaptive_evidence(evidence: dict, *, workspace: str = '', render_htm
     bundles.append(reference_bundle)
     html_labels = [label for bundle in bundles for label in bundle.html_labels]
     if html_labels:
+        evidence['htmlDownloadEvidence'] = {
+            'status': 'requested' if check_downloads else 'not_requested', 'artifacts': html_labels,
+        }
         evidence['htmlVisualEvidence'] = {
             'status': 'provided' if render_html else 'not_requested', 'artifacts': html_labels,
         }

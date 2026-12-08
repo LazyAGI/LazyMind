@@ -8,7 +8,66 @@ import (
 
 	"gorm.io/gorm"
 	"lazymind/core/common/orm"
+	"lazymind/core/workflow/executor"
 )
+
+func TestAdaptiveHostEvidencePreservesCallsWithoutBiasingBlindComparison(t *testing.T) {
+	input := &executor.HostEvidence{Source: "codex_rollout.v1", Complete: true, DriverSessionID: "PRIVATE_PARENT", TraceID: "PRIVATE_CHILD", RevisionID: "PRIVATE_REVISION", Calls: []executor.HostToolReceipt{{ID: "PRIVATE_CALL", Tool: "image_gen.generation", Status: "completed"}}}
+	projected := projectAdaptiveHostEvidence(input)
+	data, err := json.Marshal(projected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "PRIVATE") || !strings.Contains(string(data), "image_gen.generation") || !projected.Complete {
+		t.Fatalf("lost receipts or leaked blind identities: %s", data)
+	}
+}
+
+func TestAdaptiveHostEvidencePreservesCodeAndExplicitOmissions(t *testing.T) {
+	code := `["python3","-c","ratio = 12/3; path = '/tmp/picture.png'"]`
+	input := &executor.HostEvidence{Calls: []executor.HostToolReceipt{{Tool: "CommandExecution", InputPreview: code}, {Tool: "CommandExecution", InputOmitted: true}}}
+	projected := projectAdaptiveHostEvidence(input)
+	if projected.Calls[0].InputPreview != code || !projected.Calls[1].InputOmitted {
+		t.Fatal("changed the recorded program or concealed missing inputs")
+	}
+}
+
+func TestAdaptiveEvidenceSharesPinnedExecutionSkills(t *testing.T) {
+	db, s, version, files := adaptiveFixture(t)
+	files["workflow.yaml"] += "runtime:\n execution:\n  version: '1'\n  skills: [scripts/execution.txt]\n  constraints: ['Preserve exact user wording.']\n  steps: {a: {}, b: {}}\n"
+	files["scripts/execution.txt"] = "Use host-native equivalents where the shared contract permits them."
+	var resource orm.WorkflowResource
+	if err := db.First(&resource, "id=?", version.BaseResourceID).Error; err != nil {
+		t.Fatal(err)
+	}
+	revision, err := saveAdaptiveRevision(db, &resource, files, "shared execution", s.CreateUserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&s).Updates(map[string]any{"plugin_revision_id": revision.ID, "graph_hash": revision.GraphHash}).Error; err != nil { // workflow-naming: persistence
+		t.Fatal(err)
+	}
+	if err := db.Model(&version).Updates(map[string]any{"revision_id": revision.ID, "files_json": `{"scripts/execution.txt":"UNSAVED_EDITOR_TEXT"}`}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b"} {
+		if err := db.Create(&orm.WorkflowSessionStep{ID: id, SessionID: s.ID, TaskID: id, StepID: id, Status: "succeeded", Validity: "effective", ExecutorHost: "external-agent"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	evidence, err := captureAdaptiveExecutionEvidence(db, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evidence.Skills) != 1 || evidence.Skills[0].Content != files["scripts/execution.txt"] || evidence.Skills[0].SHA256 == "" {
+		t.Fatalf("missing, duplicated or unpinned Skills: %+v", evidence.Skills)
+	}
+	for _, step := range evidence.Steps {
+		if step.ExecutorHost != "external-agent" || len(step.SkillPaths) != 1 || len(step.Constraints) != 1 || len(step.Receipts) != 0 {
+			t.Fatalf("contract lost or execution receipt fabricated: %+v", step)
+		}
+	}
+}
 
 func TestAdaptiveContractReceiptsRequireSuccessfulRecordedCallsAndBoundText(t *testing.T) {
 	for _, test := range []struct {

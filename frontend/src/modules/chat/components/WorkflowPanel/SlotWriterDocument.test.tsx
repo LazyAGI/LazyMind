@@ -1190,6 +1190,49 @@ describe('Markdown file write-back baseline lifecycle', () => {
 
 
 describe('image loading recovery', () => {
+  it('keeps a loaded image on signature renewal but reloads a changed revision and explicit retry', async () => {
+    const requests: string[] = [];
+    class LoadedImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(value: string) { requests.push(value); Promise.resolve().then(() => this.onload?.()); }
+    }
+    vi.stubGlobal('Image', LoadedImage);
+    const first = '/api/core/static-files/image.png?expires=4102444800&sig=first';
+    const renewed = '/api/core/static-files/image.png?expires=4102444900&sig=renewed';
+    const { result, rerender } = renderHook(({ url, revision }) => useSlotImageUrl({ url }, revision), {
+      initialProps: { url: first, revision: 1 },
+    });
+    await waitFor(() => expect(result.current.displayUrl).toBe(first));
+    rerender({ url: renewed, revision: 1 });
+    expect(result.current.displayUrl).toBe(first);
+    expect(result.current.pending).toBe(false);
+    expect(requests).toEqual([first]);
+    rerender({ url: renewed, revision: 2 });
+    await waitFor(() => expect(result.current.displayUrl).toBe(renewed));
+    expect(requests).toEqual([first, renewed]);
+    act(() => result.current.retry());
+    await waitFor(() => expect(result.current.pending).toBe(false));
+    expect(requests).toEqual([first, renewed, renewed]);
+  });
+
+  it('does not reuse a different image path or content query', async () => {
+    class LoadedImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) { Promise.resolve().then(() => this.onload?.()); }
+    }
+    vi.stubGlobal('Image', LoadedImage);
+    const { result, rerender } = renderHook(({ url }) => useSlotImageUrl({ url }), {
+      initialProps: { url: 'https://example.test/image.png?version=1' },
+    });
+    await waitFor(() => expect(result.current.pending).toBe(false));
+    for (const url of ['https://example.test/image.png?version=2', 'https://example.test/other.png']) {
+      rerender({ url });
+      await waitFor(() => expect(result.current.displayUrl).toBe(url));
+    }
+  });
+
   it('ends a stalled preload and retries when the network comes back', async () => {
     vi.useFakeTimers();
     let ready = false;

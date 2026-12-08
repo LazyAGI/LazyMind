@@ -30,7 +30,7 @@ func ResolveRouteTarget(graph *CompiledStateGraph, from, target string) (string,
 	if len(matches) != 1 || direct {
 		return "", fmt.Errorf("ambiguous route target alias %q from %q", target, from)
 	}
-	if _, ok := graph.Nodes[target]; !ok {
+	if _, ok := graph.Nodes[target]; !ok && target != "__end__" {
 		return "", fmt.Errorf("route target alias %q is not a task step", target)
 	}
 	entry := matches[0].To

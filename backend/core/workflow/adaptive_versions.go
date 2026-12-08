@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -239,7 +240,7 @@ func adaptiveState(db *gorm.DB, s orm.WorkflowSession) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"run": run, "sessionId": s.ID, "stateVersion": s.StateVersion, "workflowMode": s.WorkflowMode, "enabled": s.AdaptiveEnabled, "currentVersionId": s.AdaptiveVersionID, "versions": items, "error": s.AdaptiveError, "supported": !controlstore.Controlled(s) && s.ControllerHost != "external-agent"}
+	out := map[string]any{"run": run, "sessionId": s.ID, "stateVersion": s.StateVersion, "workflowMode": s.WorkflowMode, "enabled": s.AdaptiveEnabled, "currentVersionId": s.AdaptiveVersionID, "versions": items, "error": s.AdaptiveError, "supported": adaptiveHostSupported(s)}
 	// Saving an answer and admitting its Chat turn are separate transactions.
 	// Expose the unsent continuation durably, including after a page reload.
 	if s.Status == SessionStatusActive && !s.Dismissed && s.WorkflowMode != "auto" && !controlstore.Controlled(s) && s.ControllerHost != "external-agent" {
@@ -285,48 +286,7 @@ func SetAdaptiveEnabled(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
-		if req.Enabled && (controlstore.Controlled(s) || s.ControllerHost == "external-agent") {
-			return fmt.Errorf("automatic optimization is available for native conversation workflows")
-		}
-		if req.Enabled == s.AdaptiveEnabled {
-			return nil
-		}
-		initialVersionID := s.AdaptiveVersionID
-		if req.Enabled && s.AdaptiveVersionID == "" {
-			if _, err := loadSessionGraph(r.Context(), tx, &s); err != nil {
-				return err
-			}
-			var rev orm.WorkflowRevision
-			if err := tx.First(&rev, "id=?", s.WorkflowRevisionID).Error; err != nil {
-				return err
-			}
-			files, err := adaptiveFiles(tx, rev.ID)
-			if err != nil {
-				return err
-			}
-			raw, _ := json.Marshal(adaptiveEditableFiles(files))
-			now := time.Now().UTC()
-			v := orm.WorkflowConversationVersion{ID: uuid.NewString(), SessionID: s.ID, Ordinal: 0, DisplayVersion: adaptiveLabel(files, rev.RevisionNo), BaseResourceID: rev.WorkflowResourceID, RevisionID: rev.ID, FilesJSON: string(raw), Summary: "初始工作流版本", ChangesJSON: "[]", Outcome: "pending", EditVersion: 1, CreatedAt: now, UpdatedAt: now}
-			if err := tx.Create(&v).Error; err != nil {
-				return err
-			}
-			s.AdaptiveVersionID = v.ID
-		}
-		if req.Enabled {
-			// A first opt-in may happen after dispatch. Protect those live attempts
-			// too; historical terminal attempts must never acquire a pending barrier.
-			if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND validity='effective' AND status IN ?", s.ID, []string{"pending", "queued", "claimed", "running"}).Update("adaptive_boundary_pending", true).Error; err != nil {
-				return err
-			}
-		}
-		// A toggle controls future amendments, not the validity of an assessment
-		// already reading the same execution snapshot. Commit checks this flag
-		// under the session lock. Only creating the baseline changes graph state.
-		updates := map[string]any{"adaptive_enabled": req.Enabled, "adaptive_version_id": s.AdaptiveVersionID, "adaptive_error": ""}
-		if s.AdaptiveVersionID != initialVersionID {
-			updates["state_version"] = gorm.Expr("state_version + 1")
-		}
-		return tx.Model(&s).Updates(updates).Error
+		return ConfigureAdaptiveSession(r.Context(), tx, &s, req.Enabled)
 	})
 	if err != nil {
 		adaptiveReplyError(w, err)
@@ -750,4 +710,50 @@ func AnswerAdaptiveQuestion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	common.ReplyOK(w, out)
+}
+
+// ConfigureAdaptiveSession initializes the shared version/run boundary under the session lock.
+func ConfigureAdaptiveSession(ctx context.Context, tx *gorm.DB, s *orm.WorkflowSession, enabled bool) error {
+	if enabled && !adaptiveHostSupported(*s) {
+		return fmt.Errorf("automatic optimization requires the current workflow control protocol")
+	}
+	if enabled == s.AdaptiveEnabled {
+		return nil
+	}
+	initialVersionID := s.AdaptiveVersionID
+	if enabled && s.AdaptiveVersionID == "" {
+		if _, err := loadSessionGraph(ctx, tx, s); err != nil {
+			return err
+		}
+		var rev orm.WorkflowRevision
+		if err := tx.First(&rev, "id=?", s.WorkflowRevisionID).Error; err != nil {
+			return err
+		}
+		files, err := adaptiveFiles(tx, rev.ID)
+		if err != nil {
+			return err
+		}
+		raw, _ := json.Marshal(adaptiveEditableFiles(files))
+		now := time.Now().UTC()
+		v := orm.WorkflowConversationVersion{ID: uuid.NewString(), SessionID: s.ID, Ordinal: 0, DisplayVersion: adaptiveLabel(files, rev.RevisionNo), BaseResourceID: rev.WorkflowResourceID, RevisionID: rev.ID, FilesJSON: string(raw), Summary: "初始工作流版本", ChangesJSON: "[]", Outcome: "pending", EditVersion: 1, CreatedAt: now, UpdatedAt: now}
+		if err := tx.Create(&v).Error; err != nil {
+			return err
+		}
+		s.AdaptiveVersionID = v.ID
+	}
+	if enabled {
+		// A first opt-in may happen after dispatch. Protect those live attempts
+		// too; historical terminal attempts must never acquire a pending barrier.
+		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND validity='effective' AND status IN ?", s.ID, []string{"pending", "queued", "claimed", "running"}).Update("adaptive_boundary_pending", true).Error; err != nil {
+			return err
+		}
+	}
+	// A toggle controls future amendments, not the validity of an assessment
+	// already reading the same execution snapshot. Commit checks this flag
+	// under the session lock. Only creating the baseline changes graph state.
+	updates := map[string]any{"adaptive_enabled": enabled, "adaptive_version_id": s.AdaptiveVersionID, "adaptive_error": ""}
+	if s.AdaptiveVersionID != initialVersionID {
+		updates["state_version"] = gorm.Expr("state_version + 1")
+	}
+	return tx.Model(s).Updates(updates).Error
 }

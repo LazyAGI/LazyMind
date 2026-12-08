@@ -131,9 +131,24 @@ const MEDIA_LIBRARY_LOAD_RETRY_MS = 800;
  * Resolve a slot image URL and preload it before display.
  * Avoids flashing a broken <img> when the API returns a signed URL before the file exists.
  */
-export function useSlotImageUrl(raw: Record<string, unknown> | undefined) {
+export function useSlotImageUrl(raw: Record<string, unknown> | undefined, revision: string | number = 0) {
   const pathForSign = String(raw?.path ?? raw?.url ?? '').trim();
   const apiUrlRaw = raw?.url ? String(raw.url).trim() : '';
+  // Only managed Core signatures are transport metadata. Query parameters on
+  // arbitrary image URLs may identify different content and must be retained.
+  let sourcePath = pathForSign;
+  if (!raw?.path && apiUrlRaw) {
+    try {
+      const parsed = new URL(apiUrlRaw, window.location.href);
+      if (parsed.origin === window.location.origin && /^\/(api\/core\/)?static-files\//.test(parsed.pathname)) {
+        parsed.searchParams.delete('expires');
+        parsed.searchParams.delete('sig');
+        sourcePath = parsed.href;
+      }
+    } catch { /* The normal resolver reports an unusable URL. */ }
+  }
+  const sourceKey = JSON.stringify([sourcePath, revision]);
+  const loaded = useRef<{ sourceKey: string; reload: number; url: string }>();
   const [displayUrl, setDisplayUrl] = useState('');
   const [pending, setPending] = useState(Boolean(pathForSign));
   const [reload, setReload] = useState(0);
@@ -155,6 +170,9 @@ export function useSlotImageUrl(raw: Record<string, unknown> | undefined) {
 
 
   useEffect(() => {
+    if (loaded.current?.sourceKey === sourceKey && loaded.current.reload === reload
+      && !isExpiredSignedUrl(loaded.current.url)) return;
+    loaded.current = undefined;
     if (!pathForSign) {
       setDisplayUrl('');
       setPending(false);
@@ -184,6 +202,7 @@ export function useSlotImageUrl(raw: Record<string, unknown> | undefined) {
       for (let attempt = 0; attempt < SLOT_IMAGE_PRELOAD_RETRIES && !cancelled; attempt++) {
         if (await preloadImageUrl(candidate)) {
           if (!cancelled) {
+            loaded.current = { sourceKey, reload, url: candidate };
             setDisplayUrl(candidate);
             setPending(false);
           }
@@ -214,7 +233,7 @@ export function useSlotImageUrl(raw: Record<string, unknown> | undefined) {
       cancelled = true;
       window.clearTimeout(deadline);
     };
-  }, [pathForSign, apiUrlRaw, reload]);
+  }, [pathForSign, apiUrlRaw, reload, sourceKey]);
 
   return { displayUrl, pending, retry, hasSource: Boolean(pathForSign) };
 }
@@ -1572,7 +1591,7 @@ export function SlotImage({
   hideMutationActions,
 }: SlotImageProps) {
   const raw = slot.artifact_value;
-  const { displayUrl: url, pending, hasSource, retry } = useSlotImageUrl(raw);
+  const { displayUrl: url, pending, hasSource, retry } = useSlotImageUrl(raw, slot.revision);
   const downloadEnabled = useContext(SlotDownloadContext);
   const alt: string = slot.caption ?? raw?.alt ?? '';
   const { deleteSlotItem, patchSlotCaption, patchSlotItemValue } = useWorkflowStore();

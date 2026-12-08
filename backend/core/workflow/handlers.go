@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
+	"lazymind/core/common/taskdisplay"
 	"lazymind/core/store"
 	"lazymind/core/subagent"
 	"lazymind/core/workflow/document"
@@ -51,14 +52,17 @@ func enrichArtifactValue(raw json.RawMessage, contentType string) json.RawMessag
 
 // sessionDTO is the frontend shape for a WorkflowSession.
 type sessionDTO struct {
-	StateVersion      int64  `json:"state_version"`
-	SessionID         string `json:"session_id"`
-	ConversationID    string `json:"conversation_id"`
-	WorkflowID        string `json:"workflow_id"`
-	WorkflowMode      string `json:"workflow_mode"`
-	ApprovalMode      string `json:"approval_mode,omitempty"`
-	SavedApprovalMode string `json:"saved_approval_mode,omitempty"`
-	ControllerHost    string `json:"controller_host"`
+	OrdinaryTasks     []taskdisplay.OrdinaryTaskView `json:"ordinary_tasks,omitempty"`
+	OrdinaryRuns      []taskdisplay.OrdinaryRunView  `json:"ordinary_runs,omitempty"`
+	OrdinaryRevision  int64                          `json:"ordinary_revision,omitempty"`
+	StateVersion      int64                          `json:"state_version"`
+	SessionID         string                         `json:"session_id"`
+	ConversationID    string                         `json:"conversation_id"`
+	WorkflowID        string                         `json:"workflow_id"`
+	WorkflowMode      string                         `json:"workflow_mode"`
+	ApprovalMode      string                         `json:"approval_mode,omitempty"`
+	SavedApprovalMode string                         `json:"saved_approval_mode,omitempty"`
+	ControllerHost    string                         `json:"controller_host"`
 	// PinnedRevisionID is retained for immutable runtime identity; version numbers
 	// are intentionally not exposed because they are not a reliable UI run label.
 	PinnedRevisionID string    `json:"pinned_revision_id,omitempty"`
@@ -73,14 +77,18 @@ type sessionDTO struct {
 
 // stepDTO summarises one plugin_session_steps attempt for UI history.  // workflow-naming: persistence
 type stepDTO struct {
-	ExecutorHost  string    `json:"executor_host,omitempty"`
-	StepID        string    `json:"step_id"`
-	Attempt       int       `json:"attempt"`
-	TaskID        string    `json:"task_id"`
-	Status        string    `json:"status"`
-	Validity      string    `json:"validity"`
-	IntentContext string    `json:"intent_context,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID            string                        `json:"id"`
+	SessionID     string                        `json:"session_id"`
+	UpdatedAt     time.Time                     `json:"updated_at"`
+	Ordinary      *taskdisplay.OrdinaryTaskView `json:"ordinary,omitempty"`
+	ExecutorHost  string                        `json:"executor_host,omitempty"`
+	StepID        string                        `json:"step_id"`
+	Attempt       int                           `json:"attempt"`
+	TaskID        string                        `json:"task_id"`
+	Status        string                        `json:"status"`
+	Validity      string                        `json:"validity"`
+	IntentContext string                        `json:"intent_context,omitempty"`
+	CreatedAt     time.Time                     `json:"created_at"`
 }
 
 // slotDTO represents a currently-selected slot revision, with its artifact value inline.
@@ -163,6 +171,7 @@ func enrichApprovalPreference(db *gorm.DB, session *orm.WorkflowSession, dto *se
 
 func toStepDTO(r *orm.WorkflowSessionStep) stepDTO {
 	return stepDTO{
+		ID: r.ID, SessionID: r.SessionID, UpdatedAt: r.UpdatedAt,
 		ExecutorHost: r.ExecutorHost,
 		StepID:       r.StepID,
 		Attempt:      r.Attempt,

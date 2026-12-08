@@ -12,7 +12,6 @@ import (
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/modelconfig"
-	"lazymind/core/workflow/controlstore"
 )
 
 // The optimizer runs at a quiescent terminal boundary, before native advancement.
@@ -133,8 +132,8 @@ func optimizeAdaptiveOnce(ctx context.Context, db *gorm.DB, sessionID, taskID, s
 	if !adaptiveAssessmentEnabled(s) || s.Dismissed || s.Status == "stopped" || s.Status == "pausing" || status == "interrupted" || status == "canceled" {
 		return false, nil
 	}
-	if controlstore.Controlled(s) {
-		return false, fmt.Errorf("automatic optimization requires native conversation execution")
+	if !adaptiveHostSupported(s) {
+		return false, fmt.Errorf("automatic optimization requires the current workflow control protocol")
 	}
 	var current orm.WorkflowConversationVersion
 	var files map[string]string

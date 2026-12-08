@@ -16,6 +16,7 @@ import (
 	"lazymind/core/common/orm"
 	"lazymind/core/store"
 	"lazymind/core/subagent"
+	"lazymind/core/workflow/controlpolicy"
 	"lazymind/core/workflow/graphengine"
 	workflowstore "lazymind/core/workflow/store"
 )
@@ -23,12 +24,17 @@ import (
 const generatedWorkflowSource = "generated"
 
 type StartGeneratedWorkflowRequest struct {
-	ExpectedVersion  int            `json:"expected_version" required:"true"`
-	ConversationID   string         `json:"conversation_id" required:"true"`
-	RequestContext   string         `json:"request_context" required:"true"`
-	WorkflowMode     string         `json:"workflow_mode" required:"true" enum:"auto,dynamic"`
-	TriggerHistoryID string         `json:"trigger_history_id,omitempty"`
-	InputBindings    map[string]any `json:"input_bindings,omitempty"`
+	ControlProtocol     string         `json:"control_protocol,omitempty"`
+	HostBindingRequired bool           `json:"host_binding_required,omitempty"`
+	HostProvider        string         `json:"host_provider,omitempty"`
+	OriginRef           string         `json:"origin_ref,omitempty"`
+	AdaptiveEnabled     bool           `json:"adaptive_enabled,omitempty"`
+	ExpectedVersion     int            `json:"expected_version" required:"true"`
+	ConversationID      string         `json:"conversation_id,omitempty"`
+	RequestContext      string         `json:"request_context" required:"true"`
+	WorkflowMode        string         `json:"workflow_mode" required:"true" enum:"auto,dynamic"`
+	TriggerHistoryID    string         `json:"trigger_history_id,omitempty"`
+	InputBindings       map[string]any `json:"input_bindings,omitempty"`
 }
 
 type GeneratedWorkflowStartResult struct {
@@ -66,7 +72,7 @@ func adaptiveVersionEditable(db *gorm.DB, v orm.WorkflowConversationVersion) (bo
 // One draft owns one session identity, making retries safe even after a lost response.
 func StartGeneratedWorkflow(w http.ResponseWriter, r *http.Request) {
 	var req StartGeneratedWorkflowRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.ExpectedVersion < 1 || req.ConversationID == "" {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil || req.ExpectedVersion < 1 || (req.ConversationID == "" && req.ControlProtocol != controlpolicy.Protocol) {
 		common.ReplyErr(w, "invalid body", http.StatusBadRequest)
 		return
 	}
@@ -74,18 +80,32 @@ func StartGeneratedWorkflow(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "workflow_mode must be 'auto' or 'dynamic'", http.StatusBadRequest)
 		return
 	}
+	if req.ControlProtocol != "" && req.ControlProtocol != controlpolicy.Protocol {
+		common.ReplyErr(w, "unsupported control protocol", http.StatusBadRequest)
+		return
+	}
+	originHost, originRef, controller := "lazymind", req.ConversationID, "lazymind"
+	if req.ControlProtocol == controlpolicy.Protocol {
+		originHost, originRef, controller = "external-agent", req.OriginRef, "external-agent"
+		if originRef == "" {
+			common.ReplyErr(w, "origin_ref required for external workflow", http.StatusBadRequest)
+			return
+		}
+	}
 	owner, draftID := common.UserID(r), common.PathVar(r, "draft_id")
 	var session orm.WorkflowSession
 	err := common.TransactionWithSQLiteBusyRetry(r.Context(), store.DB(), func(tx *gorm.DB) error {
-		var conversation orm.Conversation
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND create_user_id=?", req.ConversationID, owner).First(&conversation).Error; err != nil {
-			return err
+		if req.ConversationID != "" {
+			var conversation orm.Conversation
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND create_user_id=?", req.ConversationID, owner).First(&conversation).Error; err != nil {
+				return err
+			}
+			if conversation.EnableWorkflow != nil && !*conversation.EnableWorkflow {
+				return fmt.Errorf("workflow is disabled")
+			}
 		}
 		if scope := workflowstore.ConversationScope(r.Context()); scope != "" && scope != req.ConversationID {
 			return workflowstore.ErrPermissionDenied
-		}
-		if conversation.EnableWorkflow != nil && !*conversation.EnableWorkflow {
-			return fmt.Errorf("workflow is disabled")
 		}
 		var draft orm.WorkflowDraft
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND created_by=? AND deleted_at IS NULL", draftID, owner).First(&draft).Error; err != nil {
@@ -99,7 +119,7 @@ func StartGeneratedWorkflow(w http.ResponseWriter, r *http.Request) {
 			if err := json.Unmarshal([]byte(draft.AuthoringContextJSON), &source); err != nil {
 				return err
 			}
-			if source.ConversationID != req.ConversationID {
+			if source.ConversationID != req.ConversationID || (source.ExternalRef != "" && source.ExternalRef != originRef) {
 				return workflowstore.ErrPermissionDenied
 			}
 		}
@@ -134,7 +154,7 @@ func StartGeneratedWorkflow(w http.ResponseWriter, r *http.Request) {
 		}
 		intent, _ := json.Marshal(map[string]string{"text": req.RequestContext})
 		if err := tx.First(&session, "id=?", draft.ID).Error; err == nil {
-			if session.CreateUserID != owner || session.ConversationID != req.ConversationID || session.IntentContext != string(intent) || session.WorkflowMode != req.WorkflowMode {
+			if session.ControlProtocol != req.ControlProtocol || session.ControllerHost != controller || session.OriginRef != originRef || session.CreateUserID != owner || session.ConversationID != req.ConversationID || session.IntentContext != string(intent) || session.WorkflowMode != req.WorkflowMode {
 				return errAdaptiveConflict
 			}
 			// Compare the immutable initial package, never the editable version copy
@@ -205,8 +225,8 @@ func StartGeneratedWorkflow(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		session, _, err = repository.CreateInitializedHostSessionWithTrigger(r.Context(), owner, draft.ID,
-			req.ConversationID, "lazymind", req.ConversationID, "lazymind", pkg, req.WorkflowMode,
-			req.TriggerHistoryID, string(intent), bindings, workflowstore.ControlSettings{})
+			req.ConversationID, originHost, originRef, controller, pkg, req.WorkflowMode,
+			req.TriggerHistoryID, string(intent), bindings, workflowstore.ControlSettings{Protocol: req.ControlProtocol, BindingRequired: req.HostBindingRequired, Provider: req.HostProvider})
 		if err != nil {
 			return err
 		}
@@ -218,7 +238,10 @@ func StartGeneratedWorkflow(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		session.AdaptiveVersionID = version.ID
-		return tx.Model(&session).Update("adaptive_version_id", version.ID).Error
+		if err := tx.Model(&session).Update("adaptive_version_id", version.ID).Error; err != nil {
+			return err
+		}
+		return ConfigureAdaptiveSession(r.Context(), tx, &session, req.AdaptiveEnabled)
 	})
 	if err != nil {
 		if errors.Is(err, workflowstore.ErrPermissionDenied) {
@@ -230,7 +253,7 @@ func StartGeneratedWorkflow(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if subagent.EventHooks != nil {
+	if session.ConversationID != "" && subagent.EventHooks != nil {
 		if err := subagent.EventHooks.CallConversationEventChecked(r.Context(), store.State(), session.ConversationID, "", "workflow_session_created", map[string]any{
 			"conversation_id": session.ConversationID, "session_id": session.ID, "workflow_id": session.WorkflowID,
 			"workflow_mode": session.WorkflowMode, "status": session.Status, "state_version": session.StateVersion,

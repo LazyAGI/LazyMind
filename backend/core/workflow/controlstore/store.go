@@ -189,6 +189,12 @@ func Read(tx *gorm.DB, session orm.WorkflowSession) (*Snapshot, error) {
 		return nil, err
 	}
 	result.AutomaticRetrySteps = []string{}
+	var assessments int64
+	if session.AdaptiveVersionID != "" {
+		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id=? AND validity='effective' AND adaptive_boundary_pending=? AND status IN ?", session.ID, true, []string{"succeeded", "failed"}).Count(&assessments).Error; err != nil {
+			return nil, err
+		}
+	}
 	if session.Status == "failed" && outstanding == 0 {
 		exhausted := tx.Model(&orm.WorkflowTransitionCommand{}).Select("target_step_id").
 			Where("session_id = ? AND operation IN ? AND retry_origin = ? AND status = ?",
@@ -203,7 +209,7 @@ func Read(tx *gorm.DB, session orm.WorkflowSession) (*Snapshot, error) {
 	}
 	result.Continuation, result.Admission = controlpolicy.Decide(controlpolicy.Facts{Status: session.Status,
 		Dismissed: session.Dismissed, PendingInput: result.InputRequest != nil, PendingReviews: pending, ActiveAttempts: outstanding, NativeAttempts: int64(len(result.NativeExecutionIDs)),
-		BindingRequired: binding.Required, Bound: result.Binding.Bound, AutomaticRetryAvailable: len(result.AutomaticRetrySteps) > 0})
+		BindingRequired: binding.Required, Bound: result.Binding.Bound, AutomaticRetryAvailable: len(result.AutomaticRetrySteps) > 0, AssessmentPending: assessments > 0})
 	if binding.EditPaused && session.Status != "stopped" {
 		result.Continuation = "awaiting_user"
 		result.Admission = controlpolicy.Admission{Reason: "edits_pending_continue"}

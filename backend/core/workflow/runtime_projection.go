@@ -353,7 +353,9 @@ func GetSessionProjection(w http.ResponseWriter, r *http.Request) {
 	var projection projectionResponse
 	err := store.DB().WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
 		var session orm.WorkflowSession
-		if err := tx.Where("id = ? AND dismissed = false", common.PathVar(r, "session_id")).First(&session).Error; err != nil {
+		// Dismissal hides the chat panel; an explicitly addressed, authorized run
+		// still needs its projection and event stream for historical viewing.
+		if err := tx.Where("id = ?", common.PathVar(r, "session_id")).First(&session).Error; err != nil {
 			return err
 		}
 		var err error

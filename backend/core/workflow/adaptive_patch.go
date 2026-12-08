@@ -12,16 +12,25 @@ import (
 // Declarative changes retain material contracts, acceptance criteria and permissions.
 // Execution-only operations are validated and applied against locked runtime facts.
 type adaptiveOperation struct {
-	GapID                string `json:"gapId,omitempty"`
-	Kind                 string `json:"kind"`
-	StepID               string `json:"stepId"`
-	StepLabel            string `json:"stepLabel"`
-	Description          string `json:"description"`
-	Instruction          string `json:"instruction"`
-	ExecutionInstruction string `json:"executionInstruction,omitempty"`
-	After                string `json:"after,omitempty"`
-	Before               string `json:"before,omitempty"`
-	Question             string `json:"question,omitempty"`
+	GapID                string                   `json:"gapId,omitempty"`
+	Kind                 string                   `json:"kind"`
+	StepID               string                   `json:"stepId"`
+	StepLabel            string                   `json:"stepLabel"`
+	Description          string                   `json:"description"`
+	Instruction          string                   `json:"instruction"`
+	ExecutionInstruction string                   `json:"executionInstruction,omitempty"`
+	After                string                   `json:"after,omitempty"`
+	Before               string                   `json:"before,omitempty"`
+	Question             string                   `json:"question,omitempty"`
+	Outputs              []adaptiveInsertedOutput `json:"outputs,omitempty"`
+	AcceptanceCriteria   []string                 `json:"acceptanceCriteria,omitempty"`
+}
+
+type adaptiveInsertedOutput struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Type        string `json:"type"`
+	Cardinality string `json:"cardinality"`
 }
 type adaptiveProposal struct {
 	WaitForSteps []string                `json:"waitForSteps,omitempty"`
@@ -36,6 +45,40 @@ type adaptiveProposal struct {
 }
 
 var adaptiveIdentifier = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,47}$`)
+
+func adaptiveInsertionContract(op adaptiveOperation) ([]adaptiveInsertedOutput, []string, error) {
+	// Existing report-only proposals retain their original explicit contract.
+	if len(op.Outputs) == 0 && len(op.AcceptanceCriteria) == 0 {
+		return []adaptiveInsertedOutput{{ID: op.StepID + "_report", Label: op.StepLabel, Type: "text", Cardinality: "single"}}, []string{"The report is saved and grounded in the provided materials."}, nil
+	}
+	if len(op.Outputs) == 0 || len(op.Outputs) > 8 || len(op.AcceptanceCriteria) == 0 || len(op.AcceptanceCriteria) > 8 {
+		return nil, nil, fmt.Errorf("inserted deliverables require 1–8 outputs and acceptance criteria")
+	}
+	seen := map[string]bool{}
+	for _, output := range op.Outputs {
+		if !adaptiveIdentifier.MatchString(output.ID) || seen[output.ID] || strings.TrimSpace(output.Label) == "" || len(output.Label) > 360 {
+			return nil, nil, fmt.Errorf("invalid or duplicate inserted output")
+		}
+		seen[output.ID] = true
+		switch output.Type {
+		case "text", "json", "image", "file":
+		default:
+			return nil, nil, fmt.Errorf("unsupported inserted output type %q", output.Type)
+		}
+		if output.Cardinality != "single" && output.Cardinality != "list" {
+			return nil, nil, fmt.Errorf("invalid inserted output cardinality")
+		}
+	}
+	for _, criterion := range op.AcceptanceCriteria {
+		if strings.TrimSpace(criterion) == "" || len(criterion) > 2000 {
+			return nil, nil, fmt.Errorf("invalid inserted acceptance criterion")
+		}
+		if err := validateAdaptivePortableInstruction(criterion); err != nil {
+			return nil, nil, err
+		}
+	}
+	return op.Outputs, op.AcceptanceCriteria, nil
+}
 
 func applyAdaptivePatch(files map[string]string, proposal adaptiveProposal) (map[string]string, []string, error) {
 	if len(proposal.Operations) == 0 || len(proposal.Operations) > 3 || strings.TrimSpace(proposal.Summary) == "" {
@@ -66,6 +109,9 @@ func applyAdaptivePatch(files map[string]string, proposal adaptiveProposal) (map
 		}
 		if len(op.ExecutionInstruction) > 16000 {
 			return nil, nil, fmt.Errorf("adaptive execution instruction is too long")
+		}
+		if op.Kind != "insert_step" && (len(op.Outputs) > 0 || len(op.AcceptanceCriteria) > 0) {
+			return nil, nil, fmt.Errorf("only inserted steps may declare new output contracts")
 		}
 		switch op.Kind {
 		case "skip_step", "request_help":
@@ -103,7 +149,7 @@ func applyAdaptivePatch(files map[string]string, proposal adaptiveProposal) (map
 				return nil, nil, err
 			}
 			from := steps[op.After].(map[string]any)
-			to := steps[op.Before].(map[string]any)
+			to, _ := steps[op.Before].(map[string]any)
 			outgoing, _ := edges[op.After].([]any)
 			found := false
 			for _, raw := range outgoing {
@@ -118,19 +164,30 @@ func applyAdaptivePatch(files map[string]string, proposal adaptiveProposal) (map
 			if !found {
 				return nil, nil, fmt.Errorf("insert requires an existing edge")
 			}
-			slot := op.StepID + "_report"
+			outputs, acceptance, err := adaptiveInsertionContract(op)
+			if err != nil {
+				return nil, nil, err
+			}
 			slots, _ := workflow["slots"].([]any)
-			for _, raw := range slots {
-				if m, ok := raw.(map[string]any); ok && m["id"] == slot {
-					return nil, nil, fmt.Errorf("material already exists: %s", slot)
+			declaredOutputs, tabSlots := []any{}, []any{}
+			instructions := []string{}
+			for _, output := range outputs {
+				for _, raw := range slots {
+					if m, ok := raw.(map[string]any); ok && m["id"] == output.ID {
+						return nil, nil, fmt.Errorf("material already exists: %s", output.ID)
+					}
 				}
+				slots = append(slots, map[string]any{"id": output.ID, "label": output.Label, "type": output.Type, "cardinality": output.Cardinality, "user_visible": true})
+				declaredOutputs = append(declaredOutputs, map[string]any{"material": output.ID, "required": true})
+				tabSlots = append(tabSlots, map[string]any{"id": output.ID})
+				instructions = append(instructions, fmt.Sprintf("Publish %s as %s (%s).", output.ID, output.Type, output.Cardinality))
 			}
 			inputs := adaptiveInsertionInputs(from)
 			label := strings.TrimSpace(op.StepLabel)
 			if label == "" {
 				label = op.StepID
 			}
-			steps[op.StepID] = map[string]any{"label": label, "mode": "auto", "inputs": inputs, "outputs": []any{map[string]any{"material": slot, "required": true}}, "prompt": op.Instruction + "\nSave concrete findings and corrections as " + slot + " (text). Do not invent evidence.", "acceptance_criteria": []any{"The report is saved and grounded in the provided materials."}}
+			steps[op.StepID] = map[string]any{"label": label, "mode": "auto", "inputs": inputs, "outputs": declaredOutputs, "prompt": op.Instruction + "\n" + strings.Join(instructions, "\n") + "\nValidate actual artifacts; do not invent evidence.", "acceptance_criteria": acceptance}
 			if list, ok := state["steps"].([]any); ok {
 				step := steps[op.StepID].(map[string]any)
 				step["id"] = op.StepID
@@ -145,29 +202,35 @@ func applyAdaptivePatch(files map[string]string, proposal adaptiveProposal) (map
 				state["steps"] = list
 			}
 			edges[op.StepID] = []any{map[string]any{"to": op.Before}}
-			// Preserve all existing input expressions while requiring the new report.
-			required := map[string]any{"material": slot, "required": true}
-			if old, exists := to["inputs"]; exists {
-				list, ok := old.([]any)
-				if !ok {
-					return nil, nil, fmt.Errorf("successor inputs must be a list")
+			// Preserve all existing input expressions while requiring the new outputs.
+			for _, output := range outputs {
+				if to == nil {
+					break
+				} // A terminal insertion has no consumer contract to change.
+				slot := output.ID
+				required := map[string]any{"material": slot, "required": true}
+				if old, exists := to["inputs"]; exists {
+					list, ok := old.([]any)
+					if !ok {
+						return nil, nil, fmt.Errorf("successor inputs must be a list")
+					}
+					to["inputs"] = append(list, required)
+				} else if expr, exists := to["input_expression"]; exists {
+					to["input_expression"] = map[string]any{"all": []any{expr, map[string]any{"material": slot}}}
+				} else if _, legacy := to["optional_inputs"]; legacy {
+					to["input_expression"] = map[string]any{"material": slot}
+				} else {
+					to["inputs"] = []any{required}
 				}
-				to["inputs"] = append(list, required)
-			} else if expr, exists := to["input_expression"]; exists {
-				to["input_expression"] = map[string]any{"all": []any{expr, map[string]any{"material": slot}}}
-			} else if _, legacy := to["optional_inputs"]; legacy {
-				to["input_expression"] = map[string]any{"material": slot}
-			} else {
-				to["inputs"] = []any{required}
+				original, _ := to["prompt"].(string)
+				to["prompt"] = original + "\nUse the verified output in {{" + slot + "}} to address the identified issues."
 			}
-			original, _ := to["prompt"].(string)
-			to["prompt"] = original + "\nUse the findings in {{" + slot + "}} to address the identified issues."
-			workflow["slots"] = append(slots, map[string]any{"id": slot, "label": label, "type": "text", "cardinality": "single", "user_visible": true})
+			workflow["slots"] = slots
 			declared, _ := workflow["steps"].([]any)
 			workflow["steps"] = append(declared, map[string]any{"id": op.StepID, "label": label})
 			if ui, ok := workflow["ui"].(map[string]any); ok {
 				tabs, _ := ui["tabs"].([]any)
-				tab := map[string]any{"id": op.StepID, "step_id": op.StepID, "label": label, "layout": "list", "slots": []any{map[string]any{"id": slot}}}
+				tab := map[string]any{"id": op.StepID, "step_id": op.StepID, "label": label, "layout": "list", "slots": tabSlots}
 				idx := len(tabs)
 				for i, t := range tabs {
 					if m, ok := t.(map[string]any); ok && (m["step_id"] == op.Before || m["id"] == op.Before) {
@@ -190,9 +253,12 @@ func applyAdaptivePatch(files map[string]string, proposal adaptiveProposal) (map
 					policies[op.StepID] = map[string]any{}
 				}
 			}
-			// Re-execute the predecessor so its frozen routing decision is regenerated
-			// against the new graph; recursively invalidate only dependent attempts.
-			affected = append(affected, op.After, op.Before)
+			// The predecessor's contract and outputs have not changed. Rewire its
+			// frozen edge at commit, without repeating already completed work.
+			affected = append(affected, op.StepID)
+			if to != nil {
+				affected = append(affected, op.Before)
+			}
 		default:
 			return nil, nil, fmt.Errorf("unsupported optimization kind %q", op.Kind)
 		}
@@ -279,8 +345,8 @@ func adaptiveInsertionInputs(from map[string]any) []any {
 func adaptiveInsertionPointError(steps, edges map[string]any, after, before string) error {
 	from, fromOK := steps[after].(map[string]any)
 	_, toOK := steps[before].(map[string]any)
-	if !fromOK || !toOK {
-		return fmt.Errorf("insert requires two existing steps")
+	if !fromOK || (!toOK && before != "__end__") {
+		return fmt.Errorf("insert requires an existing predecessor and a task or end successor")
 	}
 	found := false
 	for source, raw := range edges {
@@ -289,6 +355,9 @@ func adaptiveInsertionPointError(steps, edges map[string]any, after, before stri
 			edge, ok := item.(map[string]any)
 			if ok && edge["to"] == before {
 				if source != after {
+					if before == "__end__" {
+						continue
+					}
 					return fmt.Errorf("insert requires a successor reached only through the selected predecessor")
 				}
 				found = true

@@ -188,10 +188,14 @@ func adaptiveRepairsUpstreamInput(request adaptiveEvaluation, op adaptiveOperati
 
 // Ignore labels and generated gap IDs when recognizing a previously failed plan.
 func adaptivePlanKey(ops []adaptiveOperation) string {
-	type action struct{ Kind, Step, After, Before, Instruction string }
+	type action struct {
+		Kind, Step, After, Before, Instruction string
+		Outputs                                []adaptiveInsertedOutput
+		Acceptance                             []string
+	}
 	actions := make([]action, 0, len(ops))
 	for _, op := range ops {
-		actions = append(actions, action{op.Kind, op.StepID, op.After, op.Before, strings.Join(strings.Fields(op.Instruction), " ")})
+		actions = append(actions, action{op.Kind, op.StepID, op.After, op.Before, strings.Join(strings.Fields(op.Instruction), " "), op.Outputs, op.AcceptanceCriteria})
 	}
 	raw, _ := json.Marshal(actions)
 	return string(raw)

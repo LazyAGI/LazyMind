@@ -8,9 +8,10 @@ import re
 # visual evidence; only recognized source-check scopes can omit HTML rendering.
 _SOURCE_SCOPE = re.compile(
     r'内容|逻辑|事实|计算|算术|公式|数值|数字|合计|总额|金额|字段|链接地址|引用|来源|文字|文案|拼写|语法|'
-    r'数据|术语|语义|源码|'
+    r'数据|术语|语义|源码|下载|字节|哈希|'
     r'\b(?:content|logic|facts?|arithmetic|calculations?|formulas?|numbers?|totals?|sums?|amounts?|fields?|'
-    r'citations?|sources?|spelling|grammar|data|semantics|source code|schema)\b', re.I,
+    r'citations?|sources?|spelling|grammar|data|semantics|source code|schema|'
+    r'downloads?|bytes?|hashes?|checksums?)\b', re.I,
 )
 _SOURCE_CONNECTORS = re.compile(
     r'核对|校对|检查|核验|校验|验证|复核|验收|确认|比较|保持|正确|准确|一致|完整|结果|只|仅|的|与|和|及|中|源|'
@@ -31,6 +32,11 @@ When pixels are provided, perform the complete required evaluation, not only the
 Never claim visual acceptance from source alone; absent/insufficient visual evidence remains unknown.
 Return the normal independent assessment schema; do not request another screenshot or a separate judging turn.
 Screenshots do not prove interaction. Evidence selection is not an approval or an acceptance result.
+htmlDownloadEvidence.status=not_requested means download interaction has NOT been tested.
+When downloadChecks is present, its downloaded entries record actual browser clicks and downloaded
+byte hashes for native inline links in the script/network-disabled sandbox. Compare those hashes
+with the requested artifacts; do not confuse them with executor self-report or assume untested
+links, scripted controls, network behavior, or other interactions passed.
 '''
 
 
@@ -55,12 +61,7 @@ def _intent_texts(value):
     ) if isinstance(text, str) and text.strip()]
 
 
-def needs_html_visual_evidence(context: dict) -> bool:
-    """Decide from trusted intent/contracts only, before any render or model call.
-
-    This bounded rule conservatively renders unclassified scopes. It neither
-    reads artifact claims nor caches decisions across edits, resumes or trials.
-    """
+def _evidence_requirements(context: dict) -> list[str]:
     texts = _intent_texts(context.get('intent'))
     for key in ('criteria', 'acceptance_criteria'):
         for criterion in context.get(key) or []:
@@ -75,6 +76,20 @@ def needs_html_visual_evidence(context: dict) -> bool:
     for candidate in context.get('reuse') or []:
         texts.extend(_intent_texts(candidate.get('intent')))
         texts.extend((candidate.get('contract') or {}).get('acceptance_criteria') or [])
+    return texts
+
+
+def needs_html_download_evidence(context: dict) -> bool:
+    """Collect interaction evidence only for an explicit download requirement."""
+    opt_out = re.compile(r'(?:无需|不用|不需要)(?:检查|核验|验证|验收)?下载'
+                         r'|\b(?:do not|no need to)\s+(?:check|verify|test)\s+downloads?\b', re.I)
+    return any(re.search(r'下载|\bdownloads?\b', opt_out.sub('', text), re.I)
+               for text in _evidence_requirements(context))
+
+
+def needs_html_visual_evidence(context: dict) -> bool:
+    """Select pixels from trusted intent/contracts, without another model call."""
+    texts = _evidence_requirements(context)
     if context.get('references'):
         return True  # Pinned visual references remain evidence, not filenames.
     scopes = [_VISUAL_OPT_OUT.sub('', text) for text in texts]
