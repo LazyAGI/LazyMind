@@ -45,7 +45,6 @@ jobs:
     uses: ./.github/workflows/desktop-update-publish.yml
     with:
       update_track: tag
-      skip_installed_upgrade: true
       platform: macos
       mac_native_evidence_ready: true
       unsigned_update_test: ${{ needs.macos && needs.macos.outputs && needs.macos.outputs.official_release == 'false' || false }}
@@ -63,7 +62,6 @@ jobs:
     uses: ./.github/workflows/desktop-update-publish.yml
     with:
       update_track: tag
-      skip_installed_upgrade: true
       platform: windows
     secrets:
       MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}

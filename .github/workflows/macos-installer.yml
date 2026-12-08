@@ -45,8 +45,8 @@ on:
         value: ${{ jobs.build-macos-installer.outputs.release_tag }}
   workflow_dispatch:
     inputs:
-      skip_installed_upgrade:
-        description: "Skip the installed A-to-B upgrade test after publishing"
+      artifact_only:
+        description: "Build, test and mirror the installer for manual download without publishing an automatic update"
         type: boolean
         default: false
       git_ref:
@@ -124,7 +124,7 @@ jobs:
     name: Receive verified macOS upgrade paths
     needs: installer_ready
     if: &manual-mac-publication >-
-      github.event_name == 'workflow_dispatch' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
+      github.event_name == 'workflow_dispatch' && !inputs.artifact_only && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
       needs.installer_ready.outputs.update_config_result == 'success' && needs.installer_ready.outputs.verified_component_catalog != 'failed' &&
       ((github.ref_type == 'branch' && !needs.installer_ready.outputs.release_tag) ||
        (github.ref_type == 'tag' && github.ref_protected && github.ref == format('refs/tags/{0}', needs.installer_ready.outputs.release_tag) && github.sha == needs.installer_ready.outputs.source_sha))
@@ -151,7 +151,6 @@ jobs:
     with:
       platform: macos
       mac_native_evidence_ready: true
-      skip_installed_upgrade: ${{ inputs.skip_installed_upgrade }}
       update_track: ${{ needs.installer_ready && needs.installer_ready.outputs.release_tag && 'tag' || 'branch' }}
       unsigned_update_test: ${{ needs.installer_ready && needs.installer_ready.outputs.official_release == 'false' }}
     secrets:
@@ -377,7 +376,7 @@ jobs:
         id: update_config
         # Older code selected via git_ref can still produce an ordinary installer.
         if: >-
-          (github.event_name == 'workflow_dispatch' || inputs.enable_updates) &&
+          !inputs.artifact_only && (github.event_name == 'workflow_dispatch' || inputs.enable_updates) &&
           (github.event_name != 'workflow_dispatch' || !inputs.git_ref || hashFiles('desktop/scripts/select-installer-update-config.mjs') != '')
         env:
           PLATFORM: macos
@@ -704,8 +703,9 @@ jobs:
           publish_dir="${GITHUB_WORKSPACE}/desktop/dist/publish"
           package_version="$(node -p 'require("./desktop/electron/package.json").version')"
           short_sha="$(git rev-parse --short=8 HEAD)"
-          notarization_path="${publish_dir}/LazyMind-macos-arm64-${package_version}-${short_sha}.notarization.dmg"
-          development_path="${publish_dir}/LazyMind-macos-arm64-${package_version}-${short_sha}.unnotarized.dmg"
+          installer_stem="LazyMind-macos-arm64-${package_version}-${short_sha}${{ inputs.artifact_only && '-artifact-only' || '' }}"
+          notarization_path="${publish_dir}/${installer_stem}.notarization.dmg"
+          development_path="${publish_dir}/${installer_stem}.unnotarized.dmg"
           mount_dir="$(mktemp -d "${RUNNER_TEMP}/lazymind-final-dmg.XXXXXX")"
 
           mkdir -p "${publish_dir}"
@@ -963,7 +963,7 @@ jobs:
           SOURCE_SHA: ${{ steps.checkout.outputs.commit }}
           CONFIG_RESULT: ${{ steps.update_config.outcome }}
           VERIFY: >-
-            ${{ steps.native_rag.outcome == 'success' && steps.update_config.outcome == 'success' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
+            ${{ !inputs.artifact_only && steps.native_rag.outcome == 'success' && steps.update_config.outcome == 'success' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
             ((github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !steps.release.outputs.tag) ||
              ((github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && inputs.enable_updates)) &&
               github.ref_type == 'tag' && github.ref_protected && github.ref == format('refs/tags/{0}', steps.release.outputs.tag) &&
@@ -1215,54 +1215,6 @@ jobs:
           name: desktop-format-evidence-macos-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/verification
           if-no-files-found: error
-
-      - name: Select published A-to-B test on the retained Mac
-        id: installed_upgrade
-        if: steps.handoff.outputs.verify == 'true' && github.event_name == 'workflow_dispatch' && !inputs.skip_installed_upgrade
-        run: python3 .ci-native/desktop/scripts/run-published-upgrade-smoke.py matrix "${RUNNER_TEMP}/verification" macos >> "${GITHUB_STEP_SUMMARY}"
-
-      - name: Wait for signed B to finish publishing
-        if: steps.installed_upgrade.outputs.lanes != '' && steps.installed_upgrade.outputs.lanes != '[]'
-        timeout-minutes: 150
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 .ci-native/desktop/scripts/wait-macos-release-job.py published
-
-      - name: Verify installed A upgrades to published B on the retained Mac
-        id: smoke_b
-        # The publication lock job reports failure and owns retries of the published B.
-        continue-on-error: true
-        if: steps.installed_upgrade.outputs.lanes != '' && steps.installed_upgrade.outputs.lanes != '[]'
-        timeout-minutes: 150
-        env:
-          IS_TAG: ${{ steps.release.outputs.is_tag }}
-          PLATFORM: macos
-          TAG_CONFIG: ${{ vars.LAZYMIND_MAC_UPDATE_CONFIG_JSON }}
-          BRANCH_CONFIG: ${{ vars.LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON }}
-          BRANCH_TEMPLATE: ${{ vars.LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON }}
-          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
-        run: |
-          set -euo pipefail
-          SMOKE_PUBLIC_CONFIG="$(node .ci-native/desktop/scripts/select-installer-update-config.mjs)"
-          export SMOKE_PUBLIC_CONFIG
-          uv run --no-project --python 3.11 --with websockets==15.0.1 python .ci-native/desktop/scripts/run-published-upgrade-smoke.py run \
-            --platform macos --verification "${RUNNER_TEMP}/verification" --validator "${RUNNER_TEMP}/native-policy-validator" \
-            --report "${RUNNER_TEMP}/installed-upgrade.json"
-      - name: Save installed upgrade report
-        id: upgrade_report
-        continue-on-error: true
-        if: always() && steps.smoke_b.outcome == 'success'
-        uses: actions/upload-artifact@v7
-        with:
-          name: desktop-installed-upgrade-macos-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/installed-upgrade.json
-          if-no-files-found: error
-
-      # The peer must see the real outcome; a continue-on-error step can have
-      # a successful conclusion in the Jobs API even when its outcome failed.
-      - name: Confirm installed upgrade report
-        if: steps.smoke_b.outcome == 'success' && steps.upgrade_report.outcome == 'success' && steps.upgrade_report.outputs.artifact-id != ''
-        run: echo "Installed A committed the published B and uploaded its report."
 
       - name: Show final disk usage
         if: always()

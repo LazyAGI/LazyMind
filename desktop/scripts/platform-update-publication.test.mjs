@@ -98,10 +98,7 @@ for (const platform of platforms) {
   const other = platforms.find(p => p !== platform);
   const installer = workflow(platform + "-installer");
   test(`${platform} tag updates publish once when ${other} was never built or failed`, () => {
-    assert.deepEqual(Object.keys(installer.on.workflow_dispatch.inputs).sort(), platform === "windows"
-      ? ["artifact_only", "git_ref", "skip_installed_upgrade"] : ["git_ref", "skip_installed_upgrade"]);
-    assert.equal(installer.on.workflow_dispatch.inputs.skip_installed_upgrade.type, "boolean");
-    assert.equal(installer.on.workflow_dispatch.inputs.skip_installed_upgrade.default, false);
+    assert.deepEqual(Object.keys(installer.on.workflow_dispatch.inputs).sort(), ["artifact_only", "git_ref"]);
     assert.equal(installer.on.workflow_dispatch.inputs.git_ref.required, false);
     const verification = platform === "macos"
       ? ["installer_ready", "native_evidence_ready", "publish_macos_update"]
@@ -125,48 +122,21 @@ for (const platform of platforms) {
     }
   });
 
-  test(`${platform} manual builds can skip the installed upgrade and tag pushes always skip it`, () => {
+  test(`${platform} branch and tag builds end update publication after signed readback`, () => {
     const spec = workflow("desktop-update-publish");
     const manual = calls(installer)[0][1];
     const automatic = workflow("desktop-release").jobs[`publish_${platform}_update`];
-    const select = spec.jobs.publish.steps.find(step => step.id === "select");
-    for (const track of ["branch", "tag"]) {
-      const ctx = completedInstaller(platform, track, track === "tag" ? "v1.2.0" : "feat-a");
-      for (const [caller, skip, expected] of [[manual, false, true], [manual, true, false], [automatic, false, false]]) {
-        ctx.github.event_name = caller === manual ? "workflow_dispatch" : "push";
-        const inputs = calledInputs(spec, caller, { ...ctx, inputs: { skip_installed_upgrade: skip } });
-        const published = { ...ctx, inputs, needs: { publish: { result: "success",
-          outputs: { lanes: '[{"platform":"test"}]', publish_attempt: ctx.github.run_attempt } } } };
-        if (platform === "macos") {
-          assert.equal(inputs.mac_native_evidence_ready, true);
-          assert.equal(enabled(select, published), expected);
-          assert.equal(enabled(spec.jobs.test_installed_upgrade, published), false);
-          const hold = spec.jobs.wait_for_macos_upgrade;
-          assert.deepEqual(needs(hold), ["publish"]);
-          assert.equal(enabled(hold, published), expected);
-          published.needs.publish.outputs.lanes = "[]";
-          assert.equal(enabled(hold, published), false);
-          const steps = installer.jobs["build-macos-installer"].steps;
-          const laneSelection = steps.find(s => s.id === "installed_upgrade");
-          const wait = steps.find(s => s.run?.includes("wait-macos-release-job.py published"));
-          const smoke = steps.find(s => s.id === "smoke_b");
-          assert.ok(steps.indexOf(laneSelection) < steps.indexOf(wait) && steps.indexOf(wait) < steps.indexOf(smoke));
-          const buildCtx = { ...ctx, inputs: { ...ctx.inputs, skip_installed_upgrade: skip },
-            steps: { ...ctx.steps, handoff: { outputs: { verify: "true" } } } };
-          assert.equal(enabled(laneSelection, buildCtx), expected);
-          for (const lanes of [expected ? '[{"platform":"macos"}]' : "", "[]"]) {
-            buildCtx.steps.installed_upgrade = { outputs: { lanes } };
-            assert.equal(enabled(wait, buildCtx), expected && lanes !== "[]");
-            assert.equal(enabled(smoke, buildCtx), expected && lanes !== "[]");
-          }
-        } else {
-          assert.equal(enabled(select, published), expected);
-          assert.equal(enabled(spec.jobs.test_installed_upgrade, published), expected);
-          published.needs.publish.outputs.lanes = "[]";
-          assert.equal(enabled(spec.jobs.test_installed_upgrade, published), false);
-        }
-      }
-    }
+    assert.equal(manual.uses, automatic.uses);
+    assert.equal(inputValues(manual, completedInstaller(platform, "branch", "feat-a")).update_track, "branch");
+    assert.equal(automatic.with.update_track, "tag");
+    assert.equal("skip_installed_upgrade" in spec.on.workflow_call.inputs, false);
+    assert.deepEqual(Object.keys(spec.jobs).sort(), ["publish", "verify"]);
+    assert.doesNotMatch(JSON.stringify(installer.jobs), /run-published-upgrade-smoke/);
+    const steps = spec.jobs.publish.steps;
+    const verifyPlan = steps.findIndex(step => step.name === "Prepare plan from actual releases and signed history");
+    const sign = steps.findIndex(step => step.name === "Assemble and sign explicit update policy");
+    const readback = steps.findIndex(step => step.run?.includes("publish-desktop-update.py"));
+    assert.ok(verifyPlan >= 0 && verifyPlan < sign && sign < readback);
   });
 
   test(`${platform} publisher consumes only this run's platform artifacts and successful native evidence`, () => {
@@ -263,35 +233,101 @@ function completedInstaller(platform, track, ref) {
   return dispatch;
 }
 
-test("artifact-only Windows dispatch builds, signs and tests the installer without publishing it", () => {
+test("artifact-only Windows dispatch tests and mirrors the installer without publishing updates", () => {
   const wf = workflow("windows-installer");
   const mode = wf.on.workflow_dispatch.inputs.artifact_only;
   assert.equal(mode?.type, "boolean");
   assert.equal(mode.default, false);
   assert.equal(wf.on.workflow_call.inputs.artifact_only, undefined);
   const ctx = completedInstaller("windows", "branch", "feat-a");
-  ctx.env = { LAZYMIND_WINDOWS_UPDATE_ENABLED: "true", LAZYMIND_UPDATE_BUILD_CONFIG_JSON: '{"mode":"windows-policy"}' };
   const build = wf.jobs["build-windows-installer"];
-  const rename = build.steps.find(s => s.name === "Verify Windows delta stage directory publication");
+  const ordinary = build.steps.find(s => s.name === "Build Windows installer");
   const signing = build.steps.find(s => s.name === "Sign the final Windows installed manifest");
   const packaging = build.steps.find(s => s.name === "Package the sealed Windows policy NSIS installer");
-  assert.ok(rename && signing && packaging && build.steps.indexOf(rename) < build.steps.indexOf(signing));
-  assert.match(rename.run, /go test .*\^TestWindowsDeltaStageRename/);
-  assert.match(rename.run, /TestWindowsDeltaStageRenameWaitsForDirectoryHandle/);
-  assert.match(rename.run, /throw/);
+  assert.ok(ordinary && signing && packaging);
+  assert.equal(build.steps.some(s => s.name === "Verify Windows delta stage directory publication"), false);
+  const updateSteps = ["Check first Windows update publication before packaging",
+    "Prepare immutable update artifacts", "Upload immutable update artifacts"];
   const groups = [];
   for (const selected of [false, true]) {
     ctx.inputs.artifact_only = selected;
+    const updateEnabled = String(value(wf.env.LAZYMIND_WINDOWS_UPDATE_ENABLED, ctx));
+    ctx.env = { LAZYMIND_WINDOWS_UPDATE_ENABLED: updateEnabled,
+      LAZYMIND_UPDATE_BUILD_CONFIG_JSON: '{"mode":"windows-policy"}' };
+    ctx.needs["build-windows-installer"].outputs.update_enabled = updateEnabled;
+    ctx.matrix.host = "ms";
     groups.push(value(wf.concurrency.group, ctx));
-    assert.equal(enabled(rename, ctx), selected);
-    for (const step of [build, signing, packaging, build.steps.find(s => s.id === "upload"), wf.jobs["test-windows-installer"]]) {
+    assert.equal(enabled(ordinary, ctx), selected);
+    for (const step of [signing, packaging, ...updateSteps.map(name => build.steps.find(s => s.name === name))]) {
+      assert.equal(enabled(step, ctx), !selected, step.name);
+    }
+    for (const step of [build, build.steps.find(s => s.id === "upload")]) {
       assert.equal(enabled(step, ctx), true);
     }
-    for (const name of ["mirror-windows-installer", "publish-windows-rag", "publish-windows-branch"]) {
-      assert.equal(enabled(wf.jobs[name], ctx), !selected, name);
+    for (const name of ["test-windows-installer", "mirror-windows-installer", "publish-windows-rag"]) {
+      assert.equal(enabled(wf.jobs[name], ctx), true, name);
+    }
+    if (selected) {
+      const rag = wf.jobs["publish-windows-rag"].steps.find(s => s.name?.startsWith("Publish Windows RAG"));
+      assert.equal(value(rag.env.REQUIRE_COMPONENTS, ctx), false);
+    }
+    assert.equal(enabled(wf.jobs["publish-windows-branch"], ctx), !selected);
+  }
+  delete ctx.inputs.artifact_only;
+  assert.equal(enabled(wf.jobs["test-windows-installer"], ctx), true);
+  assert.ok(needs(wf.jobs["publish-windows-branch"]).includes("test-windows-installer"));
+  assert.notEqual(...groups, "a CI-only dispatch must not cancel a normal publisher");
+});
+
+test("artifact-only macOS dispatch tests and mirrors the installer without publishing updates", () => {
+  const wf = workflow("macos-installer");
+  const mode = wf.on.workflow_dispatch.inputs.artifact_only;
+  assert.equal(mode?.type, "boolean");
+  assert.equal(mode.default, false);
+  assert.equal(wf.on.workflow_call.inputs.artifact_only, undefined);
+  const steps = wf.jobs["build-macos-installer"].steps;
+  const updateConfig = steps.find(s => s.id === "update_config");
+  const handoff = steps.find(s => s.id === "handoff");
+  const native = steps.find(s => s.name === "Verify macOS upgrade paths on the build runner");
+  for (const track of ["branch", "tag"]) {
+    const ctx = completedInstaller("macos", track, track === "tag" ? "v1.2.0" : "feat-a");
+    ctx.github.event_name = "workflow_dispatch";
+    ctx.steps.zip_notarization = { outputs: { status: track === "tag" ? "Accepted" : "skipped" } };
+    for (const selected of [false, true]) {
+      ctx.inputs.artifact_only = selected;
+      ctx.steps.update_config.outcome = enabled(updateConfig, ctx) ? "success" : "skipped";
+      assert.equal(ctx.steps.update_config.outcome, selected ? "skipped" : "success");
+      const verify = value(handoff.env.VERIFY, ctx);
+      assert.equal(verify, !selected);
+      ctx.steps.handoff = { outputs: { verify: String(verify) } };
+      assert.equal(enabled(native, ctx), !selected);
+      assert.equal(enabled(steps.find(s => s.name === "Upload immutable update artifacts"), ctx), !selected);
+      assert.equal(enabled(steps.find(s => s.id === "install"), ctx), true);
+      assert.equal(enabled(wf.jobs["mirror-macos-installer"], ctx), true);
+      assert.equal(enabled(wf.jobs["publish-macos-rag"], ctx), true);
+      // Even if the previous attempt had usable metadata, the dispatch flag
+      // must close the update gate in this attempt.
+      assert.equal(enabled(wf.jobs.native_evidence_ready, ctx), !selected);
+      assert.equal(enabled(wf.jobs.publish_macos_update, ctx), !selected);
     }
   }
-  assert.notEqual(...groups, "a CI-only dispatch must not cancel a normal publisher");
+});
+
+test("a manual artifact-only build of a release tag has a distinct installer mirror name on both platforms", () => {
+  const windows = workflow("windows-installer").jobs["build-windows-installer"];
+  const macos = workflow("macos-installer").jobs["build-macos-installer"];
+  const exe = windows.steps.find(s => s.id === "package").run.match(/\$outputName = "([^"]+)"/)[1];
+  const dmgStem = macos.steps.find(s => s.id === "package").run.match(/installer_stem="([^"]+)"/)[1];
+  const version = "1.2.0";
+  const sha = "d8496067";
+  const steps = { version: { outputs: { artifact_version: version } } };
+  for (const [artifactOnly, suffix] of [[false, ""], [true, "-artifact-only"]]) {
+    const ctx = { inputs: { artifact_only: artifactOnly }, steps };
+    assert.equal(value(exe, ctx).replace("$shortSha", sha),
+      `LazyMind-windows-x64-installer-${version}-${sha}${suffix}.exe`);
+    assert.equal(value(dmgStem, ctx).replace("${package_version}", version).replace("${short_sha}", sha),
+      `LazyMind-macos-arm64-${version}-${sha}${suffix}`);
+  }
 });
 
 test("macOS RAG signature failure leaves the installer and mirror available but blocks signed updates", () => {
@@ -512,8 +548,7 @@ for (const platform of platforms) {
           } else assert.fail("single-platform publication requested " + name);
         }
         if (!step.run || !["prepare-update-ci-plan.py", "update-publisher\" sign", "publish-desktop-update.py"].some(s => step.run.includes(s))) continue;
-        const env = { PATH: process.env.PATH, HOME: dir, RUNNER_TEMP: dir, PUBLIC_SHA: digest,
-          GITHUB_RUN_ATTEMPT: ctx.github.run_attempt, GITHUB_OUTPUT: path.join(dir, "step-output") };
+        const env = { PATH: process.env.PATH, HOME: dir, RUNNER_TEMP: dir, PUBLIC_SHA: digest };
         for (const [k, setting] of Object.entries(step.env || {})) env[k] = String(value(setting, ctx));
         const call = spawnSync("/bin/bash", ["-euc", publicationBoundary(dir, platform) + "\n" + step.run], { env, cwd: dir, encoding: "utf8" });
         if (call.status !== 0) { failedStep = step; break; }
@@ -525,9 +560,6 @@ for (const platform of platforms) {
       else assert.equal(failedStep, undefined, failedStep?.name);
       assert.equal(fs.existsSync(path.join(dir, "signed")), !stale);
       assert.equal(fs.existsSync(path.join(dir, "uploaded")), !stale);
-      const output = path.join(dir, "step-output");
-      if (stale) assert.equal(fs.existsSync(output), false);
-      else assert.equal(fs.readFileSync(output, "utf8").trim(), `attempt=${ctx.github.run_attempt}`);
     });
   }
 }

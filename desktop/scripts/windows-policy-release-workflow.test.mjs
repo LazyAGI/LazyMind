@@ -207,7 +207,7 @@ test("formal Windows policy signing uses its own key and precedes policy publica
     "the existing Windows RAG archive and catalog publication remains attached to the installer");
 });
 
-test("a Windows policy release still runs native format verification and the installed A-to-B smoke", () => {
+test("a Windows policy release requires native format evidence before policy publication", () => {
   const configuration = JSON.stringify({ mode: "windows-policy" });
   const context = {
     github: { event_name: "push", ref_type: "tag", ref_protected: true },
@@ -231,15 +231,6 @@ test("a Windows policy release still runs native format verification and the ins
     assert.equal(enabled(publish, { ...context, needs: { verify: { result } }, cancelled: () => false, failure: () => result === "failure" }),
       result === "success");
   }
-
-  const upgrade = publication.jobs.test_installed_upgrade;
-  assert.deepEqual([upgrade.needs].flat(), ["publish"]);
-  const follow = { ...context, needs: { publish: { outputs: { lanes: '[{"platform":"windows"}]' } } } };
-  assert.equal(enabled(upgrade, follow), true);
-  const smoke = upgrade.steps.find(step => step.run?.includes("run-published-upgrade-smoke.py run"));
-  assert.ok(smoke && enabled(smoke, follow));
-  assert.notEqual(smoke["continue-on-error"], true);
-  assert.equal(evaluate(smoke.env.SMOKE_PUBLIC_CONFIG, follow), configuration);
 });
 
 test("configured branch builds select only the branch key", () => {

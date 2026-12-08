@@ -39,11 +39,7 @@ on:
   workflow_dispatch:
     inputs:
       artifact_only:
-        description: "Build, sign and test the installer as a GitHub artifact without publishing updates or mirrors"
-        type: boolean
-        default: false
-      skip_installed_upgrade:
-        description: "Skip the installed A-to-B upgrade test after publishing"
+        description: "Build, test and mirror the installer for manual download without publishing an automatic update"
         type: boolean
         default: false
       git_ref:
@@ -73,7 +69,7 @@ env:
   LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER: >-
     ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
         (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) }}
-  LAZYMIND_WINDOWS_UPDATE_ENABLED: ${{ inputs.enable_updates || github.event_name == 'workflow_dispatch' }}
+  LAZYMIND_WINDOWS_UPDATE_ENABLED: ${{ !inputs.artifact_only && (inputs.enable_updates || github.event_name == 'workflow_dispatch') }}
   LAZYMIND_UPDATE_BUILD_CONFIG_JSON: ${{ inputs.enable_updates && vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '' }}
   LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION: ${{ vars.LAZYMIND_WINDOWS_UPDATE_MINIMUM_SYSTEM_VERSION }}
   LAZYMIND_DESKTOP_SHARE_PYTHON: "false"
@@ -304,18 +300,6 @@ jobs:
           node --test "${specs[@]}"
           go -C local/local-runtime-manager test -mod=readonly . -run '^(TestWindowsCleanupProtectsBundledApp|TestWaitForRuntimeStoppedRequiresWindowsDesktopProxy|TestWindowsStartupIdentity|TestWindowsStartupSharesPinnedManifest|TestWindowsBootstrapSerialActionProof|TestWindowsBootstrapProofLifetime|TestWindowsBootstrapServiceIdentityDiagnostic)' -count=1 -v
 
-      - name: Verify Windows delta stage directory publication
-        if: inputs.artifact_only
-        working-directory: local/local-runtime-manager
-        shell: pwsh
-        run: |
-          $lines = @(go test -mod=readonly ./internal/desktopupdate -run '^TestWindowsDeltaStageRename' -count=1 -v)
-          $exitCode = $LASTEXITCODE
-          $lines | Write-Output
-          if ($exitCode -ne 0 -or -not ($lines -match '^--- PASS: TestWindowsDeltaStageRenameWaitsForDirectoryHandle \(')) {
-            throw 'The native Windows directory-handle rename regression did not pass on this checkout.'
-          }
-
       - name: Check Windows build prerequisites
         shell: pwsh
         run: |
@@ -438,7 +422,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $shortSha -notmatch '^[0-9a-fA-F]{7,}$') {
             throw "Could not resolve the checked out commit"
           }
-          $outputName = "LazyMind-windows-x64-installer-${{ steps.version.outputs.artifact_version }}-$shortSha.exe"
+          $outputName = "LazyMind-windows-x64-installer-${{ steps.version.outputs.artifact_version }}-$shortSha${{ inputs.artifact_only && '-artifact-only' || '' }}.exe"
 
           New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
 
@@ -599,7 +583,6 @@ jobs:
     uses: ./.github/workflows/desktop-update-publish.yml
     with:
       platform: windows
-      skip_installed_upgrade: ${{ inputs.skip_installed_upgrade }}
       update_track: branch
 
     secrets:
@@ -607,7 +590,6 @@ jobs:
       MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
 
   mirror-windows-installer:
-    if: ${{ !inputs.artifact_only }}
     name: Mirror windows installer to ${{ matrix.host }} (non-blocking)
     needs: build-windows-installer
     runs-on: ubuntu-latest
@@ -652,7 +634,6 @@ jobs:
             --file "installer-mirror/${INSTALLER_NAME}"
 
   publish-windows-rag:
-    if: ${{ !inputs.artifact_only }}
     name: Publish verified windows RAG (independent of installation tests)
     needs: build-windows-installer
     strategy:

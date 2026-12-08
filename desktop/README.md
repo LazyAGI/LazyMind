@@ -94,14 +94,16 @@ replaces them. Keep private signing keys and upload tokens out of this JSON and 
 
 Run the existing macOS or Windows installer workflow to build one platform. Leave
 `git_ref` empty to build the selected ref. Pushing a release tag still builds both
-installers and prepares the eligible GitHub draft. CI attaches update files to
-the same run. It reads the previous version from the selected signed policy.
-Manual builds with a published predecessor run the installed A-to-B upgrade test
-unless you check **Skip the installed A-to-B upgrade test after publishing**.
-On macOS, the build runner installs the uploaded DMG and verifies the upgrade paths.
-When A-to-B testing is enabled, that runner waits for the Ubuntu publisher to finish and tests the public release.
-The publication lock stays held until the installed-upgrade report is available.
-Automatic tag releases skip this final test on both platforms. If the build fails before publication, run the installer workflow again. If only the installed upgrade test fails, use **Re-run failed jobs** on the original run.
+installers and prepares the eligible GitHub draft. Choose `artifact_only` on either
+manual workflow to build and test the installer, keep the GitHub artifact and the
+configured installer mirrors (including ModelScope's `Realease/`), and publish RAG
+components as usual. The installer name includes `-artifact-only` to protect the
+normal release's download. This mode skips automatic-update artifacts and policy publication.
+For normal builds, CI attaches update files to the same run and reads the published
+sources from the selected signed policy. The macOS build runner installs the uploaded
+DMG and verifies the upgrade paths. Branch and tag builds complete update publication
+after the public policy readback. Use a separate installed-upgrade smoke when checking
+the published release from a representative old client.
 
 Ordinary branch builds share one history per platform. Their package version is
 `0.<run_number / 65536 rounded down>.<run_number modulo 65536>`; rerunning the
@@ -152,10 +154,8 @@ sizes and the runtime manifest digest. macOS ZIP metadata must match the built a
 The build artifact is also the input to the ModelScope publication job. Publish the
 release-specific Python assets through the corresponding platform's RAG workflow.
 
-The normal Windows installer run performs installation and uninstall checks on
-both Windows runners. After policy publication, if a predecessor exists, CI
-installs that version and exercises its updater. The installed-upgrade report is
-attached to the publishing run.
+The Windows installer run performs installation and uninstall checks on both
+Windows runners.
 
 Each platform can publish its first A independently. When its previous release is
 already on ModelScope, CI verifies the public policy, downloads that release's

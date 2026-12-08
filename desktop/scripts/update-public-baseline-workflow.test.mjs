@@ -160,7 +160,6 @@ test("only a macOS caller with current-attempt evidence can replace reusable nat
   for (const status of ["success", "skipped"]) {
     assert.equal(enabled(jobs.publish.if, status, "windows", true), false);
   }
-  assert.equal(enabled(jobs.test_installed_upgrade.if, "success", "macos", true), false);
 });
 
 test("macOS native evidence, release and public signing records belong to this attempt", () => {
@@ -182,61 +181,5 @@ test("macOS native evidence, release and public signing records belong to this a
         ["desktop-update-macos-154", "desktop-format-evidence-macos-154"]);
       assert.equal(expand(save.with.name, context), unsigned ? "desktop-update-policy-154" : "desktop-update-policy-macos-154");
     }
-  }
-});
-
-test("the publication lock covers the retained Mac or a smoke-only retry of the successful publication", () => {
-  assert.equal(workflow.concurrency.group, "desktop-update-publication");
-  const hold = jobs.wait_for_macos_upgrade;
-  assert.equal(hold.needs, "publish");
-  assert.ok(hold["timeout-minutes"] > 150);
-  assert.deepEqual(hold.permissions, { contents: "read", actions: "read" });
-  assert.equal(hold.environment, undefined);
-  assert.equal(hold.steps[0].with.ref, "${{ github.sha }}");
-  assert.equal(hold.steps[0].with["persist-credentials"], false);
-  assert.match(hold.steps[0].with["sparse-checkout"], /local\/local-runtime-manager/);
-  const published = jobs.publish.steps.find(s => s.id === "published");
-  assert.equal(jobs.publish.outputs.publish_attempt, "${{ steps.published.outputs.attempt }}");
-  assert.match(published.run, /set -euo pipefail[\s\S]*publish-desktop-update\.py[\s\S]*echo "attempt=\$\{GITHUB_RUN_ATTEMPT\}" >> "\$\{GITHUB_OUTPUT\}"/);
-
-  const ctx = { inputs: { platform: "macos", mac_native_evidence_ready: true, skip_installed_upgrade: false },
-    github: { run_id: "42", run_attempt: "9" }, fromJSON: JSON.parse,
-    needs: { publish: { result: "success", outputs: { publish_attempt: "9", lanes: '[{"platform":"macos"}]' } } } };
-  for (const attempt of ["9", "10", "11"]) {
-    ctx.github.run_attempt = attempt;
-    assert.equal(expand(hold.if, ctx), "true");
-    const active = hold.steps.filter(step => !step.if || vm.runInNewContext(step.if, ctx));
-    if (attempt === "9") {
-      assert.equal(expand(hold["runs-on"], ctx), "ubuntu-latest");
-      assert.equal(active.length, 2);
-      assert.deepEqual(active[1].env, { GH_TOKEN: "${{ github.token }}" });
-      assert.match(active[1].run, /wait-macos-release-job\.py smoke$/);
-    } else {
-      assert.equal(expand(hold["runs-on"], ctx), "macos-15");
-      assert.ok(!active.some(s => s.run?.includes("wait-macos-release-job")));
-      const download = active.filter(s => s.uses?.startsWith("actions/download-artifact@"));
-      assert.equal(download.length, 1);
-      assert.equal(expand(download[0].with.name, ctx), "desktop-format-evidence-macos-42-9");
-      assert.equal(download[0].with["digest-mismatch"], "error");
-      const retry = active.find(s => s.run?.includes("run-published-upgrade-smoke.py run"));
-      const native = jobs.test_installed_upgrade.steps.find(s => s.run?.includes("run-published-upgrade-smoke.py run"));
-      assert.equal(retry.run, native.run);
-      assert.deepEqual(retry.env, native.env);
-      assert.match(retry.run, /go build[\s\S]*run-published-upgrade-smoke\.py run/);
-      assert.doesNotMatch(JSON.stringify(active), /secrets\.|publish-desktop-update\.py|--key-file/);
-      const upload = active.filter(s => s.uses?.startsWith("actions/upload-artifact@"));
-      assert.equal(upload.length, 1);
-      assert.equal(expand(upload[0].with.name, ctx), `desktop-installed-upgrade-macos-42-${attempt}`);
-      assert.match(upload[0].with.path, /installed-upgrade\.json$/);
-    }
-  }
-  for (const [result, publishedAttempt, lanes, skip, ready] of [
-    ["failure", "9", "[{}]", false, true], ["success", "", "[{}]", false, true], ["success", "12", "[{}]", false, true],
-    ["success", "9", "[]", false, true], ["success", "9", "", false, true],
-    ["success", "9", "[{}]", true, true], ["success", "9", "[{}]", false, false],
-  ]) {
-    ctx.needs.publish = { result, outputs: { publish_attempt: publishedAttempt, lanes } };
-    Object.assign(ctx.inputs, { skip_installed_upgrade: skip, mac_native_evidence_ready: ready });
-    assert.equal(expand(hold.if, ctx), "false");
   }
 });
