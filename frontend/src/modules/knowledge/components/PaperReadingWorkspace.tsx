@@ -61,7 +61,10 @@ function guideRequestId(error: unknown): string | undefined {
   return typeof id === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id) ? id : undefined;
 }
 
+import { PaperCitationNavigation, type PaperCitation } from "@/modules/chat/components/MarkdownViewer/paperCitation";
+
 interface Props {
+  onPaperCitation?: (target: PaperCitation) => void;
   dataset: string;
   document: string;
   title: string;
@@ -745,7 +748,10 @@ export default function PaperReadingWorkspace(p: Props) {
         </div>
         {!showGuide && p.divider}
         <div className="paper-reading-auxiliary" hidden={!auxVisible}>
-          {mountSource && p.auxiliary}
+          {mountSource && <PaperCitationNavigation.Provider value={p.eligible && p.onPaperCitation ? target => {
+            if (showGuide) setReadingMode("source");
+            p.onPaperCitation?.(target);
+          } : undefined}>{p.auxiliary}</PaperCitationNavigation.Provider>}
         </div>
       </div>
       {!showGuide && p.dock}

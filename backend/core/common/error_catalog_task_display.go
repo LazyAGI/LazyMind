@@ -3,7 +3,7 @@ package common
 import "net/http"
 
 func init() {
-	registerAdditionalErrorAlias("task event storage busy", "Task event storage is busy", http.StatusServiceUnavailable, 2006110)
+	registerAdditionalErrorAlias("task event storage busy", "Task event storage is busy", http.StatusServiceUnavailable, 2006152)
 	registerAdditionalErrorAlias("task event after terminal", "Task execution has already ended", http.StatusConflict, 2006111)
 	registerAdditionalErrorAlias("task event persistence failed", "Task event could not be saved", http.StatusInternalServerError, 2006112)
 	for _, source := range []string{"query task display failed", "unable to load task details"} {

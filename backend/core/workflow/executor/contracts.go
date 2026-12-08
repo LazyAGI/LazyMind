@@ -16,6 +16,7 @@ type AttemptContext struct {
 	LaunchRequest           string              `json:"launch_request,omitempty"`
 	UserRequest             string              `json:"user_request,omitempty"`
 	ExecutionHandle         string              `json:"-"`
+	PaperDraftRoot          string              `json:"paper_draft_root,omitempty"`
 	PostStepCheckpoint      *PostStepCheckpoint `json:"post_step_checkpoint,omitempty"`
 	ContractVersion         string              `json:"contract_version"`
 	SessionID               string              `json:"session_id"`

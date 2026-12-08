@@ -1,6 +1,8 @@
 ALTER TABLE plugin_drafts DROP COLUMN authoring_context_json;
 ALTER TABLE plugin_drafts DROP COLUMN authoring_request_hash;
 
+DROP TABLE IF EXISTS paper_draft_sections;
+
 ALTER TABLE plugin_session_steps DROP COLUMN adaptive_boundary_pending;
 DROP TABLE workflow_adaptive_assessments;
 DROP TABLE workflow_adaptive_runs;

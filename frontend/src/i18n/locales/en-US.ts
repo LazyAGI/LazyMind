@@ -1,9 +1,10 @@
 import notifications from './notifications-en-US';
+import desktopUpdates from './desktop-updates-en-US';
 import { evolutionControlsEn } from "@/modules/selfEvolution/shared/controlTranslations";
 import { enUSErrorMessages } from "./error-codes";
 
 const enUS = {
-
+  desktopUpdates,
   nodeDependency: {
     "guidePrerequisite": "Requires Node.js 22.19 or later. An existing compatible version can be used directly.",
     "title": "Node.js runtime",
@@ -2549,6 +2550,7 @@ const enUS = {
     },
     setupFeedback: {
       environmentMismatch: "The existing connection configuration belongs to another LazyMind environment. Check the current environment, then configure access again.",
+      codexSwitchDeployment: "Codex has a connection from another deployment. Turn on the switch to connect it to this deployment.",
       workbuddyRegistrationOccupied: "WorkBuddy is connected to another LazyMind deployment. Disconnect it from that deployment before connecting it here.",
       readFailed: "Unable to read connection settings. Check again.",
       enableFailed: "Could not enable the connection. Try again.",
@@ -2807,6 +2809,7 @@ const enUS = {
     statusTimedOut: "Agent status check timed out. Refresh to check again.",
     bridgeUnavailable: "The local Agent service is unavailable. Open LazyMind Desktop or run make assistant-bridge-start in a development checkout.",
     bridgePlatformMismatch: "This page and the Assistant Bridge are running on different operating systems. For Windows with WSL/Docker, stop the WSL/Linux Bridge and start the native Windows Bridge.",
+    bridgeVersionMismatch: "The local Assistant Bridge is incompatible with this page. Start the bridge from the LazyMind checkout serving this page, then refresh.",
     dshExecutorConnect: "Connect the DSH plugin using the installation guide first",
     dshExecutorWaiting: "Waiting for the DSH plugin to provide chat execution. Install the latest plugin and open DSH.",
     executorDetectionReady: "Local detection service is ready",
@@ -4564,6 +4567,9 @@ const enUS = {
       invalid: "Enter a valid HEX, RGB or RGBA color value.",
     },
     writerImageGroups: {
+      insertBefore: "Insert image before",
+      insertAfter: "Insert image after",
+      insertInside: "Insert image inside this block",
       merge: "Merge into sliding gallery",
       title: "Image display",
       setSliding: "Set as sliding gallery",
@@ -4768,6 +4774,7 @@ const enUS = {
       },
     },
     writerMarkdown: {
+      exitEditing: "Exit editing",
       documentRegion: "Markdown document",
       uploadImage: {
         dialogTitle: "Image settings",
@@ -5413,6 +5420,7 @@ const enUS = {
     workflowStatusInputsChanged: "Waiting to regenerate",
     workflowRegenerate: "Regenerate",
     workflowStatusWaiting: "Waiting for approval",
+    workflowReplyNeeded: "Reply needed",
     workflowStatusWaitingInput: "Waiting for user input",
     workflowStatusNextStep: "Waiting for next step",
     workflowStatusStartFailed: "Failed to start",
@@ -5732,6 +5740,7 @@ const enUS = {
     unpinConversationSuccess: "Conversation unpinned",
     pinConversationFailed: "Could not update the pinned state. Please retry.",
     filterConversationType: "Filter conversation source",
+    loadingConversationSources: "Checking conversation sources…",
     lazyMindConversation: "LazyMind conversations",
     selectAtLeastOneConvType: "Please select at least one",
     selectConversationToExport: "Please select conversations to export first",
@@ -12027,7 +12036,7 @@ const enUS = {
     batchProgress: "Organizing batch {{current}}/{{total}}",
     cancelConfirm: "Cancel this organization?", cancelConfirmHint: "The results will not be applied. Conversations will keep their existing groups.", confirmCancel: "Confirm cancellation", continueOrganizing: "Continue organizing",
     groups: "Conversation groups", newGroup: "New conversation group", editGroup: "Edit conversation group", groupName: "Group name",
-    scope: "Scope (optional)", save: "Save", removeGroup: "Remove group", moveToGroup: "Move to group",
+    scope: "Scope (optional)", save: "Save", removeGroup: "Delete group", moveToGroup: "Move to group",
     removeFromGroup: "Remove from current group", newAndMove: "Create group and move", organize: "Organize free conversations",
     recentResult: "Most recent organization", more: "Organization options", title: "Conversation organization", noResult: "No organization result yet",
     assigned: "Grouped", free: "Not grouped", keepFree: "Keep ungrouped", done: "Organization complete",
@@ -12043,8 +12052,8 @@ const enUS = {
     deleteLocked: "Previously ungrouped conversations cannot be deleted, archived, or moved during organization. You can still read and continue chats; new conversations are unaffected.",
     namesLocked: "Groups cannot be created or renamed while organization is running",
     nameDuplicate: "This group name already exists", scopeHint: "Describe which conversations belong here. Editing scope does not move existing members.", failedHint: "Conversations and groups were left unchanged.", canceledHint: "The snapshot is unlocked and conversation assignments are unchanged.", summary: "Grouped {{organized}} · Ungrouped {{free}} · Skipped {{skipped}}", corrected: "Adjusted", editGroupShort: "Edit group", undo: "Undo this organization", createAndMove: "Create and move", movedTo: "Moved to “{{name}}”", newAndMoveEllipsis: "Create group and move…", createdAndMoved: "Created “{{name}}” and moved the conversation",
-    created: "Conversation group created", updated: "Conversation group updated", removeConfirm: "Remove “{{name}}”?",
-    removeHint: "Its conversations will become ungrouped. Pinned and archived states are preserved.",
+    created: "Conversation group created", updated: "Conversation group updated", removeConfirm: "Delete conversation group “{{name}}”?",
+    removeHint: "Conversations in this group will be kept and become ungrouped.",
     expandGroup: "Expand conversation group {{name}}", collapseGroup: "Collapse conversation group {{name}}", newChatInGroup: "Start a conversation in this group",
     newChatInNamedGroup: "Start a conversation in {{name}}", groupMore: "More actions for {{name}}", noUnpinned: "No unpinned conversations in this group",
     selectAllInGroup: "Select all conversations in {{name}}",

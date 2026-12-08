@@ -90,7 +90,6 @@ vi.mock("@/modules/vocabulary/cloudApi", () => ({ listCloudConnections: async ()
 vi.mock("./userEnvApi", () => ({ listUserEnvironmentVariables: mocks.listUserEnvironmentVariables }));
 vi.mock("@/modules/admin/pages/group", () => ({ default: () => null }));
 vi.mock("@/modules/admin/pages/user", () => ({ default: () => null }));
-vi.mock("./KnowledgeDataSettings", () => ({ default: () => <h1>Knowledge configuration</h1> }));
 vi.mock("@/modules/modelProvider/pages/ExternalServicesPage", () => ({
   default: ({ visibleCategories, parsingControl }: { visibleCategories: string[]; parsingControl?: ReactNode }) => <>
     <output aria-label="Service categories">{visibleCategories.join(",")}</output>
@@ -301,6 +300,43 @@ describe("Settings overview", () => {
     }
   });
 
+  it.each([
+    ["settingsPage.manageTools", "settingsPage.systemTools.builtinTitle"],
+    ["settingsPage.checkDeps", "modelProvider.external.dependencyCategoryTitle"],
+  ])("highlights the destination of %s within system tools", async (action, heading) => {
+    const t = await renderOverview();
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(card(t("settingsPage.sections.systemTools")).getByRole("button", { name: t(action) }));
+      const destination = screen.getByRole("heading", { name: t(heading) });
+      expect(destination.closest("[data-overview-highlight]")).not.toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(1900));
+      expect(destination.closest("[data-overview-highlight]")).not.toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(destination.closest("[data-overview-highlight]")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(routeParams().get("section")).toBe("system_tools");
+  });
+
+  it("opens the knowledge page without highlighting any group from the card footer", async () => {
+    const t = await renderOverview();
+    const title = t("settingsPage.sections.knowledge");
+    fireEvent.click(card(title).getByRole("button", { name: t("settingsPage.goToDetailAria", { title }) }));
+    await screen.findByRole("heading", { level: 2, name: t("settingsPage.knowledge.groups.data.title") });
+    expect(document.querySelector("[data-overview-highlight]")).toBeNull();
+    expect(routeParams().has("group")).toBe(false);
+  });
+
+  it("skips the cue when only the built-in tools module is available", async () => {
+    mocks.mode = "cloud";
+    const t = await renderOverview();
+    fireEvent.click(card(t("settingsPage.sections.systemTools")).getByRole("button", { name: t("settingsPage.manageTools") }));
+    await screen.findByRole("heading", { name: t("settingsPage.systemTools.builtinTitle") });
+    expect(document.querySelector("[data-overview-highlight]")).toBeNull();
+  });
+
   it("opens environment variables from the overview and preserves the return route", async () => {
     mocks.listUserEnvironmentVariables.mockResolvedValueOnce([
       { name: "TEST_SERVICE_TOKEN", enabled: true }, { name: "TEST_SERVICE_URL", enabled: false },
@@ -311,7 +347,8 @@ describe("Settings overview", () => {
     expect(await environment.findByText(t("settingsPage.knowledge.enabledCount", { enabled: 1, registered: 2 }))).toBeVisible();
     expect(environment.queryByText(/TEST_SERVICE_/)).not.toBeInTheDocument();
     fireEvent.click(environment.getByRole("button", { name: t("settingsPage.goToDetailAria", { title }) }));
-    await screen.findByRole("heading", { level: 1, name: title });
+    expect(await screen.findByRole("heading", { level: 1, name: title })).toBeVisible();
+    expect(document.querySelector("[data-overview-highlight]")).toBeNull();
     expect(routeParams().get("section")).toBe("env_vars");
     expect(routeParams().get("return_to")).toBe("/agent/chat/home/test-conversation");
   });
@@ -324,6 +361,7 @@ describe("Settings overview", () => {
       const title = t(`admin.${labelKey}`);
       fireEvent.click(organization.getByRole("button", { name: t("settingsPage.goToDetailAria", { title }) }));
       expect(await screen.findByRole("tab", { name: title, selected: true })).toBeVisible();
+      expect(document.querySelector("[data-overview-highlight]")).toBeNull();
       expect(routeParams().get("section")).toBe("organization");
       expect(routeParams().get("view")).toBe(view);
       expect(routeParams().get("return_to")).toBe("/agent/chat/home/test-conversation");
@@ -362,6 +400,7 @@ describe("Settings overview", () => {
     }));
     await screen.findByLabelText("Service categories");
     expect(screen.getByLabelText("Service categories")).toHaveTextContent("parsing");
+    expect(document.querySelector("[data-overview-highlight]")).toBeNull();
     expect(screen.getByRole("switch", { name: t("settingsPage.knowledge.documentParsingAria") })).toBeChecked();
     expect(routeParams().get("section")).toBe("model_defaults");
     expect(routeParams().get("service")).toBe("parsing");
@@ -376,7 +415,9 @@ describe("Settings overview", () => {
       fireEvent.click(card(t("settingsPage.sections.knowledge")).getByRole("button", {
         name: t("settingsPage.knowledge.openConfigAria", { name: title }),
       }));
-      await screen.findByRole("heading", { name: "Knowledge configuration" });
+      const destination = await screen.findByRole("heading", { level: 2, name: title });
+      await waitFor(() => expect(destination.closest("section")).toHaveAttribute("data-overview-highlight"));
+      expect(document.querySelectorAll("[data-overview-highlight]")).toHaveLength(1);
       expect(routeParams().get("section")).toBe("knowledge");
       expect(routeParams().get("group")).toBe(group);
       expect(routeParams().has("tool")).toBe(false);

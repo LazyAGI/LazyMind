@@ -94,7 +94,7 @@ for (const representation of ['markdown', 'ir'] as const) {
         registerFlush: (key, flush) => { flushers.set(key, flush); return () => { flushers.delete(key); }; },
         registerFooterAction: (_key, next) => { if (next?.icon === 'write-back') action = next; return () => {}; },
       }}><SlotRenderer slot={slot} sessionId='unknown-session' onRefresh={vi.fn()} /></SlotEditingContext.Provider>);
-      const editButton = screen.queryAllByRole('button', { name: /^(编辑|Edit)$/i })[0];
+      const editButton = screen.queryAllByRole('button', { name: /^(编辑文本|编辑|Edit text|Edit)$/i })[0];
       if (editButton) fireEvent.click(editButton);
       const editor = await screen.findByRole('textbox', { name: representation === 'markdown' ? 'markdown editing surface' : 'IR editing surface' });
       fireEvent.change(editor, { target: { value: representation === 'markdown' ? '# Edited markdown' : 'Edited IR' } });
@@ -150,6 +150,7 @@ it.each(['markdown', 'ir'])('%s editing surface control uses the real registered
     : <WriterIRControl document={{ document_id: 'ir', title: 'IR', stage: 'draft', ui_editable: true,
       blocks: [{ node_id: 'p', type: 'paragraph', content: 'Original IR' }] }} editingKey='control' sourceRevision={3} onSave={save} />
   }</SlotEditingContext.Provider>);
+  if (kind === 'markdown') fireEvent.click(screen.getByRole('button', { name: 'Edit text' }));
   const editor = await screen.findByRole('textbox', { name: kind === 'markdown' ? 'markdown editing surface' : 'IR editing surface' });
   fireEvent.change(editor, { target: { value: kind === 'markdown' ? '# Edited markdown' : 'Edited IR' } });
   await waitFor(() => expect(flush).toBeTypeOf('function'));
@@ -170,6 +171,7 @@ it.each(['markdown', 'ir'] as const)('%s: keeps autosaved edits separate from th
   render(<SlotEditingContext.Provider value={{ setEditing: vi.fn(), registerFlush: () => () => {},
     registerFooterAction: (_key, next) => { if (next?.icon === 'write-back') action = next; return () => {}; },
   }}><SlotRenderer slot={slot} sessionId='unknown-session' /></SlotEditingContext.Provider>);
+  if (representation === 'markdown') fireEvent.click(screen.getByRole('button', { name: 'Edit text' }));
   const editor = await screen.findByRole('textbox', { name: representation === 'markdown' ? 'markdown editing surface' : 'IR editing surface' });
   await waitFor(() => expect(action?.disabled).toBe(false));
   act(() => action!.onClick());

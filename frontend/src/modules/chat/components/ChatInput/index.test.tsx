@@ -1157,9 +1157,9 @@ describe("ChatInput model switch save lock", () => {
     expect(screen.getByTestId("local-workspace-control")).toHaveTextContent("conversation-1");
   });
 
-  it("reports whether the compact resource picker is open, aligns its action icons, and closes after choosing an action", async () => {
-    render(<ChatInput value="" onChange={vi.fn()} isChatContent
-      showConversationConfig={false} showHistoryButton={false} showPromptSuggestions={false} showSkillDeposit={false} />);
+  it.each([false, true])("prioritizes attachments and knowledge in the resource picker (existing chat: %s) and closes after selection", async (isChatContent) => {
+    render(<ChatInput value="" onChange={vi.fn()} isChatContent={isChatContent}
+      showConversationConfig={false} showHistoryButton={false} showPromptSuggestions={false} showSkillDeposit />);
 
     const trigger = screen.getByRole("button", { name: "chat.addResource" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
@@ -1170,7 +1170,10 @@ describe("ChatInput model switch save lock", () => {
     const menu = document.getElementById(trigger.getAttribute("aria-controls")!)!;
     expect(menu).toContainElement(attachment);
     const actions = within(menu).getAllByRole("button");
-    expect(actions).toHaveLength(4);
+    expect(actions.map(action => action.textContent?.trim())).toEqual([
+      "chat.addAttachment", "chat.knowledgeBase", ...(isChatContent ? ["chat.skillDeposit"] : []),
+      "recording.title", "chat.promptTemplate",
+    ]);
     for (const action of actions) {
       expect.soft(action.firstElementChild).toHaveClass("chat-add-resource-menu-icon");
     }

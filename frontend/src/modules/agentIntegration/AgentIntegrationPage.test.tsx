@@ -125,6 +125,7 @@ vi.mock("react-i18next", () => ({
         "agentIntegration.connectionRequired": "待连接",
         "agentIntegration.bridgeUnavailable": "本机助理桥接器未运行",
         "agentIntegration.bridgePlatformMismatch": "当前检测到的是 WSL/Linux 助理桥接器，请启动 Windows 原生桥接器。",
+        "agentIntegration.bridgeVersionMismatch": zhCN.agentIntegration.bridgeVersionMismatch,
         "agentIntegration.sessionPrivacyNotice": `启用后，LazyMind 会读取 ${agent} 的本机会话信息；关闭后停止读取。`,
         "agentIntegration.guideFooter": "完成后重新检测",
         "agentIntegration.checkAgain": "重新检测",
@@ -1034,16 +1035,15 @@ describe("AgentIntegrationPage", () => {
     await waitFor(() => expect(screen.queryByText(zhCN.agentIntegration.statusTimedOut)).not.toBeInTheDocument());
   });
 
-  it("reports a platform mismatch without calling the Bridge unavailable", async () => {
-    mocks.statuses.mockResolvedValue({
-      ok: false,
-      reason: "platform_mismatch",
-      error: new Error("LazyMind is open on windows, but Assistant Bridge is running on linux."),
-    });
+  it.each([
+    ["platform_mismatch", /WSL\/Linux 助理桥接器/],
+    ["bridge_version_mismatch", zhCN.agentIntegration.bridgeVersionMismatch],
+  ])("reports %s without calling the Bridge unavailable", async (reason, text) => {
+    mocks.statuses.mockResolvedValue({ ok: false, reason });
 
     render(<AgentIntegrationPage />);
 
-    expect(await screen.findByText(/WSL\/Linux 助理桥接器/)).toBeInTheDocument();
+    expect(await screen.findByText(text)).toBeInTheDocument();
     expect(screen.queryByText("本机助理桥接器未运行")).not.toBeInTheDocument();
     expect(mocks.statuses).toHaveBeenCalledOnce();
   });
@@ -1800,25 +1800,30 @@ describe("AgentIntegrationPage", () => {
     expect(mocks.action).toHaveBeenCalledTimes(1);
   });
 
-  it("lets Codex clear another environment's configuration", async () => {
+  it("switches Codex from the target deployment after restart confirmation", async () => {
     const agent = "codex";
-    const configured = { agent, display_name: agent, state: "conflict", enabled: true,
-      can_disconnect: true, message: "An MCP server named lazymind already exists",
+    const connected = connectedInboundStatus(agent);
+    const configured = { ...connected, state: "conflict", enabled: false,
+      can_connect: true, can_disconnect: false, message: "An MCP server named lazymind already exists",
       diagnostic_id: "configuration-test", diagnostic_log: "~/logs/agent-setup.log",
-      issue: { code: "environment_mismatch" },
-      requirements: [{ id: `${agent}_desktop`, satisfied: true }] };
+      issue: { code: "environment_mismatch" }, connection: undefined };
     mocks.statuses.mockResolvedValue({ ok: true, data: { [agent]: configured } });
-    mocks.action.mockResolvedValue({ ok: true, data: { ...configured, state: "ready", enabled: false, can_disconnect: false, issue: undefined, message: "" } });
+    mocks.action.mockResolvedValue({ ok: true, data: connected });
     render(<AgentIntegrationPage />);
     const card = expandAgent(agent);
-    await within(card).findByText(zhCN.agentIntegration.setupFeedback.environmentMismatch);
+    await within(card).findByText(zhCN.agentIntegration.setupFeedback.codexSwitchDeployment);
     expect(within(card).queryByText(/MCP server named/)).not.toBeInTheDocument();
     const toggle = within(card).getAllByRole("switch")[0];
-    expect(toggle).toBeChecked();
+    expect(toggle).not.toBeChecked();
     expect(toggle).toBeEnabled();
     fireEvent.click(toggle);
-    await waitFor(() => expect(toggle).not.toBeChecked());
-    expect(mocks.action).toHaveBeenCalledWith(agent, "disconnect");
+    const guide = zhCN.agentIntegration.codexInstallGuide;
+    const dialog = await screen.findByRole("dialog", { name: guide.title });
+    expect(dialog).toHaveTextContent(guide.saveDescription);
+    expect(mocks.action).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: guide.saveAndContinue }));
+    await waitFor(() => expect(mocks.action.mock.calls).toEqual([[agent, "connect"]]));
+    await waitFor(() => expect(toggle).toBeChecked());
   });
 
   it.each(["cursor", "raccoon", "traework", "deepseek-harness"])("lets %s connect over another deployment's managed registration", async (agent) => {
@@ -2071,7 +2076,7 @@ describe("AgentIntegrationPage", () => {
     mocks.statuses.mockResolvedValue({ ok: false, reason: "unavailable" });
     await act(async () => { fireEvent.focus(window); });
     expect(within(card).getByRole("alert")).toHaveTextContent(expected);
-    expect(within(card).getByRole("alert")).toHaveTextContent(retryI18n.t("agentIntegration.repairRequest.inspectionUnavailable"));
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent(retryI18n.t("agentIntegration.repairRequest.inspectionUnavailable")));
     expect(within(card).getByText(retryI18n.t("agentIntegration.setupFeedback.unknown"))).toBeInTheDocument();
     fireEvent.click(within(card).getByRole("button", { name: retryI18n.t("agentIntegration.workbuddyInstallGuide.reconnect") }));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
@@ -2218,6 +2223,21 @@ describe("AgentIntegrationPage", () => {
     await within(card).findByText(zhCN.agentIntegration.workbuddyErrors.startup_unavailable);
     expect(within(card).getByRole("switch", { name: "WorkBuddy 使用 LazyMind" })).toBeChecked();
     expect(mocks.action).not.toHaveBeenCalled();
+  });
+
+  it("keeps a connected Codex through a transient background inspection failure", async () => {
+    const result = { ok: true, data: { codex: connectedInboundStatus("codex") } };
+    mocks.statuses.mockResolvedValue(result);
+    render(<AgentIntegrationPage />);
+    const card = expandAgent("codex");
+    await within(card).findByText(zhCN.agentIntegration.connected);
+    await waitFor(() => expect(mocks.executors).toHaveBeenCalled());
+    await act(async () => {});
+    mocks.statuses.mockClear().mockResolvedValueOnce({ ok: false, reason: "agent_status_timeout" }).mockResolvedValue(result);
+    fireEvent.focus(window);
+    await waitFor(() => expect(mocks.statuses).toHaveBeenCalledTimes(2));
+    expect(within(card).getByText(zhCN.agentIntegration.connected)).toBeVisible();
+    expect(within(card).queryByText(zhCN.agentIntegration.repairRequest.inspectionUnavailable)).toBeNull();
   });
 
   it("marks DSH health unknown after bridge loss and recovers on focus without changing the enabled choice", async () => {

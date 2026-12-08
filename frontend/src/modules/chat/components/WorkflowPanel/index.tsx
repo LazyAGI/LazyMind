@@ -1,4 +1,5 @@
 import { AcademicSummaryContext } from '@/modules/knowledge/components/PaperTasks/academicSummaryContext';
+import { stripConfirmedParameters, workflowIntentText } from '../../utils/workflowRequestText';
 import WorkflowInputRequestCard from './WorkflowInputRequest';
 import { workflowToolbarTooltipProps } from './workflowToolbarTooltip';
 import { answerAdaptiveQuestion, getAdaptiveVersions } from '@/modules/workflow/workflowAdaptiveApi';
@@ -30,6 +31,8 @@ import WorkflowIcon from '@/modules/workflow/components/WorkflowIcon';
 import { message as antdMessage, Popconfirm, Popover, Tooltip, Dropdown, Collapse, Alert } from 'antd';
 import {
   ArrowLeftOutlined,
+  ClockCircleOutlined,
+  CloseCircleFilled,
   MoreOutlined,
   InfoCircleOutlined,
   DownloadOutlined,
@@ -105,17 +108,6 @@ const PageGroupContext = React.createContext<{ tabs: TabDef[]; pages: Record<str
 const EMPTY_TASK_CENTER_TASKS: SubAgentTask[] = [];
 const EMPTY_WORKFLOW_UI: WorkflowUI = {};
 
-/** Parse a JSON intent context string and return the text field, or '' if empty/invalid. */
-function parseIntentText(raw?: string): string {
-  if (!raw || raw === '{}') return '';
-  try {
-    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    return (parsed as Record<string, unknown>).text as string ?? '';
-  } catch {
-    return '';
-  }
-}
-
 /** Fallback: read latest selected text from a slot artifact. */
 function parseSelectedSlotText(session: WorkflowSession, slotKey: string, includeUnselected = false): string {
   const candidates = (session.slots ?? [])
@@ -147,16 +139,15 @@ function IntentPopover({
   const { t } = useTranslation();
   const wrapRef = useRef<HTMLDivElement>(null);
   const globalText =
-    parseIntentText(session.intent_context)
-    || parseSelectedSlotText(session, 'user_intent_summary', true);
+    workflowIntentText(session.intent_context)
+    || stripConfirmedParameters(parseSelectedSlotText(session, 'user_intent_summary', true));
   const stepIntents = (session.steps ?? [])
-    .filter((s) => !!parseIntentText(s.intent_context))
     .map((s, idx) => ({
       idx: idx + 1,
       stepId: s.step_id,
-      text: parseIntentText(s.intent_context),
+      text: workflowIntentText(s.intent_context),
       tabLabel: tabs.find((t) => getTabStepId(t) === s.step_id)?.label ?? s.step_id,
-    }));
+    })).filter(s => s.text.trim() && s.text.trim() !== globalText.trim());
 
   useEffect(() => {
     function handleMouseDown(e: MouseEvent) {
@@ -2722,17 +2713,20 @@ export function WorkflowPanel({
                   )}
                   <span className='workflow-panel__tab-text'>
                     <span className='workflow-panel__tab-label'>{tab.label}</span>
-                    {isCurrentUnselectedTab && (
-                      <span className='workflow-panel__tab-current' role='img'
-                        aria-label={t('chat.workflowCurrentStep')} title={t('chat.workflowCurrentStep')} />
-                    )}
                   </span>
+                  {isCurrentUnselectedTab && (
+                    <span className='workflow-panel__tab-current' role='img'
+                      aria-label={t('chat.workflowCurrentStep')} title={t('chat.workflowCurrentStep')} />
+                  )}
                   {!['pending', 'succeeded', 'skipped'].includes(stepStatus) && !isCurrentUnselectedTab && (
                     <span
                       className={`workflow-panel__step-status workflow-panel__step-status--${stepStatus}`}
-                      aria-label={stepStatusLabel}
+                      role='img' aria-label={stepStatusLabel}
                       title={stepStatusLabel}
-                    />
+                    >
+                      {stepStatus === 'waiting_input' && <ClockCircleOutlined aria-hidden />}
+                      {stepStatus === 'failed' && <CloseCircleFilled aria-hidden />}
+                    </span>
                   )}
                 </button>
               </React.Fragment>

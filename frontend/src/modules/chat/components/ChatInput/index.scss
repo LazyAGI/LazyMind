@@ -1316,7 +1316,7 @@
     border-color: #d9e3f2;
     border-radius: 6px;
     color: #5f6b7e;
-    font-size: 11px;
+    font-size: 13px;
     font-weight: 400;
     box-shadow: none;
 
@@ -1341,7 +1341,6 @@
   .local-workspace-permission {
     min-width: 108px;
     color: #5f6b7e;
-    font-size: 11px;
 
     .ant-select-selector {
       height: 28px;
@@ -1355,6 +1354,7 @@
       display: flex;
       align-items: center;
       color: #5f6b7e;
+      font-size: 13px;
       font-weight: 400;
       line-height: 26px;
     }
@@ -2253,6 +2253,13 @@
   overscroll-behavior: contain;
   font-size: 14px;
   color: #344158;
+}
+
+.chat-add-resource-popover .ant-popover-inner {
+  width: max-content;
+  min-width: min(172px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  padding-inline: 16px;
 }
 
 .chat-composer-menu .ant-popover-inner-content {

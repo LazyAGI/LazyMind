@@ -219,7 +219,9 @@ export default function WorkflowRunPage({ embedded = false, sessionId: suppliedS
         <Tabs id="external-workflow-rail" activeKey={railTab} onChange={key => setRailTab(key as WorkflowRailTab)}
           tabBarExtraContent={<Button type="text" size="small" icon={<RightOutlined />} aria-label={t('chat.workflowRailHide')}
             title={t('chat.workflowRailHide')} onClick={() => setRailCollapsed(true)} />} items={[
-          { key: 'chat', label: t('chat.workflowRailConversation'), children:
+          { key: 'chat', label: snapshot?.session.projection?.display?.status === 'waiting_input'
+            ? t('chat.workflowRailConversation') + ' · ' + t('chat.workflowReplyNeeded')
+            : t('chat.workflowRailConversation'), children:
             conversationContent ?? (snapshot && <WorkflowRequestMessage session={snapshot.session} fallback={title} />) },
           { key: 'tasks', label: t('taskCenter.panelTitle'), disabled: !snapshot, children:
             snapshot && <TaskCenter sessionId={key} workflowSteps={snapshot.session.steps}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"gorm.io/gorm"
 	"lazymind/core/common/orm"
@@ -69,7 +70,7 @@ func settleControlledAdaptiveBoundary(ctx context.Context, db *gorm.DB, sessionI
 			return err
 		}
 		if len(failures) != 0 {
-			return errors.New(failures[0].Summary)
+			return fmt.Errorf("adaptive boundary assessment failed: %s", failures[0].Summary)
 		}
 	}
 	if pending, err := adaptiveBoundaryAssessmentPending(ctx, db, s.ID, boundary.TaskID); err != nil || pending {

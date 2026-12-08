@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { clearLocalAssistantSession, syncLocalAssistantSession } from './assistantSession';
+import { browserClientPlatform, clearLocalAssistantSession, syncLocalAssistantSession } from './assistantSession';
 
 beforeEach(() => { vi.stubEnv('VITE_LAZYMIND_ASSISTANT_BRIDGE_URL', 'http://127.0.0.1:19091'); });
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); Reflect.deleteProperty(window, 'lazymindDesktop'); });
@@ -13,9 +13,13 @@ it('does not infer permission to delete a connector login from an empty browser 
 });
 
 it('sends the failed credential snapshot with a browser cleanup request', async () => {
-  const request = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"ok":true,"cleared":false}', { status: 200 }));
+  const request = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(JSON.stringify({
+      service: 'lazymind-assistant-bridge', version: 'v12', scope: 'compose', platform: browserClientPlatform(),
+    })))
+    .mockResolvedValueOnce(new Response('{"ok":true,"cleared":false}', { status: 200 }));
   await clearLocalAssistantSession(1000, expected);
-  const init = request.mock.calls[0][1]!;
+  const init = request.mock.calls[1][1]!;
   expect(init.method).toBe('DELETE');
   expect(JSON.parse(String(init.body))).toEqual({ expected_session: expected, allow_renewed: false });
 });

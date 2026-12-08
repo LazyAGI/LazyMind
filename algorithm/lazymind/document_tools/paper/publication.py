@@ -35,7 +35,7 @@ _OBJECT = re.compile(
     r'!\[(?:\\.|[^\]\\\r\n])*\]\((?P<source>[^\s)]+)\)')
 
 
-def validate_chart_references(body, charts):
+def validate_chart_references(body, charts, *, partial=False):
     """Accept only catalog placeholders or the exact immutable resource for that chart."""
     prose = markdown_prose(body)
     if '[图表:' in prose:
@@ -53,14 +53,14 @@ def validate_chart_references(body, charts):
     figure_ids = set(catalog) | set(ids) | set(placeholders)
     anchors = [identifier for identifier in anchors if identifier in figure_ids]
     all_anchors = set(re.findall(r'<a\s+id="block-([^"]+)"\s*></a>', prose))
-    if set(links) - all_anchors:
+    if not partial and set(links) - all_anchors:
         raise ValueError('Writer manuscript contains a dangling object reference.')
     links = [identifier for identifier in links if identifier in figure_ids]
     if set(ids + anchors + links + placeholders) - catalog.keys():
         raise ValueError('Writer manuscript references an unknown chart.')
     if len(ids) != len(set(ids)) or len(anchors) != len(set(anchors)):
         raise ValueError('Duplicate chart object or anchor.')
-    if set(ids) != set(anchors) or set(links) != set(ids):
+    if set(ids) != set(anchors) or (not partial and set(links) != set(ids)):
         raise ValueError('Chart objects, anchors and prose references must agree.')
     for match in objects:
         if match['source'] not in {f'media-placeholder://{match[1]}', chart_uri(catalog[match[1]])}:

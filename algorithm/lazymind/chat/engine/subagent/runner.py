@@ -130,6 +130,7 @@ def _hard_constraints_from_params(params: Dict[str, Any]) -> str:
 
 
 DRAFT_STREAM_EVENT_TYPES = frozenset({
+    'paper_draft_prefix',
     'artifact_stream_start',
     'artifact_stream',
     'artifact_stream_end',
@@ -1055,6 +1056,7 @@ def _build_subagent_plan(
                     llm_config=llm_config,
                     keep_recent=int(_cfg['agentic_keep_full_turns']),
                     workspace=ctx.workspace_path or None,
+                    release_context_slots=extension.release_context_slots,
                 )
                 if str(ctx.agent_type or '') == 'workflow_step'
                 else None
@@ -1767,6 +1769,11 @@ async def run_subagent_stream(
                         yield _sse(pending_event)
                     stream_event = dict(merged_payload)
                     stream_event['task_id'] = task_id
+                    if stream_event.get('type') == 'paper_draft_prefix':
+                        if candidate_preview is not None:
+                            for event in candidate_preview.saved_prefix(stream_event['markdown']):
+                                yield _sse({**event, 'task_id': task_id})
+                        continue
                     if stream_event.get('type') == 'plan':
                         ctx.db.append_step(task_id, step_seq, 'plan', {
                             'steps': stream_event['steps'], 'scope_version': 2,

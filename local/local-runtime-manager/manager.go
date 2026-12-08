@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -348,6 +349,14 @@ func classifyAlgorithmStartupPortFailure(err error, cfg RuntimeConfig, paths Run
 }
 
 func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) (resultErr error) {
+	if err := recoverCommittedBootstrap(ctx, m, &cfg, &paths); err != nil {
+		return err
+	}
+	if err := bindNativeStartup(ctx, &cfg, &paths, bootstrapTransaction(cfg), cfg.OwnerToken); err != nil {
+		return err
+	}
+	storage := cloneUpdateStorage(paths.FrozenUpdateStorage)
+
 	var state RuntimeState
 	statePersisted := false
 	failureContext := runtimeFailureContext{Operation: runtimeDiagnosticOperationUp, Phase: runtimeDiagnosticPhasePreflight}
@@ -364,6 +373,9 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 			resultErr = attachRuntimeDiagnostic(resultErr, failureContext)
 			diagnostic, _ := runtimeDiagnosticFromError(resultErr)
 			if statePersisted {
+				if latest, err := readRuntimeState(paths.StateFile); err == nil && latest.OwnerToken == cfg.OwnerToken {
+					state = latest
+				}
 				failureCfg := applyStateConfig(cfg, state)
 				if runtimeFailureStateBelongsTo(paths, failureCfg) {
 					state = newStateWithServiceStatus(state, failureCfg, "failed")
@@ -391,7 +403,21 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 	if err != nil {
 		return err
 	}
+	if cfg.UpdateBootstrap != nil && state.OverallStatus == "stopped" {
+		state.ProcessCompose.APIPort = 0
+	}
 	stateCfg := applyStateConfig(freshCfg, state)
+	if freshCfg.UpdateStorage.Version == 2 {
+		stateCfg.UpdateStorage.Version = 2
+		stateCfg.UpdateStorage.VectorEngine = stateCfg.ModeProfile.VectorStore.Engine
+		stateCfg.UpdateStorage.VectorPath = stateCfg.ModeProfile.VectorStore.DBPath
+		stateCfg.UpdateStorage.LayoutSource = "resolved-runtime"
+	}
+	if storage != nil {
+		if err := restoreRuntimeStorage(&stateCfg, &paths, storage); err != nil {
+			return err
+		}
+	}
 	if state.ProcessCompose.APIPort > 0 && m.probeAPI(state.ProcessCompose.APIPort, 500*time.Millisecond) {
 		if err := activeRuntimeOwnershipError(state, cfg); err != nil {
 			failureContext.Fact = runtimeFailureFactInstanceConflict
@@ -400,7 +426,8 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 			return err
 		}
 	}
-	if m.isExistingRuntimeRunning(ctx, state, stateCfg, paths) {
+	windowsBootstrap := runtime.GOOS == "windows" && cfg.UpdateBootstrap != nil
+	if !windowsBootstrap && m.isExistingRuntimeRunning(ctx, state, stateCfg, paths) {
 		return m.reportExistingRuntime(ctx, state, stateCfg, paths)
 	}
 	releaseLock, err := acquireUpLock(paths)
@@ -408,12 +435,31 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 		return err
 	}
 	defer releaseLock()
+	if windowsBootstrap {
+		if err := recheckWindowsBootstrapOwner(ctx, cfg, paths); err != nil {
+			return err
+		}
+	}
 
 	state, err = readOrNewState(paths, cfg)
 	if err != nil {
 		return err
 	}
+	if cfg.UpdateBootstrap != nil && state.OverallStatus == "stopped" {
+		state.ProcessCompose.APIPort = 0
+	}
 	stateCfg = applyStateConfig(freshCfg, state)
+	if freshCfg.UpdateStorage.Version == 2 {
+		stateCfg.UpdateStorage.Version = 2
+		stateCfg.UpdateStorage.VectorEngine = stateCfg.ModeProfile.VectorStore.Engine
+		stateCfg.UpdateStorage.VectorPath = stateCfg.ModeProfile.VectorStore.DBPath
+		stateCfg.UpdateStorage.LayoutSource = "resolved-runtime"
+	}
+	if storage != nil {
+		if err := restoreRuntimeStorage(&stateCfg, &paths, storage); err != nil {
+			return err
+		}
+	}
 	if state.ProcessCompose.APIPort > 0 && m.probeAPI(state.ProcessCompose.APIPort, 500*time.Millisecond) {
 		if err := activeRuntimeOwnershipError(state, cfg); err != nil {
 			failureContext.Fact = runtimeFailureFactInstanceConflict
@@ -441,7 +487,11 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 	state.RepoRoot = cfg.RepoRoot
 	state.ResourcesRoot = cfg.ResourcesRoot
 	state.RuntimeRoot = cfg.RuntimeRoot
+	committedTx, committedRelease := state.Config.NativeCommittedTx, state.Config.NativeCommittedReleaseID
 	state.Config = snapshotRuntimeConfig(stateCfg)
+	if storage != nil {
+		state.Config.NativeCommittedTx, state.Config.NativeCommittedReleaseID = committedTx, committedRelease
+	}
 	state = newStateWithServiceStatus(state, stateCfg, "stopped")
 	state.OverallStatus = "starting"
 	if err := writeRuntimeState(paths.StateFile, state); err != nil {
@@ -491,6 +541,12 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 	if err != nil {
 		return err
 	}
+	if storage != nil {
+		freshCfg.UpdateBootstrap = cfg.UpdateBootstrap
+		if err := restoreRuntimeStorage(&freshCfg, &paths, storage); err != nil {
+			return err
+		}
+	}
 	if err := ensureRuntimeDirs(freshCfg, paths); err != nil {
 		return err
 	}
@@ -520,6 +576,12 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Configuration and Python setup have consumed this CLI's verified files.
+	// The supervisor authenticates service callers and pins its own inputs.
+	if err := checkActionRecord(ctx); err != nil {
+		return err
+	}
+	releaseActionPins(ctx)
 	for attempt := 1; attempt <= maxAutomaticPortStartupAttempts; attempt++ {
 		attemptCfg, attemptPaths, configErr := NewRuntimeConfigWithOptions(RuntimeConfigOptions{
 			Profile:         cfg.Profile,
@@ -531,6 +593,12 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 		})
 		if configErr != nil {
 			return configErr
+		}
+		if storage != nil {
+			attemptCfg.UpdateBootstrap = cfg.UpdateBootstrap
+			if err := restoreRuntimeStorage(&attemptCfg, &attemptPaths, storage); err != nil {
+				return err
+			}
 		}
 		if err := ensureRuntimeDirs(attemptCfg, attemptPaths); err != nil {
 			return err
@@ -561,7 +629,7 @@ func (m *RuntimeManager) Up(ctx context.Context, cfg RuntimeConfig, paths Runtim
 	return errors.New("local runtime exhausted automatic port allocation attempts")
 }
 
-func (m *RuntimeManager) startRuntimeAttempt(ctx context.Context, attempt int, cfg RuntimeConfig, paths RuntimePaths, state *RuntimeState) error {
+func (m *RuntimeManager) startRuntimeAttempt(ctx context.Context, attempt int, cfg RuntimeConfig, paths RuntimePaths, state *RuntimeState) (resultErr error) {
 	plan := buildRuntimeProcessPlan(cfg)
 	m.printPortResolutionSummary(cfg)
 	if err := writeServiceEndpointFiles(paths, serviceEndpointsFromConfig(cfg)); err != nil {
@@ -636,7 +704,28 @@ func (m *RuntimeManager) startRuntimeAttempt(ctx context.Context, attempt int, c
 	}
 
 	m.progressf("starting process-compose supervisor on 127.0.0.1:%d", cfg.ProcessComposePort)
-	if err := m.processCompose.Up(ctx, cfg, paths); err != nil {
+	var identityServer *startupIdentityServer
+	if _, realSupervisor := m.processCompose.runner.(*ExecRunner); realSupervisor {
+		identityServer = newStartupIdentityServer(ctx, cfg, paths)
+	}
+	if identityServer != nil {
+		defer identityServer.cancel()
+	}
+	resultsDir := ""
+	cleanupResults := func() {
+		if resultsDir != "" {
+			_ = os.RemoveAll(resultsDir)
+			resultsDir = ""
+		}
+	}
+	if runtime.GOOS == "windows" && cfg.UpdateBootstrap != nil {
+		resultsDir, err = os.MkdirTemp(paths.RunDir, bootstrapResultsPrefix)
+		if err != nil {
+			return err
+		}
+		defer cleanupResults()
+	}
+	if err := m.processCompose.startSupervisor(ctx, cfg, paths, identityServer, resultsDir); err != nil {
 		failureCtx := attemptContext(runtimeDiagnosticPhaseSupervisorStart, processComposeServiceName, "127.0.0.1", "", cfg.ProcessComposePort, 15*time.Second)
 		return fail(classifyPortFailure(err, failureCtx, processComposeServiceName, "127.0.0.1", cfg.ProcessComposePort), failureCtx)
 	}
@@ -665,6 +754,20 @@ func (m *RuntimeManager) startRuntimeAttempt(ctx context.Context, attempt int, c
 			return fail(logErr, attemptContext(runtimeDiagnosticPhaseSupervisorStart, processComposeServiceName, "127.0.0.1", "", cfg.ProcessComposePort, 0))
 		}
 	default:
+	}
+	startupCtx := ctx
+	var stopMonitor func()
+	if runtime.GOOS == "windows" && cfg.UpdateBootstrap != nil {
+		ctx, stopMonitor = monitorBootstrapServices(ctx, cfg.ProcessComposePort, token, plan, resultsDir)
+		defer func() {
+			stopMonitor()
+			var exit *bootstrapServiceExit
+			if errors.As(context.Cause(ctx), &exit) {
+				details := attemptContext(runtimeDiagnosticPhaseServiceReadiness, exit.Service, "", "", 0, m.upTimeout)
+				details.Fact = runtimeFailureFactProcessExited
+				resultErr = fail(exit, details)
+			}
+		}()
 	}
 	if plan.includes(sqliteServerProcessName) {
 		if err := m.waitForSQLiteServerHealthy(ctx, cfg.SQLiteServerPort, m.upTimeout); err != nil {
@@ -759,10 +862,21 @@ func (m *RuntimeManager) startRuntimeAttempt(ctx context.Context, attempt int, c
 		}
 	}
 
+	if stopMonitor != nil {
+		stopMonitor()
+		cleanupResults()
+		var exit *bootstrapServiceExit
+		if errors.As(context.Cause(ctx), &exit) {
+			return exit
+		}
+	}
 	*state = newStateWithServiceStatus(*state, cfg, "running")
 	state.OverallStatus = "ready"
 	state.Diagnostic = nil
 	state.UpdatedAt = m.now().UTC().Format(time.RFC3339)
+	if identityServer != nil {
+		identityServer.stopAccepting()
+	}
 	if err := writeRuntimeState(paths.StateFile, *state); err != nil {
 		return err
 	}
@@ -771,7 +885,7 @@ func (m *RuntimeManager) startRuntimeAttempt(ctx context.Context, attempt int, c
 		return nil
 	}
 	if cfg.Profile == "desktop" {
-		return m.waitForDesktopRuntimeStop(ctx, paths)
+		return m.waitForDesktopRuntimeStop(startupCtx, paths)
 	}
 	return nil
 }
@@ -804,6 +918,9 @@ func runtimeFailureStateBelongsTo(paths RuntimePaths, cfg RuntimeConfig) bool {
 func (m *RuntimeManager) Warmup(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) (err error) {
 	if cfg.MaintenanceMode != installerWarmupMaintenanceMode {
 		return fmt.Errorf("warmup requires maintenance mode %q", installerWarmupMaintenanceMode)
+	}
+	if err := bindNativeStartup(ctx, &cfg, &paths, bootstrapTransaction(cfg), cfg.OwnerToken); err != nil {
+		return err
 	}
 	defer func() {
 		downErr := m.Down(context.Background(), cfg, paths)
@@ -1111,10 +1228,10 @@ func (m *RuntimeManager) Down(ctx context.Context, cfg RuntimeConfig, paths Runt
 	}
 	if !fallbackCleanup {
 		recordFailure(m.killStaleRuntimeProcesses(context.Background(), cfg, paths), runtimeDownFailureContext(paths, ""))
-		if err := m.waitForRuntimeStopped(ctx, cfg, paths); err != nil {
+		if err := m.waitForRuntimeStopped(ctx, cfg, paths, false); err != nil {
 			m.progressf("process-compose supervisor still reachable; stopping recorded supervisor process")
 			recordFailure(m.stopProcessComposeSupervisor(context.Background(), paths), runtimeDownFailureContext(paths, processComposeServiceName))
-			recordFailure(m.waitForRuntimeStopped(ctx, cfg, paths), runtimeDownFailureContext(paths, processComposeServiceName))
+			recordFailure(m.waitForRuntimeStopped(ctx, cfg, paths, false), runtimeDownFailureContext(paths, processComposeServiceName))
 		}
 	} else {
 		if downErr != nil {
@@ -1181,7 +1298,7 @@ func (m *RuntimeManager) Down(ctx context.Context, cfg RuntimeConfig, paths Runt
 			recordFallbackFailure(m.killStaleRuntimeProcesses(context.Background(), cfg, paths), runtimeDownFailureContext(paths, ""))
 		}
 		if fallbackErr == nil {
-			recordFallbackFailure(m.waitForRuntimeStopped(ctx, cfg, paths), runtimeDownFailureContext(paths, processComposeServiceName))
+			recordFallbackFailure(m.waitForRuntimeStopped(ctx, cfg, paths, false), runtimeDownFailureContext(paths, processComposeServiceName))
 		}
 		downErr = fallbackErr
 		failureContext = fallbackFailureContext
@@ -1191,6 +1308,14 @@ func (m *RuntimeManager) Down(ctx context.Context, cfg RuntimeConfig, paths Runt
 	}
 	if downErr != nil {
 		return downErr
+	}
+	// A remaining proxy listener is a shutdown failure. It must not trigger
+	// the supervisor's PID-file fallback after that supervisor has stopped.
+	if runtime.GOOS == "windows" && cfg.Profile == "desktop" && cfg.LocalProxy.Port > 0 {
+		if err := m.waitForRuntimeStopped(ctx, cfg, paths, true); err != nil {
+			failureContext = runtimeDownFailureContext(paths, localProxyProcessName)
+			return err
+		}
 	}
 	state = newStateWithServiceStatus(state, cfg, "stopped")
 	state.OverallStatus = "stopped"
@@ -1459,7 +1584,7 @@ func (m *RuntimeManager) waitForProcessComposeAPI(ctx context.Context, port int,
 	}
 }
 
-func (m *RuntimeManager) waitForRuntimeStopped(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths) error {
+func (m *RuntimeManager) waitForRuntimeStopped(ctx context.Context, cfg RuntimeConfig, paths RuntimePaths, checkProxyPort bool) error {
 	timeout := m.downTimeout
 	if timeout <= 0 {
 		timeout = time.Duration(defaultLocalDownTimeout) * time.Second
@@ -1473,6 +1598,7 @@ func (m *RuntimeManager) waitForRuntimeStopped(ctx context.Context, cfg RuntimeC
 
 	for {
 		apiAlive := cfg.ProcessComposePort > 0 && m.probeAPI(cfg.ProcessComposePort, 500*time.Millisecond)
+		proxyAlive := checkProxyPort && tcpOK(ctx, "127.0.0.1", cfg.LocalProxy.Port, 500*time.Millisecond)
 		authAlive := false
 		if _, statErr := os.Stat(paths.AuthServicePIDFile); statErr == nil && cfg.AuthService.Port > 0 {
 			authAlive = m.probeAuth(cfg.AuthService.Port, 500*time.Millisecond)
@@ -1485,13 +1611,19 @@ func (m *RuntimeManager) waitForRuntimeStopped(ctx context.Context, cfg RuntimeC
 		if _, statErr := os.Stat(paths.MilvusLitePIDFile); statErr == nil && cfg.ModeProfile.VectorStore.ManagedProcess && cfg.ModeProfile.VectorStore.Port > 0 {
 			milvusAlive = tcpOK(ctx, "127.0.0.1", cfg.ModeProfile.VectorStore.Port, 500*time.Millisecond)
 		}
-		if !apiAlive && !authAlive && !sqliteAlive && !milvusAlive {
+		if !apiAlive && !proxyAlive && !authAlive && !sqliteAlive && !milvusAlive {
+			if checkProxyPort {
+				return ctx.Err()
+			}
 			return nil
 		}
 		if !m.now().Before(nextReport) {
 			blockers := make([]string, 0, 5)
 			if apiAlive {
 				blockers = append(blockers, "process-compose API")
+			}
+			if proxyAlive {
+				blockers = append(blockers, localProxyProcessName)
 			}
 			if authAlive {
 				blockers = append(blockers, "auth-service")
@@ -1515,6 +1647,9 @@ func (m *RuntimeManager) waitForRuntimeStopped(ctx context.Context, cfg RuntimeC
 			blockers := make([]string, 0, 4)
 			if apiAlive {
 				blockers = append(blockers, processComposeServiceName)
+			}
+			if proxyAlive {
+				blockers = append(blockers, localProxyProcessName)
 			}
 			if authAlive {
 				blockers = append(blockers, authServiceProcessName)
@@ -1726,11 +1861,27 @@ func selectLANIPv4(candidates []lanIPv4Candidate) string {
 }
 
 func acquireUpLock(paths RuntimePaths) (func(), error) {
+	if runtime.GOOS != "windows" {
+		return acquireUpLockFile(paths, upLockProcessAlive)
+	}
+	var release func()
+	err := withFileLock(paths.StateFile+".lock", func() error {
+		var err error
+		release, err = acquireUpLockFile(paths, startupUpLockProcessAlive)
+		return err
+	})
+	return release, err
+}
+
+func acquireUpLockFile(paths RuntimePaths, ownerAlive func(string) (bool, error)) (func(), error) {
 	for {
 		f, err := os.OpenFile(paths.UpLockFile, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
 			if os.IsExist(err) {
-				alive, readErr := upLockProcessAlive(paths.UpLockFile)
+				alive, readErr := ownerAlive(paths.UpLockFile)
+				if runtime.GOOS == "windows" && os.IsNotExist(readErr) {
+					continue
+				}
 				if readErr != nil {
 					return nil, fmt.Errorf("local runtime startup lock could not be read: %w", readErr)
 				}
@@ -1745,7 +1896,9 @@ func acquireUpLock(paths RuntimePaths) (func(), error) {
 						},
 					}
 				}
-				_ = os.Remove(paths.UpLockFile)
+				if err := os.Remove(paths.UpLockFile); runtime.GOOS == "windows" && err != nil && !os.IsNotExist(err) {
+					return nil, err
+				}
 				continue
 			}
 			return nil, err
@@ -1783,11 +1936,7 @@ func upLockProcessAlive(lockFile string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil || pid <= 0 {
-		return false, nil
-	}
-	return processAlive(pid), nil
+	return pidFileProcessAlive(raw), nil
 }
 
 func envDuration(name string, fallback time.Duration) time.Duration {

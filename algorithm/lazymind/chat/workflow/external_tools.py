@@ -47,6 +47,13 @@ _REGISTRY.update({
     for name in ('ppt_prepare_page', 'ppt_compute_timing', 'ppt_order_papers')
 })
 
+NATIVE_TEXT_BINDING = '''"""Editable native text decks for external PPT workflow execution."""
+from lazymind.chat.workflow.external_ppt_tools import ppt_build_native_text
+'''
+_REGISTRY['ppt_build_native_text'] = (
+    'scripts/external_native_tools.py', NATIVE_TEXT_BINDING, external_ppt_tools.ppt_build_native_text,
+)
+
 MAX_PACKAGE_BYTES = 64 * 1024 * 1024
 
 SMOKE_BINDING = '''"""Shared deterministic tools for the Workflow smoke test."""
@@ -159,7 +166,9 @@ def _selected(request: ExternalToolRequest, *, listing: bool = False, files=None
                                     f'Package tool {name!r} needs an explicit LazyMind service adapter.')
         path, binding, function = entry
         valid_binding = files.get(path) == binding.encode()
-        if is_paper and name != 'paper_import_sources':
+        if is_paper and name != 'paper_save_section':
+            valid_binding = valid_binding or files.get(path) == paper_adapter.PREVIOUS_PAPER_BINDING.encode()
+        if is_paper and name not in {'paper_import_sources', 'paper_save_section'}:
             valid_binding = valid_binding or files.get(path) == paper_adapter.LEGACY_PAPER_BINDING.encode()
         if owners.get(name) != path or not valid_binding:
             raise ExternalToolError('TOOL_NOT_ALLOWED', 'The package tool binding is not an audited service adapter.')
@@ -170,7 +179,7 @@ def _selected(request: ExternalToolRequest, *, listing: bool = False, files=None
 
 
 def _arguments_model(function):
-    hints = get_type_hints(function)
+    hints = get_type_hints(function, include_extras=True)
     fields = {}
     for name, parameter in inspect.signature(function).parameters.items():
         default = ... if parameter.default is inspect.Parameter.empty else parameter.default

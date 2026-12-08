@@ -4,6 +4,8 @@ import type { ChatExecutorDescriptor } from '../utils/request';
 import { buildExecutorCatalog, notifyChatExecutorsChanged, useChatExecutors } from './useChatExecutors';
 
 const listChatExecutors = vi.hoisted(() => vi.fn());
+const executorIntegrationPolicies = vi.hoisted(() => vi.fn());
+vi.mock('@/runtime/desktopBridge', () => ({ executorIntegrationPolicies }));
 vi.mock('../utils/request', () => ({ ConversationSettingsApi: () => ({ listChatExecutors }) }));
 const host = {
   id: 'deepseek-harness', display_name: 'DeepSeek Harness', kind: 'external',
@@ -12,17 +14,36 @@ const host = {
 const response = (executors: ChatExecutorDescriptor[]) => ({ data: { data: { executors } } });
 
 describe('chat executor availability', () => {
-  beforeEach(() => { listChatExecutors.mockReset(); });
+  beforeEach(() => {
+    listChatExecutors.mockReset();
+    executorIntegrationPolicies.mockReset().mockResolvedValue({ ok: false, reason: 'unavailable' });
+  });
 
-  it('requires a usable outgoing host, preserves saved IDs, and ignores inbound availability for MCP-only clients', () => {
-    const raccoon = { ...host, id: 'raccoon', connected: true };
-    const catalog = buildExecutorCatalog([raccoon, { ...host, installed: false }], 'old-provider', 'Unavailable');
-    expect(catalog.find(executor => executor.id === raccoon.id)).toMatchObject({
-      available: false, unavailable_reason_code: 'inbound_only',
-    });
+  it.each(['raccoon', 'traework'])('omits MCP-only %s even if reported by the host or saved as the selection', (id) => {
+    const ids = (executors: ChatExecutorDescriptor[]) => buildExecutorCatalog(executors, id, 'Unavailable').map(item => item.id);
+    expect(ids([])).not.toContain(id);
+    expect(ids([{ ...host, id }])).not.toContain(id);
+  });
+
+  it('requires a usable outgoing host and preserves unrecognized executor IDs', () => {
+    const catalog = buildExecutorCatalog([{ ...host, installed: false }, { ...host, id: 'custom-host' }], 'old-provider', 'Unavailable');
+    expect(catalog.find(executor => executor.id === 'custom-host')?.available).toBe(true);
     expect(catalog.find(executor => executor.id === host.id)?.available).toBe(false);
     expect(catalog.find(executor => executor.id === 'old-provider')).toMatchObject({ available: false });
     expect(catalog.find(executor => executor.id === 'lazymind')?.available).toBe(true);
+  });
+
+  it('keeps a confirmed disable on bridge failure while preserving other available hosts', async () => {
+    const codex = { ...host, id: 'codex', display_name: 'Codex' };
+    listChatExecutors.mockResolvedValue(response([codex, host]));
+    executorIntegrationPolicies.mockResolvedValueOnce({ ok: true, data: { codex: { provider: 'codex', enabled: false } } });
+    const { result } = renderHook(() => useChatExecutors(true));
+    const expected = [{ ...codex, available: false, unavailable_reason_code: 'not_activated' }, host];
+    await waitFor(() => expect(result.current.executors).toEqual(expected));
+    act(notifyChatExecutorsChanged);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(executorIntegrationPolicies).toHaveBeenCalledTimes(2);
+    expect(result.current.executors).toEqual(expected);
   });
 
   it('discards an obsolete success after a newer refresh fails, and retries on focus', async () => {
