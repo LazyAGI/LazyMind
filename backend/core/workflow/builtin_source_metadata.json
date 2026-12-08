@@ -24,11 +24,6 @@
     "path": "workflows/image-workflow",
     "updated_at": "2026-11-20T15:39:03+08:00"
   },
-  "98bc3db155ed874297d6d86c486d4eaba0cb478af53a65bab55da50aa935bdc3": {
-    "commit": "818d572e7e16e058f036ea46454d2cd266d1072c",
-    "path": "workflows/ppt-workflow",
-    "updated_at": "2026-12-08T14:45:52+08:00"
-  },
   "9fef501182e5e93f2e1729d22a332cd1351d4e3cdbfc972c1f9c9ea948f153e5": {
     "commit": "8eccbe8aaa448a0f6fa06fcab954bdbb09aba8af",
     "path": "workflows/writer-workflow",
@@ -58,6 +53,11 @@
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
     "path": "workflows/superpowers-reliability",
     "updated_at": "2026-11-13T13:45:03+08:00"
+  },
+  "edae9d2ee1a91a6d3a04ed632af1d06fc601da66e8568655536fd3879b91565f": {
+    "commit": "f09a787b2911967142fc1fe41e0f7cb880658320",
+    "path": "workflows/ppt-workflow",
+    "updated_at": "2026-12-08T23:09:06+08:00"
   },
   "f4f2e8a9ff14b7bf30131e2c11367f374a9b370f4014f316306a08cfbe73dd94": {
     "commit": "b1cc4bef8c81410755ae6109d69161ade3e17a4e",
