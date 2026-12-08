@@ -33,6 +33,7 @@ def layout_snapshot(source: Path, pages=None) -> list[dict]:
                            'element_id': f'{number}:shape:{shape.shape_id}',
                            'kind': str(shape.shape_type),
                            'text': shape.text[:200] if shape.has_text_frame else '',
+                           'rotation': float(shape.rotation or 0),
                            'box': [round(value / 914400, 6) for value in values]})
             if shape.has_table:
                 shapes[-1]['table'] = {'rows': [[cell.text for cell in row.cells] for row in shape.table.rows],

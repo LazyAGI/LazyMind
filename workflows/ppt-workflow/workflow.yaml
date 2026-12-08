@@ -127,6 +127,7 @@ runtime:
         - runtime/prompts/page_html_rewrite.md
         - runtime/prompts/refine_review.md
         - runtime/prompts/refine_apply.md
+        - runtime/prompts/final_pptx_review.md
         tools:
         - name: builtin:multimodal
           source: global

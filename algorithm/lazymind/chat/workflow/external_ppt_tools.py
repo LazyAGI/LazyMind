@@ -313,7 +313,13 @@ def ppt_export_html(pages: list[dict[str, Any]], filename: str = 'presentation.p
         inspection = ppt_inspect_pptx(base64.b64encode(raw).decode())
         if inspection['page_count'] != len(pages):
             raise ExternalToolError('TOOL_EXECUTION_FAILED', 'The exported slide count differs from the input.')
-        return {'files': [_file(raw, name, 'application/vnd.openxmlformats-officedocument.presentationml.presentation')],
+        from lazymind.chat.engine.tools.file_resources.pptx_delivery_review import DeliveryReview
+        session = DeliveryReview(path, root / 'final-review')
+        review = session.run()  # No provider or semantic decision on behalf of the host.
+        review.pop('screenshots', None)
+        return {**review, 'ok': review['quality_status'] == 'passed',
+                'files': [_file(session.selected.read_bytes(), name,
+                                'application/vnd.openxmlformats-officedocument.presentationml.presentation')],
                 'page_count': len(pages), 'validation_owner': 'external-agent'}
 
 

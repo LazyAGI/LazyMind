@@ -781,26 +781,20 @@ steps:
       - Check overflow, clipping, text/graphic collisions, font readability, image
       presence, aspect ratios and chart labels. Preserve natural glyph widths;
       never stretch text/images with unequal scale to fill a box.
-      - For a PPTX deliverable, review the FINAL PPTX bytes, including after HTML
-      conversion. An HTML preview does not verify PowerPoint text reflow.
-      In external execution use ppt_review_pptx with those bytes. Inspect every
-      returned PNG using the same executing model, then replay its generation_request
-      with accumulated generation_responses. Keep the existing agent assignment.
-      The tool binds findings to rendered-image and PPTX hashes, repairs geometry
-      only on problem pages, and re-renders candidates before adoption. Use the
-      returned final file only when quality_status is passed; unavailable or
-      needs_revision retains a fallback file and is not a passed quality check.
-      Record review/repair requests and all render/replay costs in the run ledger.
-      - Use the supplied review/repair prompts only for this phase. During HTML
-      review or native authoring before final-file acceptance, visible content and
-      styling remain editable, including fonts, images, charts and structure.
-      Re-render and review each candidate; stop on passed review, cancellation,
-      unavailable checks, model failure or repeated versions. Preserve factual
-      meaning and the last usable version. Final PPTX delivery uses the bounded
-      local geometry repair above rather than another full-deck authoring pass.
-      - Retain a structurally valid fallback when final PPTX findings remain or
-      rendering/vision is unavailable. Disclose its non-passed quality status and
-      unresolved findings. File availability does not satisfy visual acceptance.
+      - For a PPTX deliverable, follow runtime/prompts/final_pptx_review.md on
+      the FINAL PPTX bytes, including after HTML conversion. Prefer the host's
+      own renderer, visual review and local editing capabilities. Keep the same
+      agent assignment. ppt_review_pptx is an optional capability fallback, not
+      a required server-side generation bridge.
+      - Use the same bounded local geometry repair policy for every final PPTX
+      route. Re-render and inspect candidates, preserve the original fallback,
+      and record all review, repair and replay costs. Unavailable checks or
+      unresolved findings are not accepted outcomes and must not trigger a
+      successful terminal result merely because a file was published.
+      - Use the supplied review/repair prompts during HTML review or native
+      authoring before final-file acceptance. Broader content and styling edits
+      remain in that authoring phase. Final delivery must not start another
+      unrestricted full-deck authoring loop.
 
       Edits and recovery:
       - Read the current selected artifacts, not the original template or stale disk

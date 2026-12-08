@@ -115,7 +115,7 @@ func htmlPresentationCapabilities(w http.ResponseWriter, r *http.Request) {
 func exportHTMLPresentation(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 	defer cancel()
-	if systemdeps.IsLocalRuntime() {
+	if systemdeps.IsLocalRuntime() && r.URL.Query().Get("review_only") != "true" {
 		root, err := systemdeps.RuntimeRootFromEnv()
 		if err == nil {
 			_, err = systemdeps.EnsureEditablePPT(ctx, root)
@@ -143,7 +143,23 @@ func exportHTMLPresentation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	quality := resp.Header.Get("X-LazyMind-Pptx-Quality")
+	status := resp.StatusCode
+	mime := resp.Header.Get("Content-Type")
+	isPPTX := mime == "" || mime == "application/octet-stream" ||
+		strings.HasPrefix(mime, "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+	if status == http.StatusOK && isPPTX && quality != "passed" {
+		// Older Chat deployments returned files without a quality outcome. Keep
+		// their bytes available, but do not silently turn unknown into accepted.
+		status = http.StatusUnprocessableEntity
+		if quality != "needs_revision" {
+			quality = "unavailable"
+		}
+	}
+	fallback := status == http.StatusUnprocessableEntity &&
+		(quality == "needs_revision" || quality == "unavailable") &&
+		isPPTX
+	if status != http.StatusOK && !fallback {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		message := string(body)
 		if message == "" {
@@ -152,14 +168,18 @@ func exportHTMLPresentation(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, message, resp.StatusCode)
 		return
 	}
-	for _, key := range []string{"Content-Type", "Content-Disposition"} {
+	for _, key := range []string{"Content-Type", "Content-Disposition", "X-LazyMind-Pptx-Quality", "X-LazyMind-Pptx-Sha256", "X-LazyMind-Pptx-Review-Cost"} {
 		if value := resp.Header.Get(key); value != "" {
 			w.Header().Set(key, value)
 		}
 	}
+	if isPPTX {
+		w.Header().Set("X-LazyMind-Pptx-Quality", quality)
+	}
 	if w.Header().Get("Content-Type") == "" {
 		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
 	}
-	w.WriteHeader(http.StatusOK)
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Disposition, X-LazyMind-Pptx-Quality, X-LazyMind-Pptx-Sha256, X-LazyMind-Pptx-Review-Cost")
+	w.WriteHeader(status)
 	_, _ = io.Copy(w, resp.Body)
 }

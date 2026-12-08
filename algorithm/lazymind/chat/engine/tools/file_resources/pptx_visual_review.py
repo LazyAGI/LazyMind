@@ -63,7 +63,7 @@ def render_pages(source: Path, root: Path) -> list[Path]:
     return images
 
 
-def review_pages(images: list[Path], vision_call, layout=None, *, source_sha256=None) -> dict:
+def review_pages(images: list[Path], vision_call=None, layout=None, *, source_sha256=None) -> dict:
     if not images or (layout is not None and len(images) != len(layout)):
         raise ValueError('Screenshots must cover every slide exactly once')
     if any(not Path(image).is_file() or Path(image).stat().st_size == 0 for image in images):
@@ -82,6 +82,13 @@ def review_pages(images: list[Path], vision_call, layout=None, *, source_sha256=
                     or record['image_sha256'] != hashlib.sha256(Path(image).read_bytes()).hexdigest()):
                 raise ValueError('Rendered checks do not match these screenshot bytes')
             rendered[number] = record['issues']
+    if vision_call is None:
+        pages = [{'page': number, 'issues': rendered.get(number, [])} for number in range(1, len(images) + 1)]
+        conflict = any(page['issues'] for page in pages)
+        return {'status': 'needs_revision' if conflict else 'unavailable', 'pages': pages,
+                'reviewed_pages': len(images), 'visual_inspection': 'not_performed',
+                'reason': 'No executing vision reviewer is available; original fallback retained.',
+                'rendered_geometry_status': ('conflict' if conflict else 'clear') if rendered else 'unavailable'}
     reviews = []
     for offset in range(0, len(images), 4):
         batch = images[offset:offset + 4]

@@ -18,10 +18,15 @@ def page_findings(traces, drawings, layout):
     different, uniquely identified native text objects are compared. Filled
     rectangles are considered occluders only when painted after the text.
     """
-    shapes = [shape for shape in layout['shapes'] if shape.get('text') or shape.get('paragraphs')]
+    # Native boxes are unrotated. A rotated/vertical span's axis-aligned PDF bbox
+    # is not comparable to that box, nor a reliable cross-object intersection.
+    # Keep those cases in the pixel review instead of inventing hard conflicts.
+    shapes = [shape for shape in layout['shapes'] if (shape.get('text') or shape.get('paragraphs'))
+              and abs(shape.get('rotation', 0) % 360) < .0001]
     spans = []
     for span in traces:
-        if span.get('type') == 3 or span.get('opacity', 1) < .95:
+        if (span.get('type') == 3 or span.get('opacity', 1) < .95
+                or tuple(span.get('dir', (1, 0))) != (1, 0)):
             continue
         text = _normal(''.join(chr(char[0]) for char in span['chars']))
         if not text:

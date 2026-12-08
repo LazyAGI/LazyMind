@@ -40,3 +40,23 @@ def test_ambiguous_text_and_invisible_text_do_not_invent_an_object_binding():
     traces = [span('paragraph', [72, 150, 250, 174]),
               {**span('Upper paragraph tail', [72, 140, 250, 164]), 'type': 3}]
     assert page_findings(traces, [], LAYOUT) == []
+
+
+def test_rotated_and_vertical_text_is_left_to_pixel_review(tmp_path):
+    from pptx import Presentation
+    from pptx.util import Inches
+    from lazymind.chat.engine.tools.file_resources.pptx_layout_edit import layout_snapshot
+
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    shape = slide.shapes.add_textbox(Inches(2), Inches(2), Inches(4), Inches(.6))
+    shape.text, shape.rotation = 'Legitimate rotated label', 90
+    path = tmp_path / 'rotation.pptx'
+    prs.save(path)
+    layout = layout_snapshot(path)[0]
+    assert layout['shapes'][0]['rotation'] == 90
+    trace = span(shape.text, [260, 40, 280, 320])
+    assert page_findings([trace], [], layout) == []
+    assert page_findings([{**span('Upper paragraph tail', [72, 140, 250, 164]), 'dir': (0, 1)}], [], LAYOUT) == []
+    # The horizontal defect from the screenshots remains a hard finding.
+    assert page_findings([span('Upper paragraph tail', [72, 140, 250, 164])], [], LAYOUT)

@@ -166,3 +166,38 @@ def test_model_cannot_erase_rendered_collision_or_reuse_another_versions_evidenc
     Image.new('RGB', (32, 18), 'blue').save(image)
     with pytest.raises(ValueError, match='screenshot bytes'):
         visual.review_pages([image], clear, source_sha256='a' * 64)
+
+
+def test_host_native_and_optional_adapter_use_identical_policy_and_budget(deck, renderer, tmp_path):
+    from lazymind.chat.engine.tools.file_resources.pptx_delivery_review import DeliveryReview
+
+    plan = {'moves': [{'page': 1, 'shape_id': 2, 'expected_box': [1, 1, 4, 1], 'box': [1, 2, 4, 1]}]}
+    replies = [finding(), plan, finding(False)]
+    direct_requests = []
+
+    def host_model(system, prompt, images):
+        direct_requests.append((system, prompt))
+        return json.dumps(replies[len(direct_requests) - 1])
+
+    source = tmp_path / 'source.pptx'
+    source.write_bytes(base64.b64decode(deck))
+    direct = DeliveryReview(source, tmp_path / 'host-native')
+    native = direct.run(host_model)
+    assert native['quality_status'] == 'passed'
+    responses, remote_requests = [], []
+    for reply in replies:
+        pending = ppt_review_pptx(deck, responses)
+        request = pending['generation_request']
+        remote_requests.append((request['system_prompt'], request['user_prompt']))
+        responses.append({'request_hash': request['request_hash'], 'text': json.dumps(reply)})
+    remote = ppt_review_pptx(deck, responses)
+    assert remote['quality_status'] == 'passed'
+    assert remote['max_repairs'] == native['max_repairs'] == 2
+    assert remote['final_sha256'] == native['final_sha256']
+    assert direct_requests == remote_requests
+    assert remote['changed_parts'] == native['changed_parts'] == ['ppt/slides/slide1.xml']
+
+
+def test_adapter_cannot_expand_the_shared_repair_budget(deck, renderer):
+    with pytest.raises(ValueError, match='max_repairs'):
+        ppt_review_pptx(deck, max_repairs=3)

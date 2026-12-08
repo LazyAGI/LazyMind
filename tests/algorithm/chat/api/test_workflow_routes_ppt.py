@@ -1,5 +1,12 @@
 import json
+import base64
+import hashlib
+import io
 from pathlib import Path
+
+import pytest
+from pptx import Presentation
+from pptx.util import Inches
 
 from lazymind.chat.api import workflow_routes
 
@@ -56,3 +63,95 @@ def test_generated_markdown_uses_shared_heading_normalization():
     assert workflow_routes.normalize_generated_document(workflow_routes.GeneratedMarkdownRequest(text=source)) == {
         'text': '# 2026 报告\n## 素材来源\n正文 2026 年\n```md\n## 2. 示例\n```\n### 结论\n',
     }
+
+
+def _deck_bytes():
+    deck = Presentation()
+    for n in (1, 2):
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        slide.shapes.add_textbox(Inches(1), Inches(1), Inches(4), Inches(1)).text = f'Approved copy {n}'
+        slide.notes_slide.notes_text_frame.text = f'Original notes {n}'
+    output = io.BytesIO()
+    deck.save(output)
+    return output.getvalue()
+
+
+def _office_stub(monkeypatch, outcome):
+    from PIL import Image
+    from lazymind.chat.engine.tools.file_resources import pptx_visual_review as visual
+
+    def render(source, directory):
+        if outcome == 'timeout':
+            import subprocess
+            raise subprocess.TimeoutExpired('office', 120)
+        directory.mkdir(parents=True, exist_ok=True)
+        count = 1 if outcome == 'missing_page' else 2
+        images, records = [], []
+        for n in range(1, count + 1):
+            image = directory / f'page-{n:03d}.png'
+            Image.new('RGB', (32, 18), 'white').save(image)
+            images.append(image)
+            records.append({'page': n, 'image_sha256': hashlib.sha256(image.read_bytes()).hexdigest(),
+                            'issues': [{'shape_ids': [2], 'kind': 'rendered_text_overlap',
+                                        'problem': 'overlap', 'fix': 'reflow'}]
+                            if outcome == 'overlap' and n == 1 else []})
+        (directory / 'rendered-checks.json').write_text(json.dumps({
+            'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest(), 'pages': records,
+        }))
+        return images
+
+    monkeypatch.setattr(visual, 'render_pages', render)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('outcome', ['clear', 'overlap', 'timeout', 'missing_page'])
+async def test_existing_pptx_export_retains_failed_fallback_without_false_success(tmp_path, monkeypatch, outcome):
+    import lazyllm
+    monkeypatch.setattr(lazyllm, 'AutoModel', lambda **kw: pytest.fail('HTTP export must not select another model'))
+    monkeypatch.setattr(workflow_routes, 'editable_pptx_enabled', lambda: pytest.fail('no HTML conversion needed'))
+    _office_stub(monkeypatch, outcome)
+    raw = _deck_bytes()
+    result = await workflow_routes.export_ppt_from_html(workflow_routes.PptExportRequest(
+        content_base64=base64.b64encode(raw).decode(), filename='native.pptx'))
+    assert result.status_code == 422
+    assert result.headers['x-lazymind-pptx-quality'] == ('needs_revision' if outcome == 'overlap' else 'unavailable')
+    assert Path(result.path).read_bytes() == raw
+    assert result.headers['x-lazymind-pptx-sha256'] == hashlib.sha256(raw).hexdigest()
+    cost = json.loads(result.headers['x-lazymind-pptx-review-cost'])
+    assert cost['render_calls'] == 1 and cost['model_requests'] == 0
+    await result.background()
+    assert not Path(result.path).exists()
+
+
+@pytest.mark.asyncio
+async def test_html_panel_export_checks_actual_converter_output_before_response(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    raw = _deck_bytes()
+    cli = tmp_path / 'export.mjs'
+    cli.write_text('// configured executable')
+    monkeypatch.setenv('LAZYMIND_SUBAGENT_WORKSPACE', str(tmp_path))
+    monkeypatch.setenv('LAZYMIND_PPT_EXPORT_CLI', str(cli))
+    monkeypatch.setattr(workflow_routes, '_resolve_executable', lambda _: 'node')
+    monkeypatch.setattr(workflow_routes, 'editable_pptx_enabled', lambda: True)
+    _office_stub(monkeypatch, 'overlap')
+
+    async def convert(*args, **kwargs):
+        directory = Path(args[args.index('--deck-dir') + 1])
+        assert (directory / 'pages/page_001.notes.txt').read_text() == 'Approved notes'
+        (directory / 'presentation.pptx').write_bytes(raw)
+
+        async def communicate():
+            return b'{"status":"ok"}', b''
+        return SimpleNamespace(returncode=0, communicate=communicate)
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', convert)
+    response = await workflow_routes.export_ppt_from_html(workflow_routes.PptExportRequest(pages=[
+        workflow_routes.PptExportPage(html='<html><body>One</body></html>', notes='Approved notes'),
+        workflow_routes.PptExportPage(html='<html><body>Two</body></html>'),
+    ]))
+    assert response.status_code == 422 and response.headers['x-lazymind-pptx-quality'] == 'needs_revision'
+    assert Path(response.path).read_bytes() == raw
+    assert not list((tmp_path / '.ppt_on_demand').iterdir())
+    await response.background()

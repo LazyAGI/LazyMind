@@ -19,6 +19,15 @@ import {
 
 type PresentationExportMode = 'editable' | 'raster' | 'pdf';
 
+async function encodePptx(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    reader.onload = () => resolve(String(reader.result).split(',', 2)[1]);
+    reader.readAsDataURL(blob);
+  });
+}
+
 function getTabSlotRevisions(
   session: WorkflowSession,
   tab: TabDef,
@@ -181,6 +190,7 @@ export function PresentationExportAction({
   const { t } = useTranslation();
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [fallback, setFallback] = useState<{ blob: Blob; filename: string } | null>(null);
   const [choiceOpen, setChoiceOpen] = useState(false);
   const [embedFonts, setEmbedFonts] = useState(true);
   const [fontFamilies, setFontFamilies] = useState<string[]>([]);
@@ -203,6 +213,38 @@ export function PresentationExportAction({
     if (exporting) return;
     setExporting(true);
     setExportError(null);
+    const receive = (response: { data: Blob; headers?: Record<string, unknown> }, filename: string) => {
+      const quality = response.headers?.['x-lazymind-pptx-quality'];
+      if (quality !== 'passed') {
+        setFallback({ blob: response.data, filename });
+        setExportError(t(quality === 'needs_revision' ? 'chat.workflowExportNeedsRevision' : 'chat.workflowExportReviewUnavailable'));
+        return;
+      }
+      setFallback(null);
+      downloadBlob(response.data, filename);
+    };
+    const requestPptx = async (body: Record<string, unknown>, filename: string, reviewOnly = false) => {
+      try {
+        const response = await axiosInstance.post(
+          `${BASE_URL}/api/core/exporters/${encodeURIComponent(action.provider)}:export${reviewOnly ? '?review_only=true' : ''}`,
+          body, { responseType: 'blob', timeout: 20 * 60 * 1000 },
+        );
+        receive(response, filename);
+      } catch (error) {
+        const response = (error as { response?: { status: number; data: Blob; headers?: Record<string, unknown> } }).response;
+        const quality = response?.headers?.['x-lazymind-pptx-quality'];
+        if (response?.status === 422 && response.data instanceof Blob &&
+          (quality === 'needs_revision' || quality === 'unavailable')) {
+          receive(response, filename);
+        } else throw error;
+      }
+    };
+    const checkFinalFile = async (blob: Blob, filename: string) => {
+      // A disconnected or unavailable checker must not discard bytes already
+      // built by the browser or fetched from the selected native artifact.
+      setFallback({ blob, filename });
+      await requestPptx({ content_base64: await encodePptx(blob), filename }, filename, true);
+    };
     try {
       const native = mode === 'editable' ? selectedNativePresentation(action, tab, session, rows) : undefined;
       if (native) {
@@ -211,7 +253,7 @@ export function PresentationExportAction({
         const url = direct && !isExpiredSignedUrl(direct) ? direct : await resolveMarkdownImageUrlAsync(String(value.path ?? value.url ?? ''));
         const response = await fetch(url);
         if (!response.ok) throw new Error(t('chat.workflowExportFailed'));
-        downloadBlob(await response.blob(), String(value.filename ?? value.name ?? 'presentation.pptx'));
+        await checkFinalFile(await response.blob(), String(value.filename ?? value.name ?? 'presentation.pptx'));
         return;
       }
       const pages = await collectPresentationPages(action, tab, session, rows);
@@ -222,17 +264,12 @@ export function PresentationExportAction({
       if (mode === 'pdf') {
         await exportHtmlSlidesAsRasterPdf(slideInputs, filename, { sessionId: session.session_id });
       } else if (mode === 'raster') {
-        await exportHtmlSlidesAsRasterPptx(slideInputs, filename, { sessionId: session.session_id });
+        await checkFinalFile(await exportHtmlSlidesAsRasterPptx(slideInputs, { sessionId: session.session_id }), filename);
       } else {
         const exportPages = await Promise.all(pages.map(async page => ({
           ...page, html: await embedSlideAssetsForExport(page.html, { embedFonts: false }),
         })));
-        const response = await axiosInstance.post(
-          `${BASE_URL}/api/core/exporters/${encodeURIComponent(action.provider)}:export`,
-          { format: 'editable-pptx', pages: exportPages, filename, embed_fonts: embedFonts },
-          { responseType: 'blob', timeout: 20 * 60 * 1000 },
-        );
-        downloadBlob(response.data as Blob, filename);
+        await requestPptx({ format: 'editable-pptx', pages: exportPages, filename, embed_fonts: embedFonts }, filename);
       }
     } catch (error) {
       setExportError(error instanceof ExportPageError
@@ -260,6 +297,9 @@ export function PresentationExportAction({
           {exporting ? t('chat.workflowExportingPptx') : (action.label || t('chat.workflowExportPptx'))}
         </button>
         {exportError && <span className='composite-toolbar__error'>{exportError}</span>}
+        {fallback && <button type='button' disabled={exporting} onClick={() => downloadBlob(fallback.blob, fallback.filename)}>
+          {t('chat.workflowExportDownloadFallback')}
+        </button>}
       </div>
       <Modal
         open={choiceOpen}

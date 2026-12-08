@@ -42,25 +42,20 @@ def test_review_submits_pixels_in_batches_and_requires_all_page_findings(tmp_pat
         visual.review_pages(images[:1], lambda *_: '{"pages":[]}')
 
 
-def _color_plan(prompt, color='FFFFFF'):
-    from lxml import etree
-    payload = json.loads(prompt)
-    xml = etree.fromstring(payload['parts']['ppt/slides/slide1.xml'].encode())
-    ns = '{http://schemas.openxmlformats.org/drawingml/2006/main}'
-    for run in xml.iter(ns + 'r'):
-        props = run.find(ns + 'rPr')
-        if props is None:
-            props = etree.Element(ns + 'rPr')
-            run.insert(0, props)
-        for child in list(props):
-            if child.tag.endswith('solidFill'):
-                props.remove(child)
-        etree.SubElement(etree.SubElement(props, ns + 'solidFill'), ns + 'srgbClr', val=color)
-    return json.dumps({'parts': [{'path': 'ppt/slides/slide1.xml',
-                                  'xml': etree.tostring(xml).decode()}]})
+def _move_plan(prompt, y=None):
+    payload = json.JSONDecoder().raw_decode(prompt)[0]
+    shape = payload['layout'][0]['shapes'][0]
+    box = list(shape['box'])
+    box[1] = box[1] + .2 if y is None else y
+    return json.dumps({'moves': [{'page': 1, 'shape_id': shape['shape_id'],
+                                  'expected_box': shape['box'], 'box': box}]})
 
 
-def test_generator_reviews_then_publishes_verified_color_repair(tools, tmp_path, monkeypatch):
+def _failure_receipt(error):
+    return json.loads(str(error).split('; meta=', 1)[1])
+
+
+def test_generator_reviews_then_publishes_verified_local_geometry_repair(tools, tmp_path, monkeypatch):
     source = tmp_path / 'source.pptx'
     prs = Presentation()
     prs.slides.add_slide(prs.slide_layouts[1]).shapes.title.text = 'Original'
@@ -74,34 +69,32 @@ def test_generator_reviews_then_publishes_verified_color_repair(tools, tmp_path,
     monkeypatch.setattr(tools, '_material_vision_role', lambda: 'vlm')
     monkeypatch.setattr(tools, '_ppt_cancel_check', lambda: lambda: None)
     screenshot = _png(tmp_path / 'page-001.png')
-    rendered_sources = []
+    rendered_sources, published, received = [], [], []
 
     def render(source, _directory):
         rendered_sources.append(source)
         return [screenshot]
 
-    monkeypatch.setattr(visual, 'render_pages', render)
-    published, received = [], []
-    monkeypatch.setattr(tools, '_save_artifact', lambda **kw: published.append(kw) or {'ok': True})
-
     def vision(system, prompt, images):
         received.append(images)
         assert not published
-        if 'Repair the visible' in system:
-            return _color_plan(prompt)
-        issues = [{'shape_ids': [], 'problem': 'Dark text on dark background', 'fix': 'Use white text'}]
+        if 'Repair only geometry' in system:
+            return _move_plan(prompt)
+        issues = [{'shape_ids': [2], 'problem': 'Text overlap', 'fix': 'Move the body down'}]
         return json.dumps({'pages': [{'page': 1, 'issues': issues if len(received) == 1 else []}]})
 
+    monkeypatch.setattr(visual, 'render_pages', render)
+    monkeypatch.setattr(tools, '_save_artifact', lambda **kw: published.append(kw) or {'ok': True})
     monkeypatch.setattr(tools, '_agent_vlm_call', vision)
     result = tools.ppt_fill_template(source.name, info['sha256'], edits=edits)
     assert result['visual_review']['status'] == 'passed'
+    assert result['visual_review']['max_repairs'] == 2
     assert result['visual_validation'] == 'rendered_model_review'
-    assert received == [[str(screenshot)]] * 3
+    assert len(received) == 3 and len(rendered_sources) == 2
     assert len(published) == 1 and published[0]['value'] != str(rendered_sources[0])
-    assert all(p['key'] == 'native_pptx' for p in published)
     before, after = Presentation(rendered_sources[0]), Presentation(published[0]['value'])
     assert [s.text for s in before.slides[0].shapes] == [s.text for s in after.slides[0].shapes]
-    assert str(after.slides[0].shapes.title.text_frame.paragraphs[0].runs[0].font.color.rgb) == 'FFFFFF'
+    assert before.slides[0].shapes.title.top != after.slides[0].shapes.title.top
 
 
 def test_missing_vision_is_disclosed_without_inventing_a_review(tools, tmp_path, monkeypatch):
@@ -111,7 +104,8 @@ def test_missing_vision_is_disclosed_without_inventing_a_review(tools, tmp_path,
     prs.save(tmp_path / 'deck.pptx')
     monkeypatch.setattr(visual, 'render_pages', lambda *_: [screenshot])
     monkeypatch.setattr(tools, '_material_vision_role', lambda: '')
-    result = tools._review_native_pptx(tmp_path / 'deck.pptx', tmp_path)
+    from lazymind.chat.engine.tools.file_resources.pptx_delivery_review import DeliveryReview
+    result = DeliveryReview(tmp_path / 'deck.pptx', tmp_path, max_repairs=0).run(tools._native_pptx_vision)
     assert result['status'] == 'unavailable'
     assert result['screenshots'] == [str(screenshot)]
     assert 'vision' in result['reason']
@@ -138,7 +132,7 @@ def test_export_local_layout_repair_preserves_copy_notes_and_unaffected_pages(to
     def model(system, prompt, images):
         calls.append(system)
         if 'Repair only geometry' in system:
-            payload = json.loads(prompt)
+            payload = json.JSONDecoder().raw_decode(prompt)[0]
             assert [page['page'] for page in payload['layout']] == [1]
             return json.dumps({'moves': [{
                 'page': 1, 'shape_id': 2, 'expected_box': [1, 1, 4, 1], 'box': [1, 2, 4, 1],
@@ -148,7 +142,7 @@ def test_export_local_layout_repair_preserves_copy_notes_and_unaffected_pages(to
         }] if len(calls) == 1 and number == 1 else [])} for number in (1, 2)]})
 
     monkeypatch.setattr(tools, '_agent_vlm_call', model)
-    result = tools._deliver_native_pptx(source, tmp_path, 'ppt_export_deck', layout_only=True, max_repairs=2)
+    result = tools._deliver_native_pptx(source, tmp_path, 'ppt_export_deck')
     assert result['quality_status'] == 'passed' and result['repair_adopted']
     assert result['cost']['model_requests'] == 3 and len(result['checks']) == 2
     final = Path(delivered[-1]['value'])
@@ -158,7 +152,9 @@ def test_export_local_layout_repair_preserves_copy_notes_and_unaffected_pages(to
 
 
 @pytest.mark.parametrize('failure', ['renderer', 'reviewer', 'invalid_repair', 'repair_publication'])
-def test_optional_quality_failure_keeps_delivered_file(tools, tmp_path, monkeypatch, failure):
+def test_quality_failure_keeps_fallback_but_rejects_successful_terminal(tools, tmp_path, monkeypatch, failure):
+    from lazyllm.tools.agent.toolError import exception_failure
+    from lazymind.chat.engine.subagent.runner import _terminal_tool_failure
     source = tmp_path / 'presentation.pptx'
     prs = Presentation()
     prs.slides.add_slide(prs.slide_layouts[1]).shapes.title.text = 'Keep this content'
@@ -167,24 +163,24 @@ def test_optional_quality_failure_keeps_delivered_file(tools, tmp_path, monkeypa
     delivered, reviews = [], []
 
     def publish(**kwargs):
-        if failure == 'repair_publication' and kwargs['value'] != str(source):
-            raise RuntimeError('optional revision upload failed')
+        if failure == 'repair_publication' and Path(kwargs['value']).name.startswith('accepted-'):
+            raise RuntimeError('revision upload failed')
         delivered.append(kwargs)
         return {'ok': True}
 
     def render(*args):
-        assert not delivered, 'Unreviewed bytes must not be published as the final result'
+        assert not delivered
         if failure == 'renderer':
             raise RuntimeError('renderer unavailable')
         return [_png(tmp_path / 'page.png')]
 
     def vision(system, prompt, images):
-        if 'Repair the visible' in system:
-            return 'not json' if failure == 'invalid_repair' else _color_plan(prompt)
+        if 'Repair only geometry' in system:
+            return '{"parts":[]}' if failure == 'invalid_repair' else _move_plan(prompt)
         reviews.append(True)
         if failure == 'reviewer':
             raise RuntimeError('visual model timed out')
-        issues = [{'shape_ids': [], 'problem': 'low contrast', 'fix': 'white text'}]
+        issues = [{'shape_ids': [2], 'problem': 'overlap', 'fix': 'reflow'}]
         return json.dumps({'pages': [{'page': 1, 'issues': issues if len(reviews) == 1 else []}]})
 
     monkeypatch.setattr(tools, '_save_artifact', publish)
@@ -192,55 +188,65 @@ def test_optional_quality_failure_keeps_delivered_file(tools, tmp_path, monkeypa
     monkeypatch.setattr(tools, '_ppt_cancel_check', lambda: lambda: None)
     monkeypatch.setattr(visual, 'render_pages', render)
     monkeypatch.setattr(tools, '_agent_vlm_call', vision)
-    result = tools._deliver_native_pptx(source, tmp_path, 'ppt_fill_template')
-    assert result['delivery_preserved'] is True
+    with pytest.raises(tools.ToolExecutionError, match='PPTX_QUALITY_NOT_PASSED') as error:
+        tools._deliver_native_pptx(source, tmp_path, 'ppt_fill_template')
+    result = _failure_receipt(error.value)
+    assert result['quality_status'] != 'passed' and result['delivery_preserved']
     assert len(delivered) == 1 and source.read_bytes() == original
-    assert Presentation(delivered[0]['value']).slides[0].shapes.title.text == 'Keep this content'
-    if failure == 'repair_publication':
-        assert 'optional revision upload failed' in result['repair_error']
+    assert Path(delivered[0]['value']).read_bytes() == original
+    event = {'tag': 'tool_results', 'tool_results': [{'name': 'ppt_fill_template',
+             'result': exception_failure('ppt_fill_template', error.value)}]}
+    assert _terminal_tool_failure(event, {'ppt_fill_template'}, include_reported_errors=True)
 
 
-@pytest.mark.parametrize('stop', ['passed', 'repeat', 'cycle', 'cancel', 'stale'])
-def test_native_repairs_continue_beyond_two_rounds_and_preserve_delivery(tools, tmp_path, monkeypatch, stop):
+@pytest.mark.parametrize('stop', ['passed', 'budget', 'repeat', 'cycle', 'cancel', 'stale'])
+def test_native_geometry_budget_and_recovery(tools, tmp_path, monkeypatch, stop):
     from lazymind.chat.engine.agent_runtime.cancellation import UserCancelledError
     source = tmp_path / 'presentation.pptx'
     prs = Presentation()
     prs.slides.add_slide(prs.slide_layouts[1]).shapes.title.text = 'Content'
     prs.save(source)
-    delivered, calls = [], []
+    original, initial_y = source.read_bytes(), prs.slides[0].shapes.title.top / 914400
+    delivered, repairs = [], []
     monkeypatch.setattr(tools, '_save_artifact', lambda **kw: delivered.append(kw) or {'ok': True})
-    monkeypatch.setattr(tools, '_review_native_pptx', lambda *_: {
-        'status': 'passed' if stop == 'passed' and len(calls) >= 3 else 'needs_revision',
-        'screenshots': ['page.png'], 'pages': [{'page': 1, 'issues': []}]})
+    monkeypatch.setattr(tools, '_material_vision_role', lambda: 'vlm')
+    picture = _png(tmp_path / 'page.png')
+    monkeypatch.setattr(visual, 'render_pages', lambda *_: [picture])
 
     def cancel():
-        if stop == 'cancel' and len(calls) >= 3:
+        if stop == 'cancel' and repairs:
             raise UserCancelledError('stopped by user')
 
-    def repair(_system, prompt, images):
-        assert images == ['page.png']
-        calls.append(prompt)
+    def model(system, prompt, images):
+        if 'Repair only geometry' not in system:
+            issues = [] if stop == 'passed' and len(repairs) == 2 else [
+                {'shape_ids': [2], 'problem': 'overlap', 'fix': 'reflow'}]
+            return json.dumps({'pages': [{'page': 1, 'issues': issues}]})
+        repairs.append(prompt)
         if stop == 'stale':
-            source.write_bytes(source.read_bytes() + b'new revision')
-        color = 'FFFFFF' if stop == 'repeat' else ('000001' if stop == 'cycle' and len(calls) == 3
-                                                   else f'{len(calls):06X}')
-        return _color_plan(prompt, color)
+            source.write_bytes(original + b'new revision')
+        y = initial_y if stop == 'repeat' or (stop == 'cycle' and len(repairs) == 2) else None
+        return _move_plan(prompt, y)
 
     monkeypatch.setattr(tools, '_ppt_cancel_check', lambda: cancel)
-    monkeypatch.setattr(tools, '_agent_vlm_call', repair)
+    monkeypatch.setattr(tools, '_agent_vlm_call', model)
     if stop == 'cancel':
         with pytest.raises(UserCancelledError):
             tools._deliver_native_pptx(source, tmp_path, 'ppt_fill_template')
-        assert len(delivered) == 0
+        assert not delivered
         return
-    result = tools._deliver_native_pptx(source, tmp_path, 'ppt_fill_template')
     if stop == 'passed':
-        assert result['repairs'] == 3 and result['repair_adopted'] is True
-        assert len(delivered) == 1
+        result = tools._deliver_native_pptx(source, tmp_path, 'ppt_fill_template')
+        assert result['repairs'] == 2 and result['repair_adopted']
     else:
-        assert result['repair_adopted'] is False and len(delivered) == 1
-        assert ('no change' if stop == 'repeat' else 'repeated' if stop == 'cycle'
-                else 'Deck changed') in result['repair_error']
+        with pytest.raises(tools.ToolExecutionError) as error:
+            tools._deliver_native_pptx(source, tmp_path, 'ppt_fill_template')
+        result = _failure_receipt(error.value)
+        expected = {'budget': 'budget exhausted', 'repeat': 'no change',
+                    'cycle': 'repeated', 'stale': 'changed'}[stop]
+        assert expected in result['repair_error']
+        assert not result['repair_adopted'] and Path(delivered[-1]['value']).read_bytes() == original
+    assert len(delivered) == 1 and len(repairs) <= 2
 
 
 @pytest.mark.parametrize('shape_ids', [[999], ['2'], [True], None])
@@ -257,6 +263,48 @@ def test_missing_screenshot_cannot_count_as_passed_review(tmp_path):
         visual.review_pages([], lambda *_: '{"pages":[]}')
     with pytest.raises(ValueError, match='every slide'):
         visual.review_pages([tmp_path / 'page.png'], lambda *_: '', [{'page': 1}, {'page': 2}])
+
+
+def test_renderer_failure_does_not_lookup_or_call_a_model(tools, tmp_path, monkeypatch):
+    source = tmp_path / 'source.pptx'
+    prs = Presentation()
+    prs.slides.add_slide(prs.slide_layouts[6])
+    prs.save(source)
+    monkeypatch.setattr(visual, 'render_pages', lambda *_: (_ for _ in ()).throw(RuntimeError('no renderer')))
+    monkeypatch.setattr(tools, '_material_vision_role', lambda: pytest.fail('model routing must follow rendering'))
+    monkeypatch.setattr(tools, '_save_artifact', lambda **kw: {'ok': True})
+    monkeypatch.setattr(tools, '_ppt_cancel_check', lambda: lambda: None)
+    with pytest.raises(tools.ToolExecutionError) as error:
+        tools._deliver_native_pptx(source, tmp_path, 'ppt_fill_template')
+    assert _failure_receipt(error.value)['cost']['model_requests'] == 0
+
+
+def test_publication_uses_frozen_reviewed_bytes_if_original_changes_after_review(tools, tmp_path, monkeypatch):
+    import hashlib
+    source = tmp_path / 'source.pptx'
+    prs = Presentation()
+    prs.slides.add_slide(prs.slide_layouts[6])
+    prs.save(source)
+    original, reviewed, saved = source.read_bytes(), [], []
+    image = _png(tmp_path / 'page.png')
+    monkeypatch.setattr(visual, 'render_pages', lambda *_: [image])
+    monkeypatch.setattr(tools, '_material_vision_role', lambda: 'vlm')
+    monkeypatch.setattr(tools, '_save_artifact',
+                        lambda **kw: saved.append(Path(kw['value']).read_bytes()) or {'ok': True})
+
+    def model(*_):
+        reviewed.append(True)
+        return '{"pages":[{"page":1,"issues":[]}]}'
+
+    def before_publication():
+        if reviewed:
+            source.write_bytes(b'concurrent later version')
+
+    monkeypatch.setattr(tools, '_agent_vlm_call', model)
+    monkeypatch.setattr(tools, '_ppt_cancel_check', lambda: before_publication)
+    result = tools._deliver_native_pptx(source, tmp_path, 'ppt_fill_template')
+    assert saved == [original]
+    assert result['final_sha256'] == hashlib.sha256(original).hexdigest()
 
 
 def test_native_visual_edits_cover_media_background_table_chart_and_theme(tmp_path):

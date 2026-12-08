@@ -19,6 +19,19 @@ def tools(monkeypatch, tmp_path):
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, '_require_html_output', lambda: None)
     monkeypatch.setattr(module, '_conversation_root', lambda: tmp_path)
+    from lazymind.chat.engine.tools.file_resources import pptx_visual_review as visual
+    from PIL import Image
+    image = tmp_path / 'page.png'
+    Image.new('RGB', (32, 18), 'white').save(image)
+    monkeypatch.setattr(visual, 'render_pages', lambda source, _: [image] * len(Presentation(source).slides))
+    monkeypatch.setattr(module, '_material_vision_role', lambda: 'test-host')
+
+    def review(_system, prompt, images):
+        import re
+        numbers = json.loads(re.search(r'输出页 (\[[^]]+\])', prompt)[1])
+        return json.dumps({'pages': [{'page': n, 'issues': []} for n in numbers]})
+
+    monkeypatch.setattr(module, '_agent_vlm_call', review)
     monkeypatch.setattr(module, 'require_context', lambda: SimpleNamespace())
     return module
 
@@ -57,7 +70,7 @@ def test_requested_pptx_exports_selected_order_and_notes_before_publication(tool
     if outcome == 'ok':
         result = tools.ppt_export_deck()
         assert result['published'] is True and result['page_count'] == 2
-        assert result['visual_validation'] == 'not_performed'
+        assert result['visual_validation'] == 'rendered_model_review'
         assert len(saved) == 1 and saved[0]['key'] == 'native_pptx'
         assert len(Presentation(saved[0]['value']).slides) == 2
     else:
@@ -92,9 +105,9 @@ def test_html_export_reviews_the_final_pptx_before_returning(tools, monkeypatch,
     def review(output, root, tool_name, **options):
         assert Presentation(output).slides
         assert tool_name == 'ppt_export_deck'
-        assert options == {'layout_only': True, 'max_repairs': 2}
+        assert options == {}
         checked.append(output)
-        return {'status': 'needs_revision', 'quality_status': 'needs_revision',
+        return {'status': 'passed', 'quality_status': 'passed',
                 'final_sha256': hashlib.sha256(output.read_bytes()).hexdigest(),
                 'pages': [{'page': 1, 'issues': [{'problem': 'overlap'}]}],
                 'delivery_preserved': True, 'cost': {'model_requests': 1}}
@@ -104,7 +117,7 @@ def test_html_export_reviews_the_final_pptx_before_returning(tools, monkeypatch,
     monkeypatch.setattr(tools, '_save_artifact', lambda **kw: {'ok': True})
     result = tools.ppt_export_deck()
     assert len(checked) == 1
-    assert result['visual_review']['quality_status'] == 'needs_revision'
+    assert result['visual_review']['quality_status'] == 'passed'
     assert result['visual_review']['cost']['model_requests'] == 1
     assert result['visual_review']['final_sha256'] == hashlib.sha256(checked[0].read_bytes()).hexdigest()
 

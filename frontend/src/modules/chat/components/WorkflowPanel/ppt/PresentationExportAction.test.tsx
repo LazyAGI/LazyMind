@@ -25,7 +25,8 @@ const session: WorkflowSession = {
 
 beforeEach(() => {
   vi.spyOn(axiosInstance, 'get').mockResolvedValue({ data: { formats: [{ id: 'editable-pptx', available: true }] } });
-  vi.spyOn(axiosInstance, 'post').mockResolvedValue({ data: new Blob(['pptx']) });
+  vi.spyOn(axiosInstance, 'post').mockResolvedValue({ data: new Blob(['pptx']),
+    headers: { 'x-lazymind-pptx-quality': 'passed' } });
   vi.stubGlobal('URL', Object.assign(class extends URL {}, {
     createObjectURL: vi.fn(() => 'blob:test'),
     revokeObjectURL: vi.fn(),
