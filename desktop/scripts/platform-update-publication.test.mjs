@@ -18,7 +18,7 @@ const publisher = "./.github/workflows/desktop-update-publish.yml";
 const calls = spec => Object.entries(spec.jobs).filter(([, j]) => j.uses === publisher);
 const needs = job => [job.needs ?? []].flat();
 for (const platform of platforms) {
-  test(`${platform} branch packages use the CI run order across refs and reuse their version on retry`, t => {
+  test(`${platform} branch packages follow the manifest release line and reuse their version on retry`, t => {
     const job = workflow(platform + "-installer").jobs[`build-${platform}-installer`];
     const step = job.steps.find(s => s.id === "branch_version");
     assert.ok(step, "the ordinary installer must assign a branch version");
@@ -26,21 +26,140 @@ for (const platform of platforms) {
     const tagDetection = job.steps.findIndex(s => s.id === "release");
     const tagVersion = job.steps.findIndex(s => s.id === "version");
     assert.ok(tagDetection >= 0 && tagDetection < job.steps.indexOf(step) && job.steps.indexOf(step) < tagVersion);
-    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "lm-branch-version-"));
-    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), "lm-branch-version-"));
+    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+    const cwd = path.join(fixture, step["working-directory"]);
+    const scripts = path.join(fixture, "desktop", "scripts");
+    fs.mkdirSync(cwd, { recursive: true });
+    fs.mkdirSync(scripts, { recursive: true });
+    fs.copyFileSync(path.join(root, "desktop", "scripts", "resolve-release-version.mjs"), path.join(scripts, "resolve-release-version.mjs"));
     const manifest = path.join(cwd, "package.json");
-    for (const [ref, run, attempt, expected] of [
-      ["feat-a", "65535", "1", "0.0.65535"], ["feat-b", "65536", "1", "0.1.0"],
-      ["feat-b", "65536", "2", "0.1.0"],
+    function build(ref, run, attempt, version, override = "") {
+      fs.writeFileSync(manifest, JSON.stringify({ name: "fixture", version }));
+      return spawnSync("bash", ["-euc", step.run], { cwd, encoding: "utf8",
+        env: { ...process.env, GITHUB_REF: `refs/heads/${ref}`, GITHUB_RUN_NUMBER: run, GITHUB_RUN_ATTEMPT: attempt,
+          INSTALLER_SOURCE_OVERRIDE: override } });
+    }
+    for (const [ref, run, attempt, version, expected] of [
+      ["feat-a", "81", "1", "0.6.0", "0.6.81"],
+      ["feat-b", "82", "1", "0.6.1-alpha.3", "0.6.82"],
+      ["feat-b", "82", "2", "0.6.1-alpha.3", "0.6.82"],
+      ["feat-b", "83", "1", "0.7.0-rc.1", "0.7.83"],
+      ["feat-b", "84", "1", "1.0.0+build.4", "1.0.84"],
+      ["feat-b", "65535", "1", "1.0.0", "1.0.65535"],
     ]) {
-      fs.writeFileSync(manifest, JSON.stringify({ name: "fixture", version: "0.5.1-alpha.3" }));
-      const result = spawnSync("bash", ["-euc", step.run], { cwd, encoding: "utf8",
-        env: { ...process.env, GITHUB_REF: `refs/heads/${ref}`, GITHUB_RUN_NUMBER: run, GITHUB_RUN_ATTEMPT: attempt } });
+      const result = build(ref, run, attempt, version);
       assert.equal(result.status, 0, result.stderr);
       assert.equal(JSON.parse(fs.readFileSync(manifest)).version, expected);
     }
+    for (const [run, version] of [["65536", "1.0.0"], ["0", "1.0.0"], ["abc", "1.0.0"], ["81", "latest"]]) {
+      const result = build("feat-b", run, "1", version);
+      assert.notEqual(result.status, 0);
+      assert.equal(JSON.parse(fs.readFileSync(manifest)).version, version);
+    }
+
+    const workflowScripts = path.join(fixture, ".ci-version", "desktop", "scripts");
+    fs.mkdirSync(workflowScripts, { recursive: true });
+    fs.copyFileSync(path.join(scripts, "resolve-release-version.mjs"), path.join(workflowScripts, "resolve-release-version.mjs"));
+    fs.writeFileSync(path.join(scripts, "resolve-release-version.mjs"), 'throw new Error("Old checkout does not support --run-number");\n');
+    const oldCheckout = build("stable-0.6", "81", "2", "0.6.0", "stable-0.6");
+    assert.equal(oldCheckout.status, 0, oldCheckout.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(manifest)).version, "0.6.81");
+  });
+
+  test(`${platform} installer pins the first successful checkout across retries`, t => {
+    const installer = workflow(platform + "-installer");
+    const build = installer.jobs[`build-${platform}-installer`];
+    const steps = build.steps;
+    const checkout = steps.find(s => s.id === "checkout");
+    const lookup = steps.find(s => s.id === "source_record");
+    const restore = steps.find(s => s.name === "Restore the original alternate checkout");
+    const record = steps.find(s => s.name === "Save the alternate checkout for retries");
+    const resolver = steps.find(s => s.name === "Checkout the workflow version resolver for an alternate source");
+    assert.ok(steps.indexOf(restore) < steps.indexOf(checkout) && steps.indexOf(checkout) < steps.indexOf(record));
+    assert.equal(restore.with["digest-mismatch"], "error");
+    assert.notEqual(restore["continue-on-error"], true);
+    const ctx = completedInstaller(platform, "branch", "feat-a");
+    ctx.github.workflow_sha = "e".repeat(40);
+    ctx.steps.pinned_source = { outputs: {} };
+    ctx.steps.source_record = { outputs: {} };
+    ctx.steps.release = { outputs: { is_tag: "false" } };
+    const select = ref => {
+      ctx.inputs.git_ref = ref;
+      ctx.env = { INSTALLER_SOURCE_OVERRIDE: value(installer.env.INSTALLER_SOURCE_OVERRIDE.trim(), ctx) };
+      return value(checkout.with.ref, ctx);
+    };
+    ctx.github.run_attempt = "1";
+    for (const ref of ["", ctx.github.ref, ctx.github.ref_name, ctx.github.sha]) {
+      assert.equal(select(ref), ctx.github.sha);
+      assert.equal(enabled(record, ctx), false);
+    }
+    assert.equal(select("stable-0.6"), "stable-0.6");
+    ctx.steps.source_record.outputs.action = "record";
+    assert.equal(enabled(record, ctx), true);
+    assert.equal(enabled(restore, ctx), false);
+    assert.equal(enabled(resolver, ctx), true);
+    assert.equal(value(resolver.with.ref, ctx), ctx.github.workflow_sha);
+    assert.equal(value(restore.with.name, ctx), value(record.with.name, ctx));
+    ctx.github.run_attempt = "2";
+    ctx.steps.pinned_source.outputs.commit = "b".repeat(40);
+    ctx.steps.source_record.outputs.action = "restore";
+    assert.equal(select("stable-0.6"), "b".repeat(40));
+    assert.equal(enabled(record, ctx), false);
+    assert.equal(enabled(restore, ctx), true);
+
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "lm-branch-source-"));
+    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    const output = path.join(cwd, "output");
+    const mock = `gh() {
+      case "$*" in
+        "api --method GET repos/fixture/LazyMind/actions/runs/81/artifacts -f name=${platform}-installer-source-81 --jq .total_count")
+          if [[ "$MOCK_ARTIFACT_COUNT" == error ]]; then return 88; fi
+          echo "$MOCK_ARTIFACT_COUNT" ;;
+        "api --method GET --paginate --slurp repos/fixture/LazyMind/actions/runs/81/jobs -f filter=all -F per_page=100")
+          if [[ "$MOCK_JOBS" == error ]]; then return 88; fi
+          echo "$MOCK_JOBS" ;;
+        *) return 92 ;;
+      esac
+    }`;
+    const jobHistory = (jobs) => JSON.stringify(jobs.map(job => ({ jobs: [job] })));
+    const saved = { name: record.name, conclusion: "success" };
+    const notSaved = jobHistory([{ name: build.name, steps: [{ ...saved, conclusion: "skipped" }] },
+      { name: platform === "macos" ? "Build Windows x64 installer" : "Build macOS arm64 DMG", steps: [saved] }]);
+    const removed = jobHistory([{ name: build.name, steps: null }, { name: `Caller / ${build.name}`, steps: [saved] }]);
+    for (const [ref, attempt, count, jobs, expected, error] of [
+      ["stable-0.6", "1", "error", "error", "record"],
+      ["stable-0.6", "2", "0", notSaved, "record"],
+      ["stable-0.6", "3", "1", "error", "restore"],
+      ["stable-0.6", "2", "0", removed, null, /checkout record is missing/i],
+      ["stable-0.6", "2", "0", "error", null],
+      ["stable-0.6", "2", "error", "error", null],
+      ["stable-0.6", "2", "2", "error", null],
+      ["c".repeat(40), "2", "error", "error", "fixed"],
+    ]) {
+      fs.rmSync(output, { force: true });
+      const result = spawnSync("bash", ["-euc", mock + "\n" + lookup.run], { cwd, encoding: "utf8",
+        env: { ...process.env, GITHUB_RUN_ATTEMPT: attempt, GITHUB_RUN_ID: "81", GITHUB_REPOSITORY: "fixture/LazyMind",
+          GITHUB_OUTPUT: output, INSTALLER_SOURCE_OVERRIDE: ref, ARTIFACT_NAME: `${platform}-installer-source-81`,
+          MOCK_ARTIFACT_COUNT: count, MOCK_JOBS: jobs } });
+      if (expected) {
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(fs.readFileSync(output, "utf8"), `action=${expected}\n`);
+      } else {
+        assert.notEqual(result.status, 0);
+        assert.equal(fs.existsSync(output), false);
+        if (error) assert.match(result.stdout + result.stderr, error);
+      }
+    }
   });
 }
+test("Windows installer checkout can read Actions records with its build token", () => {
+  const installer = workflow("windows-installer");
+  const build = installer.jobs["build-windows-installer"];
+  assert.deepEqual(build.permissions, { contents: "read", actions: "read" });
+  const caller = workflow("desktop-release").jobs.windows;
+  assert.equal(caller.permissions.actions, "read");
+});
 function context(platform, event, result = "success") {
   const tag = event === "push";
   return { steps: { existing_branch: { outputs: {} } }, inputs: { platform, enable_updates: true, unsigned_update_test: false },

@@ -105,9 +105,11 @@ DMG and verifies the upgrade paths. Branch and tag builds complete update public
 after the public policy readback. Use a separate installed-upgrade smoke when checking
 the published release from a representative old client.
 
-Ordinary branch builds share one history per platform. Their package version is
-`0.<run_number / 65536 rounded down>.<run_number modulo 65536>`; rerunning the
-same Actions run keeps its version. Tags use their normalized release version.
+Ordinary branch builds share one history per platform. Their package version uses
+the major and minor from `desktop/electron/package.json` and the workflow run number
+as the patch, for example `0.6.81` for release line `0.6` and run `81`. Rerunning the
+same Actions run keeps its version. Run numbers must fit in the 16-bit installer
+patch component. Tags use their normalized release version.
 The branch and tag histories start independently. Old test installations can be
 replaced with a newly built installer.
 

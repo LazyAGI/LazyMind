@@ -261,6 +261,10 @@ test("existing Windows test signer seals the dispatched commit in each configure
     ctx.env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER = String(evaluate(windowsWorkflow.env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER, ctx));
     assert.equal(evaluate(job.environment, ctx) === "desktop_updates_test", allowed);
     assert.equal(envValue(sign.env.WINDOWS_POLICY_UPDATE_PRIVATE_KEY, ctx) === branchTestKeyFixture, allowed);
-    if (allowed) assert.equal(envValue(checkout.with.ref, ctx), ctx.github.sha);
+    if (allowed) {
+      ctx.steps.pinned_source = { outputs: {} };
+      ctx.env.INSTALLER_SOURCE_OVERRIDE = envValue(windowsWorkflow.env.INSTALLER_SOURCE_OVERRIDE.trim(), ctx);
+      assert.equal(envValue(checkout.with.ref, ctx), ctx.github.sha);
+    }
   }
 });
