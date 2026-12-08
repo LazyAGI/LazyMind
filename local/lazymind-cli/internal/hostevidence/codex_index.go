@@ -18,7 +18,6 @@ var nativeThreadID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[
 type codexTraceIndex struct {
 	mu      sync.Mutex
 	parents map[string]*parentTraceIndex
-	files   rolloutFileIndex
 }
 type parentTraceIndex struct {
 	gate    chan struct{}
@@ -41,7 +40,7 @@ func newCodexTraceIndex() *codexTraceIndex {
 // recorded worker registrations. Resumed/forked parent transcripts can coexist;
 // repeated registrations of the same worker are not different workers.
 func (idx *codexTraceIndex) workerPath(ctx context.Context, profile, parent, worker string) (string, string, error) {
-	paths, err := idx.files.paths(ctx, profile, parent)
+	paths, err := rolloutPaths(ctx, profile, parent)
 	if err != nil {
 		return "", "", err
 	}
@@ -59,7 +58,7 @@ func (idx *codexTraceIndex) workerPath(ctx context.Context, profile, parent, wor
 		return "", "", errors.New("native worker trace is missing or ambiguous")
 	}
 	for id := range matches {
-		paths, err := idx.files.paths(ctx, profile, id)
+		paths, err := rolloutPaths(ctx, profile, id)
 		if err != nil {
 			return "", "", err
 		}

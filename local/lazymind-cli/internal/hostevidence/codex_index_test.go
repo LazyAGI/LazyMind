@@ -159,3 +159,31 @@ func TestNativeIndexFindsResumedParentAndRefreshesChangedDirectories(t *testing.
 		t.Fatal("cached filenames hid an ambiguous native trace")
 	}
 }
+
+func TestNativeIndexRejectsAmbiguityWithoutDirectoryTimestampChange(t *testing.T) {
+	root, _, child := indexedTraceFixture(t)
+	index := newCodexTraceIndex()
+	if _, _, err := index.workerPath(t.Context(), root, indexParent, "/root/worker"); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(child)
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "rollout-copy-"+indexChild+".jsonl"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Directory timestamps are not a portable change token. Reproduce a stale
+	// timestamp without a sleep or dependence on filesystem clock resolution.
+	if err := os.Chtimes(dir, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := index.workerPath(t.Context(), root, indexParent, "/root/worker"); err == nil {
+		t.Fatal("unchanged directory timestamp hid ambiguous native evidence")
+	}
+}

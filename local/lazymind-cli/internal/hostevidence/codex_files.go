@@ -9,33 +9,18 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 )
 
 var rolloutName = regexp.MustCompile(`^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})(?:_[0-9a-f-]{36})?\.jsonl$`)
 var dateDirectory = regexp.MustCompile(`^\d{2,4}$`)
 
-type rolloutDirectory struct {
-	info  os.FileInfo
-	paths map[string][]string
-}
-
-// Cache directory listings, never trace contents or ownership decisions. Native
-// resumes can change the rollout date/path, so UUID timestamps are not locators.
-// Stable day directories cost one stat; only changed days enumerate filenames.
-type rolloutFileIndex struct {
-	mu   sync.Mutex
-	days map[string]rolloutDirectory
-}
-
-func (idx *rolloutFileIndex) paths(ctx context.Context, profile, id string) ([]string, error) {
+// Inspect current filenames before accepting unique native evidence. Directory
+// modification times are not reliable change tokens on every filesystem. This
+// bounded lookup never opens unrelated transcripts; their contents are not read.
+// Resumed transcripts may live on a different date than their logical UUID.
+func rolloutPaths(ctx context.Context, profile, id string) ([]string, error) {
 	if !nativeThreadID.MatchString(id) {
 		return nil, errors.New("native UUIDv7 thread identity is required")
-	}
-	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	if idx.days == nil {
-		idx.days = map[string]rolloutDirectory{}
 	}
 	root := filepath.Join(profile, "sessions")
 	var paths []string
@@ -67,45 +52,27 @@ func (idx *rolloutFileIndex) paths(ctx context.Context, profile, id string) ([]s
 		if visited > 4096 {
 			return errors.New("native rollout directory count exceeds lookup limit")
 		}
-		info, err := entry.Info()
+		f, err := os.Open(path)
 		if err != nil {
 			return err
 		}
-		day, found := idx.days[path]
-		if !found || !os.SameFile(day.info, info) || !day.info.ModTime().Equal(info.ModTime()) {
-			f, err := os.Open(path)
-			if err != nil {
-				return err
-			}
-			entries, err := f.ReadDir(8193)
-			_ = f.Close()
-			if err != nil && err != io.EOF {
-				return err
-			}
-			if len(entries) > 8192 {
-				return errors.New("native rollout directory exceeds lookup limit")
-			}
-			day = rolloutDirectory{info: info, paths: map[string][]string{}}
-			for _, file := range entries {
-				if !file.Type().IsRegular() {
-					continue
-				}
-				match := rolloutName.FindStringSubmatch(file.Name())
-				if match != nil {
-					day.paths[match[1]] = append(day.paths[match[1]], filepath.Join(path, file.Name()))
-				}
-			}
-			if len(idx.days) >= 4096 && !found {
-				// Bounding the cache does not discard evidence: an evicted listing
-				// is reconstructed from the host filesystem on the next lookup.
-				for key := range idx.days {
-					delete(idx.days, key)
-					break
-				}
-			}
-			idx.days[path] = day
+		entries, err := f.ReadDir(8193)
+		_ = f.Close()
+		if err != nil && err != io.EOF {
+			return err
 		}
-		paths = append(paths, day.paths[id]...)
+		if len(entries) > 8192 {
+			return errors.New("native rollout directory exceeds lookup limit")
+		}
+		for _, file := range entries {
+			if !file.Type().IsRegular() {
+				continue
+			}
+			match := rolloutName.FindStringSubmatch(file.Name())
+			if match != nil && match[1] == id {
+				paths = append(paths, filepath.Join(path, file.Name()))
+			}
+		}
 		return filepath.SkipDir
 	})
 	if err != nil {
