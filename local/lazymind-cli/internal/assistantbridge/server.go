@@ -281,6 +281,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/workbuddy/resolve", s.handleWorkBuddyResolve)
 	mux.HandleFunc("GET /v1/workbuddy/identity-requests", s.handleWorkBuddyIdentities)
 	mux.HandleFunc("POST /v1/workbuddy/identity-receipts", s.handleWorkBuddyIdentityReceipt)
+	mux.HandleFunc("GET /v1/workflow-host/conversation", s.handleDSHConversation)
 	mux.HandleFunc("POST /v1/workflow-host/conversation", s.handleDSHConversation)
 	mux.HandleFunc("POST /v1/workflow-host/chat/claim", s.handleDSHChatClaim)
 	mux.HandleFunc("POST /v1/workflow-host/chat/{run}/heartbeat", s.handleDSHChatHeartbeat)
@@ -524,7 +525,7 @@ func (s *Server) handleExecutorPolicyAction(writer http.ResponseWriter, request 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	status, err := s.policy.SetEnabled(request.PathValue("provider"), action == "enable")
+	status, err := SetExecutorEnabled(request.Context(), s.policy, s.store, request.PathValue("provider"), action == "enable")
 	if err != nil {
 		writeError(writer, err)
 		return

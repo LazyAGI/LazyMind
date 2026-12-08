@@ -14,7 +14,7 @@ import (
 )
 
 func TestGroupRemovalSerializesNewMembersWithoutBlockingOtherUsers(t *testing.T) {
-	db := orm.MigrateTestDB(t, &orm.Conversation{}, &orm.ConversationGroup{}, &orm.ConversationGroupMember{}, &orm.ConversationGroupState{}, &orm.ConversationOrganizerRun{})
+	db := orm.MigrateTestDB(t, &orm.Conversation{}, &orm.ConversationGroup{}, &orm.ConversationGroupMember{}, &orm.ConversationGroupState{}, &orm.ConversationOrganizerRun{}, &orm.TaskCenterTask{})
 	if db.Dialector.Name() != "postgres" {
 		t.Skip("PostgreSQL transaction coordination")
 	}
@@ -44,7 +44,7 @@ func TestGroupRemovalSerializesNewMembersWithoutBlockingOtherUsers(t *testing.T)
 		r.Header.Set("X-User-Id", "one")
 		r = mux.SetURLVars(r, map[string]string{"group_id": group.ID})
 		w := httptest.NewRecorder()
-		DeleteGroup(w, r)
+		DeleteGroupForTest(w, r)
 		deleted <- w
 	}()
 	other := make(chan *httptest.ResponseRecorder, 1)

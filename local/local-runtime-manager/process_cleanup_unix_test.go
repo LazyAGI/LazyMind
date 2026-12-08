@@ -232,7 +232,8 @@ func TestDesktopGuardStopsClusterPreparationAfterAppRemoval(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	pid := 0
 	for time.Now().Before(deadline) {
-		if pid, _ = readPIDFile(pidFile); pid > 0 && processAlive(pid) {
+		// The child may still be writing the PID; polling must leave its file in place.
+		if pid = readPIDFileQuiet(pidFile); pid > 0 && processAlive(pid) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)

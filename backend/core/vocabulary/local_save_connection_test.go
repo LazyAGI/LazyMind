@@ -12,6 +12,7 @@ func TestAddDictionaryWordWithSingleSQLiteConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
 	sqlDB.SetMaxOpenConns(1)
 	sqlDB.SetMaxIdleConns(1)
 	selectLocal(t, s)

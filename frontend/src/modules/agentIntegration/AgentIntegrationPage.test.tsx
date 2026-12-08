@@ -2071,7 +2071,7 @@ describe("AgentIntegrationPage", () => {
     mocks.statuses.mockResolvedValue({ ok: false, reason: "unavailable" });
     await act(async () => { fireEvent.focus(window); });
     expect(within(card).getByRole("alert")).toHaveTextContent(expected);
-    expect(within(card).getByRole("alert")).toHaveTextContent(retryI18n.t("agentIntegration.repairRequest.inspectionUnavailable"));
+    await waitFor(() => expect(within(card).getByRole("alert")).toHaveTextContent(retryI18n.t("agentIntegration.repairRequest.inspectionUnavailable")));
     expect(within(card).getByText(retryI18n.t("agentIntegration.setupFeedback.unknown"))).toBeInTheDocument();
     fireEvent.click(within(card).getByRole("button", { name: retryI18n.t("agentIntegration.workbuddyInstallGuide.reconnect") }));
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
@@ -2218,6 +2218,21 @@ describe("AgentIntegrationPage", () => {
     await within(card).findByText(zhCN.agentIntegration.workbuddyErrors.startup_unavailable);
     expect(within(card).getByRole("switch", { name: "WorkBuddy 使用 LazyMind" })).toBeChecked();
     expect(mocks.action).not.toHaveBeenCalled();
+  });
+
+  it("keeps a connected Codex through a transient background inspection failure", async () => {
+    const result = { ok: true, data: { codex: connectedInboundStatus("codex") } };
+    mocks.statuses.mockResolvedValue(result);
+    render(<AgentIntegrationPage />);
+    const card = expandAgent("codex");
+    await within(card).findByText(zhCN.agentIntegration.connected);
+    await waitFor(() => expect(mocks.executors).toHaveBeenCalled());
+    await act(async () => {});
+    mocks.statuses.mockClear().mockResolvedValueOnce({ ok: false, reason: "agent_status_timeout" }).mockResolvedValue(result);
+    fireEvent.focus(window);
+    await waitFor(() => expect(mocks.statuses).toHaveBeenCalledTimes(2));
+    expect(within(card).getByText(zhCN.agentIntegration.connected)).toBeVisible();
+    expect(within(card).queryByText(zhCN.agentIntegration.repairRequest.inspectionUnavailable)).toBeNull();
   });
 
   it("marks DSH health unknown after bridge loss and recovers on focus without changing the enabled choice", async () => {
