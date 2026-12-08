@@ -1,4 +1,4 @@
-name: Verify cleanup of read-only Windows program files
+name: Verify Windows historical compatibility and cleanup without repackaging
 
 on:
   push:
@@ -10,101 +10,286 @@ permissions:
   contents: read
 
 jobs:
-  uninstall:
-    name: Test read-only uninstall with the original Windows artifact
-    runs-on: windows-latest
-    timeout-minutes: 15
+  verify:
+    name: Replay ${{ matrix.platform }} upgrade evidence with existing artifacts
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            runner: windows-latest
+            run_id: 47980005079
+            target_artifact: 16133555660
+            component_artifact: 16132948640
+            components: publication/components
+            source: windows-amd64-0.0.61
+            target: windows-amd64-0.0.79
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v6
+
       - uses: actions/setup-go@v6
         with:
           go-version: "1.26.5"
           cache-dependency-path: local/local-runtime-manager/go.sum
-      - uses: actions/download-artifact@v8
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47980005079
-          artifact-ids: 16133555660
-          digest-mismatch: error
-          path: publication/current
-      - name: Exercise the candidate maintenance helper in Windows unit tests
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Apply the pending fix only in the runner checkout
         shell: bash
         run: |
           set -euo pipefail
           uv run --no-project --python 3.11 python - <<'PY' | git apply --ignore-space-change -
           import base64, sys
           patch = '''
-          ZGlmZiAtLWdpdCBhL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50ZW5hbmNlL3VuaW5z
-          dGFsbF9yZWNvdmVyeV93aW5kb3dzLmdvIGIvbG9jYWwvbG9jYWwtcnVudGltZS1tYW5hZ2VyL2NtZC9pbnN0YWxsZXItbWFp
-          bnRlbmFuY2UvdW5pbnN0YWxsX3JlY292ZXJ5X3dpbmRvd3MuZ28KaW5kZXggZDc5Mzk0N2ZmLi42Mjc1NWNkNWQgMTAwNjQ0
-          Ci0tLSBhL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50ZW5hbmNlL3VuaW5zdGFsbF9y
-          ZWNvdmVyeV93aW5kb3dzLmdvCisrKyBiL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50
-          ZW5hbmNlL3VuaW5zdGFsbF9yZWNvdmVyeV93aW5kb3dzLmdvCkBAIC0zLDYgKzMsNyBAQCBwYWNrYWdlIG1haW4KIGltcG9y
-          dCAoCiAJImNvbnRleHQiCiAJImNyeXB0by9zaGEyNTYiCisJImVuY29kaW5nL2JpbmFyeSIKIAkiZW5jb2RpbmcvaGV4Igog
-          CSJlbmNvZGluZy9qc29uIgogCSJlcnJvcnMiCkBAIC02NDgsNyArNjQ5LDIwIEBAIGZ1bmMgcmVtb3ZlVW5pbnN0YWxsT2Jq
-          ZWN0KHBhdGggc3RyaW5nLCBleHBlY3RlZCB1bmluc3RhbGxPYmplY3QpIGVycm9yIHsKIAkJCXJldHVybiBmbXQuRXJyb3Jm
-          KCJ1bmluc3RhbGwgb2JqZWN0IGNoYW5nZWQgYmVmb3JlIGRlbGV0aW9uOiAlcyIsIHBhdGgpCiAJCX0KIAkJZGVsZXRlRmls
-          ZSA6PSBieXRlKDEpCi0JCXJldHVybiB3aW5kb3dzLlNldEZpbGVJbmZvcm1hdGlvbkJ5SGFuZGxlKGhhbmRsZSwgd2luZG93
-          cy5GaWxlRGlzcG9zaXRpb25JbmZvLCAmZGVsZXRlRmlsZSwgMSkKKwkJaWYgZXJyIDo9IHdpbmRvd3MuU2V0RmlsZUluZm9y
-          bWF0aW9uQnlIYW5kbGUoaGFuZGxlLCB3aW5kb3dzLkZpbGVEaXNwb3NpdGlvbkluZm8sICZkZWxldGVGaWxlLCAxKTsgZXJy
-          ICE9IG5pbCB7CisJCQl2YXIgaW5mbyB3aW5kb3dzLkJ5SGFuZGxlRmlsZUluZm9ybWF0aW9uCisJCQlpZiBkaXIgfHwgIWVy
-          cm9ycy5JcyhlcnIsIHdpbmRvd3MuRVJST1JfQUNDRVNTX0RFTklFRCkgfHwKKwkJCQl3aW5kb3dzLkdldEZpbGVJbmZvcm1h
-          dGlvbkJ5SGFuZGxlKGhhbmRsZSwgJmluZm8pICE9IG5pbCB8fCBpbmZvLkZpbGVBdHRyaWJ1dGVzJndpbmRvd3MuRklMRV9B
-          VFRSSUJVVEVfUkVBRE9OTFkgPT0gMCB7CisJCQkJcmV0dXJuIGZtdC5FcnJvcmYoIm1hcmsgJXMgZm9yIHVuaW5zdGFsbCBk
-          ZWxldGlvbjogJXciLCBwYXRoLCBlcnIpCisJCQl9CisJCQkvLyBEZWxldGUgdGhlIGF1dGhlbnRpY2F0ZWQgbGluayB3aXRo
-          b3V0IGNoYW5naW5nIGF0dHJpYnV0ZXMgb24gb3RoZXIgaGFyZCBsaW5rcy4KKwkJCXZhciBmbGFncyBbNF1ieXRlCisJCQli
-          aW5hcnkuTGl0dGxlRW5kaWFuLlB1dFVpbnQzMihmbGFnc1s6XSwgd2luZG93cy5GSUxFX0RJU1BPU0lUSU9OX0RFTEVURXx3
-          aW5kb3dzLkZJTEVfRElTUE9TSVRJT05fSUdOT1JFX1JFQURPTkxZX0FUVFJJQlVURSkKKwkJCWlmIGVyciA6PSB3aW5kb3dz
-          LlNldEZpbGVJbmZvcm1hdGlvbkJ5SGFuZGxlKGhhbmRsZSwgd2luZG93cy5GaWxlRGlzcG9zaXRpb25JbmZvRXgsICZmbGFn
-          c1swXSwgdWludDMyKGxlbihmbGFncykpKTsgZXJyICE9IG5pbCB7CisJCQkJcmV0dXJuIGZtdC5FcnJvcmYoIm1hcmsgcmVh
-          ZC1vbmx5IGZpbGUgJXMgZm9yIHVuaW5zdGFsbCBkZWxldGlvbjogJXciLCBwYXRoLCBlcnIpCisJCQl9CisJCX0KKwkJcmV0
-          dXJuIG5pbAogCX0sIHdpbmZpbGUuUmV0cnlPcHRpb25ze01heFdhaXQ6IHB1cmdlUmV0cnlMaW1pdH0pCiB9CiAKZGlmZiAt
-          LWdpdCBhL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFsbGVyLW1haW50ZW5hbmNlL3VuaW5zdGFsbF9y
-          ZWNvdmVyeV93aW5kb3dzX3Rlc3QuZ28gYi9sb2NhbC9sb2NhbC1ydW50aW1lLW1hbmFnZXIvY21kL2luc3RhbGxlci1tYWlu
-          dGVuYW5jZS91bmluc3RhbGxfcmVjb3Zlcnlfd2luZG93c190ZXN0LmdvCmluZGV4IDczODljOWI1YS4uNmI3MWJkNTJjIDEw
-          MDY0NAotLS0gYS9sb2NhbC9sb2NhbC1ydW50aW1lLW1hbmFnZXIvY21kL2luc3RhbGxlci1tYWludGVuYW5jZS91bmluc3Rh
-          bGxfcmVjb3Zlcnlfd2luZG93c190ZXN0LmdvCisrKyBiL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9jbWQvaW5zdGFs
-          bGVyLW1haW50ZW5hbmNlL3VuaW5zdGFsbF9yZWNvdmVyeV93aW5kb3dzX3Rlc3QuZ28KQEAgLTE4LDYgKzE4LDM0IEBAIGNv
-          bnN0IHVuaW5zdGFsbFRlc3RFeGVjdXRhYmxlID0gInRoZSBpbnN0YWxsZWQgdW5pbnN0YWxsZXIiCiAKIHZhciBlcnJVbmlu
-          c3RhbGxUZXN0SW50ZXJydXB0ZWQgPSBlcnJvcnMuTmV3KCJzeW50aGV0aWMgaW50ZXJydXB0aW9uIGFmdGVyIHJlbW92aW5n
-          IG9uZSBxdWFyYW50aW5lZCBmaWxlIikKIAorZnVuYyBUZXN0U3RvcmFnZUtlZXBVbmluc3RhbGxSZW1vdmVzUmVhZE9ubHlQ
-          cm9ncmFtRmlsZSh0ICp0ZXN0aW5nLlQpIHsKKwlmIDo9IG5ld1VuaW5zdGFsbFJlY292ZXJ5Rml4dHVyZSh0KQorCWxpY2Vu
-          c2UgOj0gZmlsZXBhdGguSm9pbihmLmFwcCwgIkxJQ0VOU0UiKQorCXdyaXRlU3RvcmFnZUZpbGUodCwgbGljZW5zZSwgInJl
-          YWQtb25seSBwcm9ncmFtIGxpY2Vuc2UiKQorCXJldGFpbmVkTGluayA6PSBmaWxlcGF0aC5Kb2luKGYuZGF0YSwgImxpbmtl
-          ZC1saWNlbnNlLnR4dCIpCisJaWYgZXJyIDo9IG9zLkxpbmsobGljZW5zZSwgcmV0YWluZWRMaW5rKTsgZXJyICE9IG5pbCB7
-          CisJCXQuRmF0YWwoZXJyKQorCX0KKwlpZiBlcnIgOj0gb3MuQ2htb2QobGljZW5zZSwgMG80NDQpOyBlcnIgIT0gbmlsIHsK
-          KwkJdC5GYXRhbChlcnIpCisJfQorCWlmIGVyciA6PSBmLnJldHJ5KHQsICJRdWlldFVuaW5zdGFsbFN0cmluZyIpOyBlcnIg
-          IT0gbmlsIHsKKwkJdC5GYXRhbGYoIm1vdmUgcHJvZ3JhbSB3aXRoIGEgcmVhZC1vbmx5IGZpbGU6ICV2IiwgZXJyKQorCX0K
-          KwlzdGFnZSA6PSBmLmtlZXBSZWNvdmVyeVN0YWdlKHQpCisJcXVhcmFudGluZWQgOj0gZmlsZXBhdGguSm9pbihzdGFnZSwg
-          Im9sZC1hcHAiLCAiTElDRU5TRSIpCisJYXR0cmlidXRlcywgZXJyIDo9IHdpbmRvd3MuR2V0RmlsZUF0dHJpYnV0ZXMod2lu
-          ZG93cy5TdHJpbmdUb1VURjE2UHRyKHF1YXJhbnRpbmVkKSkKKwlpZiBlcnIgIT0gbmlsIHx8IGF0dHJpYnV0ZXMmd2luZG93
-          cy5GSUxFX0FUVFJJQlVURV9SRUFET05MWSA9PSAwIHsKKwkJdC5GYXRhbGYoInF1YXJhbnRpbmVkIGxpY2Vuc2UgbXVzdCBz
-          dGlsbCBiZSByZWFkLW9ubHk6IGF0dHJpYnV0ZXM9JSN4LCBlcnJvcj0ldiIsIGF0dHJpYnV0ZXMsIGVycikKKwl9CisJZi5j
-          b21wbGV0ZVVuaW5zdGFsbCh0LCBzdGFnZSwgZmFsc2UpCisJcmVxdWlyZVJlY292ZXJ5RmlsZSh0LCByZXRhaW5lZExpbmss
-          ICJyZWFkLW9ubHkgcHJvZ3JhbSBsaWNlbnNlIikKKwlhdHRyaWJ1dGVzLCBlcnIgPSB3aW5kb3dzLkdldEZpbGVBdHRyaWJ1
-          dGVzKHdpbmRvd3MuU3RyaW5nVG9VVEYxNlB0cihyZXRhaW5lZExpbmspKQorCWlmIGVyciAhPSBuaWwgfHwgYXR0cmlidXRl
-          cyZ3aW5kb3dzLkZJTEVfQVRUUklCVVRFX1JFQURPTkxZID09IDAgeworCQl0LkZhdGFsZigicmV0YWluZWQgbGluayBtdXN0
-          IHN0YXkgcmVhZC1vbmx5OiBhdHRyaWJ1dGVzPSUjeCwgZXJyb3I9JXYiLCBhdHRyaWJ1dGVzLCBlcnIpCisJfQorfQorCiBm
-          dW5jIFRlc3RTdG9yYWdlS2VlcFVuaW5zdGFsbFJldGFpbnNSZXRyeUVudHJ5VGhyb3VnaFBhcnRpYWxVbnJlZ2lzdHJhdGlv
-          bih0ICp0ZXN0aW5nLlQpIHsKIAlmIDo9IG5ld1VuaW5zdGFsbFJlY292ZXJ5Rml4dHVyZSh0KQogCWlmIGVyciA6PSBmLnJl
-          dHJ5KHQsICJVbmluc3RhbGxTdHJpbmciKTsgZXJyICE9IG5pbCB7Cg==
+          ZGlmZiAtLWdpdCBhL2Rlc2t0b3Avc2NyaXB0cy9wdWJsaXNoLWRlc2t0b3AtdXBkYXRlLnB5IGIvZGVza3RvcC9zY3JpcHRz
+          L3B1Ymxpc2gtZGVza3RvcC11cGRhdGUucHkKaW5kZXggYjdmOTM3MjRkLi5mMzBmYjA1ZDkgMTAwNjQ0Ci0tLSBhL2Rlc2t0
+          b3Avc2NyaXB0cy9wdWJsaXNoLWRlc2t0b3AtdXBkYXRlLnB5CisrKyBiL2Rlc2t0b3Avc2NyaXB0cy9wdWJsaXNoLWRlc2t0
+          b3AtdXBkYXRlLnB5CkBAIC0yOCw2ICsyOCwxMCBAQCBjbGFzcyBWZXJpZmljYXRpb25FcnJvcihWYWx1ZUVycm9yKToKICAg
+          ICAiIiJBIHZlcmlmaWNhdGlvbiBmYWlsdXJlIHdpdGggYSBsb2NhbGx5IGRlZmluZWQsIHNhZmUtdG8tbG9nIG1lc3NhZ2Uu
+          IiIiCiAKIAorY2xhc3MgQXJ0aWZhY3RJbnRlZ3JpdHlFcnJvcihWZXJpZmljYXRpb25FcnJvcik6CisgICAgIiIiQSByZXNw
+          b25zZSBib2R5IGRpZmZlcnMgZnJvbSB0aGUgc2lnbmVkIHNpemUgb3IgZGlnZXN0LiIiIgorCisKIGNsYXNzIFBpbm5lZFJl
+          ZGlyZWN0cyhIVFRQUmVkaXJlY3RIYW5kbGVyKToKICAgICBkZWYgX19pbml0X18oc2VsZiwgb3JpZ2lucyk6CiAgICAgICAg
+          IHNlbGYub3JpZ2lucyA9IHtvcmlnaW4ucnN0cmlwKCcvJykgZm9yIG9yaWdpbiBpbiBvcmlnaW5zfQpAQCAtNzcsMjEgKzgx
+          LDIzIEBAIGRlZiBlbnZlbG9wZV9rZXlfaWQocmF3KToKICAgICByZXR1cm4ganNvbi5sb2FkcyhyYXcpWydrZXlJZCddCiAK
+          IAotZGVmIGRpZ2VzdChzdHJlYW0sIGV4cGVjdGVkKToKK2RlZiBkaWdlc3Qoc3RyZWFtLCBleHBlY3RlZCwgKiwgd3JpdGU9
+          Tm9uZSk6CiAgICAgc2l6ZSwgaGFzaGVkID0gMCwgaGFzaGxpYi5zaGEyNTYoKQogICAgIHdoaWxlIGNodW5rIDo9IHN0cmVh
+          bS5yZWFkKG1pbigxMDI0ICogMTAyNCwgZXhwZWN0ZWRbJ3NpemUnXSAtIHNpemUgKyAxKSk6CiAgICAgICAgIHNpemUgKz0g
+          bGVuKGNodW5rKQogICAgICAgICBpZiBzaXplID4gZXhwZWN0ZWRbJ3NpemUnXToKLSAgICAgICAgICAgIHJhaXNlIFZlcmlm
+          aWNhdGlvbkVycm9yKCdBcnRpZmFjdCBzaXplIG1pc21hdGNoJykKKyAgICAgICAgICAgIHJhaXNlIEFydGlmYWN0SW50ZWdy
+          aXR5RXJyb3IoZidBcnRpZmFjdCBzaXplIG1pc21hdGNoOiBleHBlY3RlZCB7ZXhwZWN0ZWRbInNpemUiXX0gYnl0ZXMsIHJl
+          Y2VpdmVkIGF0IGxlYXN0IHtzaXplfScpCiAgICAgICAgIGhhc2hlZC51cGRhdGUoY2h1bmspCisgICAgICAgIGlmIHdyaXRl
+          IGlzIG5vdCBOb25lOgorICAgICAgICAgICAgd3JpdGUoY2h1bmspCiAgICAgY2hlY2tfdHJhbnNmZXJfY29tcGxldGUoc3Ry
+          ZWFtKQogICAgIGlmIHNpemUgIT0gZXhwZWN0ZWRbJ3NpemUnXToKLSAgICAgICAgcmFpc2UgVmVyaWZpY2F0aW9uRXJyb3Io
+          J0FydGlmYWN0IHNpemUgbWlzbWF0Y2gnKQorICAgICAgICByYWlzZSBBcnRpZmFjdEludGVncml0eUVycm9yKGYnQXJ0aWZh
+          Y3Qgc2l6ZSBtaXNtYXRjaDogZXhwZWN0ZWQge2V4cGVjdGVkWyJzaXplIl19IGJ5dGVzLCByZWNlaXZlZCB7c2l6ZX0nKQog
+          ICAgIGlmIGhhc2hlZC5oZXhkaWdlc3QoKSAhPSBleHBlY3RlZFsnc2hhMjU2J106Ci0gICAgICAgIHJhaXNlIFZlcmlmaWNh
+          dGlvbkVycm9yKCdBcnRpZmFjdCBTSEEtMjU2IGhhc2ggbWlzbWF0Y2gnKQorICAgICAgICByYWlzZSBBcnRpZmFjdEludGVn
+          cml0eUVycm9yKCdBcnRpZmFjdCBTSEEtMjU2IGhhc2ggbWlzbWF0Y2gnKQogCiAKLWRlZiB2ZXJpZmllZF9yZWFkKHJlYWQs
+          IGZpbGVuYW1lKToKK2RlZiB2ZXJpZmllZF9yZWFkKHJlYWQsIGZpbGVuYW1lLCAqLCByZXRyeV9pbnRlZ3JpdHk9RmFsc2Up
+          OgogICAgIGZvciBhdHRlbXB0IGluIHJhbmdlKDEsIDQpOgogICAgICAgICB0cnk6CiAgICAgICAgICAgICByZXR1cm4gcmVh
+          ZCgpCkBAIC0xMDMsOSArMTA5LDE1IEBAIGRlZiB2ZXJpZmllZF9yZWFkKHJlYWQsIGZpbGVuYW1lKToKICAgICAgICAgICAg
+          ICAgICByZXRyeSA9IGVycm9yLmNvZGUgaW4gKDQwNCwgNDA4LCA0MjksIDUwMCwgNTAyLCA1MDMsIDUwNCkKICAgICAgICAg
+          ICAgICAgICBlcnJvci5jbG9zZSgpCiAgICAgICAgICAgICBlbHNlOgotICAgICAgICAgICAgICAgIHJlYXNvbiA9IHN0cihl
+          cnJvcikgaWYgaXNpbnN0YW5jZShlcnJvciwgVmVyaWZpY2F0aW9uRXJyb3IpIGVsc2UgdHlwZShjYXVzZSkuX19uYW1lX18K
+          KyAgICAgICAgICAgICAgICBpZiBpc2luc3RhbmNlKGVycm9yLCBWZXJpZmljYXRpb25FcnJvcik6CisgICAgICAgICAgICAg
+          ICAgICAgIHJlYXNvbiA9IHN0cihlcnJvcikKKyAgICAgICAgICAgICAgICBlbGlmIGlzaW5zdGFuY2UoY2F1c2UsIEluY29t
+          cGxldGVSZWFkKToKKyAgICAgICAgICAgICAgICAgICAgcmVhc29uID0gJ0FydGlmYWN0IHNpemUgbWlzbWF0Y2g6IGluY29t
+          cGxldGUgdHJhbnNmZXInCisgICAgICAgICAgICAgICAgZWxzZToKKyAgICAgICAgICAgICAgICAgICAgcmVhc29uID0gdHlw
+          ZShjYXVzZSkuX19uYW1lX18KICAgICAgICAgICAgICAgICByZXRyeSA9IGlzaW5zdGFuY2UoY2F1c2UsIChUaW1lb3V0RXJy
+          b3IsIENvbm5lY3Rpb25FcnJvciwgSW5jb21wbGV0ZVJlYWQpKSBvciAoCi0gICAgICAgICAgICAgICAgICAgIGlzaW5zdGFu
+          Y2UoY2F1c2UsIHNvY2tldC5nYWllcnJvcikgYW5kIGNhdXNlLmVycm5vID09IHNvY2tldC5FQUlfQUdBSU4pCisgICAgICAg
+          ICAgICAgICAgICAgIGlzaW5zdGFuY2UoY2F1c2UsIHNvY2tldC5nYWllcnJvcikgYW5kIGNhdXNlLmVycm5vID09IHNvY2tl
+          dC5FQUlfQUdBSU4pIG9yICgKKyAgICAgICAgICAgICAgICAgICAgcmV0cnlfaW50ZWdyaXR5IGFuZCBpc2luc3RhbmNlKGVy
+          cm9yLCBBcnRpZmFjdEludGVncml0eUVycm9yKSkKICAgICAgICAgICAgIGlmIG5vdCByZXRyeSBvciBhdHRlbXB0ID09IDM6
+          CiAgICAgICAgICAgICAgICAgbG9nLmVycm9yKCdSZWFkIG9mICVzIGZhaWxlZCAoYXR0ZW1wdCAlZC8zKTogJXMnLCBmaWxl
+          bmFtZSwgYXR0ZW1wdCwgcmVhc29uKQogICAgICAgICAgICAgICAgIHJhaXNlCmRpZmYgLS1naXQgYS9kZXNrdG9wL3Njcmlw
+          dHMvdGVzdF91cGRhdGVfaGlzdG9yaWNhbF9ldmlkZW5jZS5weSBiL2Rlc2t0b3Avc2NyaXB0cy90ZXN0X3VwZGF0ZV9oaXN0
+          b3JpY2FsX2V2aWRlbmNlLnB5CmluZGV4IGJlNjA4MmQyOS4uMDYxZGYyN2E5IDEwMDY0NAotLS0gYS9kZXNrdG9wL3Njcmlw
+          dHMvdGVzdF91cGRhdGVfaGlzdG9yaWNhbF9ldmlkZW5jZS5weQorKysgYi9kZXNrdG9wL3NjcmlwdHMvdGVzdF91cGRhdGVf
+          aGlzdG9yaWNhbF9ldmlkZW5jZS5weQpAQCAtMjE3LDEzICsyMTcsNDAgQEAgY2xhc3MgSGlzdG9yaWNhbEV2aWRlbmNlVGVz
+          dHModW5pdHRlc3QuVGVzdENhc2UpOgogICAgICAgICAgICAgICAgICAgICByZXR1cm4gaW8uQnl0ZXNJTyhjb250ZW50KQog
+          CiAgICAgICAgICAgICAgICAgd2l0aCBwYXRjaC5vYmplY3Qoc3lzLCAnYXJndicsIGFyZ3YpLCBwYXRjaC5vYmplY3QoT3Bl
+          bmVyRGlyZWN0b3IsICdvcGVuJywgc2lkZV9lZmZlY3Q9ZmV0Y2gpLCBcCi0gICAgICAgICAgICAgICAgICAgICAgICBwYXRj
+          aC5vYmplY3Qoc3VicHJvY2VzcywgJ3J1bicsIHNpZGVfZWZmZWN0PUFzc2VydGlvbkVycm9yKCdFeGVjdXRlZCBhbiB1bnZl
+          cmlmaWVkIHBhY2thZ2UnKSk6Ci0gICAgICAgICAgICAgICAgICAgIHdpdGggc2VsZi5hc3NlcnRSYWlzZXNSZWdleChWYWx1
+          ZUVycm9yLCAnKD9pKXNpemV8c2hhLT8yNTZ8ZGlnZXN0fGhhc2h8aW50ZWdyaXR5Jyk6CisgICAgICAgICAgICAgICAgICAg
+          ICAgICBwYXRjaC5vYmplY3Qoc3VicHJvY2VzcywgJ3J1bicsIHNpZGVfZWZmZWN0PUFzc2VydGlvbkVycm9yKCdFeGVjdXRl
+          ZCBhbiB1bnZlcmlmaWVkIHBhY2thZ2UnKSksIFwKKyAgICAgICAgICAgICAgICAgICAgICAgIHBhdGNoKCd0aW1lLnNsZWVw
+          JyksIHNlbGYuYXNzZXJ0TG9ncygnZGVza3RvcC11cGRhdGUtcHVibGljYXRpb24nKSBhcyBsb2c6CisgICAgICAgICAgICAg
+          ICAgICAgIHdpdGggc2VsZi5hc3NlcnRSYWlzZXMoVmFsdWVFcnJvcik6CiAgICAgICAgICAgICAgICAgICAgICAgICBQUk9C
+          RVsnbWFpbiddKCkKLSAgICAgICAgICAgICAgICBzZWxmLmFzc2VydEluKGRhbWFnZWRfdXJsLCByZXF1ZXN0ZWQpCisgICAg
+          ICAgICAgICAgICAgc2VsZi5hc3NlcnRFcXVhbChyZXF1ZXN0ZWQuY291bnQoZGFtYWdlZF91cmwpLCAzKQorICAgICAgICAg
+          ICAgICAgIG5hbWUgPSBkYW1hZ2VkX3VybC5yc3BsaXQoJy8nLCAxKVsxXQorICAgICAgICAgICAgICAgIG1pc21hdGNoID0g
+          J3NpemUgbWlzbWF0Y2gnIGlmIHdyb25nX3NpemUgZWxzZSAnU0hBLTI1NiBoYXNoIG1pc21hdGNoJworICAgICAgICAgICAg
+          ICAgIHNlbGYuYXNzZXJ0SW4oZidSZWFkIG9mIHtuYW1lfSBmYWlsZWQgKGF0dGVtcHQgMy8zKTogQXJ0aWZhY3Qge21pc21h
+          dGNofScsIGxvZy5vdXRwdXRbLTFdKQogICAgICAgICAgICAgICAgIHNlbGYuYXNzZXJ0RmFsc2UoYXJncy5vdXRwdXQuZXhp
+          c3RzKCkpCiAgICAgICAgICAgICAgICAgc2VsZi5hc3NlcnRGYWxzZShhcmdzLnNvdXJjZV9yZWNvcmRfb3V0cHV0LmV4aXN0
+          cygpKQogCisgICAgZGVmIHRlc3Rfc2hvcnRfaGlzdG9yaWNhbF9kb3dubG9hZF9pc19yZXRyaWVkX3dpdGhvdXRfcmV1c2lu
+          Z19wYXJ0aWFsX2J5dGVzKHNlbGYpOgorICAgICAgICBhcmdzID0gc2VsZi5wYWlyKCkKKyAgICAgICAgc291cmNlID0ganNv
+          bi5sb2FkcyhhcmdzLnB1Ymxpc2hlZF9zb3VyY2UucmVhZF90ZXh0KCkpCisgICAgICAgIHRhcmdldCA9IGpzb24ubG9hZHMo
+          KGFyZ3MudGFyZ2V0IC8gJ3JlbGVhc2UuanNvbicpLnJlYWRfdGV4dCgpKQorICAgICAgICBkZXN0aW5hdGlvbiA9IHNlbGYu
+          cm9vdCAvICdkb3dubG9hZCcKKyAgICAgICAgZGVzdGluYXRpb24ubWtkaXIoKQorICAgICAgICByZXF1ZXN0ZWQgPSBbXQor
+          CisgICAgICAgIGRlZiBmZXRjaCh1cmwsICoqa3dhcmdzKToKKyAgICAgICAgICAgIG5hbWUgPSB1cmwucnNwbGl0KCcvJywg
+          MSlbMV0KKyAgICAgICAgICAgIHJlcXVlc3RlZC5hcHBlbmQobmFtZSkKKyAgICAgICAgICAgIHJhdyA9IChhcmdzLnNvdXJj
+          ZSAvIG5hbWUpLnJlYWRfYnl0ZXMoKQorICAgICAgICAgICAgaWYgbmFtZSA9PSAncGFja2FnZS56aXAnIGFuZCByZXF1ZXN0
+          ZWQuY291bnQobmFtZSkgPT0gMToKKyAgICAgICAgICAgICAgICByYXcgPSByYXdbOi0xXQorICAgICAgICAgICAgcmV0dXJu
+          IGlvLkJ5dGVzSU8ocmF3KQorCisgICAgICAgIHdpdGggcGF0Y2gub2JqZWN0KE9wZW5lckRpcmVjdG9yLCAnb3BlbicsIHNp
+          ZGVfZWZmZWN0PWZldGNoKSwgcGF0Y2goJ3RpbWUuc2xlZXAnKSwgXAorICAgICAgICAgICAgICAgIHNlbGYuYXNzZXJ0TG9n
+          cygnZGVza3RvcC11cGRhdGUtcHVibGljYXRpb24nKSBhcyBsb2c6CisgICAgICAgICAgICBwYWNrYWdlLCBfID0gUFJPQkVb
+          J2Rvd25sb2FkX3NvdXJjZSddKHNvdXJjZSwgdGFyZ2V0LCBkZXN0aW5hdGlvbikKKyAgICAgICAgc2VsZi5hc3NlcnRFcXVh
+          bChyZXF1ZXN0ZWQsIFsnY29tcG9uZW50cy5qc29uJywgJ3BhY2thZ2UuemlwJywgJ3BhY2thZ2UuemlwJ10pCisgICAgICAg
+          IHNlbGYuYXNzZXJ0RXF1YWwocGFja2FnZS5yZWFkX2J5dGVzKCksIChhcmdzLnNvdXJjZSAvIHBhY2thZ2UubmFtZSkucmVh
+          ZF9ieXRlcygpKQorICAgICAgICBzZWxmLmFzc2VydEluKCdSZXRyeWluZyByZWFkIG9mIHBhY2thZ2UuemlwIGFmdGVyIGF0
+          dGVtcHQgMS8zOiBBcnRpZmFjdCBzaXplIG1pc21hdGNoJywgbG9nLm91dHB1dFswXSkKKwogCiBpZiBfX25hbWVfXyA9PSAn
+          X19tYWluX18nOgogICAgIHVuaXR0ZXN0Lm1haW4oKQpkaWZmIC0tZ2l0IGEvZGVza3RvcC9zY3JpcHRzL3ZlcmlmeS11cGRh
+          dGUtZm9ybWF0LnB5IGIvZGVza3RvcC9zY3JpcHRzL3ZlcmlmeS11cGRhdGUtZm9ybWF0LnB5CmluZGV4IDQwMjczYWQzMi4u
+          ZGFmYmM4MDE1IDEwMDY0NAotLS0gYS9kZXNrdG9wL3NjcmlwdHMvdmVyaWZ5LXVwZGF0ZS1mb3JtYXQucHkKKysrIGIvZGVz
+          a3RvcC9zY3JpcHRzL3ZlcmlmeS11cGRhdGUtZm9ybWF0LnB5CkBAIC00OTAsNiArNDkwLDI4IEBAIGRlZiBpbmRleF93b3Jr
+          ZXIocHl0aG9uLCBjb21tYW5kLCBmaXh0dXJlLCBvdmVybGF5LCBydW50aW1lLCBhYmkpOgogICAgIHJldHVybiByb3dbJ2lk
+          J10gPT0gRVhQRUNURURfSUQKIAogCitkZWYgZG93bmxvYWRfc291cmNlX2FydGlmYWN0KHB1Ymxpc2hlciwgb3BlbmVyLCBw
+          YXRoLCBhcnRpZmFjdCk6CisgICAgZGVmIHJlYWQoKToKKyAgICAgICAgdHJ5OgorICAgICAgICAgICAgcmVzcG9uc2UgPSBv
+          cGVuZXIub3BlbihhcnRpZmFjdFsndXJsJ10sIHRpbWVvdXQ9NjApCisgICAgICAgIGV4Y2VwdCBIVFRQRXJyb3IgYXMgZXJy
+          b3I6CisgICAgICAgICAgICBpZiBwYXRoLm5hbWUgPT0gJ2ZlZWQuanNvbicgYW5kIGVycm9yLmNvZGUgPT0gNDA0OgorICAg
+          ICAgICAgICAgICAgIGVycm9yLmNsb3NlKCkKKyAgICAgICAgICAgICAgICByZXR1cm4gICMgQSBtaXNzaW5nIG9wdGlvbmFs
+          IGRlbHRhIGJhc2VsaW5lIHN0aWxsIGFsbG93cyBhIGZ1bGwgdXBncmFkZS4KKyAgICAgICAgICAgIHJhaXNlCisgICAgICAg
+          IGNyZWF0ZWQgPSBGYWxzZQorICAgICAgICB0cnk6CisgICAgICAgICAgICB3aXRoIHJlc3BvbnNlIGFzIHN0cmVhbSwgcGF0
+          aC5vcGVuKCd4YicpIGFzIGZpbGU6CisgICAgICAgICAgICAgICAgY3JlYXRlZCA9IFRydWUKKyAgICAgICAgICAgICAgICBw
+          dWJsaXNoZXIuZGlnZXN0KHN0cmVhbSwgYXJ0aWZhY3QsIHdyaXRlPWZpbGUud3JpdGUpCisgICAgICAgIGV4Y2VwdCBCYXNl
+          RXhjZXB0aW9uOgorICAgICAgICAgICAgaWYgY3JlYXRlZDoKKyAgICAgICAgICAgICAgICBwYXRoLnVubGluaygpCisgICAg
+          ICAgICAgICByYWlzZQorCisgICAgcHVibGlzaGVyLnZlcmlmaWVkX3JlYWQocmVhZCwgcGF0aC5uYW1lLCByZXRyeV9pbnRl
+          Z3JpdHk9VHJ1ZSkKKworCiBkZWYgZG93bmxvYWRfc291cmNlKHJlbGVhc2UsIHRhcmdldCwgZGlyZWN0b3J5LCAqLCBpbmNs
+          dWRlX2ZlZWQ9RmFsc2UpOgogICAgIGNvbmZpZyA9IHRhcmdldFsnY29uZmlnJ10KICAgICByZXF1aXJlKGFsbChyZWxlYXNl
+          W2tleV0gPT0gY29uZmlnW2tleV0gZm9yIGtleSBpbiAoJ3BsYXRmb3JtJywgJ2FyY2gnLCAnc2lnbmluZ0lkZW50aXR5Jywg
+          J3VwZGF0ZXJQcm90b2NvbCcpKSwKQEAgLTUxNywyMiArNTM5LDcgQEAgZGVmIGRvd25sb2FkX3NvdXJjZShyZWxlYXNlLCB0
+          YXJnZXQsIGRpcmVjdG9yeSwgKiwgaW5jbHVkZV9mZWVkPUZhbHNlKToKICAgICAgICAgcmVxdWlyZSh0eXBlKGxpbWl0KSBp
+          cyBpbnQgYW5kIGxpbWl0ID4gMCBhbmQgU0hBMjU2LmZ1bGxtYXRjaChhcnRpZmFjdFsnc2hhMjU2J10pLCAnSW52YWxpZCBh
+          cnRpZmFjdCBzaXplIG9yIFNIQS0yNTYnKQogICAgICAgICBtZXRhZGF0YV9saW1pdCA9IHB1Ymxpc2hlci5NQVhfSU5TVEFM
+          TEVEX01BTklGRVNUX0JZVEVTIGlmIHBhdGgubmFtZSA9PSAnaW5zdGFsbGVkLW1hbmlmZXN0Lmpzb24nIGVsc2UgTUFYX01F
+          VEFEQVRBCiAgICAgICAgIHJlcXVpcmUocGF0aCA9PSBwYWNrYWdlIG9yIGxpbWl0IDw9IG1ldGFkYXRhX2xpbWl0LCBwYXRo
+          Lm5hbWUgKyAnIGV4Y2VlZHMgdGhlIHNpemUgbGltaXQnKQotICAgICAgICBkaWdlc3QgPSBoYXNobGliLnNoYTI1NigpCi0g
+          ICAgICAgIHNpemUgPSAwCi0gICAgICAgIHRyeToKLSAgICAgICAgICAgIHJlc3BvbnNlID0gb3BlbmVyLm9wZW4odXJsLCB0
+          aW1lb3V0PTYwKQotICAgICAgICBleGNlcHQgSFRUUEVycm9yIGFzIGVycm9yOgotICAgICAgICAgICAgaWYgcGF0aC5uYW1l
+          ID09ICdmZWVkLmpzb24nIGFuZCBlcnJvci5jb2RlID09IDQwNDoKLSAgICAgICAgICAgICAgICBlcnJvci5jbG9zZSgpCi0g
+          ICAgICAgICAgICAgICAgY29udGludWUgICMgQSBtaXNzaW5nIG9wdGlvbmFsIGRlbHRhIGJhc2VsaW5lIHN0aWxsIGFsbG93
+          cyBhIGZ1bGwgdXBncmFkZS4KLSAgICAgICAgICAgIHJhaXNlCi0gICAgICAgIHdpdGggcmVzcG9uc2UgYXMgc3RyZWFtLCBw
+          YXRoLm9wZW4oJ3hiJykgYXMgZmlsZToKLSAgICAgICAgICAgIHdoaWxlIGNodW5rIDo9IHN0cmVhbS5yZWFkKG1pbigxMDI0
+          ICogMTAyNCwgbGltaXQgLSBzaXplICsgMSkpOgotICAgICAgICAgICAgICAgIHNpemUgKz0gbGVuKGNodW5rKQotICAgICAg
+          ICAgICAgICAgIHJlcXVpcmUoc2l6ZSA8PSBsaW1pdCwgcGF0aC5uYW1lICsgJyBleGNlZWRzIHNpZ25lZCBzaXplJykKLSAg
+          ICAgICAgICAgICAgICBkaWdlc3QudXBkYXRlKGNodW5rKQotICAgICAgICAgICAgICAgIGZpbGUud3JpdGUoY2h1bmspCi0g
+          ICAgICAgIHJlcXVpcmUoc2l6ZSA9PSBsaW1pdCBhbmQgZGlnZXN0LmhleGRpZ2VzdCgpID09IGFydGlmYWN0WydzaGEyNTYn
+          XSwgcGF0aC5uYW1lICsgJyBzaXplIG9yIFNIQS0yNTYgbWlzbWF0Y2gnKQorICAgICAgICBkb3dubG9hZF9zb3VyY2VfYXJ0
+          aWZhY3QocHVibGlzaGVyLCBvcGVuZXIsIHBhdGgsIGFydGlmYWN0KQogICAgIHJldHVybiBwYWNrYWdlLCBjYXRhbG9nCiAK
+          IApkaWZmIC0tZ2l0IGEvbG9jYWwvbG9jYWwtcnVudGltZS1tYW5hZ2VyL2NtZC9pbnN0YWxsZXItbWFpbnRlbmFuY2UvdW5p
+          bnN0YWxsX3JlY292ZXJ5X3dpbmRvd3MuZ28gYi9sb2NhbC9sb2NhbC1ydW50aW1lLW1hbmFnZXIvY21kL2luc3RhbGxlci1t
+          YWludGVuYW5jZS91bmluc3RhbGxfcmVjb3Zlcnlfd2luZG93cy5nbwppbmRleCBkNzkzOTQ3ZmYuLmJjMjUwYzZkNCAxMDA2
+          NDQKLS0tIGEvbG9jYWwvbG9jYWwtcnVudGltZS1tYW5hZ2VyL2NtZC9pbnN0YWxsZXItbWFpbnRlbmFuY2UvdW5pbnN0YWxs
+          X3JlY292ZXJ5X3dpbmRvd3MuZ28KKysrIGIvbG9jYWwvbG9jYWwtcnVudGltZS1tYW5hZ2VyL2NtZC9pbnN0YWxsZXItbWFp
+          bnRlbmFuY2UvdW5pbnN0YWxsX3JlY292ZXJ5X3dpbmRvd3MuZ28KQEAgLTEzLDYgKzEzLDcgQEAgaW1wb3J0ICgKIAkicGF0
+          aC9maWxlcGF0aCIKIAkic2xpY2VzIgogCSJzdHJpbmdzIgorCSJ1bnNhZmUiCiAKIAkiZ2l0aHViLmNvbS9tZXNvdHJvbjd4
+          L0xhenlNaW5kL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9pbnRlcm5hbC9zdG9yYWdlcGF0aCIKIAkiZ2l0aHViLmNv
+          bS9tZXNvdHJvbjd4L0xhenlNaW5kL2xvY2FsL2xvY2FsLXJ1bnRpbWUtbWFuYWdlci9pbnRlcm5hbC93aW5maWxlIgpAQCAt
+          NjQ4LDcgKzY0OSwxOSBAQCBmdW5jIHJlbW92ZVVuaW5zdGFsbE9iamVjdChwYXRoIHN0cmluZywgZXhwZWN0ZWQgdW5pbnN0
+          YWxsT2JqZWN0KSBlcnJvciB7CiAJCQlyZXR1cm4gZm10LkVycm9yZigidW5pbnN0YWxsIG9iamVjdCBjaGFuZ2VkIGJlZm9y
+          ZSBkZWxldGlvbjogJXMiLCBwYXRoKQogCQl9CiAJCWRlbGV0ZUZpbGUgOj0gYnl0ZSgxKQotCQlyZXR1cm4gd2luZG93cy5T
+          ZXRGaWxlSW5mb3JtYXRpb25CeUhhbmRsZShoYW5kbGUsIHdpbmRvd3MuRmlsZURpc3Bvc2l0aW9uSW5mbywgJmRlbGV0ZUZp
+          bGUsIDEpCisJCWlmIGVyciA6PSB3aW5kb3dzLlNldEZpbGVJbmZvcm1hdGlvbkJ5SGFuZGxlKGhhbmRsZSwgd2luZG93cy5G
+          aWxlRGlzcG9zaXRpb25JbmZvLCAmZGVsZXRlRmlsZSwgMSk7IGVyciAhPSBuaWwgeworCQkJdmFyIGluZm8gd2luZG93cy5C
+          eUhhbmRsZUZpbGVJbmZvcm1hdGlvbgorCQkJaWYgZGlyIHx8ICFlcnJvcnMuSXMoZXJyLCB3aW5kb3dzLkVSUk9SX0FDQ0VT
+          U19ERU5JRUQpIHx8CisJCQkJd2luZG93cy5HZXRGaWxlSW5mb3JtYXRpb25CeUhhbmRsZShoYW5kbGUsICZpbmZvKSAhPSBu
+          aWwgfHwgaW5mby5GaWxlQXR0cmlidXRlcyZ3aW5kb3dzLkZJTEVfQVRUUklCVVRFX1JFQURPTkxZID09IDAgeworCQkJCXJl
+          dHVybiBmbXQuRXJyb3JmKCJtYXJrICVzIGZvciB1bmluc3RhbGwgZGVsZXRpb246ICV3IiwgcGF0aCwgZXJyKQorCQkJfQor
+          CQkJLy8gRGVsZXRlIHRoZSBhdXRoZW50aWNhdGVkIGxpbmsgd2l0aG91dCBjaGFuZ2luZyBhdHRyaWJ1dGVzIG9uIG90aGVy
+          IGhhcmQgbGlua3MuCisJCQlmbGFncyA6PSB1aW50MzIod2luZG93cy5GSUxFX0RJU1BPU0lUSU9OX0RFTEVURSB8IHdpbmRv
+          d3MuRklMRV9ESVNQT1NJVElPTl9JR05PUkVfUkVBRE9OTFlfQVRUUklCVVRFKQorCQkJaWYgZXJyIDo9IHdpbmRvd3MuU2V0
+          RmlsZUluZm9ybWF0aW9uQnlIYW5kbGUoaGFuZGxlLCB3aW5kb3dzLkZpbGVEaXNwb3NpdGlvbkluZm9FeCwgKCpieXRlKSh1
+          bnNhZmUuUG9pbnRlcigmZmxhZ3MpKSwgdWludDMyKHVuc2FmZS5TaXplb2YoZmxhZ3MpKSk7IGVyciAhPSBuaWwgeworCQkJ
+          CXJldHVybiBmbXQuRXJyb3JmKCJtYXJrIHJlYWQtb25seSBmaWxlICVzIGZvciB1bmluc3RhbGwgZGVsZXRpb246ICV3Iiwg
+          cGF0aCwgZXJyKQorCQkJfQorCQl9CisJCXJldHVybiBuaWwKIAl9LCB3aW5maWxlLlJldHJ5T3B0aW9uc3tNYXhXYWl0OiBw
+          dXJnZVJldHJ5TGltaXR9KQogfQogCmRpZmYgLS1naXQgYS9sb2NhbC9sb2NhbC1ydW50aW1lLW1hbmFnZXIvY21kL2luc3Rh
+          bGxlci1tYWludGVuYW5jZS91bmluc3RhbGxfcmVjb3Zlcnlfd2luZG93c190ZXN0LmdvIGIvbG9jYWwvbG9jYWwtcnVudGlt
+          ZS1tYW5hZ2VyL2NtZC9pbnN0YWxsZXItbWFpbnRlbmFuY2UvdW5pbnN0YWxsX3JlY292ZXJ5X3dpbmRvd3NfdGVzdC5nbwpp
+          bmRleCA3Mzg5YzliNWEuLjZiNzFiZDUyYyAxMDA2NDQKLS0tIGEvbG9jYWwvbG9jYWwtcnVudGltZS1tYW5hZ2VyL2NtZC9p
+          bnN0YWxsZXItbWFpbnRlbmFuY2UvdW5pbnN0YWxsX3JlY292ZXJ5X3dpbmRvd3NfdGVzdC5nbworKysgYi9sb2NhbC9sb2Nh
+          bC1ydW50aW1lLW1hbmFnZXIvY21kL2luc3RhbGxlci1tYWludGVuYW5jZS91bmluc3RhbGxfcmVjb3Zlcnlfd2luZG93c190
+          ZXN0LmdvCkBAIC0xOCw2ICsxOCwzNCBAQCBjb25zdCB1bmluc3RhbGxUZXN0RXhlY3V0YWJsZSA9ICJ0aGUgaW5zdGFsbGVk
+          IHVuaW5zdGFsbGVyIgogCiB2YXIgZXJyVW5pbnN0YWxsVGVzdEludGVycnVwdGVkID0gZXJyb3JzLk5ldygic3ludGhldGlj
+          IGludGVycnVwdGlvbiBhZnRlciByZW1vdmluZyBvbmUgcXVhcmFudGluZWQgZmlsZSIpCiAKK2Z1bmMgVGVzdFN0b3JhZ2VL
+          ZWVwVW5pbnN0YWxsUmVtb3Zlc1JlYWRPbmx5UHJvZ3JhbUZpbGUodCAqdGVzdGluZy5UKSB7CisJZiA6PSBuZXdVbmluc3Rh
+          bGxSZWNvdmVyeUZpeHR1cmUodCkKKwlsaWNlbnNlIDo9IGZpbGVwYXRoLkpvaW4oZi5hcHAsICJMSUNFTlNFIikKKwl3cml0
+          ZVN0b3JhZ2VGaWxlKHQsIGxpY2Vuc2UsICJyZWFkLW9ubHkgcHJvZ3JhbSBsaWNlbnNlIikKKwlyZXRhaW5lZExpbmsgOj0g
+          ZmlsZXBhdGguSm9pbihmLmRhdGEsICJsaW5rZWQtbGljZW5zZS50eHQiKQorCWlmIGVyciA6PSBvcy5MaW5rKGxpY2Vuc2Us
+          IHJldGFpbmVkTGluayk7IGVyciAhPSBuaWwgeworCQl0LkZhdGFsKGVycikKKwl9CisJaWYgZXJyIDo9IG9zLkNobW9kKGxp
+          Y2Vuc2UsIDBvNDQ0KTsgZXJyICE9IG5pbCB7CisJCXQuRmF0YWwoZXJyKQorCX0KKwlpZiBlcnIgOj0gZi5yZXRyeSh0LCAi
+          UXVpZXRVbmluc3RhbGxTdHJpbmciKTsgZXJyICE9IG5pbCB7CisJCXQuRmF0YWxmKCJtb3ZlIHByb2dyYW0gd2l0aCBhIHJl
+          YWQtb25seSBmaWxlOiAldiIsIGVycikKKwl9CisJc3RhZ2UgOj0gZi5rZWVwUmVjb3ZlcnlTdGFnZSh0KQorCXF1YXJhbnRp
+          bmVkIDo9IGZpbGVwYXRoLkpvaW4oc3RhZ2UsICJvbGQtYXBwIiwgIkxJQ0VOU0UiKQorCWF0dHJpYnV0ZXMsIGVyciA6PSB3
+          aW5kb3dzLkdldEZpbGVBdHRyaWJ1dGVzKHdpbmRvd3MuU3RyaW5nVG9VVEYxNlB0cihxdWFyYW50aW5lZCkpCisJaWYgZXJy
+          ICE9IG5pbCB8fCBhdHRyaWJ1dGVzJndpbmRvd3MuRklMRV9BVFRSSUJVVEVfUkVBRE9OTFkgPT0gMCB7CisJCXQuRmF0YWxm
+          KCJxdWFyYW50aW5lZCBsaWNlbnNlIG11c3Qgc3RpbGwgYmUgcmVhZC1vbmx5OiBhdHRyaWJ1dGVzPSUjeCwgZXJyb3I9JXYi
+          LCBhdHRyaWJ1dGVzLCBlcnIpCisJfQorCWYuY29tcGxldGVVbmluc3RhbGwodCwgc3RhZ2UsIGZhbHNlKQorCXJlcXVpcmVS
+          ZWNvdmVyeUZpbGUodCwgcmV0YWluZWRMaW5rLCAicmVhZC1vbmx5IHByb2dyYW0gbGljZW5zZSIpCisJYXR0cmlidXRlcywg
+          ZXJyID0gd2luZG93cy5HZXRGaWxlQXR0cmlidXRlcyh3aW5kb3dzLlN0cmluZ1RvVVRGMTZQdHIocmV0YWluZWRMaW5rKSkK
+          KwlpZiBlcnIgIT0gbmlsIHx8IGF0dHJpYnV0ZXMmd2luZG93cy5GSUxFX0FUVFJJQlVURV9SRUFET05MWSA9PSAwIHsKKwkJ
+          dC5GYXRhbGYoInJldGFpbmVkIGxpbmsgbXVzdCBzdGF5IHJlYWQtb25seTogYXR0cmlidXRlcz0lI3gsIGVycm9yPSV2Iiwg
+          YXR0cmlidXRlcywgZXJyKQorCX0KK30KKwogZnVuYyBUZXN0U3RvcmFnZUtlZXBVbmluc3RhbGxSZXRhaW5zUmV0cnlFbnRy
+          eVRocm91Z2hQYXJ0aWFsVW5yZWdpc3RyYXRpb24odCAqdGVzdGluZy5UKSB7CiAJZiA6PSBuZXdVbmluc3RhbGxSZWNvdmVy
+          eUZpeHR1cmUodCkKIAlpZiBlcnIgOj0gZi5yZXRyeSh0LCAiVW5pbnN0YWxsU3RyaW5nIik7IGVyciAhPSBuaWwgewo=
           '''
           sys.stdout.buffer.write(base64.b64decode(''.join(patch.split()), validate=True))
           PY
-          cd local/local-runtime-manager
-          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
-          export LAZYMIND_TEST_DISPOSABLE_ACCOUNT_SID=$(pwsh -NoProfile -Command '[Security.Principal.WindowsIdentity]::GetCurrent().User.Value' | tr -d '\r')
-          GOWORK=off go test -v -mod=readonly ./cmd/installer-maintenance -run '^TestStorage(KeepUninstall|PurgeUninstall)' -count=1 -timeout 5m
-          GOWORK=off go build -mod=readonly -o "$RUNNER_TEMP/candidate-uninstall.exe" ./cmd/installer-maintenance
 
-      - name: Resume the original installer's authenticated uninstall with the candidate helper
+      - name: Check retry, checksum enforcement, and sanitized diagnostics
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-project --python 3.11 python -u - <<'PY'
+          uv run --no-project --python 3.11 python -B -m unittest discover -s desktop/scripts -p test_update_historical_evidence.py
+          uv run --no-project --python 3.11 python -B -m unittest discover -s desktop/scripts -p test_publish_desktop_update.py
+
+      - name: Check read-only uninstall, preserved storage, and purge recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          export LAZYMIND_TEST_DISPOSABLE_ACCOUNT_SID=$(pwsh -NoProfile -Command '[Security.Principal.WindowsIdentity]::GetCurrent().User.Value' | tr -d '\r')
+          cd local/local-runtime-manager
+          GOWORK=off go test -v -mod=readonly ./cmd/installer-maintenance -run '^TestStorage(KeepUninstall|PurgeUninstall)' -count=1 -timeout 4m
+
+      - name: Download the original update artifact
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.run_id }}
+          artifact-ids: ${{ matrix.target_artifact }}
+          digest-mismatch: error
+          path: publication/current
+
+      - name: Download the matching components from the same build
+        uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.run_id }}
+          artifact-ids: ${{ matrix.component_artifact }}
+          digest-mismatch: error
+          path: publication/components
+
+      - name: Reproduce the original source-to-target compatibility check
+        shell: bash
+        env:
+          SOURCE_RELEASE: ${{ matrix.source }}
+          TARGET_RELEASE: ${{ matrix.target }}
+          TARGET_COMPONENTS: ${{ matrix.components }}
+        run: |
+          set -euo pipefail
+          validator="${RUNNER_TEMP}/update-publisher.exe"
+          plan="${RUNNER_TEMP}/source-verification"
+          source="${RUNNER_TEMP}/audited-source.json"
+          report="${RUNNER_TEMP}/compatibility.json"
+          python=(uv run --no-project --python 3.11 python)
+          helper="${RUNNER_TEMP}/candidate-uninstall.exe"
+          (
+            cd local/local-runtime-manager
+            GOWORK=off go build -mod=readonly -o "$validator" ./cmd/update-publisher
+            GOWORK=off go build -mod=readonly -o "$helper" ./cmd/installer-maintenance
+          )
+          export LAZYMIND_CI_UNINSTALL_HELPER="$helper"
+          "${python[@]}" desktop/scripts/prepare-update-ci-plan.py --verify-source-only \
+            --current publication/current --validator "$validator" --output-dir "$plan"
+          "${python[@]}" - "$plan/pairs.json" "$source" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+
+          pairs = json.loads(Path(sys.argv[1]).read_bytes())
+          selected, = (p for p in pairs if p['sourceReleaseId'] == os.environ['SOURCE_RELEASE']
+                       and p['targetReleaseId'] == os.environ['TARGET_RELEASE'])
+          Path(sys.argv[2]).write_text(json.dumps(selected['sourceRelease']), encoding='utf-8')
+          PY
+          "${python[@]}" - \
+            --target "publication/current/$TARGET_RELEASE" --target-components-dir "$TARGET_COMPONENTS" \
+            --published-source "$source" --source-record-output "${RUNNER_TEMP}/verified-source.json" --output "$report" <<'PY'
           import json
           import os
           from pathlib import Path
@@ -112,69 +297,69 @@ jobs:
           import shutil
           import stat
           import subprocess
+          import sys
           import tempfile
           import winreg
 
-          assert os.environ['RUNNER_ENVIRONMENT'] == 'github-hosted'
-          recipe = runpy.run_path('desktop/scripts/verify-update-format.py')
-          record, package, _, _ = recipe['release_inputs'](Path('publication/current/windows-amd64-0.0.79').resolve(), False)
-          assert record['release']['releaseId'] == 'windows-amd64-0.0.79'
-          local = Path(os.environ['LOCALAPPDATA'])
-          legacy_app = local / 'Programs/LazyMind'
-          legacy_data = local / 'LazyMind'
-          assert not os.path.lexists(legacy_app) and not os.path.lexists(legacy_data), 'Runner was not fresh'
-          legacy_data.mkdir()
-          fixture = legacy_data / 'diagnostic-legacy-data.txt'
-          fixture.write_text('Disposable legacy data fixture', encoding='ascii')
-          print('Installing the original package into legacy layout')
-          recipe['run_windows_installer'](package, '/S --simple-install', timeout=480)
-          install_dir, data = recipe['windows_default_install_paths'](local)
-          assert install_dir == legacy_app and data == legacy_data, 'Unexpected installation layout'
-          uninstaller = recipe['read_plain_file'](install_dir, 'Uninstall LazyMind.exe')
-          try:
-              print('Running the packaged NSIS uninstaller')
+          # The unchanged 0.0.79 installer embeds the unpatched helper. Let it
+          # create the real recovery transaction; exercise only its final hook
+          # with this checkout's helper before the unmodified cleanup assertion.
+          sys.argv[0] = 'desktop/scripts/verify-update-format.py'
+          recipe = runpy.run_path(sys.argv[0])
+          original_probe = recipe['probe']
+          root = Path(os.environ['LOCALAPPDATA']) / 'Programs/LazyMind'
+          recovered_target = False
+
+          def probe(stage, action, *args, **kwargs):
+              global recovered_target
+              if stage != 'target.uninstall' or args[0].parent != root or args[1] != '/S':
+                  return original_probe(stage, action, *args, **kwargs)
               with tempfile.TemporaryDirectory(prefix='lm-uninstall-', dir=os.environ['RUNNER_TEMP']) as temp:
-                  # NSIS _?= suppresses its relaunch and must be last, without quotes.
-                  copied = Path(temp) / uninstaller.name
-                  shutil.copy2(uninstaller, copied)
-                  recipe['run_windows_installer'](copied, f'/S _?={install_dir}', timeout=260)
-          except subprocess.CalledProcessError as exc:
-              summary = recipe['failure_summary'](exc)
-              assert 'NSIS exit code: 3' in summary, summary
-              print('Reproduced the original packaged uninstaller failure:', summary)
-          else:
-              raise AssertionError('The original packaged uninstaller unexpectedly succeeded')
+                  copied = Path(temp) / args[0].name
+                  shutil.copy2(args[0], copied)
+                  try:
+                      return original_probe(stage, action, copied, f'/S _?={root}', **kwargs)
+                  except subprocess.CalledProcessError as error:
+                      if os.environ['TARGET_RELEASE'] != 'windows-amd64-0.0.79' or 'NSIS exit code: 3' not in recipe['failure_summary'](error):
+                          raise
+              with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\LazyMind\DesktopUninstallRecovery',
+                                  0, winreg.KEY_QUERY_VALUE | winreg.KEY_WOW64_64KEY) as key:
+                  pending = json.loads(winreg.QueryValueEx(key, 'Pending')[0])
+              if Path(pending['App']) != root:
+                  raise SystemExit('Recovery receipt belongs to another install')
+              stage_dir = Path(pending['Stage'])
+              if stage_dir.parent != root.parent / '.install-tmp' or not stage_dir.name.startswith('install-'):
+                  raise SystemExit('Recovery receipt is outside the expected staging directory')
+              backup = stage_dir / 'old-app'
+              found_license = False
+              for parent, names, files in os.walk(backup):
+                  names[:] = [name for name in names if not (Path(parent, name).lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)]
+                  for name in files:
+                      if name.casefold() == 'license':
+                          file = Path(parent, name)
+                          attrs = file.lstat().st_file_attributes
+                          if attrs & stat.FILE_ATTRIBUTE_READONLY and not attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                              print('Staged read-only LICENSE:', file.relative_to(backup))
+                              found_license = True
+              if not found_license:
+                  raise SystemExit('Expected a read-only LICENSE in the failed transaction')
+              original_probe('target.complete-authenticated-uninstall', recipe['output'],
+                             [os.environ['LAZYMIND_CI_UNINSTALL_HELPER'], 'verify-uninstalled'], timeout=240)
+              recovered_target = True
 
-          def pending_uninstall():
-              try:
-                  with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\LazyMind\DesktopUninstallRecovery',
-                                      0, winreg.KEY_QUERY_VALUE | winreg.KEY_WOW64_64KEY) as key:
-                      return json.loads(winreg.QueryValueEx(key, 'Pending')[0])
-              except FileNotFoundError:
-                  return None
+          recipe['generate_evidence'].__globals__['probe'] = probe
+          recipe['main']()
+          if not recovered_target:
+              raise SystemExit('Candidate helper did not complete the original target uninstall')
+          PY
+          "${python[@]}" - "$report" <<'PY'
+          import json, os, sys
+          from pathlib import Path
 
-          pending = pending_uninstall()
-          assert pending and Path(pending['App']) == install_dir, 'No pending uninstall for the installed package'
-          stage = Path(pending['Stage'])
-          assert stage.parent == install_dir.parent / '.install-tmp' and stage.name.startswith('install-')
-          backup = stage / 'old-app'
-          read_only_licenses = []
-          for parent, names, files in os.walk(backup):
-              names[:] = [name for name in names if not (Path(parent, name).lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)]
-              for name in files:
-                  if name.casefold() == 'license':
-                      file = Path(parent, name)
-                      attributes = file.lstat().st_file_attributes
-                      if attributes & stat.FILE_ATTRIBUTE_READONLY and not attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                          read_only_licenses.append(file.relative_to(backup))
-          assert read_only_licenses, 'No staged read-only LICENSE was found'
-          for file in read_only_licenses:
-              print('Staged read-only LICENSE:', file)
-
-          helper = Path(os.environ['RUNNER_TEMP']) / 'candidate-uninstall.exe'
-          subprocess.run([str(helper), 'verify-uninstalled'], check=True, timeout=240)
-          recipe['remove_empty_install_tree'](install_dir)
-          assert not os.path.lexists(stage) and pending_uninstall() is None, 'Uninstall recovery was not finished'
-          assert fixture.read_text(encoding='ascii') == 'Disposable legacy data fixture', 'Keep uninstall changed legacy data'
-          print('Candidate removed the installed program, cleared the receipt and preserved legacy data')
+          report = json.loads(Path(sys.argv[1]).read_bytes())
+          if (report['sourceReleaseId'] != os.environ['SOURCE_RELEASE']
+                  or report['targetReleaseId'] != os.environ['TARGET_RELEASE']
+                  or report.get('passed') is not True or report.get('readOnly') is not True):
+              raise SystemExit('Original source and target did not pass the native compatibility check')
+          print('Verified native compatibility:', report['sourceReleaseId'], '->', report['targetReleaseId'])
           PY
