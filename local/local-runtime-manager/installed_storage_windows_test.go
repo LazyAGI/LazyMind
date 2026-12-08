@@ -107,8 +107,6 @@ func TestInstalledStorageRuntimeConsumersFollowRegisteredDataRoot(t *testing.T) 
 
 func TestLocalProcessComposeChildKeepsRegisteredStorageLayout(t *testing.T) {
 	f := newInstalledStorageFixture(t)
-	// The managed child environment redirects TEMP into the installed Data directory.
-	independentRoot := t.TempDir()
 	parent, parentPaths, err := newRuntimeConfigWithOptions(f.options("local"), true)
 	if err != nil {
 		t.Fatal(err)
@@ -152,8 +150,9 @@ func TestLocalProcessComposeChildKeepsRegisteredStorageLayout(t *testing.T) {
 		}
 	}
 	t.Run("explicit local root keeps its independent layout", func(t *testing.T) {
-		_, paths, err := newRuntimeConfigWithOptions(RuntimeConfigOptions{RepoRoot: f.repo, RuntimeRoot: independentRoot}, true)
-		if err != nil || paths.RuntimeRoot != independentRoot || paths.TempDir != "" {
+		explicit := t.TempDir()
+		_, paths, err := newRuntimeConfigWithOptions(RuntimeConfigOptions{RepoRoot: f.repo, RuntimeRoot: explicit}, true)
+		if err != nil || paths.RuntimeRoot != explicit || paths.TempDir != "" {
 			t.Fatalf("explicit Local root = %q, temporary directory = %q, err = %v", paths.RuntimeRoot, paths.TempDir, err)
 		}
 	})

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/teststorage"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/winprocess"
 )
 
@@ -305,7 +304,7 @@ func TestPurgeLocalDataDoesNotTouchSiblingData(t *testing.T) {
 	base := t.TempDir()
 	target := filepath.Join(base, "LazyMind")
 	documents := filepath.Join(base, "Documents", "LazyMind")
-	if err := createPrivateDirectory(target, teststorage.SID(t)); err != nil {
+	if err := os.MkdirAll(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(documents, 0o755); err != nil {

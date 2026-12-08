@@ -617,12 +617,8 @@ func fatalf(format string, args ...any) {
 	os.Exit(1)
 }
 
-var lookupLocalAppData = func() (string, error) {
-	return windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
-}
-
 func localAppDataRoot() (string, error) {
-	base, err := lookupLocalAppData()
+	base, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
 	if err != nil {
 		return "", err
 	}
