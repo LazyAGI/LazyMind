@@ -5,15 +5,16 @@ import ReactMarkdown from 'react-markdown';
 import { ChatServiceApi, WorkflowSessionApi } from '@/modules/chat/utils/request';
 import type { ConversationHistoryItem } from '@/api/generated/core-client';
 import WorkflowRunPage from '../workflowRun';
+import NewChatPage from '../newChat';
 
-export default function DshConversationHistory({ conversationId, title }: { conversationId: string; title?: string }) {
+export default function DshConversationHistory({ conversationId, title, resumable }: { conversationId: string; title?: string; resumable?: boolean }) {
   const { t } = useTranslation();
   const [history, setHistory] = useState<ConversationHistoryItem[]>([]);
   const [request, setRequest] = useState({ pageToken: '', pages: 1 });
   const loadedPages = useRef(0);
   const [nextToken, setNextToken] = useState('');
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [workflowSessionId, setWorkflowSessionId] = useState<string>();
+  const [workflowSessionId, setWorkflowSessionId] = useState<string | null>();
   const [lookupFailed, setLookupFailed] = useState(false);
   const [lookupRevision, setLookupRevision] = useState(0);
 
@@ -42,7 +43,7 @@ export default function DshConversationHistory({ conversationId, title }: { conv
     void WorkflowSessionApi().getLatestSession(conversationId, { signal: controller.signal }).then(({ data }) => {
       if (controller.signal.aborted) return;
       const run = data.data.session;
-      setWorkflowSessionId(run?.conversation_id === conversationId && run.controller_host === 'external-agent' ? run.session_id : undefined);
+      setWorkflowSessionId(run?.conversation_id === conversationId && run.controller_host === 'external-agent' ? run.session_id : null);
       setLookupFailed(false);
     }).catch(() => {
       if (!controller.signal.aborted) setLookupFailed(true);
@@ -50,7 +51,9 @@ export default function DshConversationHistory({ conversationId, title }: { conv
     return () => controller.abort();
   }, [conversationId, lookupRevision]);
 
+  const showTranscript = !resumable || Boolean(workflowSessionId) || lookupFailed;
   useEffect(() => {
+    if (!showTranscript) return;
     const controller = new AbortController();
     setState('loading');
     const load = async () => {
@@ -85,7 +88,9 @@ export default function DshConversationHistory({ conversationId, title }: { conv
       if (!controller.signal.aborted) setState('error');
     });
     return () => controller.abort();
-  }, [conversationId, request]);
+  }, [conversationId, request, showTranscript]);
+
+  if (!showTranscript) return workflowSessionId === null ? <NewChatPage /> : <Spin />;
 
   const transcript = <section className='dsh-conversation-history' aria-label={t('chat.dshHistory')}>
     <header>{title && !workflowSessionId && <h2>{title}</h2>}<span>{t('chat.dshHistory')}</span></header>

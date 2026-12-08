@@ -288,12 +288,22 @@ type commandError struct {
 func (e *commandError) Error() string { return e.message }
 func (e *commandError) Unwrap() error { return e.cause }
 
-func Run(ctx context.Context, binary string, arguments ...string) (string, error) {
+// Command creates a provider command with the same platform launcher and
+// environment as Run, for callers that exchange messages over its pipes.
+func Command(ctx context.Context, binary string, arguments ...string) (*exec.Cmd, error) {
 	command, invocationEnvironment, err := commandContext(ctx, binary, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	command.Env = SafeEnvironment(invocationEnvironment...)
+	return command, nil
+}
+
+func Run(ctx context.Context, binary string, arguments ...string) (string, error) {
+	command, err := Command(ctx, binary, arguments...)
 	if err != nil {
 		return "", err
 	}
-	command.Env = SafeEnvironment(invocationEnvironment...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr

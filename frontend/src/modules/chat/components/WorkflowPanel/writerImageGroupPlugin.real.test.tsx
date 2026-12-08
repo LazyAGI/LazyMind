@@ -1,4 +1,5 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react';
+import { renderMarkdownInEditMode } from '@/test/markdownEditMode';
+import { act, fireEvent, waitFor } from '@testing-library/react';
 import { beforeAll, expect, it } from 'vitest';
 import i18n from '@/i18n';
 import { MarkdownArtifactEditor } from './MarkdownArtifactEditor';
@@ -12,7 +13,7 @@ it('saves, reopens and restores image groups through the Markdown editor', async
   const markdown = `# Article\n\n![First](${source})\n\n<img src="${encoded}" width="120" alt="Second" />\n\n![Third](${encoded})\n\nBody\n\n![Single](https://example.com/c.png)`;
   let saved = markdown;
   const onSave = async (value: string) => { saved = value; return 2; };
-  const view = render(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1} onSave={onSave} />);
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1} onSave={onSave} />);
 
   await waitFor(() => expect(view.getByRole('button', { name: 'Set as sliding gallery' })).toBeInTheDocument());
   expect(view.container.querySelector('.writer-image-group')).toHaveAttribute('data-image-count', '3');
@@ -26,7 +27,7 @@ it('saves, reopens and restores image groups through the Markdown editor', async
   expect(pendingImageGroups(saved)).toHaveLength(0);
 
   view.unmount();
-  const reopened = render(<MarkdownArtifactEditor markdown={saved} sourceRevision={2} onSave={onSave} />);
+  const reopened = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={saved} sourceRevision={2} onSave={onSave} />);
   await waitFor(() => expect(reopened.container.querySelector('.writer-image-group')).toHaveAttribute('data-layout', 'sliding'));
   expect(reopened.container.querySelector('.writer-image-group')).toHaveAttribute('data-image-count', '3');
   await act(async () => fireEvent.click(reopened.getByRole('button', { name: 'Restore vertical layout' })));
@@ -38,7 +39,7 @@ it('saves, reopens and restores image groups through the Markdown editor', async
 it('groups images separated by line breaks and preserves existing frontmatter', async () => {
   const markdown = '---\ntitle: Example\n---\n\n![First](https://example.com/a.png)\n![Second](https://example.com/b.png)\n\nBody\n\n![Single](https://example.com/c.png)\n';
   let saved = markdown;
-  const view = render(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1}
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={markdown} sourceRevision={1}
     onSave={async value => { saved = value; return 2; }} />);
 
   await waitFor(() => expect(view.getByRole('button', { name: 'Set as sliding gallery' })).toBeInTheDocument());
@@ -56,7 +57,7 @@ it('updates metadata-only revisions without replacing the images or saving an ed
   const vertical = imageGroupMarkdown(content, [{ images, layout: 'vertical' }]);
   const saved: string[] = [];
   const onSave = async (value: string) => { saved.push(value); return 4; };
-  const view = render(<MarkdownArtifactEditor markdown={sliding} sourceRevision={1} onSave={onSave} />);
+  const view = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={sliding} sourceRevision={1} onSave={onSave} />);
   await waitFor(() => expect(view.container.querySelector('.writer-image-group')).toHaveAttribute('data-layout', 'sliding'));
   const firstImage = view.container.querySelector('img');
   view.rerender(<MarkdownArtifactEditor markdown={vertical} sourceRevision={2} onSave={onSave} />);

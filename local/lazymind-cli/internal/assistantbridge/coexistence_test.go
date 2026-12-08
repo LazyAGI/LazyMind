@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -166,6 +167,96 @@ func TestIsolatedBridgeFlushesShutdownResponseBeforeStop(t *testing.T) {
 		t.Fatal("isolated bridge did not stop")
 	}
 	assertShutdownResponse(t, w, `{"ok":true}`)
+}
+
+func TestUpgradeChildRejectsSessionsUntilItsBrokerCommits(t *testing.T) {
+	parent, b := sharedTestServer(t)
+	parent.upgradeLaunch = "parent-launch"
+	b.upgradePending.Store(true)
+	broker := httptest.NewServer(parent.routes())
+	defer broker.Close()
+	const origin = "http://127.0.0.1:8090"
+	identity, err := connectorconfig.OriginIdentity(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := connectorconfig.EnvironmentHome(b.root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := scopedTestServer(t, home)
+	child.isolated = true
+	child.upgradeLaunch = "child-launch"
+	child.upgradeParent = &bridgeUpgradeParent{
+		pid: os.Getpid(), address: strings.TrimPrefix(broker.URL, "http://"), root: b.root, launchID: parent.upgradeLaunch,
+	}
+	handler := child.routes()
+	session := func() *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/v1/session", strings.NewReader(
+			`{"server_url":"http://127.0.0.1:8090","access_token":"access","refresh_token":"refresh"}`))
+		request.Header.Set("Origin", origin)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	health := httptest.NewRecorder()
+	handler.ServeHTTP(health, httptest.NewRequest(http.MethodGet, "/v1/health", nil))
+	if health.Code != http.StatusOK || !strings.Contains(health.Body.String(), `"upgrade_pending":true`) {
+		t.Fatalf("child was advertised as ready before commit: %s", health.Body.String())
+	}
+	native := httptest.NewRecorder()
+	handler.ServeHTTP(native, httptest.NewRequest(http.MethodGet, "/v1/codex/recovery", nil))
+	if browser := session(); native.Code != http.StatusServiceUnavailable || browser.Code != http.StatusServiceUnavailable {
+		t.Fatalf("pending child accepted requests: native=%d browser=%d", native.Code, browser.Code)
+	}
+	if _, err := os.Stat(filepath.Join(home, "credentials.json")); !os.IsNotExist(err) {
+		t.Fatalf("pending child changed browser credentials: %v", err)
+	}
+	b.upgradePending.Store(false)
+	if browser := session(); browser.Code != http.StatusOK {
+		t.Fatalf("committed child rejected the session: %s", browser.Body.String())
+	}
+}
+
+func TestUpgradeChildShutdownCannotStopAReplacementListener(t *testing.T) {
+	_, b := sharedTestServer(t)
+	home, err := connectorconfig.EnvironmentHome(b.root, "desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := scopedTestServer(t, home)
+	replacement.isolated = true
+	replacement.upgradeLaunch = "new-launch"
+	var stopped atomic.Bool
+	replacement.stop = func() { stopped.Store(true) }
+	var attempts atomic.Int32
+	handler := replacement.routes()
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/health" {
+			// The original child answered health. The replacement receives shutdown.
+			writeJSON(w, http.StatusOK, map[string]any{
+				"service": bridgeProduct, "version": bridgeProtocol, "scope": "local", "platform": runtime.GOOS,
+				"home": home, "isolated": true, "pid": os.Getpid(), "upgrade_launch": "old-launch",
+			})
+			return
+		}
+		attempts.Add(1)
+		want := "/v1/shutdown/" + strconv.Itoa(os.Getpid()) + "/old-launch"
+		if r.URL.Path != want {
+			t.Errorf("shutdown did not target the launched child: %s", r.URL.Path)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer listener.Close()
+	b.children[home] = bridgeChild{url: listener.URL, pid: os.Getpid(), launchID: "old-launch"}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	if err := b.stopChildren(ctx); err == nil {
+		t.Fatal("reported the original child stopped while its PID remains live")
+	}
+	if attempts.Load() != 1 || stopped.Load() {
+		t.Fatalf("replacement listener was not preserved: shutdown calls=%d stopped=%t", attempts.Load(), stopped.Load())
+	}
 }
 
 func assertShutdownResponse(t *testing.T, w *httptest.ResponseRecorder, body string) {

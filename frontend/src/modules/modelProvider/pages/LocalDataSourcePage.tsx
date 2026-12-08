@@ -1,24 +1,22 @@
 import { useMemo } from "react";
-import { Alert, Button, Empty, Modal, Spin, Tree, Typography } from "antd";
+import { Alert, Button, Empty, Modal, Space, Spin, Tree, Typography } from "antd";
 import type { DataNode } from "antd/es/tree";
 import {
   ArrowLeftOutlined,
   FolderOpenOutlined,
-  FolderOutlined,
+  FolderAddOutlined,
   SettingOutlined,
 } from "@ant-design/icons";
 import { useNavigate } from "react-router-dom";
+import SyncKnowledgeBaseCreationFlow, {
+  useSyncKnowledgeBaseCreation,
+} from "@/modules/knowledge/components/SyncKnowledgeBaseCreationFlow";
+import LocalDirectoryDocuments from "../components/LocalDirectoryDocuments";
+import { markCloudDocumentConnectionSuccess } from "../utils/cloudDocumentOnboarding";
 import { useLocalDataSourceSettings } from "../hooks/useLocalDataSourceSettings";
 import { CLOUD_DOCUMENTS_PATH } from "../utils/cloudDocumentUrls";
 
 const { Paragraph, Text } = Typography;
-
-interface DirectoryTrieNode {
-  children: Map<string, DirectoryTrieNode>;
-  fullPath: string;
-  segment: string;
-  sourceNames: Set<string>;
-}
 
 export default function LocalDataSourcePage() {
   const navigate = useNavigate();
@@ -26,6 +24,8 @@ export default function LocalDataSourcePage() {
     t,
     loading,
     canCreateLocalSource,
+    directories,
+    directoryLoadFailed,
     localChatSources,
     chatSettingsLoading,
     chatSettingsLoadFailed,
@@ -37,6 +37,7 @@ export default function LocalDataSourcePage() {
     handleOpenChatSettings,
     handleRetryChatSettings,
     handleSaveChatSettings,
+    refreshDirectories,
   } = useLocalDataSourceSettings();
   const bindingIdSet = useMemo(
     () =>
@@ -61,98 +62,13 @@ export default function LocalDataSourcePage() {
       })),
     [localChatSources],
   );
-  const enabledDirectories = useMemo(
-    () =>
-      localChatSources.flatMap((source) =>
-        source.bindings
-          .filter((binding) => binding.chat_enabled)
-          .map((binding) => ({
-            path: binding.target_ref,
-            sourceName: source.name,
-          })),
-      ),
-    [localChatSources],
-  );
-  const directoryTreeData = useMemo<DataNode[]>(() => {
-    const root: DirectoryTrieNode = {
-      children: new Map(),
-      fullPath: "",
-      segment: "",
-      sourceNames: new Set(),
-    };
-
-    enabledDirectories.forEach((directory) => {
-      const normalizedPath = directory.path.trim().replace(/\\/g, "/");
-      const segments = normalizedPath.split("/").filter(Boolean);
-      const absolute = normalizedPath.startsWith("/");
-      let current = root;
-      let currentPath = absolute ? "/" : "";
-
-      segments.forEach((segment) => {
-        currentPath = currentPath === "/"
-          ? `/${segment}`
-          : currentPath
-            ? `${currentPath}/${segment}`
-            : segment;
-        let child = current.children.get(segment);
-        if (!child) {
-          child = {
-            children: new Map(),
-            fullPath: currentPath,
-            segment,
-            sourceNames: new Set(),
-          };
-          current.children.set(segment, child);
-        }
-        current = child;
-      });
-      current.sourceNames.add(directory.sourceName);
-    });
-
-    const toTreeNode = (node: DirectoryTrieNode, topLevel: boolean): DataNode => {
-      let collapsedNode = node;
-      const collapsedSegments = [node.segment];
-
-      while (
-        collapsedNode.sourceNames.size === 0 &&
-        collapsedNode.children.size === 1
-      ) {
-        collapsedNode = Array.from(collapsedNode.children.values())[0];
-        collapsedSegments.push(collapsedNode.segment);
-      }
-
-      const sourceNames = Array.from(collapsedNode.sourceNames);
-      const label = topLevel
-        ? collapsedNode.fullPath
-        : collapsedSegments.join("/");
-
-      return {
-        key: collapsedNode.fullPath,
-        icon: <FolderOutlined />,
-        title: (
-          <span className="model-provider-local-chat-tree-title">
-            <span className="model-provider-local-chat-tree-label" title={collapsedNode.fullPath}>
-              {label}
-            </span>
-            {sourceNames.length > 0 && (
-              <span className="model-provider-local-chat-tree-sources">
-                {t("modelProvider.cloudDocuments.localChatDirectorySources", {
-                  names: sourceNames.join(", "),
-                })}
-              </span>
-            )}
-          </span>
-        ),
-        children: Array.from(collapsedNode.children.values()).map((child) =>
-          toTreeNode(child, false),
-        ),
-      };
-    };
-
-    return Array.from(root.children.values()).map((node) =>
-      toTreeNode(node, true),
-    );
-  }, [enabledDirectories, t]);
+  const directoryWizard = useSyncKnowledgeBaseCreation({
+    localOnly: true,
+    onSuccess: async () => {
+      markCloudDocumentConnectionSuccess("local");
+      await refreshDirectories();
+    },
+  });
 
   return (
     <div className="model-provider-page-content model-provider-service-page model-provider-cloud-doc-local-page">
@@ -182,52 +98,70 @@ export default function LocalDataSourcePage() {
           <div className="model-provider-cloud-doc-setting-card is-directory-config">
             <div className="model-provider-cloud-doc-setting-head">
               <div className="model-provider-cloud-doc-setting-copy">
-                <h4>{t("modelProvider.cloudDocuments.localChatDirectoriesTitle")}</h4>
-                <Paragraph>{t("modelProvider.cloudDocuments.localChatDirectoriesHint")}</Paragraph>
+                <h4>{t("modelProvider.cloudDocuments.localDirectoriesTitle")}</h4>
+                <Paragraph>{t("modelProvider.cloudDocuments.localDirectoriesHint")}</Paragraph>
               </div>
-              <Button
-                icon={<SettingOutlined />}
-                loading={chatSettingsLoading && !chatSettingsModalOpen}
-                onClick={() => void handleOpenChatSettings()}
-              >
-                {t("modelProvider.cloudDocuments.localChatDirectoriesConfigure")}
-              </Button>
+              {canCreateLocalSource && (
+                <Space wrap>
+                  <Button
+                    type="primary"
+                    icon={<FolderAddOutlined />}
+                    onClick={() => directoryWizard.handleCreateFromCloudDocuments("local")}
+                  >
+                    {t("modelProvider.cloudDocuments.localChatDirectoriesConfigure")}
+                  </Button>
+                  {directories.length > 0 && (
+                    <Button
+                      icon={<SettingOutlined />}
+                      onClick={() => void handleOpenChatSettings()}
+                    >
+                      {t("modelProvider.cloudDocuments.localChatDirectoriesTitle")}
+                    </Button>
+                  )}
+                </Space>
+              )}
             </div>
 
-            {chatSettingsLoadFailed ? (
+            {directoryLoadFailed && (
               <Alert
                 showIcon
                 type="error"
-                message={t("modelProvider.cloudDocuments.localChatDirectoriesLoadFailed")}
+                message={t("modelProvider.cloudDocuments.localDirectoriesLoadFailed")}
                 action={
-                  <Button size="small" onClick={() => void handleRetryChatSettings()}>
+                  <Button size="small" onClick={() => void refreshDirectories()}>
                     {t("common.retry")}
                   </Button>
                 }
               />
-            ) : directoryTreeData.length > 0 ? (
-              <div
-                className="model-provider-local-chat-directory-overview"
-                role="region"
-                aria-label={t("modelProvider.cloudDocuments.localChatDirectoriesTreeAria")}
-              >
-                <Tree
-                  blockNode
-                  defaultExpandAll
-                  selectable={false}
-                  showIcon
-                  showLine={{ showLeafIcon: false }}
-                  treeData={directoryTreeData}
-                />
-              </div>
-            ) : (
+            )}
+            {directories.length > 0 ? (
+              <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+                {directories.map(({ sourceId, sourceName, binding }) => (
+                  <section
+                    className="model-provider-local-chat-directory-overview"
+                    key={binding.binding_id}
+                    aria-label={binding.target_ref}
+                  >
+                    <Space direction="vertical" size={4} style={{ width: "100%" }}>
+                      <Text strong>{binding.target_ref}</Text>
+                      <Text type="secondary">{sourceName}</Text>
+                      <LocalDirectoryDocuments sourceId={sourceId} binding={binding} />
+                    </Space>
+                  </section>
+                ))}
+              </Space>
+            ) : !loading && !directoryLoadFailed && (
               <Text type="secondary" className="model-provider-local-chat-empty-text">
-                {t("modelProvider.cloudDocuments.localChatDirectoriesEmpty")}
+                {t(canCreateLocalSource
+                  ? "modelProvider.cloudDocuments.localDirectoriesEmpty"
+                  : "modelProvider.cloudDocuments.localDirectoriesEmptyReadOnly")}
               </Text>
             )}
           </div>
         </section>
       </Spin>
+
+      <SyncKnowledgeBaseCreationFlow vm={directoryWizard} localOnly />
 
       <Modal
         open={chatSettingsModalOpen}

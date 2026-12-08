@@ -356,6 +356,15 @@ jobs:
         run: >-
           go test -count=1 -run '^Test(DesktopUpdateCoreFormatFixtureMatchesSchemaOwner|CoreSchemaQuotedLineEndings)$'
           update_bootstrap.go update_format_recipe.go core_schema_sql.go desktop_update_format_producer_test.go
+      - name: Test external conversation sync and workflow results
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        working-directory: backend/core
+        env:
+          TEST_DB_DRIVER: sqlite
+        run: >-
+          go test -count=1 -v
+          -run '^Test(ExternalSessionCatalogSnapshotHidesRemovedConversation|CursorResyncRestoresNativeConversationDateWithoutTurnTimestamp|ArtifactPublicationExposesExternalResultsWithoutChatTrace)$'
+          ./chat ./externalcontext ./workflow/executor
       - name: Test in-place macOS update builds
         if: runner.os == 'macOS'
         working-directory: local/local-runtime-manager

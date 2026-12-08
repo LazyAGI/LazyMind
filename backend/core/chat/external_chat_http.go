@@ -42,14 +42,16 @@ func ListChatExecutors(w http.ResponseWriter, r *http.Request) {
 			status.Installed, status.HostOnline, status.Available = host.Installed, host.HostOnline, host.Available
 			status.UnavailableReason = host.UnavailableReason
 			status.UnavailableReasonCode = host.UnavailableReasonCode
-			var connectedSessions int64
-			if err := store.DB().WithContext(r.Context()).Model(&orm.ExternalAgentSession{}).
-				Where("owner_user_id = ? AND provider = ? AND active = ?", owner, definition.ID, true).
-				Count(&connectedSessions).Error; err != nil {
+			db := store.DB().WithContext(r.Context())
+			native := db.Model(&orm.ExternalAgentSession{}).Select("1").
+				Where("owner_user_id = ? AND provider = ? AND active = ?", owner, definition.ID, true)
+			managed := db.Model(&orm.Conversation{}).Select("1").
+				Joins("JOIN external_agent_bindings b ON b.conversation_id = conversations.id AND b.created_by_user_id = conversations.create_user_id").
+				Where("conversations.create_user_id = ? AND conversations.deleted_at IS NULL AND conversations.archived_at IS NULL AND b.provider = ? AND b.managed_by_lazymind = ?", owner, definition.ID, true)
+			if err := db.Raw("SELECT EXISTS (?) OR EXISTS (?)", native, managed).Scan(&status.Connected).Error; err != nil {
 				common.ReplyErr(w, err.Error(), http.StatusServiceUnavailable)
 				return
 			}
-			status.Connected = connectedSessions > 0
 		}
 		executors = append(executors, status)
 	}
@@ -84,6 +86,7 @@ func SyncExternalAgentSessions(w http.ResponseWriter, r *http.Request) {
 		HostID               string                          `json:"host_id"`
 		Sessions             []externalcontext.NativeSession `json:"sessions"`
 		Reset                bool                            `json:"reset"`
+		VisibleThreadIDs     []string                        `json:"visible_thread_ids"`
 		SessionAccessEnabled *bool                           `json:"session_access_enabled"`
 	}
 	if owner == "" || !common.ExternalConversationSource(provider) ||
@@ -96,6 +99,12 @@ func SyncExternalAgentSessions(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if input.SessionAccessEnabled != nil && !*input.SessionAccessEnabled {
 		err = service.DisableSessionCatalog(r.Context(), owner, provider)
+	} else if input.VisibleThreadIDs != nil {
+		if provider != ChatExecutorDSH || input.Reset || len(input.Sessions) != 0 {
+			err = externalcontext.ErrInvalidSource
+		} else {
+			err = service.ReconcileDSHSessionCatalog(r.Context(), owner, input.HostID, input.VisibleThreadIDs)
+		}
 	} else {
 		updated, err = service.SyncSessionCatalog(
 			r.Context(), owner, provider, strings.TrimSpace(input.HostID), input.Sessions, input.Reset,

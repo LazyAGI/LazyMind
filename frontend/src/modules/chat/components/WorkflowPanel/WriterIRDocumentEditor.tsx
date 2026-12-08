@@ -1342,7 +1342,6 @@ export function WriterIRDocumentEditor({
     codeCopied: t('chat.writerIR.codeCopied'),
   }), [t]);
   const dragLabel = t('chat.writerIR.dragBlock');
-  const mergeLabel = t('chat.writerImageGroups.merge');
 
   const imageGroupScrollPositions = () => new Map(Array.from(editorRef.current?.querySelectorAll<HTMLElement>('.writer-image-group') ?? [],
     group => [group.dataset.imageGroupKey!, group.querySelector<HTMLElement>('.writer-image-group-images')?.scrollLeft ?? 0]));
@@ -1670,7 +1669,7 @@ export function WriterIRDocumentEditor({
             const element = targetImage.closest<HTMLElement>('[data-writer-block]');
             if (!element?.dataset.nodeId || findWriterBlock(document.blocks, element.dataset.nodeId)?.editable === false) return null;
             const position = imageMergePosition(targetImage, x, y);
-            if (position) return { element, position, label: mergeLabel };
+            if (position) return { element: targetImage, position };
           }
           const hint = resolveDropHint(x, y, nodeId);
           if (!hint) return null;
@@ -1678,7 +1677,7 @@ export function WriterIRDocumentEditor({
           const element = editor.querySelector<HTMLElement>(`[data-writer-block][data-node-id="${CSS.escape(id)}"]`);
           return element ? { element, position: hint.type } : null;
         }, ({ element, position }) => {
-          const id = element.dataset.nodeId!;
+          const id = element.closest<HTMLElement>('[data-node-id]')!.dataset.nodeId!;
           const merge = position === 'merge-before' || position === 'merge-after';
           moveBlock(nodeId, position === 'child' ? { type: 'child', parentId: id }
             : position === 'before' || position === 'merge-before' ? { type: 'before', beforeId: id }
@@ -1720,7 +1719,7 @@ export function WriterIRDocumentEditor({
       window.removeEventListener('mouseup', handleMouseUp);
       stopDragging();
     };
-  }, [disabled, document, onChange, mergeLabel]);
+  }, [disabled, document, onChange]);
 
   useEffect(() => {
     const editor = editorRef.current;

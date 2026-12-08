@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { BridgeError, type ChatEvent, type ChatRun, type DshBridge, type Pairing } from './bridge'
-import { isManagedThread, managedThreadId, visibleText } from './conversation'
+import { isManagedThread, managedThreadId, visibleNativeSessions, visibleText } from './conversation'
 import { object, readControl, workflowOperation } from './protocol'
 
 declare module '@deepseek-ai/dsh-session/types' {
@@ -17,12 +17,20 @@ type ChatTransport = Pick<DshBridge, 'claimChat' | 'heartbeatChat' | 'publishCha
 type RequestId = Parameters<Context['sessionController']['prompt']>[0]['requestId']
 const digest = (input: string) => createHash('sha256').update(input).digest('hex')
 
+const activeNativePrompts = new WeakMap<Agent, RequestId>()
+
 // DSH omits concludesTurn from its durable tool result. Keep only the receipt
 // needed to recognize a deliberate review stop, including on lease recovery.
 export function observeChatReviews(ctx: Context, pairing: Pairing, serverName: string) {
   return ctx.on('tools/result', (exec, result) => {
-    if (result.isError || !result.concludesTurn || !exec.agent || !isManagedThread(exec.agent.session.id, pairing)
+    if (result.isError || !result.concludesTurn || !exec.agent
       || !workflowOperation(exec.name, serverName) || readControl(result.value)?.continuation !== 'awaiting_user') return
+    if (!isManagedThread(exec.agent.session.id, pairing)) {
+      const request = activeNativePrompts.get(exec.agent)
+      if (!request) return
+      const turn = readTurn(exec.agent, request)
+      if (!turn.matched || turn.otherUser || turn.reason) return
+    }
     exec.agent.session.append('lazymind/workflow-awaiting-user', { rootCallId: exec.rootCallId })
   })
 }
@@ -87,7 +95,9 @@ export async function executeChat(ctx: Context, bridge: ChatTransport, pairing: 
   if (run.provider !== 'deepseek-harness' || run.host_id !== pairing.connector_id) return
   const lease = new AbortController()
   const signal = AbortSignal.any([lease.signal, lifetime])
-  const requestId = digest('dsh-prompt:' + run.run_id) as RequestId
+  const id = run.provider_thread_id || managedThreadId(run.run_id, pairing)
+  const native = !isManagedThread(id, pairing)
+  const requestId = (native ? managedThreadId(run.run_id, pairing) : digest('dsh-prompt:' + run.run_id)) as RequestId
   let agent: Agent | undefined
   async function heartbeat() {
     if ((await bridge.heartbeatChat(run, signal)).stop_requested) lease.abort()
@@ -113,18 +123,22 @@ export async function executeChat(ctx: Context, bridge: ChatTransport, pairing: 
     await heartbeat()
     signal.throwIfAborted()
     if (run.action !== 'finalize') {
-      const id = run.provider_thread_id || managedThreadId(run.run_id, pairing)
-      if (!isManagedThread(id, pairing)) throw new ChatFailure('DSH thread does not belong to this connection')
+      if (native) {
+        if (run.action === 'start' || id.startsWith('session-lm-')) throw new ChatFailure('DSH thread does not belong to this connection')
+        const items = await visibleNativeSessions(ctx, pairing, signal)
+        if (!items.some(row => row.sessionId === id)) throw new ChatFailure('DSH thread is unavailable')
+      }
       if (!run.provider_thread_id) {
         if (run.action !== 'start' && run.action !== 'regenerate') throw new ChatFailure('Missing DSH thread')
         const created = await ctx.sessionController.create({ sessionId: id as SessionId })
         if (created.sessionId !== id) throw new ChatFailure('DSH returned an unexpected thread')
       }
       const resolved = await ctx.sessionController.resolveAgent(id as SessionId)
-      if ('error' in resolved || resolved.agent.session.header.origin === 'subagent' || resolved.agent.session.header.delegationDepth) {
+      if ('error' in resolved || resolved.agent.session.id !== id || resolved.agent.session.header.origin === 'subagent' || resolved.agent.session.header.delegationDepth) {
         throw new ChatFailure('DSH thread is unavailable')
       }
       agent = resolved.agent
+      if (native) activeNativePrompts.set(agent, requestId)
       await emit({ type: 'thread_started', provider_thread_id: id })
       let turn = readTurn(agent, requestId)
       if (!turn.matched && !queued(agent, requestId)) {
@@ -148,6 +162,7 @@ export async function executeChat(ctx: Context, bridge: ChatTransport, pairing: 
   } catch (error) {
     if (!signal.aborted) await emit({ type: 'failed', error: error instanceof ChatFailure ? error.message : 'DSH execution failed' })
   } finally {
+    if (native && agent) activeNativePrompts.delete(agent)
     const interrupted = signal.aborted
     lease.abort()
     await monitoring

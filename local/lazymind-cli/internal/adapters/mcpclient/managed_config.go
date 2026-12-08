@@ -335,8 +335,11 @@ func readDSHConfig(path, self, home, hostID string) (managedConfigState, error) 
 
 func dshConfigState(document *yaml.Node, profile, self, home, hostID string) managedConfigState {
 	var state managedConfigState
-	if entry := findDSHEntry(document); entry != nil {
-		state = stateForProfileStdio(scopedDSHStdio(document, entry), self, home, hostID, DeepSeekHarness, profile)
+	var mcp stdioMCPDefinition
+	entry := findDSHEntry(document)
+	if entry != nil {
+		mcp = scopedDSHStdio(document, entry)
+		state = stateForProfileStdio(mcp, self, home, hostID, DeepSeekHarness, profile)
 	}
 	for _, row := range yamlSequence(document).Content {
 		if scalarValue(row, "id") != dshWorkflowRow {
@@ -347,10 +350,17 @@ func dshConfigState(document *yaml.Node, profile, self, home, hostID string) man
 		state.workflowReference = scalarValue(config, "connectorConfig")
 		state.workflowCommand = scalarValue(config, "command")
 		if state.workflowReference != "" {
-			_, err := loadLocalConnection(state.workflowReference, home, hostID, DeepSeekHarness, profile)
+			connection, err := loadLocalConnection(state.workflowReference, home, hostID, DeepSeekHarness, profile)
 			state.workflowMismatch = err != nil
 			state.workflowOccupied = !filepath.IsAbs(state.workflowCommand) || referenceHome(state.workflowReference, DeepSeekHarness, profile) == ""
 			state.workflowMismatch = state.workflowMismatch || state.workflowOccupied
+			// A current Workflow registration can identify a generated MCP row
+			// with a missing environment. Only explicit connect may adopt it.
+			if !state.workflowMismatch && state.workflowConfigured && connection.Controlled &&
+				isManagedProxy(mcp) && len(mcp.Env) == 0 && hasEmptyDSHMCPEnvironment(entry) &&
+				sameManagedPath(mcp.Command, self) && sameManagedPath(mcp.Command, state.workflowCommand) {
+				state.managedHome = home
+			}
 		} else if config != nil && !state.owned {
 			state.workflowOccupied = state.managedHome == "" || scalarValue(config, "pairingFile") == ""
 			state.workflowMismatch = true
@@ -454,6 +464,19 @@ func dshEntryID(item *yaml.Node) string {
 		return ""
 	}
 	return scalarValue(insert.Content[0], "id")
+}
+
+func hasEmptyDSHMCPEnvironment(item *yaml.Node) bool {
+	config := mappingValue(mappingValue(item, "insert").Content[0], "config")
+	env := mappingValue(config, "env")
+	if env != nil && (env.Kind != yaml.MappingNode || len(env.Content) != 0) {
+		return false
+	}
+	// A YAML merge can supply env even when the MCP row omits the key.
+	var decoded struct {
+		Env map[string]any `yaml:"env"`
+	}
+	return config.Decode(&decoded) == nil && len(decoded.Env) == 0
 }
 
 func decodeDSHStdio(item *yaml.Node) stdioMCPDefinition {

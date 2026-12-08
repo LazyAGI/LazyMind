@@ -1,6 +1,8 @@
 """Create editable native slides, optionally using uploaded template layouts."""
 from pathlib import Path
 
+_DEFAULT_FONTS = ('Songti SC', 'Noto Sans CJK SC', 'Noto Sans SC', 'WenQuanYi Zen Hei')
+
 
 def build_native_pptx(slides: list[dict], output: Path, template: Path | None = None,
                       font_family: str | None = None) -> dict:
@@ -15,12 +17,22 @@ def build_native_pptx(slides: list[dict], output: Path, template: Path | None = 
                 or not slide['title'].strip() or not isinstance(slide.get('bullets', []), list)
                 or any(not isinstance(item, str) for item in slide.get('bullets', []))):
             raise ValueError('Each slide requires a title and a list of plain-text bullets')
+    from lazymind.chat.engine.tools.file_resources.font_library import FontUnavailableError
     from lazymind.chat.engine.tools.file_resources.portable_fonts import portable_font_faces
     from lazymind.chat.engine.tools.file_resources.pptx_font_embedding import embed_pptx_file
-    family = font_family or (None if template else 'Songti SC')
+    family = None
     records = []
-    if family:
-        family, records = portable_font_faces(family)
+    if font_family:
+        family, records = portable_font_faces(font_family)
+    elif not template:
+        for candidate in _DEFAULT_FONTS:
+            try:
+                family, records = portable_font_faces(candidate)
+                break
+            except FontUnavailableError:
+                continue
+        else:
+            raise FontUnavailableError('No default CJK font is available for editable embedding.')
     prs = Presentation(str(template)) if template else Presentation()
     if not template:
         prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)

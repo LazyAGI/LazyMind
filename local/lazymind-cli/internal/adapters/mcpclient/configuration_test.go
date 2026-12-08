@@ -175,14 +175,11 @@ func TestWorkBuddySwitchesDeploymentsThroughConnect(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			account, err := store.AccountScope()
-			if err != nil {
-				t.Fatal(err)
-			}
-
 			oldAuth, oldStartup, oldPrepare, oldHealth := workBuddyAuthentication, workBuddyConfigureStartup, workBuddyPrepareDesktop, workBuddyStartupHealth
+			oldWaitReady := workBuddyWaitReady
 			t.Cleanup(func() {
 				workBuddyAuthentication, workBuddyConfigureStartup, workBuddyPrepareDesktop, workBuddyStartupHealth = oldAuth, oldStartup, oldPrepare, oldHealth
+				workBuddyWaitReady = oldWaitReady
 			})
 			workBuddyAuthentication = func() workbuddyadapter.AuthenticationResult {
 				return workbuddyadapter.AuthenticationResult{Ready: true}
@@ -218,35 +215,27 @@ func TestWorkBuddySwitchesDeploymentsThroughConnect(t *testing.T) {
 				if tc.restartIssue != "" {
 					return &workbuddyhost.SetupError{Code: tc.restartIssue, Err: errors.New("WorkBuddy fixture restart")}
 				}
-				config, pair, err := workbuddyhost.Load(other.home, account)
-				if err != nil {
-					t.Fatal(err)
-				}
-				done := make(chan struct{})
-				t.Cleanup(func() { <-done })
-				go func() {
-					defer close(done)
-					ticker := time.NewTicker(20 * time.Millisecond)
-					defer ticker.Stop()
-					for {
-						select {
-						case <-t.Context().Done():
-							return
-						case <-ticker.C:
-						}
-						now := time.Now().UnixMilli()
-						heartbeat := workbuddyhost.Status{ConnectorID: pair.ConnectorID, CheckedAt: now, Ready: true, Version: "5.9.3",
-							Cancellation: "session", BridgeURL: "http://127.0.0.1:19091",
-							ConnectionEvidence: workflowconnector.ConnectionEvidence{PairingRevision: pair.RuntimeRevision,
-								Connection: &workflowconnector.ConnectionObservation{CheckedAt: now, Issue: tc.controlIssue}}}
-						body, _ := json.Marshal(heartbeat)
-						if err := localfile.Write(config.PairingFile+".workbuddy-status.json", body, 0600); err != nil {
-							t.Error(err)
-							return
-						}
-					}
-				}()
 				return nil
+			}
+			workBuddyWaitReady = func(ctx context.Context, home, scope string, since time.Time) error {
+				config, pair, err := workbuddyhost.Load(home, scope)
+				if err != nil {
+					return err
+				}
+				// Publish one fresh heartbeat for both readiness and status reads.
+				now := time.Now().UnixMilli()
+				heartbeat := workbuddyhost.Status{ConnectorID: pair.ConnectorID, CheckedAt: now, Ready: true, Version: "5.9.3",
+					Cancellation: "session", BridgeURL: "http://127.0.0.1:19091",
+					ConnectionEvidence: workflowconnector.ConnectionEvidence{PairingRevision: pair.RuntimeRevision,
+						Connection: &workflowconnector.ConnectionObservation{CheckedAt: now, Issue: tc.controlIssue}}}
+				body, err := json.Marshal(heartbeat)
+				if err != nil {
+					return err
+				}
+				if err := localfile.Write(config.PairingFile+".workbuddy-status.json", body, 0600); err != nil {
+					return err
+				}
+				return workbuddyhost.WaitReady(ctx, home, scope, since)
 			}
 
 			assertSwitchable := func(status agentintegration.Status) {
@@ -297,7 +286,8 @@ func TestWorkBuddySwitchesDeploymentsThroughConnect(t *testing.T) {
 			}
 			if result.State != agentintegration.Enabled || result.Connection == nil || !result.Connection.ControlReady ||
 				!result.Connection.MCPConfigured || result.Issue == nil || result.Issue.Code != wantIssue || startupOwner != other.home {
-				t.Fatalf("new connection did not reach the expected WorkBuddy step: %+v", result)
+				t.Fatalf("new connection did not reach the expected WorkBuddy step: %+v (connection %+v, issue %+v)",
+					result, result.Connection, result.Issue)
 			}
 			state, err := readManagedConfig(WorkBuddy, path, other.self, other.home, other.hostID)
 			if err != nil || !state.current || state.reference != connectorconfig.Path(other.home, string(WorkBuddy), "") {

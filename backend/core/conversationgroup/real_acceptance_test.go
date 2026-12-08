@@ -201,7 +201,7 @@ func TestOrganizerRealModelAcceptance(t *testing.T) {
 		api.HandleFunc("/conversation-groups", CreateGroup).Methods("POST")
 		api.HandleFunc("/conversation-groups/{group_id}", GetGroup).Methods("GET")
 		api.HandleFunc("/conversation-groups/{group_id}", UpdateGroup).Methods("PATCH")
-		api.HandleFunc("/conversation-groups/{group_id}", DeleteGroup).Methods("DELETE")
+		api.HandleFunc("/conversation-groups/{group_id}", DeleteGroupForTest).Methods("DELETE")
 		api.HandleFunc("/conversation-groups/{group_id}/conversations", AddMember).Methods("POST")
 		api.HandleFunc("/conversation-groups/{group_id}/conversations/{conversation_id}", RemoveMember).Methods("DELETE")
 		api.HandleFunc("/conversation-organizer-runs:latest", GetLatestOrganizer).Methods("GET")

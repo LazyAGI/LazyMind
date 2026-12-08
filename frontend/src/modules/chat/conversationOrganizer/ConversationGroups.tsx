@@ -212,8 +212,7 @@ export default function ConversationGroups({ assistants, onChanged, onNewChatInG
     okText: t(group.kind === "project" ? "conversationProject.remove" : "conversationOrganizer.removeGroup"), okButtonProps: { danger: true }, cancelText: t("common.cancel"),
     onOk: async () => {
       await deleteConversationGroup(group.id);
-      await refreshGroups();
-      emitConversationGroupsChanged();
+      emitConversationGroupsChanged(group.id);
       onChanged?.();
     },
   });

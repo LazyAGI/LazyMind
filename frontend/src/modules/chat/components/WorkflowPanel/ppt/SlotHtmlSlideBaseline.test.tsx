@@ -165,6 +165,9 @@ describe('SlotHtmlSlide mutation baseline', () => {
     }} sessionId='ppt-session' slotId='slides' />);
     await waitFor(() => expect(screen.getByTitle('slide-1').getAttribute('srcdoc')).toContain('Newest'));
     expect(dialogRender.mock.lastCall?.[0].baseRevision).toBe(3);
+    view.rerender(<SlotHtmlSlide slot={slot} sessionId='ppt-session' slotId='slides' />);
+    await waitFor(() => expect(screen.getByTitle('slide-1').getAttribute('srcdoc')).toContain('Old'));
+    expect(dialogRender.mock.lastCall?.[0].baseRevision).toBe(1);
   });
 
   it('keeps enlarged navigation open across pages and disables the end buttons', async () => {

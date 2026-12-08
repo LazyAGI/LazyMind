@@ -2402,5 +2402,7 @@
   "2006105": {"en-US": "A route target alias does not identify a task step", "zh-CN": "流转目标的别名未指向任务步骤"},
   "2006106": {"en-US": "A route target alias has no unconditional insertion chain", "zh-CN": "流转目标的别名缺少无条件插入路径"},
   "2006107": {"en-US": "A route target alias crosses a conditional or branching step", "zh-CN": "流转目标的别名跨越了条件或分支步骤"},
-  "2006108": {"en-US": "Conversation workflow revision belongs to another session", "zh-CN": "该工作流版本属于其他对话，无法在当前对话使用"}
+  "2006108": {"en-US": "Conversation workflow revision belongs to another session", "zh-CN": "该工作流版本属于其他对话，无法在当前对话使用"},
+  "2006109": {"en-US": "Sync this DeepSeek Harness conversation before continuing it", "zh-CN": "请先同步这条 DeepSeek Harness 对话，再继续回复"},
+  "2006110": {"en-US": "This DeepSeek Harness conversation is no longer available", "zh-CN": "这条 DeepSeek Harness 对话已不可用"}
 }

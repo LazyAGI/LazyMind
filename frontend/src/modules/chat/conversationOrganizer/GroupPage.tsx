@@ -85,10 +85,16 @@ export default function ConversationGroupPage() {
     setNextPageToken("");
     setEditing(false);
     setRenamingId(null);
-    const refresh = () => void load();
+    const refresh = (event?: Event) => {
+      if ((event as CustomEvent | undefined)?.detail?.deletedGroupId === groupId) {
+        navigate("/agent/chat/home", { replace: true });
+        return;
+      }
+      void load();
+    };
     refresh(); window.addEventListener(CONVERSATION_GROUPS_CHANGED_EVENT, refresh); window.addEventListener("focus", refresh);
     return () => { ++loadGeneration.current; window.removeEventListener(CONVERSATION_GROUPS_CHANGED_EVENT, refresh); window.removeEventListener("focus", refresh); };
-  }, [load]);
+  }, [load, groupId, navigate]);
 
   useEffect(() => {
     if (group) selectChatConversationFilter(group.is_task_conv ? "task" : "normal", { remember: false });
@@ -129,7 +135,7 @@ export default function ConversationGroupPage() {
       <Dropdown trigger={["click"]} menu={{ items: [
         { key: "pin", label: t(group.kind === "project" ? (group.pinned ? "conversationProject.unpin" : "conversationProject.pin") : (group.pinned ? "conversationOrganizer.unpinGroup" : "conversationOrganizer.pinGroup")), onClick: async () => { await updateGroupPlacement(group.id, { pinned: !group.pinned }); emitConversationGroupsChanged(); } },
         { key: "edit", label: t(group.kind === "project" ? "conversationProject.edit" : "conversationOrganizer.editGroup"), onClick: () => { form.setFieldsValue({ name: group.name, scope: group.scope }); setSaveError(""); setEditing(true); } },
-        { key: "remove", label: t(group.kind === "project" ? "conversationProject.remove" : "conversationOrganizer.removeGroup"), danger: true, onClick: () => Modal.confirm({ title: t(group.kind === "project" ? "conversationProject.removeConfirm" : "conversationOrganizer.removeConfirm", { name: group.name }), content: t(group.kind === "project" ? "conversationProject.removeHint" : "conversationOrganizer.removeHint", { count: group.total_member_count ?? group.member_count }), okText: t(group.kind === "project" ? "conversationProject.remove" : "conversationOrganizer.removeGroup"), cancelText: t("common.cancel"), onOk: async () => { await deleteConversationGroup(group.id); emitConversationGroupsChanged(); navigate("/agent/chat/home"); } }) },
+        { key: "remove", label: t(group.kind === "project" ? "conversationProject.remove" : "conversationOrganizer.removeGroup"), danger: true, onClick: () => Modal.confirm({ title: t(group.kind === "project" ? "conversationProject.removeConfirm" : "conversationOrganizer.removeConfirm", { name: group.name }), content: t(group.kind === "project" ? "conversationProject.removeHint" : "conversationOrganizer.removeHint", { count: group.total_member_count ?? group.member_count }), okText: t(group.kind === "project" ? "conversationProject.remove" : "conversationOrganizer.removeGroup"), okButtonProps: { danger: true }, cancelText: t("common.cancel"), onOk: async () => { await deleteConversationGroup(group.id); emitConversationGroupsChanged(group.id); } }) },
       ] }}><Button type="text" icon={<MoreOutlined />} aria-label={t("conversationOrganizer.groupMore", { name: group.name })} /></Dropdown>
     </header>
     {group.kind === "project" ? <p>{group.path}</p> : <div className="conversation-group-page-scope">

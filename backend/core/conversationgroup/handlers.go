@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -400,41 +399,24 @@ func UpdateGroup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"group": groupDTO(updated, count)})
 }
 
-func DeleteGroup(w http.ResponseWriter, r *http.Request) {
-	uid, _ := user(r)
-	id := common.PathVar(r, "group_id")
-	now := time.Now().UTC()
-	err := UserTransaction(r.Context(), store.DB(), uid, func(tx *gorm.DB) error {
+// DeleteGroupTx ungroups members of an ordinary group and retires the locked group.
+// Project memberships survive so restoring a conversation can restore its project.
+func DeleteGroupTx(tx *gorm.DB, group *orm.ConversationGroup, now time.Time) error {
+	updates := map[string]any{"deleted_at": now, "updated_at": now}
+	if group.Kind != KindProject {
 		var memberIDs []string
-		if err := tx.Model(&orm.ConversationGroupMember{}).Where("group_id=? AND user_id=?", id, uid).Pluck("conversation_id", &memberIDs).Error; err != nil {
+		if err := tx.Model(&orm.ConversationGroupMember{}).Where("group_id=? AND user_id=?", group.ID, group.UserID).Order("conversation_id").Pluck("conversation_id", &memberIDs).Error; err != nil {
 			return err
-		}
-		sort.Strings(memberIDs)
-		if len(memberIDs) > 0 {
-			var conversations []orm.Conversation
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ? AND create_user_id=?", memberIDs, uid).Order("id").Find(&conversations).Error; err != nil {
-				return err
-			}
-		}
-		var group orm.ConversationGroup
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND user_id=? AND deleted_at IS NULL", id, uid).Take(&group).Error; err != nil {
-			return err
-		}
-		if group.Kind == KindProject {
-			return projectError("membership_locked", 409)
 		}
 		for _, cid := range memberIDs {
-			if _, err := moveMembershipTx(tx, uid, cid, nil, CreatedByUser, ""); err != nil {
+			if _, err := moveMembershipTx(tx, group.UserID, cid, nil, CreatedByUser, ""); err != nil {
 				return err
 			}
 		}
-		return tx.Model(&group).Updates(map[string]any{"deleted_at": now, "normalized_name": group.NormalizedName + "#deleted#" + group.ID, "updated_at": now, "version": gorm.Expr("version + 1")}).Error
-	})
-	if err != nil {
-		replyNotFoundOrError(w, err)
-		return
+		updates["normalized_name"] = group.NormalizedName + "#deleted#" + group.ID
+		updates["version"] = gorm.Expr("version + 1")
 	}
-	writeJSON(w, 200, map[string]any{})
+	return tx.Model(group).Updates(updates).Error
 }
 
 type memberInput struct {

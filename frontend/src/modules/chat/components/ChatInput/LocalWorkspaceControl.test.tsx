@@ -171,6 +171,19 @@ describe("LocalWorkspaceControl task binding and request lifetime", () => {
   });
   afterAll(() => vi.restoreAllMocks());
 
+  it("keeps the chosen project name next to authorization management", async () => {
+    mocks.listWorkspaces.mockResolvedValue([alpha]);
+    const project = { id: "qa", name: "Downloads", workspace_id: alpha.workspace_id, kind: "project", path: alpha.path,
+      scope: "", collapsed: false, created_at: "", created_by: "user", is_task_conv: true, member_count: 0, updated_at: "", version: 1 } as const;
+    render(<LocalWorkspaceControl initialProject={project} onChange={vi.fn()} />);
+    await waitFor(() => expect(screen.queryByText("conversationProject.directoryUnavailable")).toBeNull());
+    expect(screen.getByText("Downloads")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "chat.workspace.manage" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.getByText("Downloads")).toBeVisible();
+  });
+
   it("inherits full trust without a workspace or another confirmation", async () => {
     mocks.getUserPermissionPreference.mockResolvedValue({ default_permission_mode: "allow_all", permission_version: 8 });
     const onChange = vi.fn();

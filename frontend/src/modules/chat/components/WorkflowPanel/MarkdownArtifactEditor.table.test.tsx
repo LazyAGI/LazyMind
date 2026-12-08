@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { renderMarkdownInEditMode } from '@/test/markdownEditMode';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MarkdownArtifactEditor } from './MarkdownArtifactEditor';
 
@@ -16,7 +17,7 @@ describe('Markdown table row editing', () => {
     ['Delete this row', 2],
   ])('retains the editor surface and viewport after %s', async (action, rowCount) => {
     const onSave = vi.fn(async (markdown: string) => ({ markdown, revision: 2 }));
-    const { container } = render(<MarkdownArtifactEditor markdown={source} sourceRevision={1} onSave={onSave} />);
+    const { container } = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={source} sourceRevision={1} onSave={onSave} />);
     await waitFor(() => expect(container.querySelectorAll('tbody tr')).toHaveLength(3));
     const surface = container.querySelector<HTMLElement>('.writer-markdown-editor__surface')!;
     surface.scrollTop = 180;

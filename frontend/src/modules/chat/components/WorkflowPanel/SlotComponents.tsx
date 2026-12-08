@@ -1,7 +1,6 @@
 import { WriterHistoryComparison } from './WriterHistoryComparison';
 import { HistorySnapshotPreview, createHistoryQueue, type HistoryPreviewKind } from './HistorySnapshotPreview';
 import ExternalLink from '@/components/ExternalLink';
-import { PptPromptDocument } from './PptPromptDocument';
 import { ArtifactSourceButton } from './ArtifactSourceButton';
 import { downloadWorkflowFile, getWorkflowDownloadHost } from '@/modules/chat/utils/workflowDownload';
 import { WriterProviderChoice } from "./DocumentProviderChoice";
@@ -1162,7 +1161,7 @@ export function SlotVersionPopover({
     version: entryVersionLabel(version), source: changeSourceLabel(version),
   });
   const previousComparison = effectiveSelectedVersion && previousSelectedVersion && (
-    historyKind === 'writer'
+    (historyKind === 'writer' || historyKind === 'markdown')
       ? <WriterHistoryComparison key={'compare-' + effectiveSelectedVersion.revision} {...writerPreviewProps}
           summary={tr('chat.slots.historyComparePrevious')}
           before={{ snapshot: previousSelectedVersion.content_snapshot, label: historyLabel(previousSelectedVersion) }}
@@ -1493,7 +1492,7 @@ export function SlotVersionPopover({
                     {' '}{publication.target_url && <a href={publication.target_url} target='_blank' rel='noreferrer'>{tr('chat.writerIR.openCloudDocument')}</a>}
                   </p>
                 ))}
-                {historyKind === 'writer' && previousComparison}
+                {(historyKind === 'writer' || historyKind === 'markdown') && previousComparison}
                 {!historyKind && (previousComparison ?? <SnapshotTextPreview snapshot={effectiveSelectedSnapshot} />)}
                 {!effectiveSelectedVersion.selected && (
                   <button
@@ -2030,8 +2029,10 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
   }, [isOffloaded, raw?.path, raw?.url]);
 
   const canEdit = Boolean(sessionId && slotId) && !readOnly;
+  const isPptPrompt = widget?.widgetType === 'ppt-prompt';
   const canEditMarkdown = canEdit
-    && (widget?.widgetType === 'text-markdown' || (widget?.widgetType === 'ppt-prompt' && editing));
+    && (widget?.widgetType === 'text-markdown' || isPptPrompt);
+  const showMarkdownEditor = canEditMarkdown || isPptPrompt;
   // For single slots, list_index is undefined from the backend; use 0 as the canonical index
   // for localStorage keys (front-end only convention).
   const effectiveListIndex = slot.list_index ?? 0;
@@ -2125,10 +2126,8 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const val = e.target.value;
     const minimumHeight = editViewportRef.current?.height ?? 0;
-    if (widget?.widgetType !== 'ppt-prompt') {
-      e.target.style.height = 'auto';
-      e.target.style.height = `${Math.max(minimumHeight, e.target.scrollHeight)}px`;
-    }
+    e.target.style.height = 'auto';
+    e.target.style.height = `${Math.max(minimumHeight, e.target.scrollHeight)}px`;
     setDraft(val);
     if (sessionId && slotId) {
       const draftPayload: Record<string, unknown> = { text: val };
@@ -2327,7 +2326,7 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
     if (!editor) return;
 
     const viewport = editViewportRef.current;
-    if (viewport && widget?.widgetType !== 'ppt-prompt') {
+    if (viewport) {
       editor.style.height = 'auto';
       editor.style.height = `${Math.max(viewport.height, editor.scrollHeight)}px`;
     }
@@ -2344,7 +2343,7 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
         viewport.scrollContainer.scrollTop = viewport.scrollTop;
       }
     }
-  }, [editing, widget?.widgetType]);
+  }, [editing]);
 
   if (showPending) {
     return <SlotPending type='text' />;
@@ -2368,7 +2367,7 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
 
   const textMeta = (
     <div className='workflow-slot__text-meta'>
-      {!canEditMarkdown && <ArtifactSourceButton value={editing || hasPendingDraft ? displayText : isOffloaded ? offloadedText : currentValue?.text ?? currentValue?.data ?? currentValue} />}
+      {!showMarkdownEditor && <ArtifactSourceButton value={editing || hasPendingDraft ? displayText : isOffloaded ? offloadedText : currentValue?.text ?? currentValue?.data ?? currentValue} />}
       {!updateNotes && revisionCount !== undefined && revisionCount > 0 && sessionId && slotId && (
         <SlotVersionPopover
           sessionId={sessionId}
@@ -2376,6 +2375,7 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
           listIndex={apiListIndex}
           draftListIndex={effectiveListIndex}
           editingKey={canEditMarkdown ? `${editingKey}:markdown` : undefined}
+          previewKind={isPptPrompt || widget?.widgetType === 'text-markdown' ? 'markdown' : undefined}
           revisionCount={revisionCount}
           currentRevision={canEditMarkdown ? localRevision : slot.revision}
           currentVersionNumber={slot.version_number}
@@ -2422,19 +2422,18 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
   ) : null;
 
   return (
-    <div className={`workflow-slot workflow-slot--text${isJsonBlock ? ' workflow-slot--json-block' : ''}${widget?.widgetType === 'ppt-prompt' ? ' workflow-slot--ppt-prompt' : ''}`}
-      style={widget?.widgetType === 'ppt-prompt' && editing && editViewportRef.current
-        ? { '--ppt-prompt-edit-height': `${editViewportRef.current.height}px` } as React.CSSProperties : undefined}>
-      {canEditMarkdown ? (
+    <div className={`workflow-slot workflow-slot--text${isJsonBlock ? ' workflow-slot--json-block' : ''}${showMarkdownEditor ? ' workflow-slot--markdown-document' : ''}`}>
+      {showMarkdownEditor ? (
         <>
           <MarkdownArtifactEditor
-            key={updateNotes ? slot.revision : undefined}
+            key={isPptPrompt ? editingKey : updateNotes ? slot.revision : undefined}
             pageManaged={Boolean(updateNotes)}
             onContentChange={updateNotes ? reportPageNotes : undefined}
             markdown={displayText}
             writerCheckpoints={isWriterWriteBackSlot(slotId)}
             initialWorkingDraft={slot.change_source === 'human' && isWriterWriteBackSlot(slotId)}
-            contentKind={widget?.widgetType === 'ppt-prompt' ? 'prompt' : 'document'}
+            contentKind={isPptPrompt ? 'prompt' : 'document'}
+            readOnly={!canEditMarkdown}
             sourceRevision={localRevision}
             maxHeight={widget?.maxHeight}
             editingKey={`${editingKey}:markdown`}
@@ -2475,10 +2474,7 @@ export function SlotText({ slot, widget, sessionId, slotId, revisionCount, onRef
         />
       ) : (
         <>
-          {widget?.widgetType === 'ppt-prompt' ? (
-            <PptPromptDocument key={editingKey} text={displayText}
-              onEdit={canEdit ? (source) => handleEdit(source) : undefined} maxHeight={widget.maxHeight} />
-          ) : widget?.widgetType === 'text-markdown' ? (
+          {widget?.widgetType === 'text-markdown' ? (
             <div
               className={`workflow-slot__text workflow-slot__text--markdown${canEdit ? ' workflow-slot__text--editable' : ''}`}
               {...textDisplayProps}
@@ -5589,9 +5585,8 @@ export function SlotRenderer({
         || Boolean(slot.document && (!slot.document.editable || !slot.document.capabilities.includes('save')))} />;
   }
 
-  // Keep PPT prompts in their section preview until editing. SlotText uses the
-  // shared Markdown editor, which preserves source comments and HTML examples,
-  // and saves to this list item even when it has a historical document descriptor.
+  // Render PPT prompts with the shared Markdown editor, preserving literal HTML
+  // examples and saving to the original list item for historical documents too.
   if (widget?.widgetType === 'ppt-prompt') {
     return <SlotText slot={slot} widget={widget} sessionId={sessionId} slotId={slotId ?? slot.slot}
       revisionCount={revisionCount} onRefresh={onRefresh}

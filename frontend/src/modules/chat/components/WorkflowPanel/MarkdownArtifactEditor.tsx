@@ -67,6 +67,7 @@ import {
   type MarkdownSelection,
 } from './artifactRewriteSelection';
 import { WorkflowPanelTabActiveContext, SlotEditingContext } from './slotEditingContext';
+import { DocumentActionScope } from './DocumentActions';
 import type {
   RewriteSelectionPreview,
   WriterHeadingNumberingMode,
@@ -102,6 +103,7 @@ import { writerLocalCodeEditor, writerLocalSourcePlugin } from './writerLocalSou
 import { WriterCodeDisplayContext, useWriterLocalDisplayHints } from './writerLocalDisplayHints';
 import { WriterDocumentOptions } from './WriterDocumentOptions';
 import { useWriterPageWidth } from './useWriterPageWidth';
+import { useMarkdownSectionDisclosure } from './useMarkdownSectionDisclosure';
 
 /** Idle debounce after the latest edit before a silent draft save. */
 const MARKDOWN_AUTOSAVE_IDLE_MS = 1_000;
@@ -327,6 +329,24 @@ function mdxMarkupLength(line: string, start: number, literalHtml: boolean): num
 }
 
 const markdownCompatibilityParser = new MarkdownIt({ html: false });
+
+// Older PPT prompts used paragraph labels instead of Markdown headings. Project
+// those labels only for display; the editable document keeps the original text.
+function legacyPptPreviewMarkdown(markdown: string): string | undefined {
+  const lines = markdown.split('\n');
+  let changed = false;
+  for (const token of markdownCompatibilityParser.parse(markdown, {})) {
+    if (token.type !== 'paragraph_open' || token.level !== 0 || !token.map) continue;
+    for (let index = token.map[0]; index < token.map[1]; index++) {
+      const match = lines[index].match(/^\s*\*\*(.{1,48}?)\*\*\s*[：:]?\s*(.*)$/)
+        ?? lines[index].match(/^\s*((?:页面|设计风格|风格|布局|页面布局|主标题|标题|内容模块|设计要求|画布与输出|字体|配色|版式|构图|技术说明|问题|方法|我的实现|结果|左[侧栏]|右[侧栏])[^：:\n]{0,24})[：:]\s*(.*)$/);
+      if (!match) continue;
+      lines[index] = `## ${match[1].replace(/[：:]$/, '')}\n\n${match[2]}`;
+      changed = true;
+    }
+  }
+  return changed ? lines.join('\n') : undefined;
+}
 
 function delimitedEnd(source: string, start: number, delimiter: string, limit: number): number {
   let cursor = start + delimiter.length;
@@ -569,7 +589,17 @@ function isMarkdownToolbarDropdownOpen(): boolean {
   );
 }
 
-export function MarkdownArtifactEditor({
+export function MarkdownArtifactEditor(props: MarkdownArtifactEditorProps) {
+  const { t } = useTranslation();
+  const { inlineDocumentActions } = useContext(SlotEditingContext);
+  const editor = <MarkdownArtifactEditorContent {...props} />;
+  if (inlineDocumentActions) return editor;
+  return <DocumentActionScope inline label={t(props.contentKind === 'prompt' ? 'chat.slots.pptDesignDocument' : 'chat.writerMarkdown.documentRegion')}>
+    {editor}
+  </DocumentActionScope>;
+}
+
+function MarkdownArtifactEditorContent({
   savePaused = false,
   pageManaged = false,
   toolbarActions,
@@ -586,7 +616,7 @@ export function MarkdownArtifactEditor({
   sourceRevision,
   maxHeight,
   presentation = 'workflow',
-  readOnly = false,
+  readOnly: permissionReadOnly = false,
   editingKey,
   onSave,
   onRefresh,
@@ -605,13 +635,20 @@ export function MarkdownArtifactEditor({
 }: MarkdownArtifactEditorProps) {
   const { t } = useTranslation();
   const tabActive = useContext(WorkflowPanelTabActiveContext);
-  const { setEditing, registerFlush, registerFooterAction, registerSnapshot } = useContext(SlotEditingContext);
+  const { setEditing, registerFlush, registerFooterAction, registerSnapshot, onBrowse } = useContext(SlotEditingContext);
   const chatPresentation = presentation === 'chat';
   const literalHtml = contentKind === 'prompt';
+  const [editing, setDocumentEditing] = useState(false);
+  const [exiting, setExiting] = useState(false);
+  const readOnly = permissionReadOnly || !editing;
   const [editorMode, setEditorMode] = useState<'rich' | 'source'>('rich');
   const [baseMarkdown, setBaseMarkdown] = useState(() => normalizeMarkdownForMdxEditor(markdown, literalHtml));
   const [draftMarkdown, setDraftMarkdown] = useState(() => normalizeMarkdownForMdxEditor(markdown, literalHtml));
   const [anchorSourceMarkdown, setAnchorSourceMarkdown] = useState(markdown);
+  const legacyPreview = useMemo(() => readOnly && literalHtml
+    && !anchorSourceMarkdown.trimStart().startsWith('<!-- ppt-page-prompt:v1 -->')
+    ? legacyPptPreviewMarkdown(draftMarkdown) : undefined, [readOnly, literalHtml, anchorSourceMarkdown, draftMarkdown]);
+  const showingLegacyPreview = legacyPreview !== undefined;
   const [baseRevision, setBaseRevision] = useState(sourceRevision);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string>();
@@ -623,6 +660,9 @@ export function MarkdownArtifactEditor({
   const [selectionToolbar, setSelectionToolbar] = useState<FloatingToolbarAnchor | null>(null);
   const [emptyHeadingLevel, setEmptyHeadingLevel] = useState<string | null>(null);
   const [numberingControlHost, setNumberingControlHost] = useState<HTMLElement | null>(null);
+  const revealMarkdownSection = useMarkdownSectionDisclosure(
+    numberingControlHost, readOnly && editorMode === 'rich' && renderErrorSource === undefined, editingKey,
+  );
   const [numberingControls, setNumberingControls] = useState<Array<{
     anchorId: string;
     top: number;
@@ -675,6 +715,11 @@ export function MarkdownArtifactEditor({
     [sourceReferences],
   );
   const sourceReferencePopoverId = useId();
+
+  useEffect(() => {
+    setDocumentEditing(false);
+    setEditorMode('rich');
+  }, [editingKey, permissionReadOnly]);
 
   // Lexical can hold a real empty paragraph even though Markdown cannot
   // persist one. Only persistable document changes participate in autosave;
@@ -876,6 +921,8 @@ export function MarkdownArtifactEditor({
   ]);
 
   const replaceMarkdownSilently = useCallback((nextMarkdown: string, establishBaseline = false) => {
+    // The read-only projection is keyed by its contents and refreshes on render.
+    if (showingLegacyPreview) return;
     const root = rootRef.current;
     const editor = editorRef.current;
     const surface = root?.querySelector<HTMLElement>('.writer-markdown-editor__surface');
@@ -914,8 +961,8 @@ export function MarkdownArtifactEditor({
     // Lexical commits this import in its queued update before the next browser
     // input event. Capture the export then, including muted normalization.
     if (establishBaseline) queueMicrotask(() => {
-      if (rootRef.current === root && editorRef.current && draftMarkdownRef.current === nextMarkdown) {
-        serializedBaselineRef.current = imageGroupMarkdown(editorRef.current.getMarkdown(), documentImageGroups(nextMarkdown));
+      if (rootRef.current === root && editorRef.current === editor && draftMarkdownRef.current === nextMarkdown) {
+        serializedBaselineRef.current = imageGroupMarkdown(editor.getMarkdown(), documentImageGroups(nextMarkdown));
       }
     });
     restoreView();
@@ -926,7 +973,7 @@ export function MarkdownArtifactEditor({
       viewRestoreFrameRef.current = undefined;
       restoreView();
     });
-  }, []);
+  }, [showingLegacyPreview]);
 
   useEffect(() => () => {
     if (viewRestoreFrameRef.current !== undefined) {
@@ -1258,7 +1305,7 @@ export function MarkdownArtifactEditor({
     mode: MarkdownSaveMode = 'draft',
     numberingUpdate?: WriterNumberingUpdate,
   ): Promise<boolean> => {
-    if (savingRef.current || readOnly || savePaused) return false;
+    if (savingRef.current || permissionReadOnly || savePaused) return false;
     savingRef.current = true;
     savingDraftRef.current = nextDraft;
     setSaving(true);
@@ -1339,12 +1386,12 @@ export function MarkdownArtifactEditor({
       savingRef.current = false;
       setSaving(false);
     }
-  }, [literalHtml, markdown, sourceRevision, onSave, readOnly, savePaused, replaceMarkdownSilently, numberingDocument, t, writerCheckpoints]);
+  }, [literalHtml, markdown, sourceRevision, onSave, permissionReadOnly, savePaused, replaceMarkdownSilently, numberingDocument, t, writerCheckpoints]);
 
   const saveChanges = useCallback(async (mode: MarkdownSaveMode = 'draft'): Promise<boolean> => {
-    if (!dirty || savingRef.current || readOnly) return false;
+    if (!dirty || savingRef.current || permissionReadOnly) return false;
     return persistMarkdown(draftMarkdown, baseRevision, mode);
-  }, [baseRevision, dirty, draftMarkdown, persistMarkdown, readOnly]);
+  }, [baseRevision, dirty, draftMarkdown, persistMarkdown, permissionReadOnly]);
 
   saveChangesRef.current = saveChanges;
 
@@ -1450,17 +1497,45 @@ export function MarkdownArtifactEditor({
   }, [editingKey, registerSnapshot]);
 
   const flushMarkdown = useCallback(async () => {
-    if (readOnly) return true;
+    if (permissionReadOnly) return true;
     while (savingRef.current) await new Promise<void>(resolve => window.setTimeout(resolve, 40));
     if (conflictRef.current) return false;
     if (dirtyRef.current) return saveChangesRef.current('checkpoint');
     if (!workingDraft.current) return true;
     return persistMarkdown(draftMarkdownRef.current, latestSourceRef.current.revision, 'checkpoint');
-  }, [persistMarkdown, readOnly]);
+  }, [persistMarkdown, permissionReadOnly]);
   const flushRef = useRef(flushMarkdown);
   flushRef.current = flushMarkdown;
   useEffect(() => editingKey ? registerFlush(editingKey, () => flushRef.current()) : undefined, [editingKey, registerFlush]);
-  useWriterCheckpoint(writerCheckpoints && !readOnly, draftMarkdown, dirty || initialWorkingDraft && workingDraft.current, rootRef, flushMarkdown);
+  useWriterCheckpoint(writerCheckpoints && !permissionReadOnly, draftMarkdown, dirty || initialWorkingDraft && workingDraft.current, rootRef, flushMarkdown);
+
+  const toggleEditingRef = useRef<() => Promise<void>>();
+  toggleEditingRef.current = async () => {
+    if (editing) {
+      setExiting(true);
+      try {
+        if (!await flushMarkdown() || dirtyRef.current) return;
+      } finally {
+        setExiting(false);
+      }
+    } else {
+      onBrowse?.();
+    }
+    dismissSelectionToolbar();
+    setEditorMode('rich');
+    setDocumentEditing(!editing);
+  };
+
+  const editLabel = t(editing ? 'chat.writerMarkdown.exitEditing' : 'chat.slots.editText');
+  const editDisabled = exiting || rewriteDialogOpen || Boolean(rewritePreview);
+  useEffect(() => {
+    if (permissionReadOnly) return;
+    return registerFooterAction(`markdown-edit:${outlineId}`, {
+      label: editLabel,
+      disabled: editDisabled,
+      onClick: () => { void toggleEditingRef.current?.(); },
+    });
+  }, [permissionReadOnly, registerFooterAction, outlineId, editLabel, editDisabled]);
 
   useEffect(() => {
     if (!editingKey || !onDownload || !tabActive) return undefined;
@@ -1684,6 +1759,7 @@ export function MarkdownArtifactEditor({
       '.writer-markdown-editor__surface',
     );
     if (!surface || !target) return;
+    revealMarkdownSection.current?.(target);
     // Workflow flow layouts delegate scrolling to the tab or composite grid;
     // dedicated document workspaces keep it inside the editor.
     let scrollContainer: HTMLElement | null = surface;
@@ -1703,7 +1779,7 @@ export function MarkdownArtifactEditor({
       ),
       behavior: reduceMotion ? 'auto' : 'smooth',
     });
-  }, []);
+  }, [revealMarkdownSection]);
 
   const navigateToOutlineItem = useCallback((anchorId: string) => {
     const target = Array.from(
@@ -1857,7 +1933,7 @@ export function MarkdownArtifactEditor({
         }
         const link = internalWriterReferenceLink(event.target);
         const heading = target?.closest<HTMLElement>('h1, h2, h3, h4, h5, h6');
-        if (heading && /^h[2-6]$/i.test(heading.tagName)) {
+        if (!readOnly && heading && /^h[2-6]$/i.test(heading.tagName)) {
           const rawAnchorId = heading.dataset.writerSystemAnchor === 'true'
             ? heading.id
             : heading.id || heading.dataset.writerSystemAnchor || '';
@@ -2151,7 +2227,7 @@ export function MarkdownArtifactEditor({
                 <MenuUnfoldOutlined aria-hidden />
               </button>
             )}
-            <span role='status' aria-live='polite'>{readOnly ? t('chat.writerMarkdown.readOnly') : saveError ? t('chat.writerMarkdown.saveFailed') : savePaused && dirty ? t('chat.writerLocal.publishingPendingSave') : saving ? t(draftMarkdown !== savingDraftRef.current ? 'chat.writerIR.savingWithEdits' : 'chat.writerIR.saving') : t(dirty ? 'chat.writerLocal.pendingSave' : 'chat.writerMarkdown.saved')}</span>
+            <span role='status' aria-live='polite'>{permissionReadOnly ? t('chat.writerMarkdown.readOnly') : saveError ? t('chat.writerMarkdown.saveFailed') : savePaused && dirty ? t('chat.writerLocal.publishingPendingSave') : saving ? t(draftMarkdown !== savingDraftRef.current ? 'chat.writerIR.savingWithEdits' : 'chat.writerIR.saving') : dirty ? t('chat.writerLocal.pendingSave') : editing ? t('chat.writerMarkdown.saved') : null}</span>
             {toolbarActions}
             <WriterDocumentOptions width={pageWidth} onWidth={setPageWidth} sourceMode={editorMode === 'source'}
               onSourceMode={() => setEditorMode(editorMode === 'rich' ? 'source' : 'rich')} />
@@ -2176,14 +2252,14 @@ export function MarkdownArtifactEditor({
             groups: documentImageGroups(draftMarkdown),
             onChange: groups => handleMarkdownChange(editorRef.current!.getMarkdown(), false, groups),
           }}><MDXEditor
+            key={legacyPreview}
             ref={editorRef}
-            autoFocus={contentKind === 'prompt' && !readOnly && { preventScroll: true }}
             className='writer-markdown-editor__surface'
             contentEditableClassName='writer-markdown-editor__content'
-            markdown={stripImageGroupMarkdown(normalizeMarkdownForMdxEditor(draftMarkdown, literalHtml))}
+            markdown={stripImageGroupMarkdown(normalizeMarkdownForMdxEditor(legacyPreview ?? draftMarkdown, literalHtml))}
             translation={editorTranslation}
             readOnly={readOnly}
-            onChange={handleMarkdownChange}
+            onChange={showingLegacyPreview ? undefined : handleMarkdownChange}
             suppressHtmlProcessing
             onError={({ source }: { source: string }) => { setRenderErrorSource(source); }}
             plugins={[

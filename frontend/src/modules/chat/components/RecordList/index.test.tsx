@@ -5,6 +5,12 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import RecordList from "./index";
+import { executorIntegrationPolicies, readAgentIntegrationStatus } from "@/runtime/desktopBridge";
+vi.mock("@/runtime/desktopBridge", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/runtime/desktopBridge")>(),
+  readAgentIntegrationStatus: vi.fn(),
+  executorIntegrationPolicies: vi.fn(),
+}));
 import { WORKFLOW_TASKS_CHANGED } from '@/modules/taskCenter/events';
 import SidebarGroups, { type GroupBatchSelection } from "../../conversationOrganizer/SidebarGroups";
 import { assignConversation, emitConversationGroupsChanged, getConversationGroup, listConversationGroups, type ConversationGroup } from "../../conversationOrganizer/api";
@@ -216,6 +222,23 @@ describe("RecordList conversation pinning", () => {
     expect(Boolean(within(menu).queryByRole("menuitem", { name: "置顶" }))).toBe(canPin);
     expect(mocks.setPinned).not.toHaveBeenCalled();
   });
+
+  it.each([{ pinned_at: olderConversation.update_time }, { is_pinned: true }])(
+    "can unpin a legacy ordinary-group member from the pinned list (%j)", async (pinState) => {
+      mocks.listConversations.mockResolvedValue({ data: { conversations: [
+        { ...olderConversation, group_id: "group-1", ...pinState },
+      ] } });
+      mocks.setPinned.mockResolvedValue({ data: { is_pinned: false, pinned_at: null } });
+      renderRecordList();
+      const title = await screen.findByText(olderConversation.display_name);
+      expect(title.closest(".record-group")).toHaveTextContent("已置顶");
+      fireEvent.click(moreActionsFor(olderConversation.display_name));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "取消置顶" }));
+      await waitFor(() => expect(mocks.setPinned).toHaveBeenCalledWith(olderConversation.conversation_id, false));
+      expect(emitConversationGroupsChanged).toHaveBeenCalled();
+      expect(screen.queryByText("已置顶")).not.toBeInTheDocument();
+    },
+  );
 
   it.each([false, true])("keeps global actions above all conversations and the organizer beside recent conversations (pinned=%s)", async (pinned) => {
     mocks.listConversations.mockResolvedValue({ data: { conversations: [
@@ -1310,6 +1333,10 @@ describe("RecordList conversation pinning", () => {
     localStorage.clear();
     sessionStorage.clear();
     Object.values(mocks).forEach((mock) => mock.mockReset());
+    vi.mocked(executorIntegrationPolicies).mockResolvedValue({ ok: true, data: {} });
+    vi.mocked(readAgentIntegrationStatus).mockReset().mockResolvedValue({
+      agent: "deepseek-harness", display_name: "DeepSeek Harness", state: "ready", enabled: false,
+    });
     mocks.localizedError.mockReturnValue("请求失败");
     mocks.listConversations.mockResolvedValue({
       data: {
@@ -1524,14 +1551,112 @@ describe("RecordList conversation pinning", () => {
     );
   });
 
-  it("offers DSH independently of active executors and searches only selected sources", async () => {
+  it("keeps MCP-only and empty executors out of a fresh source filter", async () => {
+    vi.mocked(readAgentIntegrationStatus).mockResolvedValue({
+      agent: "deepseek-harness", display_name: "DeepSeek Harness", state: "enabled", enabled: true,
+    });
+    mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [
+      { id: "deepseek-harness", available: true, connected: false }, { id: "codex", available: true, connected: false },
+    ] } } });
+    render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter>
+      <RecordList compact showBatchActions currentSessionId="" onSelected={vi.fn()} onRemove={vi.fn()} />
+    </MemoryRouter></ConfigProvider>);
+    const trigger = screen.getByRole("button", { name: "chat.filterConversationType" });
+    fireEvent.click(trigger);
+    await screen.findByRole("checkbox", { name: "chat.lazyMindConversation" });
+    expect(screen.queryByRole("checkbox", { name: "DeepSeek Harness" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "Codex" })).toBeNull();
+  });
+
+  it.each(["codex", "deepseek-harness"] as const)("drops a previously selected %s when execution is disabled despite historical records", async id => {
+    const label = id === "codex" ? "Codex" : "DeepSeek Harness";
+    sessionStorage.setItem(CHAT_CONVERSATION_SOURCES_KEY, JSON.stringify([id]));
+    mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [{ id, connected: true }] } } });
+    vi.mocked(executorIntegrationPolicies).mockResolvedValue({ ok: true, data: { [id]: { provider: id, enabled: true } } });
+    render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter>
+      <RecordList compact showBatchActions currentSessionId="" onSelected={vi.fn()} onRemove={vi.fn()} />
+    </MemoryRouter></ConfigProvider>);
+    const trigger = screen.getByRole("button", { name: "chat.filterConversationType" });
+    fireEvent.click(trigger);
+    expect(await screen.findByRole("checkbox", { name: label })).toBeChecked();
+    fireEvent.click(trigger);
+    vi.mocked(executorIntegrationPolicies).mockResolvedValue({ ok: true, data: { [id]: { provider: id, enabled: false } } });
+    fireEvent.click(trigger);
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "chat.lazyMindConversation" })).toBeChecked());
+    expect(screen.queryByRole("checkbox", { name: label })).toBeNull();
+    await waitFor(() => expect(mocks.listConversations).toHaveBeenLastCalledWith(expect.anything(), {
+      params: { is_task_conv: "false", assistants: "lazymind" },
+    }));
+  });
+
+  it("publishes synced sources together after discovery finishes", async () => {
+    let finishExecutors!: () => void;
+    mocks.listChatExecutors.mockImplementationOnce(() => new Promise(resolve => {
+      finishExecutors = () => resolve({ data: { data: { executors: [
+        { id: "deepseek-harness", connected: true }, { id: "codex", connected: true },
+      ] } } });
+    }));
+    render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter>
+      <RecordList compact showBatchActions currentSessionId="" onSelected={vi.fn()} onRemove={vi.fn()} />
+    </MemoryRouter></ConfigProvider>);
+    const trigger = screen.getByRole("button", { name: "chat.filterConversationType" });
+    fireEvent.mouseEnter(trigger);
+    fireEvent.click(trigger);
+    const menu = within(await screen.findByRole("tooltip"));
+    expect(menu.queryAllByRole("checkbox")).toHaveLength(0);
+    expect(menu.getByRole("status")).toHaveTextContent("chat.loadingConversationSources");
+    await act(async () => { finishExecutors(); });
+    expect(menu.getAllByRole("checkbox").map(input => input.getAttribute("value")).sort()).toEqual(["codex", "deepseek-harness", "lazymind"]);
+    expect(menu.getByRole("checkbox", { name: "chat.lazyMindConversation" })).toBeChecked();
+    expect(menu.queryByRole("status")).toBeNull();
+    expect(mocks.listChatExecutors).toHaveBeenCalledTimes(1);
+  });
+
+  it("removes an empty source from a mixed saved selection even when execution is enabled", async () => {
+    sessionStorage.setItem(CHAT_CONVERSATION_SOURCES_KEY, '["codex","deepseek-harness"]');
+    vi.mocked(executorIntegrationPolicies).mockResolvedValue({ ok: true, data: {
+      codex: { provider: "codex", enabled: true },
+      "deepseek-harness": { provider: "deepseek-harness", enabled: true },
+    } });
+    mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [
+      { id: "codex", connected: true }, { id: "deepseek-harness", connected: false },
+    ] } } });
+    render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter>
+      <RecordList compact showBatchActions currentSessionId="" onSelected={vi.fn()} onRemove={vi.fn()} />
+    </MemoryRouter></ConfigProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "chat.filterConversationType" }));
+    expect(await screen.findByRole("checkbox", { name: "Codex" })).toBeChecked();
+    expect(screen.queryByRole("checkbox", { name: "DeepSeek Harness" })).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "chat.lazyMindConversation" })).not.toBeChecked();
+  });
+
+  it("ignores an old inspection after the source filter closes and reopens", async () => {
+    let finishOldInspection!: () => void;
+    mocks.listChatExecutors.mockImplementationOnce(() => new Promise(resolve => {
+      finishOldInspection = () => resolve({ data: { data: { executors: [{ id: "deepseek-harness", connected: true }] } } });
+    }));
+    render(<ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter>
+      <RecordList compact showBatchActions currentSessionId="" onSelected={vi.fn()} onRemove={vi.fn()} />
+    </MemoryRouter></ConfigProvider>);
+    const trigger = screen.getByRole("button", { name: "chat.filterConversationType" });
+    fireEvent.click(trigger);
+    await waitFor(() => expect(screen.getByText("chat.loadingConversationSources")).toBeVisible());
+    fireEvent.click(trigger);
+    fireEvent.click(trigger);
+    await screen.findByRole("checkbox", { name: "chat.lazyMindConversation" });
+    await act(async () => { finishOldInspection(); });
+    expect(screen.queryByRole("checkbox", { name: "DeepSeek Harness", exact: true })).toBeNull();
+  });
+
+  it("offers a synced DSH source and searches only selected sources", async () => {
+    mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [{ id: "deepseek-harness", connected: true }] } } });
     const view = (searchText: string) => <MemoryRouter>
       <RecordList compact showBatchActions currentSessionId="" searchText={searchText} onSelected={vi.fn()} onRemove={vi.fn()} />
     </MemoryRouter>;
     const { rerender } = render(view(""));
     await screen.findByText(newerConversation.display_name);
     fireEvent.click(screen.getByRole("button", { name: "chat.filterConversationType" }));
-    const dsh = await screen.findByRole("checkbox", { name: "DeepSeek Harness (DSH)" });
+    const dsh = await screen.findByRole("checkbox", { name: "DeepSeek Harness", exact: true });
     expect(dsh).not.toBeChecked();
     fireEvent.click(dsh);
     fireEvent.click(screen.getByRole("checkbox", { name: "chat.lazyMindConversation" }));
@@ -1549,15 +1674,19 @@ describe("RecordList conversation pinning", () => {
     </MemoryRouter></ConfigProvider>);
     await screen.findByText(newerConversation.display_name);
     const trigger = screen.getByRole("button", { name: "chat.filterConversationType" });
+    expect(trigger).toHaveAttribute("title", "chat.filterConversationType");
     fireEvent.click(trigger);
     expect(await screen.findByRole("checkbox", { name: "chat.lazyMindConversation" })).toBeChecked();
-    expect(screen.queryByRole("checkbox", { name: "Codex CLI" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: "DeepSeek Harness", exact: true })).toBeNull();
+    expect(trigger).not.toHaveAttribute("title");
+    expect(screen.queryByRole("checkbox", { name: "Codex", exact: true })).toBeNull();
     fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("title", "chat.filterConversationType");
     mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [
       { id: "codex", display_name: "Codex CLI", connected: true },
     ] } } });
     fireEvent.click(trigger);
-    expect(await screen.findByRole("checkbox", { name: "Codex CLI" })).not.toBeChecked();
+    expect(await screen.findByRole("checkbox", { name: "Codex", exact: true })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "chat.lazyMindConversation" })).toBeChecked();
     expect(mocks.listConversations).toHaveBeenLastCalledWith(expect.anything(), {
       params: { is_task_conv: "false", assistants: "lazymind" },
@@ -1601,7 +1730,7 @@ describe("RecordList conversation pinning", () => {
     fireEvent.click(screen.getByRole("button", { name: "chat.filterConversationType" }));
     expect(await screen.findByRole("checkbox", { name: "chat.lazyMindConversation" })).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "chat.taskConversation" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("checkbox", { name: "Codex CLI" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Codex", exact: true }));
     fireEvent.click(screen.getByRole("checkbox", { name: "chat.lazyMindConversation" }));
     await waitFor(() => {
       expect(screen.getByText(`${prefix}-codex`)).toBeInTheDocument();
@@ -1669,14 +1798,14 @@ describe("RecordList conversation pinning", () => {
     );
   });
 
-  it("keeps a discovered disconnected source selectable after deselection, mode changes and reload", async () => {
-    sessionStorage.setItem(CHAT_CONVERSATION_SOURCES_KEY, '["lazymind","codex"]');
-    const codexConversation = { ...newerConversation, assistant: "codex" };
+  it.each([["codex", "Codex"], ["deepseek-harness", "DeepSeek Harness"]])("keeps synced %s history selectable while the execution host is offline", async (id, label) => {
+    sessionStorage.setItem(CHAT_CONVERSATION_SOURCES_KEY, JSON.stringify(["lazymind", id]));
+    const conversation = { ...newerConversation, assistant: id };
     mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [
-      { id: "codex", display_name: "Codex CLI", kind: "external", connected: false },
+      { id, display_name: label, kind: "external", connected: true, host_online: false },
     ] } } });
     mocks.listConversations.mockImplementation((_page, { params }) => Promise.resolve({ data: {
-      conversations: !params.assistants || params.assistants.includes("codex") ? [codexConversation] : [],
+      conversations: !params.assistants || params.assistants.includes(id) ? [conversation] : [],
     } }));
     const page = <ConfigProvider theme={{ token: { motion: false } }}><MemoryRouter>
       <RecordList compact showBatchActions currentSessionId="" onSelected={vi.fn()} onRemove={vi.fn()} />
@@ -1684,21 +1813,40 @@ describe("RecordList conversation pinning", () => {
     const view = render(page);
     await screen.findByText(newerConversation.display_name);
     fireEvent.click(screen.getByRole("button", { name: "chat.filterConversationType" }));
-    const source = await screen.findByRole("checkbox", { name: "Codex CLI" });
+    const source = await screen.findByRole("checkbox", { name: label, exact: true });
     expect(source).toBeChecked();
     fireEvent.click(source);
     await waitFor(() => expect(screen.queryByText(newerConversation.display_name)).not.toBeInTheDocument());
-    expect(screen.getByRole("checkbox", { name: "Codex CLI" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: label, exact: true })).not.toBeChecked();
     act(() => selectChatConversationFilter("task"));
     view.unmount();
     render(page);
     await screen.findByText("chat.noConversations");
     fireEvent.click(screen.getByRole("button", { name: "chat.filterConversationType" }));
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Codex CLI" }));
+    fireEvent.click(await screen.findByRole("checkbox", { name: label, exact: true }));
     await screen.findByText(newerConversation.display_name);
     expect(mocks.listConversations).toHaveBeenLastCalledWith(expect.anything(), {
-      params: { is_task_conv: "true", assistants: "lazymind,codex" },
+      params: { is_task_conv: "true", assistants: `lazymind,${id}` },
     });
+  });
+
+  it("refreshes a visible DSH row after native deletion while the sidebar stays open", async () => {
+    const interval = vi.spyOn(window, "setInterval");
+    try {
+      mocks.listConversations.mockResolvedValue({ data: { conversations: [
+        { ...olderConversation, assistant: "deepseek-harness" }, newerConversation,
+      ] } });
+      renderRecordList();
+      await screen.findByText(olderConversation.display_name);
+      const tick = interval.mock.calls.find(([, delay]) => delay === 15_000)?.[0];
+      expect(typeof tick).toBe("function");
+      mocks.listConversations.mockResolvedValue({ data: { conversations: [newerConversation] } });
+      await act(async () => { if (typeof tick === "function") tick(); });
+      expect(screen.queryByText(olderConversation.display_name)).not.toBeInTheDocument();
+      expect(screen.getByText(newerConversation.display_name)).toBeInTheDocument();
+    } finally {
+      interval.mockRestore();
+    }
   });
 
   it("removes a previously listed LazyMind row when a refresh reports its external binding", async () => {

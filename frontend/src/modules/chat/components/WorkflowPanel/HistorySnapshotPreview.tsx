@@ -13,7 +13,7 @@ import { writerMarkdownForEditing } from './writerMarkdownAnchors';
 import { WriterIRDocumentEditor } from './WriterIRDocumentEditor';
 import { isWriterDocument, type WriterDocument } from './writerIR';
 
-export type HistoryPreviewKind = 'slide' | 'writer';
+export type HistoryPreviewKind = 'slide' | 'writer' | 'markdown';
 type Preview = { html: string; thumbnail?: { key: string; source: string } } | { png: string } | { slide: SlideSpec } | { markdown: string } | { document: WriterDocument };
 type Job = () => Promise<void>;
 
@@ -67,7 +67,8 @@ async function readSource(snapshot: unknown, signal: AbortSignal): Promise<strin
 }
 
 async function renderPreview(source: string, kind: HistoryPreviewKind, session: string, detail: boolean): Promise<Preview> {
-  const html = extractHtmlFromArtifact(source);
+  const html = kind === 'markdown' ? null : extractHtmlFromArtifact(source);
+  if (kind === 'markdown') source = source.replace(/^\s*<!--\s*ppt-page-prompt:v1\s*-->\s*/, '');
   if (kind === 'slide') {
     if (html) {
       const key = rasterCacheKey(session, fingerprintText(html));
@@ -173,7 +174,7 @@ export function HistorySnapshotPreview({ kind, snapshot, session, label, detail 
     return () => observer.disconnect();
   }, [detail]);
   const active = visible || selected;
-  const prioritizeWriter = kind === 'writer' && selected;
+  const prioritizeWriter = kind !== 'slide' && selected;
   useEffect(() => {
     setSource(undefined); setPreview(undefined); setFailed(false); setShowSource(false); setDownloadFailed(false);
     if (!active) return;

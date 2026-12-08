@@ -2,7 +2,7 @@
 
 Start when the user explicitly requests paper writing or academic manuscript review.
 For uploaded manuscripts, bind the exact attachment filename to manuscript_file; do not transcribe the manuscript.
-Bind pasted text to manuscript_text; paper_topic and review_request are optional plain text.
+Bind pasted text to manuscript_text; paper_topic and review_request are optional plain text. For an existing manuscript review, ask only for the intended submission venue if it is missing.
 If no topic is supplied, code derives a default from the manuscript title or filename.
 Select the earliest unfinished requested stage, not a stage inferred from the attachment format.
 A new paper requiring literature retrieval and analysis of supplied observations starts at literature_review,
@@ -44,7 +44,7 @@ never analyse the original input dataset as if it were the experiment output.
 When paper_input is bound, use it; validation failure must not trigger a fallback to default examples.
 
 Select the algorithm node matching the user's goal without requiring preceding steps.
-Review requests enter peer_review directly. Code initializes materials before execution; there is no prepare step.
+After the submission venue is confirmed, review requests enter peer_review. Code initializes materials before execution; there is no prepare step.
 F6 reviews the submitted manuscript, its related references, figures actually used in it, and bound initial research
 materials (research question/design, background notes, supplied data tables, data provenance) in bounded batches.
 Do not supply upstream LLM-generated drafts (evidence, analysis reports, experiment prose, outlines, or constraints)
