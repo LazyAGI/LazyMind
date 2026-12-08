@@ -19,6 +19,7 @@ function stage(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   for (const file of ["desktop/electron/electron-builder.config.cjs", "desktop/scripts/native-update-metadata.cjs",
     "desktop/scripts/unsigned-update-build.cjs", "desktop/scripts/prepare-update-build-config.mjs",
+    "desktop/scripts/write-windows-storage-metadata.cjs",
     "local/local-runtime-manager/update-format-v2.json"]) {
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     fs.copyFileSync(path.join(root, file), path.join(dir, file));
