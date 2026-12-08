@@ -11,6 +11,7 @@ import (
 	"lazymind/core/agent"
 	"lazymind/core/algo"
 	"lazymind/core/chat"
+	"lazymind/core/common/taskdisplay"
 	"lazymind/core/credentialvault"
 	"lazymind/core/datasource"
 	"lazymind/core/doc"
@@ -225,6 +226,10 @@ func newSchemaBuilder() *schemaBuilder {
 
 func operationRegistryOpenAPISpec() map[string]any {
 	builder := newSchemaBuilder()
+	// Workflow responses reuse the ordinary display contract. Its owner adds
+	// constraints and shared Chat references that reflection alone cannot infer.
+	builder.seen[reflect.TypeOf(taskdisplay.OrdinaryTaskView{})] = "OrdinaryTaskView"
+	builder.seen[reflect.TypeOf(taskdisplay.OrdinaryRunView{})] = "OrdinaryRunView"
 	paths := map[string]any{}
 	for _, op := range append(registeredCoreOperations(), workflowControlOperations()...) {
 		pathItem, _ := paths[op.Path].(map[string]any)

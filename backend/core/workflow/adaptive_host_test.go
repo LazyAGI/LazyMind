@@ -337,7 +337,7 @@ func TestControlledAdaptiveRecoveryAdvancesPastPausedPage(t *testing.T) {
 		if err := db.Create(&candidate).Error; err != nil {
 			t.Fatal(err)
 		}
-		row := orm.WorkflowSessionStep{ID: candidate.ID + "-attempt", SessionID: candidate.ID, TaskID: candidate.ID + "-task", StepID: "a", Status: "succeeded", Validity: "effective", AdaptiveBoundaryPending: true, ResultJSON: `not-json`}
+		row := orm.WorkflowSessionStep{ID: candidate.ID + "-attempt", SessionID: candidate.ID, TaskID: candidate.ID + "-task", StepID: "a", Status: "succeeded", Validity: "effective", AdaptiveBoundaryPending: true, ResultJSON: `"invalid-result"`}
 		if err := db.Create(&row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -351,8 +351,8 @@ func TestControlledAdaptiveRecoveryAdvancesPastPausedPage(t *testing.T) {
 	}
 	// Reaching the tail's invalid saved result proves it was actually inspected;
 	// the first page remains paused and cannot consume all future scan slots.
-	var syntax *json.SyntaxError
-	if err := recoverControlledAdaptiveBoundaries(t.Context(), db, &cursor); !errors.As(err, &syntax) {
+	var invalidResult *json.UnmarshalTypeError
+	if err := recoverControlledAdaptiveBoundaries(t.Context(), db, &cursor); !errors.As(err, &invalidResult) {
 		t.Fatalf("tail was starved: cursor=%s error=%v", cursor, err)
 	}
 	if cursor != "fair-32" {

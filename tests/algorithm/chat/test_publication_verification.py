@@ -122,15 +122,17 @@ def test_independent_publication_prepares_html_pixels_before_its_single_call(mon
 
     png = io.BytesIO()
     Image.new('RGB', (32, 32), 'blue').save(png, format='PNG')
-    render = MagicMock(return_value=png.getvalue())
+    render = MagicMock()
     model = MagicMock()
     verdict = {'coverage': [{'source': '4 x 6', 'output': '24', 'status': 'met'}], 'omissions': [],
                'visual': 'Pixels checked' if visual else 'Visual appearance has not been checked'}
     model.share.return_value.return_value = json.dumps(verdict)
 
-    def before_model(_):
+    def before_model(_, *, screenshots, downloads):
+        assert screenshots is True
+        assert downloads is False
         model.share.return_value.assert_not_called()
-        return png.getvalue()
+        return png.getvalue(), {'status': 'not_requested', 'inspected': 0, 'items': []}
 
     render.side_effect = before_model
     monkeypatch.setattr('lazyllm.AutoModel', lambda **_: model)

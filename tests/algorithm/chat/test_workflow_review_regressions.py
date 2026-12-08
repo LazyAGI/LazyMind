@@ -169,13 +169,15 @@ def test_explicit_update_is_distinct_and_changes_generation_ratio(monkeypatch):
     captured = {}
     monkeypatch.setattr(module, '_artifact_text', lambda key: 'mountain landscape 16:9')
     monkeypatch.setattr(module, '_artifact_image_refs', lambda *keys: [])
-    monkeypatch.setattr(module, 'baoyu_image_generator', lambda prompt, **kwargs: captured.update(kwargs) or {})
+    monkeypatch.setattr(module, 'run_image_model', lambda role, prompt, **kwargs: captured.update(kwargs) or {})
     monkeypatch.setattr(module, '_publish_generated_images', lambda *args: {})
     module.generate_ordinary_image()
-    assert captured['aspect_ratio'] == '9:16'
+    width, height = map(int, captured['image_size'].split('x'))
+    assert width * 16 == height * 9
     params['current_user_input'] = '继续'
     module.generate_ordinary_image()
-    assert captured['aspect_ratio'] == '16:9'
+    width, height = map(int, captured['image_size'].split('x'))
+    assert width * 9 == height * 16
 
 
 def test_continue_retains_update_saved_in_bound_prompt(monkeypatch):
@@ -185,10 +187,11 @@ def test_continue_retains_update_saved_in_bound_prompt(monkeypatch):
     monkeypatch.setattr(module, '_immutable_request', lambda: '生成16:9海报')
     monkeypatch.setattr(module, '_artifact_image_refs', lambda *keys: [])
     captured = {}
-    monkeypatch.setattr(module, 'baoyu_image_generator', lambda prompt, **kwargs: captured.update(kwargs) or {})
+    monkeypatch.setattr(module, 'run_image_model', lambda role, prompt, **kwargs: captured.update(kwargs) or {})
     monkeypatch.setattr(module, '_publish_generated_images', lambda *args: {})
     module.generate_ordinary_image()
-    assert captured['aspect_ratio'] == '9:16'
+    width, height = map(int, captured['image_size'].split('x'))
+    assert width * 16 == height * 9
 
 
 @pytest.mark.parametrize('size', [(4000, 500), (500, 4000), (4000, 100)])
