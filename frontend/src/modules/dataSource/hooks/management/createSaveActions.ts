@@ -141,6 +141,7 @@ export function createSaveActions(ctx: ManagementContext) {
       },
     });
 
+    let initialSyncFailed = false;
     try {
       const access = await authorizeLocalFolders(rootPaths);
       if (access && !access.granted) {
@@ -184,20 +185,29 @@ export function createSaveActions(ctx: ManagementContext) {
         datasetIdForLocalSource = createSourceResponse.data.source.dataset_id || "";
         const sourceId = createSourceResponse.data.source.source_id || "";
         if (saveMode === "createAndSync" && sourceId) {
-          await client.triggerSourceSync({
-            sourceId,
-            triggerSourceSyncRequest: {
-              request_id: createScanRequestId("local-sync"),
-              scope_type: "full",
-              scope_ref: {},
-            },
-          });
+          try {
+            await client.triggerSourceSync({
+              sourceId,
+              triggerSourceSyncRequest: {
+                request_id: createScanRequestId("local-sync"),
+                scope_type: "full",
+                scope_ref: {},
+              },
+            }, ctx.showSavedLocalDirectoryOnSyncFailure ? { silentError: true } as never : undefined);
+          } catch (error) {
+            if (!ctx.showSavedLocalDirectoryOnSyncFailure) throw error;
+            initialSyncFailed = true;
+          }
         }
       }
 
       ctx.setValidatedAgentId(selectedAgent?.agent_id || ctx.validatedAgentId);
       await ctx.refreshSources(false);
-      message.success(getSaveSuccessMessage());
+      if (initialSyncFailed) {
+        message.warning(t("modelProvider.cloudDocuments.localInitialSyncTriggerFailed"));
+      } else {
+        message.success(getSaveSuccessMessage());
+      }
       ctx.handleCloseWizard();
     } catch (error) {
       if (isKnowledgeBaseNameDuplicatedError(error)) {

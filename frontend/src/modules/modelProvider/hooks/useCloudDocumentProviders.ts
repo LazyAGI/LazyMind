@@ -64,7 +64,7 @@ const MAIL_PROVIDERS = ["gmailimap", "qqmail", "qqexmail", "netease163", "neteas
 export function useCloudDocumentProviders() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const localSettings = useLocalDataSourceSettings();
+  const localSettings = useLocalDataSourceSettings({ loadDirectories: false });
   const [feishuSetupForm] = Form.useForm<FeishuAccountFormValues>();
   const [feishuAuthAccounts, setFeishuAuthAccounts] = useState<FeishuAuthAccount[]>(() =>
     loadFeishuAuthAccounts(),

@@ -36,6 +36,7 @@ interface DataSourceWizardModalProps {
   feishuTargetLoading?: boolean;
   feishuTargetTreeData?: DataNode[];
   allowTypeSelection?: boolean;
+  requireInitialSync?: boolean;
   onClose: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -76,6 +77,7 @@ export default function DataSourceWizardModal({
   feishuTargetLoading = false,
   feishuTargetTreeData = [],
   allowTypeSelection = true,
+  requireInitialSync = false,
   onClose,
   onPrev,
   onNext,
@@ -129,22 +131,26 @@ export default function DataSourceWizardModal({
             ) : null}
             {wizardStep === 1 ? (
               <>
-                <Button
-                  disabled={saving}
-                  loading={savingMode === "create"}
-                  onClick={() => onSave("create")}
-                >
-                  {isEditMode
-                    ? t("admin.dataSourceSaveOnly")
-                    : t("admin.dataSourceCreateOnly")}
-                </Button>
+                {!requireInitialSync && (
+                  <Button
+                    disabled={saving}
+                    loading={savingMode === "create"}
+                    onClick={() => onSave("create")}
+                  >
+                    {isEditMode
+                      ? t("admin.dataSourceSaveOnly")
+                      : t("admin.dataSourceCreateOnly")}
+                  </Button>
+                )}
                 <Button
                   type="primary"
                   disabled={saving}
                   loading={savingMode === "createAndSync"}
                   onClick={() => onSave("createAndSync")}
                 >
-                  {isEditMode
+                  {requireInitialSync
+                    ? t("modelProvider.cloudDocuments.localSaveAndSync")
+                    : isEditMode
                     ? t("admin.dataSourceSaveAndSync")
                     : t("admin.dataSourceCreateAndSync")}
                 </Button>
