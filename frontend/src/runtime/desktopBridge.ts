@@ -1,7 +1,8 @@
 import {
   ASSISTANT_BRIDGE_PLATFORM_MISMATCH,
+  ASSISTANT_BRIDGE_VERSION_MISMATCH,
+  assistantBridgeCompatibilityIssue,
   assistantBridgeJSON,
-  isAssistantBridgePlatformMismatch,
   syncLocalAssistantSession,
   type LocalAssistantSession,
   type LocalAssistantSessionClear,
@@ -10,7 +11,8 @@ import {
 export type DesktopBridgeUnavailableReason =
   | "unavailable"
   | "failed"
-  | typeof ASSISTANT_BRIDGE_PLATFORM_MISMATCH;
+  | typeof ASSISTANT_BRIDGE_PLATFORM_MISMATCH
+  | typeof ASSISTANT_BRIDGE_VERSION_MISMATCH;
 
 export type DesktopBridgeResult =
   | { ok: true }
@@ -307,7 +309,7 @@ export function getExternalBrowserBridge(): ((url: string) => Promise<void>) | u
 function localBridgeFailure(error: unknown, fallback: "unavailable" | "failed" = "unavailable"): Extract<DesktopBridgeResult, { ok: false }> {
   return {
     ok: false as const,
-    reason: isAssistantBridgePlatformMismatch(error) ? ASSISTANT_BRIDGE_PLATFORM_MISMATCH : fallback,
+    reason: assistantBridgeCompatibilityIssue(error) ?? fallback,
     error,
   };
 }

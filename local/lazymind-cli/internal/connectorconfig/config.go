@@ -46,7 +46,8 @@ var overrideKeys = map[string]bool{
 }
 
 func Managed() bool {
-	return strings.TrimSpace(os.Getenv(EnvironmentKey)) != "" || (os.Getenv("LAZYMIND_RUNTIME_PROFILE") == "desktop" || os.Getenv("LAZYMIND_RUNTIME_PROFILE") == "bridge")
+	profile := os.Getenv("LAZYMIND_RUNTIME_PROFILE")
+	return strings.TrimSpace(os.Getenv(EnvironmentKey)) != "" || profile == "desktop" || profile == "bridge" || profile == LocalBridgeProfile
 }
 
 func Path(home, provider, profile string) string {
@@ -314,11 +315,10 @@ func BridgeAddress() (string, error) {
 	return u.Host, nil
 }
 
-// DeveloperBridgeAddress reads only the legacy/explicit Bridge registration.
-// The Desktop endpoint belongs to its Electron parent even when its receipt is offline.
+// DeveloperBridgeAddress reads the registration for the selected developer home.
 func DeveloperBridgeAddress() (string, error) {
 	const name = "LAZYMIND_ASSISTANT_BRIDGE_URL"
-	home, err := Home()
+	home, err := DeveloperBridgeHome()
 	if err != nil {
 		return "", err
 	}

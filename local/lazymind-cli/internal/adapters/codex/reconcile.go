@@ -60,6 +60,11 @@ func (a *Adapter) Reconcile(ctx context.Context) error {
 	if !a.ownedLegacyConnection(config, profile) {
 		return nil
 	}
+	if !a.ownedCommand(config.Transport.Command) {
+		if _, err := os.Lstat(config.Transport.Command); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	body, err := os.ReadFile(path)
 	if err != nil {
 		return err

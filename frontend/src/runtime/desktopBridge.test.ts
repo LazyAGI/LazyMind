@@ -1,10 +1,14 @@
+import { browserClientPlatform } from "./assistantSession";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   user: vi.fn(),
 }));
 
-vi.mock("./mode", () => ({ isDesktopRuntime: () => false }));
+vi.mock("./mode", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./mode")>(),
+  isDesktopRuntime: () => false,
+}));
 vi.mock("@/components/auth", () => ({
   AgentAppsAuth: { getUserInfo: mocks.user },
 }));
@@ -24,10 +28,24 @@ import {
   selectLocalWorkspace,
 } from "./desktopBridge";
 
+function mockBridgeRequests() {
+  const request = vi.fn<typeof fetch>();
+  vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+    if (String(input).endsWith("/health")) {
+      return Promise.resolve(new Response(JSON.stringify({
+        service: "lazymind-assistant-bridge", version: "v12", scope: "compose", platform: browserClientPlatform(), isolated: false,
+      })));
+    }
+    return request(input, init);
+  });
+  return request;
+}
+
 describe("browser Assistant Bridge session synchronization", () => {
   beforeEach(() => {
     // These tests cover session/action ordering; automatic discovery has its own suite.
     vi.stubEnv("VITE_LAZYMIND_ASSISTANT_BRIDGE_URL", "http://127.0.0.1:19091");
+    vi.stubEnv("VITE_LAZYMIND_MODE", "cloud");
     vi.restoreAllMocks();
     mocks.user.mockReset();
     mocks.user.mockReturnValue({ token: "access", refreshToken: "refresh" });
@@ -37,7 +55,7 @@ describe("browser Assistant Bridge session synchronization", () => {
   afterEach(() => { vi.unstubAllEnvs(); });
 
   it("passes an explicit refresh to the browser Assistant Bridge", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ agents: {} }), { status: 200 }));
+    const fetchMock = mockBridgeRequests().mockResolvedValue(new Response(JSON.stringify({ agents: {} }), { status: 200 }));
     await agentIntegrationStatuses(true);
     expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:19091/v1/agents?refresh_installations=true", expect.anything());
   });
@@ -45,7 +63,7 @@ describe("browser Assistant Bridge session synchronization", () => {
   it("reads only the requested agent from the browser bridge", async () => {
     mocks.user.mockReturnValue(null);
     const status = { agent: "deepseek-harness", state: "ready", enabled: false };
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(status));
+    const fetchMock = mockBridgeRequests().mockResolvedValue(Response.json(status));
     await expect(readAgentIntegrationStatus("deepseek-harness")).resolves.toEqual(status);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:19091/v1/agents/deepseek-harness", expect.anything());
@@ -79,7 +97,7 @@ describe("browser Assistant Bridge session synchronization", () => {
   ])("handles $name within a bounded request budget", async ({ request, delay, ok }) => {
     vi.useFakeTimers();
     try {
-      vi.spyOn(globalThis, "fetch")
+      mockBridgeRequests()
         .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
         .mockImplementationOnce((_url, init) => new Promise((resolve, reject) => {
           const timer = setTimeout(() => resolve(new Response(JSON.stringify({
@@ -127,7 +145,7 @@ describe("browser Assistant Bridge session synchronization", () => {
       configurable: true,
       value: { agentIntegrationStatuses: desktopStatus, assistantSessionClear: sessionClear },
     });
-    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const fetchMock = mockBridgeRequests();
 
     const result = await agentIntegrationStatuses();
 
@@ -145,7 +163,7 @@ describe("browser Assistant Bridge session synchronization", () => {
       configurable: true,
       value: { agentIntegrationStatuses: desktopStatus, assistantSessionSet: sessionSet },
     });
-    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const fetchMock = mockBridgeRequests();
 
     const result = await (refresh ? agentIntegrationStatuses(true) : agentIntegrationStatuses());
 
@@ -167,7 +185,7 @@ describe("browser Assistant Bridge session synchronization", () => {
       role: "system-admin",
       tenantId: "tenant",
     });
-    const fetchMock = vi.spyOn(globalThis, "fetch")
+    const fetchMock = mockBridgeRequests()
       .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ agents: {} }), { status: 200 }));
 
@@ -195,7 +213,7 @@ describe("browser Assistant Bridge session synchronization", () => {
 
   it("does not delete connector credentials just because this browser has no user", async () => {
     mocks.user.mockReturnValue(null);
-    const fetchMock = vi.spyOn(globalThis, "fetch")
+    const fetchMock = mockBridgeRequests()
       .mockResolvedValueOnce(new Response(JSON.stringify({ agents: {} }), { status: 200 }));
     await agentIntegrationStatuses();
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -204,7 +222,7 @@ describe("browser Assistant Bridge session synchronization", () => {
 
   it("reads executor permissions from the local Bridge", async () => {
     mocks.user.mockReturnValue(null);
-    const fetchMock = vi.spyOn(globalThis, "fetch")
+    const fetchMock = mockBridgeRequests()
       .mockResolvedValueOnce(new Response(JSON.stringify({
         executors: { codex: { provider: "codex", enabled: false } },
       }), { status: 200 }));
@@ -220,7 +238,7 @@ describe("browser Assistant Bridge session synchronization", () => {
 
   it("preserves a structured platform mismatch from the local Bridge", async () => {
     mocks.user.mockReturnValue(null);
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({
+    mockBridgeRequests().mockResolvedValueOnce(new Response(JSON.stringify({
       code: "platform_mismatch",
       error: "LazyMind is open on windows, but Assistant Bridge is running on linux.",
       client_platform: "windows",
@@ -243,7 +261,7 @@ describe("browser Assistant Bridge session synchronization", () => {
 
   it("does not synchronize credentials into a mismatched Bridge", async () => {
     mocks.user.mockReturnValue({ token: "access", refreshToken: "refresh" });
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({
+    const fetchMock = mockBridgeRequests().mockResolvedValueOnce(new Response(JSON.stringify({
       code: "platform_mismatch",
       error: "Assistant Bridge platform mismatch",
       client_platform: "windows",
@@ -258,7 +276,7 @@ describe("browser Assistant Bridge session synchronization", () => {
 
   it("changes one executor permission through the local Bridge", async () => {
     mocks.user.mockReturnValue(null);
-    const fetchMock = vi.spyOn(globalThis, "fetch")
+    const fetchMock = mockBridgeRequests()
       .mockResolvedValueOnce(new Response(JSON.stringify({
         provider: "workbuddy", enabled: false,
       }), { status: 200 }));
@@ -277,7 +295,7 @@ describe("browser Assistant Bridge session synchronization", () => {
   });
 
   it("reads host-local executable bindings without syncing account credentials", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    const fetchMock = mockBridgeRequests().mockResolvedValueOnce(
       new Response(JSON.stringify({ bindings: { "codex-cli": "D:\\Agents\\codex.cmd" } }), { status: 200 }),
     );
 
@@ -288,7 +306,7 @@ describe("browser Assistant Bridge session synchronization", () => {
   });
 
   it("saves a host-local executable binding", async () => {
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    const fetchMock = mockBridgeRequests().mockResolvedValueOnce(
       new Response(JSON.stringify({
         target: "cursor-cli", configured: true, path: "D:\\Agents\\cursor-agent.exe",
       }), { status: 200 }),

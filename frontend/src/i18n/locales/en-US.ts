@@ -2550,6 +2550,7 @@ const enUS = {
     },
     setupFeedback: {
       environmentMismatch: "The existing connection configuration belongs to another LazyMind environment. Check the current environment, then configure access again.",
+      codexSwitchDeployment: "Codex has a connection from another deployment. Turn on the switch to connect it to this deployment.",
       workbuddyRegistrationOccupied: "WorkBuddy is connected to another LazyMind deployment. Disconnect it from that deployment before connecting it here.",
       readFailed: "Unable to read connection settings. Check again.",
       enableFailed: "Could not enable the connection. Try again.",
@@ -2808,6 +2809,7 @@ const enUS = {
     statusTimedOut: "Agent status check timed out. Refresh to check again.",
     bridgeUnavailable: "The local Agent service is unavailable. Open LazyMind Desktop or run make assistant-bridge-start in a development checkout.",
     bridgePlatformMismatch: "This page and the Assistant Bridge are running on different operating systems. For Windows with WSL/Docker, stop the WSL/Linux Bridge and start the native Windows Bridge.",
+    bridgeVersionMismatch: "The local Assistant Bridge is incompatible with this page. Start the bridge from the LazyMind checkout serving this page, then refresh.",
     dshExecutorConnect: "Connect the DSH plugin using the installation guide first",
     dshExecutorWaiting: "Waiting for the DSH plugin to provide chat execution. Install the latest plugin and open DSH.",
     executorDetectionReady: "Local detection service is ready",

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,7 +15,9 @@ import (
 	"lazymind/agentconnector/internal/agentintegration"
 	"lazymind/agentconnector/internal/codexhost"
 	"lazymind/agentconnector/internal/codexplugin"
+	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/credentials"
+	"lazymind/agentconnector/internal/localfile"
 	"lazymind/agentconnector/internal/mcpbridge"
 	"lazymind/agentconnector/internal/workflowconnector/connectortest"
 	"lazymind/agentconnector/internal/workflowhost"
@@ -29,7 +32,14 @@ func TestPluginConnectOfflineMigrationFailureAndDisconnect(t *testing.T) {
 	cleanupCodexPresentation = func(string) error { return cleanupError }
 	prepareCalls := 0
 	var prepareError error
-	prepareCodexDesktop = func(context.Context, string) error { prepareCalls++; return prepareError }
+	var onPrepare func(string)
+	prepareCodexDesktop = func(_ context.Context, home string) error {
+		prepareCalls++
+		if onPrepare != nil {
+			onPrepare(home)
+		}
+		return prepareError
+	}
 	waitCodexReady = func(context.Context, string, string, time.Time) error { return nil }
 	startupHealth = func(context.Context, string) string { return "" }
 	t.Cleanup(func() {
@@ -61,7 +71,16 @@ if [ "$1" = "--version" ]; then echo codex-cli 1.0.0; exit 0; fi
 if [ "$1" = "queue" ]; then exit 0; fi
 if [ "$1" = "plugin" ] && [ "$2" = "add" ]; then
  if [ -f "$CODEX_HOME/fail-install" ]; then echo install-failed >&2; exit 1; fi
- printf '\n[plugins."%s"]\nenabled = true\n' "$3" >> "$CODEX_HOME/config.toml"
+ if [ -f "$CODEX_HOME/hold-install" ]; then
+  /usr/bin/touch "$CODEX_HOME/install-started"
+  while [ -f "$CODEX_HOME/hold-install" ]; do /bin/sleep 0.02; done
+ fi
+ if ! /usr/bin/grep -Fq "$3" "$CODEX_HOME/config.toml"; then
+  printf '\n[plugins."%s"]\nenabled = true\n' "$3" >> "$CODEX_HOME/config.toml"
+ fi
+ cache="$CODEX_HOME/plugins/cache/personal/lazymind-workflow/current"
+ /bin/mkdir -p "$cache"
+ /bin/cp "$HOME/plugins/lazymind-workflow/.mcp.json" "$cache/.mcp.json" || exit 1
  echo installed >> "$CODEX_HOME/events"
  exit 0
 fi
@@ -145,7 +164,38 @@ exit 1
 	if !strings.Contains(string(config), "other-server") {
 		t.Fatal("disconnect removed unrelated server")
 	}
-	// Reuse the same product registration from a different LazyMind environment.
+	if status := adapter.Connect(t.Context()); status.State != agentintegration.Enabled {
+		t.Fatalf("restore first deployment before switching: %+v", status)
+	}
+	hold := filepath.Join(profile, "hold-install")
+	if err := os.WriteFile(hold, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(hold)
+	refreshResult := make(chan agentintegration.Status, 1)
+	go func() { refreshResult <- adapter.Refresh(t.Context()) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(profile, "install-started")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("native refresh never began")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	lockCtx, cancelLock := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	unlock, lockErr := localfile.LockContext(lockCtx, filepath.Join(profile, ".lazymind-integration.lock"))
+	cancelLock()
+	if unlock != nil {
+		unlock()
+	}
+	if err := os.Remove(hold); err != nil {
+		t.Fatal(err)
+	}
+	if status := <-refreshResult; status.State != agentintegration.Enabled || !errors.Is(lockErr, context.DeadlineExceeded) {
+		t.Fatalf("refresh ran outside the profile integration lock: %+v, %v", status, lockErr)
+	}
 	secondHome := filepath.Join(root, "second-state")
 	secondStore, err := credentials.NewStore(secondHome, "")
 	if err != nil {
@@ -157,6 +207,54 @@ exit 1
 	second := *adapter
 	second.home = secondHome
 	second.hostID = "host-second"
+	if status := second.Status(t.Context()); status.State != agentintegration.Conflict || status.Enabled == nil || *status.Enabled || !status.CanConnect || status.CanDisconnect {
+		t.Fatalf("expected the first deployment's plugin to be switchable: %+v", status)
+	}
+	assertFirstStillRegistered := func() {
+		t.Helper()
+		registration, err := codexplugin.Read()
+		if err != nil || registration.Home != adapter.home || !adapter.pluginEnabled() {
+			t.Fatalf("lost the original Codex registration: %+v, %v", registration, err)
+		}
+		originalReference := connectorconfig.Path(adapter.home, "codex", profile)
+		for _, path := range []string{
+			filepath.Join(root, "plugins", codexplugin.Name, ".mcp.json"),
+			filepath.Join(profile, "plugins", "cache", "personal", codexplugin.Name, "current", ".mcp.json"),
+		} {
+			body, err := os.ReadFile(path)
+			if err != nil || !strings.Contains(string(body), originalReference) {
+				t.Fatalf("the original MCP reference did not survive in %s: %v", path, err)
+			}
+		}
+	}
+	assertFirstStillRegistered()
+	callsBeforeQuit := prepareCalls
+	prepareError = &codexhost.SetupError{Code: "quit_required", Err: errors.New("fixture app declined to quit")}
+	if status := second.Connect(t.Context()); status.State != agentintegration.ActionRequired ||
+		status.Issue == nil || status.Issue.Code != "quit_required" || prepareCalls != callsBeforeQuit+1 {
+		t.Fatalf("refused quit lost the user action or restarted the app again: %+v, calls %d", status, prepareCalls-callsBeforeQuit)
+	}
+	assertFirstStillRegistered()
+	prepareError = &codexhost.SetupError{Code: "launch_failed", Err: errors.New("fixture launch failure")}
+	onPrepare = func(home string) {
+		if home == second.home {
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append(body, []byte("\n[user_setting]\nupdated = true\n")...), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if status := second.Connect(t.Context()); status.State != agentintegration.Failed || status.Issue == nil || status.Issue.Code != "launch_failed" {
+		t.Fatalf("failed switch lost the original error: %+v", status)
+	}
+	onPrepare, prepareError = nil, nil
+	assertFirstStillRegistered()
+	if config, err := os.ReadFile(path); err != nil || !strings.Contains(string(config), "[user_setting]\nupdated = true") {
+		t.Fatalf("rollback lost an unrelated setting: %v", err)
+	}
 	if status := second.Connect(context.Background()); status.State != agentintegration.Enabled || status.Enabled == nil || !*status.Enabled {
 		t.Fatalf("second environment install: %+v", status)
 	}
@@ -171,11 +269,36 @@ exit 1
 	if status := second.Status(context.Background()); status.Enabled == nil || !*status.Enabled || status.Connection == nil || status.Connection.MCPEnabled {
 		t.Fatalf("native-disabled registration: %+v", status)
 	}
-	if status := adapter.Status(context.Background()); status.State != agentintegration.Conflict || status.Enabled == nil || !*status.Enabled || !status.CanDisconnect {
+	if status := adapter.Status(context.Background()); status.State != agentintegration.Conflict || status.Enabled == nil || *status.Enabled || status.CanDisconnect {
 		t.Fatalf("first environment did not detect replacement: %+v", status)
 	}
-	if status := adapter.Disconnect(context.Background()); status.State == agentintegration.Failed || status.Enabled == nil || *status.Enabled {
+	if status := adapter.Disconnect(context.Background()); status.State != agentintegration.Conflict || status.Enabled == nil || *status.Enabled || status.CanDisconnect {
 		t.Fatalf("cross-environment disconnect: %+v", status)
 	}
+	if status := adapter.Refresh(t.Context()); status.State == agentintegration.Enabled {
+		t.Fatalf("old deployment refreshed the replacement plugin: %+v", status)
+	}
+	installed, nativeEnabled, err := codexplugin.Registration(profile, "personal")
+	registration, readErr := codexplugin.Read()
+	if err != nil || readErr != nil || !installed || nativeEnabled || registration.Home != second.home {
+		t.Fatalf("old deployment changed the new registration: %+v, %t, %t, %v, %v", registration, installed, nativeEnabled, err, readErr)
+	}
 
+	manualConfig, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reference := connectorconfig.Path(filepath.Join(root, "missing-owner"), "codex", profile)
+	manualConfig = append(manualConfig, []byte(fmt.Sprintf("\n[mcp_servers.lazymind]\ncommand = %q\nargs = ['mcp', 'proxy']\n[mcp_servers.lazymind.env]\n%s = %q\n",
+		filepath.Join(root, "custom-server"), connectorconfig.EnvironmentKey, reference))...)
+	if err := os.WriteFile(path, manualConfig, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if status := second.Connect(t.Context()); status.State != agentintegration.Conflict || status.CanConnect {
+		t.Fatalf("unmanaged same-name MCP was treated as switchable: %+v", status)
+	}
+	adapter.Disconnect(t.Context())
+	if saved, err := os.ReadFile(path); err != nil || string(saved) != string(manualConfig) {
+		t.Fatalf("a connect or stale disconnect changed manual Codex settings: %v", err)
+	}
 }
