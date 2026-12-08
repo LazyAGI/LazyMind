@@ -1,4 +1,4 @@
-name: Diagnose the existing Windows legacy uninstaller
+name: Identify the legacy Windows uninstall error
 
 on:
   push:
@@ -11,18 +11,18 @@ permissions:
 
 jobs:
   uninstall:
-    name: Legacy layout uninstall (${{ matrix.entry }})
+    name: Inspect the existing installer and its recovery helper
     runs-on: windows-latest
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        entry: [installed, temporary-copy]
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.5"
+          cache-dependency-path: local/local-runtime-manager/go.sum
       - uses: actions/download-artifact@v8
         with:
           github-token: ${{ github.token }}
@@ -30,10 +30,31 @@ jobs:
           artifact-ids: 16133555660
           digest-mismatch: error
           path: publication/current
-      - name: Compare NSIS uninstall entry points without rebuilding or warming up Python
+      - name: Build the baseline helper with file-operation diagnostics
         shell: bash
-        env:
-          UNINSTALL_ENTRY: ${{ matrix.entry }}
+        run: |
+          set -euo pipefail
+          uv run --no-project --python 3.11 python - <<'PY'
+          from pathlib import Path
+
+          p = Path('local/local-runtime-manager/cmd/installer-maintenance/uninstall_recovery_windows.go')
+          s = p.read_text()
+          start = s.index('func removeUninstallObject(')
+          end = s.index('func checkUninstallRegistrationRemoved(', start)
+          body = s[start:end]
+          before = 'if err != nil {\n\t\t\treturn err\n\t\t}\n\t\tdefer windows.CloseHandle(handle)'
+          assert body.count(before) == 1
+          body = body.replace(before, before.replace('return err', 'return fmt.Errorf("open %s for deletion: %w (%#v)", filepath.Base(path), err, err)'))
+          before = 'return windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &deleteFile, 1)'
+          assert body.count(before) == 1
+          body = body.replace(before, 'if err := windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &deleteFile, 1); err != nil {\n\t\t\treturn fmt.Errorf("set deletion disposition for %s: %w (%#v)", filepath.Base(path), err, err)\n\t\t}\n\t\treturn nil')
+          body = body.replace('MaxWait: purgeRetryLimit', 'MaxWait: 3 * time.Second')
+          p.write_text((s[:start] + body + s[end:]).replace('"strings"', '"strings"\n\t"time"', 1))
+          PY
+          (cd local/local-runtime-manager && GOWORK=off go build -mod=readonly -o "$RUNNER_TEMP/inspect-uninstall.exe" ./cmd/installer-maintenance)
+
+      - name: Inspect the error in the existing uninstaller's recovery transaction
+        shell: bash
         run: |
           set -euo pipefail
           uv run --no-project --python 3.11 python -u - <<'PY'
@@ -41,6 +62,7 @@ jobs:
           from pathlib import Path
           import runpy
           import shutil
+          import subprocess
           import tempfile
           import winreg
 
@@ -61,15 +83,12 @@ jobs:
           assert install_dir == legacy_app and data == legacy_data, 'Unexpected installation layout'
           uninstaller = recipe['read_plain_file'](install_dir, 'Uninstall LazyMind.exe')
           try:
-              print('Running uninstall entry:', os.environ['UNINSTALL_ENTRY'])
+              print('Running the packaged NSIS uninstaller')
               with tempfile.TemporaryDirectory(prefix='lm-uninstall-', dir=os.environ['RUNNER_TEMP']) as temp:
-                  if os.environ['UNINSTALL_ENTRY'] == 'temporary-copy':
-                      # NSIS _?= suppresses its relaunch and must be last, without quotes.
-                      copied = Path(temp) / uninstaller.name
-                      shutil.copy2(uninstaller, copied)
-                      recipe['run_windows_installer'](copied, f'/S _?={install_dir}', timeout=260)
-                  else:
-                      recipe['run_windows_installer'](uninstaller, '/S', timeout=260)
+                  # NSIS _?= suppresses its relaunch and must be last, without quotes.
+                  copied = Path(temp) / uninstaller.name
+                  shutil.copy2(uninstaller, copied)
+                  recipe['run_windows_installer'](copied, f'/S _?={install_dir}', timeout=260)
               recipe['remove_empty_install_tree'](install_dir)
               assert fixture.read_text(encoding='ascii') == 'Disposable legacy data fixture', 'Keep uninstall changed legacy data'
           except Exception as exc:
@@ -84,6 +103,13 @@ jobs:
               except FileNotFoundError:
                   has_pending = False
               print('Uninstall recovery receipt present:', has_pending)
+              if has_pending:
+                  receipt = Path(os.environ['RUNNER_TEMP']) / 'inspect-uninstall.exe'
+                  retry = subprocess.run([str(receipt), 'verify-uninstalled'], capture_output=True, text=True, timeout=20)
+                  print('Baseline helper exit:', retry.returncode)
+                  error = retry.stderr.strip().replace(str(local), '<local-app-data>')
+                  if error:
+                      print('Baseline helper error:', error)
               raise SystemExit(1)
           print('Legacy install was removed and legacy data was preserved')
           PY
