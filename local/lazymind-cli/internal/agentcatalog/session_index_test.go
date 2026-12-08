@@ -65,6 +65,39 @@ func TestCursorSessionsUseCurrentDesktopTitle(t *testing.T) {
 	expectTitle("首条用户消息")
 }
 
+func TestCursorSessionsReadLegacyDesktopIndexUntilMigrated(t *testing.T) {
+	home := t.TempDir()
+	setTestUserHome(t, home)
+	index := newCursorTestIndex(t)
+	execSessionFixture(t, index, `ALTER TABLE composerHeaders RENAME TO pendingHeaders`)
+	execSessionFixture(t, index, `CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)`)
+	execSessionFixture(t, index, `INSERT INTO ItemTable VALUES ('composer.composerHeaders', ?)`, []byte(`{
+		"allComposers": [
+			{"composerId":"legacy","name":"Legacy title"},
+			{"composerId":"archived","isArchived":true},
+			{"composerId":"subagent","isSubagent":true}
+		]}`))
+	for _, id := range []string{"legacy", "archived", "subagent", "cli", "migrated"} {
+		writeSessionFixture(t, filepath.Join(home, ".cursor", "projects", "sample", "agent-transcripts", id, id+".jsonl"),
+			`{"role":"user","message":{"content":[{"type":"text","text":"Question"}]}}`+"\n")
+	}
+	writeSessionFixture(t, filepath.Join(home, ".cursor", "chats", "sample", "cli", "meta.json"),
+		`{"hasConversation":true,"cwd":"/workspace"}`)
+
+	sessions, err := CursorSessions(t.Context())
+	assertCatalogThreads(t, sessions, err, "cli", "legacy")
+	for _, session := range sessions {
+		if session.ThreadID == "legacy" && session.DisplayName != "Legacy title" {
+			t.Errorf("legacy desktop title = %q", session.DisplayName)
+		}
+	}
+
+	execSessionFixture(t, index, `ALTER TABLE pendingHeaders RENAME TO composerHeaders`)
+	execSessionFixture(t, index, `INSERT INTO composerHeaders (composerId) VALUES ('migrated')`)
+	sessions, err = CursorSessions(t.Context())
+	assertCatalogThreads(t, sessions, err, "cli", "migrated")
+}
+
 func TestWorkBuddySessionsUseNativeVisibility(t *testing.T) {
 	home := t.TempDir()
 	setTestUserHome(t, home)
@@ -89,6 +122,18 @@ func TestWorkBuddySessionsUseNativeVisibility(t *testing.T) {
 	execSessionFixture(t, index, `UPDATE sessions SET released_from_automation_id='automation' WHERE id='released'`)
 	sessions, err = WorkBuddySessions(t.Context())
 	assertCatalogThreads(t, sessions, err, "home", "released")
+
+	execSessionFixture(t, index, `ALTER TABLE sessions ADD COLUMN space_id TEXT`)
+	execSessionFixture(t, index, `CREATE TABLE spaces (id TEXT PRIMARY KEY, deleted_at INTEGER, status TEXT)`)
+	execSessionFixture(t, index, `INSERT INTO spaces VALUES ('project', -1, 'active')`)
+	execSessionFixture(t, index, `UPDATE sessions SET space_id='-1' WHERE id='home'`)
+	execSessionFixture(t, index, `UPDATE sessions SET space_id='project' WHERE id='released'`)
+	sessions, err = WorkBuddySessions(t.Context())
+	assertCatalogThreads(t, sessions, err, "home", "released")
+
+	execSessionFixture(t, index, `UPDATE spaces SET deleted_at=1787334456295 WHERE id='project'`)
+	sessions, err = WorkBuddySessions(t.Context())
+	assertCatalogThreads(t, sessions, err, "home")
 }
 
 func TestWorkBuddySessionsUseCurrentNativeTitle(t *testing.T) {

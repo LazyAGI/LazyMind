@@ -28,7 +28,7 @@ func ListSessions(ctx context.Context, configured string) ([]chatagent.NativeSes
 	return agentcatalog.CodexSessions(ctx, home, threadTimestamps)
 }
 
-func listCodexThreads(parent context.Context, binary, home string) (map[string]time.Time, error) {
+func listCodexThreads(parent context.Context, binary, home string) (threads map[string]time.Time, err error) {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	command, err := agentexec.Command(ctx, binary, "app-server", "--listen", "stdio://")
@@ -45,12 +45,23 @@ func listCodexThreads(parent context.Context, binary, home string) (map[string]t
 		_ = stdin.Close()
 		return nil, err
 	}
+	closePipes := func() {
+		_ = stdin.Close()
+		_ = stdout.Close()
+	}
 	if err := command.Start(); err != nil {
+		closePipes()
 		return nil, err
 	}
+	// A launcher can exit on cancellation while its child still holds stdout.
+	stopClosing := context.AfterFunc(ctx, closePipes)
 	defer func() {
-		_ = stdin.Close()
+		closePipes()
 		_ = command.Wait()
+		stopClosing()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			threads, err = nil, ctxErr
+		}
 	}()
 
 	encoder, decoder := json.NewEncoder(stdin), json.NewDecoder(stdout)
@@ -63,7 +74,7 @@ func listCodexThreads(parent context.Context, binary, home string) (map[string]t
 		return nil, err
 	}
 
-	threads := make(map[string]time.Time)
+	threads = make(map[string]time.Time)
 	params := map[string]any{
 		"archived":       false,
 		"modelProviders": []string{},

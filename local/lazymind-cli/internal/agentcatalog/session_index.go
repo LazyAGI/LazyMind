@@ -3,6 +3,7 @@ package agentcatalog
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -35,7 +36,26 @@ func cursorDesktopSessions(ctx context.Context) (map[string]cursorDesktopSession
 		return nil, err
 	}
 	defer db.Close()
-	rows, err := db.QueryContext(ctx, cursorDesktopSessionsSQL)
+
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var hasHeaders, hasLegacyIndex bool
+	if err := tx.QueryRowContext(ctx, `SELECT
+		EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'composerHeaders'),
+		EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'ItemTable')`).
+		Scan(&hasHeaders, &hasLegacyIndex); err != nil {
+		return nil, err
+	}
+	if !hasHeaders {
+		if hasLegacyIndex {
+			return cursorLegacyDesktopSessions(ctx, tx)
+		}
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, cursorDesktopSessionsSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -53,6 +73,33 @@ func cursorDesktopSessions(ctx context.Context) (map[string]cursorDesktopSession
 	return sessions, rows.Err()
 }
 
+func cursorLegacyDesktopSessions(ctx context.Context, tx *sql.Tx) (map[string]cursorDesktopSession, error) {
+	var value []byte
+	err := tx.QueryRowContext(ctx, `SELECT value FROM ItemTable WHERE key = 'composer.composerHeaders'`).Scan(&value)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil || value == nil {
+		return nil, err
+	}
+	var index struct {
+		Headers []struct {
+			ID         string `json:"composerId"`
+			Name       string `json:"name"`
+			IsArchived bool   `json:"isArchived"`
+			IsSubagent bool   `json:"isSubagent"`
+		} `json:"allComposers"`
+	}
+	if err := json.Unmarshal(value, &index); err != nil {
+		return nil, err
+	}
+	sessions := make(map[string]cursorDesktopSession, len(index.Headers))
+	for _, header := range index.Headers {
+		sessions[header.ID] = cursorDesktopSession{visible: !header.IsArchived && !header.IsSubagent, title: strings.TrimSpace(header.Name)}
+	}
+	return sessions, nil
+}
+
 func workBuddyVisibleTitles(ctx context.Context, profile string) (map[string]string, error) {
 	db, err := openSessionIndex(filepath.Join(profile, "workbuddy.db"))
 	if err != nil || db == nil {
@@ -60,12 +107,19 @@ func workBuddyVisibleTitles(ctx context.Context, profile string) (map[string]str
 	}
 	defer db.Close()
 
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
 	// WorkBuddy added releases in its space/orphan-release migration. Earlier
 	// profiles cannot promote a background session into the ordinary list.
-	var hasReleaseColumn bool
-	err = db.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'released_from_automation_id'
-	)`).Scan(&hasReleaseColumn)
+	var hasReleaseColumn, hasSpaceColumn bool
+	err = tx.QueryRowContext(ctx, `SELECT
+		EXISTS (SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'released_from_automation_id'),
+		EXISTS (SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'space_id')`).
+		Scan(&hasReleaseColumn, &hasSpaceColumn)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +127,14 @@ func workBuddyVisibleTitles(ctx context.Context, profile string) (map[string]str
 	if hasReleaseColumn {
 		ordinary += " OR released_from_automation_id IS NOT NULL"
 	}
-	rows, err := db.QueryContext(ctx, workBuddySessionTitlesSQL+" AND ("+ordinary+")")
+	query := workBuddySessionTitlesSQL + " AND (" + ordinary + ")"
+	if hasSpaceColumn {
+		query += ` AND (space_id IS NULL OR space_id = '-1' OR EXISTS (
+			SELECT 1 FROM spaces
+			WHERE spaces.id = sessions.space_id AND spaces.deleted_at < 0 AND spaces.status = 'active'
+		))`
+	}
+	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}

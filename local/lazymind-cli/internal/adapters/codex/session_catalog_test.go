@@ -1,15 +1,20 @@
 package codex
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+const catalogCancellationHome = "catalog-cancellation"
 
 func TestChatRunnerListsNativeCodexThreadsAcrossPages(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "codex")
@@ -83,26 +88,94 @@ func TestChatRunnerListsNativeCodexThreadsAcrossPages(t *testing.T) {
 	}
 }
 
+func TestListCodexThreadsCancelsWithInheritedStdout(t *testing.T) {
+	home := filepath.Join(t.TempDir(), catalogCancellationHome)
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ready := filepath.Join(home, "ready")
+	defer os.Remove(ready)
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := listCodexThreads(ctx, executable, home)
+		done <- err
+	}()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	startupDeadline := time.After(5 * time.Second)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("catalog returned before the child inherited stdout: %v", err)
+		case <-startupDeadline:
+			t.Fatal("child did not inherit stdout")
+		case <-ticker.C:
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("catalog error = %v, want context cancellation", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("catalog stayed blocked on the child after cancellation")
+	}
+}
+
 // The test executable also serves as the configured CLI fixture, so the runner
 // uses real process I/O on macOS, Linux, and Windows.
 func TestMain(m *testing.M) {
+	var fixture func() error
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "--version":
 			fmt.Println("codex-cli 0.171.0")
 			return
 		case "app-server":
-			if err := serveCatalogFixture(); err != nil {
-				fmt.Fprintln(os.Stderr, err)
-				os.Exit(1)
-			}
-			return
+			fixture = serveCatalogFixture
+		case "hold-catalog-stdout":
+			fixture = func() error { return holdCatalogStdout(os.Args[2]) }
 		}
+	}
+	if fixture != nil {
+		if err := fixture(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
 	}
 	os.Exit(m.Run())
 }
 
+func holdCatalogStdout(ready string) error {
+	if err := os.WriteFile(ready, nil, 0o600); err != nil {
+		return err
+	}
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); {
+		if _, err := os.Stat(ready); err != nil {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return nil
+}
+
 func serveCatalogFixture() error {
+	if home := os.Getenv("CODEX_HOME"); filepath.Base(home) == catalogCancellationHome {
+		child := exec.Command(os.Args[0], "hold-catalog-stdout", filepath.Join(home, "ready"))
+		child.Stdout = os.Stdout
+		return child.Run()
+	}
 	decoder, encoder := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
 	type fixtureRequest struct {
 		ID     int    `json:"id"`
