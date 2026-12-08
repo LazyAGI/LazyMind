@@ -24,6 +24,11 @@
     "path": "workflows/image-workflow",
     "updated_at": "2026-11-20T15:39:03+08:00"
   },
+  "98bc3db155ed874297d6d86c486d4eaba0cb478af53a65bab55da50aa935bdc3": {
+    "commit": "818d572e7e16e058f036ea46454d2cd266d1072c",
+    "path": "workflows/ppt-workflow",
+    "updated_at": "2026-12-08T14:45:52+08:00"
+  },
   "9fef501182e5e93f2e1729d22a332cd1351d4e3cdbfc972c1f9c9ea948f153e5": {
     "commit": "8eccbe8aaa448a0f6fa06fcab954bdbb09aba8af",
     "path": "workflows/writer-workflow",
@@ -33,11 +38,6 @@
     "commit": "b1cc4bef8c81410755ae6109d69161ade3e17a4e",
     "path": "workflows/academic_research_pipeline",
     "updated_at": "2026-12-02T16:40:31+08:00"
-  },
-  "aee8910ccee0963c89946bcc39a2e982acd3f42b5bd7f7f58aefd991a2ffb386": {
-    "commit": "295489a64ee97fc4baa2235996f87f744fbf95ee",
-    "path": "workflows/ppt-workflow",
-    "updated_at": "2026-12-04T15:18:21+08:00"
   },
   "c180309d804e1a43a5ef27cad362e572dc7214e353bc03a9520e79e24b9eba97": {
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
