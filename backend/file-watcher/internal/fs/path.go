@@ -111,7 +111,16 @@ func pathWithin(root, candidate string) bool {
 		root = strings.ToLower(root)
 		candidate = strings.ToLower(candidate)
 	}
-	return candidate == root || strings.HasPrefix(candidate, root+string(filepath.Separator))
+	if candidate == root {
+		return true
+	}
+	// Filesystem roots ("/", `C:\`, `\\host\share\`) keep their trailing
+	// separator after filepath.Clean; do not append a second one.
+	prefix := root
+	if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+		prefix += string(filepath.Separator)
+	}
+	return strings.HasPrefix(candidate, prefix)
 }
 
 // canonicalize applies Clean and Abs, and resolves symlinks where the path exists.
