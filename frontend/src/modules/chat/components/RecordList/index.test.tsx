@@ -257,6 +257,12 @@ describe("RecordList conversation pinning", () => {
     }
     expect(globalHeader.compareDocumentPosition(header) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
+  it("shows the organizer beside recent task conversations", async () => {
+    sessionStorage.setItem(CHAT_CONVERSATION_MODE_KEY, "task");
+    render(<MemoryRouter><RecordList compact showBatchActions currentSessionId="" onSelected={vi.fn()} onRemove={vi.fn()} /></MemoryRouter>);
+    expect(await screen.findByRole("button", { name: /conversationOrganizer.organize/ })).toBeVisible();
+  });
+
   it.each(["normal", "task"])("opens archives for the current %s filter", async filter => {
     sessionStorage.setItem(CHAT_CONVERSATION_FILTER_KEY, filter);
     render(<MemoryRouter><RecordList currentSessionId="" compact showBatchActions onSelected={vi.fn()} onRemove={vi.fn()} /><ArchiveLocation /></MemoryRouter>);
