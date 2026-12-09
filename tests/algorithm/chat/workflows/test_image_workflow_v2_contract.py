@@ -55,11 +55,11 @@ def test_ordinary_route_uses_configured_models_and_edit_keeps_explicit_seedream_
 def test_meme_route_keeps_native_media_toolchain_and_validated_brief():
     workflow = _load('workflow.yaml')
     state = _load('scenario/state.yml')
-    support_tools = next(
+    support_tools = set().union(*(
         set(entry['functions'])
         for entry in workflow['tool_scripts']
-        if entry['path'] == 'scripts/tools.py'
-    )
+        if entry['path'] in {'scripts/tools.py', 'scripts/external_image_tools.py'}
+    ))
     assert {
         'save_validated_meme_brief',
         'compose_character_anchor_sheet',

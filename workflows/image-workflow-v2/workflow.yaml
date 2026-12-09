@@ -37,7 +37,9 @@ runtime:
       without fabricating output.
     steps:
       classify_request:
-        tools: []
+        tools:
+        - name: classify_image_request
+          source: package
       ordinary_prepare:
         tools:
         - name: knowledge_list_documents
@@ -60,6 +62,8 @@ runtime:
           source: global
       meme_brief:
         tools:
+        - name: save_validated_meme_brief
+          source: package
         - name: knowledge_list_documents
           source: package
         - name: knowledge_read_document
@@ -127,6 +131,8 @@ runtime:
   publisher_owned_slots: [route_plan, material_summary, ordinary_prompt, ordinary_output, authoritative_image, edit_contract, edit_candidate]
 
 tool_scripts:
+  - path: scripts/external_image_tools.py
+    functions: [classify_image_request, save_validated_meme_brief]
   - path: scripts/baoyu.py
     functions:
       - baoyu_image_generator
@@ -135,14 +141,12 @@ tool_scripts:
       - generate_edit_candidate
   - path: scripts/tools.py
     functions:
-      - classify_image_request
       - prepare_ordinary_request
       - publish_edit_contract
       - image_search_and_validate
       - validate_image_ref
       - image_media_preflight
       - compose_character_anchor_sheet
-      - save_validated_meme_brief
       - select_meme_delivery_route
       - meme_add_caption
       - meme_video_to_captioned_gif
