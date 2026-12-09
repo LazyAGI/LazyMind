@@ -163,11 +163,8 @@ func windowsRecoveredTarget(ctx context.Context, root string, envelope []byte, c
 		target, err := windowsInstallProofTarget(envelope, c, r, now)
 		return target, "", err
 	}
-	local := WindowsPolicyRecoverySource(r)
-	_, sourceHadRAG := local.Components["rag"]
 	request, err := json.Marshal(map[string]any{"sourceReleaseId": r.SourceReleaseID, "failedTargetReleaseId": r.TargetReleaseID,
-		"currentReleaseId": c.ReleaseID, "dataProfile": local.DataProfile, "sourceHadRAG": sourceHadRAG,
-		"components": local.Components, "componentMetadata": local.ComponentMetadata})
+		"currentReleaseId": c.ReleaseID, "dataProfile": r.SourceDataProfile})
 	if err != nil {
 		return nil, "", err
 	}
@@ -187,14 +184,9 @@ func windowsRecoveredTarget(ctx context.Context, root string, envelope []byte, c
 	return decision.Next, decision.PolicyDigest, nil
 }
 
-// WindowsPolicyRecoverySource reads selections from the interrupted update,
-// so refreshing a policy does not depend on starting the installed runtime.
+// Policy refresh uses the recorded business data format without starting the runtime.
 func WindowsPolicyRecoverySource(r *NativeRecord) LocalState {
-	source := LocalState{DataProfile: r.SourceDataProfile, ComponentMetadata: r.SourceComponents(), Components: map[string]string{}}
-	for id, component := range source.ComponentMetadata {
-		source.Components[id] = component.Revision
-	}
-	return source
+	return LocalState{DataProfile: r.SourceDataProfile, Components: map[string]string{}}
 }
 
 func readWindowsRecoveryCatalog(ctx context.Context, app string, artifact Artifact, r *NativeRecord) (map[string]ComponentDescriptor, error) {
@@ -220,7 +212,7 @@ func readWindowsRecoveryCatalog(ctx context.Context, app string, artifact Artifa
 	result := make(map[string]ComponentDescriptor)
 	source := r.SourceComponents()
 	for id, component := range catalog.Components {
-		if component.ID != id || !validUpdateComponent(component) || component.Platform != r.Platform || component.Arch != r.Arch ||
+		if component.ID != id || !ValidUpdateComponent(component) || component.Platform != r.Platform || component.Arch != r.Arch ||
 			component.SizeBytes <= 0 || component.UnpackedBytes <= 0 {
 			return nil, failure("component_update_incompatible", nil)
 		}

@@ -4,10 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 )
 
 const windowsUnownedContent = "windows_delta_unowned_content"
@@ -81,8 +79,7 @@ func stopUnmodifiedWindowsDelta(ctx context.Context, root, app string, r *Native
 	if err != nil {
 		return err
 	}
-	expected := WindowsPolicyRecoverySource(r)
-	if state.Dirty || state.DataProfile != r.SourceDataProfile || !maps.Equal(state.Components, expected.Components) || !maps.EqualFunc(state.ComponentMetadata, expected.ComponentMetadata, func(a, b ComponentDescriptor) bool { return reflect.DeepEqual(a, b) }) {
+	if state.Dirty || state.DataProfile != r.SourceDataProfile {
 		return failure("update_storage_mismatch", failure("source_state_changed", nil))
 	}
 	if err := verifyRegistration(); err != nil {

@@ -353,7 +353,7 @@ func sourceUpdateState(ctx context.Context, cfg RuntimeConfig, paths RuntimePath
 	if identity.UpdaterProtocol == 2 {
 		verifiedRelease = identity.ReleaseID
 	}
-	state, err := measureDesktopUpdateStateForRelease(ctx, cfg, paths, verifiedRelease)
+	state, err := measureDesktopUpdateStateForRelease(ctx, cfg, paths, verifiedRelease, identity.UpdaterProtocol != 2)
 	if err != nil {
 		return state, err
 	}
@@ -401,7 +401,7 @@ func windowsDeltaSourceState(ctx context.Context, root, executable, tx string) (
 	if err := restoreRuntimeStorage(&cfg, &paths, nativeStorageSnapshot(r)); err != nil {
 		return empty, err
 	}
-	measured, err := measureDesktopUpdateStateForRelease(ctx, cfg, paths, r.SourceReleaseID)
+	measured, err := measureDesktopUpdateStateForRelease(ctx, cfg, paths, r.SourceReleaseID, false)
 	if err != nil {
 		return empty, err
 	}
@@ -450,45 +450,6 @@ func readTargetCatalog(ctx context.Context, filename string, artifact desktopupd
 	return raw, catalog.Components, nil
 }
 
-func fullSourceDescriptors(paths RuntimePaths, local desktopupdate.LocalState) (map[string]desktopupdate.ComponentDescriptor, error) {
-	if len(local.Components) == 0 {
-		return nil, nil
-	}
-	catalog, err := loadPythonComponentCatalogForUpdate(paths)
-	if err != nil || catalog == nil {
-		return nil, updateStateFailure("component_state_unknown")
-	}
-	var bundled struct {
-		Components map[string]desktopupdate.ComponentDescriptor
-	}
-	pins, e := os.ReadFile(filepath.Join(paths.ResourcesRoot, "config", "python-components.json"))
-	if e != nil || json.Unmarshal(pins, &bundled) != nil {
-		return nil, updateStateFailure("component_state_unknown")
-	}
-	components := make(map[string]desktopupdate.ComponentDescriptor, len(local.Components))
-	for id, revision := range local.Components {
-		entry := catalog.Components[id]
-		if !desktopupdate.IsUpdateComponent(id) || entry.CatalogURL == "" || !componentDigestPattern.MatchString(entry.Tag) {
-			return nil, updateStateFailure("component_state_unknown")
-		}
-		raw, err := os.ReadFile(filepath.Join(paths.RuntimeRoot, "deps", "python-components", id, "catalog-"+entry.Tag+".json"))
-		var descriptor desktopupdate.ComponentDescriptor
-		if os.IsNotExist(err) && bundled.Components[id].Revision == revision && installedPythonComponentPath(paths, entry) != "" {
-			descriptor = bundled.Components[id]
-		} else if err != nil || json.Unmarshal(raw, &descriptor) != nil {
-			return nil, updateStateFailure("component_state_unknown")
-		}
-		if descriptor.ID != id || descriptor.Revision != revision ||
-			descriptor.SHA256 != entry.SHA256 || descriptor.Tag != entry.Tag || descriptor.CatalogURL != entry.CatalogURL ||
-			descriptor.PythonABI != entry.PythonABI || descriptor.BaseFingerprint != entry.BaseFingerprint ||
-			descriptor.Platform != entry.Platform || descriptor.Arch != entry.Arch || !maps.Equal(descriptor.Packages, entry.Packages) {
-			return nil, updateStateFailure("component_state_unknown")
-		}
-		components[id] = descriptor
-	}
-	return components, nil
-}
-
 func descriptorIDs(components map[string]desktopupdate.ComponentDescriptor) []string {
 	ids := make([]string, 0, len(components))
 	for id := range components {
@@ -510,27 +471,6 @@ func targetsForWanted(ids []string, catalog map[string]desktopupdate.ComponentDe
 		}
 	}
 	return targets
-}
-
-// A prior target may still be waiting for its optional packages when it
-// becomes the source of a new signed update. Only that source's own immutable
-// catalog may contribute its saved user selection.
-func wantedForSource(paths RuntimePaths, sourceID string, installed map[string]desktopupdate.ComponentDescriptor) ([]string, error) {
-	ids := descriptorIDs(installed)
-	prior, err := desktopupdate.ReadSelectedComponents(paths.RuntimeRoot)
-	if err != nil {
-		return nil, err
-	}
-	if prior != nil && prior.ReleaseID == sourceID {
-		raw, e := os.ReadFile(filepath.Join(paths.ResourcesRoot, "config", "python-components.json"))
-		h := sha256.Sum256(raw)
-		if e != nil || hex.EncodeToString(h[:]) != prior.ComponentsSHA256 {
-			return nil, updateStateFailure("component_state_unknown")
-		}
-		ids = append(ids, prior.Wanted...)
-	}
-	slices.Sort(ids)
-	return slices.Compact(ids), nil
 }
 
 func equalComponentDescriptors(a, b map[string]desktopupdate.ComponentDescriptor) bool {
@@ -668,10 +608,10 @@ func activateVerifiedTarget(ctx context.Context, manager *RuntimeManager, cfg Ru
 			_ = nativeCommand(ctx, root, "repair", map[string]string{"transactionId": record.TransactionID, "reason": "component_target_verification_failed"})
 			return updateStateFailure("component_target_verification_failed")
 		}
-	}
-	if _, err := invokeCoreMaintenance(ctx, paths, "activate", record.TransactionID); err != nil {
-		_ = nativeCommand(ctx, root, "repair", map[string]string{"transactionId": record.TransactionID, "reason": "component_target_verification_failed"})
-		return err
+		if _, err := invokeCoreMaintenance(ctx, paths, "activate", record.TransactionID); err != nil {
+			_ = nativeCommand(ctx, root, "repair", map[string]string{"transactionId": record.TransactionID, "reason": "component_target_verification_failed"})
+			return err
+		}
 	}
 	actor, err := desktopupdate.IdentifyProcess(os.Getppid())
 	if err != nil {
@@ -839,18 +779,6 @@ func (c *CLI) prepareNativeComponents(ctx context.Context, cfg RuntimeConfig, pa
 	if err != nil {
 		return nil, err
 	}
-	source, err := fullSourceDescriptors(paths, local)
-	if err != nil {
-		return nil, err
-	}
-	wanted, err := wantedForSource(paths, identity.ReleaseID, source)
-	if err != nil {
-		return nil, err
-	}
-	if record != nil && len(record.WantedComponents) == 0 {
-		wanted = descriptorIDs(source)
-	}
-	targetComponents := targetsForWanted(wanted, catalog)
 	if record == nil {
 		tx, err := randomHexToken()
 		if err != nil {
@@ -871,61 +799,53 @@ func (c *CLI) prepareNativeComponents(ctx context.Context, cfg RuntimeConfig, pa
 		if buildRuntimeProcessPlan(cfg).includes(scanControlPlaneProcessName) {
 			peers = append(peers, "scan")
 		}
-		hasRAG := slices.Contains(wanted, "rag")
-		record = &desktopupdate.NativeRecord{Version: 2, TransactionID: tx, Phase: "pending", SourceReleaseID: identity.ReleaseID, SourceVersion: identity.Version, TargetReleaseID: target.ID, TargetVersion: target.Version, TrustDomain: identity.TrustDomain, Audience: identity.Audience, Channel: identity.Channel, SigningIdentity: identity.SigningIdentity, Platform: identity.Platform, Arch: identity.Arch, RuntimeRoot: paths.RuntimeRoot, InstallationRoot: paths.ResourcesRoot, Scope: scope, SourceDataProfile: local.DataProfile, TargetDataProfile: decision.Edge.TargetDataProfile, SourceStorage: desktopupdate.NativeStorage{Version: 2, Databases: cloneUpdateStorage(cfg.UpdateStorage).Databases, SegmentStore: cfg.UpdateStorage.SegmentStore, VectorEngine: cfg.ModeProfile.VectorStore.Engine, VectorPath: cfg.ModeProfile.VectorStore.DBPath, LayoutSource: "resolved-runtime", OptionalAbsent: []string{}}, SourceHadRAG: hasRAG, ComponentMode: "absent", ExpectedPeers: peers, PackagePath: packagePath, PackageSHA256: target.Package.SHA256, PackageSize: target.Package.Size, PackageUnpackedBytes: target.Package.UnpackedBytes, ComponentsPath: componentsPath, ComponentsSHA256: target.Components.SHA256, ComponentsSize: target.Components.Size, PolicyDigest: decision.PolicyDigest, PolicySequence: decision.PolicySequence, SourceOwnerDigest: digestOwner(cfg.OwnerToken), SourceActor: &actor}
+		record = &desktopupdate.NativeRecord{Version: 2, TransactionID: tx, Phase: "pending", SourceReleaseID: identity.ReleaseID, SourceVersion: identity.Version, TargetReleaseID: target.ID, TargetVersion: target.Version, TrustDomain: identity.TrustDomain, Audience: identity.Audience, Channel: identity.Channel, SigningIdentity: identity.SigningIdentity, Platform: identity.Platform, Arch: identity.Arch, RuntimeRoot: paths.RuntimeRoot, InstallationRoot: paths.ResourcesRoot, Scope: scope, SourceDataProfile: local.DataProfile, TargetDataProfile: decision.Edge.TargetDataProfile, SourceStorage: desktopupdate.NativeStorage{Version: 2, Databases: cloneUpdateStorage(cfg.UpdateStorage).Databases, SegmentStore: cfg.UpdateStorage.SegmentStore, VectorEngine: cfg.ModeProfile.VectorStore.Engine, VectorPath: cfg.ModeProfile.VectorStore.DBPath, LayoutSource: "resolved-runtime", OptionalAbsent: []string{}}, ComponentMode: "absent", ExpectedPeers: peers, PackagePath: packagePath, PackageSHA256: target.Package.SHA256, PackageSize: target.Package.Size, PackageUnpackedBytes: target.Package.UnpackedBytes, ComponentsPath: componentsPath, ComponentsSHA256: target.Components.SHA256, ComponentsSize: target.Components.Size, PolicyDigest: decision.PolicyDigest, PolicySequence: decision.PolicySequence, SourceOwnerDigest: digestOwner(cfg.OwnerToken), SourceActor: &actor}
 		if identity.Mode == "windows-policy" {
 			record.Mode = identity.Mode
 			record.InstalledManifestPath = manifestPath
 			record.InstalledManifestSHA256 = target.InstalledManifest.SHA256
 			record.InstalledManifestSize = target.InstalledManifest.Size
 		}
-		if hasRAG {
-			record.ComponentMode = "sync-target"
-		}
-		if len(wanted) != 0 {
-			record.WantedComponents = wanted
-			if _, activeRAG := source["rag"]; !activeRAG && cfg.Algorithm.RAGDisabled {
+		selectComponents := func(candidate *desktopupdate.NativeRecord) error {
+			wanted, source := sourceComponentSelection(paths, identity)
+			if len(wanted) == 0 {
+				return nil
+			}
+			candidate.WantedComponents = wanted
+			candidate.SourceHadRAG = slices.Contains(wanted, "rag")
+			if candidate.SourceHadRAG {
+				candidate.ComponentMode = "sync-target"
+			}
+			if cfg.Algorithm.RAGDisabled {
 				for _, family := range []string{"scan", "scan-state"} {
-					if _, e := os.Lstat(record.SourceStorage.Databases[family]); os.IsNotExist(e) {
-						record.SourceStorage.OptionalAbsent = append(record.SourceStorage.OptionalAbsent, family)
+					if _, e := os.Lstat(candidate.SourceStorage.Databases[family]); os.IsNotExist(e) {
+						candidate.SourceStorage.OptionalAbsent = append(candidate.SourceStorage.OptionalAbsent, family)
 					} else if e != nil {
-						return nil, updateStateFailure("data_unknown")
+						return updateStateFailure("data_unknown")
 					}
 				}
 			}
-			record.ComponentUpdates = make(map[string]desktopupdate.NativeComponentUpdate, len(wanted))
+			candidate.ComponentUpdates = make(map[string]desktopupdate.NativeComponentUpdate, len(wanted))
 			for _, id := range wanted {
-				record.ComponentUpdates[id] = desktopupdate.NativeComponentUpdate{Source: source[id], Target: targetComponents[id]}
-			}
-		}
-		recheck := func() error {
-			installed, err := measureInstalledComponents(ctx, paths, cfg.Algorithm.RAGDisabled, identity.ReleaseID)
-			if err != nil {
-				return err
-			}
-			now, err := fullSourceDescriptors(paths, desktopupdate.LocalState{Components: installed})
-			if err != nil {
-				return err
-			}
-			wantedNow, err := wantedForSource(paths, identity.ReleaseID, now)
-			if err != nil {
-				return err
-			}
-			if !equalComponentDescriptors(source, now) || !slices.Equal(wanted, wantedNow) {
-				return updateStateFailure("offer_changed")
+				candidate.ComponentUpdates[id] = desktopupdate.NativeComponentUpdate{Source: source[id], Target: catalog[id]}
 			}
 			return nil
 		}
-		if err := nativeCommandError(desktopupdate.CreateNativeRecord(ctx, root, record, recheck)); err != nil {
+		if err := nativeCommandError(desktopupdate.CreateNativeRecord(ctx, root, record, selectComponents)); err != nil {
 			return nil, err
 		}
 	} else {
+		wanted := record.WantedComponents
+		if len(wanted) == 0 {
+			wanted = descriptorIDs(record.SourceComponents())
+		}
+		targetComponents := targetsForWanted(wanted, catalog)
 		if record.SourceDataProfile != local.DataProfile || decision.Edge == nil || decision.Edge.TargetDataProfile != record.TargetDataProfile || record.PackageSHA256 != target.Package.SHA256 || record.ComponentsSHA256 != target.Components.SHA256 ||
-			!equalComponentDescriptors(record.SourceComponents(), source) || !equalComponentDescriptors(record.EffectiveComponents(), targetComponents) || (len(record.WantedComponents) != 0 && !slices.Equal(record.WantedComponents, wanted)) {
+			!equalComponentDescriptors(record.EffectiveComponents(), targetComponents) {
 			return nil, updateStateFailure("offer_changed")
 		}
 	}
-	if len(record.WantedComponents) != 0 || len(targetComponents) == 0 {
+	if len(record.WantedComponents) != 0 || len(record.EffectiveComponents()) == 0 {
 		return desktopupdate.ReadNativeRecord(root)
 	}
 	stage, err := invokeCoreMaintenance(ctx, paths, "stage", record.TransactionID)
@@ -1114,11 +1034,7 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		if err != nil {
 			return blocked(err)
 		}
-		source, err := fullSourceDescriptors(paths, local)
-		if err != nil {
-			return blocked(err)
-		}
-		if local.Dirty || local.DataProfile != record.SourceDataProfile || !equalComponentDescriptors(source, record.SourceComponents()) {
+		if local.Dirty || local.DataProfile != record.SourceDataProfile {
 			return blocked(updateStateFailure("offer_changed"))
 		}
 		envelope, err := desktopupdate.ReadAcceptedEnvelope(identity, root)
@@ -1142,15 +1058,9 @@ func (c *CLI) updateBootstrapCommand(ctx context.Context, manager *RuntimeManage
 		if err != nil {
 			return blocked(err)
 		}
-		wanted := descriptorIDs(source)
-		if len(record.WantedComponents) != 0 {
-			wanted, err = wantedForSource(paths, identity.ReleaseID, source)
-			if err != nil {
-				return blocked(err)
-			}
-			if !slices.Equal(wanted, record.WantedComponents) {
-				return blocked(updateStateFailure("offer_changed"))
-			}
+		wanted := record.WantedComponents
+		if len(wanted) == 0 {
+			wanted = descriptorIDs(record.SourceComponents())
 		}
 		components := targetsForWanted(wanted, catalog)
 		if !equalComponentDescriptors(components, record.EffectiveComponents()) {
@@ -1409,10 +1319,10 @@ func verifyNativeStartup(ctx context.Context, root string, cfg RuntimeConfig, pa
 	if err != nil {
 		return nil, err
 	}
-	var components map[string]string
-	if len(record.WantedComponents) == 0 {
+	components := proof.Components
+	if len(record.WantedComponents) == 0 && len(record.EffectiveComponents()) != 0 {
 		components, err = measureInstalledComponents(ctx, paths, running.Algorithm.RAGDisabled, identity.ReleaseID)
-	} else {
+	} else if len(record.WantedComponents) != 0 {
 		var catalog *pythonComponentCatalog
 		catalog, err = loadPythonComponentCatalog(paths)
 		components = map[string]string{}
@@ -1523,13 +1433,12 @@ func adoptNativeRepair(ctx context.Context, cfg RuntimeConfig, paths RuntimePath
 		return nil, updateStateFailure("repair_target_not_accepted")
 	}
 	metadata := record.SourceComponents()
-	components := componentRevisions(metadata)
 	system, err := localUpdateSystemVersion(ctx)
 	if err != nil {
 		return nil, err
 	}
 	// Explicit adoption refreshes only the signed policy; it never installs an app.
-	local := desktopupdate.LocalState{SystemVersion: system, DataProfile: profile, Components: components, ComponentMetadata: metadata}
+	local := desktopupdate.LocalState{SystemVersion: system, DataProfile: profile, Components: map[string]string{}}
 	if _, err := desktopupdate.Discover(ctx, identity, local, root, nil, time.Now().UTC()); err != nil {
 		return nil, err
 	}
@@ -1537,8 +1446,7 @@ func adoptNativeRepair(ctx context.Context, cfg RuntimeConfig, paths RuntimePath
 	if err != nil {
 		return nil, err
 	}
-	_, sourceRAG := metadata["rag"]
-	request, _ := json.Marshal(map[string]any{"sourceReleaseId": record.SourceReleaseID, "failedTargetReleaseId": record.TargetReleaseID, "currentReleaseId": identity.ReleaseID, "dataProfile": profile, "sourceHadRAG": sourceRAG, "components": components, "componentMetadata": metadata})
+	request, _ := json.Marshal(map[string]any{"sourceReleaseId": record.SourceReleaseID, "failedTargetReleaseId": record.TargetReleaseID, "currentReleaseId": identity.ReleaseID, "dataProfile": profile})
 	accepted, err := desktopupdate.CheckRepairAcceptance(ctx, envelope, identity, request, root, time.Now().UTC())
 	if err != nil {
 		return nil, err

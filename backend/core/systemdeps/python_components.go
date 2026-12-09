@@ -304,8 +304,12 @@ for name in json.loads(sys.argv[2]):
 	return nil
 }
 
-func installPythonComponent(ctx context.Context, root string, entry PythonComponent, address string) (installErr error) {
-	if pythonComponentInstalled(root, entry) {
+func installPythonComponent(ctx context.Context, root string, entry PythonComponent, address string) error {
+	return installPythonComponentWithContentCheck(ctx, root, entry, address, false)
+}
+
+func installPythonComponentWithContentCheck(ctx context.Context, root string, entry PythonComponent, address string, verifyContent bool) (installErr error) {
+	if pythonComponentInstalled(root, entry) && (!verifyContent || reusableSelectedComponent(root, entry, true)) {
 		appLog.Logger.Info().Str("component", entry.ID).Str("revision", entry.Revision).Msg("python_component.install.reused")
 		return nil
 	}
@@ -353,6 +357,11 @@ func installPythonComponent(ctx context.Context, root string, entry PythonCompon
 	}
 	if err := verifyPythonComponent(ctx, payload, entry); err != nil {
 		return err
+	}
+	if verifyContent {
+		if err := writeSelectedComponentContent(payload, entry); err != nil {
+			return err
+		}
 	}
 	if err := os.WriteFile(filepath.Join(payload, ".ready"), []byte(entry.SHA256+"\n"), 0o644); err != nil {
 		return err

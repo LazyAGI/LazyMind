@@ -110,9 +110,11 @@ func TestInPlaceReplacementTargetsOnlyPreviouslyInstalledComponents(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			selected, err := fullSourceDescriptors(p, update.LocalState{Components: have})
-			if err != nil {
-				t.Fatalf("verified installed source was not retained: %v", err)
+			wanted, selected := sourceComponentSelection(p, update.Config{Platform: runtime.GOOS, Arch: runtime.GOARCH})
+			wantIDs := slices.Clone(tc.wanted)
+			slices.Sort(wantIDs)
+			if !slices.Equal(wanted, wantIDs) {
+				t.Fatalf("wrong optional selection: %v", wanted)
 			}
 			b, raw := replacementCatalog(t, "B", tc.abi)
 			file := filepath.Join(t.TempDir(), "B-components.json")
@@ -140,6 +142,27 @@ func TestInPlaceReplacementTargetsOnlyPreviouslyInstalledComponents(t *testing.T
 				t.Fatalf("B would load unverified A sites: %v", sites)
 			}
 		})
+	}
+}
+
+func TestSourceComponentSelectionKeepsPendingAndDamagedComponents(t *testing.T) {
+	p := RuntimePaths{RuntimeRoot: t.TempDir(), ResourcesRoot: t.TempDir()}
+	entries, raw := installedReplacementSource(t, p, []string{"cluster"}, false)
+	source := update.Config{ReleaseID: "source", Platform: runtime.GOOS, Arch: runtime.GOARCH}
+	cluster := entries["cluster"]
+	base := filepath.Join(p.RuntimeRoot, "deps", "python-components", "cluster")
+	if err := os.RemoveAll(filepath.Join(base, cluster.Revision)); err != nil {
+		t.Fatal(err)
+	}
+	replacementFile(t, filepath.Join(base, "catalog-"+cluster.Tag+".json"), []byte("bad receipt"))
+	if err := update.SaveSelectedComponents(p.RuntimeRoot, update.SelectedComponents{
+		ReleaseID: source.ReleaseID, TransactionID: strings.Repeat("a", 32), ComponentsSHA256: hexDigest(raw), Wanted: []string{"rag"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	wanted, _ := sourceComponentSelection(p, source)
+	if !slices.Equal(wanted, []string{"cluster", "rag"}) {
+		t.Fatalf("lost a previously selected or pending component: %v", wanted)
 	}
 }
 

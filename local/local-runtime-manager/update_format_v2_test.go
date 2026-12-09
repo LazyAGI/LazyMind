@@ -308,7 +308,11 @@ func TestUpdateFormatV2MeasuresExternalClusterSeparately(t *testing.T) {
 			got, err := measureDesktopUpdateState(t.Context(), f.cfg, f.paths)
 			if state == "damaged" {
 				if desktopupdate.ErrorCode(err) != "component_state_unknown" || got.DataProfile != "" {
-					t.Fatalf("damaged cluster authorized an update: %+v, %v", got, err)
+					t.Fatalf("strict component measurement missed damaged Cluster: %+v, %v", got, err)
+				}
+				app, err := measureDesktopUpdateStateForRelease(t.Context(), f.cfg, f.paths, "fixture", false)
+				if err != nil || app.Dirty || app.DataProfile != before.DataProfile || len(app.Components) != 0 {
+					t.Fatalf("damaged Cluster prevented measuring the business data for App update: %+v, %v", app, err)
 				}
 				return
 			}

@@ -146,8 +146,8 @@ def fixture_fingerprint(fixture):
     return hashlib.sha256(json.dumps(entries, separators=(',', ':')).encode()).hexdigest()
 
 
-def load_json(filename):
-    require(filename.stat().st_size <= MAX_METADATA, 'Update metadata exceeds the size limit')
+def load_json(filename, *, max_bytes=MAX_METADATA):
+    require(filename.stat().st_size <= max_bytes, 'Update metadata exceeds the size limit')
     return json.loads(filename.read_text(encoding='utf-8'))
 
 
@@ -564,7 +564,8 @@ def write_json(path, value):
 
 
 def windows_manifest_inventory(directory, release):
-    envelope = load_json(verified_installed_manifest(directory, release))
+    manifest = verified_installed_manifest(directory, release)
+    envelope = load_json(manifest, max_bytes=release['installedManifest']['size'])
     # The release descriptor comes from the verified policy or the sealed build.
     # Its digest authenticates the complete installed-manifest envelope.
     body = json.loads(base64.b64decode(envelope['payload'], validate=True))

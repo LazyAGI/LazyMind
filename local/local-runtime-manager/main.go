@@ -113,7 +113,10 @@ func (c *CLI) Run(ctx context.Context, args []string) error {
 		if err != nil {
 			return updateStateFailure("data_unknown")
 		}
-		state, err := measureDesktopUpdateState(ctx, cfg, paths)
+		// The packaged protocol selects the measurement format. The updater
+		// still verifies the signed policy and installation at their own gates.
+		identity, _ := readInstalledUpdateConfiguration(ctx, paths, "config")
+		state, err := measureDesktopUpdateStateForRelease(ctx, cfg, paths, "", identity.UpdaterProtocol != 2)
 		if err != nil {
 			return err
 		}
