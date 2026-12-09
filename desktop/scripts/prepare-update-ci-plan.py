@@ -172,6 +172,7 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
         raise PlanError('Automatic publication requires v2 records in the selected release mode')
     policy_url = config['policyURL']
     trial_branch = mode == 'windows-policy' and policy_url == publisher.WINDOWS_TRIAL_BRANCH_POLICY_URL
+    metadata_trial = trial_branch and evidence is None and not verify_source_only
     if expected_config := os.environ.get('LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON'):
         validate_publication_identity(records, expected_config)
     source = re.match(rf'^https://modelscope\.cn/datasets/({REPOSITORY})/resolve/master/', policy_url)
@@ -257,15 +258,28 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
                     if verify_source_only and (not baseline or not historical_records):
                         continue
                     loaded = historical_records.get(source_id)
+                    if loaded is None and metadata_trial and not baseline:
+                        # The existing signed graph retains older compatibility routes.
+                        continue
                     if loaded is None or loaded[0]['release'] != source:
                         raise PlanError('Source release record does not match published policy')
                     prior = loaded[0]
                     validate_record(prior, config)
+                    if metadata_trial and prior['formatProfile'] != target['formatProfile']:
+                        if baseline:
+                            raise PlanError('Cannot verify the latest Windows trial source against the new data format')
+                        continue
                     # Clients that need a bridge must also trust the new signed policy.
                     selected[source_id] = loaded
                     if verify_source_only:
                         continue
-                    edge = verified_edge(pair, prior, target, reports.pop((source_id, target_id), None), baseline)
+                    if metadata_trial:
+                        source_class = {field: prior['componentDescriptor'][field] for field in RAG_CLASS_FIELDS}
+                        transition = {'sourceClasses': [source_class],
+                                      'targetComponentsSHA256': target['release']['components']['sha256']}
+                        edge = {**pair, 'priority': 0, 'componentTransitions': {'rag': transition}}
+                    else:
+                        edge = verified_edge(pair, prior, target, reports.pop((source_id, target_id), None), baseline)
                     if edge is not None:
                         edges.append(edge)
     if reports:
@@ -288,6 +302,8 @@ def prepare(current, history, evidence, validator, output, *, repo=None, verify_
         plan = {'policySequence': sequence, 'issuedAt': now.isoformat(),
             'expiresAt': (now + timedelta(days=validity_days)).isoformat(), 'releaseIds': list(selected),
             'edges': edges, 'revoked': []}
+        if metadata_trial and previous is not None:
+            plan['windowsTrialMinimumSourceVersion'] = WINDOWS_TRIAL_MINIMUM_SOURCE_VERSION
         write_json(output / 'plan.json', plan)
 
 

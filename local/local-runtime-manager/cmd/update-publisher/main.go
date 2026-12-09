@@ -23,6 +23,8 @@ import (
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/releaseversion"
 )
 
+const windowsTrialPolicyURL = "https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/updates/windows-test/trial-1/in-place/branch/policy.json"
+
 type record struct {
 	FormatProfile       string                      `json:"formatProfile,omitempty"`
 	ComponentDescriptor *update.ComponentDescriptor `json:"componentDescriptor,omitempty"`
@@ -132,7 +134,12 @@ func assemble(p plan, records map[string]record) (update.Policy, update.Config, 
 			if source.FormatProfile == "" || edge.DataProfile != target.FormatProfile || target.ComponentDescriptor == nil || len(edge.RequiredComponents) != 0 {
 				return policy, config, errors.New("explicit source and target format records are required")
 			}
-			if err := verifyFormatEvidence(edge.FormatEvidence, edge.Source, edge.Target, source.FormatProfile, target.FormatProfile, target.Release.Components.SHA256, edge.ComponentTransitions["rag"].SourceClasses); err != nil {
+			windowsTrial := config.Mode == "windows-policy" && config.PolicyURL == windowsTrialPolicyURL && p.WindowsTrialMinimumSourceVersion == "0.0.61"
+			if windowsTrial && edge.FormatEvidence == "" {
+				if err := verifyWindowsTrialMetadata(source, target, edge); err != nil {
+					return policy, config, err
+				}
+			} else if err := verifyFormatEvidence(edge.FormatEvidence, edge.Source, edge.Target, source.FormatProfile, target.FormatProfile, target.Release.Components.SHA256, edge.ComponentTransitions["rag"].SourceClasses); err != nil {
 				return policy, config, err
 			}
 			migration := "format-v2"
@@ -160,6 +167,24 @@ func assemble(p plan, records map[string]record) (update.Policy, update.Config, 
 		}
 	}
 	return policy, config, nil
+}
+
+func verifyWindowsTrialMetadata(source, target record, edge edgePlan) error {
+	if source.Config.Mode != "windows-policy" || target.Config.Mode != "windows-policy" ||
+		source.FormatProfile != target.FormatProfile || source.Release.InstalledManifest == nil || target.Release.InstalledManifest == nil {
+		return errors.New("Windows trial metadata requires sealed source and target releases in the same data format")
+	}
+	transition := edge.ComponentTransitions["rag"]
+	if len(edge.ComponentTransitions) != 1 || transition.TargetComponentsSHA256 != target.Release.Components.SHA256 {
+		return errors.New("Windows trial target component catalog differs from its release record")
+	}
+	component := source.ComponentDescriptor
+	if component == nil || component.ID != "rag" || !reflect.DeepEqual(transition.SourceClasses, []update.ComponentSourceClass{{
+		Tag: component.Tag, PythonABI: component.PythonABI, BaseFingerprint: component.BaseFingerprint, Packages: component.Packages,
+	}}) {
+		return errors.New("Windows trial source component class differs from its release record")
+	}
+	return nil
 }
 
 func readPublication(name string, config update.Config, now time.Time, historical bool) (update.Policy, string, error) {
@@ -436,7 +461,13 @@ func run(args []string) error {
 		// Match the URLs the signer serializes, including their actual encoded size.
 		for i := range policy.Releases {
 			r := &policy.Releases[i]
-			for _, artifact := range []*update.Artifact{&r.Package, &r.Feed, &r.Components} {
+			artifacts := []*update.Artifact{&r.Package, &r.Feed, &r.Components}
+			if r.InstalledManifest != nil {
+				manifest := *r.InstalledManifest
+				r.InstalledManifest = &manifest
+				artifacts = append(artifacts, r.InstalledManifest)
+			}
+			for _, artifact := range artifacts {
 				artifact.URL, err = update.ResolveURL(config, artifact.URL)
 				if err != nil {
 					return err

@@ -202,6 +202,42 @@ class HistoricalReleasePlanTests(unittest.TestCase):
         self.assertEqual(plan['revoked'], [])
         self.assertEqual((self.root / 'sign/previous-envelope.json').read_bytes(), b'signed history')
 
+    def test_windows_trial_uses_verified_release_records_without_index_reports(self):
+        lane = 'updates/windows-test/trial-1/in-place/branch/'
+        source, target = self.seed_windows_policy(('0.5.84', '0.5.85'), lane)
+        self.policy['edges'] = []
+
+        def publish(output):
+            def verified_policy(_validator, _envelope, _config, *, source_only=False):
+                return source['release'] if source_only else self.policy
+
+            with patch.object(ci_plan, 'verified_policy', verified_policy):
+                ci_plan.prepare(self.root / 'current', self.root / 'history', None, Path('external-policy-verifier'),
+                                output, fetch=lambda _: io.BytesIO(b'signed history'))
+            return json.loads((output / 'plan.json').read_text(encoding='utf-8'))
+
+        output = self.root / 'metadata-plan'
+        plan = publish(output)
+        self.assertEqual(plan['releaseIds'], [target['release']['releaseId'], source['release']['releaseId']])
+        self.assertEqual(plan['policySequence'], self.policy['policySequence'] + 1)
+        self.assertEqual(plan['windowsTrialMinimumSourceVersion'], ci_plan.WINDOWS_TRIAL_MINIMUM_SOURCE_VERSION)
+        self.assertEqual((output / 'previous-envelope.json').read_bytes(), b'signed history')
+        self.assertEqual(len(plan['edges']), 1)
+        edge = plan['edges'][0]
+        self.assertEqual(edge['sourceReleaseId'], source['release']['releaseId'])
+        self.assertEqual(edge['targetReleaseId'], target['release']['releaseId'])
+        self.assertNotIn('formatEvidence', edge)
+        self.assertEqual(edge['componentTransitions']['rag']['sourceClasses'], [source['componentDescriptor']])
+        self.assertEqual(edge['componentTransitions']['rag']['targetComponentsSHA256'],
+                         target['release']['components']['sha256'])
+
+        path = self.root / 'history' / source['release']['releaseId'] / 'release.json'
+        tampered = json.loads(path.read_text(encoding='utf-8'))
+        tampered['release']['package']['sha256'] = 'f' * 64
+        write_json(path, tampered)
+        with self.assertRaisesRegex(ci_plan.PlanError, 'Source release record does not match published policy'):
+            publish(self.root / 'tampered')
+
     def test_windows_trial_same_key_publishes_direct_66_to_70(self):
         versions = ('0.0.61', '0.0.62', '0.0.63', '0.0.65', '0.0.66', '0.0.67', '0.0.68', '0.0.69', '0.0.70')
         records = self.seed_windows_policy(versions, 'updates/windows-test/trial-1/in-place/branch/')

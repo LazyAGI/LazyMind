@@ -97,6 +97,8 @@ jobs:
       installer_sha256: ${{ steps.package.outputs.installer_sha256 }}
       is_release: ${{ steps.release.outputs.is_tag }}
       update_enabled: ${{ steps.release.outputs.update_enabled }}
+      windows_trial_evidence_ready: ${{ steps.upload_windows_trial_metadata.outcome == 'success' }}
+      windows_trial_metadata_required: ${{ steps.publication_config.outputs.windows_trial_metadata_required }}
 
     steps:
       - name: Check for an existing alternate-source record
@@ -397,6 +399,7 @@ jobs:
             doctor
 
       - name: Validate update publication inputs
+        id: publication_config
         if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true'
         shell: pwsh
         env:
@@ -426,6 +429,9 @@ jobs:
           }
           $base = [Uri]::new([Uri]$configuration.policyURL, '.').AbsoluteUri
           "LAZYMIND_UPDATE_BASE_URL=$base" >> $env:GITHUB_ENV
+          $trialURL = 'https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/updates/windows-test/trial-1/in-place/branch/policy.json'
+          $metadataRequired = $env:IS_TAG -ne 'true' -and -not $env:BRANCH_CONFIG -and $configuration.policyURL -ceq $trialURL
+          "windows_trial_metadata_required=$($metadataRequired.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
 
       - name: Check first Windows update publication before packaging
         if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true'
@@ -593,6 +599,44 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Prepare Windows trial publication from the sealed build
+        id: windows_trial_metadata
+        if: >-
+          env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true' && env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' &&
+          steps.publication_config.outputs.windows_trial_metadata_required == 'true'
+        shell: pwsh
+        env:
+          APP_ROOT: ${{ steps.windows_policy_stage.outputs.app_root }}
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $validator = Join-Path $env:RUNNER_TEMP 'update-publisher.exe'
+          $plan = Join-Path $env:RUNNER_TEMP 'windows-trial-source-plan'
+          Push-Location local/local-runtime-manager
+          try {
+            go test ./internal/desktopupdate ./cmd/update-helper -run '^TestWindowsPolicy(PackagedHandoffWaitsForInstallerExit|PublicLauncherVerifiesRecoveryBeforeCreatingAppProcess|VerifyIdentityCLI)$' -count=1 -v
+            go build -o $validator ./cmd/update-publisher
+          } finally {
+            Pop-Location
+          }
+          python -B desktop/scripts/prepare-update-ci-plan.py `
+            --verify-source-only --current desktop/dist/update-publication `
+            --validator $validator --repo "$env:UPDATE_REPO" --output-dir $plan
+          python -B desktop/scripts/verify-update-ci-pairs.py `
+            --plan $plan --current desktop/dist/update-publication --platform windows --windows-trial-app "$env:APP_ROOT" `
+            --output desktop/dist/windows-trial-verification
+
+      - name: Upload Windows trial publication metadata
+        id: upload_windows_trial_metadata
+        if: steps.windows_trial_metadata.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-windows-trial-metadata-${{ github.run_id }}
+          path: desktop/dist/windows-trial-verification/
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Upload Windows RAG ZIP directly
         id: upload_rag
         uses: actions/upload-artifact@v7
@@ -671,6 +715,8 @@ jobs:
     with:
       platform: windows
       update_track: branch
+      windows_trial_artifact_evidence_ready: ${{ !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON != '' && needs['build-windows-installer'].outputs.windows_trial_evidence_ready == 'true' }}
+      windows_trial_metadata_required: ${{ !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && needs['build-windows-installer'].outputs.windows_trial_metadata_required == 'true' }}
 
     secrets:
       WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY: ${{ secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY }}

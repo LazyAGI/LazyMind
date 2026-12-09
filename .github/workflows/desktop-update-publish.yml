@@ -15,6 +15,14 @@ on:
         description: "The macOS installer runner supplied native format evidence for this run attempt"
         type: boolean
         default: false
+      windows_trial_artifact_evidence_ready:
+        description: "The Windows trial installer build supplied verified release metadata for this run"
+        type: boolean
+        default: false
+      windows_trial_metadata_required:
+        description: "The selected Windows trial policy uses sealed build metadata"
+        type: boolean
+        default: false
       unsigned_update_test:
         required: false
         type: boolean
@@ -42,11 +50,20 @@ concurrency:
 
 jobs:
   verify:
-    if: ${{ !(inputs.platform == 'macos' && inputs.mac_native_evidence_ready) }}
+    if: >-
+      ${{ !(inputs.platform == 'macos' && inputs.mac_native_evidence_ready) &&
+          !(inputs.platform == 'windows' && inputs.update_track == 'branch' && inputs.windows_trial_artifact_evidence_ready &&
+            !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON) }}
     name: Verify ${{ inputs.platform }} upgrade paths
-    runs-on: ${{ inputs.platform == 'macos' && 'macos-15' || 'windows-latest' }}
+    runs-on: ${{ inputs.platform == 'macos' && 'macos-15' || (inputs.platform == 'windows' && inputs.update_track == 'branch' && inputs.windows_trial_metadata_required) && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 90
     steps:
+      - name: Require sealed build metadata for the Windows trial
+        if: inputs.platform == 'windows' && inputs.update_track == 'branch' && inputs.windows_trial_metadata_required
+        shell: bash
+        run: |
+          echo '::error::Windows trial publication requires metadata from the sealed installer build.'
+          exit 1
       - name: Validate publication platform
         shell: bash
         env:
@@ -136,7 +153,10 @@ jobs:
     if: >-
       ${{ !cancelled() && !failure() &&
       ((!inputs.mac_native_evidence_ready && needs.verify.result == 'success') ||
-       (inputs.platform == 'macos' && inputs.mac_native_evidence_ready && needs.verify.result == 'skipped')) &&
+       (needs.verify.result == 'skipped' &&
+        ((inputs.platform == 'macos' && inputs.mac_native_evidence_ready) ||
+         (inputs.platform == 'windows' && inputs.update_track == 'branch' && inputs.windows_trial_artifact_evidence_ready &&
+          !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON)))) &&
       ((inputs.update_track == 'branch' && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch') ||
        (inputs.update_track == 'tag' && github.ref_type == 'tag' && github.ref_protected)) }}
     environment: >-
@@ -175,8 +195,16 @@ jobs:
           digest-mismatch: error
       - *download-windows-components
       - uses: actions/download-artifact@v8
+        if: inputs.platform != 'windows' || needs.verify.result != 'skipped'
         with:
           name: desktop-format-evidence-${{ inputs.platform }}-${{ github.run_id }}${{ inputs.mac_native_evidence_ready && format('-{0}', github.run_attempt) || '' }}
+          path: verification
+          digest-mismatch: error
+      - name: Download Windows trial publication metadata from the sealed build
+        if: inputs.platform == 'windows' && needs.verify.result == 'skipped'
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-windows-trial-metadata-${{ github.run_id }}
           path: verification
           digest-mismatch: error
       - name: Attach verified file deltas before signing the release

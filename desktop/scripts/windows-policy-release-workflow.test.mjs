@@ -76,6 +76,61 @@ function branchSignerContext(overrides = {}) {
   return context;
 }
 
+test("Windows trial uses sealed build metadata and keeps latest installer smoke", () => {
+  const trial = branchSignerContext();
+  trial.inputs.update_track = "branch";
+  trial.vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON = policyConfiguration;
+  trial.needs["build-windows-installer"] = { outputs: { windows_trial_evidence_ready: "true" } };
+  const caller = windowsWorkflow.jobs["publish-windows-branch"];
+  assert.ok(caller.needs.includes("test-windows-installer"));
+  assert.ok(windowsWorkflow.jobs["test-windows-installer"].steps.some(step => step.name === "Run packaged application smoke"));
+  assert.ok(windowsWorkflow.jobs["test-windows-installer"].steps.some(step => step.name === "Uninstall"));
+  const evidenceReady = caller.with.windows_trial_artifact_evidence_ready;
+  for (const [label, outputs, ordinaryConfig, skipNative] of [
+    ["trial artifacts ready", { windows_trial_evidence_ready: "true" }, "", true],
+    ["trial artifacts absent", {}, "", false],
+    ["trial artifacts explicitly unready", { windows_trial_evidence_ready: "false" }, "", false],
+    ["ordinary Windows branch configured", { windows_trial_evidence_ready: "true" }, policyConfiguration, false],
+  ]) {
+    trial.needs["build-windows-installer"].outputs = outputs;
+    trial.vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON = ordinaryConfig;
+    const resolved = evaluate(evidenceReady, trial);
+    assert.equal(Boolean(resolved), skipNative, label);
+    trial.inputs.windows_trial_artifact_evidence_ready = Boolean(resolved);
+    trial.needs.verify.result = "skipped";
+    assert.equal(enabled(publication.jobs.verify, trial), !skipNative, label);
+    assert.equal(enabled(publication.jobs.publish, trial), skipNative, label);
+  }
+
+  const official = signerContext("Windows");
+  official.inputs.windows_trial_artifact_evidence_ready = true;
+  official.needs.verify.result = "skipped";
+  assert.equal(enabled(publication.jobs.verify, official), true);
+  assert.equal(enabled(publication.jobs.publish, official), false);
+});
+
+test("the Windows trial fails before starting historical verification when metadata is missing", () => {
+  const trial = branchSignerContext();
+  trial.inputs.update_track = "branch";
+  trial.vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON = policyConfiguration;
+  trial.needs["build-windows-installer"] = { outputs: { windows_trial_metadata_required: "true" } };
+  const caller = windowsWorkflow.jobs["publish-windows-branch"];
+  trial.inputs.windows_trial_metadata_required = evaluate(caller.with.windows_trial_metadata_required, trial);
+  trial.inputs.windows_trial_artifact_evidence_ready = evaluate(caller.with.windows_trial_artifact_evidence_ready, trial);
+  assert.equal(trial.inputs.windows_trial_metadata_required, true);
+  assert.equal(trial.inputs.windows_trial_artifact_evidence_ready, false);
+  const [guard] = publication.jobs.verify.steps;
+  assert.equal(guard.name, "Require sealed build metadata for the Windows trial");
+  assert.equal(enabled(guard, trial), true);
+  assert.match(guard.run, /exit 1/);
+
+  trial.vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON = policyConfiguration;
+  trial.inputs.windows_trial_metadata_required = evaluate(caller.with.windows_trial_metadata_required, trial);
+  assert.equal(trial.inputs.windows_trial_metadata_required, false);
+  assert.equal(enabled(guard, trial), false);
+  assert.equal(enabled(guard, signerContext("Windows")), false);
+});
+
 function assertProtectedSigner(job, step, runnerOS) {
   const positive = signerContext(runnerOS);
   const receivesKey = context => {

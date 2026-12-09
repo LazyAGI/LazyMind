@@ -104,8 +104,8 @@ def validate_feed_extension(original, updated, release):
         raise ValueError('Native verification changed immutable delta build metadata')
 
 
-def finalize(current, verification, platform):
-    # Only the feed descriptor may change after the native compatibility check.
+def finalize(current, verification, platform, *, windows_trial_metadata=False):
+    # Only the feed descriptor may change after verifying compatibility.
     record_file, = current.glob('*/release.json')
     record = json.loads(record_file.read_bytes())
     release = record['release']
@@ -119,11 +119,17 @@ def finalize(current, verification, platform):
         sid = archive.stem
         if not ID.fullmatch(sid):
             raise ValueError('Invalid source directory')
-        report = json.loads((verification / 'evidence' / platform / (sid + '.json')).read_bytes())
-        source = json.loads((verification / 'records' / platform / sid / 'release.json').read_bytes())['release']
-        if (report['passed'] is not True or report['sourceReleaseId'] != sid
-                or report['targetReleaseId'] != rid or source['releaseId'] != sid):
-            raise ValueError('Delta is outside an admitted native pair')
+        source_record = json.loads((verification / 'records' / platform / sid / 'release.json').read_bytes())
+        source = source_record['release']
+        if source['releaseId'] != sid:
+            raise ValueError('Delta source differs from its verified release record')
+        if windows_trial_metadata:
+            if platform != 'windows' or source_record['formatProfile'] != record['formatProfile']:
+                raise ValueError('Delta is outside a verified Windows trial metadata pair')
+        else:
+            report = json.loads((verification / 'evidence' / platform / (sid + '.json')).read_bytes())
+            if report['passed'] is not True or report['sourceReleaseId'] != sid or report['targetReleaseId'] != rid:
+                raise ValueError('Delta is outside an admitted native pair')
         sources[sid] = source['package']['sha256']
     proof = None
     if release['platform'] == 'windows':

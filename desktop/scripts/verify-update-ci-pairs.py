@@ -1,6 +1,7 @@
 """Run native source-to-target probes for one platform's verified CI plan."""
 
 import argparse
+import base64
 import json
 import runpy
 from pathlib import Path
@@ -8,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-
 
 def verify_pairs(plan, current, output, platform, unsigned_test, target_components_dir=None):
     reports = output / 'evidence' / platform
@@ -51,6 +51,80 @@ def verify_pairs(plan, current, output, platform, unsigned_test, target_componen
     (output / (platform + '-baseline.json')).write_text(json.dumps(baseline_pairs), encoding='utf-8')
 
 
+def prepare_windows_trial_pairs(plan, current, output, app):
+    tools = runpy.run_path(str(Path(__file__).with_name('verify-update-format.py')))
+    publisher = tools['load_script']('publish-desktop-update.py')
+    delta = tools['load_script']('desktop-update-delta.py')
+    target_dir, = (record.parent for record in current.glob('*/release.json'))
+    target, _, _, target_components = tools['release_inputs'](target_dir, False)
+    config, release = target['config'], target['release']
+    if config['mode'] != 'windows-policy' or config['policyURL'] != publisher.WINDOWS_TRIAL_BRANCH_POLICY_URL:
+        raise ValueError('Build metadata is supported only for the Windows trial publication')
+    resources = app.resolve(strict=True) / 'resources'
+    target_files = {item['path']: item['sha256'] for item in tools['windows_manifest_inventory'](resources, release)}
+    recipe = 'resources/runtime/config/update-format-v2.json'
+    runtime = 'resources/runtime/python-runtime.zip'
+    if tools['format_profile'](resources / 'runtime') != target['formatProfile'] or not target_files.get(recipe):
+        raise ValueError('Trial build data format differs from the sealed application')
+
+    pairs = tools['load_json'](plan / 'pairs.json')
+    edges = []
+    recent = set()
+    if pairs:
+        # This is the same envelope verified before pairs.json was emitted.
+        envelope = tools['load_json'](plan / 'previous-envelope.json')
+        previous = json.loads(base64.b64decode(envelope['payload'], validate=True))
+        edges = previous['edges'] or []
+        target_version = delta.semver(release['version'])
+        # Count the published versions before applying source eligibility.
+        # A revoked or incompatible release does not move the window back.
+        recent = delta.recent_delta_source_ids(
+            old for old in previous['releases']
+            if old['platform'] == release['platform'] and old['arch'] == release['arch']
+            and delta.semver(old['version']) < target_version
+        )
+    output.mkdir(parents=True)
+    with tempfile.TemporaryDirectory(prefix='lm-windows-trial-metadata-') as temp:
+        for pair in pairs:
+            old = pair['sourceRelease']
+            sid = old['releaseId']
+            scratch = Path(temp) / sid
+            scratch.mkdir()
+            _, catalog = tools['download_source'](old, target, scratch, include_feed=sid in recent,
+                                                 include_package=False)
+            files = {item['path']: item['sha256'] for item in tools['windows_manifest_inventory'](scratch, old)}
+            old_components, component = tools['release_catalog'](catalog, old)
+            profile = target['formatProfile']
+            known_profile = any(
+                (edge['sourceReleaseId'] == sid and profile in edge['sourceDataProfiles'])
+                or (edge['targetReleaseId'] == sid and profile == edge['targetDataProfile'])
+                for edge in edges
+            )
+            matching_format = files.get(recipe) == target_files[recipe] or known_profile
+            if not matching_format or not set(old_components) <= set(target_components):
+                if pair['baseline']:
+                    raise ValueError('Cannot verify the latest Windows trial source against the new data format and components')
+                continue
+            source_identity = {key: old[key] for key in ('releaseId', 'version', 'platform', 'arch',
+                                                          'signingIdentity', 'updaterProtocol')}
+            source_config = {**config, **source_identity}
+            record = output / 'records' / 'windows' / sid / 'release.json'
+            record.parent.mkdir(parents=True)
+            tools['write_json'](record, {'config': source_config, 'release': old, 'formatProfile': profile,
+                                        'manifestSHA256': files['resources/runtime/manifest.json'],
+                                        'componentDescriptor': component})
+            if sid in recent and files.get(runtime) == target_files[runtime]:
+                archives = output / 'delta' / release['releaseId'] / 'deltas'
+                tools['build_windows_pair_delta'](archives, scratch, old, release, resources, target_dir)
+                archive = archives / (sid + '.zip')
+                if archive.is_file() and archive.stat().st_size >= release['package']['size']:
+                    archive.unlink()
+
+    shutil.copyfile(plan / 'expected-policy-sha256', output / 'windows-policy-sha256')
+    target_record = tools['load_script']('desktop_delta_feed.py').finalize(current, output, 'windows', windows_trial_metadata=True)
+    tools['write_json'](output / 'windows-target.json', target_record)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ['plan', 'current', 'output']:
@@ -58,4 +132,12 @@ if __name__ == '__main__':
     parser.add_argument('--platform', required=True, choices=['macos', 'windows'])
     parser.add_argument('--target-components-dir', type=Path)
     parser.add_argument('--unsigned-test', action='store_true')
-    verify_pairs(**vars(parser.parse_args()))
+    parser.add_argument('--windows-trial-app', type=Path)
+    arguments = vars(parser.parse_args())
+    app = arguments.pop('windows_trial_app')
+    if app is None:
+        verify_pairs(**arguments)
+    elif arguments['platform'] == 'windows' and not arguments['unsigned_test'] and arguments['target_components_dir'] is None:
+        prepare_windows_trial_pairs(arguments['plan'], arguments['current'], arguments['output'], app)
+    else:
+        parser.error('Expected only a sealed Windows trial build for metadata verification')
