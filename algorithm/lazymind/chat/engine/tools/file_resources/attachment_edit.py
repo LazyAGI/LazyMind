@@ -8,7 +8,7 @@ import uuid
 
 import lazyllm
 
-from lazymind.chat.engine.tools.conversation_workspace import chat_agent_workspace
+from lazymind.chat.engine.tools.conversation_workspace import chat_agent_workspace, pptx_storage_path
 
 from lazymind.chat.engine.tools.chat_artifact import save_chat_file
 from lazymind.chat.engine.tools.text_edit import (
@@ -42,7 +42,10 @@ class AttachmentEditDraft:
         identity = '\n'.join((user_id, conversation_id, source))
         draft_key = hashlib.sha256(identity.encode('utf-8')).hexdigest()
         workspace = chat_agent_workspace(user_id, conversation_id)
-        draft_path = os.path.join(workspace, 'attachment-edits', draft_key, filename)
+        root = os.path.join(workspace, 'attachment-edits', draft_key)
+        draft_path = (
+            pptx_storage_path(root, filename) if filename.lower().endswith('.pptx') else os.path.join(root, filename)
+        )
         artifact_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f'lazymind:attachment-edit:{identity}'))
         return cls(source, draft_path, artifact_id, filename)
 

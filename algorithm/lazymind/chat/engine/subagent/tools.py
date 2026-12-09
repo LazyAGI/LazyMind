@@ -1972,22 +1972,28 @@ def edit_presentation(
         if (not os.path.isfile(template_path) or Path(template_path).suffix.lower() != '.pptx'
                 or Path(effective).suffix.lower() != '.pptx'):
             raise ToolExecutionError('apply_template only supports PPTX source and PPTX template files')
-        os.makedirs(draft.root, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix='template-', dir=draft.root) as temporary:
-            candidate = Path(temporary) / draft.filename
-            try:
-                from lazymind.chat.engine.tools.file_resources.pptx_template_apply import apply_pptx_template
-                stats = apply_pptx_template(Path(effective), Path(template_path), candidate)
-            except (OSError, ValueError) as exc:
-                raise ToolExecutionError(str(exc)) from exc
+        from lazymind.chat.engine.tools.file_resources.pptx_template_apply import apply_pptx_template
+        candidate = None
+        try:
+            os.makedirs(draft.root, exist_ok=True)
+            fd, temporary = tempfile.mkstemp(prefix='', suffix='.pptx', dir=draft.root)
+            candidate = Path(temporary)
+            os.close(fd)
+            stats = apply_pptx_template(Path(effective), Path(template_path), candidate)
             os.replace(candidate, draft.draft_path)
+        except (OSError, ValueError) as exc:
+            raise ToolExecutionError(str(exc)) from exc
+        finally:
+            if candidate is not None:
+                candidate.unlink(missing_ok=True)
         artifact = _publish_attachment_edit(draft, source_tool='edit_presentation')
         return {
             'status': 'ok', 'action': normalized_action,
             'source_filename': os.path.basename(matched),
             'template_filename': os.path.basename(template_path),
             **stats, **artifact,
-            'message': 'Applied the PPTX template and published a new editable copy in main Chat.',
+            'message': 'Applied the PPTX template and published a new editable copy in main Chat. '
+                       'Use file_markdown for the download link so the user can choose where to save it.',
         }
     if normalized_action in ('inspect_content', 'edit_content', 'format_text') or (
             normalized_action == 'replace_fonts' and (native_artifact is not None or slot_ids is not None)):

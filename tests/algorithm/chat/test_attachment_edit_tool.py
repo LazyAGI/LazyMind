@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from lazyllm.tools.agent import ToolExecutionError
@@ -203,10 +205,13 @@ def test_apply_rejects_stale_preview(monkeypatch, tmp_path):
         )
 
 
-def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(monkeypatch, tmp_path):
+@pytest.mark.parametrize('long_windows_path', [False, True])
+def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(monkeypatch, tmp_path, long_windows_path):
     from pptx import Presentation
+    from lazymind.chat.engine.tools import conversation_workspace
 
-    source = tmp_path / 'source.pptx'
+    name = ('source-' + 'x' * 50 if long_windows_path else 'source') + '.pptx'
+    source = tmp_path / name
     template = tmp_path / 'template.pptx'
     source_prs = Presentation()
     slide = source_prs.slides.add_slide(source_prs.slide_layouts[1])
@@ -220,30 +225,45 @@ def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(monke
 
     monkeypatch.setattr(
         attachment_tools, '_resolve_attachment',
-        lambda name, turn=None: (str({'source.pptx': source, 'template.pptx': template}[name]), None),
+        lambda filename, turn=None: (str({name: source, 'template.pptx': template}[filename]), None),
     )
     monkeypatch.setattr(attachment_edit.lazyllm, 'globals', {
         'agentic_config': {'user_id': 'user-1', 'conversation_id': 'conversation-1'},
     })
-    monkeypatch.setattr(
-        attachment_edit, 'chat_agent_workspace',
-        lambda user_id, conversation_id: str(tmp_path / 'workspace'),
-    )
+    workspace = tmp_path / 'workspace'
+    if long_windows_path:
+        # With the attachment hash added, the draft directory reaches 232
+        # characters and the original basename exceeds Windows' path limit.
+        workspace = Path(str(workspace).ljust(150, 'w'))
+        monkeypatch.setattr(conversation_workspace, 'os', SimpleNamespace(name='nt', path=os.path))
+        from lazymind.chat.engine.tools.file_resources import pptx_template_apply
+        apply_template = pptx_template_apply.apply_pptx_template
+
+        def apply_with_windows_limit(source, template, output):
+            assert len(str(output)) < 260
+            return apply_template(source, template, output)
+
+        monkeypatch.setattr(pptx_template_apply, 'apply_pptx_template', apply_with_windows_limit)
+    monkeypatch.setattr(attachment_edit, 'chat_agent_workspace', lambda *_: str(workspace))
     published = {}
 
     def fake_save(filename, path, caption=None, artifact_id=None, replace_existing=False, **kwargs):
-        published.update(filename=filename, content=Path(path).read_bytes())
+        published.update(filename=filename, path=path, content=Path(path).read_bytes())
         return {'artifact_id': artifact_id, 'filename': filename, 'message': 'saved'}
 
     monkeypatch.setattr(attachment_edit, 'save_chat_file', fake_save)
     result = attachment_tools.edit_presentation(
-        'source.pptx', 'apply_template', template_filename='template.pptx',
+        name, 'apply_template', template_filename='template.pptx',
     )
 
     assert result['status'] == 'ok'
     assert result['action'] == 'apply_template'
     assert result['slide_count'] == 1
-    assert published['filename'] == 'source.pptx'
+    assert published['filename'] == name
+    if long_windows_path:
+        assert len(published['path']) < 260
+        assert Path(published['path']).name == 'file.pptx'
+        assert list(Path(published['path']).parent.iterdir()) == [Path(published['path'])]
     assert source.read_bytes() == original_source
     assert template.read_bytes() == original_template
     applied = tmp_path / 'applied.pptx'
