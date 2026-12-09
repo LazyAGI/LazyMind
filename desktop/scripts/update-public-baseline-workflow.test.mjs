@@ -15,11 +15,11 @@ const { jobs } = workflow;
 
 // These publication gates use boolean/string comparisons and Actions status
 // functions. Evaluate those exact expressions with the caller's actual inputs.
-function enabled(condition, verification = "success", platform = "macos", ready = false) {
+function enabled(condition, verification = "success", platform = "macos", ready = false, { updateTrack = "tag", unsigned = false } = {}) {
   if (condition === undefined) return true;
   return vm.runInNewContext(condition.replace(/^\$\{\{\s*|\s*\}\}$/g, ""), {
-    inputs: { platform, update_track: "tag", unsigned_update_test: false, mac_native_evidence_ready: ready },
-    github: { event_name: "push", ref_type: "tag", ref_protected: true },
+    inputs: { platform, update_track: updateTrack, unsigned_update_test: unsigned, mac_native_evidence_ready: ready },
+    github: { event_name: updateTrack === "tag" ? "push" : "workflow_dispatch", ref_type: updateTrack, ref_protected: updateTrack === "tag" },
     matrix: { platform }, vars: { LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON: '{"mode":"windows-policy"}' }, fromJSON: JSON.parse,
     needs: { verify: { result: verification }, publish: { outputs: { lanes: '["macos"]' } } }, cancelled: () => false, failure: () => verification === "failure",
   });
@@ -163,21 +163,23 @@ test("only a macOS caller with current-attempt evidence can replace reusable nat
 });
 
 test("macOS native evidence, release and public signing records belong to this attempt", () => {
-  const downloads = jobs.publish.steps.filter(step => step.uses?.startsWith("actions/download-artifact@") &&
+  const downloadSteps = jobs.publish.steps.filter(step => step.uses?.startsWith("actions/download-artifact@") &&
     ["publication/current-${{ inputs.platform }}", "verification"].includes(step.with.path));
-  assert.equal(downloads.length, 2);
   const save = jobs.publish.steps.find(step => step.name === "Save public publication records");
-  for (const attempt of [1, 2]) {
-    for (const unsigned of [true, false]) {
-      const context = { inputs: { platform: "macos", mac_native_evidence_ready: true, unsigned_update_test: unsigned },
+  for (const [updateTrack, unsigned] of [["tag", false], ["tag", true], ["branch", false], ["branch", true]]) {
+    const options = { updateTrack, unsigned };
+    const nativeDownloads = downloadSteps.filter(step => enabled(step.if, "skipped", "macos", true, options));
+    const verifiedDownloads = downloadSteps.filter(step => enabled(step.if, "success", "macos", false, options));
+    assert.ok([...nativeDownloads, ...verifiedDownloads].every(step => step.with["digest-mismatch"] === "error"));
+    for (const attempt of [1, 2]) {
+      const context = { inputs: { platform: "macos", update_track: updateTrack, mac_native_evidence_ready: true, unsigned_update_test: unsigned },
         github: { run_id: 154, run_attempt: attempt }, format: (template, value) => template.replace("{0}", value) };
       assert.equal(expand(jobs.publish["runs-on"], context), "ubuntu-latest");
-      assert.deepEqual(downloads.map(step => expand(step.with.name, context)),
+      assert.deepEqual(nativeDownloads.map(step => expand(step.with.name, context)),
         [`desktop-update-macos-154-${attempt}`, `desktop-format-evidence-macos-154-${attempt}`]);
-      assert.ok(downloads.every(step => step.with["digest-mismatch"] === "error"));
       assert.equal(expand(save.with.name, context), `desktop-update-policy-macos-154-${attempt}`);
       context.inputs.mac_native_evidence_ready = false;
-      assert.deepEqual(downloads.map(step => expand(step.with.name, context)),
+      assert.deepEqual(verifiedDownloads.map(step => expand(step.with.name, context)),
         ["desktop-update-macos-154", "desktop-format-evidence-macos-154"]);
       assert.equal(expand(save.with.name, context), unsigned ? "desktop-update-policy-154" : "desktop-update-policy-macos-154");
     }
