@@ -4802,6 +4802,8 @@ components:
                 free_conversation_count:
                     format: int64
                     type: integer
+                is_task_conv:
+                    type: boolean
                 latest_successful_run_id:
                     nullable: true
                     type: string
@@ -25898,6 +25900,12 @@ paths:
     /api/core/conversation-organizer-runs:
         post:
             operationId: startConversationOrganizer
+            parameters:
+                - in: query
+                  name: is_task_conv
+                  required: false
+                  schema:
+                    type: boolean
             responses:
                 "202":
                     content:
@@ -26162,6 +26170,12 @@ paths:
     /api/core/conversation-organizer-runs:latest:
         get:
             operationId: getLatestConversationOrganizer
+            parameters:
+                - in: query
+                  name: is_task_conv
+                  required: false
+                  schema:
+                    type: boolean
             responses:
                 "200":
                     content:

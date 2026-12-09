@@ -102,8 +102,8 @@ func TestRepositoryStructuredMigrationCatalogLoads(t *testing.T) {
 		v03.Aggregate == nil || v03.Aggregate.Version != 20260805000000 {
 		t.Fatalf("unexpected v0_3 mode: %#v", v03)
 	}
-	if len(v03.Dev) != 168 {
-		t.Fatalf("v0_3 dev migration count=%d, want 168", len(v03.Dev))
+	if len(v03.Dev) != 169 {
+		t.Fatalf("v0_3 dev migration count=%d, want 169", len(v03.Dev))
 	}
 	for _, version := range []uint64{
 		20261125064718, 20261125075906, 20261125091535,

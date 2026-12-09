@@ -277,14 +277,14 @@ func TestOrganizerNameLockIsUserScoped(t *testing.T) {
 	if err := db.Create(&run).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := requireOrganizerNamesUnlocked(db.DB, "u"); err == nil {
+	if err := requireGroupNamesUnlocked(db.DB, "u", false); err == nil {
 		t.Fatal("canceling run released names")
 	}
-	if err := requireOrganizerNamesUnlocked(db.DB, "other"); err != nil {
+	if err := requireGroupNamesUnlocked(db.DB, "other", false); err != nil {
 		t.Fatal(err)
 	}
 	db.Model(&run).Update("status", "canceled")
-	if err := requireOrganizerNamesUnlocked(db.DB, "u"); err != nil {
+	if err := requireGroupNamesUnlocked(db.DB, "u", false); err != nil {
 		t.Fatal(err)
 	}
 }

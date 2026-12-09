@@ -76,6 +76,7 @@ steps:
       - {material: manuscript_text, required: false, transport: path}
       - {material: paper_topic, required: false, transport: path}
       - {material: review_request, required: false, transport: path}
+      - {material: target_venue, required: false, transport: path}
       - {material: paper_source_policy, required: false, transport: path}
       - {material: paper_execution_policy, required: false, transport: path}
     outputs:
@@ -94,19 +95,24 @@ steps:
     tools_only: true
     prompt: |
       Distinguish prior academic papers from user study/background material. Plan complementary queries, screen
-      real candidates, obtain actual text, record reading scope and compare methods, results and limitations.
-      Decide whether additional retrieval is needed within the source scope and budget. Write a synthesis and
-      research positioning, not a list of disconnected summaries. Only use real selected sources, with stable
-      source IDs and actual bibliographic facts. Background does not count as literature. Output evidence and
-      selected papers; preserve source facts exactly, adding only reading judgments and citation formatting.  Read
-      the complete pinned scenario/execution.md and this step method before acting. Call paper_prepare_inputs to
-      read actual inputs, output fields and schemas; use paper_read_material for full source pages. You are the
-      executing Agent: perform the reasoning, generation, checking and finite repair yourself. Do not call
-      run_paper_step or ask LazyMind for model responses. Keep source and computation receipts. Native execution
-      finishes through paper_submit_candidate; external execution uses paper_prepare_candidate and returns its
-      exact artifact bundle to the controller for publication and completion. Never substitute a source filename
-      or a summary for its content. Program validation does not establish scientific correctness. Stop at the
-      current user-review boundary and do not claim approval.
+      real candidates, obtain actual text, respect actual reading granularity and compare methods, results and
+      limitations analytically. Decide whether additional retrieval is needed within the source scope and budget.
+      Write a top-venue or graduate-thesis style thematic synthesis and research positioning using claim-first
+      paragraphs, clustered citations, relevance-weighted depth and crisp transitions, not author-by-author
+      stringing, paper-by-paper lists or survey-report material inventories. Lead with findings and their
+      relation to the research theme, then state necessary evidence boundaries concisely at the corresponding
+      conclusion rather than repeating defensive disclaimers.
+      Only use real selected sources, with stable source IDs and actual bibliographic facts. Background does not
+      count as literature. Output evidence and selected papers; preserve source facts exactly, adding only reading
+      judgments and citation formatting.  Read the complete pinned scenario/execution.md and this step method
+      before acting. Call paper_prepare_inputs to read actual inputs, output fields and schemas; use
+      paper_read_material for full source pages. You are the executing Agent: perform the reasoning, generation,
+      checking and finite repair yourself. Do not call run_paper_step or ask LazyMind for model responses. Keep
+      source and computation receipts. Native execution finishes through paper_submit_candidate; external
+      execution uses paper_prepare_candidate and returns its exact artifact bundle to the controller for
+      publication and completion. Never substitute a source filename or a summary for its content. Program
+      validation does not establish scientific correctness. Stop at the current user-review boundary and do not
+      claim approval.
     tools: [paper_prepare_inputs, paper_read_material, paper_knowledge_documents, paper_knowledge_read, paper_import_sources, paper_search, paper_read_paper, paper_submit_candidate, paper_read_result]
     terminal_tools: [paper_submit_candidate]
     inputs:
@@ -117,6 +123,7 @@ steps:
       - {material: manuscript_text, required: false, transport: path}
       - {material: paper_topic, required: false, transport: path}
       - {material: review_request, required: false, transport: path}
+      - {material: target_venue, required: false, transport: path}
       - {material: research_topic_pool, required: false, transport: path}
       - {material: research_topic_document, required: false, transport: path}
       - {material: recovery_research_pool, required: false, transport: path}
@@ -159,6 +166,7 @@ steps:
       - {material: manuscript_text, required: false, transport: path}
       - {material: paper_topic, required: false, transport: path}
       - {material: review_request, required: false, transport: path}
+      - {material: target_venue, required: false, transport: path}
       - {material: research_topic_pool, required: false, transport: path}
       - {material: research_topic_document, required: false, transport: path}
       - {material: literature_review_pool, required: false, transport: path}
@@ -204,6 +212,7 @@ steps:
       - {material: manuscript_text, required: false, transport: path}
       - {material: paper_topic, required: false, transport: path}
       - {material: review_request, required: false, transport: path}
+      - {material: target_venue, required: false, transport: path}
       - {material: research_topic_pool, required: false, transport: path}
       - {material: research_topic_document, required: false, transport: path}
       - {material: literature_review_pool, required: false, transport: path}
@@ -257,6 +266,7 @@ steps:
       - {material: manuscript_text, required: false, transport: path}
       - {material: paper_topic, required: false, transport: path}
       - {material: review_request, required: false, transport: path}
+      - {material: target_venue, required: false, transport: path}
       - {material: research_topic_pool, required: false, transport: path}
       - {material: research_topic_document, required: false, transport: path}
       - {material: literature_review_pool, required: false, transport: path}
@@ -292,17 +302,22 @@ steps:
     route: choice
     tools_only: true
     prompt: |
-      Plan an editable paper outline from the actual research evidence and current request. State a coherent
-      contribution, argument, methods, evaluation, results and limitations as applicable. Honor language, total
-      word budget and required sections, allocate section budgets and chart ownership. Submit only the outline.
-      The controller handles approval and continuation after publication. Read the complete pinned
-      scenario/execution.md and this step method before acting. Call paper_prepare_inputs to read actual inputs,
-      output fields and schemas; use paper_read_material for full source pages. You are the executing Agent:
-      perform the reasoning, generation, checking and finite repair yourself. Do not call run_paper_step or ask
-      LazyMind for model responses. Keep source and computation receipts. Native execution finishes through
-      paper_submit_candidate; external execution uses paper_prepare_candidate and returns its exact artifact
-      bundle to the controller for publication and completion. Never substitute a source filename or a summary for
-      its content. Program validation does not establish scientific correctness. Report only actual approvals.
+      Plan an editable, argument-driven academic outline from the actual research evidence and current request,
+      matching top-tier journal/conference or graduate-thesis conventions. Specify each section's central claim,
+      informative claim-led or question-led subheadings and hypothesis-motivating comparative literature axes
+      rather than a material-inventory checklist or verbatim F2 recap; keep Abstract and Conclusion compact, keep
+      raw scripts and internal IDs out of main prose, and consolidate limitations into their natural sections
+      instead of repeating disclaimers under every heading. Honor language, total word budget and required
+      sections, allocate section budgets and chart ownership. Submit only the outline. The controller handles
+      approval and continuation after publication.
+      Read the complete pinned scenario/execution.md and this step method before acting. Call paper_prepare_inputs
+      to read actual inputs, output fields and schemas; use paper_read_material for full source pages. You are the
+      executing Agent: perform the reasoning, generation, checking and finite repair yourself. Do not call
+      run_paper_step or ask LazyMind for model responses. Keep source and computation receipts. Native execution
+      finishes through paper_submit_candidate; external execution uses paper_prepare_candidate and returns its
+      exact artifact bundle to the controller for publication and completion. Never substitute a source filename or
+      a summary for its content. Program validation does not establish scientific correctness. Report only actual
+      approvals.
     tools: [paper_prepare_inputs, paper_read_material, paper_knowledge_documents, paper_knowledge_read, paper_submit_candidate, paper_read_result]
     terminal_tools: [paper_submit_candidate]
     inputs:
@@ -313,6 +328,7 @@ steps:
       - {material: manuscript_text, required: false, transport: path}
       - {material: paper_topic, required: false, transport: path}
       - {material: review_request, required: false, transport: path}
+      - {material: target_venue, required: false, transport: path}
       - {material: research_topic_pool, required: false, transport: path}
       - {material: research_topic_document, required: false, transport: path}
       - {material: literature_review_pool, required: false, transport: path}
@@ -337,18 +353,23 @@ steps:
     route: choice
     tools_only: true
     prompt: |
-      Draft from the outline revision selected by Runtime and the bound evidence. Preserve required sections,
-      requested language/length, real citations, exact measurements, units, source conditions and figure bindings. Explain
-      gaps where they matter and preserve the actual evidence. Read draft_sections and write only pending
-      chapters. Save each complete chapter with paper_save_section and submit the assembled manuscript.
-      Read the complete pinned
+      Draft from the outline revision selected by Runtime and the bound evidence in authentic top-venue or
+      graduate-thesis academic prose. Preserve required sections, requested language/length, real citations, exact
+      measurements, units, source conditions and figure bindings. Use claim-first literature synthesis with
+      clustered citations, crisp sentences, natural scientific variable names (no leaked internal IDs, raw column
+      names or unrequested code dumps) and logical rather than tour-guide transitions. Present findings and
+      analytical comparisons before concise local boundaries, avoid report-style material commentary and repeated
+      defensive disclaimers, keep Abstract and Conclusion tight, and consolidate broader limitations into
+      Discussion/Limitations; no fabricated results. Read draft_sections and write only pending chapters. Save
+      each complete chapter with paper_save_section and submit the assembled manuscript. Read the complete pinned
       scenario/execution.md and this step method before acting. Call paper_prepare_inputs to read actual inputs,
-      output fields and schemas; use paper_read_material for full source pages. You are the executing Agent:
-      perform the reasoning, generation, checking and finite repair yourself. Do not call run_paper_step or ask
-      LazyMind for model responses. Keep source and computation receipts. Native execution finishes through
-      paper_submit_candidate; external execution uses paper_prepare_candidate and returns its exact artifact
-      bundle to the controller for publication and completion. Never substitute a source filename or a summary for
-      its content. Program validation does not establish scientific correctness. Stop at the current user-review
+      output fields and schemas. Check the complete manuscript for accuracy and scholarly register. Repair it
+      before submitting the manuscript text. Use paper_read_material for full source pages. You are the executing
+      Agent: perform the reasoning, generation, checking and finite repair yourself. Do not call run_paper_step or
+      ask LazyMind for model responses. Keep source and computation receipts. Native execution finishes through
+      paper_submit_candidate; external execution uses paper_prepare_candidate and returns its exact artifact bundle
+      to the controller for publication and completion. Never substitute a source filename or a summary for its
+      content. Program validation does not establish scientific correctness. Stop at the current user-review
       boundary and do not claim approval.
     tools: [paper_prepare_inputs, paper_save_section, paper_read_material, paper_knowledge_documents, paper_knowledge_read, paper_submit_candidate, paper_read_result]
     terminal_tools: [paper_submit_candidate]
@@ -375,6 +396,7 @@ steps:
       - {material: manuscript_text, required: false, transport: path}
       - {material: paper_topic, required: false, transport: path}
       - {material: review_request, required: false, transport: path}
+      - {material: target_venue, required: false, transport: path}
       - {material: research_topic_pool, required: false, transport: path}
       - {material: research_topic_document, required: false, transport: path}
       - {material: literature_review_pool, required: false, transport: path}
@@ -430,6 +452,7 @@ steps:
       - {material: manuscript_text, required: false, transport: path}
       - {material: paper_topic, required: false, transport: path}
       - {material: review_request, required: false, transport: path}
+      - {material: target_venue, required: false, transport: path}
       - {material: research_topic_pool, required: false, transport: path}
       - {material: research_topic_document, required: false, transport: path}
       - {material: literature_review_pool, required: false, transport: path}
@@ -482,6 +505,7 @@ steps:
       - {material: manuscript_text, required: false, transport: path}
       - {material: paper_topic, required: false, transport: path}
       - {material: review_request, required: false, transport: path}
+      - {material: target_venue, required: false, transport: path}
       - {material: research_topic_pool, required: false, transport: path}
       - {material: research_topic_document, required: false, transport: path}
       - {material: literature_review_pool, required: false, transport: path}
@@ -533,6 +557,7 @@ steps:
       - {material: manuscript_text, required: false, transport: path}
       - {material: paper_topic, required: false, transport: path}
       - {material: review_request, required: false, transport: path}
+      - {material: target_venue, required: false, transport: path}
       - {material: research_topic_pool, required: false, transport: path}
       - {material: research_topic_document, required: false, transport: path}
       - {material: literature_review_pool, required: false, transport: path}
