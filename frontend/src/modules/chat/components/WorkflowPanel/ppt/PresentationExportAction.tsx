@@ -1,6 +1,6 @@
 import { embedSlideAssetsForExport } from './slideAssets';
 import { useCallback, useEffect, useState } from 'react';
-import { Checkbox, Modal } from 'antd';
+import { Checkbox, message, Modal } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { axiosInstance, BASE_URL } from '@/components/request';
 import type {
@@ -10,6 +10,7 @@ import type {
   WorkflowTabAction,
 } from '@/modules/chat/store/workflowPanel';
 import { resolveCoreAssetUrl, resolveMarkdownImageUrlAsync, isExpiredSignedUrl } from '@/modules/knowledge/utils/imageUrl';
+import { downloadWorkflowFile, getWorkflowDownloadHost, WorkflowDownloadCancelled } from '@/modules/chat/utils/workflowDownload';
 import {
   declaredSlideFontFamilies,
   extractHtmlFromArtifact,
@@ -135,17 +136,6 @@ async function collectPresentationPages(
   }));
 }
 
-function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
-}
-
 async function resolveExportError(error: unknown, fallback: string): Promise<string> {
   const responseData = (error as { response?: { data?: unknown } })?.response?.data;
   if (responseData instanceof Blob) {
@@ -204,6 +194,7 @@ export function PresentationExportAction({
     setExporting(true);
     setExportError(null);
     try {
+      const saveInHost = getWorkflowDownloadHost() !== null;
       const native = mode === 'editable' ? selectedNativePresentation(action, tab, session, rows) : undefined;
       if (native) {
         const value = native.artifact_value as Record<string, unknown>;
@@ -211,7 +202,8 @@ export function PresentationExportAction({
         const url = direct && !isExpiredSignedUrl(direct) ? direct : await resolveMarkdownImageUrlAsync(String(value.path ?? value.url ?? ''));
         const response = await fetch(url);
         if (!response.ok) throw new Error(t('chat.workflowExportFailed'));
-        downloadBlob(await response.blob(), String(value.filename ?? value.name ?? 'presentation.pptx'));
+        await downloadWorkflowFile({ blob: await response.blob(), filename: String(value.filename ?? value.name ?? 'presentation.pptx') });
+        if (saveInHost) message.success(t('chat.workflowExportSaved'));
         return;
       }
       const pages = await collectPresentationPages(action, tab, session, rows);
@@ -232,9 +224,14 @@ export function PresentationExportAction({
           { format: 'editable-pptx', pages: exportPages, filename, embed_fonts: embedFonts },
           { responseType: 'blob', timeout: 20 * 60 * 1000 },
         );
-        downloadBlob(response.data as Blob, filename);
+        await downloadWorkflowFile({ blob: response.data as Blob, filename });
       }
+      if (saveInHost) message.success(t('chat.workflowExportSaved'));
     } catch (error) {
+      if (error instanceof WorkflowDownloadCancelled) {
+        message.info(t('chat.workflowExportSaveCanceled'));
+        return;
+      }
       setExportError(error instanceof ExportPageError
         ? t('chat.workflowExportPageFailed', { page: error.page }) + ' ' +
           await resolveExportError(error.cause, t('chat.workflowExportInvalidHtml'))
