@@ -1,4 +1,9 @@
 {
+  "1383e74635435840876f94e542e617167f5e4d625751518400e0bfcc0c969e0a": {
+    "commit": "bf9afe1952c1d079a38433d856ac3d6991e74381",
+    "path": "workflows/ppt-workflow",
+    "updated_at": "2026-12-09T13:20:43+08:00"
+  },
   "2095a9d940dd400243fb75e6cf6dc26cfa23576840b8d6b9d5662675841502f0": {
     "commit": "b1cc4bef8c81410755ae6109d69161ade3e17a4e",
     "path": "workflows/paper_workflow_mock",
@@ -53,11 +58,6 @@
     "commit": "3b2fa99c203e2c101d50457cf0a48bff292e738a",
     "path": "workflows/superpowers-reliability",
     "updated_at": "2026-11-13T13:45:03+08:00"
-  },
-  "edae9d2ee1a91a6d3a04ed632af1d06fc601da66e8568655536fd3879b91565f": {
-    "commit": "f09a787b2911967142fc1fe41e0f7cb880658320",
-    "path": "workflows/ppt-workflow",
-    "updated_at": "2026-12-08T23:09:06+08:00"
   },
   "f4f2e8a9ff14b7bf30131e2c11367f374a9b370f4014f316306a08cfbe73dd94": {
     "commit": "b1cc4bef8c81410755ae6109d69161ade3e17a4e",
