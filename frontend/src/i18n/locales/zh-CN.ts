@@ -5223,7 +5223,6 @@ const zhCN = {
     workflowRetryFlushHint: "将先保存当前编辑，再重试",
     workflowContinueFlushHint: "将先保存当前编辑，再继续",
     workflowContinueDisabledFailed: '步骤已失败，请点击"重试"重新执行',
-    workflowRollbackLabel: "回退到步骤：",
     workflowRollbackPrefix: "请重新执行步骤 ",
     workflowIntentBtn: "用户意图",
     workflowIntentGlobalTitle: "全局意图",

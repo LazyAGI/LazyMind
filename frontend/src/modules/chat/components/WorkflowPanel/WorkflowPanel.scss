@@ -1203,39 +1203,6 @@
     background: #fff;
   }
 
-  &__rollback {
-    display: flex;
-    flex: 1 1 100%;
-    align-items: center;
-    min-width: 0;
-    gap: 8px;
-
-    .workflow-panel__action-btn {
-      min-height: 26px;
-      padding: 2px 9px;
-      border-radius: 5px;
-      font-size: 12px;
-      font-weight: 500;
-      flex-shrink: 0;
-    }
-  }
-
-  &__rollback-label {
-    flex-shrink: 0;
-    color: #64748b;
-    font-size: 12px;
-  }
-
-  &__rollback-steps {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    overflow-x: auto;
-    padding: 2px;
-    scrollbar-width: thin;
-  }
-
   &__approval-bar {
     display: flex;
     align-items: center;

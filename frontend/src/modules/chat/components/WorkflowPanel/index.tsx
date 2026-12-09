@@ -85,7 +85,7 @@ import { findWriterArtifactStream, shouldShowArtifactStream } from './writerArti
 import { matchingWriterSourceMaterial } from './writerSourceMaterials';
 import { PaperAnalysisProgress } from './PaperAnalysisProgress';
 import { resolveCompletedContinueStep, resolveWorkflowContinueAction } from './workflowContinue';
-import { pptStageRetryKind, workflowTabStatus } from './workflowStepStatus';
+import { workflowStageRerun, workflowTabStatus } from './workflowStepStatus';
 import { moveSelectedCompositePages, sameCompositePageOrder } from './compositePageReorder';
 import type { WorkflowPanelActionIntent } from '@/modules/chat/utils/workflowControl';
 import {
@@ -2242,15 +2242,16 @@ export function WorkflowPanel({
   const continueAction = resolveWorkflowContinueAction(session, displayStatus, tabs[visibleActiveTabIdx], controlAdapter?.continuationStep?.());
   const answerContinuation = versions.state?.answerContinuation;
   const showContinue = Boolean(continueAction || answerContinuation);
-  const isPpt = session.workflow_id === 'ppt-workflow';
   const selectedStage = tabs[visibleActiveTabIdx];
-  const selectedStepId = selectedStage?.step_id ?? selectedStage?.id;
-  const showPptRerun = isPpt && Boolean(onSendMessage || controlAdapter) && selectedStepId
-    && !stopping && (displayStatus === 'stopped' || displayStatus === 'completed' || displayStatus === 'failed');
-  const selectedRetryKind = selectedStepId && pptStageRetryKind(session, selectedStepId);
-  const showStepRollback = !isPpt &&
-    (session.status === 'completed' || session.status === 'failed')
-    && Boolean(session.steps && session.steps.length > 0);
+  // Workflows without result tabs still expose the current step in the auto-grid.
+  const hiddenSteps = ui.task_presentation?.hidden_steps;
+  const fallbackStepId = uiReady && !rawUI?.tabs?.length && session.current_step_id;
+  const rerunStage = selectedStage ?? (fallbackStepId && !hiddenSteps?.includes(fallbackStepId)
+    ? { id: fallbackStepId } : undefined);
+  const canSubmit = Boolean(onSendMessage || controlAdapter);
+  const showStageRerun = canSubmit && rerunStage && !stopping
+    && (displayStatus === 'stopped' || displayStatus === 'completed' || displayStatus === 'failed');
+  const stageRerun = rerunStage && workflowStageRerun(session, rerunStage, hiddenSteps);
 
   // A failed step cannot be checkpoint-resumed — the SubAgent exited uncleanly and there is
   // no valid checkpoint to restore. Only "重试" (full restart) is meaningful in this case.
@@ -2264,11 +2265,6 @@ export function WorkflowPanel({
         ?.filter((s) => s.step_id === session.current_step_id && s.validity !== 'stale')
         ?.sort((a, b) => b.attempt - a.attempt)[0]?.status
       : undefined);
-  const effectivePast = new Set(session.projection?.past ?? []);
-  const rollbackSteps = showStepRollback && !singlePaperStep ? session.steps!.filter((step, index, all) => effectivePast.has(step.step_id)
-    && !ui.task_presentation?.hidden_steps?.includes(step.step_id)
-    && step.validity !== 'stale'
-    && all.findIndex((candidate) => candidate.step_id === step.step_id && candidate.validity !== 'stale') === index) : [];
   const stepLabel = (stepId: string) => {
     const label = ui.stepLabels?.[stepId]?.trim();
     if (label && label !== stepId) return label;
@@ -2281,8 +2277,8 @@ export function WorkflowPanel({
     : stepLabel(display?.input_step_id || approvalStepId || session.current_step_id || "");
   const continueDisabled = (answerContinuation || continueAction?.kind === 'advance' ? chatBusy || actionPending : buttonsDisabled) || currentStepStatus === 'failed';
 
-  const showSessionRetry = (displayStatus === 'failed' && !(isPpt && (controlAdapter || onSendMessage)
-    && tabs.some(tab => pptStageRetryKind(session, tab.step_id ?? tab.id) === 'retry')))
+  const showSessionRetry = (displayStatus === 'failed' && !(canSubmit
+    && (stageRerun?.kind === 'retry' || tabs.some(tab => workflowStageRerun(session, tab, hiddenSteps)?.kind === 'retry'))))
     || (displayStatus === 'stopped' && Object.values(session.projection?.nodes ?? {})
       .some(node => node.validity !== 'stale' && node.execution === 'failed'));
 
@@ -2444,21 +2440,24 @@ export function WorkflowPanel({
     });
   }
 
-  function handleStageRetry(stepId: string, kind: 'rewind' | 'retry' = 'rewind') {
-    if (!session) return;
+  function handleStageRetry() {
+    if (!session || !stageRerun || !rerunStage) return;
+    const { stepId, kind } = stageRerun;
     const sessionId = session.session_id;
     void runFooterAction(async () => {
       try {
         if (!await refreshBeforeAction()) return;
         const latest = useWorkflowStore.getState().sessionByConversation[conversationId];
-        if (!latest || latest.session_id !== sessionId || (isPpt && pptStageRetryKind(latest, stepId) !== kind)) return;
+        if (!latest || latest.session_id !== sessionId) return;
+        if (!selectedStage && latest.current_step_id !== stepId) return;
+        const target = workflowStageRerun(latest, rerunStage, hiddenSteps);
+        if (target?.kind !== kind || target.stepId !== stepId) return;
         if (controlAdapter) {
           await controlAdapter.execute({ kind, stepId });
           return;
         }
-        const message = isPpt ? t('chat.workflowRerunFromStage', { stage: stepLabel(stepId) })
-          : `${t('chat.workflowRollbackPrefix')}${stepLabel(stepId)}`;
-        if (isPpt && (latest.controller_host === 'external-agent' || latest.projection?.display?.status === 'paused')) {
+        const message = t('chat.workflowRerunFromStage', { stage: stepLabel(stepId) });
+        if (latest.controller_host === 'external-agent' || latest.projection?.display?.status === 'paused') {
           await onSendMessage?.(message);
           return;
         }
@@ -2858,7 +2857,7 @@ export function WorkflowPanel({
 
       {/* Footer */}
       {!collapsed && showActions && (documentFooter.actionItems.length > 0 || documentFooter.statusMessages.length > 0
-        || showPptRerun || rollbackSteps.length > 0 || sessionBusy || (showContinue && !approvalStepId) || showSessionRetry || displayStatus === 'stopped') && (
+        || showStageRerun || sessionBusy || (showContinue && !approvalStepId) || showSessionRetry || displayStatus === 'stopped') && (
         <div className='workflow-panel__footer' role='group' aria-label={t('chat.workflowSessionControls')}>
           {!previewTarget && (documentFooter.actionItems.length > 0 || documentFooter.statusMessages.length > 0) ? (
             <DocumentActions documentFooter={documentFooter} actionPending={actionPending} runFooterAction={runFooterAction} />
@@ -2903,11 +2902,11 @@ export function WorkflowPanel({
               {actionPending ? t('chat.workflowSavingBeforeAction') : t('chat.workflowRetry')}
             </button>
           )}
-          {showPptRerun && (
+          {showStageRerun && (
             <button type='button' className='workflow-panel__action-btn workflow-panel__action-btn--secondary'
-              disabled={buttonsDisabled || !selectedRetryKind}
-              title={t('chat.workflowRerunFromStage', { stage: selectedStage.label })}
-              onClick={() => selectedRetryKind && handleStageRetry(selectedStepId, selectedRetryKind)}>
+              disabled={buttonsDisabled || !stageRerun}
+              title={t('chat.workflowRerunFromStage', { stage: stageRerun ? stepLabel(stageRerun.stepId) : selectedStage?.label ?? stepLabel(rerunStage.id) })}
+              onClick={handleStageRetry}>
               {t('chat.workflowRerun')}
             </button>
           )}
@@ -2934,24 +2933,6 @@ export function WorkflowPanel({
             >
               {actionPending ? t('chat.workflowSavingBeforeAction') : continueLabel}
             </button>
-          )}
-          {rollbackSteps.length > 0 && (
-            <div className='workflow-panel__rollback' role='group' aria-label={t('chat.workflowRollbackLabel')}>
-              <span className='workflow-panel__rollback-label'>{t('chat.workflowRollbackLabel')}</span>
-              <div className='workflow-panel__rollback-steps'>
-                {rollbackSteps.map(step => (
-                  <button key={step.step_id} type='button'
-                    className='workflow-panel__action-btn workflow-panel__action-btn--secondary'
-                    disabled={buttonsDisabled}
-                    onClick={() => handleStageRetry(step.step_id)}
-                    title={actionPending ? t('chat.workflowSavingBeforeAction')
-                      : buttonsDisabled ? t('chat.workflowBtnDisabledHint')
-                        : `${t('chat.workflowRollbackPrefix')}${stepLabel(step.step_id)}`}>
-                    {stepLabel(step.step_id)}
-                  </button>
-                ))}
-              </div>
-            </div>
           )}
         </div>
       )}

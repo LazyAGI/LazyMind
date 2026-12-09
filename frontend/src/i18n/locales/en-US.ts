@@ -5447,7 +5447,6 @@ const enUS = {
     workflowRetryFlushHint: "Saves current edits, then retries",
     workflowContinueFlushHint: "Saves current edits, then continues",
     workflowContinueDisabledFailed: "Step failed — please click Retry to restart it",
-    workflowRollbackLabel: "Rollback to step:",
     workflowRollbackPrefix: "Please re-run step ",
     // Greeting
     greetingMorning: "Good morning",
