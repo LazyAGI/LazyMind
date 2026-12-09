@@ -898,11 +898,12 @@ steps:
       For the native branch: native_pptx must be a published non-empty PPTX file
       with the exact requested number of slides. Repeat or omit source layouts
       when needed; preserve the original count only if requested. HTML pages and notes slots are
-      not required for this branch. A successful native publication completes
-      the step; do not invoke HTML generation afterward.
-      Visual findings, missing screenshot/vision support, and unsuccessful
-      optional layout repairs are advisory. They must never fail a step that
-      already delivered a usable native_pptx; keep the last published version.
+      not required for this branch. Native publication completes the step only
+      after the final PPTX passes runtime/prompts/final_pptx_review.md;
+      do not invoke HTML generation afterward.
+      Unavailable screenshot/vision support, unresolved visual findings or an
+      exhausted repair budget retain the last usable PPTX as a fallback, but
+      must not count as successful completion.
       For a full HTML run: the exact requested number of preview_html HTML pages must
       be saved (DOCTYPE/html documents), with matching preview_notes sort_order.
       After page-level checks, publish each page and its matching notes in approved
