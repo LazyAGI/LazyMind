@@ -47,7 +47,7 @@ func applyProposal(ctx context.Context, db *gorm.DB, run orm.ConversationOrganiz
 		organized := 0
 		sort.Strings(snapshotIDs)
 		var lockedConversations []orm.Conversation
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ? AND create_user_id=?", snapshotIDs, run.UserID).Order("id").Find(&lockedConversations).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ? AND create_user_id=? AND is_task_conv=?", snapshotIDs, run.UserID, run.IsTaskConv).Order("id").Find(&lockedConversations).Error; err != nil {
 			return err
 		}
 		formalIDs := make([]string, 0, len(p.ExistingGroupAssignments))
@@ -120,7 +120,7 @@ func applyProposal(ctx context.Context, db *gorm.DB, run orm.ConversationOrganiz
 				return err
 			}
 			now := time.Now().UTC()
-			group := orm.ConversationGroup{ID: uuid.NewString(), UserID: run.UserID, Name: name, NormalizedName: normalizeName(name), Scope: scope, Version: 1, CreatedBy: CreatedByOrganizer, CreatedRunID: run.ID, CreatedAt: now, UpdatedAt: now}
+			group := orm.ConversationGroup{ID: uuid.NewString(), UserID: run.UserID, IsTaskConv: run.IsTaskConv, Name: name, NormalizedName: normalizeName(name), Scope: scope, Version: 1, CreatedBy: CreatedByOrganizer, CreatedRunID: run.ID, CreatedAt: now, UpdatedAt: now}
 			if err := requireAvailableGroupName(tx, group); err != nil {
 				return err
 			}
@@ -141,7 +141,7 @@ func applyProposal(ctx context.Context, db *gorm.DB, run orm.ConversationOrganiz
 		}
 		for _, assignment := range p.ExistingGroupAssignments {
 			var group orm.ConversationGroup
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND user_id=? AND version=? AND deleted_at IS NULL AND kind=? AND is_task_conv=?", assignment.GroupID, run.UserID, assignment.GroupVersion, KindGroup, false).Take(&group).Error; err != nil {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND user_id=? AND version=? AND deleted_at IS NULL AND kind=? AND is_task_conv=?", assignment.GroupID, run.UserID, assignment.GroupVersion, KindGroup, run.IsTaskConv).Take(&group).Error; err != nil {
 				for _, id := range assignment.ConversationIDs {
 					seen[id] = true
 					skipReasons[id] = "group_scope_changed"

@@ -8,6 +8,7 @@ import type {
 } from "../constants/types";
 import type { LocalPathRecommendation } from "../utils/feishuTarget";
 import type { DesktopLocalFolderAccessState } from "@/runtime/desktopBridge";
+import { isDesktopRuntime } from "@/runtime/mode";
 import WizardTypeStep from "./wizard/WizardTypeStep";
 import WizardConnectionStep from "./wizard/WizardConnectionStep";
 import type { LocalPathSelectOption } from "./wizard/treeSelectUtils";
@@ -187,7 +188,7 @@ export default function DataSourceWizardModal({
         {wizardStep === 1 ? (
           selectedType ? (
             <WizardConnectionStep
-              showFolderImport={!allowTypeSelection && !isEditMode}
+              showFolderImport={isDesktopRuntime() && !allowTypeSelection && !isEditMode}
               t={t}
               form={form}
               selectedType={selectedType}
