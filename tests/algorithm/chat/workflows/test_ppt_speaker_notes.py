@@ -260,7 +260,7 @@ def test_html_publication_uses_saved_notes_for_both_export_and_presenter(tmp_pat
     assert next(p['value'] for p in published if p['slot'] == 'preview_notes') == script
 
 
-def test_native_fill_reads_notes_artifact_before_composing(tmp_path, monkeypatch):
+def test_native_fill_reads_notes_artifact_before_composing(tmp_path, monkeypatch, ppt_delivery_review_host):
     import lazymind.chat.engine.tools.file_resources.pptx_template_compose as compose
     tools = _load_ppt_tools()
     script = '【30秒】只写入一次。'
@@ -269,13 +269,17 @@ def test_native_fill_reads_notes_artifact_before_composing(tmp_path, monkeypatch
     monkeypatch.setattr(tools, '_native_image_assets', lambda _: {})
     monkeypatch.setattr(tools, '_conversation_root', lambda: tmp_path)
     monkeypatch.setattr(tools, '_save_artifact', lambda **_: {'ok': True})
-    monkeypatch.setattr(tools, '_review_native_pptx', lambda *_: {'status': 'unavailable'})
+    ppt_delivery_review_host(tools)
     received = []
 
     def fake_compose(source, output, digest, pages, assets):
         received.extend(pages)
         output.parent.mkdir(parents=True)
-        output.write_bytes(b'fixture')
+        from pptx import Presentation
+        deck = Presentation()
+        slide = deck.slides.add_slide(deck.slide_layouts[6])
+        slide.notes_slide.notes_text_frame.text = pages[0]['notes']
+        deck.save(output)
         return {'page_count': 1}
     monkeypatch.setattr(compose, 'compose_template', fake_compose)
     result = tools.ppt_fill_template('template.pptx', 'hash',
@@ -284,6 +288,7 @@ def test_native_fill_reads_notes_artifact_before_composing(tmp_path, monkeypatch
     assert result['representation'] == 'native_pptx'
     assert received[0]['notes'] == script
     assert script not in str(result)
+    assert result['visual_review']['quality_status'] == 'passed'
 
 
 def test_insert_delete_and_reorder_retime_without_rewriting_scripts():

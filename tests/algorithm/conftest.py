@@ -65,3 +65,31 @@ def ppt_asset_library(tmp_path_factory, monkeypatch):
         yield root
     finally:
         clear()
+
+
+@pytest.fixture
+def ppt_delivery_review_host(tmp_path, monkeypatch):
+    """Provide only renderer/model seams; retain the real final-file review gate."""
+    import json
+    import re
+    from PIL import Image
+    from pptx import Presentation
+    from lazymind.chat.engine.tools.file_resources import pptx_visual_review
+
+    image = tmp_path / 'review-host.png'
+    Image.new('RGB', (32, 18), 'white').save(image)
+
+    def render(source, _output):
+        return [image] * len(Presentation(source).slides)
+
+    def inspect(_system, prompt, images):
+        assert images and all(os.path.isfile(path) for path in images)
+        pages = json.loads(re.search(r'输出页 (\[[^]]+\])', prompt)[1])
+        return json.dumps({'pages': [{'page': page, 'issues': []} for page in pages]})
+
+    def install(tools):
+        monkeypatch.setattr(pptx_visual_review, 'render_pages', render)
+        monkeypatch.setattr(tools, '_material_vision_role', lambda: 'test-host')
+        monkeypatch.setattr(tools, '_agent_vlm_call', inspect)
+
+    return install
