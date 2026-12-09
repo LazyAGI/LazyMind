@@ -136,13 +136,26 @@ def test_launch_request_survives_control_messages(control):
 
 
 def test_meme_update_overrides_launch_count_and_captions():
-    module = load('image-workflow-v2', 'tools')
+    from lazymind.chat.workflow.image_validation import validate_meme_brief_data
+
     request = effective_image_request({
         'launch_user_input': '生成4个动态表情，分别是“求求你啦”、“好不好嘛”、“你最好啦”、“拜托拜托”。',
         'current_user_input': '改为2个动态表情，分别是“开心啦”、“惊讶啦”。',
     })
-    assert module._explicit_meme_count(request) == 2
-    assert module._explicit_meme_captions(request, 2) == ['开心啦', '惊讶啦']
+    brief = dict(delivery_mode='dynamic', caption_mode='caption', caption_source='provided',
+                 caption_review_status='approved', character_source='original', requested_count=2,
+                 planned_count=2, allowed_count=5, count_status='compliant', requires_count_decision=False,
+                 brief_status='approved', cost_profile={},
+                 states=[{'state': str(i), 'caption': text} for i, text in enumerate(['开心啦', '惊讶啦'])])
+    result = validate_meme_brief_data(brief, request)
+    assert result['state_count'] == 2
+    assert result['captions_preserved'] is True
+    with pytest.raises(ToolExecutionError, match='explicitly asks for 2 states'):
+        validate_meme_brief_data({**brief, 'requested_count': 4}, request)
+    with pytest.raises(ToolExecutionError, match='captions must preserve'):
+        validate_meme_brief_data({**brief, 'states': [
+            {'state': '0', 'caption': '求求你啦'}, {'state': '1', 'caption': '好不好嘛'},
+        ]}, request)
 
 
 def test_explicit_reference_opt_out_does_not_repeat_launch_search(monkeypatch):
@@ -320,9 +333,12 @@ def test_v2_loads_without_another_workflow_source_tree(monkeypatch, tmp_path):
     from lazymind.workflow_toolkit import load_workflow_package_tools
     import base64
     import yaml
-    files = {name: base64.b64encode((ROOT / 'workflows/image-workflow-v2' / name).read_bytes()).decode() for name in ['workflow.yaml', 'scripts/tools.py', 'scripts/baoyu.py']}
+    package_root = ROOT / 'workflows/image-workflow-v2'
+    manifest = yaml.safe_load((package_root / 'workflow.yaml').read_text(encoding='utf-8'))
+    names = ['workflow.yaml', *(script['path'] for script in manifest['tool_scripts'])]
+    files = {name: base64.b64encode((package_root / name).read_bytes()).decode() for name in names}
     monkeypatch.chdir(tmp_path)
-    functions = [function for script in yaml.safe_load((ROOT / 'workflows/image-workflow-v2/workflow.yaml').read_text(encoding='utf-8'))['tool_scripts'] for function in script['functions']]
+    functions = [function for script in manifest['tool_scripts'] for function in script['functions']]
     loaded = load_workflow_package_tools({'files': files}, functions, 'image-workflow-v2', 'immutable-test')
     assert set(loaded) == set(functions)
     # Execute the shared helper too: loading alone would not catch a lazy V1 import.
