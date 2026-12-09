@@ -1197,8 +1197,8 @@ def ppt_fill_template(template_file: str, source_sha256: str, edits: list[dict] 
     containing arrow characters is not a diagram. Diagram failures are advisory.
     notes_ref: Use speaker_notes_source to insert the saved planning-stage notes.
         Pass only this artifact reference, never repeat notes text in pages.
-    Candidate slides are rendered and visually reviewed when rendering/vision
-    are available. A usable file is delivered first; visual repair is best effort.
+    Final delivery follows runtime/prompts/final_pptx_review.md. Unavailable
+    review or unresolved defects retain an unaccepted fallback.
     """
     from lazymind.chat.engine.tools.file_resources.pptx_template_fill import fill_template
     from lazymind.chat.engine.tools.file_resources.pptx_template_compose import compose_template

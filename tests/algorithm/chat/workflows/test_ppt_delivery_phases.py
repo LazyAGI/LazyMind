@@ -13,31 +13,20 @@ ROOT = Path(__file__).resolve().parents[4]
 
 
 @pytest.fixture
-def tools(monkeypatch, tmp_path):
+def tools(monkeypatch, tmp_path, ppt_delivery_review_host):
     spec = importlib.util.spec_from_file_location('ppt_delivery_tools', ROOT / 'workflows/ppt-workflow/scripts/tools.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     monkeypatch.setattr(module, '_require_html_output', lambda: None)
     monkeypatch.setattr(module, '_conversation_root', lambda: tmp_path)
-    from lazymind.chat.engine.tools.file_resources import pptx_visual_review as visual
-    from PIL import Image
-    image = tmp_path / 'page.png'
-    Image.new('RGB', (32, 18), 'white').save(image)
-    monkeypatch.setattr(visual, 'render_pages', lambda source, _: [image] * len(Presentation(source).slides))
-    monkeypatch.setattr(module, '_material_vision_role', lambda: 'test-host')
-
-    def review(_system, prompt, images):
-        import re
-        numbers = json.loads(re.search(r'输出页 (\[[^]]+\])', prompt)[1])
-        return json.dumps({'pages': [{'page': n, 'issues': []} for n in numbers]})
-
-    monkeypatch.setattr(module, '_agent_vlm_call', review)
+    ppt_delivery_review_host(module)
     monkeypatch.setattr(module, 'require_context', lambda: SimpleNamespace())
     return module
 
 
-@pytest.mark.parametrize('outcome', ['ok', 'missing_page', 'failed'])
+@pytest.mark.parametrize('outcome', ['ok', 'missing_page', 'failed', 'review_unavailable'])
 def test_requested_pptx_exports_selected_order_and_notes_before_publication(tools, monkeypatch, tmp_path, outcome):
+    import hashlib
     monkeypatch.setattr(tools, '_ui_slot_order_list',
                         lambda slot: [4, 2] if slot in {'preview_html', 'preview_notes'} else [])
     current = {
@@ -67,12 +56,25 @@ def test_requested_pptx_exports_selected_order_and_notes_before_publication(tool
         }))
 
     monkeypatch.setattr(tools.subprocess, 'run', exporter)
+    if outcome == 'review_unavailable':
+        monkeypatch.setattr(tools, '_material_vision_role', lambda: '')
+        with pytest.raises(tools.ToolExecutionError, match='PPTX_QUALITY_NOT_PASSED') as error:
+            tools.ppt_export_deck()
+        review = json.loads(str(error.value).split('; meta=', 1)[1])
+        assert review['quality_status'] == 'unavailable'
+        assert review['fallback_preserved'] and len(saved) == 1
+        assert review['final_sha256'] == hashlib.sha256(Path(saved[0]['value']).read_bytes()).hexdigest()
+        return
     if outcome == 'ok':
         result = tools.ppt_export_deck()
         assert result['published'] is True and result['page_count'] == 2
         assert result['visual_validation'] == 'rendered_model_review'
         assert len(saved) == 1 and saved[0]['key'] == 'native_pptx'
         assert len(Presentation(saved[0]['value']).slides) == 2
+        review = result['visual_review']
+        assert review['quality_status'] == 'passed' and review['cost']['model_requests'] == 1
+        assert review['checks'][-1]['pptx_sha256'] == review['final_sha256']
+        assert review['final_sha256'] == hashlib.sha256(Path(saved[0]['value']).read_bytes()).hexdigest()
     else:
         with pytest.raises(tools.ToolExecutionError, match='page count|conversion failed'):
             tools.ppt_export_deck()
@@ -84,42 +86,6 @@ def test_incomplete_page_pair_does_not_start_export(tools, monkeypatch):
     monkeypatch.setattr(external_ppt_tools, '_cli', lambda: pytest.fail('incomplete deck must not start export'))
     with pytest.raises(tools.ToolExecutionError, match='every approved HTML page'):
         tools.ppt_export_deck()
-
-
-def test_html_export_reviews_the_final_pptx_before_returning(tools, monkeypatch, tmp_path):
-    import hashlib
-    monkeypatch.setattr(tools, '_ui_slot_order_list', lambda _: [1])
-    monkeypatch.setattr(tools, '_resolve_artifact_text', lambda _, slot, **kw: (
-        '<html><body>Approved paragraph</body></html>' if slot == 'preview_html' else 'Saved notes', 'text'))
-    monkeypatch.setattr(external_ppt_tools, '_cli', lambda: ('node', tmp_path / 'export.mjs'))
-
-    def exporter(command, **kwargs):
-        directory = Path(command[command.index('--deck-dir') + 1])
-        prs = Presentation()
-        prs.slides.add_slide(prs.slide_layouts[6])
-        prs.save(directory / 'presentation.pptx')
-        return SimpleNamespace(returncode=0, stderr='', stdout='{"status":"ok"}')
-
-    checked = []
-
-    def review(output, root, tool_name, **options):
-        assert Presentation(output).slides
-        assert tool_name == 'ppt_export_deck'
-        assert options == {}
-        checked.append(output)
-        return {'status': 'passed', 'quality_status': 'passed',
-                'final_sha256': hashlib.sha256(output.read_bytes()).hexdigest(),
-                'pages': [{'page': 1, 'issues': [{'problem': 'overlap'}]}],
-                'delivery_preserved': True, 'cost': {'model_requests': 1}}
-
-    monkeypatch.setattr(tools.subprocess, 'run', exporter)
-    monkeypatch.setattr(tools, '_deliver_native_pptx', review)
-    monkeypatch.setattr(tools, '_save_artifact', lambda **kw: {'ok': True})
-    result = tools.ppt_export_deck()
-    assert len(checked) == 1
-    assert result['visual_review']['quality_status'] == 'passed'
-    assert result['visual_review']['cost']['model_requests'] == 1
-    assert result['visual_review']['final_sha256'] == hashlib.sha256(checked[0].read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize('stem', ['page_001_background', 'unrelated_image'])
