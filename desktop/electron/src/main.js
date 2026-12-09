@@ -3794,10 +3794,17 @@ if (!hasSingleInstanceLock) {
       }
       if (isWindows && startup.stoppedUpdate && desktopUpdater.consumeStoppedWindowsUpdate(startup.stoppedUpdate, currentReleaseId)) {
         const zh = app.getLocale().toLowerCase().startsWith("zh");
-        void dialog.showMessageBox({ type: "info", title: zh ? "已停止更新" : "Update stopped",
-          message: zh ? "安装目录中有不属于此版本的文件。文件已保留，你可以继续使用当前版本。"
-            : "The installation contains files outside this release. They have been kept and you can continue using this version." })
-          .catch(() => appendStartupLog("update", "windows_delta_unowned_content"));
+        const { reason } = startup.stoppedUpdate;
+        let message;
+        if (reason === "windows_update_preflight_failed") {
+          message = zh ? "更新在替换文件前停止。你可以继续使用当前版本。"
+            : "The update stopped before replacing files. You can continue using this version.";
+        } else {
+          message = zh ? "安装目录中有不属于此版本的文件。文件已保留，你可以继续使用当前版本。"
+            : "The installation contains files outside this release. They have been kept and you can continue using this version.";
+        }
+        void dialog.showMessageBox({ type: "info", title: zh ? "已停止更新" : "Update stopped", message })
+          .catch(() => appendStartupLog("update", reason));
       }
     } catch (error) {
       let message = "The installed version could not be verified. Reopen the app or install a supported repair version.";

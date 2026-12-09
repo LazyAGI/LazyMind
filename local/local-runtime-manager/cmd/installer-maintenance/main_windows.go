@@ -235,36 +235,53 @@ func runInstallerRemoval(opts commandOptions, stop func(string, string) ([]runni
 			}
 			return removeUpgradeProgram(opts, stop)
 		}
-		remove := func() error {
-			return runRecoverableUninstall(opts, pending, stop, removeQuarantine)
-		}
+		var app, data string
 		if pending.Stage != "" {
 			session, err := authenticateUninstall(pending)
 			if err != nil {
 				return err
 			}
-			if session.Removal.Purge {
-				return desktopupdate.WithWindowsUninstallPurge(context.Background(), filepath.Join(session.App, "resources", "runtime"), session.Data, remove)
-			}
-		} else if opts.Purge {
+			app, data = session.App, session.Data
+		} else {
 			legacy, err := localAppDataRoot()
 			if err != nil {
 				return err
 			}
-			app, err := trustedInstallDir(legacy, opts.InstallDir)
+			app, err = trustedInstallDir(legacy, opts.InstallDir)
 			if err != nil {
 				return err
 			}
-			data, installed, err := storagepath.Resolve("")
+			var installed bool
+			data, installed, err = storagepath.Resolve("")
 			if err != nil {
 				return err
 			}
 			if !installed {
 				data = legacy
 			}
-			return desktopupdate.WithWindowsUninstallPurge(context.Background(), filepath.Join(app, "resources", "runtime"), data, remove)
 		}
-		return remove()
+		root, _, err := uninstallUpdaterLayout(app, data, filepath.Join(filepath.Dir(app), ".install-tmp"))
+		if err != nil {
+			return err
+		}
+		owner, err := currentUserSID()
+		if err != nil {
+			return err
+		}
+		if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
+			if err := createPrivateDirectory(root, owner); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		if _, err := checkedUpdaterDirectory(root, owner); err != nil {
+			return err
+		}
+		resources := filepath.Join(app, "resources", "runtime")
+		return desktopupdate.WithWindowsUninstallRemoval(context.Background(), root, resources, data, func() error {
+			return runRecoverableUninstall(opts, pending, stop, removeQuarantine)
+		})
 	})
 }
 

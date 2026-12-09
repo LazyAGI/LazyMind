@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/storagepath"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/winfile"
 	"golang.org/x/sys/windows"
@@ -423,6 +424,10 @@ func requireUninstallDirectory(path string, expected installDirectoryID, owner s
 }
 
 func scanUninstallTree(root string) ([]uninstallObject, error) {
+	return scanSelectedUninstallTree(root, nil)
+}
+
+func scanSelectedUninstallTree(root string, selected func(string, bool) bool) ([]uninstallObject, error) {
 	var objects []uninstallObject
 	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || name == root {
@@ -431,6 +436,12 @@ func scanUninstallTree(root string) ([]uninstallObject, error) {
 		relative, err := filepath.Rel(root, name)
 		if err != nil {
 			return err
+		}
+		if selected != nil && !selected(relative, entry.IsDir()) {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		id, dir, err := uninstallObjectIdentity(name)
 		if err != nil {
@@ -709,6 +720,9 @@ func unregisterUninstall(opts commandOptions) error {
 		if err := verifyUninstallLauncher(session); err != nil {
 			return err
 		}
+		if err := removeStandaloneUpdater(session, pending.Stage); err != nil {
+			return fmt.Errorf("clear Windows updater during uninstall: %w", err)
+		}
 		root, err := registry.OpenKey(registry.CURRENT_USER, "", registry.QUERY_VALUE|registry.WOW64_64KEY)
 		if err != nil {
 			return err
@@ -725,6 +739,161 @@ func unregisterUninstall(opts commandOptions) error {
 		}
 		return checkUninstallRegistrationRemoved()
 	})
+}
+
+func disjointUpdaterRoot(paths ...string) (string, error) {
+	root, protected, err := uninstallUpdaterLayout(paths...)
+	if err == nil && len(protected) != 0 {
+		err = errors.New("the installation or its data overlaps the reserved LazyMindUpdater directory")
+	}
+	return root, err
+}
+
+func uninstallUpdaterLayout(paths ...string) (string, []string, error) {
+	root, err := desktopupdate.UpdaterRoot()
+	if err != nil {
+		return "", nil, err
+	}
+	if err := noReparsePath(root); err != nil {
+		return "", nil, err
+	}
+	resolved, err := physicalStoragePath(root)
+	if err != nil {
+		return "", nil, err
+	}
+	updater := strings.ToLower(resolved)
+	separator := string(filepath.Separator)
+	var protected []string
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		resolved, err := physicalStoragePath(path)
+		if err != nil {
+			return "", nil, err
+		}
+		other := strings.ToLower(resolved)
+		if updater == other || strings.HasPrefix(updater, strings.TrimRight(other, separator)+separator) {
+			return "", nil, errors.New("the installation or its data overlaps and contains the reserved LazyMindUpdater directory")
+		}
+		if relative, within := strings.CutPrefix(other, updater+separator); within {
+			protected = append(protected, relative)
+		}
+	}
+	return root, protected, nil
+}
+
+func checkedUpdaterDirectory(root, owner string) (installDirectoryID, error) {
+	if err := noReparsePath(root); err != nil {
+		return installDirectoryID{}, err
+	}
+	handle, err := windows.CreateFile(windows.StringToUTF16Ptr(root), windows.FILE_READ_ATTRIBUTES|windows.READ_CONTROL|windows.DELETE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	if err != nil {
+		return installDirectoryID{}, err
+	}
+	defer windows.CloseHandle(handle)
+	id, directory, err := uninstallHandleIdentity(handle)
+	if err != nil {
+		return id, err
+	}
+	if !directory {
+		return id, errors.New("the Windows updater path is not a directory")
+	}
+	sd, err := windows.GetSecurityInfo(handle, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return id, err
+	}
+	return id, winfile.CheckStorageACL(sd, root, owner, true)
+}
+
+func removeStandaloneUpdater(session installSession, installStage string) error {
+	root, protected, err := uninstallUpdaterLayout(session.App, session.Data, filepath.Dir(installStage))
+	if err != nil {
+		return err
+	}
+	id, err := checkedUpdaterDirectory(root, session.Owner)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	shared := len(protected) != 0
+	var selected func(string, bool) bool
+	if shared {
+		selected = func(path string, directory bool) bool {
+			path = strings.ToLower(path)
+			for _, keep := range protected {
+				if path == keep || strings.HasPrefix(path, keep+string(filepath.Separator)) {
+					return false
+				}
+			}
+			return desktopupdate.IsWindowsUpdaterCacheEntry(path, directory)
+		}
+	}
+	remove := func(entry uninstallObject) error {
+		err := removeUninstallObject(filepath.Join(root, entry.Name), entry)
+		if shared && entry.Dir && errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) {
+			return nil
+		}
+		return err
+	}
+	var stateLockFiles []uninstallObject
+	resources := filepath.Join(session.App, "resources", "runtime")
+	if err := desktopupdate.WithWindowsUpdaterUninstall(context.Background(), root, resources, session.Data, func() error {
+		current, err := directoryIdentity(root)
+		if err != nil {
+			return err
+		}
+		if current != id {
+			return errors.New("the updater directory changed during uninstall")
+		}
+		if session.Removal.Modern {
+			if err := desktopupdate.RemoveWindowsAppDeltaStages(session.Data); err != nil {
+				return err
+			}
+		}
+		objects, err := scanSelectedUninstallTree(root, selected)
+		if err != nil {
+			return err
+		}
+		// Keep the transaction and its pre-dispatch proof through any failure
+		// while removing cached files, and keep the lock until the record is gone.
+		var active, witness *uninstallObject
+		for i := len(objects) - 1; i >= 0; i-- {
+			entry := objects[i]
+			switch strings.ToLower(entry.Name) {
+			case `native-v2`, `native-v2\state.lock`:
+				stateLockFiles = append(stateLockFiles, entry)
+			case `native-v2\active.json`:
+				active = &entry
+			case `native-v2\windows-delta-switch`:
+				witness = &entry
+			default:
+				if err := remove(entry); err != nil {
+					return err
+				}
+			}
+		}
+		for _, entry := range []*uninstallObject{active, witness} {
+			if entry != nil {
+				if err := remove(*entry); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, entry := range stateLockFiles {
+		if err := remove(entry); err != nil {
+			return err
+		}
+	}
+	return remove(uninstallObject{ID: id, Dir: true})
 }
 
 func validateUninstallCompletionData(session installSession) error {
@@ -827,6 +996,35 @@ func removeUninstallReceipt(pending pendingUninstall) error {
 	// An interrupted final cleanup can remove only the original empty stage.
 	if err := removeUninstallObject(pending.Stage, uninstallObject{ID: pending.StageID, Dir: true}); err != nil {
 		return err
+	}
+	// A legacy uninstall can temporarily keep the updater root alive through
+	// its own receipt. After removing the receipt, prune only empty directories.
+	root, protected, err := uninstallUpdaterLayout(pending.App)
+	if err != nil {
+		return err
+	}
+	if len(protected) != 0 {
+		owner, err := currentUserSID()
+		if err != nil {
+			return err
+		}
+		id, err := checkedUpdaterDirectory(root, owner)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if err == nil {
+			parent := filepath.Dir(pending.Stage)
+			if parentID, err := directoryIdentity(parent); err == nil {
+				if err := removeUninstallObject(parent, uninstallObject{ID: parentID, Dir: true}); err != nil && !errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) {
+					return err
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if err := removeUninstallObject(root, uninstallObject{ID: id, Dir: true}); err != nil && !errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) {
+				return err
+			}
+		}
 	}
 	key, err := registry.OpenKey(registry.CURRENT_USER, uninstallRecoveryKey, registry.QUERY_VALUE|registry.SET_VALUE|registry.WOW64_64KEY)
 	if err != nil {

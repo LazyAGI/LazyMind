@@ -51,7 +51,7 @@ func TestWindowsDeltaRecoveryContinuesOnlyAuthorizedInFlightEdge(t *testing.T) {
 }
 
 func TestWindowsDeltaStopsOnlyWithVerifiedUntouchedSource(t *testing.T) {
-	for _, which := range []string{"safe", "missing witness", "switch already started", "source changed", "dirty data", "wrong registration", "target activation"} {
+	for _, which := range []string{"safe", "safe preflight failure", "missing witness", "switch already started", "source changed", "dirty data", "wrong registration", "target activation"} {
 		t.Run(which, func(t *testing.T) {
 			f := newWindowsPolicyInstallProofFixture(t, "installing")
 			c := f.policy.config
@@ -95,7 +95,11 @@ func TestWindowsDeltaStopsOnlyWithVerifiedUntouchedSource(t *testing.T) {
 				}
 				return nil
 			}
-			stopped := stopUnmodifiedWindowsDelta(t.Context(), root, f.disk.root, r, &source, c, data, reg)
+			reason := windowsUnownedContent
+			if which == "safe preflight failure" {
+				reason = windowsPreflightFailed
+			}
+			stopped := stopUnmodifiedWindowsDelta(t.Context(), root, f.disk.root, r, &source, c, reason, data, reg)
 			active, err := ReadNativeRecord(root)
 			if err != nil {
 				t.Fatal(err)
@@ -104,8 +108,8 @@ func TestWindowsDeltaStopsOnlyWithVerifiedUntouchedSource(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if which == "safe" {
-				if !WindowsDeltaSourceReleased(stopped) || ErrorCode(stopped) != windowsUnownedContent || active != nil || receipt == nil || receipt.TransactionID != r.TransactionID {
+			if which == "safe" || which == "safe preflight failure" {
+				if !WindowsDeltaSourceReleased(stopped) || ErrorCode(stopped) != reason || active != nil || receipt == nil || receipt.TransactionID != r.TransactionID || receipt.Reason != reason {
 					t.Fatalf("active=%+v receipt=%+v result=%v", active, receipt, stopped)
 				}
 				if err := CheckStartup(t.Context(), root, r.Scope); err != nil {

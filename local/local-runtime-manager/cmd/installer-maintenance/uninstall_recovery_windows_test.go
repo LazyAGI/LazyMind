@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/teststorage"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -17,6 +18,42 @@ import (
 const uninstallTestExecutable = "the installed uninstaller"
 
 var errUninstallTestInterrupted = errors.New("synthetic interruption after removing one quarantined file")
+
+func TestStorageStandaloneUninstallRemovesUpdaterRoot(t *testing.T) {
+	for _, choice := range []struct {
+		name  string
+		purge bool
+	}{
+		{name: "keep application data"},
+		{name: "remove application data", purge: true},
+	} {
+		t.Run(choice.name, func(t *testing.T) {
+			f := newUninstallRecoveryFixture(t)
+			for _, file := range []string{"downloads/package.exe", "trust/v1/ledger.json", "native-v2/uninstalled-history.json"} {
+				path := filepath.Join(f.updater, filepath.FromSlash(file))
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				writeStorageFile(t, path, "old updater state")
+			}
+
+			if err := f.remove(t, choice.purge, nil); err != nil {
+				t.Fatalf("remove program: %v", err)
+			}
+			stage := f.uninstallStage(t)
+			if err := unregisterUninstall(commandOptions{InstallDir: f.app, StageDir: stage}); err != nil {
+				t.Fatalf("unregister uninstall: %v", err)
+			}
+			for attempt := 1; attempt <= 2; attempt++ {
+				if err := verifyUninstalled(); err != nil {
+					t.Fatalf("complete uninstall on attempt %d: %v", attempt, err)
+				}
+				requireRecoveryPathAbsent(t, f.updater)
+				f.requireUninstallData(t, choice.purge)
+			}
+		})
+	}
+}
 
 func TestStorageKeepUninstallRemovesReadOnlyProgramFile(t *testing.T) {
 	f := newUninstallRecoveryFixture(t)
@@ -32,7 +69,7 @@ func TestStorageKeepUninstallRemovesReadOnlyProgramFile(t *testing.T) {
 	if err := f.retry(t, "QuietUninstallString"); err != nil {
 		t.Fatalf("move program with a read-only file: %v", err)
 	}
-	stage := f.keepRecoveryStage(t)
+	stage := f.uninstallStage(t)
 	quarantined := filepath.Join(stage, "old-app", "LICENSE")
 	attributes, err := windows.GetFileAttributes(windows.StringToUTF16Ptr(quarantined))
 	if err != nil || attributes&windows.FILE_ATTRIBUTE_READONLY == 0 {
@@ -54,7 +91,7 @@ func TestStorageKeepUninstallRetainsRetryEntryThroughPartialUnregistration(t *te
 	requireRecoveryPathAbsent(t, filepath.Join(f.app, "LazyMind.exe"))
 	f.requireRetryEntry(t)
 	f.requirePreservedData(t)
-	stage := f.keepRecoveryStage(t)
+	stage := f.uninstallStage(t)
 
 	f.registry.DeleteValue(teststorage.InstallKey, "InstallLocation")
 	if err := verifyUninstalled(); err == nil {
@@ -134,11 +171,31 @@ type uninstallRecoveryFixture struct {
 	registry        *teststorage.Registry
 	root, app, data string
 	output          string
+	updater         string
 }
 
 func newUninstallRecoveryFixture(t *testing.T) uninstallRecoveryFixture {
 	t.Helper()
 	r, _, app, data := storageFixture(t)
+	base, err := desktopupdate.RecoveryBase()
+	if err != nil {
+		t.Fatal(err)
+	}
+	updater, err := os.MkdirTemp(base, "LazyMindUpdater-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	namespace := desktopupdate.StateNamespace
+	desktopupdate.StateNamespace = filepath.Base(updater)
+	t.Cleanup(func() {
+		desktopupdate.StateNamespace = namespace
+		if err := os.RemoveAll(updater); err != nil {
+			t.Errorf("remove updater fixture: %v", err)
+		}
+	})
+	if resolved, err := desktopupdate.UpdaterRoot(); err != nil || !samePath(resolved, updater) {
+		t.Fatalf("updater fixture not isolated: %q, %v", resolved, err)
+	}
 	root := filepath.Dir(app)
 	writeStorageFile(t, filepath.Join(app, "LazyMind.exe"), "installed program")
 	writeStorageFile(t, filepath.Join(app, "Uninstall LazyMind.exe"), uninstallTestExecutable)
@@ -162,7 +219,7 @@ func newUninstallRecoveryFixture(t *testing.T) uninstallRecoveryFixture {
 			t.Errorf("restore working directory: %v", err)
 		}
 	})
-	return uninstallRecoveryFixture{registry: r, root: root, app: app, data: data, output: filepath.Join(root, "layout.ini")}
+	return uninstallRecoveryFixture{registry: r, root: root, app: app, data: data, output: filepath.Join(root, "layout.ini"), updater: updater}
 }
 
 func (f uninstallRecoveryFixture) remove(t *testing.T, confirmedPurge bool, removeQuarantine func(string) error) error {
@@ -257,12 +314,12 @@ func (f uninstallRecoveryFixture) retry(t *testing.T, name string) error {
 	return f.remove(t, purge, rejectUnexpectedPurge(t))
 }
 
-func (f uninstallRecoveryFixture) keepRecoveryStage(t *testing.T) string {
+func (f uninstallRecoveryFixture) uninstallStage(t *testing.T) string {
 	t.Helper()
 	parent := filepath.Join(f.root, ".install-tmp")
 	entries, err := os.ReadDir(parent)
 	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
-		t.Fatalf("expected one retained program-only recovery session: %v, %v", entries, err)
+		t.Fatalf("expected one retained uninstall recovery session: %v, %v", entries, err)
 	}
 	stage := filepath.Join(parent, entries[0].Name())
 	if _, err := loadPrivateSession(stage, f.app); err != nil {

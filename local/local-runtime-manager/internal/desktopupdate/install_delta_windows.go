@@ -152,9 +152,7 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	}
 	var p *windowsDeltaPlan
 	var archive string
-	// An in-place delta uses handle-relative renames on the App volume.
-	// For a different volume, use the existing guarded NSIS handoff instead.
-	if receipt.FileDelta == nil || !strings.EqualFold(filepath.VolumeName(cache), filepath.VolumeName(app)) {
+	if receipt.FileDelta == nil {
 		p, err = windowsFullSourcePlan(ctx, c, d, cache, app, sourceName)
 		if err != nil {
 			return "", err
@@ -211,10 +209,25 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	if err != nil {
 		return "", err
 	}
-	if active != nil && active.PackagePath == delivery {
+	if active != nil && strings.EqualFold(active.PackagePath, delivery) {
 		return "", failure("update_transaction_conflict", nil)
 	}
-	canonical := windowsDeltaStage(delivery)
+	canonical := windowsDeliveryStage(delivery, runtimeRoot)
+	stageDirectory := filepath.Dir(canonical)
+	if stageDirectory != cache {
+		if !installedStorage {
+			return "", failure("native_install_location_mismatch", nil)
+		}
+		data := filepath.Join(filepath.Dir(app), "Data")
+		if err := prepareWindowsDeltaStageDirectory(data, stageDirectory); err != nil {
+			return "", err
+		}
+	}
+	stageDirectoryPin, err := PinWindowsUpdatePath(stageDirectory, true)
+	if err != nil {
+		return "", err
+	}
+	defer stageDirectoryPin()
 	// Reuse a fully published but unclaimed receipt for the same digest.
 	// The digest-qualified zip remains the independent source of authority.
 	if pin, err := PinWindowsUpdatePath(canonical, true); err == nil {
@@ -237,20 +250,20 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 		}
 		// No transaction owns this incomplete/corrupt disposable copy. Free
 		// its space before reconstructing it from the verified archive.
-		if err := removeWindowsDeltaStage(cache, canonical); err != nil {
+		if err := removeWindowsDeltaStage(stageDirectory, canonical); err != nil {
 			return "", err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	stage := delivery + ".preparing"
+	stage := filepath.Join(stageDirectory, filepath.Base(delivery)+".preparing")
 	if err := os.Mkdir(stage, 0700); err != nil {
 		return "", failure("cache_write", err)
 	}
 	var original os.FileInfo
 	defer func() {
 		if original == nil || sameWindowsStage(stage, original) == nil {
-			_ = removeWindowsDeltaStage(cache, stage)
+			_ = removeWindowsDeltaStage(stageDirectory, stage)
 		}
 	}()
 	pin, err := PinWindowsUpdatePath(stage, true)
@@ -288,20 +301,14 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	// Keep the parent chain pinned when the preparing directory itself must
-	// be released for MoveFileEx. Bind all attempts to its verified identity.
-	cachePin, err := PinWindowsUpdatePath(cache, true)
-	if err != nil {
-		return "", err
-	}
-	defer cachePin()
+	// Bind the publication to the preparing directory's verified identity.
 	original, err = windowsStageInfo(stage)
 	if err != nil {
 		return "", failure("cache_write", err)
 	}
 	pin()
 	pin = func() {}
-	if err := removeWindowsDeltaStage(cache, canonical); err != nil {
+	if err := removeWindowsDeltaStage(stageDirectory, canonical); err != nil {
 		return "", err
 	}
 	if err := publishDeltaStage(ctx, func() error { return sameWindowsStage(stage, original) }, func() error {

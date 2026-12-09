@@ -275,41 +275,7 @@ func privateOwner(name, sid string) error {
 	if err != nil {
 		return err
 	}
-	owner, _, err := sd.Owner()
-	if err != nil {
-		return err
-	}
-	if owner == nil || owner.String() != sid {
-		return fmt.Errorf("path is not owned by the current user: %s", name)
-	}
-	dacl, _, err := sd.DACL()
-	if err != nil {
-		return err
-	}
-	if dacl == nil {
-		return fmt.Errorf("unrestricted ACL: %s", name)
-	}
-	for index := uint32(0); index < uint32(dacl.AceCount); index++ {
-		var ace *windows.ACCESS_ALLOWED_ACE
-		if err := windows.GetAce(dacl, index, &ace); err != nil {
-			return err
-		}
-		// Inherit-only entries grant no rights on this object.
-		if ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 {
-			continue
-		}
-		if ace.Header.AceType != windows.ACCESS_ALLOWED_ACE_TYPE {
-			if ace.Header.AceType != windows.ACCESS_DENIED_ACE_TYPE {
-				return fmt.Errorf("unsupported ACL entry: %s", name)
-			}
-			continue
-		}
-		trustee := (*windows.SID)(unsafe.Pointer(&ace.SidStart)).String()
-		if ace.Mask != 0 && trustee != sid && trustee != "S-1-5-18" && trustee != "S-1-5-32-544" {
-			return fmt.Errorf("another user has access to storage: %s", name)
-		}
-	}
-	return nil
+	return winfile.CheckStorageACL(sd, name, sid, false)
 }
 
 func createPrivateDirectory(name, sid string) error {
@@ -663,6 +629,11 @@ func planInstallation(opts commandOptions, final bool) (installLayout, error) {
 				root = filepath.Dir(root)
 			}
 			layout.Mode, layout.Storage, layout.App, layout.Data = "new", root, filepath.Join(root, "App"), filepath.Join(root, "Data")
+			if final {
+				if _, err := disjointUpdaterRoot(layout.App, layout.Data, filepath.Join(root, ".install-tmp")); err != nil {
+					return layout, err
+				}
+			}
 		}
 	}
 	if final && !samePath(opts.InstallDir, layout.App) {

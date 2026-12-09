@@ -144,11 +144,8 @@ func TestWindowsFileDeltaMissingSourceInventoryStopsBeforeFallback(t *testing.T)
 }
 
 func TestWindowsDesktopFullDownloadAlwaysStagesGuardBeforeFetchingInstaller(t *testing.T) {
-	for _, scenario := range []string{"target feed 404", "bridge without target feed", "no matching source", "patch 404", "no delta index", "delta disabled", "no source evidence", "source conflict", "stager returns plain path", "corrupt target delta", "cross-volume installation"} {
+	for _, scenario := range []string{"target feed 404", "bridge without target feed", "no matching source", "patch 404", "no delta index", "delta disabled", "no source evidence", "source conflict", "stager returns plain path", "corrupt target delta"} {
 		t.Run(scenario, func(t *testing.T) {
-			if scenario == "cross-volume installation" && runtime.GOOS != "windows" {
-				t.Skip("requires Windows volume path semantics")
-			}
 			f := newWindowsManifestDownloadFixture(t)
 			resources := t.TempDir()
 			offer := "selected"
@@ -158,15 +155,7 @@ func TestWindowsDesktopFullDownloadAlwaysStagesGuardBeforeFetchingInstaller(t *t
 			if scenario == "patch 404" {
 				offer = "missing"
 			}
-			if scenario == "cross-volume installation" {
-				// The stub stager does not need a real second drive. The bad
-				// artifact ensures an attempted delta download fails the test.
-				resources = `Z:\LazyMind\App\resources\runtime`
-				if strings.EqualFold(filepath.VolumeName(f.root), "Z:") {
-					resources = `Y:\LazyMind\App\resources\runtime`
-				}
-			}
-			if scenario == "corrupt target delta" || scenario == "cross-volume installation" {
+			if scenario == "corrupt target delta" {
 				offer = "corrupt bytes"
 			}
 			setDeltaOffer(t, f, offer)
@@ -239,6 +228,46 @@ func TestWindowsDesktopFullDownloadAlwaysStagesGuardBeforeFetchingInstaller(t *t
 				if err != nil || calls != 1 || f.packageRequests.Load() != 1 || receipt.FileDelta != nil || !strings.HasSuffix(receipt.PackagePath, ".guarded.exe") {
 					t.Fatalf("wrong receipt or request count: %+v %v %d", receipt, err, calls)
 				}
+			}
+		})
+	}
+}
+
+func TestWindowsDesktopCrossVolumeDownloadSelectsSignedDelta(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires Windows volume path semantics")
+	}
+	for _, scenario := range []string{"selected", "corrupt bytes"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newWindowsManifestDownloadFixture(t)
+			_, patch, _ := setDeltaOffer(t, f, scenario)
+			// Only transport and selection are under test. The synthetic path
+			// does not need to exist and the stager never writes to it.
+			resources := `Z:\LazyMind\App\resources\runtime`
+			if strings.EqualFold(filepath.VolumeName(f.root), "Z:") {
+				resources = `Y:\LazyMind\App\resources\runtime`
+			}
+			staged := false
+			prepare := func(_ context.Context, _ Config, d Decision, cache, _ string, receipt DownloadReceipt) (string, error) {
+				if receipt.FileDelta == nil {
+					return filepath.Join(cache, d.Next.Package.SHA256+".guarded.exe"), nil
+				}
+				staged = true
+				got, err := os.ReadFile(receipt.FileDelta.Path)
+				if err != nil || !bytes.Equal(got, patch) {
+					t.Fatalf("staged delta does not match the signed offer: %v", err)
+				}
+				return receipt.FileDelta.Path, nil
+			}
+			receipt, err := downloadWithStage(t.Context(), f.config, f.state, f.root, "r2", f.server.Client(), policyTime, nil, true, resources, prepare)
+			if scenario == "corrupt bytes" {
+				if ErrorCode(err) != "artifact_hash" || staged || f.packageRequests.Load() != 0 {
+					t.Fatalf("corrupt delta reached installation or triggered a full download: %v", err)
+				}
+				return
+			}
+			if err != nil || !staged || receipt.FileDelta == nil || receipt.PackagePath != receipt.FileDelta.Path || f.packageRequests.Load() != 0 {
+				t.Fatalf("cross-volume installation did not select the signed delta: %+v, full requests=%d, error=%v", receipt, f.packageRequests.Load(), err)
 			}
 		})
 	}

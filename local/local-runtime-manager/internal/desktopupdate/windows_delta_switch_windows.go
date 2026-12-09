@@ -79,7 +79,7 @@ func windowsDeltaRecoveryWorker(ctx context.Context, root, installation string, 
 	if _, err := DeliveryArtifact(root, c, d, r.PackagePath); err != nil {
 		return "", nil, err
 	}
-	stage := windowsDeltaStage(r.PackagePath)
+	stage := windowsDeliveryStage(r.PackagePath, r.InstallationRoot)
 	files, err := windowsDeltaManifest(ctx, stage, "source.json", c, d.Source)
 	if err != nil {
 		return "", nil, err
@@ -167,34 +167,98 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 	if err != nil {
 		return err
 	}
-	hold, err := PinWindowsUpdatePath(r.PackagePath, false)
-	if err != nil {
-		return err
-	}
-	defer hold()
-	if err := VerifyDelivery(ctx, root, c, d, r.PackagePath); err != nil {
-		return err
-	}
-	stage := windowsDeltaStage(r.PackagePath)
-	stagePin, err := PinWindowsUpdatePath(stage, true)
-	if err != nil {
-		return err
-	}
-	defer stagePin()
 	appPin, err := PinWindowsUpdatePath(app, true)
 	if err != nil {
 		return err
 	}
 	defer appPin()
 	guarded := strings.HasSuffix(r.PackagePath, ".guarded.exe")
+	markerPath := windowsDeltaSwitchPath(root)
+	prepared := r.TransactionID + " prepared"
+	newSwitch := windowsDeltaPrepared(ctx, root, r)
+	if (!resume || guarded) && !newSwitch {
+		return failure("update_transaction_conflict", nil)
+	}
+	if resume {
+		r.HandoffActor = &actor
+		r.Phase, r.Reason = "installing", ""
+		if err := writeNativeRecord(root, r); err != nil {
+			return failure("update_record_write", err)
+		}
+	}
+	// Legacy transactions without an explicit pre-write witness can only
+	// finish forward. Full source verification alone misses target-only files.
+	stopBeforeMutation := func(conflict error) error {
+		if ctx.Err() != nil || !newSwitch || !windowsDeltaPrepared(ctx, root, r) {
+			return conflict
+		}
+		reason := ErrorCode(conflict)
+		if reason != windowsUnownedContent {
+			if !guarded {
+				return conflict
+			}
+			reason = windowsPreflightFailed
+		}
+		preflight := windowsInstallPhaseError{error: conflict, phase: "preflight"}
+		validationFailed := func(err error) error {
+			return errors.Join(windowsInstallPhaseError{error: err, phase: "source_validation"}, preflight)
+		}
+		launcher := filepath.Join(app, "LazyMind.exe")
+		pinLauncher, err := PinWindowsUpdatePath(launcher, false)
+		if err != nil {
+			return validationFailed(err)
+		}
+		defer pinLauncher()
+		manager := filepath.Join(r.InstallationRoot, "bin", "local-runtime-manager.exe")
+		pinManager, err := PinWindowsUpdatePath(manager, false)
+		if err != nil {
+			return validationFailed(err)
+		}
+		defer pinManager()
+		componentLock, err := NativeComponentLock(r.RuntimeRoot)
+		if err != nil {
+			return validationFailed(failure("component_state_unknown", err))
+		}
+		defer releaseLock(componentLock)
+		proveRegistration := func() error {
+			_, release, err := WindowsDeltaRegistration(app, r.SourceVersion, r.SourceVersion)
+			if err != nil {
+				return failure("native_install_registration", err)
+			}
+			release()
+			return nil
+		}
+		stopped := stopUnmodifiedWindowsDelta(ctx, root, app, r, d.Source, c, reason, measureSource, proveRegistration)
+		if !WindowsDeltaSourceReleased(stopped) {
+			return validationFailed(stopped)
+		}
+		if err := launchSource(launcher); err != nil {
+			return errors.Join(stopped, preflight, windowsInstallPhaseError{error: err, phase: "source_launch"})
+		}
+		return errors.Join(stopped, preflight)
+	}
+	hold, err := PinWindowsUpdatePath(r.PackagePath, false)
+	if err != nil {
+		return stopBeforeMutation(err)
+	}
+	defer hold()
+	if err := VerifyDelivery(ctx, root, c, d, r.PackagePath); err != nil {
+		return stopBeforeMutation(err)
+	}
+	stage := windowsDeliveryStage(r.PackagePath, r.InstallationRoot)
+	stagePin, err := PinWindowsUpdatePath(stage, true)
+	if err != nil {
+		return stopBeforeMutation(err)
+	}
+	defer stagePin()
 	var plan *windowsDeltaPlan
 	if guarded {
 		if startInstaller == nil {
-			return failure("native_install_unavailable", nil)
+			return stopBeforeMutation(failure("native_install_unavailable", nil))
 		}
 		plan, err = windowsFullSourcePlan(ctx, c, d, cache, stage, "source.json")
 		if err != nil {
-			return err
+			return stopBeforeMutation(err)
 		}
 		if installedStorage {
 			plan.storageMarker = storagepath.AppMarker
@@ -207,62 +271,10 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 		}
 		defer archive.Close()
 	}
-	// The installer manages its own staging on the App volume. Only the
-	// in-place file delta renames files from the updater cache into App.
+	// The in-place file delta renames staged files into App. A guarded full
+	// delivery delegates program staging to the native installer.
 	if !guarded && !strings.EqualFold(filepath.VolumeName(stage), filepath.VolumeName(app)) {
 		return failure("native_install_location_mismatch", nil)
-	}
-	if resume {
-		r.HandoffActor = &actor
-		r.Phase, r.Reason = "installing", ""
-		if err := writeNativeRecord(root, r); err != nil {
-			return failure("update_record_write", err)
-		}
-	}
-	markerPath := windowsDeltaSwitchPath(root)
-	prepared := r.TransactionID + " prepared"
-	newSwitch := windowsDeltaPrepared(ctx, root, r)
-	if (!resume || guarded) && !newSwitch {
-		return failure("update_transaction_conflict", nil)
-	}
-	// Legacy transactions without an explicit pre-write witness can only
-	// finish forward. Full source verification alone misses target-only files.
-	stopBeforeMutation := func(conflict error) error {
-		if ErrorCode(conflict) != windowsUnownedContent || !newSwitch {
-			return conflict
-		}
-		launcher := filepath.Join(app, "LazyMind.exe")
-		pinLauncher, err := PinWindowsUpdatePath(launcher, false)
-		if err != nil {
-			return err
-		}
-		defer pinLauncher()
-		manager := filepath.Join(r.InstallationRoot, "bin", "local-runtime-manager.exe")
-		pinManager, err := PinWindowsUpdatePath(manager, false)
-		if err != nil {
-			return err
-		}
-		defer pinManager()
-		componentLock, err := NativeComponentLock(r.RuntimeRoot)
-		if err != nil {
-			return failure("component_state_unknown", err)
-		}
-		defer releaseLock(componentLock)
-		proveRegistration := func() error {
-			_, release, err := WindowsDeltaRegistration(app, r.SourceVersion, r.SourceVersion)
-			if err != nil {
-				return failure("native_install_registration", err)
-			}
-			release()
-			return nil
-		}
-		stopped := stopUnmodifiedWindowsDelta(ctx, root, app, r, d.Source, c, measureSource, proveRegistration)
-		if WindowsDeltaSourceReleased(stopped) {
-			if err := launchSource(launcher); err != nil {
-				return errors.Join(stopped, err)
-			}
-		}
-		return stopped
 	}
 	markSwitch := func() error {
 		if err := atomicWrite(markerPath, []byte(r.TransactionID+" switching")); err != nil {
@@ -291,13 +303,16 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 			if err := unchanged(); err != nil {
 				return stopBeforeMutation(err)
 			}
-			return markSwitch()
+			if err := markSwitch(); err != nil {
+				return stopBeforeMutation(err)
+			}
+			return nil
 		}
 		start := func() error {
 			if conflict := unchanged(); conflict != nil {
 				// This worker still owns the locks and has not created NSIS.
 				if err := atomicWrite(markerPath, []byte(prepared)); err != nil {
-					return failure("update_record_write", err)
+					return errors.Join(failure("update_record_write", err), conflict)
 				}
 				return stopBeforeMutation(conflict)
 			}
@@ -586,7 +601,7 @@ func verifyWindowsDeltaResult(ctx context.Context, root string, c Config, r *Nat
 	if err := VerifyDelivery(ctx, root, c, d, r.PackagePath); err != nil {
 		return err
 	}
-	stage := windowsDeltaStage(r.PackagePath)
+	stage := windowsDeliveryStage(r.PackagePath, r.InstallationRoot)
 	p, z, err := loadWindowsDelta(ctx, c, d, DownloadCacheDirectory(root, c), r.PackagePath, stage, "source.json")
 	if err != nil {
 		return err
@@ -605,11 +620,4 @@ func verifyWindowsDeltaResult(ctx context.Context, root string, c Config, r *Nat
 		}
 	}
 	return ctx.Err()
-}
-
-func windowsDeltaPrepared(ctx context.Context, root string, r *NativeRecord) bool {
-	name := windowsDeltaSwitchPath(root)
-	prepared := r.TransactionID + " prepared"
-	marker, err := readInstallProofManifest(ctx, filepath.Dir(name), filepath.Base(name), int64(len(prepared)))
-	return err == nil && string(marker) == prepared
 }
