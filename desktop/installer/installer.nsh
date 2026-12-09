@@ -573,6 +573,37 @@
   ${EndIf}
 !macroend
 
+!macro LMLogUninstallFailure PHASE
+  ; Keep the log outside App, Data, and the update cache so a partial
+  ; uninstall can still leave diagnostics for a silent call.
+  Push $R8
+  Push $R9
+  CreateDirectory "$TEMP\LazyMind"
+  System::Call 'kernel32::GetFileAttributesW(w "$TEMP\LazyMind") i.R9'
+  ; Require a directory (0x10) without the reparse-point attribute (0x400).
+  IntOp $R9 $R9 & 0x410
+  ${If} $R9 == 16
+    ClearErrors
+    GetTempFileName $R8 "$TEMP\LazyMind"
+    ${IfNot} ${Errors}
+      FileOpen $R9 "$R8" w
+      ${IfNot} ${Errors}
+        FileWriteUTF16LE /BOM $R9 "${PHASE} failed (helper result $0): $1$\r$\n"
+        FileClose $R9
+        ${IfNot} ${Errors}
+          Rename "$R8" "$R8.log"
+        ${EndIf}
+      ${EndIf}
+      ${If} ${Errors}
+        Delete "$R8"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $R9
+  Pop $R8
+  ClearErrors
+!macroend
+
 !macro customUnInit
   InitPluginsDir
   StrCpy $LMLayoutFile "$PLUGINSDIR\lazymind-layout.ini"
@@ -587,6 +618,7 @@
   Pop $0
   Pop $1
   ${If} $0 != 0
+    !insertmacro LMLogUninstallFailure plan-uninstall
     MessageBox MB_OK|MB_ICONSTOP "$(LMPreflightFailed)$\r$\n$1" /SD IDOK
     SetErrorLevel 9
     Quit
@@ -623,6 +655,7 @@
   Pop $0
   Pop $1
   ${If} $0 != 0
+    !insertmacro LMLogUninstallFailure verify-uninstalled
     MessageBox MB_OK|MB_ICONSTOP "$(LMPurgeFailed)$\r$\n$1" /SD IDOK
     SetErrorLevel 3
     Abort
@@ -640,6 +673,7 @@
   Pop $0
   Pop $1
   ${If} $0 != 0
+    !insertmacro LMLogUninstallFailure unregister-uninstall
     MessageBox MB_OK|MB_ICONSTOP "$(LMPurgeFailed)$\r$\n$1" /SD IDOK
     SetErrorLevel 3
     Abort
@@ -664,6 +698,7 @@
   Pop $0
   Pop $1
   ${If} $0 != 0
+    !insertmacro LMLogUninstallFailure remove-program
     MessageBox MB_OK|MB_ICONSTOP "$(LMPurgeFailed)$\r$\n$1" /SD IDOK
     SetErrorLevel 3
     Abort

@@ -349,6 +349,24 @@ test("Windows uninstall data purge requires an explicit choice and never runs fo
   assert.doesNotMatch(uninstall, /purge-local-data/);
 });
 
+test("Windows uninstall records helper failures in the collected diagnostics", () => {
+  const source = readFileSync(installerScript, "utf8");
+  const workflow = readFileSync(windowsWorkflow, "utf8");
+  const log = nsisMacro(source, "LMLogUninstallFailure");
+  assert.match(workflow, /Join-Path \$env:TEMP "LazyMind"/);
+  assert.match(log, /GetFileAttributesW[\s\S]*IntOp \$R9 \$R9 & 0x410[\s\S]*\$R9 == 16/);
+  assert.match(log, /GetTempFileName \$R8 "\$TEMP\\LazyMind"[\s\S]*FileOpen \$R9 "\$R8" w/);
+  assert.match(log, /FileWriteUTF16LE \/BOM .*\$\{PHASE\}.*\$0.*\$1[\s\S]*Rename "\$R8" "\$R8\.log"/);
+  for (const [hook, command] of [
+    ["customUnInit", "plan-uninstall"],
+    ["customRemoveFiles", "remove-program"],
+    ["LMUnregisterStandaloneUninstall", "unregister-uninstall"],
+    ["customUnInstall", "verify-uninstalled"],
+  ]) {
+    assert.match(nsisMacro(source, hook), new RegExp(`\\$\\{If\\} \\$0 != 0\\s+!insertmacro LMLogUninstallFailure ${command}\\s+MessageBox`));
+  }
+});
+
 test("Windows silent installation refreshes the shortcut target after resolving App", () => {
   const source = readFileSync(installerScript, "utf8");
   const checkAppRunning = source.split("!macro customCheckAppRunning")[1].split("!macroend")[0];

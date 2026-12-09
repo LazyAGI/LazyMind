@@ -1,13 +1,57 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/teststorage"
+	"golang.org/x/sys/windows"
 )
+
+func TestStorageStandaloneUninstallRemovesAdministratorOwnedUpdater(t *testing.T) {
+	administrator, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, choice := range []struct {
+		name  string
+		purge bool
+	}{{name: "keep data"}, {name: "purge data", purge: true}} {
+		t.Run(choice.name, func(t *testing.T) {
+			f := newUninstallRecoveryFixture(t)
+			native := filepath.Join(f.updater, "native-v2")
+			if err := os.Mkdir(native, 0700); err != nil {
+				t.Fatal(err)
+			}
+			lock := filepath.Join(native, "state.lock")
+			writeStorageFile(t, lock, "")
+			for _, path := range []string{f.updater, native, lock} {
+				err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION, administrator, nil, nil, nil)
+				if path == f.updater && (errors.Is(err, windows.ERROR_INVALID_OWNER) || errors.Is(err, windows.ERROR_ACCESS_DENIED)) {
+					t.Skipf("setting Administrators as owner requires an elevated Windows token: %v", err)
+				}
+				if err != nil {
+					t.Fatalf("set fixture owner for %s: %v", path, err)
+				}
+			}
+			if err := f.remove(t, choice.purge, nil); err != nil {
+				t.Fatalf("remove program: %v", err)
+			}
+			if err := unregisterUninstall(commandOptions{InstallDir: f.app, StageDir: f.uninstallStage(t)}); err != nil {
+				t.Fatalf("unregister uninstall: %v", err)
+			}
+			if err := verifyUninstalled(); err != nil {
+				t.Fatalf("complete uninstall: %v", err)
+			}
+			requireRecoveryPathAbsent(t, f.updater)
+			requireRecoveryPathAbsent(t, filepath.Join(f.app, "LazyMind.exe"))
+			f.requireUninstallData(t, choice.purge)
+		})
+	}
+}
 
 func TestStorageUpdaterCleanupRejectsOverlappingDirectories(t *testing.T) {
 	f := newUninstallRecoveryFixture(t)

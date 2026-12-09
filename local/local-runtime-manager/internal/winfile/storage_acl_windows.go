@@ -8,14 +8,15 @@ import (
 )
 
 // CheckStorageACL requires user ownership and restricts other accounts.
-// For updater state, it allows inherited read/execute access and checks
-// inheritable write grants as well, since new state files inherit the ACL.
+// For updater state, Windows may assign ownership to Administrators when an
+// elevated process creates the cache. It can still grant other users only
+// read/execute access, including through inherited grants.
 func CheckStorageACL(sd *windows.SECURITY_DESCRIPTOR, name, sid string, updaterState bool) error {
 	owner, _, err := sd.Owner()
 	if err != nil {
 		return err
 	}
-	if owner == nil || owner.String() != sid {
+	if owner == nil || owner.String() != sid && !(updaterState && owner.IsWellKnown(windows.WinBuiltinAdministratorsSid)) {
 		return fmt.Errorf("path is not owned by the current user: %s", name)
 	}
 	dacl, _, err := sd.DACL()
