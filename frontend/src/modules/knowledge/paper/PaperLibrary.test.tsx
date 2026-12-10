@@ -13,6 +13,7 @@ import type { PaperRecord } from './model';
 import * as paperModel from './model';
 import { readSavedPaperLibrary, deleteLibraryTag, importLibraryPapers, loadPersistedPaperLibrary, previewLibraryPapers, patchLibraryPaper, confirmLibraryPdf, createLibraryFolder, moveLibraryPapers, deleteLibraryPapers, deleteLibraryFolder } from './store';
 import { paperFromPdf } from './pdfMeta';
+import { computeFileSha256 } from '../utils/fileHash';
 import { setPaperImportance } from '../api/paperWorkflows';
 import { requestPdfIR } from '../api/pdfIR';
 import { previewPaperLink, previewPaperPDF, importPaperLink, type ImportPreviewItem, getAcademicImportBatch, listAcademicImportBatches, type ImportOperation } from '../api/academicReferences';
@@ -891,6 +892,63 @@ describe('paper library behavior', () => {
         expect(await within(dialog).findByText("Previous upload")).toBeVisible();
         expect(await within(dialog).findByText("PDF 文件无效或已损坏")).toBeVisible();
         expect(readLibrary(datasetId)).toEqual(before);
+    });
+    it('rejects a truncated PDF even when the user submits before the local reader reports it', async () => {
+        let rejectOpen!: (error: Error) => void;
+        vi.mocked(paperFromPdf).mockImplementationOnce(() => new Promise((_, reject) => { rejectOpen = reject; }));
+        const upload = vi.fn().mockResolvedValue('unexpected-document');
+        await renderLibrary({ onUploadPdf: upload });
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const file = new File(['%PDF-1.7\n1 0 obj\n<< /Type /Catalog'], 'truncated.pdf');
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [file] } });
+        await waitFor(() => expect(paperFromPdf).toHaveBeenCalledOnce());
+        fireEvent.click(within(dialog).getByRole('button', { name: '加入论文库' }));
+        rejectOpen(Object.assign(new Error('Invalid PDF structure'), { name: 'InvalidPDFException' }));
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent('PDF 文件无效或已损坏');
+        expect(upload).not.toHaveBeenCalled();
+        expect(confirmLibraryPdf).not.toHaveBeenCalled();
+    });
+    it.each(['opening succeeded', 'worker unavailable'])('can submit before bibliography extraction when %s', async mode => {
+        const upload = vi.fn().mockResolvedValue('fast-document');
+        let finishRecognition!: (paper: PaperRecord) => void;
+        vi.mocked(paperFromPdf).mockImplementationOnce((_file, _dataset, onOpened?) => {
+            if (mode === 'worker unavailable') return Promise.reject(new Error('PDF worker unavailable'));
+            onOpened?.();
+            return new Promise(resolve => { finishRecognition = resolve; });
+        });
+        await renderLibrary({ onUploadPdf: upload });
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const file = new File(['%PDF-1.7'], 'quick_王五_CNKI.pdf');
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [file] } });
+        fireEvent.click(await within(dialog).findByRole('button', { name: '加入论文库' }));
+        await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+        expect(upload.mock.calls[0][1].paper.metadata).toMatchObject({
+            title: 'quick_王五_CNKI', authors: [], titleSource: 'filename', authorsSource: 'missing',
+        });
+        if (finishRecognition) await act(async () => finishRecognition(makePaper('recognized', 'PDF title', null)));
+    });
+    it('imports different PDFs with the same provisional filename into separate nested paths', async () => {
+        vi.mocked(paperFromPdf).mockImplementation((_file, _dataset, onOpened) => {
+            onOpened?.();
+            return new Promise(() => {});
+        });
+        vi.mocked(computeFileSha256).mockImplementation(async file => file.webkitRelativePath);
+        const upload = vi.fn().mockResolvedValueOnce('left-document').mockResolvedValueOnce('right-document');
+        await renderLibrary({ onUploadPdf: upload });
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const files = ['left', 'right'].map(folder => {
+            const file = new File(['%PDF-1.7 ' + folder], 'paper.pdf');
+            Object.defineProperty(file, 'webkitRelativePath', { value: `root/${folder}/topic/paper.pdf` });
+            return file;
+        });
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件夹'), { target: { files } });
+        await within(dialog).findByText('可导入 2 篇文献');
+        fireEvent.click(within(dialog).getByRole('button', { name: '加入论文库' }));
+        await waitFor(() => expect(confirmLibraryPdf).toHaveBeenCalledTimes(2));
+        expect(upload.mock.calls.map(([, context]) => context.folder_path)).toEqual([
+            ['root', 'left', 'topic'], ['root', 'right', 'topic'],
+        ]);
+        expect(vi.mocked(confirmLibraryPdf).mock.calls.map(([, paper]) => paper.metadata.titleSource)).toEqual(['filename', 'filename']);
     });
     it("cancels PDF confirmation without creating an upload, document or library record", async () => {
         const upload = vi.fn().mockResolvedValue("should-not-upload");

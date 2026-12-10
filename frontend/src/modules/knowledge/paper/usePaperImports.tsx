@@ -47,6 +47,7 @@ export function usePaperImports(options: ImportOptions) {
     const [linkFailurePhase, setLinkFailurePhase] = useState<PaperLinkPhase>("metadata");
     const [linkPreview, setLinkPreview] = useState<ImportPreviewItem>();
     const pendingImportKey = useRef(uuidv4());
+    const pdfOpenChecks = useRef(new WeakMap<File, Promise<boolean>>());
     const batchBibliographyRequests = useRef(new Map<string, Parameters<typeof importLibraryPapers>>());
     const bibliographyFile = useRef<string>();
     const linkRequestKey = useRef(uuidv4());
@@ -342,13 +343,25 @@ export function usePaperImports(options: ImportOptions) {
     const batchUpload = {
         folderId: uploadFolder,
         recognize: async (file: FileSelection) => {
-            if (!loadedRef.current) await reload();
-            return recognizeFile(file, datasetId, async () => {
-                while (reloadPromiseRef.current) await reloadPromiseRef.current;
-                if (!isCurrentScope() || !loadedRef.current) throw new Error('论文库尚未就绪，请重试识别');
-                if (!canWriteRef.current) throw new Error('当前论文库没有编辑权限，无法导入文献');
-                return dataRef.current;
-            }, uploadFolder, importTargetPaperId);
+            let finishPdfCheck: (valid: boolean) => void = () => {};
+            if (file.file && /\.pdf$/i.test(file.file.name)) {
+                const check = new Promise<boolean>(resolve => { finishPdfCheck = resolve; });
+                pdfOpenChecks.current.set(file.file, check);
+            }
+            try {
+                if (!loadedRef.current) await reload();
+                const recognized = await recognizeFile(file, datasetId, async () => {
+                    while (reloadPromiseRef.current) await reloadPromiseRef.current;
+                    if (!isCurrentScope() || !loadedRef.current) throw new Error('论文库尚未就绪，请重试识别');
+                    if (!canWriteRef.current) throw new Error('当前论文库没有编辑权限，无法导入文献');
+                    return dataRef.current;
+                }, uploadFolder, importTargetPaperId, () => finishPdfCheck(true));
+                finishPdfCheck(true);
+                return recognized;
+            } catch (error) {
+                finishPdfCheck(!(error instanceof Error && error.name === 'InvalidPDFException'));
+                throw error;
+            }
         },
         save: async (row: FileRow, onUploaded: (id: string) => void, batchGroupId: string) => {
             const notice = { id: 'import-submit', title: '文献导入保存失败' };
@@ -372,6 +385,9 @@ export function usePaperImports(options: ImportOptions) {
             // Recognition may finish after submit starts. Recheck before upload so
             // a normal import never silently attaches to an existing paper.
             if (!row.documentId && !row.hash && row.file) {
+                // Submission needs the PDF to open, but the local byline and title
+                // can finish independently. The backend can recover the placeholders.
+                if (await pdfOpenChecks.current.get(row.file) === false) throw new Error('PDF 文件无效或已损坏');
                 await validatePdfHeader(row.file);
                 row = { ...row, hash: await computeFileSha256(row.file) };
             }

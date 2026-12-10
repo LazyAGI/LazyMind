@@ -57,6 +57,11 @@ describe('PDF title recognition', () => {
         expect(paper.metadata.authors).not.toContain('External Author');
         expect(paper.metadata.authors).not.toContain('CNKI');
     });
+    it.each(['CNKI', '中国知网'])('does not treat the embedded platform %s as a local PDF author', async platform => {
+        readablePdf({ ...samples[0], info: { Title: '', Author: platform }, items: [] });
+        const paper = await paperFromPdf(file);
+        expect(paper.metadata.authors).toEqual([]);
+    });
     it('verifies the arXiv identity after reconstructing small caps and line-end hyphenation', async () => {
         readablePdf(samples[0]);
         const title = 'LoRA: Low-Rank Adaptation of Large Language Models';

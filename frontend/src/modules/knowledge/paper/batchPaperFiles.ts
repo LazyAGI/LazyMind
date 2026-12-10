@@ -83,7 +83,7 @@ export async function validatePdfHeader(file: File): Promise<void> {
     }
 }
 
-export async function recognizeFile(selection: FileSelection, datasetId: string, ready: () => Promise<PaperLibraryData>, folderId: string | null, targetId: string | null): Promise<FileRow[]> {
+export async function recognizeFile(selection: FileSelection, datasetId: string, ready: () => Promise<PaperLibraryData>, folderId: string | null, targetId: string | null, onPdfOpened?: () => void): Promise<FileRow[]> {
     const row: FileRow = { ...selection, key: uuid(), state: 'ready' };
     const file = row.file;
     if (!file) return [{ ...row, state: 'failed', reason: selection.error || '文件不可用' }];
@@ -91,8 +91,9 @@ export async function recognizeFile(selection: FileSelection, datasetId: string,
     if (extension === 'pdf') {
         await validatePdfHeader(file);
         const [pdf, hash] = await Promise.all([
-            paperFromPdf(file).catch(error => {
+            paperFromPdf(file, undefined, onPdfOpened).catch(error => {
                 if (error?.name === 'InvalidPDFException') throw error;
+                onPdfOpened?.();
                 return { ...createPaperRecord({ title: '', authors: [], venue: '', year: 0 }, { source: 'local', importMethod: 'upload', incomplete: true }), identityVerified: false };
             }),
             computeFileSha256(file),
