@@ -1025,26 +1025,87 @@ func TestFlashpapersHTTPTaskVersion(t *testing.T) {
 	}
 }
 
-func TestGenerationDoesNotQueueAnUnreadableFrozenSnapshot(t *testing.T) {
-	db, hash, _ := guideHTTPFixture(t)
-	svc := paperGuideService()
-	scope := paperguide.Scope{OwnerID: "owner", DatasetID: "guide-ds", DocumentID: "guide-doc", Language: "zh"}
-	state, err := svc.Source.Load(t.Context(), scope, true)
-	if err != nil {
+func TestPaperGuideRegeneratesWithVerifiedSnapshotAfterFrozenFileCorruption(t *testing.T) {
+	db, hash, source := guideHTTPFixture(t)
+	generate := func(body string) paperguide.RevisionView {
+		t.Helper()
+		out := httptest.NewRecorder()
+		GeneratePaperGuide(out, guideRequest("POST", body, "owner", nil))
+		var envelope struct {
+			Data paperguide.RevisionView `json:"data"`
+		}
+		if err := json.Unmarshal(out.Body.Bytes(), &envelope); out.Code != http.StatusAccepted || err != nil {
+			t.Fatalf("generate: %d %s", out.Code, out.Body)
+		}
+		return envelope.Data
+	}
+	loadRevision := func(id string) orm.PaperGuideRevision {
+		t.Helper()
+		var row orm.PaperGuideRevision
+		if err := db.Where("id = ?", id).Take(&row).Error; err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+
+	body := `"language":"zh","expected_source_hash":"` + hash + `"`
+	published := loadRevision(generate(`{` + body + `,"idempotency_key":"first"}`).ID)
+	if err := db.Model(&orm.PaperGuideRevision{}).Where("id = ?", published.ID).
+		Updates(map[string]any{"status": "complete", "stage": "completed"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	// The retained PDF and parser archive are still valid, but the personal
-	// snapshot left on disk is incomplete. A worker cannot use this file.
-	if err = os.WriteFile(state.Path, []byte(`{"catalog_version":`), 0600); err != nil {
+	if err := db.Model(&orm.PaperGuide{}).Where("id = ?", published.GuideID).
+		Updates(map[string]any{"published_revision_id": published.ID, "candidate_revision_id": ""}).Error; err != nil {
 		t.Fatal(err)
 	}
+	corrupted := `{"catalog_version":`
+	if err := os.WriteFile(published.SnapshotPath, []byte(corrupted), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	read := guideRequest("GET", "", "owner", map[string]string{"revision": published.ID})
+	read.URL.RawQuery = "language=zh"
 	out := httptest.NewRecorder()
-	GeneratePaperGuide(out, guideRequest("POST", `{"language":"zh","expected_source_hash":"`+hash+`"}`, "owner", nil))
-	var jobs int64
-	if err = db.Model(&orm.AsyncJob{}).Where("job_type = ?", PaperGuideJobType).Count(&jobs).Error; err != nil {
+	GetPaperGuideRevision(out, read)
+	if out.Code != http.StatusUnprocessableEntity || !strings.Contains(out.Body.String(), paperguide.ErrEvidence.Error()) {
+		t.Errorf("read damaged revision: %d %s", out.Code, out.Body)
+	}
+
+	replacement := loadRevision(generate(`{` + body + `,"idempotency_key":"replacement","regenerate":true}`).ID)
+	if replacement.ID == published.ID || replacement.SnapshotPath == published.SnapshotPath || replacement.JobID == "" {
+		t.Fatalf("replacement does not have a separate snapshot and job: %+v", replacement)
+	}
+	frozen, err := (paperGuideSource{}).Read(t.Context(), replacement.SnapshotPath)
+	identity := paperguide.SourceIdentity{SourceSHA256: hash, DatasetID: "guide-ds", DocumentID: "guide-doc", OwnerID: "owner"}
+	if err != nil || replacement.IRDigest != published.IRDigest || paperguide.ValidateSnapshot(frozen, identity, replacement.IRDigest) != nil {
+		t.Fatalf("replacement snapshot failed validation: %v", err)
+	}
+	var guide orm.PaperGuide
+	if err := db.Where("id = ?", published.GuideID).Take(&guide).Error; err != nil {
 		t.Fatal(err)
 	}
-	if out.Code != 422 || !strings.Contains(out.Body.String(), paperguide.ErrEvidence.Error()) || jobs != 0 {
-		t.Fatalf("status=%d queued_jobs=%d", out.Code, jobs)
+	if guide.PublishedRevisionID != published.ID || guide.CandidateRevisionID != replacement.ID ||
+		loadRevision(published.ID).SnapshotPath != published.SnapshotPath {
+		t.Fatal("replacement changed the published revision or its snapshot")
+	}
+	if raw, err := os.ReadFile(published.SnapshotPath); err != nil || string(raw) != corrupted {
+		t.Fatalf("historical frozen file changed: %v", err)
+	}
+	if digest, err := pdfir.SourceHash(source); err != nil || digest != hash {
+		t.Fatalf("original PDF changed: %v", err)
+	}
+
+	// A second damaged file must never be handed to a worker.
+	if err := os.WriteFile(replacement.SnapshotPath, []byte(corrupted), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out = httptest.NewRecorder()
+	GeneratePaperGuide(out, guideRequest("POST", `{`+body+`,"idempotency_key":"unreadable","regenerate":true}`, "owner", nil))
+	var jobs int64
+	if err := db.Model(&orm.AsyncJob{}).Where("job_type = ?", PaperGuideJobType).Count(&jobs).Error; err != nil {
+		t.Fatal(err)
+	}
+	if out.Code != http.StatusUnprocessableEntity || !strings.Contains(out.Body.String(), paperguide.ErrEvidence.Error()) || jobs != 2 {
+		t.Fatalf("generate with no verified frozen file: status=%d jobs=%d body=%s", out.Code, jobs, out.Body)
 	}
 }
