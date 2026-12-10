@@ -174,6 +174,8 @@ export default function PaperReadingWorkspace(p: Props) {
   );
   const awaitingGuideStatus = !guide.status && !guide.error;
   const readErrorStatus = (guide.error as { response?: { status?: number } } | undefined)?.response?.status;
+  const readErrorCode = extractErrorCode(guide.error);
+  const invalidArticle = readErrorCode === "2004406" || readErrorCode === "paper_guide_invalid_evidence";
   const initialReadFailed = !guide.status && !!guide.error && readErrorStatus !== 403 && readErrorStatus !== 404;
   const restoringGuide = (awaitingGuideStatus || initialReadFailed) && savedMode === "article";
   const showGuide = p.eligible && (restoringGuide || (canEnter &&
@@ -238,6 +240,7 @@ export default function PaperReadingWorkspace(p: Props) {
     if (action === "generate" || action === "regenerate" || action === "resume") setPendingGeneration(true);
     setError(undefined);
     try {
+      let acceptedRevisionId: string | undefined;
       if (action === "generate" || action === "regenerate") {
         const accepted = await paperGuideApi.generate({ ...target, language: generationLanguage }, {
           language: generationLanguage,
@@ -246,10 +249,11 @@ export default function PaperReadingWorkspace(p: Props) {
           regenerate: action === "regenerate",
           ...(action === "regenerate" && model ? { model_ref: model } : {}),
         });
-        if (isCurrent() && accepted?.id) {
+        acceptedRevisionId = accepted?.id;
+        if (isCurrent() && acceptedRevisionId) {
           setAcceptedStage(accepted.run?.stage || "");
           if (action === "generate") {
-            firstRead.current = { key: storageKey, revision: accepted.id, started: clickedAt, outline: false };
+            firstRead.current = { key: storageKey, revision: acceptedRevisionId, started: clickedAt, outline: false };
           }
         }
       } else if (candidate) {
@@ -260,6 +264,8 @@ export default function PaperReadingWorkspace(p: Props) {
           setEvidence(undefined);
           evidenceAbort.current?.abort();
           selectLanguage(generationLanguage);
+        } else if (action === "regenerate" && invalidArticle && !guide.revision && acceptedRevisionId) {
+          await guide.selectRevision(acceptedRevisionId);
         } else await guide.refresh();
       }
     } catch (e) {
@@ -688,11 +694,24 @@ export default function PaperReadingWorkspace(p: Props) {
                 onEvidence={openEvidence}
                 renderAsset={renderAsset}
               />
-            ) : initialReadFailed ? (
+            ) : !generating && (initialReadFailed || invalidArticle) ? (
               <div className="paper-guide-empty">
                 <p role="alert">{getLocalizedErrorMessage(guide.error)}</p>
                 {statusRequestId && <p>{zh ? "请求编号" : "Request ID"} <code>{statusRequestId}</code></p>}
-                <Button onClick={() => void guide.refresh()}>{zh ? "重新加载导读" : "Reload guide"}</Button>
+                <div className="paper-guide-status">
+                  {invalidArticle ? (
+                    <>
+                      <Button onClick={() => setReadingMode("source")}>{zh ? "返回原文" : "Return to original"}</Button>
+                      {guide.status?.can_generate && (
+                        <Button type="primary" disabled={busy} onClick={openRegeneration}>
+                          {zh ? "重新生成导读" : "Generate a new guide"}
+                        </Button>
+                      )}
+                    </>
+                  ) : (
+                    <Button onClick={() => void guide.refresh()}>{zh ? "重新加载导读" : "Reload guide"}</Button>
+                  )}
+                </div>
               </div>
             ) : (generating && !submittingFirstGuide) || restoringGuide ? (<div className="paper-guide-preparing" aria-busy="true"><GuideSkeleton/></div>) : (
               <div className="paper-guide-empty">

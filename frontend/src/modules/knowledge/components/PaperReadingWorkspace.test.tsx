@@ -265,6 +265,49 @@ it("preserves an open guide and its request reference when the initial status re
   expect(state.value.refresh).toHaveBeenCalledOnce();
 });
 
+const invalidGuideEvidence = () => Object.assign(new Error("Invalid evidence"), {
+  response: { status: 422, data: { code: 2004406, data: { error_code: "paper_guide_invalid_evidence" } } },
+});
+
+it("opens the replacement after regenerating a guide whose saved article fails validation", async () => {
+  localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
+  state.value = {
+    ...state.value,
+    status: { ...status(), published_revision: revision() },
+    revision: undefined,
+    error: invalidGuideEvidence(),
+  };
+  api.generate.mockResolvedValueOnce({ ...revision(), id: "replacement" });
+  render(<Harness inlineSwitch />);
+  const pane = screen.getByRole("main");
+  expect(within(pane).getByRole("alert")).toHaveTextContent("Invalid evidence");
+  expect(within(pane).queryByRole("button", { name: "Reload guide" })).toBeNull();
+  fireEvent.click(within(pane).getByRole("button", { name: "Generate a new guide" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start regeneration" }));
+  await waitFor(() => expect(state.value.selectRevision).toHaveBeenCalledWith("replacement"));
+  expect(api.generate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    regenerate: true,
+    expected_source_hash: "hash",
+  }));
+});
+
+it("returns to the original when validation fails before guide permissions are available", () => {
+  localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
+  state.value = {
+    ...state.value,
+    status: undefined,
+    revision: undefined,
+    error: invalidGuideEvidence(),
+  };
+  render(<Harness inlineSwitch />);
+  const pane = screen.getByRole("main");
+  expect(within(pane).queryByRole("button", { name: "Reload guide" })).toBeNull();
+  expect(within(pane).queryByRole("button", { name: "Generate a new guide" })).toBeNull();
+  fireEvent.click(within(pane).getByRole("button", { name: "Return to original" }));
+  expect(screen.getByText("PDF viewer")).toBeVisible();
+  expect(api.generate).not.toHaveBeenCalled();
+});
+
 it("opens the original if a restored guide is no longer readable", () => {
   localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
   state.value = { ...state.value, status: undefined, revision: undefined };
