@@ -223,13 +223,14 @@ describe('TaskDetail', () => {
     expect(document.querySelector('.task-step.is-current')).toHaveTextContent('进行中');
   });
 
-  it('keeps a visible but bypassed prompt-planning step and labels it as skipped', async () => {
+  it('hides bypassed steps even when developer mode exposes internal planning', async () => {
     vi.mocked(isDeveloperModeActive).mockReturnValue(true);
     const { pptTask, projection } = mockPptWorkflow();
     projection.projection.nodes.plan_page_prompts.branch = 'bypassed';
     render(<TaskDetail task={pptTask} onClose={vi.fn()} onOpenConversation={vi.fn()} />);
-    expect((await screen.findByText('每页提示词')).closest('.task-step')).toHaveTextContent('已跳过');
-    expect(document.querySelectorAll('.task-step')).toHaveLength(5);
+    await screen.findByText('幻灯片');
+    expect(screen.queryByText('每页提示词')).not.toBeInTheDocument();
+    expect(document.querySelectorAll('.task-step')).toHaveLength(4);
   });
 
   it('refreshes authoritative step states with the open task instead of retaining the initial snapshot', async () => {

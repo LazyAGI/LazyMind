@@ -24,11 +24,14 @@ type Service struct {
 }
 
 type CompletionResult struct {
-	Receipt         *CompletionReceipt     `json:"receipt,omitempty"`
-	Control         *controlstore.Snapshot `json:"control,omitempty"`
-	ExecutionID     string                 `json:"execution_id"`
-	AttemptStatus   string                 `json:"attempt_status"`
-	AlreadyTerminal bool                   `json:"already_terminal,omitempty"`
+	AssessmentError  string                 `json:"assessment_error,omitempty"`
+	StateError       string                 `json:"state_error,omitempty"`
+	StateUnavailable bool                   `json:"state_unavailable,omitempty"`
+	Receipt          *CompletionReceipt     `json:"receipt,omitempty"`
+	Control          *controlstore.Snapshot `json:"control,omitempty"`
+	ExecutionID      string                 `json:"execution_id"`
+	AttemptStatus    string                 `json:"attempt_status"`
+	AlreadyTerminal  bool                   `json:"already_terminal,omitempty"`
 }
 
 type CompletionReceipt struct {
@@ -63,6 +66,9 @@ func (s *Service) Complete(ctx context.Context, owner, sessionID, attemptID stri
 	}
 	canonical := input
 	canonical.ExecutionHandle = ""
+	// Host evidence is independently authenticated and frozen with the result;
+	// collecting it on a replay must not change the business command identity.
+	canonical.HostEvidence = nil
 	canonical.Outcome = status
 	// Receipt digests retain their historical encoding so cancellation replays
 	// accepted before this spelling change remain idempotent.
@@ -76,6 +82,7 @@ func (s *Service) Complete(ctx context.Context, owner, sessionID, attemptID stri
 	digest := controlstore.Hash(body)
 	commandID := "complete:" + attemptID
 	var result CompletionResult
+	var assess bool
 	err = controlstore.Transaction(ctx, s.DB, sessionID, func(tx *gorm.DB, session *orm.WorkflowSession) error {
 		if !controlstore.Controlled(*session) {
 			return controlstore.Reject("CONTROL_PROTOCOL_REQUIRED", "use the existing completion protocol for this session")
@@ -84,6 +91,7 @@ func (s *Service) Complete(ctx context.Context, owner, sessionID, attemptID stri
 		if err := tx.Where("id = ? AND session_id = ?", attemptID, sessionID).First(&row).Error; err != nil {
 			return err
 		}
+		assess = session.AdaptiveVersionID != "" && row.AdaptiveBoundaryPending && (status == "succeeded" || status == "failed")
 		result = CompletionResult{ExecutionID: attemptID, AttemptStatus: status,
 			Receipt: &CompletionReceipt{CommandID: commandID, ExecutionID: attemptID}}
 		if row.SubmissionHash != "" {
@@ -91,9 +99,7 @@ func (s *Service) Complete(ctx context.Context, owner, sessionID, attemptID stri
 				return controlstore.Reject("COMMAND_CONFLICT", "execution was already settled with different content")
 			}
 			result.AlreadyTerminal = true
-			var err error
-			result.Control, err = controlstore.Read(tx, *session)
-			return err
+			return nil
 		}
 		if err := controlstore.ValidateExecution(tx, *session, attemptID, input.ExecutionHandle); err != nil {
 			return err
@@ -107,6 +113,9 @@ func (s *Service) Complete(ctx context.Context, owner, sessionID, attemptID stri
 			return err
 		}
 		contract.ExecutionHandle = input.ExecutionHandle
+		if err := validateHostEvidence(*session, row, input, contract.WorkflowRevision); err != nil {
+			return err
+		}
 		if status == "succeeded" {
 			if err := executor.ValidateRequiredOutputs(ctx, tx, contract); err != nil {
 				return controlstore.Reject("REQUIRED_OUTPUT_MISSING", err.Error())
@@ -116,7 +125,7 @@ func (s *Service) Complete(ctx context.Context, owner, sessionID, attemptID stri
 		if status == "failed" {
 			failure = strings.TrimSpace(input.Summary)
 		}
-		terminal, err := json.Marshal(executor.Result{Error: failure, PostStepCheckpoint: input.PostStepCheckpoint, Summary: strings.TrimSpace(input.Summary), ExecutorRef: strings.TrimSpace(input.ExecutorRef), Control: input.Control})
+		terminal, err := json.Marshal(executor.Result{HostEvidence: input.HostEvidence, Error: failure, PostStepCheckpoint: input.PostStepCheckpoint, Summary: strings.TrimSpace(input.Summary), ExecutorRef: strings.TrimSpace(input.ExecutorRef), Control: input.Control})
 		if err != nil {
 			return err
 		}
@@ -182,5 +191,27 @@ func (s *Service) Complete(ctx context.Context, owner, sessionID, attemptID stri
 	if err == nil && !result.AlreadyTerminal {
 		workflowcore.NotifyWorkflowRuntimeUpdated(ctx, s.DB, sessionID, attemptID, status)
 	}
-	return result, err
+	if err != nil {
+		return result, err
+	}
+	// The receipt and terminal result are now durable. Assessment recovery is
+	// separately persisted by adaptive_boundary_pending; a follow-up failure
+	// must not revoke completion or invite a second business execution.
+	if assess {
+		if assessmentErr := workflowcore.SettleControlledAdaptiveBoundary(ctx, s.DB, sessionID); assessmentErr != nil {
+			result.AssessmentError = assessmentErr.Error()
+		}
+	}
+	if assess || result.AlreadyTerminal {
+		readErr := controlstore.Transaction(ctx, s.DB, sessionID, func(tx *gorm.DB, session *orm.WorkflowSession) error {
+			var err error
+			result.Control, err = controlstore.Read(tx, *session)
+			return err
+		})
+		if readErr != nil {
+			result.Control = nil
+			result.StateUnavailable, result.StateError = true, readErr.Error()
+		}
+	}
+	return result, nil
 }

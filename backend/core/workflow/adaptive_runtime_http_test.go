@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -18,6 +19,8 @@ func TestAdaptiveOptimizerDistinguishesInvalidOutputFromServiceFailure(t *testin
 		{"unreadable_evidence", 422, `{"detail":{"code":"WORKFLOW_OPTIMIZER_EVIDENCE_UNAVAILABLE"}}`, "产物内容无法完整读取或未配置可用视觉模型，本次未判定通过或采用调整"},
 		{"invalid_request", 422, `{"detail":[{"msg":"invalid request"}]}`, "workflow optimizer returned HTTP 422"},
 		{"unavailable", 503, `PRIVATE_PROVIDER_DIAGNOSTIC`, "workflow optimizer returned HTTP 503"},
+		{"model_quota", 503, `{"detail":{"code":"WORKFLOW_OPTIMIZER_MODEL_FAILED","failure":{"code":"balance_exhausted","provider_message":"PRIVATE"}}}`, "动态评估模型额度不足，评估未完成；恢复额度后可继续"},
+		{"model_auth", 503, `{"detail":{"code":"WORKFLOW_OPTIMIZER_MODEL_FAILED","failure":{"code":"authentication_failed"}}}`, "动态评估模型鉴权或权限异常，请检查模型配置后继续"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -61,6 +64,9 @@ func TestAdaptiveComparisonRequestOmitsAbsentOptionalLists(t *testing.T) {
 		if string(body["comparison"]) == "null" || body["comparison"] == nil {
 			t.Error("missing comparison payload")
 		}
+		if strings.Contains(string(body["intent"]), "English") || !strings.Contains(string(body["intent"]), "Chinese") {
+			t.Errorf("acceptance must use active requirements only: %s", body["intent"])
+		}
 		for _, key := range []string{"session_id", "step_id", "result", "intent", "workflow_yaml", "state_yaml", "artifacts"} {
 			if _, ok := body[key]; !ok {
 				t.Errorf("missing required field %s", key)
@@ -71,7 +77,9 @@ func TestAdaptiveComparisonRequestOmitsAbsentOptionalLists(t *testing.T) {
 	}))
 	defer server.Close()
 	t.Setenv("LAZYMIND_CHAT_SERVICE_URL", server.URL)
-	proposal, err := evaluateAdaptive(t.Context(), adaptiveEvaluation{SessionID: "session", Comparison: &adaptiveComparisonInput{A: json.RawMessage(`[]`), B: json.RawMessage(`[]`)}})
+	proposal, err := evaluateAdaptive(t.Context(), adaptiveEvaluation{SessionID: "session",
+		Intent:     `{"version":2,"constraints":["Chinese"],"superseded":["English"]}`,
+		Comparison: &adaptiveComparisonInput{A: json.RawMessage(`[]`), B: json.RawMessage(`[]`)}})
 	if err != nil || proposal.Comparison == nil {
 		t.Fatalf("comparison request rejected: %v", err)
 	}

@@ -61,6 +61,9 @@ func TestAdaptiveAmendmentsPreserveUnaffectedBranch(t *testing.T) {
 			p.Operations[0].Kind = operation
 			if operation == "insert_step" {
 				p = insertProposal()
+				if err := db.Create(&orm.WorkflowSlotRevision{ID: "source-output", SessionID: s.ID, SlotID: "source", Slot: "source", StepID: "a", Attempt: 1, Revision: 1, ProducerAttemptID: "a", Selected: true, Validity: "effective", ContentSnapshot: json.RawMessage(`"original source"`)}).Error; err != nil {
+					t.Fatal(err)
+				}
 			}
 			changed, affected, err := applyAdaptivePatch(files, p)
 			if err != nil {

@@ -748,51 +748,48 @@ func TestDocumentDescriptorOpenAPIReadContracts(t *testing.T) {
 	schemas := spec["components"].(map[string]any)["schemas"].(map[string]any)
 	resolve := func(v any) map[string]any {
 		obj, _ := v.(map[string]any)
+		// Nullable references use a single allOf wrapper in OpenAPI 3.0.
+		if branches, ok := obj["allOf"].([]any); ok && len(branches) == 1 {
+			obj, _ = branches[0].(map[string]any)
+		}
 		if ref, ok := obj["$ref"].(string); ok {
 			obj, _ = schemas[strings.TrimPrefix(ref, "#/components/schemas/")].(map[string]any)
 		}
 		return obj
 	}
-	paths := []string{"/workflow-sessions/{session_id}/slots", "/workflow-sessions/{session_id}", "/conversations/{conversation_id}/workflow-sessions:active", "/conversations/{conversation_id}/workflow-sessions:latest", "/workflow-sessions/{session_id}/artifacts", "/workflow-artifacts/{artifact_id}", "/workflow-sessions/{session_id}/slots/{slot_id}/items/idx/{list_index}/versions"}
-	for _, path := range paths {
-		t.Run(path, func(t *testing.T) {
-			op := openAPIOperationForTest(t, spec, "get", "/api/core"+path)
+	// Select the documented artifact collection, not nested ordinary-task
+	// summaries that also carry artifact_id and revision.
+	cases := []struct {
+		path   string
+		fields []string
+	}{
+		{"/workflow-sessions/{session_id}/slots", []string{"data", "slots", "[]"}},
+		{"/workflow-sessions/{session_id}", []string{"data", "session", "slots", "[]"}},
+		{"/conversations/{conversation_id}/workflow-sessions:active", []string{"data", "session", "slots", "[]"}},
+		{"/conversations/{conversation_id}/workflow-sessions:latest", []string{"data", "session", "slots", "[]"}},
+		{"/workflow-sessions/{session_id}/artifacts", []string{"result", "artifacts", "[]"}},
+		{"/workflow-artifacts/{artifact_id}", []string{"result"}},
+		{"/workflow-sessions/{session_id}/slots/{slot_id}/items/idx/{list_index}/versions", []string{"data", "versions", "[]"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.path, func(t *testing.T) {
+			op := openAPIOperationForTest(t, spec, "get", "/api/core"+tc.path)
 			resp := op["responses"].(map[string]any)["200"].(map[string]any)
 			content, _ := resp["content"].(map[string]any)
 			media, _ := content["application/json"].(map[string]any)
-			var record, recordSchema map[string]any
-			seen := map[string]bool{}
-			var visit func(any)
-			visit = func(v any) {
-				obj, _ := v.(map[string]any)
-				if ref, ok := obj["$ref"].(string); ok {
-					if seen[ref] {
-						return
-					}
-					seen[ref] = true
+			recordSchema := resolve(media["schema"])
+			for _, field := range tc.fields {
+				if field == "[]" {
+					recordSchema = resolve(recordSchema["items"])
+				} else {
+					props, _ := recordSchema["properties"].(map[string]any)
+					recordSchema = resolve(props[field])
 				}
-				obj = resolve(v)
-				props, _ := obj["properties"].(map[string]any)
-				if props["revision"] != nil && props["artifact_id"] != nil {
-					record = props
-					recordSchema = obj
-					return
-				}
-				for _, child := range props {
-					visit(child)
-				}
-				if items := obj["items"]; items != nil {
-					visit(items)
-				}
-				for _, key := range []string{"allOf", "oneOf", "anyOf"} {
-					if branches, ok := obj[key].([]any); ok {
-						for _, child := range branches {
-							visit(child)
-						}
-					}
+				if recordSchema == nil {
+					t.Fatalf("200 response is missing artifact path %v at %s", tc.fields, field)
 				}
 			}
-			visit(media["schema"])
+			record, _ := recordSchema["properties"].(map[string]any)
 			if record == nil {
 				t.Fatal("200 response does not describe artifact records")
 			}
