@@ -2650,6 +2650,28 @@ it.each([false, true])('shows the scientific plan, code and error instead of too
   expect(screen.queryByText(/次工具调用/)).not.toBeInTheDocument();
 });
 
+it('resumes the analysis phase clock from the last result and ticks between snapshots', async () => {
+  fixture.ui = { tabs: [{ id: 'data_analysis', step_id: 'data_analysis', label: '数据分析', layout: 'list', slots: [] }] };
+  fixture.session = { ...fixture.session, workflow_id: 'paper-writing', status: 'active', current_step_id: 'data_analysis',
+    projection: { current: ['data_analysis'] }, slots: [],
+    steps: [{ id: 'analysis-attempt', session_id: 'layout-test', step_id: 'data_analysis', task_id: 'owner',
+      attempt: 1, status: 'running', created_at: '2026-12-09T10:00:00Z', updated_at: '' }] };
+  fixture.getPaperProgress.mockResolvedValue({ data: { task_id: 'owner', execution_id: 'run', revision: 4, status: 'running',
+    process_steps: [{ step_id: 'f4-agent-4', order: 4, title: '准备下一阶段分析内容', status: 'running',
+      started_at: '2026-12-09T10:01:30Z', finished_at: null, elapsed_ms: null }],
+    timing: { started_at: '2026-12-09T10:00:00Z', measured_at: '2026-12-09T10:01:35Z', finished_at: null } } });
+  vi.useFakeTimers();
+  try {
+    await act(async () => { render(<WorkflowPanel conversationId='layout-test' />); });
+    expect(screen.getByText('本阶段已用时 5 秒')).toBeVisible();
+    expect(screen.getByText('总耗时 1 分 35 秒')).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByText('本阶段已用时 7 秒')).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('places the analysis empty state outside the narrow timeline marker column', async () => {
   fixture.ui = { tabs: [{ id: 'data_analysis', step_id: 'data_analysis', label: '数据分析', layout: 'list', slots: [] }] };
   fixture.session = { ...fixture.session, workflow_id: 'paper-writing', status: 'active', current_step_id: 'data_analysis',
