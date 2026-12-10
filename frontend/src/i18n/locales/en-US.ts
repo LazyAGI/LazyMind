@@ -5274,6 +5274,7 @@ const enUS = {
     workflowStatusAria: "Workflow status: {{status}}",
     workflowViewWorkflow: "Execution graph",
     workflowRerun: "Rerun",
+    workflowChooseRerunStage: "Choose stage to rerun",
     workflowRerunFromStage: "Rerun from {{stage}} and continue with the following steps.",
     workflowMoreActions: "Workflow actions",
     workflowStages: "Workflow stages",

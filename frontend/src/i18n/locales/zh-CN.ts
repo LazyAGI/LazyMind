@@ -5213,6 +5213,7 @@ const zhCN = {
     workflowStatusAria: "工作流状态：{{status}}",
     workflowViewWorkflow: "执行图",
     workflowRerun: "重新执行",
+    workflowChooseRerunStage: "选择重跑阶段",
     workflowRerunFromStage: "从「{{stage}}」开始重新执行，并继续执行后续步骤。",
     workflowMoreActions: "工作流操作",
     workflowStages: "工作流阶段",

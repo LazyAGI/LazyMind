@@ -282,6 +282,23 @@ describe('shared workflow compact layout', () => {
     }));
   });
 
+  it.each([false, true])('can rerun an earlier step without a result tab even if the final step is hidden (partial tabs=%s)', async partial => {
+    fixture.ui.tabs = partial ? [fixture.ui.tabs![1]] : [];
+    fixture.ui.task_presentation = { hidden_steps: ['finish'] };
+    fixture.session.current_step_id = 'finish';
+    fixture.session.steps!.push({ ...fixture.session.steps![0], id: 'finish', step_id: 'finish' });
+    fixture.session.projection!.past!.push('stale_step', 'finish');
+    const send = vi.fn();
+    render(<WorkflowPanel conversationId='layout-test' onSendMessage={send} />);
+    fireEvent.click(await screen.findByRole('button', { name: '选择重跑阶段' }));
+    const menu = within(await screen.findByRole('menu'));
+    expect(menu.getAllByRole('menuitem')).toHaveLength(partial ? 1 : 2);
+    fireEvent.click(menu.getByRole('menuitem', { name: '写作准备' }));
+    await waitFor(() => expect(send).toHaveBeenCalledWith(i18n.t('chat.workflowRerunFromStage', { stage: '写作准备' }), {
+      session_id: 'layout-test', kind: 'rewind', step_id: 'prepare', expected_state_version: 0,
+    }));
+  });
+
   it('retries the failed producer in a grouped stage with an earlier completed step', async () => {
     fixture.ui.tabs = [{ ...fixture.ui.tabs![1], step_id: 'prepare', status_step_ids: ['prepare', 'write_document'] }];
     fixture.session.status = 'failed';

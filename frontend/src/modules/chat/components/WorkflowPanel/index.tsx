@@ -2249,9 +2249,25 @@ export function WorkflowPanel({
   const rerunStage = selectedStage ?? (fallbackStepId && !hiddenSteps?.includes(fallbackStepId)
     ? { id: fallbackStepId } : undefined);
   const canSubmit = Boolean(onSendMessage || controlAdapter);
-  const showStageRerun = canSubmit && rerunStage && !stopping
+  const canRerunStages = uiReady && canSubmit && !stopping
     && (displayStatus === 'stopped' || displayStatus === 'completed' || displayStatus === 'failed');
   const stageRerun = rerunStage && workflowStageRerun(session, rerunStage, hiddenSteps);
+
+  const showStageRerun = canRerunStages && rerunStage;
+  const otherRerunSteps = new Set<string>();
+  if (canRerunStages) {
+    for (const step of session.steps ?? []) {
+      if (step.validity !== 'stale' && workflowStageRerun(session, { id: step.step_id }, hiddenSteps)) {
+        otherRerunSteps.add(step.step_id);
+      }
+    }
+    // The selected tab (or current auto-grid step) already has its own action.
+    for (const tab of tabs) {
+      const target = workflowStageRerun(session, tab, hiddenSteps);
+      if (target) otherRerunSteps.delete(target.stepId);
+    }
+    if (stageRerun) otherRerunSteps.delete(stageRerun.stepId);
+  }
 
   // A failed step cannot be checkpoint-resumed — the SubAgent exited uncleanly and there is
   // no valid checkpoint to restore. Only "重试" (full restart) is meaningful in this case.
@@ -2440,17 +2456,20 @@ export function WorkflowPanel({
     });
   }
 
-  function handleStageRetry() {
-    if (!session || !stageRerun || !rerunStage) return;
-    const { stepId, kind } = stageRerun;
+  function handleStageRetry(stage: Parameters<typeof workflowStageRerun>[1], historical = false) {
+    if (!session) return;
+    const action = workflowStageRerun(session, stage, hiddenSteps);
+    if (!action) return;
+    const { stepId, kind } = action;
     const sessionId = session.session_id;
     void runFooterAction(async () => {
       try {
         if (!await refreshBeforeAction()) return;
         const latest = useWorkflowStore.getState().sessionByConversation[conversationId];
         if (!latest || latest.session_id !== sessionId) return;
-        if (!selectedStage && latest.current_step_id !== stepId) return;
-        const target = workflowStageRerun(latest, rerunStage, hiddenSteps);
+        if (historical && !latest.steps?.some(step => step.step_id === stepId && step.validity !== 'stale')) return;
+        if (!historical && !selectedStage && latest.current_step_id !== stepId) return;
+        const target = workflowStageRerun(latest, stage, hiddenSteps);
         if (target?.kind !== kind || target.stepId !== stepId) return;
         if (controlAdapter) {
           await controlAdapter.execute({ kind, stepId });
@@ -2857,7 +2876,7 @@ export function WorkflowPanel({
 
       {/* Footer */}
       {!collapsed && showActions && (documentFooter.actionItems.length > 0 || documentFooter.statusMessages.length > 0
-        || showStageRerun || sessionBusy || (showContinue && !approvalStepId) || showSessionRetry || displayStatus === 'stopped') && (
+        || showStageRerun || otherRerunSteps.size > 0 || sessionBusy || (showContinue && !approvalStepId) || showSessionRetry || displayStatus === 'stopped') && (
         <div className='workflow-panel__footer' role='group' aria-label={t('chat.workflowSessionControls')}>
           {!previewTarget && (documentFooter.actionItems.length > 0 || documentFooter.statusMessages.length > 0) ? (
             <DocumentActions documentFooter={documentFooter} actionPending={actionPending} runFooterAction={runFooterAction} />
@@ -2902,11 +2921,20 @@ export function WorkflowPanel({
               {actionPending ? t('chat.workflowSavingBeforeAction') : t('chat.workflowRetry')}
             </button>
           )}
+          {otherRerunSteps.size > 0 && (
+            <Dropdown trigger={['click']} disabled={buttonsDisabled} menu={{
+              items: Array.from(otherRerunSteps, id => ({ key: id, label: stepLabel(id) })),
+              onClick: ({ key }) => handleStageRetry({ id: key }, true),
+            }}>
+              <button type='button' className='workflow-panel__action-btn workflow-panel__action-btn--secondary'
+                disabled={buttonsDisabled} aria-haspopup='menu'>{t('chat.workflowChooseRerunStage')}</button>
+            </Dropdown>
+          )}
           {showStageRerun && (
             <button type='button' className='workflow-panel__action-btn workflow-panel__action-btn--secondary'
               disabled={buttonsDisabled || !stageRerun}
               title={t('chat.workflowRerunFromStage', { stage: stageRerun ? stepLabel(stageRerun.stepId) : selectedStage?.label ?? stepLabel(rerunStage.id) })}
-              onClick={handleStageRetry}>
+              onClick={() => handleStageRetry(rerunStage)}>
               {t('chat.workflowRerun')}
             </button>
           )}
