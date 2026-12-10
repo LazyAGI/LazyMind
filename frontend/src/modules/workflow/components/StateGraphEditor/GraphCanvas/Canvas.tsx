@@ -9,7 +9,6 @@ import {
   useNodesState,
   useEdgesState,
   useReactFlow,
-  useStore,
   ReactFlowProvider,
   PanOnScrollMode,
   type Node,
@@ -232,7 +231,7 @@ function modelToFlowEdges(model: GraphModel, nodeErrorMap: Map<string, string[]>
 
 function CanvasInner({ model, errors, onModelChange, workflowModel, scenarioData, onScenarioChange, readonly = false, onCreateArtifact }: Props, ref: React.Ref<CanvasHandle>) {
   const { t } = useTranslation();
-  const { screenToFlowPosition, zoomIn, zoomOut, getZoom, getNode, setViewport } = useReactFlow();
+  const { screenToFlowPosition, zoomIn, zoomOut, getZoom, getNode, getNodes, setViewport } = useReactFlow();
   const nodeErrorMap = useMemo(() => buildNodeErrorMap(errors), [errors]);
   const { guides, onNodeDrag: computeGuides, onNodeDragStop: clearGuides, onNodeResize } = useAlignmentGuides();
 
@@ -254,10 +253,6 @@ function CanvasInner({ model, errors, onModelChange, workflowModel, scenarioData
   const getZoomRef = useRef(getZoom);
   getZoomRef.current = getZoom;
   const stableGetZoom = useCallback(() => getZoomRef.current(), []);
-
-  // Read all current nodes directly from the ReactFlow store.
-  // onNodeDrag's third arg `allNodes` only contains the dragged node in RF 12.x.
-  const allNodesFromStore = useStore((s) => s.nodes);
 
   // Track the last snapped position per node so onNodeDragStop can persist it
   // instead of the pre-snap position that ReactFlow passes in its callback arg.
@@ -313,16 +308,17 @@ function CanvasInner({ model, errors, onModelChange, workflowModel, scenarioData
   const handleNodeClick = useCallback(
     (event: React.MouseEvent, node: Node) => {
       const multi=event.shiftKey||event.metaKey||event.ctrlKey;
-      setSelectedNodeIds((current)=>{
-        const next=multi?new Set(current):new Set<string>();
-        if(multi&&next.has(node.id))next.delete(node.id);else next.add(node.id);
-        setNodes((items)=>items.map(item=>({...item,selected:next.has(item.id)})));
-        return next;
-      });
+      const next = multi ? new Set(selectedNodeIds) : new Set<string>();
+      if (multi && next.has(node.id)) next.delete(node.id);
+      else next.add(node.id);
+      setSelectedNodeIds(next);
+      setNodes(items => items.map(item =>
+        Boolean(item.selected) === next.has(item.id) ? item : { ...item, selected: next.has(item.id) },
+      ));
       setSelectedNodeId(node.id);
       setSelectedEdgeId(null);
     },
-    [setNodes],
+    [selectedNodeIds, setNodes],
   );
 
   const handleNodesChange = useCallback(
@@ -550,7 +546,7 @@ function CanvasInner({ model, errors, onModelChange, workflowModel, scenarioData
 
   const onNodeDrag = useCallback(
     (_event: React.MouseEvent, node: Node) => {
-      const merged = allNodesFromStore.map((n) => (n.id === node.id ? node : n));
+      const merged = getNodes().map((n) => (n.id === node.id ? node : n));
       const snap = computeGuides(node, merged);
       if (snap) {
         snapPositionRef.current[node.id] = snap;
@@ -565,7 +561,7 @@ function CanvasInner({ model, errors, onModelChange, workflowModel, scenarioData
         delete snapPositionRef.current[node.id];
       }
     },
-    [computeGuides, allNodesFromStore, setNodes],
+    [computeGuides, getNodes, setNodes],
   );
 
   // Persist resize: update layout width when user finishes resizing a node.
@@ -588,14 +584,14 @@ function CanvasInner({ model, errors, onModelChange, workflowModel, scenarioData
       resizeFrameRef.current = requestAnimationFrame(() => {
         resizeFrameRef.current = null;
         const m = modelRef.current;
-        const rfNode = allNodesFromStore.find((n) => n.id === nodeId);
+        const rfNode = getNodes().find((n) => n.id === nodeId);
         const pos = m.layout[nodeId] ?? rfNode?.position ?? { x: 0, y: 0 };
         const newLayout = { ...m.layout, [nodeId]: { ...pos, width: w, ...(height != null ? { height: Math.max(NODE_MIN_HEIGHT, height) } : {}) } };
         skipSyncRef.current = true;
         onModelChangeRef.current({ ...m, layout: newLayout });
       });
     },
-    [setNodes, allNodesFromStore, clearGuides],
+    [setNodes, getNodes, clearGuides],
   );
   // Wire the stable ref to the real implementation now that setNodes is available.
   handleNodeResizeEndRef.current = handleNodeResizeEnd;
@@ -603,7 +599,7 @@ function CanvasInner({ model, errors, onModelChange, workflowModel, scenarioData
   // Live resize drag: update ReactFlow node width in real time (no model persist).
   const handleNodeResizeDrag = useCallback(
     (nodeId: string, width: number, height?: number) => {
-      const snapped=onNodeResize(nodeId,width,height,allNodesFromStore);const w = Math.max(NODE_MIN_WIDTH, snapped.width);height=snapped.height;
+      const snapped=onNodeResize(nodeId,width,height,getNodes());const w = Math.max(NODE_MIN_WIDTH, snapped.width);height=snapped.height;
       if (resizeFrameRef.current !== null) cancelAnimationFrame(resizeFrameRef.current);
       resizeFrameRef.current = requestAnimationFrame(() => {
         resizeFrameRef.current = null;
@@ -616,7 +612,7 @@ function CanvasInner({ model, errors, onModelChange, workflowModel, scenarioData
       });
       return snapped;
     },
-    [setNodes,onNodeResize,allNodesFromStore],
+    [setNodes,onNodeResize,getNodes],
   );
   handleNodeResizeDragRef.current = handleNodeResizeDrag;
 
@@ -698,6 +694,30 @@ function CanvasInner({ model, errors, onModelChange, workflowModel, scenarioData
     [createAt, selectedEdgeId, selectedNodeId, setEdges, setNodes, zoomIn, zoomOut],
   );
 
+  const addNodeAtPosition = useCallback(
+    (pos: {x:number;y:number}) => {
+      if (readonly) return;
+      const newId = `step_${uuidv4().slice(0, 6)}`;
+      const newNode: StepNode = {
+        id: newId,
+        label: t('selfEvolutionRun.canvasNewStepLabel'),
+        mode: 'human',
+        inputs: [],
+        outputs: [],
+        transitions: [],
+      };
+      const m = modelRef.current;
+      const flowPos = { x: pos.x - NODE_WIDTH / 2, y: pos.y - NODE_HEIGHT / 2 };
+      const newLayout = { ...m.layout, [newId]: flowPos };
+      skipSyncRef.current = false;
+      onModelChangeRef.current({ ...m, nodes: [...m.nodes, newNode], layout: newLayout });
+      setSelectedNodeId(newId);
+      setSelectedNodeIds(new Set([newId]));
+      setSelectedEdgeId(null);
+    },
+    [readonly, t],
+  );
+
   // Add a new node — places it at the current viewport center
   const addNodeAtCenter = useCallback(() => {
     if (readonly) return;
@@ -705,35 +725,8 @@ function CanvasInner({ model, errors, onModelChange, workflowModel, scenarioData
     const screenCx = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
     const screenCy = rect ? rect.top + rect.height / 2 : window.innerHeight / 2;
     const pos = screenToFlowPosition({ x: screenCx, y: screenCy });
-    const newId = `step_${uuidv4().slice(0, 6)}`;
-    const newNode: StepNode = {
-      id: newId,
-      label: t('selfEvolutionRun.canvasNewStepLabel'),
-      mode: 'human',
-      inputs: [],
-      outputs: [],
-      transitions: [],
-    };
-    const m = modelRef.current;
-    const flowPos = { x: pos.x - NODE_WIDTH / 2, y: pos.y - NODE_HEIGHT / 2 };
-    const newLayout = { ...m.layout, [newId]: flowPos };
-    // Update ReactFlow nodes state directly so the node appears immediately
-    setNodes((nds) => [
-      ...nds,
-      {
-        id: newId,
-        type: 'step',
-        position: flowPos,
-        data: { ...newNode, hasError: false, errorMessages: [], predecessorIds: [], outputLabels: {}, nodeWidth: NODE_WIDTH, visual: { ...flowPos }, onResizeEnd: stableResizeEnd, onResizeDrag: stableResizeDrag, getZoom: stableGetZoom },
-        width: NODE_WIDTH,
-      },
-    ]);
-    skipSyncRef.current = true;
-    onModelChangeRef.current({ ...m, nodes: [...m.nodes, newNode], layout: newLayout });
-    setSelectedNodeId(newId);
-    setSelectedNodeIds(new Set([newId]));
-    setSelectedEdgeId(null);
-  }, [readonly, screenToFlowPosition, setNodes, stableResizeEnd, stableResizeDrag, stableGetZoom]);
+    addNodeAtPosition(pos);
+  }, [readonly, screenToFlowPosition, addNodeAtPosition]);
 
   const focusNode = useCallback((nodeId: string): boolean => {
     if (!getNode(nodeId)) return false;
@@ -761,40 +754,6 @@ function CanvasInner({ model, errors, onModelChange, workflowModel, scenarioData
   }, [getNode, getZoom, setViewport]);
 
   useImperativeHandle(ref, () => ({ addNode: addNodeAtCenter, focusNode }), [addNodeAtCenter, focusNode]);
-
-  const addNodeAtPosition = useCallback(
-    (pos: {x:number;y:number}) => {
-      if (readonly) return;
-      const newId = `step_${uuidv4().slice(0, 6)}`;
-      const newNode: StepNode = {
-        id: newId,
-        label: t('selfEvolutionRun.canvasNewStepLabel'),
-        mode: 'human',
-        inputs: [],
-        outputs: [],
-        transitions: [],
-      };
-      const m = modelRef.current;
-      const flowPos = { x: pos.x - NODE_WIDTH / 2, y: pos.y - NODE_HEIGHT / 2 };
-      const newLayout = { ...m.layout, [newId]: flowPos };
-      setNodes((nds) => [
-        ...nds,
-        {
-          id: newId,
-          type: 'step',
-          position: flowPos,
-          data: { ...newNode, hasError: false, errorMessages: [], predecessorIds: [], outputLabels: {}, nodeWidth: NODE_WIDTH, visual: { ...flowPos }, onResizeEnd: stableResizeEnd, onResizeDrag: stableResizeDrag, getZoom: stableGetZoom },
-          width: NODE_WIDTH,
-        },
-      ]);
-      skipSyncRef.current = true;
-      onModelChangeRef.current({ ...m, nodes: [...m.nodes, newNode], layout: newLayout });
-      setSelectedNodeId(newId);
-      setSelectedNodeIds(new Set([newId]));
-      setSelectedEdgeId(null);
-    },
-    [readonly, setNodes, stableResizeEnd, stableResizeDrag, stableGetZoom],
-  );
 
   const openCreateMenu=useCallback((event:MouseEvent | React.MouseEvent)=>{
     if(readonly||!event.ctrlKey)return false;
@@ -893,6 +852,7 @@ function CanvasInner({ model, errors, onModelChange, workflowModel, scenarioData
       return false;
     }
 
+    skipSyncRef.current = false;
     const updatedNodes = m.nodes.map((n) => (n.id === currentSelectedNodeId ? normalised : n));
 
     if (normalised.id !== currentSelectedNodeId) {

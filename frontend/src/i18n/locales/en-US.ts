@@ -5283,6 +5283,7 @@ const enUS = {
     workflowStatusAria: "Workflow status: {{status}}",
     workflowViewWorkflow: "Execution graph",
     workflowRerun: "Rerun",
+    workflowChooseRerunStage: "Choose stage to rerun",
     workflowRerunFromStage: "Rerun from {{stage}} and continue with the following steps.",
     workflowMoreActions: "Workflow actions",
     workflowStages: "Workflow stages",
@@ -5456,7 +5457,6 @@ const enUS = {
     workflowRetryFlushHint: "Saves current edits, then retries",
     workflowContinueFlushHint: "Saves current edits, then continues",
     workflowContinueDisabledFailed: "Step failed — please click Retry to restart it",
-    workflowRollbackLabel: "Rollback to step:",
     workflowRollbackPrefix: "Please re-run step ",
     // Greeting
     greetingMorning: "Good morning",

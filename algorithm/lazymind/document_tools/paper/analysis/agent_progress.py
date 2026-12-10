@@ -30,11 +30,11 @@ def project(task):
             continue
         revision = max(revision, record.get('seq', 0))
         if record.get('role') == 'assistant':
-            calls.extend(content.get('tool_calls') or [])
+            calls.extend((call, record.get('created_at')) for call in content.get('tool_calls') or [])
         if record.get('role') == 'tool':
             for result in content.get('tool_results') or []:
                 if isinstance(result, dict):
-                    results[result.get('tool_call_id') or result.get('id')] = decoded(result.get('result'))
+                    results[result.get('tool_call_id') or result.get('id')] = (decoded(result.get('result')), record)
     phases, attempts = [], 0
     terminal = task.get('status') in {'succeeded', 'failed', 'canceled', 'interrupted'}
 
@@ -52,15 +52,16 @@ def project(task):
         phases.append(step)
         return step
 
-    for call in calls:
+    last_phase_result = {}
+    for call, started_at in calls:
         if not isinstance(call, dict) or not call.get('id'):
             continue
         name = call.get('name')
         args = decoded(call.get('args'))
         if not isinstance(args, dict):
             continue
-        result = results.get(call.get('id'))
-        returned = call.get('id') in results
+        result, receipt = results.get(call['id'], (None, None))
+        returned = receipt is not None
         ok = isinstance(result, dict) and result.get('ok') is True
         value = decoded(result.get('value')) if isinstance(result, dict) else result
         state = ('succeeded' if ok else 'failed') if returned else 'interrupted' if terminal else 'running'
@@ -102,11 +103,23 @@ def project(task):
                          if isinstance(analysis, dict) else None)
             add('解读结果并校验分析报告', content=narrative, format='json', state=state,
                 summary=error or ('报告与图表通过发布前校验。' if ok else '正在校验分析报告。'))
+        else:
+            continue
+        # The last phase represents the tool execution. Plans and code above it
+        # are submitted together and have no independent measured duration.
+        phases[-1]['started_at'] = started_at
+        if returned:
+            phases[-1]['finished_at'] = receipt.get('created_at')
+            if receipt.get('seq', 0) >= last_phase_result.get('seq', 0):
+                last_phase_result = receipt
+        elif terminal:
+            phases[-1]['finished_at'] = task.get('updated_at')
     if not phases:
         return None
     if not terminal and not any(step['status'] == 'running' for step in phases):
-        add('修正分析方案与代码' if phases[-1]['status'] == 'failed' else '准备下一阶段分析内容',
-            state='running', summary='等待 Agent 提交本轮分析内容；已记录的方案、代码和结果保留。')
+        waiting = add('修正分析方案与代码' if phases[-1]['status'] == 'failed' else '准备下一阶段分析内容',
+                      state='running', summary='等待 Agent 提交本轮分析内容；已记录的方案、代码和结果保留。')
+        waiting['started_at'] = last_phase_result.get('created_at')
     remaining = 512 * 1024
     for phase in reversed(phases):
         if 'output' in phase:

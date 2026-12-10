@@ -47,6 +47,7 @@
     border-radius: 12px;
     background: #e8f2ff;
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .dsh-conversation-answer pre { overflow-x: auto; }
   .dsh-conversation-answer img { max-width: 100%; }
