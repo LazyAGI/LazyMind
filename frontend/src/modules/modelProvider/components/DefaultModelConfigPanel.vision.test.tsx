@@ -1,7 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ConfigProvider } from "antd";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetProbeHealthForTests, saveProbeHealth } from "../modelProbeHealth";
 import DefaultModelConfigPanel from "./DefaultModelConfigPanel";
 
 const mocks = vi.hoisted(() => ({
@@ -64,7 +63,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  resetProbeHealthForTests();
 });
 
 describe("compact default model options", () => {
@@ -176,11 +174,6 @@ describe("compact default model options", () => {
     const candidate = { ...identity, id: "candidate", name: "Candidate", model_type: "llm" };
     const savedCandidate = { ...selection, model_id: candidate.id, name: candidate.name };
     let persisted = initialSelection ? [initialSelection] : [];
-    if (previousFailure) {
-      saveProbeHealth(candidate.id, "config", {
-        status: "failed", code: "authentication_failed", model_type: "llm", elapsed_ms: 2,
-      });
-    }
     mocks.selections.mockImplementation(async () => ({ data: { selections: persisted } }));
     mocks.models.mockResolvedValue({ data: { models: [candidate] } });
     mocks.save.mockImplementation(async () => {
@@ -196,8 +189,12 @@ describe("compact default model options", () => {
     if (previousFailure) {
       const row = candidateName.closest<HTMLElement>(".model-provider-probe-option")!;
       const probe = within(row).getByRole("button", { name: "modelProvider.probe.apply" });
+      mocks.probe.mockResolvedValueOnce({ data: { status: "failed", code: "authentication_failed", elapsed_ms: 2 } });
+      fireEvent.click(probe);
+      await waitFor(() => expect(probe).toHaveAttribute("data-probe-status", "failed"));
       expect(probe).toBeEnabled();
-      expect(probe).toHaveAttribute("data-probe-status", "failed");
+      expect(mocks.save).not.toHaveBeenCalled();
+      mocks.probe.mockClear();
       fireEvent.mouseEnter(probe);
       await waitFor(() => expect(screen.getByText("modelProvider.probe.reason.authentication_failed")).toBeVisible());
       fireEvent.mouseLeave(probe);

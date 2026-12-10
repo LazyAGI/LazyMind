@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
+import { useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { Alert, Button, Select, Skeleton, Switch, Tag, Tooltip } from "antd";
 import {
   CheckCircleOutlined,
@@ -38,7 +38,6 @@ import {
 } from "../hooks/useDefaultModelConfig";
 import { formatContextWindow } from "../maxInputTokens";
 import { ModelProbeButton } from "./ModelProbeButton";
-import { probeHealthVersion, readModelProbeHealth, subscribeProbeHealth } from "../modelProbeHealth";
 import "./DefaultModelConfigPanel.scss";
 
 export type {
@@ -220,7 +219,6 @@ export default function DefaultModelConfigPanel({
   const { t, i18n } = useTranslation();
   const focusModality = useFocusModality();
   const language = i18n?.resolvedLanguage || i18n?.language;
-  useSyncExternalStore(subscribeProbeHealth, probeHealthVersion, () => 0);
   const {
     visibleModuleConfigs,
     isAdmin,
@@ -484,10 +482,6 @@ export default function DefaultModelConfigPanel({
           listHeight={340}
           virtual={false}
           optionLabelProp="label"
-          labelRender={({ value, label }) => {
-            const option = options.find((item) => item.value === value);
-            return option ? renderModelValue(option) : label;
-          }}
           placeholder={
             (modelReadyStatus[module.key]?.model_name && modelReadyStatus[module.key]?.logo_data_url
               ? <span className="model-provider-select-value">
@@ -646,7 +640,6 @@ export default function DefaultModelConfigPanel({
                           <ModelProbeButton modelId={model.id} modelName={displayName}
                             providerId={provider.id} groupId={option.group.id}
                             disabled={probing || !isSelectable(option)}
-                            previousResult={readModelProbeHealth(model.id)}
                             signal={menuSignal}
                             onPendingChange={(pending) => {
                               if (menuSignal && !menuSignal.aborted) setProbing(pending);
