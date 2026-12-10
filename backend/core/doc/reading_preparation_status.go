@@ -107,6 +107,12 @@ func readReadingCapabilities(state pdfIRResponse, source, dataset, document, use
 	caps := []readingCapabilityStatus{{ID: "formula"}, {ID: "figure"}, {ID: "table"}}
 	ready := state.Document != nil && state.Document.Version == 1 && state.Document.CoordinateSpace == "normalized_top_left"
 	if ready {
+		failedBlocks := map[string]string{}
+		for _, job := range jobs {
+			for id, scope := range preparationOutcome(job.ResultJSON).FailedBlocks {
+				failedBlocks[id] = scope
+			}
+		}
 		d := *state.Document
 		for _, block := range d.Blocks {
 			index := -1
@@ -135,7 +141,7 @@ func readReadingCapabilities(state pdfIRResponse, source, dataset, document, use
 			if err != nil {
 				continue
 			}
-			completed, running, failed := false, false, false
+			completed, running, failed := false, false, failedBlocks[block.ID] == c.ID
 			for _, language := range []string{"zh", "en"} {
 				key := paperVisualCacheKey(d, block.ID, language, evidence)
 				if index == 0 {
@@ -207,16 +213,18 @@ func finalizeReadingCapability(c *readingCapabilityStatus, ready bool, jobs []or
 		if json.Unmarshal(jobs[i].PayloadJSON, &p) != nil {
 			continue
 		}
-		// A batch stops at its first failed item. Only that capability failed;
-		// other requested scopes may not have started. Older rows without this
-		// evidence retain their existing conservative interpretation.
+		// Older batches record just the scope where execution stopped. New
+		// batches may also contain isolated failures from several scopes.
 		if jobs[i].Status == "failed" {
-			var outcome struct {
-				FailedScope string `json:"failed_scope"`
-			}
-			_ = json.Unmarshal(jobs[i].ResultJSON, &outcome)
-			if (outcome.FailedScope == "formula" || outcome.FailedScope == "figure" || outcome.FailedScope == "table") && outcome.FailedScope != c.ID {
-				continue
+			outcome := preparationOutcome(jobs[i].ResultJSON)
+			if outcome.FailedScope != "" || len(outcome.FailedBlocks) > 0 {
+				affected := outcome.FailedScope == c.ID
+				for _, scope := range outcome.FailedBlocks {
+					affected = affected || scope == c.ID
+				}
+				if !affected {
+					continue
+				}
 			}
 		}
 		for _, scope := range p.Scopes {

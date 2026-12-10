@@ -32,16 +32,31 @@ var errStudyResultNotSaved = errors.New("研读结果未能保存，请检查存
 var errReadingStructureRequired = errors.New("等待 PDF 结构：请手动解析或开启自动解析，结构就绪后自动继续精读")
 
 type readingPreparationPayload struct {
-	DatasetID    string   `json:"dataset_id"`
-	DocumentID   string   `json:"document_id"`
-	Scopes       []string `json:"scopes"`
-	Automatic    bool     `json:"automatic"`
-	SourceSHA256 string   `json:"source_sha256"`
-	Regenerate   bool     `json:"regenerate,omitempty"`
-	Resume       bool     `json:"resume,omitempty"`
-	ResumeAfter  int      `json:"resume_after,omitempty"`
-	ItemLimit    int      `json:"item_limit"`
+	DatasetID    string            `json:"dataset_id"`
+	DocumentID   string            `json:"document_id"`
+	Scopes       []string          `json:"scopes"`
+	Automatic    bool              `json:"automatic"`
+	SourceSHA256 string            `json:"source_sha256"`
+	Regenerate   bool              `json:"regenerate,omitempty"`
+	Resume       bool              `json:"resume,omitempty"`
+	ResumeAfter  int               `json:"resume_after,omitempty"`
+	ResumeFailed map[string]string `json:"resume_failed_blocks,omitempty"`
+	ItemLimit    int               `json:"item_limit"`
 }
+type readingPreparationOutcome struct {
+	ModelRequests int               `json:"model_requests"`
+	StudyItems    int               `json:"study_items,omitempty"`
+	SourceSHA256  string            `json:"source_sha256,omitempty"`
+	FailedScope   string            `json:"failed_scope,omitempty"`
+	FailedBlocks  map[string]string `json:"failed_blocks,omitempty"`
+}
+
+func preparationOutcome(raw json.RawMessage) readingPreparationOutcome {
+	var outcome readingPreparationOutcome
+	_ = json.Unmarshal(raw, &outcome)
+	return outcome
+}
+
 type readingPreparationStatus struct {
 	RoundCompleted  map[string]int            `json:"round_completed,omitempty"`
 	ParseStatus     string                    `json:"parse_status,omitempty"`
@@ -61,10 +76,7 @@ func init() { asyncjob.Register(ReadingPreparationJob, runReadingPreparation) }
 func preparationStatus(j orm.AsyncJob) readingPreparationStatus {
 	var p readingPreparationPayload
 	_ = json.Unmarshal(j.PayloadJSON, &p)
-	var result struct {
-		ModelRequests int `json:"model_requests"`
-	}
-	_ = json.Unmarshal(j.ResultJSON, &result)
+	result := preparationOutcome(j.ResultJSON)
 	return readingPreparationStatus{ModelRequests: result.ModelRequests, JobID: j.ID, Status: j.Status, ProgressCurrent: j.ProgressCurrent, ProgressTotal: j.ProgressTotal, ErrorMessage: j.ErrorMessage, ErrorCode: j.ErrorCode, Scopes: p.Scopes}
 }
 func GetReadingPreparation(w http.ResponseWriter, r *http.Request) {
@@ -111,6 +123,10 @@ func GetReadingPreparation(w http.ResponseWriter, r *http.Request) {
 		var p readingPreparationPayload
 		if json.Unmarshal(selected.PayloadJSON, &p) == nil && p.Regenerate && state.Document != nil {
 			done := max(p.ResumeAfter, int(selected.ProgressCurrent)-1)
+			failed := preparationOutcome(selected.ResultJSON).FailedBlocks
+			if selected.Status == "pending" && selected.ProgressCurrent <= 1 && failed == nil {
+				failed = p.ResumeFailed
+			}
 			status.RoundCompleted = map[string]int{"formula": 0, "figure": 0, "table": 0}
 			for _, b := range state.Document.Blocks {
 				scope := studyBlockScope(b.Type)
@@ -120,7 +136,9 @@ func GetReadingPreparation(w http.ResponseWriter, r *http.Request) {
 				if done <= 0 {
 					break
 				}
-				status.RoundCompleted[scope]++
+				if failed[b.ID] == "" {
+					status.RoundCompleted[scope]++
+				}
 				done--
 			}
 		}
@@ -200,6 +218,10 @@ func PrepareReading(w http.ResponseWriter, r *http.Request) {
 		p.Regenerate = payload.Regenerate
 		if p.Regenerate {
 			p.ResumeAfter = max(payload.ResumeAfter, int(prior.ProgressCurrent)-1)
+			p.ResumeFailed = preparationOutcome(prior.ResultJSON).FailedBlocks
+			if prior.ProgressCurrent <= 1 && p.ResumeFailed == nil {
+				p.ResumeFailed = payload.ResumeFailed
+			}
 		}
 	}
 	job, err := enqueueReadingPayload(r.Context(), store.DB(), row, store.UserID(r), p)
@@ -369,12 +391,7 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 	defer func() {
 		counter.mu.Lock()
 		defer counter.mu.Unlock()
-		var details map[string]any
-		_ = json.Unmarshal(result.ResultJSON, &details)
-		if details == nil {
-			details = map[string]any{}
-		}
-		details["model_requests"] = counter.calls
+
 		if errors.Is(resultErr, errReadingStructureRequired) {
 			result.Permanent = false
 			result.ErrorCode = "reading_structure_required"
@@ -387,13 +404,17 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 			result.RetryAt = readingpolicy.NextDay(time.Now())
 			result.DeferAttempt = true
 		}
-		result.ResultJSON = mustJSON(details)
+		result.ResultJSON = mustJSON(counter.outcome)
 	}()
 	var p readingPreparationPayload
 	if err := json.Unmarshal(job.PayloadJSON, &p); err != nil {
 		return result, err
 	}
 	counter.hash = p.SourceSHA256
+	counter.outcome.FailedBlocks = p.ResumeFailed
+	if counter.outcome.FailedBlocks == nil {
+		counter.outcome.FailedBlocks = map[string]string{}
+	}
 	if p.Automatic {
 		ctx = readingpolicy.AutomaticContext(ctx)
 	}
@@ -537,7 +558,7 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 				continue
 			}
 
-			if saved[block.ID] && (!p.Regenerate || completed < p.ResumeAfter) {
+			if saved[block.ID] && (!p.Regenerate || completed < p.ResumeAfter && counter.outcome.FailedBlocks[block.ID] == "") {
 				completed++
 				if e = reporter.SetProgress(ctx, int64(1+completed), total); e != nil {
 					return result, e
@@ -558,13 +579,29 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 			} else {
 				_, cache, e = defaultVisualHandler().read(rr, paperReadingRequest{Language: "zh", Force: p.Regenerate})
 			}
-			if e != nil {
-				result.ResultJSON = mustJSON(map[string]any{"failed_scope": key})
+			if e != nil && !isInvalidReadingOutput(e) {
+				counter.mu.Lock()
+				counter.outcome.FailedScope = key
+				counter.mu.Unlock()
 				return result, readingPreparationModelError(key, e)
 			}
-			// Progress counts all finished blocks; model calls are tracked separately.
+			if e != nil || counter.outcome.FailedBlocks[block.ID] != "" {
+				counter.mu.Lock()
+				if e != nil {
+					counter.outcome.FailedBlocks[block.ID] = key
+				} else {
+					delete(counter.outcome.FailedBlocks, block.ID)
+				}
+				updateErr := counter.saveOutcome(ctx)
+				counter.mu.Unlock()
+				if updateErr != nil {
+					return result, updateErr
+				}
+			}
+			// Advance past inspected blocks. Projection excludes failed IDs from
+			// the round's completed count and resume visits those IDs again.
 			completed++
-			if cache != "hit" {
+			if e == nil && cache != "hit" {
 				count++
 			}
 			if e = reporter.SetProgress(ctx, int64(1+completed), total); e != nil {
@@ -575,8 +612,22 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 	if err := reporter.SetProgress(ctx, int64(1+completed), int64(1+completed)); err != nil {
 		return result, err
 	}
-	result.ResultJSON = mustJSON(map[string]any{"study_items": count, "source_sha256": hash})
+	counter.mu.Lock()
+	counter.outcome.StudyItems = count
+	counter.outcome.SourceSHA256 = hash
+	failures := len(counter.outcome.FailedBlocks)
+	counter.mu.Unlock()
+	if failures > 0 {
+		return result, fmt.Errorf("%d 项研读未生成，模型返回格式无效。可继续生成缺失项。", failures)
+	}
 	return result, nil
+}
+
+func isInvalidReadingOutput(err error) bool {
+	var task *algo.StructuredTaskError
+	var response formulaExplanationFailure
+	return errors.As(err, &task) && task.Code == "invalid_model_output" ||
+		errors.As(err, &response) && response.status == http.StatusBadGateway
 }
 
 // The cause remains inspectable by errors.Is/As, but provider text must never
@@ -634,11 +685,17 @@ func defaultVisualHandler() paperReadingHandler {
 
 type readingCallCounterKey struct{}
 type readingCallCounter struct {
-	mu    sync.Mutex
-	jobID string
-	user  string
-	hash  string
-	calls int
+	mu      sync.Mutex
+	jobID   string
+	user    string
+	hash    string
+	outcome readingPreparationOutcome
+}
+
+func (c *readingCallCounter) saveOutcome(ctx context.Context) error {
+	return store.DB().WithContext(ctx).Model(&orm.AsyncJob{}).
+		Where("id=? AND status=?", c.jobID, asyncjob.StatusRunning).
+		Update("result_json", mustJSON(c.outcome)).Error
 }
 
 func recordReadingModelCall(ctx context.Context) error {
@@ -651,6 +708,6 @@ func recordReadingModelCall(ctx context.Context) error {
 	if err := readingpolicy.Claim(ctx, store.DB(), counter.user, readingpolicy.AIStudy, counter.hash); err != nil {
 		return err
 	}
-	counter.calls++
-	return store.DB().WithContext(ctx).Model(&orm.AsyncJob{}).Where("id=?", counter.jobID).Update("result_json", mustJSON(map[string]any{"model_requests": counter.calls})).Error
+	counter.outcome.ModelRequests++
+	return counter.saveOutcome(ctx)
 }
