@@ -1,3 +1,23 @@
+export function isTopicExplainerHtml(code: string): boolean {
+  // Inspect only the root tag so preview selection never loads embedded resources.
+  const rootTag = /^\s*(?:<!doctype html>\s*)?(<html\b(?:[^>"']|"[^"]*"|'[^']*')*>)/i.exec(code)?.[1];
+  if (!rootTag) return false;
+  const root = new DOMParser().parseFromString(rootTag, "text/html").documentElement;
+  return root.hasAttribute("data-lazymind-topic-explainer") || root.hasAttribute("data-lazymind-technical-explainer");
+}
+
+export function getHtmlFilename(code: string) {
+  const rawTitle = code.match(/<title\b[^>]*>([^<]+)<\/title>/i)?.[1]?.trim();
+  const safeTitle = rawTitle
+    ?.replace(/[\\/:*?"<>|]/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 80);
+
+  return `${safeTitle || "preview"}.html`;
+}
+
 const FRAGMENT_NAVIGATION = `
 (() => {
   const followFragment = (event) => {

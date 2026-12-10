@@ -40,6 +40,7 @@ export interface ChatImperativeProps {
 }
 
 export interface ChatContainerProps {
+  onMessageListChange?: (conversationId: string, messages: ChatMessage[]) => void;
   onIntentChange?: (intent: Record<string, unknown> | null) => void;
   sideChatAction?: ReactNode;
   onOpenSources?: (sources: import("@/modules/chat/utils/sourceAdapter").ChatSource[], summary?: string) => void;

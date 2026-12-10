@@ -70,6 +70,8 @@ import { buildEnvironmentContext } from "@/modules/chat/utils/environment";
 import ArtifactPreview from "@/modules/chat/components/ArtifactPreview";
 import { ArtifactPreviewContext, useArtifactPreviewController } from "@/modules/chat/components/ArtifactPreview/context";
 import ArtifactPanel from "@/modules/chat/components/ArtifactPanel";
+import { collectMessageDeliveries } from "@/modules/chat/components/ArtifactPreview/messageDeliveries";
+import type { ChatMessage } from "@/modules/chat/components/newChatContainer/types";
 import TaskCenter from "@/modules/chat/components/TaskCenter";
 import { taskCenterDisplayCount } from "@/modules/chat/components/TaskCenter/taskTimeline";
 import { useTaskCenterStore } from "@/modules/chat/store/taskCenter";
@@ -170,6 +172,13 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const [previewConversation, setPreviewConversation] = useState<{ id: string; title?: string }>();
   const [waitingForAcademicLaunch, setWaitingForAcademicLaunch] = useState(false);
   const artifactPreview = useArtifactPreviewController(routeConversationId || sessionId);
+  const [deliveryMessages, setDeliveryMessages] = useState<{ id: string; items: ChatMessage[] }>();
+  const handleDeliveryMessages = useCallback((id: string, items: ChatMessage[]) => {
+    setDeliveryMessages({ id, items });
+  }, []);
+  const messageDeliveries = useMemo(() => deliveryMessages && deliveryMessages.id === activeConversationId
+    ? collectMessageDeliveries(deliveryMessages.id, deliveryMessages.items, activeAgentProfile)
+    : undefined, [activeAgentProfile, activeConversationId, deliveryMessages]);
   const fork = useForkConversation(routeConversationId || sessionId);
   const location = useLocation();
   const anchorHistoryId = new URLSearchParams(location.search).get("anchor_history_id") || undefined;
@@ -1188,6 +1197,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
             allowKnowledgeBaseSelection={!isRetainedSidechat}
             onOpenSideChat={canOpenSideChat ? handleOpenSideChat : undefined}
             onIntentChange={setConversationIntent}
+            onMessageListChange={handleDeliveryMessages}
             setIsChatContent={setIsChatContent}
             chatConfig={chatConfig}
             setChatConfig={changeWorkflowKnowledgeSelection}
@@ -1292,7 +1302,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
                   {taskCenter}
                 </details>
               )}
-              {showingArtifacts && <ArtifactPanel sessionId={sessionId} overview />}
+              {showingArtifacts && <ArtifactPanel sessionId={sessionId} overview messageDeliveries={messageDeliveries} />}
             </div>
           )}
           {hasActiveSideChat && sessionId && (
