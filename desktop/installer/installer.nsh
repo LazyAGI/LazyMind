@@ -16,8 +16,10 @@
     Var LMStorageRoot
     Var LMLockedApp
     Var LMRegistered
+    Var LMProtectedLegacy
     Var LMPrepared
     Var LMCommitted
+    Var LMProgramMutation
     Var LMRequestedDirectory
     Var LMPayloadManifest
     !if "$%LAZYMIND_NSIS_CAPTURE_UNINSTALLER%" == "1"
@@ -72,6 +74,8 @@
   LangString LMWarmupFailed ${LANG_SIMPCHINESE} "LazyMind 预热失败或超时。安装将正常完成；首次启动可能需要更长时间。"
   LangString LMPreflightFailed ${LANG_ENGLISH} "LazyMind cannot use the selected installation or temporary directory. Check the permissions, free space and path described below."
   LangString LMPreflightFailed ${LANG_SIMPCHINESE} "无法使用当前安装目录或临时目录。请检查下方详情中的权限、可用空间与路径问题。"
+  LangString LMSetupBusy ${LANG_ENGLISH} "Another LazyMind installation or update is running for this Windows account. Wait for it to finish and try again."
+  LangString LMSetupBusy ${LANG_SIMPCHINESE} "当前 Windows 账号正在安装或更新 LazyMind。请等它完成后重试。"
   LangString LMDowngradeBlocked ${LANG_ENGLISH} "A newer LazyMind version is already installed. Downgrade is blocked to protect local data."
   LangString LMDowngradeBlocked ${LANG_SIMPCHINESE} "已安装更高版本的 LazyMind。为保护本地数据，禁止降级安装。"
   LangString LMVersionInvalid ${LANG_ENGLISH} "LazyMind cannot safely compare the installed and candidate versions. Setup cannot continue."
@@ -99,6 +103,7 @@
     ReadINIStr $LMStorageRoot "$LMLayoutFile" "layout" "storage"
     ReadINIStr $LMStageRoot "$LMLayoutFile" "layout" "stage"
     ReadINIStr $LMRegistered "$LMLayoutFile" "layout" "registered"
+    ReadINIStr $LMProtectedLegacy "$LMLayoutFile" "layout" "protectedLegacy"
   FunctionEnd
 
   Function LMDirectoryPagePre
@@ -112,6 +117,34 @@
   Function LMPrepareInstall
     ${If} $LMPrepared == "1"
       Return
+    ${EndIf}
+    ; This handle spans NSIS writes between maintenance helper calls. Windows
+    ; closes it if setup exits before the normal release.
+    ReadINIStr $2 "$LMLayoutFile" "layout" "mutationSlot"
+    StrCpy $LMProgramMutation 0
+    ${If} $2 != ""
+      System::Call 'kernel32::CreateMutexW(p 0, i 0, w r2) p.r3 ?e'
+      Pop $0
+      StrCpy $LMProgramMutation $3
+    ${EndIf}
+    ${If} $0 == 183
+    ${AndIf} $LMProgramMutation != 0
+      ; CreateMutexW returned a handle to the winner's object. Release it
+      ; before the dialog so the winner can finish and verify independently.
+      System::Call 'kernel32::CloseHandle(p $LMProgramMutation)'
+      StrCpy $LMProgramMutation 0
+    ${EndIf}
+    ${If} $LMProgramMutation == 0
+      MessageBox MB_OK|MB_ICONSTOP "$(LMSetupBusy)" /SD IDOK
+      SetErrorLevel 9
+      Quit
+    ${EndIf}
+    Call LMCheckInstalledVersion
+    ${If} $IsManualUpgrade == "1"
+    ${AndIf} $InstallDataChoice == "purge"
+      MessageBox MB_OK|MB_ICONSTOP "$(LMUpgradePurgeBlocked)" /SD IDOK
+      SetErrorLevel 2
+      Quit
     ${EndIf}
     ${If} $LMLayoutMode == "new"
       StrCpy $LMStorageRoot $INSTDIR
@@ -152,6 +185,33 @@
 
   Function .onInstFailed
     !insertmacro LMRollbackInstall
+  FunctionEnd
+
+  Function LMCheckInstalledVersion
+    StrCpy $IsManualUpgrade "0"
+    ReadRegStr $InstalledVersion HKCU "${UNINSTALL_REGISTRY_KEY}" "DisplayVersion"
+    ReadRegStr $LegacyUninstallString HKCU "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
+    ${If} $InstalledVersion != ""
+      nsExec::ExecToStack '"$InstallerHelper" compare-versions --installed "$InstalledVersion" --candidate "${VERSION}"'
+      Pop $0
+      Pop $1
+      ${If} $0 != 0
+        MessageBox MB_OK|MB_ICONSTOP "$(LMVersionInvalid)" /SD IDOK
+        SetErrorLevel 2
+        Quit
+      ${EndIf}
+      ${If} $1 == "1"
+        MessageBox MB_OK|MB_ICONSTOP "$(LMDowngradeBlocked)" /SD IDOK
+        SetErrorLevel 2
+        Quit
+      ${ElseIf} $1 == "-1"
+        StrCpy $IsManualUpgrade "1"
+      ${ElseIf} $1 != "0"
+        MessageBox MB_OK|MB_ICONSTOP "$(LMVersionInvalid)" /SD IDOK
+        SetErrorLevel 2
+        Quit
+      ${EndIf}
+    ${EndIf}
   FunctionEnd
 
   Function LMInstallTypePageCreate
@@ -248,6 +308,27 @@
   StrCpy $isForceCurrentInstall "1"
 !macroend
 
+!macro preInit
+  !ifndef BUILD_UNINSTALLER
+    ; Permission repair is the only entry that may run while the original
+    ; installer owns the single-instance mutex.
+    ${StdUtils.GetParameter} $0 "lazymind-repair-owner" ""
+    ${If} $0 != ""
+      ${StdUtils.GetParameter} $1 "lazymind-repair-roles" ""
+      ${StdUtils.GetParameter} $2 "lazymind-repair-app" ""
+      InitPluginsDir
+      SetOutPath "$PLUGINSDIR"
+      StrCpy $InstallerHelper "$PLUGINSDIR\lazymind-installer-maintenance.exe"
+      File /oname=$PLUGINSDIR\lazymind-installer-maintenance.exe "${BUILD_RESOURCES_DIR}\lazymind-installer-maintenance.exe"
+      nsExec::ExecToStack '"$InstallerHelper" repair-installed-acl --install-dir "$2" --repair-owner "$0" --repair-roles "$1"'
+      Pop $0
+      Pop $1
+      SetErrorLevel $0
+      Quit
+    ${EndIf}
+  !endif
+!macroend
+
 !macro customInit
   InitPluginsDir
   StrCpy $LMPrepared "0"
@@ -255,7 +336,6 @@
   StrCpy $LMLayoutFile "$PLUGINSDIR\lazymind-layout.ini"
   StrCpy $InstallDataChoice "keep"
   StrCpy $InstallTypeChoice "simple"
-  StrCpy $IsManualUpgrade "0"
   StrCpy $InstallerHelper "$PLUGINSDIR\lazymind-installer-maintenance.exe"
   File /oname=$PLUGINSDIR\lazymind-installer-maintenance.exe "${BUILD_RESOURCES_DIR}\lazymind-installer-maintenance.exe"
   StrCpy $UpgradeUninstaller "$PLUGINSDIR\lazymind-upgrade-uninstaller.exe"
@@ -279,29 +359,7 @@
     SetOutPath "$9"
   ${EndIf}
 
-  ReadRegStr $InstalledVersion HKCU "${UNINSTALL_REGISTRY_KEY}" "DisplayVersion"
-  ReadRegStr $LegacyUninstallString HKCU "${UNINSTALL_REGISTRY_KEY}" "UninstallString"
-  ${If} $InstalledVersion != ""
-    nsExec::ExecToStack '"$InstallerHelper" compare-versions --installed "$InstalledVersion" --candidate "${VERSION}"'
-    Pop $0
-    Pop $1
-    ${If} $0 != 0
-      MessageBox MB_OK|MB_ICONSTOP "$(LMVersionInvalid)" /SD IDOK
-      SetErrorLevel 2
-      Quit
-    ${EndIf}
-    ${If} $1 == "1"
-      MessageBox MB_OK|MB_ICONSTOP "$(LMDowngradeBlocked)" /SD IDOK
-      SetErrorLevel 2
-      Quit
-    ${ElseIf} $1 == "-1"
-      StrCpy $IsManualUpgrade "1"
-    ${ElseIf} $1 != "0"
-      MessageBox MB_OK|MB_ICONSTOP "$(LMVersionInvalid)" /SD IDOK
-      SetErrorLevel 2
-      Quit
-    ${EndIf}
-  ${EndIf}
+  Call LMCheckInstalledVersion
 
   ${GetParameters} $0
   ClearErrors
@@ -351,9 +409,30 @@
     StrCpy $INSTDIR $LMLockedApp
     ; Existing layouts have a final, locked location already. Fresh installs
     ; defer this check until the user has selected and normalized the root.
-    nsExec::ExecToStack '"$InstallerHelper" preflight --install-dir "$INSTDIR" --temp-dir "$TEMP" --minimum-free-space-mb ${LAZYMIND_MIN_FREE_SPACE_MB} --maximum-relative-path-length ${LAZYMIND_MAX_RELATIVE_PATH_LENGTH} --manifest "$LMPayloadManifest"'
+    StrCpy $7 '"$InstallerHelper" preflight --install-dir "$INSTDIR" --temp-dir "$TEMP" --minimum-free-space-mb ${LAZYMIND_MIN_FREE_SPACE_MB} --maximum-relative-path-length ${LAZYMIND_MAX_RELATIVE_PATH_LENGTH} --manifest "$LMPayloadManifest" --output "$PLUGINSDIR\permissions.ini"'
+    nsExec::ExecToStack $7
     Pop $0
     Pop $1
+    ${If} $0 == 11
+    ${AndIfNot} ${Silent}
+      ReadINIStr $2 "$PLUGINSDIR\permissions.ini" "permissions" "sid"
+      ReadINIStr $3 "$PLUGINSDIR\permissions.ini" "permissions" "roles"
+      ${If} $2 != ""
+      ${AndIf} $3 != ""
+        StrCpy $4 $OUTDIR
+        SetOutPath "$SYSDIR"
+        ClearErrors
+        ExecShellWait "runas" "$EXEPATH" '/S --lazymind-repair-owner="$2" --lazymind-repair-roles="$3" --lazymind-repair-app="$INSTDIR"' SW_HIDE
+        ${IfNot} ${Errors}
+          SetOutPath "$4"
+          nsExec::ExecToStack $7
+          Pop $0
+          Pop $1
+        ${Else}
+          SetOutPath "$4"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
     ${If} $0 != 0
       MessageBox MB_OK|MB_ICONSTOP "$(LMPreflightFailed)$\r$\n$1" /SD IDOK
       SetErrorLevel 9
@@ -457,7 +536,31 @@
     ; and always failed that path. Replace only the old program uninstaller
     ; with this build's fixed one before electron-builder invokes it.
     !ifndef BUILD_UNINSTALLER
-      ${If} $LegacyUninstallString != ""
+      ${If} $LMProtectedLegacy == "true"
+        ; The original uninstaller and both data locations must survive a
+        ; failed replacement. Stage the program without overwriting the old
+        ; uninstaller or invoking its whole-directory removal.
+        nsExec::ExecToStack '"$InstallerHelper" remove-program --upgrade --install-dir "$INSTDIR" --stage-dir "$LMStageRoot" --output "$LMLayoutFile"'
+        Pop $0
+        Pop $1
+        ${If} $0 != 0
+          MessageBox MB_OK|MB_ICONSTOP "$(LMUpgradeRepairFailed)$\r$\n$1" /SD IDOK
+          !insertmacro LMRollbackInstall
+          SetErrorLevel 8
+          Quit
+        ${EndIf}
+        ${If} $LMRegistered == "true"
+          ClearErrors
+          DeleteRegKey HKCU "${INSTALL_REGISTRY_KEY}"
+          DeleteRegKey HKCU "${UNINSTALL_REGISTRY_KEY}"
+          ${If} ${Errors}
+            MessageBox MB_OK|MB_ICONSTOP "$(LMUpgradeRepairFailed)" /SD IDOK
+            !insertmacro LMRollbackInstall
+            SetErrorLevel 8
+            Quit
+          ${EndIf}
+        ${EndIf}
+      ${ElseIf} $LegacyUninstallString != ""
       ${OrIf} $InstalledVersion != ""
       ${OrIf} $LMRegistered == "true"
         DetailPrint "Updating the previous LazyMind uninstaller for upgrade compatibility..."
@@ -571,6 +674,7 @@
   ${Else}
     DetailPrint "Simple installation selected; bundled Python will be prepared on first launch."
   ${EndIf}
+  System::Call 'kernel32::CloseHandle(p $LMProgramMutation)'
 !macroend
 
 !macro LMLogUninstallFailure PHASE

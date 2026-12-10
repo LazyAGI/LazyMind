@@ -22,30 +22,33 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-const uninstallRecoveryKey = "Software\\LazyMind\\DesktopUninstallRecovery"
+const uninstallRecoveryKey = storagepath.UninstallRecoveryKey
 
 type pendingUninstall struct {
-	App, Stage string
-	StageID    installDirectoryID
-	Cleaning   bool
+	App, Stage               string
+	StageID                  installDirectoryID
+	StorageID, StageParentID installDirectoryID
+	Cleaning                 bool
 }
 
 type uninstallObject struct {
-	Name string
-	ID   installDirectoryID
-	Dir  bool
+	Name    string
+	ID      installDirectoryID
+	Dir     bool
+	Content *payloadFile `json:",omitempty"`
 }
 
 type uninstallState struct {
 	AppID, BackupID, DataID               installDirectoryID
 	Program, Data                         []uninstallObject
+	ProgramDirs                           []uninstallObject
 	Launcher                              payloadFile
 	Modern, Purge, Moved, Deleting, Ready bool
 }
 
 func readPendingUninstall() (pendingUninstall, error) {
 	var pending pendingUninstall
-	value, err := readInstallStringRaw(uninstallRecoveryKey, "Pending")
+	value, err := readInstallStringRaw(uninstallRecoveryKey, storagepath.InstallRecoveryPending)
 	if err != nil || value == "" {
 		return pending, err
 	}
@@ -56,6 +59,10 @@ func readPendingUninstall() (pendingUninstall, error) {
 		!samePath(filepath.Dir(pending.Stage), filepath.Join(filepath.Dir(pending.App), ".install-tmp")) ||
 		!strings.HasPrefix(filepath.Base(pending.Stage), "install-") {
 		return pending, errors.New("invalid uninstall recovery locator")
+	}
+	if pending.StorageID != (installDirectoryID{}) &&
+		(!strings.EqualFold(filepath.Base(pending.App), "App") || pending.StageParentID == (installDirectoryID{})) {
+		return pending, errors.New("invalid storage root cleanup locator")
 	}
 	return pending, nil
 }
@@ -70,7 +77,7 @@ func writePendingUninstall(pending pendingUninstall) error {
 	if err != nil {
 		return err
 	}
-	if err := key.SetStringValue("Pending", string(content)); err != nil {
+	if err := key.SetStringValue(storagepath.InstallRecoveryPending, string(content)); err != nil {
 		return err
 	}
 	return flushInstallRegistry(key)
@@ -149,6 +156,9 @@ func runRecoverableUninstall(opts commandOptions, pending pendingUninstall,
 	} else if fresh.Stage != "" {
 		return errors.New("finish the pending installation before uninstalling")
 	}
+	if protected, err := readPendingLegacyUpgrade(); err != nil || protected.Stage != "" {
+		return errors.Join(errors.New("finish the pending protected upgrade before uninstalling"), err)
+	}
 	started := pending.Stage == ""
 	if started {
 		var err error
@@ -220,7 +230,7 @@ func startUninstall(opts commandOptions, stop func(string, string) ([]runningPro
 	if app == "" {
 		return pending, errors.New("uninstall requires an authenticated App")
 	}
-	data, modern, err := storagepath.Resolve("")
+	data, modern, err := resolveInstallerStorage(legacy)
 	if err != nil {
 		return pending, err
 	}
@@ -234,6 +244,18 @@ func startUninstall(opts commandOptions, stop func(string, string) ([]runningPro
 	state := &uninstallState{Modern: modern, Purge: opts.Purge}
 	pending.App = app
 	session := installSession{App: app, Data: data, Owner: sid, Removal: state}
+	if !modern {
+		session.ProtectedLegacy = true
+		session.RetainedData, err = registeredRetainedData(app)
+		if err != nil {
+			return pending, err
+		}
+		digest, err := readInstallStringRaw(storagepath.InstallKey, legacyProgramDigestValue)
+		if err != nil {
+			return pending, err
+		}
+		session.Program = map[string]string{legacyProgramDigestValue: digest}
+	}
 	if err := validateUninstallRegistration(session, true); err != nil {
 		return pending, err
 	}
@@ -244,9 +266,24 @@ func startUninstall(opts commandOptions, stop func(string, string) ([]runningPro
 	if err != nil {
 		return pending, err
 	}
-	state.Program, err = scanUninstallTree(app)
-	if err != nil {
-		return pending, err
+	if session.ProtectedLegacy {
+		inventory, err := legacyProgramInventory(app, session.Program[legacyProgramDigestValue])
+		if err != nil {
+			return pending, err
+		}
+		state.Program, err = ownedLegacyProgramFiles(app, inventory)
+		if err != nil {
+			return pending, err
+		}
+		state.ProgramDirs, err = legacyProgramParentDirs(app, state.Program)
+		if err != nil {
+			return pending, err
+		}
+	} else {
+		state.Program, err = scanUninstallTree(app)
+		if err != nil {
+			return pending, err
+		}
 	}
 	state.Launcher, err = readUninstallLauncher(app)
 	if err != nil {
@@ -276,6 +313,16 @@ func startUninstall(opts commandOptions, stop func(string, string) ([]runningPro
 	parent := filepath.Join(filepath.Dir(app), ".install-tmp")
 	if err := createPrivateDirectory(parent, sid); err != nil {
 		return pending, err
+	}
+	if modern && opts.Purge {
+		pending.StorageID, err = directoryIdentity(filepath.Dir(app))
+		if err != nil {
+			return pending, err
+		}
+		pending.StageParentID, err = directoryIdentity(parent)
+		if err != nil {
+			return pending, err
+		}
 	}
 	pending.Stage, err = createPrivateInstallStage(parent, sid)
 	if err != nil {
@@ -346,7 +393,7 @@ func validateUninstallDataLocator(session installSession) error {
 		if value == "" && state.Purge && state.Deleting {
 			return nil
 		}
-	} else if value == "" {
+	} else if samePath(value, session.RetainedData) {
 		return nil
 	}
 	return errors.New("the registered uninstall data location changed")
@@ -457,7 +504,11 @@ func scanSelectedUninstallTree(root string, selected func(string, bool) bool) ([
 }
 
 func verifyUninstallTree(root string, expected []uninstallObject) ([]uninstallObject, error) {
-	actual, err := scanUninstallTree(root)
+	return verifySelectedUninstallTree(root, expected, nil)
+}
+
+func verifySelectedUninstallTree(root string, expected []uninstallObject, selected func(string, bool) bool) ([]uninstallObject, error) {
+	actual, err := scanSelectedUninstallTree(root, selected)
 	if err != nil {
 		return nil, err
 	}
@@ -486,6 +537,9 @@ func moveUninstallProgram(stage string, session installSession) error {
 	if err := requireUninstallDirectory(session.App, session.Removal.AppID, session.Owner); err != nil {
 		return err
 	}
+	if session.ProtectedLegacy {
+		return moveLegacyProgramToBackup(session.App, backup, session.Removal.BackupID, session.Removal.Program, true)
+	}
 	appObjects, err := verifyUninstallTree(session.App, session.Removal.Program)
 	if err != nil {
 		return err
@@ -506,6 +560,9 @@ func moveUninstallProgram(stage string, session installSession) error {
 
 func moveUninstallObject(source, destination string, expected uninstallObject, parentID installDirectoryID) error {
 	return winfile.RetryOperation(context.Background(), func() error {
+		if expected.Content != nil {
+			return moveVerifiedInstallFileTo(source, destination, *expected.Content, expected.ID, &parentID)
+		}
 		if err := noReparsePath(source); err != nil {
 			return err
 		}
@@ -619,13 +676,17 @@ func removeUninstalledDataLocator(expected string) error {
 }
 
 func removeUninstallTree(root string, id installDirectoryID, owner string, expected []uninstallObject) error {
+	return removeSelectedUninstallTree(root, id, owner, expected, nil)
+}
+
+func removeSelectedUninstallTree(root string, id installDirectoryID, owner string, expected []uninstallObject, selected func(string, bool) bool) error {
 	if err := requireUninstallDirectory(root, id, owner); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
-	objects, err := verifyUninstallTree(root, expected)
+	objects, err := verifySelectedUninstallTree(root, expected, selected)
 	if err != nil {
 		return err
 	}
@@ -634,7 +695,7 @@ func removeUninstallTree(root string, id installDirectoryID, owner string, expec
 			return err
 		}
 	}
-	return removeUninstallObject(root, uninstallObject{ID: id, Dir: true}, false)
+	return removeUninstallObject(root, uninstallObject{ID: id, Dir: true}, selected != nil)
 }
 
 func removeUninstallObject(path string, expected uninstallObject, keepNonEmpty bool) error {
@@ -726,6 +787,13 @@ func unregisterUninstall(opts commandOptions) error {
 		}
 		if err := removeStandaloneUpdater(session, pending.Stage); err != nil {
 			return fmt.Errorf("clear Windows updater during uninstall: %w", err)
+		}
+		if session.ProtectedLegacy {
+			if err := rememberKeptLegacyData(session); err != nil {
+				return err
+			}
+		} else if err := clearKeptLegacyData(); err != nil {
+			return err
 		}
 		root, err := registry.OpenKey(registry.CURRENT_USER, "", registry.QUERY_VALUE|registry.WOW64_64KEY)
 		if err != nil {
@@ -904,7 +972,7 @@ func validateUninstallCompletionData(session installSession) error {
 	if err != nil {
 		return err
 	}
-	if value != "" {
+	if value != "" && (session.Removal.Modern || !samePath(value, session.RetainedData)) {
 		return errors.New("data location is still registered after purge")
 	}
 	if _, err := os.Lstat(session.Data); !errors.Is(err, fs.ErrNotExist) {
@@ -969,18 +1037,41 @@ func finishUninstallation(pending pendingUninstall) error {
 		}
 	}
 	var appFiles, backupFiles []uninstallObject
-	for _, entry := range state.Program {
+	for index, entry := range state.Program {
 		if retainUninstallLauncher(entry.Name) {
 			appFiles = append(appFiles, entry)
 		} else {
+			if session.ProtectedLegacy {
+				entry = legacyBackupEntry(index, entry)
+			}
 			backupFiles = append(backupFiles, entry)
 		}
 	}
 	if err := removeUninstallTree(filepath.Join(pending.Stage, "old-app"), state.BackupID, session.Owner, backupFiles); err != nil {
 		return err
 	}
-	if err := removeUninstallTree(session.App, state.AppID, session.Owner, appFiles); err != nil {
-		return err
+	if session.ProtectedLegacy {
+		if err := requireUninstallDirectory(session.App, state.AppID, session.Owner); err == nil {
+			for _, entry := range appFiles {
+				if err := removeUninstallObject(filepath.Join(session.App, entry.Name), entry, false); err != nil {
+					return err
+				}
+			}
+			for _, dir := range state.ProgramDirs {
+				if err := removeUninstallObject(filepath.Join(session.App, dir.Name), dir, true); err != nil {
+					return err
+				}
+			}
+			if err := removeUninstallObject(session.App, uninstallObject{ID: state.AppID, Dir: true}, true); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	} else {
+		if err := removeUninstallTree(session.App, state.AppID, session.Owner, appFiles); err != nil {
+			return err
+		}
 	}
 	pending.Cleaning = true
 	if err := writePendingUninstall(pending); err != nil {
@@ -1026,12 +1117,34 @@ func removeUninstallReceipt(pending pendingUninstall) error {
 			}
 		}
 	}
+	if pending.StorageID != (installDirectoryID{}) {
+		owner, err := currentUserSID()
+		if err != nil {
+			return err
+		}
+		for _, target := range []struct {
+			path string
+			id   installDirectoryID
+		}{
+			{filepath.Dir(pending.Stage), pending.StageParentID},
+			{filepath.Dir(pending.App), pending.StorageID},
+		} {
+			if err := requireUninstallDirectory(target.path, target.id, owner); errors.Is(err, fs.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			if err := removeUninstallObject(target.path, uninstallObject{ID: target.id, Dir: true}, true); err != nil {
+				return err
+			}
+		}
+	}
 	key, err := registry.OpenKey(registry.CURRENT_USER, uninstallRecoveryKey, registry.QUERY_VALUE|registry.SET_VALUE|registry.WOW64_64KEY)
 	if err != nil {
 		return err
 	}
 	defer key.Close()
-	if err := key.DeleteValue("Pending"); err != nil {
+	if err := key.DeleteValue(storagepath.InstallRecoveryPending); err != nil {
 		return err
 	}
 	return flushInstallRegistry(key)

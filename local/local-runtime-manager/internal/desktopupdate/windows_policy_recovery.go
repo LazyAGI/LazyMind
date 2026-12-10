@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/releaseversion"
@@ -46,12 +47,28 @@ func RecoverWindowsPolicyInstallationWithRefresh(ctx context.Context, root, inst
 // the launcher starts Electron. The caller supplies the embedded build config
 // and an independently observed OS boot session.
 func RecoverWindowsPolicyInstallation(ctx context.Context, root, installation, tx string, c Config, boot string, now time.Time) error {
+	return recoverWindowsPolicyInstallation(ctx, root, installation, tx, c, boot, now, false)
+}
+
+// RecoverPreparedWindowsDeltaInstallation gives a fully installed target a
+// chance to pass before the launcher tries the cached source worker. Only a
+// delta that has not started writing may take this route.
+func RecoverPreparedWindowsDeltaInstallation(ctx context.Context, root, installation, tx string, c Config, boot string, now time.Time) error {
+	return recoverWindowsPolicyInstallation(ctx, root, installation, tx, c, boot, now, true)
+}
+
+func recoverWindowsPolicyInstallation(ctx context.Context, root, installation, tx string, c Config, boot string, now time.Time, requirePrepared bool) error {
 	if err := ValidateConfig(c); err != nil {
 		return err
 	}
 	if c.Mode != "windows-policy" || !filepath.IsAbs(root) || !filepath.IsAbs(installation) {
 		return failure("configuration_invalid", nil)
 	}
+	releaseInstaller, err := lockWindowsInstallerForUpdate(ctx)
+	if err != nil {
+		return err
+	}
+	defer releaseInstaller()
 	lock, err := nativeStateLock(ctx, root)
 	if err != nil {
 		return err
@@ -63,6 +80,10 @@ func RecoverWindowsPolicyInstallation(ctx context.Context, root, installation, t
 	}
 	if err := checkWindowsRecoveryScope(r, installation, tx, c, root, boot); err != nil {
 		return err
+	}
+	if requirePrepared && (!strings.HasSuffix(r.PackagePath, ".delta.zip") || r.TargetReleaseID != c.ReleaseID ||
+		!windowsDeltaPrepared(ctx, root, r)) {
+		return failure("update_transaction_conflict", nil)
 	}
 	envelope, err := ReadAcceptedEnvelope(c, root)
 	if err != nil {
@@ -80,7 +101,14 @@ func RecoverWindowsPolicyInstallation(ctx context.Context, root, installation, t
 	if err != nil {
 		return err
 	}
-	if err := VerifyWindowsInstalledManifest(ctx, app, manifest, c, target); err != nil {
+	files, err := windowsManifestFiles(manifest, c, target)
+	if err != nil {
+		return err
+	}
+	if err := verifyWindowsInstalledFiles(ctx, app, files); err != nil {
+		return failure("installed_manifest_file", err)
+	}
+	if err := verifyWindowsRecoveryInventory(ctx, app, r, target, files); err != nil {
 		return err
 	}
 	catalog := filepath.Join(r.InstallationRoot, "config", "python-components.json")

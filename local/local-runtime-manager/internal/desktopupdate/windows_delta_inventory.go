@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/storagepath"
 )
 
 const windowsUninstallerName = "Uninstall LazyMind.exe"
@@ -58,6 +60,18 @@ func (p *windowsDeltaPlan) checkWindowsGuardedFiles(ctx context.Context, app str
 		}
 		tree := &p.before
 		canonical := tree.names[strings.ToUpper(name)]
+		if canonical == "" && strings.EqualFold(name, storagepath.LegacyProgramManifest) {
+			digest, err := storagepath.LegacyProgramDigestForApp(app)
+			if err != nil || digest == "" || actual.IsDir() || actual.Size() > storagepath.MaxProgramManifestBytes || seen[storagepath.LegacyProgramManifest] {
+				return failure(windowsUnownedContent, err)
+			}
+			hash, err := hashWindowsInstalledFile(ctx, root, name, actual.Size(), identities)
+			if err != nil || hash != digest {
+				return failure(windowsUnownedContent, err)
+			}
+			seen[storagepath.LegacyProgramManifest] = true
+			return nil
+		}
 		if strings.EqualFold(name, windowsUninstallerName) {
 			if actual.IsDir() || seen[windowsUninstallerName] || p.registeredUninstaller == nil {
 				return failure(windowsUnownedContent, nil)

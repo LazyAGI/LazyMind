@@ -298,6 +298,7 @@ for name in json.loads(sys.argv[2]):
 	checkCtx, cancel := context.WithTimeout(ctx, rule.timeout)
 	defer cancel()
 	command := exec.CommandContext(checkCtx, python, "-I", "-B", "-c", code, filepath.Join(dir, "site-packages"), string(modules), os.Getenv("LAZYMIND_ALGORITHM_SOURCE"), strconv.FormatBool(rule.fromOverlay))
+	configureComponentCommand(command)
 	if output, err := command.CombinedOutput(); err != nil {
 		return fmt.Errorf("dependency import verification failed: %w (%s)", err, strings.TrimSpace(string(output)))
 	}
@@ -469,6 +470,7 @@ func InstallPythonComponent(w http.ResponseWriter, r *http.Request) {
 		releaseComponentLock(probe)
 		resources := os.Getenv("LAZYMIND_RUNTIME_RESOURCES_ROOT")
 		command := exec.CommandContext(r.Context(), os.Getenv("LAZYMIND_COMPONENT_MAINTENANCE_MANAGER"), "install-component", "--profile", "desktop", "--runtime-root", root, "--resources-root", resources, "--repo-root", filepath.Join(resources, "app"), "--owner-token", os.Getenv("LAZYMIND_RUNTIME_OWNER_TOKEN"))
+		configureComponentCommand(command)
 		var output boundedComponentResponse
 		command.Stdout = &output
 		command.Stderr = io.Discard

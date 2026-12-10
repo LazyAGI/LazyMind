@@ -22,6 +22,11 @@ func VerifyAndRecordWindowsPolicyInstallation(ctx context.Context, root string, 
 	if c.Mode != "windows-policy" || !filepath.IsAbs(root) {
 		return failure("configuration_invalid", nil)
 	}
+	releaseInstaller, err := lockWindowsInstallerForUpdate(ctx)
+	if err != nil {
+		return err
+	}
+	defer releaseInstaller()
 	lock, err := nativeStateLock(ctx, root)
 	if err != nil {
 		return err

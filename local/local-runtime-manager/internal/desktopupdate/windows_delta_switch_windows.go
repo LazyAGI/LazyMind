@@ -104,12 +104,24 @@ func windowsDeltaRecoveryWorker(ctx context.Context, root, installation string, 
 // ApplyWindowsDelta keeps the durable startup fence and policy ledger locked
 // while switching. A crash leaves each entry in either its signed old or new
 // state. Recovery repeats the same authorized operations from the two manifests.
-func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *NativeRecord, actor ProcessIdentity, resume bool, registration func() error, measureSource func() (LocalState, error), launchSource func(string) error, startInstaller func() error) (result error) {
+func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *NativeRecord, actor ProcessIdentity, resume bool, measureSource func() (LocalState, error), launchSource func(string) error, startInstaller func() error) (result error) {
 	defer func() {
 		if WindowsDeltaSourceReleased(result) {
 			releaseWindowsDeltaStage(context.WithoutCancel(ctx), root, expected)
 		}
 	}()
+	if expected != nil && strings.HasSuffix(expected.PackagePath, ".delta.zip") {
+		releaseNSIS, err := reserveWindowsInstallerSlot()
+		if err != nil {
+			return err
+		}
+		defer releaseNSIS()
+		releaseInstaller, err := lockWindowsInstallerForUpdate(ctx)
+		if err != nil {
+			return err
+		}
+		defer releaseInstaller()
+	}
 	lock, err := nativeStateLock(ctx, root)
 	if err != nil {
 		return err
@@ -221,7 +233,7 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 		}
 		defer releaseLock(componentLock)
 		proveRegistration := func() error {
-			_, release, err := WindowsDeltaRegistration(app, r.SourceVersion, r.SourceVersion)
+			_, release, err := windowsRegistrationHandles(app, r.SourceVersion, r.SourceVersion, false)
 			if err != nil {
 				return failure("native_install_registration", err)
 			}
@@ -320,12 +332,24 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 		}
 		return plan.startGuardedWindowsInstaller(ctx, app, stopBeforeMutation, mark, start)
 	}
+	var legacyProgram *legacyProgramTransition
+	if !installedStorage && !plan.requiresFull {
+		legacyProgram, err = plan.prepareLegacyProgramInventory(ctx, app, stage, !newSwitch)
+		if err != nil {
+			return stopBeforeMutation(err)
+		}
+	}
 	if err := plan.checkWindowsDestinations(ctx, app, !newSwitch); err != nil {
 		return stopBeforeMutation(err)
 	}
 	if plan.requiresFull {
 		return failure("offer_changed", nil)
 	}
+	registration, closeRegistration, err := windowsDeltaRegistration(app, r.SourceVersion, r.TargetVersion)
+	if err != nil {
+		return failure("native_install_registration", err)
+	}
+	defer closeRegistration()
 	if err := windowsDeltaSpace(app, 4096*uint64(1+len(plan.mkdir)+len(plan.write))); err != nil {
 		return err
 	}
@@ -344,6 +368,12 @@ func ApplyWindowsDelta(ctx context.Context, root string, c Config, expected *Nat
 			}
 			return stopBeforeMutation(err)
 		}
+		return err
+	}
+	if err := legacyProgram.publish(ctx, app); err != nil {
+		return err
+	}
+	if err := legacyProgram.commit(ctx, app); err != nil {
 		return err
 	}
 	return registration()
@@ -589,7 +619,7 @@ func verifyWindowsDeltaResult(ctx context.Context, root string, c Config, r *Nat
 	if err != nil {
 		return err
 	}
-	app, _, err := WindowsUpdateApp(root, r.InstallationRoot)
+	app, installedStorage, err := WindowsUpdateApp(root, r.InstallationRoot)
 	if err != nil {
 		return err
 	}
@@ -619,5 +649,46 @@ func verifyWindowsDeltaResult(ctx context.Context, root string, c Config, r *Nat
 			return failure("installed_manifest_file", err)
 		}
 	}
+	if !installedStorage {
+		if err := p.verifyLegacyProgramInventory(ctx, app, stage); err != nil {
+			return err
+		}
+	}
 	return ctx.Err()
+}
+
+func lockWindowsInstallerForUpdate(ctx context.Context) (func(), error) {
+	// NSIS owns the program slot across helper calls. Take it before the
+	// recovery mutex and native state lock, in the same order as setup.
+	releaseSlot, err := storagepath.ReserveInstallerMutationSlot()
+	if err != nil {
+		return nil, failure("handoff_state_unknown", err)
+	}
+	release, err := storagepath.AcquireInstallerRecoveryLock(ctx)
+	if err != nil {
+		releaseSlot()
+		return nil, failure("handoff_state_unknown", err)
+	}
+	unlock := func() {
+		release()
+		releaseSlot()
+	}
+	if err := storagepath.CheckInstallerRecoveryIdle(); err != nil {
+		unlock()
+		return nil, failure("handoff_state_unknown", err)
+	}
+	return unlock, nil
+}
+
+// Older electron-builder installers only have a session-local APP_GUID slot.
+// New full installers also share the SID-scoped program slot with the updater.
+func reserveWindowsInstallerSlot() (func(), error) {
+	handle, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(storagepath.InstallerAppGUID))
+	if err != nil {
+		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+			windows.CloseHandle(handle)
+		}
+		return nil, failure("handoff_state_unknown", err)
+	}
+	return func() { windows.CloseHandle(handle) }, nil
 }

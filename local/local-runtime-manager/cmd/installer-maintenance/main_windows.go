@@ -76,6 +76,8 @@ type commandOptions struct {
 	MenuDirectory         string
 	Publisher             string
 	EstimatedSize         uint64
+	RepairOwner           string
+	RepairRoles           uint64
 }
 
 func main() {
@@ -93,6 +95,11 @@ func main() {
 		return
 	}
 	switch opts.Command {
+	case "repair-installed-acl":
+		if err := repairRegisteredPermissions(opts.InstallDir, opts.RepairRoles, opts.RepairOwner); err != nil {
+			fatalf("%v", err)
+		}
+		return
 	case "commit-install", "rollback-install", "recover-install", "plan-uninstall", "remove-program", "unregister-uninstall", "verify-uninstalled":
 		var err error
 		switch opts.Command {
@@ -135,10 +142,13 @@ func main() {
 		}
 	case "publish-install-payload":
 		if err := publishInstallPayload(opts); err != nil {
-			fatalf("publish fresh installer payload: %v", err)
+			fatalf("publish installer payload: %v", err)
 		}
 	case "plan-install":
 		layout, err := planInstallation(opts, false)
+		if err == nil {
+			layout.MutationSlot, err = storagepath.InstallerMutationSlotName()
+		}
 		if err == nil {
 			err = writeLayoutFile(opts.Output, layout)
 		}
@@ -154,6 +164,16 @@ func main() {
 			fatalf("mark installation: %v", err)
 		}
 	case "preflight":
+		if opts.Output != "" {
+			elevate, err := prepareRegisteredPermissions(opts.InstallDir, opts.Output)
+			if elevate {
+				_, _ = fmt.Fprintln(os.Stderr, err)
+				os.Exit(permissionRepairExitCode)
+			}
+			if err != nil {
+				fatalf("installer preflight: %v", err)
+			}
+		}
 		if err := installerPreflight(opts); err != nil {
 			logMaintenance(root, "installer preflight failed: %v", err)
 			fatalf("installer preflight: %v", err)
@@ -214,7 +234,7 @@ func resolveInstallerDataRoot() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve Local AppData: %w", err)
 	}
-	data, modern, err := storagepath.Resolve("")
+	data, modern, err := resolveInstallerStorage(root)
 	if err != nil {
 		return "", fmt.Errorf("resolve installed storage: %w", err)
 	}
@@ -260,7 +280,7 @@ func runInstallerRemoval(opts commandOptions, stop func(string, string) ([]runni
 				return err
 			}
 			var installed bool
-			data, installed, err = storagepath.Resolve("")
+			data, installed, err = resolveInstallerStorage(legacy)
 			if err != nil {
 				return err
 			}
@@ -304,9 +324,6 @@ func runInstallerFinish(opts commandOptions, rollback bool) error {
 				return errors.New("installation command does not match the pending installation")
 			}
 			return finishFreshInstallation(pending, rollback)
-		}
-		if _, err := resolveInstallerDataRoot(); err != nil {
-			return err
 		}
 		if err := finishInstallation(opts, rollback); err != nil {
 			return fmt.Errorf("%s: %w", opts.Command, err)
@@ -357,7 +374,7 @@ func parseCommandOptions(args []string) (commandOptions, error) {
 			case "--expected-uninstaller":
 				opts.Uninstaller = filepath.Clean(args[index])
 			}
-		case "--install-version", "--shortcut-name", "--menu-directory", "--publisher":
+		case "--install-version", "--shortcut-name", "--menu-directory", "--publisher", "--repair-owner":
 			option := args[index]
 			index++
 			if index >= len(args) || strings.TrimSpace(args[index]) == "" {
@@ -372,7 +389,19 @@ func parseCommandOptions(args []string) (commandOptions, error) {
 				opts.MenuDirectory = args[index]
 			case "--publisher":
 				opts.Publisher = args[index]
+			case "--repair-owner":
+				opts.RepairOwner = args[index]
 			}
+		case "--repair-roles":
+			index++
+			if index >= len(args) {
+				return commandOptions{}, errors.New("--repair-roles requires a role mask")
+			}
+			value, err := strconv.ParseUint(args[index], 10, 3)
+			if err != nil || value == 0 {
+				return commandOptions{}, errors.New("invalid --repair-roles")
+			}
+			opts.RepairRoles = value
 		case "--installer-pid", "--estimated-size":
 			option := args[index]
 			index++
@@ -452,6 +481,9 @@ func parseCommandOptions(args []string) (commandOptions, error) {
 	}
 	if opts.Command == "unregister-uninstall" && (!filepath.IsAbs(opts.InstallDir) || !filepath.IsAbs(opts.StageDir)) {
 		return opts, errors.New("unregistration requires absolute --install-dir and --stage-dir")
+	}
+	if opts.Command == "repair-installed-acl" && (!filepath.IsAbs(opts.InstallDir) || opts.RepairRoles == 0 || opts.RepairOwner == "") {
+		return opts, errors.New("permission repair requires the registered program directory, original Windows SID and repair roles")
 	}
 	if opts.Command == "prepare-install" && (opts.ShippedAppBytes == 0 || opts.ExpandedPythonBytes == 0) {
 		return opts, errors.New("prepare-install requires measured packaged App and expanded Python byte counts")
@@ -729,6 +761,12 @@ func discoverRunningProcesses(root, installDir string) ([]runningProcess, error)
 			continue
 		}
 		record, registeredPID := registered[pid]
+		if installDir != "" && samePath(installDir, legacyProgramDirectory(root)) {
+			exe := winprocess.Text(process.ExecutablePath)
+			if executableMatchesRoots(exe, compactRoots(filepath.Join(installDir, "App"), filepath.Join(installDir, "Data"))) {
+				continue
+			}
+		}
 		reason, matched := matchLazyMindProcess(process, record, registeredPID, process.SessionID == sessionID, executableRoots)
 		if !matched {
 			name := filepath.Base(winprocess.Text(process.ExecutablePath))

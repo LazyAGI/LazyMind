@@ -55,7 +55,9 @@ func (env *PythonComponentMaintenanceContext) VerifyInstalledRelease(ctx context
 	// Allow the helper's bounded 60-second signature verification to finish.
 	bounded, cancel := context.WithTimeout(ctx, 75*time.Second)
 	defer cancel()
-	output, err := exec.CommandContext(bounded, filepath.Join(env.ResourcesRoot, "bin", helperName), "verify-identity").Output()
+	command := exec.CommandContext(bounded, filepath.Join(env.ResourcesRoot, "bin", helperName), "verify-identity")
+	configureComponentCommand(command)
+	output, err := command.Output()
 	var identity struct {
 		Status string
 		Config struct {

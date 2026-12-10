@@ -9,10 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand/v2"
 	"os"
-	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode/utf16"
 	"unsafe"
@@ -26,16 +27,8 @@ import (
 
 const uninstallKey = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\412e5ec7-d7ee-55e2-b3e8-1ea8840a484e"
 
-type payloadFile struct {
-	Path   string
-	Size   int64
-	SHA256 string
-}
-
-type payloadManifest struct {
-	Version int
-	Files   []payloadFile
-}
+type payloadFile = storagepath.ProgramFile
+type payloadManifest = storagepath.ProgramManifest
 
 func readPayloadManifest(name string) (payloadManifest, error) {
 	var manifest payloadManifest
@@ -54,42 +47,10 @@ func readPayloadManifest(name string) (payloadManifest, error) {
 	if err != nil {
 		return manifest, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > 64<<20 {
+	if !info.Mode().IsRegular() || info.Size() > storagepath.MaxProgramManifestBytes {
 		return manifest, errors.New("invalid or oversized payload manifest")
 	}
-	decoder := json.NewDecoder(io.LimitReader(file, (64<<20)+1))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&manifest); err != nil {
-		return manifest, err
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return manifest, errors.New("payload manifest has trailing content")
-	}
-	if manifest.Version != 1 || len(manifest.Files) == 0 || len(manifest.Files) > 250000 {
-		return manifest, errors.New("unsupported payload manifest")
-	}
-	seen := map[string]bool{}
-	for _, entry := range manifest.Files {
-		name := entry.Path
-		if name == "" || name == "." || name == ".." || path.IsAbs(name) || path.Clean(name) != name || strings.HasPrefix(name, "../") || strings.ContainsAny(name, "\\:\x00\r\n\t") || entry.Size < 0 {
-			return manifest, fmt.Errorf("unsafe payload entry: %q", name)
-		}
-		for _, component := range strings.Split(name, "/") {
-			if strings.HasSuffix(component, ".") || strings.HasSuffix(component, " ") {
-				return manifest, fmt.Errorf("ambiguous payload entry: %q", name)
-			}
-		}
-		key := strings.ToLower(name)
-		if seen[key] {
-			return manifest, fmt.Errorf("duplicate payload entry: %q", name)
-		}
-		seen[key] = true
-		hash, err := hex.DecodeString(entry.SHA256)
-		if err != nil || len(hash) != sha256.Size || strings.ToLower(entry.SHA256) != entry.SHA256 {
-			return manifest, fmt.Errorf("invalid payload checksum: %q", name)
-		}
-	}
-	return manifest, nil
+	return storagepath.DecodeProgramManifest(file)
 }
 
 func verifyPayload(opts commandOptions) error {
@@ -144,19 +105,31 @@ func verifyPayload(opts commandOptions) error {
 
 type installLayout struct {
 	Mode, App, Data, Storage, Stage string
+	MutationSlot                    string
 	Registered                      bool
+	ProtectedLegacy                 bool
+	RetainedData                    string
+	LegacyInstallerPID              uint32
+	LegacyInstallerStart            uint64
+	LegacyPayload                   []payloadFile
 	Fresh                           *freshInstallState
 }
 
 // This receipt is temporary, private and limited to a single installer run.
 // DataRoot remains the only additional persistent location setting.
 type installSession struct {
-	App, Data, Owner   string
-	Program, Uninstall map[string]string
-	UninstallNumbers   map[string]uint64
-	PurgeComplete      bool
-	Fresh              *freshInstallState
-	Removal            *uninstallState
+	App, Data, Owner     string
+	Program, Uninstall   map[string]string
+	UninstallNumbers     map[string]uint64
+	ProtectedLegacy      bool                `json:",omitempty"`
+	RetainedData         string              `json:",omitempty"`
+	LegacyUpgrade        *legacyUpgradeState `json:",omitempty"`
+	LegacyInstallerPID   uint32              `json:",omitempty"`
+	LegacyInstallerStart uint64              `json:",omitempty"`
+	LegacyPayload        []payloadFile       `json:",omitempty"`
+	PurgeComplete        bool
+	Fresh                *freshInstallState
+	Removal              *uninstallState
 }
 
 func currentUserSID() (string, error) {
@@ -552,6 +525,9 @@ func writeAppFlag(app, sid string) error {
 }
 
 func meaningfulLegacyData(root string) (bool, error) {
+	if err := noReparsePath(root); err != nil {
+		return false, err
+	}
 	entries, err := os.ReadDir(root)
 	if os.IsNotExist(err) {
 		return false, nil
@@ -559,12 +535,15 @@ func meaningfulLegacyData(root string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	var candidates []string
 	for _, entry := range entries {
-		if strings.EqualFold(entry.Name(), "logs") {
+		dir := filepath.Join(root, entry.Name())
+		if entry.IsDir() && (strings.EqualFold(entry.Name(), "Logs") || strings.EqualFold(entry.Name(), "Cache")) {
+			candidates = append(candidates, dir)
 			continue
 		}
 		if entry.IsDir() {
-			children, err := os.ReadDir(filepath.Join(root, entry.Name()))
+			children, err := os.ReadDir(dir)
 			if err != nil {
 				return false, err
 			}
@@ -575,7 +554,64 @@ func meaningfulLegacyData(root string) (bool, error) {
 			return true, nil
 		}
 	}
+	for _, dir := range candidates {
+		onlyDisposable, err := containsOnlyDisposableRuntimeFiles(dir)
+		if err != nil || !onlyDisposable {
+			return !onlyDisposable, err
+		}
+	}
 	return false, nil
+}
+
+func containsOnlyDisposableRuntimeFiles(root string) (bool, error) {
+	onlyDisposable := true
+	logs := strings.EqualFold(filepath.Base(root), "Logs")
+	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		flags, err := windows.GetFileAttributes(windows.StringToUTF16Ptr(name))
+		if err != nil {
+			return err
+		}
+		if flags&windows.FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+			if entry.IsDir() {
+				return nil
+			}
+			relative, err := filepath.Rel(root, name)
+			if err != nil {
+				return err
+			}
+			if entry.Type().IsRegular() && isDisposableRuntimeFile(filepath.ToSlash(relative), logs) {
+				return nil
+			}
+		}
+		onlyDisposable = false
+		return fs.SkipAll
+	})
+	return onlyDisposable, err
+}
+
+// NUMBA_CACHE_DIR points to Cache/xdg/numba. Numba uses a source-directory hash
+// and filenames derived from the function, source line, and Python version.
+var numbaRuntimeCacheFile = regexp.MustCompile(`^xdg/numba/[^/]+_[0-9a-f]{40}/[^/]+-[0-9]+\.py[0-9]{2,3}t?(\.nbi|\.[0-9]+\.nbc)$`)
+
+func isDisposableRuntimeFile(relative string, logs bool) bool {
+	relative = strings.ToLower(relative)
+	if !logs {
+		return numbaRuntimeCacheFile.MatchString(relative)
+	}
+	switch relative {
+	case "process-compose.log", "local-proxy.log", "auth-service.log", "channel-gateway.log",
+		"core.log", "frontend.log", "scan-control-plane.log", "file-watcher.log", "sqlite-server.log",
+		"lazyllm-doc-server.log", "lazyllm-parse-server.log", "lazyllm-parse-worker.log",
+		"lazyllm-algo.log", "chat.log", "evo-api.log", "milvus-lite.log", "update-bootstrap.log",
+		"desktop/desktop-launcher.log", "desktop/desktop-startup.log", "desktop/desktop-shutdown.log",
+		"desktop/desktop-update-recovery.log", "desktop/installer-maintenance.log", "desktop/installer-warmup.log",
+		"desktop/installer-nsis.log", "desktop/startup-metrics.jsonl":
+		return true
+	}
+	return false
 }
 
 func planInstallation(opts commandOptions, final bool) (installLayout, error) {
@@ -583,7 +619,7 @@ func planInstallation(opts commandOptions, final bool) (installLayout, error) {
 	if err != nil {
 		return installLayout{}, err
 	}
-	data, modern, err := storagepath.Resolve("")
+	data, modern, err := resolveInstallerStorage(legacy)
 	if err != nil {
 		return installLayout{}, err
 	}
@@ -609,17 +645,25 @@ func planInstallation(opts commandOptions, final bool) (installLayout, error) {
 			}
 		}
 	} else {
-		hasData, err := meaningfulLegacyData(legacy)
-		if err != nil {
-			return layout, err
-		}
-		legacyApp := filepath.Join(filepath.Dir(legacy), "Programs", appDataLeaf)
+		legacyApp := legacyProgramDirectory(legacy)
 		_, appErr := os.Stat(filepath.Join(legacyApp, "LazyMind.exe"))
-		if registered != "" || uninstaller != "" || hasData || appErr == nil {
+		existing := registered != "" || uninstaller != "" || appErr == nil
+		if !existing {
+			existing, err = meaningfulLegacyData(legacy)
+			if err != nil {
+				return layout, err
+			}
+		}
+		if existing {
 			layout.Mode, layout.App, layout.Data, layout.Storage = "legacy", legacyApp, legacy, legacyApp
 			if registered != "" && !samePath(registered, legacyApp) {
 				return layout, errors.New("legacy installation is outside its supported registered directory")
 			}
+			layout.RetainedData, err = registeredRetainedData(legacyApp)
+			if err != nil {
+				return layout, err
+			}
+			layout.ProtectedLegacy = true
 		} else {
 			root := filepath.Clean(opts.InstallDir)
 			if final {
@@ -647,13 +691,20 @@ func planInstallation(opts commandOptions, final bool) (installLayout, error) {
 }
 
 func writeLayoutFile(name string, layout installLayout) error {
+	content := fmt.Sprintf("[layout]\r\nmode=%s\r\napp=%s\r\ndata=%s\r\nstorage=%s\r\nstage=%s\r\nregistered=%t\r\nprotectedLegacy=%t\r\n", layout.Mode, layout.App, layout.Data, layout.Storage, layout.Stage, layout.Registered, layout.ProtectedLegacy)
+	if layout.MutationSlot != "" {
+		content += "mutationSlot=" + layout.MutationSlot + "\r\n"
+	}
+	return writeInstallerINI(name, content)
+}
+
+func writeInstallerINI(name, content string) error {
 	if !filepath.IsAbs(name) {
-		return errors.New("layout output must be an absolute temporary file")
+		return errors.New("installer output must be an absolute temporary file")
 	}
 	if err := noReparsePath(name); err != nil {
 		return err
 	}
-	content := fmt.Sprintf("[layout]\r\nmode=%s\r\napp=%s\r\ndata=%s\r\nstorage=%s\r\nstage=%s\r\nregistered=%t\r\n", layout.Mode, layout.App, layout.Data, layout.Storage, layout.Stage, layout.Registered)
 	encoded := []byte{0xff, 0xfe}
 	for _, value := range utf16.Encode([]rune(content)) {
 		encoded = binary.LittleEndian.AppendUint16(encoded, value)
@@ -679,6 +730,9 @@ func prepareInstallationLocked(opts commandOptions) error {
 	}
 	if pending.Stage != "" {
 		return errors.New("another installation still has a recovery session")
+	}
+	if pending, err := readPendingLegacyUpgrade(); err != nil || pending.Stage != "" {
+		return errors.Join(errors.New("finish the pending legacy upgrade before installing"), err)
 	}
 	layout, err := planInstallation(opts, true)
 	if err != nil {
@@ -748,6 +802,27 @@ func prepareInstallationLocked(opts commandOptions) error {
 	if err := installerPreflight(opts); err != nil {
 		return err
 	}
+	if layout.ProtectedLegacy && opts.InstallerPID != 0 {
+		layout.LegacyInstallerPID = opts.InstallerPID
+		layout.LegacyInstallerStart, err = installerCreationTime(opts.InstallerPID)
+		if err != nil || layout.LegacyInstallerStart == 0 {
+			return errors.Join(errors.New("cannot authenticate the installer process"), err)
+		}
+	}
+	if layout.ProtectedLegacy {
+		manifest, err := readPayloadManifest(opts.Manifest)
+		if err != nil {
+			return err
+		}
+		if err := validateLegacyPayload(manifest.Files); err != nil {
+			return err
+		}
+		uninstaller, err := readUninstallerPayload(opts.Uninstaller)
+		if err != nil {
+			return err
+		}
+		layout.LegacyPayload = append(manifest.Files, uninstaller)
+	}
 	if layout.Mode != "legacy" {
 		if layout.Mode == "restore" {
 			if entries, err := os.ReadDir(layout.App); err == nil && len(entries) != 0 {
@@ -785,7 +860,12 @@ func createSession(layout installLayout) error {
 	if err != nil {
 		return err
 	}
-	session := installSession{App: layout.App, Data: layout.Data, Owner: sid, Program: map[string]string{}, Uninstall: map[string]string{}, UninstallNumbers: map[string]uint64{}}
+	session := installSession{
+		App: layout.App, Data: layout.Data, Owner: sid, ProtectedLegacy: layout.ProtectedLegacy, RetainedData: layout.RetainedData,
+		LegacyInstallerPID: layout.LegacyInstallerPID, LegacyInstallerStart: layout.LegacyInstallerStart,
+		LegacyPayload: layout.LegacyPayload,
+		Program:       map[string]string{}, Uninstall: map[string]string{}, UninstallNumbers: map[string]uint64{},
+	}
 	for path, values := range map[string]map[string]string{storagepath.InstallKey: session.Program, uninstallKey: session.Uninstall} {
 		key, err := registry.OpenKey(registry.CURRENT_USER, path, registry.QUERY_VALUE|registry.WOW64_64KEY)
 		if errors.Is(err, registry.ErrNotExist) {
@@ -794,7 +874,7 @@ func createSession(layout installLayout) error {
 		if err != nil {
 			return err
 		}
-		names := []string{"InstallLocation", "KeepShortcuts", "ShortcutName", "MenuDirectory"}
+		names := []string{"InstallLocation", "KeepShortcuts", "ShortcutName", "MenuDirectory", legacyProgramDigestValue}
 		if path == uninstallKey {
 			names = []string{"DisplayName", "UninstallString", "QuietUninstallString", "DisplayVersion", "DisplayIcon", "Publisher"}
 		}
@@ -868,6 +948,9 @@ func readSession(stage, app string) (installSession, error) {
 	if session.PurgeComplete {
 		return session, errors.New("this session already completed data removal")
 	}
+	if session.ProtectedLegacy {
+		return session, validateProtectedLegacySession(session)
+	}
 	data, modern, err := storagepath.Resolve("")
 	if err != nil {
 		return session, err
@@ -909,6 +992,9 @@ func markInstallation(opts commandOptions) error {
 	session, err := readSession(opts.StageDir, opts.InstallDir)
 	if err != nil {
 		return err
+	}
+	if session.ProtectedLegacy {
+		return createPrivateDirectory(filepath.Join(opts.StageDir, "7z-out"), session.Owner)
 	}
 	data, modern, err := storagepath.Resolve("")
 	if err != nil {
@@ -975,7 +1061,7 @@ func removeUpgradeProgram(opts commandOptions, stop func(string, string) ([]runn
 	if _, err := trustedInstallDir(legacy, opts.InstallDir); err != nil {
 		return err
 	}
-	root, modern, err := storagepath.Resolve("")
+	root, modern, err := resolveInstallerStorage(legacy)
 	if err != nil {
 		return err
 	}
@@ -986,8 +1072,12 @@ func removeUpgradeProgram(opts commandOptions, stop func(string, string) ([]runn
 		return err
 	}
 	stage := opts.StageDir
-	if _, err := readSession(stage, opts.InstallDir); err != nil {
+	session, err := readSession(stage, opts.InstallDir)
+	if err != nil {
 		return err
+	}
+	if session.ProtectedLegacy {
+		return stageProtectedLegacyProgram(opts, session)
 	}
 	old := filepath.Join(stage, "old-app")
 	if _, err := os.Stat(old); err == nil {
@@ -1014,6 +1104,9 @@ func finishInstallation(opts commandOptions, rollback bool) error {
 	}
 	if err := leaveAppForMutation(opts.InstallDir, opts.StageDir); err != nil {
 		return err
+	}
+	if session.ProtectedLegacy {
+		return finishProtectedLegacyUpgrade(opts, session, rollback)
 	}
 	old := filepath.Join(opts.StageDir, "old-app")
 	if !rollback {
@@ -1049,32 +1142,57 @@ func finishInstallation(opts commandOptions, rollback bool) error {
 		if err := os.Rename(old, opts.InstallDir); err != nil {
 			return err
 		}
-		for path, values := range map[string]map[string]string{storagepath.InstallKey: session.Program, uninstallKey: session.Uninstall} {
-			if len(values) == 0 && (path != uninstallKey || len(session.UninstallNumbers) == 0) {
-				continue
-			}
-			key, _, err := registry.CreateKey(registry.CURRENT_USER, path, registry.SET_VALUE|registry.WOW64_64KEY)
-			if err != nil {
+		if err := restoreProgramRegistration(session); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(opts.StageDir)
+}
+
+func restoreProgramRegistration(session installSession) error {
+	if session.ProtectedLegacy && session.Program["InstallLocation"] == "" {
+		for _, path := range []string{storagepath.InstallKey, uninstallKey} {
+			if err := registry.DeleteKey(registry.CURRENT_USER, path); err != nil && !errors.Is(err, registry.ErrNotExist) {
 				return err
 			}
-			for name, value := range values {
-				if err := key.SetStringValue(name, value); err != nil {
+		}
+		return nil
+	}
+	for path, values := range map[string]map[string]string{storagepath.InstallKey: session.Program, uninstallKey: session.Uninstall} {
+		if len(values) == 0 && (path != uninstallKey || len(session.UninstallNumbers) == 0) {
+			continue
+		}
+		key, _, err := registry.CreateKey(registry.CURRENT_USER, path, registry.SET_VALUE|registry.WOW64_64KEY)
+		if err != nil {
+			return err
+		}
+		for name, value := range values {
+			if err := key.SetStringValue(name, value); err != nil {
+				key.Close()
+				return err
+			}
+		}
+		if path == storagepath.InstallKey && session.ProtectedLegacy && values[legacyProgramDigestValue] == "" {
+			if err := key.DeleteValue(legacyProgramDigestValue); err != nil && !errors.Is(err, registry.ErrNotExist) {
+				key.Close()
+				return err
+			}
+		}
+		if path == uninstallKey {
+			for name, value := range session.UninstallNumbers {
+				if err := key.SetDWordValue(name, uint32(value)); err != nil {
 					key.Close()
 					return err
 				}
 			}
-			if path == uninstallKey {
-				for name, value := range session.UninstallNumbers {
-					if err := key.SetDWordValue(name, uint32(value)); err != nil {
-						key.Close()
-						return err
-					}
-				}
-			}
-			key.Close()
 		}
+		if err := flushInstallRegistry(key); err != nil {
+			key.Close()
+			return err
+		}
+		key.Close()
 	}
-	return os.RemoveAll(opts.StageDir)
+	return nil
 }
 
 func leaveAppForMutation(app, stage string) error {
@@ -1227,7 +1345,7 @@ func authenticateInstallDir(legacyRoot, candidate string) (string, error) {
 	if strings.TrimSpace(candidate) == "" {
 		return "", nil
 	}
-	data, modern, err := storagepath.Resolve("")
+	data, modern, err := resolveInstallerStorage(legacyRoot)
 	if err != nil {
 		return "", err
 	}
@@ -1258,7 +1376,7 @@ func authenticateInstallDir(legacyRoot, candidate string) (string, error) {
 		}
 		return expected, nil
 	}
-	expected := filepath.Join(filepath.Dir(legacyRoot), "Programs", appDataLeaf)
+	expected := legacyProgramDirectory(legacyRoot)
 	if !filepath.IsAbs(legacyRoot) || !strings.EqualFold(filepath.Base(legacyRoot), appDataLeaf) || !samePath(candidate, expected) {
 		return "", fmt.Errorf("untrusted legacy installation directory %q", candidate)
 	}

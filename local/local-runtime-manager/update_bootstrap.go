@@ -1853,6 +1853,7 @@ func (c *CLI) installComponentCommand(ctx context.Context, args []string) error 
 		return err
 	}
 	command := exec.Command(paths.CoreBin, "--component-maintenance", "independent")
+	configureRunnerProcess(command)
 	input, err := command.StdinPipe()
 	if err != nil {
 		return err

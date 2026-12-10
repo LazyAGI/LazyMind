@@ -412,7 +412,7 @@ func installWindowsDelta(ctx context.Context, root string, c desktopupdate.Confi
 	if err := checkWindowsInstallDestination(root, record.InstallationRoot); err != nil {
 		return err
 	}
-	var register, startInstaller func() error
+	var startInstaller func() error
 	var command *exec.Cmd
 	if strings.HasSuffix(record.PackagePath, ".guarded.exe") {
 		command = exec.Command(record.PackagePath, "--updated", "/S", "--simple-install", "/currentuser")
@@ -424,14 +424,6 @@ func installWindowsDelta(ctx context.Context, root string, c desktopupdate.Confi
 			}
 			return command.Start()
 		}
-	} else {
-		app := filepath.Dir(filepath.Dir(record.InstallationRoot))
-		writeVersion, closeKey, err := desktopupdate.WindowsDeltaRegistration(app, record.SourceVersion, record.TargetVersion)
-		if err != nil {
-			return windowsHandoffError("native_install_registration", err)
-		}
-		defer closeKey()
-		register = writeVersion
 	}
 	measureSource := func() (desktopupdate.LocalState, error) {
 		var state desktopupdate.LocalState
@@ -448,7 +440,7 @@ func installWindowsDelta(ctx context.Context, root string, c desktopupdate.Confi
 		}
 		return state, nil
 	}
-	if err := desktopupdate.ApplyWindowsDelta(ctx, root, c, record, actor, resume, register, measureSource, launchWindowsHandoffTarget, startInstaller); err != nil {
+	if err := desktopupdate.ApplyWindowsDelta(ctx, root, c, record, actor, resume, measureSource, launchWindowsHandoffTarget, startInstaller); err != nil {
 		return err
 	}
 	if command != nil {

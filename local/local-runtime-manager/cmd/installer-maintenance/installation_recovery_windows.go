@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,7 +11,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"unsafe"
 
@@ -20,9 +20,11 @@ import (
 )
 
 const (
-	freshRecoveryKey = "Software\\LazyMind\\DesktopInstallRecovery"
+	freshRecoveryKey = storagepath.InstallRecoveryKey
 	freshUninstaller = "Uninstall LazyMind.exe"
 )
+
+var errPayloadIdentity = errors.New("installer payload identity changed")
 
 type installDirectoryID struct {
 	Volume uint32
@@ -50,25 +52,11 @@ func (p pendingInstallation) app() string {
 }
 
 func withInstallRecoveryLock(action func() error) error {
-	sid, err := currentUserSID()
+	release, err := storagepath.AcquireInstallerRecoveryLock(context.Background())
 	if err != nil {
 		return err
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	handle, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr("Global\\LazyMindInstallRecovery-"+sid))
-	if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-		return err
-	}
-	defer windows.CloseHandle(handle)
-	result, err := windows.WaitForSingleObject(handle, 30000)
-	if err != nil {
-		return err
-	}
-	if result != windows.WAIT_OBJECT_0 && result != windows.WAIT_ABANDONED {
-		return errors.New("another LazyMind setup operation is active")
-	}
-	defer windows.ReleaseMutex(handle)
+	defer release()
 	return action()
 }
 
@@ -95,7 +83,7 @@ func directoryIdentity(name string) (installDirectoryID, error) {
 
 func pendingFreshSession() (pendingInstallation, error) {
 	var pending pendingInstallation
-	value, err := readInstallStringRaw(freshRecoveryKey, "Pending")
+	value, err := readInstallStringRaw(freshRecoveryKey, storagepath.InstallRecoveryPending)
 	if err != nil || value == "" {
 		return pending, err
 	}
@@ -119,7 +107,7 @@ func writePendingInstallation(pending pendingInstallation) error {
 	if err != nil {
 		return err
 	}
-	if err := key.SetStringValue("Pending", string(content)); err != nil {
+	if err := key.SetStringValue(storagepath.InstallRecoveryPending, string(content)); err != nil {
 		return err
 	}
 	return flushInstallRegistry(key)
@@ -229,22 +217,13 @@ func planFreshInstall(opts commandOptions) (*freshInstallState, error) {
 			return nil, errors.New("the archive unexpectedly contains the embedded uninstaller")
 		}
 	}
-	if err := noReparsePath(opts.Uninstaller); err != nil {
-		return nil, err
-	}
-	uninstaller, err := os.Open(opts.Uninstaller)
-	if err != nil {
-		return nil, err
-	}
-	defer uninstaller.Close()
-	hash := sha256.New()
-	size, err := io.Copy(hash, uninstaller)
+	uninstaller, err := readUninstallerPayload(opts.Uninstaller)
 	if err != nil {
 		return nil, err
 	}
 	fresh := freshInstallExpectations(opts.InstallDir)
 	fresh.InstallerPID, fresh.InstallerStart = opts.InstallerPID, start
-	fresh.Payload = append(manifest.Files, payloadFile{Path: freshUninstaller, Size: size, SHA256: hex.EncodeToString(hash.Sum(nil))})
+	fresh.Payload = append(manifest.Files, uninstaller)
 	fresh.Program["ShortcutName"] = opts.ShortcutName
 	if opts.MenuDirectory != "" {
 		fresh.Program["MenuDirectory"] = opts.MenuDirectory
@@ -389,10 +368,30 @@ func recordInstallDirectory(name string, expected *installDirectoryID, sid strin
 }
 
 func rememberVerifiedInstallPayload(opts commandOptions, manifest payloadManifest) error {
-	if opts.StageDir == "" || opts.InstallDir == "" || !samePath(opts.PayloadDir, opts.InstallDir) {
+	if opts.StageDir == "" || opts.InstallDir == "" {
 		return nil
 	}
 	return withInstallRecoveryLock(func() error {
+		protected, err := readPendingLegacyUpgrade()
+		if err != nil {
+			return err
+		}
+		if protected.Stage != "" {
+			if !samePath(protected.Stage, opts.StageDir) || !samePath(protected.App, opts.InstallDir) {
+				return errors.New("verified payload does not match the protected legacy upgrade")
+			}
+			session, err := readSession(opts.StageDir, opts.InstallDir)
+			if err != nil {
+				return err
+			}
+			if err := requireUninstallDirectory(opts.StageDir, protected.ID, session.Owner); err != nil {
+				return err
+			}
+			return recordProtectedPayload(opts, manifest, session)
+		}
+		if !samePath(opts.PayloadDir, opts.InstallDir) {
+			return nil
+		}
 		pending, err := pendingFreshSession()
 		if err != nil || pending.Stage == "" {
 			return err
@@ -431,6 +430,13 @@ func rememberVerifiedInstallPayload(opts commandOptions, manifest payloadManifes
 
 func publishInstallPayload(opts commandOptions) error {
 	return withInstallRecoveryLock(func() error {
+		protected, err := readPendingLegacyUpgrade()
+		if err != nil {
+			return err
+		}
+		if protected.Stage != "" {
+			return publishProtectedLegacyPayload(opts, protected)
+		}
 		pending, err := pendingFreshSession()
 		if err != nil {
 			return err
@@ -597,6 +603,9 @@ func recoverInterruptedInstallation() error {
 				return fmt.Errorf("finish the pending uninstall before installing: %w", err)
 			}
 		}
+		if err := recoverProtectedLegacyUpgrade(); err != nil {
+			return err
+		}
 		pending, err := pendingFreshSession()
 		if err != nil || pending.Stage == "" {
 			return err
@@ -706,7 +715,7 @@ func cleanFreshInstallationStage(pending pendingInstallation) error {
 		return err
 	}
 	defer key.Close()
-	if err := key.DeleteValue("Pending"); err != nil {
+	if err := key.DeleteValue(storagepath.InstallRecoveryPending); err != nil {
 		return err
 	}
 	return flushInstallRegistry(key)
@@ -1008,7 +1017,7 @@ func openVerifiedFreshFile(name string, expected payloadFile, access uint32) (_ 
 		return nil, err
 	}
 	if size != expected.Size || hex.EncodeToString(hash.Sum(nil)) != expected.SHA256 {
-		return nil, fmt.Errorf("installer payload identity changed: %s", name)
+		return nil, fmt.Errorf("%w: %s", errPayloadIdentity, name)
 	}
 	return file, nil
 }

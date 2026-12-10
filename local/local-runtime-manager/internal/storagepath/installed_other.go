@@ -6,6 +6,8 @@ import "os"
 
 func Resolve(currentAppDir string) (string, bool, error) { return "", false, nil }
 
+func LegacyProgramDigestForApp(app string) (string, error) { return "", nil }
+
 func ResolveExplicitLocal(root, legacyRoot string) (string, bool, error) { return "", false, nil }
 
 func CheckLocalPath(root, path string) error { return nil }

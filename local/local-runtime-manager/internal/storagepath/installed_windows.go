@@ -15,11 +15,66 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
+func LegacyProgramDigestForApp(app string) (string, error) {
+	registered, present, err := registeredString(InstallKey, "InstallLocation")
+	if err != nil || !present || !strings.EqualFold(filepath.Clean(registered), filepath.Clean(app)) {
+		return "", err
+	}
+	key, err := registry.OpenKey(registry.CURRENT_USER, InstallKey, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		return "", err
+	}
+	defer key.Close()
+	digest, kind, err := key.GetStringValue(LegacyProgramDigestValue)
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if kind != registry.SZ || !validProgramDigest(digest) {
+		return "", errors.New("invalid registered LazyMind program digest")
+	}
+	return digest, nil
+}
+
+// SyncLegacyProgramDigest publishes the digest after the replacement receipt
+// is in place. A retry can observe either the previous or the target digest.
+func SyncLegacyProgramDigest(app, previous, target string) error {
+	if !validProgramDigest(previous) || !validProgramDigest(target) {
+		return errors.New("invalid LazyMind program digest for publication")
+	}
+	key, err := registry.OpenKey(registry.CURRENT_USER, InstallKey, registry.QUERY_VALUE|registry.SET_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		return err
+	}
+	defer key.Close()
+	registered, kind, err := key.GetStringValue("InstallLocation")
+	if err != nil || kind != registry.SZ || !filepath.IsAbs(registered) || !strings.EqualFold(filepath.Clean(registered), filepath.Clean(app)) {
+		return errors.Join(errors.New("installed LazyMind program location changed"), err)
+	}
+	digest, kind, err := key.GetStringValue(LegacyProgramDigestValue)
+	if err != nil || kind != registry.SZ || (digest != previous && digest != target) {
+		return errors.Join(errors.New("installed LazyMind program digest changed"), err)
+	}
+	if digest != target {
+		if err := key.SetStringValue(LegacyProgramDigestValue, target); err != nil {
+			return err
+		}
+	}
+	result, _, _ := windows.NewLazySystemDLL("advapi32.dll").NewProc("RegFlushKey").Call(uintptr(key))
+	if result != 0 {
+		return windows.Errno(result)
+	}
+	return nil
+}
+
 const (
-	DataKey     = `Software\LazyMind\DesktopStorage`
-	InstallKey  = `Software\412e5ec7-d7ee-55e2-b3e8-1ea8840a484e`
-	AppMarker   = ".lazymind-installed"
-	OwnerMarker = ".lazymind-data-owner"
+	DataKey          = `Software\LazyMind\DesktopStorage`
+	InstallerAppGUID = "412e5ec7-d7ee-55e2-b3e8-1ea8840a484e"
+	InstallKey       = `Software\` + InstallerAppGUID
+	AppMarker        = ".lazymind-installed"
+	OwnerMarker      = ".lazymind-data-owner"
 )
 
 // Resolve returns an empty root for legacy/portable installations. A missing
