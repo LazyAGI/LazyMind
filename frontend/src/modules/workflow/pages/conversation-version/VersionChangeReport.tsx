@@ -44,6 +44,12 @@ export default function VersionChangeReport({ record, summaryEditor }: { record:
   return <div className='version-report'>
     <p className='version-report__scope'>{record.baselineVersion} → {record.displayVersion} · {t('chat.versionReportScope')}</p>
     <section><h3>{t('chat.versionReportOverview')}</h3>{summaryEditor}</section>
+    {!!record.reuseDecisions?.length && <section><h3>{t('chat.workflowSelectiveReplay')}</h3>
+      <ul>{record.reuseDecisions.map(decision => <li key={decision.stepId}>
+        <strong>{decision.stepId} · {t(decision.reuse ? 'chat.workflowResultReused' : 'chat.workflowResultRerun')}</strong>
+        <p>{decision.reason}</p>
+      </li>)}</ul>
+    </section>}
     <section><h3>{t('chat.versionReportReasons')}</h3>
       {gaps.length ? gaps.map(gap => {
         const requirement = record.adjustmentFeedback?.requirements?.find(item => item.id === gap.requirementId);

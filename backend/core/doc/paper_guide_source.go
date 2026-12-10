@@ -121,7 +121,10 @@ func (paperGuideSource) Load(ctx context.Context, scope paperguide.Scope, prepar
 		return out, paperguide.ErrPreparation
 	}
 	resource := pdfIRResource(row.DatasetID, row.ID)
-	job, e := asyncjob.Enqueue(ctx, store.DB(), asyncjob.EnqueueRequest{JobType: pdfIRJobType, ResourceType: "document_pdf_ir", ResourceID: resource, IdempotencyKey: pdfir.Digest(resource + hash + pdfir.Revision), Payload: pdfIRPayload{DatasetID: row.DatasetID, DocumentID: row.ID, SourceSHA256: hash, Revision: pdfir.Revision}, MaxAttempts: 2, SkipSucceeded: true, CreateUserID: scope.OwnerID})
+	job, e := enqueuePDFIR(ctx, store.DB(), row, asyncjob.EnqueueRequest{JobType: pdfIRJobType, ResourceType: "document_pdf_ir", ResourceID: resource, IdempotencyKey: pdfir.Digest(resource + hash + pdfir.Revision), Payload: pdfIRPayload{DatasetID: row.DatasetID, DocumentID: row.ID, SourceSHA256: hash, Revision: pdfir.Revision}, MaxAttempts: 2, SkipSucceeded: true, CreateUserID: scope.OwnerID}, false)
+	if errors.Is(e, errReadingDocumentDeleted) {
+		return out, paperguide.ErrForbidden
+	}
 	if e != nil {
 		return out, e
 	}

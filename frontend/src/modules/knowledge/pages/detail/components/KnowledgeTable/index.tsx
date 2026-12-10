@@ -83,6 +83,7 @@ export interface TreeNode extends Doc {
   loaded?: boolean;
   document_id?: string;
   document_stage: DocDocumentStageEnum;
+  processing_error?: { stage: string; message: string };
 }
 
 export interface IKnowledgeListRef {
@@ -944,15 +945,19 @@ const KnowledgeTable = forwardRef<IKnowledgeListRef, Props>((props, ref) => {
         const tag = <Tag color={color}>{text}</Tag>;
 
 
-        const reason = record.document_id
-          ? parseFailureReasons[record.document_id]
-          : "";
+        const diagnostic = record.processing_error;
+        const reason = diagnostic?.message || (record.document_id ? parseFailureReasons[record.document_id] : "");
         const retrievalStatus = isFailed ? (
           <Tooltip title={reason || t("knowledge.parseFailureReasonUnavailable")} placement="top">
             <span>{tag}</span>
           </Tooltip>
         ) : tag;
-        return withStructure(retrievalStatus);
+        const indexFailure = diagnostic?.stage === "index" && (
+          <Tooltip title={diagnostic.message} placement="top">
+            <span><Tag color="error">{t("knowledge.indexStageFailed")}</Tag></span>
+          </Tooltip>
+        );
+        return withStructure(<>{retrievalStatus}{indexFailure}</>);
       },
     },
     {

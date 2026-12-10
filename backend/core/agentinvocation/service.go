@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/externalcontext"
 )
@@ -110,9 +111,12 @@ func (s *Service) StartLinked(ctx context.Context, owner string, input StartInpu
 		return StartResult{}, ErrInvalidInput
 	}
 	var output StartResult
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if input.Source != nil && strings.TrimSpace(input.ExternalRef) == "" && strings.TrimSpace(input.ConversationID) == "" {
-			link, err := externalcontext.New(tx).ResolveInvocation(ctx, owner, input.ID, *input.Source)
+	err := common.TransactionWithSQLiteBusyRetry(ctx, s.db, func(tx *gorm.DB) error {
+		// Every retry must resolve the source again after the prior rollback.
+		attemptInput := input
+		output = StartResult{}
+		if attemptInput.Source != nil && strings.TrimSpace(attemptInput.ExternalRef) == "" && strings.TrimSpace(attemptInput.ConversationID) == "" {
+			link, err := externalcontext.New(tx).ResolveInvocation(ctx, owner, attemptInput.ID, *attemptInput.Source)
 			if errors.Is(err, externalcontext.ErrInvalidSource) {
 				return ErrInvalidInput
 			}
@@ -122,15 +126,15 @@ func (s *Service) StartLinked(ctx context.Context, owner string, input StartInpu
 			if err != nil {
 				return err
 			}
-			input.ExternalRef, input.ConversationID = link.ExternalRef, link.ConversationID
+			attemptInput.ExternalRef, attemptInput.ConversationID = link.ExternalRef, link.ConversationID
 			output.Source = &link
-		} else if strings.TrimSpace(input.ExternalRef) != "" || strings.TrimSpace(input.ConversationID) != "" {
+		} else if strings.TrimSpace(attemptInput.ExternalRef) != "" || strings.TrimSpace(attemptInput.ConversationID) != "" {
 			output.Source = &externalcontext.Link{
-				ConversationID: strings.TrimSpace(input.ConversationID),
-				ExternalRef:    strings.TrimSpace(input.ExternalRef),
+				ConversationID: strings.TrimSpace(attemptInput.ConversationID),
+				ExternalRef:    strings.TrimSpace(attemptInput.ExternalRef),
 			}
 		}
-		record, created, err := (&Service{db: tx}).startRecord(ctx, owner, input)
+		record, created, err := (&Service{db: tx}).startRecord(ctx, owner, attemptInput)
 		if err != nil {
 			return err
 		}
@@ -195,7 +199,7 @@ func (s *Service) Finish(ctx context.Context, owner, id string, input FinishInpu
 		return orm.AgentInvocation{}, ErrInvalidInput
 	}
 	var output orm.AgentInvocation
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := common.TransactionWithSQLiteBusyRetry(ctx, s.db, func(tx *gorm.DB) error {
 		record, err := (&Service{db: tx}).finishRecord(ctx, owner, id, input)
 		if err != nil {
 			return err

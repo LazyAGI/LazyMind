@@ -4,6 +4,7 @@ import { createElement, createContext, useCallback, useContext, useEffect, useMe
 import { Button, Modal, message, type ModalFuncProps } from "antd";
 import { useTranslation } from "react-i18next";
 import { AgentAppsAuth } from "@/components/auth";
+import { isAxiosError } from "axios";
 import { useModelFeatures } from "@/hooks/useModelFeatures";
 import {
   getCloudSession,
@@ -1038,41 +1039,24 @@ export function useDefaultModelConfig({
     return unwrapModelProviderData<{ selections?: SelectedModelApiItem[] }>(response.data);
   };
 
-  const toggleShareModel = async (
-    capability: ModelCapability,
-    share: boolean,
-  ) => {
-    const value = selectedModels[capability];
-    if (!value) {
-      if (!share) {
-        setShareStatus((current) => ({ ...current, [capability]: false }));
-        return;
-      }
-      message.warning(t("modelProvider.noModelSelectedForShare"));
-      return;
-    }
-    if (parseModelValue(value).source === "cloud") {
-      message.warning(t("modelProvider.cloudSystemCannotShare"));
-      return;
-    }
+  const toggleShareModel = async (capability: ModelCapability, share: boolean) => {
+    const row = selectedModelRows?.[capability];
+    if (!row || capability === "embed_main" || row.source === "cloud" ||
+      savingCapabilitiesRef.current.has(capability)) return;
 
+    setCapabilitySaving(capability, true);
     try {
       await modelProvidersDefaultApi.apiCoreModelProvidersSelectedModelsSharePut(
         withModelProviderJsonOptions({
-          data: {
-            model_id: parseModelValue(value).modelId,
-            model_key: getModelTypeByCapability(capability),
-            share,
-          },
+          data: { model_id: row.model_id, model_key: row.model_key, share },
         }),
       );
       setShareStatus((current) => ({ ...current, [capability]: share }));
-      message.success(
-        share
-          ? t("modelProvider.shareEnabled")
-          : t("modelProvider.shareDisabled"),
-      );
+      message.success(t(share ? "modelProvider.shareEnabled" : "modelProvider.shareDisabled"));
     } catch {
+      message.error(t("modelProvider.shareSaveFailed"));
+    } finally {
+      setCapabilitySaving(capability, false);
     }
   };
 
@@ -1084,7 +1068,7 @@ export function useDefaultModelConfig({
     setSavingCapabilities(new Set(savingCapabilitiesRef.current));
   };
 
-  const applyModelSelection = (capability: ModelCapability, value?: string) => {
+  const applyModelSelection = (capability: ModelCapability, value?: string, onApplied?: (name: string) => void) => {
     if (savingCapabilitiesRef.current.has(capability)) return;
     const chosenOption = moduleModelOptions[capability]?.find((option) => option.value === value);
     const identity = value ? parseModelValue(value) : undefined;
@@ -1110,6 +1094,7 @@ export function useDefaultModelConfig({
           ...current,
           [capability]: Boolean(row && row.source !== "cloud" && row.share),
         }));
+        if (row) onApplied?.(row.name);
         if (row && capability === highlightTarget) onHighlightResolved?.();
         if (capability === "llm") {
           useModelSelectionStore.getState().resetForNewChat();
@@ -1125,9 +1110,10 @@ export function useDefaultModelConfig({
   const handleModelSelection = (
     capability: ModelCapability,
     value?: string,
+    onApplied?: (name: string) => void,
   ) => {
     if (capability !== "embed_main") {
-      applyModelSelection(capability, value);
+      applyModelSelection(capability, value, onApplied);
       return;
     }
     if (value === selectedModels.embed_main || previewingEmbedding || savingCapabilitiesRef.current.has(capability)) return;
@@ -1152,9 +1138,21 @@ export function useDefaultModelConfig({
       source: candidate.source,
     }).then((preview) => {
       if (request !== embeddingSwitchRevision.current) return;
+      if (preview.outcome === "rag_unavailable") {
+        setPreviewingEmbedding(false);
+        Modal.warning({
+          title: t("modelProvider.embeddingRagUnavailableTitle"),
+          content: createElement("div", null,
+            createElement("p", null, t("modelProvider.embeddingRagUnavailable")),
+            createElement("a", { href: "/settings?section=system_tools#python-rag-dependency" }, t("ragComponent.install")),
+          ),
+          okText: t("common.confirm"),
+        });
+        return;
+      }
       if (preview.can_switch && (preview.outcome === "empty" || preview.outcome === "unchanged")) {
         setPreviewingEmbedding(false);
-        applyModelSelection(capability, value);
+        applyModelSelection(capability, value, onApplied);
         return;
       }
       if (preview.can_switch && preview.outcome === "same") {
@@ -1167,7 +1165,7 @@ export function useDefaultModelConfig({
           onOk: () => {
             if (request !== embeddingSwitchRevision.current) return;
             setPreviewingEmbedding(false);
-            applyModelSelection(capability, value);
+            applyModelSelection(capability, value, onApplied);
           },
           onCancel: () => {
             if (request === embeddingSwitchRevision.current) setPreviewingEmbedding(false);
@@ -1190,6 +1188,7 @@ export function useDefaultModelConfig({
             dialog.update({ cancelButtonProps: { disabled: true } });
             try {
               let activated = false;
+              let ragUnavailable = false;
               try {
                 const result = await clearEmbeddingChunks({
                   model_id: candidate.modelId,
@@ -1198,7 +1197,8 @@ export function useDefaultModelConfig({
                   confirm_clear_chunks: true,
                 });
                 activated = result.cleared === true && result.activated === true;
-              } catch {
+              } catch (error) {
+                ragUnavailable = isAxiosError(error) && error.response?.data?.code === 2005099;
                 // A lost response may still have activated the target on the server.
               }
               if (request !== embeddingSwitchRevision.current) return;
@@ -1208,7 +1208,9 @@ export function useDefaultModelConfig({
               if (request !== embeddingSwitchRevision.current) return;
               void onModelSelectionChanged();
               if (!activated || !refreshed) {
-                message.error(t("modelProvider.embeddingCleanupFailed"));
+                message.error(t(ragUnavailable
+                  ? "modelProvider.embeddingRagUnavailable"
+                  : "modelProvider.embeddingCleanupFailed"));
                 // Reject to keep the dialog open so retry reuses this confirmation
                 // and generation, including after partially completed activation.
                 throw new Error("embedding activation incomplete");
@@ -1216,6 +1218,10 @@ export function useDefaultModelConfig({
               completed = true;
               setPreviewingEmbedding(false);
               if (capability === highlightTarget) onHighlightResolved?.();
+              if (onApplied) {
+                const name = moduleModelOptions[capability]?.find((option) => option.value === value)?.model.name;
+                onApplied(name || candidate.modelId);
+              }
               message.success(t("modelProvider.embeddingSwitchManualParse"));
             } finally {
               if (request === embeddingSwitchRevision.current) {
@@ -1322,35 +1328,22 @@ export function useDefaultModelConfig({
       .finally(() => setCapabilitySaving(service, false));
   };
 
-  const toggleShareCloudService = (
-    service: CloudServiceSlotKey,
-    share: boolean,
-  ) => {
-    if (!selectedCloudServices[service]) {
-      message.warning(t("modelProvider.noCloudServiceSelectedForShare"));
-      return;
-    }
+  const toggleShareCloudService = async (service: CloudServiceSlotKey, share: boolean) => {
+    const groupId = selectedCloudServices[service];
+    if (!groupId || savingCapabilitiesRef.current.has(service)) return;
 
-    void modelProvidersApi
-      .apiCoreModelProvidersSelectedProvidersSharePut({
-        setSharedProviderOpenAPIRequest: {
-          group_id: selectedCloudServices[service],
-          share,
-        },
-      },
-      )
-      .then(() => {
-        setCloudServiceShareStatus((current) => ({
-          ...current,
-          [service]: share,
-        }));
-        message.success(
-          share
-            ? t("modelProvider.shareEnabled")
-            : t("modelProvider.shareDisabled"),
-        );
-      })
-      .catch(() => {});
+    setCapabilitySaving(service, true);
+    try {
+      await modelProvidersApi.apiCoreModelProvidersSelectedProvidersSharePut({
+        setSharedProviderOpenAPIRequest: { group_id: groupId, share },
+      });
+      setCloudServiceShareStatus((current) => ({ ...current, [service]: share }));
+      message.success(t(share ? "modelProvider.shareEnabled" : "modelProvider.shareDisabled"));
+    } catch {
+      message.error(t("modelProvider.shareSaveFailed"));
+    } finally {
+      setCapabilitySaving(service, false);
+    }
   };
 
   const hasPersistedSelection = (capability: ModelCapability) => Boolean(selectedModels[capability]);
