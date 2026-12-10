@@ -255,7 +255,7 @@ export interface WorkflowModel {
     /** Global widget config keyed by slot id. Shared across all tabs. */
     slots?: Record<string, WidgetConfig>;
   };
-  /** i18n block is preserved as-is; never shown or edited in the UI. */
+  /** Translations are preserved, except labels invalidated by an authored step rename. */
   i18n?: Record<string, unknown>;
 }
 

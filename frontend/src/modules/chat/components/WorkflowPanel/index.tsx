@@ -2228,7 +2228,6 @@ export function WorkflowPanel({
   // Core's continuation after delivery of a completed execution notification.
   const sessionBusy = displayStatus === 'active' || displayStatus === 'loading';
   const approvalStepId = display?.status === 'waiting' ? display.approval_step_id : undefined;
-  const displayStatusKey = workflowDisplayLabel(display?.status, display?.reason);
   // A native Chat submission can outlive this panel (it moves to the new reply).
   // Keep controls locked until that turn ends, even before workflow events arrive.
   // Dirty editors do not disable retry — click flushes saves first, then proceeds.
@@ -2240,6 +2239,8 @@ export function WorkflowPanel({
     tabs[visibleActiveTabIdx],
   );
   const continueAction = resolveWorkflowContinueAction(session, displayStatus, tabs[visibleActiveTabIdx], controlAdapter?.continuationStep?.());
+  const displayStatusKey = continueAction?.kind === 'continue'
+    ? 'chat.workflowStatusNextStep' : workflowDisplayLabel(display?.status, display?.reason);
   const answerContinuation = versions.state?.answerContinuation;
   const showContinue = Boolean(continueAction || answerContinuation);
   const isPpt = session.workflow_id === 'ppt-workflow';
@@ -2331,6 +2332,7 @@ export function WorkflowPanel({
     const sessionId = session.session_id;
     const message = completedContinueStepId
       ? `${t('chat.workflowRollbackPrefix')}${stepLabel(completedContinueStepId)}`
+      : continueAction?.kind === 'regenerate' ? t('chat.workflowRegenerate')
       : t('chat.workflowContinue');
     void runFooterAction(async () => {
       if (!await refreshBeforeAction()) return;
@@ -2351,7 +2353,7 @@ export function WorkflowPanel({
           ? { session_id: sessionId, kind: 'rewind', step_id: completedContinueStepId, expected_state_version: latest?.state_version ?? 0 }
           : display?.status === 'paused'
             ? { session_id: sessionId, kind: 'resume', expected_state_version: latest?.state_version ?? 0 }
-            : continueAction?.kind === 'regenerate'
+            : continueAction?.kind === 'regenerate' || continueAction?.kind === 'continue'
               ? { session_id: sessionId, kind: 'continue', expected_state_version: latest?.state_version ?? 0 } : undefined);
       } catch (error) { antdMessage.error(getLocalizedErrorMessage(error)); }
     }, undefined, true, continueAction?.kind === 'advance');
@@ -2471,7 +2473,7 @@ export function WorkflowPanel({
 
   const continueLabel = approvalStepId
     ? t('chat.workflowContinueExecution')
-    : continueAction?.kind === 'advance'
+    : continueAction?.kind === 'advance' || continueAction?.kind === 'continue'
       ? t('chat.workflowContinue')
     : continueAction?.kind === 'regenerate'
       ? t('chat.workflowRegenerate')

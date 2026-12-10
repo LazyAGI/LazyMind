@@ -121,6 +121,7 @@ export default function SkillManagementSection() {
   const [marketMajorCategory, setMarketMajorCategory] = useState<MarketCategoryFilter>("all");
   const [marketInstallingId, setMarketInstallingId] = useState<string>();
   const [marketDeletingId, setMarketDeletingId] = useState<string>();
+  const [builtinInstallErrors, setBuiltinInstallErrors] = useState<Map<string, unknown>>(new Map());
 
   const {
     t,
@@ -714,6 +715,11 @@ export default function SkillManagementSection() {
       void (async () => {
         try {
           await _handleEnableBuiltinSkill(item);
+          setBuiltinInstallErrors((previous) => {
+            const next = new Map(previous);
+            next.delete(item.id);
+            return next;
+          });
           // Optimistically mark this builtin item as installed so the UI
           // updates immediately without triggering a loading state.
           const updated = marketBuiltinCacheRef.current.map((asset) =>
@@ -726,8 +732,9 @@ export default function SkillManagementSection() {
               asset.id === item.id ? { ...asset, installed: true } : asset,
             ),
           );
-        } catch {
+        } catch (error) {
           // Error already handled and shown by _handleEnableBuiltinSkill.
+          setBuiltinInstallErrors((previous) => new Map(previous).set(item.id, error));
         }
       })();
       return;
@@ -1070,6 +1077,7 @@ export default function SkillManagementSection() {
             onDetail={handleMarketDetail}
             onDelete={handleMarketDelete}
             installingUid={installingUid}
+            installErrors={builtinInstallErrors}
             deletingUid={marketDeletingId}
             page={marketPage.page}
             pageSize={marketListPageSize}
