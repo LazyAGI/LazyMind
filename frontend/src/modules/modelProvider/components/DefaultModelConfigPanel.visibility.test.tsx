@@ -140,7 +140,7 @@ describe("DefaultModelConfigPanel collaboration visibility", () => {
     const search = await screen.findByRole("switch", { name: "modelProvider.shareToggleAria: modelProvider.module.searchEngineServiceTitle" });
     expect(model).toBeChecked();
     expect(search).not.toBeChecked();
-    expect(screen.getByText("settingsPage.organization.embeddingSharingStatus")).toBeVisible();
+    expect(screen.queryByText("Demo embedding")).not.toBeInTheDocument();
     expect(screen.getAllByRole("switch")).toHaveLength(2);
 
     fireEvent.click(model);

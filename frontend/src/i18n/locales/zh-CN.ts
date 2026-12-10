@@ -11692,7 +11692,6 @@ const zhCN = {
       title: "组织与共享",
       description: "管理平台用户、用户组，以及成员可使用的共享模型和服务。",
       sharingTab: "模型与服务共享",
-      embeddingSharingStatus: "全局共享",
       sharingLoadFailed: "暂时无法读取共享设置。",
       sharingEmpty: "配置默认模型或服务后，可在这里管理共享。",
       tabsAria: "组织管理分类",

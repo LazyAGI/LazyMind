@@ -11956,7 +11956,6 @@ const enUS = {
       title: "Organization & sharing",
       description: "Manage users, groups, and the models and services shared with members.",
       sharingTab: "Model and service sharing",
-      embeddingSharingStatus: "Shared platform-wide",
       sharingLoadFailed: "Could not load sharing settings.",
       sharingEmpty: "Configure default models or services to manage their sharing here.",
       tabsAria: "Organization management sections",

@@ -40,6 +40,7 @@ export default function ModelSharingSettings() {
   );
 
   const models = visibleModuleConfigs.flatMap(({ key, titleKey }) => {
+    if (key === "embed_main") return [];
     const option = moduleModelOptions[key]?.find(({ value }) => value === selectedModels[key]);
     const shared = Boolean(shareStatus[key]);
     if (!option || option.source === "cloud" || (!shared && !isUsable(key))) return [];
@@ -48,9 +49,7 @@ export default function ModelSharingSettings() {
       key={key}
       title={title}
       description={option.model.name}
-      control={key === "embed_main"
-        ? t("settingsPage.organization.embeddingSharingStatus")
-        : sharingSwitch(title, shared, savingCapabilities.has(key), (share) => void toggleShareModel(key, share))}
+      control={sharingSwitch(title, shared, savingCapabilities.has(key), (share) => void toggleShareModel(key, share))}
     />;
   });
 

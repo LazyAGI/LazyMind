@@ -452,12 +452,18 @@ export default function DefaultModelConfigPanel({
             action={<Button size="small" onClick={modelProviderSetupState === "error" ? onRetrySetup : () => void loadModuleModels(module.key, true)}>{t("common.retry")}</Button>} />
         ) : null}
         {modelProviderSetupState === "empty" || (!configured && modelProviderSetupState === "ready" && optionState === "ready" && !hasAvailableOptions) ? (
-          <Button className="model-provider-configure-capability" type="text" size="small"
-            disabled={(module.restricted && !isAdmin) || saving} onClick={onConfigureProviders}>
-            {t(module.restricted && !isAdmin
-              ? "modelProvider.contactAdminToConfigure"
-              : "modelProvider.configureCapability")}
-            <RightOutlined aria-hidden="true" />
+          <Button
+            className={persisted ? "model-provider-configure-capability" : "model-provider-default-picker"}
+            type={persisted ? "text" : "default"}
+            disabled={(module.restricted && !isAdmin) || saving}
+            onClick={onConfigureProviders}
+          >
+            <span className="model-provider-default-picker-placeholder">
+              {t(module.restricted && !isAdmin
+                ? "modelProvider.contactAdminToConfigure"
+                : "modelProvider.configureCapability")}
+            </span>
+            <RightOutlined className="model-provider-default-picker-caret" aria-hidden="true" />
           </Button>
         ) : null}
         {(persisted || (modelProviderSetupState === "ready" && (hasRuntimeFallback || hasAvailableOptions))) && <Select
@@ -824,16 +830,16 @@ export default function DefaultModelConfigPanel({
           </div>
           <div className="model-provider-default-controls">
             <Button
-              className="default-services-tool-picker"
+              className="model-provider-default-picker"
               aria-label={t("modelProvider.configureCapability")}
               aria-haspopup="dialog"
               onClick={() => onConfigureToolService(service.category)}
             >
               {summary && <span className="model-provider-cloud-service-icon" aria-hidden="true"><service.icon /></span>}
-              <span className={summary ? "model-provider-select-value-text" : "default-services-tool-placeholder"}>
+              <span className={summary ? "model-provider-select-value-text" : "model-provider-default-picker-placeholder"}>
                 {summary || t("modelProvider.defaults.notConfigured")}
               </span>
-              <RightOutlined className="default-services-tool-caret" aria-hidden="true" />
+              <RightOutlined className="model-provider-default-picker-caret" aria-hidden="true" />
             </Button>
           </div>
         </div>
