@@ -181,8 +181,9 @@ func newUninstallRecoveryFixture(t *testing.T) uninstallRecoveryFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	updater, err := os.MkdirTemp(base, "LazyMindUpdater-test-")
-	if err != nil {
+	// The shared-root case also uses this directory as the installation root.
+	updater := installerTempName(base, "LazyMindUpdater-test-", "")
+	if _, err := createDirectoryWithPrivateACL(updater, teststorage.SID(t)); err != nil {
 		t.Fatal(err)
 	}
 	namespace := desktopupdate.StateNamespace

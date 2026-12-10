@@ -125,6 +125,8 @@ func TestLocalProcessComposeChildKeepsRegisteredStorageLayout(t *testing.T) {
 	if err := ensureRuntimeDirs(parent, parentPaths); err != nil {
 		t.Fatal(err)
 	}
+	// Allocate outside Data before the child environment redirects TEMP and TMP.
+	explicit := t.TempDir()
 	for _, entry := range runtimeCommandEnv(parentPaths, parent) {
 		name, value, ok := strings.Cut(entry, "=")
 		if !ok {
@@ -150,7 +152,6 @@ func TestLocalProcessComposeChildKeepsRegisteredStorageLayout(t *testing.T) {
 		}
 	}
 	t.Run("explicit local root keeps its independent layout", func(t *testing.T) {
-		explicit := t.TempDir()
 		_, paths, err := newRuntimeConfigWithOptions(RuntimeConfigOptions{RepoRoot: f.repo, RuntimeRoot: explicit}, true)
 		if err != nil || paths.RuntimeRoot != explicit || paths.TempDir != "" {
 			t.Fatalf("explicit Local root = %q, temporary directory = %q, err = %v", paths.RuntimeRoot, paths.TempDir, err)

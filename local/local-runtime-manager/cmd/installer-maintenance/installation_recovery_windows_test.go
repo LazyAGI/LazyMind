@@ -89,16 +89,11 @@ func TestStorageLegacyInstallCreatesOwnedApp(t *testing.T) {
 	})
 	t.Run("after the old App is moved", func(t *testing.T) {
 		teststorage.New(t)
-		local := t.TempDir()
-		t.Setenv("LOCALAPPDATA", local)
-		app := filepath.Join(local, "Programs", "LazyMind")
-		layout := recoverySession(t, installLayout{
-			Mode: "legacy", Storage: app, App: app, Data: filepath.Join(local, "LazyMind"),
-		})
-		if err := markInstallation(commandOptions{InstallDir: app, StageDir: layout.Stage}); err != nil {
+		layout := legacyRecoverySession(t)
+		if err := markInstallation(commandOptions{InstallDir: layout.App, StageDir: layout.Stage}); err != nil {
 			t.Fatalf("prepare replacement App: %v", err)
 		}
-		if err := privateOwner(app, teststorage.SID(t)); err != nil {
+		if err := privateOwner(layout.App, teststorage.SID(t)); err != nil {
 			t.Fatalf("App created before extracting the replacement: %v", err)
 		}
 	})
@@ -241,10 +236,13 @@ func TestStorageUpgradeRecoveryRestoresBackupAndRegistration(t *testing.T) {
 func freshRecoverySession(t *testing.T, existingDirectories bool) (*teststorage.Registry, installLayout) {
 	t.Helper()
 	r := teststorage.New(t)
-	root := t.TempDir()
+	sid := teststorage.SID(t)
+	root := filepath.Join(t.TempDir(), "storage")
+	if err := createPrivateDirectory(root, sid); err != nil {
+		t.Fatal(err)
+	}
 	layout := installLayout{Mode: "new", Storage: root, App: filepath.Join(root, "App"), Data: filepath.Join(root, "Data")}
 	writeStorageFile(t, filepath.Join(root, "personal.txt"), "existing user file")
-	sid := teststorage.SID(t)
 	createDirectories := func() {
 		t.Helper()
 		for _, dir := range []string{layout.App, layout.Data} {
@@ -269,6 +267,51 @@ func freshRecoverySession(t *testing.T, existingDirectories bool) (*teststorage.
 		t.Fatal(err)
 	}
 	return r, layout
+}
+
+func legacyRecoverySession(t *testing.T) installLayout {
+	t.Helper()
+	// Legacy receipts are tied to the actual Known Folder. CI already opts
+	// into a disposable account; the storage-only suite is also run on dev PCs.
+	sid := teststorage.SID(t)
+	if os.Getenv("LAZYMIND_TEST_DISPOSABLE_ACCOUNT_SID") != sid {
+		t.Skip("legacy App creation requires the disposable Windows test account")
+	}
+	data, err := localAppDataRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	programs := filepath.Join(filepath.Dir(data), "Programs")
+	app := filepath.Join(programs, appDataLeaf)
+	for _, path := range []string{app, data} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("expected no existing installation at %s: %v", path, err)
+		}
+	}
+	removeEmpty := func(path string) {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			t.Errorf("remove empty legacy fixture directory %s: %v", path, err)
+		}
+	}
+	if err := os.Mkdir(programs, 0o700); err == nil {
+		t.Cleanup(func() { removeEmpty(programs) })
+	} else if !os.IsExist(err) {
+		t.Fatal(err)
+	}
+	stageParent := filepath.Join(programs, ".install-tmp")
+	if err := noReparsePath(stageParent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := createDirectoryWithPrivateACL(stageParent, sid); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(stageParent); err != nil {
+			t.Errorf("remove legacy stage fixture: %v", err)
+		}
+	})
+	t.Cleanup(func() { removeEmpty(app) })
+	return recoverySession(t, installLayout{Mode: "legacy", Storage: app, App: app, Data: data})
 }
 
 func recoverySession(t *testing.T, layout installLayout) installLayout {
