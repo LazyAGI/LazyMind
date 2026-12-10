@@ -66,6 +66,7 @@ type organizeItemDecision struct {
 	Status                 string          `json:"status"`
 	LastError              string          `json:"last_error,omitempty"`
 	AppliedRevisionID      string          `json:"applied_revision_id,omitempty"`
+	AppliedSearchMetadata  string          `json:"applied_search_metadata,omitempty"`
 	PreviousHeadRevisionID string          `json:"previous_head_revision_id,omitempty"`
 	PreviousField          string          `json:"previous_field,omitempty"`
 	PreviousTags           json.RawMessage `json:"previous_tags,omitempty"`
@@ -375,7 +376,7 @@ func resolveOneOrganizeItem(ctx context.Context, db *gorm.DB, userID string, tas
 				if _, err := lockOrganizeSkills(tx, userID, binding); err != nil {
 					return err
 				}
-				if err := revokeOrganizeItem(ctx, tx, userID, binding, decision); err != nil {
+				if err := revokeOrganizeItem(ctx, tx, userID, item, binding, decision); err != nil {
 					return err
 				}
 				status = organizeApprovalPending
@@ -454,6 +455,11 @@ func acceptOrganizeItem(ctx context.Context, tx *gorm.DB, userID string, item or
 	if err := patchOrganizeMetadata(ctx, tx, userID, targetID, item.SearchMetadata); err != nil {
 		return organizeItemDecision{}, err
 	}
+	var applied orm.SkillV2Skill
+	if err := tx.Select("field", "tags", "aliases", "keywords").Where("id = ? AND owner_user_id = ?", targetID, userID).Take(&applied).Error; err != nil {
+		return organizeItemDecision{}, err
+	}
+	decision.AppliedSearchMetadata = organizeSearchFingerprint(applied)
 	for _, skillID := range binding.DeleteSkillIDs {
 		if skillID == targetID {
 			continue
@@ -465,13 +471,14 @@ func acceptOrganizeItem(ctx context.Context, tx *gorm.DB, userID string, item or
 	return decision, nil
 }
 
-func revokeOrganizeItem(ctx context.Context, tx *gorm.DB, userID string, binding organizeItemBinding, decision organizeItemDecision) error {
+func revokeOrganizeItem(ctx context.Context, tx *gorm.DB, userID string, item organizeApprovalItem, binding organizeItemBinding, decision organizeItemDecision) error {
 	if decision.AppliedRevisionID != "" {
 		var skill orm.SkillV2Skill
 		if err := tx.Where("id = ? AND owner_user_id = ? AND deleted_at IS NULL", binding.TargetSkillID, userID).Take(&skill).Error; err != nil {
 			return &organizeApprovalConflict{message: "后续已有修改，不能撤销这次整理"}
 		}
-		if stringPointer(skill.HeadRevisionID) != decision.AppliedRevisionID {
+		if stringPointer(skill.HeadRevisionID) != decision.AppliedRevisionID ||
+			organizeSearchFingerprint(skill) != appliedOrganizeSearchMetadata(item, decision) {
 			return &organizeApprovalConflict{message: "后续已有修改，不能撤销这次整理"}
 		}
 		if _, err := newRevisionService(tx).Rollback(ctx, skillrevision.RollbackRequest{
@@ -509,18 +516,41 @@ func revokeOrganizeItem(ctx context.Context, tx *gorm.DB, userID string, binding
 	return nil
 }
 
+func appliedOrganizeSearchMetadata(item organizeApprovalItem, decision organizeItemDecision) string {
+	if decision.AppliedSearchMetadata != "" {
+		return decision.AppliedSearchMetadata
+	}
+	// Older approvals saved only the pre-apply values. Committing SKILL.md
+	// leaves these four fields intact, so replay just the proposal's search
+	// patch in memory with the same normalization used during accept.
+	expected := map[string]any{
+		"field":    decision.PreviousField,
+		"tags":     []byte(decision.PreviousTags),
+		"aliases":  []byte(decision.PreviousAliases),
+		"keywords": []byte(decision.PreviousKeywords),
+	}
+	if item.SearchMetadata != nil {
+		skillservice.ApplySearchMetadataPatch(expected, organizeSearchMetadataPatch(item.SearchMetadata))
+	}
+	return organizeSearchFingerprint(orm.SkillV2Skill{
+		Field: expected["field"].(string), Tags: expected["tags"].([]byte),
+		Aliases: expected["aliases"].([]byte), Keywords: expected["keywords"].([]byte),
+	})
+}
+
+func organizeSearchMetadataPatch(metadata *organizeSearchFields) skillservice.PatchSkillRequest {
+	return skillservice.PatchSkillRequest{
+		Field: metadata.Field, Tags: metadata.Tags, Aliases: metadata.Aliases, Keywords: metadata.Keywords,
+	}
+}
+
 func patchOrganizeMetadata(ctx context.Context, tx *gorm.DB, userID, skillID string, metadata *organizeSearchFields) error {
 	if metadata == nil || (metadata.Field == nil && metadata.Tags == nil && metadata.Aliases == nil && metadata.Keywords == nil) {
 		return nil
 	}
-	_, err := newSkillService(tx).PatchSkill(ctx, skillservice.PatchSkillRequest{
-		SkillID:  skillID,
-		UserID:   userID,
-		Field:    metadata.Field,
-		Tags:     metadata.Tags,
-		Aliases:  metadata.Aliases,
-		Keywords: metadata.Keywords,
-	})
+	request := organizeSearchMetadataPatch(metadata)
+	request.SkillID, request.UserID = skillID, userID
+	_, err := newSkillService(tx).PatchSkill(ctx, request)
 	return err
 }
 

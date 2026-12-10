@@ -181,6 +181,98 @@ func TestRevokeAcceptedOrganizeItemRestoresSkillsUntilLaterEdit(t *testing.T) {
 	}
 }
 
+func TestRevokeOrganizeApprovalProtectsLaterSearchMetadata(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		legacy bool
+		edit   bool
+	}{
+		{name: "current unchanged"},
+		{name: "current edited", edit: true},
+		{name: "legacy unchanged", legacy: true},
+		{name: "legacy edited", legacy: true, edit: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db := testutil.NewTestDB(t)
+			testutil.SeedSkillWithRevision(t, db, "skill1", "rev1")
+			testutil.SeedSkillWithRevision(t, db, "skill2", "rev2")
+			testutil.SeedSkillWithRevision(t, db, "skill3", "rev3")
+			items, err := parseOrganizeApprovalItems(organizeApprovalSummary(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			aliases := []string{"  精读  ", "", "精读"}
+			items[0].SearchMetadata.Aliases = &aliases
+			summary, err := json.Marshal(map[string]any{"approval_items": items})
+			if err != nil {
+				t.Fatal(err)
+			}
+			task := seedOrganizeReservation(t, db, "org_revoke_metadata", []string{"skill1", "skill2", "skill3"}, string(summary), orm.ResourceUpdateTaskStatusDone)
+			withHandlerDB(t, db)
+
+			if rec := postOrganizeApprovals(t, "org_revoke_metadata", []string{"0"}, "accept"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"accepted"`) {
+				t.Fatalf("accept status=%d body=%s", rec.Code, rec.Body.String())
+			}
+			if test.legacy {
+				err := updateOrganizeResult(db.DB, task.ID, func(result map[string]json.RawMessage) error {
+					var decisions map[string]map[string]json.RawMessage
+					if err := json.Unmarshal(result["approval_decisions"], &decisions); err != nil {
+						return err
+					}
+					delete(decisions["0"], "applied_search_metadata")
+					encoded, err := json.Marshal(decisions)
+					result["approval_decisions"] = encoded
+					return err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			var skill orm.SkillV2Skill
+			if err := db.First(&skill, "id = ?", "skill1").Error; err != nil {
+				t.Fatal(err)
+			}
+			appliedHead := stringPointer(skill.HeadRevisionID)
+			if test.edit {
+				keywords := []string{"later-edit"}
+				edited, err := newSkillService(db.DB).PatchSkill(t.Context(), skillservice.PatchSkillRequest{
+					SkillID: "skill1", UserID: "user_001", Keywords: &keywords,
+				})
+				if err != nil || edited.HeadRevisionID != appliedHead {
+					t.Fatalf("fixture must change keywords without advancing the head: %+v err=%v", edited, err)
+				}
+			}
+			rec := postOrganizeApprovals(t, "org_revoke_metadata", []string{"0"}, "revoke")
+			if !test.edit {
+				if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"pending"`) {
+					t.Fatalf("unchanged proposal could not be revoked: %d %s", rec.Code, rec.Body)
+				}
+				assertSkillUntouched(t, db, "skill1", "论文精读", "rev1")
+				assertSkillUntouched(t, db, "skill2", "论文精读-skill2", "rev2")
+				return
+			}
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"failed"`) ||
+				!strings.Contains(rec.Body.String(), "后续已有修改，不能撤销这次整理") {
+				t.Fatalf("metadata edit did not block revoke: %d %s", rec.Code, rec.Body)
+			}
+			if err := db.First(&skill, "id = ?", "skill1").Error; err != nil {
+				t.Fatal(err)
+			}
+			if stringPointer(skill.HeadRevisionID) != appliedHead || !strings.Contains(string(skill.Keywords), "later-edit") {
+				t.Fatalf("failed revoke modified the target skill: %#v", skill)
+			}
+			var source orm.SkillV2Skill
+			if err := db.First(&source, "id = ?", "skill2").Error; err != nil || source.DeletedAt == nil {
+				t.Fatalf("failed revoke restored a source skill: %#v err=%v", source, err)
+			}
+			row := listOrganizeApprovalTasks(t)[0]["items"].([]any)[0].(map[string]any)
+			if row["status"] != "accepted" || row["error"] != "后续已有修改，不能撤销这次整理" {
+				t.Fatalf("failed revoke should persist its conflict on the accepted entry: %#v", row)
+			}
+		})
+	}
+}
+
 func TestOrganizeApprovalExpiresBeforeFirstViewAndAcrossBatches(t *testing.T) {
 	db := testutil.NewTestDB(t)
 	testutil.SeedSkillWithRevision(t, db, "skill1", "rev1")
