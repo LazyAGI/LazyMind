@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import ChatLayout from "./index";
 import { ArtifactPreviewContext } from "../../components/ArtifactPreview/context";
+import { collectMessageDeliveries } from "../../components/ArtifactPreview/messageDeliveries";
+import { TOPIC_EXPLAINER_PROFILE } from "../../constants/agentProfile";
 import { TopicExplainerPreviewContext } from "../../components/MarkdownViewer/TopicExplainerPreviewContext";
 import type { WorkflowUI } from '@/modules/chat/store/workflowPanel';
 import { workflowUICacheKey } from '@/modules/chat/utils/workflowUIIdentity';
@@ -147,6 +149,7 @@ vi.mock("@/components/auth", () => ({
 vi.mock("@/modules/chat/components/newChatContainer", () => ({
   default: forwardRef(function MockChatContainer(props: any, ref) {
     mocks.latestChatContainerProps = props;
+    mocks.openArtifactPreview = useContext(ArtifactPreviewContext)?.open;
     useEffect(() => {
       props.onIntentChange?.(mocks.restoredIntent);
     }, [props.sessionId, props.onIntentChange]);
@@ -193,7 +196,6 @@ vi.mock("@/modules/chat/components/TaskCenter", () => ({
 vi.mock("@/modules/chat/components/ArtifactPanel", () => ({
   default: function MockArtifactPanel(props: { sessionId: string }) {
     mocks.latestArtifactPanelProps = props;
-    mocks.openArtifactPreview = useContext(ArtifactPreviewContext)?.open;
     return <div data-testid="artifact-panel" data-session-id={props.sessionId} />;
   },
 }));
@@ -426,7 +428,7 @@ describe("ChatLayout conversation loading", () => {
     expect(mocks.latestChatContainerProps.canChat).toBe(true);
   });
 
-  it("loads an older ordinary page with page_token so its publication can appear once in the overview", async () => {
+  it("loads an older explainer page with page_token and keeps its publication previewable", async () => {
     const lesson = ["~~~html", '<html data-lazymind-topic-explainer><title>Earlier lesson</title><body>Lesson</body></html>', "~~~"].join("\n");
     const older = { id: "h1", seq: 1, query: "older question", result: lesson };
     mocks.getConversationDetail.mockResolvedValue({ data: { conversation: { conversation_id: "source", agent_profile: "topic_explainer" } } });
@@ -445,7 +447,6 @@ describe("ChatLayout conversation loading", () => {
       mocks.latestChatContainerProps.onMessageListChange(id, [message, message]);
     });
     render(<ChatLayout conversationId="source" setIsChatContent={vi.fn()} initchatConfig={{}} setChatConfigFn={vi.fn()} canChat />);
-    fireEvent.click(await screen.findByRole("button", { name: "chat.sidebar.open" }));
     const loadOlder = await screen.findByRole("button", { name: "chat.fork.older" });
     fireEvent.click(loadOlder);
     await waitFor(() => expect(mocks.messageError).toHaveBeenCalledWith("chat.fork.historyLoadFailed"));
@@ -453,8 +454,11 @@ describe("ChatLayout conversation loading", () => {
     fireEvent.click(loadOlder);
     await waitFor(() => expect(mocks.mergeHistoryPage).toHaveBeenCalledWith("source", [older]));
     expect(mocks.getConversationHistory).toHaveBeenLastCalledWith({ name: "source", pageToken: "offset-20" }, { signal: expect.any(AbortSignal) });
-    expect(mocks.latestArtifactPanelProps.messageDeliveries).toHaveLength(1);
-    expect(mocks.latestArtifactPanelProps.messageDeliveries[0].target.filename).toBe("Earlier-lesson.html");
+    const reply = { role: "Assistant", history_id: older.id, run_status: "completed" as const, delta: lesson };
+    const [publication] = collectMessageDeliveries("source", [reply], TOPIC_EXPLAINER_PROFILE);
+    expect(publication.target.filename).toBe("Earlier-lesson.html");
+    act(() => mocks.openArtifactPreview?.(publication.target));
+    expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-explainer-preview", "true");
     expect(screen.queryByRole("button", { name: "chat.fork.older" })).not.toBeInTheDocument();
   });
 
@@ -1252,7 +1256,7 @@ describe("ChatLayout conversation loading", () => {
     expect(screen.queryByTestId("artifact-panel")).not.toBeInTheDocument();
   });
 
-  it("uses explainer rendering only for the HTML delivered by the current reply", async () => {
+  it("removes the explainer sidebar and still previews HTML from the current reply", async () => {
     mocks.getConversationDetail.mockImplementation(async ({ conversation }) => ({
       data: { conversation: { conversation_id: conversation, agent_profile: "topic_explainer" } },
     }));
@@ -1262,12 +1266,13 @@ describe("ChatLayout conversation loading", () => {
     act(() => window.dispatchEvent(new CustomEvent("lazymind:chat-open-artifact-panel", {
       detail: { conversationId: "source" },
     })));
-    expect(await screen.findByTestId("artifact-panel")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /chat.sidebar.(?:open|close)/ })).not.toBeInTheDocument();
+    expect(view.container.querySelector(".right-box-resize-handle")).toBeNull();
+    expect(view.container.querySelector("#conversation-context-panel")).toBeNull();
     const publication = ["~~~html", '<html data-lazymind-topic-explainer><body>Published</body></html>', "~~~"].join("\n");
-    act(() => mocks.latestChatContainerProps.onMessageListChange("source", [{
-      role: "Assistant", history_id: "reply", run_status: "completed", delta: publication,
-    }]));
-    const delivery = mocks.latestArtifactPanelProps.messageDeliveries[0].target;
+    const reply = { role: "Assistant", history_id: "reply", run_status: "completed" as const, delta: publication };
+    act(() => mocks.latestChatContainerProps.onMessageListChange("source", [reply]));
+    const delivery = collectMessageDeliveries("source", [reply], TOPIC_EXPLAINER_PROFILE)[0].target;
     act(() => mocks.openArtifactPreview?.(delivery));
     expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-explainer-preview", "true");
     act(() => mocks.openArtifactPreview?.({
@@ -1284,18 +1289,17 @@ describe("ChatLayout conversation loading", () => {
       data: { conversation: { conversation_id: "source", agent_profile: "topic_explainer" } },
     });
     render(<ChatLayout conversationId="source" setIsChatContent={vi.fn()} initchatConfig={{}} setChatConfigFn={vi.fn()} canChat />);
-    fireEvent.click(await screen.findByRole("button", { name: "chat.sidebar.open" }));
+    expect(await screen.findByText("chat.topicExplainer.title")).toBeVisible();
     const row = (version: string) => ({
-      role: "Assistant", history_id: "reply", run_status: "completed",
+      role: "Assistant", history_id: "reply", run_status: "completed" as const,
       delta: ["~~~html", '<html data-lazymind-topic-explainer><body>' + version + '</body></html>', "~~~"].join("\n"),
     });
     act(() => mocks.latestChatContainerProps.onMessageListChange("source", [row("Version A")]));
-    act(() => mocks.openArtifactPreview?.(mocks.latestArtifactPanelProps.messageDeliveries[0].target));
+    act(() => mocks.openArtifactPreview?.(collectMessageDeliveries("source", [row("Version A")], TOPIC_EXPLAINER_PROFILE)[0].target));
     expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-explainer-preview", "true");
     act(() => mocks.latestChatContainerProps.onMessageListChange("source", [row("Version B")]));
     expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-explainer-preview", "false");
-    expect(mocks.latestArtifactPanelProps.messageDeliveries).toHaveLength(1);
-    act(() => mocks.openArtifactPreview?.(mocks.latestArtifactPanelProps.messageDeliveries[0].target));
+    act(() => mocks.openArtifactPreview?.(collectMessageDeliveries("source", [row("Version B")], TOPIC_EXPLAINER_PROFILE)[0].target));
     expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-preview-content", row("Version B").delta.split("\n")[1]);
     expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-explainer-preview", "true");
   });

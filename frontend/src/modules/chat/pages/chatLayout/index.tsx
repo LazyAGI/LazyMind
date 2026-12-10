@@ -169,6 +169,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     ? (conversationProfile?.id === activeConversationId ? conversationProfile.profile : undefined)
     : launchAgentProfile;
   const isTopicExplainer = activeAgentProfile === TOPIC_EXPLAINER_PROFILE;
+  const hasContextPanel = !isTopicExplainer;
   const [academicConversation, setAcademicConversation] = useState("");
   const [previewConversation, setPreviewConversation] = useState<{ id: string; title?: string }>();
   const [waitingForAcademicLaunch, setWaitingForAcademicLaunch] = useState(false);
@@ -514,7 +515,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   useEffect(() => {
     const handleOpenArtifactPanel = (event: Event) => {
       const detail = (event as CustomEvent<ChatOpenArtifactPanelDetail>).detail;
-      if (!detail?.conversationId || detail.conversationId !== sessionId) return;
+      if (!hasContextPanel || !detail?.conversationId || detail.conversationId !== sessionId) return;
       if (hasConversationWorkflow || workflowPanelExpanded) {
         message.info(t("chat.artifactPanelWorkflowHint"));
         return;
@@ -525,7 +526,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     };
     window.addEventListener(CHAT_OPEN_ARTIFACT_PANEL_EVENT, handleOpenArtifactPanel);
     return () => window.removeEventListener(CHAT_OPEN_ARTIFACT_PANEL_EVENT, handleOpenArtifactPanel);
-  }, [hasConversationWorkflow, sessionId, t, workflowPanelExpanded]);
+  }, [hasContextPanel, hasConversationWorkflow, sessionId, t, workflowPanelExpanded]);
 
   const refreshConversationExecution = useTaskCenterStore(
     (s) => s.refreshConversationExecution,
@@ -1099,7 +1100,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       target.content === sidebarPreview.content,
   ) ? activeAgentProfile : undefined;
   const isTaskPanelRestoreVisible =
-    Boolean(sessionId) && !workflowPanelExpanded && isTaskPanelCollapsed && !sidebarPreview;
+    hasContextPanel && Boolean(sessionId) && !workflowPanelExpanded && isTaskPanelCollapsed && !sidebarPreview;
   const isRetainedSidechat =
     conversationRelation?.relationType === CONVERSATION_RELATION_SIDECHAT;
   const canOpenSideChat =
@@ -1134,7 +1135,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     <div
       className={`detail-container${workflowPanelExpanded ? " detail-container--workflow-expanded" : ""}${workflowPanelExpanded && railCollapsed ? " detail-container--rail-collapsed" : ""}`}
       onDragEnter={handleDragEnter}
-      style={{ "--context-panel-width": panelWidth ? `${panelWidth}px` : undefined } as CSSProperties}
+      style={{ "--context-panel-width": hasContextPanel && panelWidth ? `${panelWidth}px` : undefined } as CSSProperties}
       onDragLeave={handleDragLeave}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
@@ -1268,7 +1269,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         </TopicExplainerPreviewContext.Provider>
         </div>
       </div>
-      {sessionId && !workflowPanelExpanded && !sidebarPreview && (
+      {hasContextPanel && sessionId && !workflowPanelExpanded && !sidebarPreview && (
         <button
           type="button"
           className={`task-panel-restore-btn${showOrdinaryRightBox ? " is-expanded" : ""}`}
@@ -1283,7 +1284,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
           </span>
         </button>
       )}
-      {(sessionId || workflowPanelExpanded) && (
+      {hasContextPanel && (sessionId || workflowPanelExpanded) && (
         <div
           hidden={workflowPanelExpanded || Boolean(sidebarPreview)}
           id="conversation-context-panel"
