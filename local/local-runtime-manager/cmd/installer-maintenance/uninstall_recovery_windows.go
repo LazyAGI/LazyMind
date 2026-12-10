@@ -630,14 +630,14 @@ func removeUninstallTree(root string, id installDirectoryID, owner string, expec
 		return err
 	}
 	for i := len(objects) - 1; i >= 0; i-- {
-		if err := removeUninstallObject(filepath.Join(root, objects[i].Name), objects[i]); err != nil {
+		if err := removeUninstallObject(filepath.Join(root, objects[i].Name), objects[i], false); err != nil {
 			return err
 		}
 	}
-	return removeUninstallObject(root, uninstallObject{ID: id, Dir: true})
+	return removeUninstallObject(root, uninstallObject{ID: id, Dir: true}, false)
 }
 
-func removeUninstallObject(path string, expected uninstallObject) error {
+func removeUninstallObject(path string, expected uninstallObject, keepNonEmpty bool) error {
 	return winfile.RetryOperation(context.Background(), func() error {
 		if err := noReparsePath(path); err != nil {
 			return err
@@ -661,6 +661,10 @@ func removeUninstallObject(path string, expected uninstallObject) error {
 		}
 		deleteFile := byte(1)
 		if err := windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &deleteFile, 1); err != nil {
+			// Shared updater directories can still contain retained files or the uninstall receipt.
+			if keepNonEmpty && dir && errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) {
+				return nil
+			}
 			var info windows.ByHandleFileInformation
 			if dir || !errors.Is(err, windows.ERROR_ACCESS_DENIED) ||
 				windows.GetFileInformationByHandle(handle, &info) != nil || info.FileAttributes&windows.FILE_ATTRIBUTE_READONLY == 0 {
@@ -834,11 +838,7 @@ func removeStandaloneUpdater(session installSession, installStage string) error 
 		}
 	}
 	remove := func(entry uninstallObject) error {
-		err := removeUninstallObject(filepath.Join(root, entry.Name), entry)
-		if shared && entry.Dir && errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) {
-			return nil
-		}
-		return err
+		return removeUninstallObject(filepath.Join(root, entry.Name), entry, shared)
 	}
 	var stateLockFiles []uninstallObject
 	resources := filepath.Join(session.App, "resources", "runtime")
@@ -994,7 +994,7 @@ func finishUninstallation(pending pendingUninstall) error {
 
 func removeUninstallReceipt(pending pendingUninstall) error {
 	// An interrupted final cleanup can remove only the original empty stage.
-	if err := removeUninstallObject(pending.Stage, uninstallObject{ID: pending.StageID, Dir: true}); err != nil {
+	if err := removeUninstallObject(pending.Stage, uninstallObject{ID: pending.StageID, Dir: true}, false); err != nil {
 		return err
 	}
 	// A legacy uninstall can temporarily keep the updater root alive through
@@ -1015,13 +1015,13 @@ func removeUninstallReceipt(pending pendingUninstall) error {
 		if err == nil {
 			parent := filepath.Dir(pending.Stage)
 			if parentID, err := directoryIdentity(parent); err == nil {
-				if err := removeUninstallObject(parent, uninstallObject{ID: parentID, Dir: true}); err != nil && !errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) {
+				if err := removeUninstallObject(parent, uninstallObject{ID: parentID, Dir: true}, true); err != nil {
 					return err
 				}
 			} else if !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
-			if err := removeUninstallObject(root, uninstallObject{ID: id, Dir: true}); err != nil && !errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) {
+			if err := removeUninstallObject(root, uninstallObject{ID: id, Dir: true}, true); err != nil {
 				return err
 			}
 		}
