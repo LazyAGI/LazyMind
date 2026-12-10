@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { message } from 'antd';
 import BatchPaperUpload from './BatchPaperUpload';
@@ -266,4 +266,25 @@ it('keeps intake failures visible after successfully importing the remaining fil
     expect(screen.getByText('不支持此文件格式')).toBeVisible();
     expect(save).toHaveBeenCalledOnce();
     expect(done).not.toHaveBeenCalled();
+});
+
+it('keeps a typed title and an explicitly cleared author list when recognition finishes', async () => {
+    let finish!: (rows: FileRow[]) => void;
+    const recognize = () => new Promise<FileRow[]>(resolve => { finish = resolve; });
+    const save = vi.fn(async (_row: FileRow) => ({}));
+    render(<BatchPaperUpload data={library} disabled={false} fileDisabled={false} targetId={null}
+        recognize={recognize} save={save} onSubmitting={vi.fn()} onSuccess={vi.fn()}/>);
+    const file = new File(['PDF'], 'paper_王五_CNKI.pdf');
+    fireEvent.change(screen.getByLabelText('选择文献文件'), { target: { files: [file] } });
+    fireEvent.change(await screen.findByRole('textbox', { name: '题名' }), { target: { value: '人工校订' } });
+    const authors = screen.getByRole('textbox', { name: '作者（分号分隔）' });
+    fireEvent.change(authors, { target: { value: '用户录入' } });
+    fireEvent.change(authors, { target: { value: '' } });
+    const paper = paperFixture({ id: 'auto', metadata: { title: 'PDF 题名', authors: ['张三', '李四'] } });
+    await act(async () => finish([{ key: 'auto', file, path: file.name, state: 'ready', paper, pdf: paper }]));
+    fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0][0].paper?.metadata).toMatchObject({
+        title: '人工校订', authors: [], titleSource: 'manual', authorsSource: 'manual',
+    });
 });

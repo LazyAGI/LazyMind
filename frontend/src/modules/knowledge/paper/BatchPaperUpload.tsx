@@ -74,6 +74,8 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                     const paper = createPaperRecord({
                         title: item.file.name.replace(/\.pdf$/i, ''), authors: [], venue: '', year: 0,
                     }, { source: 'local', importMethod: 'upload', incomplete: true });
+                    paper.metadata.titleSource = 'filename';
+                    paper.metadata.authorsSource = 'missing';
                     const target = targetId ? data.papers.find(existing => existing.id === targetId) : undefined;
                     const initial = selectTarget({
                         ...item, key: uuid(), state: 'ready' as const, paper: { ...paper, folderId },
@@ -88,12 +90,20 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                         if (!candidate) return;
                         setRows(current => current.map(existing => {
                             if (existing.key !== initial.key || existing.state !== 'ready' || submittingKeys.current.has(existing.key)) return existing;
-                            const unchangedTitle = existing.paper?.metadata.title === paper.metadata.title;
-                            const unchangedAuthors = !existing.paper?.metadata.authors.length;
-                            const metadata = { ...candidate.paper!.metadata,
-                                title: unchangedTitle ? candidate.paper!.metadata.title : existing.paper!.metadata.title,
-                                authors: unchangedAuthors ? candidate.paper!.metadata.authors : existing.paper!.metadata.authors };
-                            return { ...candidate, key: initial.key, paper: { ...candidate.paper!, metadata } };
+                            if (!existing.paper || !candidate.paper) return existing;
+                            const draft = existing.paper.metadata;
+                            const recognized = candidate.paper.metadata;
+                            const titleEdited = draft.titleSource === 'manual';
+                            const authorsEdited = draft.authorsSource === 'manual';
+                            const metadata = {
+                                ...recognized,
+                                title: titleEdited ? draft.title : recognized.title,
+                                titleSource: titleEdited ? draft.titleSource : recognized.titleSource,
+                                authors: authorsEdited ? draft.authors : recognized.authors,
+                                authorsSource: authorsEdited ? draft.authorsSource : recognized.authorsSource,
+                            };
+                            return { ...candidate, key: initial.key, excluded: existing.excluded,
+                                paper: { ...candidate.paper, folderId: existing.paper.folderId, metadata } };
                         }));
                     }).catch(error => {
                         if (mounted.current && error?.name === 'InvalidPDFException') {
@@ -178,7 +188,7 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                     if (current.documentId && !replay) confirmUpload(current.documentId);
                     const confirmed = current.paper && !current.paper.metadata.title.trim() && current.file
                         ? { ...current, paper: { ...current.paper, metadata: { ...current.paper.metadata,
-                            title: current.file.name.replace(/\.pdf$/i, '') } } } : current;
+                            title: current.file.name.replace(/\.pdf$/i, ''), titleSource: 'filename' as const } } } : current;
                     const saved = await save(confirmed, confirmUpload, batchGroupId.current);
                     if (!mounted.current) return;
                     if (saved) {

@@ -16,6 +16,8 @@ export interface PaperFolder {
 export interface PaperMetadata {
     title: string;
     authors: string[];
+    titleSource?: 'filename' | 'pdf' | 'manual';
+    authorsSource?: 'missing' | 'pdf' | 'manual';
     venue: string;
     year: number;
     abstract?: string;

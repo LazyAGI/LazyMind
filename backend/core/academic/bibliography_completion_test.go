@@ -1,9 +1,20 @@
 package academic
 
 import (
-	"lazymind/core/common/orm"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"lazymind/core/asyncjob"
+	"lazymind/core/common/orm"
+	"lazymind/core/doc"
+	"lazymind/core/paperlibrary"
 )
 
 func TestPdfConfirmationQueuesIndependentBibliographyCompletionOnce(t *testing.T) {
@@ -88,5 +99,74 @@ func TestPdfConfirmationRestoresLocalFolderPaths(t *testing.T) {
 	}
 	if leafIDs["a"] == leafIDs["b"] {
 		t.Fatal("same-named folders under different parents were merged")
+	}
+}
+
+func TestBibliographyCompletesFromSavedPdfAndRespectsConcurrentAuthorEdit(t *testing.T) {
+	for _, editAuthors := range []bool{false, true} {
+		t.Run(fmt.Sprintf("author-edit-%t", editAuthors), func(t *testing.T) {
+			db := paperLibraryTestDB(t)
+			if err := db.AutoMigrate(&orm.UploadedFile{}, &orm.UserSelectedModel{}, &orm.UserModelProviderGroup{}, &orm.UserModelProviderGroupModel{}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("LAZYMIND_AUTH_SERVICE_INTERNAL_TOKEN", "fixture-token")
+			t.Setenv("LAZYMIND_CHAT_SERVICE_URL", "https://bibliography.test")
+			t.Setenv("LAZYMIND_UPLOAD_ROOT", t.TempDir())
+			const filename = "可回溯的缓存调度方法_王五_CNKI.pdf"
+			const original = "%PDF-1.7 fixture\n%%EOF"
+			path := filepath.Join(doc.UploadRoot(), filename)
+			if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+				t.Fatal(err)
+			}
+			draft := libraryDraft("paper", strings.TrimSuffix(filename, ".pdf"), "")
+			draft.Metadata = paperlibrary.Metadata{}
+			if err := json.Unmarshal([]byte(`{"title":"可回溯的缓存调度方法_王五_CNKI","authors":[],"titleSource":"filename","authorsSource":"missing"}`), &draft.Metadata); err != nil {
+				t.Fatal(err)
+			}
+			uploadReceipt(t, db, "papers", "pdf", "upload", draft.ID, "hash")
+			if err := db.Create(&orm.UploadedFile{UploadFileID: "original", DatasetID: "papers", DocumentID: "pdf", Status: doc.UploadedFileStateBound,
+				Ext: marshal(map[string]string{"stored_path": path, "original_filename": filename}), BaseModel: orm.BaseModel{CreateUserID: "owner"}}).Error; err != nil {
+				t.Fatal(err)
+			}
+			confirmed := confirmUpload(t, *draft, "pdf", "upload", true).Data.Papers[0]
+			previous := http.DefaultTransport
+			http.DefaultTransport = importErrorTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host != "bibliography.test" || r.URL.Path != "/internal/academic/bibliography:extract" {
+					t.Errorf("unexpected metadata lookup: %s", r.URL)
+				}
+				var input map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input["pdf_base64"] != base64.StdEncoding.EncodeToString([]byte(original)) {
+					t.Errorf("recognizer did not receive the saved PDF: %v", err)
+				}
+				if editAuthors {
+					edit := draft.Metadata
+					edit.Authors = []string{"用户校订"}
+					w := libraryRequest(t, "PATCH", "/library/papers/paper", "papers", "owner", map[string]any{"revision": confirmed.Revision, "metadata": edit})
+					if w.Code != http.StatusOK {
+						t.Errorf("concurrent edit failed: %d %s", w.Code, w.Body)
+					}
+				}
+				payload := `{"kind":"paper","title":"可回溯的缓存调度方法","authors":["张三","李四"]}`
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(payload)), Header: make(http.Header), Request: r}, nil
+			})
+			t.Cleanup(func() { http.DefaultTransport = previous })
+			job := asyncjob.Job{CreateUserID: "owner", PayloadJSON: marshal(bibliographyCompletionInput{DatasetID: "papers", PaperID: draft.ID, DocumentID: "pdf"})}
+			if _, err := runBibliographyCompletion(t.Context(), job, nil); err != nil {
+				t.Fatal(err)
+			}
+			got := readLibrary(t, "papers").Data.Papers[0].Metadata
+			wantAuthors, wantSource := "张三,李四", "pdf"
+			if editAuthors {
+				wantAuthors, wantSource = "用户校订", "manual"
+			}
+			if got.Title != "可回溯的缓存调度方法" || strings.Join(got.Authors, ",") != wantAuthors {
+				t.Fatalf("unexpected bibliography after completion: %+v", got)
+			}
+			var fields map[string]any
+			_ = json.Unmarshal(marshal(got), &fields)
+			if fields["titleSource"] != "pdf" || fields["authorsSource"] != wantSource {
+				t.Fatalf("incorrect metadata sources: %v", fields)
+			}
+		})
 	}
 }

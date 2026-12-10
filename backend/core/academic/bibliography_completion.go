@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -44,6 +45,18 @@ func enqueueBibliographyCompletion(ctx context.Context, tx *gorm.DB, dataset, pa
 	return err
 }
 
+func missingPdfTitle(m paperlibrary.Metadata) bool {
+	return m.TitleSource == paperlibrary.MetadataSourceFilename
+}
+
+func missingPdfAuthors(m paperlibrary.Metadata) bool {
+	return m.AuthorsSource == paperlibrary.MetadataSourceMissing && len(m.Authors) == 0
+}
+
+func bibliographyIncomplete(m paperlibrary.Metadata) bool {
+	return missingPdfTitle(m) || missingPdfAuthors(m) || m.Year == 0 || m.Venue == "" || m.Abstract == ""
+}
+
 func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob.Reporter) (asyncjob.Result, error) {
 	var input bibliographyCompletionInput
 	if err := json.Unmarshal(job.PayloadJSON, &input); err != nil {
@@ -67,7 +80,7 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 	if err != nil {
 		return asyncjob.Result{}, err
 	}
-	if metadata.Year != 0 && metadata.Venue != "" && metadata.Abstract != "" {
+	if !bibliographyIncomplete(metadata) {
 		return asyncjob.Result{}, nil
 	}
 
@@ -84,10 +97,9 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 			recognized = WorkInput{}
 		}
 	}
-	// The importer has already confirmed the title and authors. Use the same
-	// conservative online resolver as title import when the PDF has no usable ID.
+	// Use the title resolver only when the draft has a real title and byline.
 	// An ambiguous or unavailable lookup must never prevent PDF extraction.
-	if recognized.Title == "" && strings.TrimSpace(metadata.Title) != "" && len(metadata.Authors) > 0 {
+	if recognized.Title == "" && !missingPdfTitle(metadata) && strings.TrimSpace(metadata.Title) != "" && len(metadata.Authors) > 0 {
 		lookupCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		matched, lookupErr := resolveSelectedTitle(lookupCtx, job.CreateUserID, capability.PaperSelection{
 			Title: metadata.Title, Authors: metadata.Authors, Year: metadata.Year, Venue: metadata.Venue,
@@ -97,7 +109,8 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 			recognized = matched
 		}
 	}
-	if recognized.Year == 0 || recognized.Venue == "" || recognized.Abstract == "" {
+	var fromPDF pdfRecognition
+	if missingPdfTitle(metadata) || missingPdfAuthors(metadata) || recognized.Year == 0 || recognized.Venue == "" || recognized.Abstract == "" {
 		var uploaded orm.UploadedFile
 		if err := db.Where("dataset_id=? AND document_id=? AND deleted_at IS NULL", input.DatasetID, input.DocumentID).Take(&uploaded).Error; err != nil {
 			return asyncjob.Result{}, err
@@ -118,7 +131,6 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 		if len(bytes) > 32<<20 {
 			return asyncjob.Result{Permanent: true}, errors.New("PDF exceeds bibliography extraction limit")
 		}
-		var fromPDF pdfRecognition
 		config, err := modelconfig.LoadLLMConfig(ctx, db, job.CreateUserID)
 		if err != nil {
 			return asyncjob.Result{}, err
@@ -127,16 +139,18 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 		if err != nil {
 			return asyncjob.Result{}, err
 		}
-		recognized = WorkInput{
-			Title: recognized.Title, Authors: recognized.Authors, Abstract: firstNonEmpty(recognized.Abstract, fromPDF.Abstract),
-			Year: recognized.Year, Venue: firstNonEmpty(recognized.Venue, fromPDF.Venue),
-			DOI: firstNonEmpty(recognized.DOI, fromPDF.DOI), ArxivID: firstNonEmpty(recognized.ArxivID, fromPDF.ArxivID),
+		if fromPDF.Kind != "paper" || paperlibrary.IdentityConflict(metadata.Identifiers, paperlibrary.Identifiers{DOI: fromPDF.DOI, Arxiv: fromPDF.ArxivID}) {
+			fromPDF = pdfRecognition{}
 		}
+		recognized.Abstract = firstNonEmpty(recognized.Abstract, fromPDF.Abstract)
+		recognized.Venue = firstNonEmpty(recognized.Venue, fromPDF.Venue)
 		if recognized.Year == 0 {
 			recognized.Year = fromPDF.Year
 		}
 	}
-	if recognized.Year == 0 && recognized.Venue == "" && recognized.Abstract == "" {
+	if recognized.Year == 0 && recognized.Venue == "" && recognized.Abstract == "" &&
+		!(missingPdfTitle(metadata) && strings.TrimSpace(fromPDF.Title) != "") &&
+		!(missingPdfAuthors(metadata) && len(paperlibrary.TrimAuthors(fromPDF.Authors)) > 0) {
 		return asyncjob.Result{}, errors.New("no additional bibliography fields found")
 	}
 	return asyncjob.Result{}, db.Transaction(func(tx *gorm.DB) error {
@@ -144,9 +158,8 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("dataset_id=? AND id=? AND removed_at IS NULL", input.DatasetID, input.PaperID).Take(&current).Error; err != nil {
 			return err
 		}
-		// A user may edit or deliberately clear metadata while extraction runs.
-		// Leave that edit untouched; a later manual retry can use the new revision.
-		if current.Revision != initialRevision {
+		// If the paper was reassigned meanwhile, the result may describe another work.
+		if current.AcademicWorkID != entry.AcademicWorkID {
 			return nil
 		}
 		var live int64
@@ -164,13 +177,28 @@ func runBibliographyCompletion(ctx context.Context, job asyncjob.Job, _ asyncjob
 		if err != nil {
 			return err
 		}
-		updated := fillBibliographyMetadata(m, recognized)
-		// The importer already presented these two fields to the user.
-		updated.Title, updated.Authors = m.Title, m.Authors
+		if m.Identifiers != metadata.Identifiers {
+			return nil
+		}
+		updated := m
+		if current.Revision == initialRevision {
+			updated = fillBibliographyMetadata(m, recognized)
+			updated.Title, updated.Authors = m.Title, m.Authors
+		}
+		// A concurrent edit can change or clear one field. Fill the other only
+		// if it still has the same unresolved source.
+		if missingPdfTitle(metadata) && missingPdfTitle(m) && m.Title == metadata.Title && strings.TrimSpace(fromPDF.Title) != "" {
+			updated.Title = fromPDF.Title
+			updated.TitleSource = paperlibrary.MetadataSourcePDF
+		}
+		if authors := paperlibrary.TrimAuthors(fromPDF.Authors); missingPdfAuthors(metadata) && missingPdfAuthors(m) && len(authors) > 0 {
+			updated.Authors = authors
+			updated.AuthorsSource = paperlibrary.MetadataSourcePDF
+		}
 		if err := validateLibraryMetadata(&updated); err != nil {
 			return err
 		}
-		if updated.Year == m.Year && updated.Venue == m.Venue && updated.Abstract == m.Abstract && updated.Identifiers == m.Identifiers {
+		if reflect.DeepEqual(updated, m) {
 			return nil
 		}
 		return tx.Model(&current).Updates(map[string]any{"metadata_json": confirmedMetadata(updated), "revision": gorm.Expr("revision + 1"), "updated_at": time.Now().UTC()}).Error
@@ -228,7 +256,7 @@ func BibliographyCompletion(w http.ResponseWriter, r *http.Request) {
 		var linked orm.AcademicWork
 		if store.DB().Where("id=?", entry.AcademicWorkID).Take(&linked).Error == nil {
 			metadata, err := paperlibrary.EffectiveMetadata(store.DB(), entry, linked)
-			if err == nil && (metadata.Year == 0 || metadata.Venue == "" || metadata.Abstract == "") {
+			if err == nil && bibliographyIncomplete(metadata) {
 				status = "incomplete"
 			}
 		}

@@ -93,12 +93,15 @@ export async function recognizeFile(selection: FileSelection, datasetId: string,
         const [pdf, hash] = await Promise.all([
             paperFromPdf(file).catch(error => {
                 if (error?.name === 'InvalidPDFException') throw error;
-                return { ...createPaperRecord({ title: file.name.replace(/\.pdf$/i, ''), authors: [], venue: '', year: 0 }, { source: 'local', importMethod: 'upload', incomplete: true }), identityVerified: false };
+                return { ...createPaperRecord({ title: '', authors: [], venue: '', year: 0 }, { source: 'local', importMethod: 'upload', incomplete: true }), identityVerified: false };
             }),
             computeFileSha256(file),
         ]);
         pdf.metadata = {
-            ...pdf.metadata, title: pdf.metadata.title || file.name.replace(/\.pdf$/i, ''), year: 0, venue: '', abstract: undefined,
+            ...pdf.metadata,
+            titleSource: pdf.metadata.title ? 'pdf' : 'filename',
+            authorsSource: pdf.metadata.authors.length ? 'pdf' : 'missing',
+            title: pdf.metadata.title || file.name.replace(/\.pdf$/i, ''), year: 0, venue: '', abstract: undefined,
         };
         const data = await ready();
         const owner = data.attachments.find(a => hash && a.contentHash === hash && a.available !== false && a.kind === 'pdf');
