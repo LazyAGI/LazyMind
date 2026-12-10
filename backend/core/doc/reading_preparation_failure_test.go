@@ -25,16 +25,29 @@ func (preparationTestReporter) Heartbeat(context.Context) error                 
 
 func TestReadingPreparationModelFailureIsSafeAndScopeSpecific(t *testing.T) {
 	for _, tc := range []struct {
-		scope     string
-		badOutput bool
+		scope            string
+		badOutput        bool
+		noEvidence       bool
+		mixed            bool
+		contractMismatch bool
 	}{
 		{scope: "formula"}, {scope: "figure"}, {scope: "table"},
-		{scope: "formula", badOutput: true},
+		{scope: "formula", badOutput: true}, {scope: "figure", noEvidence: true},
+		{scope: "formula", badOutput: true, mixed: true}, {scope: "figure", contractMismatch: true},
 	} {
 		scope := tc.scope
 		name := scope
 		if tc.badOutput {
 			name += "/invalid_output"
+		}
+		if tc.noEvidence {
+			name += "/no_evidence"
+		}
+		if tc.mixed {
+			name += "/and_no_evidence"
+		}
+		if tc.contractMismatch {
+			name += "/contract_mismatch"
 		}
 		t.Run(name, func(t *testing.T) {
 			installOriginalSourceTransport(t)
@@ -69,9 +82,15 @@ func TestReadingPreparationModelFailureIsSafeAndScopeSpecific(t *testing.T) {
 			}
 			ir := pdfir.Document{Version: 1, SourceSHA256: hash, CoordinateSpace: "normalized_top_left", Blocks: []pdfir.Block{blocks[scope]}}
 			for _, other := range []string{"formula", "figure", "table"} {
-				if other != scope {
+				if other != scope && !tc.noEvidence {
 					ir.Blocks = append(ir.Blocks, blocks[other])
 				}
+			}
+			if tc.noEvidence {
+				ir.Blocks[0] = pdfir.Block{ID: "v", Type: "chart", Image: &pdfir.Image{}}
+			}
+			if tc.mixed {
+				ir.Blocks = append(ir.Blocks, pdfir.Block{ID: "chart", Type: "chart"})
 			}
 			irPath := filepath.Join(t.TempDir(), "ir.json")
 			if err := os.WriteFile(irPath, mustJSON(ir), 0600); err != nil {
@@ -93,6 +112,9 @@ func TestReadingPreparationModelFailureIsSafeAndScopeSpecific(t *testing.T) {
 				}
 				if r.URL.Path == "/api/chat/llm-task:run" {
 					calls++
+					if tc.contractMismatch {
+						return testJSONResponse(200, `{"status":"succeeded","output":{"summary":"Valid visual response","observations":[]},"usage":{"model_calls":1,"task_type":"paper.visual.explain","task_version":"obsolete"}}`), nil
+					}
 					if tc.badOutput {
 						if calls <= 2 {
 							return testJSONResponse(502, `{"detail":{"error_code":"invalid_model_output","message":"secret-provider-token","usage":{"model_calls":1}}}`), nil
@@ -110,6 +132,35 @@ func TestReadingPreparationModelFailureIsSafeAndScopeSpecific(t *testing.T) {
 			t.Setenv("LAZYMIND_AUTH_SERVICE_INTERNAL_TOKEN", "test-token")
 			t.Setenv("LAZYMIND_AUTH_SERVICE_URL", "http://auth.test")
 			result, err := runReadingPreparation(t.Context(), asyncjob.Job{ID: "batch", CreateUserID: "owner", PayloadJSON: mustJSON(payload)}, preparationTestReporter{})
+			if tc.contractMismatch {
+				var taskErr *algo.StructuredTaskError
+				outcome := preparationOutcome(result.ResultJSON)
+				if !errors.As(err, &taskErr) || taskErr.Code != "invalid_model_output" || calls != 1 ||
+					outcome.FailedScope != "figure" || len(outcome.FailedBlocks) != 0 {
+					t.Fatalf("service contract mismatch should stop the batch: calls=%d error=%v outcome=%s", calls, err, result.ResultJSON)
+				}
+				return
+			}
+			if tc.noEvidence {
+				outcome := preparationOutcome(result.ResultJSON)
+				if err == nil || result.ErrorCode != "reading_evidence_unavailable" || calls != 0 ||
+					outcome.FailedBlocks["v"] != "figure" || !strings.Contains(err.Error(), "PDF 原页") {
+					t.Fatalf("missing chart should stop with a source message and no model calls: calls=%d code=%s error=%v outcome=%s", calls, result.ErrorCode, err, result.ResultJSON)
+				}
+				old := orm.AsyncJob{Status: "failed", ErrorCode: "handler_failed", ResultJSON: result.ResultJSON}
+				status := preparationStatus(old)
+				projectReadingEvidenceUnavailable(&status, old, &ir)
+				if status.ErrorCode != "reading_evidence_unavailable" || !strings.Contains(status.ErrorMessage, "PDF 原页") {
+					t.Fatalf("old failure did not project the source limitation: %+v", status)
+				}
+				ir.Blocks[0].Text = "Chart 1. Now contains source evidence."
+				status = preparationStatus(old)
+				projectReadingEvidenceUnavailable(&status, old, &ir)
+				if status.ErrorCode != "handler_failed" {
+					t.Fatalf("changed evidence was still blocked: %+v", status)
+				}
+				return
+			}
 			if tc.badOutput {
 				var details struct {
 					FailedBlocks map[string]string `json:"failed_blocks"`
@@ -118,7 +169,7 @@ func TestReadingPreparationModelFailureIsSafeAndScopeSpecific(t *testing.T) {
 				if e := json.Unmarshal(result.ResultJSON, &details); e != nil {
 					t.Fatal(e)
 				}
-				if err == nil || calls != 4 || details.StudyItems != 2 || details.FailedBlocks["f"] != scope {
+				if err == nil || result.ErrorCode == readingEvidenceUnavailableCode || calls != 4 || details.StudyItems != 2 || details.FailedBlocks["f"] != scope {
 					t.Fatalf("bad block should leave two usable siblings: calls=%d error=%v outcome=%s", calls, err, result.ResultJSON)
 				}
 				paused := orm.AsyncJob{Status: "failed", ErrorMessage: err.Error(), PayloadJSON: mustJSON(payload), ResultJSON: result.ResultJSON}
@@ -126,9 +177,16 @@ func TestReadingPreparationModelFailureIsSafeAndScopeSpecific(t *testing.T) {
 				if e != nil || caps[0].Failed != 1 || caps[0].Status != "failed" || caps[1].Completed != 1 || caps[2].Completed != 1 {
 					t.Fatalf("wrong durable capability status: %+v, error=%v", caps, e)
 				}
-				payload.Resume, payload.ResumeAfter, payload.ResumeFailed = true, 3, details.FailedBlocks
+				payload.Resume, payload.ResumeAfter, payload.ResumeFailed = true, len(ir.Blocks), details.FailedBlocks
 				resume, e := runReadingPreparation(t.Context(), asyncjob.Job{ID: "batch", CreateUserID: "owner", PayloadJSON: mustJSON(payload)}, preparationTestReporter{})
 				outcome := preparationOutcome(resume.ResultJSON)
+				if tc.mixed {
+					if e == nil || calls != 5 || resume.ErrorCode != readingEvidenceUnavailableCode ||
+						len(outcome.FailedBlocks) != 1 || outcome.FailedBlocks["chart"] != "figure" || outcome.StudyItems != 1 {
+						t.Fatalf("only the evidence miss should remain after resume: calls=%d error=%v outcome=%s", calls, e, resume.ResultJSON)
+					}
+					return
+				}
 				if e != nil || calls != 5 || len(outcome.FailedBlocks) != 0 || outcome.StudyItems != 1 {
 					t.Fatalf("resume should run only the missing block: calls=%d error=%v outcome=%s", calls, e, resume.ResultJSON)
 				}

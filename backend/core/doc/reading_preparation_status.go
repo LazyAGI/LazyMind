@@ -31,6 +31,7 @@ type readingCapabilityStatus struct {
 	Running      int                  `json:"running,omitempty"`
 	Failed       int                  `json:"failed,omitempty"`
 	ErrorMessage string               `json:"error_message,omitempty"`
+	unavailable  int
 }
 
 // Keys are the same source-, document-, user- and language-scoped paths as the
@@ -137,6 +138,7 @@ func readReadingCapabilities(state pdfIRResponse, source, dataset, document, use
 			c := &caps[index]
 			c.Total++
 			if chartEvidenceError(block) != nil {
+				c.unavailable++
 				c.Failed++
 				c.ErrorMessage = "部分图表缺少可核对的原文依据，请查看 PDF 原页。"
 				continue
@@ -286,7 +288,7 @@ func finalizeReadingCapability(c *readingCapabilityStatus, ready bool, jobs []or
 	if latest != nil && latest.ErrorCode == readingpolicy.QuotaErrorCode && c.Status == "pending" {
 		c.ErrorMessage = latest.ErrorMessage
 	}
-	if latest != nil && latest.Status == "failed" && latest.ErrorMessage != "" && c.Status != "succeeded" && c.Status != "empty" && active == "" {
+	if latest != nil && latest.Status == "failed" && latest.ErrorMessage != "" && c.Status != "succeeded" && c.Status != "empty" && active == "" && (c.unavailable == 0 || c.unavailable < c.Failed) {
 		c.ErrorMessage = latest.ErrorMessage
 	}
 }

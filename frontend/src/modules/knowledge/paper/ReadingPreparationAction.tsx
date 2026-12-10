@@ -134,9 +134,10 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
   const parseOnly = state?.scopes?.length === 1 && state.scopes[0] === 'pdf_parse';
   const partial = state?.status === 'succeeded' && !parseOnly && state.capabilities?.some(cap =>
     cap.status === 'partial' && cap.completed < cap.total && (!state.scopes?.length || state.scopes.includes('ai_study') || state.scopes.includes(cap.id)));
-  const paused = !!state && (partial || ['failed', 'canceled', 'pending'].includes(state.status) && !running);
+  const sourceLimited = state?.status === 'failed' && state.error_code === 'reading_evidence_unavailable';
+  const paused = !!state && !sourceLimited && (partial || ['failed', 'canceled', 'pending'].includes(state.status) && !running);
   const completed = state?.status === 'succeeded' && !partial;
-  const setup = restart || (!running && !paused && !completed);
+  const setup = restart || (!running && !paused && !completed && !sourceLimited);
   const hasResults = state?.capabilities?.some(cap => cap.completed > 0);
   async function submit() {
     if (!state || running || target.canWrite === false || submittingRef.current) return;
@@ -162,7 +163,7 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
     setOpen(next);
   }
   function read(eventTime?: number) { toggleDialog(false, eventTime); onRead?.(); }
-  const title = setup ? '论文研读' : running ? '研读生成中' : paused ? '研读待补齐' : parseOnly ? 'PDF 解析完成' : '本篇研读已完成';
+  const title = setup ? '论文研读' : running ? '研读生成中' : sourceLimited ? '部分解读缺少原文依据' : paused ? '研读待补齐' : parseOnly ? 'PDF 解析完成' : '本篇研读已完成';
   return <><button ref={triggerRef} className="paper-preparation-trigger pdf-study-ai-button" type="button" aria-label="研读论文" onClick={event => {setRestart(false); toggleDialog(true, event.timeStamp);}}><StudySparkle/><span>研读论文</span></button>
     {typeof document !== 'undefined' && createPortal(<dialog ref={dialogRef} className="paper-preparation-modal paper-preparation-native-dialog" aria-labelledby={titleId} aria-modal="true" onCancel={event => {event.preventDefault();toggleDialog(false, event.timeStamp);}} onClick={event => {
       if (event.target !== event.currentTarget) return;
@@ -180,13 +181,14 @@ export default function ReadingPreparationAction({ target, onPrepared, onRead, o
         <Radio value="pdf_parse"><strong>仅解析 PDF</strong><small>识别正文、图表和公式的位置</small></Radio>
       </Radio.Group></div><p className="study-cost-note">生成解读可能产生少量费用。</p></> : <div className="study-coverage">
         {running && <p>收起后继续在后台生成，已完成的解读可以先阅读。</p>}
+        {sourceLimited && <Alert type="warning" message={state?.error_message}/>}
         {paused && <Alert type="warning" message={state?.error_message || (partial ? '上次研读仅完成部分内容，可继续生成剩余解读。' : '任务已中断，可继续生成剩余内容。')}/>}
       </div>}
       {!state && !error && <Spin size="small"/>}
       </div>
       <div className="ant-modal-footer"><Space wrap>
       <Button onClick={event => toggleDialog(false, event.timeStamp)}>{running || paused ? '收起' : '关闭'}</Button>
-      {completed && !setup && target.canWrite !== false && <Button onClick={() => {setScope('ai_study');setRestart(true);}}>{parseOnly ? '生成本篇解读' : '我不满意，重新研读'}</Button>}
+      {(completed || sourceLimited) && !setup && target.canWrite !== false && <Button onClick={() => {setScope('ai_study');setRestart(true);}}>{parseOnly ? '生成本篇解读' : '我不满意，重新研读'}</Button>}
       {!setup && (hasResults || completed && !parseOnly) && onRead && <Button type="primary" onClick={event => read(event.timeStamp)}>{completed ? '开始阅读' : '阅读已有解读'}</Button>}
       {(setup || paused) && <Button type="primary" onClick={submit} loading={submitting} disabled={!state || target.canWrite === false}>{paused && !setup ? '继续生成' : '开始生成'}</Button>}
       </Space></div>

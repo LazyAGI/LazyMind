@@ -27,6 +27,7 @@ import (
 )
 
 const ReadingPreparationJob = "document_reading_preparation"
+const readingEvidenceUnavailableCode = "reading_evidence_unavailable"
 
 var errStudyResultNotSaved = errors.New("研读结果未能保存，请检查存储后继续生成")
 var errReadingStructureRequired = errors.New("等待 PDF 结构：请手动解析或开启自动解析，结构就绪后自动继续精读")
@@ -120,6 +121,7 @@ func GetReadingPreparation(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		status = preparationStatus(selected)
+		projectReadingEvidenceUnavailable(&status, selected, state.Document)
 		var p readingPreparationPayload
 		if json.Unmarshal(selected.PayloadJSON, &p) == nil && p.Regenerate && state.Document != nil {
 			done := max(p.ResumeAfter, int(selected.ProgressCurrent)-1)
@@ -519,7 +521,7 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 			return result, e
 		}
 	}
-	count, completed := 0, 0
+	count, completed, unavailable := 0, 0, 0
 	if needsIR {
 		state, e := pdfIRStatus(ctx, row, hash)
 		if e != nil {
@@ -565,19 +567,27 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 				}
 				continue
 			}
-			if e = readingpolicy.Check(ctx, store.DB(), job.CreateUserID, key); p.Automatic && e != nil {
-				return result, e
+			if p.Automatic {
+				if e := readingpolicy.Check(ctx, store.DB(), job.CreateUserID, key); e != nil {
+					return result, e
+				}
 			}
-			rr, e := preparationRequest(ctx, job.CreateUserID, p)
-			if e != nil {
-				return result, e
-			}
-			rr = mux.SetURLVars(rr, map[string]string{"dataset": p.DatasetID, "document": p.DocumentID, "block": block.ID})
 			var cache string
-			if key == readingpolicy.Formula {
-				_, cache, e = defaultFormulaHandler().explain(rr, formulaReadingRequest{Language: "zh", Force: p.Regenerate})
-			} else {
-				_, cache, e = defaultVisualHandler().read(rr, paperReadingRequest{Language: "zh", Force: p.Regenerate})
+			e = chartEvidenceError(block)
+			if e == nil {
+				rr, requestErr := preparationRequest(ctx, job.CreateUserID, p)
+				if requestErr != nil {
+					return result, requestErr
+				}
+				rr = mux.SetURLVars(rr, map[string]string{"dataset": p.DatasetID, "document": p.DocumentID, "block": block.ID})
+				if key == readingpolicy.Formula {
+					_, cache, e = defaultFormulaHandler().explain(rr, formulaReadingRequest{Language: "zh", Force: p.Regenerate})
+				} else {
+					_, cache, e = defaultVisualHandler().read(rr, paperReadingRequest{Language: "zh", Force: p.Regenerate})
+				}
+			}
+			if errors.Is(e, errReadingEvidenceUnavailable) {
+				unavailable++
 			}
 			if e != nil && !isInvalidReadingOutput(e) && !errors.Is(e, errReadingEvidenceUnavailable) {
 				counter.mu.Lock()
@@ -617,16 +627,50 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 	counter.outcome.SourceSHA256 = hash
 	failures := len(counter.outcome.FailedBlocks)
 	counter.mu.Unlock()
+	if failures > 0 && failures == unavailable {
+		result.ErrorCode = readingEvidenceUnavailableCode
+		return result, readingEvidenceUnavailableError(failures)
+	}
 	if failures > 0 {
 		return result, fmt.Errorf("%d 项研读未生成，原因可能是原文依据不足或模型返回格式无效。可查看原文或继续生成。", failures)
 	}
 	return result, nil
 }
 
+func readingEvidenceUnavailableError(count int) error {
+	return fmt.Errorf("%d 项研读因缺少可核对的原文依据未生成。请查看 PDF 原页。", count)
+}
+
+// An older completed batch may store deterministic chart misses as generic
+// failures. Classify those against the current IR, which can gain evidence.
+func projectReadingEvidenceUnavailable(status *readingPreparationStatus, job orm.AsyncJob, d *pdfir.Document) {
+	if d == nil || job.Status != "failed" || job.ProgressCurrent != job.ProgressTotal ||
+		(job.ErrorCode != asyncjob.ErrorCodeHandlerFailed && job.ErrorCode != readingEvidenceUnavailableCode) {
+		return
+	}
+	outcome := preparationOutcome(job.ResultJSON)
+	if outcome.FailedScope != "" || len(outcome.FailedBlocks) == 0 {
+		return
+	}
+	unavailable := 0
+	for _, block := range d.Blocks {
+		if outcome.FailedBlocks[block.ID] == readingpolicy.Figure && chartEvidenceError(block) != nil {
+			unavailable++
+		}
+	}
+	if unavailable == len(outcome.FailedBlocks) {
+		status.ErrorCode = readingEvidenceUnavailableCode
+		status.ErrorMessage = readingEvidenceUnavailableError(unavailable).Error()
+	} else if status.ErrorCode == readingEvidenceUnavailableCode {
+		status.ErrorCode = asyncjob.ErrorCodeHandlerFailed
+		status.ErrorMessage = "PDF 结构已更新，可继续生成剩余解读。"
+	}
+}
+
 func isInvalidReadingOutput(err error) bool {
 	var task *algo.StructuredTaskError
 	var response formulaExplanationFailure
-	return errors.As(err, &task) && task.Code == "invalid_model_output" ||
+	return errors.As(err, &task) && task.Code == "invalid_model_output" && !task.ResponseContractMismatch ||
 		errors.As(err, &response) && response.status == http.StatusBadGateway
 }
 
