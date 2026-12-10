@@ -1296,6 +1296,18 @@ describe("ChatLayout conversation loading", () => {
     expect(screen.queryByTestId("task-center")).not.toBeInTheDocument();
   });
 
+  it("shows the subtask total on the tab when the workflow groups its execution records", async () => {
+    mocks.workflowSessions.source = { session_id: 'wf-1', workflow_id: 'smoke', status: 'active', steps: [] };
+    mocks.workflowUIs[workflowUICacheKey('smoke', undefined, 'zh-CN')] = { task_presentation: { grouped: true } };
+    mocks.tasksByConversation.source = [1, 2, 3, 4].map(id => ({ task_id: String(id) }));
+    render(<ChatLayout {...sidebarProps} />);
+    await screen.findByTestId('task-center');
+    act(() => window.dispatchEvent(new CustomEvent('lazymind:workflow-panel-expanded', {
+      detail: { conversationId: 'source', expanded: true },
+    })));
+    expect(screen.getByRole('tab', { name: /taskCenter.panelTitle/ })).toHaveTextContent('4');
+  });
+
   it("replays the subtask pending reply indicator", async () => {
     const session = (status: "running" | "waiting_input") => ({
       session_id: "wf-1", status: "active", steps: [],

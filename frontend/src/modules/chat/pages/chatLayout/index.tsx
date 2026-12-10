@@ -71,6 +71,7 @@ import ArtifactPreview from "@/modules/chat/components/ArtifactPreview";
 import { ArtifactPreviewContext, useArtifactPreviewController } from "@/modules/chat/components/ArtifactPreview/context";
 import ArtifactPanel from "@/modules/chat/components/ArtifactPanel";
 import TaskCenter from "@/modules/chat/components/TaskCenter";
+import { useTaskRunScope } from "@/modules/chat/components/TaskCenter/useTaskRunScope";
 import { taskCenterDisplayCount } from "@/modules/chat/components/TaskCenter/taskTimeline";
 import { useTaskCenterStore } from "@/modules/chat/store/taskCenter";
 import type { SubAgentTask } from "@/modules/chat/store/taskCenter";
@@ -449,18 +450,10 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   // suitable for the ordinary conversation file list.
   const hasConversationWorkflow = hasWorkflowSession || hasDismissedWorkflow ||
     tasks.some((task) => task.agent_type === "workflow_step");
+  const { runTasks, runSteps } = useTaskRunScope(sessionId, tasks, workflowSession, workflowSession?.steps);
   const taskDisplayCount = useMemo(
-    () => {
-      const count = taskCenterDisplayCount(tasks, workflowSession?.steps, developerModeActive, workflowMilestoneCount);
-      return !developerModeActive && workflowUI?.task_presentation?.grouped ? Math.min(count, 1) : count;
-    },
-    [
-      developerModeActive,
-      tasks,
-      workflowMilestoneCount,
-      workflowSession?.steps,
-      workflowUI?.task_presentation?.grouped,
-    ],
+    () => taskCenterDisplayCount(developerModeActive ? tasks : runTasks, runSteps, developerModeActive, workflowMilestoneCount),
+    [developerModeActive, tasks, runTasks, runSteps, workflowMilestoneCount],
   );
   const hasActiveSideChat = Boolean(sessionId && sideChats[sessionId]);
   const overviewIsTask = isTaskConversation || hasConversationWorkflow;

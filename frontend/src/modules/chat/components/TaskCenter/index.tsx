@@ -1,7 +1,7 @@
 import { ReferenceSourcesButton } from "../SourceImports/ReferenceSources";
 import { SourceImportProvider } from "../SourceImports";
 import MarkdownViewer from '../MarkdownViewer';
-import { mergeRun } from "../../utils/ordinaryTaskState";
+import { useTaskRunScope } from "./useTaskRunScope";
 import i18n from "i18next";
 import { formatTaskDuration, useRunTiming } from "./runTiming";
 import { WorkflowTaskProgress } from "../WorkflowPanel/WorkflowTaskProgress";
@@ -1030,7 +1030,7 @@ function OrdinaryTaskCenter({
         <div className="task-center-header">
           <span className="task-center-title">
             {t("taskCenter.panelTitle")}
-            <span className="ordinary-task-count">{groupedStatus ? 1 : timeline.totalCount}</span>
+            <span className="ordinary-task-count">{timeline.totalCount}</span>
           </span>
           {onClose && (
             <button
@@ -1200,20 +1200,7 @@ const TaskCenter = (props: Props) => {
     sessionId ? Boolean(s._taskLoadErrors[sessionId]) : false,
   );
   const loadConversationTasks = useTaskCenterStore((s) => s.loadConversationTasks);
-  const runs = useTaskCenterStore(s => s.runsByConversation?.[sessionId]);
-  const currentRun = useMemo(() => {
-    const candidates = [...(runs ?? []), ...(workflowSession?.ordinary_runs ?? [])];
-    const byRun = new Map<string, OrdinaryRunView>();
-    for (const run of candidates) byRun.set(run.run_id, mergeRun(byRun.get(run.run_id), run));
-    const latest = [...byRun.values()].filter(run => run.timing).sort((a, b) =>
-      Date.parse(b.timing!.requested_at) - Date.parse(a.timing!.requested_at))[0];
-    // A continuation/approval Chat round does not own the Workflow clock.
-    // After the Workflow ends, new ordinary tasks can own the panel again.
-    const workflowFinished = ['completed', 'failed'].includes(workflowSession?.projection?.display?.status ?? '');
-    const hasNewChatTasks = latest && workflowFinished && tasks.some(task => task.agent_type !== 'workflow_step'
-      && (task.ordinary?.run_id === latest.run_id || task.trigger_history_id === latest.run_id));
-    return workflowSession && !hasNewChatTasks ? byRun.get(workflowSession.session_id) : latest;
-  }, [runs, tasks, workflowSession?.session_id, workflowSession?.projection?.display?.status, workflowSession?.ordinary_runs]);
+  const { runs, currentRun, runTasks, runSteps } = useTaskRunScope(sessionId, tasks, workflowSession, workflowSteps);
   const runTiming = useRunTiming(currentRun);
   useEffect(() => {
     if (!sessionId || onRefreshSnapshot) return;
@@ -1231,16 +1218,13 @@ const TaskCenter = (props: Props) => {
   }, [currentRun?.timing?.finished_at, loadConversationTasks, sessionId, workflowSession?.session_id, onRefreshSnapshot]);
   const ordinaryTimeline = useMemo(() => ({
     ...buildOrdinaryTaskTimeline(
-      currentRun ? tasks.filter(task => task.ordinary?.run_id === currentRun.run_id
-        || task.ordinary?.session_id === currentRun.run_id || task.trigger_history_id === currentRun.run_id
-        || workflowSteps.some(step => step.session_id === currentRun.run_id && step.task_id === task.task_id)) : tasks,
-      currentRun && workflowSession?.session_id !== currentRun.run_id ? [] : workflowSteps,
+      runTasks, runSteps,
       now, plannedCount,
       workflowPaused ? workflowSession?.session_id : undefined,
       stageLabels && workflowSession ? { sessionId: workflowSession.session_id, labels: stageLabels } : undefined,
     ),
     ...runTiming,
-  }), [currentRun, now, plannedCount, tasks, stageLabels, workflowPaused, workflowSession?.session_id, workflowSteps, runTiming.elapsedSeconds, runTiming.cumulativeExecutionSeconds]);
+  }), [now, plannedCount, runTasks, runSteps, stageLabels, workflowPaused, workflowSession?.session_id, runTiming.elapsedSeconds, runTiming.cumulativeExecutionSeconds]);
 
   const filteredTasks = useMemo(() => {
     if (filter === "all") return tasks;
