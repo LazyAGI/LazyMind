@@ -52,11 +52,16 @@ func queuePaperProcessing(ctx context.Context, db *gorm.DB, user, dataset string
 			var ext taskExt
 			_ = json.Unmarshal(task.Ext, &ext)
 			if ext.IndexRequested {
+				generation, err := parsingEmbeddingGeneration(ctx, tx)
+				if err != nil {
+					return err
+				}
+				ext.IndexGeneration = generation
 				ext.TaskState = string(TaskStateRunning)
 				if err := tx.Model(&task).Update("ext", mustJSON(ext)).Error; err != nil {
 					return err
 				}
-				if err := markTextIndexQueued(tx, task, ext.ProcessingRevision, time.Now().UTC()); err != nil {
+				if err := markTextIndexQueued(tx, task, ext.ProcessingRevision, ext.IndexGeneration, time.Now().UTC()); err != nil {
 					return err
 				}
 			}

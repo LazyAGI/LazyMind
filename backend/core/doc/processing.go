@@ -282,11 +282,12 @@ func GetProcessingStatus(w http.ResponseWriter, r *http.Request) {
 	common.ReplyJSON(w, map[string]any{"dataset_id": datasetID, "processing_level": level, "processing_revision": ds.ProcessingRevision, "transition_status": effectiveTransitionStatus(ds.TransitionStatus), "capabilities": capabilitiesWithRetainedArtifacts(r.Context(), store.DB(), *ds), "coverage": coverage})
 }
 
-// A draft from the task creation endpoint has neither a submitted level nor
-// a remote binding. File operations must never displace a parser attempt.
+// Explicit index requests carry a level before submission. Only a remote
+// receipt or admission to the local queue lets one supersede prior work.
 const newerProcessingAttempt = `COALESCE(newer.task_type, '') IN ('', 'TASK_TYPE_PARSE', 'TASK_TYPE_PARSE_UPLOADED', 'TASK_TYPE_REPARSE')
 	AND (COALESCE(newer.lazyllm_task_id, '') <> '' OR
-		COALESCE(newer.ext ->> 'processing_level', '') <> '')`
+		(COALESCE(newer.ext ->> 'processing_level', '') <> '' AND
+			(COALESCE(CAST(newer.ext ->> 'index_requested' AS TEXT), '') NOT IN ('true', '1') OR newer.ext ->> 'task_state' = 'RUNNING')))`
 
 // Reconcile only tasks with a recorded submission level. A successful reader
 // request must never be mistaken for successful vector indexing.
@@ -384,7 +385,7 @@ func syncProcessingTaskStates(r *http.Request, datasetID string) {
 				updates["parse_status"] = "succeeded"
 			}
 		}
-		if NormalizeTaskStateForUI(raw) == "WAITING" && ext.ProcessingLevel == ProcessingLevelIndexed {
+		if ext.IndexRequested && NormalizeTaskStateForUI(raw) == "WAITING" && ext.ProcessingLevel == ProcessingLevelIndexed {
 			updates["index_status"] = "queued"
 		}
 		if status == "failed" && updates["parse_status"] == "failed" {

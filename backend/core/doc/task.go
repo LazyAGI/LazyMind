@@ -1726,6 +1726,9 @@ func startParseTasksAtLevel(ctx context.Context, userID, datasetID string, taskI
 		_ = json.Unmarshal(taskRow.Ext, &submittedExt)
 		submittedExt.ProcessingLevel = processingLevel
 		submittedExt.ProcessingRevision = dataset.ProcessingRevision
+		if submittedExt.IndexRequested {
+			submittedExt.IndexGeneration, _ = llmConfig["_embedding_generation"].(int64)
+		}
 		taskRow.Ext = mustJSON(submittedExt)
 		if prebuiltMarket {
 			if dExt.PrebuiltPath == "" {
@@ -2418,7 +2421,7 @@ func bindExternalBatchAddResults(datasetID string, baseTasks []orm.Task, baseDoc
 				if newLazyllmTask == "" {
 					return errTextIndexReceiptMissing
 				}
-				if err := markTextIndexQueued(tx, baseTask, ext.ProcessingRevision, now); err != nil {
+				if err := markTextIndexQueued(tx, baseTask, ext.ProcessingRevision, ext.IndexGeneration, now); err != nil {
 					return err
 				}
 			}
@@ -3058,6 +3061,12 @@ func startReparseTasksInternalAtLevel(r *http.Request, datasetID string, taskIDs
 			}
 			continue
 		}
+		var ext taskExt
+		_ = json.Unmarshal(taskRow.Ext, &ext)
+		if ext.IndexRequested {
+			ext.IndexGeneration = llmConfig["_embedding_generation"].(int64)
+			taskRow.Ext = mustJSON(ext)
+		}
 		docIDs = append(docIDs, strings.TrimSpace(docRow.LazyllmDocID))
 		taskRows = append(taskRows, taskRow)
 		docRows = append(docRows, docRow)
@@ -3181,7 +3190,7 @@ func publishReparseSubmission(ctx context.Context, db *gorm.DB, dataset orm.Data
 			return err
 		}
 		if ext.IndexRequested {
-			if err := markTextIndexQueued(tx, taskRow, ext.ProcessingRevision, now); err != nil {
+			if err := markTextIndexQueued(tx, taskRow, ext.ProcessingRevision, ext.IndexGeneration, now); err != nil {
 				return err
 			}
 		}

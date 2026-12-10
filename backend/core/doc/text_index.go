@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"lazymind/core/acl"
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
@@ -189,12 +190,21 @@ func ReindexText(w http.ResponseWriter, r *http.Request) {
 
 // Commit the accepted index attempt with its receipt. The periodic reconciler
 // can now follow it even if the index manager is closed before the first poll.
-func markTextIndexQueued(tx *gorm.DB, task orm.Task, revision int64, now time.Time) error {
-	return tx.Model(&orm.DocumentProcessingState{}).
-		Where("dataset_id = ? AND document_id = ?", task.DatasetID, task.DocID).
-		Where("EXISTS (SELECT 1 FROM datasets WHERE id = ? AND deleted_at IS NULL AND processing_revision = ?)", task.DatasetID, revision).
-		Where(`NOT EXISTS (SELECT 1 FROM tasks newer WHERE newer.dataset_id = ? AND newer.doc_id = ? AND newer.deleted_at IS NULL
-			AND `+newerProcessingAttempt+` AND (newer.created_at > ? OR (newer.created_at = ? AND newer.id > ?)))`,
-			task.DatasetID, task.DocID, task.CreatedAt, task.CreatedAt, task.ID).
-		Updates(map[string]any{"index_status": "queued", "index_artifact_ref": "core-task:" + task.ID, "index_error_code": "", "index_error_message": "", "updated_at": now}).Error
+func markTextIndexQueued(tx *gorm.DB, task orm.Task, revision, generation int64, now time.Time) error {
+	// Serialize receipt publication with the global clear's generation change.
+	current, err := parsingEmbeddingGeneration(tx.Statement.Context, tx.Clauses(clause.Locking{Strength: "UPDATE"}))
+	if err != nil || current != generation {
+		return errEmbeddingStateChanged
+	}
+	return tx.Exec(`INSERT INTO document_processing_states (dataset_id, document_id, index_status, index_artifact_ref, updated_at)
+		SELECT ?, ?, 'queued', ?, ?
+		WHERE EXISTS (SELECT 1 FROM datasets WHERE id = ? AND deleted_at IS NULL AND processing_revision = ?)
+		AND NOT EXISTS (SELECT 1 FROM tasks newer WHERE newer.dataset_id = ? AND newer.doc_id = ? AND newer.deleted_at IS NULL
+			AND `+newerProcessingAttempt+` AND (newer.created_at > ? OR (newer.created_at = ? AND newer.id > ?)))
+		ON CONFLICT (dataset_id, document_id) DO UPDATE SET index_status = excluded.index_status,
+			index_artifact_ref = excluded.index_artifact_ref, index_error_code = '', index_error_message = '',
+			updated_at = excluded.updated_at
+		WHERE document_processing_states.index_artifact_ref <> excluded.index_artifact_ref`,
+		task.DatasetID, task.DocID, "core-task:"+task.ID, now, task.DatasetID, revision,
+		task.DatasetID, task.DocID, task.CreatedAt, task.CreatedAt, task.ID).Error
 }

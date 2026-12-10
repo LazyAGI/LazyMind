@@ -25,6 +25,10 @@ type processingSnapshot struct {
 // External observations are bounded batches after the read-only Core snapshot;
 // none of these results is published back into mutable stage state.
 func loadProcessingSnapshot(ctx context.Context, db, lazyDB *gorm.DB, datasetID, documentID string, documentIDs ...[]string) (processingSnapshot, error) {
+	return loadProcessingSnapshotWithReceipts(ctx, db, lazyDB, datasetID, documentID, false, documentIDs...)
+}
+
+func loadProcessingSnapshotWithReceipts(ctx context.Context, db, lazyDB *gorm.DB, datasetID, documentID string, requireReceipt bool, documentIDs ...[]string) (processingSnapshot, error) {
 	snapshot := processingSnapshot{diagnostics: map[[2]string][2]string{}, states: map[string]orm.DocumentProcessingState{}, tasks: map[string]orm.Task{}, external: map[[2]string]string{}}
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("id = ? AND deleted_at IS NULL", datasetID).Take(&snapshot.dataset).Error; err != nil {
@@ -65,6 +69,9 @@ func loadProcessingSnapshot(ctx context.Context, db, lazyDB *gorm.DB, datasetID,
 		} else if len(documentIDs) > 0 {
 			q = q.Where("tasks.doc_id IN ?", documentIDs[0])
 		}
+		if requireReceipt {
+			q = q.Where("tasks.lazyllm_task_id <> ''")
+		}
 		// Creation order, not update order: an older task finishing late cannot win.
 		q = q.Where(`NOT EXISTS (SELECT 1 FROM tasks newer WHERE newer.dataset_id = tasks.dataset_id AND newer.doc_id = tasks.doc_id
 			AND newer.deleted_at IS NULL AND (newer.created_at > tasks.created_at OR (newer.created_at = tasks.created_at AND newer.id > tasks.id))
@@ -73,11 +80,23 @@ func loadProcessingSnapshot(ctx context.Context, db, lazyDB *gorm.DB, datasetID,
 			return err
 		}
 		for _, task := range tasks {
-			var ext taskExt
-			_ = json.Unmarshal(task.Ext, &ext)
-			if _, exists := snapshot.tasks[task.DocID]; !exists || task.LazyllmTaskID != "" || ext.ProcessingLevel != "" {
-				snapshot.tasks[task.DocID] = task
+			selected, exists := snapshot.tasks[task.DocID]
+			if exists {
+				var selectedExt taskExt
+				_ = json.Unmarshal(selected.Ext, &selectedExt)
+				// A rejected explicit request is still useful when there is no
+				// accepted index binding. Its diagnostic must not mask that binding.
+				if selectedExt.IndexRequested && selected.LazyllmTaskID == "" && selectedExt.TaskState != string(TaskStateRunning) &&
+					snapshot.states[task.DocID].IndexArtifactRef != "core-task:"+task.ID {
+					continue
+				}
+				var ext taskExt
+				_ = json.Unmarshal(task.Ext, &ext)
+				if task.LazyllmTaskID == "" && ext.ProcessingLevel == "" {
+					continue
+				}
 			}
+			snapshot.tasks[task.DocID] = task
 		}
 		return nil
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -209,11 +228,11 @@ func (snapshot processingSnapshot) observe(document orm.Document) (orm.DocumentP
 	var ext taskExt
 	_ = json.Unmarshal(task.Ext, &ext)
 	if ext.IndexRequested && ext.ProcessingRevision == snapshot.dataset.ProcessingRevision &&
-		task.LazyllmTaskID == "" && ext.TaskState == string(TaskStateFailed) && state.ParseStatus == "succeeded" {
+		task.LazyllmTaskID == "" && ext.TaskState == string(TaskStateFailed) {
 		state.IndexStatus = "failed"
 		state.IndexErrorCode = "INDEX_SUBMIT_FAILED"
 		state.IndexErrorMessage = ext.ErrorMessage
-		return state, "FAILED"
+		return state, ""
 	}
 	if state.EmbeddingVersion == embeddingVersionReembedManual && (!hasTask || state.IndexArtifactRef != "core-task:"+task.ID) {
 		state.IndexStatus = "pending"
@@ -291,7 +310,7 @@ func (snapshot processingSnapshot) observe(document orm.Document) (orm.DocumentP
 			state.ParseErrorCode, state.ParseErrorMessage = "", ""
 		}
 		state.IndexStatus = status
-		if NormalizeTaskStateForUI(raw) == "WAITING" {
+		if ext.IndexRequested && NormalizeTaskStateForUI(raw) == "WAITING" {
 			state.IndexStatus = "queued"
 		}
 		if status == "failed" && detail[1] != "" {
@@ -330,7 +349,7 @@ func (snapshot processingSnapshot) observe(document orm.Document) (orm.DocumentP
 	}
 	if ext.ProcessingLevel == ProcessingLevelIndexed {
 		state.IndexStatus = status
-		if NormalizeTaskStateForUI(raw) == "WAITING" {
+		if ext.IndexRequested && NormalizeTaskStateForUI(raw) == "WAITING" {
 			state.IndexStatus = "queued"
 		}
 	}
