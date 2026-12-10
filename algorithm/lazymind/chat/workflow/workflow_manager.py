@@ -2850,7 +2850,7 @@ def resolve_workflow_injection(
             continuation_tools=(
                 _safe_session_tools(toolkit, selected_session_id, user_input='',
                                     checkpoint=checkpoint, workflow_context=session_holder, retry_origin='user')
-                if context.get('native_continuation') in {'resume', 'approve'} else None
+                if context.get('native_continuation') in {'resume', 'approve', 'continue'} else None
             ),
         )
 

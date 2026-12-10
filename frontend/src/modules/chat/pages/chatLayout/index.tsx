@@ -13,6 +13,7 @@ import { useTranslation } from "react-i18next";
 import { localizeErrorCode } from "@/components/request";
 import { Alert, Button, Dropdown, message, Space } from "antd";
 import { useLocation } from "react-router-dom";
+import { flushWorkflowEdits } from "@/modules/chat/utils/workflowEditFlush";
 import { AgentAppsAuth } from "@/components/auth";
 import type { ConversationForkCapability } from "@/api/generated/core-client";
 import { CONVERSATION_TITLE_CHANGED_EVENT, revealChatConversation, type ConversationTitleChangedDetail } from "@/modules/chat/constants/chat";
@@ -596,12 +597,16 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         )
       : undefined;
     pendingInitialModelSelectionRef.current = null;
-    // Flush any pending slot drafts before sending so the AI sees the latest content.
-    // Draft keys use the workflow session_id (not the conversation_id), so pass the
-    // workflow session_id when one is active; fall back to conversationId otherwise.
+    // Save pending slot edits before Chat resolves the workflow checkpoint.
     const activeWorkflowSession = useWorkflowStore.getState().sessionByConversation[sessionId];
     const draftSessionId = activeWorkflowSession?.session_id ?? sessionId;
     await draftStore.flushAllDrafts(draftSessionId);
+    if (activeWorkflowSession?.status === "waiting" && !extras?.workflow_control
+      && !await flushWorkflowEdits(draftSessionId)) {
+      const error = t("chat.writerMarkdown.saveFailed");
+      message.error(error);
+      throw new Error(error);
+    }
 
     const hasUploadedFiles = input?.some(
       (q: Query) => q.input_type === "image" || q.input_type === "file",

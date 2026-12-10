@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import ChatLayout from "./index";
 import { TopicExplainerPreviewContext } from "../../components/MarkdownViewer/TopicExplainerPreviewContext";
 import type { WorkflowUI } from '@/modules/chat/store/workflowPanel';
+import { registerWorkflowEditFlush } from '@/modules/chat/utils/workflowEditFlush';
 import { workflowUICacheKey } from '@/modules/chat/utils/workflowUIIdentity';
 import { readChatConversationFilters, selectChatConversationSources } from "../../constants/chat";
 
@@ -514,6 +515,30 @@ describe("ChatLayout conversation loading", () => {
       await mocks.latestChatContainerProps.onOpenSSE([], "chat_action_next", {}, {});
     });
     expect(JSON.parse(mocks.sseConstructor.mock.calls[1][1].payload)).not.toHaveProperty("workflow_control");
+  });
+
+  it("saves a pending PPT background edit before sending a typed continuation", async () => {
+    mocks.workflowSessions.source = {
+      session_id: "ppt-run", workflow_id: "ppt-workflow", status: "waiting", steps: [], slots: [],
+    };
+    const pendingSave = deferred<boolean>();
+    const flush = vi.fn(() => pendingSave.promise);
+    const unregister = registerWorkflowEditFlush("ppt-run", flush);
+    try {
+      render(<ChatLayout conversationId="source" setIsChatContent={vi.fn()} initchatConfig={{}} setChatConfigFn={vi.fn()} canChat />);
+      await waitFor(() => expect(mocks.replaceMessageList).toHaveBeenCalledWith("source", expect.any(Array)));
+      const input = [{ input_type: "text", text: "继续" }];
+      const opening = mocks.latestChatContainerProps.onOpenSSE(input, "CHAT_ACTION_NEXT", {}, {});
+      await waitFor(() => expect(flush).toHaveBeenCalledOnce());
+      expect(mocks.sseConstructor).not.toHaveBeenCalled();
+      await act(async () => {
+        pendingSave.resolve(true);
+        await opening;
+      });
+      expect(JSON.parse(mocks.sseConstructor.mock.calls[0][1].payload)).toMatchObject({ input });
+    } finally {
+      unregister();
+    }
   });
 
   it("sends the visible rewind label separately from the runtime command", async () => {
