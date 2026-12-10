@@ -12,7 +12,6 @@ import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import {
   ArrowLeftOutlined,
-  InfoCircleOutlined,
   EditOutlined,
   TranslationOutlined,
   MoreOutlined,
@@ -103,10 +102,9 @@ import {
 import "./index.scss";
 import "./paperWorkspace.scss";
 
-function DocumentActionsPopover({ title, subtitle, onShowInfo, children }: {
+function DocumentActionsPopover({ title, subtitle, children }: {
   title?: string;
   subtitle: ReactNode;
-  onShowInfo?: () => void;
   children: ReactNode;
 }) {
   const { t, i18n } = useTranslation();
@@ -119,10 +117,6 @@ function DocumentActionsPopover({ title, subtitle, onShowInfo, children }: {
         content={<div className="paper-document-actions">
           <strong>{title}</strong>
           <div>{subtitle}</div>
-          {onShowInfo && <Button type="text" icon={<InfoCircleOutlined />} onClick={() => {
-            setOpen(false);
-            onShowInfo();
-          }}>{t("paperTasks.paperInfo")}</Button>}
           {children}
         </div>}>
         <Button type="text" icon={<MoreOutlined />} aria-label={label} aria-expanded={open} />
@@ -222,7 +216,7 @@ const KnowledgeDocumentContent = () => {
   const [previewSideTab, setPreviewSideTab] = useState("chat");
   const [translationPanelMode, setTranslationPanelMode] = useState<"selection" | "document">("selection");
   const [paperDetailsOpened, setPaperDetailsOpened] = useState(false);
-  useEffect(() => {if(previewSideTab === "info" || previewSideTab === "notes")setPaperDetailsOpened(true);}, [previewSideTab]);
+  useEffect(() => {if(previewSideTab === "notes")setPaperDetailsOpened(true);}, [previewSideTab]);
   const [paperNavTab, setPaperNavTab] = useState("outline");
   const [panelLayout,setPanelLayout]=useState<PaperPanelLayout>('right');
   const [floatingPosition,setFloatingPosition]=useState({x:32,y:56});
@@ -332,7 +326,6 @@ const KnowledgeDocumentContent = () => {
     }
   };
   const [translationSource, setTranslationSource] = useState("");
-  const translationContext = useRef<string>();
   const [vocabularyPhrase, setVocabularyPhrase] = useState<PdfTextSelection | null>(null);
   const [vocabularyWord, setVocabularyWord] = useState<string>();
   const [regenerationArtifact, setRegenerationArtifact] = useState<PdfArtifact>();
@@ -465,7 +458,6 @@ const KnowledgeDocumentContent = () => {
 
   useEffect(() => {
     setTranslationSource("");
-    translationContext.current = undefined;
     clearSelectedTranslation();
   }, [knowledgeId, clearSelectedTranslation]);
 
@@ -479,7 +471,6 @@ const KnowledgeDocumentContent = () => {
 
   const translatePdfSelection = useCallback(async (selection: PdfTextSelection) => {
     const text = normalizePdfSelectionText(selection.text);
-    translationContext.current = selection.context;
     setTranslationSource(text);
 
     setTranslationPanelMode("selection");
@@ -490,7 +481,6 @@ const KnowledgeDocumentContent = () => {
 
   const translateTypedText = useCallback((value: string) => {
     const text = value.trim();
-    translationContext.current = undefined;
     setTranslationSource(text);
     void translateSelectedText(text);
   }, [translateSelectedText]);
@@ -1068,13 +1058,8 @@ const KnowledgeDocumentContent = () => {
         ];
 
   const readerBackButton = <button className="paper-library-back" type="button" onClick={()=>navigate(`/lib/knowledge/detail/${knowledgeBaseId}${["aiwrite","aireview","chat"].includes(searchParams.get("from")||"")?"?from=aiwrite":""}`)}><ArrowLeftOutlined/><span>{isPaperDocument ? (i18n.language.startsWith("zh")?"论文集":"Paper collection") : (getKbDetail()?.display_name || t("layout.knowledgeBase"))}</span></button>;
-  const readerDocumentActions = (readingTools?: ReactNode) => (
-    <DocumentActionsPopover title={knowledgeDetail?.display_name} subtitle={pageTitle}
-      onShowInfo={isPaperDocument && !guideMode ? () => {
-        setPreviewSideTab("info");
-        setPreviewSideCollapsed(false);
-      } : undefined}>
-      {readingTools}
+  const readerDocumentActions = (
+    <DocumentActionsPopover title={knowledgeDetail?.display_name} subtitle={pageTitle}>
       {!isPaperDocument && <dl className="paper-document-metadata">{documentMetadata.filter(item=>!item.hidden).map(item=><div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>}
       {developerActive && <div><code>{knowledgeId}</code><Button type="text" icon={<CopyOutlined/>} aria-label={t("common.copy")} onClick={async()=>{try{await writeTextToClipboard(knowledgeId);message.success(t("knowledge.copySuccess"));}catch{message.error(t("knowledge.copyFailedManual"));}}}/></div>}
     </DocumentActionsPopover>
@@ -1115,7 +1100,7 @@ const KnowledgeDocumentContent = () => {
           onReturnSource={guidePreviousPdfPosition?()=>{setPdfNavigateToPosition({...guidePreviousPdfPosition,requestId:++navigationSequence.current});setGuidePreviousPdfPosition(undefined);}:undefined}
           onNavigate={e=>{setGuidePreviousPdfPosition(pdfViewPosition);setPdfNavigateTo(undefined);const bbox=e.locator.kind==="page"?undefined:e.locator.bbox;setPdfNavigateToPosition({page:e.locator.page+1,progress:Math.max(0,(bbox?.[1]||0)-.1),requestId:++navigationSequence.current,sourceLocator:true,bbox});}}
           source={(readingModeSwitch) => <>        <div ref={sourcePaneRef} className="knowledge-preview-file-column paper-reader-pane">
-          {!isPdfDocument && <header className="document-reader-header">{readerBackButton}<span title={knowledgeDetail?.display_name}>{knowledgeDetail?.display_name}</span>{readerDocumentActions()}</header>}
+          {!isPdfDocument && <header className="document-reader-header">{readerBackButton}<span title={knowledgeDetail?.display_name}>{knowledgeDetail?.display_name}</span>{readerDocumentActions}</header>}
           {prebuiltSourcePath && missingCitation?.group === group && missingCitation.segmentId === segmentId && (
             <Alert banner showIcon type="warning" message={t("knowledge.missingHistoricalCitation")} />
           )}
@@ -1185,7 +1170,7 @@ const KnowledgeDocumentContent = () => {
                 onPointerMove={event=>{const start=panelDrag.current;if(start)moveFloatingPanel(start.left+event.clientX-start.x,start.top+event.clientY-start.y);}}
                 onPointerUp={()=>{panelDrag.current=undefined;}} onPointerCancel={()=>{panelDrag.current=undefined;}} onLostPointerCapture={()=>{panelDrag.current=undefined;}}
                 onKeyDown={event=>{if(panelLayout!=='floating'||event.target!==event.currentTarget)return;const offset=event.key==='ArrowLeft'?[-24,0]:event.key==='ArrowRight'?[24,0]:event.key==='ArrowUp'?[0,-24]:event.key==='ArrowDown'?[0,24]:undefined;if(offset){event.preventDefault();moveFloatingPanel(floatingPosition.x+offset[0],floatingPosition.y+offset[1]);}}}
-              ><strong title={previewSideTab === "chat" ? activeChat?.title : undefined}>{previewSideTab==="study"?<ReadOutlined/>:previewSideTab==="navigation"?<MenuOutlined/>:previewSideTab==="translation"?<TranslationOutlined/>:previewSideTab==="info"?<InfoCircleOutlined/>:previewSideTab==="notes"?<EditOutlined/>:<MessageOutlined/>} {previewSideTab==="study" ? "研读结果" : previewSideTab==="navigation" ? t("paperShell.documentNavigation") : previewSideTab==="translation" ? (i18n.language.startsWith("zh") ? "翻译" : "Translation") : previewSideTab==="info" ? (i18n.language.startsWith("zh") ? "论文信息" : "Paper information") : previewSideTab==="notes" ? paperNotesLabel : activeChat?.title || (isPaperDocument?t("paperShell.assistant",{defaultValue:"Paper assistant"}):t("paperShell.documentAssistant",{defaultValue:"Document assistant"}))}</strong>{previewSideTab === "translation" && (<div className="knowledge-translation-modes knowledge-translation-modes--header"><Segmented size="small" value={translationPanelMode} options={[{label:"划词翻译",value:"selection"},{label:"全文翻译",value:"document"}]} onChange={(value: string | number) => {
+              ><strong title={previewSideTab === "chat" ? activeChat?.title : undefined}>{previewSideTab==="study"?<ReadOutlined/>:previewSideTab==="navigation"?<MenuOutlined/>:previewSideTab==="translation"?<TranslationOutlined/>:previewSideTab==="notes"?<EditOutlined/>:<MessageOutlined/>} {previewSideTab==="study" ? "研读结果" : previewSideTab==="navigation" ? t("paperShell.documentNavigation") : previewSideTab==="translation" ? (i18n.language.startsWith("zh") ? "翻译" : "Translation") : previewSideTab==="notes" ? paperNotesLabel : activeChat?.title || (isPaperDocument?t("paperShell.assistant",{defaultValue:"Paper assistant"}):t("paperShell.documentAssistant",{defaultValue:"Document assistant"}))}</strong>{previewSideTab === "translation" && (<div className="knowledge-translation-modes knowledge-translation-modes--header"><Segmented size="small" value={translationPanelMode} options={[{label:"划词翻译",value:"selection"},{label:"全文翻译",value:"document"}]} onChange={(value: string | number) => {
                   if (value === "document") showFullTranslation();
                   else setTranslationPanelMode("selection");
                 }} /></div>)}<div className="paper-chat-toolbar-actions">
@@ -1209,7 +1194,7 @@ const KnowledgeDocumentContent = () => {
               </div>}
               <div className="paper-assistant-pane" hidden={previewSideTab !== "translation"}>
                 <div className="paper-assistant-pane" hidden={translationPanelMode !== "selection"}>
-                <PaperTranslationPanel source={translationSource} result={translationResult} loading={translationLoading} providers={translationDocumentProviders} providerGroupId={defaultTranslationProviderGroupId} providerSaving={translationProviderSaving} providersLoading={translationStatusRefreshing} onProviderChange={(groupId) => void selectDefaultTranslationProvider(groupId)} onTranslate={translateTypedText} onRetranslateWithLLM={() => void retranslateSelectedTextWithLLM(translationSource, translationContext.current)} />
+                <PaperTranslationPanel source={translationSource} result={translationResult} loading={translationLoading} providers={translationDocumentProviders} providerGroupId={defaultTranslationProviderGroupId} providerSaving={translationProviderSaving} providersLoading={translationStatusRefreshing} onProviderChange={(groupId) => void selectDefaultTranslationProvider(groupId)} onTranslate={translateTypedText} onRetranslateWithLLM={() => void retranslateSelectedTextWithLLM(translationSource)} />
                 </div>
                 {translationPanelMode === "document" && <FullDocumentTranslationPanel
                   datasetId={knowledgeBaseId} documentId={knowledgeId}
@@ -1224,7 +1209,7 @@ const KnowledgeDocumentContent = () => {
                   onHalfWidth={workspaceWidth >= 900 && (panelLayout === "left" || panelLayout === "right") ? () => resizePaperAssistant(workspaceWidth * .5) : undefined}
                 />}
               </div>
-              {paperDetailsOpened && <div className="paper-assistant-pane" hidden={previewSideTab !== "info" && previewSideTab !== "notes"}><PaperReaderDetails documentVocabulary={isVocabularyEnabled()?<DocumentVocabularyPanel documentId={knowledgeId} refreshToken={vocabularyRefreshToken}/>:undefined} datasetId={knowledgeBaseId} documentId={knowledgeId} fileName={knowledgeDetail.display_name||""} canWrite={hasWritePermission} refreshToken={notesRevision} selectedNoteId={selectedNoteId} initialTab={previewSideTab==="notes"?paperNotesTab:"info"} onTabChange={setPaperNotesTab} onNoteDeleted={id=>{setSelectedNoteId(current=>current===id?undefined:current);setSavedNotes(current=>current?{...current,highlights:current.highlights.filter(item=>item.id!==id)}:current);}} onNavigatePage={page=>{setPdfNavigateToPage({page,requestId:++navigationSequence.current});}} onNavigateNote={source=>{setPdfNavigateToPosition({page:source.page,progress:Math.max(0,(source.rects?.[0]?.[1]??0)-.12),requestId:++navigationSequence.current});}}/></div>}
+              {paperDetailsOpened && <div className="paper-assistant-pane" hidden={previewSideTab !== "notes"}><PaperReaderDetails documentVocabulary={isVocabularyEnabled()?<DocumentVocabularyPanel documentId={knowledgeId} refreshToken={vocabularyRefreshToken}/>:undefined} datasetId={knowledgeBaseId} documentId={knowledgeId} canWrite={hasWritePermission} refreshToken={notesRevision} selectedNoteId={selectedNoteId} initialTab={paperNotesTab} onTabChange={setPaperNotesTab} onNoteDeleted={id=>{setSelectedNoteId(current=>current===id?undefined:current);setSavedNotes(current=>current?{...current,highlights:current.highlights.filter(item=>item.id!==id)}:current);}} onNavigatePage={page=>{setPdfNavigateToPage({page,requestId:++navigationSequence.current});}} onNavigateNote={source=>{setPdfNavigateToPosition({page:source.page,progress:Math.max(0,(source.rects?.[0]?.[1]??0)-.12),requestId:++navigationSequence.current});}}/></div>}
               <div className="paper-assistant-pane" hidden={previewSideTab !== "chat"}>
               {(isPaperDocument || activatedDocumentChatKey===documentKey) && <PdfTemporaryChat paperSourceReady={paperSourceReady} newConversationInToolbar ref={paperChatRef} key={`${knowledgeBaseId}:${knowledgeId}`} paperMode={isPaperDocument} onClearSelection={()=>setDocumentChatSelection(null)} onNavigateSelection={selection=>{if(selection.page){handlePdfViewPositionChange({page:selection.page,progress:0});setPdfNavigateToPage({page:selection.page,requestId:++navigationSequence.current});}}} datasetId={knowledgeBaseId} documentId={knowledgeId} fileName={knowledgeDetail.display_name||""} selection={documentChatSelection||undefined} onConversationChange={(id, title) => setActiveDocumentChat(id ? { documentKey, id, title } : undefined)} onClose={()=>{setDocumentChatSelection(null);setPreviewSideCollapsed(true);}}/>}
               </div>

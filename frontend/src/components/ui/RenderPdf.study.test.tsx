@@ -17,7 +17,7 @@ import RenderPdf from './RenderPdf';
 import * as readingApi from '@/modules/knowledge/api/readingPreparation';
 import {readPdfPinBoard,writePdfPinBoard} from './pdfPinStore';
 import {AUTH_USER_CHANGE_EVENT} from '@/components/auth';
-function render(ui:ReactNode){const view=renderView(ui);const tools=screen.queryByRole('button',{name:'阅读工具'});if(tools)fireEvent.click(tools);return view;}
+const render = renderView;
 const target={dataset:'d',document:'one'};
 function document(hash='hash'):PdfIRDocument{return {version:1,projection_version:2,source_sha256:hash,parser:{name:'mineru',model:'vlm'},coordinate_space:'normalized_top_left',pages:[{index:0}],blocks:[{id:'formula',type:'formula',page:0,latex:'x',bbox:[.1,.1,.3,.2]},{id:'table',type:'table',page:0,bbox:[.1,.4,.8,.8],table:{rows:[{cells:[{text:'Value',row_span:1,col_span:1}]}],captions:[],footnotes:[],related_blocks:[]}}]};}
 function pageButton(page:number){return screen.getByRole('button',{name:`pdfReader.page ${page} / 3`});}
@@ -110,24 +110,13 @@ it('isolates saved and mounted note highlights when the account changes',async()
 });
 
 describe('reader study integration',()=>{
- it('explains the parser requirement and links to its settings before full reading tools are available',async()=>{
-  state.document=undefined;state.status='not_requested';
-  render(<RenderPdf fileData="unparsed.pdf" pdfIRTarget={target} pdfSourceHash="hash"/>);
-  expect(screen.getByText('pdfFormula.serviceRequired')).toBeInTheDocument();
-  expect(screen.getByRole('link',{name:'pdfFormula.configureService'})).toHaveAttribute('href',expect.stringContaining('section=model_defaults&service=parsing'));
-  await act(async()=>{});
- });
- it('offers direct manual parsing while automatic quota is exhausted without hiding retained formulas',async()=>{
+ it('keeps saved formulas visible without a separate parser menu',async()=>{
   state.status='queued';state.error_code='reading_quota_exhausted';state.error_message='PDF 解析额度已用尽';
   const view=render(<RenderPdf fileData="quota.pdf" pdfIRTarget={target} pdfSourceHash="hash"/>);
   await act(async()=>{});
   expect(view.container.querySelector('.pdf-formula-trigger')).not.toBeNull();
-  const display=screen.getByText('pdfReader.displaySettings').closest('details')!;
-  display.open=true;
-  expect(screen.getByText('PDF 解析额度已用尽')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button',{name:'pdfFormula.retry'}));
-  expect(state.start).toHaveBeenCalledOnce();
-  expect(state.start).toHaveBeenCalledWith(true);
+  expect(screen.queryByText('pdfReader.displaySettings')).not.toBeInTheDocument();
+  expect(state.start).not.toHaveBeenCalled();
  });
  it('switches between formula and table studies instead of opening two panels',async()=>{
   render(<RenderPdf fileData="test.pdf" pdfIRTarget={target} pdfSourceHash="hash"/>);
@@ -311,9 +300,9 @@ it('auto explains a figure when it is first opened from the PDF',async()=>{
  expect(screen.getByRole('complementary',{name:'visual-study'})).toHaveAttribute('data-auto-explain','true');
 });
 
-it('passes PDF tools to a custom header action without rendering a second tools button',()=>{
- renderView(<RenderPdf fileData="custom-header.pdf" pdfIRTarget={target} pdfSourceHash="hash" pdfHeaderEnd={tools=><div data-testid="custom-tools">{tools}</div>}/>);
- expect(screen.getByTestId('custom-tools')).toContainElement(screen.getByText('pdfReader.displaySettings'));
+it('renders custom header actions without a separate reader tools menu',()=>{
+ renderView(<RenderPdf fileData="custom-header.pdf" pdfIRTarget={target} pdfSourceHash="hash" pdfHeaderEnd={<button>Document actions</button>}/>);
+ expect(screen.getByRole('button',{name:'Document actions'})).toBeVisible();
  expect(screen.queryByRole('button',{name:'阅读工具'})).toBeNull();
 });
 

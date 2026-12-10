@@ -22,7 +22,6 @@ const enUS = {
 },
   pdfReader: {
   "timeout": "The reading model did not finish within 2 minutes. Retry or choose another study model.",
-  "displaySettings": "Display & parsing",
   "sourceChanged": "The source PDF changed. Reload the original PDF before generating an explanation.",
   "reading": "Paper",
   "insight": "Overview",
@@ -145,9 +144,7 @@ const enUS = {
     "extractionNote": "Cells are extracted from the PDF and may contain recognition errors. Verify important values in the original table.",
     "open": "Explore table",
     "explore": "Explore",
-    "openCatalog": "Tables · {{count}}",
-    "hide": "Hide tables",
-    "show": "Show tables"
+    "openCatalog": "Tables · {{count}}"
   },
   pdfCitation: {
     title: "Reference [{{number}}]",
@@ -168,7 +165,6 @@ const enUS = {
     addFailed: "Could not add to the collection. Try again.",
   },
   pdfFormula: {
-    "serviceRequired": "Full formula, figure and source explanations require a configured document parser and a parsed PDF. The original PDF and its bookmarks remain available.",
     "configureService": "Configure document parsing",
     "repairSuggested": "Model-suggested formula repair",
     "repairNote": "The display format was repaired using nearby source text. Check it against the original formula.",
@@ -229,17 +225,6 @@ const enUS = {
     "copy": "Copy LaTeX",
     "copied": "Copied",
     "copyError": "Copy failed. Select the text above to copy manually.",
-    "processing": "Parsing formulas…",
-    "insecure": "Use HTTPS or localhost to verify this PDF and preview formulas.",
-    "checking": "Verifying PDF…",
-    "count": "{{count}} formulas · Hover to preview; click ƒ for LaTeX",
-    "empty": "No formulas with reliable positions found",
-    "mismatch": "Formula source or format does not match this PDF. Parse again.",
-    "intro": "Parse formulas in the original PDF to preview and copy LaTeX",
-    "hide": "Hide formulas",
-    "show": "Show formulas",
-    "enable": "Enable formula parsing",
-    "retry": "Parse again",
     "readError": "Could not read formula parsing status. Please retry.",
     "startError": "Could not start parsing. Check the parser configuration and retry."
 },

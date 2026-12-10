@@ -3,7 +3,7 @@ export function extractPdfSelectionContext(pageText: string, selectedText: strin
   const selected = selectedText.trim();
   if (!source || !selected) return selected;
   const index = source.indexOf(selected);
-  if (index < 0 || source.indexOf(selected, index + 1) >= 0) return selected;
+  if (index < 0) return selected;
   const endIndex = index + selected.length;
   const boundary = /[。！？.!?\n]/;
   let start = index;
