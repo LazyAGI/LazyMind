@@ -22,11 +22,9 @@ export function splitCiteMessages(citeMessage?: string) {
     .filter(Boolean);
 }
 
-export function findLastUserMessageIndex(list: any[]): number {
-  return list.reduce(
-    (lastIndex, msg, idx) => (msg?.role === RoleTypes.USER ? idx : lastIndex),
-    -1,
-  );
+export function findEditableUserMessageIndex(list: Array<{ role?: RoleTypes }>): number {
+  const index = list.findLastIndex((msg) => msg?.role === RoleTypes.USER || msg?.role === RoleTypes.SYSTEM);
+  return list[index]?.role === RoleTypes.USER ? index : -1;
 }
 
 export function getCiteMessages(message?: {

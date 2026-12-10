@@ -7,7 +7,7 @@ import {
   ChatConversationsResponseFinishReasonEnum,
 } from "@/api/generated/chatbot-client";
 import { RoleTypes } from "@/modules/chat/constants/common";
-import { CHAT_WORKFLOW_STEP_FEEDBACK_EVENT } from "@/modules/chat/constants/chat";
+import { CHAT_AUTO_ADVANCE_EVENT, CHAT_WORKFLOW_STEP_FEEDBACK_EVENT } from "@/modules/chat/constants/chat";
 import type { ChatInputImperativeProps } from "../../ChatInput";
 import { useChatConversation } from "./useChatConversation";
 import { useTaskCenterStore } from "@/modules/chat/store/taskCenter";
@@ -526,6 +526,35 @@ describe("useChatConversation regeneration recovery", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it.each([true, false])("resumes the system turn without a user message (generating: %s)", async (isGenerating) => {
+    const conversationId = `auto-ppt-${isGenerating}`;
+    const { stream } = createMockStream();
+    const onOpenResumeSSE = vi.fn(() => stream);
+    const { result, unmount } = renderConversation({ onOpenResumeSSE });
+    const request = { id: "original", seq: 1, query: "制作 PPT", result: "大纲已生成" };
+    const automatic = {
+      id: "automatic", seq: 2, query: "接受当前版本，继续生成",
+      synthetic_source: "driver", result: "正在生成 PPT",
+    };
+    getChatStatusMock.mockResolvedValue({ data: { is_generating: isGenerating } });
+    getHistoryMock.mockResolvedValue({ data: { history: [automatic, request] } });
+    act(() => result.current.replaceMessageList(conversationId, buildChatMessageListFromHistory([request])));
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CHAT_AUTO_ADVANCE_EVENT, { detail: { conversationId, automaticTurn: true } }));
+    });
+    expect(onOpenResumeSSE).toHaveBeenCalledWith(conversationId, {}, { historyId: undefined, afterSequence: 0 });
+    expect(result.current.messageList.map(({ role, history_id }) => [role, history_id])).toEqual([
+      [RoleTypes.USER, "original"],
+      [RoleTypes.ASSISTANT, "original"],
+      [RoleTypes.SYSTEM, "automatic"],
+      [RoleTypes.ASSISTANT, "automatic"],
+    ]);
+
+    unmount();
+    streamManager.closeAndCleanup(conversationId);
   });
 
   it.each([zhCN, enUS])("reuses the five-second notice for live task switches without announcing snapshot history", async (messages) => {

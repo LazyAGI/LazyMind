@@ -1237,6 +1237,11 @@ func TestBuildChatHistoryExtPreservesSyntheticSource(t *testing.T) {
 				t.Fatalf("history lost message source: %s %v", ext, err)
 			}
 			previous := orm.ChatHistory{Ext: ext}
+			item := chatHistoryToResponseItem(previous)
+			got, present := item["synthetic_source"]
+			if (source == "" && present) || (source != "" && got != source) {
+				t.Fatalf("history response source = %v, want %q", got, source)
+			}
 			regenerated := buildChatHistoryExtWithTrail(map[string]any{"query": query}, query, nil,
 				chatPersistTarget{IsRegeneration: true, Existing: &previous})
 			payload.SyntheticSource = ""

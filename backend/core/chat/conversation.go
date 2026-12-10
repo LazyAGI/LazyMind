@@ -1917,6 +1917,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 	sources := retrievalSources(h.RetrievalResult)
 	var input any
 	var mentions any
+	var syntheticSource string
 	var mailConfirmation map[string]any
 	var askPending any
 	var knowledgeConfirmations json.RawMessage
@@ -1933,6 +1934,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 		var ext struct {
 			Input                  any                 `json:"input"`
 			Mentions               any                 `json:"mentions"`
+			SyntheticSource        string              `json:"synthetic_source"`
 			KnowledgeOperations    []map[string]any    `json:"knowledge_operations"`
 			MailConfirmation       map[string]any      `json:"mail_confirmation"`
 			AskPending             any                 `json:"ask_pending"`
@@ -1950,6 +1952,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 		if err := json.Unmarshal(h.Ext, &ext); err == nil {
 			input = ext.Input
 			mentions = ext.Mentions
+			syntheticSource = ext.SyntheticSource
 			mailConfirmation = mailConfirmationHistoryMetadata(ext.MailConfirmation)
 			askPending = ext.AskPending
 			knowledgeConfirmations = ext.KnowledgeConfirmations
@@ -1982,6 +1985,9 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 		"run_id":            h.RunID,
 		"run_status":        h.RunStatus,
 		"prompt_questions":  promptQuestions,
+	}
+	if syntheticSource != "" {
+		item["synthetic_source"] = syntheticSource
 	}
 	hydrateSteeringTimeline(h, item)
 	if len(knowledgeConfirmations) > 0 {

@@ -3438,6 +3438,7 @@ export interface ConversationHistoryItem {
     'run_terminal'?: RunTerminal;
     'seq'?: number;
     'sources'?: Array<object>;
+    'synthetic_source'?: string;
     'thinking_time_s'?: number;
 }
 export interface ConversationHistoryListResponse {

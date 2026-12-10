@@ -27,14 +27,6 @@ export interface ChatImperativeProps {
   disconnectConversationStream?: (conversationId: string) => void;
   uploadFiles?: (files: File[]) => void;
   openResumeSSE?: (conversationId: string) => void;
-  appendAutoAdvanceTurn?: (
-    conversationId: string,
-    driverMessage: string,
-  ) => void;
-  ensureAutoAdvanceUserTurn?: (
-    conversationId: string,
-    driverMessage: string,
-  ) => void;
   focusInput?: () => void;
   getLatestMessageText?: () => string | undefined;
 }

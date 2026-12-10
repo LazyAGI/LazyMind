@@ -111,6 +111,26 @@ describe("paper expansion progress", () => {
   });
 });
 
+describe("automatic workflow turns", () => {
+  it.each(["driver", "auto_continue"])("omits the %s prompt and keeps the reply and real user decisions", (source) => {
+    const decision = "接受当前版本，继续生成";
+    const records = [
+      { id: "request", query: "制作四页 PPT", result: "正在生成大纲" },
+      { id: "automatic", query: decision, synthetic_source: source, result: "已生成制作简报" },
+      { id: "approval", query: decision, result: "PPT 已生成" },
+    ];
+    const { container } = render(<MessageList
+      messageList={buildChatMessageListFromHistory(records, { reverseHistory: false })}
+      sendMessage={vi.fn()} regenerate={vi.fn()} stopGeneration={vi.fn()}
+      updateAssistantMessage={vi.fn()} renderText={(item) => <span>{item.delta}</span>}
+    />);
+    expect(container.querySelector('[data-chat-role="user"][data-chat-history-id="automatic"]')).toBeNull();
+    expect(screen.getAllByText(decision)).toHaveLength(1);
+    expect(screen.getByText("已生成制作简报")).toBeInTheDocument();
+    expect(screen.getByText("PPT 已生成")).toBeInTheDocument();
+  });
+});
+
 describe("external workflow control notifications", () => {
   // Emitted by the Codex / WorkBuddy dispatcher, then imported with role=user.
   const notification = "[LazyMind action_id=test-action]\nLazyMind workflow mcp-test-session has a control notification. Call workflow.state first; the notification may be delayed. When control.continuation=continue and admission.can_begin=true, call workflow.step.begin for a ready step. Execute only a granted external step_contract and publish/submit using its execution_handle. If executor_host is lazymind, let Core execute it. After submission, use the returned state to continue. Yield when awaiting_user, awaiting_executor, draining, stopped, binding_required, completed, or failed; do not poll while waiting. A human step requires review AFTER execution. Do not assume this notification means a review was approved. Do not create a new workflow.";

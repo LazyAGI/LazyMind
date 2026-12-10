@@ -1429,43 +1429,17 @@ export function useChatConversation({
     return true;
   };
 
-  async function syncGeneratingHistory(conversationId: string) {
-    try {
-      const statusRes = await ChatServiceApi().conversationServiceGetChatStatus(
-        {
-          conversationId,
-        },
-      );
-      if (!statusRes.data?.is_generating) {
-        return;
-      }
-      const historyRes =
-        await ChatServiceApi().conversationServiceGetConversationHistory({
-          name: conversationId,
-        });
-      const apiList = buildChatMessageListFromHistory(historyRes.data.history, {
-        isGenerating: true,
-      });
-      if (apiList.length === 0) {
-        return;
-      }
-      const cached =
-        conversationMessagesCache.current.get(conversationId) ?? [];
-      const baseList =
-        currentConversationIdRef.current === conversationId
-          ? messageListRef.current
-          : cached;
-      const merged = mergeChatMessageLists(apiList, baseList);
-      conversationMessagesCache.current.set(conversationId, merged);
-      streamManager.saveMessageList(conversationId, merged);
-      if (currentConversationIdRef.current === conversationId) {
-        scroll.trackNewContent(messageListRef.current, merged);
-        messageListRef.current = merged;
-        setMessageList(merged);
-        scroll.scrollToEnd();
-      }
-    } catch {
-      // ignore sync failures; resume SSE still proceeds
+  async function syncResumedHistory(conversationId: string, automaticTurn?: boolean) {
+    const [status, history] = await Promise.allSettled([
+      ChatServiceApi().conversationServiceGetChatStatus({ conversationId }),
+      ChatServiceApi().conversationServiceGetConversationHistory({ name: conversationId }),
+    ]);
+    const isGenerating = status.status === "fulfilled" && !!status.value.data?.is_generating;
+    // An automatic turn can finish before its start event reaches the browser.
+    if (history.status === "fulfilled" && (isGenerating || automaticTurn)) {
+      applyReconciledHistory(conversationId, buildChatMessageListFromHistory(history.value.data.history, {
+        isGenerating,
+      }));
     }
   }
 
@@ -1484,6 +1458,7 @@ export function useChatConversation({
   async function openResumeSSE(
     conversationId: string,
     isRecoveryCycle = false,
+    automaticTurn = false,
   ): Promise<boolean> {
     if (
       !onOpenResumeSSE ||
@@ -1532,8 +1507,8 @@ export function useChatConversation({
         conversationId,
         {},
         {
-          historyId: latestAssistant?.history_id,
-          afterSequence: Number(latestAssistant?.external_event_sequence || 0),
+          historyId: automaticTurn ? undefined : latestAssistant?.history_id,
+          afterSequence: automaticTurn ? 0 : Number(latestAssistant?.external_event_sequence || 0),
         },
       );
       const sse =
@@ -1566,69 +1541,6 @@ export function useChatConversation({
     } finally {
       if (pendingResumeRef.current === controller) pendingResumeRef.current = null;
     }
-  }
-
-  function ensureAutoAdvanceUserTurn(
-    conversationId: string,
-    driverMessage: string,
-  ) {
-    const text = (driverMessage || "").trim();
-    if (!text) return;
-
-    const cached = conversationMessagesCache.current.get(conversationId) ?? [];
-    const sourceList =
-      currentConversationIdRef.current === conversationId
-        ? messageListRef.current
-        : cached;
-    const lastUser = sourceList.findLast((msg) => msg?.role === RoleTypes.USER);
-    const alreadyHasUserTurn =
-      lastUser?.delta === text || lastUser?.display_delta === text;
-
-    if (alreadyHasUserTurn) {
-      conversationMessagesCache.current.set(conversationId, sourceList);
-      streamManager.saveMessageList(conversationId, sourceList);
-      return;
-    }
-
-    const create_time = new Date().toISOString();
-    const userMessage = {
-      delta: text,
-      display_delta: text,
-      role: RoleTypes.USER,
-      inputs: [{ input_type: "text", text }],
-      finish_reason: ChatConversationsResponseFinishReasonEnum.FinishReasonStop,
-      create_time,
-      model_mode: "value_engineering",
-      auto_advance: true,
-    };
-    const assistantMessage = {
-      role: RoleTypes.ASSISTANT,
-      delta: "",
-      reasoning_content: "",
-      finish_reason:
-        ChatConversationsResponseFinishReasonEnum.FinishReasonUnspecified,
-      answers: [],
-      sources: [],
-      model_mode: "value_engineering",
-    };
-    const nextList = [...sourceList, userMessage, assistantMessage];
-    conversationMessagesCache.current.set(conversationId, nextList);
-    streamManager.saveMessageList(conversationId, nextList);
-
-    if (currentConversationIdRef.current === conversationId) {
-      scroll.trackNewContent(messageListRef.current, nextList);
-      messageListRef.current = nextList;
-      setMessageList(nextList);
-      scroll.scrollToEnd();
-    }
-  }
-
-  function appendAutoAdvanceTurn(
-    conversationId: string,
-    driverMessage: string,
-  ) {
-    ensureAutoAdvanceUserTurn(conversationId, driverMessage);
-    void openResumeSSE(conversationId);
   }
 
   function appendWorkflowStepFeedback(
@@ -1704,30 +1616,13 @@ export function useChatConversation({
     let disposed = false;
     const handleAutoAdvance = (event: Event) => {
       const detail = (event as CustomEvent<ChatAutoAdvanceDetail>).detail;
-      if (!detail?.conversationId) return;
-      if (detail.phase === "append") {
-        ensureAutoAdvanceUserTurn(
-          detail.conversationId,
-          detail.driverMessage || "",
-        );
-        return;
-      }
-      if (detail.phase === "resume") {
-        if (detail.conversationId !== currentConversationIdRef.current) {
-          return;
-        }
-        // Conversation-level events (notably ask_pending) are emitted alongside
-        // the active chat stream. Reopening that same stream here disconnects it
-        // and replays the in-flight assistant turn, which renders the response
-        // twice. A resume is only needed when no chat stream is currently open
-        // (for example, a background auto-chat reaching a user boundary).
-        if (streamManager.hasActiveStream(detail.conversationId)) {
-          return;
-        }
-        void syncGeneratingHistory(detail.conversationId).finally(() => {
-          void openResumeSSE(detail.conversationId);
-        });
-      }
+      if (!detail?.conversationId || detail.conversationId !== currentConversationIdRef.current) return;
+      // An ask_pending event can also arrive on the active chat stream.
+      // Reopening it would replay the in-flight assistant response.
+      if (!detail.automaticTurn && streamManager.hasActiveStream(detail.conversationId)) return;
+      void syncResumedHistory(detail.conversationId, detail.automaticTurn).finally(() => {
+        void openResumeSSE(detail.conversationId, false, detail.automaticTurn);
+      });
     };
     window.addEventListener(CHAT_AUTO_ADVANCE_EVENT, handleAutoAdvance);
     const confirmationsLoading = new Map<string, Promise<void>>();
@@ -2172,7 +2067,7 @@ export function useChatConversation({
           ) {
             return existingPageOrder > itemPageOrder;
           }
-          if (item.role === RoleTypes.USER) return existing.role !== RoleTypes.USER;
+          if (item.role === RoleTypes.USER || item.role === RoleTypes.SYSTEM) return existing.role === RoleTypes.ASSISTANT;
           return item.archived_failure && existing.role === RoleTypes.ASSISTANT && !existing.archived_failure;
         });
         merged.splice(position < 0 ? merged.length : position, 0, item);
@@ -2370,24 +2265,24 @@ export function useChatConversation({
     ) {
       return false;
     }
-    const userMessage = messageListRef.current.findLast(
-      (item: any) => item.role === RoleTypes.USER,
+    const turnInput = messageListRef.current.findLast(
+      (item) => item.role === RoleTypes.USER || item.role === RoleTypes.SYSTEM,
     );
-    const regenerationInputs = getRegenerationInputs(userMessage);
+    const regenerationInputs = getRegenerationInputs(turnInput);
     if (regenerationInputs.length < 1) {
       message.error(t("chat.regenerateInputMissing"));
       return false;
     }
 
     let mailReplay;
-    if (userMessage?.mail_confirmation || userMessage?.mail_confirmation_replay_key) {
+    if (turnInput?.mail_confirmation || turnInput?.mail_confirmation_replay_key) {
       const previousAssistant = messageListRef.current[messageListRef.current.length - 1];
-      const metadata = mailConfirmationMetadata(userMessage.mail_confirmation);
+      const metadata = mailConfirmationMetadata(turnInput.mail_confirmation);
       if (metadata && ["failed", "interrupted"].includes(previousAssistant?.run_status)) {
         mailReplay = mailConfirmationReplays.current.get(
-          userMessage.mail_confirmation_replay_key,
+          turnInput.mail_confirmation_replay_key,
           currentConversationIdRef.current,
-          mailConfirmationTurnSignature(userMessage),
+          mailConfirmationTurnSignature(turnInput),
           metadata,
         );
       }
@@ -2427,7 +2322,7 @@ export function useChatConversation({
     // A rejected request may never have created a history row. Regenerating
     // without a persisted turn would replace the previous successful answer.
     const hasPersistedTurn = Boolean(
-      userMessage?.history_id ||
+      turnInput?.history_id ||
       (previousAssistant?.history_id && !previousAssistant.archived_failure),
     );
     const preservesFailedAttempt =
@@ -2468,9 +2363,9 @@ export function useChatConversation({
           : ChatConversationsRequestActionEnum.ChatActionNext,
         !hasPersistedTurn ? {
           ...mailReplay,
-          ...(userMessage.mentions?.length ? { mentions: userMessage.mentions } : {}),
-          ...(userMessage.cite_history_ids?.length
-            ? { cite_history_ids: userMessage.cite_history_ids }
+          ...(turnInput.mentions?.length ? { mentions: turnInput.mentions } : {}),
+          ...(turnInput.cite_history_ids?.length
+            ? { cite_history_ids: turnInput.cite_history_ids }
             : {}),
         } : mailReplay,
       );
@@ -2620,8 +2515,6 @@ export function useChatConversation({
     updateAssistantMessage,
     openSSE,
     openResumeSSE,
-    appendAutoAdvanceTurn,
-    ensureAutoAdvanceUserTurn,
     disconnectConversationStream,
     scroll,
   };

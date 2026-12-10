@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { RoleTypes } from "@/modules/chat/constants/common";
 import {
   buildCitedMessageText,
-  findLastUserMessageIndex,
+  findEditableUserMessageIndex,
   getCiteMessages,
   splitCiteMessages,
 } from "./citeMessage";
@@ -43,10 +43,19 @@ describe("splitCiteMessages", () => {
   });
 });
 
-describe("findLastUserMessageIndex", () => {
+describe("findEditableUserMessageIndex", () => {
   it("returns -1 when there is no user message", () => {
     const list = [{ role: RoleTypes.ASSISTANT }, { role: RoleTypes.ASSISTANT }];
-    expect(findLastUserMessageIndex(list)).toBe(-1);
+    expect(findEditableUserMessageIndex(list)).toBe(-1);
+  });
+
+  it("leaves the earlier user request read-only once an automatic turn follows", () => {
+    expect(findEditableUserMessageIndex([
+      { role: RoleTypes.USER },
+      { role: RoleTypes.ASSISTANT },
+      { role: RoleTypes.SYSTEM },
+      { role: RoleTypes.ASSISTANT },
+    ])).toBe(-1);
   });
 
   it("returns the index of the last user message", () => {
@@ -56,7 +65,7 @@ describe("findLastUserMessageIndex", () => {
       { role: RoleTypes.USER },
       { role: RoleTypes.ASSISTANT },
     ];
-    expect(findLastUserMessageIndex(list)).toBe(2);
+    expect(findEditableUserMessageIndex(list)).toBe(2);
   });
 });
 
