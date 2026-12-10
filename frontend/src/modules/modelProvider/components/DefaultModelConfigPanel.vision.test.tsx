@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ConfigProvider } from "antd";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetProbeHealthForTests, saveProbeHealth } from "../modelProbeHealth";
 import DefaultModelConfigPanel from "./DefaultModelConfigPanel";
 
 const mocks = vi.hoisted(() => ({
@@ -61,7 +62,10 @@ beforeEach(() => {
   mocks.models.mockResolvedValue({ data: { models: [] } });
   mocks.save.mockResolvedValue({ data: { selections: [] } });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  resetProbeHealthForTests();
+});
 
 describe("compact default model options", () => {
   it("shows the uploaded model logo in the selected value and refreshed options", async () => {
@@ -102,7 +106,7 @@ describe("compact default model options", () => {
     expect(option).not.toHaveTextContent("modelProvider.builtInModelSuffix");
   });
 
-  it("shows only the full model name on option hover and reveals the icon action on keyboard focus", async () => {
+  it("keeps model rows free of hover tooltips and reveals the icon action on keyboard focus", async () => {
     const name = "candidate-with-a-long-model-name";
     mocks.selections.mockResolvedValue({ data: { selections: [] } });
     mocks.models.mockResolvedValue({ data: { models: [{ ...identity, id: "candidate", name, model_type: "llm" }] } });
@@ -110,19 +114,38 @@ describe("compact default model options", () => {
     await openLlm();
     await screen.findByText(name, { selector: "strong" });
     const option = optionElement(name);
-    expect(option.closest("[role=option]")).toHaveAttribute("title", name);
-    fireEvent.mouseEnter(option);
-    expect(await screen.findByRole("tooltip")).toHaveTextContent(new RegExp(`^${name}$`));
-    fireEvent.mouseLeave(option);
+    expect(option.closest("[role=option]")).toHaveAttribute("title", "");
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(option);
+      act(() => vi.advanceTimersByTime(250));
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      fireEvent.mouseLeave(option);
+    } finally {
+      vi.useRealTimers();
+    }
 
     const select = within(screen.getByRole("group", { name: "modelProvider.module.llmChatTitle" })).getByRole("combobox");
     act(() => select.focus());
-    fireEvent.keyDown(select, { key: "Enter", code: "Enter", keyCode: 13 });
+    fireEvent.keyDown(select, { key: "Tab", code: "Tab", keyCode: 9 });
     const action = within(option.closest<HTMLElement>(".model-provider-probe-option")!).getByRole("button", { name: "modelProvider.probe.apply" });
     expect(action).toHaveFocus();
     expect(action).toHaveTextContent(/^$/);
     expect(action.querySelector(".anticon")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent(/^modelProvider\.probe\.applyLabel$/));
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect(mocks.probe).not.toHaveBeenCalled();
+
+    // Leave native button activation available without reaching the select's key handler.
+    expect(fireEvent.keyDown(action, { key: "Enter", code: "Enter", keyCode: 13 })).toBe(true);
+    expect(fireEvent.keyDown(action, { key: " ", code: "Space", keyCode: 32 })).toBe(true);
+    expect(mocks.save).not.toHaveBeenCalled();
+
+    act(() => select.focus());
+    fireEvent.keyDown(select, { key: "Enter", code: "Enter", keyCode: 13 });
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({ setSelectedModelsOpenAPIRequest: {
+      selections: [{ model_key: "llm", model_id: "candidate", source: "own" }],
+    } }));
     expect(mocks.probe).not.toHaveBeenCalled();
   });
 
@@ -140,53 +163,48 @@ describe("compact default model options", () => {
       expect(within(optionElement(name)).queryByLabelText("modelProvider.modality.outputAria")).not.toBeInTheDocument();
     }
     fireEvent.click(screen.getByText("custom-vision", { selector: ".model-provider-select-copy strong" }));
-    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({ setSelectedModelsOpenAPIRequest: {
       selections: [{ model_key: "llm", model_id: "vision-uuid", source: "own" }],
     } }));
   });
 
   it.each([
-    { scenario: "first setup", initialSelection: undefined },
-    { scenario: "replacement", initialSelection: selection },
-  ])("shows only the saved default until a verified $scenario is persisted", async ({ initialSelection }) => {
+    { scenario: "first setup", initialSelection: undefined, previousFailure: false },
+    { scenario: "replacement", initialSelection: selection, previousFailure: false },
+    { scenario: "first setup after a previous probe failure", initialSelection: undefined, previousFailure: true },
+  ])("saves a model row without probing on $scenario", async ({ initialSelection, previousFailure }) => {
     const candidate = { ...identity, id: "candidate", name: "Candidate", model_type: "llm" };
     const savedCandidate = { ...selection, model_id: candidate.id, name: candidate.name };
     let persisted = initialSelection ? [initialSelection] : [];
+    if (previousFailure) {
+      saveProbeHealth(candidate.id, "config", {
+        status: "failed", code: "authentication_failed", model_type: "llm", elapsed_ms: 2,
+      });
+    }
     mocks.selections.mockImplementation(async () => ({ data: { selections: persisted } }));
     mocks.models.mockResolvedValue({ data: { models: [candidate] } });
     mocks.save.mockImplementation(async () => {
       persisted = [savedCandidate];
       return { data: { selections: persisted } };
     });
-    mocks.probe.mockResolvedValueOnce({ data: { status: "failed", code: "authentication_failed", elapsed_ms: 2 } });
     const panel = renderPanel();
     const card = await screen.findByRole("group", { name: "modelProvider.module.llmChatTitle" });
     await openLlm();
     const candidateName = await screen.findByText(candidate.name, { selector: "strong" });
-    fireEvent.click(candidateName);
-
     const currentLabel = initialSelection ? "catalog-vision · Private gateway" : "modelProvider.requiredModelPlaceholder";
-    expect.soft(within(card).queryByText(currentLabel)).toBeVisible();
-    expect.soft(within(card).queryByText("Candidate · Private gateway")).not.toBeInTheDocument();
-    expect(mocks.probe).not.toHaveBeenCalled();
-    expect(mocks.save).not.toHaveBeenCalled();
-
-    const candidateRow = candidateName.closest<HTMLElement>(".model-provider-probe-option")!;
-    const apply = within(candidateRow).getByRole("button", { name: "modelProvider.probe.apply" });
-    expect.soft(apply).not.toHaveTextContent("modelProvider.probe.applyLabel");
-    fireEvent.click(apply);
-    await waitFor(() => expect(within(candidateRow).getByRole("status")).toHaveTextContent("modelProvider.probe.failed"));
-    expect(apply).toHaveAttribute("data-probe-status", "failed");
-    expect(apply).toHaveAccessibleName("modelProvider.probe.apply");
-    fireEvent.mouseEnter(apply);
-    await waitFor(() => expect(screen.getByText("modelProvider.probe.reason.authentication_failed")).toBeVisible());
-    expect(mocks.save).not.toHaveBeenCalled();
-    expect.soft(within(card).queryByText(currentLabel)).toBeVisible();
-
-    fireEvent.click(apply);
+    expect(within(card).getByText(currentLabel)).toBeVisible();
+    if (previousFailure) {
+      const row = candidateName.closest<HTMLElement>(".model-provider-probe-option")!;
+      const probe = within(row).getByRole("button", { name: "modelProvider.probe.apply" });
+      expect(probe).toBeEnabled();
+      expect(probe).toHaveAttribute("data-probe-status", "failed");
+      fireEvent.mouseEnter(probe);
+      await waitFor(() => expect(screen.getByText("modelProvider.probe.reason.authentication_failed")).toBeVisible());
+      fireEvent.mouseLeave(probe);
+    }
+    fireEvent.click(candidateName);
     await waitFor(() => expect(mocks.save).toHaveBeenCalledOnce());
-    expect(mocks.probe).toHaveBeenCalledTimes(2);
+    expect(mocks.probe).not.toHaveBeenCalled();
     expect(mocks.save).toHaveBeenCalledWith({ setSelectedModelsOpenAPIRequest: {
       selections: [{ model_key: "llm", model_id: candidate.id, source: "own" }],
     } });
@@ -197,26 +215,30 @@ describe("compact default model options", () => {
     expect(await screen.findByText("Candidate · Private gateway")).toBeVisible();
   });
 
-  it("discards a cancelled choice and keeps the saved default when a confirmed probe fails", async () => {
-    mocks.models.mockResolvedValue({ data: { models: [{ ...identity, id: "candidate", name: "Candidate", model_type: "llm" }] } });
-    mocks.probe.mockResolvedValue({ data: { status: "failed", code: "authentication_failed", elapsed_ms: 2 } });
+  it("keeps the probe icon independent from selecting a model row and allows retry after failure", async () => {
+    const candidate = { ...identity, id: "candidate", name: "Candidate", model_type: "llm" };
+    mocks.models.mockResolvedValue({ data: { models: [candidate] } });
+    mocks.probe.mockResolvedValueOnce({ data: { status: "failed", code: "authentication_failed", elapsed_ms: 2 } });
     renderPanel();
     await screen.findByText("catalog-vision · Private gateway");
     await openLlm();
-    fireEvent.click(await screen.findByText("Candidate", { selector: "strong" }));
-    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    expect(mocks.probe).not.toHaveBeenCalled();
+    await screen.findByText(candidate.name, { selector: "strong" });
+    const row = optionElement(candidate.name).closest<HTMLElement>(".model-provider-probe-option")!;
+    const probe = within(row).getByRole("button", { name: "modelProvider.probe.apply" });
+    fireEvent.click(probe);
     expect(mocks.save).not.toHaveBeenCalled();
-    expect(screen.getByText("catalog-vision · Private gateway")).toBeVisible();
-    await openLlm();
-    fireEvent.click(await screen.findByText("Candidate", { selector: "strong" }));
-    const apply = within(optionElement("Candidate").closest<HTMLElement>(".model-provider-probe-option")!).getByRole("button");
-    fireEvent.click(apply);
-    await waitFor(() => expect(apply).toHaveAttribute("data-probe-status", "failed"));
+    await waitFor(() => expect(probe).toHaveAttribute("data-probe-status", "failed"));
     expect(mocks.probe).toHaveBeenCalledWith({
       modelProviderId: "supplier", groupId: "group", modelId: "candidate",
     }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(mocks.save).not.toHaveBeenCalled();
+    expect(screen.getByText("catalog-vision · Private gateway")).toBeVisible();
+
+    fireEvent.mouseEnter(probe);
+    await waitFor(() => expect(screen.getByText("modelProvider.probe.reason.authentication_failed")).toBeVisible());
+    fireEvent.click(probe);
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledOnce());
+    expect(mocks.probe).toHaveBeenCalledTimes(2);
   });
 
   it("retains VLM selection when its modality row is hidden", async () => {
@@ -229,7 +251,6 @@ describe("compact default model options", () => {
     expect(within(optionElement("private-vlm")).queryByLabelText("modelProvider.modality.inputAria")).not.toBeInTheDocument();
     expect(within(optionElement("private-vlm")).queryByLabelText("modelProvider.modality.outputAria")).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("private-vlm", { selector: ".model-provider-select-copy strong" }));
-    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.save).toHaveBeenCalledWith({ setSelectedModelsOpenAPIRequest: {
       selections: [{ model_key: "vlm", model_id: "vlm-uuid", source: "own" }],
     } }));

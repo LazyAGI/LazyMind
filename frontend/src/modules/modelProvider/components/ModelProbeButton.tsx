@@ -9,6 +9,7 @@ import "./ModelProbeButton.scss";
 interface ModelProbeButtonProps extends ModelProbeIdentity {
   modelName: string;
   configurationKey?: string;
+  previousResult?: ModelProbeResult;
   onVerified?: () => void;
   signal?: AbortSignal;
   disabledReason?: string;
@@ -20,7 +21,7 @@ interface ModelProbeButtonProps extends ModelProbeIdentity {
 export function ModelProbeButton(props: ModelProbeButtonProps) {
   const { t } = useTranslation();
   const [pending, setPending] = useState(false);
-  const [result, setResult] = useState<ModelProbeResult>();
+  const [probeResult, setResult] = useState<ModelProbeResult>();
   const running = useRef(false);
   const sequence = useRef(0);
   const controller = useRef<AbortController>();
@@ -74,6 +75,7 @@ export function ModelProbeButton(props: ModelProbeButtonProps) {
       }
     }
   };
+  const result = pending ? undefined : probeResult ?? props.previousResult;
   const status = result?.status;
   const latency = result?.status === "passed" ? result.elapsed_ms >= 3000 ? "slow" : "normal" : undefined;
   const Icon = status === "passed" ? CheckCircleOutlined : status === "failed" ? CloseCircleOutlined : status === "accepted" ? ClockCircleOutlined : status === "unsupported" ? MinusCircleOutlined : ApiOutlined;

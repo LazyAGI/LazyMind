@@ -141,7 +141,6 @@ const chooseCandidateEmbedding = async () => {
   const select = await readyToSelect("modelProvider.module.embeddingTitle");
   fireEvent.mouseDown(select);
   fireEvent.click(await screen.findByText("New embedding", { selector: "strong" }));
-  fireEvent.click(document.activeElement!);
 };
 
 const expectLocalizedWarning = async (content: string) => {
@@ -982,7 +981,6 @@ describe("default capability configuration groups", () => {
     expect(within(group("modelProvider.module.llmChatTitle")).getByText("Demo model · Demo")).toBeInTheDocument();
     expect(screen.getByText("Other model", { selector: "strong" })).toBeInTheDocument();
     fireEvent.click(screen.getByText("Other model", { selector: "strong" }));
-    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModel).toHaveBeenCalled());
     expect(mocks.saveModel.mock.calls[0][0].setSelectedModelsOpenAPIRequest.selections).toEqual(expect.arrayContaining([
       expect.objectContaining({ model_key: "llm", model_id: "other-model" }),
@@ -1187,23 +1185,6 @@ describe("default capability configuration groups", () => {
     expect(mocks.configureService).toHaveBeenCalledWith("searchEngine");
   });
 
-  it("shows the full model name when hovering a dropdown option without selecting it", async () => {
-    const modelName = "tongyi-embedding-vision-plus-2026-03-06";
-    mocks.models.mockResolvedValue({ data: { models: [{ ...availableModel, name: modelName }] } });
-    renderPanel();
-    await screen.findByRole("region", { name: "modelProvider.defaults.basicTitle" });
-    fireEvent.mouseDown(await readyToSelect("modelProvider.module.ttsTitle"));
-    const optionName = await screen.findByText(modelName);
-    fireEvent.mouseEnter(optionName);
-    const tooltip = await screen.findByRole("tooltip");
-    expect(tooltip.textContent).toBe(modelName);
-    const popup = tooltip.closest(".ant-tooltip");
-    expect(popup).toHaveStyle({ pointerEvents: "none" });
-    expect(mocks.saveModel).not.toHaveBeenCalled();
-    fireEvent.mouseLeave(optionName);
-    await waitFor(() => expect(popup).toHaveClass("ant-tooltip-hidden"), { timeout: 2500 });
-  });
-
   it("keeps the selector visible when a search has no matches", async () => {
     renderPanel();
     await screen.findByRole("region", { name: "modelProvider.defaults.basicTitle" });
@@ -1235,7 +1216,6 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.ttsTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.ttsTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
-    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModel).toHaveBeenCalled());
     expect(group("modelProvider.module.ttsTitle")).toHaveClass("is-pending");
     expect(categoryButton("voice")).toHaveTextContent("0/2");
@@ -1357,7 +1337,6 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.llmChatTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.llmChatTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
-    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.saveModel).toHaveBeenCalled());
     expect(group("modelProvider.module.llmChatTitle")).toHaveClass("is-pending");
     expect(mocks.changed).not.toHaveBeenCalled();
@@ -1371,7 +1350,6 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.ttsTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.ttsTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
-    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(mocks.changed).toHaveBeenCalled());
     expect(group("modelProvider.module.ttsTitle")).toHaveClass("is-pending");
   });
@@ -1408,7 +1386,6 @@ describe("default capability configuration groups", () => {
     await readyToSelect("modelProvider.module.ttsTitle");
     fireEvent.mouseDown(within(group("modelProvider.module.ttsTitle")).getByRole("combobox"));
     fireEvent.click(await screen.findByText("Demo model"));
-    fireEvent.click(document.activeElement!);
     await waitFor(() => expect(group("modelProvider.module.ttsTitle")).not.toHaveClass("is-pending"));
     await act(async () => { resolveRefresh({ data: { selections: [] } }); });
     expect(group("modelProvider.module.ttsTitle")).not.toHaveClass("is-pending");

@@ -220,7 +220,7 @@ export default function DefaultModelConfigPanel({
   const { t, i18n } = useTranslation();
   const focusModality = useFocusModality();
   const language = i18n?.resolvedLanguage || i18n?.language;
-  const probeHealth = useSyncExternalStore(subscribeProbeHealth, probeHealthVersion, () => 0);
+  useSyncExternalStore(subscribeProbeHealth, probeHealthVersion, () => 0);
   const {
     visibleModuleConfigs,
     isAdmin,
@@ -331,8 +331,7 @@ export default function DefaultModelConfigPanel({
     );
     const optionState = moduleModelOptionStates[module.key];
     const optionLoading = optionState === "loading";
-    const isSelectable = (option: typeof options[number]) => isSelectableModelOption(option, lazyMindCloudAvailable) &&
-      !(probeHealth >= 0 && readModelProbeHealth(option.model.id)?.status === "failed");
+    const isSelectable = (option: typeof options[number]) => isSelectableModelOption(option, lazyMindCloudAvailable);
     const hasAvailableOptions = options.some(isSelectable);
     const keyword = (moduleModelSearchKeywords[module.key] || "").trim().toLowerCase();
     const visibleOptions = options.filter((option) =>
@@ -370,6 +369,10 @@ export default function DefaultModelConfigPanel({
     const saving = savingCapabilities.has(module.key) || (module.key === "embed_main" && previewingEmbedding);
     const editing = openCapability === module.key;
     const menuSignal = editing ? menuSession.current?.signal : undefined;
+    const selectModel = (value: string) => {
+      closeSelection();
+      if (value !== selectedValue) handleModelSelection(module.key, value);
+    };
     return { key: module.key, configured, node: (
       <div
         ref={module.key === highlightTarget ? highlightedRowRef : undefined}
@@ -502,6 +505,20 @@ export default function DefaultModelConfigPanel({
                 : t("modelProvider.optionalModelPlaceholder"))
           }
           {...selectInteractionProps}
+          onInputKeyDown={(event) => {
+            selectInteractionProps.onInputKeyDown();
+            if (!editing || event.key !== "Tab") return;
+            // rc-select otherwise treats Tab as selecting the active option.
+            event.stopPropagation();
+            if (event.shiftKey) return;
+            const activeId = event.currentTarget.getAttribute("aria-activedescendant");
+            const action = activeId && document.getElementById(activeId)
+              ?.querySelector<HTMLButtonElement>(".model-probe-control button:not(:disabled)");
+            if (action) {
+              event.preventDefault();
+              action.focus({ preventScroll: true });
+            }
+          }}
           showSearch
           suffixIcon={
             <span className="model-provider-select-suffix">
@@ -520,10 +537,7 @@ export default function DefaultModelConfigPanel({
             closeSelection();
             handleModelSelection(module.key, undefined);
           }}
-          onSelect={(value: string) => {
-            // Keep the persisted checkmark in place until the user activates the probe.
-            optionActions.current.get(value)?.querySelector("button")?.focus({ preventScroll: true });
-          }}
+          onSelect={selectModel}
           onSearch={(value) => {
             if (value.trim()) {
               setCollapsedSuppliers((current) => ({ ...current, [module.key]: [] }));
@@ -594,28 +608,21 @@ export default function DefaultModelConfigPanel({
                   return (
                     <Select.Option
                       key={value}
-                      title={displayName}
+                      title=""
                       disabled={probing || !isSelectable(option)}
                       label={renderModelValue(option)}
                       value={value}
                     >
                       <span className="model-provider-probe-option">
-                        <Tooltip
-                          title={displayName}
-                          placement="topLeft"
-                          overlayClassName="model-provider-option-tooltip"
-                          styles={{ root: { pointerEvents: "none" } }}
-                        >
-                          <span className="model-provider-select-option is-child" title="">
-                            <ProviderLogo provider={provider} logoUrl={model.logoDataUrl} compact />
-                            <span className="model-provider-select-copy">
-                              <strong>{displayName}</strong>
-                            </span>
-                            {formatContextWindow(model.maxInputTokens) ? (
-                              <span className="model-provider-context-badge">{formatContextWindow(model.maxInputTokens)}</span>
-                            ) : null}
+                        <span className="model-provider-select-option is-child">
+                          <ProviderLogo provider={provider} logoUrl={model.logoDataUrl} compact />
+                          <span className="model-provider-select-copy">
+                            <strong>{displayName}</strong>
                           </span>
-                        </Tooltip>
+                          {formatContextWindow(model.maxInputTokens) ? (
+                            <span className="model-provider-context-badge">{formatContextWindow(model.maxInputTokens)}</span>
+                          ) : null}
+                        </span>
                         {editing && <span
                           ref={(node) => {
                             if (node) optionActions.current.set(value, node);
@@ -639,14 +646,12 @@ export default function DefaultModelConfigPanel({
                           <ModelProbeButton modelId={model.id} modelName={displayName}
                             providerId={provider.id} groupId={option.group.id}
                             disabled={probing || !isSelectable(option)}
+                            previousResult={readModelProbeHealth(model.id)}
                             signal={menuSignal}
                             onPendingChange={(pending) => {
                               if (menuSignal && !menuSignal.aborted) setProbing(pending);
                             }}
-                            onVerified={() => {
-                              closeSelection();
-                              if (value !== selectedValue) handleModelSelection(module.key, value);
-                            }}
+                            onVerified={() => selectModel(value)}
                           />
                         </span>}
                       </span>
