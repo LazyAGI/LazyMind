@@ -110,6 +110,16 @@ describe("SkillOrganizeApprovalPanel", () => {
     await waitFor(() => expect(api.listSkillOrganizeApprovals).toHaveBeenCalledTimes(3));
     expect(screen.getByText("先处理草稿")).toBeVisible();
     expect(screen.getByText(/"succeeded":2,"failed":2/).parentElement).toHaveClass("is-warning");
+
+    api.listSkillOrganizeApprovals.mockResolvedValue([
+      { ...refreshed[0], items: [{ ...meeting, error: "整理项没有待审批正文" }] },
+      refreshed[1],
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "admin.memorySkillOrganizeApprovalReload" }));
+    expect(await screen.findByText("整理项没有待审批正文")).toBeVisible();
+    expect(screen.queryByText("先处理草稿")).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "会议纪要" })).toBeChecked();
+    expect(screen.getByRole("button", { name: /memorySkillOrganizeApprovalAccept.*"count":1/ })).toBeEnabled();
   });
 
   it("revokes accepted items separately from pending approval", async () => {

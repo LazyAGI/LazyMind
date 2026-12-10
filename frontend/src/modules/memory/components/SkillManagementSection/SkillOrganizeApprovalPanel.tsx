@@ -174,7 +174,7 @@ export default function SkillOrganizeApprovalPanel({
     const key = rowKey(task, item);
     const stale = item.status === "stale";
     const failure = requestErrors.get(key);
-    const reason = failure?.status === item.status ? (failure.message || item.error || t(requestFailed)) : item.error;
+    const reason = item.error || (failure?.status === item.status ? failure.message || t(requestFailed) : "");
     const selected = bucket === "pending" ? selectedPending : selectedAccepted;
     return (
       <article key={key} className="skill-draft-review__package">
