@@ -301,7 +301,7 @@ describe('paper library behavior', () => {
     });
     it.each(['queued', 'running'] as const)('explains and blocks single and batch deletion while a PDF is %s', async status => {
         const data = seedLibrary();
-        data.attachments[0].pdf_structure = { status };
+        data.attachments[0].pdf_structure = { status, available: false };
         writeLibrary(datasetId, data);
         await renderLibrary();
         fireEvent.mouseEnter(screen.getByRole('button', { name: 'Folder paper 的更多操作' }));
