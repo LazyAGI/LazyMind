@@ -2063,6 +2063,7 @@
   "2005096": {"en-US": "The knowledge index changed; retry after model switching finishes", "zh-CN": "知识库索引已变化，请在模型切换完成后重试"},
   "2005097": {"en-US": "The knowledge index is busy or has changed; refresh and retry", "zh-CN": "知识库索引正在处理或已变化，请刷新后重试"},
   "2005098": {"en-US": "Knowledge-base cleanup is incomplete; retry clearing before switching models", "zh-CN": "知识库清理尚未完成，请重试清理后再切换模型"},
+  "2005099": {"en-US": "Install and enable the RAG component before clearing text vectors", "zh-CN": "请安装并启用本地知识库组件，再清理文本向量"},
   "2005100": { "en-US": "Dataset write permission is required", "zh-CN": "需要知识库写入权限" },
   "2005101": { "en-US": "Library kind must be paper or document", "zh-CN": "知识库类型必须为论文库或文档库" },
   "2005102": { "en-US": "Library kind cannot be changed after it is set", "zh-CN": "知识库类型设置后不可更改" },
