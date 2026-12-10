@@ -168,6 +168,7 @@ const zhCN = {
     addFailed: "加入论文集失败，请重试",
   },
   pdfFormula: {
+    "incompleteExtraction": "公式提取可能不完整。请在 PDF 原页核对全部行。",
     "serviceRequired": "完整的公式、图表和原文解释功能需要先配置文档解析服务，并解析当前 PDF。原文阅读和自带目录仍可直接使用。",
     "configureService": "配置文档解析服务",
     "repairSuggested": "模型建议的公式修复",

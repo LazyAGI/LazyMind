@@ -42,8 +42,10 @@ func upgradePDFIRProjectionWithLimit(d *pdfir.Document, result pdfIRResult, limi
 	for i, b := range d.Blocks {
 		candidate := upgraded.Blocks[i]
 		candidate.Table = nil
+		candidate.FormulaStudy = nil
 		candidate.Image = nil
 		b.Table = nil
+		b.FormulaStudy = nil
 		b.Image = nil
 		if !reflect.DeepEqual(b, candidate) {
 			warn()

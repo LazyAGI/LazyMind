@@ -129,7 +129,7 @@ func GetReadingPreparation(w http.ResponseWriter, r *http.Request) {
 			}
 			status.RoundCompleted = map[string]int{"formula": 0, "figure": 0, "table": 0}
 			for _, b := range state.Document.Blocks {
-				scope := studyBlockScope(b.Type)
+				scope := studyBlockScope(b)
 				if scope == "" || !slices.Contains(p.Scopes, scope) {
 					continue
 				}
@@ -544,7 +544,7 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 		}
 		total = 1
 		for _, block := range state.Document.Blocks {
-			key := studyBlockScope(block.Type)
+			key := studyBlockScope(block)
 			if key != "" && scopes[key] {
 				total++
 			}
@@ -553,7 +553,7 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 			return result, e
 		}
 		for _, block := range state.Document.Blocks {
-			key := studyBlockScope(block.Type)
+			key := studyBlockScope(block)
 			if key == "" || !scopes[key] {
 				continue
 			}
@@ -653,8 +653,11 @@ func readingPreparationModelError(scope string, err error) error {
 	return &readingPreparationFailure{message: message, cause: err}
 }
 
-func studyBlockScope(blockType string) string {
-	switch blockType {
+func studyBlockScope(block pdfir.Block) string {
+	if block.FormulaStudy != nil && block.FormulaStudy.CombinedInto != "" {
+		return ""
+	}
+	switch block.Type {
 	case "formula":
 		return readingpolicy.Formula
 	case "image", "chart":

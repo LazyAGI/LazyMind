@@ -118,13 +118,13 @@ func readReadingCapabilities(state pdfIRResponse, source, dataset, document, use
 		for _, block := range d.Blocks {
 			index := -1
 			kind := "paper-reading"
-			switch block.Type {
-			case "formula":
+			switch studyBlockScope(block) {
+			case readingpolicy.Formula:
 				index = 0
 				kind = "formula-explanations"
-			case "image", "chart":
+			case readingpolicy.Figure:
 				index = 1
-			case "table":
+			case readingpolicy.Table:
 				index = 2
 			}
 			if index < 0 {
@@ -140,7 +140,10 @@ func readReadingCapabilities(state pdfIRResponse, source, dataset, document, use
 			var evidence []formulaEvidence
 			var err error
 			if index == 0 {
-				_, evidence, err = formulaExplanationContext(d, block.ID)
+				block, evidence, err = formulaExplanationContext(d, block.ID)
+				if block.FormulaStudy != nil && block.FormulaStudy.Incomplete {
+					c.ErrorMessage = "部分公式的结构化提取可能不完整，请核对 PDF 原页。"
+				}
 			} else {
 				_, evidence, err = paperVisualContext(d, block.ID)
 			}
@@ -168,6 +171,7 @@ func readReadingCapabilities(state pdfIRResponse, source, dataset, document, use
 					if index == 0 {
 						var value formulaExplanation
 						value, err = validateCachedFormulaExplanation(raw, evidence)
+						applyFormulaSourceWarnings(&value, block, language)
 						summary, explanation = value.Summary, value
 					} else {
 						var value paperVisualExplanation

@@ -49,7 +49,7 @@ import {PdfStudyDialog,type PinnedGeometry} from "./PdfStudyDialog";
 import {cropPdfBlockPreview} from './pdfBlockPreview';
 import { PdfTableStudy } from "./PdfTableStudy";
 import { PdfTableLayer, hasTableGeometry } from "./PdfTableLayer";
-import { formulaNumberMap, formulaReferenceForClick } from "./pdfFormulaReferences";
+import { effectiveStudyFormula, formulaNumberMap, formulaReferenceForClick } from "./pdfFormulaReferences";
 import type { FormulaEvidence,FormulaExplanation } from "@/modules/knowledge/api/formulaExplanation";
 import type { PdfIRBlock, PdfIRDocument } from "@/modules/knowledge/api/pdfIR";
 import { PdfFormulaLayer, hasFormulaGeometry } from "./PdfFormulaLayer";
@@ -268,7 +268,7 @@ export default function RenderPdf({
     setPendingStudyNavigation(undefined);
   };
   const studyPointer = useRef<{x:number;y:number}>();
-  const studyBlocks = useMemo(() => (formulaDocument?.blocks || []).filter(block => block.type === "formula" && !!block.latex?.trim()), [formulaDocument]);
+  const studyBlocks = useMemo(() => (formulaDocument?.blocks || []).filter(block => block.type === "formula" && !!block.latex?.trim() && !block.formula_study?.combined_into).map(effectiveStudyFormula), [formulaDocument]);
   const numberedFormulas = useMemo(() => formulaNumberMap(studyBlocks), [studyBlocks]);
   const studySourceKey = formulaDocument ? `${formulaDocument.source_sha256}:${formulaDocument.version}:${formulaDocument.projection_version || 0}:${formulaDocument.parser.name}:${formulaDocument.parser.model}` : "";
   useEffect(() => {
@@ -283,15 +283,15 @@ export default function RenderPdf({
     restoredStudyPinId.current=undefined;
     studyExplanationRef.current=undefined;
   };
-  const explainFormula = (block: PdfIRBlock) => { releasePinnedStudy();setVisualSelection(undefined);setTableStudyOpen(false); setStudySelection({block,explain:true}); setStudyOpen(true); };
+  const explainFormula = (block: PdfIRBlock) => { releasePinnedStudy();setVisualSelection(undefined);setTableStudyOpen(false); setStudySelection({block:effectiveStudyFormula(block),explain:true}); setStudyOpen(true); };
   const formulaPages = useMemo(() => {
     const pages = new Map<number, import("@/modules/knowledge/api/pdfIR").PdfIRBlock[]>();
-    for (const block of formulaDocument?.blocks || []) {
+    for (const block of studyBlocks) {
       if (!hasFormulaGeometry(block)) continue;
       pages.set(block.page, [...(pages.get(block.page) || []), block]);
     }
     return pages;
-  }, [formulaDocument]);
+  }, [studyBlocks]);
   const formulaCount = Array.from(formulaPages.values()).reduce((count, blocks) => count + blocks.length, 0);
   const quotaWaiting = pdfIRQuotaWaiting(pdfIR.state);
   const formulaBusy = pdfIR.starting || (pdfIR.state.status === "queued" && !quotaWaiting) || pdfIR.state.status === "running";
@@ -1127,13 +1127,16 @@ export default function RenderPdf({
     return {kind,blockId:block.id,page:block.page+1,title:readerLanguage==='zh'?`${name} · 第 ${block.page+1} 页`:`${name} · Page ${block.page+1}`,...(visualSelection?.type==='table'&&kind==='table'?{view:'visual' as const}:{})};
   };
   const showStudyPin=useCallback((record:PdfStudyPinRecord)=>{
-    const block=formulaDocument?.blocks.find(item=>item.id===record.blockId&&(record.kind === 'image' ? isPaperFigure(item.type) : item.type === record.kind));
-    if(!block)return false;
+    const rawBlock=formulaDocument?.blocks.find(item=>item.id===record.blockId&&(record.kind === 'image' ? isPaperFigure(item.type) : item.type === record.kind));
+    if(!rawBlock)return false;
+    const block=record.kind==='formula'
+      ? effectiveStudyFormula(formulaDocument?.blocks.find(item=>item.id===rawBlock.formula_study?.combined_into) ?? rawBlock)
+      : rawBlock;
     restoredStudyPinId.current=record.id;
     studyExplanationRef.current=record.explanation?{kind:record.kind,blockId:record.blockId,data:record.explanation}:undefined;
     setActiveStudyPinId(record.id);setStudyPinned(true);
     setStudyOpen(record.kind==='formula');setTableStudyOpen(record.kind==='table'&&record.view!=='visual');
-    setStudySelection(record.kind==='formula'?{block,explain:!record.explanation}:undefined);
+    setStudySelection(record.kind==='formula'?{block,explain:!record.explanation || block.id!==record.blockId}:undefined);
     setTableSelection(record.kind==='table'&&record.view!=='visual'?block:undefined);
     setVisualPreview(record.sourcePreview);
     setVisualSelection(record.kind==='image'||record.view==='visual'?block:undefined);

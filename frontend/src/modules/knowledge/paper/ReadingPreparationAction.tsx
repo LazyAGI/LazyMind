@@ -37,6 +37,7 @@ function StudyProgress({ state }: { state?: ReadingPreparation }) {
       const percent = cap?.total ? Math.min(100, Math.max(0, done / cap.total * 100)) : 0;
       return <div className="study-progress-row" role="listitem" key={id}>
         <div className="study-progress-row-main"><span className="study-progress-index" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span><strong>{name}</strong><span className="study-progress-count">{count}</span></div>
+        {cap?.error_message && cap.error_message !== state?.error_message && <small>{cap.error_message}</small>}
         {!!cap?.total && done < cap.total && <div className="study-progress-track" aria-hidden="true"><span style={{ width: `${percent}%` } as CSSProperties}/></div>}
       </div>;
     })}</div>

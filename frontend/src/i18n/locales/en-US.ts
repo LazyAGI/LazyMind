@@ -168,6 +168,7 @@ const enUS = {
     addFailed: "Could not add to the collection. Try again.",
   },
   pdfFormula: {
+    "incompleteExtraction": "The extracted formula may be incomplete. Check all lines in the original PDF.",
     "serviceRequired": "Full formula, figure and source explanations require a configured document parser and a parsed PDF. The original PDF and its bookmarks remain available.",
     "configureService": "Configure document parsing",
     "repairSuggested": "Model-suggested formula repair",

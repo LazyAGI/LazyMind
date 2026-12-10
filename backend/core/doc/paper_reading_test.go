@@ -102,7 +102,7 @@ func TestStudyStatusProjectsChartCoverage(t *testing.T) {
 	if err != nil || block.Type != "chart" || len(evidence) == 0 || evidence[0].Text != "Figure 1 | Throughput" {
 		t.Fatalf("chart evidence unavailable: %v %+v", err, evidence)
 	}
-	if studyBlockScope("chart") != "figure" {
+	if studyBlockScope(d.Blocks[0]) != "figure" {
 		t.Fatal("chart coverage is missing")
 	}
 	caps, err := readReadingCapabilities(pdfIRResponse{Document: &d}, "paper.pdf", "ds", "doc", "owner", nil)

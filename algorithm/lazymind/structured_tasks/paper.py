@@ -122,6 +122,9 @@ def formula_prompt(data):
     instruction = FORMULA_INSTRUCTION
     if data.language == 'en':
         instruction = instruction.replace('in Simplified Chinese', 'in English', 1)
+    if data.target_formula.source_incomplete:
+        instruction += (' The target formula extraction is marked incomplete. Explain only the intact expressions. '
+                        'State the missing source coverage and omit display_latex and repair_note.')
     if data.target_symbol is not None:
         instruction += FORMULA_FOCUS
     else:
