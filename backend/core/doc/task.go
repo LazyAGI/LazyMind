@@ -1405,6 +1405,7 @@ func startTaskInternal(r *http.Request, datasetID, taskID string) error {
 
 func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]StartTaskResult, error) {
 	resultsByTaskID := make(map[string]StartTaskResult, len(taskIDs))
+	parseTasks := make(map[string]orm.Task, len(taskIDs))
 	seen := map[string]struct{}{}
 	orderedUniqueIDs := make([]string, 0, len(taskIDs))
 	parseTaskIDs := make([]string, 0, len(taskIDs))
@@ -1473,6 +1474,7 @@ func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]
 				}
 				continue
 			}
+			parseTasks[taskID] = taskRow
 			parseTaskIDs = append(parseTaskIDs, taskID)
 		case TaskTypeReparse:
 			if !systemdeps.PythonComponentActive("rag") {
@@ -1488,6 +1490,7 @@ func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]
 				resultsByTaskID[taskID] = result
 				continue
 			}
+			parseTasks[taskID] = taskRow
 			reparseTaskIDs = append(reparseTaskIDs, taskID)
 		case TaskTypeCopy:
 			if !systemdeps.PythonComponentActive("rag") {
@@ -1512,6 +1515,23 @@ func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]
 		}
 	}
 
+	mergeParseResults := func(ids []string, items []StartTaskResult, err error) {
+		mergeTaskResults(items)
+		if err == nil {
+			return
+		}
+		for _, id := range ids {
+			if _, reported := resultsByTaskID[id]; reported {
+				continue
+			}
+			task := parseTasks[id]
+			resultsByTaskID[id] = StartTaskResult{
+				TaskID: id, DocumentID: task.DocID, DisplayName: task.DisplayName,
+				Status: "FAILED", SubmitStatus: "REJECTED", Message: SafeProcessingMessage(err.Error()),
+			}
+		}
+	}
+
 	parsingTaskIDs := append(append([]string{}, parseTaskIDs...), reparseTaskIDs...)
 	if len(parsingTaskIDs) > 0 {
 		controls, err := settings.LoadFeatureControls(r.Context(), store.DB(), common.UserID(r))
@@ -1529,12 +1549,12 @@ func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]
 			}
 		} else {
 			if len(parseTaskIDs) > 0 {
-				items, _ := startParseTasksInternal(r, datasetID, parseTaskIDs)
-				mergeTaskResults(items)
+				items, err := startParseTasksInternal(r, datasetID, parseTaskIDs)
+				mergeParseResults(parseTaskIDs, items, err)
 			}
 			if len(reparseTaskIDs) > 0 {
-				items, _ := startReparseTasksInternal(r, datasetID, reparseTaskIDs)
-				mergeTaskResults(items)
+				items, err := startReparseTasksInternal(r, datasetID, reparseTaskIDs)
+				mergeParseResults(reparseTaskIDs, items, err)
 			}
 		}
 	}
@@ -1560,10 +1580,18 @@ func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]
 			if result.Status == "STARTED" {
 				startedCount++
 			}
+			if result.Status == "FAILED" && result.Message != "" {
+				result.Message = SafeProcessingMessage(result.Message)
+			}
 			resultsResp = append(resultsResp, result)
 		}
 	}
 	if startedCount == 0 {
+		for _, result := range resultsResp {
+			if result.Message != "" {
+				return resultsResp, errors.New(SafeProcessingMessage(result.Message))
+			}
+		}
 		return resultsResp, fmt.Errorf("no tasks submitted successfully")
 	}
 	return resultsResp, nil
@@ -1723,6 +1751,9 @@ func startParseTasksAtLevel(ctx context.Context, userID, datasetID string, taskI
 		resultsResp := make([]StartTaskResult, 0, len(orderedUniqueIDs))
 		for _, taskID := range orderedUniqueIDs {
 			if result, ok := resultsByTaskID[taskID]; ok {
+				if result.Status == "FAILED" && result.Message != "" {
+					result.Message = SafeProcessingMessage(result.Message)
+				}
 				resultsResp = append(resultsResp, result)
 			}
 		}
@@ -1840,10 +1871,18 @@ func startParseTasksAtLevel(ctx context.Context, userID, datasetID string, taskI
 			if result.Status == "STARTED" {
 				startedCount++
 			}
+			if result.Status == "FAILED" && result.Message != "" {
+				result.Message = SafeProcessingMessage(result.Message)
+			}
 			resultsResp = append(resultsResp, result)
 		}
 	}
 	if startedCount == 0 {
+		for _, result := range resultsResp {
+			if result.Message != "" {
+				return resultsResp, errors.New(SafeProcessingMessage(result.Message))
+			}
+		}
 		return resultsResp, fmt.Errorf("no tasks submitted successfully")
 	}
 	return resultsResp, nil

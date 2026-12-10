@@ -33,6 +33,9 @@ func isMissingProcessingFile(message string) bool {
 // UI/MCP diagnostics must not carry upstream signed URLs, credentials or tracebacks.
 func SafeProcessingMessage(raw string) string {
 	text := extractParseTaskErrorMessage(raw)
+	if strings.Contains(strings.ToLower(text), "no algorithm binding") {
+		return "当前知识库缺少解析算法绑定，请恢复知识库配置后重试。"
+	}
 	if isMissingProcessingFile(text) {
 		return missingProcessingFileMessage
 	}

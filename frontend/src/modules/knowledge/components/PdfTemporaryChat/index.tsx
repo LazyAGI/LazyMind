@@ -156,8 +156,13 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     const scope = parseScopeRef.current;
     setRetrying(true);
     try {
-      await (retry ? retryDocumentParsed : ensureDocumentParsed)(datasetId, documentId);
+      const result = await (retry ? retryDocumentParsed : ensureDocumentParsed)(datasetId, documentId);
       if (scope !== parseScopeRef.current) return;
+      if (result?.status === "failed") {
+        setParseState("failed");
+        setParseError(result.error?.message || t("knowledge.pdfChatParseReasonUnknown"));
+        return;
+      }
       setParseAttempt(value => value + 1);
     } catch (error) {
       if (scope !== parseScopeRef.current) return;
