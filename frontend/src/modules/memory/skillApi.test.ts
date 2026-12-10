@@ -6,7 +6,7 @@ vi.mock("@/api/generated/core-client", () => ({
   SkillDraftsApiFactory: () => ({}), SkillFsApiFactory: () => ({}), SkillRevisionsApiFactory: () => ({}), SkillSharesApiFactory: () => ({}), SkillMarketApiFactory: () => api, SkillDiffApiFactory: () => ({}),
 }));
 vi.mock("@/components/request", () => ({ axiosInstance: http, BASE_URL: "", localizeErrorCode: vi.fn() }));
-import { buildSkillUpdatePayload, cancelSkillOrganizeTask, createSkillAsset, getSkillOrganizeTask, listSkillOrganizeApprovals, listSkillOrganizeTasks, getSkillAssetDetail, listSkillAssetsPage, normalizeSkillCallMode, organizeSkills, publishSkillToMarket, resolveSkillOrganizeApprovals } from "./skillApi";
+import { buildSkillUpdatePayload, cancelSkillOrganizeTask, createSkillAsset, getSkillOrganizeTask, listSkillOrganizeApprovals, listSkillOrganizeTasks, getSkillAssetDetail, listSkillAssetsPage, normalizeSkillCallMode, organizeSkills, publishSkillToMarket, resolveSkillOrganizeApprovals, waitForSkillOrganize } from "./skillApi";
 
 describe("skill import request lifetime", () => {
   it("forwards cancellation for personal and admin source imports", async () => {
@@ -52,6 +52,49 @@ describe("organize cancellation review marker", () => {
     expect((await listSkillOrganizeTasks())[0]).toMatchObject({pendingReview: pendingReview === true});
   });
 });
+describe("organize polling", () => {
+  it("recovers from a temporary gateway failure and returns the durable outcome", async () => {
+    vi.useFakeTimers();
+    try {
+      http.get.mockRejectedValueOnce({response: {status: 502}}).mockResolvedValueOnce({
+        data: {data: {items: [{requestid: "r", status: "skipped", error_code: "skill_organize_no_changes"}]}},
+      });
+      const pending = waitForSkillOrganize("r").catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await pending).toMatchObject({status: "skipped", errorCode: "skill_organize_no_changes"});
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops the polling delay immediately when cancelled", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      http.get.mockResolvedValueOnce({data: {data: {items: [{requestid: "r", status: "organize_plan"}]}}});
+      const pending = waitForSkillOrganize("r", controller.signal);
+      const rejection = expect(pending).rejects.toMatchObject({name: "AbortError"});
+      await vi.advanceTimersByTimeAsync(0);
+      controller.abort();
+      const timers = vi.getTimerCount();
+      await vi.advanceTimersByTimeAsync(2000);
+      await rejection;
+      expect(timers).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("returns the failed task from the existing request-specific error envelope", async () => {
+    http.get.mockRejectedValueOnce({response: {status: 500, data: {data: {
+      status: "failed", code: "skill_organize_model_timeout", error: "upstream timed out", failed_stage: "organize_plan",
+    }}}});
+    await expect(getSkillOrganizeTask("r")).resolves.toMatchObject({
+      requestId: "r", status: "failed", errorCode: "skill_organize_model_timeout", failedStage: "organize_plan",
+    });
+  });
+});
+
 describe("Skill discovery metadata and calling policy", () => {
   beforeEach(() => vi.clearAllMocks());
   it.each(["manual", "disabled"])("maps %s to manual only", (mode) => {
