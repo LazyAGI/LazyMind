@@ -6669,6 +6669,8 @@ const zhCN = {
       "查漏补缺：仅对所选对象中尚未生成切片的组执行切片并向量化，已有切片与向量保持不变。\n\n向量重建：对已有切片重新向量化；若某组尚无切片，则先切片再向量化。\n\n全部重解析：对所选对对象全部重新切片并向量化。",
     createReparseTaskFailed: "创建重解析任务失败",
     createReparseTaskSuccess: "创建重解析任务成功",
+    indexStageFailed: "索引失败",
+    reparseTaskPartial: "已受理 {{started}} 项，{{failed}} 项失败",
     reparseTaskName: "重解析 {{count}} 个文档",
     reparseTaskNameSingle: "重解析 - {{name}}",
     reparseTaskNameMulti: "重解析 {{name}} 等 {{count}} 个文档",

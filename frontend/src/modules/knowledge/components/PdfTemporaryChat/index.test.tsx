@@ -153,6 +153,18 @@ describe("document question context", () => {
     expect(screen.queryByText("Reader could not decode the PDF")).not.toBeInTheDocument();
   });
 
+  it("keeps the reason from the current reparse attempt when the previous status reported another failure", async () => {
+    const reason = "This knowledge base has no parsing algorithm binding";
+    getDocumentParseStatus.mockResolvedValueOnce({ status: "failed", error: { message: "Previous parse failed" } });
+    retryDocumentParsed.mockResolvedValueOnce({ status: "failed", error: { code: "PROCESSING_FAILED", message: reason } });
+    render(<PdfTemporaryChat datasetId="dataset-a" documentId="paper" fileName="paper.pdf" paperMode onClose={() => {}} />);
+    await screen.findByText("Previous parse failed");
+    fireEvent.click(screen.getByRole("button", { name: "knowledge.pdfChatRetryParse" }));
+    await screen.findByText(reason);
+    expect(screen.queryByText("Previous parse failed")).not.toBeInTheDocument();
+    expect(getDocumentParseStatus).toHaveBeenCalledTimes(1);
+  });
+
   it("explains how to configure a missing parser without showing internal configuration text", async () => {
     getDocumentParseStatus.mockResolvedValueOnce({status:"failed",error:{message:'dynamic_ocr_auth["mineru"] is not set in globals.config'}});
     render(<PdfTemporaryChat datasetId="dataset-a" documentId="parser-missing" fileName="manual.pdf" onClose={() => {}} />);

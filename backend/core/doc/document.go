@@ -1790,6 +1790,7 @@ type mergedDocRow struct {
 	Type             string
 	RelPath          string
 	DocumentStage    string
+	ProcessingError  *ProcessingDiagnostic
 	RetainedOnly     bool
 	PDFConvertResult string
 }
@@ -1861,7 +1862,7 @@ func loadDatasetDocuments(ctx context.Context, datasetID, keyword, pid string, a
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := applyManualReparseStages(ctx, datasetID, rows); err != nil {
+	if err := applyDocumentProcessingStages(ctx, datasetID, rows); err != nil {
 		return nil, 0, err
 	}
 	return rows, total, nil
@@ -2712,6 +2713,7 @@ func docFromRow(row mergedDocRow) Doc {
 		ConvertFileURI:         "",
 		RelPath:                row.RelPath,
 		DocumentStage:          row.DocumentStage,
+		ProcessingError:        row.ProcessingError,
 		RetainedOnly:           row.RetainedOnly,
 		PDFConvertResult:       pdfConvertResult,
 		ChildDocumentCount:     stats.ChildDocumentCount,

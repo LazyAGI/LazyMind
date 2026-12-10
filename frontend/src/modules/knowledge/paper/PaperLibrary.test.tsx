@@ -299,6 +299,34 @@ describe('paper library behavior', () => {
         expect(screen.queryByRole('menu')).not.toBeInTheDocument();
         expect(screen.queryByRole('dialog', { name: '文献详情' })).not.toBeInTheDocument();
     });
+    it.each(['queued', 'running'] as const)('explains and blocks single and batch deletion while a PDF is %s', async status => {
+        const data = seedLibrary();
+        data.attachments[0].pdf_structure = { status, available: false };
+        writeLibrary(datasetId, data);
+        await renderLibrary();
+        fireEvent.mouseEnter(screen.getByRole('button', { name: 'Folder paper 的更多操作' }));
+        const menu = await screen.findByRole('menuitem', { name: /彻底删除/ });
+        expect(menu).toHaveAttribute('aria-disabled', 'true');
+        expect(menu).toHaveTextContent(/PDF/);
+        fireEvent.click(screen.getByRole('checkbox', { name: '选择 Folder paper' }));
+        expect(screen.getByRole('button', { name: '彻底删除' })).toBeDisabled();
+        expect(deleteLibraryPapers).not.toHaveBeenCalled();
+    });
+
+    it('keeps every selected paper when batch deletion is cancelled', async () => {
+        await renderLibrary();
+        fireEvent.click(screen.getByRole('checkbox', { name: '选择 Folder paper' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: '选择 Other favorite' }));
+        const selection = screen.getByRole('region', { name: '已选论文' });
+        fireEvent.click(within(selection).getByRole('button', { name: '彻底删除' }));
+        const confirm = await screen.findByRole('dialog', { name: '彻底删除 2 篇论文？' });
+        expect(deleteLibraryPapers).not.toHaveBeenCalled();
+        fireEvent.click(within(confirm).getByRole('button', { name: /取\s*消|Cancel/ }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        expect(deleteLibraryPapers).not.toHaveBeenCalled();
+        expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
+    });
+
     it('refreshes import notifications immediately after permanently deleting a paper', async () => {
         let removed = false;
         const operation = (): ImportOperation => ({ id: 'upload', entry_type: 'pdf_upload', target_dataset_id: datasetId, source: { file_name: 'paper.pdf' }, status: removed ? 'removed' : 'succeeded', created_at: '2026-10-27T01:00:00Z', summary: { total: 1, ready: removed ? 0 : 1, metadata_only: 0, skipped: 0, active: 0, failed: 0, canceled: 0, deleted: 0, removed: removed ? 1 : 0, resolved_later: 0, retryable: 0, needs_action: 0 } });
@@ -496,7 +524,6 @@ describe('paper library behavior', () => {
         fireEvent.click(folderTitle(/第一个文件夹/));
         expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
         expect(document.querySelector(".paper-library-view-heading")).toBeInTheDocument();
-        expect(screen.getByRole("region", { name: "子目录" })).toBeInTheDocument();
         fireEvent.click(folderTitle(/子目录/));
         expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
         fireEvent.click(browse().getByRole('button', { name: /收藏/ }));
@@ -505,25 +532,26 @@ describe('paper library behavior', () => {
         expect(screen.getByRole('heading', { name: 'Unfiled paper' })).toBeInTheDocument();
         expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
     });
-    it('expands child directories, opens a directory, and collapses them again when returning', async () => {
+    it('keeps nested folder navigation in the sidebar without child folder cards above the paper list', async () => {
         const data = readLibrary(datasetId);
-        for (let index = 3; index <= 8; index++)
-            data.folders.push({ id: `topic-${index}`, name: `主题${index}` });
-        data.papers[2].folderId = 'topic-8';
+        data.folders.push({ id: 'nested', name: '实验记录', parentId: 'first' });
+        data.papers[0].folderId = 'nested';
         writeLibrary(datasetId, data);
         await renderLibrary();
-        let directories = within(screen.getByRole('region', { name: '子目录' }));
-        expect(directories.queryByRole('button', { name: /主题8/ })).not.toBeInTheDocument();
-        fireEvent.click(directories.getByRole('button', { name: '展开全部（8）' }));
-        expect(directories.getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true');
-        fireEvent.click(directories.getByRole('button', { name: /主题8.*1 篇/ }));
-        expect(screen.getByRole('heading', { name: '主题8' })).toBeInTheDocument();
-        expect(screen.getByRole('heading', { name: 'Unfiled paper' })).toBeInTheDocument();
-        expect(screen.queryByRole('heading', { name: 'Folder paper' })).not.toBeInTheDocument();
+
+        fireEvent.click(folderTitle(/第一个文件夹/));
+        expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
+        expect(screen.queryByRole('region', { name: '子目录' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /实验记录.*1 篇/ })).not.toBeInTheDocument();
+
+        fireEvent.click(folderTitle(/实验记录/));
+        expect(screen.getByRole('heading', { name: '实验记录' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Unfiled paper' })).not.toBeInTheDocument();
+
         fireEvent.click(browse().getByRole('button', { name: /全部/ }));
-        directories = within(screen.getByRole('region', { name: '子目录' }));
-        expect(directories.getByRole('button', { name: '展开全部（8）' })).toHaveAttribute('aria-expanded', 'false');
-        expect(directories.queryByRole('button', { name: /主题8/ })).not.toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Unfiled paper' })).toBeInTheDocument();
+        expect(screen.queryByRole('region', { name: '子目录' })).not.toBeInTheDocument();
     });
     it('adds a PDF from metadata-only paper details and blocks a reliably different paper before upload', async () => {
         const data = readLibrary(datasetId);

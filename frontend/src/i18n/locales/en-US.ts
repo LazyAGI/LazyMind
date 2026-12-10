@@ -6762,6 +6762,8 @@ const enUS = {
       "Fill gaps: slice and embed only groups that have no segments yet; existing segments and vectors are left unchanged.\n\nRebuild vectors: re-embed existing segments; groups without segments are sliced first, then embedded.\n\nFull reparse: re-slice and re-embed all selected targets.",
     createReparseTaskFailed: "Failed to create reparse task",
     createReparseTaskSuccess: "Reparse task created successfully",
+    indexStageFailed: "Indexing failed",
+    reparseTaskPartial: "{{started}} accepted, {{failed}} failed",
     reparseTaskName: "Reparse {{count}} documents",
     reparseTaskNameSingle: "Reparse - {{name}}",
     reparseTaskNameMulti: "Reparse {{name}} and {{count}} others",
