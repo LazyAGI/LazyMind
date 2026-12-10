@@ -10204,6 +10204,7 @@ components:
                         - timeout
                         - connection_error
                         - invalid_response
+                        - response_too_large
                         - empty_response
                         - upstream_error
                         - configuration_changed

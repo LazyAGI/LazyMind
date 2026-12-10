@@ -6979,6 +6979,7 @@ export const ModelProbeResponseCodeEnum = {
     Timeout: 'timeout',
     ConnectionError: 'connection_error',
     InvalidResponse: 'invalid_response',
+    ResponseTooLarge: 'response_too_large',
     EmptyResponse: 'empty_response',
     UpstreamError: 'upstream_error',
     ConfigurationChanged: 'configuration_changed',

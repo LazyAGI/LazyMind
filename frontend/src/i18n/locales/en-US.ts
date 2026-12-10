@@ -979,6 +979,7 @@ const enUS = {
         timeout: "The test timed out. Try again later.",
         connection_error: "Unable to reach the model service. Check the API address.",
         invalid_response: "The service returned an unrecognized response.",
+        response_too_large: "The response exceeded the test size limit.",
         empty_response: "The model did not return a valid result.",
         upstream_error: "The test failed. Check the model service.",
         configuration_changed: "Configuration changed. Run the test again.",

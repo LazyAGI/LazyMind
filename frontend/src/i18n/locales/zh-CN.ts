@@ -973,6 +973,7 @@ const zhCN = {
         timeout: "测试超时，请稍后重试。",
         connection_error: "无法连接模型服务，请检查API地址。",
         invalid_response: "模型服务返回了无法识别的结果。",
+        response_too_large: "响应超过测试大小限制。",
         empty_response: "模型服务未返回有效结果。",
         upstream_error: "测试未通过，请检查模型服务。",
         configuration_changed: "配置已变化，请重新测试。",
