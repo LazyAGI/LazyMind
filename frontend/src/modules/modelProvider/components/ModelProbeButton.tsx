@@ -9,7 +9,7 @@ import "./ModelProbeButton.scss";
 interface ModelProbeButtonProps extends ModelProbeIdentity {
   modelName: string;
   configurationKey?: string;
-  onVerified?: () => void;
+  onVerified?: (status: "passed" | "accepted") => void;
   signal?: AbortSignal;
   disabledReason?: string;
   disabled?: boolean;
@@ -56,7 +56,7 @@ export function ModelProbeButton(props: ModelProbeButtonProps) {
       if (request === sequence.current && !abort.signal.aborted) {
         if (props.configurationKey !== undefined) saveProbeHealth(props.modelId, props.configurationKey, next);
         setResult(next);
-        if (next.status === "passed" || next.status === "accepted") props.onVerified?.();
+        if (next.status === "passed" || next.status === "accepted") props.onVerified?.(next.status);
       }
     } catch (error) {
       if (request === sequence.current && !abort.signal.aborted) {

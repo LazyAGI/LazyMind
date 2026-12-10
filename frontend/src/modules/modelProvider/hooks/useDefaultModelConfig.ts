@@ -1085,7 +1085,7 @@ export function useDefaultModelConfig({
     setSavingCapabilities(new Set(savingCapabilitiesRef.current));
   };
 
-  const applyModelSelection = (capability: ModelCapability, value?: string) => {
+  const applyModelSelection = (capability: ModelCapability, value?: string, onApplied?: (name: string) => void) => {
     if (savingCapabilitiesRef.current.has(capability)) return;
     const chosenOption = moduleModelOptions[capability]?.find((option) => option.value === value);
     const identity = value ? parseModelValue(value) : undefined;
@@ -1111,6 +1111,7 @@ export function useDefaultModelConfig({
           ...current,
           [capability]: Boolean(row && row.source !== "cloud" && row.share),
         }));
+        if (row) onApplied?.(row.name);
         if (row && capability === highlightTarget) onHighlightResolved?.();
         if (capability === "llm") {
           useModelSelectionStore.getState().resetForNewChat();
@@ -1126,9 +1127,10 @@ export function useDefaultModelConfig({
   const handleModelSelection = (
     capability: ModelCapability,
     value?: string,
+    onApplied?: (name: string) => void,
   ) => {
     if (capability !== "embed_main") {
-      applyModelSelection(capability, value);
+      applyModelSelection(capability, value, onApplied);
       return;
     }
     if (value === selectedModels.embed_main || previewingEmbedding || savingCapabilitiesRef.current.has(capability)) return;
@@ -1167,7 +1169,7 @@ export function useDefaultModelConfig({
       }
       if (preview.can_switch && (preview.outcome === "empty" || preview.outcome === "unchanged")) {
         setPreviewingEmbedding(false);
-        applyModelSelection(capability, value);
+        applyModelSelection(capability, value, onApplied);
         return;
       }
       if (preview.can_switch && preview.outcome === "same") {
@@ -1180,7 +1182,7 @@ export function useDefaultModelConfig({
           onOk: () => {
             if (request !== embeddingSwitchRevision.current) return;
             setPreviewingEmbedding(false);
-            applyModelSelection(capability, value);
+            applyModelSelection(capability, value, onApplied);
           },
           onCancel: () => {
             if (request === embeddingSwitchRevision.current) setPreviewingEmbedding(false);
@@ -1233,6 +1235,10 @@ export function useDefaultModelConfig({
               completed = true;
               setPreviewingEmbedding(false);
               if (capability === highlightTarget) onHighlightResolved?.();
+              if (onApplied) {
+                const name = moduleModelOptions[capability]?.find((option) => option.value === value)?.model.name;
+                onApplied(name || candidate.modelId);
+              }
               message.success(t("modelProvider.embeddingSwitchManualParse"));
             } finally {
               if (request === embeddingSwitchRevision.current) {

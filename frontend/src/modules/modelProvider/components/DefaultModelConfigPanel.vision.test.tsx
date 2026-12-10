@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { ConfigProvider } from "antd";
+import { ConfigProvider, message } from "antd";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DefaultModelConfigPanel from "./DefaultModelConfigPanel";
 
@@ -233,8 +233,17 @@ describe("compact default model options", () => {
 
     fireEvent.mouseEnter(probe);
     await waitFor(() => expect(screen.getByText("modelProvider.probe.reason.authentication_failed")).toBeVisible());
+    const success = vi.spyOn(message, "success");
+    let finishSave!: (response: unknown) => void;
+    mocks.save.mockReturnValueOnce(new Promise(resolve => { finishSave = resolve; }));
     fireEvent.click(probe);
     await waitFor(() => expect(mocks.save).toHaveBeenCalledOnce());
+    expect(success).not.toHaveBeenCalled();
+    finishSave({ data: { selections: [{ ...selection, model_id: candidate.id, name: candidate.name }] } });
+    await waitFor(() => expect(success).toHaveBeenCalledWith({
+      content: "modelProvider.probe.selectionApplied", duration: 1,
+    }));
+    success.mockRestore();
     expect(mocks.probe).toHaveBeenCalledTimes(2);
   });
 

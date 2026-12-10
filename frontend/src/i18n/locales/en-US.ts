@@ -954,6 +954,7 @@ const enUS = {
     probe: {
       apply: "Test and use {{name}}",
       applyLabel: "Test and use",
+      selectionApplied: "{{slot}} switched to {{model}}. Connection test passed.",
       embeddingDimensions: "Embedding dimensions: {{dimensions}}",
       action: "Test connection: {{name}}",
       running: "Testing {{name}}",

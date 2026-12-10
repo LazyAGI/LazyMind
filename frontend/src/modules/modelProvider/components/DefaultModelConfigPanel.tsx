@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactElement } from "react";
-import { Alert, Button, Select, Skeleton, Switch, Tag, Tooltip } from "antd";
+import { Alert, Button, message, Select, Skeleton, Switch, Tag, Tooltip } from "antd";
 import {
   CheckCircleOutlined,
   AudioOutlined,
@@ -367,9 +367,15 @@ export default function DefaultModelConfigPanel({
     const saving = savingCapabilities.has(module.key) || (module.key === "embed_main" && previewingEmbedding);
     const editing = openCapability === module.key;
     const menuSignal = editing ? menuSession.current?.signal : undefined;
-    const selectModel = (value: string) => {
+    const selectModel = (value: string, tested = false) => {
       closeSelection();
-      if (value !== selectedValue) handleModelSelection(module.key, value);
+      if (value === selectedValue) return;
+      handleModelSelection(module.key, value, tested ? (modelName) => {
+        void message.success({
+          content: t("modelProvider.probe.selectionApplied", { slot: moduleTitle, model: modelName }),
+          duration: 1,
+        });
+      } : undefined);
     };
     return { key: module.key, configured, node: (
       <div
@@ -531,7 +537,7 @@ export default function DefaultModelConfigPanel({
             closeSelection();
             handleModelSelection(module.key, undefined);
           }}
-          onSelect={selectModel}
+          onSelect={(value: string) => selectModel(value)}
           onSearch={(value) => {
             if (value.trim()) {
               setCollapsedSuppliers((current) => ({ ...current, [module.key]: [] }));
@@ -644,7 +650,7 @@ export default function DefaultModelConfigPanel({
                             onPendingChange={(pending) => {
                               if (menuSignal && !menuSignal.aborted) setProbing(pending);
                             }}
-                            onVerified={() => selectModel(value)}
+                            onVerified={(status) => selectModel(value, status === "passed")}
                           />
                         </span>}
                       </span>
