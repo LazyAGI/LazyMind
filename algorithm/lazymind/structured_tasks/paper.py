@@ -1,29 +1,51 @@
 """Prompts and output compatibility for versioned paper tasks."""
+import json
 import re
 
 
 _JSON_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
 _JSON_COLON = re.compile(r'\s*:\s*')
-# Match valid escapes as pairs so an already doubled backslash is never revisited.
-_JSON_ESCAPE = re.compile(r'\\(?:["\\/bfnrtu]|([A-Za-z]))')
+# Consume escaped backslashes and Unicode escapes as complete tokens.
+_JSON_ESCAPE = re.compile(r'\\(?:u[0-9A-Fa-f]{4}|([A-Za-z]+)|["\\/])')
 _INLINE_MATH = re.compile(r'(?<![\\$])(\$\$?)(?!\$)[^$]+?(?<!\\)\1(?!\$)')
+# Exact TeX command names whose first letter also starts a JSON escape.
+_OVERLAPPING_COMMANDS = frozenset("""
+    bar because begin beta bf binom boldsymbol boxed bmod breve bullet
+    fbox flat forall frac
+    nabla natural neg neq newcommand newline ni nolimits normalsize not notin nu
+    rangle rbrace rceil rfloor rho right rightarrow rightharpoonup rightharpoondown
+    rightleftharpoons rm root rule
+    tag tau text textbf textit textnormal textrm textsf texttt tfrac theta tilde times tiny top
+    underbrace underline underset unicode uparrow updownarrow upharpoonleft upharpoonright upsilon
+""".split())
 
 
-def repair_formula_json_escapes(raw):
-    """Repair illegal command escapes only in formula strings and delimited math."""
-    def escape_commands(fragment):
-        return _JSON_ESCAPE.sub(lambda match: '\\' + match[0] if match[1] else match[0], fragment)
+def _normalize_math_escapes(fragment):
+    def replace(match):
+        command = match[1]
+        if command is None:
+            return match[0]
+        if command in _OVERLAPPING_COMMANDS or command[0] not in 'bfnrtu':
+            return '\\' + match[0]
+        if command[0] != 'u' and command[1:2].islower():
+            raise ValueError('ambiguous JSON escape in formula')
+        return match[0]
 
+    return _JSON_ESCAPE.sub(replace, fragment)
+
+
+def normalize_formula_output_json(raw):
+    """Restore single-backslash TeX commands only in formula strings and delimited math."""
     parts = []
     previous = None
     cursor = 0
     for token in _JSON_STRING.finditer(raw):
         if previous is not None and _JSON_COLON.fullmatch(raw, previous.end(), token.start()):
-            key = previous[0]
-            if key in {'"display_latex"', '"symbol"'}:
-                repaired = escape_commands(token[0])
-            elif key in {'"summary"', '"explain"', '"reading"', '"meaning"', '"text"', '"repair_note"'}:
-                repaired = _INLINE_MATH.sub(lambda match: escape_commands(match[0]), token[0])
+            key = json.loads(previous[0])
+            if key in {'display_latex', 'symbol'}:
+                repaired = _normalize_math_escapes(token[0])
+            elif key in {'summary', 'explain', 'reading', 'meaning', 'text', 'repair_note'}:
+                repaired = _INLINE_MATH.sub(lambda match: _normalize_math_escapes(match[0]), token[0])
             else:
                 repaired = token[0]
             if repaired != token[0]:

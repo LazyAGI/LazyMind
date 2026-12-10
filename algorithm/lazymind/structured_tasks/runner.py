@@ -122,12 +122,9 @@ def run_registered_task(request, task_id, *, call_model, configure_model, call_e
                 raw = raw[8:-3].strip()
             elif raw.startswith('```\n') and raw.endswith('```'):
                 raw = raw[4:-3].strip()
-            try:
-                parsed = json.loads(raw, object_pairs_hook=_unique_object if spec.reject_duplicate_keys else None)
-            except json.JSONDecodeError as exc:
-                if spec.repair_invalid_escape is None or exc.msg != r'Invalid \escape':
-                    raise
-                parsed = json.loads(spec.repair_invalid_escape(raw), object_pairs_hook=_unique_object)
+            normalized = spec.normalize_output_json(raw) if spec.normalize_output_json else raw
+            unique_keys = spec.reject_duplicate_keys or normalized != raw
+            parsed = json.loads(normalized, object_pairs_hook=_unique_object if unique_keys else None)
             validated = spec.output_schema.model_validate(parsed)
             if spec.validate_output is not None:
                 spec.validate_output(data, validated)
