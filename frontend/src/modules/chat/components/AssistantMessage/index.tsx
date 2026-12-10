@@ -64,6 +64,29 @@ import {
 } from "@/modules/knowledge/api/translation";
 import { usePdfSelectionTranslation } from "@/modules/knowledge/pages/knowledge/translationUiState";
 
+function isCodeIdentifierSelection(element: Element, range: Range, text: string): boolean {
+  const code = element.closest("code, pre");
+  if (!code) return false;
+  const content = code.textContent || "";
+  const before = range.cloneRange();
+  before.selectNodeContents(code);
+  before.setEnd(range.startContainer, range.startOffset);
+  const offset = before.toString().length;
+  if (/^(?:[A-Za-z_$][\w$]*(?:[._][A-Za-z_$][\w$]*)+|[A-Za-z][a-z][A-Za-z0-9]*[A-Z][A-Za-z0-9]*|[A-Z][A-Z0-9]+)(?:\(\))?$/.test(text)) {
+    return true;
+  }
+
+  const declarationStart = Math.max(
+    content.lastIndexOf(";", offset - 1),
+    content.lastIndexOf("{", offset - 1),
+    content.lastIndexOf("}", offset - 1),
+  ) + 1;
+  const declaration = content.slice(declarationStart).match(/^\s*font-family\s*:[^;{}]+/i)?.[0];
+  return !!declaration &&
+    offset >= declarationStart + declaration.indexOf(":") + 1 &&
+    offset + range.toString().length <= declarationStart + declaration.length;
+}
+
 interface FeedbackState {
   showModal: boolean;
   isSubmitting: boolean;
@@ -315,6 +338,7 @@ const AssistantMessage = (props: any) => {
   }, [askDraftKey, item.ask_answered]);
   const selectionActionsRef = useRef<HTMLDivElement | null>(null);
   const citeSelectionTextRef = useRef("");
+  const preserveTranslationSelection = useRef(false);
   const [translationSource, setTranslationSource] = useState("");
   const onTranslationError = useCallback((error: unknown) => {
     if (error instanceof TranslationUnavailableError && error.reason === "service_not_configured") {
@@ -381,6 +405,7 @@ const AssistantMessage = (props: any) => {
     selectionActionsRef.current?.remove();
     selectionActionsRef.current = null;
     citeSelectionTextRef.current = "";
+    preserveTranslationSelection.current = false;
   }, []);
 
   const handleCiteSelectedText = useCallback(() => {
@@ -418,10 +443,11 @@ const AssistantMessage = (props: any) => {
   const handleTranslateSelectedText = useCallback(() => {
     const selectedText = citeSelectionTextRef.current.trim();
     if (!selectedText) return;
+    const preserveVerbatim = preserveTranslationSelection.current;
     setTranslationSource(selectedText);
     window.getSelection()?.removeAllRanges();
     hideCiteButton();
-    void translateSelectedText(selectedText);
+    void translateSelectedText(selectedText, { preserveVerbatim });
   }, [hideCiteButton, translateSelectedText]);
 
   const handleTranslateSelectedTextRef = useRef(handleTranslateSelectedText);
@@ -578,6 +604,7 @@ const AssistantMessage = (props: any) => {
       Math.max(horizontalInset, window.innerWidth - horizontalInset),
     );
 
+    preserveTranslationSelection.current = isCodeIdentifierSelection(element, range, selectedText);
     showCiteButton(selectedText, Math.max(8, top - 42), clampedLeft);
   };
 

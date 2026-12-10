@@ -596,6 +596,49 @@ describe("AssistantMessage cancellation", () => {
     });
   });
 
+  it.each([
+    { term: "PingFang SC", before: 'body { font-family: "Segoe UI",\n "', after: '", sans-serif; }' },
+    { term: "torch.compile", before: "optimized_model = ", after: "(model)" },
+    { term: "max_num_seqs", before: "config.", after: " = 32" },
+    { term: "PyTorch", before: "framework = ", after: "" },
+  ])("preserves $term selected from an assistant code block", async ({ term, before, after }) => {
+    vi.mocked(translateSelectionText).mockClear();
+    render(
+      <AssistantMessage
+        item={{
+          id: "assistant-code-translation",
+          history_id: "history-code-translation",
+          seq: 9,
+          role: "assistant",
+          delta: "CSS example",
+          finish_reason: ChatConversationsResponseFinishReasonEnum.FinishReasonStop,
+        }}
+        index={0}
+        length={1}
+        sendMessage={vi.fn()}
+        regenerate={vi.fn()}
+        regenerateDisabled={false}
+        stopGeneration={vi.fn()}
+        renderText={() => <pre><code>{before}<span>{term}</span>{after}</code></pre>}
+        updateMessage={vi.fn()}
+      />,
+    );
+    const codeTerm = screen.getByText(term);
+    const range = document.createRange();
+    range.selectNodeContents(codeTerm);
+    Object.defineProperty(range, "getClientRects", {
+      value: () => [{ top: 80, left: 100, right: 220, width: 120, height: 20 }],
+    });
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    fireEvent.mouseUp(codeTerm);
+    fireEvent.click(screen.getByRole("button", { name: "knowledge.translateSelection" }));
+
+    const dialog = await screen.findByRole("dialog", { name: "knowledge.translationTitle" });
+    expect(within(dialog).getAllByText(term)).toHaveLength(2);
+    expect(translateSelectionText).not.toHaveBeenCalled();
+  });
+
   it("translates selected assistant text", async () => {
     vi.mocked(translateSelectionText).mockClear();
     render(

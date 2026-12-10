@@ -332,6 +332,7 @@ const KnowledgeDocumentContent = () => {
     }
   };
   const [translationSource, setTranslationSource] = useState("");
+  const translationContext = useRef<string>();
   const [vocabularyPhrase, setVocabularyPhrase] = useState<PdfTextSelection | null>(null);
   const [vocabularyWord, setVocabularyWord] = useState<string>();
   const [regenerationArtifact, setRegenerationArtifact] = useState<PdfArtifact>();
@@ -464,6 +465,7 @@ const KnowledgeDocumentContent = () => {
 
   useEffect(() => {
     setTranslationSource("");
+    translationContext.current = undefined;
     clearSelectedTranslation();
   }, [knowledgeId, clearSelectedTranslation]);
 
@@ -477,6 +479,7 @@ const KnowledgeDocumentContent = () => {
 
   const translatePdfSelection = useCallback(async (selection: PdfTextSelection) => {
     const text = normalizePdfSelectionText(selection.text);
+    translationContext.current = selection.context;
     setTranslationSource(text);
 
     setTranslationPanelMode("selection");
@@ -487,6 +490,7 @@ const KnowledgeDocumentContent = () => {
 
   const translateTypedText = useCallback((value: string) => {
     const text = value.trim();
+    translationContext.current = undefined;
     setTranslationSource(text);
     void translateSelectedText(text);
   }, [translateSelectedText]);
@@ -1205,7 +1209,7 @@ const KnowledgeDocumentContent = () => {
               </div>}
               <div className="paper-assistant-pane" hidden={previewSideTab !== "translation"}>
                 <div className="paper-assistant-pane" hidden={translationPanelMode !== "selection"}>
-                <PaperTranslationPanel source={translationSource} result={translationResult} loading={translationLoading} providers={translationDocumentProviders} providerGroupId={defaultTranslationProviderGroupId} providerSaving={translationProviderSaving} providersLoading={translationStatusRefreshing} onProviderChange={(groupId) => void selectDefaultTranslationProvider(groupId)} onTranslate={translateTypedText} onRetranslateWithLLM={() => void retranslateSelectedTextWithLLM(translationSource)} />
+                <PaperTranslationPanel source={translationSource} result={translationResult} loading={translationLoading} providers={translationDocumentProviders} providerGroupId={defaultTranslationProviderGroupId} providerSaving={translationProviderSaving} providersLoading={translationStatusRefreshing} onProviderChange={(groupId) => void selectDefaultTranslationProvider(groupId)} onTranslate={translateTypedText} onRetranslateWithLLM={() => void retranslateSelectedTextWithLLM(translationSource, translationContext.current)} />
                 </div>
                 {translationPanelMode === "document" && <FullDocumentTranslationPanel
                   datasetId={knowledgeBaseId} documentId={knowledgeId}

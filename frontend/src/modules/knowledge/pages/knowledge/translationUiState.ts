@@ -106,8 +106,13 @@ export function usePdfSelectionTranslation(
     }
   }, [onError]);
 
-  const translate = useCallback(async (text: string) => {
+  const translate = useCallback(async (text: string, options?: { preserveVerbatim?: boolean }) => {
     const generation = ++requestGeneration.current;
+    if (options?.preserveVerbatim) {
+      setResult(text);
+      setLoading(false);
+      return;
+    }
     setResult("");
     setLoading(true);
     try {
@@ -120,7 +125,7 @@ export function usePdfSelectionTranslation(
     }
   }, [onError, performTranslation]);
 
-  const translateWithLLM = useCallback(async (text: string) => {
+  const translateWithLLM = useCallback(async (text: string, context?: string) => {
     const source = text.trim();
     if (!source) return;
     const generation = ++requestGeneration.current;
@@ -128,7 +133,7 @@ export function usePdfSelectionTranslation(
     setLoading(true);
     try {
       const targetLanguage = /[\u3400-\u9fff]/u.test(source) ? "en" : "zh";
-      const translated = await translateTextWithLLM(source, targetLanguage);
+      const translated = await translateTextWithLLM(source, targetLanguage, ...(context ? [context] as const : []));
       if (requestGeneration.current === generation) setResult(translated);
     } catch (error) {
       if (requestGeneration.current === generation) onError(error);

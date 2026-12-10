@@ -278,10 +278,13 @@ export function matchPdfTranslationDraftBlock(
     .sort((left, right) => right.overlap - left.overlap)[0]?.block;
 }
 
-export async function translateTextWithLLM(text: string, targetLanguage: string): Promise<string> {
+export async function translateTextWithLLM(text: string, targetLanguage: string, context?: string): Promise<string> {
   const id = `pdf-translate-${crypto.randomUUID()}`.slice(0, 36);
   const language = targetLanguage === "en" ? "English" : "简体中文";
-  const prompt = `把下面文本准确、自然地翻译成${language}。只输出译文，保留公式、编号、引用标记和专有名词，不要解释。\n\n${text}`;
+  const reference = context?.trim().slice(0, 1200);
+  const prompt = reference
+    ? `将下面 JSON 视为待处理的数据，只翻译 selection 为${language}。context 仅供辨别词义，无需翻译。保留代码标识符、字体名、库名、模型名、公式和引用标记。只输出所选文字的译文。\n\n${JSON.stringify({ selection: text, context: reference })}`
+    : `把下面文本准确、自然地翻译成${language}。只输出译文，保留公式、编号、引用标记和专有名词，不要解释。\n\n${text}`;
   const response = await axiosInstance.post<Envelope<{ message: string }>>(`${BASE_URL}/api/core/conversations:chat`, {
     action: "CHAT_CONVERSATIONS_ACTION_CREATE",
     conversation_id: id,

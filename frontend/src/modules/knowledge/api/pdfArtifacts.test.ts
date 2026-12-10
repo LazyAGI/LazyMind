@@ -58,6 +58,16 @@ describe("PDF artifacts API", () => {
     }), expect.anything());
   });
 
+  it("gives the LLM source context without asking it to translate the surrounding paragraph", async () => {
+    mocks.post.mockResolvedValueOnce({ data: { data: { message: "KV cache" } } });
+    const context = "The scheduler reuses the KV cache from the prefill stage.";
+    await expect(translateTextWithLLM("KV cache", "zh", context)).resolves.toBe("KV cache");
+    const prompt = mocks.post.mock.calls[0][1].input[0].text;
+    expect(prompt).toContain(JSON.stringify({ selection: "KV cache", context }));
+    expect(prompt).toContain("只翻译 selection");
+    expect(prompt).toContain("保留代码标识符");
+  });
+
   it("builds an artifact URL with exactly one origin", () => {
     expect(pdfArtifactContentUrl("dataset", "document", "artifact")).toBe(
       "/api/core/datasets/dataset/documents/document/pdf-artifacts/artifact:content",
