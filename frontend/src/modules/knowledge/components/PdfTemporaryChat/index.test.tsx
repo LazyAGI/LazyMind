@@ -5,6 +5,7 @@ import { ChatServiceApi } from "@/modules/chat/utils/request";
 import { buildChatMessageListFromHistory } from "@/modules/chat/utils/message";
 import PdfTemporaryChat, { type PdfTemporaryChatHandle } from "./index";
 import { ChatConversationsRequestActionEnum } from "@/api/generated/chatbot-client";
+import { useModelSelectionStore } from "@/modules/chat/store/modelSelection";
 
 const requests = vi.hoisted(() => ({ options: [] as Array<{ payload: string }> }));
 const locale = vi.hoisted(() => ({ language: "en-US" }));
@@ -59,6 +60,7 @@ vi.mock("@/modules/chat/components/newChatContainer", async () => {
 beforeEach(() => {
   locale.language = "en-US";
   modelGuard.vlmReady = false;
+  useModelSelectionStore.setState({ selections: {} });
   requests.options.length = 0;
   chatActions.createNewChat.mockClear();
   chatActions.sendMessage.mockReset().mockResolvedValue(true);
@@ -519,11 +521,17 @@ it('sends quick explanation with the selected passage and current paper context'
    chatActions.openSSE?.([{query:'Explain this in the paper.'}],ChatConversationsRequestActionEnum.ChatActionNext,{},params);
    return true;
  });
- render(<PdfTemporaryChat datasetId="paper-library" documentId="paper-1" fileName="paper.pdf" paperMode selection={{source:'pdf',text:'scaled dot-product attention',context:'Attention uses scaled dot products to score keys.',page:4,bbox:[10,20,30,40],question:'Explain this in the paper.',quickExplain:true}} onClose={vi.fn()}/>);
+ const props = { datasetId: "paper-library", documentId: "paper-1", fileName: "paper.pdf", paperMode: true, onClose: vi.fn() };
+ const view = render(<PdfTemporaryChat {...props} />);
+ const draftId = chatActions.composer.sessionId as string;
+ useModelSelectionStore.getState().setSelection(draftId, { mode: "fixed", model_id: "reading-model-b", source: "own", version: 0 });
+ view.rerender(<PdfTemporaryChat {...props} selection={{source:'pdf',text:'scaled dot-product attention',context:'Attention uses scaled dot products to score keys.',page:4,bbox:[10,20,30,40],question:'Explain this in the paper.',quickExplain:true}} />);
  await waitFor(()=>expect(chatActions.sendMessage).toHaveBeenCalledTimes(1));
  expect(chatActions.sendMessage).toHaveBeenCalledWith(expect.objectContaining({text:'Explain this in the paper.',citeMessage:'scaled dot-product attention',clearInput:false,fileList:[],document_context:expect.objectContaining({dataset_id:'paper-library',document_id:'paper-1',page:4,expand_paper_context:true})}));
  expect(chatActions.prepareMessage).not.toHaveBeenCalled();
- expect(JSON.parse(requests.options[requests.options.length-1].payload).document_context).toMatchObject({
+ const payload = JSON.parse(requests.options.at(-1)!.payload);
+ expect(payload.initial_model_selection).toEqual({ mode: "fixed", model_id: "reading-model-b", source: "own" });
+ expect(payload.document_context).toMatchObject({
    dataset_id:'paper-library',document_id:'paper-1',page:4,bbox:[10,20,30,40],
    selected_text:'scaled dot-product attention',paragraph_text:'Attention uses scaled dot products to score keys.',expand_paper_context:true,
  });
