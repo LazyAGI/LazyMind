@@ -1,4 +1,4 @@
-import { useContext } from "react";
+import { useContext, useId, useMemo } from "react";
 import { Flex, Spin, Tooltip } from "antd";
 import {
   BulbOutlined,
@@ -13,6 +13,7 @@ import MarkdownViewer from "@/modules/chat/components/MarkdownViewer";
 import { runStatusTitleKey } from "@/modules/chat/components/RunStatusCard";
 import { getCitationSources } from "@/modules/chat/utils/sourceAdapter";
 import { stripAskUserReceipt } from "@/modules/chat/utils/message";
+import { getTopicExplainerAnswer } from "@/modules/chat/utils/topicExplainerAnswer";
 import { RoleTypes } from "@/modules/chat/constants/common";
 import { formatThinkingForDisplay, hasThinkingPreviewTags, splitModelOutputContent, splitThinkingActivity, summarizeSearchToolsFromText } from "@/modules/chat/utils/thinking";
 import { useTranslation } from "react-i18next";
@@ -95,9 +96,16 @@ export default function ChatMessageContent({
   const sources = getCitationSources(item.sources);
   const { t } = useTranslation();
   const profile = useContext(TopicExplainerPreviewContext);
-  const activity = profile === TOPIC_EXPLAINER_PROFILE && item.thinking_activity
-    ? splitThinkingActivity(item.thinking_activity)
-    : [];
+  const isExplainerReply = profile === TOPIC_EXPLAINER_PROFILE &&
+    (item.role === RoleTypes.ASSISTANT || item.role === "assistant");
+  const activity = useMemo(() => isExplainerReply && item.thinking_activity
+    ? splitThinkingActivity(item.thinking_activity) : [], [isExplainerReply, item.thinking_activity]);
+  const activityId = useId();
+  const runId = item.model_output?.run_id || item.run_id || "";
+  const { raw_delta, display_delta, delta, ask_pending } = item;
+  const explainerAnswer = useMemo(() => isExplainerReply
+    ? getTopicExplainerAnswer({ raw_delta, display_delta, delta, ask_pending }) : "",
+  [isExplainerReply, raw_delta, display_delta, delta, ask_pending]);
   // Controller reasoning and tool progress arrive separately. For a paper workflow,
   // use only previews from the output channel, including when restoring older turns.
   const paperOutput = item.paperExpansionTurn
@@ -109,7 +117,7 @@ export default function ChatMessageContent({
       id => t(PAPER_PROGRESS_LABELS[id]),
     )
     : item.reasoning_content;
-  const answer = item.display_delta || (paperOutput && !item.model_output && hasThinkingPreviewTags(item.raw_delta)
+  const answer = isExplainerReply ? explainerAnswer : item.display_delta || (paperOutput && !item.model_output && hasThinkingPreviewTags(item.raw_delta)
     ? stripAskUserReceipt(paperOutput.content, Boolean(item.ask_pending))
     : item.delta);
   const thinkingKey = uniqueKey || item.history_id || item.id || "default";
@@ -213,21 +221,23 @@ export default function ChatMessageContent({
       {paperOutput && !thinking && !answer && isStreaming && <Spin size="small" />}
       {activity.length > 0 && <div className="knowledge-tool-activity">
         {activity.map(({ kind, text }, index) => {
-          const key = `${thinkingKey}:activity:${index}:${kind}`;
-          const collapsed = isThinkingCollapsed(key, !isStreaming || index < activity.length - 1);
-          const title = kind === "think" ? thinkingTitleKey
+          const key = `${thinkingKey}:activity:${runId}:${index}:${kind}`;
+          const panelId = `${activityId}-${index}`;
+          const active = isStreaming && index === activity.length - 1;
+          const collapsed = isThinkingCollapsed(key, !active);
+          const title = kind === "think" ? (active ? "chat.thinking" : "chat.thinkingDone")
             : kind === "tp" ? "chat.topicExplainer.toolCall" : "chat.topicExplainer.toolResult";
           return <div key={key}>
-            <button type="button" className="chat-think-status" aria-expanded={!collapsed}
+            <button type="button" className="chat-think-status" aria-expanded={!collapsed} aria-controls={panelId}
               onClick={() => onToggleThinkingCollapse(key, collapsed)}>
               {kind === "think" ? <img src={ThinkIcon} className="chat-think-icon" alt="" /> : <ToolOutlined aria-hidden />}
               <span className="chat-think-title">{t(title)}</span>
               {collapsed ? <UpOutlined className="chat-arrow-icon" /> : <DownOutlined className="chat-arrow-icon" />}
             </button>
-            <div className="chat-think-text" hidden={collapsed}>
-              <MarkdownViewer sources={sources} IS_STREAMING={isStreaming && index === activity.length - 1}>
+            <div id={panelId} className="chat-think-text" hidden={collapsed}>
+              {!collapsed && <MarkdownViewer sources={sources} IS_STREAMING={active}>
                 {formatThinkingForDisplay(text)}
-              </MarkdownViewer>
+              </MarkdownViewer>}
             </div>
           </div>;
         })}

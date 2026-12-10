@@ -250,16 +250,54 @@ it("keeps knowledge explanation thinking and tools in order and opens each block
   expect(buttons.map(button => button.textContent)).toEqual([
     "chat.thinkingDone", "chat.topicExplainer.toolCall", "chat.topicExplainer.toolResult", "chat.thinkingDone",
   ]);
-  const panels = ["First thought", "Search papers", "Found paper", "Second thought"].map(text => screen.getByText(text));
-  expect(panels.every(panel => panel.closest("[hidden]"))).toBe(true);
+  for (const text of ["First thought", "Search papers", "Found paper", "Second thought"]) {
+    expect(screen.queryByText(text)).not.toBeInTheDocument();
+  }
   fireEvent.click(buttons[1]);
   fireEvent.click(buttons[3]);
-  expect(panels[1]).toBeVisible();
-  expect(panels[3]).toBeVisible();
-  expect(panels[0]).not.toBeVisible();
-  expect(panels[2]).not.toBeVisible();
+  expect(screen.getByText("Search papers")).toBeVisible();
+  expect(screen.getByText("Second thought")).toBeVisible();
+  expect(screen.queryByText("First thought")).not.toBeInTheDocument();
+  expect(screen.queryByText("Found paper")).not.toBeInTheDocument();
   fireEvent.click(buttons[1]);
-  expect(panels[1]).not.toBeVisible();
-  expect(panels[3]).toBeVisible();
+  expect(screen.queryByText("Search papers")).not.toBeInTheDocument();
+  expect(screen.getByText("Second thought")).toBeVisible();
   expect(screen.getByText("Final explanation")).toBeVisible();
+});
+
+describe("knowledge explanation execution display", () => {
+  const narration = "我先把整篇讲解写出来，再检查渲染效果。这篇讲解的例子是一个 3×3 矩阵，它的行和列里各藏着一条依赖关系。";
+  const tool = '<tp id="write">Writing the lesson</tp><trp id="write">Wrote the lesson</trp>';
+  const publication = ["```html", '<html data-lazymind-topic-explainer><body>Delivered lesson</body></html>', "```"].join("\n");
+  const props = { isThinkingCollapsed: () => false, onToggleThinkingCollapse: vi.fn() };
+
+  function view(raw: string, answer: string, status?: string, activity?: string) {
+    return <TopicExplainerPreviewContext.Provider value={TOPIC_EXPLAINER_PROFILE}>
+      <ChatMessageContent {...props} item={{ role: "assistant", raw_delta: raw, delta: answer, run_status: status, thinking_activity: activity }} />
+    </TopicExplainerPreviewContext.Provider>;
+  }
+
+  it("retires interim prose as soon as the next tool preview starts and keeps the published answer", () => {
+    const { rerender } = render(view(narration, narration));
+    expect(screen.getByText(narration)).toBeVisible();
+    rerender(view(narration + '<tp id="write">Writing', narration));
+    expect(screen.queryByText(narration)).not.toBeInTheDocument();
+    rerender(view(narration + tool + "\n\n" + publication, narration + "\n\n" + publication, "completed", tool));
+    expect(screen.getByText(/Delivered lesson/)).toBeVisible();
+    expect(screen.queryByText(/我先把整篇讲解写出来/)).not.toBeInTheDocument();
+  });
+
+  it("keeps a normal answer and literal tool tags inside the published HTML", () => {
+    const literal = publication.replace("Delivered lesson", "Delivered lesson <tp>literal</tp>");
+    const { rerender } = render(view("A plain answer", "A plain answer", "completed"));
+    expect(screen.getByText("A plain answer")).toBeVisible();
+    rerender(view(narration + tool + "\n\n" + literal, narration + "\n\n" + publication, "completed", tool));
+    expect(screen.getByText(/Delivered lesson <tp>literal<\/tp>/)).toBeVisible();
+  });
+
+  it("does not retain narration when a tool-only turn pauses for user input", () => {
+    render(view(narration + tool, narration, "completed", tool));
+    expect(screen.queryByText(narration)).not.toBeInTheDocument();
+    expect(screen.getByText("Wrote the lesson")).toBeVisible();
+  });
 });
