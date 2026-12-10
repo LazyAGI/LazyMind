@@ -1891,6 +1891,8 @@ const enUS = {
     embeddingClearAndSwitch: "Clear chunks and switch",
     embeddingSwitchManualParse: "Model switched. Old text vectors were cleared; originals and chunks were retained. Select documents in Index management to reindex.",
     embeddingClearedSaveFailed: "Text vectors were cleared and originals and chunks preserved, but saving the model failed. Retry the switch, then reindex documents in Index management.",
+    embeddingRagUnavailableTitle: "Enable the RAG component before switching",
+    embeddingRagUnavailable: "Install and enable the RAG component in System Tools, then try again. Your current model and index were kept.",
     embeddingCleanupFailed: "Cleanup did not complete and the model was not switched. Wait for parsing tasks to finish and check service availability before retrying. A partially cleared index remains unavailable; original files are preserved.",
     embeddingIndexResetTitle: "Switch model and clear old text vectors?",
     embeddingIndexResetRequired: "The model vectors differ, or the existing vectors are unverified. Continuing clears text vectors across all knowledge bases, preserving originals, parsed text, chunks and image vectors. Select documents in Index management to reindex them; vector retrieval remains unavailable for documents until then.",

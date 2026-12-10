@@ -25,6 +25,7 @@ func init() {
 		{2005096, http.StatusConflict, "The knowledge index changed; retry after model switching finishes", []string{"knowledge index changed; retry after model switching finishes"}},
 		{2005097, http.StatusConflict, "The knowledge index is busy or has changed; refresh and retry", []string{"embedding_index_busy"}},
 		{2005098, http.StatusConflict, "Knowledge-base cleanup is incomplete; retry clearing before switching models", []string{"embedding_cleanup_failed"}},
+		{2005099, http.StatusConflict, "Install and enable the RAG component before clearing text vectors", []string{"embedding_rag_unavailable"}},
 	} {
 		for _, source := range item.sources {
 			registerAdditionalErrorAlias(source, item.message, item.status, item.code)

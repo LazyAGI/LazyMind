@@ -12,6 +12,7 @@ import (
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/store"
+	"lazymind/core/systemdeps"
 )
 
 var (
@@ -27,7 +28,7 @@ type EmbeddingSwitchPreviewRequest struct {
 // EmbeddingSwitchPreviewResponse is advisory. SetSelectedModels probes again and
 // checks the current index generation before accepting a selection.
 type EmbeddingSwitchPreviewResponse struct {
-	Outcome               string `json:"outcome" enum:"unchanged,empty,same,clear_required,probe_failed"`
+	Outcome               string `json:"outcome" enum:"unchanged,empty,same,clear_required,probe_failed,rag_unavailable"`
 	IndexedKnowledgeBases int64  `json:"indexed_knowledge_bases"`
 	ActiveModelName       string `json:"active_model_name,omitempty"`
 	CandidateModelName    string `json:"candidate_model_name,omitempty"`
@@ -71,6 +72,12 @@ func assessEmbeddingSwitch(state orm.EmbeddingIndexState, indexed int64, modelID
 	// An unverified legacy index, a failed probe, or a different fingerprint
 	// cannot be treated as compatible even when model names or IDs agree.
 	return "clear_required"
+}
+
+// Even with an empty inventory, a previous runtime with a different signature
+// requires a guarded cleanup before saving the replacement.
+func needsEmptyEmbeddingReset(state orm.EmbeddingIndexState, affected int64, signature string) bool {
+	return signature != "" && affected == 0 && state.ActiveModelID != "" && state.Signature != signature
 }
 
 func loadGlobalEmbeddingState(ctx context.Context, db *gorm.DB) (orm.EmbeddingIndexState, error) {
@@ -181,11 +188,14 @@ func PreviewEmbeddingModelSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	outcome := assessEmbeddingSwitch(state, status.AffectedKnowledgeBases, req.ModelID, req.Source, signature)
-	if req.ModelID != "" && signature == "" {
-		outcome = "probe_failed"
-	}
 	if req.ModelID == "" && status.AffectedKnowledgeBases > 0 {
 		outcome = "clear_required"
+	}
+	if !systemdeps.PythonComponentActive("rag") &&
+		(outcome == "clear_required" || needsEmptyEmbeddingReset(state, status.AffectedKnowledgeBases, signature)) {
+		outcome = "rag_unavailable"
+	} else if req.ModelID != "" && signature == "" {
+		outcome = "probe_failed"
 	}
 	common.ReplyOK(w, EmbeddingSwitchPreviewResponse{
 		Outcome: outcome, IndexedKnowledgeBases: status.IndexedKnowledgeBases,

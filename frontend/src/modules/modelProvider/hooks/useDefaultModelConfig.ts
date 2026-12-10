@@ -4,6 +4,7 @@ import { createElement, createContext, useCallback, useContext, useEffect, useMe
 import { Button, Modal, message, type ModalFuncProps } from "antd";
 import { useTranslation } from "react-i18next";
 import { AgentAppsAuth } from "@/components/auth";
+import { isAxiosError } from "axios";
 import { useModelFeatures } from "@/hooks/useModelFeatures";
 import {
   getCloudSession,
@@ -1152,6 +1153,18 @@ export function useDefaultModelConfig({
       source: candidate.source,
     }).then((preview) => {
       if (request !== embeddingSwitchRevision.current) return;
+      if (preview.outcome === "rag_unavailable") {
+        setPreviewingEmbedding(false);
+        Modal.warning({
+          title: t("modelProvider.embeddingRagUnavailableTitle"),
+          content: createElement("div", null,
+            createElement("p", null, t("modelProvider.embeddingRagUnavailable")),
+            createElement("a", { href: "/settings?section=system_tools#python-rag-dependency" }, t("ragComponent.install")),
+          ),
+          okText: t("common.confirm"),
+        });
+        return;
+      }
       if (preview.can_switch && (preview.outcome === "empty" || preview.outcome === "unchanged")) {
         setPreviewingEmbedding(false);
         applyModelSelection(capability, value);
@@ -1190,6 +1203,7 @@ export function useDefaultModelConfig({
             dialog.update({ cancelButtonProps: { disabled: true } });
             try {
               let activated = false;
+              let ragUnavailable = false;
               try {
                 const result = await clearEmbeddingChunks({
                   model_id: candidate.modelId,
@@ -1198,7 +1212,8 @@ export function useDefaultModelConfig({
                   confirm_clear_chunks: true,
                 });
                 activated = result.cleared === true && result.activated === true;
-              } catch {
+              } catch (error) {
+                ragUnavailable = isAxiosError(error) && error.response?.data?.code === 2005099;
                 // A lost response may still have activated the target on the server.
               }
               if (request !== embeddingSwitchRevision.current) return;
@@ -1208,7 +1223,9 @@ export function useDefaultModelConfig({
               if (request !== embeddingSwitchRevision.current) return;
               void onModelSelectionChanged();
               if (!activated || !refreshed) {
-                message.error(t("modelProvider.embeddingCleanupFailed"));
+                message.error(t(ragUnavailable
+                  ? "modelProvider.embeddingRagUnavailable"
+                  : "modelProvider.embeddingCleanupFailed"));
                 // Reject to keep the dialog open so retry reuses this confirmation
                 // and generation, including after partially completed activation.
                 throw new Error("embedding activation incomplete");

@@ -336,3 +336,108 @@ func TestConfirmedEmbeddingSwitchCompletesAndRecoversWithoutSecondSelectionReque
 		})
 	}
 }
+
+func TestEmbeddingSwitchKeepsOldIndexWhenRAGIsInactive(t *testing.T) {
+	db, _, _, candidate := setupProbeTest(t, &orm.EmbeddingIndexState{}, &orm.UserSelectedModel{}, &orm.UserSelectedCloudModel{}, &orm.Dataset{}, &orm.Document{}, &orm.DocumentProcessingState{})
+	if err := db.Model(&candidate).Updates(map[string]any{"model_type": "embed", "provider_name": "OpenAI"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	old := candidate
+	old.ID, old.Name, old.ModelType, old.ProviderName = "old-model", "Old embedding", "embed", "OpenAI"
+	if err := db.Create(&old).Error; err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LAZYMIND_RAG_ENABLED", "false")
+	cleanupCalls := 0
+	algorithm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/knowledge:clear-chunks" {
+			cleanupCalls++
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		if r.URL.Path != "/api/model/embedding-signature" {
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"ready","code":"ok","dimensions":2,"passage_signature":"` + strings.Repeat("a", 64) + `","query_signature":"` + strings.Repeat("b", 64) + `"}`))
+	}))
+	defer algorithm.Close()
+	t.Setenv("LAZYMIND_CHAT_SERVICE_URL", algorithm.URL)
+
+	now := time.Now().UTC()
+	oldFingerprint := "v1:2:" + strings.Repeat("c", 64) + ":" + strings.Repeat("b", 64)
+	before := orm.EmbeddingIndexState{Scope: "global", Phase: "ready", Generation: 7, ActiveModelID: old.ID, ActiveSource: "own", Signature: oldFingerprint, UpdatedAt: now}
+	if err := db.Create(&before).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.UserSelectedModel{UserID: old.CreateUserID, UserModelProviderGroupModelID: old.ID, ModelKey: "embed_main", Share: true, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	request := func(method, path, body string, handler http.HandlerFunc) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("X-User-Id", candidate.CreateUserID)
+		req.Header.Set("X-User-Role", "admin")
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		return rec
+	}
+	assertPreserved := func(t *testing.T) {
+		t.Helper()
+		var after orm.EmbeddingIndexState
+		if err := db.Take(&after, "scope = ?", before.Scope).Error; err != nil {
+			t.Fatal(err)
+		}
+		if after.Phase != before.Phase || after.Generation != before.Generation || after.ActiveModelID != before.ActiveModelID ||
+			after.ActiveSource != before.ActiveSource || after.Signature != before.Signature || after.TargetModelID != "" {
+			t.Errorf("old index identity changed: %+v", after)
+		}
+		var choice orm.UserSelectedModel
+		if err := db.Take(&choice, "user_id = ? AND model_type = ?", candidate.CreateUserID, "embed_main").Error; err != nil || choice.UserModelProviderGroupModelID != old.ID {
+			t.Errorf("old selection changed: %+v err=%v", choice, err)
+		}
+		if cleanupCalls != 0 {
+			t.Errorf("called vector cleanup with RAG inactive: %d", cleanupCalls)
+		}
+	}
+	assertUnavailable := func(t *testing.T, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":2005099`) {
+			t.Errorf("expected actionable RAG error, got %d %s", rec.Code, rec.Body.String())
+		}
+	}
+
+	if err := db.Create(&orm.Dataset{ID: "kb", KbID: "kb", ProcessingLevel: "indexed"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.Document{ID: "doc", DatasetID: "kb", DocumentType: "FILE"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.DocumentProcessingState{DatasetID: "kb", DocumentID: "doc", IndexStatus: "succeeded", IndexFingerprint: oldFingerprint}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	preview := request(http.MethodPost, "/embedding/switch-preview", `{"model_id":"probe-model","source":"own"}`, PreviewEmbeddingModelSwitch)
+	var result struct {
+		Data EmbeddingSwitchPreviewResponse `json:"data"`
+	}
+	if err := json.Unmarshal(preview.Body.Bytes(), &result); err != nil || preview.Code != http.StatusOK ||
+		result.Data.Outcome != "rag_unavailable" || result.Data.CanSwitch || result.Data.IndexedKnowledgeBases != 1 {
+		t.Errorf("preview should block the switch with one existing index: %d %s", preview.Code, preview.Body.String())
+	}
+	assertUnavailable(t, request(http.MethodPost, "/embedding/clear-chunks", `{"model_id":"probe-model","source":"own","generation":7,"confirm_clear_chunks":true}`, ClearEmbeddingChunks))
+	assertPreserved(t)
+	var document orm.DocumentProcessingState
+	if err := db.Take(&document, "dataset_id = ? AND document_id = ?", "kb", "doc").Error; err != nil || document.IndexStatus != "succeeded" || document.IndexFingerprint != oldFingerprint {
+		t.Errorf("old document index changed: %+v err=%v", document, err)
+	}
+
+	// A deployment can retain an old model even when the document count is zero.
+	// That save still goes through the empty-only cleanup before updating the model.
+	if err := db.Model(&orm.Document{}).Where("id = ?", "doc").Update("deleted_at", now).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertUnavailable(t, request(http.MethodPut, "/selected_models", `{"selections":[{"model_key":"embed_main","model_id":"probe-model","source":"own"}]}`, SetSelectedModels))
+	assertPreserved(t)
+}

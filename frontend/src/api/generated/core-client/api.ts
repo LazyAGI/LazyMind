@@ -5605,7 +5605,8 @@ export const EmbeddingSwitchPreviewResponseOutcomeEnum = {
     Empty: 'empty',
     Same: 'same',
     ClearRequired: 'clear_required',
-    ProbeFailed: 'probe_failed'
+    ProbeFailed: 'probe_failed',
+    RagUnavailable: 'rag_unavailable'
 } as const;
 
 export type EmbeddingSwitchPreviewResponseOutcomeEnum = typeof EmbeddingSwitchPreviewResponseOutcomeEnum[keyof typeof EmbeddingSwitchPreviewResponseOutcomeEnum];

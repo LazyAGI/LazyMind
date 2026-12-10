@@ -1854,6 +1854,8 @@ const zhCN = {
     embeddingClearAndSwitch: "确认清除并切换",
     embeddingSwitchManualParse: "模型已切换，旧文本向量已清除；原文和切片已保留。请在索引管理中选择文档重新索引。",
     embeddingClearedSaveFailed: "旧文本向量已清除，原文件和切片已保留，但模型保存失败。请重试切换后在索引管理中重新索引。",
+    embeddingRagUnavailableTitle: "切换前需要启用知识库组件",
+    embeddingRagUnavailable: "请在系统工具中安装并启用本地知识库组件，再切换向量模型。当前模型和索引已保留。",
     embeddingCleanupFailed: "清理未完成，模型未切换。请等待解析任务结束并检查服务状态后重试；若已部分清理，索引将保持不可用，原始文件不受影响。",
     embeddingIndexResetTitle: "切换模型并清除旧文本向量？",
     embeddingIndexResetRequired: "新旧模型的向量不一致，或现有向量尚未验证。继续将清除所有知识库的文本向量，保留原文件、解析文本、切片和图像向量。切换后请在索引管理中选择文档重新索引；未重新索引的文档暂不参与向量检索。",

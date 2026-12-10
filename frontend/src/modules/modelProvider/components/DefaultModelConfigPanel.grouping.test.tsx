@@ -656,6 +656,36 @@ describe("default capability configuration groups", () => {
       return confirm.mock.calls[0][0];
     };
 
+    it("shows the RAG install link instead of asking to clear an existing index", async () => {
+      const warning = vi.spyOn(Modal, "warning").mockImplementation(() => ({ destroy: vi.fn(), update }));
+      mocks.previewEmbeddingSwitch.mockResolvedValue({
+        outcome: "rag_unavailable", can_switch: false, indexed_knowledge_bases: 2,
+        active_model_name: "Old embedding", candidate_model_name: "New embedding",
+        signature_status: "verified", generation: 2,
+      });
+      renderPanel();
+      await chooseCandidateEmbedding();
+      await waitFor(() => expect(warning).toHaveBeenCalledOnce());
+      const config = warning.mock.calls[0][0];
+      expect(config.title).toBe("modelProvider.embeddingRagUnavailableTitle");
+      render(<>{config.content}</>);
+      expect(screen.getByRole("link", { name: "ragComponent.install" })).toHaveAttribute("href", "/settings?section=system_tools#python-rag-dependency");
+      expect(confirm).not.toHaveBeenCalled();
+      expect(mocks.clearEmbeddingChunks).not.toHaveBeenCalled();
+      expect(mocks.saveModel).not.toHaveBeenCalled();
+      expect(group(title)).toHaveTextContent("Old embedding");
+    });
+
+    it("explains when RAG became unavailable after preview", async () => {
+      renderPanel();
+      const options = await openConfirmation();
+      mocks.clearEmbeddingChunks.mockRejectedValue({ isAxiosError: true, response: { data: { code: 2005099 } } });
+      await act(async () => { await expect((options.onOk as () => Promise<void>)()).rejects.toThrow(); });
+      expect(error).toHaveBeenCalledWith("modelProvider.embeddingRagUnavailable");
+      expect(group(title)).toHaveTextContent("Old embedding");
+      expect(mocks.saveModel).not.toHaveBeenCalled();
+    });
+
     it("does not clear or save when cancelled", async () => {
       renderPanel();
       const options = await openConfirmation();
