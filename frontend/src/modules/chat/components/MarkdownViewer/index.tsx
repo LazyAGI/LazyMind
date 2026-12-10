@@ -238,12 +238,23 @@ function normalizeBareUrls(content: string) {
   });
 }
 
+// remark-math understands dollar delimiters. Translate explicit TeX
+// delimiters before Markdown consumes their backslashes as escapes.
+function normalizeTexDelimiters(fragment: string) {
+  const delimiters = /(?<!\x60)(\x60+)(?!\x60)[\s\S]*?(?<!\x60)\1(?!\x60)|^(?: {4}|\t)[^\r\n]*|^ {0,3}\\\[([\s\S]*?)(?<!\\)\\\][ \t]*$|(?<!\\)\\\(([^\r\n]*?)(?<!\\)\\\)/gm;
+  return fragment.replace(delimiters, (original, _code, block, inline) => {
+    if (block?.trim()) return '$$\n' + block.trim() + '\n$$';
+    if (inline?.trim()) return '$' + inline.trim() + '$';
+    return original;
+  });
+}
+
 function normalizeMarkdownForDisplay(content: string) {
   const normalizeFragment = (fragment: string) =>
     normalizeBoldBareUrls(
       normalizeBareUrls(
         normalizeArtifactFileLinks(
-          stripRedundantSourceUrls(normalizeSourceMarkers(fragment)),
+          stripRedundantSourceUrls(normalizeSourceMarkers(normalizeTexDelimiters(fragment))),
         ),
       ),
     );
