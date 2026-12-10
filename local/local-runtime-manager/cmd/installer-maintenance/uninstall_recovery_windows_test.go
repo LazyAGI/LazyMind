@@ -172,6 +172,7 @@ type uninstallRecoveryFixture struct {
 	root, app, data string
 	output          string
 	updater         string
+	cwd             string
 }
 
 func newUninstallRecoveryFixture(t *testing.T) uninstallRecoveryFixture {
@@ -220,7 +221,7 @@ func newUninstallRecoveryFixture(t *testing.T) uninstallRecoveryFixture {
 			t.Errorf("restore working directory: %v", err)
 		}
 	})
-	return uninstallRecoveryFixture{registry: r, root: root, app: app, data: data, output: filepath.Join(root, "layout.ini"), updater: updater}
+	return uninstallRecoveryFixture{registry: r, root: root, app: app, data: data, output: filepath.Join(root, "layout.ini"), updater: updater, cwd: cwd}
 }
 
 func (f uninstallRecoveryFixture) remove(t *testing.T, confirmedPurge bool, removeQuarantine func(string) error) error {
@@ -237,6 +238,13 @@ func (f uninstallRecoveryFixture) remove(t *testing.T, confirmedPurge bool, remo
 	if err != nil {
 		t.Fatal(err)
 	}
+	// NSIS runs remove-program in a separate helper. Release its working
+	// directory before a later helper attempts to remove the storage root.
+	defer func() {
+		if err := os.Chdir(f.cwd); err != nil {
+			t.Fatalf("restore working directory after remove-program: %v", err)
+		}
+	}()
 	return runInstallerRemoval(opts, func(root, app string) ([]runningProcess, error) {
 		if !samePath(root, f.data) || !samePath(app, f.app) {
 			t.Fatalf("stop requested outside the fixture: %q, %q", root, app)

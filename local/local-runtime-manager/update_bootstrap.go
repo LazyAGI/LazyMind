@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/winfile"
 )
 
 type RuntimeUpdateBootstrap struct {
@@ -1555,30 +1556,34 @@ func waitForBootstrapStartup(ctx context.Context, paths RuntimePaths, expected *
 	reported := false
 	for {
 		state, err := readRuntimeState(paths.StateFile)
-		if err != nil && !os.IsNotExist(err) {
-			return nil, err
-		}
-		actual := state.Config.UpdateBootstrap
-		matches := actual != nil && actual.TransactionID == expected.TransactionID && state.OwnerToken == expected.Owner
-		if matches {
-			if !runtimeMatchesBootstrap(state, paths, expected) {
-				return nil, updateStateFailure("runtime_owner_mismatch")
+		// Replacing the state file can temporarily block a Windows reader.
+		// Wait for a readable snapshot before deciding whether to start a worker.
+		if !winfile.IsSharingViolation(err) {
+			if err != nil && !os.IsNotExist(err) {
+				return nil, err
 			}
-			// Ready monitors retain the lock until stopped. A stopped or failed
-			// snapshot can still precede the next worker's starting write.
-			if state.OverallStatus == "ready" {
-				return &state, nil
-			}
-		}
-		live, err := bootstrapWorkerAlive(paths)
-		if err != nil {
-			return nil, err
-		}
-		if !live {
+			actual := state.Config.UpdateBootstrap
+			matches := actual != nil && actual.TransactionID == expected.TransactionID && state.OwnerToken == expected.Owner
 			if matches {
-				return &state, nil
+				if !runtimeMatchesBootstrap(state, paths, expected) {
+					return nil, updateStateFailure("runtime_owner_mismatch")
+				}
+				// Ready monitors retain the lock until stopped. A stopped or failed
+				// snapshot can still precede the next worker's starting write.
+				if state.OverallStatus == "ready" {
+					return &state, nil
+				}
 			}
-			return nil, nil
+			live, err := bootstrapWorkerAlive(paths)
+			if err != nil {
+				return nil, err
+			}
+			if !live {
+				if matches {
+					return &state, nil
+				}
+				return nil, nil
+			}
 		}
 		if !reported {
 			_, _ = io.WriteString(diagnostics, "waiting for the existing bootstrap startup to finish\n")

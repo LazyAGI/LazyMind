@@ -112,7 +112,6 @@ func TestStorageStandaloneUninstallWithSharedUpdaterRoot(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// remove-program moved this test process into the shared root.
 			// NSIS starts unregister-uninstall in a new helper from $PLUGINSDIR.
 			if err := os.Chdir(helperDir); err != nil {
 				t.Fatal(err)
