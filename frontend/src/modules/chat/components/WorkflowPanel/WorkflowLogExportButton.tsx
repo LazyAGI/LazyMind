@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, message } from 'antd';
+import { DownloadOutlined, LoadingOutlined } from '@ant-design/icons';
+import { message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import JSZip from '@progress/jszip-esm';
 import { AgentAppsAuth } from '@/components/auth';
@@ -78,7 +79,8 @@ export function WorkflowLogExportButton({ runId }: { runId: string }) {
     }
   }
 
-  return <Button className='workflow-panel__log-export' size='small' loading={busy} onClick={() => void exportLogs()}>
+  return <button type='button' className='workflow-panel__tool' disabled={busy} aria-busy={busy} onClick={() => void exportLogs()}>
+    {busy ? <LoadingOutlined spin aria-hidden /> : <DownloadOutlined aria-hidden />}
     {t('chat.workflowLogsExport')}
-  </Button>;
+  </button>;
 }
