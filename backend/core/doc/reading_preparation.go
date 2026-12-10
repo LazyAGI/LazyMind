@@ -386,7 +386,7 @@ func preparationRequestWithPermission(ctx context.Context, user string, p readin
 }
 func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter asyncjob.Reporter) (result asyncjob.Result, resultErr error) {
 	result = asyncjob.Result{Permanent: true}
-	counter := &readingCallCounter{jobID: job.ID, user: job.CreateUserID}
+	counter := &readingCallCounter{jobID: job.ID, user: job.CreateUserID, reporter: reporter}
 	ctx = context.WithValue(ctx, readingCallCounterKey{}, counter)
 	defer func() {
 		counter.mu.Lock()
@@ -688,17 +688,24 @@ func defaultVisualHandler() paperReadingHandler {
 
 type readingCallCounterKey struct{}
 type readingCallCounter struct {
-	mu      sync.Mutex
-	jobID   string
-	user    string
-	hash    string
-	outcome readingPreparationOutcome
+	mu       sync.Mutex
+	jobID    string
+	user     string
+	hash     string
+	outcome  readingPreparationOutcome
+	reporter asyncjob.Reporter
 }
 
 func (c *readingCallCounter) saveOutcome(ctx context.Context) error {
-	return store.DB().WithContext(ctx).Model(&orm.AsyncJob{}).
-		Where("id=? AND status=?", c.jobID, asyncjob.StatusRunning).
-		Update("result_json", mustJSON(c.outcome)).Error
+	raw := mustJSON(c.outcome)
+	save := func(db *gorm.DB) error {
+		return db.Model(&orm.AsyncJob{}).Where("id=? AND status=?", c.jobID, asyncjob.StatusRunning).
+			Update("result_json", raw).Error
+	}
+	if fence, ok := c.reporter.(asyncjob.FencedReporter); ok {
+		return fence.WithLease(ctx, save)
+	}
+	return save(store.DB().WithContext(ctx))
 }
 
 func recordReadingModelCall(ctx context.Context) error {
