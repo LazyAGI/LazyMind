@@ -19,6 +19,7 @@ type runLog struct {
 	Event        string    `json:"event"`
 	StepID       string    `json:"step_id,omitempty"`
 	AttemptID    string    `json:"attempt_id,omitempty"`
+	TaskID       string    `json:"task_id,omitempty"`
 	Attempt      int       `json:"attempt,omitempty"`
 	Tool         string    `json:"tool,omitempty"`
 	Status       string    `json:"status,omitempty"`
@@ -28,13 +29,16 @@ type runLog struct {
 }
 
 type runLogs struct {
-	RunID        string    `json:"run_id"`
-	Cutoff       time.Time `json:"cutoff"`
-	Scheduling   []runLog  `json:"scheduling"`
-	Agent        []runLog  `json:"agent"`
-	HostRequired bool      `json:"host_required"`
-	HostGrant    string    `json:"host_grant,omitempty"`
-	HostProvider string    `json:"host_provider,omitempty"`
+	RunID              string    `json:"run_id"`
+	CorrelationVersion int       `json:"correlation_version"`
+	ConversationID     string    `json:"conversation_id,omitempty"`
+	DriverSessionID    string    `json:"driver_session_id,omitempty"`
+	Cutoff             time.Time `json:"cutoff"`
+	Scheduling         []runLog  `json:"scheduling"`
+	Agent              []runLog  `json:"agent"`
+	HostRequired       bool      `json:"host_required"`
+	HostGrant          string    `json:"host_grant,omitempty"`
+	HostProvider       string    `json:"host_provider,omitempty"`
 }
 
 var logIdentifier = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,127}$`)
@@ -95,14 +99,19 @@ func (h Handler) RunLogs(w http.ResponseWriter, r *http.Request) {
 func (h Handler) logSession(ctx context.Context, runID, owner string) (orm.WorkflowSession, error) {
 	var session orm.WorkflowSession
 	err := h.Store.Database().WithContext(ctx).
-		Select("id", "origin_host", "controller_host", "status", "control_binding_json", "created_at", "updated_at").
+		Select("id", "conversation_id", "origin_host", "controller_host", "status", "control_binding_json", "created_at", "updated_at").
 		Where("id = ? AND create_user_id = ?", runID, owner).Take(&session).Error
 	return session, err
 }
 
 func (h Handler) readRunLogs(ctx context.Context, session orm.WorkflowSession, owner string, cutoff time.Time) (runLogs, error) {
 	logs := runLogs{RunID: session.ID, Cutoff: cutoff, Scheduling: []runLog{}, Agent: []runLog{},
-		HostRequired: session.OriginHost == "external-agent" || session.ControllerHost == "external-agent"}
+		CorrelationVersion: 1,
+		ConversationID:     logToken(session.ConversationID),
+		HostRequired:       session.OriginHost == "external-agent" || session.ControllerHost == "external-agent"}
+	if binding, err := controlstore.DecodeBinding(session); err == nil {
+		logs.DriverSessionID = logToken(binding.DriverSession)
+	}
 	if !session.CreatedAt.IsZero() && !session.CreatedAt.After(cutoff) {
 		logs.Scheduling = append(logs.Scheduling, runLog{Time: session.CreatedAt, Event: "workflow.started"})
 	}
@@ -143,7 +152,8 @@ func (h Handler) readRunLogs(ctx context.Context, session orm.WorkflowSession, o
 		return logs, err
 	}
 	for _, attempt := range attempts {
-		entry := runLog{Time: attempt.CreatedAt, Event: "step.attempt_created", StepID: logToken(attempt.StepID), AttemptID: attempt.ID, Attempt: attempt.Attempt}
+		entry := runLog{Time: attempt.CreatedAt, Event: "step.attempt_created", StepID: logToken(attempt.StepID),
+			AttemptID: logToken(attempt.ID), TaskID: logToken(attempt.TaskID), Attempt: attempt.Attempt}
 		logs.Scheduling = append(logs.Scheduling, entry)
 		if !attempt.UpdatedAt.After(cutoff) {
 			state := entry

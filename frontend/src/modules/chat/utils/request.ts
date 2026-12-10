@@ -604,6 +604,9 @@ export interface LogRecord { time: string; event: string }
 
 export interface WorkflowRunLogExport {
   run_id: string;
+  correlation_version?: number;
+  conversation_id?: string;
+  driver_session_id?: string;
   cutoff: string;
   scheduling: LogRecord[];
   agent: LogRecord[];

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import JSZip from '@progress/jszip-esm';
+import { addWorkflowLogTimeline } from './workflowLogTimeline';
 import { AgentAppsAuth } from '@/components/auth';
 import { assistantBridgeJSON, AssistantBridgeRequestError } from '@/runtime/assistantSession';
 import { downloadWorkflowFile, readEmbeddedWorkflowHostLogs, WorkflowDownloadCancelled } from '@/modules/chat/utils/workflowDownload';
@@ -65,6 +66,7 @@ export function WorkflowLogExportButton({ runId }: { runId: string }) {
         message.warning(missing.join(' · '));
         return;
       }
+      if (data.correlation_version === 1) await addWorkflowLogTimeline(zip, data);
       zip.file('summary.txt', `Workflow run ID: ${runId}\nExport cutoff (UTC): ${data.cutoff}\n`);
       const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
       if (!current()) return;
