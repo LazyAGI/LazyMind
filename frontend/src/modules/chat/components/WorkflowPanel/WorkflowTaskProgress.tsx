@@ -3,15 +3,15 @@ import { useTranslation } from 'react-i18next';
 import type { OrdinaryTaskItem, OrdinaryTaskTimeline } from '../TaskCenter/taskTimeline';
 import './WorkflowTaskProgress.scss';
 
-export function WorkflowTaskProgress({ timeline, status, title, label, details, hiddenSteps = [], paused = false }: {
+export function WorkflowTaskProgress({ timeline, status, title, label, details, paused = false }: {
   paused?: boolean;
-  hiddenSteps?: string[]; timeline: OrdinaryTaskTimeline; status: string; title: (item: OrdinaryTaskItem) => string;
+  timeline: OrdinaryTaskTimeline; status: string; title: (item: OrdinaryTaskItem) => string;
   label: (item: OrdinaryTaskItem) => string; details: (item: OrdinaryTaskItem) => ReactNode;
 }) {
   const { i18n } = useTranslation();
   const zh = !i18n.language?.startsWith('en');
   const items = timeline.items.filter(item => item.state !== 'outdated'
-    && !['pruned', 'bypassed', 'stale'].includes(item.ordinary?.status ?? '') && !hiddenSteps.includes(item.step?.step_id ?? item.ordinary?.workflow_step_id ?? ''));
+    && !['pruned', 'bypassed', 'stale'].includes(item.ordinary?.status ?? ''));
   return <article className={`workflow-task-progress ordinary-task-card${paused ? ' is-paused' : ''}`} aria-label={zh ? '工作流任务执行记录' : 'Workflow task history'}>
     <header><strong>{zh ? '工作流任务' : 'Workflow task'}</strong><span>{status}</span></header>
     <p role="status">{zh ? `已完成 ${timeline.completedCount} / ${timeline.totalCount} 个步骤` : `${timeline.completedCount} / ${timeline.totalCount} steps completed`}</p>

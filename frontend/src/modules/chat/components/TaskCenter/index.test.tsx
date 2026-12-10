@@ -290,6 +290,27 @@ describe("TaskCenter display modes", () => {
     expect(view.container.querySelector('.ordinary-task-count')).toHaveTextContent('5');
   });
 
+  it('counts only visible stages in grouped progress, including the next planned stage', () => {
+    const rows = [step('prep', 'prepare', 1, 'effective'), step('a', 'analyze', 1, 'effective')];
+    useTaskCenterStore.setState({ tasksByConversation: {} });
+    useWorkflowStore.setState({
+      sessionByConversation: { 'conversation-1': {
+        session_id: 'session-1', workflow_id: 'smoke', status: 'active', steps: rows,
+      } as WorkflowSession },
+      workflowUIByWorkflow: { [workflowUICacheKey('smoke', undefined, 'en-US')]: { task_presentation: { grouped: true, hidden_steps: ['prepare'] } } },
+    });
+    const page = (steps: WorkflowSessionStep[]) => <TaskCenter sessionId="conversation-1" workflowSteps={steps} plannedCount={2} />;
+    const view = render(page(rows));
+    const card = within(screen.getByRole('article', { name: 'Workflow task history' }));
+    expect(card.getAllByRole('listitem')).toHaveLength(1);
+    expect(card.getByRole('progressbar')).toHaveAttribute('value', '1');
+    expect(card.getByRole('progressbar')).toHaveAttribute('max', '2');
+    view.rerender(page([{ ...rows[0], status: 'running' }, rows[1], step('b', 'report', 1, 'effective')]));
+    expect(card.getAllByRole('listitem')).toHaveLength(2);
+    expect(card.getByRole('progressbar')).toHaveAttribute('value', '2');
+    expect(card.getByRole('progressbar')).toHaveAttribute('max', '2');
+  });
+
   it("shows authoritative initialization timing before the first child exists", () => {
     useTaskCenterStore.setState({ tasksByConversation: { "conversation-1": [task("previous-turn", 1, "succeeded")] }, runsByConversation: { "conversation-1": [{
       run_id: "accepted", execution_id: "round", revision: 1, status: "waiting", final_output_refs: [],
@@ -380,7 +401,7 @@ describe("TaskCenter display modes", () => {
       sessionByConversation: { 'conversation-1': {
         session_id: 'session-1', workflow_id: 'paper-writing', status: 'completed', steps: [visible],
       } as WorkflowSession },
-      workflowUIByWorkflow: { 'paper-writing:zh-CN': {
+      workflowUIByWorkflow: { [workflowUICacheKey('paper-writing', undefined, 'en-US')]: {
         task_presentation: { grouped: true, hidden_steps: ['prepare'] },
       } },
     });

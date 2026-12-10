@@ -974,13 +974,11 @@ function OrdinaryTaskCenter({
   onReloadArtifacts,
   runs,
   groupedStatus,
-  hiddenSteps,
   hideGroupedArtifacts,
   workflowPaused = false,
 }: {
   hideFinalArtifacts?: boolean;
   groupedStatus?: string;
-  hiddenSteps?: string[];
   hideGroupedArtifacts?: boolean;
   workflowPaused?: boolean;
   runs: OrdinaryRunView[];
@@ -1115,7 +1113,7 @@ function OrdinaryTaskCenter({
             <progress className={`ordinary-workflow-progress${workflowPaused ? ' is-paused' : ''}`} aria-label={t("taskCenter.ordinaryCompletedSummary", { completed: timeline.completedCount, total: timeline.totalCount })}
               max={Math.max(1, timeline.totalCount)} value={timeline.totalCount > 0 ? timeline.completedCount : undefined} />
           )}
-          {groupedStatus ? <WorkflowTaskProgress hiddenSteps={hiddenSteps} timeline={timeline} status={groupedStatus} paused={workflowPaused}
+          {groupedStatus ? <WorkflowTaskProgress timeline={timeline} status={groupedStatus} paused={workflowPaused}
             title={item => publicTaskTitle(item, t)} label={item => stateLabel(item.state, t)}
             details={item => <OrdinaryTaskDetails key={item.id} item={item} />} /> : <ol className="ordinary-task-list" aria-label={t("taskCenter.ordinaryTimelineLabel")}>
             {timeline.groups.map((group) => {
@@ -1221,10 +1219,10 @@ const TaskCenter = (props: Props) => {
       runTasks, runSteps,
       now, plannedCount,
       workflowPaused ? workflowSession?.session_id : undefined,
-      stageLabels && workflowSession ? { sessionId: workflowSession.session_id, labels: stageLabels } : undefined,
+      { sessionId: workflowSession?.session_id, labels: stageLabels, hiddenSteps: taskPresentation?.hidden_steps },
     ),
     ...runTiming,
-  }), [now, plannedCount, runTasks, runSteps, stageLabels, workflowPaused, workflowSession?.session_id, runTiming.elapsedSeconds, runTiming.cumulativeExecutionSeconds]);
+  }), [now, plannedCount, runTasks, runSteps, stageLabels, taskPresentation?.hidden_steps, workflowPaused, workflowSession?.session_id, runTiming.elapsedSeconds, runTiming.cumulativeExecutionSeconds]);
 
   const filteredTasks = useMemo(() => {
     if (filter === "all") return tasks;
@@ -1262,7 +1260,6 @@ const TaskCenter = (props: Props) => {
         key={sessionId}
         runs={[...(runs ?? []), ...(workflowSession?.ordinary_runs ?? [])]}
         timeline={ordinaryTimeline}
-        hiddenSteps={taskPresentation?.hidden_steps}
         hideGroupedArtifacts={taskPresentation?.hide_final_artifacts}
         groupedStatus={taskPresentation?.grouped && workflowSession
           ? t(workflowDisplayLabel(workflowSession.projection?.display?.status, workflowSession.projection?.display?.reason))

@@ -414,7 +414,10 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       workflowUI.tab_visibility_ready_material,
       { steps: workflowSession?.steps, projection: workflowSession?.projection },
       workflowUI.hide_skipped_steps,
-    ).length;
+    ).filter(tab => {
+      const stepIds = tab.status_step_ids?.length ? tab.status_step_ids : [tab.step_id ?? tab.id];
+      return stepIds.some(id => !workflowUI.task_presentation?.hidden_steps?.includes(id));
+    }).length;
     return count > 0 ? count : undefined;
   }, [workflowSession?.slots, workflowSession?.steps, workflowSession?.status, workflowSession?.projection, workflowUI]);
   const hasWorkflowSession = workflowSession !== null;
@@ -452,8 +455,8 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     tasks.some((task) => task.agent_type === "workflow_step");
   const { runTasks, runSteps } = useTaskRunScope(sessionId, tasks, workflowSession, workflowSession?.steps);
   const taskDisplayCount = useMemo(
-    () => taskCenterDisplayCount(developerModeActive ? tasks : runTasks, runSteps, developerModeActive, workflowMilestoneCount),
-    [developerModeActive, tasks, runTasks, runSteps, workflowMilestoneCount],
+    () => taskCenterDisplayCount(developerModeActive ? tasks : runTasks, runSteps, developerModeActive, workflowMilestoneCount, workflowUI?.task_presentation?.hidden_steps),
+    [developerModeActive, tasks, runTasks, runSteps, workflowMilestoneCount, workflowUI?.task_presentation?.hidden_steps],
   );
   const hasActiveSideChat = Boolean(sessionId && sideChats[sessionId]);
   const overviewIsTask = isTaskConversation || hasConversationWorkflow;
