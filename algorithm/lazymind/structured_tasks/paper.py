@@ -10,12 +10,15 @@ _JSON_ESCAPE = re.compile(r'\\(?:u[0-9A-Fa-f]{4}|([A-Za-z]+)|["\\/])')
 _INLINE_MATH = re.compile(r'(?<![\\$])(\$\$?)(?!\$)[^$]+?(?<!\\)\1(?!\$)')
 # Exact TeX command names whose first letter also starts a JSON escape.
 _OVERLAPPING_COMMANDS = frozenset("""
-    bar because begin beta bf binom boldsymbol boxed bmod breve bullet
+    backslash bar because begin beta bf big bigcap bigcup bigg biggl biggm biggr bigl bigm bigodot
+    bigoplus bigotimes bigr bigsqcup biguplus bigvee bigwedge binom bmod boldsymbol bot boxed breve bullet
     fbox flat forall frac
-    nabla natural neg neq newcommand newline ni nolimits normalsize not notin nu
+    nabla natural ne neg neq newcommand newline ngeq ni nleftarrow nleftrightarrow nleq nmid
+    nolimits normalsize not notin nparallel nrightarrow nsubseteq nsupseteq nu
     rangle rbrace rceil rfloor rho right rightarrow rightharpoonup rightharpoondown
-    rightleftharpoons rm root rule
-    tag tau text textbf textit textnormal textrm textsf texttt tfrac theta tilde times tiny top
+    rightleftharpoons rm root rule rvert rVert
+    tag tau text textbf textit textnormal textrm textsf texttt tfrac therefore theta tilde times tiny
+    to top triangle triangleleft triangleright
     underbrace underline underset unicode uparrow updownarrow upharpoonleft upharpoonright upsilon
 """.split())
 

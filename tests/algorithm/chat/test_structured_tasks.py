@@ -98,9 +98,11 @@ def test_formula_recovers_only_invalid_latex_escapes(monkeypatch, raw, latex, re
 @pytest.mark.parametrize('latex', [
     r'\theta+\ell', r'\frac{1}{2}', r'\begin{aligned}x\end{aligned}',
     r'\rho+\nu', r'\underbrace{x}_{y}',
+    r'x\to y', r'x\ne y', r'\big(x\bigr)', r'\left\lvert x\right\rvert+\left\lVert x\right\rVert',
+    r'\bigcup_i A_i', r'X\nsubseteq Y', r'\triangle ABC',
 ])
 def test_formula_restores_single_backslash_commands_at_math_boundaries(monkeypatch, latex):
-    raw = r'{"summary":"Apply \"x\".\nnext","symbols":[{"symbol":"' + latex + r'","meaning":"term"}],'
+    raw = r'{"summary":"Apply \"x\".\next\to","symbols":[{"symbol":"' + latex + r'","meaning":"term"}],'
     raw += r'"display_latex":"' + latex + r'+\\alpha+\u03b1","reading":"Read $' + latex + r'$ now."}'
     monkeypatch.setattr(llm_task, 'AutoModel', lambda **kw: lambda *a, **k: raw)
     result = llm_task.run_llm_task(request())
@@ -108,7 +110,7 @@ def test_formula_restores_single_backslash_commands_at_math_boundaries(monkeypat
     assert result.output['display_latex'] == latex + r'+\alpha+α'
     assert result.output['symbols'][0]['symbol'] == latex
     assert result.output['reading'] == f'Read ${latex}$ now.'
-    assert result.output['summary'] == 'Apply "x".\nnext'
+    assert result.output['summary'] == 'Apply "x".\next\to'
     assert result.usage['model_calls'] == 1
 
 
