@@ -102,6 +102,7 @@ import {
 const EMPTY_TASKS: SubAgentTask[] = [];
 type ExpandedRailTab = "chat" | "tasks";
 const CONVERSATION_HISTORY_RETRY_DELAYS_MS = [0, 500, 1500];
+const EMPTY_HISTORY_WINDOW = { older: "", newer: "", next: "" };
 
 async function loadConversationHistory(conversationId: string, anchorHistoryId?: string) {
   let lastError: unknown;
@@ -188,9 +189,9 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   const [savingForkThinkingDepthFor, setSavingForkThinkingDepthFor] = useState<string[]>([]);
   const forkThinkingDepthSavesRef = useRef(new Set<string>());
   const [loadError, setLoadError] = useState(false);
-  const [historyWindow, setHistoryWindow] = useState({ older: "", newer: "" });
+  const [historyWindow, setHistoryWindow] = useState(EMPTY_HISTORY_WINDOW);
   const [windowLoading, setWindowLoading] = useState(false);
-  const windowRequestRef = useRef(0);
+  const windowRequestRef = useRef<AbortController | null>(null);
 
   const [chatConfig, setChatConfig] = useState<ChatConfig>(
     initchatConfig || {},
@@ -848,10 +849,12 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     setIsRestoringConversation(true);
     setLoadError(false);
     setWindowLoading(false);
+    setHistoryWindow(EMPTY_HISTORY_WINDOW);
     setForkSupported(false);
     setConversationRelation(null);
     const owner = AgentAppsAuth.getUserInfo()?.userId;
-    windowRequestRef.current += 1;
+    windowRequestRef.current?.abort();
+    windowRequestRef.current = null;
     try {
       const [detailRes, historyRes, isGenerating] = await Promise.all([
         ChatServiceApi().conversationServiceGetConversationDetail({ conversation: conversationId }),
@@ -869,7 +872,11 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       if (relation?.relationType !== "fork") useChatThinkStore.getState().setThinkingDepth(depth);
       forkMetadataId.current = conversationId;
       setForkSupported(Boolean((conversation as { fork_capability?: ConversationForkCapability })?.fork_capability?.supported));
-      setHistoryWindow({ older: historyRes.data.older_page_token || "", newer: historyRes.data.newer_page_token || "" });
+      setHistoryWindow({
+        older: historyRes.data.older_page_token || "",
+        newer: historyRes.data.newer_page_token || "",
+        next: historyRes.data.next_page_token || "",
+      });
       const tempData = {
         knowledgeBaseId: conversation?.search_config?.dataset_list
           ?.map((dataset: any) => dataset.id)
@@ -940,7 +947,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
       setConversationSettings(undefined);
       setConversationRelation(null);
       setForkThinkingDepth(undefined);
-      setHistoryWindow({ older: "", newer: "" });
+      setHistoryWindow(EMPTY_HISTORY_WINDOW);
       setChatConfig({});
       setChatConfigFn({});
       chatRef.current?.createNewChat();
@@ -958,7 +965,8 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     void loadConversation(conversationId);
     return () => {
       loadConversationRequestRef.current += 1;
-      windowRequestRef.current += 1;
+      windowRequestRef.current?.abort();
+      windowRequestRef.current = null;
     };
   }, [loadConversation, routeConversationId, setChatConfigFn, setConversationId, setIsChatContent]);
 
@@ -976,17 +984,32 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   }, [anchorHistoryId, isRestoringConversation]);
 
   async function loadWindowPage(direction: "older" | "newer") {
-    if (windowLoading || !historyWindow[direction]) return;
-    const request = ++windowRequestRef.current; const id = sessionId;
+    const usesOffset = !anchorHistoryId;
+    const token = usesOffset ? historyWindow.next : historyWindow[direction];
+    if (windowRequestRef.current || !token || !sessionId || sessionId !== activeConversationId) return;
+    const request = new AbortController();
+    windowRequestRef.current = request;
+    const id = sessionId;
     const owner = AgentAppsAuth.getUserInfo()?.userId;
     setWindowLoading(true);
     try {
-      const response = await ChatServiceApi().conversationServiceGetConversationHistory({ name: id, anchorPageToken: historyWindow[direction] });
-      if (request !== windowRequestRef.current || owner !== AgentAppsAuth.getUserInfo()?.userId) return;
-      setHistoryWindow((current) => ({ ...current, [direction]: response.data[`${direction}_page_token`] || "" }));
+      const response = await ChatServiceApi().conversationServiceGetConversationHistory(
+        usesOffset ? { name: id, pageToken: token } : { name: id, anchorPageToken: token },
+        { signal: request.signal },
+      );
+      if (request.signal.aborted || owner !== AgentAppsAuth.getUserInfo()?.userId) return;
+      const next = usesOffset ? response.data.next_page_token
+        : direction === "older" ? response.data.older_page_token : response.data.newer_page_token;
+      setHistoryWindow((current) => ({ ...current, [usesOffset ? "next" : direction]: next && next !== token ? next : "" }));
       chatRef.current?.mergeHistoryPage(id, response.data.history || []);
-    } catch { if (request === windowRequestRef.current && owner === AgentAppsAuth.getUserInfo()?.userId) message.error(t("chat.fork.historyLoadFailed")); }
-    finally { if (request === windowRequestRef.current) setWindowLoading(false); }
+    } catch {
+      if (!request.signal.aborted && owner === AgentAppsAuth.getUserInfo()?.userId) message.error(t("chat.fork.historyLoadFailed"));
+    } finally {
+      if (windowRequestRef.current === request) {
+        windowRequestRef.current = null;
+        setWindowLoading(false);
+      }
+    }
   }
 
   function parseErrorData(data: string) {
@@ -1068,9 +1091,12 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
     requestAnimationFrame(() => railTabsRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true }));
   };
 
+  const olderHistoryToken = anchorHistoryId ? historyWindow.older : historyWindow.next;
+  const newerHistoryToken = anchorHistoryId ? historyWindow.newer : "";
   const sidebarPreview = artifactPreview.target?.workflow ? null : artifactPreview.target;
   const sidebarPreviewProfile = sidebarPreview && messageDeliveries?.some(
-    ({ target }) => target.key === sidebarPreview.key && target.mimeType === "text/html",
+    ({ target }) => target.key === sidebarPreview.key && target.mimeType === "text/html" &&
+      target.content === sidebarPreview.content,
   ) ? activeAgentProfile : undefined;
   const isTaskPanelRestoreVisible =
     Boolean(sessionId) && !workflowPanelExpanded && isTaskPanelCollapsed && !sidebarPreview;
@@ -1171,9 +1197,9 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
         <ConversationRelationBanner relation={conversationRelation} />
         <AcademicChatBanner />
         {loadError && <Alert type="error" message={t("chat.fork.historyLoadFailed")} action={<Button onClick={() => loadConversation(routeConversationId || sessionId)}>{t("chat.fork.retryRead")}</Button>} />}
-        {anchorHistoryId && (historyWindow.older || historyWindow.newer) && <Space style={{ marginBottom: 12 }}>
-          {historyWindow.older && <Button loading={windowLoading} onClick={() => loadWindowPage("older")}>{t("chat.fork.older")}</Button>}
-          {historyWindow.newer && <Button loading={windowLoading} onClick={() => loadWindowPage("newer")}>{t("chat.fork.newer")}</Button>}
+        {!isRestoringConversation && (olderHistoryToken || newerHistoryToken) && <Space style={{ marginBottom: 12 }}>
+          {olderHistoryToken && <Button loading={windowLoading} onClick={() => loadWindowPage("older")}>{t("chat.fork.older")}</Button>}
+          {newerHistoryToken && <Button loading={windowLoading} onClick={() => loadWindowPage("newer")}>{t("chat.fork.newer")}</Button>}
         </Space>}
         <TopicExplainerPreviewContext.Provider value={activeAgentProfile}>
           <ChatContainerComponent
