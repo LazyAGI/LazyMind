@@ -1197,9 +1197,11 @@ describe("default capability configuration groups", () => {
     fireEvent.mouseEnter(optionName);
     const tooltip = await screen.findByRole("tooltip");
     expect(tooltip.textContent).toBe(modelName);
+    const popup = tooltip.closest(".ant-tooltip");
+    expect(popup).toHaveStyle({ pointerEvents: "none" });
     expect(mocks.saveModel).not.toHaveBeenCalled();
     fireEvent.mouseLeave(optionName);
-    await waitFor(() => expect(tooltip.closest(".ant-tooltip")).toHaveClass("ant-tooltip-hidden"), { timeout: 2500 });
+    await waitFor(() => expect(popup).toHaveClass("ant-tooltip-hidden"), { timeout: 2500 });
   });
 
   it("keeps the selector visible when a search has no matches", async () => {

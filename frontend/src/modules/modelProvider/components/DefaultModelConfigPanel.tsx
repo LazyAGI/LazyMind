@@ -602,8 +602,9 @@ export default function DefaultModelConfigPanel({
                       <span className="model-provider-probe-option">
                         <Tooltip
                           title={displayName}
-                          placement="right"
+                          placement="topLeft"
                           overlayClassName="model-provider-option-tooltip"
+                          styles={{ root: { pointerEvents: "none" } }}
                         >
                           <span className="model-provider-select-option is-child" title="">
                             <ProviderLogo provider={provider} logoUrl={model.logoDataUrl} compact />
