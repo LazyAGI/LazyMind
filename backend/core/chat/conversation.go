@@ -1934,7 +1934,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 		var ext struct {
 			Input                  any                 `json:"input"`
 			Mentions               any                 `json:"mentions"`
-			SyntheticSource        string              `json:"synthetic_source"`
+			SyntheticSource        any                 `json:"synthetic_source"`
 			KnowledgeOperations    []map[string]any    `json:"knowledge_operations"`
 			MailConfirmation       map[string]any      `json:"mail_confirmation"`
 			AskPending             any                 `json:"ask_pending"`
@@ -1952,7 +1952,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 		if err := json.Unmarshal(h.Ext, &ext); err == nil {
 			input = ext.Input
 			mentions = ext.Mentions
-			syntheticSource = ext.SyntheticSource
+			syntheticSource, _ = ext.SyntheticSource.(string)
 			mailConfirmation = mailConfirmationHistoryMetadata(ext.MailConfirmation)
 			askPending = ext.AskPending
 			knowledgeConfirmations = ext.KnowledgeConfirmations

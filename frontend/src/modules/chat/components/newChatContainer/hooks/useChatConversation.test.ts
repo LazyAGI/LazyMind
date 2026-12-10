@@ -538,8 +538,10 @@ describe("useChatConversation regeneration recovery", () => {
       id: "automatic", seq: 2, query: "接受当前版本，继续生成",
       synthetic_source: "driver", result: "正在生成 PPT",
     };
-    getChatStatusMock.mockResolvedValue({ data: { is_generating: isGenerating } });
-    getHistoryMock.mockResolvedValue({ data: { history: [automatic, request] } });
+    getHistoryMock.mockResolvedValue({ data: { history: [
+      { ...automatic, run_status: isGenerating ? "generating" : "completed" },
+      request,
+    ] } });
     act(() => result.current.replaceMessageList(conversationId, buildChatMessageListFromHistory([request])));
 
     await act(async () => {
@@ -553,6 +555,35 @@ describe("useChatConversation regeneration recovery", () => {
       [RoleTypes.ASSISTANT, "automatic"],
     ]);
 
+    unmount();
+    streamManager.closeAndCleanup(conversationId);
+  });
+
+  it.each(["completed", "generating"])("preserves the previous %s reply while automatic history catches up", async (runStatus) => {
+    const conversationId = "auto-ppt-history-lag";
+    const { stream, listeners } = createMockStream();
+    const onOpenSSE = vi.fn();
+    const { result, unmount } = renderConversation({ onOpenSSE, onOpenResumeSSE: () => stream });
+    const request = { id: "original", seq: 1, query: "制作 PPT", result: "大纲已生成" };
+    getHistoryMock.mockResolvedValue({ data: { history: [{ ...request, run_status: runStatus }] } });
+    act(() => result.current.replaceMessageList(conversationId, buildChatMessageListFromHistory([request])));
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(CHAT_AUTO_ADVANCE_EVENT, { detail: { conversationId, automaticTurn: true } }));
+    });
+    await act(async () => listeners.get("message")?.({ data: JSON.stringify({ result: {
+      conversation_id: conversationId, history_id: "automatic", seq: 2, delta: "PPT 已生成",
+      runtime_event: { type: "run_finished", run_id: "auto-run", data: { status: "completed" } },
+    } }) }));
+
+    expect(result.current.messageList.map(({ role, delta }) => [role, delta])).toEqual([
+      [RoleTypes.USER, "制作 PPT"],
+      [RoleTypes.ASSISTANT, "大纲已生成"],
+      [RoleTypes.ASSISTANT, "PPT 已生成"],
+    ]);
+    expect(result.current.isStreaming).toBe(false);
+    await act(async () => { expect(await result.current.regenerate()).toBe(false); });
+    expect(onOpenSSE).not.toHaveBeenCalled();
     unmount();
     streamManager.closeAndCleanup(conversationId);
   });

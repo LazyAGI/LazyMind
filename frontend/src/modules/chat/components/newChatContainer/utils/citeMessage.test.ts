@@ -58,6 +58,14 @@ describe("findEditableUserMessageIndex", () => {
     ])).toBe(-1);
   });
 
+  it("blocks editing the older request when a newer reply streams ahead of its history", () => {
+    expect(findEditableUserMessageIndex([
+      { role: RoleTypes.USER, seq: 1 },
+      { role: RoleTypes.ASSISTANT, seq: 1 },
+      { role: RoleTypes.ASSISTANT, seq: 2 },
+    ])).toBe(-1);
+  });
+
   it("returns the index of the last user message", () => {
     const list = [
       { role: RoleTypes.USER },
