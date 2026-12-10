@@ -494,13 +494,13 @@ func TestOrganizeApprovalMixedBatchRetainsOnlyCurrentVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	requestID := "org_eleven"
-	task, err := createSkillOrganizeReservation(t.Context(), db.DB, "user_001", requestID, baseline)
+	task, err := createSkillOrganizeReservation(t.Context(), db.DB, "user_001", skillOrganizeSubmitRequest{
+		RequestID: requestID, Mode: "light", Skills: selected,
+	}, skillIDs, baseline)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := noteSkillOrganizeAccepted(t.Context(), db.DB, task.ID, requestID+"-run", skillOrganizeSubmitRequest{
-		RequestID: requestID, Mode: "light", Skills: selected,
-	}, skillIDs); err != nil {
+	if err := noteSkillOrganizeAccepted(t.Context(), db.DB, task.ID, requestID+"-run"); err != nil {
 		t.Fatal(err)
 	}
 	var items []organizeApprovalItem
@@ -524,7 +524,9 @@ func TestOrganizeApprovalMixedBatchRetainsOnlyCurrentVersions(t *testing.T) {
 		ID: requestID + "-stats", RequestID: requestID, UserID: "user_001",
 		Status: orm.SkillReviewStatsStatusCompleted, Summary: string(raw),
 	})
-	if err := finishSkillOrganizeReservation(t.Context(), db.DB, task.ID, orm.ResourceUpdateTaskStatusDone, requestID+"-run", nil); err != nil {
+	if err := db.Model(&orm.ResourceUpdateTask{}).Where("id = ?", task.ID).Updates(map[string]any{
+		"status": orm.ResourceUpdateTaskStatusDone, "locked_by": "", "locked_until": nil, "finished_at": time.Now().UTC(),
+	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if tasks := listOrganizeApprovalTasks(t); len(tasks) != 1 || len(tasks[0]["items"].([]any)) != 11 {
@@ -620,13 +622,13 @@ func organizeApprovalSummary(t *testing.T) string {
 
 func seedOrganizeReservation(t *testing.T, db *testutil.TestDB, requestID string, skillIDs []string, summary, status string) orm.ResourceUpdateTask {
 	t.Helper()
-	task, err := createSkillOrganizeReservation(t.Context(), db.DB, "user_001", requestID, nil)
+	task, err := createSkillOrganizeReservation(t.Context(), db.DB, "user_001", skillOrganizeSubmitRequest{
+		RequestID: requestID, Mode: "deep", Skills: []string{"skills/research/论文精读", "skills/research/论文精读-skill2", "skills/research/论文精读-skill3"},
+	}, skillIDs, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := noteSkillOrganizeAccepted(t.Context(), db.DB, task.ID, requestID+"-run", skillOrganizeSubmitRequest{
-		RequestID: requestID, Mode: "deep", Skills: []string{"skills/research/论文精读", "skills/research/论文精读-skill2", "skills/research/论文精读-skill3"},
-	}, skillIDs); err != nil {
+	if err := noteSkillOrganizeAccepted(t.Context(), db.DB, task.ID, requestID+"-run"); err != nil {
 		t.Fatal(err)
 	}
 	testutil.MustCreate(t, db, &orm.SkillReviewStats{

@@ -11,7 +11,8 @@ def organize_plan_prompt(skill_summaries: list[dict[str, Any]], *, mode: str = '
         return f"""
 You are a Skill Organize Planner performing light organization.
 Clarify capability descriptions and search metadata using the existing skill summaries.
-Use only keep or refactor, exactly one plan item per input skill.
+Use only keep or refactor. If there are no changes to suggest, return {{"plans": []}}.
+Otherwise return exactly one plan item per input skill.
 Preserve each exact source name (including legacy names) and storage key.
 Never merge, delete, rename, alter procedures, scripts, attachments, or other metadata.
 Do not express invocation policy such as manual-only or explicit mention requirements in descriptions.
@@ -120,7 +121,8 @@ Return ONLY valid JSON:
 
 # Field Requirements
 
-- Every input skill key must appear in exactly one plan.source_keys across the whole output.
+- If there are no changes to suggest, return {{"plans": []}}.
+- Otherwise every input skill key must appear in exactly one plan.source_keys across the whole output.
 - A source key must never appear in more than one plan item.
 - source_keys must only use full keys from the input.
 - keep: one source skill; target_source_key must be empty; step_handling_policy should be keep_steps or none.

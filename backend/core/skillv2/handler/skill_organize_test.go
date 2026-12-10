@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"gorm.io/gorm"
 
 	"lazymind/core/algo"
@@ -47,11 +48,11 @@ func TestCancelDeepOrganizeRestoresSourcesBetweenMutations(t *testing.T) {
 				testutil.MustCreate(t, db, &orm.SkillSearchIndex{SkillID: id, OwnerUserID: "user_001", HeadRevisionID: "rev_" + id, Content: "original index " + id, UpdatedAt: testutil.TimeFixture()})
 			}
 			testutil.MustCreate(t, db, &orm.SkillMarketInstall{MarketItemID: "market_b", UserID: "user_001", SkillID: "b", CreatedAt: testutil.TimeFixture(), UpdatedAt: testutil.TimeFixture()})
-			task, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", "org_deep_cancel", nil)
+			task, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", skillOrganizeSubmitRequest{RequestID: "org_deep_cancel", Mode: "deep", Skills: []string{"skills/internal/a", "skills/internal/b"}}, []string{"a", "b"}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := noteSkillOrganizeAccepted(ctx, db.DB, task.ID, "org_deep_run", skillOrganizeSubmitRequest{RequestID: "org_deep_cancel", Mode: "deep", Skills: []string{"skills/internal/a", "skills/internal/b"}}, []string{"a", "b"}); err != nil {
+			if err := noteSkillOrganizeAccepted(ctx, db.DB, task.ID, "org_deep_run"); err != nil {
 				t.Fatal(err)
 			}
 			testutil.MustCreate(t, db, &orm.SkillReviewStats{ID: "org_deep_run", RequestID: "org_deep_cancel", UserID: "user_001", Status: "organize_apply", StartedAt: "2026-09-29", Summary: `{}`})
@@ -222,11 +223,11 @@ func TestCancelSkillOrganizeReleasesReservationAndFencesLateWrites(t *testing.T)
 	if err := db.Table("skill_drafts").Where("skill_id = ?", "skill1").Update("task_id", "org_cancel").Error; err != nil {
 		t.Fatal(err)
 	}
-	reservation, err := createSkillOrganizeReservation(context.Background(), db.DB, "user_001", "org_cancel", nil)
+	reservation, err := createSkillOrganizeReservation(context.Background(), db.DB, "user_001", skillOrganizeSubmitRequest{RequestID: "org_cancel", Skills: []string{"skills/internal/skill1", "skills/internal/skill2"}}, []string{"skill1", "skill2"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := noteSkillOrganizeAccepted(context.Background(), db.DB, reservation.ID, "org_cancel_run", skillOrganizeSubmitRequest{RequestID: "org_cancel", Skills: []string{"skills/internal/skill1", "skills/internal/skill2"}}, []string{"skill1", "skill2"}); err != nil {
+	if err := noteSkillOrganizeAccepted(context.Background(), db.DB, reservation.ID, "org_cancel_run"); err != nil {
 		t.Fatal(err)
 	}
 	testutil.MustCreate(t, db, &orm.SkillReviewStats{ID: "org_cancel_run", RequestID: "org_cancel", UserID: "user_001", Status: "organize_plan", StartedAt: "2026-09-29", Summary: `{}`})
@@ -274,7 +275,7 @@ func TestCancelSkillOrganizeReleasesReservationAndFencesLateWrites(t *testing.T)
 	if err != nil || !decision.Allowed {
 		t.Fatalf("retry admission=%#v %v", decision, err)
 	}
-	if _, err := createSkillOrganizeReservation(context.Background(), db.DB, "user_001", "org_next", nil); err != nil {
+	if _, err := createSkillOrganizeReservation(context.Background(), db.DB, "user_001", skillOrganizeSubmitRequest{RequestID: "org_next"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	testutil.MustCreate(t, db, &orm.SkillReviewStats{ID: "org_next_run", RequestID: "org_next", UserID: "user_001", Status: "organize_plan", StartedAt: "2026-09-30", Summary: `{}`})
@@ -312,7 +313,7 @@ func TestCancelBeforeOrganizeAcceptanceDominatesLateAcknowledgments(t *testing.T
 	testutil.SeedSkillWithRevision(t, db, "skill1", "rev1")
 	testutil.SeedTextBlob(t, db, "user_draft", "user content")
 	testutil.SeedDraftEntry(t, db, "skill1", "SKILL.md", "upsert", "file", "user_draft")
-	task, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", "org_early", nil)
+	task, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", skillOrganizeSubmitRequest{RequestID: "org_early"}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,8 +325,8 @@ func TestCancelBeforeOrganizeAcceptanceDominatesLateAcknowledgments(t *testing.T
 	}
 	// A late acknowledgment and then a failed submission must not alter the
 	// cancelled request or point it away from its cancellation tombstone.
-	_ = noteSkillOrganizeAccepted(ctx, db.DB, task.ID, "org_early_late", skillOrganizeSubmitRequest{RequestID: "org_early"}, nil)
-	_ = finishSkillOrganizeReservation(ctx, db.DB, task.ID, orm.ResourceUpdateTaskStatusFailed, "", fmt.Errorf("late failure"))
+	_ = noteSkillOrganizeAccepted(ctx, db.DB, task.ID, "org_early_late")
+	_ = finishSkillOrganizeReservation(ctx, db.DB, task.ID, fmt.Errorf("late failure"))
 	var row orm.ResourceUpdateTask
 	if err := db.Where("id = ?", task.ID).Take(&row).Error; err != nil {
 		t.Fatal(err)
@@ -342,7 +343,7 @@ func TestCancelBeforeOrganizeAcceptanceDominatesLateAcknowledgments(t *testing.T
 	if err != nil || !decision.Allowed {
 		t.Fatalf("cancelled logical request blocked next task: %#v %v", decision, err)
 	}
-	if _, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", "org_after_early", nil); err != nil {
+	if _, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", skillOrganizeSubmitRequest{RequestID: "org_after_early"}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -729,7 +730,7 @@ func TestSkillMaintenanceAdmissionAllowsOnlyOneActiveReservation(t *testing.T) {
 	}()
 	go func() {
 		<-start
-		_, err := createSkillOrganizeReservation(context.Background(), db.DB, "user-1", "org-reservation", nil)
+		_, err := createSkillOrganizeReservation(context.Background(), db.DB, "user-1", skillOrganizeSubmitRequest{RequestID: "org-reservation"}, nil, nil)
 		errs <- err
 	}()
 	close(start)
@@ -909,5 +910,231 @@ func TestSubmitSkillOrganizeRejectsHiddenMarketplaceSource(t *testing.T) {
 				t.Fatalf("created %d organize reservations for hidden market source", reservations)
 			}
 		})
+	}
+}
+
+func TestSubmitSkillOrganizePersistsFailureAfterClientDisconnect(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	oldDB := store.DB()
+	oldCaller := skillOrganizeCaller
+	oldLoader := skillOrganizeLoadModelConfig
+	t.Cleanup(func() {
+		store.Init(oldDB, nil, nil)
+		skillOrganizeCaller = oldCaller
+		skillOrganizeLoadModelConfig = oldLoader
+	})
+	store.Init(db.DB, nil, nil)
+	testutil.SeedSkillWithRevision(t, db, "skill1", "rev1")
+	testutil.SeedSkillWithRevision(t, db, "skill2", "rev2")
+	setSkillOrganizeCategory(t, db, "skill1", "internal", "internal/first")
+	setSkillOrganizeCategory(t, db, "skill2", "internal", "internal/second")
+	skillOrganizeLoadModelConfig = func(context.Context, *gorm.DB, string) (map[string]any, error) {
+		return nil, nil
+	}
+	ctx, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	skillOrganizeCaller = func(callCtx context.Context, _ algo.SkillOrganizeRequest) (*algo.SkillOrganizeResponse, int, error) {
+		disconnect()
+		return nil, 0, context.Canceled
+	}
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/core/skill_organize", strings.NewReader(`{
+		"requestid": "org_disconnect", "mode":"light", "skills":["skills/internal/first","skills/internal/second"]
+	}`))
+	req.Header.Set("X-User-Id", "user_001")
+	SubmitSkillOrganize(httptest.NewRecorder(), req)
+	var task orm.ResourceUpdateTask
+	if err := db.Where("trigger_id = ?", "skill_organize:user_001:org_disconnect").Take(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	if task.Status != "failed" || task.ErrorCode != "skill_organize_call_failed" {
+		t.Fatalf("disconnected submit blocked next run: status=%q code=%q", task.Status, task.ErrorCode)
+	}
+	var request struct {
+		Mode string   `json:"mode"`
+		IDs  []string `json:"skill_ids"`
+	}
+	if err := json.Unmarshal(task.RequestJSON, &request); err != nil || request.Mode != "light" || len(request.IDs) != 2 {
+		t.Fatalf("failure lost original selection: %s (%v)", task.RequestJSON, err)
+	}
+}
+
+func TestOrganizeAcknowledgmentPreservesAlreadyCommittedResult(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	ctx := t.Context()
+	task, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", skillOrganizeSubmitRequest{RequestID: "org_fast"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&orm.ResourceUpdateTask{}).Where("id = ?", task.ID).Updates(map[string]any{
+		"status": "done", "result_id": "worker-fast",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := noteSkillOrganizeAccepted(ctx, db.DB, task.ID, "worker-fast"); err != nil {
+		t.Fatalf("late acknowledgement of completed organizer: %v", err)
+	}
+	if err := noteSkillOrganizeAccepted(ctx, db.DB, task.ID, "worker-other"); err == nil {
+		t.Fatal("another worker could target the completed result")
+	}
+}
+
+func TestExpiredStagedOrganizerStopsBlockingNewRuns(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	testutil.SeedSkillWithRevision(t, db, "source", "rev-source")
+	ctx := t.Context()
+	task, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", skillOrganizeSubmitRequest{RequestID: "org_lost"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := noteSkillOrganizeAccepted(ctx, db.DB, task.ID, "org_lost_worker"); err != nil {
+		t.Fatal(err)
+	}
+	testutil.MustCreate(t, db, &orm.SkillReviewStats{
+		ID: "org_lost_worker", UserID: "user_001", RequestID: "org_lost", Status: "organize_apply", Summary: "{}",
+	})
+	if err := db.Model(&orm.ResourceUpdateTask{}).Where("id = ?", task.ID).
+		Update("locked_until", time.Now().UTC().Add(-time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	decision, err := taskguard.EvaluateSkillOperation(ctx, db.DB, nil, taskguard.SkillOperationRequest{
+		UserID: "user_001", Operation: taskguard.TriggerSkillOrganize, SkillIDs: []string{"source"},
+	})
+	if err != nil || !decision.Allowed {
+		t.Fatalf("lost worker still blocks retry: %#v, %v", decision, err)
+	}
+	if err := db.Where("id = ?", task.ID).Take(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	if task.Status != "failed" || task.ErrorCode != "skill_organize_worker_timeout" {
+		t.Fatalf("no durable timeout: %#v", task)
+	}
+	var stats orm.SkillReviewStats
+	if err := db.Where("id = ?", "org_lost_worker").Take(&stats).Error; err != nil || stats.Status != "failed" {
+		t.Fatalf("late stage still active: %#v, %v", stats, err)
+	}
+	if _, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", skillOrganizeSubmitRequest{RequestID: "org_retry_lost"}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSQLiteOrganizeAdmissionSerializesWithoutPostgresIndex(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	if err := db.Exec("DROP INDEX uniq_active_skill_maintenance_admission").Error; err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	result := make(chan error, 2)
+	for _, requestID := range []string{"org_window_a", "org_window_b"} {
+		go func() {
+			<-start
+			_, err := createSkillOrganizeReservation(t.Context(), db.DB, "user_001", skillOrganizeSubmitRequest{RequestID: requestID}, nil, nil)
+			result <- err
+		}()
+	}
+	close(start)
+	successes := 0
+	for range 2 {
+		if err := <-result; err == nil {
+			successes++
+		}
+	}
+	if successes != 1 {
+		t.Fatalf("%d requests admitted on SQLite, want 1", successes)
+	}
+}
+
+func TestOrganizerAdmissionSurvivesLateCancellationAndLostResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		cancel, lost bool
+	}{
+		{"cancel before acknowledgment", "cancelled", true, false},
+		{"cancel before transport failure", "cancelled", true, true},
+		{"claim before transport failure", "running", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testutil.NewTestDB(t)
+			withHandlerDB(t, db)
+			testutil.SeedSkillWithRevision(t, db, "a", "rev-a")
+			testutil.SeedSkillWithRevision(t, db, "b", "rev-b")
+			setSkillOrganizeCategory(t, db, "a", "internal", "internal/a")
+			setSkillOrganizeCategory(t, db, "b", "internal", "internal/b")
+			oldCaller, oldLoader := skillOrganizeCaller, skillOrganizeLoadModelConfig
+			t.Cleanup(func() { skillOrganizeCaller, skillOrganizeLoadModelConfig = oldCaller, oldLoader })
+			skillOrganizeLoadModelConfig = func(context.Context, *gorm.DB, string) (map[string]any, error) {
+				return map[string]any{"evo_llm": map[string]any{"source": "openai"}}, nil
+			}
+			skillOrganizeCaller = func(ctx context.Context, req algo.SkillOrganizeRequest) (*algo.SkillOrganizeResponse, int, error) {
+				if tc.cancel {
+					if err := cancelSkillOrganizeReservation(ctx, db.DB, req.UserID, req.RequestID); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := db.Model(&orm.ResourceUpdateTask{}).Where("trigger_id = ?", "skill_organize:user_001:org_one").
+					Update("result_id", "org_one_worker").Error; err != nil {
+					t.Fatal(err)
+				}
+				if tc.lost {
+					return nil, 0, io.ErrUnexpectedEOF
+				}
+				return &algo.SkillOrganizeResponse{Data: algo.SkillOrganizeData{
+					Status: "pending", RequestID: req.RequestID, TaskID: "org_one_worker",
+				}}, http.StatusOK, nil
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/core/skill_organize", strings.NewReader(`{
+				"requestid":"org_one","skills":["skills/internal/a","skills/internal/b"]
+			}`))
+			req.Header.Set("X-User-Id", "user_001")
+			rec := httptest.NewRecorder()
+			SubmitSkillOrganize(rec, req)
+			var envelope struct{ Data skillOrganizeSubmitResponse }
+			if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != http.StatusOK || envelope.Data.Status != tc.status || envelope.Data.TaskID == "" {
+				t.Fatalf("submission response = %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestDeleteOrganizingSkillIsBlockedUntilRunSettlesThenProposalExpires(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	withHandlerDB(t, db)
+	for _, id := range []string{"skill1", "skill2", "skill3"} {
+		testutil.SeedSkillWithRevision(t, db, id, "rev-"+id)
+	}
+	task := seedOrganizeReservation(t, db, "org_delete_after", []string{"skill1", "skill2", "skill3"},
+		organizeApprovalSummary(t), orm.ResourceUpdateTaskStatusRunning)
+	if err := db.Model(&orm.SkillReviewStats{}).Where("requestid = ?", "org_delete_after").Update("status", "organize_apply").Error; err != nil {
+		t.Fatal(err)
+	}
+	deleteSource := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodDelete, "/skills/skill3", nil)
+		req = mux.SetURLVars(req, map[string]string{"skill_id": "skill3"})
+		req.Header.Set("X-User-Id", "user_001")
+		rec := httptest.NewRecorder()
+		Delete(rec, req)
+		return rec
+	}
+	rec := deleteSource()
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "skill_maintenance_task_running") {
+		t.Fatalf("active source deletion = %d %s", rec.Code, rec.Body.String())
+	}
+	if err := db.Model(&orm.ResourceUpdateTask{}).Where("id = ?", task.ID).Update("status", "done").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&orm.SkillReviewStats{}).Where("requestid = ?", "org_delete_after").Update("status", "completed").Error; err != nil {
+		t.Fatal(err)
+	}
+	if rec = deleteSource(); rec.Code != http.StatusOK {
+		t.Fatalf("terminal source deletion = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = postOrganizeApprovals(t, "org_delete_after", []string{"1"}, "accept")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"stale"`) {
+		t.Fatalf("approval for deleted skill = %d %s", rec.Code, rec.Body.String())
+	}
+	var deleted orm.SkillV2Skill
+	if err := db.Where("id = ?", "skill3").Take(&deleted).Error; err != nil || deleted.DeletedAt == nil {
+		t.Fatalf("organize resurrected deleted source: %#v %v", deleted, err)
 	}
 }

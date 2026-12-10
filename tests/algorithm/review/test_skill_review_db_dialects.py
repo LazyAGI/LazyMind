@@ -214,10 +214,16 @@ def test_skill_organize_result_upsert_with_sqlite(monkeypatch):
         user_id='u1',
         organize_result={'status': 'organize_apply', 'created_at': '2026-08-07T00:00:00Z', 'items': [1]},
     )
-    organize_db.insert_skill_organize_result(
+    assert organize_db.insert_skill_organize_result(
         record_id='organize-1',
         requestid='req-2',
         user_id='u2',
+        organize_result={'status': 'completed'},
+    ) == 0
+    organize_db.insert_skill_organize_result(
+        record_id='organize-1',
+        requestid='req-1',
+        user_id='u1',
         organize_result={'status': 'completed', 'created_at': '2026-08-07T00:00:01Z', 'items': [2]},
     )
 
@@ -226,8 +232,8 @@ def test_skill_organize_result_upsert_with_sqlite(monkeypatch):
             text("SELECT requestid, userid, status, summary FROM skill_review_stats WHERE id = 'organize-1'")
         ).mappings().one()
 
-    assert row['requestid'] == 'req-2'
-    assert row['userid'] == 'u2'
+    assert row['requestid'] == 'req-1'
+    assert row['userid'] == 'u1'
     assert row['status'] == 'completed'
     assert json.loads(row['summary'])['items'] == [2]
 

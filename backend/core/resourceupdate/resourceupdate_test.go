@@ -982,6 +982,38 @@ func TestSkillOrganizeTaskListUsesAlgorithmRunStatus(t *testing.T) {
 	}
 }
 
+func TestOrganizeResultCountUsesProposalsInsteadOfSelectedSkills(t *testing.T) {
+	db := newResourceUpdateTestDB(t)
+	now := time.Now().UTC()
+	for _, tt := range []struct {
+		id, status string
+		count      int64
+		payload    map[string]any
+	}{
+		{"empty", "skipped", 0, map[string]any{"fs_apply": map[string]any{"approval_items": []any{}}}},
+		{"produced", "completed", 1, map[string]any{"fs_apply": map[string]any{"approval_items": []any{map[string]any{"id": "one", "type": "refactor"}}}}},
+		{"legacy", "completed", 1, map[string]any{"approval_items": []any{map[string]any{"id": "two", "type": "delete_duplicate"}}}},
+		{"failure", "failed", 0, map[string]any{}},
+	} {
+		t.Run(tt.id, func(t *testing.T) {
+			task := orm.ResourceUpdateTask{ID: tt.id, UserID: "user-1", TaskType: orm.ResourceUpdateTaskTypeOrganizeSkill,
+				ResourceType: orm.ResourceUpdateResourceTypeSkill, TriggerType: orm.ResourceUpdateTriggerTypeManual,
+				TriggerID: "skill_organize:user-1:org_" + tt.id, Status: orm.ResourceUpdateTaskStatusDone, ResultID: tt.id + "-run",
+				RequestJSON: marshalJSON(t, skillGenerateRequestJSON{RequestID: "org_" + tt.id}), NextRunAt: now, CreatedAt: now, UpdatedAt: now}
+			insertTask(t, db, task)
+			tt.payload["skills"] = []string{"internal/a", "internal/b"}
+			insertSkillReviewStats(t, db, map[string]any{
+				"id": task.ResultID, "requestid": "org_" + tt.id, "userid": "user-1", "status": tt.status,
+				"started_at": "2026-12-10T10:00:00Z", "summary": tt.payload,
+			})
+			all, err := buildSkillOrganizeTaskList(t.Context(), db, "user-1", "", "org_"+tt.id, 1, 1)
+			if err != nil || len(all.Items) != 1 || all.Items[0].ResultCount != tt.count {
+				t.Fatalf("organize response = %#v, want %d proposals (%v)", all, tt.count, err)
+			}
+		})
+	}
+}
+
 func TestSkillPreflightFreezesRequestAndSkipsWhenBelowThreshold(t *testing.T) {
 	db := newResourceUpdateTestDB(t)
 	ctx := context.Background()
