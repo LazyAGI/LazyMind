@@ -12,6 +12,13 @@ describe("extractPdfSelectionContext", () => {
     )).toBe("batch size is commonly reported as batch size tokens.");
   });
 
+  it("falls back to the selection when several sentences contain it", () => {
+    expect(extractPdfSelectionContext(
+      "At decode time, read the cache. The video pipeline can also decode the input.",
+      "decode",
+    )).toBe("decode");
+  });
+
   it("falls back to the selection when page text cannot locate it", () => {
     expect(extractPdfSelectionContext("Other page text", "selected words"))
       .toBe("selected words");
