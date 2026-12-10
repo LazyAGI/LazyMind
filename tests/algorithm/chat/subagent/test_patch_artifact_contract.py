@@ -51,3 +51,12 @@ def test_later_operation_failure_does_not_apply_the_first(draft):
             {'op': 'remove', 'path': '/missing/item'},
         ], 'json_patch')
     assert draft.read_draft('report') == before
+
+
+def test_publisher_owned_patch_is_rejected_before_creating_pending_edits(draft):
+    draft.params['workflow_runtime'] = {'publisher_owned_slots': ['report']}
+    before = draft.read_draft('report')
+    with pytest.raises(ToolExecutionError, match='package-declared publisher tool'):
+        tools.patch_artifact('report', {'summary': 'changed'}, 'json_merge')
+    assert draft.read_draft('report') == before
+    assert not draft.list_pending_drafts()

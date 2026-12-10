@@ -521,7 +521,7 @@ const ChatModelSelector = ({
       }
 
       setSwitchError("");
-      if (!normalizedConversationId && request.mode === "auto") {
+      if (!normalizedConversationId && (draftSelectionKey || request.mode === "auto")) {
         const nextCatalog = { ...catalog, selection: optimisticSelection };
         setCatalog(nextCatalog);
         commitSelection(optimisticSelection);
@@ -584,6 +584,7 @@ const ChatModelSelector = ({
       closeAndRestoreFocus,
       commitSelection,
       controlDisabled,
+      draftSelectionKey,
       normalizedConversationId,
       t,
     ],

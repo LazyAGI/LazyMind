@@ -1413,3 +1413,69 @@ func TestBuildChatLLMConfigKeepsDeclaredVision(t *testing.T) {
 		}
 	}
 }
+
+func TestDocumentPreviewUsesItsConversationModelWithoutChangingDefault(t *testing.T) {
+	db := newChatExecutionTestDB(t).DB
+	store.Init(db, nil, nil)
+	t.Cleanup(func() { store.Init(nil, nil, nil) })
+	const userID = "user-1"
+	seedAvailableChatModel(t, db, userID, "provider-default", "group-default", "default", "OpenAI", "Models", "global-chat", "llm", true, "fixture-key")
+	seedAvailableChatModel(t, db, userID, "provider-first", "group-first", "first", "OpenAI", "Models", "document-first", "llm", true, "fixture-key")
+	seedAvailableChatModel(t, db, userID, "provider-second", "group-second", "second", "OpenAI", "Models", "document-second", "llm", true, "fixture-key")
+	seedSelectedChatModel(t, db, userID, "default", false)
+
+	const conversationID = "pdf-model-selection-fixture"
+	settings := map[string]any{
+		"ephemeral": true, "persistent_ephemeral": true, "source_type": "pdf_preview",
+		"source_dataset_id": "kb", "source_document_id": "txt", "source_display_name": "notes.txt",
+	}
+	selection, err := parseInitialChatModelSelection(map[string]any{
+		"initial_model_selection": map[string]any{"mode": "fixed", "model_id": "first", "source": "own"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv, _, err := ensureConversation(t.Context(), db, conversationID, "Notes", nil, nil, userID, "User", false, "low", settings, selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertRequestModel := func(id, model string) {
+		t.Helper()
+		raw := map[string]any{
+			"surface": "knowledge_document_preview", "basic_chat_only": true,
+			"document_context": map[string]any{"dataset_id": "kb", "document_id": "txt", "file_name": "notes.txt"},
+		}
+		body := buildChatRequestBody(t.Context(), db, id, "", "What is the verification code?", nil, raw, nil, userID, 1)
+		if err := applyChatRuntimeConfigs(t.Context(), db, userID, body); err != nil {
+			t.Fatal(err)
+		}
+		applyBasicChatOnlyPolicy(body)
+		runtime := buildLazyChatRequest(body)
+		llm, _ := runtime.Runtime.LLMConfig["llm"].(map[string]any)
+		if llm["model"] != model || runtime.DocumentContext["document_id"] != "txt" {
+			t.Fatalf("document runtime model = %v, document = %v, want %s and txt", llm["model"], runtime.DocumentContext["document_id"], model)
+		}
+	}
+	assertRequestModel(conversationID, "document-first")
+
+	payload, err := json.Marshal(map[string]any{"mode": "fixed", "model_id": "second", "source": "own", "expected_version": conv.ChatModelVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := httptest.NewRequest(http.MethodPatch, "/api/core/conversations/"+conversationID+"/model", bytes.NewReader(payload))
+	patch.Header.Set("X-User-Id", userID)
+	patch = mux.SetURLVars(patch, map[string]string{"conversation_id": conversationID})
+	rec := httptest.NewRecorder()
+	PatchConversationModel(rec, patch)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("switch document conversation model: %d %s", rec.Code, rec.Body.String())
+	}
+	assertRequestModel(conversationID, "document-second")
+
+	const anotherConversationID = "pdf-another-model-selection-fixture"
+	if _, _, err := ensureConversation(t.Context(), db, anotherConversationID, "Notes", nil, nil, userID, "User", false, "low", settings, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertRequestModel(anotherConversationID, "global-chat")
+}
