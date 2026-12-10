@@ -609,7 +609,8 @@ jobs:
         if: matrix.shard == 'other'
         env:
           MIGRATION_TEST_POSTGRES_DSN: postgres://root:test-password@127.0.0.1:5432/postgres?sslmode=disable
-        run: bash scripts/test_migration_upgrade.sh
+        # Compare against the base of this checkout even if main advances while queued.
+        run: bash scripts/test_migration_upgrade.sh "${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}"
 
       - name: Test backend core (SQLite) with coverage
         working-directory: backend/core
