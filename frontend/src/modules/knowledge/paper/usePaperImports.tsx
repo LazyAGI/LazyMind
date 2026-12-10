@@ -357,7 +357,8 @@ export function usePaperImports(options: ImportOptions) {
                 let request = batchBibliographyRequests.current.get(row.key);
                 if (!request) {
                     if (duplicateOf(current.papers, row.paper)) return false as const;
-                    const placed = assignFolders(current, [row.paper], [row.folderName || null], uploadFolder);
+                    const folderName = [...row.path.split('/').slice(0, -1), row.folderName].filter(Boolean).join(' / ');
+                    const placed = assignFolders(current, [row.paper], [folderName], uploadFolder);
                     const folders = placed.folders.filter(folder => !current.folders.some(saved => saved.id === folder.id));
                     request = [datasetId, placed.papers, folders, row.key, row.format, row.file?.name];
                     // The server compares the complete request, including generated folder IDs, on replay.

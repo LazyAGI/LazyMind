@@ -921,6 +921,24 @@ describe('paper library behavior', () => {
         await waitFor(() => expect(submit).toBeEnabled());
         expect(within(dialog).getByText('Offline paper')).toBeInTheDocument();
     });
+    it('keeps a selected directory above folders declared inside its CSV', async () => {
+        await renderLibrary();
+        fireEvent.click(folderTitle(/第一个文件夹/));
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const file = new File([], 'nested.csv');
+        Object.defineProperties(file, {
+            text: { value: async () => '题名,作者,文件夹\nNested paper,Author,Research / AI' },
+            webkitRelativePath: { value: 'Collected/Topic/nested.csv' },
+        });
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件夹'), { target: { files: [file] } });
+        vi.mocked(importLibraryPapers).mockResolvedValueOnce({ data: emptyLibrary() });
+        fireEvent.click(await within(dialog).findByRole('button', { name: '加入论文库' }));
+        await waitFor(() => expect(importLibraryPapers).toHaveBeenCalledOnce());
+        const [, papers, folders] = vi.mocked(importLibraryPapers).mock.calls[0];
+        expect(folders.map(folder => folder.name)).toEqual(['Collected', 'Topic', 'Research', 'AI']);
+        expect(folders.map(folder => folder.parentId)).toEqual(['first', ...folders.slice(0, -1).map(folder => folder.id)]);
+        expect(papers[0].folderId).toBe(folders[3].id);
+    });
     it('replays the original CSV folder IDs after a failed submission', async () => {
         await renderLibrary();
         const dialog = await openImportDialog('直接上传', '上传文献');
