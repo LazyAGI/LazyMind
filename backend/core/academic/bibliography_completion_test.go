@@ -3,7 +3,6 @@ package academic
 import (
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -56,6 +55,40 @@ func TestPdfConfirmationSurvivesBibliographyQueueFailure(t *testing.T) {
 	}
 }
 
+func TestBibliographyStatusTracksLiveAttachmentsInTheRequestedLibrary(t *testing.T) {
+	db := paperLibraryTestDB(t)
+	paper := libraryDraft("same-paper-id", "A PDF pending completion", "")
+	uploadReceipt(t, db, "papers", "local-pdf", "local-upload", paper.ID, "hash")
+	confirmUpload(t, *paper, "local-pdf", "local-upload", true)
+
+	if err := enqueueBibliographyCompletion(t.Context(), db, "other", paper.ID, "other-pdf", "owner", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := enqueueBibliographyCompletion(t.Context(), db, "papers", paper.ID, "removed-pdf", "owner", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&orm.AsyncJob{}).Where("job_type=? AND idempotency_key<>?", bibliographyCompletionJob, "bibliography:papers:same-paper-id:local-pdf").
+		Updates(map[string]any{"status": "failed", "error_message": "failure from another source"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	assertStatus := func(want string) {
+		t.Helper()
+		w := libraryRequest(t, http.MethodGet, "/library/"+paper.ID+"/bibliography", "papers", "owner", nil)
+		var response struct {
+			Data map[string]string `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || w.Code != http.StatusOK || response.Data["status"] != want || response.Data["error"] != "" {
+			t.Fatalf("bibliography state: HTTP %d %s (want %s)", w.Code, w.Body, want)
+		}
+	}
+	assertStatus("pending")
+	if err := db.Model(&orm.AsyncJob{}).Where("job_type=? AND idempotency_key=?", bibliographyCompletionJob, "bibliography:papers:same-paper-id:local-pdf").
+		Update("status", "succeeded").Error; err != nil {
+		t.Fatal(err)
+	}
+	assertStatus("incomplete")
+}
+
 func TestPdfConfirmationRestoresLocalFolderPaths(t *testing.T) {
 	db := paperLibraryTestDB(t)
 	base := orm.PaperLibraryFolder{DatasetID: "papers", ID: "destination", Name: "Destination", NameKey: "destination", Revision: 1}
@@ -103,8 +136,9 @@ func TestPdfConfirmationRestoresLocalFolderPaths(t *testing.T) {
 }
 
 func TestBibliographyCompletesFromSavedPdfAndRespectsConcurrentAuthorEdit(t *testing.T) {
-	for _, editAuthors := range []bool{false, true} {
-		t.Run(fmt.Sprintf("author-edit-%t", editAuthors), func(t *testing.T) {
+	for _, mode := range []string{"filename", "concurrent author edit", "stored platform author"} {
+		t.Run(mode, func(t *testing.T) {
+			editAuthors := mode == "concurrent author edit"
 			db := paperLibraryTestDB(t)
 			if err := db.AutoMigrate(&orm.UploadedFile{}, &orm.UserSelectedModel{}, &orm.UserModelProviderGroup{}, &orm.UserModelProviderGroupModel{}); err != nil {
 				t.Fatal(err)
@@ -122,6 +156,12 @@ func TestBibliographyCompletesFromSavedPdfAndRespectsConcurrentAuthorEdit(t *tes
 			draft.Metadata = paperlibrary.Metadata{}
 			if err := json.Unmarshal([]byte(`{"title":"可回溯的缓存调度方法_王五_CNKI","authors":[],"titleSource":"filename","authorsSource":"missing"}`), &draft.Metadata); err != nil {
 				t.Fatal(err)
+			}
+			if mode == "stored platform author" {
+				draft.Metadata.Title = "可回溯的缓存调度方法"
+				draft.Metadata.TitleSource = paperlibrary.MetadataSourcePDF
+				draft.Metadata.Authors = []string{"CNKI"}
+				draft.Metadata.AuthorsSource = paperlibrary.MetadataSourcePDF
 			}
 			uploadReceipt(t, db, "papers", "pdf", "upload", draft.ID, "hash")
 			if err := db.Create(&orm.UploadedFile{UploadFileID: "original", DatasetID: "papers", DocumentID: "pdf", Status: doc.UploadedFileStateBound,

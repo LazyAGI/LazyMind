@@ -35,10 +35,14 @@ type bibliographyCompletionInput struct {
 
 func init() { asyncjob.Register(bibliographyCompletionJob, runBibliographyCompletion) }
 
+func bibliographyJobKey(dataset, paper, document string) string {
+	return "bibliography:" + dataset + ":" + paper + ":" + document
+}
+
 func enqueueBibliographyCompletion(ctx context.Context, tx *gorm.DB, dataset, paper, document, user, name string) error {
 	_, err := asyncjob.EnqueueInTransaction(ctx, tx, asyncjob.EnqueueRequest{
 		JobType: bibliographyCompletionJob, ResourceType: "paper_library_entry", ResourceID: paper,
-		IdempotencyKey: "bibliography:" + dataset + ":" + paper + ":" + document,
+		IdempotencyKey: bibliographyJobKey(dataset, paper, document),
 		Payload:        bibliographyCompletionInput{DatasetID: dataset, PaperID: paper, DocumentID: document},
 		CreateUserID:   user, CreateUserName: name, MaxAttempts: 3,
 	})
@@ -50,7 +54,9 @@ func missingPdfTitle(m paperlibrary.Metadata) bool {
 }
 
 func missingPdfAuthors(m paperlibrary.Metadata) bool {
-	return m.AuthorsSource == paperlibrary.MetadataSourceMissing && len(m.Authors) == 0
+	// Old uploads may have marked an embedded platform name as PDF authors.
+	// EffectiveMetadata removes that name, leaving an unresolved author field.
+	return len(m.Authors) == 0 && (m.AuthorsSource == paperlibrary.MetadataSourceMissing || m.AuthorsSource == paperlibrary.MetadataSourcePDF)
 }
 
 func bibliographyIncomplete(m paperlibrary.Metadata) bool {
@@ -220,22 +226,31 @@ func BibliographyCompletion(w http.ResponseWriter, r *http.Request) {
 		replyError(w, 403, "FORBIDDEN", "paper unavailable")
 		return
 	}
+	db := store.DB().WithContext(r.Context())
 	var entry orm.PaperLibraryEntry
-	if store.DB().Where("dataset_id=? AND id=? AND removed_at IS NULL", dataset, paper).Take(&entry).Error != nil {
+	entryQuery := func() *gorm.DB { return db.Where("dataset_id=? AND id=? AND removed_at IS NULL", dataset, paper) }
+	if err := entryQuery().Take(&entry).Error; err != nil {
 		replyError(w, 404, "NOT_FOUND", "paper unavailable")
 		return
 	}
+	var documents []string
+	if err := db.Model(&orm.PaperLibraryAttachment{}).
+		Where("dataset_id=? AND paper_id=? AND kind='pdf' AND document_id<>'' AND detached_at IS NULL", dataset, paper).
+		Order("is_primary DESC,created_at,id").Pluck("document_id", &documents).Error; err != nil {
+		replyLibraryError(w, err)
+		return
+	}
 	if r.Method == http.MethodPost {
-		var attachment orm.PaperLibraryAttachment
-		if store.DB().Where("dataset_id=? AND paper_id=? AND kind='pdf' AND detached_at IS NULL", dataset, paper).Order("is_primary DESC,created_at").Take(&attachment).Error != nil {
+		if len(documents) == 0 {
 			replyError(w, 409, "PDF_REQUIRED", "paper has no PDF")
 			return
 		}
+		document := documents[0]
 		err := store.DB().Transaction(func(tx *gorm.DB) error {
 			_, err := asyncjob.EnqueueInTransaction(r.Context(), tx, asyncjob.EnqueueRequest{
 				JobType: bibliographyCompletionJob, ResourceType: "paper_library_entry", ResourceID: paper,
-				IdempotencyKey: "bibliography:" + dataset + ":" + paper + ":" + attachment.DocumentID,
-				SkipSucceeded:  true, Payload: bibliographyCompletionInput{DatasetID: dataset, PaperID: paper, DocumentID: attachment.DocumentID},
+				IdempotencyKey: bibliographyJobKey(dataset, paper, document),
+				SkipSucceeded:  true, Payload: bibliographyCompletionInput{DatasetID: dataset, PaperID: paper, DocumentID: document},
 				CreateUserID: user, CreateUserName: user, MaxAttempts: 3,
 			})
 			return err
@@ -245,20 +260,40 @@ func BibliographyCompletion(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	keys := make([]string, 0, len(documents))
+	for _, document := range documents {
+		keys = append(keys, bibliographyJobKey(dataset, paper, document))
+	}
 	var latest orm.AsyncJob
-	err := store.DB().Where("job_type=? AND resource_type=? AND resource_id=?", bibliographyCompletionJob, "paper_library_entry", paper).Order("created_at DESC").Take(&latest).Error
-	if err != nil {
+	err := db.Where("job_type=? AND idempotency_key IN ?", bibliographyCompletionJob, keys).
+		Order("updated_at DESC,created_at DESC").Take(&latest).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		common.ReplyOK(w, map[string]string{"status": "idle", "task_name": "补充完整题录"})
+		return
+	}
+	if err != nil {
+		replyLibraryError(w, err)
 		return
 	}
 	status := latest.Status
 	if status == "succeeded" {
+		// Refresh the entry after observing completion so even a polling request
+		// that started during the worker transaction reads the saved fields.
 		var linked orm.AcademicWork
-		if store.DB().Where("id=?", entry.AcademicWorkID).Take(&linked).Error == nil {
-			metadata, err := paperlibrary.EffectiveMetadata(store.DB(), entry, linked)
-			if err == nil && bibliographyIncomplete(metadata) {
-				status = "incomplete"
-			}
+		if err = entryQuery().Take(&entry).Error; err == nil {
+			err = db.Where("id=?", entry.AcademicWorkID).Take(&linked).Error
+		}
+		if err != nil {
+			replyLibraryError(w, err)
+			return
+		}
+		metadata, err := paperlibrary.EffectiveMetadata(db, entry, linked)
+		if err != nil {
+			replyLibraryError(w, err)
+			return
+		}
+		if bibliographyIncomplete(metadata) {
+			status = "incomplete"
 		}
 	}
 	common.ReplyOK(w, map[string]string{"status": status, "error": latest.ErrorMessage, "task_name": "补充完整题录"})
