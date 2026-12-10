@@ -584,7 +584,6 @@ export default function DefaultModelConfigPanel({
               }>
                 {(collapsed ? [] : supplier.options).map((option) => {
                   const { provider, model, value } = option;
-                  const supplierDisplayName = getProviderDisplayName(provider, language);
                   const displayName =
                     module.key === "image_generator"
                       ? formatUnifiedImageDisplayName(
@@ -595,14 +594,14 @@ export default function DefaultModelConfigPanel({
                   return (
                     <Select.Option
                       key={value}
-                      title={`${displayName} · ${supplierDisplayName}`}
+                      title={displayName}
                       disabled={probing || !isSelectable(option)}
                       label={renderModelValue(option)}
                       value={value}
                     >
                       <span className="model-provider-probe-option">
                         <Tooltip
-                          title={`${displayName} · ${supplierDisplayName}`}
+                          title={displayName}
                           placement="right"
                           overlayClassName="model-provider-option-tooltip"
                         >
@@ -640,7 +639,6 @@ export default function DefaultModelConfigPanel({
                             providerId={provider.id} groupId={option.group.id}
                             disabled={probing || !isSelectable(option)}
                             signal={menuSignal}
-                            showApplyLabel
                             onPendingChange={(pending) => {
                               if (menuSignal && !menuSignal.aborted) setProbing(pending);
                             }}

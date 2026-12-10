@@ -1196,7 +1196,7 @@ describe("default capability configuration groups", () => {
     const optionName = await screen.findByText(modelName);
     fireEvent.mouseEnter(optionName);
     const tooltip = await screen.findByRole("tooltip");
-    expect(tooltip).toHaveTextContent(`${modelName} · Demo`);
+    expect(tooltip.textContent).toBe(modelName);
     expect(mocks.saveModel).not.toHaveBeenCalled();
     fireEvent.mouseLeave(optionName);
     await waitFor(() => expect(tooltip.closest(".ant-tooltip")).toHaveClass("ant-tooltip-hidden"), { timeout: 2500 });

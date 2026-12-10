@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ConfigProvider } from "antd";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DefaultModelConfigPanel from "./DefaultModelConfigPanel";
@@ -43,7 +43,8 @@ const renderPanel = () => render(<ConfigProvider theme={{ token: { motion: false
   onConfigureCloudService={vi.fn()} onConfigureProviders={vi.fn()} onModelSelectionChanged={vi.fn()} onRetrySetup={vi.fn()}
 /></ConfigProvider>);
 async function openLlm() {
-  const select = within(screen.getByRole("group", { name: "modelProvider.module.llmChatTitle" })).getByRole("combobox");
+  const card = await screen.findByRole("group", { name: "modelProvider.module.llmChatTitle" });
+  const select = await within(card).findByRole("combobox");
   await waitFor(() => expect(select).toBeEnabled());
   fireEvent.mouseDown(select);
 }
@@ -101,6 +102,30 @@ describe("compact default model options", () => {
     expect(option).not.toHaveTextContent("modelProvider.builtInModelSuffix");
   });
 
+  it("shows only the full model name on option hover and reveals the icon action on keyboard focus", async () => {
+    const name = "candidate-with-a-long-model-name";
+    mocks.selections.mockResolvedValue({ data: { selections: [] } });
+    mocks.models.mockResolvedValue({ data: { models: [{ ...identity, id: "candidate", name, model_type: "llm" }] } });
+    renderPanel();
+    await openLlm();
+    await screen.findByText(name, { selector: "strong" });
+    const option = optionElement(name);
+    expect(option.closest("[role=option]")).toHaveAttribute("title", name);
+    fireEvent.mouseEnter(option);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(new RegExp(`^${name}$`));
+    fireEvent.mouseLeave(option);
+
+    const select = within(screen.getByRole("group", { name: "modelProvider.module.llmChatTitle" })).getByRole("combobox");
+    act(() => select.focus());
+    fireEvent.keyDown(select, { key: "Enter", code: "Enter", keyCode: 13 });
+    const action = within(option.closest<HTMLElement>(".model-provider-probe-option")!).getByRole("button", { name: "modelProvider.probe.apply" });
+    expect(action).toHaveFocus();
+    expect(action).toHaveTextContent(/^$/);
+    expect(action.querySelector(".anticon")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent(/^modelProvider\.probe\.applyLabel$/));
+    expect(mocks.probe).not.toHaveBeenCalled();
+  });
+
   it("keeps refreshed options compact and saves UUID identity without display metadata", async () => {
     mocks.models.mockResolvedValue({ data: { models: [
       { ...identity, id: "saved-uuid", name: "catalog-vision", model_type: "llm", vision: false },
@@ -149,11 +174,13 @@ describe("compact default model options", () => {
 
     const candidateRow = candidateName.closest<HTMLElement>(".model-provider-probe-option")!;
     const apply = within(candidateRow).getByRole("button", { name: "modelProvider.probe.apply" });
-    expect.soft(apply).toHaveTextContent("modelProvider.probe.applyLabel");
+    expect.soft(apply).not.toHaveTextContent("modelProvider.probe.applyLabel");
     fireEvent.click(apply);
     await waitFor(() => expect(within(candidateRow).getByRole("status")).toHaveTextContent("modelProvider.probe.failed"));
     expect(apply).toHaveAttribute("data-probe-status", "failed");
     expect(apply).toHaveAccessibleName("modelProvider.probe.apply");
+    fireEvent.mouseEnter(apply);
+    await waitFor(() => expect(screen.getByText("modelProvider.probe.reason.authentication_failed")).toBeVisible());
     expect(mocks.save).not.toHaveBeenCalled();
     expect.soft(within(card).queryByText(currentLabel)).toBeVisible();
 
