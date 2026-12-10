@@ -20,7 +20,7 @@ func startupUpLockProcessAlive(lockFile string) (bool, error) {
 	return upLockProcessAlive(lockFile)
 }
 
-func openRuntimeStateFile(path string) (*os.File, error) {
+func openRuntimeState(path string) (*os.File, error) {
 	return os.Open(path)
 }
 

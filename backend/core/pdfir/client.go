@@ -18,6 +18,8 @@ import (
 	"time"
 )
 
+var ErrMinerUAuth = errors.New("MinerU API authorization failed")
+
 type Client struct {
 	BaseURL string
 	APIKey  string
@@ -116,6 +118,9 @@ func (c Client) request(ctx context.Context, method, target string, body io.Read
 		return nil, mineruTransportError(e)
 	}
 	defer res.Body.Close()
+	if auth && (res.StatusCode == http.StatusUnauthorized || res.StatusCode == http.StatusForbidden) {
+		return nil, ErrMinerUAuth
+	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, fmt.Errorf("MinerU HTTP %d", res.StatusCode)
 	}

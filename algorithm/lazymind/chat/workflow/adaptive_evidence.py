@@ -1,7 +1,7 @@
 """Read frozen artifact content for both planning and anonymous comparison.
 
-No network fetching, tools, or extra model calls. Locators are never treated as
-visual evidence. File digests fence overwrites between capture and evaluation.
+No network fetching or extra model calls. HTML uses the configured offline
+renderer; locators are never visual evidence. File digests fence overwrites.
 """
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import tempfile
 from copy import deepcopy
 from pathlib import Path
 from xml.etree import ElementTree
@@ -20,7 +22,11 @@ from PIL import Image
 from lazymind.chat.service.utils.static_file_url import _upload_root
 
 MAX_FILE_BYTES = 20 << 20
-MAX_TEXT_CHARS = 64000
+# A bundle includes final deliverables AND the upstream artifacts needed to
+# verify their acceptance criteria. Four HTML slides plus their page prompts
+# exceed 64k in ordinary use; truncating later slots made final acceptance
+# permanently unknown. Keep a bounded allowance for the complete evidence set.
+MAX_TEXT_CHARS = 256000
 MAX_IMAGES_PER_BUNDLE = 8
 
 
@@ -28,11 +34,97 @@ class AdaptiveEvidenceUnavailable(RuntimeError):
     """The evaluator cannot inspect the selected deliverable reliably."""
 
 
-def _read_frozen_file(content: dict) -> tuple[bytes, str]:
+def _inline_evidence_fonts(data: bytes) -> bytes:
+    """Resolve hash-addressed Host fonts without granting document network access.
+
+    The published HTML remains the evidence identity. Only the temporary render
+    copy embeds a glyph subset of its verified resources, shared across aliases.
+    """
+    if b'/static-files/presentation-fonts/' not in data:
+        return data
+    from fontTools import subset
+    from fontTools.ttLib import TTFont, TTLibError
+    from lazymind.chat.engine.tools.file_resources.font_library import inline_shared_font_resource
+
+    source = data.decode('utf-8')
+    fonts = {}
+
+    def replace_url(match):
+        url = match[2]
+        if url not in fonts:
+            resource = inline_shared_font_resource(url)
+            if resource is None:
+                raise ValueError('Unrecognized shared font resource')
+            raw = base64.b64decode(resource.split(',', 1)[1], validate=True)
+            with TTFont(io.BytesIO(raw)) as font:
+                options = subset.Options()
+                options.layout_features = ['*']
+                selected = subset.Subsetter(options=options)
+                selected.populate(text=source)
+                selected.subset(font)
+                font.flavor = 'woff'
+                output = io.BytesIO()
+                font.save(output)
+            fonts[url] = 'data:font/woff;base64,' + base64.b64encode(output.getvalue()).decode('ascii')
+        return 'url(' + fonts[url] + ')'
+
+    def replace_style(match):
+        return re.sub(r'url\(([\"\']?)(/static-files/presentation-fonts/[^\s)\"\']+)\1\)',
+                      replace_url, match[0])
+
+    try:
+        rendered = re.sub(r'<style\b[^>]*\bdata-lazymind-font-required=([\"\'])true\1[^>]*>'
+                          r'[\s\S]*?</style>', replace_style, source, flags=re.I).encode('utf-8')
+    except (ValueError, OSError, TTLibError) as exc:
+        raise AdaptiveEvidenceUnavailable('HTML 共享字体无法读取或校验，不能替换字体后验收') from exc
+    if len(rendered) > MAX_FILE_BYTES:
+        raise AdaptiveEvidenceUnavailable('HTML 连同字体证据超过 20 MiB 渲染上限')
+    return rendered
+
+
+def _render_html(data: bytes, *, screenshots: bool = True, downloads: bool = False) -> tuple[bytes | None, dict]:
+    """Render frozen bytes with the existing network/file/script-blocked adapter."""
+    from .external_ppt_tools import ExternalToolError, _cli, _run
+
+    if len(data) > MAX_FILE_BYTES:
+        raise AdaptiveEvidenceUnavailable('HTML 产物超过 20 MiB 内容读取上限')
+    data = _inline_evidence_fonts(data)
+    try:
+        node, cli = _cli(render=True)
+        with tempfile.TemporaryDirectory(prefix='workflow-html-evidence-') as directory:
+            source, output = Path(directory) / 'page.html', Path(directory) / 'page.png'
+            source.write_bytes(data)
+            flags = ([] if screenshots else ['--no-screenshots']) + (['--check-downloads'] if downloads else [])
+            inspection = _run([node, str(Path(__file__).with_name('render_html_evidence.mjs')),
+                               str(cli), str(source), str(output), *flags], timeout=45)
+            if not screenshots:
+                return None, inspection['downloads']
+            # One image keeps the per-artifact evidence budget unchanged.
+            views = []
+            for media in ('screen', 'print'):
+                with Image.open(str(output) + '-' + media + '.png') as rendered:
+                    views.append(rendered.convert('RGB'))
+            composite = Image.new('RGB', (max(view.width for view in views),
+                                          sum(view.height for view in views)), 'white')
+            offset = 0
+            for view in views:
+                composite.paste(view, (0, offset))
+                offset += view.height
+            encoded = io.BytesIO()
+            composite.save(encoded, format='PNG')
+            return encoded.getvalue(), inspection['downloads']
+    except (ExternalToolError, OSError) as exc:
+        code = exc.code if isinstance(exc, ExternalToolError) else 'RENDER_OUTPUT_UNAVAILABLE'
+        raise AdaptiveEvidenceUnavailable(f'HTML 产物离线渲染失败（{code}），不能以源码代替视觉验收') from exc
+
+
+def _read_frozen_file(content: dict, workspace: str = '') -> tuple[bytes, str]:
     if content.get('error'):
         raise AdaptiveEvidenceUnavailable('产物内容不可读取：' + content['error'])
     path = Path(content.get('path', '')).resolve()
     roots = [Path(_upload_root()).resolve()]
+    if workspace:
+        roots.append(Path(workspace).resolve())
     if os.environ.get('LAZYMIND_SUBAGENT_WORKSPACE'):
         roots.append(Path(os.environ['LAZYMIND_SUBAGENT_WORKSPACE']).resolve())
     if not any(path.is_relative_to(root) for root in roots):
@@ -102,10 +194,16 @@ def _office_text(data: bytes, suffix: str) -> str:
 
 
 class _Bundle:
-    def __init__(self, side: str):
+    def __init__(self, side: str, workspace: str = '', *, html_renders: dict | None = None,
+                 render_html: bool = False, check_downloads: bool = False):
         self.side = side
+        self.workspace = workspace
         self.images: dict[str, dict] = {}
+        self.html_renders = html_renders if html_renders is not None else {}
         self.remaining_text = MAX_TEXT_CHARS
+        self.render_html = render_html
+        self.check_downloads = check_downloads
+        self.html_labels = []
 
     def image(self, data: bytes, label: str) -> str:
         digest = hashlib.sha256(data).hexdigest()
@@ -122,8 +220,29 @@ class _Bundle:
         self.remaining_text -= min(len(text), limit)
         return {'text': text[:limit], 'truncated': len(text) > limit}
 
+    def html(self, data: bytes, label: str) -> dict:
+        digest = hashlib.sha256(data).hexdigest()
+        self.html_labels.append(label)
+        result = {'sourceSha256': digest, 'status': 'not_rendered',
+                  'representation': 'HTML source/structure only; visual appearance has not been checked',
+                  'downloadChecks': {'status': 'not_requested', 'inspected': 0, 'items': []}}
+        if not self.render_html and not self.check_downloads:
+            return result
+        key = (digest, self.render_html, self.check_downloads)
+        if key not in self.html_renders:
+            self.html_renders[key] = _render_html(data, screenshots=self.render_html, downloads=self.check_downloads)
+        pixels, downloads = self.html_renders[key]
+        result['downloadChecks'] = downloads
+        if self.render_html:
+            result.update(image=self.image(pixels, label), status='rendered',
+                          representation='Two stacked actual full-document HTML/CSS views at a 1600x900 viewport: '
+                          'screen then print media. Scripts/external resources disabled. Print media is not '
+                          'physical pagination. Pixels do not prove interaction; downloadChecks separately '
+                          'records requested native downloads, not a general interaction verdict.')
+        return result
+
     def file(self, content: dict, label: str) -> dict:
-        data, suffix = _read_frozen_file(content)
+        data, suffix = _read_frozen_file(content, self.workspace)
         digest = hashlib.sha256(data).hexdigest()
         if suffix in ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'):
             return {'kind': 'image', 'image': self.image(data, label), 'sha256': digest,
@@ -152,7 +271,8 @@ class _Bundle:
                     **self.text(_office_text(data, suffix)), 'sha256': digest}
         from lazymind.chat.config import CHAT_TEXT_EXTENSIONS
         if suffix in CHAT_TEXT_EXTENSIONS:
-            return {'kind': 'text', **self.text(data.decode('utf-8')), 'sha256': digest}
+            rendered = {'rendered': self.html(data, label)} if suffix in ('.html', '.htm') else {}
+            return {'kind': 'text', **self.text(data.decode('utf-8')), 'sha256': digest, **rendered}
         raise AdaptiveEvidenceUnavailable('该产物格式尚不支持内容评估：' + suffix)
 
     def artifacts(self, artifacts: list) -> list:
@@ -163,6 +283,14 @@ class _Bundle:
             if item.get('id'):
                 label += f', artifact={item["id"]}'
             value = item.get('value')
+            inline_html = value.get('text') if isinstance(value, dict) else value
+            # Complete HTML documents can supply visual evidence on request, regardless of slot name.
+            # Ordinary prose, Markdown examples and JSON strings are not documents.
+            if isinstance(inline_html, str) and re.match(
+                r'\A[\s\ufeff]*(?:<!--[\s\S]*?-->\s*)*(?:<!doctype\s+html\b|<html(?:\s|>))',
+                inline_html, re.I,
+            ):
+                item['renderedContent'] = self.html(inline_html.encode('utf-8'), label)
             locator = next((value.get(k) for k in ('path', 'image_url', 'url') if value.get(k)), None
                            ) if isinstance(value, dict) else None
             if isinstance(value, str) and '\n' not in value and value.startswith(('/', 'https://', 'http://')):
@@ -182,6 +310,9 @@ class _Bundle:
                     'source': 'verified_managed_file',
                     'status': 'saved_and_readable',
                     'sha256': item['inspectedContent']['sha256'],
+                    # Preserve the format fact after anonymizing the locator;
+                    # extension is not proof of content quality or layout.
+                    'fileExtension': Path(content['path']).suffix.lower(),
                 }
                 # Filenames and generation captions are not proof of actual content.
                 item['value'] = {'metadataOnly': True}
@@ -199,16 +330,28 @@ class _Bundle:
         return result
 
 
-def prepare_adaptive_evidence(evidence: dict) -> tuple[dict, list]:
+def prepare_adaptive_evidence(evidence: dict, *, workspace: str = '', render_html: bool = False,
+                              check_downloads: bool = False) -> tuple[dict, list]:
     evidence = deepcopy(evidence)
     bundles = []
-    if evidence.get('comparison'):
+    # Reuse pixels only within this evidence read, after each file's own hash
+    # validation. Independent evaluations keep their own evidence and judgments.
+    html_renders = {}
+    if evidence.get('reuse'):
+        for step in evidence['reuse']:
+            for phase in ('before', 'after', 'outputs'):
+                bundle = _Bundle('reuse_' + step['stepId'] + '_' + phase, html_renders=html_renders,
+                                 render_html=render_html, check_downloads=check_downloads)
+                step[phase] = bundle.artifacts(step[phase])
+                bundles.append(bundle)
+    elif evidence.get('comparison'):
         for side in ('a', 'b'):
-            bundle = _Bundle(side)
+            bundle = _Bundle(side, html_renders=html_renders, render_html=render_html, check_downloads=check_downloads)
             evidence['comparison'][side] = bundle.artifacts(evidence['comparison'][side])
             bundles.append(bundle)
     else:
-        bundle = _Bundle('current')
+        bundle = _Bundle('current', workspace, html_renders=html_renders,
+                         render_html=render_html, check_downloads=check_downloads)
         raw = evidence.get('artifacts') or '[]'
         artifacts = json.loads(raw) if isinstance(raw, str) else raw
         if not isinstance(artifacts, list):
@@ -225,6 +368,14 @@ def prepare_adaptive_evidence(evidence: dict) -> tuple[dict, list]:
             ref['image'] = reference_bundle.image(data, 'reference, material=' + ref['materialId'])
             ref['available'] = True
     bundles.append(reference_bundle)
+    html_labels = [label for bundle in bundles for label in bundle.html_labels]
+    if html_labels:
+        evidence['htmlDownloadEvidence'] = {
+            'status': 'requested' if check_downloads else 'not_requested', 'artifacts': html_labels,
+        }
+        evidence['htmlVisualEvidence'] = {
+            'status': 'provided' if render_html else 'not_requested', 'artifacts': html_labels,
+        }
     content = []
     for bundle in bundles:
         for digest, image in bundle.images.items():
@@ -233,3 +384,37 @@ def prepare_adaptive_evidence(evidence: dict) -> tuple[dict, list]:
             content.append({'type': 'image_url', 'image_url': {'url': image['url']}})
     history = [{'role': 'user', 'content': content}] if content else []
     return evidence, history
+
+
+def pool_repeated_evidence(evidence: dict) -> dict:
+    """Losslessly intern repeated artifact payloads, retaining every provenance field.
+
+    Run after file verification and text budgeting. Never turn truncated evidence
+    into complete evidence or share a cache between evaluations.
+    """
+    from collections import defaultdict
+    result = deepcopy(evidence)
+    occurrences = defaultdict(list)
+    groups = [result.get('artifacts') or []]
+    for step in result.get('reuse') or []:
+        groups.extend(step.get(phase) or [] for phase in ('before', 'after', 'outputs'))
+    for group in groups:
+        for artifact in group:
+            for field in ('value', 'inspectedContent'):
+                if field not in artifact:
+                    continue
+                payload = artifact[field]
+                key = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
+                if len(key) >= 128:
+                    occurrences[key].append((artifact, field, payload))
+    pool = {}
+    for entries in occurrences.values():
+        if len(entries) < 2:
+            continue
+        reference = 'content_' + str(len(pool) + 1)
+        pool[reference] = entries[0][2]
+        for artifact, field, _ in entries:
+            artifact[field] = {'evidenceContentRef': reference}
+    if pool:
+        result['evidenceContents'] = pool
+    return result

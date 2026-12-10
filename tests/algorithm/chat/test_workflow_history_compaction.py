@@ -85,7 +85,7 @@ def test_normal_history_preserves_workflow_transition_projection():
     assert len(normalized[1]['content']) > 40_000
 
 
-@pytest.mark.parametrize('tool_name', ['advance_step', 'resume_and_rerun_step'])
+@pytest.mark.parametrize('tool_name', ['advance_step', 'advance_ready_steps', 'resume_and_rerun_step'])
 def test_rewind_history_compacts_workflow_transition_projection_before_model_call(tool_name):
     tool_call = {
         'id': 'call-1',

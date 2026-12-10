@@ -33,6 +33,14 @@ describe("model probe API", () => {
     mocks.request.mockResolvedValue({ data: { data: { status: "secret-token", code: "raw-secret", message: "raw-secret" } } });
     await expect(probeModel({ providerId: "p", groupId: "g", modelId: "m" })).resolves.toEqual({ status: "failed", code: "invalid_response", model_type: "", elapsed_ms: 0 });
   });
+  it("preserves the response size failure for an image probe", async () => {
+    const failure = {
+      status: "failed", code: "response_too_large", model_type: "text2image", elapsed_ms: 31, http_status: 200,
+    };
+    mocks.request.mockResolvedValue({ data: { data: failure } });
+
+    await expect(probeModel({ providerId: "p", groupId: "g", modelId: "m" })).resolves.toEqual(failure);
+  });
   it.each([
     ["passed", "authentication_failed"],
     ["failed", "ok"],

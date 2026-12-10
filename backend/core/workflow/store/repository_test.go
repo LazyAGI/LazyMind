@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"lazymind/core/common"
 	"lazymind/core/common/orm"
 )
 
@@ -671,6 +673,57 @@ func TestPreparationMissingClarificationCannotBeConsumed(t *testing.T) {
 	got, err := repo.PreparationByKey(context.Background(), "owner", "missing")
 	if err != nil || got.ConsumedAt != nil || got.SessionID != "" {
 		t.Fatalf("rejected consume changed state: %#v %v", got, err)
+	}
+}
+
+func TestConsumeReservesSQLiteWriterBeforeReading(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "prepare.db") + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(0)"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, handle := range []*gorm.DB{db, other} {
+		sqlDB, err := handle.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := db.AutoMigrate(&Preparation{}); err != nil {
+		t.Fatal(err)
+	}
+	repo := New(db)
+	prepared, _, err := repo.Prepare(t.Context(), "owner", "key", "workflow", "workflow.v1",
+		json.RawMessage(`{}`), json.RawMessage(`{"status":"ready"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var competingErr error
+	var queried bool
+	if err := db.Callback().Query().After("gorm:query").Register("test:competing_writer", func(tx *gorm.DB) {
+		if queried || tx.Statement.Table != "workflow_preparations" {
+			return
+		}
+		queried = true
+		competingErr = other.Model(&Preparation{}).Where("id = ?", prepared.ID).
+			Update("updated_at", time.Now().UTC()).Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, consumed, err := repo.Consume(t.Context(), prepared.ID, "owner", "session")
+	if err != nil || !consumed || got.SessionID != "session" {
+		t.Fatalf("consume under writer contention: consumed=%v session=%q err=%v", consumed, got.SessionID, err)
+	}
+	if !queried || !common.IsSQLiteBusy(competingErr) {
+		t.Fatalf("writer was not reserved before read: queried=%v competing error=%v", queried, competingErr)
+	}
+	got, consumed, err = repo.Consume(t.Context(), prepared.ID, "owner", "other-session")
+	if err != nil || consumed || got.SessionID != "session" {
+		t.Fatalf("consume replay changed owner session: consumed=%v session=%q err=%v", consumed, got.SessionID, err)
 	}
 }
 

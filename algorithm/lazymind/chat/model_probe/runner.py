@@ -16,6 +16,7 @@ from .profiles import build_plan, normalize_type
 TOTAL_TIMEOUT_SECONDS = 35.0
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MAX_JSON_RESPONSE_BYTES = 2 * 1024 * 1024
+IMAGE_RESPONSE_KINDS = {'image', 'siliconflow_image'}
 HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=30.0, write=5.0, pool=5.0)
 
 
@@ -143,7 +144,7 @@ def _validate_response(kind: str, payload) -> tuple[str, str]:
             isinstance(row, dict) and type(row.get('index')) is int and row['index'] == 0
             and _number(row.get('relevance_score')) for row in rows
         )
-    elif kind in {'image', 'siliconflow_image'}:
+    elif kind in IMAGE_RESPONSE_KINDS:
         rows = payload.get('images' if kind == 'siliconflow_image' else 'data')
         valid = isinstance(rows, list) and bool(rows) and all(
             isinstance(row, dict) and _media_reference(row) for row in rows
@@ -207,15 +208,19 @@ async def _execute(client: httpx.AsyncClient, request: ProbeInput, plan) -> tupl
         if response.headers.get('content-encoding', 'identity').lower() not in {'', 'identity'}:
             return 'failed', _error_code(response.status_code, None) or 'invalid_response', response.status_code, None
         content = bytearray()
-        limit = MAX_RESPONSE_BYTES if plan.response_kind == 'tts' else min(MAX_RESPONSE_BYTES, MAX_JSON_RESPONSE_BYTES)
+        successful_response = 200 <= response.status_code < 300
+        # Some image endpoints return the generated image inline as base64 JSON.
+        successful_image_response = successful_response and plan.response_kind in IMAGE_RESPONSE_KINDS
+        limit = (MAX_RESPONSE_BYTES if successful_image_response or plan.response_kind == 'tts'
+                 else min(MAX_RESPONSE_BYTES, MAX_JSON_RESPONSE_BYTES))
         async for chunk in response.aiter_bytes():
             if len(content) + len(chunk) > limit:
-                return 'failed', 'invalid_response', response.status_code, None
+                code = 'response_too_large' if successful_image_response else 'invalid_response'
+                return 'failed', code, response.status_code, None
             content.extend(chunk)
-        audio = bytes(content)
-        if plan.response_kind == 'tts' and 200 <= response.status_code < 300:
-            is_audio = ((len(audio) >= 12 and audio[:4] == b'RIFF' and audio[8:12] == b'WAVE')
-                        or audio.startswith((b'ID3', b'OggS', b'fLaC', b'\xff\xfb', b'\xff\xf3', b'\xff\xf2')))
+        if plan.response_kind == 'tts' and successful_response:
+            is_audio = ((len(content) >= 12 and content[:4] == b'RIFF' and content[8:12] == b'WAVE')
+                        or content.startswith((b'ID3', b'OggS', b'fLaC', b'\xff\xfb', b'\xff\xf3', b'\xff\xf2')))
             if is_audio:
                 return 'passed', 'ok', response.status_code, None
         try:

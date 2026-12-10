@@ -170,13 +170,13 @@ func containsAny(value string, parts ...string) bool {
 
 func TestReadOnlyClassificationCoversEveryWorkflowTool(t *testing.T) {
 	readOnly := map[string]bool{
-		"workflow.action.get": true, "workflow.edit.context": true,
+		"workflow.draft.get": true, "workflow.draft.diagnose": true, "workflow.action.get": true, "workflow.edit.context": true,
 		"workflow.list": true, "workflow.get": true, "workflow.input.get": true,
 		"workflow.state": true, "workflow.session.list": true,
 		"workflow.artifact.list": true, "workflow.artifact.get": true, "workflow.tool.list": true,
 	}
-	if len(ToolNames) != 28 {
-		t.Fatalf("tool count=%d, want 28", len(ToolNames))
+	if len(ToolNames) != 33 {
+		t.Fatalf("tool count=%d, want 33", len(ToolNames))
 	}
 	for _, name := range ToolNames {
 		if IsReadOnlyTool(name) != readOnly[name] {

@@ -30,7 +30,7 @@ func TestRuntimeStateReaderAllowsAtomicReplacement(t *testing.T) {
 			if err := writeRuntimeState(path, before); err != nil {
 				t.Fatal(err)
 			}
-			reader, err := openRuntimeStateFile(path)
+			reader, err := openRuntimeState(path)
 			if err != nil {
 				t.Fatal(err)
 			}

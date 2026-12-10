@@ -93,7 +93,7 @@ type PersistedRuntimeStatus struct {
 const legacyComposeServiceName = "docker" + "-stack"
 
 func readRuntimeState(path string) (RuntimeState, error) {
-	file, err := openRuntimeStateFile(path)
+	file, err := openRuntimeState(path)
 	if err != nil {
 		return RuntimeState{}, err
 	}

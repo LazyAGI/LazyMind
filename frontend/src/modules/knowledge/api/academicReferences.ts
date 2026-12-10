@@ -260,6 +260,7 @@ export async function retryAcademicImport(batchId: string, silentError = false, 
 export interface PaperUploadContext {
  source_version?: string;
   batch_group_id?: string;
+  folder_path?: string[];
   idempotency_key: string;
   library_paper_id: string;
   title: string;

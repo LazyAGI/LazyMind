@@ -22,7 +22,7 @@ func unlockFile(f *os.File) error {
 	return windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &overlapped)
 }
 
-func nativeWindowsFilePath(name string) (*uint16, error) {
+func windowsFilePath(name string) (*uint16, error) {
 	if len(name) >= 248 && !strings.HasPrefix(name, `\\?\`) && !strings.HasPrefix(name, `\\.\`) {
 		absolute, err := filepath.Abs(name)
 		if err != nil {
@@ -38,7 +38,7 @@ func nativeWindowsFilePath(name string) (*uint16, error) {
 }
 
 func startupUpLockProcessAlive(lockFile string) (bool, error) {
-	path, err := nativeWindowsFilePath(lockFile)
+	path, err := windowsFilePath(lockFile)
 	if err != nil {
 		return false, err
 	}
@@ -68,30 +68,35 @@ func startupUpLockProcessAlive(lockFile string) (bool, error) {
 	return pidFileProcessAlive(raw), nil
 }
 
-func openRuntimeStateFile(path string) (*os.File, error) {
-	name, err := nativeWindowsFilePath(path)
+func openRuntimeState(name string) (*os.File, error) {
+	path, err := windowsFilePath(name)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return nil, &os.PathError{Op: "open", Path: name, Err: err}
 	}
-	// Runtime monitors must not block the writer's atomic state replacement.
-	handle, err := windows.CreateFile(name, windows.GENERIC_READ,
+	// Readers retain a complete snapshot while allowing the writer to replace
+	// the published file atomically. os.Open omits FILE_SHARE_DELETE on Windows.
+	handle, err := windows.CreateFile(path, windows.GENERIC_READ,
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+		nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+		return nil, &os.PathError{Op: "open", Path: name, Err: err}
 	}
-	return os.NewFile(uintptr(handle), path), nil
+	return os.NewFile(uintptr(handle), name), nil
 }
 
 func replaceRuntimeState(from, to string) error {
-	// The temporary state file is created in the destination directory.
-	// Root.Rename uses POSIX replacement semantics on Windows, so existing
-	// readers keep their snapshot without blocking publication of the new state.
-	// MoveFileEx cannot replace an open destination even with delete sharing.
-	root, err := os.OpenRoot(filepath.Dir(to))
+	dir := filepath.Dir(to)
+	source, err := filepath.Rel(dir, from)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	return root.Rename(filepath.Base(from), filepath.Base(to))
+	// Go's directory-relative rename uses FILE_RENAME_POSIX_SEMANTICS on
+	// Windows: unlike MoveFileEx, it can replace a file with open shared readers.
+	// The temporary file's contents were already synced before this publication.
+	return root.Rename(source, filepath.Base(to))
 }
