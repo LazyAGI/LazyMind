@@ -1039,41 +1039,24 @@ export function useDefaultModelConfig({
     return unwrapModelProviderData<{ selections?: SelectedModelApiItem[] }>(response.data);
   };
 
-  const toggleShareModel = async (
-    capability: ModelCapability,
-    share: boolean,
-  ) => {
-    const value = selectedModels[capability];
-    if (!value) {
-      if (!share) {
-        setShareStatus((current) => ({ ...current, [capability]: false }));
-        return;
-      }
-      message.warning(t("modelProvider.noModelSelectedForShare"));
-      return;
-    }
-    if (parseModelValue(value).source === "cloud") {
-      message.warning(t("modelProvider.cloudSystemCannotShare"));
-      return;
-    }
+  const toggleShareModel = async (capability: ModelCapability, share: boolean) => {
+    const row = selectedModelRows?.[capability];
+    if (!row || capability === "embed_main" || row.source === "cloud" ||
+      savingCapabilitiesRef.current.has(capability)) return;
 
+    setCapabilitySaving(capability, true);
     try {
       await modelProvidersDefaultApi.apiCoreModelProvidersSelectedModelsSharePut(
         withModelProviderJsonOptions({
-          data: {
-            model_id: parseModelValue(value).modelId,
-            model_key: getModelTypeByCapability(capability),
-            share,
-          },
+          data: { model_id: row.model_id, model_key: row.model_key, share },
         }),
       );
       setShareStatus((current) => ({ ...current, [capability]: share }));
-      message.success(
-        share
-          ? t("modelProvider.shareEnabled")
-          : t("modelProvider.shareDisabled"),
-      );
+      message.success(t(share ? "modelProvider.shareEnabled" : "modelProvider.shareDisabled"));
     } catch {
+      message.error(t("modelProvider.shareSaveFailed"));
+    } finally {
+      setCapabilitySaving(capability, false);
     }
   };
 
@@ -1345,35 +1328,22 @@ export function useDefaultModelConfig({
       .finally(() => setCapabilitySaving(service, false));
   };
 
-  const toggleShareCloudService = (
-    service: CloudServiceSlotKey,
-    share: boolean,
-  ) => {
-    if (!selectedCloudServices[service]) {
-      message.warning(t("modelProvider.noCloudServiceSelectedForShare"));
-      return;
-    }
+  const toggleShareCloudService = async (service: CloudServiceSlotKey, share: boolean) => {
+    const groupId = selectedCloudServices[service];
+    if (!groupId || savingCapabilitiesRef.current.has(service)) return;
 
-    void modelProvidersApi
-      .apiCoreModelProvidersSelectedProvidersSharePut({
-        setSharedProviderOpenAPIRequest: {
-          group_id: selectedCloudServices[service],
-          share,
-        },
-      },
-      )
-      .then(() => {
-        setCloudServiceShareStatus((current) => ({
-          ...current,
-          [service]: share,
-        }));
-        message.success(
-          share
-            ? t("modelProvider.shareEnabled")
-            : t("modelProvider.shareDisabled"),
-        );
-      })
-      .catch(() => {});
+    setCapabilitySaving(service, true);
+    try {
+      await modelProvidersApi.apiCoreModelProvidersSelectedProvidersSharePut({
+        setSharedProviderOpenAPIRequest: { group_id: groupId, share },
+      });
+      setCloudServiceShareStatus((current) => ({ ...current, [service]: share }));
+      message.success(t(share ? "modelProvider.shareEnabled" : "modelProvider.shareDisabled"));
+    } catch {
+      message.error(t("modelProvider.shareSaveFailed"));
+    } finally {
+      setCapabilitySaving(service, false);
+    }
   };
 
   const hasPersistedSelection = (capability: ModelCapability) => Boolean(selectedModels[capability]);

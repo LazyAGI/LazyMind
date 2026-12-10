@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactElement } from "react";
-import { Alert, Button, message, Select, Skeleton, Switch, Tag, Tooltip } from "antd";
+import { Alert, Button, message, Select, Skeleton, Tooltip } from "antd";
 import {
   CheckCircleOutlined,
   AudioOutlined,
@@ -19,7 +19,6 @@ import {
   TranslationOutlined,
 } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
-import { runtimeFeatures } from "@/runtime/features";
 import { getProviderDisplayName, getProviderSearchText } from "../providerDisplayNames";
 import { useFocusModality } from "../hooks/useFocusModality";
 import { revealModelSetting } from "../utils/revealModelSetting";
@@ -235,12 +234,10 @@ export default function DefaultModelConfigPanel({
     moduleModelOptions,
     moduleModelOptionStates,
     modelReadyStatus,
-    shareStatus,
     selectedCloudServices,
     cloudServiceOptions,
     cloudServiceOptionStates,
     cloudServiceReadyStatus,
-    cloudServiceShareStatus,
     hasPersistedSelection,
     isUsable,
     isCloudServiceConfigured,
@@ -248,8 +245,6 @@ export default function DefaultModelConfigPanel({
     loadVerifiedCloudService,
     handleModelSelection,
     handleCloudServiceSelection,
-    toggleShareModel,
-    toggleShareCloudService,
     retryDefaultModelState,
     capabilityReadyStates,
     retryCapabilityReadiness,
@@ -321,6 +316,18 @@ export default function DefaultModelConfigPanel({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [highlightTarget, modelProviderSetupState, moduleModelOptions, defaultLoadState, expandedGroups]);
+
+  const renderHelp = (title: string, description: string) => (
+    <Tooltip placement="top" title={description} trigger={["hover", "focus"]}>
+      <button
+        aria-label={t("modelProvider.moduleHelpAria", { title })}
+        className="model-provider-default-help"
+        type="button"
+      >
+        <QuestionCircleOutlined />
+      </button>
+    </Tooltip>
+  );
 
   const modelCards = (hasLoadedModelSelections ? visibleModuleConfigs : []).map((module) => {
     const selectedValue = selectedModels[module.key];
@@ -397,33 +404,7 @@ export default function DefaultModelConfigPanel({
             ) : null}
             <span className="model-provider-default-title-text">{moduleTitle}</span>
           </label>
-          <Tooltip placement="top" title={moduleSubtitle} trigger={["hover", "focus"]}>
-            <button
-              aria-label={t("modelProvider.moduleHelpAria", {
-                title: moduleTitle,
-              })}
-              className="model-provider-default-help"
-              type="button"
-            >
-              <QuestionCircleOutlined />
-            </button>
-          </Tooltip>
-          {module.restricted ? (
-            <Tooltip
-              placement="top"
-              title={
-                !isAdmin
-                  ? t("modelProvider.restrictedAdminOnly")
-                  : undefined
-              }
-            >
-              <span className="model-provider-limited-tag-wrap">
-                <Tag className="model-provider-limited-tag">
-                  {t("modelProvider.limited")}
-                </Tag>
-              </span>
-            </Tooltip>
-          ) : null}
+          {renderHelp(moduleTitle, moduleSubtitle)}
           {!isAdmin && capabilityReadyStates[module.key] === "ready" ? (
             <Tooltip
               title={getModelReadyTooltip(t, modelReadyStatus[module.key])}
@@ -662,21 +643,6 @@ export default function DefaultModelConfigPanel({
           })}
         </Select>}
         </div>
-        {persisted && usable && isAdmin && !runtimeFeatures.hideUserGroupSurfaces && !selectedIsCloud ? (
-          <Tooltip title={t(shareStatus[module.key] ? "modelProvider.shareOn" : "modelProvider.shareOff")}>
-            <span className="model-provider-share-control">
-              <span aria-hidden="true">{t(shareStatus[module.key] ? "modelProvider.shared" : "modelProvider.unshared")}</span>
-              <Switch
-                aria-label={t("modelProvider.shareToggleAria", { title: moduleTitle })}
-                checked={!!shareStatus[module.key]}
-                disabled={saving}
-                className="model-provider-share-switch"
-                size="small"
-                onChange={(checked) => void toggleShareModel(module.key, checked)}
-              />
-            </span>
-          </Tooltip>
-        ) : null}
         </div>
       </div>
     ) };
@@ -712,17 +678,7 @@ export default function DefaultModelConfigPanel({
           >
             <span className="model-provider-default-title-text">{serviceTitle}</span>
           </label>
-          <Tooltip placement="top" title={serviceSubtitle} trigger={["hover", "focus"]}>
-            <button
-              aria-label={t("modelProvider.moduleHelpAria", {
-                title: serviceTitle,
-              })}
-              className="model-provider-default-help"
-              type="button"
-            >
-              <QuestionCircleOutlined />
-            </button>
-          </Tooltip>
+          {renderHelp(serviceTitle, serviceSubtitle)}
           {setupState === "ready" && !isAdmin && capabilityReadyStates[service.key] === "ready" ? (
             <Tooltip
               title={getCloudServiceReadyTooltip(t, cloudReady)}
@@ -845,21 +801,6 @@ export default function DefaultModelConfigPanel({
         ) : null}
 
         </div>
-        {configured && setupState === "ready" && isAdmin && !runtimeFeatures.hideUserGroupSurfaces ? (
-          <Tooltip title={t(cloudServiceShareStatus[service.key] ? "modelProvider.shareOn" : "modelProvider.shareOff")}>
-            <span className="model-provider-share-control">
-              <span aria-hidden="true">{t(cloudServiceShareStatus[service.key] ? "modelProvider.shared" : "modelProvider.unshared")}</span>
-              <Switch
-                aria-label={t("modelProvider.shareToggleAria", { title: serviceTitle })}
-                checked={!!cloudServiceShareStatus[service.key]}
-                disabled={saving}
-                className="model-provider-share-switch"
-                size="small"
-                onChange={(checked) => toggleShareCloudService(service.key, checked)}
-              />
-            </span>
-          </Tooltip>
-        ) : null}
         </div>
       </div>
     ) };
@@ -870,20 +811,35 @@ export default function DefaultModelConfigPanel({
     { key: "academicSearch", category: "academic", title: t("modelProvider.defaults.services.academic"), icon: ReadOutlined },
     { key: "cloudParsing", category: "parsing", title: t("modelProvider.defaults.services.parsing"), icon: ScanOutlined },
     { key: "machineTranslation", category: "translation", title: t("modelProvider.defaults.services.translation"), icon: TranslationOutlined },
-  ] as const).map((service) => ({
-    key: service.key,
-    configured: Boolean(toolServiceSummaries?.[service.category]),
-    node: <div key={service.key} role="group" aria-label={service.title} className="model-provider-default-row model-provider-cloud-service-row default-services-tool-row">
-      <div className="model-provider-default-meta"><span className="model-provider-default-title">{service.title}</span></div>
-      <div className="model-provider-default-controls">
-        <button type="button" className="default-services-tool-picker" aria-label={t("modelProvider.configureCapability")} onClick={() => onConfigureToolService(service.category)}>
-          <span className="default-services-tool-icon" aria-hidden="true"><service.icon /></span>
-          <span className="default-services-summary" title={toolServiceSummaries?.[service.category] || t("modelProvider.defaults.notConfigured")}>{toolServiceSummaries?.[service.category] || t("modelProvider.defaults.notConfigured")}</span>
-          <span className="default-services-tool-action">{t("modelProvider.configureCapability")}<RightOutlined aria-hidden="true" /></span>
-        </button>
-      </div>
-    </div>,
-  })) : cloudCards;
+  ] as const).map((service) => {
+    const summary = toolServiceSummaries?.[service.category];
+    return {
+      key: service.key,
+      configured: Boolean(summary),
+      node: (
+        <div key={service.key} role="group" aria-label={service.title} className="model-provider-default-row">
+          <div className="model-provider-default-meta">
+            <span className="model-provider-default-title">{service.title}</span>
+            {renderHelp(service.title, t(`modelProvider.defaults.serviceHelp.${service.category}`))}
+          </div>
+          <div className="model-provider-default-controls">
+            <Button
+              className="default-services-tool-picker"
+              aria-label={t("modelProvider.configureCapability")}
+              aria-haspopup="dialog"
+              onClick={() => onConfigureToolService(service.category)}
+            >
+              {summary && <span className="model-provider-cloud-service-icon" aria-hidden="true"><service.icon /></span>}
+              <span className={summary ? "model-provider-select-value-text" : "default-services-tool-placeholder"}>
+                {summary || t("modelProvider.defaults.notConfigured")}
+              </span>
+              <RightOutlined className="default-services-tool-caret" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      ),
+    };
+  }) : cloudCards;
   const cards = [...modelCards, ...toolCards];
   const basicCards = cards.filter((card) => card.key === "llm" || card.key === "embed_main");
 

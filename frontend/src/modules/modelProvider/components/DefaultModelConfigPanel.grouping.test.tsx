@@ -932,6 +932,7 @@ describe("default capability configuration groups", () => {
     expect(rows.slice(0, 4).map((row) => row.getAttribute("aria-label")))
       .toEqual(["modelProvider.defaults.services.search", "modelProvider.defaults.services.academic", "modelProvider.defaults.services.parsing", "modelProvider.defaults.services.translation"]);
     for (const [index, category] of ["search", "academic", "parsing", "translation"].entries()) {
+      expect(within(rows[index]).getByRole("button", { name: "modelProvider.moduleHelpAria" })).toBeEnabled();
       fireEvent.click(within(rows[index]).getByRole("button", { name: "modelProvider.configureCapability" }));
       expect(configureTool).toHaveBeenLastCalledWith(category);
     }
@@ -1148,7 +1149,7 @@ describe("default capability configuration groups", () => {
     expect(resolved).not.toHaveBeenCalled();
   });
 
-  it("keeps configured and pending models in stable categories and preserves sharing", async () => {
+  it("keeps configured and pending models in stable categories without sharing controls", async () => {
     renderPanel();
     await screen.findByRole("region", { name: "modelProvider.defaults.basicTitle" });
     expect(within(basic()).getByRole("group", { name: "modelProvider.module.llmChatTitle" })).not.toHaveClass("is-pending");
@@ -1156,7 +1157,7 @@ describe("default capability configuration groups", () => {
     const retrieval = expandCategory("retrieval");
     expect(within(retrieval).getByRole("group", { name: "modelProvider.module.cloudParsingServiceTitle" })).not.toHaveClass("is-pending");
     expect(within(retrieval).getByRole("group", { name: "modelProvider.module.rerankTitle" })).toHaveClass("is-pending");
-    expect(within(group("modelProvider.module.llmChatTitle")).getByRole("switch")).toBeChecked();
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     revealAllCategories();
     await waitFor(() => expect(screen.getAllByRole("combobox")).toHaveLength(11));
     expect(screen.getAllByRole("group")).toHaveLength(12);

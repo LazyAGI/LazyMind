@@ -625,12 +625,6 @@
     background: #f8fafc;
     border-color: #e2e8f0;
     opacity: 0.72;
-
-    .model-provider-limited-tag-wrap {
-      pointer-events: auto;
-      cursor: help;
-      display: inline-flex;
-    }
   }
 }
 
@@ -704,27 +698,6 @@
   }
 }
 
-.model-provider-limited-tag-wrap {
-  flex: 0 0 auto;
-  display: inline-flex;
-  cursor: help;
-}
-
-.model-provider-limited-tag.ant-tag {
-  margin: 0;
-  border: 0;
-  border-radius: 999px;
-  background: #fff7ed;
-  color: #c2410c;
-  font-size: 12px;
-  font-weight: 800;
-  pointer-events: none;
-}
-
-.model-provider-limited-tag-wrap {
-  display: inline-flex;
-}
-
 .model-provider-cloud-service-row {
   background: #fbfdff;
 }
@@ -775,11 +748,6 @@
   background: #eef6ff;
   color: #2563eb;
   font-size: 14px;
-}
-
-.model-provider-share-switch.ant-switch {
-  flex: 0 0 auto;
-  margin-left: auto;
 }
 
 .model-provider-ready-indicator {
