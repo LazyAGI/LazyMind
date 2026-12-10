@@ -260,22 +260,15 @@ func resolveSkillOrganizeSelection(ctx context.Context, db *gorm.DB, userID stri
 	for _, skillPath := range skillPaths {
 		relativeRoots = append(relativeRoots, strings.TrimPrefix(skillPath, skillOrganizeBaseDir+"/"))
 	}
-	type skillOrganizeRow struct {
-		ID                    string  `gorm:"column:id"`
-		Category              string  `gorm:"column:category"`
-		RelativeRoot          string  `gorm:"column:relative_root"`
-		OriginBuiltinSkillUID string  `gorm:"column:origin_builtin_skill_uid"`
-		HeadRevisionID        *string `gorm:"column:head_revision_id"`
-	}
-	var rows []skillOrganizeRow
+	var rows []orm.SkillV2Skill
 	if err := db.WithContext(ctx).Table("skills").
-		Select("id, category, relative_root, origin_builtin_skill_uid, head_revision_id").
+		Select("id, category, relative_root, origin_builtin_skill_uid, head_revision_id, field, tags, aliases, keywords").
 		Where("owner_user_id = ? AND deleted_at IS NULL AND relative_root IN ?", strings.TrimSpace(userID), relativeRoots).
 		Where("NOT EXISTS (SELECT 1 FROM skill_market_items AS market_items WHERE market_items.source_skill_id = skills.id)").
 		Find(&rows).Error; err != nil {
 		return nil, nil, nil, err
 	}
-	byRoot := make(map[string]skillOrganizeRow, len(rows))
+	byRoot := make(map[string]orm.SkillV2Skill, len(rows))
 	for _, row := range rows {
 		byRoot[row.RelativeRoot] = row
 	}
@@ -292,7 +285,7 @@ func resolveSkillOrganizeSelection(ctx context.Context, db *gorm.DB, userID stri
 		}
 		internalSkills = append(internalSkills, skillOrganizeBaseDir+"/"+relativeRoot)
 		ids = append(ids, row.ID)
-		baseline[relativeRoot] = organizeSkillBaseline{SkillID: row.ID, Head: stringPointer(row.HeadRevisionID)}
+		baseline[relativeRoot] = organizeBaselineForSkill(row)
 	}
 	return internalSkills, ids, baseline, nil
 }

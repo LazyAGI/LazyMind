@@ -431,9 +431,9 @@ func TestSubmitSkillOrganizeForwardsCoreManagedFields(t *testing.T) {
 	}
 
 	baseline, err := readOrganizeBaseline(t.Context(), db.DB, "user_001", reservation)
-	if err != nil || len(baseline) != 2 ||
-		baseline["internal/论文精读"] != (organizeSkillBaseline{SkillID: "skill1", Head: "rev1"}) ||
-		baseline["internal/第二技能"] != (organizeSkillBaseline{SkillID: "skill3", Head: "rev3"}) {
+	first, second := baseline["internal/论文精读"], baseline["internal/第二技能"]
+	if err != nil || len(baseline) != 2 || first.SkillID != "skill1" || first.Head != "rev1" || first.Metadata == "" ||
+		second.SkillID != "skill3" || second.Head != "rev3" || second.Metadata == "" {
 		t.Fatalf("approval baseline must match the organizer input: %#v, err=%v", baseline, err)
 	}
 

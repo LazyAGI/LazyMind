@@ -9,8 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
+	skillservice "lazymind/core/skillv2/service"
 	"lazymind/core/skillv2/testutil"
 )
 
@@ -207,6 +210,177 @@ func TestOrganizeApprovalExpiresBeforeFirstViewAndAcrossBatches(t *testing.T) {
 				t.Fatalf("other batch should expire after merge: %#v", item)
 			}
 		}
+	}
+}
+
+func TestOrganizeApprovalExpiresAfterSearchMetadataEdit(t *testing.T) {
+	field := "user-edited"
+	values := []string{"user-edited"}
+	for _, test := range []struct {
+		name       string
+		patch      skillservice.PatchSkillRequest
+		legacyHead bool
+	}{
+		{name: "field", patch: skillservice.PatchSkillRequest{Field: &field}},
+		{name: "tags", patch: skillservice.PatchSkillRequest{Tags: &values}},
+		{name: "aliases", patch: skillservice.PatchSkillRequest{Aliases: &values}},
+		{name: "keywords", patch: skillservice.PatchSkillRequest{Keywords: &values}},
+		{name: "legacy head only", patch: skillservice.PatchSkillRequest{Field: &field}, legacyHead: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db, readSkill := prepareOrganizeMetadataTest(t, test.legacyHead)
+			patch := test.patch
+			patch.SkillID, patch.UserID = "skill3", "user_001"
+			edited, err := newSkillService(db.DB).PatchSkill(t.Context(), patch)
+			if err != nil || edited.HeadRevisionID != "rev3" {
+				t.Fatalf("fixture must change search metadata without advancing the head: %+v err=%v", edited, err)
+			}
+			before := organizeSearchFingerprint(readSkill())
+			items := listOrganizeApprovalTasks(t)[0]["items"].([]any)
+			if items[0].(map[string]any)["status"] != "pending" || items[1].(map[string]any)["status"] != "stale" {
+				t.Errorf("only the affected proposal should be stale on first view: %#v", items)
+			}
+			for attempt := 0; attempt < 2; attempt++ {
+				rec := postOrganizeApprovals(t, "org_metadata", []string{"1"}, "accept")
+				if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"stale"`) {
+					t.Errorf("attempt %d: expected stale response, got %d %s", attempt, rec.Code, rec.Body)
+				}
+			}
+			skill := readSkill()
+			if organizeSearchFingerprint(skill) != before || stringPointer(skill.HeadRevisionID) != "rev3" {
+				t.Fatalf("approval changed the user's metadata or revision: %+v", skill)
+			}
+		})
+	}
+}
+
+func TestOrganizeApprovalKeepsCurrentProposalAfterCallModeChange(t *testing.T) {
+	db, readSkill := prepareOrganizeMetadataTest(t, false)
+	mode := "manual"
+	changed, err := newSkillService(db.DB).PatchSkill(t.Context(), skillservice.PatchSkillRequest{
+		SkillID: "skill3", UserID: "user_001", CallMode: &mode,
+	})
+	if err != nil || changed.HeadRevisionID != "rev3" {
+		t.Fatalf("fixture must change the call mode without advancing the head: %+v err=%v", changed, err)
+	}
+	items := listOrganizeApprovalTasks(t)[0]["items"].([]any)
+	if items[1].(map[string]any)["status"] != "pending" {
+		t.Fatalf("call mode change disabled an otherwise current proposal: %#v", items[1])
+	}
+	rec := postOrganizeApprovals(t, "org_metadata", []string{"1"}, "accept")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"accepted"`) {
+		t.Fatalf("expected accepted response, got %d %s", rec.Code, rec.Body)
+	}
+	if skill := readSkill(); skill.CallMode != mode {
+		t.Fatalf("accept changed the call mode: %s", skill.CallMode)
+	}
+}
+
+func prepareOrganizeMetadataTest(t *testing.T, legacyHead bool) (*testutil.TestDB, func() orm.SkillV2Skill) {
+	t.Helper()
+	db := testutil.NewTestDB(t)
+	for i := 1; i <= 3; i++ {
+		testutil.SeedSkillWithRevision(t, db, fmt.Sprintf("skill%d", i), fmt.Sprintf("rev%d", i))
+	}
+	withHandlerDB(t, db)
+	paths := []string{"skills/research/论文精读", "skills/research/论文精读-skill2", "skills/research/论文精读-skill3"}
+	_, _, baseline, err := resolveSkillOrganizeSelection(t.Context(), db.DB, "user_001", paths, "light")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyHead {
+		for root, input := range baseline {
+			input.Metadata = ""
+			baseline[root] = input
+		}
+	}
+	task := seedOrganizeReservation(t, db, "org_metadata", []string{"skill1", "skill2", "skill3"}, organizeApprovalSummary(t), orm.ResourceUpdateTaskStatusDone)
+	if err := updateOrganizeResult(db.DB, task.ID, func(result map[string]json.RawMessage) error {
+		encoded, err := json.Marshal(baseline)
+		result["approval_baseline"] = encoded
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return db, func() orm.SkillV2Skill {
+		t.Helper()
+		var skill orm.SkillV2Skill
+		if err := db.First(&skill, "id = ?", "skill3").Error; err != nil {
+			t.Fatal(err)
+		}
+		return skill
+	}
+}
+
+func TestConcurrentOrganizeAcceptanceOnlyChangesSkillOnce(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		secondID string
+		conflict string
+	}{
+		{name: "same proposal submitted twice", secondID: "0", conflict: "failed"},
+		{name: "two proposals share one input", secondID: "2", conflict: "stale"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db := testutil.NewTestDB(t)
+			for i := 1; i <= 3; i++ {
+				testutil.SeedSkillWithRevision(t, db, fmt.Sprintf("skill%d", i), fmt.Sprintf("rev%d", i))
+			}
+			items, err := parseOrganizeApprovalItems(organizeApprovalSummary(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			overlap := items[0]
+			overlap.ID = "2"
+			payload, err := json.Marshal(map[string]any{"approval_items": append(items, overlap)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedOrganizeReservation(t, db, "org_concurrent", []string{"skill1", "skill2", "skill3"}, string(payload), orm.ResourceUpdateTaskStatusDone)
+
+			type attempt struct {
+				status string
+				err    error
+			}
+			start := make(chan struct{})
+			outcomes := make(chan attempt, 2)
+			for _, id := range []string{"0", test.secondID} {
+				go func() {
+					<-start
+					var status string
+					err := db.Connection(func(conn *gorm.DB) error {
+						if err := conn.Exec("PRAGMA busy_timeout = 5000").Error; err != nil {
+							return err
+						}
+						results, err := resolveOrganizeApprovals(t.Context(), conn, "user_001", "org_concurrent", []string{id}, "accept")
+						if err == nil {
+							status, _ = results[0]["status"].(string)
+						}
+						return err
+					})
+					outcomes <- attempt{status: status, err: err}
+				}()
+			}
+			close(start)
+			counts := map[string]int{}
+			for range 2 {
+				result := <-outcomes
+				if result.err != nil {
+					t.Error(result.err)
+				}
+				counts[result.status]++
+			}
+			if counts["accepted"] != 1 || counts[test.conflict] != 1 {
+				t.Fatalf("expected one accept and one %s, got %#v", test.conflict, counts)
+			}
+			var revisions int64
+			if err := db.Model(&orm.SkillV2Revision{}).Where("skill_id = ?", "skill1").Count(&revisions).Error; err != nil {
+				t.Fatal(err)
+			}
+			if revisions != 2 {
+				t.Fatalf("expected original and one accepted revision, got %d", revisions)
+			}
+		})
 	}
 }
 

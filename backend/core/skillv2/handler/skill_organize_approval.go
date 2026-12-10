@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,8 +48,9 @@ type organizeSearchFields struct {
 var errOrganizeApprovalStale = errors.New("技能版本已失效，请基于当前版本重新整理")
 
 type organizeSkillBaseline struct {
-	SkillID string `json:"skill_id"`
-	Head    string `json:"head"`
+	SkillID  string `json:"skill_id"`
+	Head     string `json:"head"`
+	Metadata string `json:"metadata,omitempty"`
 }
 
 type organizeItemBinding struct {
@@ -57,6 +59,7 @@ type organizeItemBinding struct {
 	DeleteSkillIDs []string          `json:"delete_skill_ids"`
 	Heads          map[string]string `json:"heads"`
 	Roots          map[string]string `json:"roots,omitempty"`
+	Metadata       map[string]string `json:"metadata,omitempty"`
 }
 
 type organizeItemDecision struct {
@@ -206,10 +209,10 @@ func loadOrganizeApprovalView(ctx context.Context, db *gorm.DB, userID string, t
 		binding, bound := bindings[item.ID]
 		if status == organizeApprovalPending {
 			var bindErr error
-			if !bound || len(binding.Roots) == 0 {
+			if !bound || len(binding.Metadata) == 0 {
 				binding, bindErr = bindOrganizeItem(item, baseline)
 			}
-			if bindErr != nil || !organizeHeadsMatch(binding, currentSkills) {
+			if bindErr != nil || !organizeBaselineMatches(binding, currentSkills) {
 				status = organizeApprovalStale
 			}
 		}
@@ -314,8 +317,8 @@ func resolveOneOrganizeItem(ctx context.Context, db *gorm.DB, userID string, tas
 				if err := requireAcceptedDependencies(item, decisions); err != nil {
 					return err
 				}
-				// Pre-upgrade pending bindings may have been made after an edit.
-				needsBinding := !bound || len(binding.Roots) == 0
+				// Legacy pending bindings may lack proof of the input metadata.
+				needsBinding := !bound || len(binding.Metadata) == 0
 				if needsBinding {
 					baseline, err := readOrganizeBaseline(ctx, tx, userID, current)
 					if err != nil {
@@ -330,7 +333,7 @@ func resolveOneOrganizeItem(ctx context.Context, db *gorm.DB, userID string, tas
 				if err != nil {
 					return err
 				}
-				if !organizeHeadsMatch(binding, currentSkills) {
+				if !organizeBaselineMatches(binding, currentSkills) {
 					return errOrganizeApprovalStale
 				}
 				var drafts int64
@@ -530,7 +533,7 @@ func requireAcceptedDependencies(item organizeApprovalItem, decisions map[string
 	return nil
 }
 
-func organizeHeadsMatch(binding organizeItemBinding, current map[string]orm.SkillV2Skill) bool {
+func organizeBaselineMatches(binding organizeItemBinding, current map[string]orm.SkillV2Skill) bool {
 	if len(binding.Heads) == 0 {
 		return false
 	}
@@ -540,6 +543,9 @@ func organizeHeadsMatch(binding organizeItemBinding, current map[string]orm.Skil
 			return false
 		}
 		if root, ok := binding.Roots[id]; ok && root != skill.RelativeRoot {
+			return false
+		}
+		if expected := binding.Metadata[id]; expected == "" || expected != organizeSearchFingerprint(skill) {
 			return false
 		}
 	}
@@ -583,6 +589,30 @@ func loadOrganizeSkills(db *gorm.DB, userID string, ids []string, lock bool) (ma
 	return rows, nil
 }
 
+func organizeBaselineForSkill(skill orm.SkillV2Skill) organizeSkillBaseline {
+	return organizeSkillBaseline{SkillID: skill.ID, Head: stringPointer(skill.HeadRevisionID), Metadata: organizeSearchFingerprint(skill)}
+}
+
+func organizeSearchFingerprint(skill orm.SkillV2Skill) string {
+	// PostgreSQL and SQLite can return different JSON whitespace for the same list.
+	canonicalList := func(raw []byte) string {
+		var values []string
+		if len(raw) == 0 {
+			return ""
+		}
+		if err := json.Unmarshal(raw, &values); err != nil {
+			return string(raw)
+		}
+		if len(values) == 0 {
+			return ""
+		}
+		encoded, _ := json.Marshal(values)
+		return string(encoded)
+	}
+	metadata, _ := json.Marshal([4]string{skill.Field, canonicalList(skill.Tags), canonicalList(skill.Aliases), canonicalList(skill.Keywords)})
+	return fmt.Sprintf("%x", sha256.Sum256(metadata))
+}
+
 func readOrganizeBaseline(ctx context.Context, db *gorm.DB, userID string, task orm.ResourceUpdateTask) (map[string]organizeSkillBaseline, error) {
 	var result struct {
 		Baseline map[string]organizeSkillBaseline `json:"approval_baseline"`
@@ -592,35 +622,53 @@ func readOrganizeBaseline(ctx context.Context, db *gorm.DB, userID string, task 
 			return nil, err
 		}
 	}
-	if result.Baseline != nil {
-		return result.Baseline, nil
-	}
-
-	// Older tasks have scope but no snapshot. Only use the current identity and
-	// head when the skill row has not changed since the reservation started.
-	var request struct {
-		Paths    []string `json:"skills"`
-		SkillIDs []string `json:"skill_ids"`
-	}
-	if len(task.RequestJSON) > 0 {
-		if err := json.Unmarshal(task.RequestJSON, &request); err != nil {
-			return nil, err
+	baseline := result.Baseline
+	if baseline == nil {
+		var request struct {
+			Paths    []string `json:"skills"`
+			SkillIDs []string `json:"skill_ids"`
+		}
+		if len(task.RequestJSON) > 0 {
+			if err := json.Unmarshal(task.RequestJSON, &request); err != nil {
+				return nil, err
+			}
+		}
+		baseline = make(map[string]organizeSkillBaseline)
+		if len(request.Paths) == len(request.SkillIDs) {
+			for i, id := range request.SkillIDs {
+				root := strings.TrimPrefix(request.Paths[i], skillOrganizeBaseDir+"/")
+				baseline[root] = organizeSkillBaseline{SkillID: id}
+			}
 		}
 	}
-	baseline := make(map[string]organizeSkillBaseline)
-	if task.CreatedAt.IsZero() || len(request.Paths) != len(request.SkillIDs) {
+	var incomplete []string
+	for _, input := range baseline {
+		if input.Metadata == "" {
+			incomplete = append(incomplete, input.SkillID)
+		}
+	}
+	if len(incomplete) == 0 {
 		return baseline, nil
 	}
-	current, err := loadOrganizeSkills(db.WithContext(ctx), userID, request.SkillIDs, false)
+
+	// Legacy runs can recover missing values only from rows unchanged since
+	// the task started. A saved head still has to match.
+	current, err := loadOrganizeSkills(db.WithContext(ctx), userID, incomplete, false)
 	if err != nil {
 		return nil, err
 	}
-	for i, id := range request.SkillIDs {
-		root := strings.TrimPrefix(request.Paths[i], skillOrganizeBaseDir+"/")
-		skill, found := current[id]
-		if found && skill.RelativeRoot == root && skill.DeletedAt == nil && !skill.UpdatedAt.After(task.CreatedAt) {
-			baseline[root] = organizeSkillBaseline{SkillID: id, Head: stringPointer(skill.HeadRevisionID)}
+	for root, input := range baseline {
+		if input.Metadata != "" {
+			continue
 		}
+		skill, found := current[input.SkillID]
+		if !found || skill.RelativeRoot != root || skill.DeletedAt != nil ||
+			task.CreatedAt.IsZero() || skill.UpdatedAt.After(task.CreatedAt) ||
+			(result.Baseline != nil && stringPointer(skill.HeadRevisionID) != input.Head) {
+			delete(baseline, root)
+			continue
+		}
+		baseline[root] = organizeBaselineForSkill(skill)
 	}
 	return baseline, nil
 }
@@ -631,6 +679,7 @@ func bindOrganizeItem(item organizeApprovalItem, baseline map[string]organizeSki
 		DeleteSkillIDs: make([]string, 0, len(item.DeleteKeys)),
 		Heads:          map[string]string{},
 		Roots:          map[string]string{},
+		Metadata:       map[string]string{},
 	}
 	bind := func(root string) (string, error) {
 		skill, found := baseline[root]
@@ -639,6 +688,7 @@ func bindOrganizeItem(item organizeApprovalItem, baseline map[string]organizeSki
 		}
 		binding.Heads[skill.SkillID] = skill.Head
 		binding.Roots[skill.SkillID] = root
+		binding.Metadata[skill.SkillID] = skill.Metadata
 		return skill.SkillID, nil
 	}
 	for _, key := range item.SourceKeys {
