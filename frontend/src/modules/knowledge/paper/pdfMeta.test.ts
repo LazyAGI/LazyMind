@@ -40,7 +40,7 @@ describe('PDF title recognition', () => {
             { text: '参考文献', size: 11, x: 72, y: 485 },
             { text: '［１］王五。公开实验记录的整理方法。', size: 11, x: 72, y: 463 },
         ];
-        readablePdf({ ...samples[0], info: { Title: '' }, xmpTitle: '', view: [0, 0, 595, 842],
+        readablePdf({ ...samples[0], info: { Title: '', Author: '' }, xmpTitle: '', view: [0, 0, 595, 842],
             items: lines.map(({ text, size, x, y }) => ({
                 str: text, dir: 'ltr', height: size, width: text.length * size,
                 transform: [size, 0, 0, size, x, y], fontName: 'g_d0_f2', hasEOL: true,

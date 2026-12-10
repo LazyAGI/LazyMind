@@ -57,7 +57,7 @@ describe('batch literature import', () => {
         fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
         await waitFor(() => expect(done).toHaveBeenCalledOnce());
         expect(save.mock.calls.map(([row]) => row.path)).toEqual(['one.pdf', 'three.pdf']);
-        expect(toast).toHaveBeenCalledWith('成功 2 篇 · 失败 0 项 · 跳过 0 项');
+        expect(toast).toHaveBeenCalledWith('2篇文献已导入成功');
     });
     it('skips identified duplicates by default, allows individual replacement, and keeps other imports available', async () => {
         const { pick, save, done } = renderUploader();
@@ -86,18 +86,18 @@ describe('batch literature import', () => {
         const submit = screen.getByRole('button', { name: '添加 PDF' });
         expect(submit).toBeEnabled();
         fireEvent.click(submit);
-        await waitFor(() => expect(done).toHaveBeenCalledOnce());
-        expect(screen.queryByText(/导入结果：/)).not.toBeInTheDocument();
+        await screen.findByText('成功 0 篇 · 失败 0 项 · 跳过 1 项');
+        expect(done).not.toHaveBeenCalled();
         expect(save).not.toHaveBeenCalled();
     });
-    it('closes after importing the selected PDF while skipping another', async () => {
+    it('keeps the result summary after importing one PDF and skipping another', async () => {
         const { pick, save, done } = renderUploader();
         pick(['old-a.pdf', 'new.pdf']);
         await screen.findByText('可导入 1 篇文献');
         fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
-        await waitFor(() => expect(done).toHaveBeenCalledOnce());
+        await screen.findByText('成功 1 篇 · 失败 0 项 · 跳过 1 项');
+        expect(done).not.toHaveBeenCalled();
         expect(save).toHaveBeenCalledOnce();
-        expect(screen.queryByText(/导入结果：/)).not.toBeInTheDocument();
     });
     it('retries only the failed PDF after a partial import and closes on success', async () => {
         const { pick, save, done } = renderUploader();
@@ -129,7 +129,8 @@ describe('batch literature import', () => {
         const submit = screen.getByRole('button', { name: '添加 PDF' });
         expect(submit).toBeEnabled();
         fireEvent.click(submit);
-        await waitFor(() => expect(done).toHaveBeenCalledOnce());
+        await screen.findByText('成功 0 篇 · 失败 0 项 · 跳过 1 项');
+        expect(done).not.toHaveBeenCalled();
         expect(save).not.toHaveBeenCalled();
     });
     it('confirms two different attachments of one paper using the revision returned by its first change', async () => {

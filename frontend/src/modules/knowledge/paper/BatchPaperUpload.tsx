@@ -203,8 +203,8 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                 }
             }
             if (!mounted.current) return;
-            if (!failed) {
-                message.success(resultText(imported, failed, skippedCount));
+            if (!failed && !skippedCount) {
+                message.success(`${imported}篇文献已导入成功`);
                 onSuccess();
             } else setSubmitted(true);
         } finally {
