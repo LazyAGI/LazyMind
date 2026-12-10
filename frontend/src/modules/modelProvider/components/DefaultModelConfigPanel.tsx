@@ -453,17 +453,16 @@ export default function DefaultModelConfigPanel({
         ) : null}
         {modelProviderSetupState === "empty" || (!configured && modelProviderSetupState === "ready" && optionState === "ready" && !hasAvailableOptions) ? (
           <Button
-            className={persisted ? "model-provider-configure-capability" : "model-provider-default-picker"}
-            type={persisted ? "text" : "default"}
+            className="model-provider-configure-capability"
+            type="text"
+            size="small"
             disabled={(module.restricted && !isAdmin) || saving}
             onClick={() => onConfigureProviders(module.key)}
           >
-            <span className="model-provider-default-picker-placeholder">
-              {t(module.restricted && !isAdmin
-                ? "modelProvider.contactAdminToConfigure"
-                : "modelProvider.configureCapability")}
-            </span>
-            <RightOutlined className="model-provider-default-picker-caret" aria-hidden="true" />
+            {t(module.restricted && !isAdmin
+              ? "modelProvider.contactAdminToConfigure"
+              : "modelProvider.configureCapability")}
+            <RightOutlined aria-hidden="true" />
           </Button>
         ) : null}
         {(persisted || (modelProviderSetupState === "ready" && (hasRuntimeFallback || hasAvailableOptions))) && <Select

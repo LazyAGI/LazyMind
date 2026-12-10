@@ -1178,6 +1178,7 @@ describe("default capability configuration groups", () => {
     expect(screen.queryByRole("button", { name: "modelProvider.collapseCapabilityConfiguration" })).not.toBeInTheDocument();
     for (const title of ["modelProvider.module.rerankTitle", "modelProvider.module.asrTitle", "modelProvider.module.textToVideoTitle"]) {
       const action = await within(group(title)).findByRole("button", { name: "modelProvider.configureCapability" });
+      expect(action).toHaveClass("ant-btn-text", "model-provider-configure-capability");
       expect(within(group(title)).queryByRole("combobox")).not.toBeInTheDocument();
       fireEvent.click(action);
     }
