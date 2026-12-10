@@ -107,3 +107,20 @@ it.each([true, false])('copying a failed link reports the clipboard outcome safe
   expect(writeText).toHaveBeenCalledWith('https://example.org/docs');
   expect(JSON.stringify(error.mock.calls)).not.toContain('private clipboard failure');
 });
+
+it('uses an opener-free, noreferrer navigation from the allocated web tab', async () => {
+  const navigation = vi.fn();
+  const popupDocument = document.implementation.createHTMLDocument();
+  const popup = { opener: window, document: popupDocument, location: { replace: vi.fn() } };
+  vi.spyOn(window, 'open').mockReturnValue(popup as unknown as Window);
+  const realCreateElement = popupDocument.createElement.bind(popupDocument);
+  vi.spyOn(popupDocument, 'createElement').mockImplementation(tag => {
+    const element = realCreateElement(tag);
+    if (element instanceof HTMLAnchorElement) element.click = () => navigation(element.href, element.rel, element.target);
+    return element;
+  });
+  await openExternalUrl('https://example.org/docs?item=fixture#section');
+  expect(popup.opener).toBeNull();
+  expect(navigation).toHaveBeenCalledWith('https://example.org/docs?item=fixture#section', 'noreferrer', '_self');
+  expect(error).not.toHaveBeenCalled();
+});

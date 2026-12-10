@@ -67,10 +67,14 @@ export function openExternalUrl(href: string): Promise<void> {
         const popup = window.open('about:blank', '_blank');
         if (!popup) throw new Error('browser-unavailable');
         popup.opener = null;
-        const policy = popup.document.createElement('meta');
-        policy.name = 'referrer'; policy.content = 'no-referrer';
-        popup.document.head.appendChild(policy);
-        popup.location.replace(url);
+        // Navigate from the allocated tab using an explicit noreferrer link.
+        // A meta policy in about:blank does not suppress location.replace's referrer.
+        const link = popup.document.createElement('a');
+        link.href = url;
+        link.rel = 'noreferrer';
+        link.target = '_self';
+        popup.document.body.appendChild(link);
+        link.click();
       }
     } catch { reportFailure(url); }
   })();
