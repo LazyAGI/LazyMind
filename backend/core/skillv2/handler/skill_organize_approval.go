@@ -61,6 +61,7 @@ type organizeItemBinding struct {
 
 type organizeItemDecision struct {
 	Status                 string          `json:"status"`
+	LastError              string          `json:"last_error,omitempty"`
 	AppliedRevisionID      string          `json:"applied_revision_id,omitempty"`
 	PreviousHeadRevisionID string          `json:"previous_head_revision_id,omitempty"`
 	PreviousField          string          `json:"previous_field,omitempty"`
@@ -227,6 +228,9 @@ func loadOrganizeApprovalView(ctx context.Context, db *gorm.DB, userID string, t
 		if status != organizeApprovalAccepted {
 			row["content"] = item.Content
 		}
+		if status != organizeApprovalStale && decision.LastError != "" {
+			row["error"] = decision.LastError
+		}
 		listed = append(listed, row)
 	}
 	if len(listed) == 0 {
@@ -282,6 +286,7 @@ func resolveOrganizeApprovals(ctx context.Context, db *gorm.DB, userID, requestI
 
 func resolveOneOrganizeItem(ctx context.Context, db *gorm.DB, userID string, task orm.ResourceUpdateTask, item organizeApprovalItem, action string) (string, error) {
 	var status string
+	var actionErr error
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&orm.ResourceUpdateTask{}).Where("id = ? AND status = ?", task.ID, orm.ResourceUpdateTaskStatusDone).UpdateColumn("updated_at", gorm.Expr("updated_at")).Error; err != nil {
 			return err
@@ -299,82 +304,98 @@ func resolveOneOrganizeItem(ctx context.Context, db *gorm.DB, userID string, tas
 		}
 		binding, bound := bindings[item.ID]
 		decision := decisions[item.ID]
-		switch action {
-		case "accept":
-			if decision.Status != "" && decision.Status != organizeApprovalPending {
-				return &organizeApprovalConflict{message: "该审批项已处理"}
-			}
-			if err := requireAcceptedDependencies(item, decisions); err != nil {
-				return err
-			}
-			// Pre-upgrade pending bindings may have been made after an edit.
-			needsBinding := !bound || len(binding.Roots) == 0
-			if needsBinding {
-				baseline, err := readOrganizeBaseline(ctx, tx, userID, current)
+		// Roll back a failed mutation before saving its per-item feedback.
+		actionErr = tx.Transaction(func(tx *gorm.DB) error {
+			switch action {
+			case "accept":
+				if decision.Status != "" && decision.Status != organizeApprovalPending {
+					return &organizeApprovalConflict{message: "该审批项已处理"}
+				}
+				if err := requireAcceptedDependencies(item, decisions); err != nil {
+					return err
+				}
+				// Pre-upgrade pending bindings may have been made after an edit.
+				needsBinding := !bound || len(binding.Roots) == 0
+				if needsBinding {
+					baseline, err := readOrganizeBaseline(ctx, tx, userID, current)
+					if err != nil {
+						return err
+					}
+					binding, err = bindOrganizeItem(item, baseline)
+					if err != nil {
+						return err
+					}
+				}
+				currentSkills, err := lockOrganizeSkills(tx, userID, binding)
 				if err != nil {
 					return err
 				}
-				binding, err = bindOrganizeItem(item, baseline)
+				if !organizeHeadsMatch(binding, currentSkills) {
+					return errOrganizeApprovalStale
+				}
+				var drafts int64
+				if err := tx.Model(&orm.SkillV2DraftEntry{}).Where("skill_id IN ?", bindingSkillIDs(binding)).Count(&drafts).Error; err != nil {
+					return err
+				}
+				if drafts > 0 {
+					return &organizeApprovalConflict{message: "技能有未提交的草稿，请先处理草稿"}
+				}
+				next, err := acceptOrganizeItem(ctx, tx, userID, item, binding)
 				if err != nil {
 					return err
 				}
-			}
-			currentSkills, err := lockOrganizeSkills(tx, userID, binding)
-			if err != nil {
-				return err
-			}
-			if !organizeHeadsMatch(binding, currentSkills) {
-				return errOrganizeApprovalStale
-			}
-			var drafts int64
-			if err := tx.Model(&orm.SkillV2DraftEntry{}).Where("skill_id IN ?", bindingSkillIDs(binding)).Count(&drafts).Error; err != nil {
-				return err
-			}
-			if drafts > 0 {
-				return &organizeApprovalConflict{message: "技能有未提交的草稿，请先处理草稿"}
-			}
-			next, err := acceptOrganizeItem(ctx, tx, userID, item, binding)
-			if err != nil {
-				return err
-			}
-			status = organizeApprovalAccepted
-			if needsBinding {
-				bindings[item.ID] = binding
-				if err := writeOrganizeBindings(tx, current, bindings); err != nil {
-					return err
+				status = organizeApprovalAccepted
+				if needsBinding {
+					bindings[item.ID] = binding
+					if err := writeOrganizeBindings(tx, current, bindings); err != nil {
+						return err
+					}
 				}
-			}
-			return writeOrganizeDecision(tx, current, item.ID, next)
-		case "reject":
-			if decision.Status == organizeApprovalAccepted {
-				return &organizeApprovalConflict{message: "已接受的结果要用撤销，不能拒绝"}
-			}
-			if decision.Status == organizeApprovalRejected {
+				return writeOrganizeDecision(tx, current, item.ID, next)
+			case "reject":
+				if decision.Status == organizeApprovalAccepted {
+					return &organizeApprovalConflict{message: "已接受的结果要用撤销，不能拒绝"}
+				}
+				if decision.Status == organizeApprovalRejected {
+					status = organizeApprovalRejected
+					return nil
+				}
 				status = organizeApprovalRejected
-				return nil
+				return writeOrganizeDecision(tx, current, item.ID, organizeItemDecision{Status: organizeApprovalRejected})
+			case "revoke":
+				if decision.Status != organizeApprovalAccepted {
+					return &organizeApprovalConflict{message: "只能撤销已接受的整理结果"}
+				}
+				if !bound {
+					return errOrganizeApprovalStale
+				}
+				if _, err := lockOrganizeSkills(tx, userID, binding); err != nil {
+					return err
+				}
+				if err := revokeOrganizeItem(ctx, tx, userID, binding, decision); err != nil {
+					return err
+				}
+				status = organizeApprovalPending
+				return clearOrganizeDecision(tx, current, item.ID)
+			default:
+				return fmt.Errorf("unsupported organize approval action %q", action)
 			}
-			status = organizeApprovalRejected
-			return writeOrganizeDecision(tx, current, item.ID, organizeItemDecision{Status: organizeApprovalRejected})
-		case "revoke":
-			if decision.Status != organizeApprovalAccepted {
-				return &organizeApprovalConflict{message: "只能撤销已接受的整理结果"}
-			}
-			if !bound {
-				return errOrganizeApprovalStale
-			}
-			if _, err := lockOrganizeSkills(tx, userID, binding); err != nil {
-				return err
-			}
-			if err := revokeOrganizeItem(ctx, tx, userID, binding, decision); err != nil {
-				return err
-			}
-			status = organizeApprovalPending
-			return clearOrganizeDecision(tx, current, item.ID)
-		default:
-			return fmt.Errorf("unsupported organize approval action %q", action)
+		})
+		if actionErr == nil || errors.Is(actionErr, errOrganizeApprovalStale) {
+			return nil
 		}
+		acceptFailed := action == "accept" && (decision.Status == "" || decision.Status == organizeApprovalPending)
+		revokeFailed := action == "revoke" && decision.Status == organizeApprovalAccepted
+		if acceptFailed || revokeFailed {
+			decision.LastError = actionErr.Error()
+			return writeOrganizeDecision(tx, current, item.ID, decision)
+		}
+		return nil
 	})
-	return status, err
+	if err != nil {
+		return "", err
+	}
+	return status, actionErr
 }
 
 func acceptOrganizeItem(ctx context.Context, tx *gorm.DB, userID string, item organizeApprovalItem, binding organizeItemBinding) (organizeItemDecision, error) {

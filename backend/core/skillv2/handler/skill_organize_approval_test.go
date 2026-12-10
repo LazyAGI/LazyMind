@@ -280,6 +280,44 @@ func TestOrganizeApprovalMixedBatchRetainsOnlyCurrentVersions(t *testing.T) {
 	}
 }
 
+func TestOrganizeApprovalStoresFailureOnItsOwnItem(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	testutil.SeedSkillWithRevision(t, db, "skill1", "rev1")
+	testutil.SeedSkillWithRevision(t, db, "skill2", "rev2")
+	testutil.SeedSkillWithRevision(t, db, "skill3", "rev3")
+	withHandlerDB(t, db)
+	summary := organizeApprovalSummary(t)
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(summary), &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["fs_apply"].(map[string]any)["approval_items"].([]any)[1].(map[string]any)["content"] = ""
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedOrganizeReservation(t, db, "org_mixed", []string{"skill1", "skill2", "skill3"}, string(raw), orm.ResourceUpdateTaskStatusDone)
+	seedOrganizeReservation(t, db, "org_control", []string{"skill1", "skill2", "skill3"}, summary, orm.ResourceUpdateTaskStatusDone)
+	rec := postOrganizeApprovals(t, "org_mixed", []string{"0", "1"}, "accept")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"failed"`) {
+		t.Fatalf("mixed decision status=%d body=%s", rec.Code, rec.Body)
+	}
+	for _, task := range listOrganizeApprovalTasks(t) {
+		items := task["items"].([]any)
+		if len(items) != 2 {
+			t.Fatalf("expected both proposals in %s after reload: %#v", task["request_id"], task)
+		}
+		item := items[1].(map[string]any)
+		reason, _ := item["error"].(string)
+		if task["request_id"] == "org_mixed" && (reason != "整理项没有待审批正文" || item["status"] != "pending") {
+			t.Fatalf("failed item should keep its own reason and stay pending: %#v", item)
+		}
+		if task["request_id"] == "org_control" && reason != "" {
+			t.Fatalf("unrelated batch inherited failure: %#v", item)
+		}
+	}
+}
+
 func organizeApprovalSummary(t *testing.T) string {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{
