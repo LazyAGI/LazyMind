@@ -121,6 +121,55 @@ describe("compact default model options", () => {
     } }));
   });
 
+  it.each([
+    { scenario: "first setup", initialSelection: undefined },
+    { scenario: "replacement", initialSelection: selection },
+  ])("shows only the saved default until a verified $scenario is persisted", async ({ initialSelection }) => {
+    const candidate = { ...identity, id: "candidate", name: "Candidate", model_type: "llm" };
+    const savedCandidate = { ...selection, model_id: candidate.id, name: candidate.name };
+    let persisted = initialSelection ? [initialSelection] : [];
+    mocks.selections.mockImplementation(async () => ({ data: { selections: persisted } }));
+    mocks.models.mockResolvedValue({ data: { models: [candidate] } });
+    mocks.save.mockImplementation(async () => {
+      persisted = [savedCandidate];
+      return { data: { selections: persisted } };
+    });
+    mocks.probe.mockResolvedValueOnce({ data: { status: "failed", code: "authentication_failed", elapsed_ms: 2 } });
+    const panel = renderPanel();
+    const card = await screen.findByRole("group", { name: "modelProvider.module.llmChatTitle" });
+    await openLlm();
+    const candidateName = await screen.findByText(candidate.name, { selector: "strong" });
+    fireEvent.click(candidateName);
+
+    const currentLabel = initialSelection ? "catalog-vision · Private gateway" : "modelProvider.requiredModelPlaceholder";
+    expect.soft(within(card).queryByText(currentLabel)).toBeVisible();
+    expect.soft(within(card).queryByText("Candidate · Private gateway")).not.toBeInTheDocument();
+    expect(mocks.probe).not.toHaveBeenCalled();
+    expect(mocks.save).not.toHaveBeenCalled();
+
+    const candidateRow = candidateName.closest<HTMLElement>(".model-provider-probe-option")!;
+    const apply = within(candidateRow).getByRole("button", { name: "modelProvider.probe.apply" });
+    expect.soft(apply).toHaveTextContent("modelProvider.probe.applyLabel");
+    fireEvent.click(apply);
+    await waitFor(() => expect(within(candidateRow).getByRole("status")).toHaveTextContent("modelProvider.probe.failed"));
+    expect(apply).toHaveAttribute("data-probe-status", "failed");
+    expect(apply).toHaveAccessibleName("modelProvider.probe.apply");
+    expect(mocks.save).not.toHaveBeenCalled();
+    expect.soft(within(card).queryByText(currentLabel)).toBeVisible();
+
+    fireEvent.click(apply);
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledOnce());
+    expect(mocks.probe).toHaveBeenCalledTimes(2);
+    expect(mocks.save).toHaveBeenCalledWith({ setSelectedModelsOpenAPIRequest: {
+      selections: [{ model_key: "llm", model_id: candidate.id, source: "own" }],
+    } });
+    expect(await within(card).findByText("Candidate · Private gateway")).toBeVisible();
+
+    panel.unmount();
+    renderPanel();
+    expect(await screen.findByText("Candidate · Private gateway")).toBeVisible();
+  });
+
   it("discards a cancelled choice and keeps the saved default when a confirmed probe fails", async () => {
     mocks.models.mockResolvedValue({ data: { models: [{ ...identity, id: "candidate", name: "Candidate", model_type: "llm" }] } });
     mocks.probe.mockResolvedValue({ data: { status: "failed", code: "authentication_failed", elapsed_ms: 2 } });
@@ -134,8 +183,9 @@ describe("compact default model options", () => {
     expect(screen.getByText("catalog-vision · Private gateway")).toBeVisible();
     await openLlm();
     fireEvent.click(await screen.findByText("Candidate", { selector: "strong" }));
-    fireEvent.click(within(optionElement("Candidate").closest<HTMLElement>(".model-provider-probe-option")!).getByRole("button"));
-    expect(await screen.findByRole("button", { name: "modelProvider.probe.failed" })).toHaveAttribute("data-probe-status", "failed");
+    const apply = within(optionElement("Candidate").closest<HTMLElement>(".model-provider-probe-option")!).getByRole("button");
+    fireEvent.click(apply);
+    await waitFor(() => expect(apply).toHaveAttribute("data-probe-status", "failed"));
     expect(mocks.probe).toHaveBeenCalledWith({
       modelProviderId: "supplier", groupId: "group", modelId: "candidate",
     }, expect.objectContaining({ signal: expect.any(AbortSignal) }));

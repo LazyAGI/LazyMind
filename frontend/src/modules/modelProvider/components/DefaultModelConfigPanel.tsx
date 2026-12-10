@@ -514,7 +514,8 @@ export default function DefaultModelConfigPanel({
             </span>
           }
           open={editing}
-          value={selectedValue}
+          // rc-select treats undefined as uncontrolled and displays an unsaved option.
+          value={selectedValue ?? null}
           onClear={() => {
             closeSelection();
             handleModelSelection(module.key, undefined);
@@ -639,6 +640,7 @@ export default function DefaultModelConfigPanel({
                             providerId={provider.id} groupId={option.group.id}
                             disabled={probing || !isSelectable(option)}
                             signal={menuSignal}
+                            showApplyLabel
                             onPendingChange={(pending) => {
                               if (menuSignal && !menuSignal.aborted) setProbing(pending);
                             }}

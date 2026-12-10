@@ -953,6 +953,7 @@ const enUS = {
     },
     probe: {
       apply: "Test and use {{name}}",
+      applyLabel: "Test and use",
       embeddingDimensions: "Embedding dimensions: {{dimensions}}",
       action: "Test connection: {{name}}",
       running: "Testing {{name}}",

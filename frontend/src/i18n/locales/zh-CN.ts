@@ -947,6 +947,7 @@ const zhCN = {
     },
     probe: {
       apply: "测试并使用 {{name}}",
+      applyLabel: "测试并使用",
       embeddingDimensions: "向量维度：{{dimensions}}",
       action: "测试连接：{{name}}",
       running: "正在测试 {{name}}",
