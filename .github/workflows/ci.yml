@@ -820,18 +820,8 @@ jobs:
           key: lazyllm-wheel-v1-${{ runner.os }}-${{ runner.arch }}-py${{ steps.python.outputs.python-version }}-${{ steps.lazyllm.outputs.revision }}
 
       - uses: pandoc/actions/setup@v1
-        if: runner.os != 'Windows'
         with:
           version: '3.11'
-
-      - name: Install Pandoc on Windows
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Invoke-WebRequest https://github.com/jgm/pandoc/releases/download/3.11/pandoc-3.11-windows-x86_64.zip -OutFile "$env:RUNNER_TEMP\pandoc.zip"
-          Expand-Archive "$env:RUNNER_TEMP\pandoc.zip" -DestinationPath "$env:RUNNER_TEMP\pandoc"
-          "$env:RUNNER_TEMP\pandoc\pandoc-3.11" >> $env:GITHUB_PATH
-          & "$env:RUNNER_TEMP\pandoc\pandoc-3.11\pandoc.exe" --version
 
       - name: Install ripgrep
         run: |
