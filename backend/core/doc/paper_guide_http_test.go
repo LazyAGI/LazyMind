@@ -655,6 +655,7 @@ func TestPaperGuideHTTPResumePreservesExistingEligibility(t *testing.T) {
 		{"ordinary cancel", "canceled", "", "", 200, ""},
 		{"transient timeout", "paused", "paper_guide_model_timeout", "", 200, ""},
 		{"transient request failure", "paused", "paper_guide_model_request_failed", "", 200, ""},
+		{"provider balance restored", "paused", "paper_guide_model_balance_exhausted", "", 200, ""},
 		{"unknown error", "paused", "unknown_failure", "", 200, ""},
 		{"changed model", "paused", "paper_guide_review_required", "model", 422, "paper_guide_model_unavailable"},
 		{"changed source", "paused", "paper_guide_review_required", "source", 409, "paper_guide_source_changed"},
@@ -755,6 +756,7 @@ func TestPaperGuideModelFailureHTTPMapping(t *testing.T) {
 	}{
 		{paperguide.ErrModelTimeout, 504, "2004414"},
 		{paperguide.ErrModelRequest, 502, "2004415"},
+		{paperguide.ErrModelBalance, 402, "2004417"},
 		{paperguide.ErrEvidence, 422, "2004406"},
 	} {
 		w := httptest.NewRecorder()
@@ -798,7 +800,7 @@ func TestGuideErrorReferenceMatchesLogAndRedactsWrappedCause(t *testing.T) {
 }
 
 func TestPaperGuideClientContractFailuresReachRunnerAsEvidenceErrors(t *testing.T) {
-	for _, kind := range []string{"task_type", "task_version", "model_calls", "transport", "timeout", "token_limit", "section_schema"} {
+	for _, kind := range []string{"task_type", "task_version", "model_calls", "transport", "timeout", "token_limit", "section_schema", "balance_exhausted", "credit_balance_exhausted", "rate_limited"} {
 		t.Run(kind, func(t *testing.T) {
 			db, hash, _ := guideHTTPFixture(t)
 			if kind == "token_limit" {
@@ -851,6 +853,12 @@ func TestPaperGuideClientContractFailuresReachRunnerAsEvidenceErrors(t *testing.
 				if kind == "timeout" {
 					return testJSONResponse(504, `{"detail":{"error_code":"task_timeout","usage":{"model_calls":1,"elapsed_ms":120000}}}`), nil
 				}
+				if kind == "balance_exhausted" || kind == "credit_balance_exhausted" {
+					return testJSONResponse(402, fmt.Sprintf(`{"detail":{"error_code":%q,"usage":{"model_calls":1}}}`, kind)), nil
+				}
+				if kind == "rate_limited" {
+					return testJSONResponse(429, `{"detail":{"error_code":"rate_limited","usage":{"model_calls":1}}}`), nil
+				}
 				usage := map[string]any{"task_type": "paper.explainer.plan", "task_version": paperguide.TaskVersion, "model_calls": 1, "elapsed_ms": 19}
 				if kind == "model_calls" {
 					usage[kind] = 2
@@ -892,6 +900,12 @@ func TestPaperGuideClientContractFailuresReachRunnerAsEvidenceErrors(t *testing.
 			}
 			if kind == "timeout" {
 				want, class = paperguide.ErrModelTimeout, "timeout"
+			}
+			if kind == "balance_exhausted" || kind == "credit_balance_exhausted" {
+				want, class = paperguide.ErrModelBalance, "balance_exhausted"
+			}
+			if kind == "rate_limited" {
+				want, class = paperguide.ErrModelRequest, "rate_limited"
 			}
 			if !errors.Is(err, want) || result.ErrorCode != want.Error() || calls != wantCalls {
 				t.Fatalf("result=%+v err=%v calls=%d", result, err, calls)

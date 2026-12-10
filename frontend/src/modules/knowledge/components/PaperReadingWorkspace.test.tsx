@@ -836,6 +836,7 @@ it.each(["candidate", "document", "identity"])(
 it.each([
   ["paper_guide_model_timeout", "errors.2004414"],
   ["paper_guide_model_request_failed", "errors.2004415"],
+  ["paper_guide_model_balance_exhausted", "errors.2004417"],
 ])(
   "explains %s without losing the published article",
   async (code, message) => {
@@ -852,6 +853,20 @@ it.each([
     expect(screen.getByRole("article")).toBeVisible();
   },
 );
+
+it("offers model selection in the article pane after a first run exhausts the provider balance", async () => {
+  showPaused("paper_guide_model_balance_exhausted", true);
+  render(<Harness />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Guide" })));
+  const pane = screen.getByRole("main");
+  expect(within(pane).getByRole("status")).toHaveTextContent("errors.2004417");
+  fireEvent.click(within(pane).getByRole("button", { name: "Generate a new guide" }));
+  await chooseOption("Model for this run", "Per-run model");
+  fireEvent.click(screen.getByRole("button", { name: "Start regeneration" }));
+  await waitFor(() => expect(api.generate).toHaveBeenCalledWith(
+    expect.anything(), expect.objectContaining({ model_ref: "own:run", regenerate: true }),
+  ));
+});
 
 it("explains unavailable regeneration while a historical guide remains readable", async () => {
   state.value = { ...state.value, status: { ...status(), can_generate: false, unavailable_reason: "paper_guide_source_precision_unavailable" }, revision: { ...revision(), source_current: false } };

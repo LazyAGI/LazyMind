@@ -43,6 +43,7 @@ import type { PdfIRDocument } from "../api/pdfIR";
 const languageOptions = [{ value: "zh", label: "简体中文" }, { value: "en", label: "English" }];
 
 const budgetStopCode = "paper_guide_budget_exhausted";
+const modelBalanceCode = "paper_guide_model_balance_exhausted";
 const qualityStopCode = "paper_guide_review_required";
 const regenerationCode = "paper_guide_regeneration_required";
 
@@ -402,6 +403,7 @@ export default function PaperReadingWorkspace(p: Props) {
   ];
   const reasonText = (value?: string) => {
     if (!value) return "";
+    if (value === modelBalanceCode) return i18n.t("errors.2004417");
     if(value === "paper_guide_source_precision_unavailable") return zh
       ? "无法从保留的解析文件核实来源物理页，暂不能生成新导读。原文及历史导读仍可阅读。"
       : "Source pages could not be verified from the retained parse archive. New guides are unavailable; the original paper and historical guides remain readable.";
@@ -601,7 +603,9 @@ export default function PaperReadingWorkspace(p: Props) {
             )}
 
   </div>;
-  const hasDetails = Boolean(generating || error || guide.error || guide.availableRevision || (stage && stage !== "completed") || (guide.revision && !guide.revision.source_current) || guide.revision?.status === "limited");
+  const showBalanceFailureInArticle = !generating && !guide.revision?.sections.length &&
+    candidate?.run.error_code === modelBalanceCode;
+  const hasDetails = !showBalanceFailureInArticle && Boolean(generating || error || guide.error || guide.availableRevision || (stage && stage !== "completed") || (guide.revision && !guide.revision.source_current) || guide.revision?.status === "limited");
   return (
     <div
       ref={container}
@@ -713,6 +717,8 @@ export default function PaperReadingWorkspace(p: Props) {
                   )}
                 </div>
               </div>
+            ) : showBalanceFailureInArticle ? (
+              <div className="paper-guide-empty">{toolbarDetails}</div>
             ) : (generating && !submittingFirstGuide) || restoringGuide ? (<div className="paper-guide-preparing" aria-busy="true"><GuideSkeleton/></div>) : (
               <div className="paper-guide-empty">
                 <div className="guide-empty-symbol"><GuideSectionIcon role="glossary"/></div>
