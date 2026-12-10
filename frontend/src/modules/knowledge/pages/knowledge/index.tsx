@@ -1164,7 +1164,12 @@ const KnowledgeDocumentContent = () => {
                 {previewSideTab === "chat" && <>
                   <Button type="text" size="small" icon={<PlusOutlined aria-hidden/>} onClick={() => paperChatRef.current?.startNewConversation()}>{zh ? "新建对话" : "New chat"}</Button>
                   <HistoryMenu key={documentKey} dataset={knowledgeBaseId} document={knowledgeId} active={activeChat?.id} zh={zh}
-                    onSelect={row => paperChatRef.current?.openConversation(row) ?? Promise.resolve(false)} />
+                    onSelect={row => paperChatRef.current?.openConversation(row) ?? Promise.resolve(false)}
+                    onDelete={async id => {
+                      const chat = paperChatRef.current;
+                      if (!chat) throw new Error("Document chat is unavailable");
+                      await chat.deleteConversation(id);
+                    }} />
                 </>}
                 <PaperPanelLayoutMenu value={panelLayout} onChange={choosePanelLayout}/><Button type="text" icon={<CloseOutlined/>} title={previewSideTab === "chat" && isPaperDocument ? (zh ? "关闭论文助手" : "Close paper assistant") : undefined} aria-label={previewSideTab==="study"?"关闭研读结果":isPaperDocument && previewSideTab === "chat" ? (zh ? "关闭论文助手" : "Close paper assistant") : isPaperDocument?t("paperShell.collapseChat",{defaultValue:"Collapse assistant"}):t("paperShell.collapseDocumentAssistant",{defaultValue:"Collapse document assistant"})} onClick={()=>setPreviewSideCollapsed(true)}/>
               </div></div>
