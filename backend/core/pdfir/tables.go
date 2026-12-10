@@ -450,9 +450,35 @@ func projectTables(d *Document, items []contentItem, captions []tableCaption) {
 			t.Footnotes = append(t.Footnotes, plainTableText(s))
 		}
 	}
+	captionID := func(c tableCaption) string {
+		return projectedCaptionID(d.SourceSHA256, "table", c.page, c.box, c.text)
+	}
+	assignments := map[int][]tableCaption{}
+	claims := map[string]int{}
+	for i, b := range d.Blocks {
+		if b.Table == nil {
+			continue
+		}
+		owned := ownedTableCaption(d, b, items[i], captions)
+		if len(owned) == 0 {
+			continue
+		}
+		id := captionID(owned[0])
+		if other, claimed := claims[id]; claimed {
+			delete(assignments, other)
+			claims[id] = -1
+			continue
+		}
+		claims[id] = i
+		assignments[i] = owned
+	}
+
 	direction := 0
 	conflict := false
 	for _, c := range captions {
+		if _, claimed := claims[captionID(c)]; claimed {
+			continue
+		}
 		below, above := captionCandidates(d, c, 1), captionCandidates(d, c, -1)
 		side := 0
 		if len(below) == 1 && len(above) == 0 {
@@ -468,13 +494,19 @@ func projectTables(d *Document, items []contentItem, captions []tableCaption) {
 			direction = side
 		}
 	}
-	assignments := map[int][]tableCaption{}
 	if !conflict && direction != 0 {
+		geometry := map[int][]tableCaption{}
 		for _, c := range captions {
-			matches := captionCandidates(d, c, direction)
-			if len(matches) == 1 {
-				assignments[matches[0]] = append(assignments[matches[0]], c)
+			if _, claimed := claims[captionID(c)]; claimed {
+				continue
 			}
+			matches := captionCandidates(d, c, direction)
+			if len(matches) == 1 && len(assignments[matches[0]]) == 0 {
+				geometry[matches[0]] = append(geometry[matches[0]], c)
+			}
+		}
+		for i, candidates := range geometry {
+			assignments[i] = candidates
 		}
 	}
 	tablesPerPage := map[int]int{}
@@ -491,14 +523,11 @@ func projectTables(d *Document, items []contentItem, captions []tableCaption) {
 		}
 		t := b.Table
 		cs := assignments[i]
-		if len(cs) == 0 {
-			cs = ownedTableCaption(d, *b, items[i], captions)
-		}
 		if len(cs) == 1 && captionNumber(cs[0].text) != "" {
 			c := cs[0]
 			t.Captions = []string{c.text}
 			t.Number = captionNumber(c.text)
-			id := projectedCaptionID(d.SourceSHA256, "table", c.page, c.box, c.text)
+			id := captionID(c)
 			t.RelatedBlocks = append(t.RelatedBlocks, TableRelation{id, "caption"})
 			d.Blocks = append(d.Blocks, Block{ID: id, Type: "table_caption", Page: c.page, BBox: c.box, Text: c.text})
 		} else if len(captions) == 0 && tablesPerPage[b.Page] == 1 && len(items[i].Captions) == 1 {

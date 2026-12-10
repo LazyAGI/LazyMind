@@ -187,3 +187,51 @@ func TestTableHeaderReviewRetainsCellsAndFlagsJoinedLabels(t *testing.T) {
 		t.Fatalf("legitimate merged header changed: %+v", b)
 	}
 }
+
+func TestOwnedTableCaptionIsReservedBeforeGeometry(t *testing.T) {
+	content := `[
+		{"type":"table","page_idx":0,"bbox":[390,200,610,300],"table_caption":["Table 1: Narrow table"]},
+		{"type":"table","page_idx":0,"bbox":[100,350,900,550]},
+		{"type":"text","page_idx":0,"text":"See Table 1 and Table 2."}
+	]`
+	const layout = `{"pdf_info":[{"page_idx":0,"page_size":[1000,1000],"para_blocks":[
+		{"type":"table","bbox":[390,200,610,300],"blocks":[
+			{"type":"table_caption","bbox":[100,310,900,330],"lines":[{"spans":[{"content":"Table 1: Narrow table"}]}]}
+		]},
+		{"type":"table","bbox":[100,350,900,550]}
+		%s
+	]}]}`
+	for _, tc := range []struct {
+		name, extraCaption, secondNumber string
+	}{
+		{name: "only one source caption"},
+		{
+			name:         "unclaimed caption still matches by geometry",
+			extraCaption: `,{"type":"table_caption","bbox":[100,560,900,580],"lines":[{"spans":[{"content":"Table 2: Wide table"}]}]}`,
+			secondNumber: "2",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := AdaptZIP(tableArchive(t, content, strings.Replace(layout, "%s", tc.extraCaption, 1)), "sha", "vlm")
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, second, paragraph := doc.Blocks[0], doc.Blocks[1], doc.Blocks[2]
+			if first.Table.Number != "1" || second.Table.Number != tc.secondNumber {
+				t.Fatalf("wrong caption owners: narrow=%+v wide=%+v", first.Table, second.Table)
+			}
+			want := []TableRelation{{doc.Blocks[3].ID, "caption"}, {paragraph.ID, "mention"}}
+			if !slices.Equal(first.Table.RelatedBlocks, want) || doc.Blocks[3].Page != 0 ||
+				!slices.Equal(doc.Blocks[3].BBox, []float64{.10, .31, .90, .33}) {
+				t.Fatalf("lost caption source or paragraph link: %+v, %+v", first.Table, doc.Blocks[3])
+			}
+			if tc.secondNumber == "" && (len(doc.Blocks) != 4 || len(second.Table.RelatedBlocks) != 0) {
+				t.Fatalf("shared or duplicated caption: %+v", doc.Blocks)
+			}
+			if tc.secondNumber == "2" && (len(doc.Blocks) != 5 || doc.Blocks[4].ID == doc.Blocks[3].ID ||
+				!slices.Equal(second.Table.RelatedBlocks, []TableRelation{{doc.Blocks[4].ID, "caption"}, {paragraph.ID, "mention"}})) {
+				t.Fatalf("lost or duplicated independent caption: %+v", doc.Blocks)
+			}
+		})
+	}
+}
