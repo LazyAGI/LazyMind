@@ -25,7 +25,7 @@ interface Props {
 }
 
 function isBatchRepeat(row: FileRow, previous: FileRow[]) {
-    return previous.some(other => other.state !== 'skipped' && other.decision !== 'skip' && (
+    return previous.some(other => !other.excluded && other.state !== 'skipped' && other.decision !== 'skip' && (
         (row.hash && row.hash === other.hash) ||
         (row.paper && other.paper && row.format && other.format && duplicateOf([other.paper], row.paper))
     ));

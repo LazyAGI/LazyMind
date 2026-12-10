@@ -81,6 +81,19 @@ describe('batch literature import', () => {
         expect(save.mock.calls.map(([row]) => [row.path, row.decision])).toEqual([['old-a.pdf', 'replace'], ['new.pdf', undefined], ['bad.pdf', undefined]]);
         expect(done).not.toHaveBeenCalled();
     });
+    it('imports the selected copy when an earlier file with identical bytes is unchecked', async () => {
+        const { pick, recognize, save } = renderUploader();
+        const original = recognize.getMockImplementation()!;
+        recognize.mockImplementation(async input => (await original(input)).map(row => ({ ...row, hash: 'same-content' })));
+        pick(['first-copy.pdf', 'second-copy.pdf']);
+        const first = await screen.findByRole('checkbox', { name: '导入 first-copy' });
+        const second = await screen.findByRole('checkbox', { name: '导入 second-copy' });
+        await waitFor(() => expect(second).toBeDisabled());
+        fireEvent.click(first);
+        fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
+        await screen.findByText('成功 1 篇 · 失败 0 项 · 跳过 1 项');
+        expect(save.mock.calls.map(([row]) => row.path)).toEqual(['second-copy.pdf']);
+    });
     it('keeps the import action available when every file is already present', async () => {
         const { pick, save, done } = renderUploader();
         pick(['old-a.pdf']);
