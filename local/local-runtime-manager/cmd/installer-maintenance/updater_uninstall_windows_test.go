@@ -75,6 +75,7 @@ func TestStorageStandaloneUninstallWithSharedUpdaterRoot(t *testing.T) {
 		purge bool
 	}{{name: "keep data"}, {name: "purge data", purge: true}} {
 		t.Run(tc.name, func(t *testing.T) {
+			helperDir := t.TempDir()
 			f := newUninstallRecoveryFixture(t)
 			app, data := filepath.Join(f.updater, "App"), filepath.Join(f.updater, "Data")
 			for _, paths := range [][2]string{{f.app, app}, {f.data, data}} {
@@ -110,6 +111,11 @@ func TestStorageStandaloneUninstallWithSharedUpdaterRoot(t *testing.T) {
 				if err := os.Remove(filepath.Join(f.root, "neighbor.txt")); err != nil {
 					t.Fatal(err)
 				}
+			}
+			// remove-program moved this test process into the shared root.
+			// NSIS starts unregister-uninstall in a new helper from $PLUGINSDIR.
+			if err := os.Chdir(helperDir); err != nil {
+				t.Fatal(err)
 			}
 			stage := f.uninstallStage(t)
 			if err := unregisterUninstall(commandOptions{InstallDir: app, StageDir: stage}); err != nil {
