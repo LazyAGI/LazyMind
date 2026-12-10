@@ -19,35 +19,44 @@ const permissionRepairExitCode = 11
 
 // Derive the targets from the current user's installation, not from paths
 // supplied to an elevated process. The legacy Programs parent is shared.
-func registeredPermissionDirectories(app string) ([3]string, error) {
-	var dirs [3]string
+func registeredPermissionDirectories(app, legacyOwnerSID string) (dirs [3]string, legacyOwnerRepaired bool, err error) {
 	legacy, err := localAppDataRoot()
 	if err != nil {
-		return dirs, err
+		return dirs, false, err
 	}
 	layout, err := planInstallation(commandOptions{InstallDir: app}, false)
 	if err != nil {
-		return dirs, err
+		return dirs, false, err
 	}
 	if !samePath(layout.App, app) || layout.Mode == "new" {
-		return dirs, nil
+		return dirs, false, nil
 	}
 	registered, err := readInstallStringRaw(storagepath.InstallKey, "InstallLocation")
 	if err != nil {
-		return dirs, err
+		return dirs, false, err
 	}
 	if registered != "" {
 		if _, err := trustedInstallDir(legacy, app); err != nil {
-			return dirs, err
+			if legacyOwnerSID == "" || layout.Mode != "legacy" || !samePath(registered, layout.App) {
+				return dirs, false, err
+			}
+			if repairErr := repairLegacyProgramOwner(layout, legacyOwnerSID); repairErr != nil {
+				return dirs, false, errors.Join(err, fmt.Errorf("repair legacy program owner: %w", repairErr))
+			}
+			if _, err := trustedInstallDir(legacy, app); err != nil {
+				return dirs, false, err
+			}
+			// The owner repair verified write access for this legacy layout.
+			return dirs, true, nil
 		}
 	} else if layout.Mode != "restore" {
-		return dirs, nil
+		return dirs, false, nil
 	}
 	dirs[0], dirs[1] = layout.App, layout.Data
 	if layout.Mode != "legacy" {
 		dirs[2] = filepath.Join(filepath.Dir(app), ".install-tmp")
 	}
-	return dirs, nil
+	return dirs, false, nil
 }
 
 func repairRegisteredPermissions(app string, requested uint64, sid string) error {
@@ -59,7 +68,7 @@ func repairRegisteredPermissions(app string, requested uint64, sid string) error
 		return errors.New("permission repair requires elevation of the original Windows account")
 	}
 	return withInstallRecoveryLock(func() error {
-		dirs, err := registeredPermissionDirectories(app)
+		dirs, _, err := registeredPermissionDirectories(app, "")
 		if err != nil {
 			return err
 		}
@@ -86,8 +95,8 @@ func prepareRegisteredPermissions(app, output string) (bool, error) {
 	var roles uint64
 	var inaccessible error
 	err = withInstallRecoveryLock(func() error {
-		dirs, err := registeredPermissionDirectories(app)
-		if err != nil {
+		dirs, legacyOwnerRepaired, err := registeredPermissionDirectories(app, current)
+		if err != nil || legacyOwnerRepaired {
 			return err
 		}
 		for index, dir := range dirs {
