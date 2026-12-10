@@ -267,7 +267,8 @@ def mac_install_recipe(tree, open_file, metadata, open_metadata, root_mode):
             'layout': base64.b64encode(zlib.compress(sink.layout)).decode('ascii')}
 
 
-def write_delta(filename, source, target, before, after, open_file, before_meta, after_meta, open_metadata, root_mode):
+def write_delta(filename, source, target, before, after, open_file, before_meta, after_meta, open_metadata, root_mode,
+                *, install_recipe=None):
     entries = [dict(path=name, **after[name]) for name in sorted(after) if before.get(name) != after[name]]
     delta = {'schemaVersion': 1, 'platform': target['platform'], 'arch': target['arch'],
              'sourceReleaseId': source['releaseId'], 'targetReleaseId': target['releaseId'],
@@ -279,7 +280,7 @@ def write_delta(filename, source, target, before, after, open_file, before_meta,
     if changed_meta or before_meta.keys() - after_meta.keys():
         delta['appleDouble'] = {'files': changed_meta, 'remove': sorted(before_meta.keys() - after_meta.keys())}
     if target['platform'] == 'darwin' and target['updaterProtocol'] == 2:
-        recipe = mac_install_recipe(after, open_file, after_meta, open_metadata, root_mode)
+        recipe = install_recipe() if install_recipe is not None else mac_install_recipe(after, open_file, after_meta, open_metadata, root_mode)
         if recipe:
             delta['macInstall'] = recipe
             if len(json.dumps(delta, separators=(',', ':')).encode()) > 32 << 20:

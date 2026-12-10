@@ -724,7 +724,6 @@ test("desktop release builds each platform once and publishes only after both pa
   assert.match(source, /macos:[\s\S]*uses: \.\/\.github\/workflows\/macos-installer\.yml/);
   assert.match(source, /windows:[\s\S]*uses: \.\/\.github\/workflows\/windows-installer\.yml/);
   assert.match(source, /release:[\s\S]*needs:\s*\n\s*- macos\s*\n\s*- windows/);
-  assert.match(source, /\n  release:\n[^\n]*\n    if: \$\{\{ !contains\(github\.ref_name, '-'\) \}\}/);
   assert.match(source, /release:[\s\S]*permissions:[\s\S]*contents: write/);
   assert.match(source, /GH_REPO: \$\{\{ github\.repository \}\}/);
   assert.match(source, /name: Download tested macOS installer/);

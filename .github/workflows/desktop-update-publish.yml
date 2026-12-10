@@ -11,18 +11,6 @@ on:
         description: "Installer to publish (macos or windows)"
         required: true
         type: string
-      mac_native_evidence_ready:
-        description: "The macOS installer runner supplied native format evidence for this run attempt"
-        type: boolean
-        default: false
-      windows_trial_artifact_evidence_ready:
-        description: "The Windows trial installer build supplied verified release metadata for this run"
-        type: boolean
-        default: false
-      windows_trial_metadata_required:
-        description: "The selected Windows trial policy uses sealed build metadata"
-        type: boolean
-        default: false
       unsigned_update_test:
         required: false
         type: boolean
@@ -49,120 +37,14 @@ concurrency:
   queue: max
 
 jobs:
-  verify:
-    if: >-
-      ${{ !(inputs.platform == 'macos' && inputs.mac_native_evidence_ready) &&
-          !(inputs.platform == 'windows' && inputs.update_track == 'branch' && inputs.windows_trial_artifact_evidence_ready &&
-            !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON) }}
-    name: Verify ${{ inputs.platform }} upgrade paths
-    runs-on: ${{ inputs.platform == 'macos' && 'macos-15' || (inputs.platform == 'windows' && inputs.update_track == 'branch' && inputs.windows_trial_metadata_required) && 'ubuntu-latest' || 'windows-latest' }}
-    timeout-minutes: 90
-    steps:
-      - name: Require sealed build metadata for the Windows trial
-        if: inputs.platform == 'windows' && inputs.update_track == 'branch' && inputs.windows_trial_metadata_required
-        shell: bash
-        run: |
-          echo '::error::Windows trial publication requires metadata from the sealed installer build.'
-          exit 1
-      - name: Validate publication platform
-        shell: bash
-        env:
-          PLATFORM: ${{ inputs.platform }}
-          MAC_NATIVE_EVIDENCE_READY: ${{ inputs.mac_native_evidence_ready }}
-          UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
-          WINDOWS_UPDATE_MODE: ${{ inputs.platform == 'windows' && fromJSON(vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '{}').mode || '' }}
-          PROTECTED_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected }}
-          UPDATE_TRACK: ${{ inputs.update_track }}
-        run: |
-          set -euo pipefail
-          if [[ "${MAC_NATIVE_EVIDENCE_READY}" == true && "${PLATFORM}" != macos ]]; then
-            echo "::error::Caller-supplied native evidence is supported only for macOS."
-            exit 1
-          fi
-          case "${PLATFORM}" in
-            macos) ;;
-            windows)
-              if [[ "${UNSIGNED_TEST}" == true || ( "${UPDATE_TRACK}" != branch && ( "${PROTECTED_TAG}" != true || "${WINDOWS_UPDATE_MODE}" != windows-policy ) ) ]]; then
-                echo "::error::Windows tag publication requires a protected tag and windows-policy mode."
-                exit 1
-              fi
-              ;;
-            *) echo "::error::Unknown publication platform."; exit 1 ;;
-          esac
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.26.5"
-          cache-dependency-path: local/local-runtime-manager/go.sum
-      - name: Run Windows policy handoff and recovery on the native runner
-        if: inputs.platform == 'windows'
-        working-directory: local/local-runtime-manager
-        shell: pwsh
-        run: |
-          go test ./internal/desktopupdate ./cmd/update-helper -run '^TestWindowsPolicy(PackagedHandoffWaitsForInstallerExit|PublicLauncherVerifiesRecoveryBeforeCreatingAppProcess|VerifyIdentityCLI)$' -count=1 -v
-          if ($LASTEXITCODE -ne 0) { throw 'Windows policy native process tests failed' }
-      - uses: astral-sh/setup-uv@v6
-      - uses: actions/download-artifact@v8
-        with:
-          name: desktop-update-${{ inputs.platform }}-${{ github.run_id }}
-          digest-mismatch: error
-          path: publication/current
-      - &download-windows-components
-        name: Download paired Windows components from the same build
-        if: (inputs.platform == 'windows' && inputs.update_track == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON)
-        uses: actions/download-artifact@v8
-        with:
-          name: windows-rag-publication
-          path: publication/components
-          digest-mismatch: error
-      - name: Verify the published source and the actual target runtime
-        shell: bash
-        env:
-          UNSIGNED_TEST: ${{ inputs.unsigned_update_test }}
-          PLATFORM: ${{ inputs.platform }}
-        run: |
-          set -euo pipefail
-          validator="${RUNNER_TEMP}/update-publisher.exe"
-          build_flags=()
-          plan_flags=()
-          component_flags=()
-          current=publication/current
-          if [[ "${UNSIGNED_TEST}" == true ]]; then
-            build_flags=(-tags lazymind_unsigned_test)
-            plan_flags=(--unsigned-test)
-          fi
-          if [[ -d publication/components ]]; then component_flags=(--target-components-dir publication/components); fi
-          (cd local/local-runtime-manager && go build "${build_flags[@]+"${build_flags[@]}"}" -o "${validator}" ./cmd/update-publisher)
-          uv run --no-project --python 3.11 python desktop/scripts/prepare-update-ci-plan.py \
-            --verify-source-only --current "${current}" \
-            --validator "${validator}" --output-dir "${RUNNER_TEMP}/source-verification" "${plan_flags[@]+"${plan_flags[@]}"}"
-          uv run --no-project --python 3.11 python desktop/scripts/verify-update-ci-pairs.py \
-            --plan "${RUNNER_TEMP}/source-verification" --current "${current}" \
-            --platform "${PLATFORM}" --output verification \
-            "${plan_flags[@]+"${plan_flags[@]}"}" "${component_flags[@]+"${component_flags[@]}"}"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: desktop-format-evidence-${{ inputs.platform }}-${{ github.run_id }}
-          path: verification
-          if-no-files-found: error
-
   publish:
-    needs: verify
     if: >-
-      ${{ !cancelled() && !failure() &&
-      ((!inputs.mac_native_evidence_ready && needs.verify.result == 'success') ||
-       (needs.verify.result == 'skipped' &&
-        ((inputs.platform == 'macos' && inputs.mac_native_evidence_ready) ||
-         (inputs.platform == 'windows' && inputs.update_track == 'branch' && inputs.windows_trial_artifact_evidence_ready &&
-          !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON)))) &&
-      ((inputs.update_track == 'branch' && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch') ||
-       (inputs.update_track == 'tag' && github.ref_type == 'tag' && github.ref_protected)) }}
+      ${{ (inputs.update_track == 'branch' && github.event_name == 'workflow_dispatch' && github.ref_type == 'branch') ||
+          (inputs.update_track == 'tag' && github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && github.ref_protected) }}
     environment: >-
       ${{ inputs.update_track == 'branch' && !vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_BRANCH_UPDATE_CONFIG_JSON'] && vars[inputs.platform == 'windows' && 'LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON' || 'LAZYMIND_MAC_UNSIGNED_UPDATE_TEST_CONFIG_JSON'] && 'desktop_updates_test' ||
           inputs.update_track == 'branch' && 'desktop_updates_branch' || 'desktop_updates' }}
-    runs-on: ${{ !inputs.mac_native_evidence_ready && inputs.unsigned_update_test && 'macos-15' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -190,21 +72,20 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - uses: actions/download-artifact@v8
         with:
-          name: desktop-update-${{ inputs.platform }}-${{ github.run_id }}${{ inputs.mac_native_evidence_ready && format('-{0}', github.run_attempt) || '' }}
+          name: desktop-update-${{ inputs.platform }}-${{ github.run_id }}${{ inputs.platform == 'macos' && format('-{0}', github.run_attempt) || '' }}
           path: publication/current-${{ inputs.platform }}
           digest-mismatch: error
-      - *download-windows-components
-      - uses: actions/download-artifact@v8
-        if: inputs.platform != 'windows' || needs.verify.result != 'skipped'
-        with:
-          name: desktop-format-evidence-${{ inputs.platform }}-${{ github.run_id }}${{ inputs.mac_native_evidence_ready && format('-{0}', github.run_attempt) || '' }}
-          path: verification
-          digest-mismatch: error
-      - name: Download Windows trial publication metadata from the sealed build
-        if: inputs.platform == 'windows' && needs.verify.result == 'skipped'
+      - name: Download paired Windows components from the same build
+        if: (inputs.platform == 'windows' && inputs.update_track == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON)
         uses: actions/download-artifact@v8
         with:
-          name: desktop-windows-trial-metadata-${{ github.run_id }}
+          name: windows-rag-publication
+          path: publication/components
+          digest-mismatch: error
+      - name: Download verified publication metadata
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-format-evidence-${{ inputs.platform }}-${{ github.run_id }}${{ inputs.platform == 'macos' && format('-{0}', github.run_attempt) || '' }}
           path: verification
           digest-mismatch: error
       - name: Attach verified file deltas before signing the release
@@ -237,11 +118,10 @@ jobs:
           plan_flags=()
           if [[ "${UNSIGNED_TEST}" == true ]]; then plan_flags=(--unsigned-test); fi
           # A platform joining a previously published channel has an envelope
-          # digest but no source App or report. Empty directories do not survive artifact upload.
+          # digest but no historical records. Empty directories do not survive artifact upload.
           if [[ -d verification/records ]]; then historical+=(--history verification/records); fi
-          if [[ -d verification/evidence ]]; then historical+=(--evidence verification/evidence); fi
           uv run --no-project --python 3.11 python desktop/scripts/prepare-update-ci-plan.py \
-            --current publication "${historical[@]+"${historical[@]}"}" --validator "${RUNNER_TEMP}/update-publisher" --repo "${UPDATE_REPO}" \
+            --release-metadata --current publication "${historical[@]+"${historical[@]}"}" --validator "${RUNNER_TEMP}/update-publisher" --repo "${UPDATE_REPO}" \
             --output-dir "${RUNNER_TEMP}/update-ci-plan" "${plan_flags[@]+"${plan_flags[@]}"}"
           cmp "${RUNNER_TEMP}/update-ci-plan/expected-policy-sha256" "verification/${PLATFORM}-policy-sha256"
       - name: Assemble and sign explicit update policy
@@ -252,7 +132,7 @@ jobs:
             (inputs.update_track == 'branch' && inputs.platform == 'windows' && secrets.WINDOWS_BRANCH_UPDATE_POLICY_PRIVATE_KEY) ||
             (inputs.platform == 'windows' && !inputs.unsigned_update_test &&
              fromJSON(vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '{}').mode == 'windows-policy' &&
-             github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected &&
+             github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && github.ref_protected &&
              secrets.WINDOWS_POLICY_UPDATE_PRIVATE_KEY) ||
             (inputs.platform != 'windows' && secrets.LAZYMIND_UPDATE_POLICY_PRIVATE_KEY) || '' }}
           UPDATE_KEY_ID: ${{
@@ -316,14 +196,14 @@ jobs:
           export LAZYMIND_EXPECTED_UPDATE_CONFIG_JSON="${AUTHORIZED_CONFIG}"
           uv run --no-project --python 3.11 --with modelscope-hub==0.4.6 \
             python desktop/scripts/publish-desktop-update.py \
-            --directory publication --policy "${RUNNER_TEMP}/update-policy.json" \
+            --release-metadata --directory publication --policy "${RUNNER_TEMP}/update-policy.json" \
             --config "${RUNNER_TEMP}/update-config.json" --repo "${UPDATE_REPO}" \
             --validator "${RUNNER_TEMP}/update-publisher" --expected-policy-sha256 "$(cat "${RUNNER_TEMP}/update-ci-plan/expected-policy-sha256")"
       - name: Save public publication records
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: desktop-update-policy-${{ (inputs.mac_native_evidence_ready || !inputs.unsigned_update_test) && format('{0}-', inputs.platform) || '' }}${{ github.run_id }}${{ inputs.mac_native_evidence_ready && format('-{0}', github.run_attempt) || '' }}
+          name: desktop-update-policy-${{ format('{0}-', inputs.platform) || '' }}${{ github.run_id }}${{ inputs.platform == 'macos' && format('-{0}', github.run_attempt) || '' }}
           path: |
             ${{ runner.temp }}/update-policy.json
             ${{ runner.temp }}/update-config.json

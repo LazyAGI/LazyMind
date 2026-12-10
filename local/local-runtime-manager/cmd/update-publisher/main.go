@@ -42,6 +42,7 @@ type edgePlan struct {
 	RequiredComponents   map[string]string                     `json:"requiredComponents"`
 }
 type plan struct {
+	ReleaseMetadata                  bool                      `json:"releaseMetadata,omitempty"`
 	WindowsTrialMinimumSourceVersion string                    `json:"windowsTrialMinimumSourceVersion,omitempty"`
 	RepairFormatEvidence             map[string]string         `json:"repairFormatEvidence,omitempty"`
 	RepairAcceptances                []update.RepairAcceptance `json:"repairAcceptances,omitempty"`
@@ -135,8 +136,8 @@ func assemble(p plan, records map[string]record) (update.Policy, update.Config, 
 				return policy, config, errors.New("explicit source and target format records are required")
 			}
 			windowsTrial := config.Mode == "windows-policy" && config.PolicyURL == windowsTrialPolicyURL && p.WindowsTrialMinimumSourceVersion == "0.0.61"
-			if windowsTrial && edge.FormatEvidence == "" {
-				if err := verifyWindowsTrialMetadata(source, target, edge); err != nil {
+			if (p.ReleaseMetadata || windowsTrial) && edge.FormatEvidence == "" {
+				if err := verifyReleaseMetadata(source, target, edge); err != nil {
 					return policy, config, err
 				}
 			} else if err := verifyFormatEvidence(edge.FormatEvidence, edge.Source, edge.Target, source.FormatProfile, target.FormatProfile, target.Release.Components.SHA256, edge.ComponentTransitions["rag"].SourceClasses); err != nil {
@@ -169,20 +170,20 @@ func assemble(p plan, records map[string]record) (update.Policy, update.Config, 
 	return policy, config, nil
 }
 
-func verifyWindowsTrialMetadata(source, target record, edge edgePlan) error {
-	if source.Config.Mode != "windows-policy" || target.Config.Mode != "windows-policy" ||
-		source.FormatProfile != target.FormatProfile || source.Release.InstalledManifest == nil || target.Release.InstalledManifest == nil {
-		return errors.New("Windows trial metadata requires sealed source and target releases in the same data format")
+func verifyReleaseMetadata(source, target record, edge edgePlan) error {
+	if source.Config.Mode != target.Config.Mode || source.Release.Platform != target.Release.Platform || source.FormatProfile != target.FormatProfile ||
+		(target.Release.Platform == "windows" && (target.Config.Mode != "windows-policy" || source.Release.InstalledManifest == nil || target.Release.InstalledManifest == nil)) {
+		return errors.New("release metadata requires source and target releases in the same data format")
 	}
 	transition := edge.ComponentTransitions["rag"]
 	if len(edge.ComponentTransitions) != 1 || transition.TargetComponentsSHA256 != target.Release.Components.SHA256 {
-		return errors.New("Windows trial target component catalog differs from its release record")
+		return errors.New("target component catalog differs from its release record")
 	}
 	component := source.ComponentDescriptor
 	if component == nil || component.ID != "rag" || !reflect.DeepEqual(transition.SourceClasses, []update.ComponentSourceClass{{
 		Tag: component.Tag, PythonABI: component.PythonABI, BaseFingerprint: component.BaseFingerprint, Packages: component.Packages,
 	}}) {
-		return errors.New("Windows trial source component class differs from its release record")
+		return errors.New("source component class differs from its release record")
 	}
 	return nil
 }
@@ -447,8 +448,8 @@ func run(args []string) error {
 			return errors.New("a selected release does not trust the publication signing key")
 		}
 	}
-	if p.WindowsTrialMinimumSourceVersion != "" && *previousPath == "" {
-		return errors.New("Windows trial latest-only verification requires the signed publication history")
+	if (p.WindowsTrialMinimumSourceVersion != "" || (p.ReleaseMetadata && len(p.Edges) != 0)) && *previousPath == "" {
+		return errors.New("metadata-based publication requires the signed publication history")
 	}
 	if *previousPath != "" {
 		previous, priorKeyID, err := readPublication(*previousPath, config, now, true)
@@ -457,6 +458,9 @@ func run(args []string) error {
 		}
 		if p.WindowsTrialMinimumSourceVersion != "" && *keyID != priorKeyID {
 			return errors.New("Windows trial signing key changed after latest-only verification. Run full verification for the new key.")
+		}
+		if p.ReleaseMetadata && *keyID != priorKeyID {
+			return errors.New("release metadata cannot prove that installed clients trust a new signing key")
 		}
 		// Match the URLs the signer serializes, including their actual encoded size.
 		for i := range policy.Releases {

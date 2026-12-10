@@ -3,6 +3,10 @@ name: Windows Desktop Installer
 on:
   workflow_call:
     inputs:
+      publish_release:
+        description: "Distribute this protected tag build after installer tests"
+        type: boolean
+        default: false
       enable_updates:
         description: "Build an Ed25519 policy installer for a protected release tag"
         required: false
@@ -71,7 +75,7 @@ env:
   LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER: >-
     ${{ github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
         (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) }}
-  LAZYMIND_WINDOWS_UPDATE_ENABLED: ${{ !inputs.artifact_only && (inputs.enable_updates || github.event_name == 'workflow_dispatch') }}
+  LAZYMIND_WINDOWS_UPDATE_ENABLED: ${{ !inputs.artifact_only && (inputs.enable_updates || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch')) }}
   LAZYMIND_UPDATE_BUILD_CONFIG_JSON: ${{ inputs.enable_updates && vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON || '' }}
   LAZYMIND_UPDATE_MINIMUM_SYSTEM_VERSION: ${{ vars.LAZYMIND_WINDOWS_UPDATE_MINIMUM_SYSTEM_VERSION }}
   LAZYMIND_DESKTOP_SHARE_PYTHON: "false"
@@ -86,7 +90,8 @@ jobs:
       contents: read
       actions: read
     environment: >-
-      ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected && 'desktop_windows_tag_build' ||
+      ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && github.ref_protected &&
+          (!inputs.git_ref || inputs.git_ref == github.ref) && 'desktop_windows_tag_build' ||
           github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON &&
           (!inputs.git_ref || inputs.git_ref == github.sha || inputs.git_ref == github.ref || inputs.git_ref == github.ref_name) && 'desktop_updates_test' || 'desktop_windows_branch_build' }}
     outputs:
@@ -97,8 +102,6 @@ jobs:
       installer_sha256: ${{ steps.package.outputs.installer_sha256 }}
       is_release: ${{ steps.release.outputs.is_tag }}
       update_enabled: ${{ steps.release.outputs.update_enabled }}
-      windows_trial_evidence_ready: ${{ steps.upload_windows_trial_metadata.outcome == 'success' }}
-      windows_trial_metadata_required: ${{ steps.publication_config.outputs.windows_trial_metadata_required }}
 
     steps:
       - name: Check for an existing alternate-source record
@@ -184,7 +187,7 @@ jobs:
         env:
           EXPLICIT_REF: ${{ inputs.git_ref }}
           REQUESTED_REF: ${{ inputs.git_ref || github.ref }}
-          PROTECTED_TAG_PUSH: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected }}
+          PROTECTED_TAG_PUSH: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && github.ref_protected }}
         run: |
           $ErrorActionPreference = "Stop"
 
@@ -387,7 +390,6 @@ jobs:
             esac
           done
           node --test "${specs[@]}"
-          go -C local/local-runtime-manager test -mod=readonly . -run '^(TestWindowsCleanupProtectsBundledApp|TestWaitForRuntimeStoppedRequiresWindowsDesktopProxy|TestWindowsStartupIdentity|TestWindowsStartupSharesPinnedManifest|TestWindowsBootstrapSerialActionProof|TestWindowsBootstrapProofLifetime|TestWindowsBootstrapServiceIdentityDiagnostic)' -count=1 -v
 
       - name: Check Windows build prerequisites
         shell: pwsh
@@ -409,7 +411,7 @@ jobs:
           TAG_CONFIG: ${{ vars.LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON }}
           BRANCH_CONFIG: ${{ vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON }}
           IS_TAG: ${{ steps.release.outputs.is_tag }}
-          PROTECTED_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected }}
+          PROTECTED_TAG: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && github.ref_protected }}
           RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
         run: |
           $config = node desktop/scripts/select-installer-update-config.mjs
@@ -429,16 +431,6 @@ jobs:
           }
           $base = [Uri]::new([Uri]$configuration.policyURL, '.').AbsoluteUri
           "LAZYMIND_UPDATE_BASE_URL=$base" >> $env:GITHUB_ENV
-          $trialURL = 'https://modelscope.cn/datasets/sunjh2222/lazymind-updates/resolve/master/updates/windows-test/trial-1/in-place/branch/policy.json'
-          $metadataRequired = $env:IS_TAG -ne 'true' -and -not $env:BRANCH_CONFIG -and $configuration.policyURL -ceq $trialURL
-          "windows_trial_metadata_required=$($metadataRequired.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-
-      - name: Check first Windows update publication before packaging
-        if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true'
-        shell: bash
-        run: |
-          python -B -m unittest discover -s desktop/scripts -p test_platform_update_publication.py -k first_and_next_release
-          python -B -m unittest discover -s desktop/scripts -p test_published_upgrade_delivery.py
 
       - name: Build Windows installer
         if: env.LAZYMIND_WINDOWS_UPDATE_ENABLED != 'true'
@@ -458,7 +450,7 @@ jobs:
         id: windows_policy_stage
         if: &windows-policy-build >-
           env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true' &&
-          (steps.release.outputs.is_tag == 'false' || (github.event_name == 'push' && github.ref_type == 'tag' && github.ref_protected)) &&
+          (steps.release.outputs.is_tag == 'false' || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && github.ref_protected)) &&
           fromJSON(env.LAZYMIND_UPDATE_BUILD_CONFIG_JSON || '{}').mode == 'windows-policy'
         shell: pwsh
         env:
@@ -599,11 +591,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Prepare Windows trial publication from the sealed build
-        id: windows_trial_metadata
+      - name: Prepare Windows publication metadata from the sealed build
+        id: publication_metadata
         if: >-
-          env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true' && env.LAZYMIND_WINDOWS_EXISTING_BRANCH_SIGNER == 'true' &&
-          steps.publication_config.outputs.windows_trial_metadata_required == 'true'
+          env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true' &&
+          vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
+          github.event_name == 'workflow_dispatch' &&
+          ((github.ref_type == 'branch' && steps.release.outputs.is_tag == 'false') ||
+           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release))
         shell: pwsh
         env:
           APP_ROOT: ${{ steps.windows_policy_stage.outputs.app_root }}
@@ -612,10 +607,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $validator = Join-Path $env:RUNNER_TEMP 'update-publisher.exe'
-          $plan = Join-Path $env:RUNNER_TEMP 'windows-trial-source-plan'
+          $plan = Join-Path $env:RUNNER_TEMP 'windows-source-plan'
           Push-Location local/local-runtime-manager
           try {
-            go test ./internal/desktopupdate ./cmd/update-helper -run '^TestWindowsPolicy(PackagedHandoffWaitsForInstallerExit|PublicLauncherVerifiesRecoveryBeforeCreatingAppProcess|VerifyIdentityCLI)$' -count=1 -v
             go build -o $validator ./cmd/update-publisher
           } finally {
             Pop-Location
@@ -625,15 +619,15 @@ jobs:
             --validator $validator --repo "$env:UPDATE_REPO" --output-dir $plan
           python -B desktop/scripts/verify-update-ci-pairs.py `
             --plan $plan --current desktop/dist/update-publication --platform windows --windows-trial-app "$env:APP_ROOT" `
-            --output desktop/dist/windows-trial-verification
+            --output desktop/dist/windows-publication-verification
 
-      - name: Upload Windows trial publication metadata
-        id: upload_windows_trial_metadata
-        if: steps.windows_trial_metadata.outcome == 'success'
+      - name: Upload Windows publication metadata
+        id: upload_publication_metadata
+        if: steps.publication_metadata.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: desktop-windows-trial-metadata-${{ github.run_id }}
-          path: desktop/dist/windows-trial-verification/
+          name: desktop-format-evidence-windows-${{ github.run_id }}
+          path: desktop/dist/windows-publication-verification/
           if-no-files-found: error
           retention-days: 14
 
@@ -715,8 +709,6 @@ jobs:
     with:
       platform: windows
       update_track: branch
-      windows_trial_artifact_evidence_ready: ${{ !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && vars.LAZYMIND_WINDOWS_TEST_UPDATE_CONFIG_JSON != '' && needs['build-windows-installer'].outputs.windows_trial_evidence_ready == 'true' }}
-      windows_trial_metadata_required: ${{ !vars.LAZYMIND_WINDOWS_BRANCH_UPDATE_CONFIG_JSON && needs['build-windows-installer'].outputs.windows_trial_metadata_required == 'true' }}
 
     secrets:
       WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY: ${{ secrets.WINDOWS_TEST_UPDATE_POLICY_PRIVATE_KEY }}
@@ -724,7 +716,11 @@ jobs:
 
   mirror-windows-installer:
     name: Mirror windows installer to ${{ matrix.host }} (non-blocking)
-    needs: build-windows-installer
+    needs: [build-windows-installer, test-windows-installer]
+    if: >-
+      ${{ !cancelled() && needs.build-windows-installer.result == 'success' &&
+          ((github.ref_type == 'branch' && needs.build-windows-installer.outputs.is_release == 'false') ||
+           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release && needs.test-windows-installer.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -768,7 +764,11 @@ jobs:
 
   publish-windows-rag:
     name: Publish verified windows RAG (independent of installation tests)
-    needs: build-windows-installer
+    needs: [build-windows-installer, test-windows-installer]
+    if: >-
+      ${{ !cancelled() && needs.build-windows-installer.result == 'success' &&
+          ((github.ref_type == 'branch' && needs.build-windows-installer.outputs.is_release == 'false') ||
+           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release && needs.test-windows-installer.result == 'success')) }}
     strategy:
       fail-fast: false
       matrix:

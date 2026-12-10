@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish the installers and automatic updates after testing"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,6 +21,7 @@ concurrency:
 jobs:
   macos:
     name: Build and test macOS installer
+    if: github.ref_type == 'tag' && github.ref_protected && startsWith(github.ref_name, 'v')
     permissions:
       contents: read
       actions: read
@@ -22,10 +29,12 @@ jobs:
     with:
       git_ref: ${{ github.ref }}
       enable_updates: ${{ vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' }}
+      publish_release: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
     secrets: inherit
 
   windows:
     name: Build and test Windows installer
+    if: github.ref_type == 'tag' && github.ref_protected && startsWith(github.ref_name, 'v')
     permissions:
       contents: read
       actions: read
@@ -33,11 +42,12 @@ jobs:
     with:
       git_ref: ${{ github.ref }}
       enable_updates: ${{ vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' }}
+      publish_release: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
     secrets: inherit
 
   publish_macos_update:
     name: Publish signed macOS update
-    if: vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' && github.ref_type == 'tag' && github.ref_protected
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' && github.ref_type == 'tag' && github.ref_protected
     needs: macos
     permissions:
       actions: read
@@ -46,7 +56,6 @@ jobs:
     with:
       update_track: tag
       platform: macos
-      mac_native_evidence_ready: true
       unsigned_update_test: ${{ needs.macos && needs.macos.outputs && needs.macos.outputs.official_release == 'false' || false }}
 
     secrets:
@@ -54,7 +63,7 @@ jobs:
 
   publish_windows_update:
     name: Publish signed Windows update
-    if: vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' && github.ref_type == 'tag' && github.ref_protected
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' && github.ref_type == 'tag' && github.ref_protected
     needs: windows
     permissions:
       actions: read
@@ -69,7 +78,7 @@ jobs:
 
   release:
     name: Create draft desktop release
-    if: ${{ !contains(github.ref_name, '-') }}
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref_type == 'tag' && github.ref_protected && !contains(github.ref_name, '-')
     needs:
       - macos
       - windows

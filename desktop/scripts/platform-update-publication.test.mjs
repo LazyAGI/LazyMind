@@ -169,6 +169,7 @@ function context(platform, event, result = "success") {
       LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON: JSON.stringify({ mode: "windows-policy" }) },
     matrix: { platform }, needs: { verify: { result: platform === "macos" && result === "success" ? "skipped" : result } }, cancelled: () => false, failure: () => result === "failure",
     success: () => result === "success", always: () => true, fromJSON: JSON.parse, toJSON: JSON.stringify,
+    contains: (value, element) => value.includes(element),
     startsWith: (value, prefix) => value.startsWith(prefix),
     format: (template, ...args) => template.replace(/\{(\d+)\}/g, (_, i) => args[i]) };
 }
@@ -180,6 +181,14 @@ function value(s, ctx) {
 }
 function enabled(job, ctx) {
   return job.if === undefined || Boolean(value(job.if.startsWith("${{") ? job.if : "${{" + job.if + "}}", ctx));
+}
+function ready(job, ctx) {
+  const hasStatusCheck = /\b(?:always|cancelled|failure|success)\s*\(/.test(job.if ?? "");
+  const results = needs(job).map(name => ctx.needs[name]?.result);
+  const success = () => results.every(result => result === "success");
+  const failure = () => results.includes("failure");
+  const cancelled = () => results.includes("cancelled");
+  return (hasStatusCheck || success()) && enabled(job, { ...ctx, success, failure, cancelled });
 }
 test("macOS builds an ordinary installer for an explicit older ref without update support", () => {
   const jobs = workflow("macos-installer").jobs;
@@ -213,6 +222,101 @@ function publisherScope(job, ctx) {
 function admittedOfficialCalls(spec, ctx) {
   return calls(spec).filter(([, caller]) => enabled(caller, ctx) && inputValues(caller, ctx).unsigned_update_test !== true);
 }
+function manualTagRelease(platform, publish) {
+  const run = completedInstaller(platform, "tag", "v1.2.0");
+  run.github.event_name = "workflow_dispatch";
+  run.inputs.publish = publish;
+  return run;
+}
+
+test("tag release only offers a manual, unchecked publish switch", () => {
+  const release = workflow("desktop-release");
+  assert.deepEqual(release.on.push.tags, ["v*"]);
+  const input = release.on.workflow_dispatch?.inputs?.publish;
+  assert.equal(input?.type, "boolean");
+  assert.equal(input?.default, false);
+});
+
+for (const [label, event, selected, protectedRef, tagRef, published] of [
+    ["push", "push", undefined, true, true, false],
+    ["push with a publish value", "push", true, true, true, false],
+    ["manual default", "workflow_dispatch", undefined, true, true, false],
+    ["manual build only", "workflow_dispatch", false, true, true, false],
+    ["manual publish", "workflow_dispatch", true, true, true, true],
+    ["unprotected tag", "workflow_dispatch", true, false, true, false],
+    ["manual branch", "workflow_dispatch", true, true, false, false],
+]) {
+  test(`tag release gate handles ${label}`, () => {
+    const release = workflow("desktop-release");
+    for (const platform of platforms) {
+      const run = manualTagRelease(platform, selected);
+      run.github.event_name = event;
+      run.github.ref_protected = protectedRef;
+      for (const installerPlatform of platforms) run.needs[installerPlatform] ??= { result: "success" };
+      if (!tagRef) Object.assign(run.github, { ref: "refs/heads/main", ref_type: "branch", ref_name: "main" });
+      for (const job of [...calls(release).map(([, job]) => job), release.jobs.release]) {
+        assert.equal(ready(job, run), published, `${label}: ${job.name}`);
+        assert.ok(needs(job).length, `${job.name} must wait for installer acceptance`);
+      }
+      const build = release.jobs[platform];
+      assert.equal(enabled(build, run), tagRef && protectedRef, `${label}: admit only a protected tag build`);
+      if (!tagRef || !protectedRef) continue;
+      const installer = workflow(platform + "-installer");
+      run.inputs = calledInputs(installer, build, run);
+      assert.equal(run.inputs.git_ref, run.github.ref, `${label}: use the triggering tag`);
+      assert.equal(run.inputs.enable_updates, true, `${label}: retain the official update configuration`);
+      const jobs = installer.jobs;
+      assert.equal(enabled(jobs["build-" + platform + "-installer"], run), true);
+      const buildSteps = jobs["build-" + platform + "-installer"].steps;
+      if (platform === "macos") {
+        run.hashFiles = () => "fixture-hash";
+        const verify = value(buildSteps.find(step => step.id === "handoff").env.VERIFY, run);
+        run.steps.handoff = { outputs: { verify: String(verify) } };
+        const historical = buildSteps.find(step => step.name === "Prepare macOS publication metadata");
+        assert.equal(enabled(historical, run), published, `${label}: skip historical verification on a test-only build`);
+      } else {
+        run.env = { LAZYMIND_WINDOWS_UPDATE_ENABLED: String(value(installer.env.LAZYMIND_WINDOWS_UPDATE_ENABLED, run)) };
+      }
+      assert.equal(enabled(buildSteps.find(step => step.id === (platform === "macos" ? "update_config" : "publication_config")), run), true,
+        `${label}: stage the same signed updater configuration when building and publishing`);
+      const installerArtifact = buildSteps.find(step =>
+        step.name === (platform === "macos" ? "Upload final notarized installer" : "Upload installer artifact"));
+      assert.ok(installerArtifact?.uses?.startsWith("actions/upload-artifact@"), `${platform}: keep an Actions installer artifact`);
+      run.steps.dmg_notarization = { outputs: { status: "Accepted" } };
+      assert.equal(enabled(installerArtifact, run), true, `${label}: upload the tested installer as an Actions artifact`);
+      const installerTest = platform === "macos" ? jobs["build-macos-installer"].steps.find(step => step.id === "install")
+        : jobs["test-windows-installer"];
+      assert.equal(enabled(installerTest, run), true, `${label}: retain installer acceptance`);
+      for (const job of [jobs["mirror-" + platform + "-installer"], jobs["publish-" + platform + "-rag"]]) {
+        assert.equal(ready(job, run), published, `${label}: ${job.name}`);
+      }
+      assert.equal(admittedOfficialCalls(installer, run).length, 0, `${label}: no second tag publisher`);
+    }
+  });
+}
+
+for (const platform of platforms) {
+  test(`${platform} tag uploads require the current installer checks to succeed`, () => {
+    const release = workflow("desktop-release");
+    const installer = workflow(platform + "-installer");
+    const mirror = installer.jobs["mirror-" + platform + "-installer"];
+    const rag = installer.jobs["publish-" + platform + "-rag"];
+    const publisher = release.jobs["publish_" + platform + "_update"];
+    const check = platform === "macos" ? "build-macos-installer" : "test-windows-installer";
+    for (const result of ["failure", "cancelled", "skipped"]) {
+      const run = manualTagRelease(platform, true);
+      for (const name of platforms) run.needs[name] ??= { result: "success" };
+      Object.assign(run.needs[platform], { result });
+      assert.equal(ready(publisher, run), false, `${result}: block signed update publication`);
+      assert.equal(ready(release.jobs.release, run), false, `${result}: block the GitHub release draft`);
+      run.inputs = calledInputs(installer, release.jobs[platform], run);
+      run.needs[check].result = result;
+      assert.equal(ready(mirror, run), false, `${result}: block installer mirroring`);
+      assert.equal(ready(rag, run), false, `${result}: block distribution of RAG for this tag`);
+    }
+  });
+}
+
 for (const platform of platforms) {
   const other = platforms.find(p => p !== platform);
   const installer = workflow(platform + "-installer");
@@ -229,13 +333,12 @@ for (const platform of platforms) {
 
     const release = workflow("desktop-release");
     for (const result of ["skipped","failure"]) {
-      const tag = context(platform, "push");
+      const tag = manualTagRelease(platform, true);
       tag.needs[platform] = { result: "success" }; tag.needs[other] = { result };
       const direct = calls(release).filter(([, j]) => needs(j).includes(platform) && !needs(j).includes(other) && enabled(j, tag));
-      const nested = admittedOfficialCalls(installer, tag);
+      const nested = admittedOfficialCalls(installer, { ...tag, inputs: calledInputs(installer, release.jobs[platform], tag) });
       assert.equal(direct.length + nested.length, 1, `tag must publish ${platform} once with ${other} ${result}`);
-      const scope = publisherScope((direct[0] || nested[0])[1], tag);
-      assert.equal(scope.mac_native_evidence_ready ?? false, platform === "macos");
+      assert.equal(publisherScope((direct[0] || nested[0])[1], tag).platform, platform);
       assert.equal(calls(release).some(([, j]) => needs(j).includes(platform) && needs(j).includes(other)), false,
         "a second joint publisher can overwrite or block an independently admitted release");
     }
@@ -249,7 +352,7 @@ for (const platform of platforms) {
     assert.equal(inputValues(manual, completedInstaller(platform, "branch", "feat-a")).update_track, "branch");
     assert.equal(automatic.with.update_track, "tag");
     assert.equal("skip_installed_upgrade" in spec.on.workflow_call.inputs, false);
-    assert.deepEqual(Object.keys(spec.jobs).sort(), ["publish", "verify"]);
+    assert.deepEqual(Object.keys(spec.jobs), ["publish"]);
     assert.doesNotMatch(JSON.stringify(installer.jobs), /run-published-upgrade-smoke/);
     const steps = spec.jobs.publish.steps;
     const verifyPlan = steps.findIndex(step => step.name === "Prepare plan from actual releases and signed history");
@@ -260,50 +363,26 @@ for (const platform of platforms) {
 
   test(`${platform} publisher consumes only this run's platform artifacts and successful native evidence`, () => {
     const spec = workflow("desktop-update-publish");
-    const event = platform === "windows" ? "push" : "workflow_dispatch";
-    const ctx = completedInstaller(platform, "tag", "v1.2.0");
-    ctx.github.event_name = event;
+    const event = "workflow_dispatch";
+    const ctx = platform === "windows" ? manualTagRelease(platform, true) : completedInstaller(platform, "branch", "feat-a");
     const caller = platform === "windows" ? workflow("desktop-release").jobs.publish_windows_update
-      : admittedOfficialCalls(installer, ctx)[0][1];
+      : calls(installer).find(([, job]) => enabled(job, ctx))[1];
     ctx.inputs = calledInputs(spec, caller, ctx);
-    const verify = spec.jobs.verify, publish = spec.jobs.publish;
+    const publish = spec.jobs.publish;
     const artifactRun = platform === "macos" ? "81-2" : "81";
-    const downloads = job => job.steps.filter(s => s.uses?.startsWith("actions/download-artifact@") && enabled(s, ctx));
-    if (platform === "macos") {
-      assert.equal(enabled(verify, ctx), false);
-      assert.equal(value(publish["runs-on"], ctx), "ubuntu-latest");
-      assert.deepEqual(needs(caller).sort(), ["installer_ready", "native_evidence_ready", "publish-macos-rag"]);
-      assert.deepEqual(needs(installer.jobs.native_evidence_ready), ["installer_ready"]);
-      assert.ok(installer.jobs.native_evidence_ready.steps.some(s => s.run?.includes("wait-macos-release-job.py evidence")));
-      const build = installer.jobs["build-macos-installer"];
-      const format = build.steps.find(s => s.run?.includes("verify-update-ci-pairs.py"));
-      const upload = build.steps.find(s => s.name === "Upload verified macOS upgrade paths");
-      const release = build.steps.find(s => s.name === "Upload immutable update artifacts");
-      const installation = build.steps.find(s => s.name === "Run installed application smoke");
-      assert.ok(installation && format && upload && build.steps.indexOf(installation) < build.steps.indexOf(format)
-        && build.steps.indexOf(format) < build.steps.indexOf(upload));
-      assert.ok(!upload["continue-on-error"] && !/always\(/.test(upload.if ?? ""));
-      ctx.steps.handoff = { outputs: { verify: "true" } };
-      assert.ok(enabled(format, ctx) && enabled(upload, ctx));
-      assert.equal(value(release.with.name, ctx), `desktop-update-macos-${artifactRun}`);
-      assert.equal(value(upload.with.name, ctx), `desktop-format-evidence-macos-${artifactRun}`);
-      assert.equal(upload.with["if-no-files-found"], "error");
-      ctx.steps.handoff.outputs.verify = "false";
-      assert.equal(enabled(upload, ctx), false);
-    } else {
-      assert.equal(verify.strategy, undefined);
-      assert.match(value(verify["runs-on"], ctx), /^windows-/);
-      assert.deepEqual(downloads(verify).map(s => value(s.with.name, ctx)), [`desktop-update-windows-${artifactRun}`]);
-      assert.ok(verify.steps.some(s => enabled(s, ctx) && s.run?.includes("verify-update-ci-pairs.py")));
-      const nativeReport = verify.steps.find(s => enabled(s, ctx) && s.uses?.startsWith("actions/upload-artifact@"));
-      assert.equal(value(nativeReport.with.name, ctx), `desktop-format-evidence-windows-${artifactRun}`);
-    }
+    const downloads = publish.steps.filter(step => step.uses?.startsWith("actions/download-artifact@") && enabled(step, ctx));
+    const installerSteps = installer.jobs[`build-${platform}-installer`].steps;
+    const metadata = installerSteps.find(step => step.run?.includes("verify-update-ci-pairs.py"));
+    const upload = installerSteps.find(step => step.with?.name?.includes("desktop-format-evidence-"));
+    assert.ok(metadata && upload && installerSteps.indexOf(metadata) < installerSteps.indexOf(upload));
+    assert.match(metadata.run, platform === "macos" ? /--macos-metadata/ : /--windows-trial-app/);
+    assert.equal(upload.with["if-no-files-found"], "error");
+    assert.equal(value(upload.with.name, ctx), `desktop-format-evidence-${platform}-${artifactRun}`);
     assert.ok(enabled(publish, ctx));
-    assert.deepEqual(downloads(publish).map(s => value(s.with.name, ctx)).sort(),
+    assert.deepEqual(downloads.map(step => value(step.with.name, ctx)).sort(),
       [`desktop-update-${platform}-${artifactRun}`, `desktop-format-evidence-${platform}-${artifactRun}`].sort());
-    assert.ok(publish.steps.some(s => enabled(s, ctx) && s.run?.includes("publish-desktop-update.py") && s.run.includes("--expected-policy-sha256")));
-    const failed = context(platform, event, "failure"); failed.inputs = ctx.inputs;
-    assert.equal(enabled(publish, failed), false, "failed native evidence must not publish");
+    assert.ok(publish.steps.some(step => step.run?.includes("publish-desktop-update.py") &&
+      step.run.includes("--release-metadata") && step.run.includes("--expected-policy-sha256")));
   });
 }
 
@@ -365,8 +444,7 @@ test("artifact-only Windows dispatch tests and mirrors the installer without pub
   const packaging = build.steps.find(s => s.name === "Package the sealed Windows policy NSIS installer");
   assert.ok(ordinary && signing && packaging);
   assert.equal(build.steps.some(s => s.name === "Verify Windows delta stage directory publication"), false);
-  const updateSteps = ["Check first Windows update publication before packaging",
-    "Prepare immutable update artifacts", "Upload immutable update artifacts"];
+  const updateSteps = ["Prepare immutable update artifacts", "Upload immutable update artifacts"];
   const groups = [];
   for (const selected of [false, true]) {
     ctx.inputs.artifact_only = selected;
@@ -407,27 +485,28 @@ test("artifact-only macOS dispatch tests and mirrors the installer without publi
   const steps = wf.jobs["build-macos-installer"].steps;
   const updateConfig = steps.find(s => s.id === "update_config");
   const handoff = steps.find(s => s.id === "handoff");
-  const native = steps.find(s => s.name === "Verify macOS upgrade paths on the build runner");
+  const native = steps.find(s => s.name === "Prepare macOS publication metadata");
   for (const track of ["branch", "tag"]) {
     const ctx = completedInstaller("macos", track, track === "tag" ? "v1.2.0" : "feat-a");
     ctx.github.event_name = "workflow_dispatch";
     ctx.steps.zip_notarization = { outputs: { status: track === "tag" ? "Accepted" : "skipped" } };
     for (const selected of [false, true]) {
       ctx.inputs.artifact_only = selected;
+      const updateEnabled = track === "branch" && !selected;
       ctx.steps.update_config.outcome = enabled(updateConfig, ctx) ? "success" : "skipped";
-      assert.equal(ctx.steps.update_config.outcome, selected ? "skipped" : "success");
+      assert.equal(ctx.steps.update_config.outcome, updateEnabled ? "success" : "skipped");
       const verify = value(handoff.env.VERIFY, ctx);
-      assert.equal(verify, !selected);
+      assert.equal(verify, updateEnabled);
       ctx.steps.handoff = { outputs: { verify: String(verify) } };
-      assert.equal(enabled(native, ctx), !selected);
-      assert.equal(enabled(steps.find(s => s.name === "Upload immutable update artifacts"), ctx), !selected);
+      assert.equal(enabled(native, ctx), verify);
+      assert.equal(enabled(steps.find(s => s.name === "Upload immutable update artifacts"), ctx), updateEnabled);
       assert.equal(enabled(steps.find(s => s.id === "install"), ctx), true);
-      assert.equal(enabled(wf.jobs["mirror-macos-installer"], ctx), true);
-      assert.equal(enabled(wf.jobs["publish-macos-rag"], ctx), true);
+      assert.equal(enabled(wf.jobs["mirror-macos-installer"], ctx), track === "branch");
+      assert.equal(enabled(wf.jobs["publish-macos-rag"], ctx), track === "branch");
       // Even if the previous attempt had usable metadata, the dispatch flag
       // must close the update gate in this attempt.
-      assert.equal(enabled(wf.jobs.native_evidence_ready, ctx), !selected);
-      assert.equal(enabled(wf.jobs.publish_macos_update, ctx), !selected);
+      assert.equal(enabled(wf.jobs.native_evidence_ready, ctx), verify);
+      assert.equal(enabled(wf.jobs.publish_macos_update, ctx), verify);
     }
   }
 });
@@ -479,7 +558,7 @@ test("macOS public metadata is consumed only from the same run and attempt", { s
   assert.equal(value(download.with.name, ctx), value(upload.with.name, ctx));
   assert.equal(download.with["digest-mismatch"], "error");
   for (const consumer of ["mirror-macos-installer", "publish-macos-rag"]) {
-    assert.deepEqual(needs(jobs[consumer]), ["installer_ready"]);
+    assert.deepEqual(needs(jobs[consumer]), ["installer_ready", "build-macos-installer"]);
   }
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "lm-mac-handoff-"));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
@@ -505,7 +584,7 @@ test("macOS public metadata is consumed only from the same run and attempt", { s
 });
 
 function protectedTagPublication(platform, spec) {
-  const tag = completedInstaller(platform, "tag", "v1.2.0");
+  const tag = manualTagRelease(platform, true);
   const caller = workflow("desktop-release").jobs[`publish_${platform}_update`];
   tag.inputs = calledInputs(spec, caller, tag);
   return tag;
@@ -517,7 +596,7 @@ for (const platform of platforms) {
       const installer = workflow(platform + "-installer");
       const release = workflow("desktop-release");
       const spec = workflow("desktop-update-publish");
-      const dispatch = completedInstaller(platform, track, ref);
+      const dispatch = track === "tag" ? manualTagRelease(platform, true) : completedInstaller(platform, track, ref);
       const smoke = platform === "macos" ? "native_evidence_ready" : `test-${platform}-installer`;
       const owner = track === "tag" ? release : installer;
       const candidates = calls(owner).filter(([, j]) => enabled(j, dispatch) &&
@@ -534,7 +613,8 @@ for (const platform of platforms) {
           assert.equal(admits, false, `installer ${result} must block publication`);
         }
       }
-      else assert.equal(calls(installer).filter(([, j]) => enabled(j, dispatch)).length, 0, "nested tag workflow cannot publish twice");
+      else assert.equal(admittedOfficialCalls(installer, { ...dispatch, inputs: calledInputs(installer, release.jobs[platform], dispatch) }).length, 0,
+        "nested tag workflow cannot publish twice");
       const inputs = calledInputs(spec, job, dispatch);
       assert.equal(inputs.platform, platform);
 
@@ -584,7 +664,7 @@ for (const platform of platforms) {
 
 function platformRun(platform) {
   const spec = workflow("desktop-update-publish");
-  const ctx = context(platform, "push");
+  const ctx = manualTagRelease(platform, true);
   ctx.inputs = calledInputs(spec, workflow("desktop-release").jobs[`publish_${platform}_update`], ctx);
   ctx.vars.LAZYMIND_UPDATE_MODELSCOPE_REPO = "fixture/updates";
   ctx.vars[platform === "macos" ? "LAZYMIND_MAC_UPDATE_CONFIG_JSON" : "LAZYMIND_WINDOWS_UPDATE_CONFIG_JSON"] =
@@ -602,20 +682,19 @@ function publicationBoundary(dir, platform) {
   // The shell, cmp, paths and step ordering are real. The external tools assert
   // their inputs at the boundary; the Python companion runs the actual signer and transport.
   return `uv() {
-    local current="" history="" evidence="" output="" policy="" expected="" tool=""
+    local current="" history="" metadata=false output="" policy="" expected="" tool=""
     until [[ "$1" == desktop/scripts/*.py ]]; do shift; done
     tool="$1"; shift
     while [[ $# -gt 0 ]]; do
       case "$1" in
-        --current|--directory) current="$2";; --history) history="$2";; --evidence) evidence="$2";;
+        --current|--directory) current="$2";; --history) history="$2";; --release-metadata) metadata=true; shift; continue;;
         --output-dir) output="$2";; --policy) policy="$2";; --expected-policy-sha256) expected="$2";;
         --repo|--validator|--config|--platform) ;; *) return 90;;
       esac
       shift 2
     done
     if [[ "$tool" == */prepare-update-ci-plan.py ]]; then
-      [[ -n "$history" && -n "$evidence" && -d "$current" && -f "$history/$LANE/origin/release.json" &&
-         -f "$evidence/$LANE/report.json" ]] || return 91
+      [[ "$metadata" == true && -n "$history" && -d "$current" && -f "$history/$LANE/origin/release.json" ]] || return 91
       [[ "$(find "$current" -name release.json | wc -l)" -eq 1 ]] || return 92
       mkdir -p "$output/records"; echo "$PUBLIC_SHA" > "$output/expected-policy-sha256"
       touch "$output/previous-envelope.json" "$output/plan.json" "$RUNNER_TEMP/planned"
@@ -663,7 +742,6 @@ for (const platform of platforms) {
           else if (name === `desktop-format-evidence-${platform}-${artifactRun}`) {
             write(dest, `${platform}-policy-sha256`, (stale ? "b".repeat(64) : digest) + "\n");
             write(dest, `records/${platform}/origin/release.json`, "{}");
-            write(dest, `evidence/${platform}/report.json`, "{}");
           } else assert.fail("single-platform publication requested " + name);
         }
         if (!step.run || !["prepare-update-ci-plan.py", "update-publisher\" sign", "publish-desktop-update.py"].some(s => step.run.includes(s))) continue;
@@ -695,16 +773,11 @@ test("two successful same-run platform publications archive their policies under
   assert.notEqual(names[0], names[1]);
 });
 
-test("a protected macOS dispatch can publish only the tag and commit that authorized it", () => {
+test("a standalone macOS installer dispatch cannot publish the official tag policy", () => {
   const spec = workflow("macos-installer");
-  const ctx = context("macos", "workflow_dispatch");
-  Object.assign(ctx.github, { ref: "refs/tags/v1.2.0", ref_name: "v1.2.0", ref_type: "tag", ref_protected: true, sha: "a".repeat(40) });
-  for (const [tag, sha, expected] of [
-    ["v1.2.0", ctx.github.sha, true], ["v1.2.1", ctx.github.sha, false], ["v1.2.0", "b".repeat(40), false],
-  ]) {
-    ctx.needs.installer_ready = { result: "success", outputs: { release_tag: tag, source_sha: sha, update_config_result: "success" } };
-    assert.equal(enabled(spec.jobs.publish_macos_update, ctx), expected);
-  }
+  const ctx = manualTagRelease("macos", undefined);
+  ctx.inputs.artifact_only = false;
+  assert.equal(enabled(spec.jobs.publish_macos_update, ctx), false);
 });
 
 test("the build configuration alone cannot authorize the publication signing step", () => {

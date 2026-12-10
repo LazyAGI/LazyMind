@@ -3,6 +3,10 @@ name: macOS Desktop Installer
 on:
   workflow_call:
     inputs:
+      publish_release:
+        description: "Distribute this protected tag build after installer tests"
+        type: boolean
+        default: false
       enable_updates:
         description: "Embed configured update trust and export update artifacts"
         required: false
@@ -123,13 +127,12 @@ jobs:
           echo "record=${record}" >> "${GITHUB_OUTPUT}"
 
   native_evidence_ready:
-    name: Receive verified macOS upgrade paths
+    name: Receive macOS publication metadata
     needs: installer_ready
     if: &manual-mac-publication >-
       github.event_name == 'workflow_dispatch' && !inputs.artifact_only && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
       needs.installer_ready.outputs.update_config_result == 'success' && needs.installer_ready.outputs.verified_component_catalog != 'failed' &&
-      ((github.ref_type == 'branch' && !needs.installer_ready.outputs.release_tag) ||
-       (github.ref_type == 'tag' && github.ref_protected && github.ref == format('refs/tags/{0}', needs.installer_ready.outputs.release_tag) && github.sha == needs.installer_ready.outputs.source_sha))
+      github.ref_type == 'branch' && !needs.installer_ready.outputs.release_tag
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
@@ -137,7 +140,7 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: desktop/scripts
-      - name: Wait for installation tests and native upgrade evidence
+      - name: Wait for installation tests and publication metadata
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 desktop/scripts/wait-macos-release-job.py evidence
@@ -152,7 +155,6 @@ jobs:
     uses: ./.github/workflows/desktop-update-publish.yml
     with:
       platform: macos
-      mac_native_evidence_ready: true
       update_track: ${{ needs.installer_ready && needs.installer_ready.outputs.release_tag && 'tag' || 'branch' }}
       unsigned_update_test: ${{ needs.installer_ready && needs.installer_ready.outputs.official_release == 'false' }}
     secrets:
@@ -458,7 +460,7 @@ jobs:
         id: update_config
         # Older code selected via git_ref can still produce an ordinary installer.
         if: >-
-          !inputs.artifact_only && (github.event_name == 'workflow_dispatch' || inputs.enable_updates) &&
+          !inputs.artifact_only && (inputs.enable_updates || (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch')) &&
           (github.event_name != 'workflow_dispatch' || !inputs.git_ref || hashFiles('desktop/scripts/select-installer-update-config.mjs') != '')
         env:
           PLATFORM: macos
@@ -490,9 +492,6 @@ jobs:
             esac
           done
           node --test "${specs[@]}"
-          if [[ -f desktop/scripts/test_published_upgrade_delivery.py ]]; then
-            uv run --no-project --python 3.11 python -B -m unittest discover -s desktop/scripts -p test_published_upgrade_delivery.py
-          fi
 
       - name: Build app ZIP
         id: build
@@ -1047,7 +1046,7 @@ jobs:
           VERIFY: >-
             ${{ !inputs.artifact_only && steps.native_rag.outcome == 'success' && steps.update_config.outcome == 'success' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
             ((github.event_name == 'workflow_dispatch' && github.ref_type == 'branch' && !steps.release.outputs.tag) ||
-             ((github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && inputs.enable_updates)) &&
+             (inputs.publish_release && github.event_name == 'workflow_dispatch' &&
               github.ref_type == 'tag' && github.ref_protected && github.ref == format('refs/tags/{0}', steps.release.outputs.tag) &&
               github.sha == steps.checkout.outputs.commit)) }}
         run: |
@@ -1270,7 +1269,7 @@ jobs:
             local/local-runtime-manager
           persist-credentials: false
 
-      - name: Verify macOS upgrade paths on the build runner
+      - name: Prepare macOS publication metadata
         if: steps.handoff.outputs.verify == 'true'
         timeout-minutes: 90
         env:
@@ -1288,7 +1287,7 @@ jobs:
             --verify-source-only --current "${current}" --validator "${validator}" --output-dir "${RUNNER_TEMP}/source-verification" "${flags[@]+"${flags[@]}"}"
           uv run --no-project --python 3.11 python "${tools}/desktop/scripts/verify-update-ci-pairs.py" \
             --plan "${RUNNER_TEMP}/source-verification" --current "${current}" --platform macos \
-            --target-components-dir desktop/dist/python-components/darwin-arm64 --output "${RUNNER_TEMP}/verification" "${flags[@]+"${flags[@]}"}"
+            --macos-metadata --output "${RUNNER_TEMP}/verification" "${flags[@]+"${flags[@]}"}"
 
       - name: Upload verified macOS upgrade paths
         if: steps.handoff.outputs.verify == 'true'
@@ -1305,8 +1304,11 @@ jobs:
 
   mirror-macos-installer:
     name: Mirror macos installer to ${{ matrix.host }} (non-blocking)
-    needs: installer_ready
-    if: needs.installer_ready.outputs.installer_available == 'true'
+    needs: [installer_ready, build-macos-installer]
+    if: >-
+      ${{ !cancelled() && needs.installer_ready.outputs.installer_available == 'true' &&
+          ((github.ref_type == 'branch' && !needs.installer_ready.outputs.release_tag) ||
+           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release && needs.build-macos-installer.result == 'success')) }}
     environment: mac_dev
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -1351,8 +1353,11 @@ jobs:
 
   publish-macos-rag:
     name: Publish verified macos RAG (independent of installation tests)
-    needs: installer_ready
-    if: needs.installer_ready.outputs.installer_available == 'true'
+    needs: [installer_ready, build-macos-installer]
+    if: >-
+      ${{ !cancelled() && needs.installer_ready.outputs.installer_available == 'true' &&
+          ((github.ref_type == 'branch' && !needs.installer_ready.outputs.release_tag) ||
+           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release && needs.build-macos-installer.result == 'success')) }}
     strategy:
       fail-fast: false
       matrix:

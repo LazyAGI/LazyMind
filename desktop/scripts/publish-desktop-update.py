@@ -202,16 +202,29 @@ def delta_items(feed_path, release, policy, base):
         raise ValueError('Invalid delta feed bytes')
     if not raw.lstrip().startswith(b'{'):
         return []  # Older feeds can be YAML.
-    index = json.loads(raw).get('fileDelta')
+    document = json.loads(raw)
+    index = document.get('fileDelta')
+    result = []
+    if release['platform'] == 'darwin' and (metadata := document.get('releaseMetadata')):
+        descriptor = metadata['macInventory']
+        if (type(descriptor.get('size')) is not int or not 0 < descriptor['size'] <= 16 << 20
+                or not re.fullmatch(r'[0-9a-f]{64}', descriptor.get('sha256', ''))):
+            raise ValueError('Invalid macOS package inventory descriptor')
+        local = feed_path.with_name('package-inventory.json.gz')
+        if local.is_symlink() or not local.is_file():
+            raise ValueError('Missing macOS package inventory')
+        artifact = {**descriptor, 'url': feed['url'].rsplit('/', 1)[0] + '/' + local.name}
+        with local.open('rb') as stream:
+            digest(stream, artifact)
+        result.append((artifact, destination(artifact['url'], base), local))
     if index is None:
-        return []
+        return result
     rid = release['releaseId']
     if (index['version'] != 1 or index['targetReleaseId'] != rid
             or index['targetPackageSHA256'] != release['package']['sha256']):
         raise ValueError('Delta feed target mismatch')
     eligible = {e['sourceReleaseId'] for e in (policy['edges'] or []) if e['targetReleaseId'] == rid}
     releases = {r['releaseId']: r for r in policy['releases']}
-    result = []
     for sid, entry in index['sources'].items():
         if (sid not in eligible or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', sid)
                 or entry['sourcePackageSHA256'] != releases[sid]['package']['sha256']
@@ -230,7 +243,9 @@ def delta_items(feed_path, release, policy, base):
 
 
 def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, validate=None, validator=None,
-            expected_policy_sha256=None, verified_source_records=None):
+            expected_policy_sha256=None, verified_source_records=None, release_metadata=False):
+    if release_metadata and expected_policy_sha256 is None:
+        raise ValueError('Release metadata publication requires the planned history digest')
     log.info('Validating publication inputs')
     directory = Path(directory).resolve()
     config = json.loads(Path(config_path).read_text())
@@ -301,6 +316,8 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
     if config.get('mode') != 'windows-policy':
         check_legacy_windows_history(policy, previous)
     if previous is not None:
+        if release_metadata and envelope_key_id(envelope) != envelope_key_id(old):
+            raise ValueError('Release metadata cannot prove that installed clients trust a new signing key')
         platforms = {r.get('platform') for p in (previous, policy) for r in p['releases']}
         if len(platforms) > 1:
             next_key = envelope_key_id(envelope)
@@ -355,7 +372,7 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
         api = HubApi(token=token, endpoint='https://modelscope.cn')
 
     historical_packages = {}
-    if (previous is not None and config.get('mode') == 'windows-policy'
+    if (not release_metadata and previous is not None and config.get('mode') == 'windows-policy'
             and policy_url == WINDOWS_TRIAL_BRANCH_POLICY_URL and envelope_key_id(old) == envelope_key_id(envelope)):
         historical_packages = {release['package']['url']: release['package'] for release in previous['releases']
                                if release['platform'] == 'windows'}
@@ -368,9 +385,19 @@ def publish(directory, policy_path, config_path, repo, *, api=None, fetch=None, 
             return True
         return verify_remote_artifact(artifact, missing_ok=not historical)
 
+    prior_artifacts = {}
+    if release_metadata and previous is not None:
+        for release in previous['releases']:
+            for kind in ('package', 'feed', 'components', 'installedManifest'):
+                if artifact := release.get(kind):
+                    prior_artifacts[artifact['url']] = artifact
     log.info('Verifying existing remote release artifacts')
     missing = []
     for artifact, target, local in items:
+        if (prior := prior_artifacts.get(artifact['url'])) is not None:
+            if prior != artifact:
+                raise VerificationError('Immutable historical release artifact differs from signed history')
+            continue
         if not verified_read(lambda: verify_existing(artifact, target), target.rsplit('/', 1)[-1]):
             if local is None:
                 raise ValueError('Historical artifact missing remotely and locally')
@@ -410,12 +437,13 @@ if __name__ == '__main__':
     parser.add_argument('--validator', type=Path, required=True)
     parser.add_argument('--verified-source-records', type=Path, help='Current native verification records for shared key rotation')
     parser.add_argument('--expected-policy-sha256', help="Required prior policy SHA-256, or 'absent' for the first release")
+    parser.add_argument('--release-metadata', action='store_true', help='Trust unchanged historical artifacts from the signed policy')
     args = parser.parse_args()
     log.setLevel(logging.INFO)
     log.addHandler(logging.StreamHandler())
     try:
         publish(args.directory, args.policy, args.config, args.repo, validator=args.validator.resolve(),
-                expected_policy_sha256=args.expected_policy_sha256, verified_source_records=args.verified_source_records)
+                expected_policy_sha256=args.expected_policy_sha256, verified_source_records=args.verified_source_records, release_metadata=args.release_metadata)
     except Exception:
         # SDK/network errors may contain temporary signed URLs or credentials.
         raise SystemExit('Desktop update publication failed; policy must not be assumed published. Reconcile remote state before retrying.') from None

@@ -92,7 +92,10 @@ def validate_feed_extension(original, updated, release):
     if release['platform'] == 'windows':
         windows_uninstaller(original)
         windows_uninstaller(updated)
-    if {k: v for k, v in original.items() if k != 'fileDelta'} != {k: v for k, v in updated.items() if k != 'fileDelta'}:
+    mutable = {'fileDelta'}
+    if release['platform'] == 'darwin' and 'releaseMetadata' not in original:
+        mutable.add('releaseMetadata')
+    if {k: v for k, v in original.items() if k not in mutable} != {k: v for k, v in updated.items() if k not in mutable}:
         raise ValueError('Native verification changed full-package feed metadata')
     identity = {'version': 1, 'targetReleaseId': release['releaseId'], 'targetPackageSHA256': release['package']['sha256']}
     before = original.get('fileDelta', identity)
@@ -104,7 +107,7 @@ def validate_feed_extension(original, updated, release):
         raise ValueError('Native verification changed immutable delta build metadata')
 
 
-def finalize(current, verification, platform, *, windows_trial_metadata=False):
+def finalize(current, verification, platform, *, windows_trial_metadata=False, mac_metadata=None):
     # Only the feed descriptor may change after verifying compatibility.
     record_file, = current.glob('*/release.json')
     record = json.loads(record_file.read_bytes())
@@ -123,9 +126,9 @@ def finalize(current, verification, platform, *, windows_trial_metadata=False):
         source = source_record['release']
         if source['releaseId'] != sid:
             raise ValueError('Delta source differs from its verified release record')
-        if windows_trial_metadata:
-            if platform != 'windows' or source_record['formatProfile'] != record['formatProfile']:
-                raise ValueError('Delta is outside a verified Windows trial metadata pair')
+        if windows_trial_metadata or mac_metadata is not None:
+            if source_record['formatProfile'] != record['formatProfile']:
+                raise ValueError('Delta is outside a verified metadata pair')
         else:
             report = json.loads((verification / 'evidence' / platform / (sid + '.json')).read_bytes())
             if report['passed'] is not True or report['sourceReleaseId'] != sid or report['targetReleaseId'] != rid:
@@ -146,10 +149,11 @@ def finalize(current, verification, platform, *, windows_trial_metadata=False):
     feed = json.loads(original)
     if proof is not None and windows_uninstaller(proof) != windows_uninstaller(feed):
         raise ValueError('Windows uninstaller evidence differs from original native feed')
-    if sources or proof is not None or 'fileDelta' in feed:
+    if sources or proof is not None or 'fileDelta' in feed or mac_metadata is not None:
         index = make_index(release, sources, archives, proof)
-        validate_feed_extension(feed, {**feed, "fileDelta": index}, release)
-        raw = feed_bytes(feed, index)
+        updated = feed if mac_metadata is None else {**feed, 'releaseMetadata': mac_metadata}
+        validate_feed_extension(feed, {**updated, 'fileDelta': index}, release)
+        raw = feed_bytes(updated, index)
         output.mkdir(parents=True, exist_ok=True)
         (output / 'feed.json').write_bytes(raw)
         release['feed'].update(size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
@@ -186,6 +190,16 @@ def overlay(current, verification, platform):
             dest = original.parent / 'deltas' / src.name
             dest.parent.mkdir(exist_ok=True)
             shutil.copyfile(src, dest)
+        if metadata := updated_feed.get('releaseMetadata'):
+            if (platform != 'macos' or metadata.get('formatProfile') != record['formatProfile']
+                    or metadata.get('manifestSHA256') != record['manifestSHA256']):
+                raise ValueError('Mac publication metadata does not match the current build')
+            descriptor = metadata['macInventory']
+            inventory = source / 'package-inventory.json.gz'
+            if (inventory.is_symlink() or not inventory.is_file() or not 0 < inventory.stat().st_size <= 16 << 20
+                    or inventory.stat().st_size != descriptor['size'] or file_digest(inventory) != descriptor['sha256']):
+                raise ValueError('Mac package inventory does not match the publication feed')
+            shutil.copyfile(inventory, original.parent / inventory.name)
         (original.parent / 'feed.json').write_bytes(raw)
         original.write_text(json.dumps(record, indent=2) + '\n', encoding='utf-8')
     elif record != verified:
