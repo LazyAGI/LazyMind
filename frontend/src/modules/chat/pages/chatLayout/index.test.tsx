@@ -1,14 +1,20 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { forwardRef, useContext, useEffect, useImperativeHandle, useState } from "react";
+import { forwardRef, useContext, useEffect, useImperativeHandle, useState, type ContextType } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import ChatLayout from "./index";
+import { ArtifactPreviewContext } from "../../components/ArtifactPreview/context";
 import { TopicExplainerPreviewContext } from "../../components/MarkdownViewer/TopicExplainerPreviewContext";
 import type { WorkflowUI } from '@/modules/chat/store/workflowPanel';
 import { workflowUICacheKey } from '@/modules/chat/utils/workflowUIIdentity';
 import { readChatConversationFilters, selectChatConversationSources } from "../../constants/chat";
 
-vi.mock("@/modules/chat/components/ArtifactPreview", () => ({ default: () => null }));
+vi.mock("@/modules/chat/components/ArtifactPreview", () => ({
+  default: function MockArtifactPreview() {
+    const profile = useContext(TopicExplainerPreviewContext);
+    return <div data-testid="artifact-preview" data-explainer-preview={Boolean(profile)} />;
+  },
+}));
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -41,6 +47,7 @@ const mocks = vi.hoisted(() => ({
   latestSideChatPanelProps: null as any,
   sideChatMounted: vi.fn(),
   latestArtifactPanelProps: null as any,
+  openArtifactPreview: undefined as NonNullable<ContextType<typeof ArtifactPreviewContext>>["open"] | undefined,
   locationSearch: "",
   artifactsByConversation: {} as Record<string, Array<{ artifact_id: string }>>,
   tasksByConversation: {} as Record<string, Array<{ task_id: string; agent_type?: string }>>,
@@ -184,8 +191,9 @@ vi.mock("@/modules/chat/components/TaskCenter", () => ({
   default: () => <div data-testid="task-center" />,
 }));
 vi.mock("@/modules/chat/components/ArtifactPanel", () => ({
-  default: (props: { sessionId: string }) => {
+  default: function MockArtifactPanel(props: { sessionId: string }) {
     mocks.latestArtifactPanelProps = props;
+    mocks.openArtifactPreview = useContext(ArtifactPreviewContext)?.open;
     return <div data-testid="artifact-panel" data-session-id={props.sessionId} />;
   },
 }));
@@ -1188,6 +1196,33 @@ describe("ChatLayout conversation loading", () => {
 
     await screen.findByTestId("chat-container");
     expect(screen.queryByTestId("artifact-panel")).not.toBeInTheDocument();
+  });
+
+  it("uses explainer rendering only for the HTML delivered by the current reply", async () => {
+    mocks.getConversationDetail.mockImplementation(async ({ conversation }) => ({
+      data: { conversation: { conversation_id: conversation, agent_profile: "topic_explainer" } },
+    }));
+    const props = { setIsChatContent: vi.fn(), initchatConfig: {}, setChatConfigFn: vi.fn(), canChat: true };
+    const view = render(<ChatLayout {...props} conversationId="source" />);
+    expect(await screen.findByText("chat.topicExplainer.title")).toBeVisible();
+    act(() => window.dispatchEvent(new CustomEvent("lazymind:chat-open-artifact-panel", {
+      detail: { conversationId: "source" },
+    })));
+    expect(await screen.findByTestId("artifact-panel")).toBeVisible();
+    const publication = ["~~~html", '<html data-lazymind-topic-explainer><body>Published</body></html>', "~~~"].join("\n");
+    act(() => mocks.latestChatContainerProps.onMessageListChange("source", [{
+      role: "Assistant", history_id: "reply", run_status: "completed", delta: publication,
+    }]));
+    const delivery = mocks.latestArtifactPanelProps.messageDeliveries[0].target;
+    act(() => mocks.openArtifactPreview?.(delivery));
+    expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-explainer-preview", "true");
+    act(() => mocks.openArtifactPreview?.({
+      ...delivery, key: "stored-file", content: undefined, url: "/saved.html",
+    }));
+    expect(screen.getByTestId("artifact-preview")).toHaveAttribute("data-explainer-preview", "false");
+    view.rerender(<ChatLayout {...props} conversationId="another" />);
+    await waitFor(() => expect(screen.getByTestId("chat-container")).toHaveAttribute("data-session-id", "another"));
+    expect(screen.queryByTestId("artifact-preview")).not.toBeInTheDocument();
   });
 
   it("opens the artifact rail on demand even when there are no files", async () => {

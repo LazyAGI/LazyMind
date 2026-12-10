@@ -1069,6 +1069,9 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
   };
 
   const sidebarPreview = artifactPreview.target?.workflow ? null : artifactPreview.target;
+  const sidebarPreviewProfile = sidebarPreview && messageDeliveries?.some(
+    ({ target }) => target.key === sidebarPreview.key && target.mimeType === "text/html",
+  ) ? activeAgentProfile : undefined;
   const isTaskPanelRestoreVisible =
     Boolean(sessionId) && !workflowPanelExpanded && isTaskPanelCollapsed && !sidebarPreview;
   const isRetainedSidechat =
@@ -1336,7 +1339,7 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
           )}
         </div>
       )}
-      {sidebarPreview && <TopicExplainerPreviewContext.Provider value={activeAgentProfile}>
+      {sidebarPreview && <TopicExplainerPreviewContext.Provider value={sidebarPreviewProfile}>
         <ArtifactPreview target={sidebarPreview} onClose={artifactPreview.close}
           onVersions={artifactPreview.onVersions} />
       </TopicExplainerPreviewContext.Provider>}
