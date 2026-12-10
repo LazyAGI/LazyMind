@@ -516,6 +516,15 @@
         white-space: nowrap;
       }
 
+      .knowledge-tool-activity {
+        display: grid;
+        gap: 8px;
+        margin-bottom: 12px;
+
+        .chat-think-status { margin-bottom: 0; }
+        .chat-think-text { margin-top: 4px; }
+      }
+
       .chat-think-status {
         border: 0;
         background: transparent;

@@ -1,6 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import ChatMessageContent from "./ChatMessageContent";
+import { TopicExplainerPreviewContext } from "../../MarkdownViewer/TopicExplainerPreviewContext";
+import { TOPIC_EXPLAINER_PROFILE } from "@/modules/chat/constants/agentProfile";
 import { buildChatMessageListFromHistory } from "@/modules/chat/utils/message";
 import { useThinkingCollapse } from "../hooks/useThinkingCollapse";
 import type { ChatMessage } from "../types";
@@ -230,4 +232,34 @@ it("does not duplicate ordinary chat tool previews as knowledge activity", () =>
     isThinkingCollapsed={() => false} onToggleThinkingCollapse={vi.fn()} />);
   expect(container.querySelector(".knowledge-tool-activity")).toBeNull();
   expect(screen.getByText("正在计算 2+2")).toBeInTheDocument();
+});
+
+it("keeps knowledge explanation thinking and tools in order and opens each block independently", () => {
+  function Example() {
+    const collapse = useThinkingCollapse();
+    return <TopicExplainerPreviewContext.Provider value={TOPIC_EXPLAINER_PROFILE}>
+      <ChatMessageContent item={{ role: "assistant", history_id: "ordered", run_status: "completed",
+        delta: "Final explanation",
+        reasoning_content: "First thought\nSecond thought\n<tp>Search papers</tp><trp>Found paper</trp>",
+        thinking_activity: "<think>First thought</think><tp>Search papers</tp><trp>Found paper</trp><think>Second thought</think>",
+      }} isThinkingCollapsed={collapse.isThinkingCollapsed} onToggleThinkingCollapse={collapse.toggleThinkingCollapse} />
+    </TopicExplainerPreviewContext.Provider>;
+  }
+  render(<Example />);
+  const buttons = screen.getAllByRole("button");
+  expect(buttons.map(button => button.textContent)).toEqual([
+    "chat.thinkingDone", "chat.topicExplainer.toolCall", "chat.topicExplainer.toolResult", "chat.thinkingDone",
+  ]);
+  const panels = ["First thought", "Search papers", "Found paper", "Second thought"].map(text => screen.getByText(text));
+  expect(panels.every(panel => panel.closest("[hidden]"))).toBe(true);
+  fireEvent.click(buttons[1]);
+  fireEvent.click(buttons[3]);
+  expect(panels[1]).toBeVisible();
+  expect(panels[3]).toBeVisible();
+  expect(panels[0]).not.toBeVisible();
+  expect(panels[2]).not.toBeVisible();
+  fireEvent.click(buttons[1]);
+  expect(panels[1]).not.toBeVisible();
+  expect(panels[3]).toBeVisible();
+  expect(screen.getByText("Final explanation")).toBeVisible();
 });

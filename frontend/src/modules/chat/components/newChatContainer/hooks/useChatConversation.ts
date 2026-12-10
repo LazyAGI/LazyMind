@@ -49,7 +49,7 @@ import {
 } from "@/modules/chat/utils/message";
 import { mergeChatStreamDelta } from "@/modules/chat/utils/streamDelta";
 import { appendAcceptedSteering, applySteeringTimeline, assignKnowledgeConfirmations, assignSteeringIntent } from "@/modules/chat/utils/steeringTimeline";
-import { splitModelOutputContent, splitThinkingContent } from "@/modules/chat/utils/thinking";
+import { splitModelOutputContent, splitThinkingContent, thinkingActivityDelta } from "@/modules/chat/utils/thinking";
 import {
   buildCitedMessageText,
   MAX_CITE_MESSAGE_COUNT,
@@ -1246,6 +1246,11 @@ export function useChatConversation({
         ? splitModelOutputContent(mergedRawDelta, rawReasoningContent)
         : splitThinkingContent(mergedRawDelta, assistantMessage.reasoning_content || "");
 
+      const thinkingActivity = fencedReplacement
+        ? result.thinking_activity
+        : (assistantMessage.thinking_activity || "") +
+          (result.delta_mode === "replace" ? "" : thinkingActivityDelta(result.reasoning_content, result.delta));
+
       const questionChanged = result.ask_pending?.ask_id &&
         result.ask_pending.ask_id !== assistantMessage.ask_pending?.ask_id;
       assistantMessage = {
@@ -1275,6 +1280,7 @@ export function useChatConversation({
         run_status: finalRunTerminal?.status || assistantMessage.run_status,
         id: result.messageId,
         raw_delta: mergedRawDelta,
+        thinking_activity: thinkingActivity || undefined,
         ...(modelOutput ? { raw_reasoning_content: rawReasoningContent } : {}),
         delta: stripAskUserReceipt(
           splitResult.content,

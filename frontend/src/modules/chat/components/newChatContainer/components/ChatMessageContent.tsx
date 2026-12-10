@@ -1,3 +1,4 @@
+import { useContext } from "react";
 import { Flex, Spin, Tooltip } from "antd";
 import {
   BulbOutlined,
@@ -5,6 +6,7 @@ import {
   DownOutlined,
   LoadingOutlined,
   UpOutlined,
+  ToolOutlined,
 } from "@ant-design/icons";
 import { ChatConversationsResponseFinishReasonEnum } from "@/api/generated/chatbot-client";
 import MarkdownViewer from "@/modules/chat/components/MarkdownViewer";
@@ -12,12 +14,14 @@ import { runStatusTitleKey } from "@/modules/chat/components/RunStatusCard";
 import { getCitationSources } from "@/modules/chat/utils/sourceAdapter";
 import { stripAskUserReceipt } from "@/modules/chat/utils/message";
 import { RoleTypes } from "@/modules/chat/constants/common";
-import { formatThinkingForDisplay, hasThinkingPreviewTags, splitModelOutputContent, summarizeSearchToolsFromText } from "@/modules/chat/utils/thinking";
+import { formatThinkingForDisplay, hasThinkingPreviewTags, splitModelOutputContent, splitThinkingActivity, summarizeSearchToolsFromText } from "@/modules/chat/utils/thinking";
 import { useTranslation } from "react-i18next";
 import ChatImages from "../../ChatImages";
 import ChatFiles from "../../ChatFiles";
 import { getCiteMessages } from "../utils/citeMessage";
 import MessageArtifactLinks from '../../ArtifactPreview/MessageArtifactLinks';
+import { TopicExplainerPreviewContext } from "../../MarkdownViewer/TopicExplainerPreviewContext";
+import { TOPIC_EXPLAINER_PROFILE } from "@/modules/chat/constants/agentProfile";
 
 const PAPER_PROGRESS_LABELS: Record<string, string> = {
   paper_expansion: "paperTasks.recordsExpansion",
@@ -90,6 +94,10 @@ export default function ChatMessageContent({
 }: ChatMessageContentProps) {
   const sources = getCitationSources(item.sources);
   const { t } = useTranslation();
+  const profile = useContext(TopicExplainerPreviewContext);
+  const activity = profile === TOPIC_EXPLAINER_PROFILE && item.thinking_activity
+    ? splitThinkingActivity(item.thinking_activity)
+    : [];
   // Controller reasoning and tool progress arrive separately. For a paper workflow,
   // use only previews from the output channel, including when restoring older turns.
   const paperOutput = item.paperExpansionTurn
@@ -203,7 +211,28 @@ export default function ChatMessageContent({
         </Tooltip>
       ) : null}
       {paperOutput && !thinking && !answer && isStreaming && <Spin size="small" />}
-      {thinking && (
+      {activity.length > 0 && <div className="knowledge-tool-activity">
+        {activity.map(({ kind, text }, index) => {
+          const key = `${thinkingKey}:activity:${index}:${kind}`;
+          const collapsed = isThinkingCollapsed(key, !isStreaming || index < activity.length - 1);
+          const title = kind === "think" ? thinkingTitleKey
+            : kind === "tp" ? "chat.topicExplainer.toolCall" : "chat.topicExplainer.toolResult";
+          return <div key={key}>
+            <button type="button" className="chat-think-status" aria-expanded={!collapsed}
+              onClick={() => onToggleThinkingCollapse(key, collapsed)}>
+              {kind === "think" ? <img src={ThinkIcon} className="chat-think-icon" alt="" /> : <ToolOutlined aria-hidden />}
+              <span className="chat-think-title">{t(title)}</span>
+              {collapsed ? <UpOutlined className="chat-arrow-icon" /> : <DownOutlined className="chat-arrow-icon" />}
+            </button>
+            <div className="chat-think-text" hidden={collapsed}>
+              <MarkdownViewer sources={sources} IS_STREAMING={isStreaming && index === activity.length - 1}>
+                {formatThinkingForDisplay(text)}
+              </MarkdownViewer>
+            </div>
+          </div>;
+        })}
+      </div>}
+      {thinking && !activity.length && (
         <>
           <button
             type="button"

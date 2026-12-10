@@ -125,6 +125,7 @@ export interface ChatMessage {
   delta?: string;
   raw_delta?: string;
   raw_reasoning_content?: string;
+  thinking_activity?: string;
   delta_mode?: "append" | "replace";
   images?: {
     base64?: string;
