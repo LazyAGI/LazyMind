@@ -26,6 +26,25 @@ beforeEach(() => {
   vi.resetAllMocks();
 });
 
+it('includes persisted run context in the ZIP without including the bridge grant', async () => {
+  const time = '2026-11-26T01:00:00Z';
+  mocks.read.mockResolvedValue({ data: { result: {
+    run_id: 'run', cutoff: time, host_required: true,
+    host_grant: 'private-grant', agent: [],
+    scheduling: [{ time, event: 'workflow.started' }],
+    diagnostics: { workflow_revision_id: 'revision', controller_host: 'external-agent' },
+  } } });
+  mocks.host.mockResolvedValue({ run_id: 'run', entries: [] });
+  render(<WorkflowLogExportButton runId="run" />);
+  fireEvent.click(screen.getByRole('button'));
+  await waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(1));
+  const archive = await new JSZip().loadAsync(mocks.download.mock.calls[0][0].blob);
+  expect(JSON.parse(await archive.file('diagnostics.json')!.async('string'))).toEqual({
+    schema_version: 1, run_id: 'run', snapshot_kind: 'persisted_run_metadata',
+    workflow: { workflow_revision_id: 'revision', controller_host: 'external-agent' },
+  });
+});
+
 it.each([true, false])('settles the native save and only warns for a failure (cancelled: %s)', async cancelled => {
   const parent = window.parent;
   const location = window.location.href;

@@ -60,6 +60,14 @@ export function WorkflowLogExportButton({ runId }: { runId: string }) {
       } else if (!add('native-agent.jsonl', data.agent)) {
         missing.push(t('chat.workflowLogsNoNativeAgent'));
       }
+      if (data.diagnostics && Object.keys(zip.files).length) {
+        zip.file('diagnostics.json', JSON.stringify({
+          schema_version: 1,
+          run_id: runId,
+          snapshot_kind: 'persisted_run_metadata',
+          workflow: data.diagnostics,
+        }, null, 2) + '\n');
+      }
       if (!current()) return;
       if (Object.keys(zip.files).length === 0) {
         message.warning(missing.join(' · '));

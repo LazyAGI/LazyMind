@@ -89,7 +89,10 @@ func (h Handler) RunLogs(w http.ResponseWriter, r *http.Request) {
 			logs.HostGrant = issueHostLogGrant(runID, owner, binding, cutoff, now)
 		}
 	}
-	writeJSON(w, http.StatusOK, envelope{Data: logs})
+	writeJSON(w, http.StatusOK, envelope{Data: struct {
+		runLogs
+		Diagnostics *runLogDiagnostics `json:"diagnostics,omitempty"`
+	}{runLogs: logs, Diagnostics: h.readRunLogDiagnostics(r.Context(), runID, owner)}})
 }
 
 func (h Handler) logSession(ctx context.Context, runID, owner string) (orm.WorkflowSession, error) {
@@ -151,7 +154,7 @@ func (h Handler) readRunLogs(ctx context.Context, session orm.WorkflowSession, o
 			if logErrorCode.MatchString(attempt.TerminalCode) {
 				state.ErrorCode = attempt.TerminalCode
 				if state.Status == "failed" {
-					state.ErrorSummary = "Workflow step failed"
+					state.ErrorSummary = runLogErrorSummary(state.ErrorCode)
 				}
 			}
 			logs.Scheduling = append(logs.Scheduling, state)
