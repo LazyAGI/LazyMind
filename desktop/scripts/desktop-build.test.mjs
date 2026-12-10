@@ -377,12 +377,14 @@ test("Windows installer replaces legacy uninstallers with the fixed embedded uni
   const source = readFileSync(installerScript, "utf8");
   const init = nsisMacro(source, "customInit");
   const check = nsisMacro(source, "customCheckAppRunning");
+  const versionCheck = source.match(/^\s*Function LMCheckInstalledVersion\s*\r?\n([\s\S]*?)^\s*FunctionEnd\b/m)?.[1] ?? "";
 
   assert.match(
     init,
     /File \/oname=\$PLUGINSDIR\\lazymind-upgrade-uninstaller\.exe "\$\{UNINSTALLER_OUT_FILE\}"/,
   );
-  assert.match(init, /ReadRegStr \$LegacyUninstallString HKCU "\$\{UNINSTALL_REGISTRY_KEY\}" "UninstallString"/);
+  assert.match(init, /^\s*Call LMCheckInstalledVersion\s*$/m);
+  assert.match(versionCheck, /ReadRegStr \$LegacyUninstallString HKCU "\$\{UNINSTALL_REGISTRY_KEY\}" "UninstallString"/);
   assert.match(
     check,
     /LMProcessCheckDone:[\s\S]*!ifndef BUILD_UNINSTALLER[\s\S]*\$LegacyUninstallString != ""[\s\S]*\$InstalledVersion != ""[\s\S]*CopyFiles \/SILENT "\$UpgradeUninstaller" "\$INSTDIR\\\$\{UNINSTALL_FILENAME\}"/,
