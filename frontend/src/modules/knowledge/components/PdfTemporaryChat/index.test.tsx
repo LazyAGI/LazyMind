@@ -371,7 +371,48 @@ it('keeps ordinary PDFs in document chat when the library is not a paper collect
  expect(container.querySelector('.pdf-temporary-chat--paper')).toBeNull();
  expect(screen.getByRole('button',{name:/knowledge.pdfChatSave/})).toBeInTheDocument();
  expect(screen.queryByText('Make sense of this paper')).toBeNull();
- expect(chatActions.composer).toMatchObject({composerVariant:'default',showModelSelector:false,modelSelectionDraft:false});
+ expect(chatActions.composer).toMatchObject({composerVariant:'default',showModelSelector:true,modelSelectionDraft:true});
+});
+
+it("uses a draft model for the first TXT turn and the conversation model after confirmation", async () => {
+  getDocumentParseStatus.mockResolvedValueOnce({ status: "parsed" });
+  render(<PdfTemporaryChat datasetId="d" documentId="model-selection-txt" fileName="notes.txt" onClose={vi.fn()} />);
+  await waitFor(() => expect(chatActions.composer.canChat).toBe(true));
+  expect.soft(chatActions.composer).toMatchObject({
+    composerVariant: "default",
+    showModelSelector: true,
+    modelSelectionDraft: true,
+  });
+
+  const draftId = chatActions.composer.sessionId as string;
+  const prepare = vi.fn();
+  const input = [{ input_type: "text", text: "What is the verification code?" }];
+  const selection = { mode: "fixed", model_id: "model-a", source: "own" };
+  chatActions.openSSE?.(input, ChatConversationsRequestActionEnum.ChatActionNext, {}, {
+    __prepareClientConversationId: prepare,
+    initial_model_selection: selection,
+  });
+  expect.soft(prepare).toHaveBeenCalledOnce();
+  expect.soft(prepare).toHaveBeenCalledWith(draftId);
+  expect(JSON.parse(requests.options[0].payload)).toMatchObject({
+    conversation_id: draftId,
+    initial_model_selection: selection,
+    document_context: { dataset_id: "d", document_id: "model-selection-txt" },
+  });
+
+  // The backend echoes this same ID once it has created the conversation.
+  const acknowledge = chatActions.composer.onConversationIdChange as (id: string) => void;
+  act(() => acknowledge(draftId));
+  expect(chatActions.composer).toMatchObject({ showModelSelector: true, modelSelectionDraft: false, sessionId: draftId });
+
+  prepare.mockClear();
+  chatActions.openSSE?.(input, ChatConversationsRequestActionEnum.ChatActionNext, {}, {
+    __prepareClientConversationId: prepare,
+  });
+  expect(prepare).not.toHaveBeenCalled();
+  const nextPayload = JSON.parse(requests.options[1].payload);
+  expect(nextPayload.conversation_id).toBe(draftId);
+  expect(nextPayload).not.toHaveProperty("initial_model_selection");
 });
 
 it('lets the workspace title bar start a new paper conversation without remounting chat',()=>{

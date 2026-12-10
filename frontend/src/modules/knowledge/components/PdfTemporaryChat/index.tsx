@@ -339,6 +339,12 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     extras?: Record<string, unknown>,
   ) => {
     ++historyVersion.current;
+    const { __prepareClientConversationId: prepareClientConversationId, ...requestExtras } = extras ?? {};
+    // The server echoes this client-generated ID when creating the conversation.
+    // Register it so the composer can switch from its draft to the saved model.
+    if (!conversationCreated && typeof prepareClientConversationId === "function") {
+      prepareClientConversationId(conversationId);
+    }
     if (!activeTitle.current) activeTitle.current = input.find(item => item.text?.trim())?.text?.trim() || "";
     return new SSE(CHAT_STREAM_URL, {
       method: Method.POST,
@@ -349,7 +355,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       },
       timeout: 1800000,
       payload: JSON.stringify({
-        ...extras,
+        ...requestExtras,
         action,
         conversation_id: conversationId,
         conversation: {
@@ -567,10 +573,10 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
           showSkillDeposit={false}
           showConversationConfig={false}
           vlmReady={vlmReady}
-          showModelSelector={isPaper}
+          showModelSelector
           composerVariant={isPaper ? "paper" : "default"}
           paperFollowUps={isPaper}
-          modelSelectionDraft={isPaper && !conversationCreated}
+          modelSelectionDraft={!conversationCreated}
           allowLocalWorkspace={false}
           fixedThinkingDepth="low"
         />
