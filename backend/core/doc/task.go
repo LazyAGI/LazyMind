@@ -1724,7 +1724,7 @@ func startParseTasksAtLevel(ctx context.Context, userID, datasetID string, taskI
 				resultsByTaskID[taskID] = StartTaskResult{TaskID: taskID, DocumentID: docRow.ID, DisplayName: docRow.DisplayName, Status: "FAILED", SubmitStatus: "REJECTED", Message: "prebuilt text object is missing"}
 				continue
 			}
-		} else {
+		} else if !submittedExt.IndexRequested {
 			bindNativeIndexTask(ctx, datasetID, docRow.ID, taskRow.ID, processingLevel, llmConfig["_embedding_generation"].(int64))
 		}
 		if normalizeSpreadsheetDirectParse(&dExt) || normalizeLocalOfficeDirectParse(&dExt, parseProfile) {
@@ -2415,7 +2415,7 @@ func bindExternalBatchAddResults(datasetID string, baseTasks []orm.Task, baseDoc
 				if newLazyllmTask == "" {
 					return errors.New("索引服务未返回任务编号，请检查知识库的索引配置后重试。")
 				}
-				if err := markTextIndexQueued(tx, baseTask, now); err != nil {
+				if err := markTextIndexQueued(tx, baseTask, ext.ProcessingRevision, now); err != nil {
 					return err
 				}
 			}
@@ -3098,12 +3098,20 @@ func startReparseTasksInternalAtLevel(r *http.Request, datasetID string, taskIDs
 		Str("reparse_mode", reparseMode).
 		Str("strategy", strategy).
 		Msg("submitting reparse batch to doc service")
-	if strategy == "rebuild" {
-		if err := markSourceRebuildPending(r.Context(), store.DB(), datasetID, taskRows); err != nil {
+	var ordinaryTasks []orm.Task
+	for _, task := range taskRows {
+		var ext taskExt
+		_ = json.Unmarshal(task.Ext, &ext)
+		if !ext.IndexRequested {
+			ordinaryTasks = append(ordinaryTasks, task)
+		}
+	}
+	if strategy == "rebuild" && len(ordinaryTasks) > 0 {
+		if err := markSourceRebuildPending(r.Context(), store.DB(), datasetID, ordinaryTasks); err != nil {
 			return results, err
 		}
 	}
-	for _, task := range taskRows {
+	for _, task := range ordinaryTasks {
 		bindNativeIndexTask(r.Context(), datasetID, task.DocID, task.ID, processingLevel, llmConfig["_embedding_generation"].(int64))
 	}
 	lazyllmTaskIDs, err := callExternalReparseDocs(r, reparseRequest{DocIDs: docIDs, KbID: kbID, NgNames: ngNames, Strategy: strategy, IdempotencyKey: parseSubmissionKey(datasetID, taskRows), ModelConfig: llmConfig, OCRConfig: ocrConfig, ProcessingLevel: processingLevel})
@@ -3170,7 +3178,7 @@ func publishReparseSubmission(ctx context.Context, db *gorm.DB, dataset orm.Data
 			return err
 		}
 		if ext.IndexRequested {
-			if err := markTextIndexQueued(tx, taskRow, now); err != nil {
+			if err := markTextIndexQueued(tx, taskRow, ext.ProcessingRevision, now); err != nil {
 				return err
 			}
 		}

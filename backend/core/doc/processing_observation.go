@@ -66,12 +66,18 @@ func loadProcessingSnapshot(ctx context.Context, db, lazyDB *gorm.DB, datasetID,
 			q = q.Where("tasks.doc_id IN ?", documentIDs[0])
 		}
 		// Creation order, not update order: an older task finishing late cannot win.
-		q = q.Where(`NOT EXISTS (SELECT 1 FROM tasks newer WHERE newer.dataset_id = tasks.dataset_id AND newer.doc_id = tasks.doc_id AND newer.deleted_at IS NULL AND (newer.created_at > tasks.created_at OR (newer.created_at = tasks.created_at AND newer.id > tasks.id)))`)
-		if err := q.Find(&tasks).Error; err != nil {
+		q = q.Where(`NOT EXISTS (SELECT 1 FROM tasks newer WHERE newer.dataset_id = tasks.dataset_id AND newer.doc_id = tasks.doc_id
+			AND newer.deleted_at IS NULL AND (newer.created_at > tasks.created_at OR (newer.created_at = tasks.created_at AND newer.id > tasks.id))
+			AND (` + newerProcessingAttempt + ` OR (COALESCE(tasks.lazyllm_task_id, '') = '' AND COALESCE(tasks.ext ->> 'processing_level', '') = '')))`)
+		if err := q.Order("tasks.created_at DESC, tasks.id DESC").Find(&tasks).Error; err != nil {
 			return err
 		}
 		for _, task := range tasks {
-			snapshot.tasks[task.DocID] = task
+			var ext taskExt
+			_ = json.Unmarshal(task.Ext, &ext)
+			if _, exists := snapshot.tasks[task.DocID]; !exists || task.LazyllmTaskID != "" || ext.ProcessingLevel != "" {
+				snapshot.tasks[task.DocID] = task
+			}
 		}
 		return nil
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
@@ -200,6 +206,15 @@ func (snapshot processingSnapshot) observe(document orm.Document) (orm.DocumentP
 		state = unknownProcessingState(document)
 	}
 	task, hasTask := snapshot.tasks[document.ID]
+	var ext taskExt
+	_ = json.Unmarshal(task.Ext, &ext)
+	if ext.IndexRequested && ext.ProcessingRevision == snapshot.dataset.ProcessingRevision &&
+		task.LazyllmTaskID == "" && ext.TaskState == string(TaskStateFailed) && state.ParseStatus == "succeeded" {
+		state.IndexStatus = "failed"
+		state.IndexErrorCode = "INDEX_SUBMIT_FAILED"
+		state.IndexErrorMessage = ext.ErrorMessage
+		return state, "FAILED"
+	}
 	if state.EmbeddingVersion == embeddingVersionReembedManual && (!hasTask || state.IndexArtifactRef != "core-task:"+task.ID) {
 		state.IndexStatus = "pending"
 		return state, ""
@@ -220,8 +235,6 @@ func (snapshot processingSnapshot) observe(document orm.Document) (orm.DocumentP
 	if !hasTask {
 		return state, ""
 	}
-	var ext taskExt
-	_ = json.Unmarshal(task.Ext, &ext)
 	if ext.ProcessingLevel == ProcessingLevelStored {
 		return state, ""
 	}
@@ -300,6 +313,11 @@ func (snapshot processingSnapshot) observe(document orm.Document) (orm.DocumentP
 	state.ParseStatus = status
 	if status == "failed" && detail[1] != "" {
 		state.ParseErrorCode, state.ParseErrorMessage = detail[0], detail[1]
+		for _, stage := range []*string{&state.ChunkStatus, &state.IndexStatus} {
+			if *stage != "succeeded" {
+				*stage = "unknown"
+			}
+		}
 		return state, raw
 	}
 	// Historical tasks prove parsing only. Other stages require the level and

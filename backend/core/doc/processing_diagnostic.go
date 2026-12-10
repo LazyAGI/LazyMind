@@ -24,7 +24,7 @@ const vectorWriteFailure = "[_DocumentStore] Failed to upsert segments for group
 func isMinerUAuthFailure(code, message string) bool {
 	message = strings.ToLower(message)
 	return strings.Contains(message, "mineru") &&
-		(strings.EqualFold(code, "KeyAuthError") || strings.Contains(message, "401") || strings.Contains(message, "403"))
+		((strings.EqualFold(code, "KeyAuthError") || strings.EqualFold(code, "AllKeysExhaustedError")) || strings.Contains(message, "401") || strings.Contains(message, "403"))
 }
 
 func isVectorWriteFailure(message string) bool {

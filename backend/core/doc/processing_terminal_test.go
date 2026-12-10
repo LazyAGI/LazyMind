@@ -1,9 +1,11 @@
 package doc
 
 import (
+	"gorm.io/gorm"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ func TestProcessingProjectsCurrentFailureToItsStage(t *testing.T) {
 		name, level, code, message, parse, index, stage, explanation string
 	}{
 		{"paper.pdf", ProcessingLevelParsed, "KeyAuthError", "401 for https://mineru.net/api/v4/file-urls/batch", "failed", "pending", "parse", "检查或更新 MinerU API Key"},
+		{"other-paper.pdf", ProcessingLevelParsed, "AllKeysExhaustedError", "LazyMindMineruPDFReader: all keys exhausted", "failed", "pending", "parse", "检查或更新 MinerU API Key"},
 		{"figure.png", ProcessingLevelIndexed, "RuntimeError", "[_DocumentStore] Failed to upsert segments for group block", "succeeded", "failed", "index", "向量索引"},
 		{"notes.txt", ProcessingLevelIndexed, "RuntimeError", "[_DocumentStore] Failed to upsert segments for group block", "succeeded", "failed", "index", "向量索引"},
 		{"broken.pdf", ProcessingLevelIndexed, "ValueError", "PDF extraction failed", "failed", "pending", "parse", "PDF extraction failed"},
@@ -29,6 +32,9 @@ func TestProcessingProjectsCurrentFailureToItsStage(t *testing.T) {
 			document := orm.Document{ID: "doc", DatasetID: "ds", DisplayName: tc.name, LazyllmDocID: "remote"}
 			state := newDocumentProcessingState("ds", "doc", now)
 			state.ParseStatus = "running"
+			if tc.level == ProcessingLevelIndexed && tc.stage == "parse" {
+				state.IndexStatus, state.ChunkStatus = "queued", "running"
+			}
 			task := orm.Task{ID: "core-task", DatasetID: "ds", DocID: "doc", TaskType: string(TaskTypeParse),
 				LazyllmTaskID: "remote-task", BaseModel: orm.BaseModel{CreatedAt: now, UpdatedAt: now}, Ext: mustJSON(taskExt{ProcessingLevel: tc.level, ProcessingRevision: 1, TaskState: string(TaskStateRunning)})}
 			remote := readonlyorm.LazyLLMDocServiceTaskRow{TaskID: task.LazyllmTaskID, DocID: document.LazyllmDocID, KbID: "kb",
@@ -94,5 +100,60 @@ func TestProcessingProjectsCurrentFailureToItsStage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestProcessingPollKeepsTerminalResultWhenAnOlderObservationArrives(t *testing.T) {
+	t.Setenv("LAZYMIND_RAG_ENABLED", "true")
+	db := newDocumentTestDB(t)
+	now := time.Now().UTC()
+	seedDocumentServiceDatasetWithKBAndAlgo(t, db, "ds", "kb", "general_algo", "owner", now)
+	document := orm.Document{ID: "doc", DatasetID: "ds", LazyllmDocID: "remote"}
+	state := newDocumentProcessingState("ds", "doc", now)
+	state.ParseStatus, state.IndexStatus = "running", "queued"
+	task := orm.Task{ID: "submitted", DatasetID: "ds", DocID: "doc", TaskType: string(TaskTypeParse), LazyllmTaskID: "remote-task",
+		BaseModel: orm.BaseModel{CreatedAt: now}, Ext: mustJSON(taskExt{ProcessingLevel: ProcessingLevelIndexed, ProcessingRevision: 1})}
+	draft := orm.Task{ID: "draft", DatasetID: "ds", DocID: "doc", TaskType: string(TaskTypeReparse),
+		BaseModel: orm.BaseModel{CreatedAt: now.Add(time.Second)}, Ext: mustJSON(taskExt{TaskState: string(TaskStateCreating)})}
+	remote := readonlyorm.LazyLLMDocServiceTaskRow{TaskID: task.LazyllmTaskID, DocID: "remote", KbID: "kb", Status: "WAITING", CreatedAt: now}
+	for _, row := range []any{&document, &state, &task, &draft, &remote} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	var paused atomic.Bool
+	waitingRead, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	const callback = "test:pause-waiting-index-poll"
+	if err := db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		row, ok := tx.Statement.Dest.(*readonlyorm.LazyLLMDocServiceTaskRow)
+		if ok && row.Status == "WAITING" && paused.CompareAndSwap(false, true) {
+			close(waitingRead)
+			<-resume
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Callback().Query().Remove(callback)
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	go func() {
+		syncProcessingTaskStates(r, "ds")
+		close(done)
+	}()
+	defer func() { close(resume); <-done }()
+	select {
+	case <-waitingRead:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a newer unsubmitted draft masked the accepted index attempt")
+	}
+	if err := db.Model(&remote).Update("status", "SUCCESS").Error; err != nil {
+		t.Fatal(err)
+	}
+	syncProcessingTaskStates(r, "ds")
+	// Release the old snapshot before asserting the persisted result.
+	resume <- struct{}{}
+	<-done
+	if err := db.Where("dataset_id = ? AND document_id = ?", "ds", "doc").Take(&state).Error; err != nil ||
+		state.ParseStatus != "succeeded" || state.IndexStatus != "succeeded" {
+		t.Fatalf("earlier poll overwrote terminal state: %+v %v", state, err)
 	}
 }
