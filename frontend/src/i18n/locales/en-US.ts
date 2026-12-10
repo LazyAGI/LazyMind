@@ -8691,6 +8691,8 @@ const enUS = {
     memorySkillOrganizeApprovalReject: "Reject selected ({{count}})",
     memorySkillOrganizeApprovalRevoke: "Revoke selected ({{count}})",
     memorySkillOrganizeApprovalAccepted: "Accepted; revoke separately",
+    memorySkillOrganizeApprovalStale: "Version expired",
+    memorySkillOrganizeApprovalStaleHint: "The skill has changed. Run organize again on its current version.",
     memorySkillOrganizeApprovalEmpty: "This organize run has no results waiting for approval",
     memorySkillOrganizeApprovalReload: "Reload",
     memorySkillOrganizeApprovalSelectAll: "Select all pending items",

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Checkbox, Empty } from "antd";
 import {
   listSkillOrganizeApprovals,
@@ -33,6 +33,11 @@ const typeKind = (type: string): StatusKind => {
   return "refactor";
 };
 
+type ApprovalRow = { task: SkillOrganizeApprovalTask; item: SkillOrganizeApprovalItem };
+const rowKey = (task: SkillOrganizeApprovalTask, item: SkillOrganizeApprovalItem) => JSON.stringify([task.requestId, item.id]);
+const requestFailed = "admin.memorySkillOrganizeApprovalRequestFailed";
+const expectedStatus = { accept: "accepted", reject: "rejected", revoke: "pending" };
+
 export default function SkillOrganizeApprovalPanel({
   t,
   hiddenRequestId = "",
@@ -47,39 +52,49 @@ export default function SkillOrganizeApprovalPanel({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{ succeeded: number; failed: number }>();
+  const [requestErrors, setRequestErrors] = useState(new Map<string, { status: string; message: string }>());
+  const reloadSequence = useRef(0);
+  const applying = useRef(false);
   const [selectedPending, setSelectedPending] = useState<Set<string>>(new Set());
   const [selectedAccepted, setSelectedAccepted] = useState<Set<string>>(new Set());
 
   const reload = useCallback(async () => {
+    const sequence = ++reloadSequence.current;
     setLoading(true);
     setError("");
     try {
       const next = await listSkillOrganizeApprovals();
+      if (sequence !== reloadSequence.current) return;
       setTasks(next);
-      const visibleIds = new Set(next.flatMap((task) => task.requestId === hiddenRequestId ? [] : task.items.map((item) => `${task.requestId}:${item.id}`)));
-      setSelectedPending((previous) => new Set([...previous].filter((id) => visibleIds.has(id))));
-      setSelectedAccepted((previous) => new Set([...previous].filter((id) => visibleIds.has(id))));
+      const keysFor = (status: string) => new Set(next.flatMap((task) =>
+        task.requestId === hiddenRequestId ? [] :
+          task.items.filter((item) => item.status === status).map((item) => rowKey(task, item)),
+      ));
+      const pendingKeys = keysFor("pending");
+      const acceptedKeys = keysFor("accepted");
+      setSelectedPending((previous) => new Set([...previous].filter((key) => pendingKeys.has(key))));
+      setSelectedAccepted((previous) => new Set([...previous].filter((key) => acceptedKeys.has(key))));
     } catch {
-      setError("admin.memorySkillOrganizeApprovalRequestFailed");
+      if (sequence === reloadSequence.current) setError(requestFailed);
     } finally {
-      setLoading(false);
+      if (sequence === reloadSequence.current) setLoading(false);
     }
   }, [hiddenRequestId]);
 
   useEffect(() => {
     void reload();
+    return () => { reloadSequence.current += 1; };
   }, [reload, refreshToken]);
 
-  const visible = tasks
-    .map((task) => ({ ...task, items: task.requestId === hiddenRequestId ? [] : task.items }))
-    .filter((task) => task.items.length > 0 || task.error);
-  const pending = visible.flatMap((task) => task.items.filter((item) => item.status !== "accepted").map((item) => ({ task, item })));
-  const accepted = visible.flatMap((task) => task.items.filter((item) => item.status === "accepted").map((item) => ({ task, item })));
+  const visible = tasks.filter((task) => task.requestId !== hiddenRequestId && (task.items.length > 0 || task.error));
+  const rows = visible.flatMap((task) => task.items.map((item) => ({ task, item })));
+  const pending = rows.filter(({ item }) => item.status === "pending");
+  const accepted = rows.filter(({ item }) => item.status === "accepted");
+  const pendingSelection = pending.filter(({ task, item }) => selectedPending.has(rowKey(task, item)));
+  const acceptedSelection = accepted.filter(({ task, item }) => selectedAccepted.has(rowKey(task, item)));
   useEffect(() => { onPendingCountChange?.(pending.length); }, [pending.length, onPendingCountChange]);
   useEffect(() => { onApplyingChange?.(busy); }, [busy, onApplyingChange]);
-
-  const pendingKey = (task: SkillOrganizeApprovalTask, item: SkillOrganizeApprovalItem) => `${task.requestId}:${item.id}`;
 
   const toggle = (bucket: "pending" | "accepted", key: string, checked: boolean) => {
     const update = bucket === "pending" ? setSelectedPending : setSelectedAccepted;
@@ -91,37 +106,64 @@ export default function SkillOrganizeApprovalPanel({
     });
   };
 
-  const resolve = async (action: "accept" | "reject" | "revoke", keys: string[]) => {
-    if (busy || !keys.length) return;
+  const resolve = async (action: "accept" | "reject" | "revoke", selection: ApprovalRow[]) => {
+    if (applying.current || !selection.length) return;
+    applying.current = true;
+    reloadSequence.current += 1;
     setBusy(true);
-    setNotice("");
+    setNotice(undefined);
     setError("");
-    const groups = new Map<string, string[]>();
-    keys.forEach((key) => {
-      const separator = key.indexOf(":");
-      const requestId = key.slice(0, separator);
-      const itemId = key.slice(separator + 1);
-      groups.set(requestId, [...(groups.get(requestId) ?? []), itemId]);
-    });
+    const groups = new Map<string, ApprovalRow[]>();
+    const changed = new Map<string, string>();
+    const unresolved = new Map<string, { status: string; message: string }>();
+    for (const row of selection) {
+      const requestId = row.task.requestId;
+      const group = groups.get(requestId) ?? [];
+      group.push(row);
+      groups.set(requestId, group);
+    }
     let succeeded = 0;
-    let failed = 0;
     try {
-      for (const [requestId, itemIds] of groups) {
-        const results = await resolveSkillOrganizeApprovals(requestId, itemIds, action);
-        results.forEach((result) => {
-          if (result.status === "failed" || result.error) failed += 1;
-          else succeeded += 1;
-        });
-        if (results.some((result) => result.error)) {
-          setError(results.find((result) => result.error)?.error || "admin.memorySkillOrganizeApprovalRequestFailed");
+      for (const [requestId, group] of groups) {
+        const ids = group.map(({ item }) => item.id);
+        const results = await resolveSkillOrganizeApprovals(requestId, ids, action).catch(() => []);
+        const byId = new Map(results.map((result) => [result.id, result]));
+        for (const { task, item } of group) {
+          const result = byId.get(item.id);
+          const key = rowKey(task, item);
+          if (result?.status === expectedStatus[action] && !result.error) {
+            succeeded += 1;
+            changed.set(key, result.status);
+          } else if (result?.status === "stale" && action === "accept") {
+            changed.set(key, "stale");
+          } else {
+            unresolved.set(key, { status: item.status, message: result?.error || "" });
+          }
         }
       }
-      setNotice(t("admin.memorySkillOrganizeApprovalResult", { succeeded, failed }));
-      if (succeeded) await onApplied?.();
+      setTasks((previous) => previous.map((task) => ({
+        ...task,
+        items: task.items.flatMap((item) => {
+          const status = changed.get(rowKey(task, item));
+          if (status === "rejected") return [];
+          return status ? [{ ...item, status, error: "" }] : [item];
+        }),
+      })));
+      setSelectedPending((previous) => new Set([...previous].filter((key) => !changed.has(key))));
+      setSelectedAccepted((previous) => new Set([...previous].filter((key) => !changed.has(key))));
+      setRequestErrors((previous) => {
+        const next = new Map(previous);
+        for (const { task, item } of selection) next.delete(rowKey(task, item));
+        for (const [key, failure] of unresolved) next.set(key, failure);
+        return next;
+      });
+      setNotice({ succeeded, failed: selection.length - succeeded });
       await reload();
+      if (succeeded) await onApplied?.();
     } catch {
-      setError("admin.memorySkillOrganizeApprovalRequestFailed");
+      setError(requestFailed);
     } finally {
+      applying.current = false;
       setBusy(false);
     }
   };
@@ -129,23 +171,29 @@ export default function SkillOrganizeApprovalPanel({
   if (!expanded) return null;
 
   const renderItem = (task: SkillOrganizeApprovalTask, item: SkillOrganizeApprovalItem, bucket: "pending" | "accepted") => {
-    const key = pendingKey(task, item);
+    const key = rowKey(task, item);
+    const stale = item.status === "stale";
+    const failure = requestErrors.get(key);
+    const reason = failure?.status === item.status ? (failure.message || item.error || t(requestFailed)) : item.error;
     const selected = bucket === "pending" ? selectedPending : selectedAccepted;
     return (
       <article key={key} className="skill-draft-review__package">
         <header>
           <Checkbox
             aria-label={item.targetName || item.sourceKeys[0] || item.id}
-            checked={selected.has(key)}
-            disabled={busy}
+            checked={!stale && selected.has(key)}
+            disabled={busy || loading || stale}
             onChange={(event) => toggle(bucket, key, event.target.checked)}
           >
             {item.targetName || item.sourceKeys[0] || item.id}
           </Checkbox>
           <StatusMark kind={typeKind(item.type)}>{t(typeLabel(item.type))}</StatusMark>
+          {stale ? <StatusMark kind="failed">{t("admin.memorySkillOrganizeApprovalStale")}</StatusMark> : null}
           {item.deleteKeys.length ? <span>{t("admin.memorySkillOrganizeApprovalSources", { keys: item.deleteKeys.join("、") })}</span> : null}
           {item.dependsOn.length ? <span>{t("admin.memorySkillOrganizeApprovalDepends", { ids: item.dependsOn.join("、") })}</span> : null}
         </header>
+        {stale ? <SkillModuleState tone="warning">{t("admin.memorySkillOrganizeApprovalStaleHint")}</SkillModuleState> :
+          reason ? <SkillModuleState tone="warning">{reason}</SkillModuleState> : null}
         {bucket === "pending" && item.content ? <pre className="skill-draft-review__file"><code>{item.content}</code></pre> : null}
       </article>
     );
@@ -162,23 +210,23 @@ export default function SkillOrganizeApprovalPanel({
       </header>
       <div className="skill-draft-review__actions">
         <Checkbox
-          disabled={busy || !pending.length}
-          checked={pending.length > 0 && pending.every(({ task, item }) => selectedPending.has(pendingKey(task, item)))}
-          indeterminate={selectedPending.size > 0 && selectedPending.size < pending.length}
-          onChange={(event) => setSelectedPending(event.target.checked ? new Set(pending.map(({ task, item }) => pendingKey(task, item))) : new Set())}
+          disabled={busy || loading || !pending.length}
+          checked={pending.length > 0 && pendingSelection.length === pending.length}
+          indeterminate={pendingSelection.length > 0 && pendingSelection.length < pending.length}
+          onChange={(event) => setSelectedPending(event.target.checked ? new Set(pending.map(({ task, item }) => rowKey(task, item))) : new Set())}
         >
           {t("admin.memorySkillOrganizeApprovalSelectAll")}
         </Checkbox>
         <Button onClick={() => void reload()} disabled={loading || busy}>{t("admin.memorySkillOrganizeApprovalReload")}</Button>
-        <Button type="primary" loading={busy} disabled={!selectedPending.size} onClick={() => void resolve("accept", [...selectedPending])}>
-          {t("admin.memorySkillOrganizeApprovalAccept", { count: selectedPending.size })}
+        <Button type="primary" loading={busy} disabled={loading || !pendingSelection.length} onClick={() => void resolve("accept", pendingSelection)}>
+          {t("admin.memorySkillOrganizeApprovalAccept", { count: pendingSelection.length })}
         </Button>
-        <Button danger disabled={busy || !selectedPending.size} onClick={() => void resolve("reject", [...selectedPending])}>
-          {t("admin.memorySkillOrganizeApprovalReject", { count: selectedPending.size })}
+        <Button danger disabled={busy || loading || !pendingSelection.length} onClick={() => void resolve("reject", pendingSelection)}>
+          {t("admin.memorySkillOrganizeApprovalReject", { count: pendingSelection.length })}
         </Button>
       </div>
       {error ? <SkillModuleState tone="error">{error.startsWith("admin.") ? t(error) : error}</SkillModuleState> : null}
-      {notice ? <SkillModuleState tone={error ? "warning" : "success"}>{notice}</SkillModuleState> : null}
+      {notice ? <SkillModuleState tone={notice.failed > 0 ? "warning" : "success"}>{t("admin.memorySkillOrganizeApprovalResult", notice)}</SkillModuleState> : null}
       {loading ? <SkillModuleState tone="loading">{t("admin.memorySkillDraftReviewLoading")}</SkillModuleState> : null}
       {!loading && !visible.length ? <Empty description={t("admin.memorySkillOrganizeApprovalEmpty")} /> : null}
       {visible.map((task) => (
@@ -192,16 +240,16 @@ export default function SkillOrganizeApprovalPanel({
         <div>
           <div className="skill-draft-review__actions">
             <Checkbox
-              disabled={busy}
-              checked={accepted.every(({ task, item }) => selectedAccepted.has(pendingKey(task, item)))}
-              indeterminate={selectedAccepted.size > 0 && selectedAccepted.size < accepted.length}
-              onChange={(event) => setSelectedAccepted(event.target.checked ? new Set(accepted.map(({ task, item }) => pendingKey(task, item))) : new Set())}
+              disabled={busy || loading}
+              checked={acceptedSelection.length === accepted.length}
+              indeterminate={acceptedSelection.length > 0 && acceptedSelection.length < accepted.length}
+              onChange={(event) => setSelectedAccepted(event.target.checked ? new Set(accepted.map(({ task, item }) => rowKey(task, item))) : new Set())}
             >
               {t("admin.memorySkillOrganizeApprovalSelectAccepted")}
             </Checkbox>
             <span>{t("admin.memorySkillOrganizeApprovalAccepted")}</span>
-            <Button disabled={busy || !selectedAccepted.size} onClick={() => void resolve("revoke", [...selectedAccepted])}>
-              {t("admin.memorySkillOrganizeApprovalRevoke", { count: selectedAccepted.size })}
+            <Button disabled={busy || loading || !acceptedSelection.length} onClick={() => void resolve("revoke", acceptedSelection)}>
+              {t("admin.memorySkillOrganizeApprovalRevoke", { count: acceptedSelection.length })}
             </Button>
           </div>
           {accepted.map(({ task, item }) => renderItem(task, item, "accepted"))}

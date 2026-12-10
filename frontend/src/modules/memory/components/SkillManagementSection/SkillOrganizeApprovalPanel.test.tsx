@@ -68,6 +68,50 @@ describe("SkillOrganizeApprovalPanel", () => {
     expect(onApplied).toHaveBeenCalled();
   });
 
+  it("keeps mixed results by batch and only retains actionable selections after reload", async () => {
+    const stale = { ...meeting, id: "3", targetName: "过期提案" };
+    const other = { ...meeting, targetName: "另一批次的提案" };
+    const initial = [
+      { requestId: "first", items: [merge, meeting, stale], error: "" },
+      { requestId: "other", items: [other], error: "" },
+    ];
+    const refreshed = [
+      { requestId: "first", items: [
+        { ...merge, status: "accepted" },
+        { ...meeting, error: "先处理草稿" },
+        { ...stale, status: "stale" },
+      ], error: "" },
+      { requestId: "other", items: [{ ...other, status: "accepted" }], error: "" },
+    ];
+    api.listSkillOrganizeApprovals.mockResolvedValueOnce(initial).mockResolvedValue(refreshed);
+    api.resolveSkillOrganizeApprovals
+      .mockResolvedValueOnce([
+        { id: "0", status: "accepted", error: "" },
+        { id: "1", status: "failed", error: "先处理草稿" },
+        { id: "3", status: "stale", error: "版本已变化" },
+      ])
+      .mockResolvedValueOnce([{ id: "1", status: "accepted", error: "" }]);
+    render(<SkillOrganizeApprovalPanel t={t} expanded refreshToken={1} onExpandedChange={vi.fn()} />);
+
+    await screen.findByText("过期提案");
+    fireEvent.click(screen.getByRole("checkbox", { name: "admin.memorySkillOrganizeApprovalSelectAll" }));
+    fireEvent.click(screen.getByRole("button", { name: /memorySkillOrganizeApprovalAccept/ }));
+
+    await waitFor(() => expect(screen.getByText(/"succeeded":2,"failed":2/).parentElement).toHaveClass("is-warning"));
+    expect(screen.getByRole("button", { name: /memorySkillOrganizeApprovalAccept.*"count":1/ })).toBeEnabled();
+    expect(screen.getByRole("checkbox", { name: "过期提案" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "论文精读" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "另一批次的提案" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "会议纪要" })).toBeChecked();
+    expect(screen.getByText("先处理草稿").closest("article")).toHaveTextContent("会议纪要");
+    expect(screen.getByText("admin.memorySkillOrganizeApprovalStaleHint").closest("article")).toHaveTextContent("过期提案");
+
+    fireEvent.click(screen.getByRole("button", { name: "admin.memorySkillOrganizeApprovalReload" }));
+    await waitFor(() => expect(api.listSkillOrganizeApprovals).toHaveBeenCalledTimes(3));
+    expect(screen.getByText("先处理草稿")).toBeVisible();
+    expect(screen.getByText(/"succeeded":2,"failed":2/).parentElement).toHaveClass("is-warning");
+  });
+
   it("revokes accepted items separately from pending approval", async () => {
     api.resolveSkillOrganizeApprovals.mockResolvedValue([{ id: "2", status: "pending", error: "" }]);
     render(

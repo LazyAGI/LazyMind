@@ -1163,6 +1163,7 @@ export interface SkillOrganizeApprovalItem {
   deleteKeys: string[];
   dependsOn: string[];
   content: string;
+  error?: string;
 }
 
 export interface SkillOrganizeApprovalTask {
@@ -1193,6 +1194,7 @@ function normalizeOrganizeApprovalItem(value: unknown): SkillOrganizeApprovalIte
     deleteKeys: toStringArray(raw.delete_keys),
     dependsOn: toStringArray(raw.depends_on),
     content: toStringValue(raw.content),
+    error: toStringValue(raw.error),
   };
 }
 

@@ -75,8 +75,8 @@ describe("Skill discovery metadata and calling policy", () => {
     expect(api.apiCoreSkillOrganizePost).toHaveBeenCalledWith({ skillOrganizeOpenAPIRequest: { requestid: expect.any(String), skills: ["skills/internal/a", "skills/internal/b"], mode: mode || "light" } }, { silentError: true });
   });
   it("loads and resolves organize approval items without flattening plan fields", async () => {
-    http.get.mockResolvedValue({ data: { data: { tasks: [{ request_id: "org", items: [{ id: "0", type: "merge", status: "pending", source_keys: ["a", "b"], target_source_key: "a", target_name: "merged", delete_keys: ["b"], depends_on: [], content: "body" }] }] } } });
-    expect(await listSkillOrganizeApprovals()).toMatchObject([{ requestId: "org", items: [{ id: "0", type: "merge", targetSourceKey: "a", deleteKeys: ["b"], dependsOn: [] }] }]);
+    http.get.mockResolvedValue({ data: { data: { tasks: [{ request_id: "org", items: [{ id: "0", type: "merge", status: "pending", source_keys: ["a", "b"], target_source_key: "a", target_name: "merged", delete_keys: ["b"], depends_on: [], content: "body", error: "draft conflict" }] }] } } });
+    expect(await listSkillOrganizeApprovals()).toMatchObject([{ requestId: "org", items: [{ id: "0", type: "merge", targetSourceKey: "a", deleteKeys: ["b"], dependsOn: [], error: "draft conflict" }] }]);
     http.post.mockResolvedValue({ data: { data: { results: [{ id: "0", status: "accepted" }] } } });
     expect(await resolveSkillOrganizeApprovals("org", ["0"], "accept")).toMatchObject([{ id: "0", status: "accepted" }]);
     expect(http.post).toHaveBeenCalledWith(expect.stringContaining("/skill_organize/approvals:resolve"), { request_id: "org", item_ids: ["0"], action: "accept" });

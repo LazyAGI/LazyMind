@@ -8476,6 +8476,8 @@ const zhCN = {
     memorySkillOrganizeApprovalReject: "拒绝所选（{{count}}）",
     memorySkillOrganizeApprovalRevoke: "撤销所选（{{count}}）",
     memorySkillOrganizeApprovalAccepted: "已接受，可单独撤销",
+    memorySkillOrganizeApprovalStale: "版本已失效",
+    memorySkillOrganizeApprovalStaleHint: "技能版本已变化，请基于当前版本重新整理。",
     memorySkillOrganizeApprovalEmpty: "这次整理没有待审批结果",
     memorySkillOrganizeApprovalReload: "重新加载",
     memorySkillOrganizeApprovalSelectAll: "全选待审批项",
