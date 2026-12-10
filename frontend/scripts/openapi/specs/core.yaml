@@ -8403,6 +8403,7 @@ components:
                         - same
                         - clear_required
                         - probe_failed
+                        - rag_unavailable
                     type: string
                 signature_status:
                     type: string
@@ -10207,6 +10208,7 @@ components:
                         - timeout
                         - connection_error
                         - invalid_response
+                        - response_too_large
                         - empty_response
                         - upstream_error
                         - configuration_changed

@@ -742,7 +742,11 @@ func (r *Repository) createHostSession(ctx context.Context, owner, sessionID, co
 	workflowMode = normalizeWorkflowMode(workflowMode)
 	var created orm.WorkflowSession
 	createdNow := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := common.TransactionWithSQLiteBusyRetry(ctx, r.db, func(tx *gorm.DB) error {
+		// A failed snapshot must not leak callback-local creation state into a
+		// retry. All initialization effects below belong to this transaction.
+		created = orm.WorkflowSession{}
+		createdNow = false
 		if conversationID != "" {
 			var conversation struct{ ID string }
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Table("conversations").
@@ -1149,7 +1153,11 @@ func (r *Repository) Prepare(ctx context.Context, owner, key, workflowID, versio
 func (r *Repository) Consume(ctx context.Context, id, owner, sessionID string) (Preparation, bool, error) {
 	var result Preparation
 	consumed := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	// Reserve SQLite's writer before reading the preparation. FOR UPDATE is
+	// ignored there, so a deferred read snapshot cannot safely be promoted after
+	// a concurrent writer commits. This callback contains only database effects.
+	err := common.ImmediateTransactionWithSQLiteBusyRetry(ctx, r.db, func(tx *gorm.DB) error {
+		result, consumed = Preparation{}, false
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(&result).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrNotFound

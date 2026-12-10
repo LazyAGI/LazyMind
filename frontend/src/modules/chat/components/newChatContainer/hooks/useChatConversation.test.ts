@@ -2226,6 +2226,25 @@ describe("useChatConversation regeneration recovery", () => {
     expect(result.current.draftWorkspace?.workspace_id).toBe("new-grant");
   });
 
+  it("keeps a prepared document conversation in draft after creation is rejected", async () => {
+    const documentDraftId = "pdf-creation-rejected";
+    const { listeners, onOpenSSE } = createPreparedStream(documentDraftId);
+    const onConversationIdChange = vi.fn();
+    const { result } = renderConversation({ onOpenSSE, onConversationIdChange });
+
+    await act(async () => {
+      await result.current.sendMessage({ text: "Read the current document" });
+    });
+    act(() => listeners.get("error")?.({
+      type: "error",
+      status: 500,
+      data: JSON.stringify({ code: 2000000, message: "failed to ensure conversation" }),
+    }));
+
+    expect(onConversationIdChange).not.toHaveBeenCalled();
+    expect(result.current.isStreaming).toBe(false);
+  });
+
   it.each([false, true])("confirms the prepared conversation after HTTP 503 (terminal contract: %s)", async (authoritative) => {
     const clientConversationId = "44444444-4444-4444-8444-444444444444";
     const { listeners, onOpenSSE } = createPreparedStream(clientConversationId);

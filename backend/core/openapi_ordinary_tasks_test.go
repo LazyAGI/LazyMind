@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"github.com/gorilla/mux"
+	"reflect"
 	"regexp"
 	"testing"
 )
@@ -32,6 +33,19 @@ func TestOrdinaryTaskOpenAPIContracts(t *testing.T) {
 	for name := range ordinarySchemas {
 		if !names.MatchString(name) {
 			t.Errorf("invalid generated schema name: %q", name)
+		}
+	}
+	for _, name := range []string{"OrdinaryTaskView", "OrdinaryRunView", "PublicProcessStep"} {
+		expected, err := json.Marshal(ordinarySchemas[name])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var normalized any
+		if err := json.Unmarshal(expected, &normalized); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(schemas[name], normalized) {
+			t.Errorf("%s must retain its owner's full public contract", name)
 		}
 	}
 	if schemas["PublicDisplayProgress"] == nil {

@@ -20,6 +20,7 @@ import (
 const maxLocalArtifactBytes = 20 << 20
 
 var ToolNames = []string{
+	"workflow.draft.create", "workflow.draft.get", "workflow.draft.update", "workflow.draft.diagnose", "workflow.draft.start",
 	"workflow.worker.grant",
 	"workflow.generation.claim", "workflow.generation.respond",
 	"workflow.action.get", "workflow.action.respond", "workflow.action.cancel", "workflow.edit.context", "workflow.edit.commit",
@@ -47,7 +48,7 @@ var ToolNames = []string{
 
 func IsReadOnlyTool(name string) bool {
 	switch name {
-	case "workflow.action.get", "workflow.edit.context", "workflow.list", "workflow.get", "workflow.input.get", "workflow.state", "workflow.session.list",
+	case "workflow.draft.get", "workflow.draft.diagnose", "workflow.action.get", "workflow.edit.context", "workflow.list", "workflow.get", "workflow.input.get", "workflow.state", "workflow.session.list",
 		"workflow.artifact.list", "workflow.artifact.get", "workflow.tool.list":
 		return true
 	default:
@@ -56,8 +57,9 @@ func IsReadOnlyTool(name string) bool {
 }
 
 type GetInput struct {
-	WorkflowID string `json:"workflow_id" jsonschema:"required,LazyMind Workflow identifier"`
-	RevisionID string `json:"revision_id,omitempty" jsonschema:"Optional immutable revision identifier"`
+	IncludeFiles bool   `json:"include_files,omitempty" jsonschema:"Read immutable package source files as a reference when an existing workflow is similar but insufficient; creates no draft and never changes the reference"`
+	WorkflowID   string `json:"workflow_id" jsonschema:"required,LazyMind Workflow identifier"`
+	RevisionID   string `json:"revision_id,omitempty" jsonschema:"Optional immutable revision identifier"`
 }
 
 type StateInput struct {
@@ -121,8 +123,9 @@ func Register(server *mcp.Server, client *Client) {
 	registerGenerationTools(server, client)
 	registerEditTools(server, client)
 	registerInputAnswer(server, client)
+	registerAuthoringTools(server, client)
 	mcp.AddTool(server, &mcp.Tool{Name: "workflow.list", Title: "List LazyMind Workflows",
-		Description: "List published Workflows with names, descriptions, selection guidance and revision IDs. Use workflow.get for startup requirements.", Annotations: readOnly,
+		Description: "List published Workflows with names, descriptions, selection guidance and revision IDs. First compare the complete user goal: reuse a workflow that meets it; if similar but insufficient, read workflow.get with include_files and adapt its structure into a new draft. If none matches and the task needs coordinated reusable stages or the user requests a workflow, create one with workflow.draft.create. Keep task facts out of reusable files. Use workflow.get for startup requirements.", Annotations: readOnly,
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}},
 		func(ctx context.Context, _ *mcp.CallToolRequest, _ map[string]any) (*mcp.CallToolResult, map[string]any, error) {
 			value, err := client.List(ctx)
@@ -131,7 +134,7 @@ func Register(server *mcp.Server, client *Client) {
 	mcp.AddTool(server, &mcp.Tool{Name: "workflow.get", Title: "Get a LazyMind Workflow",
 		Description: "Read a published Workflow revision and its startup_contract. Use exact input_materials IDs, package-declared JSON schemas and clarification_fields when starting. When asking a clarification with recommended_choice, present that option first as recommended and wait for the user's answer. input_requirements preserves per-step all/any source alternatives. The current step contract is returned by workflow.step.begin/claim.", Annotations: readOnly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, input GetInput) (*mcp.CallToolResult, map[string]any, error) {
-			value, err := client.Get(ctx, input.WorkflowID, input.RevisionID)
+			value, err := client.getWorkflow(ctx, input.WorkflowID, input.RevisionID, input.IncludeFiles)
 			return nil, value, err
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "workflow.input.import", Title: "Import a Workflow input",
