@@ -133,6 +133,11 @@ func invocationSource(
 		return nil
 	}
 	nested, _ := metadata["x-codex-turn-metadata"].(map[string]any)
+	if encoded, ok := metadata["x-codex-turn-metadata"].(string); provider == "codex" && ok {
+		if err := json.Unmarshal([]byte(encoded), &nested); err != nil {
+			nested = nil
+		}
+	}
 	threadID := firstMetadataString(metadata, nested,
 		"threadId", "thread_id", "conversationId", "conversation_id", "sessionId", "session_id")
 	if threadID == "" {
