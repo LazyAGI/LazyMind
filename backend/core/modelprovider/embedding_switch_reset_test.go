@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -265,8 +266,27 @@ func TestConfirmedEmbeddingSwitchCompletesAndRecoversWithoutSecondSelectionReque
 			}))
 			defer algorithm.Close()
 			t.Setenv("LAZYMIND_CHAT_SERVICE_URL", algorithm.URL)
+			generation := int64(7)
+			if scenario == "restart-cleared" || scenario == "restart-clearing" {
+				if scenario == "restart-cleared" {
+					t.Setenv("LAZYMIND_RAG_ENABLED", "false")
+				}
+				req := httptest.NewRequest(http.MethodPost, "/embedding/switch-preview", strings.NewReader(`{"model_id":"probe-model","source":"own"}`))
+				req.Header.Set("X-User-Id", model.CreateUserID)
+				req.Header.Set("X-User-Role", "admin")
+				preview := httptest.NewRecorder()
+				PreviewEmbeddingModelSwitch(preview, req)
+				var replay struct {
+					Data EmbeddingSwitchPreviewResponse `json:"data"`
+				}
+				if err := json.Unmarshal(preview.Body.Bytes(), &replay); err != nil || preview.Code != http.StatusOK || replay.Data.Outcome != "clear_required" {
+					t.Fatalf("preview blocked resuming an existing operation: %d %s", preview.Code, preview.Body.String())
+				}
+				generation = replay.Data.Generation
+			}
 			request := func(requestCtx context.Context) *httptest.ResponseRecorder {
-				r := httptest.NewRequest(http.MethodPost, "/embedding/clear-chunks", strings.NewReader(`{"model_id":"probe-model","source":"own","generation":7,"confirm_clear_chunks":true}`)).WithContext(requestCtx)
+				body := fmt.Sprintf(`{"model_id":"probe-model","source":"own","generation":%d,"confirm_clear_chunks":true}`, generation)
+				r := httptest.NewRequest(http.MethodPost, "/embedding/clear-chunks", strings.NewReader(body)).WithContext(requestCtx)
 				r.Header.Set("X-User-Id", model.CreateUserID)
 				r.Header.Set("X-User-Role", "admin")
 				w := httptest.NewRecorder()
@@ -367,6 +387,7 @@ func TestEmbeddingSwitchKeepsOldIndexWhenRAGIsInactive(t *testing.T) {
 
 	now := time.Now().UTC()
 	oldFingerprint := "v1:2:" + strings.Repeat("c", 64) + ":" + strings.Repeat("b", 64)
+	documentIndexFingerprint := strings.Repeat("d", 64)
 	before := orm.EmbeddingIndexState{Scope: "global", Phase: "ready", Generation: 7, ActiveModelID: old.ID, ActiveSource: "own", Signature: oldFingerprint, UpdatedAt: now}
 	if err := db.Create(&before).Error; err != nil {
 		t.Fatal(err)
@@ -414,7 +435,7 @@ func TestEmbeddingSwitchKeepsOldIndexWhenRAGIsInactive(t *testing.T) {
 	if err := db.Create(&orm.Document{ID: "doc", DatasetID: "kb", DocumentType: "FILE"}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Create(&orm.DocumentProcessingState{DatasetID: "kb", DocumentID: "doc", IndexStatus: "succeeded", IndexFingerprint: oldFingerprint}).Error; err != nil {
+	if err := db.Create(&orm.DocumentProcessingState{DatasetID: "kb", DocumentID: "doc", IndexStatus: "succeeded", IndexFingerprint: documentIndexFingerprint}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -426,10 +447,15 @@ func TestEmbeddingSwitchKeepsOldIndexWhenRAGIsInactive(t *testing.T) {
 		result.Data.Outcome != "rag_unavailable" || result.Data.CanSwitch || result.Data.IndexedKnowledgeBases != 1 {
 		t.Errorf("preview should block the switch with one existing index: %d %s", preview.Code, preview.Body.String())
 	}
+	unsupported := request(http.MethodPost, "/embedding/switch-preview", `{"model_id":"cloud-embedding","source":"cloud"}`, PreviewEmbeddingModelSwitch)
+	if err := json.Unmarshal(unsupported.Body.Bytes(), &result); err != nil || unsupported.Code != http.StatusOK ||
+		result.Data.Outcome != "probe_failed" || result.Data.SignatureStatus != "unsupported" || result.Data.CanSwitch {
+		t.Errorf("an unsupported model should report its probe failure even with RAG inactive: %d %s", unsupported.Code, unsupported.Body.String())
+	}
 	assertUnavailable(t, request(http.MethodPost, "/embedding/clear-chunks", `{"model_id":"probe-model","source":"own","generation":7,"confirm_clear_chunks":true}`, ClearEmbeddingChunks))
 	assertPreserved(t)
 	var document orm.DocumentProcessingState
-	if err := db.Take(&document, "dataset_id = ? AND document_id = ?", "kb", "doc").Error; err != nil || document.IndexStatus != "succeeded" || document.IndexFingerprint != oldFingerprint {
+	if err := db.Take(&document, "dataset_id = ? AND document_id = ?", "kb", "doc").Error; err != nil || document.IndexStatus != "succeeded" || document.IndexFingerprint != documentIndexFingerprint {
 		t.Errorf("old document index changed: %+v err=%v", document, err)
 	}
 

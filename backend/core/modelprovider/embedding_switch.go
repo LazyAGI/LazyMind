@@ -80,6 +80,11 @@ func needsEmptyEmbeddingReset(state orm.EmbeddingIndexState, affected int64, sig
 	return signature != "" && affected == 0 && state.ActiveModelID != "" && state.Signature != signature
 }
 
+func canResumeEmbeddingSwitch(state orm.EmbeddingIndexState, modelID, source, signature string) bool {
+	return (state.Phase == "clearing" || state.Phase == "cleanup_failed" || state.Phase == "cleared") &&
+		signature != "" && state.TargetModelID == modelID && state.TargetSource == source && state.TargetSignature == signature
+}
+
 func loadGlobalEmbeddingState(ctx context.Context, db *gorm.DB) (orm.EmbeddingIndexState, error) {
 	var state orm.EmbeddingIndexState
 	err := db.WithContext(ctx).Where("scope = ?", globalEmbeddingScope).Take(&state).Error
@@ -191,16 +196,25 @@ func PreviewEmbeddingModelSwitch(w http.ResponseWriter, r *http.Request) {
 	if req.ModelID == "" && status.AffectedKnowledgeBases > 0 {
 		outcome = "clear_required"
 	}
-	if !systemdeps.PythonComponentActive("rag") &&
+	resuming := canResumeEmbeddingSwitch(state, req.ModelID, req.Source, signature)
+	generation := state.Generation
+	if resuming && generation > 0 {
+		// Reuse the original confirmation. Once activation commits, replaying it
+		// must acknowledge that result without purging the new index.
+		generation--
+	}
+	// A matching, already-purged target can finish activation without RAG.
+	resumingActivation := resuming && state.Phase == "cleared"
+	if req.ModelID != "" && signature == "" {
+		outcome = "probe_failed"
+	} else if !systemdeps.PythonComponentActive("rag") && !resumingActivation &&
 		(outcome == "clear_required" || needsEmptyEmbeddingReset(state, status.AffectedKnowledgeBases, signature)) {
 		outcome = "rag_unavailable"
-	} else if req.ModelID != "" && signature == "" {
-		outcome = "probe_failed"
 	}
 	common.ReplyOK(w, EmbeddingSwitchPreviewResponse{
 		Outcome: outcome, IndexedKnowledgeBases: status.IndexedKnowledgeBases,
 		ActiveModelName: state.ActiveModelName, CandidateModelName: name,
-		SignatureStatus: signatureStatus, Generation: state.Generation,
+		SignatureStatus: signatureStatus, Generation: generation,
 		CanSwitch: outcome == "empty" || outcome == "same" || outcome == "unchanged",
 	})
 }
