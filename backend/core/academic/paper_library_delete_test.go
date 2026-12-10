@@ -5,6 +5,8 @@ import (
 	"gorm.io/gorm"
 	"io"
 	"lazymind/core/common/orm"
+	"lazymind/core/doc"
+	"lazymind/core/pdfir"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -120,6 +122,28 @@ func testPermanentDeleteOriginals(t *testing.T, db *gorm.DB) {
 	db.Model(&orm.Document{}).Where("deleted_at IS NULL").Count(&count)
 	if count != 3 || len(readLibrary(t, "papers").Data.Papers) != 2 {
 		t.Fatal("partial deletion after conflict")
+	}
+	// A detached original is still deleted by this command. An active job for
+	// that original must block the whole batch, even across users and revisions.
+	jobs := []orm.AsyncJob{
+		{ID: "queued-read", JobType: doc.ReadingPreparationJob, ResourceType: "reading_automatic", ResourceID: "other-user", Status: "pending", PayloadJSON: json.RawMessage(`{"dataset_id":"papers","document_id":"duplicate"}`)},
+		{ID: "queued-reader", JobType: "document.paper_processing", ResourceType: "document", ResourceID: "duplicate", Status: "pending", PayloadJSON: json.RawMessage(`{"DatasetID":"papers"}`)},
+		{ID: "running-parse", JobType: "document_pdf_ir", ResourceType: "document_pdf_ir", ResourceID: pdfir.Digest("papers\x00duplicate"), Status: "running", PayloadJSON: json.RawMessage(`{}`)},
+	}
+	for _, job := range jobs {
+		if err := db.Create(&job).Error; err != nil {
+			t.Fatal(err)
+		}
+		if w := request("owner", b.Revision); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "PAPER_PARSE_ACTIVE") {
+			t.Errorf("%s deletion: %d %s", job.Status, w.Code, w.Body.String())
+			return
+		}
+		if err := db.Model(&orm.Document{}).Where("deleted_at IS NULL").Count(&count).Error; err != nil || count != 3 || len(readLibrary(t, "papers").Data.Papers) != 2 {
+			t.Fatalf("partial deletion while %s: count=%d err=%v", job.Status, count, err)
+		}
+		if err := db.Model(&job).Update("status", "succeeded").Error; err != nil {
+			t.Fatal(err)
+		}
 	}
 	if w := request("owner", b.Revision); w.Code != 200 {
 		t.Fatalf("delete: %d %s", w.Code, w.Body.String())

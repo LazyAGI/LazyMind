@@ -79,6 +79,7 @@ func TestAutomaticReadingEnrollmentFutureOnlyDurableAndBounded(t *testing.T) {
 func TestExplicitReadingJobIdentityIncludesUserAndScopes(t *testing.T) {
 	db := newDocumentTestDB(t)
 	db.AutoMigrate(&orm.AsyncJob{})
+	seedDocumentListDoc(t, db, "ds", "doc", "paper.pdf", time.Now(), "a", nil)
 	row := orm.Document{ID: "doc", DatasetID: "ds"}
 	ctx := context.Background()
 	a, e := enqueueReadingPreparation(ctx, db.DB, row, "a", []string{"formula"}, false, "hash", 10)

@@ -38,12 +38,8 @@ func queuePaperProcessing(ctx context.Context, db *gorm.DB, user, dataset string
 			if err := tx.Where("id=? AND dataset_id=? AND deleted_at IS NULL", id, dataset).Take(&task).Error; err != nil {
 				return err
 			}
-			var count int64
-			if err := tx.Model(&orm.Document{}).Where("id=? AND dataset_id=? AND deleted_at IS NULL", task.DocID, dataset).Count(&count).Error; err != nil {
+			if err := lockReadingDocument(tx, dataset, task.DocID); err != nil {
 				return err
-			}
-			if count != 1 {
-				return fmt.Errorf("document must be saved before processing is queued")
 			}
 			_, err := asyncjob.EnqueueInTransaction(ctx, tx, asyncjob.EnqueueRequest{
 				JobType: paperProcessingJob, ResourceType: "document", ResourceID: task.DocID,
@@ -57,7 +53,10 @@ func queuePaperProcessing(ctx context.Context, db *gorm.DB, user, dataset string
 		}
 		return nil
 	})
-	return results, err
+	if err != nil {
+		return nil, err // The transaction accepted none of these tasks.
+	}
+	return results, nil
 }
 func runPaperProcessing(ctx context.Context, job asyncjob.Job, _ asyncjob.Reporter) (result asyncjob.Result, resultErr error) {
 	var p paperProcessingPayload

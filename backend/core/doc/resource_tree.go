@@ -191,9 +191,9 @@ func (s *ResourceService) Delete(ctx context.Context, op ResourceOperationContex
 	return s.deleteWithRelatedMutation(ctx, op, req, nil)
 }
 
-// DeleteWithRelatedMutation commits a domain mutation and document tombstones
-// in one transaction. Cleanup begins only after the transaction commits.
-func (s *ResourceService) DeleteWithRelatedMutation(ctx context.Context, op ResourceOperationContext, req DeleteResourcesRequest, related func(*gorm.DB) error) (ResourceOperationResult, error) {
+// DeleteLibraryOriginals commits the paper library mutation and document
+// tombstones together. Cleanup begins only after the transaction commits.
+func (s *ResourceService) DeleteLibraryOriginals(ctx context.Context, op ResourceOperationContext, req DeleteResourcesRequest, related func(*gorm.DB) error) (ResourceOperationResult, error) {
 	if related == nil || op.OperationKey != "" {
 		return ResourceOperationResult{}, resourceErr("INVALID_ARGUMENT", "related mutation required; replay keys unsupported")
 	}
@@ -221,6 +221,7 @@ func (s *ResourceService) deleteWithRelatedMutation(ctx context.Context, op Reso
 		}
 		locked := map[string]bool{}
 		affected := map[string][]string{}
+		libraryOriginals := map[string][]orm.Document{}
 		for _, tree := range trees {
 			ds := tree.dataset
 			if ds.CreateUserID != op.Caller.UserID && tree.root.Kind == "knowledge_base" {
@@ -237,6 +238,9 @@ func (s *ResourceService) deleteWithRelatedMutation(ctx context.Context, op Reso
 			}
 			if err = deleteResourceRows(tx, tree.rows); err != nil {
 				return out, err
+			}
+			if related != nil {
+				libraryOriginals[ds.ID] = append(libraryOriginals[ds.ID], tree.rows...)
 			}
 			item := ResourceOperationItem{ResourceRef: tree.root, Name: ds.DisplayName, ResourceStatus: "deleted", CleanupStatus: "not_submitted"}
 			if tree.root.Kind == "knowledge_base" {
@@ -265,6 +269,11 @@ func (s *ResourceService) deleteWithRelatedMutation(ctx context.Context, op Reso
 				affected[ds.ID] = append(affected[ds.ID], tree.rows[0].PID)
 			}
 			out.Items = append(out.Items, item)
+		}
+		for dataset, rows := range libraryOriginals {
+			if err := guardLibraryOriginalDeletion(tx, dataset, rows); err != nil {
+				return out, err
+			}
 		}
 		if err = refreshFolderStats(tx, affected); err != nil {
 			return out, err

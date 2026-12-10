@@ -48,7 +48,7 @@ func DeleteLibraryPapers(w http.ResponseWriter, r *http.Request) {
 		replyLibraryError(w, err)
 		return
 	}
-	result, err := service.DeleteWithRelatedMutation(r.Context(), doc.ResourceOperationContext{Caller: sourceCaller(r)}, doc.DeleteResourcesRequest{Targets: refs}, func(tx *gorm.DB) error {
+	result, err := service.DeleteLibraryOriginals(r.Context(), doc.ResourceOperationContext{Caller: sourceCaller(r)}, doc.DeleteResourcesRequest{Targets: refs}, func(tx *gorm.DB) error {
 		// Any attachment addition/removal increments this revision. Lock all entries
 		// before deleting anything, so stale confirmations roll the whole batch back.
 		entries := make([]orm.PaperLibraryEntry, 0, len(input.Items))
@@ -122,7 +122,7 @@ func DeleteLibraryPapers(w http.ResponseWriter, r *http.Request) {
 				status = 403
 			case "NOT_FOUND":
 				status = 404
-			case "CONFLICT":
+			case "CONFLICT", "PAPER_PARSE_ACTIVE":
 				status = 409
 			case "INVALID_ARGUMENT":
 				status = 400

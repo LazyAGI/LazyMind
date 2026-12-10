@@ -299,6 +299,34 @@ describe('paper library behavior', () => {
         expect(screen.queryByRole('menu')).not.toBeInTheDocument();
         expect(screen.queryByRole('dialog', { name: '文献详情' })).not.toBeInTheDocument();
     });
+    it.each(['queued', 'running'] as const)('explains and blocks single and batch deletion while a PDF is %s', async status => {
+        const data = seedLibrary();
+        data.attachments[0].pdf_structure = { status };
+        writeLibrary(datasetId, data);
+        await renderLibrary();
+        fireEvent.mouseEnter(screen.getByRole('button', { name: 'Folder paper 的更多操作' }));
+        const menu = await screen.findByRole('menuitem', { name: /彻底删除/ });
+        expect(menu).toHaveAttribute('aria-disabled', 'true');
+        expect(menu).toHaveTextContent(/PDF/);
+        fireEvent.click(screen.getByRole('checkbox', { name: '选择 Folder paper' }));
+        expect(screen.getByRole('button', { name: '彻底删除' })).toBeDisabled();
+        expect(deleteLibraryPapers).not.toHaveBeenCalled();
+    });
+
+    it('keeps every selected paper when batch deletion is cancelled', async () => {
+        await renderLibrary();
+        fireEvent.click(screen.getByRole('checkbox', { name: '选择 Folder paper' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: '选择 Other favorite' }));
+        const selection = screen.getByRole('region', { name: '已选论文' });
+        fireEvent.click(within(selection).getByRole('button', { name: '彻底删除' }));
+        const confirm = await screen.findByRole('dialog', { name: '彻底删除 2 篇论文？' });
+        expect(deleteLibraryPapers).not.toHaveBeenCalled();
+        fireEvent.click(within(confirm).getByRole('button', { name: /取\s*消|Cancel/ }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        expect(deleteLibraryPapers).not.toHaveBeenCalled();
+        expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
+    });
+
     it('refreshes import notifications immediately after permanently deleting a paper', async () => {
         let removed = false;
         const operation = (): ImportOperation => ({ id: 'upload', entry_type: 'pdf_upload', target_dataset_id: datasetId, source: { file_name: 'paper.pdf' }, status: removed ? 'removed' : 'succeeded', created_at: '2026-10-27T01:00:00Z', summary: { total: 1, ready: removed ? 0 : 1, metadata_only: 0, skipped: 0, active: 0, failed: 0, canceled: 0, deleted: 0, removed: removed ? 1 : 0, resolved_later: 0, retryable: 0, needs_action: 0 } });

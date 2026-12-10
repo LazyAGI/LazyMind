@@ -531,9 +531,18 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
         if (editing && ids.includes(editing.id))
             setEditing(null);
     };
+    const activeParseDeleteReason = "有 PDF 解析或阅读准备任务正在排队或运行，请等待结束后再删除";
+    const hasActiveParse = (paper: PaperRecord) => {
+        const attachments = materialByPaper.get(paper.id)?.pdfs || [];
+        return ["parsing", "queued"].includes(paper.parse) || attachments.some(attachment =>
+            ["queued", "running"].includes(attachment.pdf_structure?.status || "") ||
+            ["queued", "parsing"].includes(attachment.parse || "") ||
+            (attachment.contentRef && pendingParses.has(JSON.stringify([datasetId, attachment.contentRef]))));
+    };
+    const selectedHasActiveParse = data.papers.some(paper => selected.includes(paper.id) && hasActiveParse(paper));
     const confirmDeletePapers = (ids: string[]) => {
         const papers = dataRef.current.papers.filter(p => ids.includes(p.id));
-        if (!papers.length) return;
+        if (!papers.length || papers.some(hasActiveParse)) return;
         Modal.confirm({
             title: `彻底删除 ${papers.length} 篇论文？`,
             content: '将删除这些论文在本库中的原文件、附件和笔记，无法撤销。其他知识库中的副本不受影响。若只想整理目录，请选择“从此文件夹中移出”。',
@@ -771,7 +780,8 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
           <Dropdown trigger={["click"]} menu={{ items: (Object.keys(statusLabel) as ReadingStatus[]).map(status => ({ key: status, label: `标为${statusLabel[status]}`, onClick: () => void updateReadingStatuses(selectedPapers, status) })) }}><Button type="text" size="small" disabled={personalDisabled}>阅读状态<DownOutlined/></Button></Dropdown>
           <Dropdown trigger={["click"]} menu={{ items: folderOptions.map((folder) => ({ key: folder.value, label: folder.label, onClick: () => placePapers(selected, folder.value) })) }}><Button type="text" size="small" disabled={disabled} icon={<FolderOutlined />}>移动到<DownOutlined /></Button></Dropdown>
           <Button type="text" size="small" disabled={disabled || !selectedPapers.some(paper => paper.folderId || paper.collectionIds?.length)} onClick={() => void placePapers(selected, 'none')}>从文件夹中移出</Button>
-          <Button type="text" size="small" disabled={disabled} danger icon={<DeleteOutlined />} onClick={() => confirmDeletePapers(selected)}>彻底删除</Button>
+          <Button type="text" size="small" disabled={disabled || selectedHasActiveParse} aria-label="彻底删除" danger icon={<DeleteOutlined />} onClick={() => confirmDeletePapers(selected)}>彻底删除</Button>
+          {selectedHasActiveParse && <span>{activeParseDeleteReason}</span>}
           </div>)}
           <div className="paper-library-table-scroll" aria-busy={initialLoading || loading}>
           <table className="paper-library-table" aria-label="论文列表">
@@ -842,7 +852,9 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
                     { type: "divider" },
                     { key: "move", label: "移动到", disabled, children: folderOptions.map((option) => ({ key: option.value, label: option.label, onClick: () => placePapers([item.id], option.value) })) },
                     { key: "unfile", label: "从文件夹中移出", disabled: disabled || !(item.folderId || item.collectionIds?.length), onClick: () => void placePapers([item.id], 'none') },
-                    { key: "delete", label: "彻底删除", disabled, danger: true, onClick: () => confirmDeletePapers([item.id]) },
+                    { key: "delete", label: hasActiveParse(item) ? "彻底删除（PDF 处理中）" : "彻底删除",
+                        disabled: disabled || hasActiveParse(item), title: hasActiveParse(item) ? activeParseDeleteReason : undefined,
+                        danger: true, onClick: () => confirmDeletePapers([item.id]) },
                 ] }}>
                     <button type="button" className="paper-library-more" aria-label={`${item.metadata.title} 的更多操作`}><EllipsisOutlined /></button>
                   </Dropdown>
