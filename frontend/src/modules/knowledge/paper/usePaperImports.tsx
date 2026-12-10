@@ -339,6 +339,7 @@ export function usePaperImports(options: ImportOptions) {
     };
     const uploadFolder = libraryView === 'directory' ? folderId : null;
     const batchUpload = {
+        folderId: uploadFolder,
         recognize: async (file: FileSelection) => {
             if (!loadedRef.current) await reload();
             return recognizeFile(file, datasetId, async () => {

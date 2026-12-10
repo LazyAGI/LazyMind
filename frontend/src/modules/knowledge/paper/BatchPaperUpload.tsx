@@ -16,6 +16,7 @@ interface Props {
     disabled: boolean;
     fileDisabled: boolean;
     targetId: string | null;
+    folderId?: string | null;
     recognize: (selection: FileSelection) => Promise<FileRow[]>;
     save: (row: FileRow, uploaded: (documentId: string) => void, batchGroupId: string) => Promise<false | { updated?: PaperRecord }>;
     onSubmitting: (submitting: boolean) => void;
@@ -30,7 +31,7 @@ function isBatchRepeat(row: FileRow, previous: FileRow[]) {
     ));
 }
 
-export default function BatchPaperUpload({ initialRow, data, disabled, fileDisabled, targetId, recognize, save, onSubmitting, onSuccess, onDetailOpenChange }: Props) {
+export default function BatchPaperUpload({ initialRow, data, disabled, fileDisabled, targetId, folderId = null, recognize, save, onSubmitting, onSuccess, onDetailOpenChange }: Props) {
     const [rows, setRows] = useState<FileRow[]>(initialRow ? [initialRow] : []);
     const [expanded, setExpanded] = useState<string | undefined>(initialRow?.pdf ? initialRow.key : undefined);
     const [dragging, setDragging] = useState(false);
@@ -73,7 +74,7 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                     }, { source: 'local', importMethod: 'upload', incomplete: true });
                     const target = targetId ? data.papers.find(existing => existing.id === targetId) : undefined;
                     const initial = selectTarget({
-                        ...item, key: uuid(), state: 'ready' as const, paper: { ...paper, folderId: null },
+                        ...item, key: uuid(), state: 'ready' as const, paper: { ...paper, folderId },
                         pdf: { ...paper, identityVerified: false },
                     }, data, target);
                     next.push(initial);

@@ -2,6 +2,7 @@ package academic
 
 import (
 	"lazymind/core/common/orm"
+	"strings"
 	"testing"
 )
 
@@ -41,5 +42,51 @@ func TestPdfConfirmationSurvivesBibliographyQueueFailure(t *testing.T) {
 	var attachment orm.PaperLibraryAttachment
 	if err := db.Where("dataset_id=? AND paper_id=? AND document_id=? AND detached_at IS NULL", "papers", "paper", "pdf").Take(&attachment).Error; err != nil {
 		t.Fatalf("confirmed PDF was rolled back after queue failure: %v", err)
+	}
+}
+
+func TestPdfConfirmationRestoresLocalFolderPaths(t *testing.T) {
+	db := paperLibraryTestDB(t)
+	base := orm.PaperLibraryFolder{DatasetID: "papers", ID: "destination", Name: "Destination", NameKey: "destination", Revision: 1}
+	if err := db.Create(&base).Error; err != nil {
+		t.Fatal(err)
+	}
+	leafIDs := map[string]string{}
+	for _, branch := range []string{"a", "b"} {
+		key, doc := "upload-"+branch, "pdf-"+branch
+		draft := libraryDraft("paper-"+branch, "Paper "+branch, "")
+		draft.FolderID = &base.ID
+		uploadReceipt(t, db, "papers", doc, key, draft.ID, "hash-"+branch)
+		if err := db.Model(&orm.PaperImportBatch{}).Where("id=?", key).Update("source_context_json", marshal(map[string]any{
+			"folder_path": []string{"root", branch, "same"},
+		})).Error; err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			out := confirmUpload(t, *draft, doc, key, true)
+			if len(out.Data.Papers) != 1 || out.Data.Papers[0].FolderID == nil {
+				t.Fatalf("missing placed paper: %+v", out.Data.Papers)
+			}
+			id := *out.Data.Papers[0].FolderID
+			names := []string{}
+			for cursor := id; cursor != ""; {
+				var folder orm.PaperLibraryFolder
+				if err := db.Where("dataset_id='papers' AND id=?", cursor).Take(&folder).Error; err != nil {
+					t.Fatal(err)
+				}
+				names = append(names, folder.Name)
+				cursor = folder.ParentID
+			}
+			if strings.Join(names, "/") != "same/"+branch+"/root/Destination" {
+				t.Fatalf("incorrect folder path %v", names)
+			}
+			if previous := leafIDs[branch]; previous != "" && previous != id {
+				t.Fatal("replay changed the folder")
+			}
+			leafIDs[branch] = id
+		}
+	}
+	if leafIDs["a"] == leafIDs["b"] {
+		t.Fatal("same-named folders under different parents were merged")
 	}
 }

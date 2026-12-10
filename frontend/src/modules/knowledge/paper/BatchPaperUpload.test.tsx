@@ -238,3 +238,16 @@ it('can submit a PDF while local metadata reading is still pending', async () =>
     await waitFor(() => expect(save).toHaveBeenCalledOnce());
     expect(save.mock.calls[0]?.[0]?.paper?.metadata.title).toBe('unread');
 });
+
+it('keeps the active library directory when submitting before PDF recognition', async () => {
+    const recognize = () => new Promise<FileRow[]>(() => undefined);
+    const save = vi.fn(async (_row: FileRow) => ({}));
+    render(<BatchPaperUpload data={library} disabled={false} fileDisabled={false} targetId={null}
+        folderId="destination" recognize={recognize} save={save} onSubmitting={vi.fn()} onSuccess={vi.fn()}/>);
+    const file = new File(['PDF'], 'paper.pdf');
+    Object.defineProperty(file, 'webkitRelativePath', { value: 'root/topic/paper.pdf' });
+    fireEvent.change(screen.getByLabelText('选择文献文件夹'), { target: { files: [file] } });
+    fireEvent.click(await screen.findByRole('button', { name: '加入论文库' }));
+    await waitFor(() => expect(save).toHaveBeenCalledOnce());
+    expect(save.mock.calls[0][0]).toMatchObject({ path: 'root/topic/paper.pdf', paper: { folderId: 'destination' } });
+});

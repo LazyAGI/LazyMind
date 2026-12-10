@@ -139,7 +139,8 @@ export async function savePdfRow(row: FileRow, datasetId: string, data: PaperLib
     let documentId = row.documentId;
     if (!documentId) {
         if (!upload || !row.file) throw new Error('PDF 上传不可用');
-        const result = await upload(row.file, { idempotency_key: row.key, library_paper_id: target.id, title: target.metadata.title, paper: target, source_version: row.pdf.arxivVersion, batch_group_id: batchGroupId });
+        const folderPath = row.target ? undefined : row.path.split('/').slice(0, -1);
+        const result = await upload(row.file, { folder_path: folderPath?.length ? folderPath : undefined, idempotency_key: row.key, library_paper_id: target.id, title: target.metadata.title, paper: target, source_version: row.pdf.arxivVersion, batch_group_id: batchGroupId });
         if (!result?.trim()) throw new Error('PDF 上传未返回有效文档 ID');
         documentId = result.trim();
         onUploaded(documentId);
