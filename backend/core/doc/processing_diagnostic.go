@@ -1,9 +1,11 @@
 package doc
 
 import (
-	"lazymind/core/common/orm"
+	"errors"
 	"regexp"
 	"strings"
+
+	"lazymind/core/common/orm"
 )
 
 type ProcessingDiagnostic struct {
@@ -18,7 +20,8 @@ var diagnosticURL = regexp.MustCompile(`(?i)https?://[^\s<>"']+`)
 var diagnosticBearer = regexp.MustCompile(`(?i)bearer\s+[^\s,;"']+`)
 var diagnosticSecret = regexp.MustCompile(`(?i)(authorization|bearer|api[_-]?key|token|password|secret|signature|sig)["']?\s*[:= ]\s*["']?[^\s,;"'}]+`)
 
-const mineruAuthMessage = "MinerU 鉴权失败，请检查或更新 MinerU API Key 后重试。"
+var errMinerUAuthentication = errors.New("MinerU 鉴权失败，请检查或更新 MinerU API Key 后重试。")
+
 const vectorWriteFailure = "[_DocumentStore] Failed to upsert segments for group "
 
 func isMinerUAuthFailure(code, message string) bool {
@@ -33,7 +36,7 @@ func isVectorWriteFailure(message string) bool {
 
 func taskProcessingMessage(code, message string) string {
 	if isMinerUAuthFailure(code, message) {
-		return mineruAuthMessage
+		return errMinerUAuthentication.Error()
 	}
 	return SafeProcessingMessage(message)
 }
@@ -111,8 +114,8 @@ func processingDiagnostic(state orm.DocumentProcessingState, task orm.Task, raw,
 	d.Message = taskProcessingMessage(d.Code, d.Message)
 	if d.Stage == "index" {
 		d.Recovery = "检查向量模型及向量存储后，重新建立索引。"
-	} else if d.Message == mineruAuthMessage {
-		d.Recovery = mineruAuthMessage
+	} else if d.Message == errMinerUAuthentication.Error() {
+		d.Recovery = errMinerUAuthentication.Error()
 	}
 	return d
 }

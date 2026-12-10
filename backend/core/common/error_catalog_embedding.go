@@ -52,4 +52,5 @@ func init() {
 	registerAdditionalErrorAlias("mineru tls certificate verification failed; check the certificate trust chain", "MinerU certificate verification failed; check the certificate trust chain", http.StatusBadGateway, 2004978)
 	registerAdditionalErrorAlias("mineru request timed out; retry when the service is reachable", "MinerU request timed out; check connectivity and retry", http.StatusGatewayTimeout, 2004979)
 	registerAdditionalErrorAlias("mineru network connection failed; check dns, proxy and service connectivity", "MinerU connection failed; check DNS, proxy and service connectivity", http.StatusBadGateway, 2004980)
+	registerAdditionalErrorAlias("索引服务未返回任务编号，请检查知识库的索引配置后重试。", "The indexing service did not return a task ID. Check the index configuration and retry.", http.StatusBadGateway, 2004981)
 }

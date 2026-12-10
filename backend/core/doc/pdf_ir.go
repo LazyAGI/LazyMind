@@ -141,7 +141,7 @@ jobsLoop:
 				s.Status = "failed"
 				s.ErrorMessage = "PDF parsing failed or was canceled. Retry parsing."
 				if j.ErrorCode == "mineru_auth_failed" || isMinerUAuthFailure(j.ErrorCode, j.ErrorMessage) {
-					s.ErrorCode, s.ErrorMessage = "mineru_auth_failed", mineruAuthMessage
+					s.ErrorCode, s.ErrorMessage = "mineru_auth_failed", errMinerUAuthentication.Error()
 				} else if j.ErrorCode == pdfIRTooLargeCode {
 					s.ErrorMessage = pdfIRTooLargeMessage
 				} else if j.ErrorCode == readingpolicy.QuotaErrorCode {
@@ -347,7 +347,7 @@ func RegisterPDFIRJobs() { asyncjob.Register(pdfIRJobType, handlePDFIRJob) }
 func handlePDFIRJob(ctx context.Context, job asyncjob.Job, reporter asyncjob.Reporter) (asyncjob.Result, error) {
 	fail := func(e error) (asyncjob.Result, error) {
 		if errors.Is(e, pdfir.ErrMinerUAuth) {
-			return asyncjob.Result{Permanent: true, ErrorCode: "mineru_auth_failed"}, errors.New(mineruAuthMessage)
+			return asyncjob.Result{Permanent: true, ErrorCode: "mineru_auth_failed"}, errMinerUAuthentication
 		}
 		if errors.Is(e, errReadingDocumentDeleted) {
 			return asyncjob.Result{Permanent: true, ErrorCode: readingDocumentDeletedCode}, e

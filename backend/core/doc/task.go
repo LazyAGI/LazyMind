@@ -39,6 +39,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+var errTextIndexReceiptMissing = errors.New("索引服务未返回任务编号，请检查知识库的索引配置后重试。")
+
 func newTaskID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
@@ -1587,14 +1589,20 @@ func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]
 		}
 	}
 	if startedCount == 0 {
-		for _, result := range resultsResp {
-			if result.Message != "" {
-				return resultsResp, errors.New(SafeProcessingMessage(result.Message))
-			}
-		}
-		return resultsResp, fmt.Errorf("no tasks submitted successfully")
+		return resultsResp, taskSubmissionFailure(resultsResp)
 	}
 	return resultsResp, nil
+}
+
+func taskSubmissionFailure(results []StartTaskResult) error {
+	err := common.ResolveAppError("no tasks submitted successfully", http.StatusInternalServerError)
+	for _, result := range results {
+		if result.Message != "" {
+			err.Message = SafeProcessingMessage(result.Message)
+			break
+		}
+	}
+	return err
 }
 
 func startParseTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]StartTaskResult, error) {
@@ -1878,12 +1886,7 @@ func startParseTasksAtLevel(ctx context.Context, userID, datasetID string, taskI
 		}
 	}
 	if startedCount == 0 {
-		for _, result := range resultsResp {
-			if result.Message != "" {
-				return resultsResp, errors.New(SafeProcessingMessage(result.Message))
-			}
-		}
-		return resultsResp, fmt.Errorf("no tasks submitted successfully")
+		return resultsResp, taskSubmissionFailure(resultsResp)
 	}
 	return resultsResp, nil
 }
@@ -2413,7 +2416,7 @@ func bindExternalBatchAddResults(datasetID string, baseTasks []orm.Task, baseDoc
 			}
 			if ext.IndexRequested {
 				if newLazyllmTask == "" {
-					return errors.New("索引服务未返回任务编号，请检查知识库的索引配置后重试。")
+					return errTextIndexReceiptMissing
 				}
 				if err := markTextIndexQueued(tx, baseTask, ext.ProcessingRevision, now); err != nil {
 					return err
@@ -3139,7 +3142,7 @@ func startReparseTasksInternalAtLevel(r *http.Request, datasetID string, taskIDs
 		_ = json.Unmarshal(taskRow.Ext, &ext)
 		if ext.IndexRequested && (len(lazyllmTaskIDs) != len(taskRows) || lazyllmTaskID == "") {
 			results = append(results, StartTaskResult{TaskID: taskRow.ID, DocumentID: docRows[i].ID, DisplayName: docRows[i].DisplayName,
-				Status: "FAILED", SubmitStatus: "REJECTED", Message: "索引服务未返回任务编号，请检查知识库的索引配置后重试。"})
+				Status: "FAILED", SubmitStatus: "REJECTED", Message: errTextIndexReceiptMissing.Error()})
 			continue
 		}
 		publishErr := publishReparseSubmission(r.Context(), store.DB(), dataset, taskRow, docRows[i], processingLevel, lazyllmTaskID, now)

@@ -2,6 +2,7 @@ package doc
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,10 +11,34 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"lazymind/core/common"
 	"lazymind/core/common/orm"
 )
 
 const missingBindingReason = "knowledge base has no algorithm binding"
+
+func TestTaskSubmissionFailureKeepsDiagnostic(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		results []StartTaskResult
+		want    string
+	}{
+		{name: "no results", want: "no tasks submitted successfully"},
+		{
+			name:    "first available reason",
+			results: []StartTaskResult{{}, {Message: missingBindingReason}, {Message: "unused reason"}},
+			want:    "当前知识库缺少解析算法绑定，请恢复知识库配置后重试。",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := taskSubmissionFailure(test.results)
+			var appErr *common.AppError
+			if !errors.As(err, &appErr) || appErr.Code != 2001797 || err.Error() != test.want {
+				t.Fatalf("unexpected submission failure: %#v", err)
+			}
+		})
+	}
+}
 
 func TestTaskStartReportsParsePreflightFailure(t *testing.T) {
 	t.Setenv("LAZYMIND_RAG_ENABLED", "true")
