@@ -4,7 +4,7 @@ import { requestPdfIR, pdfIRQuotaWaiting, pdfIRSubmissionMessage } from '../api/
 import ReadingPreferencesModal from "./ReadingPreferencesModal";
 import { readLibraryViewCache, writeLibraryViewCache } from "./libraryViewCache";
 import { usePaperImports, PaperImportDialog } from './usePaperImports';
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type ChangeEvent } from "react";
 import { Alert, Button, Dropdown, Input, Modal, Popover, Pagination, Select, Spin, Tooltip, message } from "antd";
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, useDraggable, useSensor, useSensors, type DragEndEvent, type DragStartEvent, type DragOverEvent } from "@dnd-kit/core";
 import { ArrowLeftOutlined, DownOutlined, FileTextOutlined, FolderOutlined, LinkOutlined, PlusOutlined, DeleteOutlined, StarOutlined, CloseOutlined, UploadOutlined, FilterOutlined, ExportOutlined, SettingOutlined, HolderOutlined, EllipsisOutlined } from "@ant-design/icons";
@@ -773,7 +773,6 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
               {filters.tags.map(tag => <button type="button" key={tag} aria-label={`移除标签筛选 ${tag}`}
                   onClick={() => setFilters(current => ({ ...current, tags: current.tags.filter(item => item !== tag) }))}><span>{tag}</span><CloseOutlined /></button>)}
             </div>}
-          <PaperChildFolders key={`${datasetId}:${libraryView}:${folderId}`} data={data} parentId={folderId} onSelect={id => selectView(id, 'directory')}/>
           <PaperTasks key={datasetId} dataset={datasetId} historyContainer={historyContainer} selected={selectedDocuments} selectedTitles={selectedPapers.map(item => item.metadata.title)} selectionError={selectionError} canImport={canWrite} onImportSubmitted={() => setSyncRevision(value => value + 1)} onNotification={notify} onNotificationResolved={resolve}/>
           {selectedPapers.length > 0 && (<div className="paper-library-selection-bar" role="region" aria-label="已选论文">
           <div className="paper-library-selection-summary"><Button type="text" size="small" aria-label="取消选择" icon={<CloseOutlined />} onClick={() => setSelected([])}/><span>已选 <strong>{selectedPapers.length}</strong> 篇</span></div>
@@ -883,38 +882,6 @@ function PaperLibraryContent({ userId, datasetId, onUploadPdf, title = "论文�
     </section>
     <DragOverlay dropAnimation={null}>{draggedIds.length > 0 && <div className="paper-library-drag-preview"><HolderOutlined /><span><strong>移动 {draggedIds.length} 篇文献</strong><small>{data.papers.find(p => p.id === draggedIds[0])?.metadata.title}</small></span></div>}</DragOverlay>
     </DndContext>);
-}
-function PaperChildFolders({ data, parentId, onSelect }: {
-    data: PaperLibraryData;
-    parentId: string | null;
-    onSelect: (id: string) => void;
-}) {
-    const gridRef = useRef<HTMLDivElement>(null);
-    const gridId = useId();
-    const [columns, setColumns] = useState(3);
-    const [expanded, setExpanded] = useState(false);
-    const folders = data.folders.filter(folder => (folder.parentId || null) === parentId);
-    useEffect(() => {
-        const grid = gridRef.current;
-        if (!grid) return;
-        const measure = () => {
-            if (!grid.clientWidth) return;
-            setColumns(getComputedStyle(grid).gridTemplateColumns.split(' ').length);
-        };
-        measure();
-        const observer = new ResizeObserver(measure);
-        observer.observe(grid);
-        return () => observer.disconnect();
-    }, [folders.length]);
-    if (!folders.length) return null;
-    return <section className="paper-library-child-folders" aria-label="子目录">
-      <div className="paper-library-child-heading"><span>子目录 · {folders.length}</span>{folders.length > columns * 2 && <Button type="text" size="small" aria-expanded={expanded} aria-controls={gridId} onClick={() => setExpanded(value => !value)}>{expanded ? '收起' : `展开全部（${folders.length}）`}</Button>}</div>
-      <div ref={gridRef} id={gridId} className="paper-library-child-grid">{folders.slice(0, expanded ? folders.length : columns * 2).map(folder => {
-          const descendants = descendantFolderIds(data.folders, folder.id);
-          const count = data.papers.filter(paper => !!paper.folderId && descendants.has(paper.folderId)).length;
-          return <Tooltip title={folder.name} key={folder.id}><Button type="text" icon={<FolderOutlined />} onClick={() => onSelect(folder.id)}><span className="paper-library-child-name">{folder.name}</span><span className="paper-library-child-count">{count} 篇</span></Button></Tooltip>;
-      })}</div>
-    </section>;
 }
 function PaperDragHandle({ item, disabled }: {
     item: PaperRecord;
