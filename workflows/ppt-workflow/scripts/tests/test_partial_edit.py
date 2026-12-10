@@ -1678,6 +1678,30 @@ class DeferredStyleDispatchTests(unittest.TestCase):
 
 
 class CompletionGateTests(unittest.TestCase):
+    def test_complete_deck_is_rebuilt_only_when_workflow_marks_outputs_stale(self):
+        for stale in (False, True):
+            with self.subTest(stale=stale), tempfile.TemporaryDirectory() as tmp:
+                deck, _ = make_deck(Path(tmp))
+                params = {'launch_user_input': '生成中文演示',
+                          'current_user_input': '重新设计底图和逐页布局',
+                          'rebuild_stale_outputs': stale}
+                published = {'status': 'ok', 'ok': 1, 'failed': 0, 'published': [{'page': 1}]}
+                with mock.patch.object(TOOLS, 'require_context', return_value=mock.Mock(params=params)), \
+                     mock.patch.object(TOOLS, '_resolve_deck_dir', return_value=deck), \
+                     mock.patch.object(TOOLS, '_selected_slide_outline_items',
+                                       return_value=[(0, '# 新版页面方案')]), \
+                     mock.patch.object(TOOLS, 'ppt_run_stage', side_effect=[{'status': 'ok'}, published]) as run:
+                    if stale:
+                        result = TOOLS.ppt_generate_pages(str(deck))
+                        self.assertEqual(result['published_count'], 1)
+                        self.assertEqual([call.kwargs['stage'] for call in run.call_args_list],
+                                         ['asset-plan', 'batch-page-html'])
+                        self.assertIn('新版页面方案', (deck / 'outline.json').read_text())
+                    else:
+                        with self.assertRaisesRegex(ToolExecutionError, 'existing deck is complete'):
+                            TOOLS.ppt_generate_pages(str(deck))
+                        run.assert_not_called()
+
     def test_partial_or_missing_acknowledgement_cannot_complete_deck(self):
         for payload in [
             {'status': 'partial', 'ok': 1, 'failed': 1, 'published': [{'page': 1}]},

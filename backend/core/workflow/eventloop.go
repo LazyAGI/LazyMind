@@ -71,6 +71,8 @@ type WorkflowStepParams struct {
 	// RetryExistingOutputs is set by Core only for a failed attempt retried
 	// without a new requirement. Tools must still validate their saved inputs.
 	RetryExistingOutputs bool `json:"retry_existing_outputs,omitempty"`
+	// RebuildStaleOutputs is set by Core when it admits execution of a stale node.
+	RebuildStaleOutputs bool `json:"rebuild_stale_outputs,omitempty"`
 
 	// PartialIndices maps slot → list of list_index values that should be
 	// overwritten (not appended) when the SubAgent saves those artifacts.
@@ -129,6 +131,9 @@ func (p WorkflowStepParams) asMap() map[string]any {
 	}
 	if p.RetryExistingOutputs {
 		m["retry_existing_outputs"] = true
+	}
+	if p.RebuildStaleOutputs {
+		m["rebuild_stale_outputs"] = true
 	}
 	if p.RevisionID != "" {
 		m["revision_id"] = p.RevisionID
@@ -595,6 +600,9 @@ func launchWorkflowAttempt(
 	}
 	if params.RetryExistingOutputs {
 		rawParamsMap["retry_existing_outputs"] = true
+	}
+	if params.RebuildStaleOutputs {
+		rawParamsMap["rebuild_stale_outputs"] = true
 	}
 	// Keep request identity separate from control text such as "continue".
 	if params.LaunchUserInput != "" {
