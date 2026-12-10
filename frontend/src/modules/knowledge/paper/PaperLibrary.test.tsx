@@ -13,6 +13,7 @@ import type { PaperRecord } from './model';
 import * as paperModel from './model';
 import { readSavedPaperLibrary, deleteLibraryTag, importLibraryPapers, loadPersistedPaperLibrary, previewLibraryPapers, patchLibraryPaper, confirmLibraryPdf, createLibraryFolder, moveLibraryPapers, deleteLibraryPapers, deleteLibraryFolder } from './store';
 import { paperFromPdf } from './pdfMeta';
+import { computeFileSha256 } from '../utils/fileHash';
 import { setPaperImportance } from '../api/paperWorkflows';
 import { requestPdfIR } from '../api/pdfIR';
 import { previewPaperLink, previewPaperPDF, importPaperLink, type ImportPreviewItem, getAcademicImportBatch, listAcademicImportBatches, type ImportOperation } from '../api/academicReferences';
@@ -570,7 +571,7 @@ describe('paper library behavior', () => {
         expect(detail.getByRole('button', { name: /阅读/ })).toBeDisabled();
         fireEvent.click(detail.getByRole('button', { name: '添加 PDF' }));
         const dialog = await screen.findByRole('dialog', { name: '上传文献' });
-        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['pdf'], 'wrong.pdf')] } });
+        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['%PDF-1.7 pdf'], 'wrong.pdf')] } });
         await waitFor(() => expect(dialog.querySelector('.paper-batch-detail')).not.toBeNull());
         openUploadDetail(dialog);
         expect(await within(dialog).findByText('PDF 与当前论文身份不一致')).toBeInTheDocument();
@@ -815,7 +816,7 @@ describe('paper library behavior', () => {
         await renderLibrary({ onUploadPdf: upload });
         const dialog = await openImportDialog('直接上传', '上传文献');
         const input = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
-        const file = new File(['pdf'], 'first-choice.pdf', { type: 'application/pdf' });
+        const file = new File(['%PDF-1.7 pdf'], 'first-choice.pdf', { type: 'application/pdf' });
         const shared = readLibrary(datasetId);
         shared.papers[0].metadata.title = 'Updated shared paper';
         writeLibrary(datasetId, shared);
@@ -852,7 +853,7 @@ describe('paper library behavior', () => {
         let failRefresh!: (error: Error) => void;
         vi.mocked(loadPersistedPaperLibrary).mockImplementationOnce(() => new Promise((_, reject) => { failRefresh = reject; }));
         await act(async () => focusAfterIdle());
-        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['pdf'], 'retained.pdf')] } });
+        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['%PDF-1.7 pdf'], 'retained.pdf')] } });
         await waitFor(() => expect(paperFromPdf).toHaveBeenCalledOnce());
         await act(async () => failRefresh(new Error('论文库刷新失败')));
         expect(dialog.querySelector('.paper-pdf-review-intro strong')).toHaveTextContent('retained.pdf');
@@ -911,13 +912,71 @@ describe('paper library behavior', () => {
         await renderLibrary({ onUploadPdf: async () => "uploaded-document" });
         const dialog = await openImportDialog("直接上传", "上传文献");
         const input = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
-        fireEvent.change(input, { target: { files: [new File(["%PDF-first"], "first.pdf", { type: "application/pdf" })] } });
+        fireEvent.change(input, { target: { files: [new File(["%PDF-1.7 first"], "first.pdf", { type: "application/pdf" })] } });
         expect(await within(dialog).findByRole("button", { name: "加入论文库" })).toBeInTheDocument();
         fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["broken"], "broken.pdf", { type: "application/pdf" })] } });
         expect(await within(dialog).findByRole("button", { name: "broken" })).toBeVisible();
         expect(within(dialog).getByRole("button", { name: "加入论文库" })).toBeEnabled();
-        expect(within(dialog).getByText("Previous upload")).toBeVisible();
+        expect(await within(dialog).findByText("Previous upload")).toBeVisible();
+        expect(await within(dialog).findByText("PDF 文件无效或已损坏")).toBeVisible();
         expect(readLibrary(datasetId)).toEqual(before);
+    });
+    it('rejects a truncated PDF even when the user submits before the local reader reports it', async () => {
+        let rejectOpen!: (error: Error) => void;
+        vi.mocked(paperFromPdf).mockImplementationOnce(() => new Promise((_, reject) => { rejectOpen = reject; }));
+        const upload = vi.fn().mockResolvedValue('unexpected-document');
+        await renderLibrary({ onUploadPdf: upload });
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const file = new File(['%PDF-1.7\n1 0 obj\n<< /Type /Catalog'], 'truncated.pdf');
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [file] } });
+        await waitFor(() => expect(paperFromPdf).toHaveBeenCalledOnce());
+        fireEvent.click(within(dialog).getByRole('button', { name: '加入论文库' }));
+        rejectOpen(Object.assign(new Error('Invalid PDF structure'), { name: 'InvalidPDFException' }));
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent('PDF 文件无效或已损坏');
+        expect(upload).not.toHaveBeenCalled();
+        expect(confirmLibraryPdf).not.toHaveBeenCalled();
+    });
+    it.each(['opening succeeded', 'worker unavailable'])('can submit before bibliography extraction when %s', async mode => {
+        const upload = vi.fn().mockResolvedValue('fast-document');
+        let finishRecognition!: (paper: PaperRecord) => void;
+        vi.mocked(paperFromPdf).mockImplementationOnce((_file, _dataset, onOpened?) => {
+            if (mode === 'worker unavailable') return Promise.reject(new Error('PDF worker unavailable'));
+            onOpened?.();
+            return new Promise(resolve => { finishRecognition = resolve; });
+        });
+        await renderLibrary({ onUploadPdf: upload });
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const file = new File(['%PDF-1.7'], 'quick_王五_CNKI.pdf');
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [file] } });
+        fireEvent.click(await within(dialog).findByRole('button', { name: '加入论文库' }));
+        await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+        expect(upload.mock.calls[0][1].paper.metadata).toMatchObject({
+            title: 'quick_王五_CNKI', authors: [], titleSource: 'filename', authorsSource: 'missing',
+        });
+        if (finishRecognition) await act(async () => finishRecognition(makePaper('recognized', 'PDF title', null)));
+    });
+    it('imports different PDFs with the same provisional filename into separate nested paths', async () => {
+        vi.mocked(paperFromPdf).mockImplementation((_file, _dataset, onOpened) => {
+            onOpened?.();
+            return new Promise(() => {});
+        });
+        vi.mocked(computeFileSha256).mockImplementation(async file => file.webkitRelativePath);
+        const upload = vi.fn().mockResolvedValueOnce('left-document').mockResolvedValueOnce('right-document');
+        await renderLibrary({ onUploadPdf: upload });
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const files = ['left', 'right'].map(folder => {
+            const file = new File(['%PDF-1.7 ' + folder], 'paper.pdf');
+            Object.defineProperty(file, 'webkitRelativePath', { value: `root/${folder}/topic/paper.pdf` });
+            return file;
+        });
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件夹'), { target: { files } });
+        await within(dialog).findByText('可导入 2 篇文献');
+        fireEvent.click(within(dialog).getByRole('button', { name: '加入论文库' }));
+        await waitFor(() => expect(confirmLibraryPdf).toHaveBeenCalledTimes(2));
+        expect(upload.mock.calls.map(([, context]) => context.folder_path)).toEqual([
+            ['root', 'left', 'topic'], ['root', 'right', 'topic'],
+        ]);
+        expect(vi.mocked(confirmLibraryPdf).mock.calls.map(([, paper]) => paper.metadata.titleSource)).toEqual(['filename', 'filename']);
     });
     it("cancels PDF confirmation without creating an upload, document or library record", async () => {
         const upload = vi.fn().mockResolvedValue("should-not-upload");
@@ -925,7 +984,7 @@ describe('paper library behavior', () => {
         vi.mocked(paperFromPdf).mockResolvedValueOnce(makePaper("new-pdf", "Unconfirmed PDF", null));
         await renderLibrary({ onUploadPdf: upload });
         const dialog = await openImportDialog("直接上传", "上传文献");
-        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["pdf"], "cancel.pdf")] } });
+        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["%PDF-1.7 pdf"], "cancel.pdf")] } });
         await within(dialog).findByRole("button", { name: "加入论文库" });
         fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
         await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -948,6 +1007,24 @@ describe('paper library behavior', () => {
         await waitFor(() => expect(submit).toBeEnabled());
         expect(within(dialog).getByText('Offline paper')).toBeInTheDocument();
     });
+    it('keeps a selected directory above folders declared inside its CSV', async () => {
+        await renderLibrary();
+        fireEvent.click(folderTitle(/第一个文件夹/));
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const file = new File([], 'nested.csv');
+        Object.defineProperties(file, {
+            text: { value: async () => '题名,作者,文件夹\nNested paper,Author,Research / AI' },
+            webkitRelativePath: { value: 'Collected/Topic/nested.csv' },
+        });
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件夹'), { target: { files: [file] } });
+        vi.mocked(importLibraryPapers).mockResolvedValueOnce({ data: emptyLibrary() });
+        fireEvent.click(await within(dialog).findByRole('button', { name: '加入论文库' }));
+        await waitFor(() => expect(importLibraryPapers).toHaveBeenCalledOnce());
+        const [, papers, folders] = vi.mocked(importLibraryPapers).mock.calls[0];
+        expect(folders.map(folder => folder.name)).toEqual(['Collected', 'Topic', 'Research', 'AI']);
+        expect(folders.map(folder => folder.parentId)).toEqual(['first', ...folders.slice(0, -1).map(folder => folder.id)]);
+        expect(papers[0].folderId).toBe(folders[3].id);
+    });
     it('replays the original CSV folder IDs after a failed submission', async () => {
         await renderLibrary();
         const dialog = await openImportDialog('直接上传', '上传文献');
@@ -969,7 +1046,7 @@ describe('paper library behavior', () => {
         vi.mocked(paperFromPdf).mockResolvedValueOnce(makePaper('new-pdf', 'Conflicting revision', null));
         await renderLibrary({ onUploadPdf: upload });
         const dialog = await openImportDialog('直接上传', '上传文献');
-        fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [new File([], 'paper.pdf')] } });
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [new File(['%PDF-1.7'], 'paper.pdf')] } });
         const confirm = await within(dialog).findByRole('button', { name: '加入论文库' });
         vi.mocked(confirmLibraryPdf).mockRejectedValueOnce(Object.assign(new Error('Conflict'), {
             isAxiosError: true, response: { status: 409, data: { code: 'PAPER_LIBRARY_CONFLICT', message: '论文已更新' } },
@@ -984,7 +1061,7 @@ describe('paper library behavior', () => {
         vi.mocked(paperFromPdf).mockResolvedValueOnce(makePaper("new-pdf", "Retry PDF", null));
         await renderLibrary({ onUploadPdf: upload });
         const dialog = await openImportDialog("直接上传", "上传文献");
-        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["pdf"], "retry.pdf")] } });
+        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["%PDF-1.7 pdf"], "retry.pdf")] } });
         const confirm = await within(dialog).findByRole("button", { name: "加入论文库" });
         vi.mocked(confirmLibraryPdf).mockRejectedValueOnce(new Error("数据库保存失败"));
         fireEvent.click(confirm);
@@ -1003,7 +1080,7 @@ describe('paper library behavior', () => {
         vi.mocked(paperFromPdf).mockResolvedValueOnce(makePaper("new-pdf", "Conflict PDF", null));
         await renderLibrary({ onUploadPdf: upload });
         const dialog = await openImportDialog("直接上传", "上传文献");
-        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["%PDF"], "conflict.pdf", { type: "application/pdf" })] } });
+        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["%PDF-1.7"], "conflict.pdf", { type: "application/pdf" })] } });
         const confirm = await within(dialog).findByRole("button", { name: "加入论文库" });
         fireEvent.click(confirm);
         expect(await within(dialog).findByRole("alert")).toHaveTextContent("同名");
@@ -1222,7 +1299,7 @@ it('persists corrected PDF metadata from the confirmation form', async () => {
     vi.mocked(paperFromPdf).mockResolvedValueOnce(makePaper('corrected-pdf', 'Recognized PDF', null));
     await renderLibrary({ onUploadPdf: upload });
     const dialog = await openImportDialog('直接上传', '上传文献');
-    fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['pdf'], 'corrected.pdf')] } });
+    fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['%PDF-1.7 pdf'], 'corrected.pdf')] } });
     await within(dialog).findByRole('textbox', { name: '题名' });
     openUploadDetail(dialog);
     const title = await within(dialog).findByRole('textbox', { name: '题名' });
@@ -1244,7 +1321,7 @@ it('keeps PDF identifiers outside the title and author confirmation form', async
     await renderLibrary();
     const dialog = await openImportDialog('直接上传', '上传文献');
     fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, {
-        target: { files: [new File(['pdf'], 'verified.pdf')] },
+        target: { files: [new File(['%PDF-1.7 pdf'], 'verified.pdf')] },
     });
     await within(dialog).findByRole('textbox', { name: '题名' });
     openUploadDetail(dialog);

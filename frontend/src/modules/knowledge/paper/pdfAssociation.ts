@@ -25,6 +25,8 @@ export function pdfTargetCandidates(papers: PaperRecord[], incoming: PdfPaper): 
     const strong = papers.filter(paper => pdfIdentityMatch(paper, incoming) === 'matched');
     if (strong.length)
         return strong;
+    if (incoming.metadata.titleSource === 'filename') return [];
     const title = normalizeTitle(incoming.metadata.title);
-    return papers.filter(paper => pdfIdentityMatch(paper, incoming) !== 'conflict' && !!title && normalizeTitle(paper.metadata.title) === title);
+    return papers.filter(paper => paper.metadata.titleSource !== 'filename'
+        && pdfIdentityMatch(paper, incoming) !== 'conflict' && !!title && normalizeTitle(paper.metadata.title) === title);
 }

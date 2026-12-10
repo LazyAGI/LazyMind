@@ -16,6 +16,7 @@ interface Props {
     disabled: boolean;
     fileDisabled: boolean;
     targetId: string | null;
+    folderId?: string | null;
     recognize: (selection: FileSelection) => Promise<FileRow[]>;
     save: (row: FileRow, uploaded: (documentId: string) => void, batchGroupId: string) => Promise<false | { updated?: PaperRecord }>;
     onSubmitting: (submitting: boolean) => void;
@@ -24,13 +25,13 @@ interface Props {
 }
 
 function isBatchRepeat(row: FileRow, previous: FileRow[]) {
-    return previous.some(other => other.state !== 'skipped' && other.decision !== 'skip' && (
+    return previous.some(other => !other.excluded && other.state !== 'skipped' && other.decision !== 'skip' && (
         (row.hash && row.hash === other.hash) ||
         (row.paper && other.paper && row.format && other.format && duplicateOf([other.paper], row.paper))
     ));
 }
 
-export default function BatchPaperUpload({ initialRow, data, disabled, fileDisabled, targetId, recognize, save, onSubmitting, onSuccess, onDetailOpenChange }: Props) {
+export default function BatchPaperUpload({ initialRow, data, disabled, fileDisabled, targetId, folderId = null, recognize, save, onSubmitting, onSuccess, onDetailOpenChange }: Props) {
     const [rows, setRows] = useState<FileRow[]>(initialRow ? [initialRow] : []);
     const [expanded, setExpanded] = useState<string | undefined>(initialRow?.pdf ? initialRow.key : undefined);
     const [dragging, setDragging] = useState(false);
@@ -41,6 +42,8 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
     const files = useRef<HTMLInputElement | null>(null);
     const folder = useRef<HTMLInputElement | null>(null);
     const locked = useRef(false);
+    const submittingKeys = useRef(new Set<string>());
+    const [submitting, setSubmitting] = useState(false);
     const mounted = useRef(true);
     const batchGroupId = useRef(uuid());
     useEffect(() => {
@@ -71,9 +74,11 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                     const paper = createPaperRecord({
                         title: item.file.name.replace(/\.pdf$/i, ''), authors: [], venue: '', year: 0,
                     }, { source: 'local', importMethod: 'upload', incomplete: true });
+                    paper.metadata.titleSource = 'filename';
+                    paper.metadata.authorsSource = 'missing';
                     const target = targetId ? data.papers.find(existing => existing.id === targetId) : undefined;
                     const initial = selectTarget({
-                        ...item, key: uuid(), state: 'ready' as const, paper: { ...paper, folderId: null },
+                        ...item, key: uuid(), state: 'ready' as const, paper: { ...paper, folderId },
                         pdf: { ...paper, identityVerified: false },
                     }, data, target);
                     next.push(initial);
@@ -84,15 +89,28 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                         const candidate = found[0];
                         if (!candidate) return;
                         setRows(current => current.map(existing => {
-                            if (existing.key !== initial.key || existing.state !== 'ready') return existing;
-                            const unchangedTitle = existing.paper?.metadata.title === paper.metadata.title;
-                            const unchangedAuthors = !existing.paper?.metadata.authors.length;
-                            const metadata = { ...candidate.paper!.metadata,
-                                title: unchangedTitle ? candidate.paper!.metadata.title : existing.paper!.metadata.title,
-                                authors: unchangedAuthors ? candidate.paper!.metadata.authors : existing.paper!.metadata.authors };
-                            return { ...candidate, key: initial.key, paper: { ...candidate.paper!, metadata } };
+                            if (existing.key !== initial.key || existing.state !== 'ready' || submittingKeys.current.has(existing.key)) return existing;
+                            if (!existing.paper || !candidate.paper) return existing;
+                            const draft = existing.paper.metadata;
+                            const recognized = candidate.paper.metadata;
+                            const titleEdited = draft.titleSource === 'manual';
+                            const authorsEdited = draft.authorsSource === 'manual';
+                            const metadata = {
+                                ...recognized,
+                                title: titleEdited ? draft.title : recognized.title,
+                                titleSource: titleEdited ? draft.titleSource : recognized.titleSource,
+                                authors: authorsEdited ? draft.authors : recognized.authors,
+                                authorsSource: authorsEdited ? draft.authorsSource : recognized.authorsSource,
+                            };
+                            return { ...candidate, key: initial.key, excluded: existing.excluded,
+                                paper: { ...candidate.paper, folderId: existing.paper.folderId, metadata } };
                         }));
-                    }).catch(() => {});
+                    }).catch(error => {
+                        if (mounted.current && error?.name === 'InvalidPDFException') {
+                            setRows(current => current.map(row => row.key === initial.key && row.state === 'ready' && !submittingKeys.current.has(row.key)
+                                ? { ...row, paper: undefined, pdf: undefined, state: 'failed', reason: 'PDF 文件无效或已损坏' } : row));
+                        }
+                    });
                     continue;
                 }
                 setProgress(incoming.length > 1 ? `（${index + 1}/${incoming.length}）` : '');
@@ -125,14 +143,14 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
         if (!locked.current && !fileDisabled) void append(readDroppedFiles(event.dataTransfer));
     };
     const entries = rows.map((row, index) => {
-        const repeated = isBatchRepeat(row, rows.slice(0, index));
+        const repeated = row.state !== 'success' && isBatchRepeat(row, rows.slice(0, index));
         // After upload, retry the frozen confirmation even if a refresh already shows its result.
         const replay = !!row.confirmationStarted;
         const attachments = row.pdf ? pdfAttachments(data, row.target) : [];
         const duplicate = !!attachments.length && !repeated && row.state !== 'success' && row.state !== 'skipped';
         const skipped = repeated || row.excluded || row.state === 'skipped' || row.decision === 'skip' || (duplicate && row.decision !== 'replace' && !replay);
         const conflict = !!row.pdf && !!row.target && pdfIdentityMatch(row.target, row.pdf) === 'conflict';
-        const uncertain = !replay && !!row.pdf && !!row.target && pdfIdentityMatch(row.target, row.pdf) === 'uncertain' && !duplicate;
+        const uncertain = !skipped && !replay && !!row.pdf && !!row.target && pdfIdentityMatch(row.target, row.pdf) === 'uncertain' && !duplicate;
         const blocked = !replay && !row.excluded && !!row.paper && row.state !== 'success' && row.state !== 'skipped' && (
             (conflict && (!!targetId || !skipped)) || (!skipped && ((duplicate && row.decision === 'replace' && !row.attachmentId) || (uncertain && !row.confirmed)))
         );
@@ -143,18 +161,22 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
     const failures = entries.filter(({ row, skipped }) => (row.state === 'failed' || row.state === 'needs_review') && !skipped).length;
     const skips = entries.filter(item => item.skipped).length;
     const finished = success === rows.length || (submitted && !pending.length);
+    const resultText = (completed: number, failed: number, skipped: number) => `成功 ${completed} 篇 · 失败 ${failed} 项 · 跳过 ${skipped} 项`;
     const commit = async () => {
         if (locked.current || disabled || entries.some(item => item.blocked)) return;
         locked.current = true;
+        submittingKeys.current = new Set(pending.map(({ row }) => row.key));
+        setSubmitting(true);
         onSubmitting(true);
         let imported = success;
-        let failed = 0;
+        let failed = failures - pending.filter(({ row }) => row.state === 'failed').length;
+        let skippedCount = skips;
         const revisions = new Map<string, { initial: number; updated: PaperRecord }>();
         try {
             for (const { row, skipped, replay } of entries) {
                 if (!mounted.current) return;
                 if (row.state === 'success' || row.state === 'skipped') continue;
-                if (skipped) { patch(row.key, { state: 'skipped', reason: '已跳过' }); continue; }
+                if (skipped) { patch(row.key, { state: 'skipped', reason: row.reason || (row.excluded ? '已取消选择' : '库中已有此题录') }); continue; }
                 if (!row.paper || row.state === 'needs_review') continue;
                 try {
                     const prior = !replay && row.target && revisions.get(row.target.id);
@@ -166,13 +188,14 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                     if (current.documentId && !replay) confirmUpload(current.documentId);
                     const confirmed = current.paper && !current.paper.metadata.title.trim() && current.file
                         ? { ...current, paper: { ...current.paper, metadata: { ...current.paper.metadata,
-                            title: current.file.name.replace(/\.pdf$/i, '') } } } : current;
+                            title: current.file.name.replace(/\.pdf$/i, ''), titleSource: 'filename' as const } } } : current;
                     const saved = await save(confirmed, confirmUpload, batchGroupId.current);
                     if (!mounted.current) return;
                     if (saved) {
                         imported++;
                         if (saved.updated && row.target) revisions.set(row.target.id, { initial: row.target.revision, updated: saved.updated });
                     }
+                    if (!saved) skippedCount++;
                     patch(row.key, { state: saved ? 'success' : 'skipped', reason: saved ? undefined : '库中已有此题录' });
                 } catch (error) {
                     failed++;
@@ -180,13 +203,14 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                 }
             }
             if (!mounted.current) return;
-            if (!failed && !entries.some(item => item.row.state === 'needs_review' && !item.skipped)) {
-                if (imported) message.success(`${imported}篇文献已导入成功`);
+            if (!failed && !skippedCount) {
+                message.success(`${imported}篇文献已导入成功`);
                 onSuccess();
             } else setSubmitted(true);
         } finally {
             locked.current = false;
-            if (mounted.current) onSubmitting(false);
+            submittingKeys.current.clear();
+            if (mounted.current) { setSubmitting(false); onSubmitting(false); }
         }
     };
     const single = rows.length === 1 ? rows[0] : undefined;
@@ -290,7 +314,7 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
                 </div>}
             </aside>}
             </div>
-            <div className="paper-batch-footer"><div className="paper-batch-selection-count">{submitted ? <span role="status">成功 {success} 篇 · 失败 {failures} 项 · 跳过 {skips} 项</span> : <>已选择 <strong>{entries.filter(item => !item.skipped && item.row.state !== 'success').length}</strong> / {rows.length} 篇</>}</div><div className="paper-library-modal-actions"><Button type="primary" loading={fileDisabled} disabled={disabled || entries.some(item => item.blocked) || finished}
+            <div className="paper-batch-footer"><div className="paper-batch-selection-count">{submitting ? <span role="status">正在导入 · {resultText(success, failures, skips)}</span> : submitted ? <span role="status">{resultText(success, failures, skips)}</span> : <>已选择 <strong>{entries.filter(item => !item.skipped && item.row.state !== 'success').length}</strong> / {rows.length} 篇</>}</div><div className="paper-library-modal-actions"><Button type="primary" loading={fileDisabled} disabled={disabled || entries.some(item => item.blocked) || finished}
                 onClick={() => void commit()}>{single?.target ? '添加 PDF' : '加入论文库'}</Button></div>
             </div>
         </>}
