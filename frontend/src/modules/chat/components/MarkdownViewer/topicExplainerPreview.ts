@@ -112,9 +112,31 @@ const THUMBNAIL_STYLE = `<style data-lm-thumbnail>
   }
 </style>`;
 
-export function buildTopicExplainerPreview(html: string, view: "reader" | "thumbnail" = "reader"): string {
+function externalLinkRuntime(nonce: string, hostOrigin: string): string {
+  return `
+(() => {
+  // Keep the capability in this closure, outside the authored document's DOM.
+  document.currentScript?.remove();
+  const send = window.parent.postMessage.bind(window.parent);
+  const host = ${JSON.stringify(hostOrigin)};
+  const openLink = (event) => {
+    if (!event.isTrusted || event.defaultPrevented || event.button > 1) return;
+    const href = event.target?.closest?.("a[href]")?.getAttribute("href")?.trim();
+    if (!href || !/^https?:/i.test(href)) return;
+    event.preventDefault();
+    send({ type: "lazymind-preview-link", nonce: ${JSON.stringify(nonce)}, url: href }, host);
+  };
+  document.addEventListener("click", openLink);
+  document.addEventListener("auxclick", openLink);
+})();`;
+}
+
+export function buildTopicExplainerPreview(
+  html: string, view: "reader" | "thumbnail" = "reader", nonce?: string,
+): string {
   // Apply the policy before the preview runtime and author-provided document.
   const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; form-action 'none'; base-uri 'none'";
   const legacyReader = html.includes("lm-reader-position") ? LEGACY_READER : "";
-  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${view === "thumbnail" ? THUMBNAIL_STYLE : WIDE_READER_STYLE}<script>${FRAGMENT_NAVIGATION}${legacyReader}</script>${html.replace(/^<!doctype html>/i, "")}`;
+  const externalLinks = nonce ? '<script>' + externalLinkRuntime(nonce, window.location.origin) + '</script>' : "";
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${policy}">${view === "thumbnail" ? THUMBNAIL_STYLE : WIDE_READER_STYLE}<script>${FRAGMENT_NAVIGATION}${legacyReader}</script>${externalLinks}${html.replace(/^<!doctype html>/i, "")}`;
 }

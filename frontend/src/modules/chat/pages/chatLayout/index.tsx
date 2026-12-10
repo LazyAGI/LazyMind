@@ -1326,8 +1326,10 @@ const ChatLayout: FC<IChatLayoutProps> = (props) => {
           )}
         </div>
       )}
-      {sidebarPreview && <ArtifactPreview target={sidebarPreview} onClose={artifactPreview.close}
-        onVersions={artifactPreview.onVersions} />}
+      {sidebarPreview && <TopicExplainerPreviewContext.Provider value={activeAgentProfile}>
+        <ArtifactPreview target={sidebarPreview} onClose={artifactPreview.close}
+          onVersions={artifactPreview.onVersions} />
+      </TopicExplainerPreviewContext.Provider>}
     </div>
     </ArtifactPreviewContext.Provider>
     </AcademicSummaryContext.Provider>
