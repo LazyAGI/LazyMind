@@ -74,6 +74,9 @@ describe('batch literature import', () => {
         expect(save).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
         await screen.findByText('成功 2 篇 · 失败 1 项 · 跳过 2 项');
+        const skipped = within(screen.getByRole('button', { name: 'old-b' }).closest('li')!);
+        expect(skipped.getByText('已存在 · 已跳过')).toBeVisible();
+        expect(skipped.queryByText('请核对论文归属')).not.toBeInTheDocument();
         expect(within(screen.getByRole('button', { name: 'bad' }).closest('li')!).getByRole('alert')).toHaveTextContent('此 PDF 上传失败');
         expect(save.mock.calls.map(([row]) => [row.path, row.decision])).toEqual([['old-a.pdf', 'replace'], ['new.pdf', undefined], ['bad.pdf', undefined]]);
         expect(done).not.toHaveBeenCalled();

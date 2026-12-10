@@ -150,7 +150,7 @@ export default function BatchPaperUpload({ initialRow, data, disabled, fileDisab
         const duplicate = !!attachments.length && !repeated && row.state !== 'success' && row.state !== 'skipped';
         const skipped = repeated || row.excluded || row.state === 'skipped' || row.decision === 'skip' || (duplicate && row.decision !== 'replace' && !replay);
         const conflict = !!row.pdf && !!row.target && pdfIdentityMatch(row.target, row.pdf) === 'conflict';
-        const uncertain = !replay && !!row.pdf && !!row.target && pdfIdentityMatch(row.target, row.pdf) === 'uncertain' && !duplicate;
+        const uncertain = !skipped && !replay && !!row.pdf && !!row.target && pdfIdentityMatch(row.target, row.pdf) === 'uncertain' && !duplicate;
         const blocked = !replay && !row.excluded && !!row.paper && row.state !== 'success' && row.state !== 'skipped' && (
             (conflict && (!!targetId || !skipped)) || (!skipped && ((duplicate && row.decision === 'replace' && !row.attachmentId) || (uncertain && !row.confirmed)))
         );
