@@ -1,6 +1,7 @@
 package doc
 
 import (
+	"context"
 	"errors"
 
 	"gorm.io/gorm"
@@ -26,10 +27,9 @@ func lockReadingDocument(tx *gorm.DB, dataset, document string) error {
 	return checkReadingDocument(tx.Clauses(clause.Locking{Strength: "UPDATE"}), dataset, document)
 }
 
-// Called after the document update has taken its row lock. If enqueue won the
-// lock first, its active job is now visible. Otherwise enqueue will see the
-// committed tombstone and reject the stale request.
-func guardLibraryOriginalDeletion(tx *gorm.DB, dataset string, rows []orm.Document) error {
+// Lock originals before checking activity. An enqueue that acquired the lock
+// first is visible here. A later enqueue will see the committed tombstone.
+func guardLibraryOriginalDeletion(ctx context.Context, tx, lazyDB *gorm.DB, dataset string, rows []orm.Document) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -38,6 +38,17 @@ func guardLibraryOriginalDeletion(tx *gorm.DB, dataset string, rows []orm.Docume
 	for _, row := range rows {
 		ids = append(ids, row.ID)
 		resources = append(resources, pdfIRResource(dataset, row.ID))
+	}
+	var locked []orm.Document
+	if err := tx.Select("id").Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("dataset_id = ? AND id IN ? AND deleted_at IS NULL", dataset, ids).Order("id").Find(&locked).Error; err != nil {
+		return err
+	}
+	if len(locked) != len(ids) {
+		return resourceErr("CONFLICT", "source changed during operation")
+	}
+	activityError := func() error {
+		return resourceErr("PAPER_PARSE_ACTIVE", "所选论文有排队中或运行中的 PDF 解析或阅读准备任务，请等待任务结束后再删除")
 	}
 	var active []string
 	err := tx.Model(&orm.AsyncJob{}).
@@ -51,7 +62,20 @@ func guardLibraryOriginalDeletion(tx *gorm.DB, dataset string, rows []orm.Docume
 		return err
 	}
 	if len(active) != 0 {
-		return resourceErr("PAPER_PARSE_ACTIVE", "所选论文有排队中或运行中的 PDF 解析或阅读准备任务，请等待任务结束后再删除")
+		return activityError()
+	}
+	// The local dispatch job may finish once the Worker acknowledges receipt.
+	// Read the current task/document pair while publication is still fenced.
+	snapshot, err := loadProcessingSnapshotWithReceipts(ctx, tx, lazyDB, dataset, "", true, ids)
+	if err != nil {
+		return err
+	}
+	for _, document := range snapshot.documents {
+		state, raw := snapshot.observe(document)
+		status := NormalizeTaskStateForUI(raw)
+		if state.ParseStatus == "running" && (status == "WAITING" || status == "WORKING") {
+			return activityError()
+		}
 	}
 	return nil
 }

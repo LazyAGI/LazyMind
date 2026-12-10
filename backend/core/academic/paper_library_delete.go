@@ -43,7 +43,7 @@ func DeleteLibraryPapers(w http.ResponseWriter, r *http.Request) {
 	for _, document := range documents {
 		refs = append(refs, doc.ResourceRef{Kind: "document", KnowledgeBaseID: dataset, DocumentID: document.ID})
 	}
-	service, err := doc.NewResourceService(doc.ResourceServiceDeps{DB: db})
+	service, err := doc.NewResourceService(doc.ResourceServiceDeps{DB: db, LazyDB: store.LazyLLMDB()})
 	if err != nil {
 		replyLibraryError(w, err)
 		return

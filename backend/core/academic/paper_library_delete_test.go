@@ -5,6 +5,7 @@ import (
 	"gorm.io/gorm"
 	"io"
 	"lazymind/core/common/orm"
+	"lazymind/core/common/readonlyorm"
 	"lazymind/core/doc"
 	"lazymind/core/pdfir"
 	"net/http"
@@ -143,6 +144,43 @@ func testPermanentDeleteOriginals(t *testing.T, db *gorm.DB) {
 		}
 		if err := db.Model(&job).Update("status", "succeeded").Error; err != nil {
 			t.Fatal(err)
+		}
+	}
+	// The Core submission job can finish before the Worker begins parsing.
+	t.Setenv("LAZYMIND_READONLY_SCHEMA", "")
+	if err := db.AutoMigrate(&readonlyorm.LazyLLMDocServiceTaskRow{}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err := db.Model(&orm.Dataset{}).Where("id = ?", "papers").Update("kb_id", "paper-kb").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&orm.Document{}).Where("id = ?", "duplicate").Update("lazyllm_doc_id", "worker-duplicate").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []any{
+		&orm.Task{ID: "previous-attempt", DatasetID: "papers", DocID: "duplicate", LazyllmTaskID: "worker-previous", TaskType: "TASK_TYPE_PARSE",
+			Ext: json.RawMessage(`{"processing_level":"parsed","task_state":"RUNNING"}`), BaseModel: orm.BaseModel{CreatedAt: now.Add(-time.Minute)}},
+		&orm.Task{ID: "current-attempt", DatasetID: "papers", DocID: "duplicate", LazyllmTaskID: "worker-current", TaskType: "TASK_TYPE_PARSE",
+			Ext: json.RawMessage(`{"processing_level":"parsed","task_state":"RUNNING"}`), BaseModel: orm.BaseModel{CreatedAt: now}},
+		&orm.Task{ID: "rejected-index", DatasetID: "papers", DocID: "duplicate", TaskType: "TASK_TYPE_REPARSE",
+			Ext: json.RawMessage(`{"processing_level":"indexed","index_requested":true,"task_state":"FAILED"}`), BaseModel: orm.BaseModel{CreatedAt: now.Add(time.Minute)}},
+		&readonlyorm.LazyLLMDocServiceTaskRow{TaskID: "worker-previous", DocID: "worker-duplicate", KbID: "paper-kb", Status: "WORKING"},
+		&readonlyorm.LazyLLMDocServiceTaskRow{TaskID: "worker-current", DocID: "worker-duplicate", KbID: "paper-kb", Status: "WAITING"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, status := range []string{"WAITING", "WORKING", "SUCCESS"} {
+		if err := db.Model(&readonlyorm.LazyLLMDocServiceTaskRow{}).Where("task_id = ?", "worker-current").Update("status", status).Error; err != nil {
+			t.Fatal(err)
+		}
+		if status == "SUCCESS" {
+			break
+		}
+		if w := request("owner", b.Revision); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "PAPER_PARSE_ACTIVE") {
+			t.Fatalf("Worker %s after submission finished: %d %s", status, w.Code, w.Body.String())
 		}
 	}
 	if w := request("owner", b.Revision); w.Code != 200 {
