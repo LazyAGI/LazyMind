@@ -270,7 +270,8 @@ export default function PaperReadingWorkspace(p: Props) {
           setEvidence(undefined);
           evidenceAbort.current?.abort();
           selectLanguage(generationLanguage);
-        } else if (action === "regenerate" && invalidArticle && !guide.revision && acceptedRevisionId) {
+        } else if (action === "regenerate" && acceptedRevisionId &&
+          !guide.revision?.sections.some(section => section.blocks.length > 0)) {
           await guide.selectRevision(acceptedRevisionId);
         } else await guide.refresh();
       }
