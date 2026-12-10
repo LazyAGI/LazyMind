@@ -64,7 +64,7 @@ interface DefaultModelConfigPanelProps extends UseDefaultModelConfigOptions {
   onConfigureToolService?: (category: "search" | "academic" | "parsing" | "translation") => void;
   toolServiceSummaries?: Partial<Record<"search" | "academic" | "parsing" | "translation", string>>;
   onConfigureCloudService: (service: CloudServiceSlotKey) => void;
-  onConfigureProviders: () => void;
+  onConfigureProviders: (capability: ModelCapability) => void;
   onRetrySetup: () => void;
 }
 
@@ -436,7 +436,7 @@ export default function DefaultModelConfigPanel({
               : selectedOption.model.unavailableReason === "index_cleared" ? t("knowledge.embeddingIndexCleared")
               : t(`modelProvider.unavailableReasons.${["credentials_unavailable", "disabled", "runtime_unsupported", "cloud_signed_out"].includes(selectedOption.model.unavailableReason || "") ? selectedOption.model.unavailableReason : "unknown"}`)
           } action={!selectedOption.model.unavailableReason?.startsWith("index_") &&
-            <Button size="small" onClick={onConfigureProviders}>{t("modelProvider.configureUnavailableModel")}</Button>}
+            <Button size="small" onClick={() => onConfigureProviders(module.key)}>{t("modelProvider.configureUnavailableModel")}</Button>}
           />
         ) : null}
         {!isAdmin && capabilityReadyStates[module.key] === "error" ? (
@@ -456,7 +456,7 @@ export default function DefaultModelConfigPanel({
             className={persisted ? "model-provider-configure-capability" : "model-provider-default-picker"}
             type={persisted ? "text" : "default"}
             disabled={(module.restricted && !isAdmin) || saving}
-            onClick={onConfigureProviders}
+            onClick={() => onConfigureProviders(module.key)}
           >
             <span className="model-provider-default-picker-placeholder">
               {t(module.restricted && !isAdmin
@@ -556,7 +556,7 @@ export default function DefaultModelConfigPanel({
               ? t("common.loading")
               : <div className="model-provider-options-empty">
                   <span>{t("modelProvider.noModelOptions")}</span>
-                  <Button type="link" size="small" onClick={onConfigureProviders}>{t("modelProvider.providerSetupAction")}</Button>
+                  <Button type="link" size="small" onClick={() => onConfigureProviders(module.key)}>{t("modelProvider.providerSetupAction")}</Button>
                 </div>
           }
         >

@@ -4267,6 +4267,9 @@
     background: var(--provider-blue-soft);
     font-weight: 600;
   }
+  &.is-capability-match {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--provider-blue) 38%, transparent);
+  }
   > i {
     width: 5px;
     height: 5px;

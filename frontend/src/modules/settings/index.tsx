@@ -77,6 +77,7 @@ import {
   settingsModelTarget,
   settingsReturnTo,
   settingsRouteParams,
+  settingsSupplierModelTypes,
 } from "./settingsRouteContext";
 import { isSettingsSectionVisible } from "./settingsSectionVisibility";
 import {
@@ -806,7 +807,11 @@ function SettingsPageContent() {
     } else if (section === "models") {
       content = <>
         <h1 className="settings-model-services-heading" ref={headingRef} tabIndex={-1}>{t("settingsPage.sections.models")}</h1>
-        {integratedSurface(<ModelProvidersPage onConfigurationChanged={syncOverview} highlightProviderId={modelProviderTarget} />, "is-models")}
+        {integratedSurface(<ModelProvidersPage
+          onConfigurationChanged={syncOverview}
+          highlightProviderId={modelProviderTarget}
+          highlightModelTypes={settingsSupplierModelTypes(searchParams.get("supplier_capability"))}
+        />, "is-models")}
       </>;
     } else if (section === "model_defaults") {
       content = <div className="provider-workspace model-defaults-workspace">
@@ -833,7 +838,11 @@ function SettingsPageContent() {
             section: "model_defaults",
             service: service === "cloudParsing" ? "parsing" : "search",
           }))}
-          onConfigureProviders={() => selectSection("models")}
+          onConfigureProviders={(capability) => setSearchParams(settingsRouteParams(searchParams, {
+            section: "models",
+            view: "providers",
+            ...(settingsSupplierModelTypes(capability) ? { supplier_capability: capability } : {}),
+          }))}
         />, "is-default-models")}
       </div>;
     } else if (section === "tasks") {

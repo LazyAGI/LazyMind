@@ -3,6 +3,7 @@ import {
   settingsModelTarget,
   settingsReturnTo,
   settingsRouteParams,
+  settingsSupplierModelTypes,
 } from "./settingsRouteContext";
 
 describe("settings route context", () => {
@@ -10,6 +11,17 @@ describe("settings route context", () => {
     expect(settingsModelTarget("image_generator")).toBe("image_generator");
     expect(settingsModelTarget("image_editor")).toBe("image_generator");
     expect(settingsModelTarget("unknown")).toBeUndefined();
+  });
+
+  it.each([
+    ["embed_main", ["embed_main"]],
+    ["image_generator", ["text2image", "image_editing"]],
+    ["video_generator", ["text2video"]],
+    ["embed_image", ["embed_image"]],
+    ["reranker", ["rerank"]],
+    ["llm", undefined],
+  ] as const)("recognizes the supplier target %s", (target, types) => {
+    expect(settingsSupplierModelTypes(target)).toEqual(types);
   });
 
   it("accepts chat return routes and rejects external-looking routes", () => {
