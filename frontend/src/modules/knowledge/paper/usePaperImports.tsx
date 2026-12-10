@@ -1,3 +1,4 @@
+import { computeFileSha256 } from '../utils/fileHash';
 import PaperAuthors from './PaperAuthors';
 import { useEffect, useRef, useState, type MutableRefObject, type Dispatch, type SetStateAction, type ChangeEvent } from 'react';
 import { Alert, Button, Input, Modal, Radio, Tooltip, message, type RadioChangeEvent } from 'antd';
@@ -7,7 +8,7 @@ import { assignFolders, classifyIdentifier, duplicateOf, parseAuthorInput, parse
 import { mergeLibraryChanges, previewLibraryPapers, importLibraryPapers, type LibraryChanges } from './store';
 import { previewPaperLink, previewPaperPDF, importPaperLink, isImportPreviewExpired, type PaperUploadContext, type ImportPreviewItem, type ImportOperationItem } from '../api/academicReferences';
 import BatchPaperUpload from './BatchPaperUpload';
-import { recognizeFile, savePdfRow, selectTarget, type FileSelection, type FileRow } from './batchPaperFiles';
+import { recognizeFile, savePdfRow, validatePdfHeader, selectTarget, type FileSelection, type FileRow } from './batchPaperFiles';
 import { getImportErrorMessage } from '../utils/importError';
 import { isArxivInput } from './arxivImport';
 import { pdfTargetCandidates, type PdfPaper } from './pdfAssociation';
@@ -369,8 +370,15 @@ export function usePaperImports(options: ImportOptions) {
             }
             // Recognition may finish after submit starts. Recheck before upload so
             // a normal import never silently attaches to an existing paper.
-            if (!row.target && row.pdf && pdfTargetCandidates(dataRef.current.papers, row.pdf).length)
-                return false as const;
+            if (!row.documentId && !row.hash && row.file) {
+                await validatePdfHeader(row.file);
+                row = { ...row, hash: await computeFileSha256(row.file) };
+            }
+            if (!row.documentId && !row.target && row.pdf) {
+                const current = dataRef.current;
+                if (current.attachments.some(a => a.kind === 'pdf' && a.available !== false && a.contentHash && a.contentHash === row.hash)
+                    || pdfTargetCandidates(current.papers, row.pdf).length) return false as const;
+            }
             await mutate(() => savePdfRow(row, datasetId, dataRef.current, onUploadPdf, onUploaded, isCurrentScope, batchGroupId), notice);
             return { updated: dataRef.current.papers.find(p => p.id === row.target?.id) };
         },

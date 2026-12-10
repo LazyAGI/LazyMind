@@ -74,14 +74,27 @@ export function selectTarget(row: FileRow, data: PaperLibraryData, target?: Pape
     return { ...row, target, attachmentId: match?.id, decision: undefined, confirmed: false };
 }
 
+export async function validatePdfHeader(file: File): Promise<void> {
+    const prefix = new TextDecoder().decode(await file.slice(0, 1024).arrayBuffer());
+    if (!/%PDF-[12]\.\d/.test(prefix)) {
+        const error = new Error('PDF 文件无效或已损坏');
+        error.name = 'InvalidPDFException';
+        throw error;
+    }
+}
+
 export async function recognizeFile(selection: FileSelection, datasetId: string, ready: () => Promise<PaperLibraryData>, folderId: string | null, targetId: string | null): Promise<FileRow[]> {
     const row: FileRow = { ...selection, key: uuid(), state: 'ready' };
     const file = row.file;
     if (!file) return [{ ...row, state: 'failed', reason: selection.error || '文件不可用' }];
     const extension = file.name.split('.').pop()?.toLowerCase();
     if (extension === 'pdf') {
+        await validatePdfHeader(file);
         const [pdf, hash] = await Promise.all([
-            paperFromPdf(file).catch(() => ({ ...createPaperRecord({ title: file.name.replace(/\.pdf$/i, ''), authors: [], venue: '', year: 0 }, { source: 'local', importMethod: 'upload', incomplete: true }), identityVerified: false })),
+            paperFromPdf(file).catch(error => {
+                if (error?.name === 'InvalidPDFException') throw error;
+                return { ...createPaperRecord({ title: file.name.replace(/\.pdf$/i, ''), authors: [], venue: '', year: 0 }, { source: 'local', importMethod: 'upload', incomplete: true }), identityVerified: false };
+            }),
             computeFileSha256(file),
         ]);
         pdf.metadata = {

@@ -57,7 +57,7 @@ describe('batch literature import', () => {
         fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
         await waitFor(() => expect(done).toHaveBeenCalledOnce());
         expect(save.mock.calls.map(([row]) => row.path)).toEqual(['one.pdf', 'three.pdf']);
-        expect(toast).toHaveBeenCalledWith('2篇文献已导入成功');
+        expect(toast).toHaveBeenCalledWith('成功 2 篇 · 失败 0 项 · 跳过 0 项');
     });
     it('skips identified duplicates by default, allows individual replacement, and keeps other imports available', async () => {
         const { pick, save, done } = renderUploader();
@@ -250,4 +250,20 @@ it('keeps the active library directory when submitting before PDF recognition', 
     fireEvent.click(await screen.findByRole('button', { name: '加入论文库' }));
     await waitFor(() => expect(save).toHaveBeenCalledOnce());
     expect(save.mock.calls[0][0]).toMatchObject({ path: 'root/topic/paper.pdf', paper: { folderId: 'destination' } });
+});
+
+it('keeps intake failures visible after successfully importing the remaining files', async () => {
+    const { pick, recognize, save, done } = renderUploader();
+    const original = recognize.getMockImplementation()!;
+    recognize.mockImplementation(item => item.path === 'invalid.bib'
+        ? Promise.resolve([{ ...item, key: 'invalid', state: 'failed', reason: '题录格式无效' }])
+        : original(item));
+    pick(['one.pdf', 'invalid.bib', 'unsupported.txt']);
+    await screen.findByText('题录格式无效');
+    fireEvent.click(screen.getByRole('button', { name: '加入论文库' }));
+    await screen.findByText('成功 1 篇 · 失败 1 项 · 跳过 1 项');
+    expect(screen.getByText('题录格式无效')).toBeVisible();
+    expect(screen.getByText('不支持此文件格式')).toBeVisible();
+    expect(save).toHaveBeenCalledOnce();
+    expect(done).not.toHaveBeenCalled();
 });
