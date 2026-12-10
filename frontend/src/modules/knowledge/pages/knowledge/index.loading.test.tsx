@@ -537,3 +537,19 @@ it('provides document identity for unsupported notebook parsed previews without 
   await waitFor(()=>expect(surfaces.viewer.fileName).toBe('Notebook.ipynb'));
   expect(surfaces.viewer.parsedFallbackTarget).toEqual({dataset:'library',document:'paper'});
 });
+
+it('opens and closes document actions without rerendering the PDF workspace', async () => {
+  useDatasetPermissionStore.getState().setCurrentDataset({dataset_id:'library',scene:'academic_papers'} as Dataset);
+  axiosInstance.defaults.adapter = config => config.url?.endsWith('/documents/paper')
+    ? Promise.resolve({config,status:200,statusText:'OK',headers:{},data:{display_name:'paper.pdf'}})
+    : new Promise(() => {});
+  renderDocument();
+  const trigger = await screen.findByRole('button',{name:/^Document actions$|^文档操作$/});
+  await act(async () => {});
+  const renders = surfaces.viewerRenders;
+  fireEvent.click(trigger);
+  expect(await screen.findByText('paper.pdf', {selector: '.paper-document-actions strong'})).toBeInTheDocument();
+  expect(surfaces.viewerRenders).toBe(renders);
+  fireEvent.click(trigger);
+  expect(surfaces.viewerRenders).toBe(renders);
+});

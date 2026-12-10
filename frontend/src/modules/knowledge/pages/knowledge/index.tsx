@@ -103,6 +103,34 @@ import {
 import "./index.scss";
 import "./paperWorkspace.scss";
 
+function DocumentActionsPopover({ title, subtitle, onShowInfo, children }: {
+  title?: string;
+  subtitle: ReactNode;
+  onShowInfo?: () => void;
+  children: ReactNode;
+}) {
+  const { t, i18n } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const label = i18n.language.startsWith("zh") ? "文档操作" : "Document actions";
+  return (
+    <div className="paper-workspace-header-actions">
+      <Popover open={open} onOpenChange={setOpen} trigger="click" placement="bottomRight"
+        overlayClassName="paper-document-actions-popover"
+        content={<div className="paper-document-actions">
+          <strong>{title}</strong>
+          <div>{subtitle}</div>
+          {onShowInfo && <Button type="text" icon={<InfoCircleOutlined />} onClick={() => {
+            setOpen(false);
+            onShowInfo();
+          }}>{t("paperTasks.paperInfo")}</Button>}
+          {children}
+        </div>}>
+        <Button type="text" icon={<MoreOutlined />} aria-label={label} aria-expanded={open} />
+      </Popover>
+    </div>
+  );
+}
+
 type KnowledgeDetail = Doc & {
   file_url?: string;
   download_file_url?: string;
@@ -181,7 +209,6 @@ const KnowledgeDocumentContent = () => {
   const [developerActive, setDeveloperActive] = useState(isDeveloperModeActive);
   const fileViewerRef = useRef<FileViewerRef>(null);
   const [guideMode, setGuideMode] = useState(false);
-  const [documentActionsOpen, setDocumentActionsOpen] = useState(false);
   const [guidePreviousPdfPosition,setGuidePreviousPdfPosition]=useState<{page:number;progress:number}>();
   useEffect(()=>setGuidePreviousPdfPosition(undefined),[knowledgeBaseId,knowledgeId]);
   const [sourceMounted, setSourceMounted] = useState(false);
@@ -1037,20 +1064,17 @@ const KnowledgeDocumentContent = () => {
         ];
 
   const readerBackButton = <button className="paper-library-back" type="button" onClick={()=>navigate(`/lib/knowledge/detail/${knowledgeBaseId}${["aiwrite","aireview","chat"].includes(searchParams.get("from")||"")?"?from=aiwrite":""}`)}><ArrowLeftOutlined/><span>{isPaperDocument ? (i18n.language.startsWith("zh")?"论文集":"Paper collection") : (getKbDetail()?.display_name || t("layout.knowledgeBase"))}</span></button>;
-  const readerDocumentActions = (readingTools?: React.ReactNode) => <div className="paper-workspace-header-actions">
-    <Popover open={documentActionsOpen} onOpenChange={setDocumentActionsOpen} trigger="click" placement="bottomRight" overlayClassName="paper-document-actions-popover" content={<div className="paper-document-actions">
-      <strong>{knowledgeDetail?.display_name}</strong>
-      <div>{pageTitle}</div>
-      {isPaperDocument && !guideMode && <Button type="text" icon={<InfoCircleOutlined/>} onClick={() => {
-        setDocumentActionsOpen(false);
+  const readerDocumentActions = (readingTools?: ReactNode) => (
+    <DocumentActionsPopover title={knowledgeDetail?.display_name} subtitle={pageTitle}
+      onShowInfo={isPaperDocument && !guideMode ? () => {
         setPreviewSideTab("info");
         setPreviewSideCollapsed(false);
-      }}>{t("paperTasks.paperInfo")}</Button>}
+      } : undefined}>
       {readingTools}
       {!isPaperDocument && <dl className="paper-document-metadata">{documentMetadata.filter(item=>!item.hidden).map(item=><div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>}
       {developerActive && <div><code>{knowledgeId}</code><Button type="text" icon={<CopyOutlined/>} aria-label={t("common.copy")} onClick={async()=>{try{await writeTextToClipboard(knowledgeId);message.success(t("knowledge.copySuccess"));}catch{message.error(t("knowledge.copyFailedManual"));}}}/></div>}
-    </div>}><Button type="text" icon={<MoreOutlined/>} aria-label={i18n.language.startsWith("zh")?"文档操作":"Document actions"}/></Popover>
-  </div>;
+    </DocumentActionsPopover>
+  );
 
   // Unknown file types must not fall through to the legacy non-PDF layout.
   if (!documentReady) {
