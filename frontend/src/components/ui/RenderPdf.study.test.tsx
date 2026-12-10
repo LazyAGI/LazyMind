@@ -1,4 +1,4 @@
-import {act,fireEvent,render as renderView,screen,waitFor} from '@testing-library/react';
+import {act,fireEvent,render as renderView,screen,waitFor,within} from '@testing-library/react';
 import {beforeEach,describe,expect,it,vi} from 'vitest';
 import {useEffect,type ReactNode} from 'react';
 import {createInstance} from 'i18next';
@@ -822,7 +822,7 @@ it('uses the result list for source location and opens the original study dialog
   const props = {fileData:'paper.pdf',pdfIRTarget:target,pdfSourceHash:'hash',onOpenStudyResults:open};
   const view = render(<RenderPdf {...props} studyResultsHost={host}/>);
   try {
-    fireEvent.click(await screen.findByRole('button',{name:/公式（原文未编号）/}));
+    fireEvent.click(await within(host).findByRole('button',{name:/公式（编号待核对） · 第 1 页$/}));
     expect(screen.getByRole('dialog',{name:'原文解读'})).toBeInTheDocument();
     expect(screen.getByRole('complementary',{name:'formula-study'})).toBeInTheDocument();
     expect(host).not.toHaveTextContent(item.summary);
@@ -851,7 +851,7 @@ it('opens a table result in the original visual study dialog', async () => {
   globalThis.document.body.append(host);
   const view = render(<RenderPdf fileData="table-result.pdf" pdfIRTarget={target} pdfSourceHash="hash" onOpenStudyResults={()=>{}} studyResultsHost={host}/>);
   try {
-    fireEvent.click(await screen.findByRole('button',{name:/表（原文未编号）/}));
+    fireEvent.click(await within(host).findByRole('button',{name:/表（编号待核对） · 第 1 页$/}));
     expect(screen.getByRole('dialog',{name:'原文解读'})).toBeInTheDocument();
     expect(screen.getByRole('complementary',{name:'visual-study'})).toBeInTheDocument();
     expect(host).not.toHaveTextContent('表格对比结果');

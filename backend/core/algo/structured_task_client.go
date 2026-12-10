@@ -44,6 +44,9 @@ type StructuredTaskError struct {
 	Retryable    bool                `json:"retryable"`
 	DiagnosticID string              `json:"diagnostic_id"`
 	Usage        StructuredTaskUsage `json:"usage"`
+	// A malformed success envelope comes from the service contract. The
+	// registered task reports individual model failures through the error body.
+	ResponseContractMismatch bool `json:"-"`
 }
 
 func (e *StructuredTaskError) Error() string { return "structured task: " + e.Code }
@@ -93,10 +96,10 @@ func RunStructuredTask(ctx context.Context, req StructuredTaskRequest) (Structur
 	}
 	output := bytes.TrimSpace(response.Output)
 	if response.Status != "succeeded" || len(output) == 0 || output[0] != '{' || len(output) > 1024*1024 || !json.Valid(output) {
-		return result, &StructuredTaskError{Code: "invalid_model_output", Usage: response.Usage}
+		return result, &StructuredTaskError{Code: "invalid_model_output", Usage: response.Usage, ResponseContractMismatch: true}
 	}
 	if response.Usage.Task != req.Task || response.Usage.Version != req.Version || response.Usage.ModelCalls != 1 {
-		return result, &StructuredTaskError{Code: "invalid_model_output", Usage: response.Usage}
+		return result, &StructuredTaskError{Code: "invalid_model_output", Usage: response.Usage, ResponseContractMismatch: true}
 	}
 	log.Printf("structured_task task=%s version=%s model_calls=%d elapsed_ms=%d", req.Task, req.Version, response.Usage.ModelCalls, response.Usage.ElapsedMS)
 	return StructuredTaskResult{Output: output, Usage: response.Usage}, nil

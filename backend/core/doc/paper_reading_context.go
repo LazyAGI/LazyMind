@@ -69,12 +69,21 @@ func paperEvidence(b pdfir.Block, limit int) formulaEvidence {
 	return e
 }
 
+var errReadingEvidenceUnavailable = errors.New("chart source evidence unavailable")
+
+func chartEvidenceError(block pdfir.Block) error {
+	if block.Type == "chart" && strings.TrimSpace(paperBlockText(block)) == "" {
+		return errReadingEvidenceUnavailable
+	}
+	return nil
+}
+
 func paperVisualContext(d pdfir.Document, id string) (pdfir.Block, []formulaEvidence, error) {
 	index := -1
 	byID := map[string]pdfir.Block{}
 	for i, b := range d.Blocks {
 		byID[b.ID] = b
-		if b.ID == id && (b.Type == "image" || b.Type == "table") {
+		if b.ID == id && (pdfir.IsFigureType(b.Type) || b.Type == "table") {
 			index = i
 		}
 	}

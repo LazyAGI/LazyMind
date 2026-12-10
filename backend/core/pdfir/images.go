@@ -1,7 +1,6 @@
 package pdfir
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 )
@@ -13,6 +12,10 @@ type Image struct {
 	RelatedBlocks []TableRelation `json:"related_blocks"`
 	Warnings      []string        `json:"warnings,omitempty"`
 }
+
+func IsFigureType(kind string) bool { return kind == "image" || kind == "chart" }
+
+var chartPanelMarker = regexp.MustCompile(`^\([A-Za-z0-9]+\)$`)
 
 var figureLabel = regexp.MustCompile(`(?i)(?:\bfigure\s+|\bfig\.\s*|图\s*)([A-Z]?\d+(?:\.\d+)*[a-z]?)\b`)
 
@@ -67,6 +70,10 @@ func projectImages(d *Document, items []contentItem, captions []tableCaption) {
 		}
 	}
 	for i, v := range items {
+		if v.Type == "chart" {
+			d.Blocks[i].Image = projectChart(v)
+			continue
+		}
 		im := d.Blocks[i].Image
 		if im == nil {
 			continue
@@ -75,7 +82,7 @@ func projectImages(d *Document, items []contentItem, captions []tableCaption) {
 			c := cs[0]
 			im.Captions = []string{c.text}
 			im.Number = figureNumber(c.text)
-			id := Digest(fmt.Sprintf("%s:%s:image-caption:%d:%v:%s", d.SourceSHA256, Revision, c.page, c.box, c.text))[:24]
+			id := projectedCaptionID(d.SourceSHA256, "image", c.page, c.box, c.text)
 			im.RelatedBlocks = append(im.RelatedBlocks, TableRelation{id, "caption"})
 			d.Blocks = append(d.Blocks, Block{ID: id, Type: "image_caption", Page: c.page, BBox: c.box, Text: c.text})
 		} else if len(captions) == 0 && perPage[*v.Page] == 1 {
@@ -111,7 +118,7 @@ func projectImages(d *Document, items []contentItem, captions []tableCaption) {
 			continue
 		}
 		for _, b := range d.Blocks[:len(items)] {
-			if b.Type == "image" || b.Type == "table" || b.Type == "formula" {
+			if IsFigureType(b.Type) || b.Type == "table" || b.Type == "formula" {
 				continue
 			}
 			for _, m := range figureLabel.FindAllStringSubmatch(b.Text, -1) {
@@ -126,4 +133,35 @@ func projectImages(d *Document, items []contentItem, captions []tableCaption) {
 			}
 		}
 	}
+}
+
+// The chart content item's own caption/footnote fields are producer-owned. Do
+// not copy a caption from a neighboring panel when there is only a marker.
+func projectChart(item contentItem) *Image {
+	image := &Image{Captions: []string{}, Footnotes: []string{}, RelatedBlocks: []TableRelation{}}
+	numbers := make(map[string]bool)
+	for _, raw := range item.ChartCaptions {
+		caption := plainTableText(raw)
+		if caption == "" || chartPanelMarker.MatchString(caption) {
+			continue
+		}
+		image.Captions = append(image.Captions, caption)
+		if number := figureNumber(caption); number != "" {
+			numbers[number] = true
+		}
+	}
+	if len(numbers) == 1 {
+		for number := range numbers {
+			image.Number = number
+		}
+	}
+	for _, note := range item.ChartFootnotes {
+		if text := plainTableText(note); text != "" {
+			image.Footnotes = append(image.Footnotes, text)
+		}
+	}
+	if len(image.Captions) == 0 || len(numbers) > 1 {
+		image.Warnings = append(image.Warnings, "Chart caption association is ambiguous or unavailable")
+	}
+	return image
 }

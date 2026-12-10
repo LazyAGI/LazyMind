@@ -32,14 +32,15 @@ type Page struct {
 	Height float64 `json:"height,omitempty"`
 }
 type Block struct {
-	Image *Image    `json:"image,omitempty"`
-	Table *Table    `json:"table,omitempty"`
-	ID    string    `json:"id"`
-	Type  string    `json:"type"`
-	Page  int       `json:"page"`
-	BBox  []float64 `json:"bbox,omitempty"`
-	Latex string    `json:"latex,omitempty"`
-	Text  string    `json:"text,omitempty"`
+	FormulaStudy *FormulaStudy `json:"formula_study,omitempty"`
+	Image        *Image        `json:"image,omitempty"`
+	Table        *Table        `json:"table,omitempty"`
+	ID           string        `json:"id"`
+	Type         string        `json:"type"`
+	Page         int           `json:"page"`
+	BBox         []float64     `json:"bbox,omitempty"`
+	Latex        string        `json:"latex,omitempty"`
+	Text         string        `json:"text,omitempty"`
 }
 type Document struct {
 	Precision         *SourcePrecision `json:"source_precision,omitempty"`
@@ -212,6 +213,7 @@ func adaptPayload(d Document, payload archivePayload) (Document, error) {
 		d.Pages = append(d.Pages, Page{Index: p})
 	}
 	sort.Slice(d.Pages, func(i, j int) bool { return d.Pages[i].Index < d.Pages[j].Index })
+	projectFormulas(&d, payload.layout)
 	captions := layoutCaptions(payload.layout)
 	projectTables(&d, items, captions.tables)
 	projectImages(&d, items, captions.images)
