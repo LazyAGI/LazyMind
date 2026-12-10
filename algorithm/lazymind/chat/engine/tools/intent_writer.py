@@ -129,6 +129,9 @@ Args:
         op (set/add/remove/supersede), field, value, and a short evidence excerpt copied
         from the current user request. Use set only for goal, deliverable, or
         execution_mode. Use add/remove/supersede for list fields.
+        supersede.value is the EXACT OLD item being retired, never its replacement.
+        Pair supersede with add on the same field in this atomic batch to store the
+        new requirement. To only cancel an item without replacement, use remove.
     step_id (str, optional): Required only for workflow_step; use a canonical id already
         present in the authoritative workflow context.
 
@@ -185,6 +188,16 @@ def build_intentwrite_tool(
                     'operation evidence must be copied from the current user request.'
                 )
             clean.append({'op': op, 'field': field, 'value': value, 'evidence': evidence})
+
+        for operation in clean:
+            if operation['op'] == 'supersede' and not any(
+                item['op'] == 'add' and item['field'] == operation['field']
+                and item['value'] != operation['value'] for item in clean
+            ):
+                raise ToolExecutionError(
+                    'supersede.value must be the exact OLD item, paired with add of the NEW '
+                    'requirement on the same field. Use remove to cancel without replacement. '
+                    'No intent changes were emitted.')
 
         allowed = {'conversation'}
         if config['workflow_session_id']:

@@ -25,6 +25,7 @@ import { getDocumentConversations, getDocumentTranscript, type DocumentConversat
 import { clearCachedPdfChat, readCachedPdfChat, touchCachedPdfChat } from "./cache";
 import { getDocumentParseStatus, ensureDocumentParsed, retryDocumentParsed, type DocumentParseResult } from "@/modules/knowledge/api/pdfArtifacts";
 import { useChatModelProviderGuard } from "@/modules/chat/hooks/useChatModelProviderGuard";
+import { toChatModelSelectionRequest, useModelSelectionStore } from "@/modules/chat/store/modelSelection";
 
 interface PdfTemporaryChatProps {
   datasetId: string;
@@ -156,8 +157,13 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     const scope = parseScopeRef.current;
     setRetrying(true);
     try {
-      await (retry ? retryDocumentParsed : ensureDocumentParsed)(datasetId, documentId);
+      const result = await (retry ? retryDocumentParsed : ensureDocumentParsed)(datasetId, documentId);
       if (scope !== parseScopeRef.current) return;
+      if (result?.status === "failed") {
+        setParseState("failed");
+        setParseError(result.error?.message || t("knowledge.pdfChatParseReasonUnknown"));
+        return;
+      }
       setParseAttempt(value => value + 1);
     } catch (error) {
       if (scope !== parseScopeRef.current) return;
@@ -339,6 +345,16 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
     extras?: Record<string, unknown>,
   ) => {
     ++historyVersion.current;
+    const { __prepareClientConversationId: prepareClientConversationId, ...requestExtras } = extras ?? {};
+    // The server echoes this client-generated ID when creating the conversation.
+    // Register it so the composer can switch from its draft to the saved model.
+    if (!conversationCreated) {
+      if (typeof prepareClientConversationId === "function") prepareClientConversationId(conversationId);
+      // Quick explanations and other imperative sends bypass the composer.
+      requestExtras.initial_model_selection ??= toChatModelSelectionRequest(
+        useModelSelectionStore.getState().selections[conversationId],
+      );
+    }
     if (!activeTitle.current) activeTitle.current = input.find(item => item.text?.trim())?.text?.trim() || "";
     return new SSE(CHAT_STREAM_URL, {
       method: Method.POST,
@@ -349,7 +365,7 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
       },
       timeout: 1800000,
       payload: JSON.stringify({
-        ...extras,
+        ...requestExtras,
         action,
         conversation_id: conversationId,
         conversation: {
@@ -567,10 +583,10 @@ const PdfTemporaryChat = forwardRef<PdfTemporaryChatHandle, PdfTemporaryChatProp
           showSkillDeposit={false}
           showConversationConfig={false}
           vlmReady={vlmReady}
-          showModelSelector={isPaper}
+          showModelSelector
           composerVariant={isPaper ? "paper" : "default"}
           paperFollowUps={isPaper}
-          modelSelectionDraft={isPaper && !conversationCreated}
+          modelSelectionDraft={!conversationCreated}
           allowLocalWorkspace={false}
           fixedThinkingDepth="low"
         />

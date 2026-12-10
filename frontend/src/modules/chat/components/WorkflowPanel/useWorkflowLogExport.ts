@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { DownloadOutlined, LoadingOutlined } from '@ant-design/icons';
 import { message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import JSZip from '@progress/jszip-esm';
@@ -8,11 +7,17 @@ import { assistantBridgeJSON, AssistantBridgeRequestError } from '@/runtime/assi
 import { downloadWorkflowFile, readEmbeddedWorkflowHostLogs, WorkflowDownloadCancelled } from '@/modules/chat/utils/workflowDownload';
 import { WorkflowSessionApi, type LogRecord } from '@/modules/chat/utils/request';
 
-export function WorkflowLogExportButton({ runId }: { runId: string }) {
+export function useWorkflowLogExport(runId: string) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const pending = useRef<AbortController>();
-  useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => {
+    setBusy(false);
+    return () => {
+      pending.current?.abort();
+      pending.current = undefined;
+    };
+  }, [runId]);
 
   async function exportLogs() {
     if (pending.current) return;
@@ -74,13 +79,10 @@ export function WorkflowLogExportButton({ runId }: { runId: string }) {
     } catch (error) {
       if (!(error instanceof WorkflowDownloadCancelled) && current()) message.error(t('chat.workflowLogsExportFailed'));
     } finally {
-      pending.current = undefined;
+      if (pending.current === request) pending.current = undefined;
       if (!request.signal.aborted) setBusy(false);
     }
   }
 
-  return <button type='button' className='workflow-panel__tool' disabled={busy} aria-busy={busy} onClick={() => void exportLogs()}>
-    {busy ? <LoadingOutlined spin aria-hidden /> : <DownloadOutlined aria-hidden />}
-    {t('chat.workflowLogsExport')}
-  </button>;
+  return { busy, exportLogs };
 }

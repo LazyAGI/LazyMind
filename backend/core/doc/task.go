@@ -39,6 +39,8 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+var errTextIndexReceiptMissing = errors.New("索引服务未返回任务编号，请检查知识库的索引配置后重试。")
+
 func newTaskID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
@@ -1405,6 +1407,7 @@ func startTaskInternal(r *http.Request, datasetID, taskID string) error {
 
 func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]StartTaskResult, error) {
 	resultsByTaskID := make(map[string]StartTaskResult, len(taskIDs))
+	parseTasks := make(map[string]orm.Task, len(taskIDs))
 	seen := map[string]struct{}{}
 	orderedUniqueIDs := make([]string, 0, len(taskIDs))
 	parseTaskIDs := make([]string, 0, len(taskIDs))
@@ -1473,6 +1476,7 @@ func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]
 				}
 				continue
 			}
+			parseTasks[taskID] = taskRow
 			parseTaskIDs = append(parseTaskIDs, taskID)
 		case TaskTypeReparse:
 			if !systemdeps.PythonComponentActive("rag") {
@@ -1488,6 +1492,7 @@ func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]
 				resultsByTaskID[taskID] = result
 				continue
 			}
+			parseTasks[taskID] = taskRow
 			reparseTaskIDs = append(reparseTaskIDs, taskID)
 		case TaskTypeCopy:
 			if !systemdeps.PythonComponentActive("rag") {
@@ -1512,6 +1517,23 @@ func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]
 		}
 	}
 
+	mergeParseResults := func(ids []string, items []StartTaskResult, err error) {
+		mergeTaskResults(items)
+		if err == nil {
+			return
+		}
+		for _, id := range ids {
+			if _, reported := resultsByTaskID[id]; reported {
+				continue
+			}
+			task := parseTasks[id]
+			resultsByTaskID[id] = StartTaskResult{
+				TaskID: id, DocumentID: task.DocID, DisplayName: task.DisplayName,
+				Status: "FAILED", SubmitStatus: "REJECTED", Message: SafeProcessingMessage(err.Error()),
+			}
+		}
+	}
+
 	parsingTaskIDs := append(append([]string{}, parseTaskIDs...), reparseTaskIDs...)
 	if len(parsingTaskIDs) > 0 {
 		controls, err := settings.LoadFeatureControls(r.Context(), store.DB(), common.UserID(r))
@@ -1529,12 +1551,12 @@ func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]
 			}
 		} else {
 			if len(parseTaskIDs) > 0 {
-				items, _ := startParseTasksInternal(r, datasetID, parseTaskIDs)
-				mergeTaskResults(items)
+				items, err := startParseTasksInternal(r, datasetID, parseTaskIDs)
+				mergeParseResults(parseTaskIDs, items, err)
 			}
 			if len(reparseTaskIDs) > 0 {
-				items, _ := startReparseTasksInternal(r, datasetID, reparseTaskIDs)
-				mergeTaskResults(items)
+				items, err := startReparseTasksInternal(r, datasetID, reparseTaskIDs)
+				mergeParseResults(reparseTaskIDs, items, err)
 			}
 		}
 	}
@@ -1560,13 +1582,27 @@ func startTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]
 			if result.Status == "STARTED" {
 				startedCount++
 			}
+			if result.Status == "FAILED" && result.Message != "" {
+				result.Message = SafeProcessingMessage(result.Message)
+			}
 			resultsResp = append(resultsResp, result)
 		}
 	}
 	if startedCount == 0 {
-		return resultsResp, fmt.Errorf("no tasks submitted successfully")
+		return resultsResp, taskSubmissionFailure(resultsResp)
 	}
 	return resultsResp, nil
+}
+
+func taskSubmissionFailure(results []StartTaskResult) error {
+	err := common.ResolveAppError("no tasks submitted successfully", http.StatusInternalServerError)
+	for _, result := range results {
+		if result.Message != "" {
+			err.Message = SafeProcessingMessage(result.Message)
+			break
+		}
+	}
+	return err
 }
 
 func startParseTasksInternal(r *http.Request, datasetID string, taskIDs []string) ([]StartTaskResult, error) {
@@ -1690,13 +1726,16 @@ func startParseTasksAtLevel(ctx context.Context, userID, datasetID string, taskI
 		_ = json.Unmarshal(taskRow.Ext, &submittedExt)
 		submittedExt.ProcessingLevel = processingLevel
 		submittedExt.ProcessingRevision = dataset.ProcessingRevision
+		if submittedExt.IndexRequested {
+			submittedExt.IndexGeneration, _ = llmConfig["_embedding_generation"].(int64)
+		}
 		taskRow.Ext = mustJSON(submittedExt)
 		if prebuiltMarket {
 			if dExt.PrebuiltPath == "" {
 				resultsByTaskID[taskID] = StartTaskResult{TaskID: taskID, DocumentID: docRow.ID, DisplayName: docRow.DisplayName, Status: "FAILED", SubmitStatus: "REJECTED", Message: "prebuilt text object is missing"}
 				continue
 			}
-		} else {
+		} else if !submittedExt.IndexRequested {
 			bindNativeIndexTask(ctx, datasetID, docRow.ID, taskRow.ID, processingLevel, llmConfig["_embedding_generation"].(int64))
 		}
 		if normalizeSpreadsheetDirectParse(&dExt) || normalizeLocalOfficeDirectParse(&dExt, parseProfile) {
@@ -1723,6 +1762,9 @@ func startParseTasksAtLevel(ctx context.Context, userID, datasetID string, taskI
 		resultsResp := make([]StartTaskResult, 0, len(orderedUniqueIDs))
 		for _, taskID := range orderedUniqueIDs {
 			if result, ok := resultsByTaskID[taskID]; ok {
+				if result.Status == "FAILED" && result.Message != "" {
+					result.Message = SafeProcessingMessage(result.Message)
+				}
 				resultsResp = append(resultsResp, result)
 			}
 		}
@@ -1840,11 +1882,14 @@ func startParseTasksAtLevel(ctx context.Context, userID, datasetID string, taskI
 			if result.Status == "STARTED" {
 				startedCount++
 			}
+			if result.Status == "FAILED" && result.Message != "" {
+				result.Message = SafeProcessingMessage(result.Message)
+			}
 			resultsResp = append(resultsResp, result)
 		}
 	}
 	if startedCount == 0 {
-		return resultsResp, fmt.Errorf("no tasks submitted successfully")
+		return resultsResp, taskSubmissionFailure(resultsResp)
 	}
 	return resultsResp, nil
 }
@@ -2371,6 +2416,14 @@ func bindExternalBatchAddResults(datasetID string, baseTasks []orm.Task, baseDoc
 			}
 			if updatedTask.RowsAffected != 1 {
 				return fmt.Errorf("task ownership changed before publication")
+			}
+			if ext.IndexRequested {
+				if newLazyllmTask == "" {
+					return errTextIndexReceiptMissing
+				}
+				if err := markTextIndexQueued(tx, baseTask, ext.ProcessingRevision, ext.IndexGeneration, now); err != nil {
+					return err
+				}
 			}
 			if OnAcademicDocumentSubmitted != nil {
 				baseDoc.DisplayName = displayName
@@ -3008,6 +3061,12 @@ func startReparseTasksInternalAtLevel(r *http.Request, datasetID string, taskIDs
 			}
 			continue
 		}
+		var ext taskExt
+		_ = json.Unmarshal(taskRow.Ext, &ext)
+		if ext.IndexRequested {
+			ext.IndexGeneration = llmConfig["_embedding_generation"].(int64)
+			taskRow.Ext = mustJSON(ext)
+		}
 		docIDs = append(docIDs, strings.TrimSpace(docRow.LazyllmDocID))
 		taskRows = append(taskRows, taskRow)
 		docRows = append(docRows, docRow)
@@ -3051,12 +3110,20 @@ func startReparseTasksInternalAtLevel(r *http.Request, datasetID string, taskIDs
 		Str("reparse_mode", reparseMode).
 		Str("strategy", strategy).
 		Msg("submitting reparse batch to doc service")
-	if strategy == "rebuild" {
-		if err := markSourceRebuildPending(r.Context(), store.DB(), datasetID, taskRows); err != nil {
+	var ordinaryTasks []orm.Task
+	for _, task := range taskRows {
+		var ext taskExt
+		_ = json.Unmarshal(task.Ext, &ext)
+		if !ext.IndexRequested {
+			ordinaryTasks = append(ordinaryTasks, task)
+		}
+	}
+	if strategy == "rebuild" && len(ordinaryTasks) > 0 {
+		if err := markSourceRebuildPending(r.Context(), store.DB(), datasetID, ordinaryTasks); err != nil {
 			return results, err
 		}
 	}
-	for _, task := range taskRows {
+	for _, task := range ordinaryTasks {
 		bindNativeIndexTask(r.Context(), datasetID, task.DocID, task.ID, processingLevel, llmConfig["_embedding_generation"].(int64))
 	}
 	lazyllmTaskIDs, err := callExternalReparseDocs(r, reparseRequest{DocIDs: docIDs, KbID: kbID, NgNames: ngNames, Strategy: strategy, IdempotencyKey: parseSubmissionKey(datasetID, taskRows), ModelConfig: llmConfig, OCRConfig: ocrConfig, ProcessingLevel: processingLevel})
@@ -3079,6 +3146,13 @@ func startReparseTasksInternalAtLevel(r *http.Request, datasetID string, taskIDs
 		lazyllmTaskID := ""
 		if i < len(lazyllmTaskIDs) {
 			lazyllmTaskID = strings.TrimSpace(lazyllmTaskIDs[i])
+		}
+		var ext taskExt
+		_ = json.Unmarshal(taskRow.Ext, &ext)
+		if ext.IndexRequested && (len(lazyllmTaskIDs) != len(taskRows) || lazyllmTaskID == "") {
+			results = append(results, StartTaskResult{TaskID: taskRow.ID, DocumentID: docRows[i].ID, DisplayName: docRows[i].DisplayName,
+				Status: "FAILED", SubmitStatus: "REJECTED", Message: errTextIndexReceiptMissing.Error()})
+			continue
 		}
 		publishErr := publishReparseSubmission(r.Context(), store.DB(), dataset, taskRow, docRows[i], processingLevel, lazyllmTaskID, now)
 		if publishErr != nil {
@@ -3114,6 +3188,11 @@ func publishReparseSubmission(ctx context.Context, db *gorm.DB, dataset orm.Data
 		}
 		if err := tx.Model(&orm.Task{}).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", taskRow.ID, dataset.ID).Updates(updates).Error; err != nil {
 			return err
+		}
+		if ext.IndexRequested {
+			if err := markTextIndexQueued(tx, taskRow, ext.ProcessingRevision, ext.IndexGeneration, now); err != nil {
+				return err
+			}
 		}
 		return tx.Model(&orm.Document{}).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", document.ID, dataset.ID).Update("updated_at", now).Error
 	})

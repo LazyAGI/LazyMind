@@ -35,6 +35,28 @@ it('reads shared PDF structure independently of retrieval and submits directly f
   expect(http.get.mock.calls.every(([url]) => url === endpoint)).toBe(true);
 });
 
+it('renders the Chinese authentication message for a raw parser response', async () => {
+  http.get.mockResolvedValue({ data: { data: {
+    status: 'failed', error_code: 'mineru_auth_failed', error_message: 'MinerU HTTP 401: Unauthorized',
+  } } });
+  render(<DocumentPdfParseStatus dataset="dataset" document="paper" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'PDF 解析：解析失败' }));
+  fireEvent.click(await screen.findByText('查看详情'));
+  expect(screen.getByText('MinerU 鉴权失败，请检查或更新 MinerU API Key 后重试。').closest('details')).toHaveAttribute('open');
+  expect(screen.queryByText(/Unauthorized/)).not.toBeInTheDocument();
+});
+
+it('translates a legacy artifact error without an error code', async () => {
+  http.get.mockResolvedValue({ data: { data: {
+    status: 'failed', error_message: 'PDF IR artifact is missing; retry parsing',
+  } } });
+  render(<DocumentPdfParseStatus dataset="dataset" document="paper" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'PDF 解析：解析失败' }));
+  fireEvent.click(await screen.findByText('查看详情'));
+  expect(screen.getByText('找不到 PDF 解析结果，请重新解析。').closest('details')).toHaveAttribute('open');
+  expect(screen.queryByText(/artifact is missing/)).not.toBeInTheDocument();
+});
+
 it('distinguishes quota waiting from an executing task and protects read-only documents', async () => {
   const structure = { status: 'queued', available: false, error_code: 'reading_quota_exhausted', error_message: 'PDF 解析额度已用尽' };
   http.get.mockResolvedValue({ data: { data: structure } });
