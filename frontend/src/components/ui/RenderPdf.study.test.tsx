@@ -6,9 +6,9 @@ import zhCN from '@/i18n/locales/zh-CN';
 import enUS from '@/i18n/locales/en-US';
 import type {PdfIRDocument} from '@/modules/knowledge/api/pdfIR';
 const returnPositionI18n=createInstance();
-const state=vi.hoisted(()=>({externalLinkTarget:undefined as string|undefined,externalLinkRel:undefined as string|undefined,nativeClick:undefined as undefined|((item:{pageNumber:number;dest?:unknown[]})=>void),pageLoads:new Map<number,(width:number,height:number)=>void>(),document:undefined as unknown,status:'ready',error_code:undefined as string|undefined,error_message:undefined as string|undefined,start:vi.fn(),failLoad:false,deferLoad:false,load:undefined as undefined|(()=>void),pdfFile:undefined as unknown,text:undefined as undefined|((page:number)=>Promise<{items:Array<{str:string}>}>)}));
+const state=vi.hoisted(()=>({externalLinkTarget:undefined as string|undefined,externalLinkRel:undefined as string|undefined,nativeClick:undefined as undefined|((item:{pageNumber:number;dest?:unknown[]})=>void),pageLoads:new Map<number,(width:number,height:number)=>void>(),textLayerReady:new Map<number,(() => void)|undefined>(),document:undefined as unknown,status:'ready',error_code:undefined as string|undefined,error_message:undefined as string|undefined,start:vi.fn(),failLoad:false,deferLoad:false,load:undefined as undefined|(()=>void),pdfFile:undefined as unknown,text:undefined as undefined|((page:number)=>Promise<{items:Array<{str:string}>}>)}));
 vi.mock('react-i18next',async original=>({...await original<typeof import('react-i18next')>(),useTranslation:()=>({t:(key:string)=>key==='pdfReader.returnPosition'?returnPositionI18n.t(key):key})}));
-vi.mock('react-pdf',()=>({pdfjs:{GlobalWorkerOptions:{}},Document:({children,onLoadSuccess,onLoadError,file,onItemClick,externalLinkTarget,externalLinkRel}:{externalLinkTarget?:string;externalLinkRel?:string;file:unknown;onItemClick?:typeof state.nativeClick;children:ReactNode;onLoadSuccess:(value:unknown)=>void;onLoadError:(error:Error)=>void})=>{state.externalLinkTarget=externalLinkTarget;state.externalLinkRel=externalLinkRel;state.pdfFile=file;state.nativeClick=onItemClick;useEffect(()=>{if(state.failLoad){onLoadError(new Error("Invalid PDF"));return;}state.load=()=>onLoadSuccess({numPages:3,getPage:async(page:number)=>({view:[0,0,600,800],getViewport:()=>({width:600,height:800,convertToViewportPoint:(x:number,y:number)=>[x,800-y]}),getTextContent:()=>state.text?state.text(page):Promise.resolve({items:[{str:page===3?'needle result':'ordinary text'}]})})});if(!state.deferLoad)state.load();},[file]);return <>{children}</>;},Page:({width,pageNumber,onLoadSuccess,devicePixelRatio,renderTextLayer}:{width:number;pageNumber:number;onLoadSuccess:(page:unknown)=>void;devicePixelRatio?:number;renderTextLayer?:boolean})=> {state.pageLoads.set(pageNumber,(w,h)=>onLoadSuccess({getViewport:()=>({width:w,height:h,convertToViewportPoint:(x:number,y:number)=>[x,h-y]})}));return <div data-testid="rendered-pdf-page" data-width={width} data-pixel-ratio={devicePixelRatio}>{renderTextLayer&&<span data-testid="pdf-text-layer">Selectable PDF sentence</span>}</div>;}}));
+vi.mock('react-pdf',()=>({pdfjs:{GlobalWorkerOptions:{}},Document:({children,onLoadSuccess,onLoadError,file,onItemClick,externalLinkTarget,externalLinkRel}:{externalLinkTarget?:string;externalLinkRel?:string;file:unknown;onItemClick?:typeof state.nativeClick;children:ReactNode;onLoadSuccess:(value:unknown)=>void;onLoadError:(error:Error)=>void})=>{state.externalLinkTarget=externalLinkTarget;state.externalLinkRel=externalLinkRel;state.pdfFile=file;state.nativeClick=onItemClick;useEffect(()=>{if(state.failLoad){onLoadError(new Error("Invalid PDF"));return;}state.load=()=>onLoadSuccess({numPages:3,getPage:async(page:number)=>({view:[0,0,600,800],getViewport:()=>({width:600,height:800,convertToViewportPoint:(x:number,y:number)=>[x,800-y]}),getTextContent:()=>state.text?state.text(page):Promise.resolve({items:[{str:page===3?'needle result':'ordinary text'}]})})});if(!state.deferLoad)state.load();},[file]);return <>{children}</>;},Page:({width,pageNumber,onLoadSuccess,devicePixelRatio,renderTextLayer,onRenderTextLayerSuccess}:{width:number;pageNumber:number;onLoadSuccess:(page:unknown)=>void;devicePixelRatio?:number;renderTextLayer?:boolean;onRenderTextLayerSuccess?:()=>void})=> {state.textLayerReady.set(pageNumber,onRenderTextLayerSuccess);state.pageLoads.set(pageNumber,(w,h)=>onLoadSuccess({getViewport:()=>({width:w,height:h,convertToViewportPoint:(x:number,y:number)=>[x,h-y]})}));return <div data-testid="rendered-pdf-page" data-width={width} data-pixel-ratio={devicePixelRatio}>{renderTextLayer&&<span data-testid="pdf-text-layer">Selectable PDF sentence</span>}</div>;}}));
 vi.mock('@/modules/knowledge/api/pdfIR',async original=>({...await original<typeof import('@/modules/knowledge/api/pdfIR')>(),usePdfIR:()=>({state,starting:false,start:state.start})}));
 vi.mock('./pdfPinStore',async original=>({...await original<typeof import('./pdfPinStore')>(),readPdfPinBoard:vi.fn().mockResolvedValue([]),writePdfPinBoard:vi.fn().mockResolvedValue(true)}));
 vi.mock('./PdfVisualStudy',()=>({PdfVisualStudy:({autoExplain}:{autoExplain:boolean})=> <aside aria-label="visual-study" data-auto-explain={String(autoExplain)}/> }));
@@ -30,7 +30,7 @@ beforeEach(()=>{vi.spyOn(HTMLElement.prototype,'scrollTo').mockImplementation(fu
  else {if(options?.top!==undefined)this.scrollTop=options.top;if(options?.left!==undefined)this.scrollLeft=options.left;}
 });});
 
-beforeEach(()=>{vi.mocked(readPdfPinBoard).mockClear().mockResolvedValue([]);vi.mocked(writePdfPinBoard).mockClear().mockResolvedValue(true);state.pageLoads.clear();state.failLoad=false;state.text=undefined;state.deferLoad=false;sessionStorage.clear();state.document=document();state.status='ready';state.error_code=undefined;state.error_message=undefined;state.start.mockClear();});
+beforeEach(()=>{vi.mocked(readPdfPinBoard).mockClear().mockResolvedValue([]);vi.mocked(writePdfPinBoard).mockClear().mockResolvedValue(true);state.pageLoads.clear();state.textLayerReady.clear();state.failLoad=false;state.text=undefined;state.deferLoad=false;sessionStorage.clear();state.document=document();state.status='ready';state.error_code=undefined;state.error_message=undefined;state.start.mockClear();});
 beforeEach(async()=>{await returnPositionI18n.init({lng:'zh-CN',fallbackLng:false,resources:{'zh-CN':{translation:zhCN},'en-US':{translation:enUS}}});});
 
 it('keeps the paper reader on the original document without an overview mode',async()=>{
@@ -611,6 +611,27 @@ it('renders selectable translated text without restoring selection menus',async(
  fireEvent.mouseUp(text);
  expect(view.container.querySelector('.pdf-selection-composer')).toBeNull();
  window.getSelection()?.removeAllRanges();
+});
+
+it('keeps the React-PDF text layer mounted when opening the selection toolbar', async () => {
+ const onTranslate=vi.fn();
+ render(<RenderPdf fileData="paper-text.pdf" onTranslateSelection={onTranslate}/>);
+ const text=(await screen.findAllByTestId('pdf-text-layer'))[0];
+ const initialCallback=state.textLayerReady.get(1);
+ expect(initialCallback).toBeTypeOf('function');
+ const range=window.document.createRange();range.selectNodeContents(text);
+ const rect={left:60,top:160,right:180,bottom:184,width:120,height:24};
+ Object.defineProperty(range,'getBoundingClientRect',{value:()=>rect});
+ Object.defineProperty(range,'getClientRects',{value:()=>[rect]});
+ window.getSelection()?.removeAllRanges();window.getSelection()?.addRange(range);
+ try {
+  fireEvent.mouseUp(text);
+  expect(screen.getByRole('button',{name:'翻译'})).toBeEnabled();
+  // React-PDF rebuilds this page's text nodes whenever the callback changes.
+  expect(state.textLayerReady.get(1)).toBe(initialCallback);
+ } finally {
+  window.getSelection()?.removeAllRanges();
+ }
 });
 
 it('opens highlights through page hit testing without covering text or links',async()=>{

@@ -140,6 +140,7 @@ interface SelectionAction {
 
 const GAP = 20;
 const BUFFER_PAGES = 3;
+const NO_REFERENCE_ACTIONS: PdfReferenceAction[] = [];
 const GAP_BACKGROUND = "#ffffff";
 const PAGE_BACKGROUND = "#ffffff";
 // A fixed raster size prevents PDF.js clearing canvases during sidebar animation.
@@ -195,7 +196,7 @@ export default function RenderPdf({
   onLearningSelection,
   onPdfKindDetected,
   onImportReferenceSelection,
-  referenceActions = [],
+  referenceActions = NO_REFERENCE_ACTIONS,
   viewPosition,
   onViewPositionChange,
 }: RenderPdfProps) {
@@ -358,14 +359,17 @@ export default function RenderPdf({
     return () => cache.dispose();
   }, [fileData]);
 
-  const tagReferenceTextLayer = (pageIndex: number) => {
+  const referenceActionsByKey = useMemo(() => new Map(referenceActions
+    .filter(action => action.referenceKey)
+    .map(action => [String(action.referenceKey), action])), [referenceActions]);
+  const referenceActionsByKeyRef = useRef(referenceActionsByKey);
+  referenceActionsByKeyRef.current = referenceActionsByKey;
+  const tagReferenceTextLayer = useCallback((pageIndex: number) => {
     const pageElement = pageRefs.current[pageIndex];
     if (!pageElement) return;
     const spans = Array.from(pageElement.querySelectorAll<HTMLElement>(".react-pdf__Page__textContent span"));
     spans.forEach((span) => delete span.dataset.referenceId);
-    const byKey = new Map(referenceActions
-      .filter((action) => action.referenceKey)
-      .map((action) => [String(action.referenceKey), action]));
+    const byKey = referenceActionsByKeyRef.current;
     if (!byKey.size) return;
     const marker = /^\s*(?:[-•]\s*)?(?:\[(\d{1,4})\]|(\d{1,4})[.)])\s*/;
     const firstMarker = spans.map((span) => span.textContent?.match(marker)).find(Boolean);
@@ -377,7 +381,15 @@ export default function RenderPdf({
       const action = byKey.get(currentKey);
       if (action) span.dataset.referenceId = action.referenceId;
     }
-  };
+  }, []);
+  // React-PDF rebuilds the text layer when its render callback changes,
+  // which destroys the browser's text range as the selection toolbar opens.
+  const textLayerCallbacks = useMemo(() =>
+    Array.from({ length: numPages }, (_, index) => () => tagReferenceTextLayer(index)),
+  [numPages, tagReferenceTextLayer]);
+  useEffect(() => {
+    pageRefs.current.forEach((page, index) => { if (page) tagReferenceTextLayer(index); });
+  }, [referenceActionsByKey, tagReferenceTextLayer]);
 
   const zoomPosition = useRef<PdfViewPosition>();
   const pdfDocument = useRef<{source: RenderPdfProps["fileData"]; document: LoadedPdfDocument}>();
@@ -1318,7 +1330,7 @@ export default function RenderPdf({
             window.requestAnimationFrame(() => tagReferenceTextLayer(index));
             if(visualSelection?.page===index){const preview=cropPdfBlockPreview(pageRefs.current[index],visualSelection.bbox);if(preview)setVisualPreview(preview);}
           }}
-          onRenderTextLayerSuccess={() => tagReferenceTextLayer(index)}
+          onRenderTextLayerSuccess={textLayerCallbacks[index]}
           onLoadSuccess={(page) => {
             const viewport = page.getViewport({ scale: 1 });
             setHighlightViewports(previous=>previous.source===fileData&&previous.pages[index]?.width===viewport.width&&previous.pages[index]?.height===viewport.height?previous:{source:fileData,pages:{...(previous.source===fileData?previous.pages:{}),[index]:viewport}});
