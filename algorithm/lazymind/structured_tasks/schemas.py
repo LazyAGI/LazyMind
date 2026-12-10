@@ -40,7 +40,7 @@ class FormulaInput(InputModel):
 
 class TargetBlock(InputModel):
     id: Identifier
-    type: Literal['image', 'table']
+    type: Literal['image', 'chart', 'table']
     page: int = Field(ge=0)
 
 

@@ -579,7 +579,7 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 			} else {
 				_, cache, e = defaultVisualHandler().read(rr, paperReadingRequest{Language: "zh", Force: p.Regenerate})
 			}
-			if e != nil && !isInvalidReadingOutput(e) {
+			if e != nil && !isInvalidReadingOutput(e) && !errors.Is(e, errReadingEvidenceUnavailable) {
 				counter.mu.Lock()
 				counter.outcome.FailedScope = key
 				counter.mu.Unlock()
@@ -618,7 +618,7 @@ func runReadingPreparation(ctx context.Context, job asyncjob.Job, reporter async
 	failures := len(counter.outcome.FailedBlocks)
 	counter.mu.Unlock()
 	if failures > 0 {
-		return result, fmt.Errorf("%d 项研读未生成，模型返回格式无效。可继续生成缺失项。", failures)
+		return result, fmt.Errorf("%d 项研读未生成，原因可能是原文依据不足或模型返回格式无效。可查看原文或继续生成。", failures)
 	}
 	return result, nil
 }
@@ -657,7 +657,7 @@ func studyBlockScope(blockType string) string {
 	switch blockType {
 	case "formula":
 		return readingpolicy.Formula
-	case "image":
+	case "image", "chart":
 		return readingpolicy.Figure
 	case "table":
 		return readingpolicy.Table

@@ -51,6 +51,10 @@ func (h paperReadingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, cache, err := h.read(r, request)
+	if errors.Is(err, errReadingEvidenceUnavailable) {
+		formulaExplanationError(w, http.StatusUnprocessableEntity, paperUnavailable(request.Language))
+		return
+	}
 	if err != nil {
 		replyReadingServiceError(w, err)
 		return
@@ -103,6 +107,9 @@ func (h paperReadingHandler) read(r *http.Request, request paperReadingRequest) 
 	target, evidence, err = paperVisualContext(d, blockID)
 	if err != nil {
 		return nil, "", formulaExplanationFailure{404, "Image or table not found in the current PDF structure."}
+	}
+	if err := chartEvidenceError(target); err != nil {
+		return nil, "", err
 	}
 	input["target_block"] = map[string]any{"id": target.ID, "type": target.Type, "page": target.Page}
 	input["source_blocks"] = evidence

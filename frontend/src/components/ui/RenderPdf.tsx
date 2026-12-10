@@ -20,7 +20,7 @@ import {authServiceApiUrl} from "@/runtime/apiBase";
 import {usePaperReaderSession,type VisualExplanation} from "@/modules/knowledge/api/paperReader";
 import {PdfVisualStudy} from "./PdfVisualStudy";
 import {PdfFigureLayer} from "./PdfFigureLayer";
-import {usePaperReaderLabels} from "./paperReaderLabels";
+import { isPaperFigure,usePaperReaderLabels} from "./paperReaderLabels";
 import "./PdfPaperReader.css";
 import { useTranslation } from "react-i18next";
 import { message } from "antd";
@@ -236,7 +236,7 @@ export default function RenderPdf({
   const [formulasEnabled, setFormulasEnabled] = useState(true);
   const formulaDocument = usablePdfIR(pdfIR.state, pdfSourceHash);
   useEffect(()=>{onPdfIRDocumentChange?.(formulaDocument);return()=>onPdfIRDocumentChange?.(undefined);},[formulaDocument,onPdfIRDocumentChange]);
-  const imageBlocks=useMemo(()=>(formulaDocument?.blocks || []).filter(block=>block.type==="image"),[formulaDocument]);
+  const imageBlocks=useMemo(()=>(formulaDocument?.blocks || []).filter(block=>isPaperFigure(block.type)),[formulaDocument]);
   const studyReaderRef = useRef<HTMLDivElement>(null);
   const studyLayout = usePdfStudyLayout(studyReaderRef);
   const [studyOpen, setStudyOpen] = useState(false);
@@ -1127,7 +1127,7 @@ export default function RenderPdf({
     return {kind,blockId:block.id,page:block.page+1,title:readerLanguage==='zh'?`${name} · 第 ${block.page+1} 页`:`${name} · Page ${block.page+1}`,...(visualSelection?.type==='table'&&kind==='table'?{view:'visual' as const}:{})};
   };
   const showStudyPin=useCallback((record:PdfStudyPinRecord)=>{
-    const block=formulaDocument?.blocks.find(item=>item.id===record.blockId&&item.type===record.kind);
+    const block=formulaDocument?.blocks.find(item=>item.id===record.blockId&&(record.kind === 'image' ? isPaperFigure(item.type) : item.type === record.kind));
     if(!block)return false;
     restoredStudyPinId.current=record.id;
     studyExplanationRef.current=record.explanation?{kind:record.kind,blockId:record.blockId,data:record.explanation}:undefined;
@@ -1577,7 +1577,7 @@ export default function RenderPdf({
     {(studyOpen||tableStudyOpen||!!visualSelection)&&formulaDocument&&<PdfStudyDialog key={activeStudyPinId||'current-study'} onClose={closeStudy} onPinChange={handleStudyPinChange} onMinimize={minimizeStudy} onGeometryChange={handleStudyGeometryChange} initialPinned={!!activeStudyPinId} initialGeometry={activeStudyPinId?pinBoard.records.find(item=>item.id===activeStudyPinId)?.geometry:undefined}>
       {studyOpen && pdfIRTarget && <PdfFormulaStudy key={studySourceKey} target={pdfIRTarget} sourceKey={studySourceKey} blocks={studyBlocks} selected={studySelection?.block} autoExplain={studySelection?.explain} initialExplanation={activeStoredStudyPin?.kind==='formula'&&activeStoredStudyPin.blockId===studySelection?.block?.id?activeStoredStudyPin.explanation as FormulaExplanation:undefined} onExplanationChange={data=>{if(studySelection?.block)rememberStudyExplanation('formula',studySelection.block.id,data);}} compact onSelect={block=>setStudySelection({block,explain:false})} onNavigate={navigateFromStudy} canReturn={!!studyReturn} onReturn={returnFromStudy} onClose={closeStudy} />}
       {tableStudyOpen && <PdfTableStudy key={`tables:${studySourceKey}`} compact sourceKey={studySourceKey} blocks={tableBlocks} allBlocks={formulaDocument.blocks} selected={tableSelection} onSelect={openTableStudy} onNavigate={navigateFromStudy} onExplainVisual={openVisualStudy} canReturn={!!studyReturn} onReturn={returnFromStudy} onClose={closeStudy} />}
-      {visualSelection&&pdfIRTarget&&<PdfVisualStudy key={`${studySourceKey}:${visualSelection.id}`} target={pdfIRTarget} document={formulaDocument} block={visualSelection} sourcePreview={visualPreview} autoExplain={!hasRestoredVisualSnapshot} initialExplanation={activeStoredStudyPin?.kind===visualSelection.type&&activeStoredStudyPin.blockId===visualSelection.id?activeStoredStudyPin.explanation as VisualExplanation:undefined} onExplanationChange={data=>rememberStudyExplanation(visualSelection.type==='table'?'table':'image',visualSelection.id,data)} onNavigate={id=>{navigateSourceBlock(id);if(!studyPinned)setVisualSelection(undefined);}} onInspectTable={openTableStudy} onClose={closeStudy} onReturn={returnFromStudy} canReturn={!!studyReturn}/>}
+      {visualSelection&&pdfIRTarget&&<PdfVisualStudy key={`${studySourceKey}:${visualSelection.id}`} target={pdfIRTarget} document={formulaDocument} block={visualSelection} sourcePreview={visualPreview} autoExplain={!hasRestoredVisualSnapshot} initialExplanation={activeStoredStudyPin?.kind===(visualSelection.type==='table'?'table':'image')&&activeStoredStudyPin.blockId===visualSelection.id?activeStoredStudyPin.explanation as VisualExplanation:undefined} onExplanationChange={data=>rememberStudyExplanation(visualSelection.type==='table'?'table':'image',visualSelection.id,data)} onNavigate={id=>{navigateSourceBlock(id);if(!studyPinned)setVisualSelection(undefined);}} onInspectTable={openTableStudy} onClose={closeStudy} onReturn={returnFromStudy} canReturn={!!studyReturn}/>}
     </PdfStudyDialog>}
     </div>
     <PdfPinnedRegion stageRef={pinStageRef} viewportRef={containerRef} pageRefs={pageRefs} sourceKey={fileData} active={pinCaptureActive} onActiveChange={setPinCaptureActive} language={readerLanguage === "zh" ? "zh" : "en"} pins={pinBoard.records.filter((item):item is PdfRegionPinRecord=>item.kind==='region')} onAddPin={pin=>!isPersistablePdfPin(pin)?(readerLanguage==='zh'?'截图过大，无法钉住并保存。':'The capture is too large to pin and save.'):pinBoard.add(pin)} onUpdatePin={record=>pinBoard.update(record.id,{geometry:record.geometry})} onRemovePin={pinBoard.remove} onMinimizePin={id=>{pinBoard.update(id,{minimized:true});}}/>

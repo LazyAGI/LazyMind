@@ -85,7 +85,8 @@ func readingWorkFor(path string) readingWorkState {
 	return state
 }
 func paperVisualCacheKey(d pdfir.Document, blockID, language string, evidence []formulaEvidence) string {
-	keyData, _ := json.Marshal([]any{paperReadingPromptVersion, "visual", blockID, d.SourceSHA256, d.Parser, pdfir.Revision, d.ProjectionVersion, "", language, evidence, []pdfir.Block(nil)})
+	// Later projection upgrades keep visual cache keys for unchanged evidence.
+	keyData, _ := json.Marshal([]any{paperReadingPromptVersion, "visual", blockID, d.SourceSHA256, d.Parser, pdfir.Revision, min(d.ProjectionVersion, 3), "", language, evidence, []pdfir.Block(nil)})
 	return pdfir.Digest(string(keyData))
 }
 func readingArtifactDir(source, dataset, document, user, kind string) string {
@@ -121,7 +122,7 @@ func readReadingCapabilities(state pdfIRResponse, source, dataset, document, use
 			case "formula":
 				index = 0
 				kind = "formula-explanations"
-			case "image":
+			case "image", "chart":
 				index = 1
 			case "table":
 				index = 2
@@ -131,6 +132,11 @@ func readReadingCapabilities(state pdfIRResponse, source, dataset, document, use
 			}
 			c := &caps[index]
 			c.Total++
+			if chartEvidenceError(block) != nil {
+				c.Failed++
+				c.ErrorMessage = "部分图表缺少可核对的原文依据，请查看 PDF 原页。"
+				continue
+			}
 			var evidence []formulaEvidence
 			var err error
 			if index == 0 {
@@ -258,7 +264,9 @@ func finalizeReadingCapability(c *readingCapabilityStatus, ready bool, jobs []or
 		c.Status = "partial"
 	case c.Failed > 0:
 		c.Status = "failed"
-		c.ErrorMessage = "研读生成失败，请重试"
+		if c.ErrorMessage == "" {
+			c.ErrorMessage = "研读生成失败，请重试"
+		}
 	case latest != nil && (latest.Status == "failed" || latest.Status == "canceled"):
 		c.Status = "failed"
 	case latest != nil && latest.Status == "succeeded":

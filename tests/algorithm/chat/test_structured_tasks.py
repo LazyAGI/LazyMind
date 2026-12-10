@@ -119,13 +119,14 @@ def test_questions_task_preserves_one_valid_question_when_its_sibling_is_incompl
     assert result.usage['model_calls'] == 1
 
 
-def test_visual_uses_shared_runner(monkeypatch):
+@pytest.mark.parametrize("block_type", ["image", "chart", "table"])
+def test_visual_uses_shared_runner(monkeypatch, block_type):
     monkeypatch.setattr(llm_task, 'AutoModel', lambda **kw: lambda *a, **k: '{"summary":"Chart","observations":[]}')
     result = llm_task.run_llm_task(request(
         task_type='paper.visual.explain',
         options={'task_version': 'paper-reading-v2-grounded-findings'}, input={'data': {
             'language': 'zh',
-            'target_block': {'id': 'i', 'type': 'image', 'page': 1},
+            'target_block': {'id': 'i', 'type': block_type, 'page': 1},
             'source_blocks': [{'id': 'i', 'text': 'caption', 'page': 1, 'bbox': [0, 0, 1, 1]}]}}))
     assert result.status == 'succeeded'
     assert result.output == {'summary': 'Chart', 'observations': []}

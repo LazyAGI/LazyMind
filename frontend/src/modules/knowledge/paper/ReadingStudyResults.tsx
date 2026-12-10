@@ -1,3 +1,4 @@
+import {isPaperFigure} from '@/components/ui/paperReaderLabels';
 import { useEffect, useRef } from 'react';
 import { Spin } from 'antd';
 import type { Document } from 'react-pdf';
@@ -43,7 +44,7 @@ export default function ReadingStudyResults({ ir, pdf, state, statusError, onSel
   const results = state?.capabilities?.flatMap(cap => cap.results || []) || [];
   function label(b: PdfIRBlock) {
     const number = b.type === 'formula' ? formulaNumber(b) : b.image?.number || b.table?.number;
-    const kind = b.type === 'image' ? '图' : b.type === 'table' ? '表' : '公式';
+    const kind = isPaperFigure(b.type) ? '图' : b.type === 'table' ? '表' : '公式';
     return number ? `${kind} ${number}` : `${kind}（原文未编号）`;
   }
   return <div className="study-result-panel">{!state ? statusError ? <p role="alert">{statusError}</p> : <Spin/> : !results.length ? <p>暂无已生成的解读。点击「研读论文」可查看本篇进度。</p> : !ir ? <p>正在读取原文位置…</p> : studyKinds.map(kind => {
