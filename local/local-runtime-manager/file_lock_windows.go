@@ -84,13 +84,14 @@ func openRuntimeStateFile(path string) (*os.File, error) {
 }
 
 func replaceRuntimeState(from, to string) error {
-	source, err := nativeWindowsFilePath(from)
+	// The temporary state file is created in the destination directory.
+	// Root.Rename uses POSIX replacement semantics on Windows, so existing
+	// readers keep their snapshot without blocking publication of the new state.
+	// MoveFileEx cannot replace an open destination even with delete sharing.
+	root, err := os.OpenRoot(filepath.Dir(to))
 	if err != nil {
 		return err
 	}
-	target, err := nativeWindowsFilePath(to)
-	if err != nil {
-		return err
-	}
-	return windows.MoveFileEx(source, target, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+	defer root.Close()
+	return root.Rename(filepath.Base(from), filepath.Base(to))
 }
