@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -177,6 +178,108 @@ func TestRevokeAcceptedOrganizeItemRestoresSkillsUntilLaterEdit(t *testing.T) {
 	}
 }
 
+func TestOrganizeApprovalExpiresBeforeFirstViewAndAcrossBatches(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	testutil.SeedSkillWithRevision(t, db, "skill1", "rev1")
+	testutil.SeedSkillWithRevision(t, db, "skill2", "rev2")
+	testutil.SeedSkillWithRevision(t, db, "skill3", "rev3")
+	withHandlerDB(t, db)
+	summary := organizeApprovalSummary(t)
+	seedOrganizeReservation(t, db, "org_first", []string{"skill1", "skill2", "skill3"}, summary, orm.ResourceUpdateTaskStatusDone)
+	seedOrganizeReservation(t, db, "org_other", []string{"skill1", "skill2", "skill3"}, summary, orm.ResourceUpdateTaskStatusDone)
+	if err := db.Model(&testutil.SkillRow{}).Where("id = ?", "skill3").Update("head_revision_id", "user-edit").Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range listOrganizeApprovalTasks(t) {
+		items := task["items"].([]any)
+		if item := items[1].(map[string]any); item["status"] != "stale" {
+			t.Fatalf("first view must report the changed skill as stale: %#v", item)
+		}
+	}
+	rec := postOrganizeApprovals(t, "org_first", []string{"0", "1"}, "accept")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"accepted"`) || !strings.Contains(rec.Body.String(), `"status":"stale"`) {
+		t.Fatalf("mixed decision status=%d body=%s", rec.Code, rec.Body)
+	}
+	for _, task := range listOrganizeApprovalTasks(t) {
+		if task["request_id"] == "org_other" {
+			items := task["items"].([]any)
+			if item := items[0].(map[string]any); item["status"] != "stale" {
+				t.Fatalf("other batch should expire after merge: %#v", item)
+			}
+		}
+	}
+}
+
+func TestOrganizeApprovalMixedBatchRetainsOnlyCurrentVersions(t *testing.T) {
+	db := testutil.NewTestDB(t)
+	withHandlerDB(t, db)
+	paths := make([]string, 0, 6)
+	for i := 1; i <= 6; i++ {
+		id := fmt.Sprintf("skill%d", i)
+		testutil.SeedSkillWithRevision(t, db, id, fmt.Sprintf("rev%d", i))
+		root := "research/论文精读"
+		if i > 1 {
+			root += "-" + id
+		}
+		paths = append(paths, "skills/"+root)
+	}
+	selected, skillIDs, baseline, err := resolveSkillOrganizeSelection(t.Context(), db.DB, "user_001", paths, "light")
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestID := "org_eleven"
+	task, err := createSkillOrganizeReservation(t.Context(), db.DB, "user_001", requestID, baseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := noteSkillOrganizeAccepted(t.Context(), db.DB, task.ID, requestID+"-run", skillOrganizeSubmitRequest{
+		RequestID: requestID, Mode: "light", Skills: selected,
+	}, skillIDs); err != nil {
+		t.Fatal(err)
+	}
+	var items []organizeApprovalItem
+	var ids []string
+	for i := 0; i < 11; i++ {
+		index := max(0, i-5)
+		id := fmt.Sprint(i)
+		root := strings.TrimPrefix(paths[index], "skills/")
+		name := strings.TrimPrefix(root, "research/")
+		items = append(items, organizeApprovalItem{
+			ID: id, Type: "refactor", SourceKeys: []string{root}, TargetName: name,
+			Content: testutil.SkillMD(name, "固定审批内容 "+id),
+		})
+		ids = append(ids, id)
+	}
+	raw, err := json.Marshal(map[string]any{"approval_items": items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.MustCreate(t, db, &orm.SkillReviewStats{
+		ID: requestID + "-stats", RequestID: requestID, UserID: "user_001",
+		Status: orm.SkillReviewStatsStatusCompleted, Summary: string(raw),
+	})
+	if err := finishSkillOrganizeReservation(t.Context(), db.DB, task.ID, orm.ResourceUpdateTaskStatusDone, requestID+"-run", nil); err != nil {
+		t.Fatal(err)
+	}
+	if tasks := listOrganizeApprovalTasks(t); len(tasks) != 1 || len(tasks[0]["items"].([]any)) != 11 {
+		t.Fatalf("expected all 11 proposals: %#v", tasks)
+	}
+	rec := postOrganizeApprovals(t, requestID, ids, "accept")
+	if rec.Code != http.StatusOK || strings.Count(rec.Body.String(), `"status":"accepted"`) != 6 ||
+		strings.Count(rec.Body.String(), `"status":"stale"`) != 5 {
+		t.Fatalf("mixed decision status=%d body=%s", rec.Code, rec.Body)
+	}
+	for i, row := range listOrganizeApprovalTasks(t)[0]["items"].([]any) {
+		want := "accepted"
+		if i >= 1 && i <= 5 {
+			want = "stale"
+		}
+		if item := row.(map[string]any); item["id"] != ids[i] || item["status"] != want {
+			t.Fatalf("item %d = %#v, want status=%s", i, item, want)
+		}
+	}
+}
+
 func organizeApprovalSummary(t *testing.T) string {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{
@@ -213,7 +316,7 @@ func organizeApprovalSummary(t *testing.T) string {
 
 func seedOrganizeReservation(t *testing.T, db *testutil.TestDB, requestID string, skillIDs []string, summary, status string) orm.ResourceUpdateTask {
 	t.Helper()
-	task, err := createSkillOrganizeReservation(t.Context(), db.DB, "user_001", requestID)
+	task, err := createSkillOrganizeReservation(t.Context(), db.DB, "user_001", requestID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -70,7 +70,7 @@ func SubmitSkillOrganize(w http.ResponseWriter, r *http.Request) {
 	if normalized.Mode == "deep" {
 		normalized.Skills = filterInternalSkillOrganizePaths(normalized.Skills)
 	}
-	selectedSkills, skillIDs, err := resolveSkillOrganizeSelection(r.Context(), db, userID, normalized.Skills, normalized.Mode)
+	selectedSkills, skillIDs, baseline, err := resolveSkillOrganizeSelection(r.Context(), db, userID, normalized.Skills, normalized.Mode)
 	if err != nil {
 		replyServiceError(w, err)
 		return
@@ -101,7 +101,7 @@ func SubmitSkillOrganize(w http.ResponseWriter, r *http.Request) {
 		replyTaskGuardBlocked(w, decision)
 		return
 	}
-	reservation, err := createSkillOrganizeReservation(r.Context(), db, userID, normalized.RequestID)
+	reservation, err := createSkillOrganizeReservation(r.Context(), db, userID, normalized.RequestID, baseline)
 	if err != nil {
 		latest, guardErr := taskguard.EvaluateSkillOperation(r.Context(), db, nil, taskguard.SkillOperationRequest{
 			UserID:        userID,
@@ -154,9 +154,17 @@ func SubmitSkillOrganize(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func createSkillOrganizeReservation(ctx context.Context, db *gorm.DB, userID, requestID string) (orm.ResourceUpdateTask, error) {
+func createSkillOrganizeReservation(ctx context.Context, db *gorm.DB, userID, requestID string, baseline map[string]organizeSkillBaseline) (orm.ResourceUpdateTask, error) {
 	now := time.Now().UTC()
 	requestJSON, err := json.Marshal(map[string]string{"requestid": strings.TrimSpace(requestID)})
+	if err != nil {
+		return orm.ResourceUpdateTask{}, err
+	}
+	result := map[string]any{"organize_rollback_version": 1}
+	if baseline != nil {
+		result["approval_baseline"] = baseline
+	}
+	resultJSON, err := json.Marshal(result)
 	if err != nil {
 		return orm.ResourceUpdateTask{}, err
 	}
@@ -170,7 +178,7 @@ func createSkillOrganizeReservation(ctx context.Context, db *gorm.DB, userID, re
 		TriggerID:    "skill_organize:" + strings.TrimSpace(userID) + ":" + strings.TrimSpace(requestID),
 		Status:       orm.ResourceUpdateTaskStatusRunning,
 		RequestJSON:  requestJSON,
-		ResultJSON:   json.RawMessage(`{"organize_rollback_version":1}`),
+		ResultJSON:   resultJSON,
 		NextRunAt:    now,
 		LockedBy:     "skill-organize-admission",
 		LockedUntil:  &lockedUntil,
@@ -247,24 +255,25 @@ func filterInternalSkillOrganizePaths(skillPaths []string) []string {
 	return internal
 }
 
-func resolveSkillOrganizeSelection(ctx context.Context, db *gorm.DB, userID string, skillPaths []string, mode string) ([]string, []string, error) {
+func resolveSkillOrganizeSelection(ctx context.Context, db *gorm.DB, userID string, skillPaths []string, mode string) ([]string, []string, map[string]organizeSkillBaseline, error) {
 	relativeRoots := make([]string, 0, len(skillPaths))
 	for _, skillPath := range skillPaths {
 		relativeRoots = append(relativeRoots, strings.TrimPrefix(skillPath, skillOrganizeBaseDir+"/"))
 	}
 	type skillOrganizeRow struct {
-		ID                    string `gorm:"column:id"`
-		Category              string `gorm:"column:category"`
-		RelativeRoot          string `gorm:"column:relative_root"`
-		OriginBuiltinSkillUID string `gorm:"column:origin_builtin_skill_uid"`
+		ID                    string  `gorm:"column:id"`
+		Category              string  `gorm:"column:category"`
+		RelativeRoot          string  `gorm:"column:relative_root"`
+		OriginBuiltinSkillUID string  `gorm:"column:origin_builtin_skill_uid"`
+		HeadRevisionID        *string `gorm:"column:head_revision_id"`
 	}
 	var rows []skillOrganizeRow
 	if err := db.WithContext(ctx).Table("skills").
-		Select("id, category, relative_root, origin_builtin_skill_uid").
+		Select("id, category, relative_root, origin_builtin_skill_uid, head_revision_id").
 		Where("owner_user_id = ? AND deleted_at IS NULL AND relative_root IN ?", strings.TrimSpace(userID), relativeRoots).
 		Where("NOT EXISTS (SELECT 1 FROM skill_market_items AS market_items WHERE market_items.source_skill_id = skills.id)").
 		Find(&rows).Error; err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	byRoot := make(map[string]skillOrganizeRow, len(rows))
 	for _, row := range rows {
@@ -272,18 +281,20 @@ func resolveSkillOrganizeSelection(ctx context.Context, db *gorm.DB, userID stri
 	}
 	internalSkills := make([]string, 0, len(relativeRoots))
 	ids := make([]string, 0, len(relativeRoots))
+	baseline := make(map[string]organizeSkillBaseline, len(relativeRoots))
 	for _, relativeRoot := range relativeRoots {
 		row, ok := byRoot[relativeRoot]
 		if !ok {
-			return nil, nil, gorm.ErrRecordNotFound
+			return nil, nil, nil, gorm.ErrRecordNotFound
 		}
 		if mode == "deep" && (row.Category != skillOrganizeInternalCategory || strings.TrimSpace(row.OriginBuiltinSkillUID) != "") {
 			continue
 		}
 		internalSkills = append(internalSkills, skillOrganizeBaseDir+"/"+relativeRoot)
 		ids = append(ids, row.ID)
+		baseline[relativeRoot] = organizeSkillBaseline{SkillID: row.ID, Head: stringPointer(row.HeadRevisionID)}
 	}
-	return internalSkills, ids, nil
+	return internalSkills, ids, baseline, nil
 }
 
 func applySkillOrganizeLLM(ctx context.Context, db *gorm.DB, userID string, modelConfigs map[string]any) map[string]any {

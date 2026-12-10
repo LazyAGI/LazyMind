@@ -47,7 +47,7 @@ func TestCancelDeepOrganizeRestoresSourcesBetweenMutations(t *testing.T) {
 				testutil.MustCreate(t, db, &orm.SkillSearchIndex{SkillID: id, OwnerUserID: "user_001", HeadRevisionID: "rev_" + id, Content: "original index " + id, UpdatedAt: testutil.TimeFixture()})
 			}
 			testutil.MustCreate(t, db, &orm.SkillMarketInstall{MarketItemID: "market_b", UserID: "user_001", SkillID: "b", CreatedAt: testutil.TimeFixture(), UpdatedAt: testutil.TimeFixture()})
-			task, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", "org_deep_cancel")
+			task, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", "org_deep_cancel", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -222,7 +222,7 @@ func TestCancelSkillOrganizeReleasesReservationAndFencesLateWrites(t *testing.T)
 	if err := db.Table("skill_drafts").Where("skill_id = ?", "skill1").Update("task_id", "org_cancel").Error; err != nil {
 		t.Fatal(err)
 	}
-	reservation, err := createSkillOrganizeReservation(context.Background(), db.DB, "user_001", "org_cancel")
+	reservation, err := createSkillOrganizeReservation(context.Background(), db.DB, "user_001", "org_cancel", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +274,7 @@ func TestCancelSkillOrganizeReleasesReservationAndFencesLateWrites(t *testing.T)
 	if err != nil || !decision.Allowed {
 		t.Fatalf("retry admission=%#v %v", decision, err)
 	}
-	if _, err := createSkillOrganizeReservation(context.Background(), db.DB, "user_001", "org_next"); err != nil {
+	if _, err := createSkillOrganizeReservation(context.Background(), db.DB, "user_001", "org_next", nil); err != nil {
 		t.Fatal(err)
 	}
 	testutil.MustCreate(t, db, &orm.SkillReviewStats{ID: "org_next_run", RequestID: "org_next", UserID: "user_001", Status: "organize_plan", StartedAt: "2026-09-30", Summary: `{}`})
@@ -312,7 +312,7 @@ func TestCancelBeforeOrganizeAcceptanceDominatesLateAcknowledgments(t *testing.T
 	testutil.SeedSkillWithRevision(t, db, "skill1", "rev1")
 	testutil.SeedTextBlob(t, db, "user_draft", "user content")
 	testutil.SeedDraftEntry(t, db, "skill1", "SKILL.md", "upsert", "file", "user_draft")
-	task, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", "org_early")
+	task, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", "org_early", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +342,7 @@ func TestCancelBeforeOrganizeAcceptanceDominatesLateAcknowledgments(t *testing.T
 	if err != nil || !decision.Allowed {
 		t.Fatalf("cancelled logical request blocked next task: %#v %v", decision, err)
 	}
-	if _, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", "org_after_early"); err != nil {
+	if _, err := createSkillOrganizeReservation(ctx, db.DB, "user_001", "org_after_early", nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -428,6 +428,13 @@ func TestSubmitSkillOrganizeForwardsCoreManagedFields(t *testing.T) {
 	}
 	if reservation.ResultID != "org_smoke_20260707183512345678" {
 		t.Fatalf("organize reservation result_id = %q", reservation.ResultID)
+	}
+
+	baseline, err := readOrganizeBaseline(t.Context(), db.DB, "user_001", reservation)
+	if err != nil || len(baseline) != 2 ||
+		baseline["internal/论文精读"] != (organizeSkillBaseline{SkillID: "skill1", Head: "rev1"}) ||
+		baseline["internal/第二技能"] != (organizeSkillBaseline{SkillID: "skill3", Head: "rev3"}) {
+		t.Fatalf("approval baseline must match the organizer input: %#v, err=%v", baseline, err)
 	}
 
 	var out common.APIResponse
@@ -722,7 +729,7 @@ func TestSkillMaintenanceAdmissionAllowsOnlyOneActiveReservation(t *testing.T) {
 	}()
 	go func() {
 		<-start
-		_, err := createSkillOrganizeReservation(context.Background(), db.DB, "user-1", "org-reservation")
+		_, err := createSkillOrganizeReservation(context.Background(), db.DB, "user-1", "org-reservation", nil)
 		errs <- err
 	}()
 	close(start)
