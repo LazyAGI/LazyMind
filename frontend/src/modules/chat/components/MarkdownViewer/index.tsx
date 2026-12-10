@@ -3,6 +3,7 @@ import { PaperCitationNavigation, parsePaperCitation } from "./paperCitation";
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import remarkTexDelimiters from "./remarkTexDelimiters";
 import rehypeKatex from "rehype-katex";
 import classnames from "classnames";
 import "katex/dist/katex.min.css";
@@ -238,23 +239,12 @@ function normalizeBareUrls(content: string) {
   });
 }
 
-// remark-math understands dollar delimiters. Translate explicit TeX
-// delimiters before Markdown consumes their backslashes as escapes.
-function normalizeTexDelimiters(fragment: string) {
-  const delimiters = /(?<!\x60)(\x60+)(?!\x60)[\s\S]*?(?<!\x60)\1(?!\x60)|^(?: {4}|\t)[^\r\n]*|^ {0,3}\\\[([\s\S]*?)(?<!\\)\\\][ \t]*$|(?<!\\)\\\(([^\r\n]*?)(?<!\\)\\\)/gm;
-  return fragment.replace(delimiters, (original, _code, block, inline) => {
-    if (block?.trim()) return '$$\n' + block.trim() + '\n$$';
-    if (inline?.trim()) return '$' + inline.trim() + '$';
-    return original;
-  });
-}
-
 function normalizeMarkdownForDisplay(content: string) {
   const normalizeFragment = (fragment: string) =>
     normalizeBoldBareUrls(
       normalizeBareUrls(
         normalizeArtifactFileLinks(
-          stripRedundantSourceUrls(normalizeSourceMarkers(normalizeTexDelimiters(fragment))),
+          stripRedundantSourceUrls(normalizeSourceMarkers(fragment)),
         ),
       ),
     );
@@ -909,6 +899,7 @@ const MarkdownViewer = memo((props: any) => {
     [remarkGfm, { singleTilde: false }],
     [remarkSourceCitations, new Set(markSources.map(getSourceCitationId))],
     remarkMath,
+    remarkTexDelimiters,
     remarkLocalFiles,
   ], [markSources]);
 
