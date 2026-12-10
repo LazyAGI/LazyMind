@@ -5097,6 +5097,7 @@ const enUS = {
     workflowPanelLoading: "Loading workflow panel",
     workflowLogsExport: "Export logs",
     workflowLogsPartial: "Some logs were exported. {{reason}}",
+    workflowLogsTruncated: "Some records in {{file}} were omitted due to the size limit.",
     workflowLogsExportFailed: "Log export failed. Please try again.",
     workflowLogsExternalAgent: "External Agent",
     workflowLogsHostEmpty: "No execution records for this run are available from {{host}}.",

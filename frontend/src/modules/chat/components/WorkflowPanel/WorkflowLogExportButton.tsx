@@ -6,6 +6,7 @@ import { AgentAppsAuth } from '@/components/auth';
 import { assistantBridgeJSON, AssistantBridgeRequestError } from '@/runtime/assistantSession';
 import { downloadWorkflowFile, readEmbeddedWorkflowHostLogs, WorkflowDownloadCancelled } from '@/modules/chat/utils/workflowDownload';
 import { WorkflowSessionApi, type LogRecord } from '@/modules/chat/utils/request';
+import { encodeWorkflowLogSource, unavailableWorkflowLogSource, type WorkflowLogSourceReport } from './workflowLogManifest';
 
 export function WorkflowLogExportButton({ runId }: { runId: string }) {
   const { t } = useTranslation();
@@ -28,11 +29,13 @@ export function WorkflowLogExportButton({ runId }: { runId: string }) {
       if (!data || data.run_id !== runId) throw new Error('Invalid workflow log response');
       if (!current()) return;
       const zip = new JSZip();
+      const sources: WorkflowLogSourceReport[] = [];
       function add(name: string, rows: LogRecord[]) {
-        if (!rows.length) return false;
-        const ordered = [...rows].sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
-        zip.file(name, ordered.map(row => JSON.stringify(row)).join('\n') + '\n');
-        return true;
+        const { content, report } = encodeWorkflowLogSource(name, rows);
+        sources.push(report);
+        if (report.truncated) missing.push(t('chat.workflowLogsTruncated', { file: name }));
+        if (content) zip.file(name, content);
+        return Boolean(rows.length);
       }
       if (!add('lazymind.jsonl', data.scheduling)) missing.push(t('chat.workflowLogsNoScheduling'));
       if (data.host_required) {
@@ -50,11 +53,17 @@ export function WorkflowLogExportButton({ runId }: { runId: string }) {
             if (result.run_id !== runId || !Array.isArray(result.entries)) throw new Error('Invalid host log response');
             if (!add('external-agent.jsonl', result.entries)) missing.push(t('chat.workflowLogsHostEmpty', { host }));
           } catch (error) {
-            const key = error instanceof AssistantBridgeRequestError && error.code === 'LOG_HOST_NOT_PAIRED'
+            const code = error instanceof AssistantBridgeRequestError ? error.code : undefined;
+            const reason = code === 'LOG_HOST_NOT_PAIRED' || code === 'LOG_HOST_TIMEOUT'
+              || code === 'LOG_HOST_BUSY' || code === 'LOG_HOST_INVALID_RESULT'
+              ? code.toLowerCase() : 'log_host_unavailable';
+            sources.push(unavailableWorkflowLogSource('external-agent.jsonl', reason));
+            const key = code === 'LOG_HOST_NOT_PAIRED'
               ? 'chat.workflowLogsHostUnpaired' : 'chat.workflowLogsHostUnavailable';
             missing.push(t(key, { host }));
           }
         } else {
+          sources.push(unavailableWorkflowLogSource('external-agent.jsonl', 'log_host_not_paired'));
           missing.push(t('chat.workflowLogsHostUnpaired', { host }));
         }
       } else if (!add('native-agent.jsonl', data.agent)) {
@@ -66,6 +75,7 @@ export function WorkflowLogExportButton({ runId }: { runId: string }) {
         return;
       }
       zip.file('summary.txt', `Workflow run ID: ${runId}\nExport cutoff (UTC): ${data.cutoff}\n`);
+      zip.file('manifest.json', JSON.stringify({ schema_version: 1, run_id: runId, cutoff: data.cutoff, sources }, null, 2) + '\n');
       const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
       if (!current()) return;
       await downloadWorkflowFile({ blob, filename: `workflow-logs-${runId}.zip` });

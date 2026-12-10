@@ -5017,6 +5017,7 @@ const zhCN = {
     workflowPanelLoading: "正在加载工作流面板",
     workflowLogsExport: "导出日志",
     workflowLogsPartial: "部分日志已导出。{{reason}}",
+    workflowLogsTruncated: "日志文件 {{file}} 超过体积上限，部分记录已省略。",
     workflowLogsExportFailed: "日志导出失败，请重试。",
     workflowLogsExternalAgent: "外部 Agent",
     workflowLogsHostEmpty: "{{host}} 暂无可读取的本次执行记录。",

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import JSZip from '@progress/jszip-esm';
 import { WorkflowLogExportButton } from './WorkflowLogExportButton';
+import { encodeWorkflowLogSource } from './workflowLogManifest';
 
 const mocks = vi.hoisted(() => ({
   read: vi.fn(), host: vi.fn(), download: vi.fn(), warning: vi.fn(), error: vi.fn(),
@@ -60,7 +61,7 @@ it.each([true, false])('settles the native save and only warns for a failure (ca
   }
 });
 
-it.each([true, false])('builds a run-scoped ZIP and keeps missing-source information in the panel (host available: %s)', async available => {
+it.each([true, false])('records source coverage in the ZIP (host available: %s)', async available => {
   const time = '2026-11-26T01:00:00Z';
   mocks.read.mockResolvedValue({ data: { result: {
     run_id: 'run', cutoff: time, host_required: true, host_grant: 'private-grant',
@@ -78,13 +79,28 @@ it.each([true, false])('builds a run-scoped ZIP and keeps missing-source informa
   expect(filename).toBe('workflow-logs-run.zip');
   const archive = await new JSZip().loadAsync(blob);
   expect(Object.keys(archive.files).sort()).toEqual(
-    available ? ['external-agent.jsonl', 'lazymind.jsonl', 'summary.txt'] : ['lazymind.jsonl', 'summary.txt'],
+    available ? ['external-agent.jsonl', 'lazymind.jsonl', 'manifest.json', 'summary.txt'] : ['lazymind.jsonl', 'manifest.json', 'summary.txt'],
   );
   expect(await archive.file('summary.txt')?.async('string')).toBe(`Workflow run ID: run\nExport cutoff (UTC): ${time}\n`);
   expect(await archive.file('lazymind.jsonl')?.async('string')).toContain('workflow.started');
   if (available) {
     expect(await archive.file('external-agent.jsonl')?.async('string')).toContain('"tool":"search"');
   }
+  const manifest = JSON.parse((await archive.file('manifest.json')!.async('string')));
+  expect(manifest).toEqual({ schema_version: 1, run_id: 'run', cutoff: time, sources: [
+    { file: 'lazymind.jsonl', status: 'exported', record_count: 1, available_record_count: 1, truncated: false },
+    available
+      ? { file: 'external-agent.jsonl', status: 'exported', record_count: 1, available_record_count: 1, truncated: false }
+      : { file: 'external-agent.jsonl', status: 'unavailable', record_count: 0, available_record_count: null, truncated: false, reason: 'log_host_unavailable' },
+  ] });
   expect(mocks.warning).toHaveBeenCalledTimes(available ? 0 : 1);
   expect(mocks.error).not.toHaveBeenCalled();
+});
+
+it('keeps recent rows and records the actual UTF-8 truncation', () => {
+  const oversized = { time: '2026-11-26T01:00:00Z', event: '旧'.repeat(400_000) };
+  const recent = { time: '2026-11-26T01:00:01Z', event: 'tool.result' };
+  const { content, report } = encodeWorkflowLogSource('external-agent.jsonl', [oversized, recent]);
+  expect(content).toBe(JSON.stringify(recent) + '\n');
+  expect(report).toMatchObject({ record_count: 1, available_record_count: 2, truncated: true, reason: 'byte_limit' });
 });
