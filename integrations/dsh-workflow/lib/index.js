@@ -1946,7 +1946,7 @@ async function pollChat(ctx, bridge, pairing, signal) {
 
 //#endregion
 //#region src/connector-build.ts
-const connectorBuild = "0.1.6+c5529a8ccbcb426d";
+const connectorBuild = "0.1.6+7b797f9f8125016c";
 
 //#endregion
 //#region src/binding-rpc.ts
