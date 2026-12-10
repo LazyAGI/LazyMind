@@ -7,6 +7,7 @@ import {
   ApartmentOutlined,
   BellOutlined,
   ArrowLeftOutlined,
+  ArrowUpOutlined,
   CheckCircleFilled,
   ClockCircleOutlined,
   CloudOutlined,
@@ -817,7 +818,13 @@ function SettingsPageContent() {
       content = <div className="provider-workspace model-defaults-workspace">
         <header className="provider-workspace-topbar">
           <h1 ref={headingRef} tabIndex={-1}>{t("settingsPage.sections.defaultModels")}</h1>
-          <Button onClick={() => selectSection("models")}>{t("modelProvider.defaults.addModels")}</Button>
+          <Button
+            icon={<ArrowUpOutlined rotate={45} aria-hidden="true" />}
+            iconPosition="end"
+            onClick={() => selectSection("models")}
+          >
+            {t("modelProvider.defaults.addModels")}
+          </Button>
         </header>
         {integratedSurface(<DefaultServicesPage
           onModelSelectionChanged={syncOverview}
