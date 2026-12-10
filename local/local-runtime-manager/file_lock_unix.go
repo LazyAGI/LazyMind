@@ -20,6 +20,10 @@ func startupUpLockProcessAlive(lockFile string) (bool, error) {
 	return upLockProcessAlive(lockFile)
 }
 
+func openRuntimeStateFile(path string) (*os.File, error) {
+	return os.Open(path)
+}
+
 func replaceRuntimeState(from, to string) error {
 	if err := os.Rename(from, to); err != nil {
 		return err

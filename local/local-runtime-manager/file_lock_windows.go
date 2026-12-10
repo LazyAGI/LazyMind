@@ -22,12 +22,11 @@ func unlockFile(f *os.File) error {
 	return windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &overlapped)
 }
 
-func startupUpLockProcessAlive(lockFile string) (bool, error) {
-	name := lockFile
+func nativeWindowsFilePath(name string) (*uint16, error) {
 	if len(name) >= 248 && !strings.HasPrefix(name, `\\?\`) && !strings.HasPrefix(name, `\\.\`) {
 		absolute, err := filepath.Abs(name)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		if serverPath, unc := strings.CutPrefix(absolute, `\\`); unc {
 			name = `\\?\UNC\` + serverPath
@@ -35,7 +34,11 @@ func startupUpLockProcessAlive(lockFile string) (bool, error) {
 			name = `\\?\` + absolute
 		}
 	}
-	path, err := windows.UTF16PtrFromString(name)
+	return windows.UTF16PtrFromString(name)
+}
+
+func startupUpLockProcessAlive(lockFile string) (bool, error) {
+	path, err := nativeWindowsFilePath(lockFile)
 	if err != nil {
 		return false, err
 	}
@@ -65,12 +68,27 @@ func startupUpLockProcessAlive(lockFile string) (bool, error) {
 	return pidFileProcessAlive(raw), nil
 }
 
+func openRuntimeStateFile(path string) (*os.File, error) {
+	name, err := nativeWindowsFilePath(path)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	// Runtime monitors must not block the writer's atomic state replacement.
+	handle, err := windows.CreateFile(name, windows.GENERIC_READ,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	return os.NewFile(uintptr(handle), path), nil
+}
+
 func replaceRuntimeState(from, to string) error {
-	source, err := windows.UTF16PtrFromString(from)
+	source, err := nativeWindowsFilePath(from)
 	if err != nil {
 		return err
 	}
-	target, err := windows.UTF16PtrFromString(to)
+	target, err := nativeWindowsFilePath(to)
 	if err != nil {
 		return err
 	}

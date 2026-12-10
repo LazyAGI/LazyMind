@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -92,7 +93,12 @@ type PersistedRuntimeStatus struct {
 const legacyComposeServiceName = "docker" + "-stack"
 
 func readRuntimeState(path string) (RuntimeState, error) {
-	b, err := os.ReadFile(path)
+	file, err := openRuntimeStateFile(path)
+	if err != nil {
+		return RuntimeState{}, err
+	}
+	defer file.Close()
+	b, err := io.ReadAll(file)
 	if err != nil {
 		return RuntimeState{}, err
 	}
