@@ -42,6 +42,7 @@ class FormulaInput(InputModel):
 class TargetBlock(InputModel):
     id: Identifier
     type: Literal['image', 'chart', 'table']
+    column_alignment_uncertain: Literal[True] | None = None
     page: int = Field(ge=0)
 
 

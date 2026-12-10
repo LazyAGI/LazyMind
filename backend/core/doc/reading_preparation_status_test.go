@@ -82,7 +82,7 @@ func TestReadingCapabilityCachesAreCurrentValidAndUserScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	visualDir := readingArtifactDir(source, "ds", "doc", "alice", "paper-reading")
-	visualPath := filepath.Join(visualDir, paperVisualCacheKey(d, "v", "en", ev)+".json")
+	visualPath := filepath.Join(visualDir, paperVisualCacheKey(d, pdfir.Block{ID: "v"}, "en", ev)+".json")
 	if err := savePaperReading(visualDir, visualPath, map[string]any{"summary": "A saved image reading"}); err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestReadingCapabilityCachesAreCurrentValidAndUserScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tablePath := filepath.Join(visualDir, paperVisualCacheKey(d, "t", "zh", ev)+".json")
+	tablePath := filepath.Join(visualDir, paperVisualCacheKey(d, pdfir.Block{ID: "t"}, "zh", ev)+".json")
 	if err := os.WriteFile(tablePath, []byte("{invalid"), 0600); err != nil {
 		t.Fatal(err)
 	}

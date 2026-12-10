@@ -156,3 +156,42 @@ func TestPDFIRProjectionUpgradePreservesLegacyArtifactWhenOverBudget(t *testing.
 		t.Fatal("skipped upgrade must explain the size limit")
 	}
 }
+
+func TestPDFIRProjectionInsertsRecoveredCaptionWithoutChangingPreviousTargets(t *testing.T) {
+	var archive bytes.Buffer
+	z := zip.NewWriter(&archive)
+	content, _ := z.Create("paper_content_list.json")
+	content.Write([]byte(`[
+		{"type":"table","page_idx":0,"bbox":[391,342,606,422],"table_caption":["Table 1 | Narrow"]},
+		{"type":"table","page_idx":1,"bbox":[100,340,900,425],"table_caption":["Table 2 | Wide"]}
+	]`))
+	layout, _ := z.Create("layout.json")
+	layout.Write([]byte(`{"pdf_info":[
+		{"page_idx":0,"page_size":[595,842],"para_blocks":[{"type":"table","bbox":[233,288,361,355],"blocks":[
+			{"type":"table_caption","bbox":[67,251,525,279],"lines":[{"spans":[{"content":"Table 1 | Narrow"}]}]}
+		]}]},
+		{"page_idx":1,"page_size":[1000,1000],"para_blocks":[{"type":"table_caption","bbox":[100,310,900,330],"lines":[{"spans":[{"content":"Table 2 | Wide"}]}]}]}
+	]}`))
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	current, err := pdfir.AdaptZIP(archive.Bytes(), "hash", "vlm")
+	if err != nil || len(current.Blocks) != 4 {
+		t.Fatalf("source fixture should have two table captions: %+v %v", current.Blocks, err)
+	}
+	legacy := current
+	legacy.Blocks = []pdfir.Block{current.Blocks[0], current.Blocks[1], current.Blocks[3]}
+	oldCaption := legacy.Blocks[2]
+	legacy.ProjectionVersion = 3
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ir.json")
+	raw := filepath.Join(dir, "raw.zip")
+	if err := os.WriteFile(raw, archive.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	upgradePDFIRProjection(&legacy, pdfIRResult{IRPath: path, RawPath: raw})
+	if legacy.ProjectionVersion != pdfir.ProjectionVersion || len(legacy.Blocks) != 4 ||
+		!reflect.DeepEqual(legacy.Blocks[3], oldCaption) || legacy.Blocks[0].Table.Number != "1" {
+		t.Fatalf("did not retain the previous target across insertion: %+v", legacy.Blocks)
+	}
+}

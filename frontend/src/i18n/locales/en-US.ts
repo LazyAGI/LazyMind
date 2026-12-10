@@ -111,12 +111,13 @@ const enUS = {
   "vocabularyUnavailable": "Vocabulary is not enabled in this workspace. Contact your administrator to enable it."
 },
   pdfTable: {
+    headerUnverified: "Some column headers could not be verified. Check the original PDF table.",
     "dataClues": "Data matches · association unverified",
     "dataClueNote": "These paragraphs share at least three distinct decimal values with this table, more than any other table. This suggests a possible connection, not a verified reference.",
     "dataClueBadge": "Unverified association",
     "matchedValues": "Matched values: {{values}}",
     "numbered": "Table {{number}}",
-    "unnumbered": "Unnumbered table",
+    "unnumbered": "Table number unverified",
     "study": "Table reader",
     "eyebrow": "Original evidence",
     "close": "Close table reader",

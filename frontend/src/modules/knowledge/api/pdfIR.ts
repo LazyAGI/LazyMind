@@ -6,6 +6,7 @@ export interface PdfIRTarget { dataset: string; document: string; canWrite?: boo
 export interface PdfIRTableCell { text: string; row_span: number; col_span: number; header?: boolean }
 export interface PdfIRTable {
   rows: Array<{cells: PdfIRTableCell[]}>;
+  header_review?: number[];
   captions: string[];
   footnotes: string[];
   number?: string;

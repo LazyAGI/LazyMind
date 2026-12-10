@@ -111,12 +111,13 @@ const zhCN = {
   "vocabularyUnavailable": "此工作区尚未启用生词功能，请联系管理员启用。"
 },
   pdfTable: {
+    headerUnverified: "部分表头的列归属尚未核实，请核对 PDF 原表。",
     "dataClues": "数据匹配线索（关联待核对）",
     "dataClueNote": "这些段落与本表至少有三个不同小数值完全匹配，且匹配数多于其他表格。这只是可能的关联线索，不是已确认的表格引用。",
     "dataClueBadge": "关联待核对",
     "matchedValues": "匹配数值：{{values}}",
     "numbered": "表 {{number}}",
-    "unnumbered": "未标号表格",
+    "unnumbered": "表格编号待核对",
     "study": "表格阅读",
     "eyebrow": "原文证据",
     "close": "关闭表格阅读",

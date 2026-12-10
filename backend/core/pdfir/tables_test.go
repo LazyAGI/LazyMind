@@ -147,3 +147,43 @@ func TestParagraphCanCaptionOneTableAndMentionAnother(t *testing.T) {
 		}
 	}
 }
+
+func TestWideOwnedTableCaptionKeepsOriginalPositionAndRomanNumber(t *testing.T) {
+	content := `[{"type":"table","page_idx":0,"bbox":[391,342,606,422],"table_caption":["Table IV | Effort tiers."],"table_footnote":["Note: Values are presets."],"table_body":"<table><tr><td>A</td><td>B</td></tr></table>"},
+		{"type":"text","page_idx":0,"text":"See Table IV for presets."}]`
+	layout := `{"pdf_info":[{"page_idx":0,"page_size":[595,842],"para_blocks":[{"type":"table","bbox":[233,288,361,355],"blocks":[
+		{"type":"table_caption","bbox":[67,251,525,279],"lines":[{"spans":[{"content":"Table IV | Effort tiers."}]}]},
+		{"type":"table_body","bbox":[233,288,361,355]}
+	]}]}]}`
+	d, err := AdaptZIP(tableArchive(t, content, layout), "sha", "vlm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := d.Blocks[0].Table
+	if table.Number != "IV" || !slices.Equal(table.Captions, []string{"Table IV | Effort tiers."}) ||
+		!slices.Equal(table.Footnotes, []string{"Note: Values are presets."}) || len(table.RelatedBlocks) != 2 {
+		t.Fatalf("lost the wide caption or links: %+v", table)
+	}
+	caption := d.Blocks[2]
+	if caption.BBox[0] != float64(67)/595 || table.RelatedBlocks[0].BlockID != caption.ID {
+		t.Fatalf("lost caption source location: %+v", caption)
+	}
+}
+
+func TestTableHeaderReviewRetainsCellsAndFlagsJoinedLabels(t *testing.T) {
+	content := `[
+		{"type":"table","page_idx":0,"table_body":"<table><tr><td rowspan='2'>Benchmark</td><td colspan='3'>Model A Model B Model C Max</td></tr><tr><td>Max</td><td>Max</td><td>Max</td></tr><tr><td>Score</td><td>1</td><td>2</td><td>3</td></tr></table>"},
+		{"type":"table","page_idx":1,"table_body":"<table><tr><th colspan='3'>Evaluation score</th></tr><tr><th>Best</th><th>Mean</th><th>Worst</th></tr></table>"}
+	]`
+	d, err := AdaptZIP(tableArchive(t, content, ""), "sha", "vlm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := d.Blocks[0].Table, d.Blocks[1].Table
+	if !slices.Equal(a.HeaderReview, []int{1}) || a.Rows[0].Cells[1].ColSpan != 3 {
+		t.Fatalf("ambiguous header should be identified without modifying source: %+v", a)
+	}
+	if len(b.HeaderReview) != 0 || b.Rows[0].Cells[0].ColSpan != 3 {
+		t.Fatalf("legitimate merged header changed: %+v", b)
+	}
+}

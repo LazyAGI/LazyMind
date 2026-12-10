@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -28,6 +29,7 @@ type TableRelation struct {
 	Relation string `json:"relation"`
 }
 type Table struct {
+	HeaderReview  []int           `json:"header_review,omitempty"`
 	Rows          []TableRow      `json:"rows"`
 	Captions      []string        `json:"captions"`
 	Footnotes     []string        `json:"footnotes"`
@@ -218,14 +220,19 @@ func parseTable(body string) *Table {
 	return t
 }
 
-var tableLabel = regexp.MustCompile(`(?i)(?:\btable\s+|\btab\.\s*|表\s*)([A-Z]?\d+(?:\.\d+)*[a-z]?)\b`)
+var tableLabel = regexp.MustCompile(`(?i)(?:\btable\s+|\btab\.\s*|表\s*)([A-Z]?\d+(?:\.\d+)*[a-z]?|[IVXLCDM]+)\b`)
+var romanTableLabel = regexp.MustCompile(`^M{0,4}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$`)
 
 func captionNumber(s string) string {
 	loc := tableLabel.FindStringSubmatchIndex(s)
 	if loc == nil || strings.TrimSpace(s[:loc[0]]) != "" {
 		return ""
 	}
-	return strings.ToUpper(s[loc[2]:loc[3]])
+	number := strings.ToUpper(s[loc[2]:loc[3]])
+	if !strings.ContainsAny(number, "0123456789") && !romanTableLabel.MatchString(number) {
+		return ""
+	}
+	return number
 }
 
 type layoutBlock struct {
@@ -239,9 +246,10 @@ type layoutBlock struct {
 	} `json:"lines"`
 }
 type tableCaption struct {
-	page int
-	box  []float64
-	text string
+	page  int
+	box   []float64
+	text  string
+	owner []float64
 }
 
 type layoutCaptionGroups struct {
@@ -265,13 +273,15 @@ func layoutCaptions(raw []byte) layoutCaptionGroups {
 		if p.Index == nil || *p.Index < 0 || *p.Index > 100000 || len(p.Size) != 2 || p.Size[0] <= 0 || p.Size[1] <= 0 {
 			continue
 		}
-		var walk func(layoutBlock, int)
-		walk = func(b layoutBlock, depth int) {
+		var walk func(layoutBlock, []float64, int)
+		walk = func(b layoutBlock, owner []float64, depth int) {
 			if depth > 32 {
 				return
 			}
 			var group *[]tableCaption
 			switch b.Type {
+			case "table":
+				owner, _ = precisionBox(b.BBox, p.Size)
 			case "table_caption":
 				group = &out.tables
 			case "image_caption":
@@ -295,16 +305,16 @@ func layoutCaptions(raw []byte) layoutCaptionGroups {
 					}
 					text := plainTableText(strings.Join(lines, " "))
 					if text != "" {
-						*group = append(*group, tableCaption{*p.Index, box, text})
+						*group = append(*group, tableCaption{page: *p.Index, box: box, text: text, owner: owner})
 					}
 				}
 			}
 			for _, c := range b.Blocks {
-				walk(c, depth+1)
+				walk(c, owner, depth+1)
 			}
 		}
 		for _, b := range p.Blocks {
-			walk(b, 0)
+			walk(b, nil, 0)
 		}
 	}
 	return out
@@ -336,6 +346,97 @@ func captionCandidatesOfType(d *Document, c tableCaption, side int, kind string)
 	}
 	return out
 }
+
+// Repeated subheaders below a wide, single-row label can indicate that the
+// extractor joined independent headings. Keep the original grid until PDF
+// text positions corroborate a split.
+func tableHeadersToReview(rows []TableRow) []int {
+	if len(rows) < 2 {
+		return nil
+	}
+	occupied := make(map[int]bool)
+	for col, cell := 0, 0; cell < len(rows[0].Cells); cell++ {
+		h := rows[0].Cells[cell]
+		if h.RowSpan > 1 {
+			for j := range h.ColSpan {
+				occupied[col+j] = true
+			}
+		}
+		col += h.ColSpan
+	}
+	subheads := make(map[int]string)
+	col := 0
+	for _, cell := range rows[1].Cells {
+		for occupied[col] {
+			col++
+		}
+		if cell.ColSpan == 1 {
+			subheads[col] = strings.TrimSpace(cell.Text)
+		}
+		col += cell.ColSpan
+	}
+	var review []int
+	col = 0
+	for i, cell := range rows[0].Cells {
+		label := subheads[col]
+		if cell.RowSpan == 1 && cell.ColSpan >= 2 && len(strings.Fields(cell.Text)) >= cell.ColSpan && label != "" {
+			repeated := true
+			for j := 1; j < cell.ColSpan; j++ {
+				repeated = repeated && subheads[col+j] == label
+			}
+			if repeated {
+				review = append(review, i)
+			}
+		}
+		col += cell.ColSpan
+	}
+	return review
+}
+
+// Match the retained layout's table owner and the table content item's own
+// caption before accepting a caption wider than the geometric heuristic.
+func ownedTableCaption(d *Document, block Block, item contentItem, captions []tableCaption) []tableCaption {
+	if len(item.Captions) != 1 || len(block.BBox) != 4 {
+		return nil
+	}
+	text := plainTableText(item.Captions[0])
+	if captionNumber(text) == "" {
+		return nil
+	}
+	sameBox := func(a, b float64) bool { return math.Abs(a-b) <= .002 }
+	var matches []tableCaption
+	for _, c := range captions {
+		if c.page != block.Page || c.text != text || !slices.EqualFunc(c.owner, block.BBox, sameBox) {
+			continue
+		}
+		gap := max(block.BBox[1]-c.box[3], c.box[1]-block.BBox[3])
+		overlap := min(block.BBox[2], c.box[2]) - max(block.BBox[0], c.box[0])
+		if gap < -.002 || gap > .04 || overlap < .7*min(block.BBox[2]-block.BBox[0], c.box[2]-c.box[0]) {
+			continue
+		}
+		matches = append(matches, c)
+	}
+	if len(matches) != 1 {
+		return nil
+	}
+	for _, other := range d.Blocks {
+		if other.ID != block.ID && other.Type == "table" && other.Page == block.Page &&
+			slices.EqualFunc(other.BBox, block.BBox, sameBox) {
+			return nil
+		}
+	}
+	return matches
+}
+
+func projectedCaptionID(hash, kind string, page int, box []float64, text string) string {
+	return Digest(fmt.Sprintf("%s:%s:%s-caption:%d:%v:%s", hash, Revision, kind, page, box, text))[:24]
+}
+
+func IsProjectedCaption(hash string, b Block) bool {
+	return (b.Type == "image_caption" || b.Type == "table_caption") &&
+		b.ID == projectedCaptionID(hash, strings.TrimSuffix(b.Type, "_caption"), b.Page, b.BBox, b.Text)
+}
+
 func projectTables(d *Document, items []contentItem, captions []tableCaption) {
 	d.ProjectionVersion = ProjectionVersion
 	for i, v := range items {
@@ -343,6 +444,7 @@ func projectTables(d *Document, items []contentItem, captions []tableCaption) {
 			continue
 		}
 		t := parseTable(v.Body)
+		t.HeaderReview = tableHeadersToReview(t.Rows)
 		d.Blocks[i].Table = t
 		for _, s := range v.Footnotes {
 			t.Footnotes = append(t.Footnotes, plainTableText(s))
@@ -388,11 +490,15 @@ func projectTables(d *Document, items []contentItem, captions []tableCaption) {
 			continue
 		}
 		t := b.Table
-		if cs := assignments[i]; len(cs) == 1 && captionNumber(cs[0].text) != "" {
+		cs := assignments[i]
+		if len(cs) == 0 {
+			cs = ownedTableCaption(d, *b, items[i], captions)
+		}
+		if len(cs) == 1 && captionNumber(cs[0].text) != "" {
 			c := cs[0]
 			t.Captions = []string{c.text}
 			t.Number = captionNumber(c.text)
-			id := Digest(fmt.Sprintf("%s:%s:table-caption:%d:%v:%s", d.SourceSHA256, Revision, c.page, c.box, c.text))[:24]
+			id := projectedCaptionID(d.SourceSHA256, "table", c.page, c.box, c.text)
 			t.RelatedBlocks = append(t.RelatedBlocks, TableRelation{id, "caption"})
 			d.Blocks = append(d.Blocks, Block{ID: id, Type: "table_caption", Page: c.page, BBox: c.box, Text: c.text})
 		} else if len(captions) == 0 && tablesPerPage[b.Page] == 1 && len(items[i].Captions) == 1 {

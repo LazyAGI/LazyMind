@@ -84,9 +84,13 @@ func readingWorkFor(path string) readingWorkState {
 	}
 	return state
 }
-func paperVisualCacheKey(d pdfir.Document, blockID, language string, evidence []formulaEvidence) string {
+func paperVisualCacheKey(d pdfir.Document, block pdfir.Block, language string, evidence []formulaEvidence) string {
 	// Later projection upgrades keep visual cache keys for unchanged evidence.
-	keyData, _ := json.Marshal([]any{paperReadingPromptVersion, "visual", blockID, d.SourceSHA256, d.Parser, pdfir.Revision, min(d.ProjectionVersion, 3), "", language, evidence, []pdfir.Block(nil)})
+	input := []any{paperReadingPromptVersion, "visual", block.ID, d.SourceSHA256, d.Parser, pdfir.Revision, min(d.ProjectionVersion, 3), "", language, evidence, []pdfir.Block(nil)}
+	if block.Table != nil && len(block.Table.HeaderReview) > 0 {
+		input = append(input, block.Table.HeaderReview)
+	}
+	keyData, _ := json.Marshal(input)
 	return pdfir.Digest(string(keyData))
 }
 func readingArtifactDir(source, dataset, document, user, kind string) string {
@@ -152,7 +156,7 @@ func readReadingCapabilities(state pdfIRResponse, source, dataset, document, use
 			}
 			completed, running, failed := false, false, failedBlocks[block.ID] == c.ID
 			for _, language := range []string{"zh", "en"} {
-				key := paperVisualCacheKey(d, block.ID, language, evidence)
+				key := paperVisualCacheKey(d, block, language, evidence)
 				if index == 0 {
 					key = formulaExplanationCacheKey(d, block.ID, block.Latex, "saved-explanation:"+language, evidence)
 				}

@@ -45,7 +45,7 @@ export default function ReadingStudyResults({ ir, pdf, state, statusError, onSel
   function label(b: PdfIRBlock) {
     const number = b.type === 'formula' ? formulaNumber(b) : b.image?.number || b.table?.number;
     const kind = isPaperFigure(b.type) ? '图' : b.type === 'table' ? '表' : '公式';
-    return number ? `${kind} ${number}` : `${kind}（原文未编号）`;
+    return number ? `${kind} ${number}` : `${kind}（编号待核对）`;
   }
   return <div className="study-result-panel">{!state ? statusError ? <p role="alert">{statusError}</p> : <Spin/> : !results.length ? <p>暂无已生成的解读。点击「研读论文」可查看本篇进度。</p> : !ir ? <p>正在读取原文位置…</p> : studyKinds.map(kind => {
     const cap = state.capabilities?.find(c => c.id === kind.id);

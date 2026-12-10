@@ -1,7 +1,6 @@
 package pdfir
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 )
@@ -83,7 +82,7 @@ func projectImages(d *Document, items []contentItem, captions []tableCaption) {
 			c := cs[0]
 			im.Captions = []string{c.text}
 			im.Number = figureNumber(c.text)
-			id := Digest(fmt.Sprintf("%s:%s:image-caption:%d:%v:%s", d.SourceSHA256, Revision, c.page, c.box, c.text))[:24]
+			id := projectedCaptionID(d.SourceSHA256, "image", c.page, c.box, c.text)
 			im.RelatedBlocks = append(im.RelatedBlocks, TableRelation{id, "caption"})
 			d.Blocks = append(d.Blocks, Block{ID: id, Type: "image_caption", Page: c.page, BBox: c.box, Text: c.text})
 		} else if len(captions) == 0 && perPage[*v.Page] == 1 {

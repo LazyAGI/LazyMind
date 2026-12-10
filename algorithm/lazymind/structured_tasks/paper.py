@@ -133,4 +133,8 @@ def formula_prompt(data):
 
 
 def visual_prompt(data):
-    return VISUAL_INSTRUCTION.replace('LANGUAGE', 'English' if data.language == 'en' else 'Simplified Chinese')
+    instruction = VISUAL_INSTRUCTION.replace('LANGUAGE', 'English' if data.language == 'en' else 'Simplified Chinese')
+    if data.target_block.column_alignment_uncertain:
+        instruction += (' The extracted table has uncertain column header assignments. Tell the reader to check '
+                        'the original table. Do not assign values to individual columns using these extracted rows.')
+    return instruction
