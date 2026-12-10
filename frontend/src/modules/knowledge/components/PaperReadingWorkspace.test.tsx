@@ -291,6 +291,43 @@ it("opens the replacement after regenerating a guide whose saved article fails v
   }));
 });
 
+it("keeps a paused replacement recoverable when the saved article fails validation", async () => {
+  localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
+  state.value = {
+    ...state.value,
+    status: { ...status(), published_revision: revision(),
+      candidate_revision: pausedCandidate("paper_guide_model_balance_exhausted", "replacement") },
+    revision: undefined,
+    error: invalidGuideEvidence(),
+  };
+  render(<Harness inlineSwitch />);
+  expect(within(screen.getByRole("main")).getByRole("alert")).toHaveTextContent("Invalid evidence");
+  fireEvent.click(screen.getByRole("button", { name: "Generation status and actions" }));
+  expect(screen.getByRole("status")).toHaveTextContent("errors.2004417");
+  fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+  await waitFor(() => expect(api.resume).toHaveBeenCalledWith(expect.anything(), "replacement"));
+});
+
+it("opens the accepted replacement even if a status poll sees it before generation returns", async () => {
+  localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
+  state.value = {
+    ...state.value,
+    status: { ...status(), published_revision: revision() },
+    revision: undefined,
+    error: invalidGuideEvidence(),
+  };
+  const replacement = { ...revision(), id: "replacement" };
+  let resolveGeneration!: (accepted: typeof replacement) => void;
+  api.generate.mockReturnValueOnce(new Promise(resolve => { resolveGeneration = resolve; }));
+  const view = render(<Harness inlineSwitch />);
+  fireEvent.click(within(screen.getByRole("main")).getByRole("button", { name: "Generate a new guide" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start regeneration" }));
+  state.value = { ...state.value, status: { ...state.value.status, candidate_revision: replacement } };
+  view.rerender(<Harness inlineSwitch />);
+  await act(async () => resolveGeneration(replacement));
+  expect(state.value.selectRevision).toHaveBeenCalledWith("replacement");
+});
+
 it("returns to the original when validation fails before guide permissions are available", () => {
   localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
   state.value = {

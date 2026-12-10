@@ -128,7 +128,8 @@ export default function PaperReadingWorkspace(p: Props) {
   const [pendingGeneration, setPendingGeneration] = useState(false);
   const [error, setError] = useState<{ message: string; requestId?: string }>();
   const candidate = guide.status?.candidate_revision || guide.revision;
-  const mutationScope = `${storageKey}/${language}/${candidate?.id || ""}`;
+  const mutationView = `${storageKey}/${language}`;
+  const mutationScope = `${mutationView}/${candidate?.id || ""}`;
   const latestMutationScope = useRef(mutationScope);
   latestMutationScope.current = mutationScope;
   const mutationSequence = useRef(0);
@@ -149,12 +150,14 @@ export default function PaperReadingWorkspace(p: Props) {
     candidate?.run.error_code === qualityStopCode ||
     resumeRejection === qualityStopCode;
   useEffect(() => {
-    mutationSequence.current += 1;
     setRejectedResume(undefined);
     setError(undefined);
     setBusy(false);
     setPendingGeneration(false);
   }, [mutationScope]);
+  useEffect(() => {
+    mutationSequence.current += 1;
+  }, [mutationView]);
   const [evidence, setEvidence] = useState<PaperGuideEvidenceResponse>();
   const [evidenceLoading, setEvidenceLoading] = useState(false);
   const evidenceAbort = useRef<AbortController>();
@@ -232,16 +235,18 @@ export default function PaperReadingWorkspace(p: Props) {
     action: "generate" | "regenerate" | "cancel" | "resume",
   ) => {
     const sequence = ++mutationSequence.current;
+    let acceptedRevisionId: string | undefined;
     const isCurrent = () =>
-      latestMutationScope.current === mutationScope &&
-      mutationSequence.current === sequence;
+      mutationSequence.current === sequence &&
+      (latestMutationScope.current === mutationScope ||
+        // Polling may observe the accepted candidate before the POST response arrives.
+        (acceptedRevisionId && latestMutationScope.current === `${mutationView}/${acceptedRevisionId}`));
     const clickedAt = performance.now();
     setAcceptedStage("");
     setBusy(true);
     if (action === "generate" || action === "regenerate" || action === "resume") setPendingGeneration(true);
     setError(undefined);
     try {
-      let acceptedRevisionId: string | undefined;
       if (action === "generate" || action === "regenerate") {
         const accepted = await paperGuideApi.generate({ ...target, language: generationLanguage }, {
           language: generationLanguage,
@@ -603,7 +608,11 @@ export default function PaperReadingWorkspace(p: Props) {
             )}
 
   </div>;
-  const showBalanceFailureInArticle = !generating && !guide.revision?.sections.length &&
+  const readableRevision = guide.revision &&
+    (guide.revision.sections.length > 0 || guide.revision.plan?.layout === "flashpapers")
+    ? guide.revision : undefined;
+  const showReadFailureInArticle = !readableRevision && !generating && (initialReadFailed || invalidArticle);
+  const showBalanceFailureInArticle = !readableRevision && !generating && !showReadFailureInArticle &&
     candidate?.run.error_code === modelBalanceCode;
   const hasDetails = !showBalanceFailureInArticle && Boolean(generating || error || guide.error || guide.availableRevision || (stage && stage !== "completed") || (guide.revision && !guide.revision.source_current) || guide.revision?.status === "limited");
   return (
@@ -687,9 +696,9 @@ export default function PaperReadingWorkspace(p: Props) {
             className="paper-guide-main"
             hidden={!dual && (sourceOpen || auxVisible)}
           >
-            {guide.revision && (guide.revision.sections.length > 0 || guide.revision.plan?.layout === "flashpapers") ? (
+            {readableRevision ? (
               <PaperGuideReader
-                revision={guide.revision}
+                revision={readableRevision}
                 title={p.title}
                 language={language}
                 compact={sourceOpen || auxVisible || width < 720}
@@ -698,7 +707,7 @@ export default function PaperReadingWorkspace(p: Props) {
                 onEvidence={openEvidence}
                 renderAsset={renderAsset}
               />
-            ) : !generating && (initialReadFailed || invalidArticle) ? (
+            ) : showReadFailureInArticle ? (
               <div className="paper-guide-empty">
                 <p role="alert">{getLocalizedErrorMessage(guide.error)}</p>
                 {statusRequestId && <p>{zh ? "请求编号" : "Request ID"} <code>{statusRequestId}</code></p>}
