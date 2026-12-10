@@ -126,7 +126,7 @@ jobsLoop:
 		switch j.Status {
 		case "pending":
 			if latest {
-				s.Status = "queued"
+				s.Status, s.ErrorMessage, s.ErrorCode = "queued", "", ""
 				if j.ErrorCode == readingpolicy.QuotaErrorCode {
 					s.ErrorMessage = j.ErrorMessage
 					s.ErrorCode = j.ErrorCode
@@ -134,13 +134,15 @@ jobsLoop:
 			}
 		case "running":
 			if latest {
-				s.Status = "running"
+				s.Status, s.ErrorMessage, s.ErrorCode = "running", "", ""
 			}
 		case "failed", "canceled":
 			if latest {
 				s.Status = "failed"
 				s.ErrorMessage = "PDF parsing failed or was canceled. Retry parsing."
-				if j.ErrorCode == pdfIRTooLargeCode {
+				if j.ErrorCode == "mineru_auth_failed" || isMinerUAuthFailure(j.ErrorCode, j.ErrorMessage) {
+					s.ErrorCode, s.ErrorMessage = "mineru_auth_failed", mineruAuthMessage
+				} else if j.ErrorCode == pdfIRTooLargeCode {
 					s.ErrorMessage = pdfIRTooLargeMessage
 				} else if j.ErrorCode == readingpolicy.QuotaErrorCode {
 					s.ErrorMessage = j.ErrorMessage
@@ -344,6 +346,9 @@ func CreatePDFIR(w http.ResponseWriter, r *http.Request) {
 func RegisterPDFIRJobs() { asyncjob.Register(pdfIRJobType, handlePDFIRJob) }
 func handlePDFIRJob(ctx context.Context, job asyncjob.Job, reporter asyncjob.Reporter) (asyncjob.Result, error) {
 	fail := func(e error) (asyncjob.Result, error) {
+		if errors.Is(e, pdfir.ErrMinerUAuth) {
+			return asyncjob.Result{Permanent: true, ErrorCode: "mineru_auth_failed"}, errors.New(mineruAuthMessage)
+		}
 		if errors.Is(e, errReadingDocumentDeleted) {
 			return asyncjob.Result{Permanent: true, ErrorCode: readingDocumentDeletedCode}, e
 		}

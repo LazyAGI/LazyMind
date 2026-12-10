@@ -569,6 +569,9 @@ func (r documentServiceRecord) metadata() DocumentMetadata {
 		}
 	}
 	parseStatus := firstNonEmpty(r.taskStat, strings.TrimSpace(row.PDFConvertResult), strings.TrimSpace(ext.ConvertStatus))
+	if r.processing.ParseStatus == "succeeded" && r.diagnostic != nil && r.diagnostic.Stage == "index" {
+		parseStatus = "SUCCESS"
+	}
 	if r.lazy != nil {
 		parseStatus = firstNonEmpty(parseStatus, strings.TrimSpace(r.lazy.UploadStatus))
 	}

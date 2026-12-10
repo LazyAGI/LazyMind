@@ -100,30 +100,8 @@ func loadProcessingSnapshot(ctx context.Context, db, lazyDB *gorm.DB, datasetID,
 		for _, row := range rows {
 			key := [2]string{row.TaskID, row.DocID}
 			if _, exists := snapshot.external[key]; !exists {
-				snapshot.external[key] = strings.TrimSpace(row.Status)
-				code, message := "", ""
-				if row.ErrorCode != nil {
-					code = *row.ErrorCode
-				}
-				if row.ErrorMsg != nil {
-					message = *row.ErrorMsg
-				}
-				if message == "" && row.Message != nil {
-					message = *row.Message
-				}
-				// Parser callbacks use code=200/message=success for ordinary acknowledgements.
-				// An actual error on this same task overrides a success status.
-				code = strings.TrimSpace(code)
-				if code == "200" {
-					code = ""
-				}
-				if strings.EqualFold(strings.TrimSpace(message), "success") {
-					message = ""
-				}
-				explicitError := row.ErrorMsg != nil && strings.TrimSpace(*row.ErrorMsg) != "" && !strings.EqualFold(strings.TrimSpace(*row.ErrorMsg), "success")
-				if code != "" || explicitError {
-					snapshot.external[key] = "FAILED"
-				}
+				status, code, message := externalProcessingResult(row)
+				snapshot.external[key] = status
 				snapshot.diagnostics[key] = [2]string{code, message}
 			}
 		}
@@ -131,14 +109,32 @@ func loadProcessingSnapshot(ctx context.Context, db, lazyDB *gorm.DB, datasetID,
 	return snapshot, nil
 }
 
+// The external task is scoped to the exact task and document. Ordinary success
+// callbacks carry code 200 and must not be treated as errors.
+func externalProcessingResult(row readonlyorm.LazyLLMDocServiceTaskRow) (status, code, message string) {
+	status = strings.TrimSpace(row.Status)
+	if row.ErrorCode != nil && strings.TrimSpace(*row.ErrorCode) != "200" {
+		code = strings.TrimSpace(*row.ErrorCode)
+	}
+	if row.ErrorMsg != nil && !strings.EqualFold(strings.TrimSpace(*row.ErrorMsg), "success") {
+		message = strings.TrimSpace(*row.ErrorMsg)
+	}
+	if code != "" || message != "" {
+		status = "FAILED"
+	}
+	if message == "" && row.Message != nil && !strings.EqualFold(strings.TrimSpace(*row.Message), "success") {
+		message = strings.TrimSpace(*row.Message)
+	}
+	return
+}
+
 func unknownProcessingState(document orm.Document) orm.DocumentProcessingState {
 	return orm.DocumentProcessingState{DatasetID: document.DatasetID, DocumentID: document.ID, ParseStatus: "unknown", ChunkStatus: "unknown", IndexStatus: "unknown"}
 }
 
-// Index cleanup invalidates previous parser results, but historical task
-// records remain available. For reset documents, use the current task bound
-// to the Core processing state instead of the latest remote history entry.
-func applyManualReparseStages(ctx context.Context, datasetID string, rows []mergedDocRow) error {
+// Project current failures and resets after pagination using exact task
+// bindings. An index failure leaves the document's parsed content available.
+func applyDocumentProcessingStages(ctx context.Context, datasetID string, rows []mergedDocRow) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -149,31 +145,51 @@ func applyManualReparseStages(ctx context.Context, datasetID string, rows []merg
 		ids = append(ids, row.DocID)
 	}
 	db := store.DB()
-	var resetIDs []string
+	var candidates []string
 	if err := db.WithContext(ctx).Model(&orm.DocumentProcessingState{}).
-		Where("dataset_id = ? AND document_id IN ? AND embedding_version IN ?", datasetID, ids, []string{embeddingVersionReembedManual, embeddingVersionRebuildRequired}).
-		Pluck("document_id", &resetIDs).Error; err != nil || len(resetIDs) == 0 {
+		Where("dataset_id = ? AND document_id IN ?", datasetID, ids).
+		Where("embedding_version IN ? OR index_status IN ?", []string{embeddingVersionReembedManual, embeddingVersionRebuildRequired}, []string{"failed", "queued", "running"}).
+		Pluck("document_id", &candidates).Error; err != nil {
 		return err
 	}
-	snapshot, err := loadProcessingSnapshot(ctx, db, store.LazyLLMDB(), datasetID, "", resetIDs)
+	for _, row := range rows {
+		switch row.DocumentStage {
+		case "FAILED", "DOCUMENT_PARSING_FAILED", "DOCUMENT_FAILED":
+			candidates = append(candidates, row.DocID)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	snapshot, err := loadProcessingSnapshot(ctx, db, store.LazyLLMDB(), datasetID, "", candidates)
 	if err != nil {
 		return err
 	}
 	for _, document := range snapshot.documents {
-		if isFolderLikeDocument(document) || (snapshot.states[document.ID].EmbeddingVersion != embeddingVersionReembedManual && snapshot.states[document.ID].EmbeddingVersion != embeddingVersionRebuildRequired) {
+		if isFolderLikeDocument(document) {
 			continue
 		}
-		state, _ := snapshot.observe(document)
-		stage := "DOCUMENT_REPARSE_REQUIRED"
+		row := &rows[rowByDocument[document.ID]]
+		state, raw := snapshot.observe(document)
+		row.ProcessingError = snapshot.diagnostic(document, state, raw)
+		version := snapshot.states[document.ID].EmbeddingVersion
+		if state.ParseStatus == "succeeded" && (state.IndexStatus == "queued" || state.IndexStatus == "running" ||
+			(row.ProcessingError != nil && row.ProcessingError.Stage == "index")) {
+			row.DocumentStage = "SUCCESS"
+		}
+		if version != embeddingVersionReembedManual && version != embeddingVersionRebuildRequired {
+			continue
+		}
 		switch state.ParseStatus {
 		case "running":
-			stage = "DOCUMENT_PARSING"
+			row.DocumentStage = "DOCUMENT_PARSING"
 		case "succeeded":
-			stage = "SUCCESS"
+			row.DocumentStage = "SUCCESS"
 		case "failed":
-			stage = "DOCUMENT_PARSING_FAILED"
+			row.DocumentStage = "DOCUMENT_PARSING_FAILED"
+		default:
+			row.DocumentStage = "DOCUMENT_REPARSE_REQUIRED"
 		}
-		rows[rowByDocument[document.ID]].DocumentStage = stage
 	}
 	return nil
 }
@@ -220,12 +236,22 @@ func (snapshot processingSnapshot) observe(document orm.Document) (orm.DocumentP
 		return state, ""
 	}
 	raw := strings.TrimSpace(ext.TaskState)
+	key := [2]string{task.LazyllmTaskID, document.LazyllmDocID}
+	detail := snapshot.diagnostics[key]
 	if task.LazyllmTaskID != "" {
 		// Submission alone is not evidence that the external task is running.
-		raw = snapshot.external[[2]string{task.LazyllmTaskID, document.LazyllmDocID}]
+		raw = snapshot.external[key]
 		if raw == "" {
 			raw = "UNKNOWN"
+			if ext.IndexRequested && ext.TaskState == string(TaskStateRunning) {
+				raw = "WAITING"
+			}
 		}
+	} else if ext.IndexRequested {
+		if ext.TaskState == string(TaskStateRunning) {
+			raw = "WAITING"
+		}
+		detail[1] = ext.ErrorMessage
 	}
 	status := ""
 	switch NormalizeTaskStateForUI(raw) {
@@ -241,14 +267,25 @@ func (snapshot processingSnapshot) observe(document orm.Document) (orm.DocumentP
 	if status == "" {
 		return state, raw
 	}
-	// Native parsing and chunks remain usable independently of vector indexing.
-	// Only the task bound to this artifact and revision can overlay its index stage.
-	if nativeIndexing {
-		if !task.CreatedAt.Before(state.UpdatedAt) || status != "failed" {
-			state.IndexErrorCode = ""
-			state.IndexErrorMessage = ""
+	currentIndex := ext.ProcessingLevel == ProcessingLevelIndexed && ext.ProcessingRevision == snapshot.dataset.ProcessingRevision
+	vectorFailure := currentIndex && status == "failed" && isVectorWriteFailure(detail[1])
+	reembed := currentIndex && ext.ReparseMode == "slice_and_embed" && state.ParseStatus == "succeeded"
+	// The vector store receives records after text persistence on this path.
+	// For a reembed, the earlier successful parse is still usable.
+	if nativeIndexing || reembed || vectorFailure {
+		if vectorFailure {
+			state.ParseStatus = "succeeded"
+			state.ParseErrorCode, state.ParseErrorMessage = "", ""
 		}
 		state.IndexStatus = status
+		if NormalizeTaskStateForUI(raw) == "WAITING" {
+			state.IndexStatus = "queued"
+		}
+		if status == "failed" && detail[1] != "" {
+			state.IndexErrorCode, state.IndexErrorMessage = detail[0], detail[1]
+		} else if !task.CreatedAt.Before(state.UpdatedAt) || status != "failed" {
+			state.IndexErrorCode, state.IndexErrorMessage = "", ""
+		}
 		return state, raw
 	}
 	// A newer task must not inherit an older attempt's failure details.
@@ -261,6 +298,10 @@ func (snapshot processingSnapshot) observe(document orm.Document) (orm.DocumentP
 		state.IndexErrorMessage = ""
 	}
 	state.ParseStatus = status
+	if status == "failed" && detail[1] != "" {
+		state.ParseErrorCode, state.ParseErrorMessage = detail[0], detail[1]
+		return state, raw
+	}
 	// Historical tasks prove parsing only. Other stages require the level and
 	// revision actually submitted, not today's library default.
 	if ext.ProcessingRevision != snapshot.dataset.ProcessingRevision {
@@ -271,6 +312,9 @@ func (snapshot processingSnapshot) observe(document orm.Document) (orm.DocumentP
 	}
 	if ext.ProcessingLevel == ProcessingLevelIndexed {
 		state.IndexStatus = status
+		if NormalizeTaskStateForUI(raw) == "WAITING" {
+			state.IndexStatus = "queued"
+		}
 	}
 	return state, raw
 }
@@ -312,14 +356,18 @@ func ObserveDocumentProcessingDetails(ctx context.Context, db, lazyDB *gorm.DB, 
 		return unknownProcessingState(document), "UNKNOWN", nil, nil
 	}
 	state, raw := snapshot.observe(current)
-	task := snapshot.tasks[current.ID]
-	detail := snapshot.diagnostics[[2]string{task.LazyllmTaskID, current.LazyllmDocID}]
+	return state, raw, snapshot.diagnostic(current, state, raw), nil
+}
+
+func (snapshot processingSnapshot) diagnostic(document orm.Document, state orm.DocumentProcessingState, raw string) *ProcessingDiagnostic {
+	task := snapshot.tasks[document.ID]
+	detail := snapshot.diagnostics[[2]string{task.LazyllmTaskID, document.LazyllmDocID}]
 	if task.LazyllmTaskID == "" {
 		var ext taskExt
 		_ = json.Unmarshal(task.Ext, &ext)
 		detail[1] = ext.ErrorMessage
 	}
-	return state, raw, processingDiagnostic(state, task, raw, detail[0], detail[1]), nil
+	return processingDiagnostic(state, task, raw, detail[0], detail[1])
 }
 
 func datasetProcessingCoverage(ctx context.Context, db, lazyDB *gorm.DB, dataset orm.Dataset) (ProcessingCoverage, error) {
@@ -346,7 +394,7 @@ func datasetProcessingCoverage(ctx context.Context, db, lazyDB *gorm.DB, dataset
 		}
 		if state.ParseStatus == "failed" || state.ChunkStatus == "failed" || state.IndexStatus == "failed" {
 			result.Failed++
-		} else if state.ParseStatus == "running" || state.ChunkStatus == "running" || state.IndexStatus == "running" {
+		} else if state.ParseStatus == "running" || state.ChunkStatus == "running" || (state.IndexStatus == "running" || state.IndexStatus == "queued") {
 			result.Processing++
 		}
 	}

@@ -6,10 +6,13 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"lazymind/core/common/orm"
+	"lazymind/core/common/readonlyorm"
 )
 
 func TestTextIndexInventoryUsesDocumentEvidenceAndPermissions(t *testing.T) {
@@ -94,5 +97,90 @@ func TestVectorCleanupPreservesObservedParsing(t *testing.T) {
 	state, _ := snapshot.observe(document)
 	if state.ParseStatus != "succeeded" || state.ChunkStatus != "succeeded" || state.IndexStatus != "pending" {
 		t.Fatalf("vector cleanup invalidated parsed content: %+v", state)
+	}
+}
+
+func TestTextIndexUsesAcceptedAttemptAndReportsMissingReceipt(t *testing.T) {
+	t.Setenv("LAZYMIND_RAG_ENABLED", "true")
+	t.Setenv("LAZYMIND_RUNTIME_MODE", "local")
+	db := newDocumentTestDB(t)
+	migrateTaskSubmissionSettings(t, db)
+	seedSelectedEmbeddingForDocTest(t, db, "owner")
+	now := time.Now().UTC()
+	seedDocumentServiceDatasetWithKBAndAlgo(t, db, "ds-kind", "kb", "general_algo", "owner", now)
+	for _, id := range []string{"accepted", "rejected"} {
+		document := orm.Document{ID: id, DatasetID: "ds-kind", DisplayName: id + ".png", LazyllmDocID: "lazy-" + id}
+		state := newDocumentProcessingState("ds-kind", id, now)
+		state.ParseStatus, state.ChunkStatus, state.IndexStatus = "succeeded", "succeeded", "failed"
+		state.EmbeddingVersion, state.IndexErrorMessage = embeddingVersionReembedManual, "previous failure"
+		for _, row := range []any{&document, &state} {
+			if err := db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	installDocumentServiceTransport(t, func(r *http.Request) (int, string) {
+		switch r.URL.Path {
+		case "/v1/docs/reparse":
+			var req reparseRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.DocIDs) != 1 || req.Strategy != "reembed" {
+				t.Fatalf("unexpected index request: %+v, %v", req, err)
+			}
+			if req.DocIDs[0] == "lazy-rejected" {
+				return http.StatusOK, `{"task_ids":[]}`
+			}
+			return http.StatusOK, `{"task_ids":["new-index"]}`
+		default:
+			return http.StatusOK, `{"model_type":"embed","is_dynamic":false,"data":{"is_dynamic":false}}`
+		}
+	})
+	r := httptest.NewRequest(http.MethodPost, "/api/core/datasets/ds-kind/text-index", strings.NewReader(`{"document_ids":["accepted","rejected"]}`))
+	r = mux.SetURLVars(r, map[string]string{"dataset": "ds-kind"})
+	r.Header.Set("X-User-Id", "owner")
+	w := httptest.NewRecorder()
+	ReindexText(w, r)
+	var result StartTasksResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != http.StatusOK || len(result.Tasks) != 2 {
+		t.Fatalf("index submission: %d %s (%v)", w.Code, w.Body.String(), err)
+	}
+	outcomes := map[string]StartTaskResult{}
+	for _, task := range result.Tasks {
+		outcomes[task.DocumentID] = task
+	}
+	if outcomes["accepted"].Status != "STARTED" || outcomes["rejected"].Status != "FAILED" || !strings.Contains(outcomes["rejected"].Message, "未返回任务编号") {
+		t.Fatalf("submission outcomes: %+v", outcomes)
+	}
+
+	for _, remoteStatus := range []string{"", "WAITING", "WORKING", "SUCCESS"} {
+		if remoteStatus == "WAITING" {
+			if err := db.Create(&readonlyorm.LazyLLMDocServiceTaskRow{TaskID: "new-index", DocID: "lazy-accepted", KbID: "kb", Status: remoteStatus}).Error; err != nil {
+				t.Fatal(err)
+			}
+		} else if remoteStatus != "" {
+			if err := db.Model(&readonlyorm.LazyLLMDocServiceTaskRow{}).Where("task_id = ?", "new-index").Update("status", remoteStatus).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		w = httptest.NewRecorder()
+		GetTextIndex(w, r)
+		var inventory struct {
+			Documents []struct {
+				ID, Error string
+				Parse     string `json:"parse_status"`
+				Index     string `json:"index_status"`
+			}
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &inventory); w.Code != http.StatusOK || err != nil || len(inventory.Documents) != 2 {
+			t.Fatalf("index inventory: %d %s (%v)", w.Code, w.Body.String(), err)
+		}
+		want := map[string]string{"": "queued", "WAITING": "queued", "WORKING": "running", "SUCCESS": "succeeded"}[remoteStatus]
+		for _, row := range inventory.Documents {
+			if row.ID == "accepted" && (row.Parse != "succeeded" || row.Index != want || row.Error != "") {
+				t.Fatalf("accepted %q: %+v", remoteStatus, row)
+			}
+			if row.ID == "rejected" && (row.Parse != "succeeded" || row.Index != "failed" || !strings.Contains(row.Error, "未返回任务编号")) {
+				t.Fatalf("rejected %q: %+v", remoteStatus, row)
+			}
+		}
 	}
 }

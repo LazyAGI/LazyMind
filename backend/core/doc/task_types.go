@@ -292,6 +292,7 @@ type transferBinding struct {
 }
 
 type taskExt struct {
+	IndexRequested       bool                   `json:"index_requested,omitempty"`
 	ProcessingLevel      string                 `json:"processing_level,omitempty"`
 	ProcessingRevision   int64                  `json:"processing_revision,omitempty"`
 	MarketPreviousTaskID string                 `json:"market_previous_task_id,omitempty"`

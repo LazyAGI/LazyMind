@@ -49,6 +49,17 @@ func queuePaperProcessing(ctx context.Context, db *gorm.DB, user, dataset string
 			if err != nil {
 				return err
 			}
+			var ext taskExt
+			_ = json.Unmarshal(task.Ext, &ext)
+			if ext.IndexRequested {
+				ext.TaskState = string(TaskStateRunning)
+				if err := tx.Model(&task).Update("ext", mustJSON(ext)).Error; err != nil {
+					return err
+				}
+				if err := markTextIndexQueued(tx, task, time.Now().UTC()); err != nil {
+					return err
+				}
+			}
 			results = append(results, StartTaskResult{TaskID: id, DocumentID: task.DocID, DisplayName: task.DisplayName, Status: "STARTED", SubmitStatus: "ACCEPTED", Message: "document saved; processing queued"})
 		}
 		return nil

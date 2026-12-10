@@ -5,7 +5,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"gorm.io/gorm"
 	"lazymind/core/acl"
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
@@ -82,15 +84,9 @@ func GetTextIndex(w http.ResponseWriter, r *http.Request) {
 		for i := range rows {
 			document := byID[rows[i].ID]
 			state, raw := snapshot.observe(document)
-			task := snapshot.tasks[document.ID]
-			detail := snapshot.diagnostics[[2]string{task.LazyllmTaskID, document.LazyllmDocID}]
-			if task.LazyllmTaskID == "" {
-				var ext taskExt
-				_ = json.Unmarshal(task.Ext, &ext)
-				detail[1] = ext.ErrorMessage
-			}
+
 			rows[i].ParseStatus, rows[i].IndexStatus = state.ParseStatus, state.IndexStatus
-			if diagnostic := processingDiagnostic(state, task, raw, detail[0], detail[1]); diagnostic != nil {
+			if diagnostic := snapshot.diagnostic(document, state, raw); diagnostic != nil {
 				rows[i].Error = diagnostic.Message
 			} else {
 				rows[i].Error = ""
@@ -103,7 +99,7 @@ func GetTextIndex(w http.ResponseWriter, r *http.Request) {
 // ReindexText is explicit and does not promote a parse-only library to indexed.
 func ReindexText(w http.ResponseWriter, r *http.Request) {
 	id := datasetIDFromPath(r)
-	_, user, ok := requireDatasetPermission(r, id, acl.PermissionDatasetWrite)
+	dataset, user, ok := requireDatasetPermission(r, id, acl.PermissionDatasetWrite)
 	if !ok {
 		replyDatasetForbidden(w)
 		return
@@ -146,26 +142,58 @@ func ReindexText(w http.ResponseWriter, r *http.Request) {
 		}
 		var state orm.DocumentProcessingState
 		if err := store.DB().WithContext(r.Context()).Where("dataset_id=? AND document_id=?", id, document.ID).Find(&state).Error; err != nil {
-			results = append(results, StartTaskResult{DocumentID: document.ID, Status: "FAILED", Message: "query processing state failed"})
+			results = append(results, StartTaskResult{DocumentID: document.ID, Status: "FAILED", DisplayName: document.DisplayName, Message: "读取文档处理状态失败，请刷新后重试。"})
 			continue
 		}
-		task, err := createTaskFromExistingDocument(r, id, user, store.UserName(r), CreateTaskItem{Task: TaskPayload{
+		task := existingDocumentTask(document, id, dataset.KbID, parseDatasetAlgo(dataset.Ext).AlgoID, user, store.UserName(r), newTaskID(), CreateTaskItem{Task: TaskPayload{
 			DocumentID: document.ID, ReparseMode: textIndexReparseMode(state), ReparseGroups: textIndexReparseGroups(state),
 		}}, kind)
-		if err != nil {
-			results = append(results, StartTaskResult{DocumentID: document.ID, Status: "FAILED", Message: err.Error()})
+		var ext taskExt
+		_ = json.Unmarshal(task.Ext, &ext)
+		ext.ProcessingLevel, ext.ProcessingRevision, ext.IndexRequested = ProcessingLevelIndexed, dataset.ProcessingRevision, true
+		task.Ext = mustJSON(ext)
+		if err := store.DB().WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+			if err := lockReadingDocument(tx, id, document.ID); err != nil {
+				return err
+			}
+			return tx.Create(&task).Error
+		}); err != nil {
+			results = append(results, StartTaskResult{DocumentID: document.ID, DisplayName: document.DisplayName, Status: "FAILED", Message: SafeProcessingMessage(err.Error())})
 			continue
 		}
 		var submitted []StartTaskResult
+		var err error
 		if kind == string(TaskTypeReparse) {
 			submitted, err = startReparseTasksInternalAtLevel(r, id, []string{task.ID}, ProcessingLevelIndexed)
 		} else {
 			submitted, err = startParseTasksAtLevel(r.Context(), user, id, []string{task.ID}, ProcessingLevelIndexed)
 		}
-		if len(submitted) == 0 && err != nil {
-			submitted = []StartTaskResult{{TaskID: task.ID, DocumentID: document.ID, Status: "FAILED", Message: err.Error()}}
+		outcome := StartTaskResult{TaskID: task.ID, DocumentID: document.ID, DisplayName: document.DisplayName, Status: "FAILED", SubmitStatus: "REJECTED"}
+		if len(submitted) > 0 {
+			outcome = submitted[0]
+			outcome.DisplayName = document.DisplayName
+		} else if err != nil {
+			outcome.Message = err.Error()
 		}
-		results = append(results, submitted...)
+		if outcome.Status != "STARTED" {
+			outcome.Message = SafeProcessingMessage(outcome.Message)
+			var current orm.Task
+			if store.DB().WithContext(r.Context()).Where("id = ? AND dataset_id = ?", task.ID, id).Take(&current).Error == nil {
+				markTaskStartFailed(r.Context(), id, current, outcome.Message)
+			}
+		}
+		results = append(results, outcome)
 	}
 	common.ReplyJSON(w, map[string]any{"tasks": results})
+}
+
+// Commit the accepted index attempt with its receipt. The periodic reconciler
+// can now follow it even if the index manager is closed before the first poll.
+func markTextIndexQueued(tx *gorm.DB, task orm.Task, now time.Time) error {
+	return tx.Model(&orm.DocumentProcessingState{}).
+		Where("dataset_id = ? AND document_id = ?", task.DatasetID, task.DocID).
+		Where(`NOT EXISTS (SELECT 1 FROM tasks newer WHERE newer.dataset_id = ? AND newer.doc_id = ? AND newer.deleted_at IS NULL
+			AND (newer.created_at > ? OR (newer.created_at = ? AND newer.id > ?)))`,
+			task.DatasetID, task.DocID, task.CreatedAt, task.CreatedAt, task.ID).
+		Updates(map[string]any{"index_status": "queued", "index_error_code": "", "index_error_message": "", "updated_at": now}).Error
 }

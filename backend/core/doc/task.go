@@ -2411,6 +2411,14 @@ func bindExternalBatchAddResults(datasetID string, baseTasks []orm.Task, baseDoc
 			if updatedTask.RowsAffected != 1 {
 				return fmt.Errorf("task ownership changed before publication")
 			}
+			if ext.IndexRequested {
+				if newLazyllmTask == "" {
+					return errors.New("索引服务未返回任务编号，请检查知识库的索引配置后重试。")
+				}
+				if err := markTextIndexQueued(tx, baseTask, now); err != nil {
+					return err
+				}
+			}
 			if OnAcademicDocumentSubmitted != nil {
 				baseDoc.DisplayName = displayName
 				if err := OnAcademicDocumentSubmitted(tx, baseDoc); err != nil {
@@ -3119,6 +3127,13 @@ func startReparseTasksInternalAtLevel(r *http.Request, datasetID string, taskIDs
 		if i < len(lazyllmTaskIDs) {
 			lazyllmTaskID = strings.TrimSpace(lazyllmTaskIDs[i])
 		}
+		var ext taskExt
+		_ = json.Unmarshal(taskRow.Ext, &ext)
+		if ext.IndexRequested && (len(lazyllmTaskIDs) != len(taskRows) || lazyllmTaskID == "") {
+			results = append(results, StartTaskResult{TaskID: taskRow.ID, DocumentID: docRows[i].ID, DisplayName: docRows[i].DisplayName,
+				Status: "FAILED", SubmitStatus: "REJECTED", Message: "索引服务未返回任务编号，请检查知识库的索引配置后重试。"})
+			continue
+		}
 		publishErr := publishReparseSubmission(r.Context(), store.DB(), dataset, taskRow, docRows[i], processingLevel, lazyllmTaskID, now)
 		if publishErr != nil {
 			results = append(results, StartTaskResult{TaskID: taskRow.ID, DocumentID: docRows[i].ID, DisplayName: docRows[i].DisplayName, Status: "FAILED", SubmitStatus: "REJECTED", Message: publishErr.Error()})
@@ -3153,6 +3168,11 @@ func publishReparseSubmission(ctx context.Context, db *gorm.DB, dataset orm.Data
 		}
 		if err := tx.Model(&orm.Task{}).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", taskRow.ID, dataset.ID).Updates(updates).Error; err != nil {
 			return err
+		}
+		if ext.IndexRequested {
+			if err := markTextIndexQueued(tx, taskRow, now); err != nil {
+				return err
+			}
 		}
 		return tx.Model(&orm.Document{}).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", document.ID, dataset.ID).Update("updated_at", now).Error
 	})
