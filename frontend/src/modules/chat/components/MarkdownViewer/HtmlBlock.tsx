@@ -13,11 +13,16 @@ import { memo, useContext, useEffect, useMemo, useRef, useState, type RefObject,
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
-import { externalWebURL, openExternalUrl } from "@/runtime/externalNavigation";
+import ExternalLink from "@/components/ExternalLink";
+import { openExternalUrl } from "@/runtime/externalNavigation";
+import {
+  createPreviewNavigationNonce, isPreviewExplicitNavigation, listenForSandboxPreviewLinks,
+  previewExternalLinks, previewExternalWebURL,
+} from "@/runtime/previewExternalLinks";
 import { downloadStream } from "@/modules/chat/utils/download";
 import { TOPIC_EXPLAINER_PROFILE } from "../../constants/agentProfile";
 import { TopicExplainerPreviewContext } from "./TopicExplainerPreviewContext";
-import { buildTopicExplainerPreview, explainerSourceLinks, getHtmlFilename, isTopicExplainerHtml } from "./topicExplainerPreview";
+import { buildTopicExplainerPreview, getHtmlFilename, isTopicExplainerHtml } from "./topicExplainerPreview";
 import { highlightCode } from "./syntaxHighlight";
 
 type HtmlView = "preview" | "source";
@@ -197,7 +202,7 @@ const HtmlSource = ({ code }: { code: string }) => {
 };
 
 function followStaticPreviewLink(event: MouseEvent) {
-  if (!event.isTrusted || event.defaultPrevented || event.button > 1) return;
+  if (!event.isTrusted || event.defaultPrevented || event.button !== (event.type === "click" ? 0 : 1)) return;
   const anchor = (event.target as Element | null)?.closest?.("a[href]");
   const href = anchor?.getAttribute("href")?.trim();
   if (!anchor || !href) return;
@@ -215,9 +220,10 @@ function followStaticPreviewLink(event: MouseEvent) {
     destination?.scrollIntoView({ block: "start" });
     return;
   }
-  if (!/^https?:/i.test(href)) return;
+  if (!isPreviewExplicitNavigation(href)) return;
   event.preventDefault();
-  void openExternalUrl(href);
+  const external = previewExternalWebURL(href);
+  if (external) void openExternalUrl(external);
 }
 
 function bindStaticPreviewLinks(event: SyntheticEvent<HTMLIFrameElement>) {
@@ -292,8 +298,7 @@ const HtmlBlockComponent = ({
   const [workspaceHost, setWorkspaceHost] = useState<HTMLElement | null>(null);
   const previewIframeRef = useRef<HTMLIFrameElement>(null);
   const expandedIframeRef = useRef<HTMLIFrameElement>(null);
-  const [linkNonce] = useState(() => Array.from(crypto.getRandomValues(new Uint32Array(4)),
-    word => word.toString(16).padStart(8, "0")).join(""));
+  const [linkNonce] = useState(createPreviewNavigationNonce);
   const fullscreenTriggerRef = useRef<HTMLButtonElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
   const workspaceCloseButtonRef = useRef<HTMLButtonElement>(null);
@@ -312,26 +317,16 @@ const HtmlBlockComponent = ({
     ? buildTopicExplainerPreview(documentHtml, "thumbnail", linkNonce) : documentHtml, [documentHtml, interactive, linkNonce]);
   const expandedDocument = useMemo(() => interactive && workspaceHost
     ? buildTopicExplainerPreview(documentHtml, "reader", linkNonce) : documentHtml, [documentHtml, interactive, workspaceHost, linkNonce]);
-  const sourceLinks = useMemo(() => interactive && !isStreaming ? explainerSourceLinks(code) : [], [code, interactive, isStreaming]);
+  const sourceLinks = useMemo(() => interactive ? previewExternalLinks(code) : [], [code, interactive]);
   useEffect(() => {
-    if (!interactive || !sourceLinks.length) return;
-    const allowed = new Set(sourceLinks.map(link => link.url));
-    const handlePreviewLink = (event: MessageEvent) => {
-      const { type, nonce, url } = event.data ?? {};
-      if (event.origin !== "null" || !event.source ||
-          (event.source !== previewIframeRef.current?.contentWindow &&
-            event.source !== expandedIframeRef.current?.contentWindow) ||
-          type !== "lazymind-preview-link" || nonce !== linkNonce || typeof url !== "string") return;
-      const href = externalWebURL(url);
-      if (href && allowed.has(href)) void openExternalUrl(href);
-    };
-    window.addEventListener("message", handlePreviewLink);
-    return () => window.removeEventListener("message", handlePreviewLink);
-  }, [interactive, linkNonce, sourceLinks]);
+    if (!sourceLinks.length) return;
+    return listenForSandboxPreviewLinks(linkNonce, sourceLinks, () =>
+      [previewIframeRef.current?.contentWindow, expandedIframeRef.current?.contentWindow]);
+  }, [linkNonce, sourceLinks]);
   const renderSourceLinks = () => sourceLinks.length > 0 && <details style={{ padding: "8px 16px" }}>
     <summary>{t("chat.topicExplainer.sourceLinks", { defaultValue: "Sources" })} ({sourceLinks.length})</summary>
     <ul>{sourceLinks.map(({ url, title }) => <li key={url}>
-      <a href={url} target="_blank" rel="noopener noreferrer">{title} · {new URL(url).hostname}</a>
+      <ExternalLink href={url}>{title} · {new URL(url).hostname}</ExternalLink>
     </li>)}</ul>
   </details>;
   const filename = useMemo(
