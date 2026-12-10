@@ -1,4 +1,4 @@
-"""One model call per invocation; no JSON repair, regeneration or business binding."""
+"""One model call per invocation, with registry-owned output validation."""
 import json
 import re
 import time
@@ -122,7 +122,12 @@ def run_registered_task(request, task_id, *, call_model, configure_model, call_e
                 raw = raw[8:-3].strip()
             elif raw.startswith('```\n') and raw.endswith('```'):
                 raw = raw[4:-3].strip()
-            parsed = json.loads(raw, object_pairs_hook=_unique_object if spec.reject_duplicate_keys else None)
+            try:
+                parsed = json.loads(raw, object_pairs_hook=_unique_object if spec.reject_duplicate_keys else None)
+            except json.JSONDecodeError as exc:
+                if spec.repair_invalid_escape is None or exc.msg != r'Invalid \escape':
+                    raise
+                parsed = json.loads(spec.repair_invalid_escape(raw), object_pairs_hook=_unique_object)
             validated = spec.output_schema.model_validate(parsed)
             if spec.validate_output is not None:
                 spec.validate_output(data, validated)

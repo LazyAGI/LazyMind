@@ -3,7 +3,7 @@ from typing import Callable
 
 from pydantic import BaseModel
 
-from .paper import formula_prompt, visual_prompt
+from .paper import formula_prompt, repair_formula_json_escapes, visual_prompt
 from .schemas import FormulaInput, FormulaOutput, VisualInput, VisualOutput
 from . import paper_explainer, paper_questions
 
@@ -19,6 +19,7 @@ class TaskSpec:
     validate_output: Callable[[BaseModel, BaseModel], None] | None = None
     reject_duplicate_keys: bool = False
     prefer_native_json: bool = False
+    repair_invalid_escape: Callable[[str], str] | None = None
 
 
 TASKS = {
@@ -37,7 +38,8 @@ TASKS = {
         timeout_seconds=300, reject_duplicate_keys=True, prefer_native_json=True,
     ),
     'paper.formula.explain': TaskSpec('formula-explanation-v7-low-latency', FormulaInput,
-                                      FormulaOutput, formula_prompt),
+                                      FormulaOutput, formula_prompt,
+                                      repair_invalid_escape=repair_formula_json_escapes),
     'paper.visual.explain': TaskSpec('paper-reading-v2-grounded-findings', VisualInput,
                                      VisualOutput, visual_prompt, max_output_bytes=1 << 20),
 }

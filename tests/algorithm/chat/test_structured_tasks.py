@@ -74,6 +74,26 @@ def test_bad_output_is_safe_and_never_regenerated(monkeypatch, raw):
     assert 'secret' not in result.model_dump_json()
 
 
+@pytest.mark.parametrize('raw,latex,reading', [
+    (r'{"summary":"Update","symbols":[],"display_latex":"\ell=\\frac{1}{2}","reading":"Line 1\nLine 2"}',
+     r'\ell=\frac{1}{2}', 'Line 1\nLine 2'),
+    (r'{"summary":"Update","symbols":[{"symbol":"\exp","meaning":"Operator"}],'
+     r'"display_latex":"\exp(x)","reading":"Apply $\exp$ to \"x\". \u03b1"}',
+     r'\exp(x)', r'Apply $\exp$ to "x". α'),
+    (r'{"summary":"Update","symbols":[],"display_latex":"\\ell=\\frac{1}{2}","reading":"Line 1\nLine 2"}',
+     r'\ell=\frac{1}{2}', 'Line 1\nLine 2'),
+])
+def test_formula_recovers_only_invalid_latex_escapes(monkeypatch, raw, latex, reading):
+    monkeypatch.setattr(llm_task, 'AutoModel', lambda **kw: lambda *a, **k: raw)
+    result = llm_task.run_llm_task(request())
+    assert result.status == 'succeeded'
+    assert result.output['display_latex'] == latex
+    assert result.output['reading'] == reading
+    if result.output['symbols']:
+        assert result.output['symbols'][0]['symbol'] == r'\exp'
+    assert result.usage['model_calls'] == 1
+
+
 def test_aliases_and_latex_remain_lossless(monkeypatch):
     raw = {'explain': 'Addition', 'symbols': [{'symbol': r'\alpha', 'text': 'First', 'evidence_ids': ['b1']}]}
     monkeypatch.setattr(llm_task, 'AutoModel', lambda **kw: lambda *a, **k: '```json\n' + json.dumps(raw) + '\n```')
