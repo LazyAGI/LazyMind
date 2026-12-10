@@ -844,6 +844,8 @@ export default function RenderPdf({
     return { start, end };
   }, [scrollTop, viewportHeight, pageTops, pageHeightsPx, numPages]);
 
+  const incompleteFormula = studyOpen && studySelection?.block.formula_study?.incomplete ? studySelection.block : undefined;
+  const [formulaPreview,setFormulaPreview]=useState<{block:PdfIRBlock;source:string;url:string}>();
   const visiblePages = useMemo(() => {
     const set = new Set<number>();
     if (pageSlotHeight && viewportHeight) {
@@ -856,13 +858,20 @@ export default function RenderPdf({
     }
     // Render an offscreen study source for its preview without scrolling to it.
     if(visualSelection && visualSelection.page>=0 && visualSelection.page<numPages)set.add(visualSelection.page);
+    if(incompleteFormula && incompleteFormula.page>=0 && incompleteFormula.page<numPages)set.add(incompleteFormula.page);
     return Array.from(set).sort((a, b) => a - b);
-  }, [visibleRange, pageIndex, numPages, pageSlotHeight, viewportHeight,visualSelection?.page]);
+  }, [visibleRange, pageIndex, numPages, pageSlotHeight, viewportHeight,visualSelection?.page,incompleteFormula?.page]);
   useEffect(()=>{
     if(!visualSelection){setVisualPreview(undefined);return;}
     const preview=cropPdfBlockPreview(pageRefs.current[visualSelection.page],visualSelection.bbox);
     if(preview)setVisualPreview(preview);
   },[visualSelection,visiblePages]);
+
+  useEffect(()=>{
+    if(!incompleteFormula){setFormulaPreview(undefined);return;}
+    const url=cropPdfBlockPreview(pageRefs.current[incompleteFormula.page],incompleteFormula.bbox);
+    if(url)setFormulaPreview({block:incompleteFormula,source:studySourceKey,url});
+  },[incompleteFormula,studySourceKey,visiblePages]);
 
   const clearAllHighlights = () => {
     containerRef.current
@@ -1320,6 +1329,10 @@ export default function RenderPdf({
             tryHighlightAfterRender(index);
             window.requestAnimationFrame(() => tagReferenceTextLayer(index));
             if(visualSelection?.page===index){const preview=cropPdfBlockPreview(pageRefs.current[index],visualSelection.bbox);if(preview)setVisualPreview(preview);}
+            if(incompleteFormula?.page===index){
+              const url=cropPdfBlockPreview(pageRefs.current[index],incompleteFormula.bbox);
+              if(url)setFormulaPreview({block:incompleteFormula,source:studySourceKey,url});
+            }
           }}
           onRenderTextLayerSuccess={() => tagReferenceTextLayer(index)}
           onLoadSuccess={(page) => {
@@ -1578,7 +1591,7 @@ export default function RenderPdf({
       </Document>
     </div>
     {(studyOpen||tableStudyOpen||!!visualSelection)&&formulaDocument&&<PdfStudyDialog key={activeStudyPinId||'current-study'} onClose={closeStudy} onPinChange={handleStudyPinChange} onMinimize={minimizeStudy} onGeometryChange={handleStudyGeometryChange} initialPinned={!!activeStudyPinId} initialGeometry={activeStudyPinId?pinBoard.records.find(item=>item.id===activeStudyPinId)?.geometry:undefined}>
-      {studyOpen && pdfIRTarget && <PdfFormulaStudy key={studySourceKey} target={pdfIRTarget} sourceKey={studySourceKey} blocks={studyBlocks} selected={studySelection?.block} autoExplain={studySelection?.explain} initialExplanation={activeStoredStudyPin?.kind==='formula'&&activeStoredStudyPin.blockId===studySelection?.block?.id?activeStoredStudyPin.explanation as FormulaExplanation:undefined} onExplanationChange={data=>{if(studySelection?.block)rememberStudyExplanation('formula',studySelection.block.id,data);}} compact onSelect={block=>setStudySelection({block,explain:false})} onNavigate={navigateFromStudy} canReturn={!!studyReturn} onReturn={returnFromStudy} onClose={closeStudy} />}
+      {studyOpen && pdfIRTarget && <PdfFormulaStudy key={studySourceKey} target={pdfIRTarget} sourceKey={studySourceKey} blocks={studyBlocks} selected={studySelection?.block} sourcePreview={formulaPreview?.block===incompleteFormula&&formulaPreview?.source===studySourceKey?formulaPreview.url:undefined} autoExplain={studySelection?.explain} initialExplanation={activeStoredStudyPin?.kind==='formula'&&activeStoredStudyPin.blockId===studySelection?.block?.id?activeStoredStudyPin.explanation as FormulaExplanation:undefined} onExplanationChange={data=>{if(studySelection?.block)rememberStudyExplanation('formula',studySelection.block.id,data);}} compact onSelect={block=>setStudySelection({block,explain:false})} onNavigate={navigateFromStudy} canReturn={!!studyReturn} onReturn={returnFromStudy} onClose={closeStudy} />}
       {tableStudyOpen && <PdfTableStudy key={`tables:${studySourceKey}`} compact sourceKey={studySourceKey} blocks={tableBlocks} allBlocks={formulaDocument.blocks} selected={tableSelection} onSelect={openTableStudy} onNavigate={navigateFromStudy} onExplainVisual={openVisualStudy} canReturn={!!studyReturn} onReturn={returnFromStudy} onClose={closeStudy} />}
       {visualSelection&&pdfIRTarget&&<PdfVisualStudy key={`${studySourceKey}:${visualSelection.id}`} target={pdfIRTarget} document={formulaDocument} block={visualSelection} sourcePreview={visualPreview} autoExplain={!hasRestoredVisualSnapshot} initialExplanation={activeStoredStudyPin?.kind===(visualSelection.type==='table'?'table':'image')&&activeStoredStudyPin.blockId===visualSelection.id?activeStoredStudyPin.explanation as VisualExplanation:undefined} onExplanationChange={data=>rememberStudyExplanation(visualSelection.type==='table'?'table':'image',visualSelection.id,data)} onNavigate={id=>{navigateSourceBlock(id);if(!studyPinned)setVisualSelection(undefined);}} onInspectTable={openTableStudy} onClose={closeStudy} onReturn={returnFromStudy} canReturn={!!studyReturn}/>}
     </PdfStudyDialog>}
