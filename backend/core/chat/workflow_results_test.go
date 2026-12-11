@@ -5,11 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/gorilla/mux"
 	"lazymind/core/common/orm"
+	"lazymind/core/externalcontext"
 	"lazymind/core/store"
 )
 
@@ -83,4 +85,79 @@ func TestChatListsExternalWorkflowResultsWithoutModelsOrHistory(t *testing.T) {
 	if err := db.Model(&orm.ChatHistory{}).Count(&count).Error; err != nil || count != 0 {
 		t.Fatalf("reading result created chat history: count=%d error=%v", count, err)
 	}
+}
+
+func TestCodexWorkflowHistoryPrefersVisibleNativeConversation(t *testing.T) {
+	db := newConversationTestDB(t).DB
+	if err := db.AutoMigrate(&orm.WorkflowSession{}, &orm.WorkflowSlotRevision{}); err != nil {
+		t.Fatal(err)
+	}
+	store.Init(db, nil, nil)
+	t.Cleanup(func() { store.Init(nil, nil, nil) })
+	now := time.Now().UTC()
+	service := externalcontext.New(db)
+	native := externalcontext.NativeSession{ThreadID: "thread", ProjectKey: "project", ProjectName: "Project", DisplayName: "Codex chat", NativeUpdated: now}
+	if _, err := service.SyncSessionCatalog(t.Context(), "owner", "codex", "host", []externalcontext.NativeSession{native}, true); err != nil {
+		t.Fatal(err)
+	}
+	binding, err := service.BindNativeSession(t.Context(), "owner", "codex", "host", "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []struct{ id, conversation string }{{"linked", binding.ConversationID}, {"standalone", ""}} {
+		session := orm.WorkflowSession{
+			ID: run.id, ConversationID: run.conversation, WorkflowID: "ppt", CreateUserID: "owner",
+			OriginHost: "external-agent", ControllerHost: "external-agent", Status: "completed",
+			CreatedAt: now, UpdatedAt: now, IntentContext: `{"text":"Same result title"}`,
+		}
+		if err := db.Create(&session).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Create(&orm.WorkflowSlotRevision{ID: run.id + "-out", SessionID: run.id, Slot: "pptx", SlotID: "pptx", Selected: true, Revision: 1, CreatedAt: now}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(query string, want ...string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/core/conversations?"+query, nil)
+		req.Header.Set("X-User-Id", "owner")
+		rec := httptest.NewRecorder()
+		ListConversations(rec, req)
+		var list struct {
+			Conversations []struct {
+				ID  string `json:"conversation_id"`
+				Run string `json:"external_workflow_session_id"`
+			} `json:"conversations"`
+			Total int `json:"total_size"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", query, rec.Code, rec.Body.String())
+		}
+		got := []string{}
+		for _, item := range list.Conversations {
+			if item.Run != "" {
+				got = append(got, item.Run)
+			} else {
+				got = append(got, item.ID)
+			}
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if list.Total != len(want) || !slices.Equal(got, want) {
+			t.Errorf("%s: total=%d rows=%v, want %v", query, list.Total, got, want)
+		}
+	}
+	check("assistants=lazymind,codex", binding.ConversationID, "standalone")
+	var standalone orm.TaskCenterTask
+	if err := db.Where("user_id = ? AND plugin_session_id = ?", "owner", "standalone").Take(&standalone).Error; err != nil {
+		t.Fatal(err)
+	}
+	check("selection_snapshot=true&assistants=lazymind,codex", binding.ConversationID, standalone.ConversationID)
+	check("assistants=codex", binding.ConversationID)
+	check("assistants=lazymind", "linked", "standalone")
+	check("assistants=lazymind,codex&keyword=Same", "linked", "standalone")
+	if err := db.Model(&orm.Conversation{}).Where("id = ?", binding.ConversationID).UpdateColumn("archived_at", now).Error; err != nil {
+		t.Fatal(err)
+	}
+	check("assistants=lazymind,codex", "linked", "standalone")
 }

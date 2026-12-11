@@ -1,7 +1,12 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import JSZip from '@progress/jszip-esm';
-import { WorkflowLogExportButton } from './WorkflowLogExportButton';
+import { useWorkflowLogExport } from './useWorkflowLogExport';
+
+function WorkflowLogExportButton({ runId }: { runId: string }) {
+  const { busy, exportLogs } = useWorkflowLogExport(runId);
+  return <button aria-busy={busy} onClick={() => void exportLogs()}>Export logs</button>;
+}
 
 const mocks = vi.hoisted(() => ({
   read: vi.fn(), host: vi.fn(), download: vi.fn(), warning: vi.fn(), error: vi.fn(),

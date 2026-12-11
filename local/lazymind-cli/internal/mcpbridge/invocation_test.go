@@ -81,6 +81,13 @@ func TestInvocationMiddlewareRecordsRealMCPCall(t *testing.T) {
 	}
 }
 
+func TestInvocationSourceReadsEncodedCodexThread(t *testing.T) {
+	source := invocationSource("codex", mcp.Meta{"x-codex-turn-metadata": `{"thread_id":"e96ec04f-baec-4524-8071-5089ddc45b17","turn_id":"turn","cwd":"/project"}`}, "workflow.start", nil)
+	if source == nil || source.ThreadID != "e96ec04f-baec-4524-8071-5089ddc45b17" || source.TurnID != "turn" {
+		t.Fatalf("workflow invocation lost its Codex source: %+v", source)
+	}
+}
+
 func TestInvocationMiddlewareFailsClosedBeforeToolSideEffect(t *testing.T) {
 	recorder := &recordingInvocationRecorder{startErr: errors.New("ledger unavailable")}
 	called := false
