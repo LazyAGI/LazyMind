@@ -1,6 +1,6 @@
 """Exercise compatibility outcomes and integrity checks for historical sources."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from http.client import BadStatusLine
 import hashlib
 import io
@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import plistlib
 import runpy
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -98,6 +99,160 @@ class HistoricalEvidenceTests(unittest.TestCase):
 
     def test_new_core_schema_allows_the_native_index_compatibility_probe(self):
         self.verify_published_pair(self.pair(target_core_format='b' * 64))
+
+    def test_forward_report_requires_the_isolated_core_migration_and_original_index(self):
+        shape_hash = runpy.run_path(str(Path(__file__).with_name('generate-update-format.py')))['shape_hash']
+        original_schema = """
+            CREATE TABLE default_datasets (id INTEGER PRIMARY KEY, dataset_id TEXT NOT NULL,
+                dataset_name TEXT NOT NULL, create_user_id TEXT NOT NULL, create_user_name TEXT NOT NULL,
+                created_at DATETIME NOT NULL, updated_at DATETIME NOT NULL);
+            CREATE TABLE schema_migrations (version INTEGER, dirty INTEGER);
+            INSERT INTO schema_migrations VALUES (1, 0);
+            CREATE TABLE schema_migration_history (version INTEGER, name TEXT);
+            INSERT INTO schema_migration_history VALUES (1, 'initial');
+        """
+        added_migrations = """
+            ALTER TABLE default_datasets ADD COLUMN a INTEGER NOT NULL DEFAULT 1;
+            ALTER TABLE default_datasets ADD COLUMN b INTEGER NOT NULL DEFAULT 2;
+            UPDATE schema_migrations SET version = 3;
+            INSERT INTO schema_migration_history VALUES (2, 'add_a'), (3, 'add_b');
+        """
+        cases = [(platform, 'passed') for platform in ('windows', 'darwin')] + [
+            ('windows', outcome) for outcome in ('migration failed', 'data lost', 'other family changed',
+                                                 'index unreadable', 'index modified', 'reuse Core proof', 'changed Core input')
+        ]
+        for platform, outcome in cases:
+            with self.subTest(platform=platform, outcome=outcome), tempfile.TemporaryDirectory(dir=self.root) as temp:
+                root = Path(temp)
+                source, target = [], []
+                for version, core_digest, records in [('A', 'a', source), ('C', 'c', target)]:
+                    resources = root / version
+                    config = resources / 'runtime' / 'config'
+                    config.mkdir(parents=True)
+                    migrations = config.parent / 'app' / 'backend' / 'core' / 'migrations'
+                    migrations.mkdir(parents=True)
+                    (migrations / '1_initial.up.sql').write_text(original_schema, encoding='utf-8')
+                    if version == 'C':
+                        (migrations / '2_add_columns.up.sql').write_text(added_migrations, encoding='utf-8')
+                    with sqlite3.connect(':memory:') as fixture:
+                        fixture.executescript(original_schema)
+                        if version == 'C':
+                            fixture.executescript(added_migrations)
+                        schema_sha = shape_hash(fixture, core=True)[0]
+                    auth_digest = 'e' if outcome == 'other family changed' and version == 'C' else 'b'
+                    recipe = {'version': 2, 'families': {'core': schema_sha, 'auth': auth_digest * 64},
+                              'segments': [], 'lazyllmVariants': None}
+                    (config / 'update-format-v2.json').write_text(json.dumps(recipe))
+                    release = {'releaseId': version, 'platform': platform,
+                               'package': {'sha256': core_digest * 64}, 'components': {'sha256': 'd' * 64}}
+                    mode = 'windows-policy' if platform == 'windows' else 'official'
+                    record = {'release': release, 'config': {'mode': mode, 'releaseId': version},
+                              'formatProfile': PROBE['format_profile'](config.parent)}
+                    records.extend((record, resources))
+                source, old_resources = source
+                target, new_resources = target
+                target_catalog = root / 'target-catalog.json'
+                old_catalog = root / 'old-catalog.json'
+                entry = {'tag': 'fixture', 'pythonAbi': 'cp311', 'baseFingerprint': 'b' * 64, 'packages': {'test': '1'}}
+                components = {'rag': entry}
+                args = SimpleNamespace(source=None, target=root / 'current', output=root / 'evidence.json',
+                                       published_source=root / 'published.json', source_record_output=root / 'source.json',
+                                       unsigned_test=False, source_components_dir=None, target_components_dir=None,
+                                       core_forward=True, core_proof_cache={})
+                args.published_source.write_text(json.dumps(source['release']))
+                native = Mock(side_effect=lambda _, release, *a, **kw: nullcontext(
+                    old_resources if release == source['release'] else new_resources))
+                steps = []
+                index_steps = []
+                changed_input = False
+
+                def core_fixture_command(command, *, cwd, **unused):
+                    producer, database = map(Path, command)
+                    self.assertEqual(producer, root / 'producer.exe')
+                    steps.append((Path(cwd), database))
+                    self.assertNotEqual(database.parent, Path(cwd))
+                    with sqlite3.connect(database) as fixture:
+                        if Path(cwd).is_relative_to(old_resources):
+                            fixture.executescript(original_schema)
+                        elif outcome != 'migration failed' and not changed_input:
+                            fixture.executescript(added_migrations)
+                            if outcome == 'data lost':
+                                fixture.execute('DELETE FROM default_datasets')
+                    return subprocess.CompletedProcess(command, 0, '', '')
+
+                def index_worker(python, action, fixture, *unused):
+                    index_steps.append((python, action, fixture))
+                    if action == 'create-index':
+                        fixture.mkdir()
+                        (fixture / 'index').write_text('historical fixture')
+                    else:
+                        self.assertEqual((fixture / 'index').read_text(), 'historical fixture')
+                        if outcome == 'index modified':
+                            (fixture / 'index').write_text('changed during upgrade')
+                    return outcome != 'index unreadable' or action == 'create-index'
+
+                state = PROBE['generate_evidence'].__globals__
+                with patch.dict(state, release_inputs=lambda *a: (target, 'target.exe', target_catalog, components),
+                                load_script=Mock(), download_source=lambda *a, **kw: ('old.exe', old_catalog),
+                                release_catalog=lambda *a: (components, entry), materialized_app=native,
+                                inspect_runtime=lambda resources, *a, **kw: (source, resources / 'runtime', 'old-python'),
+                                verify_runtime=lambda resources, *a: (resources / 'runtime', 'new-python'),
+                                check_pair=lambda *a: None, extract_overlay=Mock(), index_worker=index_worker,
+                                build_core_fixture_producer=lambda _: root / 'producer.exe'), \
+                        patch.object(subprocess, 'run', side_effect=core_fixture_command):
+                    produces_report = outcome in ('passed', 'index unreadable', 'index modified',
+                                                  'reuse Core proof', 'changed Core input')
+                    if produces_report:
+                        PROBE['generate_evidence'](args)
+                        if outcome in ('reuse Core proof', 'changed Core input'):
+                            source['release'] = {**source['release'], 'releaseId': 'B',
+                                                 'package': {'sha256': 'e' * 64}}
+                            source['config']['releaseId'] = 'B'
+                            args.published_source.write_text(json.dumps(source['release']))
+                            second = SimpleNamespace(**{**vars(args), 'source_record_output': root / 'second-source.json',
+                                                        'output': root / 'second-evidence.json'})
+                            if outcome == 'changed Core input':
+                                changed_input = True
+                                migration = old_resources / 'runtime/app/backend/core/migrations/1_initial.up.sql'
+                                migration.write_text(original_schema + '\n-- new published SQL bytes\n', encoding='utf-8')
+                                with self.assertRaisesRegex(ValueError, 'Core fixture.*fingerprint'):
+                                    PROBE['generate_evidence'](second)
+                                self.assertFalse(second.output.exists())
+                                self.assertFalse(second.source_record_output.exists())
+                            else:
+                                PROBE['generate_evidence'](second)
+                                args = second
+                    else:
+                        error = {'other family changed': 'Only Core', 'migration failed': 'Core fixture.*fingerprint',
+                                 'data lost': 'Core fixture.*original row'}[outcome]
+                        with self.assertRaisesRegex(ValueError, error):
+                            PROBE['generate_evidence'](args)
+                directories = [r / 'runtime' / 'app' / 'backend' / 'core' for r in (old_resources, new_resources)]
+                expected_steps = (directories[:1] if outcome == 'other family changed'
+                                  else directories * (2 if outcome == 'changed Core input' else 1))
+                self.assertEqual([step[0] for step in steps], expected_steps)
+                for i in range(len(steps) // 2):
+                    self.assertEqual(steps[2 * i][1], steps[2 * i + 1][1])
+                self.assertEqual(args.output.exists(), produces_report)
+                self.assertEqual(args.source_record_output.exists(), produces_report)
+                if produces_report:
+                    report = json.loads(args.output.read_text())
+                    pairs = 2 if outcome == 'reuse Core proof' else 1
+                    expected_index = [('old-python', 'create-index'), ('new-python', 'read-index')] * pairs
+                    if outcome == 'changed Core input':
+                        expected_index.append(('old-python', 'create-index'))
+                    self.assertEqual([(python, action) for python, action, _ in index_steps], expected_index)
+                    for i in range(pairs):
+                        self.assertEqual(index_steps[2 * i][2], index_steps[2 * i + 1][2])
+                    self.assertEqual(report['passed'], outcome in ('passed', 'reuse Core proof', 'changed Core input'))
+                    if report['passed']:
+                        self.assertEqual(report['coreMigration'], {
+                            'sourcePackageSHA256': 'a' * 64 if outcome == 'changed Core input' else source['release']['package']['sha256'],
+                            'targetPackageSHA256': target['release']['package']['sha256'],
+                        })
+                    else:
+                        self.assertEqual(report['reason'], 'index_incompatible')
+                        self.assertNotIn('coreMigration', report)
 
     def verify_published_pair(self, args):
         source = json.loads((args.source / 'release.json').read_text())

@@ -13,8 +13,10 @@ import platform
 import plistlib
 import posixpath
 import re
+import runpy
 import shutil
 import site
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -30,6 +32,8 @@ EXPECTED_ID = 2
 PARTITION = '_default'
 SHA256 = re.compile(r'[a-f0-9]{64}\Z')
 MAX_METADATA = 1024 * 1024
+CORE_MIGRATIONS = 'app/backend/core/migrations/'
+FORMAT_RECIPE = 'config/update-format-v2.json'
 
 
 def require(condition, message):
@@ -344,10 +348,12 @@ def windows_default_install_paths(local_app_data):
     return default, local_app_data / 'LazyMind'
 
 
-def install_windows_default(package):
+def install_windows_default(package, *, simple=False):
     local_app_data = Path(os.environ['LOCALAPPDATA'])
     require(not os.path.lexists(local_app_data / 'Programs/LazyMind'), 'Refusing to reuse an existing Windows installation')
-    run_windows_installer(package, '/S --full-install', timeout=1950)
+    require(not os.path.lexists(local_app_data / 'LazyMind'), 'Refusing to reuse existing Windows application data')
+    flags = '/S --simple-install' if simple else '/S --full-install'
+    run_windows_installer(package, flags, timeout=1950)
     return windows_default_install_paths(local_app_data)[0]
 
 
@@ -364,7 +370,7 @@ def remove_empty_install_tree(directory):
 
 
 @contextmanager
-def materialized_app(package, release, directory, unsigned_test, *, mode='official'):
+def materialized_app(package, release, directory, unsigned_test, *, mode='official', windows_metadata=False):
     if release['platform'] == 'darwin':
         name = 'LazyMind.app'
         probe('mac.validate-zip', validate_app_zip, package, name, release['package']['unpackedBytes'])
@@ -383,7 +389,7 @@ def materialized_app(package, release, directory, unsigned_test, *, mode='offici
     role = 'source' if directory.name == 'source-app' else 'target'
     # The build artifact or signed history pins the installer bytes.
     verified_file(package.parent, package.name, release['package'])
-    install_dir = probe(role + '.install', install_windows_default, package)
+    install_dir = probe(role + '.install', install_windows_default, package, simple=windows_metadata)
     uninstall = read_plain_file(install_dir, 'Uninstall LazyMind.exe')
     try:
         read_plain_file(install_dir, 'LazyMind.exe')
@@ -391,13 +397,13 @@ def materialized_app(package, release, directory, unsigned_test, *, mode='offici
         yield install_dir / 'resources'
     finally:
         split_storage = (install_dir / '.lazymind-installed').is_file()
-        flags = '/S --purge-lazymind-local-data' if split_storage else '/S'
-        probe(role + '.uninstall', run_windows_installer, uninstall, flags, timeout=300)
+        probe(role + '.uninstall', run_windows_installer, uninstall, '/S --purge-lazymind-local-data', timeout=300)
         probe(role + '.cleanup-empty-directories', remove_empty_install_tree, install_dir.parent if split_storage else install_dir)
+        probe(role + '.cleanup-legacy-data', remove_empty_install_tree, Path(os.environ['LOCALAPPDATA']) / 'LazyMind')
 
 
 def format_profile(runtime):
-    recipe = load_json(read_plain_file(runtime, 'config/update-format-v2.json'))
+    recipe = load_json(read_plain_file(runtime, FORMAT_RECIPE))
     normalized = {
         'version': recipe['version'],
         'families': dict(sorted(recipe['families'].items())),
@@ -406,6 +412,53 @@ def format_profile(runtime):
     }
     encoded = json.dumps(normalized, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     return 'format-v2-' + hashlib.sha256(encoded).hexdigest()
+
+
+def core_recipe(runtime):
+    recipe = load_json(read_plain_file(runtime, FORMAT_RECIPE))
+    fingerprint = recipe['families'].pop('core')
+    require(isinstance(fingerprint, str) and SHA256.fullmatch(fingerprint), 'Invalid Core fingerprint')
+    return fingerprint, recipe
+
+
+def source_core_inputs(runtime):
+    files = [FORMAT_RECIPE]
+    files.extend(sorted(path.relative_to(runtime).as_posix()
+                        for path in (runtime / CORE_MIGRATIONS).rglob('*.sql')))
+    require(len(files) > 1, 'Packaged Core migration files are missing')
+    inputs = []
+    for name in files:
+        with read_plain_file(runtime, name).open('rb') as stream:
+            inputs.append((name, hashlib.file_digest(stream, 'sha256').hexdigest()))
+    return tuple(inputs)
+
+
+def build_core_fixture_producer(directory):
+    executable = directory / ('core-fixture.exe' if sys.platform == 'win32' else 'core-fixture')
+    core = Path(__file__).resolve().parents[2] / 'backend' / 'core'
+    subprocess.run(['go', 'build', '-o', str(executable), './testdata/update-format-producer'],
+                   cwd=core, check=True, timeout=600)
+    return executable
+
+
+def run_core_fixture(runtime, database, producer, *, source):
+    require((not database.exists()) if source else database.is_file(), 'Core fixture is outside the expected migration stage')
+    subprocess.run([str(producer), str(database)], cwd=runtime / 'app' / 'backend' / 'core',
+                   check=True, timeout=180)
+    shape_hash = runpy.run_path(str(Path(__file__).with_name('generate-update-format.py')))['shape_hash']
+    marker = ('update-fixture-dataset', 'old document collection', 'fixture-user', 'fixture')
+    with closing(sqlite3.connect(database)) as db:
+        require(db.execute('PRAGMA quick_check').fetchall() == [('ok',)], 'Core fixture failed SQLite integrity verification')
+        require(shape_hash(db, core=True)[0] == core_recipe(runtime)[0], 'Core fixture does not match the packaged fingerprint')
+        if source:
+            db.execute('INSERT INTO default_datasets '
+                       '(dataset_id, dataset_name, create_user_id, create_user_name, created_at, updated_at) '
+                       'VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)', marker)
+            db.commit()
+        else:
+            saved = db.execute('SELECT dataset_id, dataset_name, create_user_id, create_user_name '
+                               'FROM default_datasets WHERE dataset_id = ?', marker[:1]).fetchall()
+            require(saved == [marker], 'Core fixture migration did not retain the original row')
 
 
 def inspect_runtime(resources, release, catalog_file, descriptor, expected=None, *, mode=None):
@@ -630,6 +683,10 @@ def generate_evidence(args):
         require(not args.source_record_output.exists() and args.source_record_output.resolve() != args.output.resolve(),
                 'Source record output must be a new, separate file')
     target, new_package, new_catalog, new_components = probe('target.validate-artifacts', release_inputs, args.target, args.unsigned_test)
+    core_forward = getattr(args, 'core_forward', False)
+    if core_forward:
+        require(args.published_source, 'Core migration verification requires a published source')
+    core_proof_cache = getattr(args, 'core_proof_cache', {})
     mode = {'mode': 'windows-policy'} if target['config']['mode'] == 'windows-policy' else {}
     tools = load_script('verify-python-components.py')
     scratch = os.environ.get('RUNNER_TEMP') if sys.platform == 'win32' else None
@@ -637,6 +694,7 @@ def generate_evidence(args):
         staging = Path(temp).resolve()
         fixture = staging / 'old-index'
         before = None
+        core_key = producer = None
         delta_output = getattr(args, 'delta_output', None)
         with ExitStack() as old_app:
             if args.source:
@@ -653,6 +711,12 @@ def generate_evidence(args):
                 if args.source:
                     resources = old_app.enter_context(materialized_app(old_package, source['release'], staging / 'source-app', args.unsigned_test, **mode))
                     runtime, python = probe('source.inspect-runtime', verify_runtime, resources, source, old_catalog)
+                if core_forward and source['formatProfile'] != target['formatProfile']:
+                    source_fingerprint, source_other = core_recipe(runtime)
+                    core_key = (source_core_inputs(runtime), target['release']['package']['sha256'])
+                    if core_key not in core_proof_cache:
+                        producer = probe('core.build-fixture', build_core_fixture_producer, staging)
+                        probe('source.create-core', run_core_fixture, runtime, staging / 'core.db', producer, source=True)
                 entry = old_components['rag']
                 overlay = probe('source.extract-rag', extract_overlay, entry, staging / 'source-rag', args.source_components_dir, python, source['config'], tools)
                 require(probe('source.create-index', index_worker, python, 'create-index', fixture, overlay, runtime, entry['pythonAbi']),
@@ -664,6 +728,13 @@ def generate_evidence(args):
             with materialized_app(new_package, target['release'], staging / 'target-app', args.unsigned_test, **mode) as resources:
                 runtime, python = probe('target.inspect-runtime', verify_runtime, resources, target, new_catalog)
                 if not reason:
+                    if core_key is not None:
+                        target_fingerprint, target_other = core_recipe(runtime)
+                        require(source_other == target_other and source_fingerprint != target_fingerprint,
+                                'Only Core may change in a verified Core migration')
+                        if producer is not None:
+                            probe('target.migrate-core', run_core_fixture, runtime, staging / 'core.db', producer, source=False)
+                            core_proof_cache[core_key] = True
                     entry = new_components['rag']
                     overlay = probe('target.extract-rag', extract_overlay, entry, staging / 'target-rag', args.target_components_dir, python, target['config'], tools)
                     if not probe('target.read-index', index_worker, python, 'read-index', fixture, overlay, runtime, entry['pythonAbi']):
@@ -697,6 +768,11 @@ def generate_evidence(args):
         evidence['sourceDataProfile'] = source['formatProfile']
         evidence.update(dataProfile=target['formatProfile'], targetComponentsSHA256=target['release']['components']['sha256'],
                         fixtureSHA256=before, sourceClasses=[source_class], passed=True, readOnly=True)
+        if core_key is not None:
+            evidence['coreMigration'] = {
+                'sourcePackageSHA256': source['release']['package']['sha256'],
+                'targetPackageSHA256': target['release']['package']['sha256'],
+            }
     if args.source_record_output:
         write_json(args.source_record_output, source)
     write_json(args.output, evidence)

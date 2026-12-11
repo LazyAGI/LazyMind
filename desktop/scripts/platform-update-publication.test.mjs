@@ -271,9 +271,8 @@ for (const [label, event, selected, protectedRef, tagRef, published] of [
       if (platform === "macos") {
         run.hashFiles = () => "fixture-hash";
         const verify = value(buildSteps.find(step => step.id === "handoff").env.VERIFY, run);
-        run.steps.handoff = { outputs: { verify: String(verify) } };
-        const historical = buildSteps.find(step => step.name === "Prepare macOS publication metadata");
-        assert.equal(enabled(historical, run), published, `${label}: skip historical verification on a test-only build`);
+        run.needs["build-macos-installer"].outputs.verify_publication = String(verify);
+        assert.equal(enabled(jobs.native_evidence_ready, run), published, `${label}: skip historical verification on a test-only build`);
       } else {
         run.env = { LAZYMIND_WINDOWS_UPDATE_ENABLED: String(value(installer.env.LAZYMIND_WINDOWS_UPDATE_ENABLED, run)) };
       }
@@ -325,7 +324,7 @@ for (const platform of platforms) {
     assert.equal(installer.on.workflow_dispatch.inputs.git_ref.required, false);
     const verification = platform === "macos"
       ? ["installer_ready", "native_evidence_ready", "publish_macos_update"]
-      : ["test-windows-installer", "publish-windows-branch"];
+      : ["test-windows-installer", "verify-windows-publication", "publish-windows-branch"];
     assert.deepEqual(Object.keys(installer.jobs).sort(), [
       `build-${platform}-installer`, `mirror-${platform}-installer`, `publish-${platform}-rag`, ...verification,
     ].sort());
@@ -371,11 +370,14 @@ for (const platform of platforms) {
     const publish = spec.jobs.publish;
     const artifactRun = platform === "macos" ? "81-2" : "81";
     const downloads = publish.steps.filter(step => step.uses?.startsWith("actions/download-artifact@") && enabled(step, ctx));
-    const installerSteps = installer.jobs[`build-${platform}-installer`].steps;
-    const metadata = installerSteps.find(step => step.run?.includes("verify-update-ci-pairs.py"));
-    const upload = installerSteps.find(step => step.with?.name?.includes("desktop-format-evidence-"));
-    assert.ok(metadata && upload && installerSteps.indexOf(metadata) < installerSteps.indexOf(upload));
-    assert.match(metadata.run, platform === "macos" ? /--macos-metadata/ : /--windows-trial-app/);
+    const verifier = installer.jobs[platform === "macos" ? "native_evidence_ready" : "verify-windows-publication"];
+    const verificationSteps = verifier.steps;
+    const metadata = verificationSteps.find(step => step.run?.includes("verify-update-ci-pairs.py"));
+    const upload = verificationSteps.find(step => step.with?.name?.includes("desktop-format-evidence-"));
+    assert.ok(metadata && upload && verificationSteps.indexOf(metadata) < verificationSteps.indexOf(upload));
+    assert.ok(needs(verifier).includes(`build-${platform}-installer`));
+    assert.match(metadata.run, platform === "macos" ? /--macos-metadata/ : /--windows-metadata/);
+    assert.match(metadata.run, /--core-forward/);
     assert.equal(upload.with["if-no-files-found"], "error");
     assert.equal(value(upload.with.name, ctx), `desktop-format-evidence-${platform}-${artifactRun}`);
     assert.ok(enabled(publish, ctx));
@@ -485,7 +487,6 @@ test("artifact-only macOS dispatch tests and mirrors the installer without publi
   const steps = wf.jobs["build-macos-installer"].steps;
   const updateConfig = steps.find(s => s.id === "update_config");
   const handoff = steps.find(s => s.id === "handoff");
-  const native = steps.find(s => s.name === "Prepare macOS publication metadata");
   for (const track of ["branch", "tag"]) {
     const ctx = completedInstaller("macos", track, track === "tag" ? "v1.2.0" : "feat-a");
     ctx.github.event_name = "workflow_dispatch";
@@ -497,8 +498,7 @@ test("artifact-only macOS dispatch tests and mirrors the installer without publi
       assert.equal(ctx.steps.update_config.outcome, updateEnabled ? "success" : "skipped");
       const verify = value(handoff.env.VERIFY, ctx);
       assert.equal(verify, updateEnabled);
-      ctx.steps.handoff = { outputs: { verify: String(verify) } };
-      assert.equal(enabled(native, ctx), verify);
+      ctx.needs["build-macos-installer"].outputs.verify_publication = String(verify);
       assert.equal(enabled(steps.find(s => s.name === "Upload immutable update artifacts"), ctx), updateEnabled);
       assert.equal(enabled(steps.find(s => s.id === "install"), ctx), true);
       assert.equal(enabled(wf.jobs["mirror-macos-installer"], ctx), track === "branch");
@@ -682,19 +682,21 @@ function publicationBoundary(dir, platform) {
   // The shell, cmp, paths and step ordering are real. The external tools assert
   // their inputs at the boundary; the Python companion runs the actual signer and transport.
   return `uv() {
-    local current="" history="" metadata=false output="" policy="" expected="" tool=""
+    local current="" history="" evidence="" metadata=false forward=false output="" policy="" expected="" tool=""
     until [[ "$1" == desktop/scripts/*.py ]]; do shift; done
     tool="$1"; shift
     while [[ $# -gt 0 ]]; do
       case "$1" in
         --current|--directory) current="$2";; --history) history="$2";; --release-metadata) metadata=true; shift; continue;;
+        --core-forward) forward=true; shift; continue;; --evidence) evidence="$2";;
         --output-dir) output="$2";; --policy) policy="$2";; --expected-policy-sha256) expected="$2";;
         --repo|--validator|--config|--platform) ;; *) return 90;;
       esac
       shift 2
     done
     if [[ "$tool" == */prepare-update-ci-plan.py ]]; then
-      [[ "$metadata" == true && -n "$history" && -d "$current" && -f "$history/$LANE/origin/release.json" ]] || return 91
+      [[ "$metadata" == true && "$forward" == true && -n "$history" && -d "$current" &&
+         -f "$history/$LANE/origin/release.json" && -f "$evidence/$LANE/origin.json" ]] || return 91
       [[ "$(find "$current" -name release.json | wc -l)" -eq 1 ]] || return 92
       mkdir -p "$output/records"; echo "$PUBLIC_SHA" > "$output/expected-policy-sha256"
       touch "$output/previous-envelope.json" "$output/plan.json" "$RUNNER_TEMP/planned"
@@ -742,6 +744,7 @@ for (const platform of platforms) {
           else if (name === `desktop-format-evidence-${platform}-${artifactRun}`) {
             write(dest, `${platform}-policy-sha256`, (stale ? "b".repeat(64) : digest) + "\n");
             write(dest, `records/${platform}/origin/release.json`, "{}");
+            write(dest, `evidence/${platform}/origin.json`, "{}");
           } else assert.fail("single-platform publication requested " + name);
         }
         if (!step.run || !["prepare-update-ci-plan.py", "update-publisher\" sign", "publish-desktop-update.py"].some(s => step.run.includes(s))) continue;

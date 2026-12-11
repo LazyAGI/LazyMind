@@ -127,27 +127,67 @@ jobs:
           echo "record=${record}" >> "${GITHUB_OUTPUT}"
 
   native_evidence_ready:
-    name: Receive macOS publication metadata
-    needs: installer_ready
-    if: &manual-mac-publication >-
-      github.event_name == 'workflow_dispatch' && !inputs.artifact_only && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
-      needs.installer_ready.outputs.update_config_result == 'success' && needs.installer_ready.outputs.verified_component_catalog != 'failed' &&
-      github.ref_type == 'branch' && !needs.installer_ready.outputs.release_tag
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
+    name: Verify sealed macOS update
+    needs: [installer_ready, build-macos-installer]
+    if: needs['build-macos-installer'].outputs.verify_publication == 'true'
+    runs-on: macos-15
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            backend/core
+            desktop/scripts
+            local/local-runtime-manager
           persist-credentials: false
-          sparse-checkout: desktop/scripts
-      - name: Wait for installation tests and publication metadata
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.5"
+          cache-dependency-path: |
+            backend/core/go.sum
+            local/local-runtime-manager/go.sum
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-update-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          path: publication
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-rag-components-${{ github.run_id }}-${{ github.run_attempt }}
+          path: components
+          digest-mismatch: error
+      - name: Prepare macOS publication metadata
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 desktop/scripts/wait-macos-release-job.py evidence
+          OFFICIAL: ${{ needs.installer_ready.outputs.official_release }}
+          GOWORK: 'off'
+        run: |
+          set -euo pipefail
+          validator="${RUNNER_TEMP}/native-policy-validator"
+          flags=()
+          go_flags=()
+          if [[ "${OFFICIAL}" != true ]]; then flags=(--unsigned-test); go_flags=(-tags lazymind_unsigned_test); fi
+          (cd local/local-runtime-manager && go build -mod=readonly "${go_flags[@]+"${go_flags[@]}"}" -o "${validator}" ./cmd/update-publisher)
+          uv run --no-project --python 3.11 python desktop/scripts/prepare-update-ci-plan.py \
+            --verify-source-only --current publication --validator "${validator}" --output-dir "${RUNNER_TEMP}/source-verification" "${flags[@]+"${flags[@]}"}"
+          uv run --no-project --python 3.11 python desktop/scripts/verify-update-ci-pairs.py \
+            --plan "${RUNNER_TEMP}/source-verification" --current publication --platform macos \
+            --macos-metadata --core-forward --target-components-dir components/darwin-arm64 \
+            --output verification "${flags[@]+"${flags[@]}"}"
+      - name: Upload verified macOS upgrade paths
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-format-evidence-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          path: verification/
+          if-no-files-found: error
 
   publish_macos_update:
     name: Publish signed macOS update
-    if: *manual-mac-publication
+    if: >-
+      github.event_name == 'workflow_dispatch' && !inputs.artifact_only && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
+      needs.installer_ready.outputs.update_config_result == 'success' && needs.installer_ready.outputs.verified_component_catalog != 'failed' &&
+      github.ref_type == 'branch' && !needs.installer_ready.outputs.release_tag
     needs: [installer_ready, native_evidence_ready, publish-macos-rag]
     permissions:
       contents: read
@@ -174,6 +214,7 @@ jobs:
       source_sha: ${{ steps.checkout.outputs.commit }}
       update_config_result: ${{ steps.update_config.outcome }}
       official_release: ${{ steps.release.outputs.official_release }}
+      verify_publication: ${{ steps.handoff.outputs.verify }}
 
     steps:
       - name: Record fresh account paths for native installation tests
@@ -1253,49 +1294,6 @@ jobs:
                       subprocess.run(["chmod", "-R", "-P", "u+rwX", str(path)], check=True)
                       shutil.rmtree(path)
           PYTHON
-
-      # Build hooks and the installed app have now exited. Read native proof tools
-      # from a fresh checkout, including the Go sources used to build the validator.
-      - name: Reserve clean native verification checkout
-        if: steps.handoff.outputs.verify == 'true'
-        run: test ! -e .ci-native && test ! -L .ci-native
-      - uses: actions/checkout@v6
-        if: steps.handoff.outputs.verify == 'true'
-        with:
-          ref: ${{ github.sha }}
-          path: .ci-native
-          sparse-checkout: |
-            desktop/scripts
-            local/local-runtime-manager
-          persist-credentials: false
-
-      - name: Prepare macOS publication metadata
-        if: steps.handoff.outputs.verify == 'true'
-        timeout-minutes: 90
-        env:
-          OFFICIAL: ${{ steps.release.outputs.official_release }}
-        run: |
-          set -euo pipefail
-          tools="${GITHUB_WORKSPACE}/.ci-native"
-          current="${GITHUB_WORKSPACE}/desktop/dist/update-publication"
-          validator="${RUNNER_TEMP}/native-policy-validator"
-          flags=()
-          go_flags=()
-          if [[ "${OFFICIAL}" != true ]]; then flags=(--unsigned-test); go_flags=(-tags lazymind_unsigned_test); fi
-          (cd "${tools}/local/local-runtime-manager" && GOWORK=off go build -mod=readonly "${go_flags[@]+"${go_flags[@]}"}" -o "${validator}" ./cmd/update-publisher)
-          uv run --no-project --python 3.11 python "${tools}/desktop/scripts/prepare-update-ci-plan.py" \
-            --verify-source-only --current "${current}" --validator "${validator}" --output-dir "${RUNNER_TEMP}/source-verification" "${flags[@]+"${flags[@]}"}"
-          uv run --no-project --python 3.11 python "${tools}/desktop/scripts/verify-update-ci-pairs.py" \
-            --plan "${RUNNER_TEMP}/source-verification" --current "${current}" --platform macos \
-            --macos-metadata --output "${RUNNER_TEMP}/verification" "${flags[@]+"${flags[@]}"}"
-
-      - name: Upload verified macOS upgrade paths
-        if: steps.handoff.outputs.verify == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: desktop-format-evidence-macos-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/verification
-          if-no-files-found: error
 
       - name: Show final disk usage
         if: always()

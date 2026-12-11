@@ -55,6 +55,7 @@ class EvidenceArtifactTests(unittest.TestCase):
     def test_windows_pair_uses_default_directory_and_uninstalls_between_packages(self):
         local = self.root / 'User With Spaces'
         installed = local / 'Programs/LazyMind'
+        data = local / 'LazyMind'
         uninstall = installed / 'Uninstall LazyMind.exe'
         manifest = installed / 'resources/installed-manifest.json'
         manifest_bytes = b'installed manifest fixture'
@@ -66,29 +67,47 @@ class EvidenceArtifactTests(unittest.TestCase):
                 (installed / 'LazyMind.exe').unlink()
                 manifest.unlink()
                 uninstall.unlink()  # NSIS can leave an empty resources directory.
+                if flags == '/S --purge-lazymind-local-data' and data.exists():
+                    (data / 'test-warmup.db').unlink()
                 return
-            self.assertEqual(flags, '/S --full-install')
+            self.assertEqual(flags, '/S --simple-install' if exe.name == 'metadata.exe' else '/S --full-install')
+            if flags == '/S --full-install':
+                data.mkdir(parents=True)
+                (data / 'test-warmup.db').touch()
             (installed / 'resources').mkdir(parents=True)
             (installed / 'LazyMind.exe').touch()
             manifest.write_bytes(manifest_bytes)
             uninstall.touch()
         with patch.dict(os.environ, LOCALAPPDATA=str(local), GITHUB_ACTIONS='true', RUNNER_ENVIRONMENT='github-hosted'), \
                 patch.dict(PROBE['materialized_app'].__wrapped__.__globals__, run_windows_installer=run):
-            for role in ('source', 'target'):
+            for role in ('source', 'target', 'metadata'):
                 package_name = role + '.exe'
                 release['package'] = self.fixture(package_name, ('MZ ' + role).encode())
                 with PROBE['materialized_app'](self.root / package_name, release, self.root / (role + '-app'),
-                                               False, mode='windows-policy') as resources:
+                                               False, mode='windows-policy', windows_metadata=role == 'metadata') as resources:
                     self.assertEqual(resources, installed / 'resources')
                     order.append((role, 'verify'))
                 self.assertFalse(installed.exists())
+                self.assertFalse(data.exists())
             installed.mkdir()
             with self.assertRaisesRegex(ValueError, 'existing Windows installation'), \
-                    PROBE['materialized_app'](self.root / 'target.exe', release, self.root / 'target-app',
+                    PROBE['materialized_app'](self.root / 'metadata.exe', release, self.root / 'target-app',
                                               False, mode='windows-policy'):
                 self.fail('unexpected install')
-        self.assertEqual(order, [(name, action) for role in ('source', 'target')
-                                for name, action in [(role + '.exe', '/S --full-install'), (role, 'verify'), (uninstall.name, '/S')]])
+            installed.rmdir()
+            data.mkdir()
+            unrelated = data / 'already-there.db'
+            unrelated.write_bytes(b'existing data')
+            with self.assertRaisesRegex(ValueError, 'existing Windows application data'), \
+                    PROBE['materialized_app'](self.root / 'metadata.exe', release, self.root / 'target-app',
+                                              False, mode='windows-policy', windows_metadata=True):
+                self.fail('unexpected install into a populated account')
+            self.assertEqual(unrelated.read_bytes(), b'existing data')
+        self.assertEqual(order, [
+            (name, action) for role in ('source', 'target', 'metadata')
+            for name, action in [(role + '.exe', '/S --simple-install' if role == 'metadata' else '/S --full-install'),
+                                 (role, 'verify'), (uninstall.name, '/S --purge-lazymind-local-data')]
+        ])
 
     def test_windows_default_install_resolves_split_program_and_data(self):
         local = self.root / 'User With Spaces'

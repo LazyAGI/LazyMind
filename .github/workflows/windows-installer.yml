@@ -591,46 +591,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Prepare Windows publication metadata from the sealed build
-        id: publication_metadata
-        if: >-
-          env.LAZYMIND_WINDOWS_UPDATE_ENABLED == 'true' &&
-          vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
-          github.event_name == 'workflow_dispatch' &&
-          ((github.ref_type == 'branch' && steps.release.outputs.is_tag == 'false') ||
-           (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release))
-        shell: pwsh
-        env:
-          APP_ROOT: ${{ steps.windows_policy_stage.outputs.app_root }}
-          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $validator = Join-Path $env:RUNNER_TEMP 'update-publisher.exe'
-          $plan = Join-Path $env:RUNNER_TEMP 'windows-source-plan'
-          Push-Location local/local-runtime-manager
-          try {
-            go build -o $validator ./cmd/update-publisher
-          } finally {
-            Pop-Location
-          }
-          python -B desktop/scripts/prepare-update-ci-plan.py `
-            --verify-source-only --current desktop/dist/update-publication `
-            --validator $validator --repo "$env:UPDATE_REPO" --output-dir $plan
-          python -B desktop/scripts/verify-update-ci-pairs.py `
-            --plan $plan --current desktop/dist/update-publication --platform windows --windows-trial-app "$env:APP_ROOT" `
-            --output desktop/dist/windows-publication-verification
-
-      - name: Upload Windows publication metadata
-        id: upload_publication_metadata
-        if: steps.publication_metadata.outcome == 'success'
-        uses: actions/upload-artifact@v7
-        with:
-          name: desktop-format-evidence-windows-${{ github.run_id }}
-          path: desktop/dist/windows-publication-verification/
-          if-no-files-found: error
-          retention-days: 14
-
       - name: Upload Windows RAG ZIP directly
         id: upload_rag
         uses: actions/upload-artifact@v7
@@ -698,10 +658,75 @@ jobs:
           "@ | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
 
+  verify-windows-publication:
+    name: Verify sealed Windows update
+    needs: build-windows-installer
+    if: >-
+      needs['build-windows-installer'].outputs.update_enabled == 'true' &&
+      vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' &&
+      github.event_name == 'workflow_dispatch' &&
+      ((github.ref_type == 'branch' && needs['build-windows-installer'].outputs.is_release == 'false') ||
+       (github.ref_type == 'tag' && github.ref_protected && inputs.publish_release))
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            backend/core
+            desktop/scripts
+            local/local-runtime-manager
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.3"
+          cache-dependency-path: |
+            backend/core/go.sum
+            local/local-runtime-manager/go.sum
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-update-windows-${{ github.run_id }}
+          path: publication
+          digest-mismatch: error
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-rag-publication
+          path: components
+          digest-mismatch: error
+      - name: Verify Windows publication metadata and required migrations
+        shell: pwsh
+        env:
+          UPDATE_REPO: ${{ vars.LAZYMIND_UPDATE_MODELSCOPE_REPO }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $env:GOWORK = 'off'
+          $validator = Join-Path $env:RUNNER_TEMP 'update-publisher.exe'
+          $plan = Join-Path $env:RUNNER_TEMP 'windows-source-plan'
+          Push-Location local/local-runtime-manager
+          try {
+            go build -mod=readonly -o $validator ./cmd/update-publisher
+          } finally {
+            Pop-Location
+          }
+          python -B desktop/scripts/prepare-update-ci-plan.py `
+            --verify-source-only --current publication --validator $validator --repo "$env:UPDATE_REPO" --output-dir $plan
+          python -B desktop/scripts/verify-update-ci-pairs.py `
+            --plan $plan --current publication --platform windows --windows-metadata --core-forward `
+            --target-components-dir components --output verification
+      - name: Upload Windows publication metadata
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-format-evidence-windows-${{ github.run_id }}
+          path: verification/
+          if-no-files-found: error
+          retention-days: 14
+
   publish-windows-branch:
     name: Publish Windows branch update
     if: github.event_name == 'workflow_dispatch' && !inputs.artifact_only && github.ref_type == 'branch' && needs['build-windows-installer'] && needs['build-windows-installer'].result == 'success' && needs['build-windows-installer'].outputs.is_release == 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false'
-    needs: [build-windows-installer, test-windows-installer, publish-windows-rag]
+    needs: [build-windows-installer, test-windows-installer, verify-windows-publication, publish-windows-rag]
     permissions:
       actions: read
       contents: read

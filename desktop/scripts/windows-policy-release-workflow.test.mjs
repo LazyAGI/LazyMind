@@ -82,10 +82,13 @@ test("Windows publication transfers sealed build metadata and keeps latest insta
   assert.ok(windowsWorkflow.jobs["test-windows-installer"].steps.some(step => step.name === "Run packaged application smoke"));
   assert.ok(windowsWorkflow.jobs["test-windows-installer"].steps.some(step => step.name === "Uninstall"));
   assert.equal(publication.jobs.verify, undefined);
-  const steps = windowsWorkflow.jobs[normalBuild].steps;
-  const metadata = steps.find(step => step.id === "publication_metadata");
-  const upload = steps.find(step => step.id === "upload_publication_metadata");
-  assert.match(metadata.run, /--windows-trial-app/);
+  const verifier = windowsWorkflow.jobs["verify-windows-publication"];
+  assert.ok(caller.needs.includes("verify-windows-publication"));
+  assert.equal(verifier.needs, normalBuild);
+  const steps = verifier.steps;
+  const metadata = steps.find(step => step.run?.includes("verify-update-ci-pairs.py"));
+  const upload = steps.find(step => step.with?.name?.includes("desktop-format-evidence-windows-"));
+  assert.match(metadata.run, /--windows-metadata --core-forward/);
   assert.doesNotMatch(metadata.run, /go test/);
   assert.equal(upload.with["if-no-files-found"], "error");
   assert.ok(steps.indexOf(metadata) < steps.indexOf(upload));

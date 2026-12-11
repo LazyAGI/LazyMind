@@ -18,7 +18,34 @@ test("publishing verifies the signed baseline without a historical installation 
   assert.equal(download.with["digest-mismatch"], "error");
   assert.ok(publish.steps.indexOf(download) < publish.steps.indexOf(plan) && publish.steps.indexOf(plan) < publish.steps.indexOf(sign));
   assert.match(plan.run, /--release-metadata/);
+  assert.match(plan.run, /--evidence\s+verification\/evidence\b/);
   assert.match(plan.run, /cmp .*expected-policy-sha256/);
+});
+
+test("cross-format verification consumes published build artifacts outside installer builds", () => {
+  for (const platform of ["windows", "macos"]) {
+    const source = yaml.load(fs.readFileSync(new URL(`../../.github/workflows/${platform}-installer.yml`, import.meta.url), "utf8"));
+    const buildID = `build-${platform}-installer`;
+    const build = source.jobs[buildID];
+    const needs = job => [job.needs ?? []].flat();
+    const callsVerifier = step => step.run?.includes("verify-update-ci-pairs.py") && step.run.includes("--core-forward");
+    assert.ok(build.steps.some(step => step.name === "Upload immutable update artifacts"), platform);
+    assert.ok(!build.steps.some(callsVerifier), `Core migration verification ran inside the ${platform} build`);
+    const proofJob = Object.entries(source.jobs).find(([, job]) => job.steps?.some(callsVerifier));
+    assert.ok(proofJob, `missing standalone ${platform} publication verification`);
+    const [proofID, verification] = proofJob;
+    const waitsForBuild = needs(verification).includes(buildID) ||
+      (platform === "macos" && needs(verification).includes("installer_ready") &&
+        source.jobs.installer_ready.steps.some(step => step.run?.includes("wait-macos-release-job.py installer")));
+    assert.ok(waitsForBuild, `${platform} verification must wait for a successful build or its validated handoff`);
+    const publisher = source.jobs[platform === "windows" ? "publish-windows-branch" : "publish_macos_update"];
+    assert.equal(publisher.uses, "./.github/workflows/desktop-update-publish.yml");
+    assert.ok(needs(publisher).includes(proofID), `${platform} must wait for verified publication metadata`);
+    assert.ok(verification.steps.some(step => step.uses?.startsWith("actions/download-artifact@") &&
+      step.with?.name?.includes(`desktop-update-${platform}-`) && step.with["digest-mismatch"] === "error"));
+    assert.ok(verification.steps.some(step => step.uses?.startsWith("actions/upload-artifact@") &&
+      step.with?.name?.includes(`desktop-format-evidence-${platform}-`)));
+  }
 });
 
 test("publication consumes metadata from the platform build and signs into a distinct artifact", () => {
