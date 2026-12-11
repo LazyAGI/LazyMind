@@ -1028,6 +1028,22 @@ describe("task center workflow events", () => {
     dispatchSpy.mockRestore();
   });
 
+  it("resumes an automatic turn after admission without adding the driver prompt to chat", () => {
+    const dispatch = vi.spyOn(window, "dispatchEvent");
+    useTaskCenterStore.getState().subscribeConvEvents("conversation-1");
+
+    const prompt = "接受当前版本，继续生成";
+    emitConversationEvent({ type: "driver_input", payload: { message: prompt } });
+    expect(workflowState.setAutoRunning).toHaveBeenCalledWith("conversation-1", true);
+    expect(dispatch.mock.calls.some(([event]) => event.type === CHAT_AUTO_ADVANCE_EVENT)).toBe(false);
+
+    emitConversationEvent({ type: "auto_chat_started", payload: { driver_message: prompt } });
+    const events = dispatch.mock.calls.map(([event]) => event)
+      .filter((event) => event.type === CHAT_AUTO_ADVANCE_EVENT) as CustomEvent[];
+    expect(events.map((event) => event.detail)).toEqual([{ conversationId: "conversation-1", automaticTurn: true }]);
+    dispatch.mockRestore();
+  });
+
   it("forwards each live workflow step feedback to chat and ignores replay", () => {
     const received: CustomEvent[] = [];
     const listener = (event: Event) => received.push(event as CustomEvent);

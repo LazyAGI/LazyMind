@@ -16,6 +16,7 @@ import yaml
 
 from . import external_pdf_tools, external_ppt_tools, external_ppt_review, smoke_tools
 from . import paper_tools as paper_adapter
+from . import external_image_tools as image_adapter
 from .paper_tools import PAPER_BINDING
 from .external_ppt_tools import ExternalToolError
 from .external_tool_context import external_package_scope
@@ -62,6 +63,11 @@ _REGISTRY['ppt_build_native_text'] = (
 )
 
 MAX_PACKAGE_BYTES = 64 * 1024 * 1024
+
+_REGISTRY.update({
+    name: ('scripts/external_image_tools.py', image_adapter.IMAGE_BINDING, getattr(image_adapter, name))
+    for name in image_adapter.TOOL_STEPS
+})
 
 SMOKE_BINDING = '''"""Shared deterministic tools for the Workflow smoke test."""
 from lazymind.chat.workflow.smoke_tools import smoke_generate, smoke_update, smoke_verify
@@ -219,6 +225,8 @@ def call_external_tool(request: ExternalToolCallRequest) -> dict[str, Any]:
                                 + detail + '. Correct these fields and call again.', public=True) from exc
     if request.tool_name in paper_adapter.TOOL_NAMES:
         return paper_adapter.call(request, function, arguments)
+    if request.tool_name in image_adapter.TOOL_STEPS:
+        return image_adapter.call(request, function, arguments)
     with external_package_scope(files):
         try:
             return {'result': function(**arguments)}

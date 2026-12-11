@@ -51,7 +51,7 @@ func paperGuideError(w http.ResponseWriter, r *http.Request, e error) {
 			cause  error
 			status int
 		}{
-			{paperguide.ErrModelTimeout, 504}, {paperguide.ErrModelRequest, 502}, {paperguide.ErrDisabled, 403},
+			{paperguide.ErrModelTimeout, 504}, {paperguide.ErrModelBalance, 402}, {paperguide.ErrModelRequest, 502}, {paperguide.ErrDisabled, 403},
 			{paperguide.ErrRegenerate, 409}, {paperguide.ErrConflict, 409}, {paperguide.ErrPreparation, 409},
 			{paperguide.ErrPrecision, 409}, {paperguide.ErrSourceChanged, 409}, {paperguide.ErrBudget, 422},
 			{paperguide.ErrContext, 422}, {paperguide.ErrMaterial, 422}, {paperguide.ErrEvidence, 422},

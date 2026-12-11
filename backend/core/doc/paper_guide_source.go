@@ -121,7 +121,10 @@ func (paperGuideSource) Load(ctx context.Context, scope paperguide.Scope, prepar
 		return out, paperguide.ErrPreparation
 	}
 	resource := pdfIRResource(row.DatasetID, row.ID)
-	job, e := asyncjob.Enqueue(ctx, store.DB(), asyncjob.EnqueueRequest{JobType: pdfIRJobType, ResourceType: "document_pdf_ir", ResourceID: resource, IdempotencyKey: pdfir.Digest(resource + hash + pdfir.Revision), Payload: pdfIRPayload{DatasetID: row.DatasetID, DocumentID: row.ID, SourceSHA256: hash, Revision: pdfir.Revision}, MaxAttempts: 2, SkipSucceeded: true, CreateUserID: scope.OwnerID})
+	job, e := enqueuePDFIR(ctx, store.DB(), row, asyncjob.EnqueueRequest{JobType: pdfIRJobType, ResourceType: "document_pdf_ir", ResourceID: resource, IdempotencyKey: pdfir.Digest(resource + hash + pdfir.Revision), Payload: pdfIRPayload{DatasetID: row.DatasetID, DocumentID: row.ID, SourceSHA256: hash, Revision: pdfir.Revision}, MaxAttempts: 2, SkipSucceeded: true, CreateUserID: scope.OwnerID}, false)
+	if errors.Is(e, errReadingDocumentDeleted) {
+		return out, paperguide.ErrForbidden
+	}
 	if e != nil {
 		return out, e
 	}
@@ -149,11 +152,19 @@ func guideMaterial(ctx context.Context, scope paperguide.Scope, source, hash str
 			return out, paperguide.ErrEvidence
 		}
 		dir := filepath.Join(filepath.Dir(source), ".lazymind-artifacts", scope.DocumentID, "paper-guides", pdfir.Digest(scope.OwnerID))
-		path = filepath.Join(dir, snapshot.SnapshotFilename())
+		name := snapshot.SnapshotFilename()
+		path = filepath.Join(dir, name)
 		// This immutable personal snapshot is independent of the shared parser cache.
 		// It contains no original PDF copy or model credentials.
 		if prepare {
-			if err := freezeGuideSnapshot(ctx, path, snapshot); err != nil {
+			err := freezeGuideSnapshot(ctx, path, snapshot)
+			if errors.Is(err, paperguide.ErrEvidence) {
+				// Preserve the historical file. New revisions can use verified
+				// material rebuilt from the same parser archive.
+				path = filepath.Join(dir, "recovered", name)
+				err = freezeGuideSnapshot(ctx, path, snapshot)
+			}
+			if err != nil {
 				return out, err
 			}
 		}
@@ -222,13 +233,15 @@ func (paperGuideSource) Read(ctx context.Context, path string) (paperguide.Guide
 		return snap, paperguide.ErrEvidence
 	}
 	defer f.Close()
-	e = json.NewDecoder(io.LimitReader(f, maxGuideSnapshotBytes)).Decode(&snap)
-	name := filepath.Base(path)
-	boundPath := strings.Contains(name, "-"+paperguide.SourceCatalogVersion+"-")
-	if e == nil && (boundPath || snap.CatalogVersion == paperguide.SourceCatalogVersion) && name != snap.SnapshotFilename() {
+	if e := json.NewDecoder(io.LimitReader(f, maxGuideSnapshotBytes)).Decode(&snap); e != nil {
 		return paperguide.GuideSourceSnapshot{}, paperguide.ErrEvidence
 	}
-	return snap, e
+	name := filepath.Base(path)
+	boundPath := strings.Contains(name, "-"+paperguide.SourceCatalogVersion+"-")
+	if (boundPath || snap.CatalogVersion == paperguide.SourceCatalogVersion) && name != snap.SnapshotFilename() {
+		return paperguide.GuideSourceSnapshot{}, paperguide.ErrEvidence
+	}
+	return snap, nil
 }
 func resolvePaperGuideModel(ctx context.Context, scope paperguide.Scope, ref string) (paperguide.ModelIdentity, map[string]any, error) {
 	if ref == "" {

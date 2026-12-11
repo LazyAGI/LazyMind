@@ -151,8 +151,8 @@ export default function ConversationGroups({ assistants, onChanged, onNewChatInG
       const generation = pollGenerationRef.current;
       try {
         await refreshGroups();
-        if (isTaskConv || projectsOnly || disposed) return;
-        const latest = await getLatestOrganizerState();
+        if (projectsOnly || disposed) return;
+        const latest = await getLatestOrganizerState(isTaskConv);
         if (disposed || generation !== pollGenerationRef.current) return;
         setFreeCount(latest.free_conversation_count ?? null);
         setHasRecentResult(Boolean(latest.latest_successful_run_id));
@@ -172,7 +172,7 @@ export default function ConversationGroups({ assistants, onChanged, onNewChatInG
   }, [mode, refreshGroups, refreshActiveRun, isTaskConv, projectsOnly]);
 
   const isProjectEditor = editing === "new-project" || (typeof editing === "object" && editing?.kind === "project");
-  const namesLocked = !isTaskConv && !!latestRun && activeStatuses.has(latestRun.status);
+  const namesLocked = !!latestRun && activeStatuses.has(latestRun.status);
   const canceledRestartBlocked = latestRun?.status === "canceled" && !latestRun.can_restart;
   const startHint = freeCount === 0 ? t("conversationOrganizer.noFreeConversations")
     : canceledRestartBlocked ? t("conversationOrganizer.blockedHint") : undefined;
@@ -227,7 +227,7 @@ export default function ConversationGroups({ assistants, onChanged, onNewChatInG
     try {
       const next = !restart && previous && (previous.status === "failed" || previous.status === "canceled") && previous.can_retry
         ? await runAction(previous.id, "retry")
-        : await startOrganizerRun();
+        : await startOrganizerRun(isTaskConv);
       if (generation !== pollGenerationRef.current) return;
       setLatestRun(next);
       setRun(next);
@@ -248,7 +248,7 @@ export default function ConversationGroups({ assistants, onChanged, onNewChatInG
     setResultLoading(true);
     setDrawerOpen(true);
     try {
-      const latest = await getLatestSuccessfulOrganizerRun();
+      const latest = await getLatestSuccessfulOrganizerRun(isTaskConv);
       setRun(latest);
       setHasRecentResult(Boolean(latest));
     } catch { setResultLoadFailed(true); } finally { setResultLoading(false); }
@@ -318,12 +318,12 @@ export default function ConversationGroups({ assistants, onChanged, onNewChatInG
 
   return <section className={`conversation-groups conversation-groups--${mode}`}>
     {mode !== "organizer" && <SidebarGroups assistants={assistants} projectsOnly={projectsOnly} isTaskConv={isTaskConv} includeProjects={includeProjects} showTypeHeading={showTypeHeading} batchSelection={batchSelection} namesLocked={namesLocked} groups={groups} searchText={searchText} currentConversationId={currentConversationId} onNew={id => onNewChatInGroup?.(id, Boolean(groups.find(g => g.id === id)?.is_task_conv))} onEdit={showEditor} onRemove={removeGroup} />}
-    {mode !== "groups" && !isTaskConv &&
+    {mode !== "groups" &&
     <div className="conversation-organizer-entry">
       {latestRun && activeStatuses.has(latestRun.status) ? <Tooltip title={progressLabel(latestRun)}><Button className="conversation-organizer-active" type="text" onClick={openRecentRun}>{progressLabel(latestRun)}</Button></Tooltip>
         : hasRecentResult ? <Tooltip title={t("conversationOrganizer.viewResult")}><Button className="conversation-organizer-start" type="text" icon={<CheckCircleOutlined />} onClick={() => void openLatest()}>{t("conversationOrganizer.viewResult")}<span className="organizer-unread-dot" /></Button></Tooltip>
         : latestRun?.status === "failed" ? <Tooltip title={t("conversationOrganizer.failedEntry")}><Button className="conversation-organizer-start" type="text" icon={<CloseCircleOutlined />} onClick={openRecentRun}>{t("conversationOrganizer.failedEntry")}</Button></Tooltip>
-        : <Tooltip title={startHint || t("conversationOrganizer.organize")}><Button className="conversation-organizer-start" type="text" loading={starting} disabled={starting || freeCount === 0 || canceledRestartBlocked} icon={<HighlightOutlined />} onClick={() => void beginOrganize(latestRun, true)}>{t(starting ? "conversationOrganizer.starting" : "conversationOrganizer.organize")}</Button></Tooltip>}
+        : <Tooltip title={startHint || t("conversationOrganizer.organize")}><Button className="conversation-organizer-start" type="text" loading={starting} disabled={starting || freeCount === 0 || (isTaskConv && freeCount === null) || canceledRestartBlocked} icon={<HighlightOutlined />} onClick={() => void beginOrganize(latestRun, true)}>{t(starting ? "conversationOrganizer.starting" : "conversationOrganizer.organize")}</Button></Tooltip>}
       {latestRun && <Dropdown trigger={["click"]} placement="bottomRight" menu={{ items: [
         { key: "recent", icon: <HistoryOutlined />, label: t("conversationOrganizer.recentResult"), onClick: openRecentRun },
       ] }}><Tooltip title={t("conversationOrganizer.more")}><Button className="conversation-organizer-more" type="text" size="small" icon={<EllipsisOutlined />} aria-label={t("conversationOrganizer.more")} /></Tooltip></Dropdown>}

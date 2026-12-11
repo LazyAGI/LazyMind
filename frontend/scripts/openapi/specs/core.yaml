@@ -2715,6 +2715,8 @@ components:
                         properties: {}
                         type: object
                     type: array
+                thinking_activity:
+                    type: string
                 thinking_duration_s:
                     format: int64
                     type: integer
@@ -4551,6 +4553,10 @@ components:
                         properties: {}
                         type: object
                     type: array
+                synthetic_source:
+                    type: string
+                thinking_activity:
+                    type: string
                 thinking_time_s:
                     format: int64
                     type: integer
@@ -4802,6 +4808,8 @@ components:
                 free_conversation_count:
                     format: int64
                     type: integer
+                is_task_conv:
+                    type: boolean
                 latest_successful_run_id:
                     nullable: true
                     type: string
@@ -8397,6 +8405,7 @@ components:
                         - same
                         - clear_required
                         - probe_failed
+                        - rag_unavailable
                     type: string
                 signature_status:
                     type: string
@@ -10201,6 +10210,7 @@ components:
                         - timeout
                         - connection_error
                         - invalid_response
+                        - response_too_large
                         - empty_response
                         - upstream_error
                         - configuration_changed
@@ -25898,6 +25908,12 @@ paths:
     /api/core/conversation-organizer-runs:
         post:
             operationId: startConversationOrganizer
+            parameters:
+                - in: query
+                  name: is_task_conv
+                  required: false
+                  schema:
+                    type: boolean
             responses:
                 "202":
                     content:
@@ -26162,6 +26178,12 @@ paths:
     /api/core/conversation-organizer-runs:latest:
         get:
             operationId: getLatestConversationOrganizer
+            parameters:
+                - in: query
+                  name: is_task_conv
+                  required: false
+                  schema:
+                    type: boolean
             responses:
                 "200":
                     content:

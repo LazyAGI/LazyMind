@@ -9,9 +9,9 @@ import (
 )
 
 // latestOrganizerResult excludes older, superseded results from the review gate.
-func latestOrganizerResult(tx *gorm.DB, uid string) (orm.ConversationOrganizerRun, error) {
+func latestOrganizerResult(tx *gorm.DB, uid string, isTask bool) (orm.ConversationOrganizerRun, error) {
 	var run orm.ConversationOrganizerRun
-	err := tx.Where("user_id=? AND status IN ?", uid, []string{"succeeded", "undone", "confirmed"}).Order("created_at DESC").Take(&run).Error
+	err := tx.Where("user_id=? AND is_task_conv=? AND status IN ?", uid, isTask, []string{"succeeded", "undone", "confirmed"}).Order("created_at DESC").Take(&run).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return run, nil
 	}
@@ -22,7 +22,7 @@ func runDTO(ctx context.Context, db *gorm.DB, row orm.ConversationOrganizerRun, 
 	var counts organizerResult
 	_ = json.Unmarshal(row.ResultJSON, &counts)
 	var latestID string
-	_ = db.WithContext(ctx).Model(&orm.ConversationOrganizerRun{}).Select("id").Where("user_id=? AND status IN ?", row.UserID, []string{"succeeded", "undone", "confirmed"}).Order("created_at DESC").Limit(1).Scan(&latestID).Error
+	_ = db.WithContext(ctx).Model(&orm.ConversationOrganizerRun{}).Select("id").Where("user_id=? AND is_task_conv=? AND status IN ?", row.UserID, row.IsTaskConv, []string{"succeeded", "undone", "confirmed"}).Order("created_at DESC").Limit(1).Scan(&latestID).Error
 	// The checkpoint version counts completed batches until final reconciliation starts.
 	var checkpoint struct {
 		Version int64 `json:"version"`

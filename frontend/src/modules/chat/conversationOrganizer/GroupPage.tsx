@@ -34,7 +34,7 @@ export default function ConversationGroupPage() {
   const { t } = useTranslation();
   const modelGuard = useChatModelProviderGuard();
   const [group, setGroup] = useState<ConversationGroup | null>(null);
-  const namesLocked = useOrganizerNameLock(!group?.is_task_conv);
+  const namesLocked = useOrganizerNameLock(Boolean(group), Boolean(group?.is_task_conv));
   const [conversations, setConversations] = useState<ConversationGroupMember[]>([]);
   const [nextPageToken, setNextPageToken] = useState("");
   const [loading, setLoading] = useState(true);

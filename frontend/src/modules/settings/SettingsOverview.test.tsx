@@ -66,6 +66,7 @@ vi.mock("@/modules/modelProvider/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/modelProvider/api")>();
   return { ...actual, modelProvidersApi: { ...actual.modelProvidersApi, apiCoreModelProvidersWithGroupsGet: mocks.fetchConfiguredProviders } };
 });
+vi.mock("./ModelSharingSettings", () => ({ default: () => <div>Model sharing settings</div> }));
 vi.mock("./QuickModelSettings", () => ({ default: () => <div>Model configuration</div> }));
 vi.mock("@/api/generated/core-client", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/api/generated/core-client")>(),
@@ -353,17 +354,22 @@ describe("Settings overview", () => {
     expect(routeParams().get("return_to")).toBe("/agent/chat/home/test-conversation");
   });
 
-  it.each([["users", "userManagement"], ["groups", "groupManagement"]])(
+  it.each([
+    ["users", "admin.userManagement"],
+    ["groups", "admin.groupManagement"],
+    ["sharing", "settingsPage.organization.sharingTab"],
+  ])(
     "opens the %s organization tab from the overview", async (view, labelKey) => {
       mocks.mode = "cloud";
       const t = await renderOverview();
       const organization = card(t("settingsPage.sections.organization"));
-      const title = t(`admin.${labelKey}`);
+      const title = t(labelKey);
       fireEvent.click(organization.getByRole("button", { name: t("settingsPage.goToDetailAria", { title }) }));
       expect(await screen.findByRole("tab", { name: title, selected: true })).toBeVisible();
       expect(document.querySelector("[data-overview-highlight]")).toBeNull();
       expect(routeParams().get("section")).toBe("organization");
       expect(routeParams().get("view")).toBe(view);
+      if (view === "sharing") expect(screen.getByText("Model sharing settings")).toBeVisible();
       expect(routeParams().get("return_to")).toBe("/agent/chat/home/test-conversation");
     },
   );

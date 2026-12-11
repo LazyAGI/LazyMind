@@ -90,6 +90,21 @@ class EvidenceArtifactTests(unittest.TestCase):
         self.assertEqual(order, [(name, action) for role in ('source', 'target')
                                 for name, action in [(role + '.exe', '/S --full-install'), (role, 'verify'), (uninstall.name, '/S')]])
 
+    def test_windows_default_install_resolves_split_program_and_data(self):
+        local = self.root / 'User With Spaces'
+        app = local / 'Programs/LazyMind/App'
+        data = app.with_name('Data')
+        with self.subTest(layout='legacy'):
+            self.assertEqual(PROBE['windows_default_install_paths'](local), (app.parent, local / 'LazyMind'))
+        app.mkdir(parents=True)
+        (app / '.lazymind-installed').touch()
+        with self.subTest(layout='missing data marker'), self.assertRaises(ValueError):
+            PROBE['windows_default_install_paths'](local)
+        data.mkdir()
+        (data / '.lazymind-data-owner').write_text('owner')
+        with self.subTest(layout='split program and data'):
+            self.assertEqual(PROBE['windows_default_install_paths'](local), (app, data))
+
     def test_fixture_data_accepts_native_windows_and_posix_paths(self):
         prefix = 'partitions/_default'
         data = self.root / prefix / 'data' / 'segment.parquet'

@@ -708,6 +708,31 @@ func TestApplyIntentOperationsRejectsInvalidBatch(t *testing.T) {
 	}
 }
 
+func TestApplyIntentReplacementRequiresOldItemAndIsAtomic(t *testing.T) {
+	doc := map[string]any{"revision": 2, "constraints": []string{"English", "Three paragraphs"}}
+	before, _ := json.Marshal(doc)
+	_, err := applyIntentOperations(doc, []IntentOperation{
+		{Op: "add", Field: "corrections", Value: "New detail"},
+		{Op: "supersede", Field: "constraints", Value: "Chinese"},
+	})
+	after, _ := json.Marshal(doc)
+	if err == nil || string(before) != string(after) {
+		t.Fatalf("invalid replacement mutated baseline: %s, %v", after, err)
+	}
+	updated, err := applyIntentOperations(doc, []IntentOperation{
+		{Op: "supersede", Field: "constraints", Value: "English"},
+		{Op: "add", Field: "constraints", Value: "Chinese"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	constraints, _ := json.Marshal(updated["constraints"])
+	superseded, _ := json.Marshal(updated["superseded"])
+	if string(constraints) != `["Three paragraphs","Chinese"]` || string(superseded) != `["English"]` {
+		t.Fatalf("replacement reversed or lost constraints: %#v", updated)
+	}
+}
+
 func TestMergeIntentUpdatedIntoExtPreservesExistingFields(t *testing.T) {
 	ext := json.RawMessage(`{"mentions":[{"id":"m1"}]}`)
 	intent := &IntentUpdatedEvent{
@@ -1237,6 +1262,11 @@ func TestBuildChatHistoryExtPreservesSyntheticSource(t *testing.T) {
 				t.Fatalf("history lost message source: %s %v", ext, err)
 			}
 			previous := orm.ChatHistory{Ext: ext}
+			item := chatHistoryToResponseItem(previous)
+			got, present := item["synthetic_source"]
+			if (source == "" && present) || (source != "" && got != source) {
+				t.Fatalf("history response source = %v, want %q", got, source)
+			}
 			regenerated := buildChatHistoryExtWithTrail(map[string]any{"query": query}, query, nil,
 				chatPersistTarget{IsRegeneration: true, Existing: &previous})
 			payload.SyntheticSource = ""

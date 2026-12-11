@@ -22,11 +22,16 @@ export async function deleteConversationGroup(groupId: string) {
 }
 export async function assignConversation(groupId: string, conversationId: string, placement?: { target_conversation_id: string; position: 'before' | 'after' }) { await client.assignConversationGroup({ groupId, conversationGroupAssignRequest: { conversation_id: conversationId, ...placement } }); }
 export async function removeConversation(groupId: string, conversationId: string) { await client.removeConversationGroupMember({ groupId, conversationId }); }
-export async function startOrganizerRun() { return (await client.startConversationOrganizer()).data.run; }
+export async function startOrganizerRun(isTaskConv = false) { return (await client.startConversationOrganizer({ isTaskConv })).data.run; }
 export async function getOrganizerRun(runId: string) { return (await client.getConversationOrganizer({ runId })).data.run; }
-export async function getLatestOrganizerState() { return (await client.getLatestConversationOrganizer()).data; }
-export async function getLatestSuccessfulOrganizerRun() {
-  const latest = await getLatestOrganizerState();
+export async function getLatestOrganizerState(isTaskConv = false) {
+  const { data } = await client.getLatestConversationOrganizer({ isTaskConv });
+  // Older servers ignore the task filter and return the quick-chat run.
+  if (Boolean(data.is_task_conv) !== isTaskConv) return { run: null, latest_successful_run_id: null, free_conversation_count: undefined };
+  return data;
+}
+export async function getLatestSuccessfulOrganizerRun(isTaskConv = false) {
+  const latest = await getLatestOrganizerState(isTaskConv);
   return latest.latest_successful_run_id
     ? (await client.getConversationOrganizer({ runId: latest.latest_successful_run_id })).data.run
     : null;

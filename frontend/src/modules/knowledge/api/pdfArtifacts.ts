@@ -122,11 +122,14 @@ export async function ensureDocumentParsed(datasetId: string, documentId: string
   const response = await axiosInstance.post<Envelope<DocumentParseResult>>(`${documentBase(datasetId, documentId)}:ensure-parsed`, {}, { silentError: true } as never);
   return response.data.data || response.data as unknown as DocumentParseResult;
 }
-export async function retryDocumentParsed(datasetId: string, documentId: string): Promise<void> {
+export async function retryDocumentParsed(datasetId: string, documentId: string): Promise<DocumentParseResult | undefined> {
   const response = await axiosInstance.post(`${documentBase(datasetId, documentId)}:reparse`, {}, { headers: { "Idempotency-Key": crypto.randomUUID() } });
   const result = response.data.data || response.data;
   const item = result.items?.[0];
-  if (!item || item.resource_status === "failed" || item.processing_status === "failed" || item.resource_status === "unconfirmed") {
+  if (item?.resource_status === "failed" || item?.processing_status === "failed") {
+    return { status: "failed", task_id: item.task_id, error: item.processing_error ?? item.error };
+  }
+  if (!item || item.resource_status === "unconfirmed") {
     throw new Error(item?.error?.message || "解析重试未提交，请刷新文档状态后核对。");
   }
 }
@@ -330,7 +333,7 @@ export function validatePdfLayoutBlocks(blocks: PdfLayoutBlock[], pageCount: num
   const coveredPages = new Set(positioned.map((block) => block.page)).size;
   const minimumCoverage = Math.max(1, Math.ceil(pageCount * 0.6));
   if (!positioned.length || malformed || coveredPages < minimumCoverage) {
-    throw new Error("Reader 布局结果不完整，无法可靠重建 PDF；请在“重新解析”中选择“全部重新解析（MinerU）”后再试");
+    throw new Error("Reader 布局结果不完整，无法可靠重建 PDF；请在论文集中对该论文执行“重新解析”后再试");
   }
 }
 

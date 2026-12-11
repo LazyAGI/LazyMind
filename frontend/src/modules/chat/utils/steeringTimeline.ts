@@ -88,7 +88,7 @@ export function applySteeringTimeline(
       model_output: modelOutput || template.model_output,
       steering_segment: undefined, steering_follow_up_id: undefined,
       knowledge_segment: 0, knowledge_confirmations: cards,
-      role: RoleTypes.ASSISTANT, delta: "", raw_delta: "", reasoning_content: "",
+      role: RoleTypes.ASSISTANT, delta: "", raw_delta: "", reasoning_content: "", thinking_activity: undefined,
     });
   }
   for (const item of items) {
@@ -101,7 +101,7 @@ export function applySteeringTimeline(
       const split = previous.model_output
         ? splitModelOutputContent(item.assistant_segment || "", item.reasoning_content)
         : { content: item.assistant_segment || "", reasoning_content: item.reasoning_content || "" };
-      previous = { ...previous, delta: split.content, raw_delta: item.assistant_segment || "", reasoning_content: split.reasoning_content, intent_updated: item.intent_updated };
+      previous = { ...previous, delta: split.content, raw_delta: item.assistant_segment || "", reasoning_content: split.reasoning_content, thinking_activity: undefined, intent_updated: item.intent_updated };
     }
     // A steering interruption can happen before the provider emits any
     // user-facing answer. In that case the optimistic assistant row may only

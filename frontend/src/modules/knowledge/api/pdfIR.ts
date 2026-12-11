@@ -6,6 +6,7 @@ export interface PdfIRTarget { dataset: string; document: string; canWrite?: boo
 export interface PdfIRTableCell { text: string; row_span: number; col_span: number; header?: boolean }
 export interface PdfIRTable {
   rows: Array<{cells: PdfIRTableCell[]}>;
+  header_review?: number[];
   captions: string[];
   footnotes: string[];
   number?: string;
@@ -13,7 +14,7 @@ export interface PdfIRTable {
   warnings?: string[];
 }
 export interface PdfIRImage {captions:string[];footnotes:string[];number?:string;related_blocks:Array<{block_id:string;relation:"caption"|"mention"}>;warnings?:string[]}
-export interface PdfIRBlock { id: string; type: string; page: number; bbox?: [number, number, number, number]; latex?: string; text?: string; table?: PdfIRTable; image?: PdfIRImage }
+export interface PdfIRBlock { id: string; type: string; page: number; bbox?: [number, number, number, number]; latex?: string; formula_study?: { latex?: string; bbox?: PdfIRBlock['bbox']; combined_into?: string; incomplete?: boolean }; text?: string; table?: PdfIRTable; image?: PdfIRImage }
 export interface PdfIRDocument {
   version: 1; projection_version?: number; source_sha256: string;
   parser: { name: string; model: string };
@@ -33,6 +34,36 @@ export function usablePdfIR(state: PdfIRState, sourceHash?: string): PdfIRDocume
 export function pdfIRQuotaWaiting(state?: { status: string; error_code?: string }): boolean {
   return state?.status === 'queued' && state.error_code === 'reading_quota_exhausted';
 }
+const mineruAuthMessage = 'MinerU 鉴权失败，请检查或更新 MinerU API Key 后重试。';
+const sizeLimitMessage = 'PDF 解析结果超过 32 MiB，请缩小或拆分原文件后重试。';
+const parserUnavailableMessage = 'PDF 解析服务不可用，请检查 MinerU 配置后重试。';
+const unknownDiagnostic = 'PDF 解析未完成，请稍后重试。';
+
+const legacyPdfIRMessages = new Map([
+  ['PDF parsing failed or was canceled. Retry parsing.', 'PDF 解析失败或已取消，请重试解析。'],
+  ['PDF IR artifact is invalid; retry parsing', 'PDF 解析结果无法读取，请重新解析。'],
+  ['PDF IR artifact is missing; retry parsing', '找不到 PDF 解析结果，请重新解析。'],
+  ['Existing MinerU result lacks usable structure. Parse this PDF to add reading structure.', '已有 MinerU 结果缺少可用的文档结构，请重新解析。'],
+  ['MinerU result has invalid layout data', 'MinerU 返回的版面数据无法读取，请重新解析。'],
+  ['PDF reading structure exceeds the 32 MiB limit. Use a smaller PDF or split the original PDF into smaller documents.', sizeLimitMessage],
+  ['MinerU configuration unavailable', parserUnavailableMessage],
+  ['PDF IR requires an original PDF', '找不到 PDF 原文件，请检查附件后重试。'],
+]);
+
+export function pdfIRDiagnostic(errorMessage?: string, errorCode?: string): string | undefined {
+  const raw = errorMessage?.trim() || '';
+  if (errorCode === 'mineru_auth_failed' || /^MinerU HTTP (401|403)\b/i.test(raw)) return mineruAuthMessage;
+  if (errorCode === 'pdf_ir_too_large') return sizeLimitMessage;
+  if (errorCode === 'reading_quota_exhausted') {
+    if (raw === 'PDF 解析额度已用尽' || /^每日自动额度已用尽：PDF 解析今日已用 \d+\/\d+ 篇，将于次日自动继续$/.test(raw)) return raw;
+    return '今日 PDF 自动解析额度已用尽，任务将于次日继续。';
+  }
+  if (!raw && !errorCode) return undefined;
+  // Keep existing Chinese descriptions while replacing unknown parser text.
+  if (raw === mineruAuthMessage || (/\p{Script=Han}/u.test(raw) && !/[a-z]/i.test(raw))) return raw;
+  return legacyPdfIRMessages.get(raw) || unknownDiagnostic;
+}
+
 const pdfIRUrl = (dataset: string, document: string) =>
   `${BASE_URL}/api/core/datasets/${encodeURIComponent(dataset)}/documents/${encodeURIComponent(document)}/pdf-ir`;
 
@@ -49,7 +80,7 @@ export async function requestPdfIR(dataset: string, document: string, force: boo
   try {
     const response = await axiosInstance.post<{ data: PdfIRState }>(pdfIRUrl(dataset, document), { force }, { silentError: true } as never);
     const state = response.data.data;
-    if (state.status === 'unavailable') throw new PdfIRSubmissionError(state.error_message || 'PDF 解析服务不可用，请检查 MinerU 配置后重试。');
+    if (state.status === 'unavailable') throw new PdfIRSubmissionError(pdfIRDiagnostic(state.error_message, state.error_code) || parserUnavailableMessage);
     return state;
   } catch (error) {
     const status = (error as { response?: { status?: number } } | undefined)?.response?.status;

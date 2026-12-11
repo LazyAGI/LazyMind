@@ -1,6 +1,6 @@
 import { embedSlideAssetsForExport } from './slideAssets';
 import { useCallback, useEffect, useState } from 'react';
-import { Checkbox, Modal } from 'antd';
+import { Checkbox, message, Modal } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { axiosInstance, BASE_URL } from '@/components/request';
 import type {
@@ -10,6 +10,7 @@ import type {
   WorkflowTabAction,
 } from '@/modules/chat/store/workflowPanel';
 import { resolveCoreAssetUrl, resolveMarkdownImageUrlAsync, isExpiredSignedUrl } from '@/modules/knowledge/utils/imageUrl';
+import { downloadWorkflowFile, getWorkflowDownloadHost, WorkflowDownloadCancelled } from '@/modules/chat/utils/workflowDownload';
 import {
   declaredSlideFontFamilies,
   extractHtmlFromArtifact,
@@ -144,17 +145,6 @@ async function collectPresentationPages(
   }));
 }
 
-function downloadBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
-}
-
 async function resolveExportError(error: unknown, fallback: string): Promise<string> {
   const responseData = (error as { response?: { data?: unknown } })?.response?.data;
   if (responseData instanceof Blob) {
@@ -213,7 +203,8 @@ export function PresentationExportAction({
     if (exporting) return;
     setExporting(true);
     setExportError(null);
-    const receive = (response: { data: Blob; headers?: Record<string, unknown> }, filename: string) => {
+    const saveInHost = getWorkflowDownloadHost() !== null;
+    const receive = async (response: { data: Blob; headers?: Record<string, unknown> }, filename: string) => {
       const quality = response.headers?.['x-lazymind-pptx-quality'];
       if (quality !== 'passed') {
         setFallback({ blob: response.data, filename });
@@ -221,7 +212,8 @@ export function PresentationExportAction({
         return;
       }
       setFallback(null);
-      downloadBlob(response.data, filename);
+      await downloadWorkflowFile({ blob: response.data, filename });
+      if (saveInHost) message.success(t('chat.workflowExportSaved'));
     };
     const requestPptx = async (body: Record<string, unknown>, filename: string, reviewOnly = false) => {
       try {
@@ -229,13 +221,13 @@ export function PresentationExportAction({
           `${BASE_URL}/api/core/exporters/${encodeURIComponent(action.provider)}:export${reviewOnly ? '?review_only=true' : ''}`,
           body, { responseType: 'blob', timeout: 20 * 60 * 1000 },
         );
-        receive(response, filename);
+        await receive(response, filename);
       } catch (error) {
         const response = (error as { response?: { status: number; data: Blob; headers?: Record<string, unknown> } }).response;
         const quality = response?.headers?.['x-lazymind-pptx-quality'];
         if (response?.status === 422 && response.data instanceof Blob &&
           (quality === 'needs_revision' || quality === 'unavailable')) {
-          receive(response, filename);
+          await receive(response, filename);
         } else throw error;
       }
     };
@@ -263,6 +255,7 @@ export function PresentationExportAction({
       const slideInputs = pages.map((page, index) => ({ ...page, pageNo: index + 1 }));
       if (mode === 'pdf') {
         await exportHtmlSlidesAsRasterPdf(slideInputs, filename, { sessionId: session.session_id });
+        if (saveInHost) message.success(t('chat.workflowExportSaved'));
       } else if (mode === 'raster') {
         await checkFinalFile(await exportHtmlSlidesAsRasterPptx(slideInputs, { sessionId: session.session_id }), filename);
       } else {
@@ -272,6 +265,10 @@ export function PresentationExportAction({
         await requestPptx({ format: 'editable-pptx', pages: exportPages, filename, embed_fonts: embedFonts }, filename);
       }
     } catch (error) {
+      if (error instanceof WorkflowDownloadCancelled) {
+        message.info(t('chat.workflowExportSaveCanceled'));
+        return;
+      }
       setExportError(error instanceof ExportPageError
         ? t('chat.workflowExportPageFailed', { page: error.page }) + ' ' +
           await resolveExportError(error.cause, t('chat.workflowExportInvalidHtml'))
@@ -297,7 +294,14 @@ export function PresentationExportAction({
           {exporting ? t('chat.workflowExportingPptx') : (action.label || t('chat.workflowExportPptx'))}
         </button>
         {exportError && <span className='composite-toolbar__error'>{exportError}</span>}
-        {fallback && <button type='button' disabled={exporting} onClick={() => downloadBlob(fallback.blob, fallback.filename)}>
+        {fallback && <button type='button' disabled={exporting} onClick={async () => {
+          try {
+            await downloadWorkflowFile(fallback);
+          } catch (error) {
+            if (error instanceof WorkflowDownloadCancelled) message.info(t('chat.workflowExportSaveCanceled'));
+            else setExportError(await resolveExportError(error, t('chat.workflowExportFailed')));
+          }
+        }}>
           {t('chat.workflowExportDownloadFallback')}
         </button>}
       </div>

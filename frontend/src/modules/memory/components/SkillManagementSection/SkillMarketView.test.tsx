@@ -1,7 +1,11 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { MarketSkillAsset } from "./skillMarketMockData";
 import SkillMarketView from "./SkillMarketView";
+import i18n from "@/i18n";
+import { setupAntdStaticCleanup } from "@/test/antdStatic";
+
+setupAntdStaticCleanup();
 
 const skill = (id: string, provider?: string): MarketSkillAsset => ({
   id,
@@ -23,6 +27,7 @@ const t = (key: string, values?: Record<string, unknown>) => {
     'admin.memorySkillMarketCategories.research': '检索与研究',
     'admin.memorySkillMarketCategories.office': '数据与办公',
     'admin.memorySkillMarketDetail': '详情',
+    'admin.memoryBuiltinSkillDownloadDetails': '查看详情',
     'admin.memorySkillMarketInstall': '安装',
     'admin.memorySkillInstalledBadge': '已安装',
     'admin.memorySkillMarketDelete': '删除',
@@ -37,6 +42,37 @@ const props = () => ({
 });
 
 describe("SkillMarketView", () => {
+  it('keeps failed download details available after eight seconds and after closing the dialog without reinstalling', async () => {
+    await i18n.changeLanguage('zh-CN');
+    const callbacks = props();
+    const failed = skill('failed-writer');
+    const error = { response: { status: 502, data: { code: 2003147, data: { source_failures: [
+      { source: 'origin', reason: 'unreachable' },
+      { source: 'modelscope', reason: 'missing' },
+      { source: 'hugging_face', reason: 'invalid_package' },
+    ] } } } };
+    const { rerender } = render(<SkillMarketView {...callbacks} skillAssets={[failed, skill('other')]} installErrors={new Map([[failed.id, error]])} />);
+    vi.useFakeTimers();
+    try {
+      act(() => vi.advanceTimersByTime(9000));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(screen.getAllByRole('button', { name: '查看详情' })).toHaveLength(1);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      fireEvent.click(screen.getByRole('button', { name: '查看详情' }));
+      const dialog = within(await screen.findByRole('dialog'));
+      expect(dialog.getAllByRole('listitem').map(item => item.textContent)).toEqual([
+        '原下载源：无法连接下载源', 'ModelScope：安装包不存在', 'Hugging Face：安装包校验不通过',
+      ]);
+      fireEvent.click(dialog.getByRole('button', { name: /关\s*闭/ }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    }
+    expect(callbacks.onInstall).not.toHaveBeenCalled();
+    rerender(<SkillMarketView {...callbacks} skillAssets={[failed]} installErrors={new Map()} />);
+    expect(screen.queryByRole('button', { name: '查看详情' })).not.toBeInTheDocument();
+  });
+
   it('uses the actual page count while showing the actual skill total and retaining the page-size target', () => {
     const callbacks = props();
     render(<SkillMarketView {...callbacks} skillAssets={[skill('writer')]} total={89} pageCount={6} />);

@@ -52,7 +52,10 @@ func sameAdaptivePublication(a, b map[string]string) bool {
 
 func adaptiveCanPublish(db *gorm.DB, v orm.WorkflowConversationVersion, files map[string]string) (bool, error) {
 	if v.Ordinal == 0 {
-		return false, nil
+		editable, err := adaptiveVersionEditable(db, v)
+		if err != nil || !editable {
+			return false, err
+		}
 	}
 	reference := v.PublishedRevisionID
 	if reference != "" {

@@ -1060,11 +1060,22 @@ describe("ChatModelSelector", () => {
   });
 });
 
-it('loads a paper draft catalog without a nonexistent conversation and isolates its selection',async()=>{
- fetchCatalogMock.mockResolvedValue(catalog());
- render(<ChatModelSelector draftSelectionKey="pdf-reading-draft"/>);
- await waitFor(()=>expect(fetchCatalogMock).toHaveBeenCalledWith(undefined,expect.any(AbortSignal)));
- await waitFor(()=>expect(useModelSelectionStore.getState().selections['pdf-reading-draft']?.model_id).toBe('deepseek-v3'));
+it("keeps a fixed document draft choice local to that draft", async () => {
+  fetchCatalogMock.mockResolvedValue(catalog());
+  const view = render(<ChatModelSelector key="draft-a" draftSelectionKey="draft-a" />);
+  fireEvent.click(await screen.findByRole("button", { name: "当前模型：DeepSeek · DeepSeek-V3" }));
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.click(dialog.getByRole("button", { name: /GPT-4o/ }));
+
+  expect(await screen.findByRole("button", { name: /当前模型：.*GPT-4o/ })).toBeInTheDocument();
+  expect(fetchCatalogMock).toHaveBeenCalledWith(undefined, expect.any(AbortSignal));
+  expect(useModelSelectionStore.getState().selections["draft-a"]?.model_id).toBe("gpt-4o");
+  expect(updateDefaultChatModel).not.toHaveBeenCalled();
+  expect(updateConversationChatModel).not.toHaveBeenCalled();
+
+  view.rerender(<ChatModelSelector key="draft-b" draftSelectionKey="draft-b" />);
+  expect(await screen.findByRole("button", { name: "当前模型：DeepSeek · DeepSeek-V3" })).toBeInTheDocument();
+  expect(useModelSelectionStore.getState().selections["draft-b"]?.model_id).toBe("deepseek-v3");
 });
 
 

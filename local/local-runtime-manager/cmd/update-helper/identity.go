@@ -16,6 +16,7 @@ import (
 	"time"
 
 	update "github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/desktopupdate"
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/storagepath"
 )
 
 // Build tooling may inspect config before packaging. Runtime authorization uses
@@ -115,16 +116,23 @@ func verifyWindowsPolicyManifestDigest(ctx context.Context, executable string, c
 // Count actual verifier entries, including a process that is later timed out.
 // Builds and unpacked fixtures do not write to the installed desktop's log.
 func logInstalledManifestCheck(app string, c update.Config) {
-	base, err := update.RecoveryBase()
-	if err != nil || !strings.EqualFold(app, filepath.Join(base, "Programs", "LazyMind")) {
+	data, installed, err := storagepath.Resolve(app)
+	if err != nil {
 		return
 	}
-	root, err := os.OpenRoot(base)
+	if !installed {
+		base, err := update.RecoveryBase()
+		if err != nil || !strings.EqualFold(app, filepath.Join(base, "Programs", "LazyMind")) {
+			return
+		}
+		data = filepath.Join(base, "LazyMind")
+	}
+	root, err := os.OpenRoot(data)
 	if err != nil {
 		return
 	}
 	defer root.Close()
-	f, err := root.OpenFile(filepath.Join("LazyMind", "Logs", "desktop", "desktop-update-recovery.log"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600)
+	f, err := root.OpenFile(filepath.Join("Logs", "desktop", "desktop-update-recovery.log"), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600)
 	if err != nil {
 		return
 	}

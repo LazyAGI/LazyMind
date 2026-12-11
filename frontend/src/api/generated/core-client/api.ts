@@ -2232,6 +2232,7 @@ export interface ChatChunkResponse {
     'runtime_event'?: ChatRuntimeEvent;
     'seq'?: number;
     'sources'?: Array<object>;
+    'thinking_activity'?: string;
     'thinking_duration_s'?: number;
 }
 
@@ -3438,6 +3439,8 @@ export interface ConversationHistoryItem {
     'run_terminal'?: RunTerminal;
     'seq'?: number;
     'sources'?: Array<object>;
+    'synthetic_source'?: string;
+    'thinking_activity'?: string;
     'thinking_time_s'?: number;
 }
 export interface ConversationHistoryListResponse {
@@ -3597,6 +3600,7 @@ export type ConversationOrganizerItemUnassignedReasonEnum = typeof ConversationO
 
 export interface ConversationOrganizerLatestResponse {
     'free_conversation_count'?: number;
+    'is_task_conv'?: boolean;
     'latest_successful_run_id': string | null;
     'run': ConversationOrganizerRun | null;
 }
@@ -5604,7 +5608,8 @@ export const EmbeddingSwitchPreviewResponseOutcomeEnum = {
     Empty: 'empty',
     Same: 'same',
     ClearRequired: 'clear_required',
-    ProbeFailed: 'probe_failed'
+    ProbeFailed: 'probe_failed',
+    RagUnavailable: 'rag_unavailable'
 } as const;
 
 export type EmbeddingSwitchPreviewResponseOutcomeEnum = typeof EmbeddingSwitchPreviewResponseOutcomeEnum[keyof typeof EmbeddingSwitchPreviewResponseOutcomeEnum];
@@ -6977,6 +6982,7 @@ export const ModelProbeResponseCodeEnum = {
     Timeout: 'timeout',
     ConnectionError: 'connection_error',
     InvalidResponse: 'invalid_response',
+    ResponseTooLarge: 'response_too_large',
     EmptyResponse: 'empty_response',
     UpstreamError: 'upstream_error',
     ConfigurationChanged: 'configuration_changed',
@@ -17397,10 +17403,11 @@ export const ConversationGroupsApiAxiosParamCreator = function (configuration?: 
         /**
          *
          * @summary Get the active run or most recent result
+         * @param {boolean} [isTaskConv]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getLatestConversationOrganizer: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        getLatestConversationOrganizer: async (isTaskConv?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/api/core/conversation-organizer-runs:latest`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -17412,6 +17419,10 @@ export const ConversationGroupsApiAxiosParamCreator = function (configuration?: 
             const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
+
+            if (isTaskConv !== undefined) {
+                localVarQueryParameter['is_task_conv'] = isTaskConv;
+            }
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -17544,10 +17555,11 @@ export const ConversationGroupsApiAxiosParamCreator = function (configuration?: 
         /**
          *
          * @summary Freeze eligible free conversations and enqueue organization; return an existing active run on repeated start
+         * @param {boolean} [isTaskConv]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        startConversationOrganizer: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        startConversationOrganizer: async (isTaskConv?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/api/core/conversation-organizer-runs`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -17559,6 +17571,10 @@ export const ConversationGroupsApiAxiosParamCreator = function (configuration?: 
             const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
+
+            if (isTaskConv !== undefined) {
+                localVarQueryParameter['is_task_conv'] = isTaskConv;
+            }
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -17806,11 +17822,12 @@ export const ConversationGroupsApiFp = function(configuration?: Configuration) {
         /**
          *
          * @summary Get the active run or most recent result
+         * @param {boolean} [isTaskConv]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async getLatestConversationOrganizer(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ConversationOrganizerLatestResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.getLatestConversationOrganizer(options);
+        async getLatestConversationOrganizer(isTaskConv?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ConversationOrganizerLatestResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getLatestConversationOrganizer(isTaskConv, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ConversationGroupsApi.getLatestConversationOrganizer']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -17860,11 +17877,12 @@ export const ConversationGroupsApiFp = function(configuration?: Configuration) {
         /**
          *
          * @summary Freeze eligible free conversations and enqueue organization; return an existing active run on repeated start
+         * @param {boolean} [isTaskConv]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async startConversationOrganizer(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ConversationOrganizerRunResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.startConversationOrganizer(options);
+        async startConversationOrganizer(isTaskConv?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ConversationOrganizerRunResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.startConversationOrganizer(isTaskConv, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ConversationGroupsApi.startConversationOrganizer']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -18002,11 +18020,12 @@ export const ConversationGroupsApiFactory = function (configuration?: Configurat
         /**
          *
          * @summary Get the active run or most recent result
+         * @param {ConversationGroupsApiGetLatestConversationOrganizerRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getLatestConversationOrganizer(options?: RawAxiosRequestConfig): AxiosPromise<ConversationOrganizerLatestResponse> {
-            return localVarFp.getLatestConversationOrganizer(options).then((request) => request(axios, basePath));
+        getLatestConversationOrganizer(requestParameters: ConversationGroupsApiGetLatestConversationOrganizerRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<ConversationOrganizerLatestResponse> {
+            return localVarFp.getLatestConversationOrganizer(requestParameters.isTaskConv, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -18041,11 +18060,12 @@ export const ConversationGroupsApiFactory = function (configuration?: Configurat
         /**
          *
          * @summary Freeze eligible free conversations and enqueue organization; return an existing active run on repeated start
+         * @param {ConversationGroupsApiStartConversationOrganizerRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        startConversationOrganizer(options?: RawAxiosRequestConfig): AxiosPromise<ConversationOrganizerRunResponse> {
-            return localVarFp.startConversationOrganizer(options).then((request) => request(axios, basePath));
+        startConversationOrganizer(requestParameters: ConversationGroupsApiStartConversationOrganizerRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<ConversationOrganizerRunResponse> {
+            return localVarFp.startConversationOrganizer(requestParameters.isTaskConv, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -18151,6 +18171,13 @@ export interface ConversationGroupsApiGetConversationOrganizerRequest {
 }
 
 /**
+ * Request parameters for getLatestConversationOrganizer operation in ConversationGroupsApi.
+ */
+export interface ConversationGroupsApiGetLatestConversationOrganizerRequest {
+    readonly isTaskConv?: boolean
+}
+
+/**
  * Request parameters for listConversationGroups operation in ConversationGroupsApi.
  */
 export interface ConversationGroupsApiListConversationGroupsRequest {
@@ -18175,6 +18202,13 @@ export interface ConversationGroupsApiRemoveConversationGroupMemberRequest {
  */
 export interface ConversationGroupsApiRetryConversationOrganizerRequest {
     readonly runId: string
+}
+
+/**
+ * Request parameters for startConversationOrganizer operation in ConversationGroupsApi.
+ */
+export interface ConversationGroupsApiStartConversationOrganizerRequest {
+    readonly isTaskConv?: boolean
 }
 
 /**
@@ -18297,11 +18331,12 @@ export class ConversationGroupsApi extends BaseAPI {
     /**
      *
      * @summary Get the active run or most recent result
+     * @param {ConversationGroupsApiGetLatestConversationOrganizerRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public getLatestConversationOrganizer(options?: RawAxiosRequestConfig) {
-        return ConversationGroupsApiFp(this.configuration).getLatestConversationOrganizer(options).then((request) => request(this.axios, this.basePath));
+    public getLatestConversationOrganizer(requestParameters: ConversationGroupsApiGetLatestConversationOrganizerRequest = {}, options?: RawAxiosRequestConfig) {
+        return ConversationGroupsApiFp(this.configuration).getLatestConversationOrganizer(requestParameters.isTaskConv, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -18340,11 +18375,12 @@ export class ConversationGroupsApi extends BaseAPI {
     /**
      *
      * @summary Freeze eligible free conversations and enqueue organization; return an existing active run on repeated start
+     * @param {ConversationGroupsApiStartConversationOrganizerRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public startConversationOrganizer(options?: RawAxiosRequestConfig) {
-        return ConversationGroupsApiFp(this.configuration).startConversationOrganizer(options).then((request) => request(this.axios, this.basePath));
+    public startConversationOrganizer(requestParameters: ConversationGroupsApiStartConversationOrganizerRequest = {}, options?: RawAxiosRequestConfig) {
+        return ConversationGroupsApiFp(this.configuration).startConversationOrganizer(requestParameters.isTaskConv, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**

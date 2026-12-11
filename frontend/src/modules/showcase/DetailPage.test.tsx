@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DetailPage from "./DetailPage";
+import * as navigation from "@/runtime/externalNavigation";
 import { getShowcaseCase, listShowcaseCases, type ShowcaseCase } from "./api";
 
 vi.mock("react-i18next", () => ({
@@ -331,16 +332,61 @@ describe("Showcase DetailPage", () => {
     expect(screen.getByText("Configured deliverables")).toBeInTheDocument();
   });
 
-  it("renders interactive HTML results in a script-only sandbox", async () => {
+  it("opens only links in the active showcase asset through the host", async () => {
+    const source = "http://www.news.cn/fortune/";
+    const fetchAsset = vi.spyOn(window, "fetch").mockResolvedValue(new Response(
+      '<!doctype html><a href="' + source + '">新华网</a><a href="//example.org/report">Report</a><a href="#details">Details</a><a href="file:///tmp/demo">File</a>',
+      { headers: { "Content-Type": "text/html" } },
+    ));
+    const open = vi.spyOn(navigation, "openExternalUrl").mockResolvedValue(undefined);
     getShowcaseCaseMock.mockResolvedValue(showcaseCase([
       task("html", "HTML", "Interactive result", "html_preview_v1"),
     ]));
-    renderDetail();
-
-    const preview = await screen.findByTitle("Interactive result");
-    expect(preview).toHaveAttribute("src", "/showcase-assets/demo/1.0.0/preview.html");
-    expect(preview).toHaveAttribute("sandbox", "allow-scripts");
-    expect(preview.getAttribute("sandbox")).not.toContain("allow-same-origin");
-    expect(preview.closest(".showcase-result-body")).toHaveClass("is-html-preview");
+    try {
+      renderDetail();
+      const preview = await screen.findByTitle<HTMLIFrameElement>("Interactive result");
+      await waitFor(() => expect(preview.srcdoc).toContain('>新华网</a>'));
+      expect(fetchAsset).toHaveBeenCalledWith(
+        new URL("/showcase-assets/demo/1.0.0/preview.html", location.href).href,
+        expect.objectContaining({ credentials: "omit", redirect: "error", signal: expect.any(AbortSignal) }),
+      );
+      expect(preview).toHaveAttribute("sandbox", "allow-scripts");
+      expect(preview.closest(".showcase-result-body")).toHaveClass("is-html-preview");
+      const nonce = preview.srcdoc.match(/nonce: "([a-f\d]+)"/)?.[1];
+      expect(nonce).toBeTruthy();
+      const send = (url: string, origin = "null", frame = preview.contentWindow, token = nonce) =>
+        window.dispatchEvent(new MessageEvent("message", {
+          origin, source: frame, data: { type: "lazymind-preview-link", nonce: token, url },
+        }));
+      send(source, location.origin);
+      send(source, "null", window);
+      send(source, "null", preview.contentWindow, "wrong");
+      send("https://unlisted.example/");
+      send("file:///tmp/demo");
+      send("#details");
+      expect(open).not.toHaveBeenCalled();
+      send(source);
+      send("//example.org/report");
+      expect(open.mock.calls).toEqual([[source], [new URL("//example.org/report", location.href).href]]);
+    } finally {
+      open.mockRestore();
+      fetchAsset.mockRestore();
+    }
   });
+
+  it("does not fetch a showcase preview outside the pinned asset path", async () => {
+    const fetchAsset = vi.spyOn(window, "fetch");
+    const result = task("html", "HTML", "Interactive result", "html_preview_v1");
+    result.result.html_url = "//outside.example/showcase-assets/demo/1.0.0/preview.html";
+    getShowcaseCaseMock.mockResolvedValue(showcaseCase([result]));
+    try {
+      renderDetail();
+      expect(await screen.findByRole("alert")).toHaveTextContent("showcase.detailLoadError");
+      expect(screen.queryByTitle("Interactive result")).not.toBeInTheDocument();
+      expect(fetchAsset).not.toHaveBeenCalled();
+    } finally {
+      fetchAsset.mockRestore();
+    }
+  });
+
 });

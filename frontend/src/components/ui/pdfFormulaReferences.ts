@@ -1,14 +1,19 @@
 import type { PdfIRBlock } from '@/modules/knowledge/api/pdfIR';
 
+export function effectiveStudyFormula(block: PdfIRBlock): PdfIRBlock {
+  const projection = block.formula_study;
+  return projection?.latex ? {...block, latex: projection.latex, bbox: projection.bbox ?? block.bbox} : block;
+}
+
 export function formulaNumber(block: PdfIRBlock): string | undefined {
-  const tags = [...(block.latex || '').matchAll(/\\tag\*?\{\s*([\d]+(?:\.\d+)*[a-z]?)\s*\}/gi)];
+  const tags = [...(block.formula_study?.latex || block.latex || '').matchAll(/\\tag\*?\{\s*([\d]+(?:\.\d+)*[a-z]?)\s*\}/gi)];
   return tags.length === 1 ? tags[0][1].toLowerCase() : undefined;
 }
 export function formulaNumberMap(blocks: PdfIRBlock[]) {
   const map = new Map<string, PdfIRBlock>();
   const ambiguous = new Set<string>();
   for (const block of blocks) {
-    if (block.type !== 'formula') continue;
+    if (block.type !== 'formula' || block.formula_study?.combined_into) continue;
     const number = formulaNumber(block);
     if (!number) continue;
     if (map.has(number)) ambiguous.add(number);

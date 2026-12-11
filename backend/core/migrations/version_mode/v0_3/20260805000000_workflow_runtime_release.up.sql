@@ -1,3 +1,6 @@
+ALTER TABLE plugin_drafts ADD COLUMN authoring_request_hash VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE plugin_drafts ADD COLUMN authoring_context_json TEXT NOT NULL DEFAULT '{}';
+
 CREATE TABLE IF NOT EXISTS external_agent_workflow_tasks (
     id VARCHAR(36) PRIMARY KEY,
     owner_user_id VARCHAR(255) NOT NULL,
@@ -1946,6 +1949,7 @@ CREATE TABLE conversation_group_states (
 CREATE INDEX idx_conversation_group_states_user ON conversation_group_states(user_id);
 CREATE INDEX idx_conversation_group_states_run ON conversation_group_states(source_run_id);
 CREATE TABLE conversation_organizer_runs (
+ is_task_conv BOOLEAN NOT NULL DEFAULT FALSE,
  id VARCHAR(64) PRIMARY KEY, user_id VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL,
  stage VARCHAR(32) NOT NULL DEFAULT 'snapshot', snapshot_json JSON NOT NULL, snapshot_hash VARCHAR(64) NOT NULL,
  model_config_json JSON NOT NULL, preparation_json JSON, stream_json JSON, checkpoint_json JSON, proposal_json JSON, result_json JSON,
@@ -1957,7 +1961,7 @@ CREATE TABLE conversation_organizer_runs (
 CREATE INDEX idx_conversation_organizer_runs_user ON conversation_organizer_runs(user_id);
 CREATE INDEX idx_conversation_organizer_runs_status ON conversation_organizer_runs(status);
 CREATE INDEX idx_conversation_organizer_runs_job ON conversation_organizer_runs(job_id);
-CREATE UNIQUE INDEX uk_conversation_organizer_active_user ON conversation_organizer_runs(user_id) WHERE status IN ('pending','running','applying');
+CREATE UNIQUE INDEX uk_conversation_organizer_active_user ON conversation_organizer_runs(user_id,is_task_conv) WHERE status IN ('pending','running','applying');
 CREATE TABLE conversation_organizer_snapshot_items (
  ordinal INTEGER NOT NULL DEFAULT 0,
  frozen_input JSON,

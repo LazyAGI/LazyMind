@@ -1,17 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
-import { Button, message } from 'antd';
+import { message } from 'antd';
 import { useTranslation } from 'react-i18next';
 import JSZip from '@progress/jszip-esm';
 import { AgentAppsAuth } from '@/components/auth';
 import { assistantBridgeJSON, AssistantBridgeRequestError } from '@/runtime/assistantSession';
-import { downloadWorkflowFile, readEmbeddedWorkflowHostLogs, WorkflowDownloadCancelled } from '@/modules/chat/utils/workflowDownload';
+import { downloadWorkflowFile, getWorkflowDownloadHost, readEmbeddedWorkflowHostLogs, WorkflowDownloadCancelled } from '@/modules/chat/utils/workflowDownload';
 import { WorkflowSessionApi, type LogRecord } from '@/modules/chat/utils/request';
 
-export function WorkflowLogExportButton({ runId }: { runId: string }) {
+export function useWorkflowLogExport(runId: string) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const pending = useRef<AbortController>();
-  useEffect(() => () => pending.current?.abort(), []);
+  useEffect(() => {
+    setBusy(false);
+    return () => {
+      pending.current?.abort();
+      pending.current = undefined;
+    };
+  }, [runId]);
 
   async function exportLogs() {
     if (pending.current) return;
@@ -68,17 +74,20 @@ export function WorkflowLogExportButton({ runId }: { runId: string }) {
       zip.file('summary.txt', `Workflow run ID: ${runId}\nExport cutoff (UTC): ${data.cutoff}\n`);
       const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
       if (!current()) return;
+      const saveInHost = getWorkflowDownloadHost() !== null;
       await downloadWorkflowFile({ blob, filename: `workflow-logs-${runId}.zip` });
-      if (missing.length && current()) message.warning(t('chat.workflowLogsPartial', { reason: missing.join(' · ') }));
+      if (!current()) return;
+      if (missing.length) message.warning(t('chat.workflowLogsPartial', { reason: missing.join(' · ') }));
+      else message.success(t(saveInHost ? 'chat.workflowLogsSaved' : 'chat.workflowLogsDownloadStarted'));
     } catch (error) {
-      if (!(error instanceof WorkflowDownloadCancelled) && current()) message.error(t('chat.workflowLogsExportFailed'));
+      if (!current()) return;
+      if (error instanceof WorkflowDownloadCancelled) message.info(t('chat.workflowLogsSaveCanceled'));
+      else message.error(t('chat.workflowLogsExportFailed'));
     } finally {
-      pending.current = undefined;
+      if (pending.current === request) pending.current = undefined;
       if (!request.signal.aborted) setBusy(false);
     }
   }
 
-  return <Button className='workflow-panel__log-export' size='small' loading={busy} onClick={() => void exportLogs()}>
-    {t('chat.workflowLogsExport')}
-  </Button>;
+  return { busy, exportLogs };
 }

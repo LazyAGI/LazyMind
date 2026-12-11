@@ -74,6 +74,64 @@ def test_bad_output_is_safe_and_never_regenerated(monkeypatch, raw):
     assert 'secret' not in result.model_dump_json()
 
 
+@pytest.mark.parametrize('raw,latex,reading', [
+    (r'{"summary":"Update","symbols":[],"display_latex":"\ell=\\frac{1}{2}","reading":"Line 1\nLine 2"}',
+     r'\ell=\frac{1}{2}', 'Line 1\nLine 2'),
+    (r'{"summary":"Update","symbols":[{"symbol":"\exp","meaning":"Operator"}],'
+     r'"display_latex":"\exp(x)","reading":"Apply $\exp$ to \"x\". \u03b1"}',
+     r'\exp(x)', r'Apply $\exp$ to "x". α'),
+    (r'{"summary":"Update","symbols":[],"display_latex":"\\ell=\\frac{1}{2}","reading":"Line 1\nLine 2"}',
+     r'\ell=\frac{1}{2}', 'Line 1\nLine 2'),
+])
+def test_formula_recovers_only_invalid_latex_escapes(monkeypatch, raw, latex, reading):
+    monkeypatch.setattr(llm_task, 'AutoModel', lambda **kw: lambda *a, **k: raw)
+    result = llm_task.run_llm_task(request())
+    assert result.status == 'succeeded'
+    assert result.output['display_latex'] == latex
+    assert result.output['reading'] == reading
+    if result.output['symbols']:
+        assert result.output['symbols'][0]['symbol'] == r'\exp'
+    assert result.usage['model_calls'] == 1
+
+
+
+@pytest.mark.parametrize('latex', [
+    r'\theta+\ell', r'\frac{1}{2}', r'\begin{aligned}x\end{aligned}',
+    r'\rho+\nu', r'\underbrace{x}_{y}',
+    r'x\to y', r'x\ne y', r'\big(x\bigr)', r'\left\lvert x\right\rvert+\left\lVert x\right\rVert',
+    r'\bigcup_i A_i', r'X\nsubseteq Y', r'\triangle ABC',
+])
+def test_formula_restores_single_backslash_commands_at_math_boundaries(monkeypatch, latex):
+    raw = r'{"summary":"Apply \"x\".\next\to","symbols":[{"symbol":"' + latex + r'","meaning":"term"}],'
+    raw += r'"display_latex":"' + latex + r'+\\alpha+\u03b1","reading":"Read $' + latex + r'$ now."}'
+    monkeypatch.setattr(llm_task, 'AutoModel', lambda **kw: lambda *a, **k: raw)
+    result = llm_task.run_llm_task(request())
+    assert result.status == 'succeeded'
+    assert result.output['display_latex'] == latex + r'+\alpha+α'
+    assert result.output['symbols'][0]['symbol'] == latex
+    assert result.output['reading'] == f'Read ${latex}$ now.'
+    assert result.output['summary'] == 'Apply "x".\next\to'
+    assert result.usage['model_calls'] == 1
+
+
+def test_formula_rejects_ambiguous_unknown_command_in_math(monkeypatch):
+    raw = r'{"summary":"Update","symbols":[],"reading":"Use $x+\tunknown$."}'
+    monkeypatch.setattr(llm_task, 'AutoModel', lambda **kw: lambda *a, **k: raw)
+    result = llm_task.run_llm_task(request())
+    assert result.error_code == 'invalid_model_output'
+    assert result.usage['model_calls'] == 1
+
+
+def test_formula_preserves_escaped_line_breaks_in_math(monkeypatch):
+    raw = r'{"summary":"Update","symbols":[],"display_latex":"x +\n y","reading":"Use $x+\t y+$."}'
+    monkeypatch.setattr(llm_task, 'AutoModel', lambda **kw: lambda *a, **k: raw)
+    result = llm_task.run_llm_task(request())
+    assert result.status == 'succeeded'
+    assert result.output['display_latex'] == 'x +\n y'
+    assert result.output['reading'] == 'Use $x+\t y+$.'
+
+
+
 def test_aliases_and_latex_remain_lossless(monkeypatch):
     raw = {'explain': 'Addition', 'symbols': [{'symbol': r'\alpha', 'text': 'First', 'evidence_ids': ['b1']}]}
     monkeypatch.setattr(llm_task, 'AutoModel', lambda **kw: lambda *a, **k: '```json\n' + json.dumps(raw) + '\n```')
@@ -99,13 +157,14 @@ def test_questions_task_preserves_one_valid_question_when_its_sibling_is_incompl
     assert result.usage['model_calls'] == 1
 
 
-def test_visual_uses_shared_runner(monkeypatch):
+@pytest.mark.parametrize("block_type", ["image", "chart", "table"])
+def test_visual_uses_shared_runner(monkeypatch, block_type):
     monkeypatch.setattr(llm_task, 'AutoModel', lambda **kw: lambda *a, **k: '{"summary":"Chart","observations":[]}')
     result = llm_task.run_llm_task(request(
         task_type='paper.visual.explain',
         options={'task_version': 'paper-reading-v2-grounded-findings'}, input={'data': {
             'language': 'zh',
-            'target_block': {'id': 'i', 'type': 'image', 'page': 1},
+            'target_block': {'id': 'i', 'type': block_type, 'page': 1},
             'source_blocks': [{'id': 'i', 'text': 'caption', 'page': 1, 'bbox': [0, 0, 1, 1]}]}}))
     assert result.status == 'succeeded'
     assert result.output == {'summary': 'Chart', 'observations': []}

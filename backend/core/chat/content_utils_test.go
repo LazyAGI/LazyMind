@@ -58,3 +58,15 @@ func TestBuildAssistantHistoryContentPassthrough(t *testing.T) {
 		t.Fatalf("unexpected assistant history content: got %q want %q", got, want)
 	}
 }
+
+func TestOrderedThinkingActivity(t *testing.T) {
+	raw := "<think>First thought</think>commentary" +
+		"<tp id=\"search\">Search papers</tp><tool_call>{\"hidden\":\"<tp>private</tp>\"}</tool_call>" +
+		"<trp id=\"search\">Found a paper</trp><tool_result>private result</tool_result>" +
+		"<think>Second thought</think>final answer"
+	want := "<think>First thought</think><tp id=\"search\">Search papers</tp>" +
+		"<trp id=\"search\">Found a paper</trp><think>Second thought</think>"
+	if got := orderedThinkingActivity(raw); got != want {
+		t.Fatalf("orderedThinkingActivity() = %q, want %q", got, want)
+	}
+}

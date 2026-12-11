@@ -616,16 +616,9 @@ func replyMembershipError(w http.ResponseWriter, err error) {
 }
 
 func requireGroupNamesUnlocked(tx *gorm.DB, uid string, isTask bool) error {
-	if isTask {
-		return nil
-	}
-	return requireOrganizerNamesUnlocked(tx, uid)
-}
-
-// Called under UserTransaction, shared with StartOrganizer and apply.
-func requireOrganizerNamesUnlocked(tx *gorm.DB, uid string) error {
+	// Called under UserTransaction, shared with StartOrganizer and apply.
 	var count int64
-	if err := tx.Model(&orm.ConversationOrganizerRun{}).Where("user_id=? AND status IN ?", uid, []string{"pending", "running", "applying"}).Count(&count).Error; err != nil {
+	if err := tx.Model(&orm.ConversationOrganizerRun{}).Where("user_id=? AND is_task_conv=? AND status IN ?", uid, isTask, []string{"pending", "running", "applying"}).Count(&count).Error; err != nil {
 		return err
 	}
 	if count > 0 {

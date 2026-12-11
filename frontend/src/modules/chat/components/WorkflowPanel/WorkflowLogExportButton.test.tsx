@@ -1,10 +1,15 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import JSZip from '@progress/jszip-esm';
-import { WorkflowLogExportButton } from './WorkflowLogExportButton';
+import { useWorkflowLogExport } from './useWorkflowLogExport';
+
+function WorkflowLogExportButton({ runId }: { runId: string }) {
+  const { busy, exportLogs } = useWorkflowLogExport(runId);
+  return <button aria-busy={busy} onClick={() => void exportLogs()}>Export logs</button>;
+}
 
 const mocks = vi.hoisted(() => ({
-  read: vi.fn(), host: vi.fn(), download: vi.fn(), warning: vi.fn(), error: vi.fn(),
+  read: vi.fn(), host: vi.fn(), download: vi.fn(), warning: vi.fn(), error: vi.fn(), success: vi.fn(), info: vi.fn(),
 }));
 
 vi.mock('@/modules/chat/utils/request', () => ({ WorkflowSessionApi: () => ({ getRunLogs: mocks.read }) }));
@@ -19,7 +24,7 @@ vi.mock('antd', () => ({
   Button: ({ onClick, children, loading }: { onClick: () => void; children: string; loading: boolean }) => (
     <button onClick={onClick} aria-busy={loading}>{children}</button>
   ),
-  message: { warning: mocks.warning, error: mocks.error },
+  message: { warning: mocks.warning, error: mocks.error, success: mocks.success, info: mocks.info },
 }));
 
 beforeEach(() => {
@@ -53,6 +58,7 @@ it.each([true, false])('settles the native save and only warns for a failure (ca
     await waitFor(() => expect(parentFrame.postMessage).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(button.getAttribute('aria-busy')).toBe('false'));
     expect(mocks.error).toHaveBeenCalledTimes(cancelled ? 0 : 1);
+    expect(mocks.info).toHaveBeenCalledTimes(cancelled ? 1 : 0);
     expect(mocks.warning).not.toHaveBeenCalled();
   } finally {
     Object.defineProperty(window, 'parent', { configurable: true, value: parent });
@@ -86,5 +92,6 @@ it.each([true, false])('builds a run-scoped ZIP and keeps missing-source informa
     expect(await archive.file('external-agent.jsonl')?.async('string')).toContain('"tool":"search"');
   }
   expect(mocks.warning).toHaveBeenCalledTimes(available ? 0 : 1);
+  expect(mocks.success).toHaveBeenCalledTimes(available ? 1 : 0);
   expect(mocks.error).not.toHaveBeenCalled();
 });

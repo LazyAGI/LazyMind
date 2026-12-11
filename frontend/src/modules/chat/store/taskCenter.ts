@@ -1384,14 +1384,6 @@ export const useTaskCenterStore = create<TaskCenterStore>()((set, get) => ({
             void get().loadConversationArtifacts(conversationId);
           } else if (type === 'driver_input') {
             if (replayed) return;
-            const driverMessage = payload.message || '';
-            window.dispatchEvent(new CustomEvent(CHAT_AUTO_ADVANCE_EVENT, {
-              detail: {
-                conversationId,
-                driverMessage,
-                phase: 'append',
-              },
-            }));
             useWorkflowStore.getState().setAutoRunning(conversationId, true);
           } else if (type === 'workflow_step_feedback') {
             if (replayed || !payload?.task_id || (!payload?.message && !payload?.history_id)) return;
@@ -1458,7 +1450,7 @@ export const useTaskCenterStore = create<TaskCenterStore>()((set, get) => ({
             // ask_pending is persisted in chat history. Resuming the chat turn
             // reuses the normal message reducer and renders the AskCard.
             window.dispatchEvent(new CustomEvent(CHAT_AUTO_ADVANCE_EVENT, {
-              detail: { conversationId, driverMessage: '', phase: 'resume' },
+              detail: { conversationId },
             }));
           } else if (type === 'max_retries_exceeded' || type === 'driver_fallback') {
             if (replayed) {
@@ -1472,11 +1464,7 @@ export const useTaskCenterStore = create<TaskCenterStore>()((set, get) => ({
             if (replayed) return;
             useWorkflowStore.getState().setAutoRunning(conversationId, true);
             window.dispatchEvent(new CustomEvent(CHAT_AUTO_ADVANCE_EVENT, {
-              detail: {
-                conversationId,
-                driverMessage: payload.driver_message || payload.message || '',
-                phase: 'resume',
-              },
+              detail: { conversationId, automaticTurn: true },
             }));
           }
         },

@@ -232,6 +232,7 @@ type AskQuestion = askuser.Question
 // The frontend renders a clarification UI; the user's answers are sent as plain text
 // in the next chat turn's query — no special ask_response parameter is needed.
 type AskPendingEvent struct {
+	OriginalRequest            string                     `json:"original_request,omitempty"`
 	Workflow                   map[string]string          `json:"workflow,omitempty"`
 	KnowledgeManagementPreview map[string]any             `json:"knowledge_management_preview,omitempty"`
 	KnowledgeManagement        map[string]string          `json:"knowledge_management,omitempty"`
