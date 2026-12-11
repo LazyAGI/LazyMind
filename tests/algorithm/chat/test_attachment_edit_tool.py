@@ -205,8 +205,10 @@ def test_apply_rejects_stale_preview(monkeypatch, tmp_path):
         )
 
 
-@pytest.mark.parametrize('long_windows_path', [False, True])
-def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(monkeypatch, tmp_path, long_windows_path):
+@pytest.mark.parametrize('long_windows_path, existing_draft', [(False, False), (True, False), (True, True)])
+def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(
+    monkeypatch, tmp_path, long_windows_path, existing_draft,
+):
     from pptx import Presentation
     from lazymind.chat.engine.tools import conversation_workspace
 
@@ -232,19 +234,28 @@ def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(monke
     })
     workspace = tmp_path / 'workspace'
     if long_windows_path:
-        # With the attachment hash added, the draft directory reaches 232
-        # characters and the original basename exceeds Windows' path limit.
-        workspace = Path(str(workspace).ljust(150, 'w'))
+        # Exercise the reported 249-character root and a pre-existing draft
+        # at 248 characters, within the legacy Windows directory creation limit.
+        workspace = Path(str(workspace).ljust(166 if existing_draft else 167, 'w'))
         monkeypatch.setattr(conversation_workspace, 'os', SimpleNamespace(name='nt', path=os.path))
         from lazymind.chat.engine.tools.file_resources import pptx_template_apply
         apply_template = pptx_template_apply.apply_pptx_template
 
         def apply_with_windows_limit(source, template, output):
-            assert len(str(output)) < 260
+            assert len(str(output).encode('utf-16-le')) < 260 * 2
             return apply_template(source, template, output)
 
         monkeypatch.setattr(pptx_template_apply, 'apply_pptx_template', apply_with_windows_limit)
     monkeypatch.setattr(attachment_edit, 'chat_agent_workspace', lambda *_: str(workspace))
+    expected_title = 'Source title'
+    if existing_draft:
+        import hashlib
+        identity = '\n'.join(('user-1', 'conversation-1', str(source.resolve())))
+        legacy_dir = workspace / 'attachment-edits' / hashlib.sha256(identity.encode('utf-8')).hexdigest()
+        legacy_dir.mkdir(parents=True)
+        expected_title = 'Previously edited title'
+        slide.shapes.title.text = expected_title
+        source_prs.save(legacy_dir / 'file.pptx')
     published = {}
 
     def fake_save(filename, path, caption=None, artifact_id=None, replace_existing=False, **kwargs):
@@ -268,4 +279,4 @@ def test_pptx_template_application_runs_in_main_chat_and_preserves_uploads(monke
     assert template.read_bytes() == original_template
     applied = tmp_path / 'applied.pptx'
     applied.write_bytes(published['content'])
-    assert Presentation(applied).slides[0].shapes.title.text == 'Source title'
+    assert Presentation(applied).slides[0].shapes.title.text == expected_title
