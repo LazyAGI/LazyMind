@@ -23,8 +23,8 @@ type runLogDiagnostics struct {
 func (h Handler) readRunLogDiagnostics(ctx context.Context, runID, owner string) *runLogDiagnostics {
 	var session orm.WorkflowSession
 	err := h.Store.Database().WithContext(ctx).
-		Select("plugin_id", "plugin_revision_id", "plugin_revision_no", "plugin_tree_hash",
-			"graph_schema_version", "origin_host", "controller_host", "workflow_mode", "approval_mode").
+		Select("WorkflowID", "WorkflowRevisionID", "WorkflowRevisionNo", "WorkflowTreeHash",
+			"GraphSchemaVersion", "OriginHost", "ControllerHost", "WorkflowMode", "ApprovalMode").
 		Where("id = ? AND create_user_id = ?", runID, owner).Take(&session).Error
 	if err != nil {
 		return nil
