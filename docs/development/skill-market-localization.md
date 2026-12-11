@@ -39,6 +39,8 @@ locales:
 
 管理员市场搜索在计算总数、分页之前匹配原名、原简介及翻译；内置技能在前端使用同样的双语匹配语义。
 
+新增数据库迁移时，还须使用隔离的 Core schema owner 测试数据库重新计算桌面升级结构指纹，同步 `backend/core/update_format_recipe.go` 和 `local/local-runtime-manager/update-format-v2.json` 的 Core 值。不能跳过或放宽升级校验；新增展示字段同样属于完整数据库结构的一部分。
+
 ## 合入主线与自查（2026-12-11）
 
 合入 `origin/main`（`6b720ae57`）后，保留主线已实现的分类分组、跨来源排序、动态列数分页、图标和发布取消／重试行为；中文展示叠加在这些功能上。原先单一推荐标题由主线的分类标题替代，技能总数继续使用实际匹配总量。
@@ -53,6 +55,7 @@ locales:
 - 按 CI 相同参数运行 `--verify-lock-artifacts` 通过，校验 132 个内置技能包并生成 52 个精选能力。89 份中文展示全部生成，来源配置除展示 ID 外与主线一致，原 lock 文件字节未变。
 - 使用官方 OpenAPI Generator 7.20.0 生成客户端并执行仓库后处理；freshness 检查通过。仅更新技能广场相关契约，未带入其他模块的导出差异。
 - Vite 生产构建通过。
+- CI 首轮发现新增迁移后的桌面升级 Core 指纹遗漏同步；本地先复现 `data_unknown` 和 `update_bootstrap_invalid`，再从隔离的实际 Core schema owner 数据库重算指纹，同步两端。Core 全部 `TestDesktopUpdate` 与 Local Runtime Manager 完整套件通过，严格的未知结构拒绝测试保留。
 - Playwright 在独立组件夹具中加载真实 89 份数据和实际卡片、导航、分类、分页组件。桌面 1440px／1140px 窗口分别为 4／3 列、左右留白均为 24px；1440px 窗口内 760px 嵌入容器为 2 列、左右留白均为 16px。标题与卡片左边缘一致，没有横向溢出。中文搜索正确缩小结果。夹具不代替带账号的完整应用端到端验收，未部署 8090。
 
 ![宽桌面窗口](assets/skill-market-localization/desktop-wide.png)
