@@ -39,23 +39,31 @@ steps:
       always uses meme even when an upload or searched image is its source.
       Ordinary means a new non-meme image. Edit means a local change to one
       authoritative existing image whose final deliverable is not a meme.
-      Call classify_image_request exactly once with no arguments. The package
-      tool reads the immutable launch request, applies the final-deliverable
-      priority rules above, and publishes route_plan atomically. Do not call
+      Read the complete request and actual bound source_image inputs together.
+      Never infer an upload from wording such as "this card" or classify by isolated
+      keywords. A supplied reference alone does not make a new image request an edit.
+      Call classify_image_request with your semantic route, rationale, delivery_mode,
+      and whether the user requests external material retrieval. Do not invent a source.
+      The tool validates the decision against real bindings and publishes route_plan.
+      Do not call
       save_artifacts or attempt to write route_plan yourself. Stop immediately
       after the tool succeeds. The workflow engine owns the branch decision and
       selects the sole transition matching route_plan.route; never choose,
       describe, or advance the next step yourself.
     tools: [classify_image_request]
     terminal_tools: [classify_image_request]
+    inputs: [{material: source_image, required: false}]
     outputs: [{material: route_plan, required: true}]
     acceptance_criteria: route_plan contains exactly one supported route, a rationale, and delivery_mode=static|dynamic|unspecified for meme or not_applicable otherwise; after it is saved, the workflow engine selects the sole matching transition.
 
   ordinary_prepare:
     label: Prepare Ordinary Image
     prompt: |
-      Call prepare_ordinary_request exactly once with no arguments. The package
-      tool reads the effective user request and publishes a factual
+      Call prepare_ordinary_request exactly once. Omit prompt_refinement for the
+      original request; when the current plan supplies concrete refinement instructions
+      (including an adaptive revision), pass them as prompt_refinement. This supplements
+      the original brief without replacing any user constraint or source permission.
+      The tool reads the effective user request and publishes a factual
       material_summary after retrieving any requested web/knowledge-base references,
       plus an ordinary_prompt that preserves every requested
       subject, composition, style, ratio, and text constraint. Do not call
@@ -80,7 +88,8 @@ steps:
     prompt: |
       Call generate_ordinary_image exactly once with no arguments. The package
       tool reads the approved prompt and optional references, derives the ratio
-      from the immutable launch request, calls Baoyu with Seedream 5.0, verifies
+      from the effective request, calls the configured LazyMind image_generator
+      (image_editor when references are bound), verifies
       the returned local file, and publishes ordinary_output atomically. Do not
       call save_artifacts, retry, switch providers, or synthesize an image URL.
       Stop immediately after the tool succeeds.

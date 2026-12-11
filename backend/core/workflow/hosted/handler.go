@@ -137,13 +137,15 @@ func (h Handler) Complete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var completion executor.Completion
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&completion); err != nil {
 		reply(w, http.StatusUnprocessableEntity, nil, &responseError{Code: "INVALID_COMPLETION", Message: "invalid execution completion"})
 		return
 	}
 	vars := mux.Vars(r)
+	completion.HostConnectorID = r.Header.Get("X-Workflow-Connector-Id")
+	completion.HostCredential = r.Header.Get("X-Workflow-Host-Credential")
 	value, err := h.Service.Complete(r.Context(), ownerID, vars["session_id"], vars["attempt_id"], completion)
 	if err != nil {
 		writeServiceError(w, err)

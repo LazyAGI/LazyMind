@@ -28,6 +28,8 @@ Workflow step executed as an explicit SubAgent by the framework Supervisor. Read
 ## Choose the procedure
 
 - For discovery or selection, follow **Discover a Workflow** below.
+- When LazyMind exposes `start_workflow_draft`, follow **Build a conversation Workflow**
+  below for complex or reusable requests without a sufficient existing Workflow.
 - For inspecting or changing an existing deployed Workflow, read
   `references/existing-workflow-authoring.md` and
   `references/installation-and-connection.md` completely.
@@ -63,6 +65,35 @@ When no matching trigger is exposed:
 6. Explain the selection before material external effects or when multiple
    candidates plausibly match. If none match, do not fabricate a Workflow id.
 
+## Build a conversation Workflow
+
+This procedure applies when the Host exposes `start_workflow_draft` and Workflow
+execution is enabled. Reuse an existing Workflow whenever it can satisfy the
+request. Otherwise, build one automatically for a complex task with dependent
+stages, a procedure worth reusing, or an explicit user request to create one.
+Handle simple one-off requests directly.
+
+1. Compare the complete requirements with the available catalog. If a similar
+   Workflow needs adaptation, call `read_workflow_reference` to inspect its exact
+   files and reuse its useful structure. Give the new procedure its own identity.
+2. Read `references/workflow-format.md`, then author the package in the active
+   Agent. Create the draft, read deterministic diagnostics, and fix blocking
+   issues through the authoring tools. Preserve the user's full requirements.
+3. Call `start_workflow_draft` with any input bindings. The Host freezes an
+   immutable execution package and saves an editable, unpublished initial v0.1
+   for this conversation. This operation does not publish to the catalog.
+4. Continue using the returned Ready steps and the normal execution/approval
+   policy. If the user asked only to create the Workflow, save the initial
+   version and do not advance a step.
+5. The control panel exposes Versions even with dynamic optimization disabled.
+   The generated initial version can be edited and published there. Existing
+   published Workflow initial snapshots remain read-only. Do not publish
+   automatically; publication requires an explicit user request.
+
+The Host injects conversation, execution mode, draft version and request context.
+Keep per-request facts in the request context or typed input bindings. A retry
+of the same draft start reuses its session rather than creating a duplicate.
+
 ## Convert a Skill to a Workflow
 
 When the user asks the external Agent to let LazyMind convert and execute the
@@ -96,9 +127,16 @@ Agent to author or edit package files itself.
    criteria, approvals, conditions, capabilities, and failure boundaries.
 4. Call `create_workflow_draft` with exactly those Agent-authored files and pinned
    Skill identity.
-5. Call `validate_workflow_draft` and `get_workflow_diagnostics`.
+5. Use deterministic diagnostics returned with the saved draft when they match
+   its exact version; otherwise call `get_workflow_diagnostics`. Do not repeat
+   validation solely because files were submitted together.
 6. The active Agent repairs each diagnostic and submits exact file content with
+   `update_workflow_draft_files` when the Host exposes it, committing related
+   changes together and diagnosing once. Other clients can use
    `update_workflow_draft_file`; no “AI generate” or “AI repair” tool is allowed.
+   A saved draft with unavailable diagnostics is still saved: retry diagnostics
+   on that draft instead of creating another one. Reconcile version conflicts
+   against the latest draft before submitting a new edit.
 7. Repeat deterministic validation until valid, then call `publish_workflow`.
    Publication never implies enablement or execution.
 
@@ -170,6 +208,12 @@ publication decision table in `references/existing-workflow-authoring.md`.
    `state_version` or `expected_state_version`. If the refreshed targets differ,
    explicitly tell the user that the Workflow state changed and show the current
    actionable targets before requesting a new decision.
+   When the Host exposes `advance_ready_steps`, an explicitly authorized serial
+   scope can be submitted as `allowed_step_ids` from the workflow definition.
+   The Host refreshes state and invokes the same single-step execution path for
+   each unique ordinary Ready target; this does not permit parallel execution.
+   It stops on input/approval/pause/failure, branching, scope end or a state race.
+   Never include a user-requested handoff boundary or a retry/rewind in this scope.
 4. Let Runtime resolve execute, retry, or rewind. Never encode that decision in a
    Host or request an internal model classifier.
 5. After completion, refresh projection and inspect required Artifacts. Missing

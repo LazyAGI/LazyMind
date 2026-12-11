@@ -15,7 +15,7 @@ type ServiceCategory = "parsing" | "search" | "academic" | "translation";
 
 interface DefaultServicesPageProps {
   onConfigureCloudService: (service: CloudServiceSlotKey) => void;
-  onConfigureProviders: () => void;
+  onConfigureProviders: (capability: ModelCapability) => void;
   onModelSelectionChanged: () => void | Promise<void>;
   highlightTarget?: ModelCapability;
   onHighlightResolved?: () => void;

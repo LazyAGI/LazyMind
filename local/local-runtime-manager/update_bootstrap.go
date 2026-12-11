@@ -1463,13 +1463,18 @@ func releaseNativePeers(ctx context.Context, cfg RuntimeConfig, tx, owner string
 	return nil
 }
 func currentUpdateBootID(ctx context.Context) (string, error) {
-	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+	timeout := 5 * time.Second
+	if runtime.GOOS == "windows" {
+		// A cold PowerShell/CIM provider can take longer to start during an update.
+		timeout = 30 * time.Second
+	}
+	bounded, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var command *exec.Cmd
 	if runtime.GOOS == "darwin" {
 		command = exec.CommandContext(bounded, "/usr/sbin/sysctl", "-n", "kern.bootsessionuuid")
 	} else if runtime.GOOS == "windows" {
-		command = exec.CommandContext(bounded, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToFileTimeUtc()")
+		command = exec.CommandContext(bounded, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_OperatingSystem -Property LastBootUpTime -ErrorAction Stop).LastBootUpTime.ToFileTimeUtc()")
 	} else {
 		return "", updateStateFailure("unsupported_storage")
 	}

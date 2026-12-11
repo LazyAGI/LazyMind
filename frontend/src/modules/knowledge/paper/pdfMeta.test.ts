@@ -30,12 +30,37 @@ describe('PDF title recognition', () => {
             metadata: {title: sample.expectedTitle}, incomplete: true, identityVerified: false,
         });
     });
+    it('reads a Chinese title and its byline when body lines contain fewer than 50 characters', async () => {
+        const lines = [
+            { text: '可回溯的缓存调度方法', size: 23, x: 182, y: 734 },
+            { text: '张三，李四', size: 13, x: 265, y: 695 },
+            { text: '计算系统实验室', size: 11, x: 259, y: 673 },
+            { text: '摘要：本文给出可复现的系统测试方法，记录输入、运行环境和测量结果。', size: 11, x: 72, y: 630 },
+            { text: '每轮独立复位作业队列，比较观察窗口内的任务完成顺序与时延。', size: 11, x: 72, y: 609 },
+            { text: '参考文献', size: 11, x: 72, y: 485 },
+            { text: '［１］王五。公开实验记录的整理方法。', size: 11, x: 72, y: 463 },
+        ];
+        readablePdf({ ...samples[0], info: { Title: '', Author: '' }, xmpTitle: '', view: [0, 0, 595, 842],
+            items: lines.map(({ text, size, x, y }) => ({
+                str: text, dir: 'ltr', height: size, width: text.length * size,
+                transform: [size, 0, 0, size, x, y], fontName: 'g_d0_f2', hasEOL: true,
+            })),
+        });
+        await expect(paperFromPdf(file)).resolves.toMatchObject({ metadata: {
+            title: '可回溯的缓存调度方法', authors: ['张三', '李四'],
+        } });
+    });
     it('does not copy unchecked names from PDF properties or an external bibliography', async () => {
         readablePdf({ ...samples[0], info: { ...samples[0].info, Author: 'CNKI' } });
         vi.mocked(previewPaperLink).mockResolvedValue({ paper: { title: samples[0].expectedTitle, authors: ['External Author'] } } as never);
         const paper = await paperFromPdf(file, 'dataset');
         expect(paper.metadata.authors).not.toContain('External Author');
         expect(paper.metadata.authors).not.toContain('CNKI');
+    });
+    it.each(['CNKI', '中国知网'])('does not treat the embedded platform %s as a local PDF author', async platform => {
+        readablePdf({ ...samples[0], info: { Title: '', Author: platform }, items: [] });
+        const paper = await paperFromPdf(file);
+        expect(paper.metadata.authors).toEqual([]);
     });
     it('verifies the arXiv identity after reconstructing small caps and line-end hyphenation', async () => {
         readablePdf(samples[0]);
