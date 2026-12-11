@@ -144,29 +144,12 @@ func legacyConversationArtifactConversationRoot(userID, conversationID string) s
 	)
 }
 
-func conversationAgentWorkspaceRoots(userID, conversationID string) []string {
-	root := strings.TrimSpace(os.Getenv("LAZYMIND_AGENTIC_WORKSPACE"))
-	if root == "" {
-		return nil
-	}
-	return []string{
-		filepath.Join(
-			root, conversationArtifactFileDirectory,
-			artifactScopeHash(userID), artifactScopeHash(conversationID),
-		),
-		filepath.Join(
-			root, conversationArtifactFileDirectory,
-			legacyArtifactScopeHash(userID), legacyArtifactScopeHash(conversationID),
-		),
-	}
-}
-
 func conversationArtifactRoots(userID, conversationID string) []string {
 	roots := []string{
 		conversationArtifactConversationRoot(userID, conversationID),
 		legacyConversationArtifactConversationRoot(userID, conversationID),
 	}
-	roots = append(roots, conversationAgentWorkspaceRoots(userID, conversationID)...)
+	roots = append(roots, artifact.ConversationAgentWorkspaceRoots(userID, conversationID)...)
 	seen := make(map[string]struct{}, len(roots))
 	unique := make([]string, 0, len(roots))
 	for _, root := range roots {
@@ -226,11 +209,16 @@ func canonicalConversationFileValue(
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, errors.New("file artifact must be a regular file")
 	}
-	canonical, err := json.Marshal(map[string]any{
-		"filename": filename,
-		"path":     resolvedPath,
-		"size":     info.Size(),
-	})
+	canonicalValue := map[string]any{"filename": filename, "path": resolvedPath, "size": info.Size()}
+	if rawGroup, exists := value["preview_group"]; exists {
+		group, ok := rawGroup.(string)
+		group = strings.TrimSpace(group)
+		if !ok || group == "" || len([]rune(group)) > 255 {
+			return nil, errors.New("invalid artifact preview_group")
+		}
+		canonicalValue["preview_group"] = group
+	}
+	canonical, err := json.Marshal(canonicalValue)
 	if err != nil {
 		return nil, errors.New("file artifact value is invalid")
 	}

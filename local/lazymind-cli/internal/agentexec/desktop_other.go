@@ -2,10 +2,12 @@
 
 package agentexec
 
+import "context"
+
 func platformDesktopInstalled(_ DesktopApplication, initialized bool) bool {
 	return initialized
 }
 
 func platformDesktopApplication(DesktopApplication) string { return "" }
 
-func platformDesktopApplications(DesktopApplication) []string { return nil }
+func platformDesktopApplications(context.Context, DesktopApplication) []string { return nil }

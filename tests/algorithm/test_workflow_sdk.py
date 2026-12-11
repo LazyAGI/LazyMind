@@ -107,17 +107,22 @@ def test_external_mcp_zip_path_to_http_contract(tmp_path):
     assert 'zip_base64' not in response['content'][0]['text']
 
 
-def test_core_error_details_survive_sdk_and_mcp():
+@pytest.mark.parametrize('envelope,nested', [('data', False), ('data', True), ('result', True)])
+def test_core_error_details_survive_sdk_and_mcp(envelope, nested):
     from lazymind.workflow_sdk import WorkflowClient
     transport = MagicMock()
+    data = {'error_code': 'IDEMPOTENCY_CONFLICT', 'error_message': 'Different request',
+            'suggestion': 'Use a new key'}
+    if nested:
+        data = {'error': {'code': data['error_code'], 'message': data['error_message'],
+                          'details': {'suggestion': data['suggestion']}}}
     transport.post.return_value = MagicMock(status_code=409, json=lambda: {
-        'code': 2000107, 'message': 'Conflict', 'data': {
-            'error_code': 'IDEMPOTENCY_CONFLICT', 'error_message': 'Different request',
-            'suggestion': 'Use a new key'}})
+        'code': 2000107, 'message': 'Conflict', envelope: data})
     server = WorkflowMCPServer(lambda: WorkflowClient('http://core/api/core', transport=transport), mode='external')
     response = server.handle({'id': 1, 'method': 'tools/call', 'params': {
-        'name': 'start_skill_workflow_task', 'arguments': {'agent_type': 'codex',
-            'skill': {'name': 'demo', 'url': 'https://example.com/demo.zip'}, 'task_description': 'Make a report'}}})
+        'name': 'start_skill_workflow_task', 'arguments': {
+            'agent_type': 'codex', 'skill': {'name': 'demo', 'url': 'https://example.com/demo.zip'},
+            'task_description': 'Make a report'}}})
     error = response['result']['structuredContent']['error']
     assert error['code'] == 'IDEMPOTENCY_CONFLICT'
     assert error['message'] == 'Different request'
@@ -223,8 +228,8 @@ def test_explicit_missing_runtime_does_not_fall_back_to_another_instance(tmp_pat
 
 
 @pytest.mark.parametrize('value', ['localhost:8090', 'file:///tmp/core',
-                                  'http://user:secret@localhost', 'http://localhost/?token=secret',
-                                  'http://localhost/#settings', 'http://localhost:wrong', 'http://[bad'])
+                                   'http://user:secret@localhost', 'http://localhost/?token=secret',
+                                   'http://localhost/#settings', 'http://localhost:wrong', 'http://[bad'])
 def test_invalid_instance_url_fails_before_transport(value):
     from lazymind.workflow_sdk import WorkflowClient, WorkflowClientError
     transport = MagicMock()
@@ -559,6 +564,24 @@ def test_advance_inherits_retrieval_snapshot_only_when_host_provides_it():
             assert restored['enable_tool_retrieval'] is enabled
 
 
+def test_external_sdk_accepts_zip_path_over_twenty_mib(tmp_path):
+    from lazymind.workflow_sdk import WorkflowClient
+    archive = tmp_path / 'larger.zip'
+    with archive.open('wb') as handle:
+        handle.truncate(21 << 20)
+    source = WorkflowClient._external_skill_source({'name': 'large', 'zip_path': str(archive)})
+    assert len(base64.b64decode(source['zip_base64'])) == 21 << 20
+
+
+def test_external_sdk_rejects_zip_path_over_hundred_mib(tmp_path):
+    from lazymind.workflow_sdk import WorkflowClient, WorkflowClientError
+    archive = tmp_path / 'too-large.zip'
+    with archive.open('wb') as handle:
+        handle.truncate((100 << 20) + 1)
+    with pytest.raises(WorkflowClientError, match='100 MiB'):
+        WorkflowClient._external_skill_source({'name': 'large', 'zip_path': str(archive)})
+
+
 def test_sdk_reorders_linked_slots_in_one_request():
     from lazymind.workflow_sdk import WorkflowClient
     transport = MagicMock()
@@ -607,3 +630,68 @@ def test_prepare_preserves_explicit_host_chat_turn(history_id):
     payload = transport.post.call_args.kwargs['json']
     assert payload.get('trigger_history_id', '') == history_id
     assert ('trigger_history_id' in payload) == bool(history_id)
+
+
+def test_start_draft_transports_bound_conversation_and_exact_version_without_publishing():
+    from lazymind.workflow_sdk import WorkflowClient
+
+    transport = MagicMock()
+    transport.post.return_value = httpx.Response(200, json={'data': {'session_id': 'draft-1'}})
+    client = WorkflowClient('http://core', 'owner', transport=transport, trigger_history_id='current-turn')
+    result = client.start_workflow_draft(
+        'draft-1', 3, 'chat-1', 'Analyze and deliver a report', 'auto',
+        {'source': {'resource_id': 'input-1'}},
+    )
+    assert result.result['session_id'] == 'draft-1'
+    transport.post.assert_called_once()
+    assert transport.post.call_args.args[0] == 'http://core/workflow-authoring/v1/drafts/draft-1:start'
+    assert transport.post.call_args.kwargs['json'] == {
+        'expected_version': 3, 'conversation_id': 'chat-1', 'request_context': 'Analyze and deliver a report',
+        'workflow_mode': 'auto', 'trigger_history_id': 'current-turn',
+        'input_bindings': {'source': {'resource_id': 'input-1'}},
+    }
+
+
+@pytest.mark.parametrize('resume', [True, False])
+def test_paused_rerun_transport_binds_host_turn_without_changing_ordinary_advance(resume):
+    from lazymind.workflow_sdk import AdvanceRequest, StepCommand, WorkflowClient
+    transport = MagicMock()
+    transport.post.return_value = httpx.Response(200, json={'result': {'accepted': True}})
+    client = WorkflowClient('http://core', 'owner', transport=transport, trigger_history_id='current-turn')
+    client.advance(AdvanceRequest(session_id='session', expected_state_version=7,
+                                  steps=[StepCommand(step_id='analysis')], resume_for_rerun=resume))
+    payload = transport.post.call_args.kwargs['json']
+    assert payload['expected_state_version'] == 7
+    if resume:
+        assert payload['resume_for_rerun'] is True
+        assert payload['trigger_history_id'] == 'current-turn'
+    else:
+        assert 'resume_for_rerun' not in payload and 'trigger_history_id' not in payload
+
+
+def test_authoring_sdk_sends_creation_identity_and_atomic_patch():
+    from lazymind.workflow_sdk import WorkflowClient
+    seen = []
+
+    def respond(request):
+        seen.append((request.method, request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={'code': 0, 'data': {'draft': {'id': 'draft', 'version': 1}}})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
+        client = WorkflowClient('http://core', 'user', transport=transport)
+        context = {'conversation_id': 'chat', 'requests': ['source', 'correction']}
+        client.create_workflow_draft('Report', files={'workflow.yaml': 'id: report'},
+                                     idempotency_key='stable-operation', task_context=context, diagnose=True)
+        files = {'scenario/state.yml': 'steps: {}', 'scenario/scenario.md': '# Report'}
+        client.update_workflow_draft_files('draft', files, 4, request_update='latest correction')
+        client.update_workflow_draft_files('imported', {}, 1, diagnose=False, task_context=context)
+    assert seen[0][2]['idempotency_key'] == 'stable-operation'
+    assert seen[0][2]['task_context'] == context
+    assert seen[0][2]['diagnose'] is True
+    assert seen[1] == ('PUT', '/workflow-authoring/v1/drafts/draft/files', {
+        'files': files, 'expected_version': 4, 'diagnose': True, 'request_update': 'latest correction',
+    })
+
+    assert seen[2] == ('PUT', '/workflow-authoring/v1/drafts/imported/files', {
+        'files': {}, 'expected_version': 1, 'diagnose': False, 'request_update': '', 'task_context': context,
+    })

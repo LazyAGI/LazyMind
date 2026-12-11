@@ -14,7 +14,6 @@ import (
 
 func testService(t *testing.T) *Service {
 	t.Helper()
-	t.Setenv("LAZYMIND_VOCABULARY_ENABLED", "true")
 	db, err := gorm.Open(sqlite.Open("file:"+t.Name()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -465,5 +464,16 @@ func TestResolveContentRejectsIncompatibleBook(t *testing.T) {
 	_, err = s.ResolveContent(ctx, "u", ResolveContentRequest{CapabilityKey: "general_translation", Text: "hello", Language: "en", SubjectKind: "word", BookIDs: []string{book.ID}})
 	if err == nil {
 		t.Fatal("expected capability mismatch")
+	}
+}
+
+func TestCollectionsAvailableByDefault(t *testing.T) {
+	s := testService(t)
+	if !LocalAvailable() {
+		t.Fatal("learning collections must be available in every deployment")
+	}
+	book, err := s.CreateBook(context.Background(), "cloud-user", Book{Name: "Cloud words", CapabilityKey: "english_definition"}, []string{"text_input"})
+	if err != nil || book.ID == "" {
+		t.Fatalf("create collection: %+v %v", book, err)
 	}
 }

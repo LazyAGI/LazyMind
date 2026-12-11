@@ -56,6 +56,7 @@ type groupListItem struct {
 	ModelCount          int            `json:"model_count"`
 	Keys                []groupKeyItem `json:"keys"`
 	IsVerified          bool           `json:"is_verified"`
+	CredentialStatus    string         `json:"credential_status,omitempty"`
 }
 
 type groupKeyItem struct {
@@ -140,17 +141,24 @@ func ListGroups(w http.ResponseWriter, r *http.Request) {
 	// Production lists count metadata in one aggregate, without loading models.
 	if len(rows) > 0 && db.Migrator().HasTable(&orm.UserModelProviderGroupModel{}) {
 		groupIDs := make([]string, 0, len(rows))
+		unverifiedCustomGroupIDs := make([]string, 0)
 		for _, group := range rows {
 			groupIDs = append(groupIDs, group.ID)
+			if parent.IsCustom && !group.IsVerified {
+				unverifiedCustomGroupIDs = append(unverifiedCustomGroupIDs, group.ID)
+			}
 		}
 		var counts []struct {
 			UserModelProviderGroupID string
 			ModelCount               int
 		}
-		if err := db.WithContext(r.Context()).Model(&orm.UserModelProviderGroupModel{}).
+		countQuery := db.WithContext(r.Context()).Model(&orm.UserModelProviderGroupModel{}).
 			Select("user_model_provider_group_id, COUNT(*) AS model_count").
-			Where("user_model_provider_id = ? AND create_user_id = ? AND user_model_provider_group_id IN ? AND deleted_at IS NULL", parent.ID, userID, groupIDs).
-			Group("user_model_provider_group_id").Scan(&counts).Error; err != nil {
+			Where("user_model_provider_id = ? AND create_user_id = ? AND user_model_provider_group_id IN ? AND deleted_at IS NULL", parent.ID, userID, groupIDs)
+		if len(unverifiedCustomGroupIDs) > 0 {
+			countQuery = countQuery.Where("NOT (user_model_provider_group_id IN ? AND is_default = ?)", unverifiedCustomGroupIDs, true)
+		}
+		if err := countQuery.Group("user_model_provider_group_id").Scan(&counts).Error; err != nil {
 			common.ReplyErr(w, "list groups failed", http.StatusInternalServerError)
 			return
 		}
@@ -161,25 +169,28 @@ func ListGroups(w http.ResponseWriter, r *http.Request) {
 	out := make([]groupListItem, 0, len(rows))
 	for i := range rows {
 		g := rows[i]
-		apiKey, err := apiKeyForGroup(db.WithContext(r.Context()), &g)
-		if err != nil {
-			common.ReplyErr(w, "decrypt api key failed", http.StatusInternalServerError)
-			return
-		}
-		keys := groupKeyItems(g.ID, apiKey)
-		for k := range keys {
-			keys[k].Enabled = parent.ActiveKeyGroupID == g.ID && parent.ActiveKeyID == keys[k].ID
-		}
-		out = append(out, groupListItem{
+		item := groupListItem{
 			ID:                  g.ID,
 			UserModelProviderID: g.UserModelProviderID,
 			Name:                g.Name,
 			BaseURL:             connectionBaseURL(parent, g.BaseURL),
 			HasAPIKey:           strings.TrimSpace(g.APIKey) != "" || strings.TrimSpace(g.APIKeyCiphertext) != "",
 			ModelCount:          modelCounts[g.ID],
-			Keys:                keys,
+			Keys:                []groupKeyItem{},
 			IsVerified:          g.IsVerified,
-		})
+		}
+		apiKey, err := apiKeyForGroup(db.WithContext(r.Context()), &g)
+		if err != nil {
+			// Preserve unreadable saved credentials without hiding healthy groups.
+			item.CredentialStatus = "unavailable"
+			item.IsVerified = false
+		} else {
+			item.Keys = groupKeyItems(g.ID, apiKey)
+			for k := range item.Keys {
+				item.Keys[k].Enabled = parent.ActiveKeyGroupID == g.ID && parent.ActiveKeyID == item.Keys[k].ID
+			}
+		}
+		out = append(out, item)
 	}
 	common.ReplyOK(w, groupListResponse{Groups: out})
 }
@@ -305,7 +316,7 @@ func CreateGroup(w http.ResponseWriter, r *http.Request) {
 		}
 		checkData = &CheckModelProviderData{Success: true, Message: checkResult.Message}
 	}
-	if req.Verify && !hasSharedProviderEndpoint(parent) && checkData == nil && apiKey != "" {
+	if req.Verify && !hasSharedProviderEndpoint(parent) && checkData == nil && (apiKey != "" || parent.HasCapability("keyless_search")) {
 		checkResult, checkErr := doProviderGroupCheck(r.Context(), parent.Category, RuntimeProviderName(parent), baseURL, apiKey, "", parent)
 		if checkErr != nil || checkResult == nil || !checkResult.Success {
 			msg := "verification failed"
@@ -335,7 +346,7 @@ func CreateGroup(w http.ResponseWriter, r *http.Request) {
 		APIKeyCiphertext:    apiKeyCiphertext,
 		CredentialVersion:   legacyModelProviderCredentialVersion,
 		CredentialRevision:  credentialRevision,
-		IsVerified:          checkData != nil || translationGroupConfigured(parent, apiKey),
+		IsVerified:          checkData != nil || providerGroupConfigured(parent, apiKey),
 		BaseModel: orm.BaseModel{
 			CreateUserID:   userID,
 			CreateUserName: userName,
@@ -358,6 +369,11 @@ func CreateGroup(w http.ResponseWriter, r *http.Request) {
 				return errCanonicalGroupExists
 			}
 			if strings.TrimSpace(parent.BaseURL) == "" {
+				if strings.TrimSpace(baseURL) != "" {
+					if err := guardEmbeddingRuntimeMutation(tx, userID, parent.ID, "", ""); err != nil {
+						return err
+					}
+				}
 				if err := tx.Model(&parent).Update("base_url", baseURL).Error; err != nil {
 					return err
 				}
@@ -385,12 +401,22 @@ func CreateGroup(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		if err := reconcileProviderActiveKey(tx, &parent); err != nil {
+		if keys := splitAPIKeys(apiKey); hasSharedProviderEndpoint(parent) && len(keys) > 0 {
+			// A newly created supplier has no other saved connection. Its first
+			// configured key is usable without a separate enable action, even if
+			// an earlier deleted connection left the selection initialized.
+			if err := saveActiveProviderKey(tx, &parent, row.ID, groupKeyID(row.ID, keys[0]), row.IsVerified, now); err != nil {
+				return err
+			}
+		} else if err := reconcileProviderActiveKey(tx, &parent); err != nil {
 			return err
 		}
 		return enqueueCredentialBackup(tx, row.ID, row.CredentialRevision, credentialvault.BackupUpsert, now)
 	})
 	if err != nil {
+		if replyEmbeddingMutationConflict(w, err) {
+			return
+		}
 		if errors.Is(err, errCanonicalGroupExists) {
 			common.ReplyErr(w, err.Error(), http.StatusConflict)
 			return
@@ -546,8 +572,9 @@ func UpdateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	storedAPIKey, err := apiKeyForGroup(db.WithContext(r.Context()), &row)
-	if err != nil {
-		common.ReplyErr(w, "decrypt api key failed", http.StatusInternalServerError)
+	credentialUnavailable := err != nil
+	if err != nil && apiKey == "" {
+		common.ReplyErr(w, "api_key is required", http.StatusBadRequest)
 		return
 	}
 
@@ -611,7 +638,7 @@ func UpdateGroup(w http.ResponseWriter, r *http.Request) {
 		for key, value := range encryptedUpdates {
 			updates[key] = value
 		}
-		if apiKey != storedAPIKey && !hasSharedProviderEndpoint(parent) {
+		if apiKey != storedAPIKey && (!hasSharedProviderEndpoint(parent) || credentialUnavailable) {
 			updates["is_verified"] = false
 		}
 	}
@@ -670,14 +697,35 @@ func UpdateGroup(w http.ResponseWriter, r *http.Request) {
 		checkData = &CheckModelProviderData{Success: true, Message: checkResult.Message}
 		updates["is_verified"] = true
 	}
-	if translationGroupConfigured(parent, effectiveAPIKey) {
+	if providerGroupConfigured(parent, effectiveAPIKey) {
 		updates["is_verified"] = true
 	}
 	if err := db.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		if err := lockProvider(tx, &parent); err != nil {
+			return errConnectionChanged
+		}
+		if hasSharedProviderEndpoint(parent) {
+			if apiKey != "" && apiKey != storedAPIKey && (parent.ActiveKeyGroupID == row.ID || !parent.ActiveKeyInitialized) {
+				if err := guardEmbeddingRuntimeMutation(tx, userID, parent.ID, "", ""); err != nil {
+					return err
+				}
+			}
+		} else if baseURLChanged || (apiKey != "" && apiKey != storedAPIKey) {
+			if err := guardEmbeddingRuntimeMutation(tx, userID, parent.ID, row.ID, ""); err != nil {
+				return err
+			}
+		}
 		if err := updateConnectionSafely(tx, &parent, &row, baseURL, updates); err != nil {
 			return err
 		}
-		if err := reconcileProviderActiveKey(tx, &parent); err != nil {
+		if keys := splitAPIKeys(apiKey); credentialUnavailable && hasSharedProviderEndpoint(parent) && len(keys) == 1 {
+			if err := saveActiveProviderKey(tx, &parent, row.ID, groupKeyID(row.ID, keys[0]), false, now); err != nil {
+				return err
+			}
+			if err := refreshProviderSelectionBackup(tx, parent, row.ID, now); err != nil {
+				return err
+			}
+		} else if err := reconcileProviderActiveKey(tx, &parent); err != nil {
 			return err
 		}
 		if credentialChanged {
@@ -685,6 +733,9 @@ func UpdateGroup(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	}); err != nil {
+		if replyEmbeddingMutationConflict(w, err) {
+			return
+		}
 		if errors.Is(err, errConnectionChanged) {
 			common.ReplyErr(w, err.Error(), http.StatusConflict)
 			return
@@ -717,8 +768,14 @@ func UpdateGroup(w http.ResponseWriter, r *http.Request) {
 }
 
 func translationGroupConfigured(parent orm.UserModelProvider, apiKey string) bool {
-	return parent.Category == "translation" &&
-		(strings.TrimSpace(apiKey) != "" || parent.HasCapability("keyless_translation"))
+	return providerGroupConfigured(parent, apiKey)
+}
+
+func providerGroupConfigured(parent orm.UserModelProvider, apiKey string) bool {
+	if parent.Category == "translation" {
+		return strings.TrimSpace(apiKey) != "" || parent.HasCapability("keyless_translation")
+	}
+	return parent.Category == "search" && parent.HasCapability("keyless_search")
 }
 
 type deleteGroupResponse struct {
@@ -781,10 +838,8 @@ func DeleteGroup(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	var downgradedKnowledgeBases int64
 	err = db.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
-		if hasSharedProviderEndpoint(parent) {
-			if err := lockProvider(tx, &parent); err != nil {
-				return err
-			}
+		if err := lockProvider(tx, &parent); err != nil {
+			return err
 		}
 		// Re-read model types under the supplier lock, so concurrent edits
 		// cannot turn this route into a bypass of individual-model protection.
@@ -793,14 +848,16 @@ func DeleteGroup(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		modelIDs := make([]string, 0, len(groupModels))
+		embeddingModelIDs := make([]string, 0)
 		for _, model := range groupModels {
 			modelIDs = append(modelIDs, model.ID)
 			hasMultimodal = hasMultimodal || isMultimodalEmbeddingModelType(model.ModelType)
 			if isTextEmbeddingModelType(model.ModelType) {
-				if err := guardEmbeddingRemoval(tx, userID); err != nil {
-					return err
-				}
+				embeddingModelIDs = append(embeddingModelIDs, model.ID)
 			}
+		}
+		if err := guardEmbeddingRemoval(tx, userID, embeddingModelIDs...); err != nil {
+			return err
 		}
 
 		if len(modelIDs) > 0 {
@@ -828,11 +885,13 @@ func DeleteGroup(w http.ResponseWriter, r *http.Request) {
 			}).Error; err != nil {
 			return err
 		}
+		if err := clearEmbeddingStateAfterRemoval(tx, embeddingModelIDs...); err != nil {
+			return err
+		}
 		return reconcileProviderActiveKey(tx, &parent)
 	})
 	if err != nil {
-		if errors.Is(err, errEmbeddingInUse) {
-			common.ReplyErr(w, err.Error(), http.StatusConflict)
+		if replyEmbeddingMutationConflict(w, err) {
 			return
 		}
 		common.ReplyErr(w, "delete group failed", http.StatusInternalServerError)
@@ -876,6 +935,9 @@ func isCustomBaseURL(ctx context.Context, db *gorm.DB, defaultProviderID, baseUR
 // their original catalog entry no longer exists. Official catalog endpoints
 // still require credentials, and an empty/invalid URL is never keyless.
 func providerAPIKeyRequiredForBaseURL(ctx context.Context, db *gorm.DB, parent orm.UserModelProvider, baseURL string) bool {
+	if parent.HasCapability("keyless_translation") || parent.HasCapability("keyless_search") {
+		return false
+	}
 	if strings.TrimSpace(baseURL) == "" {
 		return true
 	}
@@ -1023,7 +1085,8 @@ func isDefaultBaseURL(ctx context.Context, db *gorm.DB, defaultProviderID, baseU
 }
 
 type addKeyRequest struct {
-	APIKey string `json:"api_key"`
+	Activate bool   `json:"activate,omitempty"`
+	APIKey   string `json:"api_key"`
 }
 
 type addKeyResponse struct {
@@ -1145,14 +1208,44 @@ func AddKey(w http.ResponseWriter, r *http.Request) {
 	encryptedUpdates["is_verified"] = row.IsVerified || !hasSharedProviderEndpoint(parent)
 	encryptedUpdates["updated_at"] = now
 	if err := db.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
+		// Read the supplier-wide pool under the same lock as the credential
+		// write. An empty pool means this addition is the first usable key.
+		hadStoredKeys := true
+		if hasSharedProviderEndpoint(parent) {
+			if err := lockProvider(tx, &parent); err != nil {
+				return err
+			}
+			if !parent.ActiveKeyInitialized {
+				if err := guardEmbeddingRuntimeMutation(tx, userID, parent.ID, "", ""); err != nil {
+					return err
+				}
+			}
+			var err error
+			hadStoredKeys, err = hasStoredProviderKeys(tx, parent)
+			if err != nil {
+				return err
+			}
+		}
 		if err := updateConnectionSafely(tx, &parent, &row, connectionBaseURL(parent, row.BaseURL), encryptedUpdates); err != nil {
 			return err
 		}
-		if err := reconcileProviderActiveKey(tx, &parent); err != nil {
+		if hasSharedProviderEndpoint(parent) && (!hadStoredKeys || req.Activate) {
+			if err := saveActiveProviderKey(tx, &parent, row.ID, groupKeyID(row.ID, newKey), false, now); err != nil {
+				return err
+			}
+			if hadStoredKeys {
+				if err := refreshProviderSelectionBackup(tx, parent, row.ID, now); err != nil {
+					return err
+				}
+			}
+		} else if err := reconcileProviderActiveKey(tx, &parent); err != nil {
 			return err
 		}
 		return enqueueCredentialBackup(tx, row.ID, nextCredentialRevision, credentialvault.BackupUpsert, now)
 	}); err != nil {
+		if replyEmbeddingMutationConflict(w, err) {
+			return
+		}
 		if errors.Is(err, errConnectionChanged) {
 			common.ReplyErr(w, err.Error(), http.StatusConflict)
 			return
@@ -1261,8 +1354,17 @@ func RemoveKey(w http.ResponseWriter, r *http.Request) {
 	}
 	encryptedUpdates["is_verified"] = row.IsVerified && len(filtered) > 0
 	encryptedUpdates["updated_at"] = now
+	var removedMultimodal bool
 	if err := db.WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
 		if err := updateConnectionSafely(tx, &parent, &row, connectionBaseURL(parent, row.BaseURL), encryptedUpdates); err != nil {
+			return err
+		}
+		// updateConnectionSafely holds the supplier lock for model providers.
+		// Remove models before reconciling the active key so an embedding
+		// model is detached just as it is by explicit model deletion.
+		var err error
+		removedMultimodal, err = removeBuiltinModelsAfterKeyDeletion(tx, parent, now)
+		if err != nil {
 			return err
 		}
 		if err := reconcileProviderActiveKey(tx, &parent); err != nil {
@@ -1270,6 +1372,9 @@ func RemoveKey(w http.ResponseWriter, r *http.Request) {
 		}
 		return enqueueCredentialBackup(tx, row.ID, nextCredentialRevision, credentialvault.BackupUpsert, now)
 	}); err != nil {
+		if replyEmbeddingMutationConflict(w, err) {
+			return
+		}
 		if errors.Is(err, errConnectionChanged) {
 			common.ReplyErr(w, err.Error(), http.StatusConflict)
 			return
@@ -1278,6 +1383,9 @@ func RemoveKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if removedMultimodal {
+		maybeScheduleImageGroupLazyReset(r.Context(), db)
+	}
 	common.ReplyOK(w, map[string]bool{"success": true})
 }
 

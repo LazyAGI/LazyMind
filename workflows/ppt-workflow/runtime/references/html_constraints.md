@@ -23,7 +23,10 @@ system prompts. They describe what the downstream converter
 - `mix-blend-mode` — not supported
 - Repeating texture backgrounds (`background-size` smaller than element) — may flatten
 - CSS animations / transitions / :hover — dropped
-- Custom fonts require target device to have them installed
+- Font replacement uses scoped edits and packages licensed full font files in HTML.
+  The editable PPTX exporter must embed and verify these required fonts before publishing;
+  a missing/corrupt/restricted font fails export instead of silently substituting it.
+  Legacy HTML without packaged fonts can still depend on fonts installed on the target device.
 - Image `opacity<1` simulated via background-color overlay (matching required)
 
 ## 3. Background resolution priority (slide background)
@@ -62,9 +65,11 @@ Decorative layers do not get them.
 
 ## 5. real-photo slot rule
 
-Any real photograph embedded in a slide MUST reference a local image that was
-registered as a material image (KB / web / explicit AI material generation) and
-resolved into `images/page_XXX_inherited.*`.
+Use real photographs registered as material images (KB, web or explicitly
+requested AI generation). In the local renderer, use the registered deck path.
+In external HTML generation, place an `<img data-ppt-image="ARTIFACT_ID">` for
+each foreground ID bound to the approved page. Page preparation embeds its
+verified bytes as the image source. The page's AI background uses `#bg`.
 Do NOT use `<svg>` placeholders, empty `<div>` blocks, grey squares, or text like "配图待补".
 
 ## 6. Canvas size (advisory, not gated)

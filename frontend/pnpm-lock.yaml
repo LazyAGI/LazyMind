@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  html-to-image@1.11.13:
+    hash: 60a669f6a8867fa147dcaa01d126a627fff170592d53ff5095cb1ff6b2a5a435
+    path: patches/html-to-image@1.11.13.patch
+
 importers:
 
   .:
@@ -23,9 +28,6 @@ importers:
       '@dnd-kit/utilities':
         specifier: ^3.2.2
         version: 3.2.2(react@18.3.1)
-      '@js-preview/docx':
-        specifier: ^1.6.4
-        version: 1.6.4(core-js@3.48.0)
       '@js-preview/excel':
         specifier: ^1.7.14
         version: 1.7.14
@@ -69,8 +71,8 @@ importers:
         specifier: ^5.6.0
         version: 5.6.0
       html-to-image:
-        specifier: ^1.11.13
-        version: 1.11.13
+        specifier: 1.11.13
+        version: 1.11.13(patch_hash=60a669f6a8867fa147dcaa01d126a627fff170592d53ff5095cb1ff6b2a5a435)
       i18next:
         specifier: ^25.8.20
         version: 25.8.20(typescript@5.5.4)
@@ -107,6 +109,9 @@ importers:
       monaco-editor:
         specifier: 0.52.2
         version: 0.52.2
+      parse5:
+        specifier: 7.3.0
+        version: 7.3.0
       pdfjs-dist:
         specifier: ^5.5.207
         version: 5.5.207
@@ -829,11 +834,6 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
-
-  '@js-preview/docx@1.6.4':
-    resolution: {integrity: sha512-F6Yzac5NWnXp7cKzcUYGSLQHdp5ELgpdgTzrj5i4QZkZHv4ASGHhVY0MZF4YRjpY/MwirD8C1W14CIRUcdvL7g==}
-    peerDependencies:
-      core-js: ^3.0.0
 
   '@js-preview/excel@1.7.14':
     resolution: {integrity: sha512-7QHtuRalWQzWIKARc/IRN8+kj1S5eWV4+cAQipzZngE3mVxMPL1RHXKJt/ONmpcKZ410egYkaBuOOs9+LctBkA==}
@@ -6173,10 +6173,6 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.5.5
 
-  '@js-preview/docx@1.6.4(core-js@3.48.0)':
-    dependencies:
-      core-js: 3.48.0
-
   '@js-preview/excel@1.7.14': {}
 
   '@lexical/clipboard@0.35.0':
@@ -9145,7 +9141,7 @@ snapshots:
     dependencies:
       void-elements: 3.1.0
 
-  html-to-image@1.11.13: {}
+  html-to-image@1.11.13(patch_hash=60a669f6a8867fa147dcaa01d126a627fff170592d53ff5095cb1ff6b2a5a435): {}
 
   html-url-attributes@3.0.1: {}
 

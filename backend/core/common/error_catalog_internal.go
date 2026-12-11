@@ -27,6 +27,9 @@ func init() {
 		"removal cancellation has no execution snapshot",
 		"workflow stop pending",
 		"chat stop unavailable",
+		"task state unavailable",
+		"task state invalid",
+		"document state unavailable",
 	} {
 		registerAdditionalErrorAlias(source, "Internal server error", http.StatusInternalServerError, 2000000)
 	}
@@ -115,6 +118,12 @@ func init() {
 		"reference metadata is missing",
 		"dataset_id, source_path, and user_id are required",
 		"source file is not regular",
+		"这条参考文献包含冲突的论文编号，请先核对原文",
+		"参考文献的 DOI 与原文不一致，请先核对原文",
+		"已保存的 DOI 与原文题名或年份不符，请核对参考文献",
+		"参考文献的 arXiv 编号与原文不一致，请先核对原文",
+		"已保存的 arXiv 编号与原文题名或年份不符，请核对参考文献",
+		"未能从 OpenAlex 或 arXiv 可靠匹配这条参考文献，请先核对 DOI 或 arXiv 编号",
 	} {
 		registerAdditionalErrorAlias(source, "Invalid request", http.StatusBadRequest, 2000103)
 	}
@@ -137,6 +146,7 @@ func init() {
 	} {
 		registerAdditionalErrorAlias(source, "Internal server error", http.StatusInternalServerError, 2000000)
 	}
+	registerAdditionalErrorAlias("查询参考文献来源失败", "Upstream service error", http.StatusBadGateway, 2000110)
 	registerAdditionalErrorPattern("paper download returned http %d", "Upstream service error", http.StatusBadGateway, 2000110)
 	registerAdditionalErrorPattern("reference page returned http %d", "Upstream service error", http.StatusBadGateway, 2000110)
 	registerAdditionalErrorPattern("reference page has unsupported content type %s", "Upstream service error", http.StatusBadGateway, 2000110)
@@ -198,6 +208,54 @@ func init() {
 	registerAdditionalErrorAlias("conversation model selection changed", "Conflict", http.StatusConflict, 2000107)
 	registerAdditionalErrorAlias("conversation order changed", "Conflict", http.StatusConflict, 2000107)
 	registerAdditionalErrorAlias("conversation is busy", "Conflict", http.StatusConflict, 2000107)
+	for _, source := range []string{
+		"follow-up text is required",
+		"ordered_ids contains an empty id",
+		"ordered_ids contains a duplicate id",
+	} {
+		registerAdditionalErrorAlias(source, "Invalid request", http.StatusBadRequest, 2000103)
+	}
+	registerAdditionalErrorAlias("follow-up not found", "Resource not found", http.StatusNotFound, 2000106)
+	for _, source := range []string{
+		"follow-up state conflict",
+		"stream run no longer owns history",
+		"follow-up is no longer editable",
+		"follow-up is no longer removable",
+		"follow-up queue changed; reload before reordering",
+		"follow-up is already being processed",
+		"follow-up state changed",
+		"follow-up is no longer dispatching",
+		"follow-up is not retryable",
+	} {
+		registerAdditionalErrorAlias(source, "Conflict", http.StatusConflict, 2000107)
+	}
+	for _, source := range []string{
+		"failed to inspect active run",
+		"failed to confirm conversation history",
+		"failed to confirm the queue is idle",
+	} {
+		registerAdditionalErrorAlias(source, "Upstream service error", http.StatusServiceUnavailable, 2000110)
+	}
+	for _, source := range []string{
+		"failed to maintain follow-up queue",
+		"failed to list follow-ups",
+		"failed to reorder follow-ups",
+		"failed to queue guidance after the active run ended",
+		"failed to reload queued guidance",
+		"failed to persist unsupported steering state",
+		"failed to reload unsupported guidance",
+		"failed to begin guidance delivery",
+		"failed to persist steering delivery failure",
+		"failed to reload failed guidance",
+		"guidance was accepted but its acknowledgement could not be persisted",
+		"failed to reload accepted guidance",
+		"failed to claim follow-up",
+		"failed to release follow-up claim",
+		"failed to reload retried follow-up",
+	} {
+		registerAdditionalErrorAlias(source, "Internal server error", http.StatusInternalServerError, 2000000)
+	}
+	registerAdditionalErrorAlias("failed to create follow-up", "Conflict", http.StatusConflict, 2000107)
 	registerAdditionalErrorAlias("save conversation model failed", "Internal server error", http.StatusInternalServerError, 2000000)
 	registerAdditionalErrorAlias("save model output failed", "Internal server error", http.StatusInternalServerError, 2000000)
 	registerAdditionalErrorAlias("task model configuration unavailable", "Internal server error", http.StatusInternalServerError, 2000000)
@@ -383,6 +441,7 @@ func init() {
 	registerAdditionalError("marshal review request", http.StatusInternalServerError, 2001778)
 	registerAdditionalError("marshal sciverse check body", http.StatusInternalServerError, 2001779)
 	registerAdditionalError("marshal tavily check body", http.StatusInternalServerError, 2001780)
+	registerAdditionalError("marshal keenable check body", http.StatusInternalServerError, 2002761)
 	registerAdditionalErrorPattern("mcp rpc error %d", "MCP RPC returned an error", http.StatusBadGateway, 2001781)
 	registerAdditionalErrorPattern("mcp rpc returned %d", "MCP RPC request failed", http.StatusBadGateway, 2001782)
 	registerAdditionalError("mcp sse endpoint event not found", http.StatusNotFound, 2001783)
@@ -652,6 +711,8 @@ func init() {
 	// Reuse the public generic codes while preserving the source text as Detail.
 	registerAdditionalErrorPattern("call_mode must be '%s', '%s' or '%s'", "Invalid request", http.StatusBadRequest, 2000103)
 	registerAdditionalErrorAlias("workflow is paused", "Conflict", http.StatusConflict, 2000107)
+	registerAdditionalErrorAlias("expected_state_version is required", "Invalid request", http.StatusUnprocessableEntity, 2000103)
+	registerAdditionalErrorAlias("use session or workflow scope to restore approval", "Invalid request", http.StatusUnprocessableEntity, 2000103)
 	for _, source := range []string{
 		"basic chat does not support background execution",
 		"basic chat does not support ask answers", "basic chat does not support plugin mentions",
@@ -728,6 +789,7 @@ func init() {
 		"no chat model configured", "failed to deliver tool-limit decision", "update search config failed",
 		"marshal writerdocument artifact failed", "artifact save failed", "decrypt api key failed",
 		"encrypt api key failed", "failed to create waiting task", "save approval preference failed",
+		"query approval preference failed", "decode post-step check evidence",
 		"copy failed",
 		"invalid workflow action response",
 		"unsupported model provider credential ciphertext", "decode sensitive-word check",
@@ -779,6 +841,7 @@ func init() {
 	registerAdditionalErrorAlias("unable to query conversation status", "Internal server error", http.StatusServiceUnavailable, 2000000)
 	registerAdditionalErrorPattern("migrate model provider credential %s", "Internal server error", http.StatusInternalServerError, 2000000)
 	registerAdditionalErrorPattern("load workflow head revision %s", "Internal server error", http.StatusInternalServerError, 2000000)
+	registerAdditionalErrorPattern("reconcile workflow stop %s", "Internal server error", http.StatusInternalServerError, 2000000)
 	registerAdditionalErrorPattern("session_ids must belong to user %q and must not contain plugin conversations", "Invalid request", http.StatusBadRequest, 2000103)
 	registerAdditionalErrorAlias("cron expression produces no future times within 5 years", "Invalid request", http.StatusBadRequest, 2000103)
 	registerAdditionalErrorAlias("cron expression has no previous time within 5 years", "Invalid request", http.StatusBadRequest, 2000103)
@@ -806,6 +869,17 @@ func init() {
 	for _, source := range []string{
 		"chat service returned no run terminal",
 		"invalid algorithm stream frame",
+		"algorithm stream interrupted chunked message",
+		"invalid algorithm chunk envelope",
+		"invalid algorithm chunk",
+		"invalid algorithm chunk metadata",
+		"algorithm chunk sequence must start at zero",
+		"algorithm chunk sequence mismatch",
+		"invalid algorithm chunk payload",
+		"invalid UTF-8 in algorithm chunked message",
+		"invalid reassembled algorithm frame",
+		"nested algorithm chunks are not supported",
+		"incomplete algorithm chunked message",
 		"read algorithm stream",
 		"algorithm emitted payload after run_finished",
 		"algorithm combined run_finished with business payload",
@@ -821,6 +895,7 @@ func init() {
 		"invalid model_call_finished data",
 		"model_call_finished fields are required",
 		"model_call_finished finish outcome is invalid",
+		"model_call_finished cancelled outcome is invalid",
 		"unsupported model finish",
 		"model_call_finished failure outcome is invalid",
 		"unsupported model failure origin",
@@ -839,6 +914,7 @@ func init() {
 		"model switch initial reason mismatch",
 		"model switch sequence mismatch",
 		"model output content contains an independent event",
+		"canonical model state must use a separate internal frame",
 		"model output boundary contains semantic content",
 		"model output boundary contains an unrelated runtime event",
 		"model switch has no output commit",
@@ -875,6 +951,7 @@ func init() {
 	for _, source := range []string{
 		"block_id is required",
 		"at least one translation override is required",
+		"supply translation overrides or request rerender without overrides or a provider",
 	} {
 		registerAdditionalErrorAlias(source, "Invalid request", http.StatusBadRequest, 2000103)
 	}
@@ -890,6 +967,7 @@ func init() {
 		"decode translation draft",
 		"save translation overrides failed",
 		"save translation draft failed",
+		"save translation page map failed",
 		"pdf translation renderer did not render every block",
 		"register revised translation failed",
 	} {

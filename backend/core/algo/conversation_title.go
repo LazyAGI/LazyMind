@@ -16,7 +16,26 @@ func WithConversationTrace(ctx context.Context, traceID string) context.Context 
 const (
 	conversationTitlePath  = "/api/conversation/title:generate"
 	conversationTitlesPath = "/api/conversation/titles:generate"
+	paperFollowUpsPath     = "/api/conversation/paper-followups:generate"
 )
+
+type PaperFollowUpsResult struct {
+	Status string `json:"status"`
+	Output struct {
+		Questions []string `json:"questions"`
+	} `json:"output"`
+	ErrorCode string `json:"error_code"`
+}
+
+func GeneratePaperFollowUps(ctx context.Context, question, answer, language string, llmConfig map[string]any) (PaperFollowUpsResult, error) {
+	request := map[string]any{
+		"question": question, "answer": answer, "language": language,
+		"llm_config": llmConfig, "options": map[string]any{"timeout_seconds": 30, "max_retries": 1},
+	}
+	var result PaperFollowUpsResult
+	err := common.ApiPost(ctx, common.JoinURL(common.ChatServiceEndpoint(), paperFollowUpsPath), request, nil, &result, 35*time.Second)
+	return result, err
+}
 
 type ConversationTitle struct {
 	Title          string   `json:"title"`

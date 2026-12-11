@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import { message } from "antd";
 
 import {
   ChatConversationsResponseFinishReasonEnum,
@@ -14,6 +15,45 @@ import zhCN from "@/i18n/locales/zh-CN";
 import { getTranslationServiceStatus, translateSelectionText } from "@/modules/knowledge/api/translation";
 import AssistantMessage, { ChatSourcePanel, externalProviderDisplayName } from "./index";
 import EnvInputCard, { type EnvironmentInputResult } from "../EnvInputCard";
+import MessageList from "../newChatContainer/components/MessageList";
+import { RoleTypes } from "@/modules/chat/constants/common";
+import { askDraftStore } from "@/modules/chat/store/askAnswerDraft";
+
+// AntD's static messages mount outside RTL's root. Flush their destruction while
+// jsdom still exists so delayed notice timers cannot update a disposed window.
+afterEach(async () => {
+  cleanup();
+  askDraftStore.clear();
+  sessionStorage.clear();
+  await act(async () => { message.destroy(); });
+});
+
+describe("external execution identity", () => {
+  it.each([
+    { provider: "codex", name: "Codex", multiple: false },
+    { provider: "codex", name: "Codex", multiple: true },
+    { provider: "deepseek-harness", name: "DeepSeek Harness", multiple: false },
+    { provider: "deepseek-harness", name: "DeepSeek Harness", multiple: true },
+  ])("shows the $name executor and its reported model (multiple answers: $multiple)", ({ provider, name, multiple }) => {
+    const item = {
+      role: "assistant", delta: "answer",
+      model_route: { mode: "fixed", provider_name: "OpenAI", model_name: "qwen38-27b", reason: "fixed" },
+      execution: { provider, status: "running", run_id: "external-run", history_id: "external-history",
+        workflows: [], invocation: { total: 0, tools: [] }, recovery_count: 0 },
+      ...(multiple ? { answers: [{ content: "first" }, { content: "second" }] } : {}),
+    };
+    const props = { index: 0, length: 1, sendMessage: vi.fn(), regenerate: vi.fn(),
+      stopGeneration: vi.fn(), renderText: () => null, updateMessage: vi.fn() };
+    const { rerender } = render(<AssistantMessage {...props} item={item} />);
+    expect(screen.getByText(name)).toBeVisible();
+    expect(screen.queryByText(/qwen38-27b/)).not.toBeInTheDocument();
+    rerender(<AssistantMessage {...props} item={{ ...item, execution: { ...item.execution, status: "completed", model: "reported-model" } }} />);
+    expect(screen.getByText(`${name} · reported-model`)).toBeVisible();
+    expect(screen.getByText("chat.executionStatus.completed")).toBeVisible();
+    expect(screen.queryByText("chat.executionStatus.running")).not.toBeInTheDocument();
+    expect(screen.queryByText(/qwen38-27b/)).not.toBeInTheDocument();
+  });
+});
 
 describe("mail draft lifecycle", () => {
   const draft = { draft_id: "mail-one", revision: 1, status: "draft", to: ["test@example.com"],
@@ -105,7 +145,7 @@ vi.mock("react-i18next", () => ({
     type: "3rdParty",
     init: () => undefined,
   },
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en-US" } }),
+  useTranslation: () => ({ t: (key: string, values?: { model?: string }) => values?.model ? `${key}: ${values.model}` : key, i18n: { language: "en-US" } }),
 }));
 
 vi.mock("@/modules/chat/store/workflowPanel", () => ({
@@ -256,42 +296,42 @@ describe("AssistantMessage cancellation", () => {
     expect(screen.getByRole("dialog")).toBeVisible();
   });
 
-  it.each(["model_config_unavailable", "model_context_not_fit"])("keeps switch identities, reasons and outcomes in keyboard-accessible message details (%s)", (reasonCode) => {
-    const longName = "替代模型🌏".repeat(25);
+  it.each(["model_config_unavailable", "model_context_not_fit"])("does not expose model switch details in a live answer (%s)", (reasonCode) => {
     const item = { role: "assistant", delta: "answer", finish_reason: ChatConversationsResponseFinishReasonEnum.FinishReasonStop,
-      model_switches: [{ event_id: "initial-switch", switch_index: 1,
-        reason_code: reasonCode, context_compacted: false,
+      model_switches: [{ event_id: "initial-switch", switch_index: 1, reason_code: reasonCode, context_compacted: false,
         from_max_input_tokens: null, to_max_input_tokens: null,
-        from: { source: "own", candidate_id: "own:removed", model_id: "removed-model", provider_group_id: "" },
-        to: { source: "own", candidate_id: "own:b", model_id: "b", model_name: longName, provider_name: "Provider B", provider_group_id: "b" } }] };
+        from: { source: "own", candidate_id: "own:a", model_id: "a", model_name: "Old model", provider_group_id: "a" },
+        to: { source: "own", candidate_id: "own:b", model_id: "b", model_name: "New model", provider_group_id: "b" } }] };
     render(<AssistantMessage item={item} index={0} length={1} sendMessage={vi.fn()} regenerate={vi.fn()}
-      stopGeneration={vi.fn()} renderText={() => null} updateMessage={vi.fn()} />);
-    const summary = screen.getByText("chat.modelFallbackHistory");
-    summary.focus();
-    expect(summary).toHaveFocus();
-    fireEvent.click(summary);
-    expect(summary.closest("details")).toHaveAttribute("open");
-    expect(screen.getByText("removed-model (chat.modelFallbackWindowUnknown)")).toBeVisible();
-    expect(screen.getByText(`Provider B · ${longName} (chat.modelFallbackWindowUnknown)`)).toBeVisible();
-    expect(screen.getByText(`chat.modelFallbackReason.${reasonCode}`)).toBeVisible();
-    expect(screen.getByText("chat.modelFallbackSucceeded")).toBeVisible();
+      stopGeneration={vi.fn()} renderText={() => <span>answer</span>} updateMessage={vi.fn()} />);
+    expect(screen.getByText("answer")).toBeVisible();
+    expect(screen.queryByText("chat.modelFallbackHistory")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Old model|New model/)).not.toBeInTheDocument();
   });
 
-  it.each([false, true])("restores declared windows and actual adaptation in history details (%s)", (compacted) => {
+  it.each([false, true])("keeps restored model switch data without showing it in the conversation (%s)", (compacted) => {
     const record: ChatModelSwitchRecord = { event_id: "short-window", switch_index: 1,
       reason_code: "rate_limited", context_compacted: compacted,
       from_max_input_tokens: 131072, to_max_input_tokens: 65536,
-      from: { source: "own", candidate_id: "own:a", model_id: "a", model_name: "Model A", provider_group_id: "a" },
-      to: { source: "own", candidate_id: "own:b", model_id: "b", model_name: "Model B", provider_group_id: "b" } };
+      from: { source: "own", candidate_id: "own:a", model_id: "a", model_name: "Old model", provider_group_id: "a" },
+      to: { source: "own", candidate_id: "own:b", model_id: "b", model_name: "New model", provider_group_id: "b" } };
     const history = buildChatMessageListFromHistory([{ id: "short-history", query: "task", result: "answer", model_switches: [record] }]);
+    expect(history[1].model_switches).toEqual([record]);
     render(<AssistantMessage item={history[1]} index={1} length={2} sendMessage={vi.fn()} regenerate={vi.fn()}
-      stopGeneration={vi.fn()} renderText={() => null} updateMessage={vi.fn()} />);
-    fireEvent.click(screen.getByText("chat.modelFallbackHistory"));
-    expect(screen.getByText("Model A (128K)")).toBeVisible();
-    expect(screen.getByText("Model B (64K)")).toBeVisible();
-    expect(screen.getByText("chat.runStatus.codes.rate_limited")).toBeVisible();
-    if (compacted) expect(screen.getByText("chat.modelFallbackContextAdapted")).toBeVisible();
-    else expect(screen.queryByText("chat.modelFallbackContextAdapted")).not.toBeInTheDocument();
+      stopGeneration={vi.fn()} renderText={() => <span>answer</span>} updateMessage={vi.fn()} />);
+    expect(screen.queryByText("chat.modelFallbackHistory")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Old model|New model/)).not.toBeInTheDocument();
+  });
+
+  it.each(["", "保留下来的正文"])("reports retained content according to the visible answer after rollback (%s)", (body) => {
+    render(<AssistantMessage item={{ role: "assistant", delta: body, reasoning_content: "正在分析用户意图，请稍后",
+      history_id: "rolled-back", run_status: "failed", model_output: { run_id: "run", call_index: 1, phase: "rollback" },
+      run_terminal: { status: "failed", reason: "model_failure", code: "rate_limited", partial_output: true } }}
+      index={0} length={1} sendMessage={vi.fn()} regenerate={vi.fn()} stopGeneration={vi.fn()}
+      renderText={() => <span>{body}</span>} updateMessage={vi.fn()} />);
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(body ? "chat.runStatus.partialOutput" : "chat.runStatus.noOutput");
+    if (!body) expect(alert).not.toHaveTextContent("chat.runStatus.partialOutput");
   });
 
   it.each([
@@ -334,7 +374,7 @@ describe("AssistantMessage cancellation", () => {
     );
 
     const summary = screen.getByLabelText(
-      reason === "fixed" ? "chat.modelRouteFixedLabel" : "chat.modelRouteAutoLabel",
+      `${reason === "fixed" ? "chat.modelRouteFixedLabel" : "chat.modelRouteAutoLabel"}: Fast · fast-free`,
     );
     expect(summary).toBeInTheDocument();
     fireEvent.mouseOver(summary);
@@ -611,27 +651,34 @@ describe("externalProviderDisplayName", () => {
   it("presents the provider ID as WorkBuddy", () => {
     expect(externalProviderDisplayName("workbuddy")).toBe("WorkBuddy");
   });
+
+  it("preserves the fallback for an unknown provider", () => {
+    expect(externalProviderDisplayName("custom-agent")).toBe("Custom-agent");
+  });
 });
 
 describe("environment deletion confirmation", () => {
   it.each([false, true])("does not optimistically consume a card when stream startup returns %s", async (started) => {
     const updateMessage = vi.fn();
     const sendMessage = vi.fn().mockResolvedValue(started);
-    render(<AssistantMessage
+    const card = <AssistantMessage
       index={0} length={1} renderText={() => null} regenerate={vi.fn()}
       stopGeneration={vi.fn()} updateMessage={updateMessage} sendMessage={sendMessage}
       item={{ role: "assistant", history_id: "delete-history", ask_pending: {
         ask_id: "delete-card", user_env_delete: { id: "env", name: "test_api_key" },
         questions: [{ text: "Delete?", type: "boolean", choices: ["__ask_user_yes__", "__ask_user_no__"] }],
       } }}
-    />);
+    />;
+    const view = render(card);
     fireEvent.click(screen.getByRole("button", { name: "common.no" }));
-    await waitFor(() => expect(updateMessage).toHaveBeenCalled());
-    updateMessage.mockClear();
+    expect(updateMessage).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "chat.askCardSubmit" }));
     await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.getByRole("button", { name: "common.no" })).toBeEnabled());
     expect(updateMessage).not.toHaveBeenCalled();
+    view.unmount();
+    render(card);
+    expect(screen.getByRole("button", { name: "chat.askCardSubmit" })).toBeEnabled();
   });
 });
 
@@ -929,77 +976,130 @@ describe("configuration continuation", () => {
 
 
 describe("knowledge confirmation parent state", () => {
-  it.each([
-    { turn: "latest", index: 0, length: 1, hasLaterUserMessage: false, choice: "no" },
-    { turn: "older approved", index: 1, length: 4, hasLaterUserMessage: true, choice: "yes" },
-    { turn: "older rejected", index: 1, length: 4, hasLaterUserMessage: true, choice: "no" },
-  ])("persists the $turn decision without sending a chat turn", async ({ index, length, hasLaterUserMessage, choice }) => {
+  const libraryCard = {
+    confirmation_id: "create-kb", arguments_digest: "digest", snapshot: "snapshot",
+    action: "knowledge.create" as const, status: "pending" as const, steering_segment: 0,
+    preview: { creation: { name: "Agent papers", description: "Reading list", scene: "academic_papers", processing_level: "chunked", tags: ["Agent"] } },
+  };
+
+  it.each(["approved", "rejected"] as const)("submits a library decision %s independently of Ask User", async (decision) => {
     const post = vi.spyOn(axiosInstance, "post").mockResolvedValue({ data: {} });
-    const updateMessage = vi.fn();
     const sendMessage = vi.fn();
-    const item = { role: "assistant", history_id: "knowledge-history", ask_pending: {
-      ask_id: "knowledge-card", knowledge_management: { confirmation_id: "knowledge-card", arguments_digest: "digest", snapshot: "snapshot" },
-      questions: [{ text: "Delete?", type: "boolean", choices: ["__ask_user_yes__", "__ask_user_no__"] }],
-    } };
-    const props = { index, length, hasLaterUserMessage, renderText: () => null, regenerate: vi.fn(), stopGeneration: vi.fn(), updateMessage, sendMessage };
+    const props = { index: 1, length: 4, hasLaterUserMessage: true, renderText: () => null,
+      regenerate: vi.fn(), stopGeneration: vi.fn(), updateMessage: vi.fn(), sendMessage };
     try {
-      const view = render(<AssistantMessage {...props} item={item} />);
-      expect(screen.getByRole("button", { name: `common.${choice}` })).toBeEnabled();
-      fireEvent.click(screen.getByRole("button", { name: `common.${choice}` }));
-      fireEvent.click(screen.getByRole("button", { name: "chat.askCardSubmit" }));
-      await waitFor(() => expect(updateMessage).toHaveBeenCalledWith(expect.objectContaining({ ask_answered: true })));
+      const view = render(<AssistantMessage {...props} item={{ role: "assistant", history_id: "create-history",
+        knowledge_confirmations: [libraryCard] }} />);
+      expect(screen.getByRole("heading", { name: "Agent papers" })).toBeVisible();
+      expect(screen.getByText("learning.profile.academicPapers.name")).toBeVisible();
+      expect(screen.getByText("knowledge.processingChunked")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: decision === "approved"
+        ? "chat.knowledgeConfirmation.confirm.create" : "common.cancel" }));
+      expect(await screen.findByRole("button", { name: "chat.knowledgeConfirmation.details" }))
+        .toHaveAttribute("aria-expanded", "false");
       expect(post).toHaveBeenCalledTimes(1);
       expect(post).toHaveBeenCalledWith(
-        expect.stringContaining("/knowledge-management/confirmations/knowledge-card/decision"),
-        { decision: choice === "yes" ? "approved" : "rejected", arguments_digest: "digest", snapshot: "snapshot" },
+        expect.stringContaining("/knowledge-management/confirmations/create-kb/decision"),
+        { decision, arguments_digest: "digest", snapshot: "snapshot" },
+        expect.anything(),
       );
-      const saved = updateMessage.mock.calls[updateMessage.mock.calls.length - 1][0];
-      expect(saved.ask_saved_answers[0].value).toBe(`__ask_user_${choice}__`);
       expect(sendMessage).not.toHaveBeenCalled();
-      expect(screen.queryByRole("button", { name: "chat.askCardSubmit" })).toBeNull();
       view.unmount();
       const restored = buildChatMessageListFromHistory([{
-        id: "knowledge-history", query: "Delete archive", result: "Decision recorded",
-        ask_pending: saved.ask_pending, ask_answered: saved.ask_answered,
-        ask_saved_answers: saved.ask_saved_answers,
+        id: "create-history", query: "Create a library", result: "Decision recorded",
+        knowledge_confirmations: [{ ...libraryCard, status: decision }],
       }])[1];
       render(<AssistantMessage {...props} item={restored} />);
-      const summary = screen.getByRole("button", { name: choice === "yes" ? /chat.askCardConfirmed/ : /chat.askCardCancelled/ });
-      expect(summary).toHaveAttribute("aria-expanded", "false");
-      expect(screen.queryByText("Delete?")).toBeNull();
-      fireEvent.click(summary);
-      expect(screen.getByRole("button", { name: `common.${choice}` })).toBeDisabled();
-      expect(screen.queryByRole("button", { name: "chat.askCardSubmit" })).toBeNull();
+      expect(screen.getByRole("status")).toHaveTextContent(`chat.knowledgeConfirmation.status.${decision}`);
+      expect(screen.queryByRole("heading", { name: "Agent papers" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "chat.knowledgeConfirmation.details" }));
+      expect(screen.getByText("Reading list")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "chat.knowledgeConfirmation.confirm.create" })).toBeNull();
     } finally {
       post.mockRestore();
     }
   });
 
-  it("keeps an older confirmation retryable when its decision request fails", async () => {
-    const post = vi.spyOn(axiosInstance, "post")
-      .mockRejectedValueOnce(new Error("network"))
-      .mockResolvedValueOnce({ data: {} });
-    const updateMessage = vi.fn();
-    const sendMessage = vi.fn();
+  it("restores a superseded card before the guide and a fresh pending card after it", () => {
+    const folderCard = { ...libraryCard, action: "knowledge.folder.create" as const, preview: {
+      destination: { name: "Papers", path: "Papers" }, creation: { paths: ["Papers/Archive", "Papers/Extra"] }, folder_count: 2,
+    } };
+    const restored = buildChatMessageListFromHistory([{
+      id: "history", query: "Create two folders", result: "",
+      steering_messages: [{ id: "guide", text: "Only Archive", assistant_segment: "" }],
+      knowledge_confirmations: [
+        { ...folderCard, confirmation_id: "old", status: "superseded" },
+        { ...folderCard, confirmation_id: "new", steering_segment: 1, preview: {
+          ...folderCard.preview, creation: { paths: ["Papers/Archive"] }, folder_count: 1,
+        } },
+      ],
+    }]);
+    const props = { index: 1, length: 4, renderText: () => null, regenerate: vi.fn(),
+      stopGeneration: vi.fn(), updateMessage: vi.fn(), sendMessage: vi.fn() };
+    expect(restored[2].delta).toBe("Only Archive");
+    const { rerender } = render(<AssistantMessage {...props} item={restored[1]} />);
+    expect(screen.getByRole("status")).toHaveTextContent("chat.knowledgeConfirmation.status.superseded");
+    expect(screen.getByRole("button", { name: "chat.knowledgeConfirmation.details" })).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(screen.getByRole("button", { name: "chat.knowledgeConfirmation.details" }));
+    expect(screen.getByText("Extra")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "chat.knowledgeConfirmation.confirm.create" })).toBeNull();
+    rerender(<AssistantMessage {...props} item={restored[3]} />);
+    expect(screen.getByRole("button", { name: "chat.knowledgeConfirmation.confirm.create" })).toBeEnabled();
+    expect(screen.getByText("Archive")).toBeVisible();
+    expect(screen.queryByText("Extra")).toBeNull();
+  });
+
+  it("reveals only one level of the deletion scope at a time", () => {
+    const resources = [
+      { name: "report.pdf", path: "Papers/Projects/Drafts/report.pdf", resource_ref: { kind: "document", knowledge_base_id: "papers" } },
+      { name: "Standalone", path: "Papers/Standalone", resource_ref: { kind: "folder", knowledge_base_id: "other-library" } },
+      { name: "Drafts", path: "Papers/Projects/Drafts", resource_ref: { kind: "folder", knowledge_base_id: "papers" } },
+      { name: "Papers", path: "Papers", resource_ref: { kind: "knowledge_base", knowledge_base_id: "papers" } },
+      { name: "Projects", path: "Papers/Projects", resource_ref: { kind: "folder", knowledge_base_id: "papers" } },
+    ] as const;
+    render(<AssistantMessage index={0} length={1} renderText={() => null} regenerate={vi.fn()}
+      stopGeneration={vi.fn()} updateMessage={vi.fn()} sendMessage={vi.fn()}
+      item={{ role: "assistant", history_id: "history", knowledge_confirmations: [{
+        ...libraryCard, action: "knowledge.resource.delete", preview: { resources: [...resources] },
+      }] }} />);
+    const projects = screen.getByText("Projects");
+    const drafts = screen.getByText("Drafts");
+    const report = screen.getByText("report.pdf");
+    expect(screen.getByText("Papers/Standalone")).toBeVisible();
+    expect(projects).not.toBeVisible();
+    fireEvent.click(screen.getByText("Papers").closest("summary")!);
+    expect(projects).toBeVisible();
+    expect(drafts).not.toBeVisible();
+    fireEvent.click(projects.closest("summary")!);
+    expect(drafts).toBeVisible();
+    expect(report).not.toBeVisible();
+    fireEvent.click(drafts.closest("summary")!);
+    expect(report).toBeVisible();
+    expect(screen.getByRole("button", { name: "chat.knowledgeConfirmation.confirm.delete" })).toBeEnabled();
+  });
+
+  it("keeps an active confirmation retryable when the request fails", async () => {
+    let rejectRequest!: (reason: Error) => void;
+    const firstRequest = new Promise<never>((_, reject) => { rejectRequest = reject; });
+    const post = vi.spyOn(axiosInstance, "post").mockReturnValueOnce(firstRequest).mockResolvedValueOnce({ data: {} });
     try {
-      render(<AssistantMessage index={1} length={4} hasLaterUserMessage
-        renderText={() => null} regenerate={vi.fn()} stopGeneration={vi.fn()}
-        updateMessage={updateMessage} sendMessage={sendMessage}
-        item={{ role: "assistant", history_id: "older-work", ask_pending: {
-          ask_id: "pending-decision", knowledge_management: { confirmation_id: "pending-decision", arguments_digest: "digest", snapshot: "snapshot" },
-          questions: [{ text: "Create?", type: "boolean", choices: ["__ask_user_yes__", "__ask_user_no__"] }],
-        } }} />);
-      fireEvent.click(screen.getByRole("button", { name: "common.yes" }));
-      const submit = screen.getByRole("button", { name: "chat.askCardSubmit" });
+      render(<AssistantMessage index={0} length={1} renderText={() => null} regenerate={vi.fn()}
+        stopGeneration={vi.fn()} updateMessage={vi.fn()} sendMessage={vi.fn()}
+        item={{ role: "assistant", history_id: "history", knowledge_confirmations: [libraryCard] }} />);
+      const submit = screen.getByRole("button", { name: "chat.knowledgeConfirmation.confirm.create" });
       fireEvent.click(submit);
-      await screen.findByText("chat.knowledgeConfirmationFailed");
-      expect(updateMessage.mock.calls.some(([item]) => item.ask_answered)).toBe(false);
-      expect(screen.getByRole("button", { name: "common.yes" })).toHaveClass("ant-btn-primary");
-      await waitFor(() => expect(submit).toBeEnabled());
+      expect(submit).toBeDisabled();
       fireEvent.click(submit);
-      await waitFor(() => expect(updateMessage).toHaveBeenCalledWith(expect.objectContaining({ ask_answered: true })));
+      expect(post).toHaveBeenCalledTimes(1);
+      // Settle the request inside act so React and AntD both finish clearing
+      // their submitting/loading state before exercising the retry.
+      await act(async () => { rejectRequest(new Error("network")); });
+      expect(screen.getByRole("alert")).toHaveTextContent("chat.knowledgeConfirmationFailed");
+      expect(submit).toBeEnabled();
+      expect(submit).not.toHaveClass("ant-btn-loading");
+      fireEvent.click(submit);
+      await screen.findByRole("button", { name: "chat.knowledgeConfirmation.details" });
       expect(post).toHaveBeenCalledTimes(2);
-      expect(sendMessage).not.toHaveBeenCalled();
     } finally {
       post.mockRestore();
     }
@@ -1065,5 +1165,184 @@ describe("ask draft navigation", () => {
       { history_id: "history", ask_id: "still-valid", answers: { 0: { type: "text", value: "Friday" } } },
       expect.any(Object)));
     patch.mockRestore();
+  });
+});
+
+describe("ask answer drafts", () => {
+  const pending = { ask_id: "draft-ask", questions: [
+    { id: "topic", text: "Topic?", type: "text", required: false },
+    { id: "audience", text: "Audience?", type: "text", required: false },
+  ] };
+  const item = { role: RoleTypes.ASSISTANT, history_id: "draft-history", delta: "Questions", ask_pending: pending };
+  const props = { index: 0, length: 1, sessionId: "draft-conversation", item,
+    sendMessage: vi.fn().mockResolvedValue(false), regenerate: vi.fn(), stopGeneration: vi.fn(),
+    renderText: () => null, updateMessage: vi.fn() };
+  const answer = (value: string) => ({ type: "text", value });
+
+  let saveAskAnswers: MockInstance<typeof axiosInstance.patch>;
+  const saveRequest = (conversation: string, history: string, ask: string, answers: object) => [
+    expect.stringContaining(`${conversation}:ask-answers`),
+    { history_id: history, ask_id: ask, answers },
+    expect.objectContaining({ silentError: true }),
+  ];
+  beforeEach(() => {
+    askDraftStore.clear();
+    saveAskAnswers = vi.spyOn(axiosInstance, "patch").mockResolvedValue({ data: {} });
+    props.sendMessage.mockClear();
+    props.updateMessage.mockClear();
+  });
+  afterEach(() => {
+    cleanup();
+    askDraftStore.clear();
+    saveAskAnswers.mockRestore();
+    vi.useRealTimers();
+  });
+
+  it("keeps rapid typing out of the conversation render tree and debounces a complete draft", async () => {
+    vi.useFakeTimers();
+    const renderText = vi.fn(() => null);
+    const update = vi.fn();
+    let parentRenders = 0;
+    function Harness() {
+      const [messages, setMessages] = useState(Array.from({ length: 10 }, (_, index) => ({
+        ...item, history_id: `history-${index}`, ask_pending: index === 9 ? pending : undefined,
+      })));
+      parentRenders++;
+      return <MessageList {...props} messageList={messages} renderText={renderText}
+        updateAssistantMessage={(next, _id, index) => {
+          update(next);
+          setMessages(previous => previous.map((message, i) => i === index ? next : message));
+        }} />;
+    }
+    render(<Harness />);
+    const before = parentRenders;
+    renderText.mockClear();
+    const input = screen.getByRole("textbox");
+    const text = "abcdefghijklmnopqrstuvwxyz快速输入";
+    for (let i = 1; i <= text.length; i++) fireEvent.change(input, { target: { value: text.slice(0, i) } });
+    expect(input).toHaveValue(text);
+    expect(parentRenders).toBe(before);
+    expect(renderText).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardNext/ }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Developers" } });
+    expect(saveAskAnswers).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(600); });
+    expect(saveAskAnswers).toHaveBeenCalledTimes(1);
+    expect(saveAskAnswers).toHaveBeenCalledWith(
+      ...saveRequest(props.sessionId, "history-9", pending.ask_id, { 0: answer(text), 1: answer("Developers") }),
+    );
+    expect(renderText).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "chat.askCardSubmit" }));
+    await act(async () => {});
+    expect(props.sendMessage.mock.calls[0][2].ask_answers_structured.questions.map((question: any) => question.answer))
+      .toEqual([answer(text), answer("Developers")]);
+  });
+
+  it("flushes on navigation and restores independent drafts before the server save completes", () => {
+    vi.useFakeTimers();
+    saveAskAnswers.mockImplementationOnce(() => new Promise(() => {}));
+    const view = render(<AssistantMessage {...props} />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Conversation A" } });
+    const other = { ...props, sessionId: "conversation-b", item: { ...item, history_id: "history-b" } };
+    view.rerender(<AssistantMessage {...other} />);
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    expect(saveAskAnswers).toHaveBeenCalledWith(...saveRequest(props.sessionId, item.history_id, pending.ask_id, { 0: answer("Conversation A") }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Conversation B" } });
+    view.rerender(<AssistantMessage {...props} item={{ ...item, ask_saved_answers: { 0: answer("Stale server draft") } }} />);
+    expect(screen.getByRole("textbox")).toHaveValue("Conversation A");
+    view.unmount();
+    render(<AssistantMessage {...other} />);
+    expect(screen.getByRole("textbox")).toHaveValue("Conversation B");
+  });
+
+  it("does not reuse a draft for a replacement ask or override accepted answers", () => {
+    const view = render(<AssistantMessage {...props} />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Unsubmitted" } });
+    view.rerender(<AssistantMessage {...props} item={{ ...item, ask_pending: { ...pending, ask_id: "replacement-ask" } }} />);
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    view.rerender(<AssistantMessage {...props} item={{ ...item, ask_answered: true, ask_saved_answers: { 0: answer("Accepted") } }} />);
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardExpand/ }));
+    expect(screen.getByDisplayValue("Accepted")).toBeDisabled();
+    expect(askDraftStore.getAnswers(JSON.stringify([props.sessionId, item.history_id, pending.ask_id]))).toBeUndefined();
+  });
+
+  it("restores the last edit and question after pagehide and resumes an unsent autosave", async () => {
+    vi.useFakeTimers();
+    const view = render(<AssistantMessage {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardNext/ }));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Before immediate reload" } });
+    expect(saveAskAnswers).not.toHaveBeenCalled();
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    view.unmount();
+    askDraftStore.clear();
+    saveAskAnswers.mockClear();
+    render(<AssistantMessage {...props} />);
+    expect(screen.getByText("Audience?")).toBeVisible();
+    expect(screen.getByRole("textbox")).toHaveValue("Before immediate reload");
+    await act(async () => { vi.advanceTimersByTime(600); });
+    expect(saveAskAnswers).toHaveBeenCalledWith(...saveRequest(props.sessionId, item.history_id, pending.ask_id,
+      { 1: answer("Before immediate reload") }));
+  });
+
+  it("retains and saves the draft when submission is rejected", async () => {
+    vi.useFakeTimers();
+    const view = render(<AssistantMessage {...props} />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Keep this" } });
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardNext/ }));
+    fireEvent.click(screen.getByRole("button", { name: "chat.askCardSubmit" }));
+    await act(async () => {});
+    expect(props.updateMessage).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(600); });
+    expect(saveAskAnswers).toHaveBeenCalledWith(...saveRequest(props.sessionId, item.history_id, pending.ask_id, { 0: answer("Keep this") }));
+    view.unmount();
+    render(<AssistantMessage {...props} />);
+    expect(screen.getByText("Audience?")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardPrev/ }));
+    expect(screen.getByRole("textbox")).toHaveValue("Keep this");
+  });
+
+  it("commits accepted answers to history and removes the draft", async () => {
+    vi.useFakeTimers();
+    const sendMessage = vi.fn().mockResolvedValue(true);
+    render(<AssistantMessage {...props} sendMessage={sendMessage} />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Final answer" } });
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardNext/ }));
+    fireEvent.click(screen.getByRole("button", { name: "chat.askCardSubmit" }));
+    await act(async () => {});
+    expect(props.updateMessage).toHaveBeenCalledTimes(1);
+    expect(props.updateMessage).toHaveBeenCalledWith({ ...item, ask_answered: true,
+      ask_saved_answers: { 0: answer("Final answer"), 1: null } });
+    expect(askDraftStore.getAnswers(JSON.stringify([props.sessionId, item.history_id, pending.ask_id]))).toBeUndefined();
+    await act(async () => { vi.advanceTimersByTime(600); });
+    expect(saveAskAnswers).not.toHaveBeenCalled();
+  });
+
+  it("does not clear or cancel a new card's draft after a late submission acknowledgement", async () => {
+    vi.useFakeTimers();
+    let resolve!: (started: boolean) => void;
+    const sendMessage = vi.fn(() => new Promise<boolean>(done => { resolve = done; }));
+    const view = render(<AssistantMessage {...props} sendMessage={sendMessage} />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Old answer" } });
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardNext/ }));
+    fireEvent.click(screen.getByRole("button", { name: "chat.askCardSubmit" }));
+    view.rerender(<AssistantMessage {...props} item={{ ...item, ask_pending: { ...pending, ask_id: "new-ask" } }} />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "New answer" } });
+    await act(async () => { resolve(true); });
+    expect(screen.getByRole("textbox")).toHaveValue("New answer");
+    expect(props.updateMessage).not.toHaveBeenCalled();
+    await act(async () => { vi.advanceTimersByTime(600); });
+    expect(saveAskAnswers).toHaveBeenLastCalledWith(...saveRequest(props.sessionId, item.history_id, "new-ask", { 0: answer("New answer") }));
+    expect(askDraftStore.getAnswers(JSON.stringify([props.sessionId, item.history_id, "new-ask"]))).toEqual({ 0: answer("New answer") });
+  });
+});
+
+describe("chat supplier label", () => {
+  it.each(["fixed", "auto"])("shows the supplier rather than adapter in %s mode", (mode) => {
+    render(<AssistantMessage item={{ role: "assistant", delta: "answer", model_route: {
+      mode, provider_name: "OpenAI", provider_display_name: "DoubaoAgentPlan", model_name: "DeepSeek-V4-Flash",
+    } }} index={0} length={1} sendMessage={vi.fn()} regenerate={vi.fn()} stopGeneration={vi.fn()} renderText={() => null} updateMessage={vi.fn()} />);
+    expect(screen.getByText(/Volcengine · Agent Plan · DeepSeek-V4-Flash/)).toBeVisible();
+    expect(screen.queryByText(/OpenAI · DeepSeek-V4-Flash/)).not.toBeInTheDocument();
   });
 });

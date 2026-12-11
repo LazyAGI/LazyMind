@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -115,7 +116,18 @@ func TestApplyChatMentionsRejectsWorkflowWhenWorkflowControlIsPaused(t *testing.
 }
 
 func TestMergeMentionedWorkflowsAllowsManualAndRejectsPaused(t *testing.T) {
-	db := orm.MigrateTestDB(t, &orm.UserWorkflowSetting{})
+	db := orm.MigrateTestDB(t, &orm.UserWorkflowSetting{}, &orm.WorkflowResource{}, &orm.WorkflowRevision{})
+	resource := orm.WorkflowResource{
+		ID: "image-resource", WorkflowRef: "builtin:image-workflow", WorkflowID: "image-workflow",
+		OwnerScope: "builtin", SourceType: "builtin", Name: "Images", Status: "active",
+		HeadRevisionID: "image-revision", Description: "Image generation", WhenToUse: "Generate images, then acknowledge briefly",
+	}
+	if err := db.Create(&resource).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.WorkflowRevision{ID: "image-revision", CompiledGraph: json.RawMessage(`{}`)}).Error; err != nil {
+		t.Fatal(err)
+	}
 	setting := orm.UserWorkflowSetting{
 		UserID: "user-1", WorkflowRef: "builtin:image-workflow", Enabled: true,
 		CallMode: workflow.WorkflowCallModeManual, UpdatedAt: time.Now().UTC(),
@@ -126,8 +138,14 @@ func TestMergeMentionedWorkflowsAllowsManualAndRejectsPaused(t *testing.T) {
 	selected, builtins, err := mergeMentionedWorkflows(
 		context.Background(), db.DB, "user-1", []string{"builtin:image-workflow"}, nil,
 	)
-	if err != nil || len(selected) != 0 || len(builtins) != 1 || builtins[0] != "image-workflow" {
+	if err != nil || len(selected) != 1 || len(builtins) != 1 || builtins[0] != "image-workflow" {
 		t.Fatalf("manual mention selected=%#v builtins=%#v err=%v", selected, builtins, err)
+	}
+	activation := buildWorkflowActivation(selected[0], resource.WorkflowRef)
+	if selected[0]["revision_id"] != resource.HeadRevisionID ||
+		!strings.Contains(activation["tool_description"].(string), resource.WhenToUse) ||
+		!strings.Contains(activation["tool_description"].(string), resource.Description) {
+		t.Fatalf("manual builtin lost revision or instructions: %#v", activation)
 	}
 	if err := db.Model(&orm.UserWorkflowSetting{}).
 		Where("user_id=? AND plugin_ref=?", "user-1", "builtin:image-workflow"). // workflow-naming: persistence
@@ -205,7 +223,7 @@ func TestConversationWorkflowBindingSurvivesFollowUpAndClearsAtSessionEnd(t *tes
 	}
 }
 
-func TestExplicitWorkflowMentionOverridesDisabledConversationToggle(t *testing.T) {
+func TestWorkflowMentionRequiresEnabledConversation(t *testing.T) {
 	db := orm.MigrateTestDB(t, &orm.Conversation{}, &orm.WorkflowSession{})
 	now := time.Now().UTC()
 	if err := db.Create(&orm.Conversation{ID: "conversation-1",
@@ -213,20 +231,42 @@ func TestExplicitWorkflowMentionOverridesDisabledConversationToggle(t *testing.T
 		t.Fatal(err)
 	}
 
-	refs, err := resolveConversationWorkflowBinding(context.Background(), db.DB, "conversation-1",
-		[]string{"builtin:test-workflow"}, nil, false, true)
-	if err != nil || len(refs) != 1 || refs[0] != "builtin:test-workflow" {
-		t.Fatalf("explicit mention refs=%v err=%v", refs, err)
+	for _, conversationID := range []string{"", "conversation-1"} {
+		refs, err := resolveConversationWorkflowBinding(context.Background(), db.DB, conversationID,
+			[]string{"builtin:test-workflow"}, nil, false, true)
+		if !errors.Is(err, errConversationWorkflowsDisabled) || len(refs) != 0 {
+			t.Fatalf("disabled selection refs=%v err=%v", refs, err)
+		}
 	}
 	bound, err := readConversationWorkflowBinding(context.Background(), db.DB, "conversation-1")
-	if err != nil || bound != "builtin:test-workflow" {
-		t.Fatalf("persisted binding=%q err=%v", bound, err)
+	if err != nil || bound != "" {
+		t.Fatalf("disabled selection persisted binding=%q err=%v", bound, err)
 	}
 
-	refs, err = resolveConversationWorkflowBinding(context.Background(), db.DB, "conversation-1",
-		nil, nil, false, true)
-	if err != nil || len(refs) != 1 || refs[0] != "builtin:test-workflow" {
-		t.Fatalf("disabled follow-up must preserve explicit binding refs=%v err=%v", refs, err)
+	refs, err := resolveConversationWorkflowBinding(context.Background(), db.DB, "conversation-1",
+		[]string{"builtin:test-workflow"}, nil, true, true)
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("enabled selection refs=%v err=%v", refs, err)
+	}
+	refs, err = resolveConversationWorkflowBinding(context.Background(), db.DB, "conversation-1", nil, nil, false, true)
+	if err != nil || len(refs) != 0 {
+		t.Fatalf("disabled follow-up restored binding refs=%v err=%v", refs, err)
+	}
+	refs, err = resolveConversationWorkflowBinding(context.Background(), db.DB, "conversation-1", nil, nil, true, true)
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("enabled follow-up lost binding refs=%v err=%v", refs, err)
+	}
+}
+
+func TestWorkflowSelectionDoesNotOverrideDisabledConversation(t *testing.T) {
+	db := orm.MigrateTestDB(t, &orm.UserUIPreferences{}, &orm.UserWorkflowSetting{})
+	body := map[string]any{"enable_workflow": false}
+	err := applyWorkflowSelection(context.Background(), db.DB, "user-1", body, []string{"builtin:test-workflow"}, nil)
+	if !errors.Is(err, errConversationWorkflowsDisabled) {
+		t.Fatalf("selection error=%v", err)
+	}
+	if body["enable_workflow"] != false || body["allowed_workflow_refs"] != nil || body["workflow_activations"] != nil {
+		t.Fatalf("disabled conversation was enabled: %#v", body)
 	}
 }
 
@@ -658,4 +698,59 @@ func containsAll(value string, parts ...string) bool {
 		}
 	}
 	return true
+}
+
+func TestAdaptiveContinuationBindsPublishedWorkflowWithoutExposingPrivateVersion(t *testing.T) {
+	db := orm.MigrateTestDB(t, &orm.Conversation{}, &orm.WorkflowSession{}, &orm.WorkflowConversationVersion{}, &orm.WorkflowResource{}, &orm.WorkflowRevision{}, &orm.UserWorkflowSetting{})
+	ctx := context.Background()
+	base := orm.WorkflowResource{ID: "base", WorkflowID: "notice", WorkflowRef: "user:user-1:notice", OwnerUserID: "user-1", OwnerScope: "user-1", RelativeRoot: "workflows/user-1/notice", Status: "active", HeadRevisionID: "base-revision"}
+	private := orm.WorkflowResource{ID: "private", WorkflowID: "notice", WorkflowRef: "conversation:session", OwnerUserID: "user-1", OwnerScope: "user-1", RelativeRoot: "conversations/session/workflow", Status: "conversation", HeadRevisionID: "trial-revision"}
+	session := orm.WorkflowSession{ID: "session", ConversationID: "conversation", CreateUserID: "user-1", WorkflowRef: private.WorkflowRef, WorkflowRevisionID: "trial-revision", AdaptiveVersionID: "trial", Status: workflow.SessionStatusActive}
+	for _, row := range []any{
+		&orm.Conversation{ID: "conversation", BaseModel: orm.BaseModel{CreateUserID: "user-1"}}, &base, &private,
+		&orm.WorkflowRevision{ID: "base-revision", WorkflowResourceID: "base", RevisionNo: 1, CompiledGraph: json.RawMessage(`{}`)},
+		&orm.WorkflowRevision{ID: "trial-revision", WorkflowResourceID: "private", RevisionNo: 1, CompiledGraph: json.RawMessage(`{}`)}, &session,
+		&orm.WorkflowConversationVersion{ID: "baseline", SessionID: session.ID, Ordinal: 0, BaseResourceID: base.ID, RevisionID: "base-revision"},
+		&orm.UserWorkflowSetting{UserID: "user-1", WorkflowRef: base.WorkflowRef, Enabled: true, CallMode: workflow.WorkflowCallModeAuto},
+		&orm.UserWorkflowSetting{UserID: "other-user", WorkflowRef: base.WorkflowRef, Enabled: true, CallMode: workflow.WorkflowCallModeAuto},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Repair the reference persisted by the old continuation path as well.
+	if err := writeConversationWorkflowBinding(ctx, db.DB, session.ConversationID, private.WorkflowRef); err != nil {
+		t.Fatal(err)
+	}
+	refs, err := resolveConversationWorkflowBinding(ctx, db.DB, session.ConversationID, nil, nil, true, true)
+	if err != nil || len(refs) != 1 || refs[0] != base.WorkflowRef {
+		t.Fatalf("continuation binding refs=%v err=%v", refs, err)
+	}
+	selected, _, err := mergeMentionedWorkflows(ctx, db.DB, "user-1", refs, nil)
+	if err != nil || len(selected) != 1 || selected[0]["workflow_ref"] != base.WorkflowRef {
+		t.Fatalf("continuation catalog=%v err=%v", selected, err)
+	}
+	bound, err := readConversationWorkflowBinding(ctx, db.DB, session.ConversationID)
+	if err != nil || bound != base.WorkflowRef {
+		t.Fatalf("persisted binding=%q err=%v", bound, err)
+	}
+	var pinned orm.WorkflowSession
+	if err := db.First(&pinned, "id=?", session.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if pinned.WorkflowRevisionID != "trial-revision" || pinned.WorkflowRef != private.WorkflowRef {
+		t.Fatal("catalog binding changed the executing version")
+	}
+	if _, _, err := mergeMentionedWorkflows(ctx, db.DB, "user-1", []string{private.WorkflowRef}, nil); err == nil {
+		t.Fatal("private version became independently selectable")
+	}
+	if _, _, err := mergeMentionedWorkflows(ctx, db.DB, "other-user", refs, nil); err == nil || !strings.Contains(err.Error(), "not accessible") {
+		t.Fatal("another user gained access")
+	}
+	if err := db.Model(&orm.UserWorkflowSetting{}).Where("user_id=? AND plugin_ref=?", "user-1", base.WorkflowRef).Update("call_mode", workflow.WorkflowCallModeDisabled).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := mergeMentionedWorkflows(ctx, db.DB, "user-1", refs, nil); err == nil {
+		t.Fatal("disabled workflow was allowed")
+	}
 }

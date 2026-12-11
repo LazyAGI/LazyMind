@@ -169,6 +169,7 @@ describe("provider request configuration drawer", () => {
         default_protocol: "anthropic",
         endpoints: {
           openai: "https://gateway.test/v1",
+          "openai-responses": "",
           anthropic: "https://proxy.test/anthropic",
         },
         advanced: {},
@@ -188,7 +189,7 @@ describe("provider request configuration drawer", () => {
     await waitFor(() =>
       expect(saveConfig).toHaveBeenCalledWith("provider-a", {
         default_protocol: "openai",
-        endpoints: { openai: "", anthropic: "" },
+        endpoints: { openai: "", "openai-responses": "", anthropic: "" },
         advanced: {},
       }),
     );
@@ -311,4 +312,22 @@ describe("provider request configuration drawer", () => {
     expect(await screen.findByText("Each value must be text.")).toBeVisible();
     expect(saveConfig).not.toHaveBeenCalled();
   });
+});
+
+
+it("requires explicit replacement of unreadable legacy options before saving", async () => {
+  vi.clearAllMocks();
+  saveConfig.mockResolvedValue(config());
+  fetchConfig.mockResolvedValueOnce({ ...config(), advanced_unavailable: true });
+  const callbacks = props();
+  render(<ProviderRequestConfigDrawer {...callbacks} />, { wrapper: harness });
+  await screen.findByRole("textbox", { name: "OpenAI" });
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  expect(saveConfig).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("checkbox", { name: "modelProvider.requestConfig.replaceLegacyAdvanced" }));
+  fireEvent.click(screen.getByText("Advanced request options"));
+  fireEvent.change(screen.getByRole("textbox", { name: "Query parameters" }), { target: { value: '{"tenant":"replacement"}' } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saveConfig).toHaveBeenCalledWith("provider-a", expect.objectContaining({ advanced: expect.objectContaining({ query: {tenant:"replacement"} }) })));
+  await waitFor(() => expect(callbacks.onClose).toHaveBeenCalled());
 });

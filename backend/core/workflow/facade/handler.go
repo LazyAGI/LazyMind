@@ -2,6 +2,7 @@ package facade
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,11 +19,14 @@ import (
 	"github.com/gorilla/mux"
 	"gorm.io/gorm"
 	"lazymind/core/common"
+	"lazymind/core/common/askuser"
+	"lazymind/core/common/orm"
 	corestore "lazymind/core/store"
 	"lazymind/core/subagent"
 	"lazymind/core/workflow"
 	workflowcore "lazymind/core/workflow"
 	"lazymind/core/workflow/artifactfile"
+	"lazymind/core/workflow/controlpolicy"
 	"lazymind/core/workflow/controlstore"
 	workflowexecutor "lazymind/core/workflow/executor"
 	"lazymind/core/workflow/graphengine"
@@ -191,6 +196,9 @@ func identityAndVersion(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 type prepareRequest struct {
+	AdaptiveEnabled     bool           `json:"adaptive_enabled,omitempty"`
+	ClarificationValues map[string]any `json:"clarification_values,omitempty"`
+	RevisionID          string         `json:"revision_id,omitempty"`
 	ControlProtocol     string         `json:"control_protocol,omitempty"`
 	HostBindingRequired bool           `json:"host_binding_required,omitempty"`
 	HostProvider        string         `json:"host_provider,omitempty"`
@@ -208,7 +216,8 @@ type prepareRequest struct {
 }
 
 type preparationGraph struct {
-	Nodes map[string]struct {
+	Runtime graphengine.RuntimePolicy `json:"runtime"`
+	Nodes   map[string]struct {
 		Capabilities []string `json:"capabilities"`
 		LegacyTools  []string `json:"legacy_tools"`
 	} `json:"nodes"`
@@ -227,11 +236,7 @@ func collectRequiredInputMaterials(expression graphengine.Expression, materials 
 	for _, nested := range expression.All {
 		collectRequiredInputMaterials(nested, materials)
 	}
-	for _, nested := range expression.Any {
-		// Keep the existing conservative preparation contract for alternatives:
-		// every candidate branch input must be available before the Session starts.
-		collectRequiredInputMaterials(nested, materials)
-	}
+	// Alternative sources are checked by the node input expression when that node runs.
 }
 
 func missingExternalInputs(graph preparationGraph, inputBindings map[string]any) []string {
@@ -471,6 +476,7 @@ func (h Handler) PatchArtifact(w http.ResponseWriter, r *http.Request) {
 			fail(w, 500, "ARTIFACT_PATCH_FAILED", "artifact read failed", false)
 			return
 		}
+		artifact.SelectionVersion = revision.SelectionVersion
 		writeJSON(w, 200, envelope{Data: artifact})
 		return
 	}
@@ -554,7 +560,10 @@ func (h Handler) GetCommand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	command, err := h.Store.CommandByID(r.Context(), owner, mux.Vars(r)["command_id"])
-	if errors.Is(err, workflowstore.ErrNotFound) {
+	// Tool and claim receipts require current execution authorization and can
+	// only be replayed through their own endpoints.
+	if errors.Is(err, workflowstore.ErrNotFound) ||
+		(err == nil && command.ContractVersion != ContractVersion && command.ContractVersion != controlpolicy.Protocol) {
 		fail(w, http.StatusNotFound, "COMMAND_NOT_FOUND", "workflow command was not found", false)
 		return
 	}
@@ -582,7 +591,8 @@ func (h Handler) setStopped(w http.ResponseWriter, r *http.Request, stopped bool
 		fail(w, http.StatusUnprocessableEntity, "IDEMPOTENCY_KEY_REQUIRED", "command_id is required", false)
 		return
 	}
-	state, err := h.Store.SetSessionStopped(r.Context(), owner, mux.Vars(r)["session_id"], commandID, stopped, workflowcore.IsWorkflowUserControlRequest(r))
+	sessionID := mux.Vars(r)["session_id"]
+	state, err := h.setSessionStopped(r.Context(), owner, sessionID, commandID, stopped)
 	if errors.Is(err, workflowstore.ErrNotFound) {
 		fail(w, http.StatusNotFound, "WORKFLOW_SESSION_NOT_FOUND", "workflow session was not found", false)
 		return
@@ -594,9 +604,6 @@ func (h Handler) setStopped(w http.ResponseWriter, r *http.Request, stopped bool
 	var controlError *controlstore.Error
 	if errors.As(err, &controlError) {
 		status := http.StatusConflict
-		if controlError.Code == "USER_CONTROL_REQUIRED" {
-			status = http.StatusForbidden
-		}
 		fail(w, status, controlError.Code, controlError.Message, false)
 		return
 	}
@@ -605,6 +612,38 @@ func (h Handler) setStopped(w http.ResponseWriter, r *http.Request, stopped bool
 		return
 	}
 	writeJSON(w, http.StatusOK, envelope{Data: state})
+}
+
+// The legacy lifecycle URL and the panel use the same control operation for
+// bound runs, including recovery scheduling and review barriers.
+func (h Handler) setSessionStopped(ctx context.Context, owner, sessionID, commandID string, stopped bool) (workflowstore.SessionLifecycleState, error) {
+	var state workflowstore.SessionLifecycleState
+	if err := h.Store.AuthorizeSession(ctx, sessionID, owner); err != nil {
+		return state, err
+	}
+	var session orm.WorkflowSession
+	if err := h.Store.Database().WithContext(ctx).First(&session, "id = ?", sessionID).Error; err != nil {
+		return state, err
+	}
+	if !controlstore.Controlled(session) {
+		return h.Store.SetSessionStopped(ctx, owner, sessionID, commandID, stopped)
+	}
+	// Commands accepted before this URL used the shared control service retain
+	// their original receipt and request fingerprint across upgrades.
+	if saved, err := h.Store.CommandByID(ctx, owner, commandID); err == nil {
+		if saved.ContractVersion == ContractVersion {
+			return h.Store.SetSessionStopped(ctx, owner, sessionID, commandID, stopped)
+		}
+	} else if !errors.Is(err, workflowstore.ErrNotFound) {
+		return state, err
+	}
+	result, err := (workflowcore.WorkflowControlService{DB: h.Store.Database()}).ExecuteLifecycle(ctx, owner, sessionID, commandID, stopped)
+	if err != nil {
+		return state, err
+	}
+	return workflowstore.SessionLifecycleState{SessionID: sessionID, Status: result.SessionStatus,
+		StateVersion: result.Control.StateVersion, CommandID: commandID,
+		ExecutionID: result.Receipt.ExecutionID, ActionID: result.Receipt.ActionID, ResumeReason: result.Receipt.ResumeReason}, nil
 }
 
 func (h Handler) StopWorkflow(w http.ResponseWriter, r *http.Request)   { h.setStopped(w, r, true) }
@@ -744,8 +783,9 @@ func (h Handler) Prepare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan := json.RawMessage(`{"status":"ready"}`)
-	if workflow, packageErr := h.Store.GetWorkflowPackage(r.Context(), owner, req.WorkflowID, ""); packageErr == nil {
-		if _, err := h.Store.ResolveInputBindings(r.Context(), owner, req.InputBindings, "prepare"); err != nil {
+	if workflow, packageErr := h.Store.GetWorkflowPackage(r.Context(), owner, req.WorkflowID, req.RevisionID); packageErr == nil {
+		bindings, err := h.Store.ResolveInputBindings(r.Context(), owner, req.InputBindings, "prepare")
+		if err != nil {
 			fail(w, http.StatusUnprocessableEntity, "INVALID_INPUT_BINDINGS", err.Error(), false)
 			return
 		}
@@ -761,6 +801,11 @@ func (h Handler) Prepare(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusUnprocessableEntity, "INVALID_WORKFLOW_GRAPH", err.Error(), false)
 			return
 		}
+		clarification, err := graphengine.ResolveClarifications(graph.Runtime.ClarificationFields, req.ClarificationValues)
+		if err != nil {
+			fail(w, http.StatusUnprocessableEntity, "WORKFLOW_CLARIFICATION_INVALID", err.Error(), false)
+			return
+		}
 		for material, raw := range req.InputBindings {
 			producer, exists := graph.MaterialProducers[material]
 			if len(graph.MaterialProducers) > 0 && (!exists || producer.Kind != "external") {
@@ -769,6 +814,31 @@ func (h Handler) Prepare(w http.ResponseWriter, r *http.Request) {
 			}
 			if items, list := raw.([]any); list && len(items) > 1 && graph.MaterialCardinalities[material] != "list" {
 				fail(w, http.StatusUnprocessableEntity, "INVALID_INPUT_BINDINGS", "multiple resources require a list material: "+material, false)
+				return
+			}
+		}
+		for _, binding := range bindings {
+			contract := graph.Runtime.InputContracts[binding.MaterialID]
+			schema, err := contract.ResolveSchema()
+			if err != nil {
+				fail(w, http.StatusUnprocessableEntity, "INVALID_WORKFLOW_GRAPH", err.Error(), false)
+				return
+			}
+			if schema == nil {
+				continue
+			}
+			resource, err := h.Store.GetInputResource(r.Context(), owner, binding.ResourceID)
+			if err != nil {
+				fail(w, http.StatusUnprocessableEntity, "INVALID_INPUT_BINDINGS", err.Error(), false)
+				return
+			}
+			var value any
+			if err := json.Unmarshal(bytes.TrimPrefix(resource.Content, []byte{0xef, 0xbb, 0xbf}), &value); err != nil {
+				fail(w, http.StatusUnprocessableEntity, "WORKFLOW_INPUT_INVALID", binding.MaterialID+": "+err.Error(), false)
+				return
+			}
+			if err := schema.Validate(value); err != nil {
+				fail(w, http.StatusUnprocessableEntity, "WORKFLOW_INPUT_INVALID", binding.MaterialID+": "+err.Error(), false)
 				return
 			}
 		}
@@ -788,11 +858,26 @@ func (h Handler) Prepare(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if missingInputs := missingExternalInputs(graph, req.InputBindings); len(missingInputs) > 0 {
+		if missingInputs := missingExternalInputs(graph, req.InputBindings); len(missingInputs) > 0 || len(clarification.Missing) > 0 {
+			for _, field := range graph.Runtime.ClarificationFields {
+				attachment := field.Attachment
+				if attachment == nil || attachment.MaterialID != field.ID || !slices.Contains(missingInputs, field.ID) ||
+					len(clarification.Questions) >= 3 {
+					continue
+				}
+				clarification.Questions = append(clarification.Questions, askuser.Question{
+					ID: field.ID, Text: field.Question, Reason: field.Reason, Type: field.Type,
+					Choices: field.Choices, ChoicePolicy: field.ChoicePolicy, AllowOther: field.AllowOther, Required: true,
+					Attachment: &askuser.Attachment{WhenChoice: attachment.WhenChoice, MaterialID: attachment.MaterialID,
+						Accept: attachment.Accept, MaxFiles: attachment.MaxFiles, Required: true},
+				})
+			}
 			plan, _ = json.Marshal(map[string]any{"status": "needs_input", "workflow_ref": workflow.WorkflowRef,
 				"workflow_id": workflow.WorkflowID, "workflow_revision": workflow.RevisionID,
 				"revision_no": workflow.RevisionNo, "tree_hash": workflow.TreeHash,
-				"missing_inputs": missingInputs, "controller_host": controllerHost})
+				"missing_inputs": missingInputs, "controller_host": controllerHost,
+				"missing_clarification_fields": clarification.Missing, "questions": clarification.Questions,
+				"clarification_values": clarification.Values})
 			goto prepared
 		}
 		plan, _ = json.Marshal(map[string]any{
@@ -800,7 +885,8 @@ func (h Handler) Prepare(w http.ResponseWriter, r *http.Request) {
 			"workflow_revision": workflow.RevisionID, "revision_no": workflow.RevisionNo,
 			"tree_hash": workflow.TreeHash, "warnings": []string{}, "missing_inputs": []string{},
 			"origin_host": req.OriginHost, "origin_ref": req.OriginRef,
-			"controller_host": controllerHost,
+			"clarification_values": clarification.Values,
+			"controller_host":      controllerHost,
 		})
 	} else {
 		fail(w, http.StatusNotFound, "WORKFLOW_NOT_FOUND", "workflow package was not found", false)
@@ -836,6 +922,10 @@ func (h Handler) Consume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prepared, _, err := h.Store.Consume(r.Context(), id, owner, req.SessionID)
+	if errors.Is(err, workflowstore.ErrPreparationNotReady) {
+		fail(w, http.StatusConflict, "PREPARATION_NOT_READY", "preparation requires additional input", false)
+		return
+	}
 	if errors.Is(err, workflowstore.ErrNotFound) {
 		fail(w, 404, "PREPARATION_NOT_FOUND", "preparation not found", false)
 		return
@@ -880,6 +970,14 @@ func (h Handler) Consume(w http.ResponseWriter, r *http.Request) {
 			intentJSON, _ := json.Marshal(map[string]string{"text": original.RequestContext})
 			intentContext = string(intentJSON)
 		}
+		if values, ok := preparedResult["clarification_values"].(map[string]any); ok && len(values) > 0 {
+			canonical, _ := json.Marshal(values)
+			intentJSON, _ := json.Marshal(map[string]any{
+				"text":                 original.RequestContext + "\n\nConfirmed workflow parameters:\n" + string(canonical),
+				"clarification_values": values,
+			})
+			intentContext = string(intentJSON)
+		}
 		bindings, bindingErr := h.Store.ResolveInputBindings(r.Context(), owner, original.InputBindings, "prepare:"+prepared.ID)
 		if bindingErr != nil {
 			fail(w, http.StatusUnprocessableEntity, "INVALID_INPUT_BINDINGS", bindingErr.Error(), false)
@@ -900,11 +998,19 @@ func (h Handler) Consume(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		session, _, createErr := h.Store.CreateInitializedHostSessionWithTrigger(
-			r.Context(), owner, sessionID, conversationID, original.OriginHost, original.OriginRef,
-			original.ControllerHost, workflowPackage, original.WorkflowMode, original.TriggerHistoryID, intentContext, bindings,
-			workflowstore.ControlSettings{Protocol: original.ControlProtocol, BindingRequired: original.HostBindingRequired, Provider: original.HostProvider},
-		)
+		var session orm.WorkflowSession
+		createErr := common.TransactionWithSQLiteBusyRetry(r.Context(), h.Store.Database(), func(tx *gorm.DB) error {
+			var created bool
+			var err error
+			session, created, err = workflowstore.New(tx).CreateInitializedHostSessionWithTrigger(
+				r.Context(), owner, sessionID, conversationID, original.OriginHost, original.OriginRef,
+				original.ControllerHost, workflowPackage, original.WorkflowMode, original.TriggerHistoryID, intentContext, bindings,
+				workflowstore.ControlSettings{Protocol: original.ControlProtocol, BindingRequired: original.HostBindingRequired, Provider: original.HostProvider})
+			if err != nil || !created {
+				return err
+			}
+			return workflowcore.ConfigureAdaptiveSession(r.Context(), tx, &session, original.AdaptiveEnabled)
+		})
 		if createErr != nil {
 			code := "SESSION_CREATE_FAILED"
 			if errors.Is(createErr, workflowstore.ErrSessionConflict) {
@@ -991,6 +1097,12 @@ func (h Handler) Command(delegate http.Handler) http.HandlerFunc {
 			delegate.ServeHTTP(recorder, clone)
 			return recorder.status, unwrapLegacyTransitionResponse(recorder.body.Bytes()), nil
 		})
+		var command toolCommandRequest
+		_ = json.Unmarshal(body, &command)
+		if errors.Is(err, workflowstore.ErrIdempotencyConflict) && command.Tool == "advance_step_and_hand_off" &&
+			len(command.Steps) == 1 && command.CommandID == commandID {
+			result, err = h.Store.ReplayHandOff(r.Context(), owner, sessionID, commandID, ContractVersion, body)
+		}
 		if errors.Is(err, workflowstore.ErrIdempotencyConflict) {
 			fail(w, 409, "IDEMPOTENCY_CONFLICT", "command id was used with another payload", false)
 			return
@@ -1003,10 +1115,10 @@ func (h Handler) Command(delegate http.Handler) http.HandlerFunc {
 			fail(w, 503, "COMMAND_FAILED", err.Error(), true)
 			return
 		}
-		var command toolCommandRequest
-		_ = json.Unmarshal(body, &command)
 		response := append(json.RawMessage(nil), result.ResponseJSON...)
-		if result.HTTPStatus < 400 && command.Tool == "advance_step" {
+		// Handoff changes the post-execution approval boundary, not the completion
+		// of this call. Both tools wait for execution and any pending stop receipts.
+		if result.HTTPStatus < 400 && (command.Tool == "advance_step" || command.Tool == "advance_step_and_hand_off") {
 			var value map[string]any
 			_ = json.Unmarshal(response, &value)
 			taskIDs := []string{}

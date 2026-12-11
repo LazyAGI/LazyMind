@@ -20,6 +20,6 @@ describe('market API presentation', () => {
  it.each([{type:'url',url:'https://example.com/a.zip'}, {type:'uploaded_zip',uploadId:'upload'}] as const)('publishes display metadata for $type without canonical overrides', async (source) => {
   market.apiCoreSkillMarketAdminItemsPost.mockResolvedValue({data:{market_item_id:'m'}});
   await publishSkillToMarket({source, ...presentation});
-  expect(market.apiCoreSkillMarketAdminItemsPost).toHaveBeenLastCalledWith({ marketPublishOpenAPIRequest: { name: '', display_name: presentation.display_name, display_description: presentation.display_description, tag_labels: presentation.tag_labels, source: source.type === 'url' ? source : {type:'uploaded_zip',upload_id:'upload'} } });
+  expect(market.apiCoreSkillMarketAdminItemsPost).toHaveBeenLastCalledWith({ marketPublishOpenAPIRequest: { name: '', display_name: presentation.display_name, display_description: presentation.display_description, tag_labels: presentation.tag_labels, source: source.type === 'url' ? source : {type:'uploaded_zip',upload_id:'upload'} } }, expect.objectContaining({timeout:300_000}));
  });
 });

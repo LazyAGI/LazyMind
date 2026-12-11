@@ -20,6 +20,7 @@ import (
 	"gorm.io/gorm/clause"
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
+	"lazymind/core/exporter"
 	"lazymind/core/taskcenter"
 	"lazymind/core/tasktiming"
 	"lazymind/core/workflow/artifactgraph"
@@ -31,6 +32,7 @@ import (
 var (
 	ErrNotFound             error = repositoryError("WORKFLOW_NOT_FOUND")
 	ErrPermissionDenied     error = repositoryError("PERMISSION_DENIED")
+	ErrPreparationNotReady  error = repositoryError("PREPARATION_NOT_READY")
 	ErrIdempotencyConflict  error = repositoryError("IDEMPOTENCY_CONFLICT")
 	ErrSessionConflict      error = repositoryError("WORKFLOW_SESSION_CONFLICT")
 	ErrArtifactInUse        error = artifactgraph.ErrArtifactInUse
@@ -54,6 +56,15 @@ const MaxAutomaticWorkflowStepAttempts = controlpolicy.MaxAutomaticStepAttempts
 // Format failures may restart once. Persisted attempts keep this budget across
 // agent recreation and service restarts; explicit user retries remain separate.
 func AutomaticWorkflowStepAttemptLimit(ctx context.Context, db *gorm.DB, sessionID, stepID string) (int, error) {
+	var latest orm.WorkflowSessionStep
+	result := db.WithContext(ctx).Where("session_id=? AND step_id=?", sessionID, stepID).
+		Order("attempt DESC").Limit(1).Find(&latest)
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	if latest.Status == "failed" && latest.TerminalCode == "WORKFLOW_TOOL_NON_RETRYABLE" {
+		return 0, nil
+	}
 	var count int64
 	err := db.WithContext(ctx).Model(&orm.WorkflowSessionStep{}).
 		Where("session_id=? AND step_id=? AND status=? AND terminal_code=?", sessionID, stepID, "failed", "TOOL_ARGUMENT_RETRY_EXHAUSTED").Count(&count).Error
@@ -117,6 +128,10 @@ func (r *Repository) ListWorkflowPackages(ctx context.Context, owner string) ([]
 func (r *Repository) GetWorkflowPackage(ctx context.Context, owner, refOrID, revisionID string) (WorkflowPackage, error) {
 	var resource orm.WorkflowResource
 	query := r.db.WithContext(ctx).Where("status = 'active' AND (owner_user_id = ? OR owner_user_id = '')", owner)
+	if revisionID != "" {
+		query = r.db.WithContext(ctx).Where("((status = 'active' AND (owner_user_id = ? OR owner_user_id = '')) OR (status = 'conversation' AND owner_user_id = ?))", owner, owner).
+			Where("id IN (SELECT plugin_resource_id FROM plugin_revisions WHERE id = ?)", revisionID)
+	}
 	if _, err := uuid.Parse(refOrID); err == nil {
 		query = query.Where("plugin_ref = ? OR plugin_id = ? OR id = ?", refOrID, refOrID, refOrID)
 	} else {
@@ -165,7 +180,7 @@ func (r *Repository) GetWorkflowPackage(ctx context.Context, owner, refOrID, rev
 	for _, key := range keys {
 		ordered[key] = files[key]
 	}
-	return WorkflowPackage{ResourceID: resource.ID, WorkflowRef: resource.WorkflowRef, WorkflowID: resource.WorkflowID,
+	return WorkflowPackage{ConversationSessionID: revision.ConversationSessionID, ResourceID: resource.ID, WorkflowRef: resource.WorkflowRef, WorkflowID: resource.WorkflowID,
 		Name: resource.Name, Description: resource.Description, WhenToUse: resource.WhenToUse,
 		SourceType: resource.SourceType, RevisionID: revision.ID, RevisionNo: revision.RevisionNo,
 		TreeHash: revision.TreeHash, GraphHash: revision.GraphHash, GraphVersion: revision.GraphSchemaVersion,
@@ -275,6 +290,10 @@ func (r *Repository) ListArtifacts(ctx context.Context, owner, sessionID string)
 		Order("slot_id ASC, list_index ASC, revision ASC").Find(&revisions).Error; err != nil {
 		return nil, err
 	}
+	revisions, err := controlstore.PresentationSlots(r.db.WithContext(ctx), revisions)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]Artifact, 0, len(revisions))
 	for _, revision := range revisions {
 		value, contentType, caption, draftVersion, err := r.resolveArtifact(ctx, revision)
@@ -317,9 +336,17 @@ func (r *Repository) resolveArtifact(ctx context.Context, revision orm.WorkflowS
 	return append(json.RawMessage(nil), revision.ContentSnapshot...), "json", nil, 0, nil
 }
 
+// WithSelectionVersion reads the row and its selection clock in the same snapshot.
+// A historical row must not inherit the clock of the currently selected revision.
+func WithSelectionVersion(db *gorm.DB) *gorm.DB {
+	return db.Select(`*, CASE WHEN selected THEN
+		(SELECT state_version FROM plugin_sessions WHERE id = plugin_slot_revisions.session_id)
+		ELSE 0 END AS selection_version`)
+}
+
 func (r *Repository) ReadArtifact(ctx context.Context, owner, artifactID string) (Artifact, error) {
 	var revision orm.WorkflowSlotRevision
-	if err := r.db.WithContext(ctx).Where("id = ?", artifactID).First(&revision).Error; err != nil {
+	if err := WithSelectionVersion(r.db.WithContext(ctx)).Where("id = ?", artifactID).First(&revision).Error; err != nil {
 		return Artifact{}, ErrNotFound
 	}
 	if err := r.AuthorizeSession(ctx, revision.SessionID, owner); err != nil {
@@ -331,7 +358,7 @@ func (r *Repository) ReadArtifact(ctx context.Context, owner, artifactID string)
 	}
 	return Artifact{ID: revision.ID, SessionID: revision.SessionID, SlotID: revision.SlotID,
 		Slot: revision.Slot, StepID: revision.StepID, Attempt: revision.Attempt,
-		ProducerAttemptID: revision.ProducerAttemptID, Revision: revision.Revision,
+		ProducerAttemptID: revision.ProducerAttemptID, Revision: revision.Revision, SelectionVersion: revision.SelectionVersion,
 		ListIndex: revision.ListIndex, Selected: revision.Selected, Validity: revision.Validity,
 		ChangeSource: revision.ChangeSource, ContentType: contentType, Value: value, DraftVersion: draftVersion,
 		Caption: caption, Deleted: revision.Validity == "deleted", CreatedAt: revision.CreatedAt}, nil
@@ -551,6 +578,43 @@ func (r *Repository) CommandByID(ctx context.Context, owner, commandID string) (
 	return value, nil
 }
 
+// ReplayHandOff recovers a committed legacy step.begin when its MCP retry
+// refreshed the state version. The saved digest still checks all caller input.
+func (r *Repository) ReplayHandOff(ctx context.Context, owner, sessionID, commandID, version string, request []byte) (Command, error) {
+	saved, err := r.CommandByID(ctx, owner, commandID)
+	if errors.Is(err, ErrNotFound) {
+		return Command{}, ErrIdempotencyConflict
+	}
+	if err != nil {
+		return Command{}, err
+	}
+	if saved.SessionID != sessionID || saved.ContractVersion != version || saved.HTTPStatus >= http.StatusBadRequest {
+		return Command{}, ErrIdempotencyConflict
+	}
+	var transition orm.WorkflowTransitionCommand
+	err = r.db.WithContext(ctx).Select("expected_state_version").
+		First(&transition, "command_id = ? AND session_id = ? AND status = ?", commandID, sessionID, "accepted").Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return Command{}, ErrIdempotencyConflict
+	}
+	if err != nil {
+		return Command{}, err
+	}
+	var original map[string]json.RawMessage
+	if err := json.Unmarshal(request, &original); err != nil {
+		return Command{}, err
+	}
+	original["expected_state_version"], _ = json.Marshal(transition.ExpectedStateVersion)
+	body, err := json.Marshal(original)
+	if err != nil {
+		return Command{}, err
+	}
+	if requestHash(body) != saved.RequestHash {
+		return Command{}, ErrIdempotencyConflict
+	}
+	return saved, nil
+}
+
 func (r *Repository) UpdateCommandResponse(ctx context.Context, owner, commandID string, status int, response json.RawMessage) error {
 	result := r.db.WithContext(ctx).Model(&Command{}).Where("command_id = ? AND owner_user_id = ?", commandID, owner).
 		Updates(map[string]any{"http_status": status, "response_json": response})
@@ -568,27 +632,15 @@ type SessionLifecycleState struct {
 	Status       string `json:"status"`
 	StateVersion int64  `json:"state_version"`
 	CommandID    string `json:"command_id"`
+	ExecutionID  string `json:"execution_id,omitempty"`
+	ActionID     string `json:"action_id,omitempty"`
+	ResumeReason string `json:"resume_reason,omitempty"`
 }
 
-func (r *Repository) SetSessionStopped(ctx context.Context, owner, sessionID, commandID string, stop, userControl bool) (SessionLifecycleState, error) {
+func (r *Repository) SetSessionStopped(ctx context.Context, owner, sessionID, commandID string, stop bool) (SessionLifecycleState, error) {
 	var state SessionLifecycleState
 	if err := r.AuthorizeSession(ctx, sessionID, owner); err != nil {
 		return state, err
-	}
-	var current orm.WorkflowSession
-	if err := r.db.WithContext(ctx).Where("id = ?", sessionID).First(&current).Error; err != nil {
-		return state, err
-	}
-	if !controlstore.Controlled(current) {
-		version, err := r.setNativeSessionStopped(ctx, owner, sessionID, commandID, stop)
-		status := "active"
-		if stop {
-			status = "stopped"
-		}
-		return SessionLifecycleState{SessionID: sessionID, Status: status, StateVersion: version, CommandID: commandID}, err
-	}
-	if controlstore.Controlled(current) && !stop && !userControl {
-		return state, controlstore.Reject("USER_CONTROL_REQUIRED", "resume controlled workflows from the authenticated workflow page")
 	}
 	request, _ := json.Marshal(map[string]any{"session_id": sessionID, "stopped": stop})
 	// Lifecycle changes do not delegate writes to another handler, so even
@@ -660,9 +712,16 @@ func (r *Repository) CreateInitializedHostSessionWithTrigger(ctx context.Context
 		workflow, workflowMode, triggerHistoryID, intentContext, bindings, control)
 }
 
+// InitializeHostSession lets an installed host seed authoritative external materials
+// in the creation transaction, before the first session snapshot is published.
+var InitializeHostSession func(context.Context, *gorm.DB, orm.WorkflowSession, WorkflowPackage) error
+
 func (r *Repository) createHostSession(ctx context.Context, owner, sessionID, conversationID, originHost,
 	originRef, controllerHost string, workflow WorkflowPackage, workflowMode, triggerHistoryID, intentContext string,
 	bindings []InputBinding, control ControlSettings) (orm.WorkflowSession, bool, error) {
+	if workflow.ConversationSessionID != "" && workflow.ConversationSessionID != sessionID {
+		return orm.WorkflowSession{}, false, ErrPermissionDenied
+	}
 	if control.Protocol != "" {
 		if control.Protocol != controlpolicy.Protocol || controllerHost != "external-agent" {
 			return orm.WorkflowSession{}, false, repositoryError("CONTROL_PROTOCOL_UNSUPPORTED")
@@ -683,7 +742,11 @@ func (r *Repository) createHostSession(ctx context.Context, owner, sessionID, co
 	workflowMode = normalizeWorkflowMode(workflowMode)
 	var created orm.WorkflowSession
 	createdNow := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := common.TransactionWithSQLiteBusyRetry(ctx, r.db, func(tx *gorm.DB) error {
+		// A failed snapshot must not leak callback-local creation state into a
+		// retry. All initialization effects below belong to this transaction.
+		created = orm.WorkflowSession{}
+		createdNow = false
 		if conversationID != "" {
 			var conversation struct{ ID string }
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Table("conversations").
@@ -697,8 +760,10 @@ func (r *Repository) createHostSession(ctx context.Context, owner, sessionID, co
 		}
 		var existing orm.WorkflowSession
 		if err := tx.Where("id = ?", sessionID).First(&existing).Error; err == nil {
+			// A saved or user-selected approval mode supersedes the preparation's
+			// mode. Replaying creation must preserve that run's current setting.
 			if existing.CreateUserID != owner || existing.WorkflowRevisionID != workflow.RevisionID ||
-				existing.ConversationID != conversationID || existing.WorkflowMode != workflowMode {
+				existing.ConversationID != conversationID || (existing.ApprovalMode == "" && existing.WorkflowMode != workflowMode) {
 				return ErrIdempotencyConflict
 			}
 			if triggerHistoryID != "" && existing.TriggerHistoryID == "" {
@@ -741,6 +806,9 @@ func (r *Repository) createHostSession(ctx context.Context, owner, sessionID, co
 				TriggerHistoryID: triggerHistoryID,
 				WorkflowMode:     workflowMode, Status: "active", CreateUserID: owner,
 				CreatedAt: now, UpdatedAt: now}
+			if err := ApplySavedApprovalMode(tx, &created); err != nil {
+				return err
+			}
 			if control.Protocol != "" {
 				binding, err := json.Marshal(controlstore.Binding{Required: control.BindingRequired, Provider: control.Provider})
 				if err != nil {
@@ -769,6 +837,11 @@ func (r *Repository) createHostSession(ctx context.Context, owner, sessionID, co
 				return err
 			}
 		}
+		if createdNow && InitializeHostSession != nil {
+			if err := InitializeHostSession(ctx, tx, created, workflow); err != nil {
+				return err
+			}
+		}
 		if err := taskcenter.EnsureWorkflowTask(ctx, tx, created); err != nil {
 			return err
 		}
@@ -780,6 +853,7 @@ func (r *Repository) createHostSession(ctx context.Context, owner, sessionID, co
 	if !createdNow {
 		return created, false, nil
 	}
+	exporter.PrewarmWorkflow(workflow.Files["workflow.yaml"])
 	payload, _ := json.Marshal(map[string]any{"session_id": created.ID, "status": "active", "state_version": 1})
 	_ = r.AppendEvent(ctx, &Event{SessionID: created.ID, OwnerUserID: owner, EventType: "workflow.snapshot",
 		EntityID: created.ID, StateVersion: 1, PayloadJSON: payload})
@@ -807,6 +881,7 @@ func (r *Repository) UpdateSessionIntent(ctx context.Context, sessionID, intentC
 }
 
 type TaskAttemptStatus struct {
+	Validity      string `json:"validity,omitempty"`
 	TaskID        string `json:"task_id"`
 	StepID        string `json:"step_id"`
 	Status        string `json:"status"`
@@ -930,7 +1005,7 @@ func attemptFailureReason(
 	summaries map[string]string,
 	toolFailures map[string]string,
 ) string {
-	if row.Status != "failed" && row.Status != "cancelled" && row.Status != "interrupted" {
+	if row.Status != "failed" && row.Status != "canceled" && row.Status != "interrupted" {
 		return ""
 	}
 	if reason := strings.TrimSpace(toolFailures[row.TaskID]); reason != "" {
@@ -988,10 +1063,22 @@ func (r *Repository) WaitTaskStatuses(ctx context.Context, sessionID string, tas
 		terminal := len(rows) == len(taskIDs)
 		for _, row := range rows {
 			statuses[row.TaskID] = TaskAttemptStatus{TaskID: row.TaskID, StepID: row.StepID,
-				Status: row.Status, Attempt: row.Attempt, TerminalCode: row.TerminalCode}
-			if row.Status != "succeeded" && row.Status != "failed" && row.Status != "cancelled" && row.Status != "interrupted" {
+				Status: row.Status, Attempt: row.Attempt, TerminalCode: row.TerminalCode, Validity: row.Validity}
+			if (row.AdaptiveBoundaryPending && (row.Status == "succeeded" || row.Status == "failed")) || (row.Status != "succeeded" && row.Status != "failed" && row.Status != "canceled" && row.Status != "interrupted") {
 				terminal = false
 			}
+		}
+		if terminal {
+			// A stop request fences attempts before their executors have exited.
+			// Do not release Chat to summarize until every stop receipt for this
+			// session has arrived, including parallel attempts outside this call.
+			var pendingStops int64
+			if err := r.db.WithContext(ctx).Model(&orm.WorkflowSessionStep{}).
+				Where("session_id = ? AND terminal_code = ?", sessionID, "WORKFLOW_STOP_REQUESTED").
+				Count(&pendingStops).Error; err != nil {
+				return nil, err
+			}
+			terminal = pendingStops == 0
 		}
 		if terminal {
 			var tasks []orm.SubAgentTask
@@ -1066,7 +1153,11 @@ func (r *Repository) Prepare(ctx context.Context, owner, key, workflowID, versio
 func (r *Repository) Consume(ctx context.Context, id, owner, sessionID string) (Preparation, bool, error) {
 	var result Preparation
 	consumed := false
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	// Reserve SQLite's writer before reading the preparation. FOR UPDATE is
+	// ignored there, so a deferred read snapshot cannot safely be promoted after
+	// a concurrent writer commits. This callback contains only database effects.
+	err := common.ImmediateTransactionWithSQLiteBusyRetry(ctx, r.db, func(tx *gorm.DB) error {
+		result, consumed = Preparation{}, false
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(&result).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrNotFound
@@ -1075,6 +1166,12 @@ func (r *Repository) Consume(ctx context.Context, id, owner, sessionID string) (
 		}
 		if result.OwnerUserID != owner {
 			return ErrPermissionDenied
+		}
+		var prepared struct {
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(result.ResponseJSON, &prepared) != nil || (prepared.Status != "" && prepared.Status != "ready") {
+			return ErrPreparationNotReady
 		}
 		if result.ConsumedAt != nil {
 			return nil
@@ -1306,64 +1403,6 @@ func (r *Repository) Subscribe(sessionID string) (<-chan Event, func()) {
 // Database supplies the existing transaction connection to Core's shared
 // Artifact mutation service. It is never exposed through the HTTP contract.
 func (r *Repository) Database() *gorm.DB { return r.db }
-
-func (r *Repository) setNativeSessionStopped(ctx context.Context, owner, sessionID, commandID string, stop bool) (int64, error) {
-	if err := r.AuthorizeSession(ctx, sessionID, owner); err != nil {
-		return 0, err
-	}
-	request, _ := json.Marshal(map[string]any{"session_id": sessionID, "stopped": stop})
-	command, _, err := r.Command(ctx, owner, sessionID, commandID, "workflow.v1", request, func(tx *gorm.DB) (int, json.RawMessage, error) {
-		var session orm.WorkflowSession
-		if err := tx.Where("id = ?", sessionID).First(&session).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return 0, nil, ErrNotFound
-			}
-			return 0, nil, err
-		}
-		status := "active"
-		if stop {
-			status = "stopped"
-			if session.Status == "completed" || session.Status == "failed" {
-				return 0, nil, repositoryError("WORKFLOW_TERMINAL")
-			}
-			if session.Status == status {
-				response, _ := json.Marshal(map[string]any{"session_id": sessionID, "status": status, "state_version": session.StateVersion})
-				return http.StatusOK, response, nil
-			}
-			if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id = ? AND status IN ?", sessionID,
-				[]string{"queued", "claimed", "running", "pending"}).Updates(map[string]any{
-				"status": "interrupted", "terminal_code": "WORKFLOW_STOPPED", "lease_expires_at": nil,
-				"updated_at": time.Now().UTC(),
-			}).Error; err != nil {
-				return 0, nil, err
-			}
-			if err := tx.Model(&orm.WorkflowOutbox{}).Where("session_id = ? AND status IN ?", sessionID,
-				[]string{"pending", "claimed"}).Updates(map[string]any{"status": "cancelled", "updated_at": time.Now().UTC()}).Error; err != nil {
-				return 0, nil, err
-			}
-		} else if session.Status != "stopped" {
-			return 0, nil, repositoryError("WORKFLOW_NOT_STOPPED")
-		}
-		version := session.StateVersion + 1
-		if err := tx.Model(&orm.WorkflowSession{}).Where("id = ?", sessionID).Updates(map[string]any{
-			"status": status, "state_version": version, "updated_at": time.Now().UTC(),
-		}).Error; err != nil {
-			return 0, nil, err
-		}
-		response, _ := json.Marshal(map[string]any{"session_id": sessionID, "status": status, "state_version": version})
-		return http.StatusOK, response, nil
-	})
-	if err != nil {
-		return 0, err
-	}
-	var response struct {
-		StateVersion int64 `json:"state_version"`
-	}
-	if json.Unmarshal(command.ResponseJSON, &response) != nil {
-		return 0, repositoryError("STORED_LIFECYCLE_RESPONSE_INVALID")
-	}
-	return response.StateVersion, nil
-}
 
 // AtomicCommand executes a trusted command using the supplied transaction on all DBs.
 // Unlike Command's delegated HTTP path, the callback must never write through another DB handle.

@@ -362,6 +362,16 @@ func init() {
 	registerAdditionalError("ffmpeg download checksum mismatch", http.StatusBadGateway, 2001594)
 	registerAdditionalError("workflow session has no pinned public revision", http.StatusUnprocessableEntity, 2001595)
 
+	// systemdeps / managed Node.js dependency management
+	registerAdditionalError("Node.js dependency is only available locally", http.StatusForbidden, 2003180)
+	registerAdditionalError("Node.js installation is only available locally", http.StatusForbidden, 2003181)
+	registerAdditionalError("Node.js installation is unsupported; check platform and LAZYMIND_NODE_BIN", http.StatusBadRequest, 2003182)
+	registerAdditionalError("Node.js installation verification failed", http.StatusInternalServerError, 2003183)
+	registerAdditionalError("download Node.js", http.StatusBadGateway, 2003184)
+	registerAdditionalError("Node.js download checksum mismatch", http.StatusBadGateway, 2003185)
+	registerAdditionalError("downloaded Node.js verification failed", http.StatusInternalServerError, 2003186)
+	registerAdditionalError("Node.js executable missing from archive", http.StatusBadRequest, 2003187)
+
 	// Workflow and hosted external Agent errors.
 	registerAdditionalError("at most one workflow mention is allowed per turn", http.StatusBadRequest, 2002022)
 	registerAdditionalError("resolve conversation workflow binding failed", http.StatusInternalServerError, 2002023)
@@ -370,9 +380,13 @@ func init() {
 	registerAdditionalError("agent invocation not found", http.StatusNotFound, 2002026)
 	registerAdditionalError("agent invocation conflicts with an existing record", http.StatusConflict, 2002027)
 	registerAdditionalError("task is terminal", http.StatusConflict, 2002049)
-	registerAdditionalError("chat_executor must be 'lazymind', 'codex', 'cursor', or 'workbuddy'", http.StatusBadRequest, 2002050)
-	registerAdditionalErrorAlias("assistant must be 'lazymind', 'codex', 'cursor', or 'workbuddy'", "chat_executor must be 'lazymind', 'codex', 'cursor', or 'workbuddy'", http.StatusBadRequest, 2002050)
-	registerAdditionalErrorAlias("assistants contains an unsupported chat executor", "chat_executor must be 'lazymind', 'codex', 'cursor', or 'workbuddy'", http.StatusBadRequest, 2002050)
+	const supportedExecutors = "chat_executor must be 'lazymind', 'codex', 'cursor', 'workbuddy', 'deepseek-harness'"
+	registerAdditionalError(supportedExecutors, http.StatusBadRequest, 2002050)
+	registerAdditionalErrorAlias("chat_executor must be 'lazymind', 'codex', 'cursor', or 'workbuddy'", supportedExecutors, http.StatusBadRequest, 2002050)
+	registerAdditionalErrorAlias("assistant must be 'lazymind', 'codex', 'cursor', or 'workbuddy'", supportedExecutors, http.StatusBadRequest, 2002050)
+	registerAdditionalErrorAlias("assistants contains an unsupported chat executor", supportedExecutors, http.StatusBadRequest, 2002050)
+	registerAdditionalErrorAlias("assistant must be a supported conversation source", supportedExecutors, http.StatusBadRequest, 2002050)
+	registerAdditionalErrorAlias("assistants contains an unsupported conversation source", supportedExecutors, http.StatusBadRequest, 2002050)
 	registerAdditionalError("conversation has an unsupported chat executor", http.StatusConflict, 2002051)
 	registerAdditionalError("external chat executors require streaming", http.StatusConflict, 2002052)
 	registerAdditionalError("unsupported external chat provider", http.StatusBadRequest, 2002053)
@@ -381,6 +395,8 @@ func init() {
 	registerAdditionalError("host_id and lease_token are required", http.StatusBadRequest, 2002055)
 	registerAdditionalError("host_id, lease_token and event_id are required", http.StatusBadRequest, 2002056)
 	registerAdditionalError("unsupported external chat event", http.StatusBadRequest, 2002057)
+	registerAdditionalErrorAlias("dsh connector must sync this conversation before it can resume", "Sync this DeepSeek Harness conversation before continuing it", http.StatusConflict, 2006109)
+	registerAdditionalErrorAlias("dsh thread is no longer available", "This DeepSeek Harness conversation is no longer available", http.StatusConflict, 2006110)
 	registerAdditionalError("external chat lease is no longer owned by this host", http.StatusConflict, 2002058)
 	registerAdditionalError("external chat event_id conflicts with an existing event", http.StatusConflict, 2002059)
 	registerAdditionalError("external chat store is unavailable", http.StatusServiceUnavailable, 2002060)
@@ -695,6 +711,9 @@ func init() {
 	registerAdditionalError("update sidechat source failed", http.StatusInternalServerError, 2003219)
 	registerAdditionalErrorPattern("at most %d %s are allowed", "Too many search configuration values", http.StatusBadRequest, 2002341)
 	registerAdditionalErrorPattern("%s value is too long", "Search configuration value is too long", http.StatusBadRequest, 2002342)
+	registerAdditionalError("topic explanation has a fixed execution policy", http.StatusConflict, 2004951)
+	registerAdditionalError("topic explanation does not support workflow controls", http.StatusConflict, 2004952)
+	registerAdditionalError("sidechat is unavailable for topic explanation conversations", http.StatusConflict, 2004953)
 	registerAdditionalError("sidechat nesting limit reached", http.StatusConflict, 2002343)
 	registerAdditionalError("sidechat source message not found", http.StatusBadRequest, 2002344)
 	registerAdditionalError("sidechat source message is still generating", http.StatusConflict, 2002345)
@@ -910,6 +929,7 @@ func init() {
 	registerAdditionalError("cannot load tool configuration", http.StatusInternalServerError, 2002918)
 
 	// Writer document editing and publication errors.
+	registerAdditionalError("query publication history failed", http.StatusInternalServerError, 2003174)
 	registerAdditionalError("full_content required for selections", http.StatusBadRequest, 2003080)
 	registerAdditionalError("selection_ranges required with full_content", http.StatusBadRequest, 2003081)
 	registerAdditionalError("bound provider required", http.StatusConflict, 2003082)

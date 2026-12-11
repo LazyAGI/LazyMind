@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm/clause"
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
+	"lazymind/core/exporter"
 	"lazymind/core/modelconfig"
 	"lazymind/core/store"
 	"lazymind/core/subagent"
@@ -27,11 +28,12 @@ import (
 )
 
 type transitionCommandRequest struct {
-	HostedTaskID         string `json:"-"`
-	controlAuthorized    bool
+	ClarificationValues  map[string]any      `json:"clarification_values,omitempty"`
+	HostedTaskID         string              `json:"-"`
 	CommandID            string              `json:"command_id"`
 	Operation            string              `json:"operation"`
 	RetryOrigin          string              `json:"retry_origin"`
+	ResumeForRerun       bool                `json:"resume_for_rerun,omitempty"`
 	TargetStepID         string              `json:"target_step_id"`
 	ExpectedStateVersion int64               `json:"expected_state_version"`
 	GraphHash            string              `json:"graph_hash"`
@@ -149,6 +151,29 @@ func selectLLMChoiceRoutes(ctx context.Context, tx *gorm.DB, sessionID string, g
 	var decisions []orm.WorkflowRouteDecision
 	if err := tx.WithContext(ctx).Where("session_id = ? AND validity = ?", sessionID, "effective").Find(&decisions).Error; err != nil {
 		return err
+	}
+	// Preparation-created sessions have no start attempt to freeze their entry choice.
+	hasStart := false
+	for _, decision := range decisions {
+		hasStart = hasStart || decision.FromStepID == "__start__"
+	}
+	if !hasStart && graph.StartRoute == "choice" {
+		snapshot, err := loadRuntimeSnapshot(ctx, tx, sessionID, graph)
+		if err != nil {
+			return err
+		}
+		var session orm.WorkflowSession
+		if err := tx.Select("state_version").First(&session, "id = ?", sessionID).Error; err != nil {
+			return err
+		}
+		start := graphengine.DecideRoute(graph, "__start__", snapshot.Materials)
+		if err := persistRouteDecision(ctx, tx, sessionID, "__start__", "", start.Activated, start.Pruned,
+			start.Bypassed, start.Witnesses, session.StateVersion); err != nil {
+			return err
+		}
+		if err := tx.Where("session_id = ? AND validity = ?", sessionID, "effective").Find(&decisions).Error; err != nil {
+			return err
+		}
 	}
 	for _, decision := range decisions {
 		route := graph.StartRoute
@@ -306,6 +331,32 @@ func StartWorkflowSession(w http.ResponseWriter, r *http.Request) {
 		writeTransitionResponse(w, response, http.StatusUnprocessableEntity)
 		return
 	}
+	clarification, clarificationErr := graphengine.ResolveClarifications(graph.Runtime.ClarificationFields, req.ClarificationValues)
+	if clarificationErr != nil || len(clarification.Missing) > 0 {
+		message := "Workflow requires clarification before starting"
+		if clarificationErr != nil {
+			message = clarificationErr.Error()
+		}
+		response := transitionCommandResponse{Accepted: false, CommandID: req.CommandID,
+			Error: &transitionError{Code: "WORKFLOW_CLARIFICATION_REQUIRED", Message: message,
+				Details: map[string]any{"missing_clarification_fields": clarification.Missing, "questions": clarification.Questions}}}
+		_ = persistTransitionCommand(store.DB(), req, response, "rejected")
+		writeTransitionResponse(w, response, http.StatusConflict)
+		return
+	}
+	if len(clarification.Values) > 0 {
+		if req.ExternalMaterials == nil {
+			req.ExternalMaterials = map[string]any{}
+		}
+		for id, value := range clarification.Values {
+			if graph.MaterialProducers[id].Kind == "external" &&
+				(graph.MaterialTypes[id] == "text" || graph.MaterialTypes[id] == "json") {
+				req.ExternalMaterials[id] = value
+			}
+		}
+		canonical, _ := json.Marshal(clarification.Values)
+		req.UserInput += "\n\nConfirmed workflow parameters:\n" + string(canonical)
+	}
 	externalMaterials := externalMaterialFacts(graph, req.ExternalMaterials)
 	projection := projectWithApprovalPreferences(store.DB().WithContext(r.Context()), req.UserID, req.WorkflowID, graph, graphengine.RuntimeSnapshot{Materials: externalMaterials})
 	node, exists := projection.Nodes[req.TargetStepID]
@@ -402,6 +453,9 @@ func StartWorkflowSession(w http.ResponseWriter, r *http.Request) {
 		writeTransitionResponse(w, response, http.StatusServiceUnavailable)
 		return
 	}
+	if pkg, err := workflowstore.New(store.DB()).GetWorkflowPackage(r.Context(), req.UserID, firstNonEmpty(req.WorkflowRef, req.WorkflowID), req.WorkflowRevisionID); err == nil {
+		exporter.PrewarmWorkflow(pkg.Files["workflow.yaml"])
+	}
 	emitTaskCreatedConvEvent(r.Context(), taskID, sessionID, req.ConversationID)
 	writeTransitionResponse(w, response, http.StatusOK)
 }
@@ -414,15 +468,17 @@ type transitionError struct {
 }
 
 type transitionCommandResponse struct {
-	Accepted     bool                     `json:"accepted"`
-	CommandID    string                   `json:"command_id"`
-	SessionID    string                   `json:"session_id,omitempty"`
-	TaskID       string                   `json:"task_id,omitempty"`
-	StateVersion int64                    `json:"state_version"`
-	StepState    string                   `json:"step_state,omitempty"`
-	Tasks        []transitionTaskResponse `json:"tasks,omitempty"`
-	Error        *transitionError         `json:"error,omitempty"`
-	Projection   graphengine.Projection   `json:"projection"`
+	Accepted       bool                           `json:"accepted"`
+	CommandID      string                         `json:"command_id"`
+	SessionID      string                         `json:"session_id,omitempty"`
+	TaskID         string                         `json:"task_id,omitempty"`
+	StateVersion   int64                          `json:"state_version"`
+	StepState      string                         `json:"step_state,omitempty"`
+	Tasks          []transitionTaskResponse       `json:"tasks,omitempty"`
+	Error          *transitionError               `json:"error,omitempty"`
+	Projection     graphengine.Projection         `json:"projection"`
+	AttemptHistory map[string][]attemptHistoryDTO `json:"attempt_history,omitempty"`
+	Display        *displaystate.View             `json:"display,omitempty"`
 }
 
 type transitionRejection struct {
@@ -537,6 +593,16 @@ func transitionWorkflowSession(ctx context.Context, db *gorm.DB, sessionID strin
 		response, session, taskIDs, err = applyWorkflowTransition(ctx, tx, sessionID, req)
 		return err
 	})
+	if errors.Is(err, errAdaptiveBudget) {
+		if _, finishErr := finishAdaptiveRunIfBlocked(ctx, db, sessionID, adaptiveBudgetReason(err)); finishErr != nil {
+			return transitionCommandResponse{CommandID: req.CommandID, Error: &transitionError{Code: "ADAPTIVE_SETTLEMENT_FAILED", Message: finishErr.Error()}}, http.StatusServiceUnavailable
+		}
+		response = transitionCommandResponse{Accepted: false, CommandID: req.CommandID, SessionID: sessionID, Error: &transitionError{Code: "ADAPTIVE_BUDGET_EXHAUSTED", Message: err.Error(), Retryable: false}}
+		if persistErr := persistTransitionCommand(db, req, response, "rejected"); persistErr != nil {
+			return transitionCommandResponse{CommandID: req.CommandID, Error: &transitionError{Code: "TRANSITION_PERSIST_FAILED", Message: persistErr.Error()}}, http.StatusServiceUnavailable
+		}
+		return response, http.StatusConflict
+	}
 	if err != nil {
 		if errors.As(err, &rejection) {
 			_ = persistTransitionCommand(db, req, rejection.response, "rejected")
@@ -580,27 +646,14 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 		// The execution mode is a session creation decision. Never allow a later
 		// chat request or transition command to change it.
 		req.WorkflowMode = normalizeSessionWorkflowMode(session.WorkflowMode)
-		// Resolve the requested target before admission: a failed run may retry
-		// within its budget, but may not start another step or rewind autonomously.
+		// Resolve the target before shared admission so every controller uses
+		// the same execution, retry and rewind rules and per-step retry budget.
 		if req.Operation == "advance" {
 			resolved, resolveErr := resolveAdvanceOperation(ctx, tx, session.ID, targets[0].TargetStepID)
 			if resolveErr != nil {
 				return resolveErr
 			}
 			req.Operation = resolved
-		}
-		if controlstore.Controlled(session) && !req.controlAuthorized {
-			guard := controlstore.GuardBegin
-			if req.Operation == "retry" {
-				guard = controlstore.GuardRetryBegin
-			}
-			if err := guard(tx, session); err != nil {
-				var rejected *controlstore.Error
-				if errors.As(err, &rejected) {
-					return rejectTransition(req.CommandID, &session, graphengine.Projection{}, http.StatusConflict, rejected.Code, rejected.Message, false, nil)
-				}
-				return err
-			}
 		}
 
 		graphErr := error(nil)
@@ -616,11 +669,34 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			}
 			return graphErr
 		}
+		var stepIntents []orm.WorkflowStepIntent
+		if err := tx.Where("session_id = ?", session.ID).Find(&stepIntents).Error; err != nil {
+			return err
+		}
+		intentByStep := make(map[string]string, len(stepIntents))
+		modeByStep := make(map[string]string, len(stepIntents))
+		for _, intent := range stepIntents {
+			intentByStep[intent.StepID] = sessionIntentText(intent.IntentContext)
+			modeByStep[intent.StepID] = sessionExecutionMode(intent.IntentContext)
+		}
+		launchInputs := make(map[string]string, len(targets))
 		currentInputs := make(map[string]string, len(targets))
 		for i := range targets {
+			intent := sessionIntentText(session.IntentContext)
+			// Lifecycle instructions are execution context, not a new content request.
+			if mode := sessionExecutionMode(session.IntentContext); mode != "" {
+				targets[i].RuntimeInstruction += "\nWorkflow execution mode: " + mode
+			}
+			if mode := modeByStep[targets[i].TargetStepID]; mode != "" {
+				targets[i].RuntimeInstruction += "\nStep execution mode: " + mode
+			}
+			if stepIntent := intentByStep[targets[i].TargetStepID]; stepIntent != "" {
+				intent += "\n\nStep-specific intent (overrides conflicting workflow requirements):\n" + stepIntent
+			}
+			launchInputs[targets[i].TaskID] = strings.TrimSpace(intent)
 			currentInputs[targets[i].TaskID] = targets[i].UserInput
 			if strings.TrimSpace(targets[i].UserInput) == "" {
-				targets[i].UserInput = sessionIntentText(session.IntentContext)
+				targets[i].UserInput = launchInputs[targets[i].TaskID]
 			}
 		}
 		snapshot, snapshotErr := loadRuntimeSnapshot(ctx, tx, session.ID, graph)
@@ -628,20 +704,28 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			return snapshotErr
 		}
 		projection := projectSessionWithApprovalPreferences(tx.WithContext(ctx), session, graph, snapshot)
-		if session.Status == "pausing" {
-			return rejectTransition(req.CommandID, &session, projection, http.StatusConflict, "WORKFLOW_PAUSING", "wait for execution to stop before continuing", false, nil)
-		}
-		if !controlstore.Controlled(session) {
-			display, err := displaystate.Read(tx, session)
-			if err != nil {
+		if req.ResumeForRerun {
+			if err := resumeForRerun(ctx, tx, &session, req); err != nil {
+				var rejected *controlstore.Error
+				if errors.As(err, &rejected) {
+					return rejectTransition(req.CommandID, &session, projection, http.StatusConflict, rejected.Code, rejected.Message, false, nil)
+				}
 				return err
 			}
-			if display.Status == "waiting" {
-				return rejectTransition(req.CommandID, &session, projection, http.StatusConflict, "WORKFLOW_APPROVAL_REQUIRED", "approve the completed step from the workflow controls before continuing", false, nil)
+		}
+		recovery := runAdvanceRecovery{replacesInput: replacesInputCheckpoint(graph, req)}
+		for _, target := range targets {
+			recovery.targets = append(recovery.targets, target.TargetStepID)
+		}
+		if !req.ResumeForRerun && req.Operation == "rewind" && req.RetryOrigin == "user" && len(targets) == 1 {
+			recovery.replacesReviewStep = req.TargetStepID
+		}
+		if err := guardRunAdvance(tx, session, recovery); err != nil {
+			var rejected *controlstore.Error
+			if errors.As(err, &rejected) {
+				return rejectTransition(req.CommandID, &session, projection, http.StatusConflict, rejected.Code, rejected.Message, false, nil)
 			}
-			if display.Status == "paused" {
-				return rejectTransition(req.CommandID, &session, projection, http.StatusConflict, "WORKFLOW_PAUSED", "resume the workflow explicitly before starting another attempt", false, nil)
-			}
+			return err
 		}
 		if req.ExpectedStateVersion != session.StateVersion {
 			return rejectTransition(req.CommandID, &session, projection, http.StatusConflict, "STATE_VERSION_CONFLICT", "plugin session state changed; use the returned projection", true, map[string]any{"expected": req.ExpectedStateVersion, "actual": session.StateVersion})
@@ -651,16 +735,70 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 				req.CommandID, session.ID, req.TargetStepID, req.Operation, req.GraphHash, graph.GraphHash, session.StateVersion)
 			return rejectTransition(req.CommandID, &session, projection, http.StatusConflict, "GRAPH_REVISION_MISMATCH", "session graph revision does not match the command", false, map[string]any{"expected": req.GraphHash, "actual": graph.GraphHash})
 		}
-		if req.Operation == "retry" || req.Operation == "rewind" ||
-			(req.Operation == "execute" && projection.Nodes[targets[0].TargetStepID].Validity == "stale") {
-			applyRecoveryIntent(session.IntentContext, &targets[0])
+		if req.Operation == "retry" && req.RetryOrigin == "automatic" {
+			before := targets[0].UserInput
+			if err := inheritAutomaticRetryIntent(ctx, tx, session.ID, &targets[0]); err != nil {
+				return err
+			}
+			if targets[0].UserInput != before {
+				currentInputs[targets[0].TaskID] = targets[0].UserInput
+			}
 		}
+		var previousPaperDraft *executor.AttemptContext
 		var postStepCheckpoint *executor.PostStepCheckpoint
+		retryExistingOutputs := false
 		if req.Operation == "retry" || req.Operation == "rewind" {
 			var latest orm.WorkflowSessionStep
 			if err := tx.Where("session_id = ? AND step_id = ? AND validity = ?", session.ID,
 				targets[0].TargetStepID, "effective").Order("attempt DESC").First(&latest).Error; err != nil {
 				return err
+			}
+			if req.Operation == "retry" {
+				if err := inheritPartialRetryScope(tx, latest, &targets[0]); err != nil {
+					return rejectTransition(req.CommandID, &session, projection, http.StatusConflict,
+						"INVALID_PARTIAL_REPLACEMENT", err.Error(), false, nil)
+				}
+			}
+			// Bare retries and automatic retries with inherited input repeat this
+			// failed attempt's request, not the launch or an older successful input.
+			if req.Operation == "retry" && session.ControllerHost != "external-agent" &&
+				(req.RetryOrigin == "automatic" || isBareRetryInput(currentInputs[targets[0].TaskID])) {
+				var previous orm.SubAgentTask
+				err := tx.Select("params").Where("id = ?", latest.TaskID).First(&previous).Error
+				if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+					return err
+				}
+				var input struct {
+					CurrentUserInput string `json:"current_user_input"`
+					LaunchUserInput  string `json:"launch_user_input"`
+				}
+				if err == nil && json.Unmarshal(previous.Params, &input) == nil && !isBareRetryInput(input.CurrentUserInput) &&
+					(isBareRetryInput(currentInputs[targets[0].TaskID]) || currentInputs[targets[0].TaskID] == input.CurrentUserInput) {
+					targets[0].UserInput = input.CurrentUserInput
+					retryExistingOutputs = latest.Status == StepStatusFailed
+					if intent := launchInputs[targets[0].TaskID]; intent != "" && intent != input.LaunchUserInput {
+						// A bare retry preserves local edits, but cannot promote an older
+						// attempt's requirements above intent saved since that attempt.
+						targets[0].UserInput += "\n\nUpdated workflow intent (overrides conflicting previous attempt requirements; preserve other refinements):\n" + intent
+						retryExistingOutputs = false
+					}
+					currentInputs[targets[0].TaskID] = targets[0].UserInput
+				}
+			}
+			if req.Operation == "retry" && executor.UsesPaperSectionCheckpoints(latest.StepID, graph.Nodes[latest.StepID].Execution) {
+				var previous orm.WorkflowOutbox
+				result := tx.Where("attempt_id = ?", latest.ID).Limit(1).Find(&previous)
+				if result.Error != nil {
+					return result.Error
+				}
+				if result.RowsAffected > 0 {
+					var payload executor.AttemptContext
+					if err := json.Unmarshal(previous.PayloadJSON, &payload); err != nil {
+						return err
+					}
+					payload.AttemptID = latest.ID
+					previousPaperDraft = &payload
+				}
 			}
 			var failedResult struct {
 				Summary    string                       `json:"summary"`
@@ -670,7 +808,25 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			if req.Operation == "retry" && latest.Status == StepStatusFailed && json.Unmarshal([]byte(latest.ResultJSON), &failedResult) == nil &&
 				strings.Contains(failedResult.Error+failedResult.Summary, "MEDIA_CAPABILITY_DEPENDENCY_MISSING") &&
 				failedResult.Checkpoint != nil && failedResult.Checkpoint.WorkflowRevision == session.WorkflowRevisionID {
-				postStepCheckpoint = failedResult.Checkpoint
+				// A saved result can bypass execution only for the same durable intent.
+				// A changed session/step intent requires fresh outputs, even if the
+				// previous failure happened after generation at a configuration gate.
+				var previous orm.WorkflowOutbox
+				result := tx.Where("attempt_id = ?", latest.ID).Limit(1).Find(&previous)
+				if result.Error != nil {
+					return result.Error
+				}
+				if result.RowsAffected > 0 {
+					var payload executor.AttemptContext
+					if err := json.Unmarshal(previous.PayloadJSON, &payload); err != nil {
+						return err
+					}
+					input := strings.TrimSpace(currentInputs[targets[0].TaskID])
+					if payload.LaunchRequest == launchInputs[targets[0].TaskID] &&
+						(isBareRetryInput(input) || input == strings.TrimSpace(payload.UserRequest)) {
+						postStepCheckpoint = failedResult.Checkpoint
+					}
+				}
 			}
 			automaticAttempts, countErr := workflowstore.New(tx).AutomaticAttemptCount(ctx, session.ID, latest.StepID)
 			if countErr != nil {
@@ -680,6 +836,11 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			if limitErr != nil {
 				return limitErr
 			}
+			if req.RetryOrigin != "user" && automaticLimit == 0 {
+				return rejectTransition(req.CommandID, &session, projection, http.StatusConflict,
+					"WORKFLOW_RETRY_REQUIRES_USER", "The last tool request cannot succeed unchanged. Fix the reported parameters or configuration, then retry explicitly.", false,
+					map[string]any{"step_id": latest.StepID, "user_retry_available": true})
+			}
 			if req.RetryOrigin != "user" && (req.Operation == "retry" || automaticLimit < workflowstore.MaxAutomaticWorkflowStepAttempts) && automaticAttempts >= int64(automaticLimit) {
 				return rejectTransition(req.CommandID, &session, projection, http.StatusConflict,
 					"WORKFLOW_AUTOMATIC_RETRY_LIMIT_EXCEEDED", "AI automatic retry limit was reached; the user may still retry explicitly", false,
@@ -688,15 +849,54 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 						"user_retry_available":   true})
 			}
 		}
+		if req.Operation == "retry" || req.Operation == "rewind" ||
+			(req.Operation == "execute" && projection.Nodes[targets[0].TargetStepID].Validity == "stale") {
+			applyRecoveryIntent(launchInputs[targets[0].TaskID], &targets[0])
+		}
 		completedContinue := session.Status == SessionStatusCompleted && len(targets) == 1 &&
 			req.Operation == "execute" && declaredCompletedContinueStep(graph, targets[0].TargetStepID) &&
 			containsProjectionStep(projection.Continue, targets[0].TargetStepID)
 		if session.Status == SessionStatusCompleted && req.Operation != "retry" && req.Operation != "rewind" && !completedContinue {
 			return rejectTransition(req.CommandID, &session, projection, http.StatusConflict, "SESSION_TERMINAL", "plugin session is already completed", false, nil)
 		}
+		for _, target := range targets {
+			if len(target.PartialIndices) > 0 && ((req.Operation != "rewind" && req.Operation != "retry") || len(targets) != 1) {
+				return rejectTransition(req.CommandID, &session, projection, http.StatusConflict,
+					"INVALID_PARTIAL_REPLACEMENT", "partial replacement requires one rewind or retry target", false, nil)
+			}
+		}
+		// Keep the launch/current input distinction intact. Only explicit user
+		// recovery can amend the durable contract; automatic repair diagnostics and
+		// forward control messages never become acceptance requirements.
+		if req.RetryOrigin == "user" && (req.Operation == "retry" || req.Operation == "rewind") {
+			if err := persistTransitionAmendment(tx, &session, currentInputs[targets[0].TaskID]); err != nil {
+				return err
+			}
+		}
+		var preservedOutputs *partialOutputSnapshot
+		if len(targets[0].PartialIndices) > 0 {
+			var err error
+			preservedOutputs, err = capturePartialOutputs(tx, session.ID, graph, targets[0], req.Operation)
+			if err != nil {
+				return rejectTransition(req.CommandID, &session, projection, http.StatusConflict,
+					"INVALID_PARTIAL_REPLACEMENT", err.Error(), false, nil)
+			}
+		}
 		if req.Operation == "retry" || req.Operation == "rewind" {
+			if req.Operation == "rewind" {
+				if err := snapshotRecoveryInputs(ctx, tx, &session, graph, req.CommandID, targets[0].TargetStepID); err != nil {
+					return err
+				}
+			}
 			if invalidErr := invalidateForOperation(ctx, tx, &session, graph, req.CommandID, req.Operation, targets[0].TargetStepID); invalidErr != nil {
 				return invalidErr
+			}
+			if controlstore.Controlled(session) {
+				if err := tx.Model(&orm.WorkflowReviewCheckpoint{}).Where("session_id = ? AND status = ? AND attempt_id IN (?)", session.ID, "pending",
+					tx.Model(&orm.WorkflowSessionStep{}).Select("id").Where("session_id = ? AND validity <> ?", session.ID, "effective")).
+					Updates(map[string]any{"status": "superseded", "decision_command_id": req.CommandID, "updated_at": time.Now().UTC()}).Error; err != nil {
+					return err
+				}
 			}
 			var reloadErr error
 			snapshot, reloadErr = loadRuntimeSnapshot(ctx, tx, session.ID, graph)
@@ -756,6 +956,23 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 				"BATCH_TRANSITION_REJECTED", "one or more batch targets are not currently Ready; no target was started", false,
 				map[string]any{"targets": invalidTargets, "ready": projection.Ready, "blocked": projection.Blocked})
 		}
+		adaptiveTargets := make([]string, 0, len(targets))
+		for _, target := range targets {
+			adaptiveTargets = append(adaptiveTargets, target.TargetStepID)
+		}
+		// A rejected adaptive trial can restore a checkpoint whose next step is
+		// Ready (not Retryable). Explicit recovery must reserve that unfinished
+		// work too, after the same admission/readiness checks and before charging
+		// execution. Active runs and automatic commands gain no extra allowance.
+		if req.RetryOrigin == "user" && (req.Operation == "retry" || req.Operation == "rewind" ||
+			(session.Status == SessionStatusFailed && req.Operation == "execute")) {
+			if err := beginAdaptiveUserRecovery(ctx, tx, session); err != nil {
+				return err
+			}
+		}
+		if err := reserveAdaptiveExecutions(tx, session, adaptiveTargets); err != nil {
+			return err
+		}
 		if choiceErr := selectLLMChoiceRoutes(ctx, tx, session.ID, graph, targets); choiceErr != nil {
 			return rejectTransition(req.CommandID, &session, projection, http.StatusConflict,
 				"BATCH_CHOICE_CONFLICT", choiceErr.Error(), false, map[string]any{"ready": projection.Ready})
@@ -777,16 +994,19 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			// Tool-dependent steps run inside LazyMind; the session controller stays unchanged.
 			executorHost := session.ControllerHost
 			if controlstore.Controlled(session) {
-				executorHost = executorHostForStep(session.ControllerHost, nodeDef, graph.Runtime)
+				binding, err := controlstore.DecodeBinding(session)
+				if err != nil {
+					return err
+				}
+				executorHost = executorHostForStep(session.ControllerHost, binding.Provider, nodeDef, graph.Runtime)
 			}
 			if executorHost == "external-agent" {
-				if err := queueHostAttempt(ctx, tx, session, target, nodeDef, now); err != nil {
+				if err := queueHostAttempt(ctx, tx, session, target, launchInputs[target.TaskID], nodeDef, now); err != nil {
 					return err
 				}
-				if err := tx.Model(&orm.WorkflowSession{}).Where("id = ?", session.ID).Update("status", SessionStatusActive).Error; err != nil {
+				if err := acceptRunControl(ctx, tx, &session, "continue", nil, nil); err != nil {
 					return err
 				}
-				session.Status = SessionStatusActive
 				// Hosted retries bypass the native launcher's TaskCenter reset.
 				// Reopen only this owner's completed run; removed or canceled tasks stay closed.
 				if req.Operation == "retry" || req.Operation == "rewind" {
@@ -801,13 +1021,23 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 				for _, optional := range nodeDef.OptionalInputs {
 					inputKeys = append(inputKeys, optional.Material)
 				}
-				params := WorkflowStepParams{WorkflowID: session.WorkflowID, WorkflowRef: session.WorkflowRef, RevisionID: session.WorkflowRevisionID, RevisionNo: session.WorkflowRevisionNo, TreeHash: session.WorkflowTreeHash, RemoteRoot: session.WorkflowRemoteRoot, StepID: target.TargetStepID, SessionID: session.ID, UserInput: target.UserInput, LaunchUserInput: sessionIntentText(session.IntentContext), CurrentUserInput: currentInputs[target.TaskID], HandOff: &handOff, ChatSessionID: req.ChatSessionID, TraceID: req.TraceID, ParentSpanID: req.ParentSpanID, WorkflowMode: req.WorkflowMode, RetryHint: target.RuntimeInstruction, PartialIndices: target.PartialIndices, HistoryFilesPerTurn: req.HistoryFilesPerTurn, Filters: req.Filters, ParentAgenticConfig: req.ParentAgenticConfig, UserID: session.CreateUserID, RequiredOutputs: nodeDef.RequiredOutputs, Capabilities: nodeDef.Capabilities, LegacyTools: nodeDef.LegacyTools, TerminalTools: nodeDef.TerminalTools, ToolsOnly: nodeDef.ToolsOnly, TerminalToolsOnly: nodeDef.TerminalToolsOnly, StreamHeartbeat: nodeDef.StreamHeartbeat, Runtime: graph.Runtime}
+				params := WorkflowStepParams{WorkflowID: session.WorkflowID, WorkflowRef: session.WorkflowRef, RevisionID: session.WorkflowRevisionID, RevisionNo: session.WorkflowRevisionNo, TreeHash: session.WorkflowTreeHash, RemoteRoot: session.WorkflowRemoteRoot, StepID: target.TargetStepID, SessionID: session.ID, UserInput: target.UserInput, LaunchUserInput: launchInputs[target.TaskID], CurrentUserInput: currentInputs[target.TaskID], HandOff: &handOff, ChatSessionID: req.ChatSessionID, TraceID: req.TraceID, ParentSpanID: req.ParentSpanID, WorkflowMode: req.WorkflowMode, RetryHint: target.RuntimeInstruction, PartialIndices: target.PartialIndices, HistoryFilesPerTurn: req.HistoryFilesPerTurn, Filters: req.Filters, ParentAgenticConfig: req.ParentAgenticConfig, UserID: session.CreateUserID, RequiredOutputs: nodeDef.RequiredOutputs, Capabilities: nodeDef.Capabilities, LegacyTools: nodeDef.LegacyTools, TerminalTools: nodeDef.TerminalTools, ToolsOnly: nodeDef.ToolsOnly, TerminalToolsOnly: nodeDef.TerminalToolsOnly, StreamHeartbeat: nodeDef.StreamHeartbeat, Runtime: graph.Runtime}
 				params.HostedTaskID = req.HostedTaskID
+				params.RetryExistingOutputs = retryExistingOutputs
+				params.RetryHint = workflowStepRuntimeInstruction(target.Objective, target.RuntimeInstruction)
 				var launchErr error
 				stepObjective := workflowStepObjectiveWithRuntimeBoundaries(nodeDef.Prompt, target.Objective, target.UserInput, nodeDef.Capabilities, nodeDef.LegacyTools, nodeDef.TerminalTools)
 				toolConfig, toolErr := workflowNodeToolConfig(ctx, tx, session.CreateUserID, req.ToolConfig, nodeDef.Capabilities, nodeDef.LegacyTools)
 				if toolErr != nil {
 					return toolErr
+				}
+				// Admit the controlled continuation before the native launcher reconciles
+				// status: a retry has invalidated the failed attempt, but its replacement
+				// does not exist yet. Activation and launch share this transaction.
+				if controlstore.Controlled(session) {
+					if err := acceptRunControl(ctx, tx, &session, "continue", nil, nil); err != nil {
+						return err
+					}
 				}
 				_, taskID, _, launchErr = launchWorkflowAttempt(ctx, tx, store.State(), session.ConversationID, session.TriggerHistoryID, session.CreateUserID, target.TaskID, session.WorkflowID+":"+target.TargetStepID, stepObjective, params, inputKeys, nodeDef.Outputs, req.LLMConfig, toolConfig, false, false)
 				if launchErr != nil {
@@ -818,7 +1048,15 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 			if err := tx.Where("task_id = ?", taskID).First(&attempt).Error; err != nil {
 				return err
 			}
-			if postStepCheckpoint != nil {
+			if err := carryPartialOutputs(tx, attempt, preservedOutputs); err != nil {
+				return err
+			}
+			if session.AdaptiveVersionID != "" && adaptiveHostSupported(session) {
+				if err := tx.Model(&attempt).Update("adaptive_boundary_pending", true).Error; err != nil {
+					return err
+				}
+			}
+			if postStepCheckpoint != nil || previousPaperDraft != nil {
 				var outbox orm.WorkflowOutbox
 				if err := tx.Where("attempt_id = ?", attempt.ID).First(&outbox).Error; err != nil {
 					return err
@@ -828,6 +1066,19 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 					return err
 				}
 				payload.PostStepCheckpoint = postStepCheckpoint
+				if previousPaperDraft != nil {
+					request := strings.TrimSpace(currentInputs[target.TaskID])
+					if isBareRetryInput(request) {
+						request = previousPaperDraft.UserRequest
+					}
+					payload.UserRequest = request
+					if request == previousPaperDraft.UserRequest && payload.LaunchRequest == previousPaperDraft.LaunchRequest {
+						payload.PaperDraftRoot = previousPaperDraft.PaperDraftRoot
+						if payload.PaperDraftRoot == "" {
+							payload.PaperDraftRoot = previousPaperDraft.AttemptID
+						}
+					}
+				}
 				encoded, err := json.Marshal(payload)
 				if err != nil {
 					return err
@@ -840,7 +1091,7 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 				return err
 			}
 
-			if controlstore.Controlled(session) {
+			if executorHost == "external-agent" {
 				if err := tx.Model(&attempt).Update("review_required", projection.Nodes[target.TargetStepID].RequiresApproval).Error; err != nil {
 					return err
 				}
@@ -864,30 +1115,125 @@ func applyWorkflowTransition(ctx context.Context, tx *gorm.DB, sessionID string,
 		if err != nil {
 			return err
 		}
-		response = transitionCommandResponse{Accepted: true, CommandID: req.CommandID, SessionID: session.ID, TaskID: taskIDs[0], StateVersion: reservedVersion, StepState: "pending", Tasks: responseTasks, Projection: projected.Projection}
+		response = transitionCommandResponse{Accepted: true, CommandID: req.CommandID, SessionID: session.ID, TaskID: taskIDs[0], StateVersion: reservedVersion, StepState: "pending", Tasks: responseTasks, Projection: projected.Projection, AttemptHistory: projected.AttemptHistory, Display: &projected.Display}
 		return persistTransitionCommand(tx, req, response, "accepted")
 	}()
 	return response, session, taskIDs, err
 }
 
+func sessionExecutionMode(value string) string {
+	var intent struct {
+		ExecutionMode string `json:"execution_mode"`
+	}
+	if json.Unmarshal([]byte(value), &intent) != nil {
+		return ""
+	}
+	return strings.TrimSpace(intent.ExecutionMode)
+}
+
 func sessionIntentText(value string) string {
 	var intent struct {
-		Text string `json:"text"`
+		Version          int      `json:"version"`
+		Text             string   `json:"text"`
+		Goal             string   `json:"goal"`
+		Deliverable      string   `json:"deliverable"`
+		Constraints      []string `json:"constraints"`
+		Corrections      []string `json:"corrections"`
+		EmphasizedPoints []string `json:"emphasized_points"`
 	}
-	if json.Unmarshal([]byte(value), &intent) == nil {
-		return strings.TrimSpace(intent.Text)
+	if json.Unmarshal([]byte(value), &intent) != nil {
+		return ""
 	}
-	return ""
+	if text := strings.TrimSpace(intent.Text); intent.Version != 2 && text != "" {
+		return text
+	}
+	// Upgrading legacy text to a structured intent must preserve request identity.
+	// A pause/resume only changes execution_mode, never the writing brief.
+	if intent.Goal == "" && intent.Deliverable == "" && len(intent.Constraints) == 1 && len(intent.Corrections) == 0 && len(intent.EmphasizedPoints) == 0 {
+		return strings.TrimSpace(intent.Constraints[0])
+	}
+	// intentwrite replaces the legacy text with a v2 document. Render active
+	// fields only: superseded is an audit trail, not an execution requirement.
+	var sections []string
+	for _, field := range []struct {
+		label string
+		items []string
+	}{
+		{"Goal", []string{intent.Goal}},
+		{"Deliverable", []string{intent.Deliverable}},
+		{"Constraints", intent.Constraints},
+		{"Corrections", intent.Corrections},
+		{"Emphasized points", intent.EmphasizedPoints},
+	} {
+		var items []string
+		for _, item := range field.items {
+			if text := strings.TrimSpace(item); text != "" {
+				items = append(items, text)
+			}
+		}
+		if len(items) > 0 {
+			sections = append(sections, field.label+":\n"+strings.Join(items, "\n"))
+		}
+	}
+	if len(intent.Corrections) > 0 {
+		sections = append(sections, "Apply corrections in order: later corrections override conflicting earlier requirements; preserve all unaffected requirements.")
+	}
+	return strings.Join(sections, "\n\n")
+}
+
+// inheritAutomaticRetryIntent retains the failed native attempt's user amendment.
+// A model/provider failure notification is diagnostic context, not a replacement
+// for the request the failed attempt was executing. User-initiated retries and
+// rewinds keep their new input; hosted attempts without native params are unchanged.
+func inheritAutomaticRetryIntent(ctx context.Context, tx *gorm.DB, sessionID string, target *transitionTarget) error {
+	var previous orm.WorkflowSessionStep
+	if err := tx.WithContext(ctx).Where("session_id = ? AND step_id = ? AND validity = ?", sessionID,
+		target.TargetStepID, "effective").Order("attempt DESC").First(&previous).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	if previous.ExecutorHost == "external-agent" {
+		return nil
+	}
+	var task orm.SubAgentTask
+	if err := tx.WithContext(ctx).Select("params").Where("id = ? AND conversation_id = (SELECT conversation_id FROM plugin_sessions WHERE id = ?)",
+		previous.TaskID, sessionID).First(&task).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	if len(task.Params) == 0 {
+		return nil
+	}
+	var params struct {
+		CurrentUserInput string `json:"current_user_input"`
+		RetryHint        string `json:"retry_hint"`
+	}
+	if err := json.Unmarshal(task.Params, &params); err != nil {
+		return fmt.Errorf("read automatic retry intent: %w", err)
+	}
+	if strings.TrimSpace(params.CurrentUserInput) == "" {
+		return nil
+	}
+	parts := []string{params.RetryHint, target.RuntimeInstruction}
+	if diagnostic := strings.TrimSpace(target.UserInput); diagnostic != "" && diagnostic != params.CurrentUserInput {
+		parts = append(parts, "Automatic retry diagnostic (not a new user request): "+diagnostic)
+	}
+	target.RuntimeInstruction = strings.TrimSpace(strings.Join(parts, "\n\n"))
+	target.UserInput = params.CurrentUserInput
+	return nil
 }
 
 // applyRecoveryIntent keeps the workflow launch request authoritative when a
 // user retries, rewinds, or re-executes a stale step. The recovery command is useful execution
 // context, but it must not replace {{user_input}} and silently change the task.
-func applyRecoveryIntent(intentContext string, target *transitionTarget) {
+func applyRecoveryIntent(original string, target *transitionTarget) {
 	if target == nil {
 		return
 	}
-	original := sessionIntentText(intentContext)
 	recovery := strings.TrimSpace(target.UserInput)
 	if original == "" {
 		return
@@ -904,9 +1250,22 @@ func applyRecoveryIntent(intentContext string, target *transitionTarget) {
 	}
 }
 
-func queueHostAttempt(ctx context.Context, tx *gorm.DB, session orm.WorkflowSession, target transitionTarget,
+func isBareRetryInput(input string) bool {
+	switch strings.ToLower(strings.TrimSpace(strings.TrimRight(strings.TrimSpace(input), "。.!！"))) {
+	case "", "重试", "重新执行", "retry", "re-run", "rerun", "try again":
+		return true
+	default:
+		return false
+	}
+}
+
+func queueHostAttempt(ctx context.Context, tx *gorm.DB, session orm.WorkflowSession, target transitionTarget, launchInput string,
 	node graphengine.CompiledNode, now time.Time) error {
+	node = node.ForExecutor("external-agent")
 	objective := workflowStepObjectiveWithRuntimeBoundaries(node.Prompt, target.Objective, target.UserInput, node.Capabilities, node.LegacyTools, node.TerminalTools)
+	if node.Execution.Supported() {
+		objective = workflowStepObjective(node.Prompt, target.Objective, target.UserInput)
+	}
 	refOrID := session.WorkflowRef
 	if refOrID == "" {
 		refOrID = session.WorkflowID
@@ -918,11 +1277,15 @@ func queueHostAttempt(ctx context.Context, tx *gorm.DB, session orm.WorkflowSess
 	}
 	value := executor.AttemptContext{ContractVersion: attempt.ContractVersion, SessionID: session.ID,
 		AttemptID: target.TaskID, StepID: target.TargetStepID, AttemptNo: int(count) + 1, Operation: "execute",
+		LaunchRequest: launchInput, UserRequest: target.UserInput,
 		Objective: objective, Prompt: node.Prompt, Acceptance: node.Acceptance,
-		Instruction: target.RuntimeInstruction, PartialSelector: target.PartialIndices,
+		Instruction: workflowStepRuntimeInstruction(target.Objective, target.RuntimeInstruction), PartialSelector: target.PartialIndices,
 		WorkflowRevision: session.WorkflowRevisionID, DeclaredOutputs: node.Outputs, DeclaredOutputTypes: outputTypes, RequiredOutputs: node.RequiredOutputs,
 		Capabilities: node.Capabilities, LegacyTools: node.LegacyTools, TerminalTools: node.TerminalTools,
 		ToolsOnly: node.ToolsOnly, TerminalToolsOnly: node.TerminalToolsOnly}
+	if node.Execution != nil {
+		value.Execution = &executor.ExecutionContract{StepExecution: *node.Execution}
+	}
 	payload, err := json.Marshal(value)
 	if err != nil {
 		return err
@@ -964,6 +1327,20 @@ func workflowConfigCapabilityNames(capabilities, legacyTools []string) []string 
 	return uniqueSortedStrings(append(append([]string{}, capabilities...), legacyTools...))
 }
 
+// Keep caller-supplied refinements separate from the expanded step objective.
+// Step execution consumes this existing instruction channel within the pinned
+// step contract; a launch with no refinement must not reinsert the global goal.
+func workflowStepRuntimeInstruction(objective, instruction string) string {
+	if strings.TrimSpace(objective) == "" {
+		return instruction
+	}
+	refinement := "Current step objective refinement (within the pinned step/output/tool boundaries):\n" + strings.TrimSpace(objective)
+	if strings.TrimSpace(instruction) != "" {
+		refinement += "\n\n" + instruction
+	}
+	return refinement
+}
+
 // workflowStepObjective makes the immutable workflow step prompt authoritative.
 // A caller-supplied objective may refine it, but cannot accidentally erase it.
 func workflowStepObjective(prompt, objective, userInput string) string {
@@ -1003,11 +1380,12 @@ func attemptInputBindingFromWitness(tx *gorm.DB, sessionID, attemptID string,
 	}
 	var revision orm.WorkflowSlotRevision
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Select("id", "human_artifact_id", "content_snapshot").
+		Select("id", "revision", "human_artifact_id", "content_snapshot").
 		Where("id = ? AND session_id = ?", witness.RevisionID, sessionID).
 		First(&revision).Error; err != nil {
 		return value
 	}
+	value.SourceRevision = fmt.Sprintf("%d", revision.Revision)
 	if revision.HumanArtifactID == nil || *revision.HumanArtifactID == "" {
 		if len(revision.ContentSnapshot) > 0 {
 			value.ContentHash = fmt.Sprintf("sha256:%x", sha256.Sum256(revision.ContentSnapshot))
@@ -1062,7 +1440,7 @@ func resolveAdvanceOperation(ctx context.Context, tx *gorm.DB, sessionID, target
 	switch attempt.Status {
 	case "succeeded":
 		return "rewind", nil
-	case "failed", "interrupted", "cancelled", "canceled":
+	case "failed", "interrupted", "canceled":
 		return "retry", nil
 	default:
 		return "execute", nil
@@ -1079,80 +1457,16 @@ func invalidateNativeForOperation(ctx context.Context, tx *gorm.DB, session *orm
 		}
 		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, code, "target has no effective attempt to invalidate", false, nil)
 	}
-	if operation == "retry" && attempt.Status != "failed" && attempt.Status != "interrupted" {
-		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, "INVALID_RETRY", "only failed or interrupted attempts can be retried", false, nil)
+	if operation == "retry" && attempt.Status != "failed" && attempt.Status != "interrupted" && attempt.Status != "canceled" {
+		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, "INVALID_RETRY", "only failed, interrupted, or canceled attempts can be retried", false, nil)
 	}
 	if operation == "rewind" && attempt.Status != "succeeded" {
 		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, "INVALID_REWIND", "only succeeded attempts can be rewound", false, nil)
 	}
-	queue := []orm.WorkflowSessionStep{attempt}
-	seen := map[string]bool{}
-	for len(queue) > 0 {
-		current := queue[0]
-		queue = queue[1:]
-		if seen[current.ID] {
-			continue
-		}
-		seen[current.ID] = true
-		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("id = ?", current.ID).Update("validity", "stale").Error; err != nil {
-			return err
-		}
-		var outputs []orm.WorkflowSlotRevision
-		if err := tx.Where("session_id = ? AND ((producer_attempt_id = ? AND producer_attempt_id != '') OR (step_id = ? AND attempt = ?))", session.ID, current.ID, current.StepID, current.Attempt).Find(&outputs).Error; err != nil {
-			return err
-		}
-		for _, output := range outputs {
-			if err := tx.Model(&orm.WorkflowSlotRevision{}).Where("id = ?", output.ID).Updates(map[string]any{"validity": "stale", "selected": false}).Error; err != nil {
-				return err
-			}
-			var bindings []orm.WorkflowAttemptInputBinding
-			if err := tx.Where("material_revision_id = ?", output.ID).Find(&bindings).Error; err != nil {
-				return err
-			}
-			for _, binding := range bindings {
-				var consumer orm.WorkflowSessionStep
-				if tx.Where("id = ? AND validity = ?", binding.AttemptID, "effective").First(&consumer).Error == nil {
-					queue = append(queue, consumer)
-				}
-			}
-			var decisions []orm.WorkflowRouteDecision
-			if err := tx.Where("session_id = ? AND validity = ?", session.ID, "effective").Find(&decisions).Error; err != nil {
-				return err
-			}
-			for _, decision := range decisions {
-				var witnesses []graphengine.Witness
-				_ = json.Unmarshal(decision.WitnessJSON, &witnesses)
-				usesRevision := false
-				for _, witness := range witnesses {
-					if witness.RevisionID == output.ID {
-						usesRevision = true
-						break
-					}
-				}
-				if usesRevision {
-					if err := enqueueExclusiveRouteAttempts(tx, session.ID, decision, &queue); err != nil {
-						return err
-					}
-					if err := tx.Model(&orm.WorkflowRouteDecision{}).Where("id = ?", decision.ID).Update("validity", "stale").Error; err != nil {
-						return err
-					}
-				}
-			}
-		}
-		var sourceDecisions []orm.WorkflowRouteDecision
-		if err := tx.Where("session_id = ? AND source_attempt_id IN ? AND validity = ?", session.ID, []string{current.ID, current.TaskID}, "effective").Find(&sourceDecisions).Error; err != nil {
-			return err
-		}
-		for _, decision := range sourceDecisions {
-			if err := enqueueExclusiveRouteAttempts(tx, session.ID, decision, &queue); err != nil {
-				return err
-			}
-			if err := tx.Model(&orm.WorkflowRouteDecision{}).Where("id = ?", decision.ID).Update("validity", "stale").Error; err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	// Native executions use the same lease fencing as hosted executions. Merely
+	// marking their dependency closure stale leaves workers running: heartbeat
+	// and publication must also lose their authority when an upstream step rewinds.
+	return controlstore.InvalidateAttempts(tx, session, []orm.WorkflowSessionStep{attempt})
 }
 
 func invalidateForOperation(ctx context.Context, tx *gorm.DB, session *orm.WorkflowSession, graph *graphengine.CompiledStateGraph, commandID, operation, target string) error {
@@ -1168,8 +1482,8 @@ func invalidateForOperation(ctx context.Context, tx *gorm.DB, session *orm.Workf
 		}
 		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, code, "target has no effective attempt to invalidate", false, nil)
 	}
-	if operation == "retry" && attempt.Status != "failed" && attempt.Status != "interrupted" && attempt.Status != "cancelled" && attempt.Status != "canceled" {
-		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, "INVALID_RETRY", "only failed, interrupted, or cancelled attempts can be retried", false, nil)
+	if operation == "retry" && attempt.Status != "failed" && attempt.Status != "interrupted" && attempt.Status != "canceled" {
+		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, "INVALID_RETRY", "only failed, interrupted, or canceled attempts can be retried", false, nil)
 	}
 	if operation == "rewind" && attempt.Status != "succeeded" {
 		return rejectTransition(commandID, session, graphengine.Projection{}, http.StatusConflict, "INVALID_REWIND", "only succeeded attempts can be rewound", false, nil)

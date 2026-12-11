@@ -170,9 +170,10 @@ func listRuns(ctx context.Context, db *gorm.DB, owner, conversationID string, no
 	return measureRuns(ctx, db, rows, now)
 }
 
-// Rows are newest first. A Workflow's pause, approval and failed-step retry
-// intervals belong to the same unfinished execution. Completion ends that
-// accumulation; ordinary Chat rounds remain independent.
+// Rows are newest first. Workflow timing covers the session, including partial
+// reruns after completion: the panel retains earlier steps from that session.
+// Sum active intervals only, excluding waits between them. Ordinary Chat rounds
+// and distinct workflow sessions remain independent.
 func measureRuns(ctx context.Context, db *gorm.DB, rows []orm.TaskExecutionTiming, now time.Time) ([]taskdisplay.OrdinaryRunView, error) {
 	out := []taskdisplay.OrdinaryRunView{}
 	groups := map[string][]orm.TaskExecutionTiming{}
@@ -183,7 +184,7 @@ func measureRuns(ctx context.Context, db *gorm.DB, rows []orm.TaskExecutionTimin
 		group := groups[row.RunID]
 		if len(group) == 0 {
 			order = append(order, row.RunID)
-		} else if closed[row.RunID] || row.WorkflowSessionID == "" || !(workflowWait(row.Status) || row.Status == "failed") {
+		} else if closed[row.RunID] || row.WorkflowSessionID == "" || row.WorkflowSessionID != group[0].WorkflowSessionID || !terminal(row.Status) {
 			closed[row.RunID] = true
 			continue
 		}

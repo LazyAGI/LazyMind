@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   appSource,
-  defaultModelConfigPanelSource,
   formRulesSource,
   frontendDockerfileSource,
   indexHtml,
@@ -9,6 +8,7 @@ import {
   loginSource,
   mainLayoutSource,
   mainEntry,
+  readFrontendFile,
   routePaths,
   runtimeApiBaseSource,
   runtimeDesktopBridgeSource,
@@ -20,7 +20,10 @@ import {
 describe('Vite entrypoint', () => {
   it('mounts the React app through the current module entry', () => {
     expect(indexHtml).toContain('<div id="app"></div>');
-    expect(indexHtml).toContain('<script type="module" src="/src/main.tsx"></script>');
+    expect(indexHtml).toContain('<script type="module" src="/src/bootstrap.ts"></script>');
+    const bootstrapEntry = readFrontendFile('src/bootstrap.ts');
+    expect(bootstrapEntry).toContain("import('./main').catch(");
+    expect(bootstrapEntry).toContain("new Event('lazymind:startup-failed')");
     expect(mainEntry).toContain('createRoot');
     expect(mainEntry).toContain('document.getElementById("app")');
     expect(mainEntry).toContain('<GlobalErrorBoundary>');
@@ -92,11 +95,12 @@ describe('runtime facade contract', () => {
     expect(routerSource).toContain('runtimeFeatures.hideEvo');
     expect(mainLayoutSource).toContain('runtimeFeatures.hideEvo');
     expect(loginSource).toContain('runtimeFeatures.hideRegister');
-    expect(defaultModelConfigPanelSource).toContain(
-      'import { runtimeFeatures } from "@/runtime/features";',
-    );
-    expect(defaultModelConfigPanelSource).toContain(
-      'runtimeFeatures.hideUserGroupSurfaces',
+    const settingsVisibility = readFrontendFile('src/modules/settings/settingsSectionVisibility.ts');
+    expect(settingsVisibility).toContain('from "@/runtime/features";');
+    expect(settingsVisibility).toContain('features: SettingsVisibilityFeatures = runtimeFeatures');
+    expect(settingsVisibility).toContain('isAdmin && !features.hideUserGroupSurfaces');
+    expect(readFrontendFile('src/modules/settings/index.tsx')).toContain(
+      'isSettingsSectionVisible("organization", isAdmin)',
     );
     expect(mainLayoutSource).not.toContain('VITE_HIDE_EVO');
     expect(routerSource).not.toContain('VITE_HIDE_EVO');

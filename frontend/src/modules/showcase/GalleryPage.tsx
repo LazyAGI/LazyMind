@@ -2,11 +2,14 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ArrowLeftOutlined, SearchOutlined } from "@ant-design/icons";
 import { Select } from "antd";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { readChatConversationFilters } from "@/modules/chat/constants/chat";
 import CaseCard from "./CaseCard";
 import { listShowcaseCases, type ShowcaseCase } from "./api";
 import {
-  showcaseEntryType,
+  matchesShowcaseEntryType,
+  parseShowcaseEntryType,
+  SHOWCASE_ENTRY_QUERY_PARAM,
   showcaseTechnologyType,
   type ShowcaseEntryType,
   type ShowcaseTechnologyType,
@@ -154,11 +157,13 @@ function ShowcaseSelectFilter<T extends string>({
 export default function GalleryPage() {
   const { i18n, t } = useTranslation();
   const locale = i18n.resolvedLanguage || i18n.language;
+  const [searchParams] = useSearchParams();
+  const originEntryType = parseShowcaseEntryType(searchParams.get(SHOWCASE_ENTRY_QUERY_PARAM))
+    ?? (readChatConversationFilters().filter === "task" ? "work" : "chat");
   const [items, setItems] = useState<ShowcaseCase[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [keyword, setKeyword] = useState("");
   const [category, setCategory] = useState("");
-  const [entryType, setEntryType] = useState<ShowcaseEntryType | "">("");
   const [technologyType, setTechnologyType] = useState<ShowcaseTechnologyType | "">("");
   const [isLoading, setIsLoading] = useState(true);
   const [hasError, setHasError] = useState(false);
@@ -189,25 +194,25 @@ export default function GalleryPage() {
     return () => controller.abort();
   }, [locale]);
 
+  const entryItems = useMemo(() => items.filter((item) =>
+    matchesShowcaseEntryType(item.type, originEntryType, item.page_action)), [items, originEntryType]);
+  const availableCategories = useMemo(() => categories.filter((name) =>
+    entryItems.some((item) => item.category === name)), [categories, entryItems]);
+  const activeCategory = availableCategories.includes(category) ? category : "";
   const categoryOptions = useMemo<Array<FilterOption<string>>>(() => [
     { label: t("showcase.filters.all"), value: "" },
-    ...categories.map((item) => ({ label: item, value: item })),
-  ], [categories, t]);
-  const entryTypeOptions = useMemo<Array<FilterOption<ShowcaseEntryType>>>(() => [
-    { label: t("showcase.filters.all"), value: "" },
-    { label: t("showcase.filters.capability.chat"), value: "chat" },
-    { label: t("showcase.filters.capability.work"), value: "work" },
-  ], [t]);
+    ...availableCategories.map((item) => ({ label: item, value: item })),
+  ], [availableCategories, t]);
   const technologyTypeOptions = useMemo<Array<FilterOption<ShowcaseTechnologyType>>>(() => [
     { label: t("showcase.filters.all"), value: "" },
     { label: t("showcase.filters.technology.skill"), value: "skill" },
     { label: t("showcase.filters.technology.workflow"), value: "workflow" },
+    { label: t("showcase.filters.technology.page"), value: "page" },
   ], [t]);
   const filteredItems = useMemo(() => {
     const normalizedKeyword = keyword.trim().toLowerCase();
-    return items.filter((item) => {
-      const matchesCategory = category === "" || item.category === category;
-      const matchesEntryType = entryType === "" || showcaseEntryType(item.type) === entryType;
+    return entryItems.filter((item) => {
+      const matchesCategory = activeCategory === "" || item.category === activeCategory;
       const matchesTechnologyType = technologyType === ""
         || showcaseTechnologyType(item.type) === technologyType;
       const searchable = [
@@ -223,15 +228,14 @@ export default function GalleryPage() {
         .join(" ")
         .toLowerCase();
       return matchesCategory
-        && matchesEntryType
         && matchesTechnologyType
         && (!normalizedKeyword || searchable.includes(normalizedKeyword));
-    });
-  }, [category, entryType, items, keyword, technologyType]);
+    }).sort((left, right) => left.featured_order - right.featured_order);
+  }, [activeCategory, entryItems, keyword, technologyType]);
 
   return (
     <main className="showcase-page showcase-gallery-page">
-      <Link className="showcase-back-link" to="/agent/chat/home">
+      <Link className="showcase-back-link" to={`/agent/chat/home?showcase_entry=${originEntryType}`}>
         <ArrowLeftOutlined aria-hidden="true" />
         {t("showcase.backToHome")}
       </Link>
@@ -255,14 +259,8 @@ export default function GalleryPage() {
             label={t("showcase.filters.taskType")}
             moreLabel={t("showcase.filters.more")}
             options={categoryOptions}
-            value={category}
+            value={activeCategory}
             onChange={setCategory}
-          />
-          <ShowcaseSelectFilter
-            label={t("showcase.filters.capabilityType")}
-            options={entryTypeOptions}
-            value={entryType}
-            onChange={setEntryType}
           />
           <ShowcaseSelectFilter
             label={t("showcase.filters.technologyType")}
@@ -285,7 +283,7 @@ export default function GalleryPage() {
       ) : (
         <div className="showcase-grid showcase-gallery-grid">
           {filteredItems.map((item) => (
-            <CaseCard key={item.id} item={item} primaryAction="details" />
+            <CaseCard key={item.id} item={item} primaryAction="details" entryType={originEntryType} />
           ))}
         </div>
       )}

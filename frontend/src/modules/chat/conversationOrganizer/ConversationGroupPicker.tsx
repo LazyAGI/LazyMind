@@ -1,5 +1,5 @@
-import { Button, Input, Spin } from "antd";
-import { CheckOutlined } from "@ant-design/icons";
+import { Button, Input, Spin, Tooltip } from "antd";
+import { CheckOutlined, FolderOutlined, FolderAddOutlined, ExportOutlined } from "@ant-design/icons";
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { assignConversation, emitConversationGroupsChanged, listConversationGroups, removeConversation, type ConversationGroup } from "./api";
@@ -12,7 +12,7 @@ export default function ConversationGroupPicker({ conversation, onCreate }: {
   onCreate: () => void;
 }) {
   const { t } = useTranslation();
-  const namesLocked = useOrganizerNameLock(!conversation.isTaskConv);
+  const namesLocked = useOrganizerNameLock(true, Boolean(conversation.isTaskConv));
   const [groups, setGroups] = useState<ConversationGroup[]>([]);
   const [keyword, setKeyword] = useState("");
   const [loading, setLoading] = useState(true);
@@ -44,15 +44,15 @@ export default function ConversationGroupPicker({ conversation, onCreate }: {
     </div>
     <Spin spinning={loading}>
       <div className="conversation-group-picker-list" role="group" aria-label={t("conversationOrganizer.groupPickerLabel")}>
-        {filtered.map(group => <Button key={group.id} type="text" title={group.name} disabled={busy || group.id === conversation.groupId} onClick={() => void move(group.id)}>
-          <span>{group.name}</span>{group.id === conversation.groupId && <CheckOutlined />}
+        {filtered.map(group => <Button key={group.id} type="text" aria-pressed={group.id === conversation.groupId} icon={<FolderOutlined aria-hidden />} disabled={busy || group.id === conversation.groupId} onClick={() => void move(group.id)}>
+          <span className="conversation-group-picker-name">{group.name}</span>{group.id === conversation.groupId && <CheckOutlined aria-hidden />}
         </Button>)}
         {!loading && !filtered.length && <div className="conversation-group-picker-empty">{t("settingsPage.recovery.noResults")}</div>}
       </div>
     </Spin>
     <div className="conversation-group-picker-footer">
-      {conversation.groupId && <Button type="text" disabled={busy} onClick={() => void move()}>{t("conversationOrganizer.freeConversation")}</Button>}
-      <Button type="text" disabled={busy || namesLocked} title={namesLocked ? t("conversationOrganizer.namesLocked") : undefined} onClick={onCreate}>{t("conversationOrganizer.newAndMoveEllipsis")}</Button>
+      {conversation.groupId && <Button type="text" icon={<ExportOutlined aria-hidden />} disabled={busy} onClick={() => void move()}>{t("conversationOrganizer.removeFromGroup")}</Button>}
+      <Tooltip title={namesLocked && t("conversationOrganizer.namesLocked")}><Button type="text" icon={<FolderAddOutlined aria-hidden />} disabled={busy || namesLocked} onClick={onCreate}>{t("conversationOrganizer.newAndMoveEllipsis")}</Button></Tooltip>
     </div>
   </div>;
 }

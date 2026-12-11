@@ -23,6 +23,28 @@ slots:
   type: json
   cardinality: single
 runtime:
+  execution:
+    version: '1'
+    skills:
+    - scenario/execution.md
+    constraints:
+    - Follow the shared state.yml step specification, declared output schemas and acceptance criteria; preserve the
+      user request and bound input revisions.
+    - Validate actual artifacts before completion, honor questions and review pauses, and report missing capabilities
+      without fabricating output.
+    steps:
+      reflection:
+        tools:
+        - name: academic_context
+          source: package
+        - name: academic_read_paper
+          source: package
+      ppt:
+        tools:
+        - name: academic_context
+          source: package
+        - name: academic_read_paper
+          source: package
   publisher_owned_slots: [ppt_request]
   trigger_inputs:
   - task_context
@@ -35,6 +57,11 @@ tool_scripts:
   - academic_read_paper
 
 ui:
+  slots:
+    ppt_request:
+      widgetType: json-block
+      readOnly: true
+      collapsed: true
   tabs:
   - id: reflection
     step_id: reflection
@@ -50,3 +77,7 @@ ui:
     slots:
     - id: ppt_request
       label: PPT 输入与反馈
+
+i18n:
+  en-US:
+    name: Presentation from reading notes

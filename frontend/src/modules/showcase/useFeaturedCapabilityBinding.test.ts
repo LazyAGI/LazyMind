@@ -48,6 +48,20 @@ describe("useFeaturedCapabilityBinding", () => {
     }]);
   });
 
+  it("opens paper collections without preparing a Skill or Workflow", () => {
+    const { result } = renderHook(() => useFeaturedCapabilityBinding({ type: "page", title: "论文阅读", page_action: "open_paper_library" }));
+    expect(result.current.status).toBe("ready");
+    expect(result.current.mentions).toEqual([]);
+    expect(enableBuiltinSkillMock).not.toHaveBeenCalled();
+  });
+
+  it("opens topic explainer without preparing a Skill or Workflow", () => {
+    const { result } = renderHook(() => useFeaturedCapabilityBinding({ type: "page", title: "知识讲解", page_action: "open_topic_explainer" }));
+    expect(result.current.status).toBe("ready");
+    expect(result.current.mentions).toEqual([]);
+    expect(enableBuiltinSkillMock).not.toHaveBeenCalled();
+  });
+
   it("retries a failed install and clears when the binding is removed", async () => {
     enableBuiltinSkillMock
       .mockRejectedValueOnce(new Error("offline"))
@@ -69,5 +83,21 @@ describe("useFeaturedCapabilityBinding", () => {
     rerender({ uid: undefined });
     await waitFor(() => expect(result.current.status).toBe("idle"));
     expect(result.current.mentions).toEqual([]);
+  });
+
+  it("keeps a failed page idle but starts a new attempt after a page remount", async () => {
+    enableBuiltinSkillMock.mockRejectedValue(new Error("package verification failed"));
+    const capability = { type: "chat" as const, title: "Diagram", builtin_skill_uid: "bsk-diagram" };
+    const first = renderHook(() => useFeaturedCapabilityBinding(capability));
+    await waitFor(() => expect(first.result.current.status).toBe("failed"));
+    first.rerender();
+    expect(first.result.current.status).toBe("failed");
+    expect(enableBuiltinSkillMock).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    enableBuiltinSkillMock.mockResolvedValueOnce({ skillId: "diagram-1", name: "Diagram" } as never);
+    const refreshed = renderHook(() => useFeaturedCapabilityBinding(capability));
+    await waitFor(() => expect(refreshed.result.current.status).toBe("ready"));
+    expect(enableBuiltinSkillMock).toHaveBeenCalledTimes(2);
   });
 });

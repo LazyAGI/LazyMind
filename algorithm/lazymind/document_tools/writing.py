@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
@@ -47,7 +48,9 @@ from lazyllm.tools.tools.search import (
     SciverseSearch,
     TavilySearch,
 )
+from lazymind.chat.engine.tools.keenable_search import KeenableSearch
 from lazymind.chat.engine.tools.lazy_kb import KBToolkit
+from lazymind.provider_request import request_read_timeout
 from .artifacts import (
     WRITER_BLOCK_SCHEMA,
     WRITER_IR_SCHEMA,
@@ -63,8 +66,10 @@ from .artifacts import (
     _set_document_editable,
     _temp_root,
     cleanup_writer_temporary,
+    markdown_to_writer_document,
     _write_document_input,
     _write_input_artifact,
+    normalize_generated_markdown,
     writer_schema,
 )
 from .references import _bind_document_cross_reference_targets
@@ -123,6 +128,7 @@ def _writer_retrieve(query: str) -> tuple[str, Any]:
         ('bing_search', BingSearch),
         ('bocha_search', BochaSearch),
         ('tavily_search', TavilySearch),
+        ('keenable_search', KeenableSearch),
     )
     for tool_name, search_type in candidates:
         try:
@@ -165,13 +171,32 @@ def _extract_length_constraints(query: str) -> dict[str, int]:
         return {}
     multiplier = {'万': 10000, '千': 1000}.get(match.group('unit'), 1)
     target_chars = int(float(match.group('value')) * multiplier)
-    approximate = match.group('prefix') in {'约', '大约', '大概'} or match.group(
-        'suffix'
-    ) in {'左右', '上下'}
-    return {
-        'target_chars': target_chars,
-        'max_chars': target_chars * 11 // 10 if approximate else target_chars,
-    }
+    constraints = {'target_chars': target_chars}
+    if match.group('prefix') in {'不超过', '至多', '最多'} or match.group('suffix') in {'以内', '以下'}:
+        constraints['max_chars'] = target_chars
+    return constraints
+
+
+def _bind_section_length_targets(instructions: list[dict], task: dict) -> None:
+    """Carry a document's preferred length into independently generated sections.
+
+    Package-authored section plans can bypass WriterPlanningTools. Preserve their
+    declared relative budgets; unspecified sections get the mean declared weight
+    (equal shares when none are declared). A preferred target never creates a cap.
+    This changes only the in-memory plan used by generation and checkpoint keys.
+    """
+    target = (task.get('constraints') or {}).get('target_chars')
+    if not isinstance(target, int) or isinstance(target, bool) or target <= 0 or not instructions:
+        return
+    declared = [item.get('meta', {}).get('target_chars') for item in instructions]
+    valid = [value for value in declared if isinstance(value, (int, float))
+             and not isinstance(value, bool) and value > 0]
+    default_weight = sum(valid) / len(valid) if valid else 1
+    weights = [value if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+               else default_weight for value in declared]
+    targets = WriterPlanningTools._allocate_by_weight(target, weights)
+    for instruction, length in zip(instructions, targets):
+        instruction.setdefault('meta', {})['target_chars'] = length
 
 
 _STRUCTURE_CLASSIFIER_PROMPT = """Classify the final presentation structure for a new
@@ -214,7 +239,7 @@ _EXPLICIT_REWRITE_REQUEST = re.compile(
     re.IGNORECASE,
 )
 _EXPLICIT_NEW_DOCUMENT_REQUEST = re.compile(
-    r'(?:(?<![改重续扩])写|撰写|创作|生成|产出).{0,32}'
+    r'(?:(?<![改重续扩])写(?!回)|撰写|创作|生成|产出).{0,32}'
     r'(?:文章|报告|小说|故事|文案|稿件|正文|文档)'
     r'|(?:\b(?:write|draft|create|produce)\b.{0,32}'
     r'\b(?:article|report|story|novel|copy|draft|document)\b)',
@@ -352,7 +377,7 @@ _MARKDOWN_NO_MEDIA_PATTERNS = (
         r'(?:任何\s*)?(?:图片|图像|插图|配图|视觉(?:素材|内容)?)'
         r'|不(?:使用|添加|插入|生成|展示|显示)\s*(?:任何\s*)?'
         r'(?:图片|图像|插图|配图|视觉(?:素材|内容)?)'
-        r'|不插图|无图',
+        r'|不配图|不插图|无图',
     ),
     re.compile(
         r'\b(?:no|without)\s+(?:any\s+)?(?:images?|pictures?|illustrations?|visuals?)\b'
@@ -388,6 +413,7 @@ class DraftMarkdownStreamEventEmitter:
         self._stream_id = uuid.uuid4().hex
         self._chunk_index = 0
         self._closed = False
+        self._aborted = False
         self._lock = RLock()
         with self._lock:
             self._publish_locked('start')
@@ -415,6 +441,15 @@ class DraftMarkdownStreamEventEmitter:
     def end(self) -> None:
         self._finish('end')
 
+    def feed_complete(self, text: str) -> None:
+        """Display an already generated result without replaying tiny deltas."""
+        with self._lock:
+            if self._closed:
+                return
+            if text:
+                self._publish_locked('delta', delta=text)
+            self.end()
+
     def abort(self, message: str = '') -> None:
         self._finish('abort', message=message)
 
@@ -429,6 +464,7 @@ class DraftMarkdownStreamEventEmitter:
             self._stream_id = uuid.uuid4().hex
             self._chunk_index = 0
             self._closed = False
+            self._aborted = False
             self._publish_locked('start')
             if prefix:
                 self.feed(prefix)
@@ -438,10 +474,13 @@ class DraftMarkdownStreamEventEmitter:
 
     def _finish(self, event: str, *, message: str = '') -> None:
         with self._lock:
-            if self._closed:
+            # Ending generation flushes the preview, not publication. A later
+            # validation failure must still be able to withdraw that preview.
+            if self._aborted or (self._closed and event != 'abort'):
                 return
             self._publish_locked(event, message=message)
             self._closed = True
+            self._aborted = event == 'abort'
 
     def _publish_locked(
         self, event: str, *, delta: str = '', message: str = ''
@@ -586,6 +625,7 @@ def stream_short_document(
         context=writing_context_path,
         visual_plan=visual_plan_path or None,
         media_assets=media_assets_path or None,
+        idle_timeout=request_read_timeout(),
     ) as stream:
         for delta in stream:
             if on_delta is not None:
@@ -599,12 +639,12 @@ def stream_short_document(
     document = _primary_data(result)
     task = _read_artifact_data(writing_task_path)
     if (task.get('output') or {}).get('representation') == 'ir':
-        from lazyllm.tools.writer.utils import parse_document_markdown
         # Resolve placeholders before parsing Markdown images into IR.
-        document = finalize_short_document(
-            document, _read_artifact_data(media_assets_path) if media_assets_path else None,
+        media_assets = _read_artifact_data(media_assets_path) if media_assets_path else None
+        document = finalize_short_document(document, media_assets)
+        return markdown_to_writer_document(
+            document, document_id=task['task_id'], stage='draft', media_assets=media_assets,
         )
-        return parse_document_markdown(document, document_id=task['task_id'], stage='draft')
     return document
 
 
@@ -629,6 +669,7 @@ def stream_whole_document(
             task=writing_task_path, context=writing_context_path,
             instructions=section_instructions_path or None,
             visual_plan=visual_plan_path or None, media_assets=media_assets_path or None,
+            idle_timeout=request_read_timeout(),
             **({'defer_media': True} if defer_media else {}),
         ) as stream:
             for delta in stream:
@@ -671,12 +712,12 @@ def stream_whole_document(
 
 
 def finalize_short_document(document: Any, resolved_media_assets: Any = None) -> Any:
-    """Finalize a flat draft and reject unresolved visual placeholders."""
+    """Finalize a whole draft and reject unresolved visual placeholders."""
     if resolved_media_assets is not None and isinstance(document, str):
         document = fill_markdown_media_placeholders(document, resolved_media_assets)
     if isinstance(document, str) and 'media-placeholder://' in document:
         raise ValueError('Short document contains unresolved media placeholders.')
-    return document
+    return normalize_generated_markdown(document) if isinstance(document, str) else document
 
 
 def assemble_draft_document(
@@ -745,101 +786,6 @@ _IMAGE_URL_KEYS = (
 )
 
 
-def _is_image_url(value: str) -> bool:
-    lower = value.lower()
-    if not lower.startswith(('http://', 'https://')):
-        return False
-    extensions = ('.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.svg')
-    return any(ext in lower for ext in extensions) or any(
-        token in lower for token in ('image', 'img', 'photo', 'pic')
-    )
-
-
-def _collect_image_urls(node: Any, urls: list[str], seen: set[str]) -> None:
-    if isinstance(node, dict):
-        for key in _IMAGE_URL_KEYS:
-            value = node.get(key)
-            if isinstance(value, str) and _is_image_url(value) and value not in seen:
-                seen.add(value)
-                urls.append(value)
-        for value in node.values():
-            _collect_image_urls(value, urls, seen)
-    elif isinstance(node, list):
-        for value in node:
-            _collect_image_urls(value, urls, seen)
-
-
-def _tavily_image_urls(query: str, count: int) -> list[str]:
-    engine = TavilySearch()
-    if not engine.__key_source__():
-        return []
-    try:
-        results = engine.search(query, include_images=True, max_results=count)
-    except Exception as exc:
-        LOG.warning('[Writer] Tavily image search failed: %s', type(exc).__name__)
-        return []
-    urls: list[str] = []
-    seen: set[str] = set()
-    for item in results or []:
-        for image in (item.get('extra') or {}).get('images') or []:
-            if isinstance(image, str) and _is_image_url(image) and image not in seen:
-                seen.add(image)
-                urls.append(image)
-    return urls[:count]
-
-
-def _bocha_image_urls(query: str, count: int) -> list[str]:
-    engine = BochaSearch()
-    if not engine.__key_source__():
-        return []
-    try:
-        response = engine._request(
-            'POST',
-            f'{engine._base_url}/v1/web-search',
-            headers={'Content-Type': 'application/json'},
-            json={'query': query, 'count': min(max(count, 1), 20)},
-            timeout=engine._timeout,
-        )
-        payload = response.json()
-    except Exception as exc:
-        LOG.warning('[Writer] Bocha image search failed: %s', type(exc).__name__)
-        return []
-    urls: list[str] = []
-    _collect_image_urls(payload, urls, set())
-    return urls[:count]
-
-
-def _pick_search_engine() -> Any | None:
-    for search_type in (GoogleSearch, BingSearch, BochaSearch, TavilySearch):
-        try:
-            engine = search_type()
-            if engine.__key_source__():
-                return engine
-        except Exception:
-            continue
-    return None
-
-
-def _fallback_image_urls(query: str, count: int) -> list[str]:
-    engine = _pick_search_engine()
-    if engine is None:
-        return []
-    try:
-        results = engine.search(f'{query} reference image illustration')
-    except Exception as exc:
-        LOG.warning(
-            '[Writer] %s image search failed: %s',
-            type(engine).__name__,
-            type(exc).__name__,
-        )
-        return []
-    return [
-        str(item.get('url') or '').strip()
-        for item in results or []
-        if _is_image_url(str(item.get('url') or '').strip())
-    ][:count]
-
-
 def acquire_web_search_resources(request: Mapping[str, Any]) -> list[dict]:
     purpose = str(request.get('purpose') or '').strip()
     query = ' '.join(
@@ -847,11 +793,10 @@ def acquire_web_search_resources(request: Mapping[str, Any]) -> list[dict]:
         for part in (str(request.get('visual_type') or '').strip(), purpose)
         if part
     )
-    urls = _tavily_image_urls(query, 5)
-    if not urls:
-        urls = _bocha_image_urls(query, 5)
-    if not urls:
-        urls = _fallback_image_urls(query, 5)
+    from lazymind.chat.engine.tools.infra.image_workflow_support import _search_image_candidates
+    diagnostics: dict = {}
+    urls = _search_image_candidates(query, 5, diagnostics=diagnostics)
+    sources = {item['url']: item for item in diagnostics.get('image_sources', [])}
     instruction_id = str(request.get('instruction_id') or uuid.uuid4().hex)
     return [
         {
@@ -860,7 +805,8 @@ def acquire_web_search_resources(request: Mapping[str, Any]) -> list[dict]:
             'uri': url,
             'title': purpose or url,
             'summary': purpose,
-            'meta': {'source_type': 'web_search', 'semantic_status': 'unverified'},
+            'meta': {'source_type': 'web_search', 'semantic_status': 'unverified',
+                     'source_metadata': sources.get(url, {})},
         }
         for index, url in enumerate(urls, start=1)
     ]
@@ -1150,11 +1096,18 @@ def collect_document_media(
     analyze_source_images: bool = True,
 ) -> dict[str, Any]:
     """Collect and profile available document images under shared visual policy."""
+    from .markdown_inputs import prepare_markdown_inputs, save_source_materials
+
     toolkit = WriterWritingCapabilities()
+    try:
+        documents, markdown_resources, markdown_warnings = prepare_markdown_inputs(file_paths, media_store)
+    except Exception as exc:
+        documents, markdown_resources = [], []
+        markdown_warnings = [f'Markdown image collection failed: {type(exc).__name__}']
     resources = _json_loads(
         toolkit.build_resources(
             file_paths_json=_json_dumps(file_paths),
-            input_resources_json=_json_dumps(input_resources or []),
+            input_resources_json=_json_dumps([*(input_resources or []), *markdown_resources]),
         ),
         [],
     )
@@ -1172,7 +1125,7 @@ def collect_document_media(
     try:
         from lazymind.model_config import is_model_role_available
 
-        return _json_loads(
+        result = _json_loads(
             toolkit.collect_available_media(
                 writing_task_json=_json_dumps(writing_task),
                 input_resources_json=_json_dumps(resources),
@@ -1186,7 +1139,7 @@ def collect_document_media(
         )
     except Exception as exc:
         task_id = str(writing_task.get('task_id') or uuid.uuid4().hex)
-        return {
+        result = {
             'media_assets': {
                 'library_id': f'media-library-{task_id}',
                 'assets': {},
@@ -1194,6 +1147,14 @@ def collect_document_media(
             'profile_input_resources': resources,
             'warnings': [f'Image collection failed: {type(exc).__name__}: {exc}'],
         }
+
+    result.setdefault('media_assets', {'library_id': 'media-library-' + str(writing_task.get('task_id') or ''),
+                                       'assets': {}})
+    result['media_assets'].setdefault('assets', {})
+    source_materials, notices = save_source_materials(documents, result['media_assets'], Path(media_store) / 'sources')
+    result['source_materials'] = source_materials
+    result['warnings'] = [*(result.get('warnings') or []), *markdown_warnings, *notices]
+    return result
 
 
 def profile_document_resources(
@@ -1374,6 +1335,25 @@ class WriterWritingCapabilities:
         if not isinstance(resources, list):
             raise ToolExecutionError('input_resources_json must be a JSON array.')
         resources = [dict(item) for item in resources if isinstance(item, dict)]
+        from .markdown_inputs import unpack_markdown
+
+        remaining_paths = []
+        for path in file_paths:
+            if Path(str(path)).suffix.lower() in {'.md', '.markdown'}:
+                try:
+                    raw = Path(path).read_text(encoding='utf-8')
+                    text = unpack_markdown(raw)[0]
+                    if text == raw:
+                        remaining_paths.append(path)
+                        continue
+                    resources.append({'resource_id': Path(path).name, 'resource_type': 'text', 'uri': str(path),
+                                      'inline_text': text, 'title': Path(path).name,
+                                      'meta': {'role': 'background'}})
+                    continue
+                except (OSError, UnicodeError):
+                    pass
+            remaining_paths.append(path)
+        file_paths = remaining_paths
         known_uris = {str(item.get('uri') or '') for item in resources}
         resources += [
             {
@@ -1677,7 +1657,8 @@ class WriterWritingCapabilities:
         stream = None
         status = 'error'
         try:
-            with planning.stream_outline(task=task_path, context=context_path) as stream:
+            with planning.stream_outline(task=task_path, context=context_path,
+                                         idle_timeout=request_read_timeout()) as stream:
                 for delta in stream:
                     try:
                         on_delta(delta)
@@ -2241,6 +2222,7 @@ class WriterWritingCapabilities:
         )
         if not isinstance(instructions, list):
             raise TypeError('section_instructions_json must contain instructions.')
+        _bind_section_length_targets(instructions, _json_loads(writing_task_json, {}))
         _bind_document_cross_reference_targets(instructions)
 
         def forward_delta(delta: str) -> None:
@@ -2349,6 +2331,10 @@ class WriterWritingCapabilities:
             1.0,
             float(os.getenv('LAZYMIND_WRITER_SECTION_STREAM_IDLE_TIMEOUT', '180')),
         )
+        model_timeout = request_read_timeout()
+        if model_timeout is not None:
+            # External Agents return a complete response after their generation finishes.
+            section_stream_idle_timeout = max(section_stream_idle_timeout, model_timeout)
         first_section_idle_timeout = max(
             section_stream_idle_timeout,
             float(os.getenv('LAZYMIND_WRITER_FIRST_SECTION_IDLE_TIMEOUT', '180')),
@@ -2401,15 +2387,15 @@ class WriterWritingCapabilities:
                 return None
 
         def save_checkpoint(path: Path, section: Any) -> None:
-            temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
-            if representation == 'markdown':
-                temporary.write_text(str(section), encoding='utf-8')
-            else:
-                temporary.write_text(
-                    json.dumps(section, ensure_ascii=False, indent=2),
-                    encoding='utf-8',
-                )
-            temporary.replace(path)
+            # Keep the temporary name short enough for Windows paths near MAX_PATH.
+            descriptor, temporary = tempfile.mkstemp(prefix='cp-', suffix='.tmp', dir=path.parent)
+            try:
+                with os.fdopen(descriptor, 'w', encoding='utf-8', newline='') as stream:
+                    stream.write(str(section) if representation == 'markdown' else
+                                 json.dumps(section, ensure_ascii=False, indent=2))
+                os.replace(temporary, path)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
 
         def cached_preview(section: Any) -> str:
             if representation == 'markdown':

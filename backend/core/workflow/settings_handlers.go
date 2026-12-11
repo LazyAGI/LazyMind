@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	"gopkg.in/yaml.v3"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
@@ -108,15 +109,39 @@ func ListUserWorkflowSettings(w http.ResponseWriter, r *http.Request) {
 		orm.WorkflowResource
 		Enabled  *bool   `gorm:"column:enabled"`
 		CallMode *string `gorm:"column:call_mode"`
+		Manifest []byte  `gorm:"column:manifest"`
 	}
 	var rows []row
-	err := store.DB().Table("plugins p").Select("p.*, ups.enabled, ups.call_mode").Joins("LEFT JOIN user_plugin_settings ups ON ups.plugin_ref=p.plugin_ref AND ups.user_id=?", userID).Where("p.status = 'active' AND (p.owner_user_id = ? OR p.owner_user_id = '')", userID).Order("p.name ASC").Scan(&rows).Error
+	err := store.DB().WithContext(r.Context()).Table("plugins p").
+		Select("p.*, ups.enabled, ups.call_mode, b.content AS manifest").
+		Joins("LEFT JOIN user_plugin_settings ups ON ups.plugin_ref = p.plugin_ref AND ups.user_id = ?", userID).
+		Joins(`LEFT JOIN plugin_revision_entries e ON e.revision_id = p.head_revision_id AND e.path = ?
+			AND p.source_type = 'builtin' AND p.owner_user_id = ''`, "workflow.yaml").
+		Joins("LEFT JOIN plugin_blobs b ON b.hash = e.blob_hash").
+		Where("p.status = 'active' AND (p.owner_user_id = ? OR p.owner_user_id = '')", userID).
+		Order("p.name ASC").Scan(&rows).Error
 	if err != nil {
 		common.ReplyErr(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	language := r.Header.Get("Accept-Language")
+	locale := common.LocaleEnUS
+	if language != "" {
+		locale = common.NormalizeLocale(language)
+	}
+	common.SetLanguageResponseHeaders(w, locale)
 	items := make([]map[string]any, 0, len(rows))
 	for _, v := range rows {
+		if language != "" && len(v.Manifest) > 0 {
+			var metadata struct {
+				I18n map[string]struct{ Name string } `yaml:"i18n"`
+			}
+			if yaml.Unmarshal(v.Manifest, &metadata) == nil {
+				if translated := workflowTranslation(metadata.I18n, language); translated.Name != "" {
+					v.Name = translated.Name
+				}
+			}
+		}
 		callMode := WorkflowCallModeDisabled
 		if v.SourceType == "builtin" && v.OwnerUserID == "" {
 			callMode = WorkflowCallModeAuto
@@ -173,6 +198,16 @@ func RuntimePolicyForRevision(ctx context.Context, db *gorm.DB, owner, refOrID, 
 	var graph graphengine.CompiledStateGraph
 	if json.Unmarshal(pkg.CompiledGraph, &graph) != nil {
 		return graphengine.RuntimePolicy{}, false
+	}
+	// Older compilers omitted editor declarations. Recover only from this exact
+	// immutable revision, never from the current head or a model-supplied file.
+	if len(graph.Runtime.CompletedActions) == 0 {
+		var spec struct {
+			Runtime graphengine.RuntimePolicy `yaml:"runtime"`
+		}
+		if yaml.Unmarshal(pkg.Files["workflow.yaml"], &spec) == nil {
+			graph.Runtime.CompletedActions = spec.Runtime.CompletedActions
+		}
 	}
 	if graph.Runtime.IsZero() {
 		return graphengine.RuntimePolicy{}, false

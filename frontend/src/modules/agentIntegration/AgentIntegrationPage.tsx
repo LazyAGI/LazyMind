@@ -1,5 +1,6 @@
-import { workbuddyErrorMessage } from "./workbuddyErrors";
+import { externalLinkProps } from '@/runtime/externalNavigation';
 import { useSettingsDraft } from "@/modules/settings/SettingsNavigationGuard";
+import { executorUnavailableReason, notifyChatExecutorsChanged } from "@/modules/chat/hooks/useChatExecutors";
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { Alert, Button, Card, Input, Modal, Popover, Space, Spin, Switch, Tag, Tooltip, Typography, message } from "antd";
 import {
@@ -15,7 +16,7 @@ import {
 } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { ASSISTANT_BRIDGE_PLATFORM_MISMATCH } from "@/runtime/assistantSession";
+import { ASSISTANT_BRIDGE_PLATFORM_MISMATCH, ASSISTANT_BRIDGE_VERSION_MISMATCH } from "@/runtime/assistantSession";
 import {
   agentIntegrationAction,
   agentIntegrationStatuses,
@@ -41,55 +42,14 @@ import {
 import "./index.scss";
 import ExternalCapabilityAccess from "./ExternalCapabilityAccess";
 import WorkBuddyInstallationGuide from "./WorkBuddyInstallationGuide";
-
-interface AgentDefinition {
-  id: DesktopAgent;
-  name: string;
-  icon: string;
-  installURL: string;
-  executorInstallURL?: string;
-  executorName?: string;
-  executorLoginMode?: "automatic" | "interactive";
-  executorLoginURL?: string;
-  mcpBindingTarget?: DesktopAgentBindingTarget;
-  executorBindingTarget?: DesktopAgentBindingTarget;
-}
-
-const AGENTS: AgentDefinition[] = [
-  {
-    id: "codex", name: "Codex", icon: "/assistant-icons/codex.png",
-    installURL: "https://learn.chatgpt.com/docs/app",
-    executorName: "Codex CLI", executorLoginMode: "automatic",
-    mcpBindingTarget: "codex-desktop", executorBindingTarget: "codex-cli",
-  },
-  {
-    id: "cursor", name: "Cursor", icon: "/assistant-icons/cursor.png",
-    installURL: "https://cursor.com/downloads",
-    executorInstallURL: "https://cursor.com/docs/cli/installation",
-    executorName: "Cursor Agent CLI", executorLoginMode: "automatic",
-    mcpBindingTarget: "cursor-desktop", executorBindingTarget: "cursor-cli",
-  },
-  {
-    id: "workbuddy", name: "WorkBuddy", icon: "/assistant-icons/workbuddy.svg",
-    installURL: "https://www.workbuddy.cn",
-    executorName: "WorkBuddy CLI", executorLoginURL: "workbuddy://home",
-    mcpBindingTarget: "workbuddy-desktop",
-  },
-  {
-    id: "raccoon", name: "Raccoon", icon: "/assistant-icons/raccoon.svg",
-    installURL: "https://office.xiaohuanxiong.com/download",
-    mcpBindingTarget: "raccoon-desktop",
-  },
-  {
-    id: "traework", name: "TRAE Work", icon: "/assistant-icons/traework.png",
-    installURL: "https://www.trae.ai",
-    mcpBindingTarget: "traework-desktop",
-  },
-  {
-    id: "deepseek-harness", name: "DeepSeek Harness", icon: "/assistant-icons/deepseek.png",
-    installURL: "https://github.com/deepseek-ai/deepseek-harness",
-  },
-];
+import DSHInstallationGuide from "./DSHInstallationGuide";
+import RepairRequestCopy from "./RepairRequestCopy";
+import { isDisconnectPending, requiresAgentQuit } from "./agentActions";
+import { dshErrorMessage } from "./dshConnection";
+import { agentConnectionReady, agentConnectionStatusKey } from "./agentConnection";
+import { codexErrorMessage } from "./codexErrors";
+import { workbuddyErrorMessage } from "./workbuddyErrors";
+import { AGENTS, type AgentDefinition } from "./catalog";
 
 const EXECUTOR_SYNC_ATTEMPTS = 6;
 const EXECUTOR_SYNC_DELAY_MS = 500;
@@ -101,10 +61,17 @@ type StatusMap = Partial<Record<DesktopAgent, DesktopAgentIntegrationStatus>>;
 type ExecutorPolicyMap = Partial<Record<DesktopExecutorProvider, DesktopExecutorPolicy>>;
 type BindingMap = Partial<Record<DesktopAgentBindingTarget, string>>;
 
+function unavailableInspections(current: StatusMap): StatusMap {
+  return Object.fromEntries(Object.entries(current).map(([agent, status]) => [agent, {
+    ...status, inspection_unavailable: true, connection: undefined,
+  }]));
+}
+
 async function retryBridgeResult<T extends { ok: boolean; reason?: string }>(call: () => Promise<T>): Promise<T> {
   let result = await call();
   for (const delay of BRIDGE_RETRY_DELAYS_MS) {
-    if (result.ok || result.reason === ASSISTANT_BRIDGE_PLATFORM_MISMATCH) return result;
+    if (result.ok || result.reason === ASSISTANT_BRIDGE_PLATFORM_MISMATCH ||
+        result.reason === ASSISTANT_BRIDGE_VERSION_MISMATCH || result.reason === "agent_status_timeout") return result;
     await new Promise((resolve) => window.setTimeout(resolve, delay));
     result = await call();
   }
@@ -112,15 +79,21 @@ async function retryBridgeResult<T extends { ok: boolean; reason?: string }>(cal
 }
 
 function executorRuntimeState(
-  status?: ChatExecutorDescriptor,
-  policy?: DesktopExecutorPolicy,
+  agent: AgentDefinition,
+  status: ChatExecutorDescriptor | undefined,
+  policy: DesktopExecutorPolicy | undefined,
+  mcpStatus: DesktopAgentIntegrationStatus | undefined,
 ) {
   const enabled = policy?.enabled ?? false;
-  const installed = policy?.installed ?? Boolean(status?.installed);
-  const ready = policy?.ready ?? Boolean(status?.available);
   const hostOnline = Boolean(status?.host_online);
   const hostInstalled = Boolean(status?.installed);
   const hostAvailable = Boolean(status?.available);
+  const dshExecutor = agent.id === "deepseek-harness";
+  const installed = dshExecutor ? hostInstalled : policy?.installed ?? hostInstalled;
+  const ready = dshExecutor
+    ? Boolean(policy && agentConnectionReady(mcpStatus) && (hostAvailable ||
+      status?.unavailable_reason_code === "not_activated" || status?.unavailable_reason === "Disabled in LazyMind settings"))
+    : policy?.ready ?? hostAvailable;
   const hostSynchronized = hostOnline && hostInstalled && (!enabled || hostAvailable);
   return {
     enabled, installed, ready, hostOnline, hostSynchronized,
@@ -128,13 +101,21 @@ function executorRuntimeState(
   };
 }
 
-export default function AgentIntegrationPage() {
+export default function AgentIntegrationPage({ agentId }: { agentId?: string | null }) {
   const { t } = useTranslation();
+  const targetAgent = AGENTS.find((agent) => agent.id === agentId)?.id;
   const [statuses, setStatuses] = useState<StatusMap>({});
   const [executors, setExecutors] = useState<ChatExecutorDescriptor[]>([]);
   const [executorPolicies, setExecutorPolicies] = useState<ExecutorPolicyMap>({});
   const [bindings, setBindings] = useState<BindingMap>({});
-  const [expandedAgents, setExpandedAgents] = useState<Set<DesktopAgent>>(() => new Set(["codex"]));
+  const [expandedAgents, setExpandedAgents] = useState<Set<DesktopAgent>>(() => new Set([targetAgent ?? "codex"]));
+  useEffect(() => {
+    if (!targetAgent) return;
+    setExpandedAgents((current) => current.has(targetAgent) ? current : new Set([...current, targetAgent]));
+    const toggle = document.getElementById(`agent-integration-toggle-${targetAgent}`);
+    toggle?.focus({ preventScroll: true });
+    toggle?.scrollIntoView?.({ block: "nearest" });
+  }, [targetAgent]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [action, setAction] = useState("");
@@ -142,10 +123,17 @@ export default function AgentIntegrationPage() {
   const [error, setError] = useState("");
   const [bridgeUnavailable, setBridgeUnavailable] = useState(false);
   const [bridgePlatformMismatch, setBridgePlatformMismatch] = useState(false);
+  const [bridgeVersionMismatch, setBridgeVersionMismatch] = useState(false);
   const [manualBindingTarget, setManualBindingTarget] = useState<DesktopAgentBindingTarget | null>(null);
   const [manualBindingPath, setManualBindingPath] = useState("");
-  const [workBuddyGuideOpen, setWorkBuddyGuideOpen] = useState(false);
+  const [workBuddyGuide, setWorkBuddyGuide] = useState<"check" | "connect" | null>(null);
   const [codexGuideOpen, setCodexGuideOpen] = useState(false);
+  const [dshGuide, setDSHGuide] = useState<"check" | "connect" | null>(null);
+  const openInstallationGuide = (agent: DesktopAgent, reconnect = false) => {
+    if (agent === "deepseek-harness") setDSHGuide(reconnect ? "connect" : "check");
+    else if (agent === "codex") setCodexGuideOpen(true);
+    else if (agent === "workbuddy") setWorkBuddyGuide("check");
+  };
   const confirmBindingClose = useSettingsDraft({
     dirty: manualBindingTarget !== null && manualBindingPath !== "",
     saving: Boolean(manualBindingTarget && action === `binding:${manualBindingTarget}`),
@@ -154,11 +142,14 @@ export default function AgentIntegrationPage() {
   const [externalConfigurationAgent, setExternalConfigurationAgent] = useState<DesktopAgent | null>(null);
   const [pendingLoginAgent, setPendingLoginAgent] = useState<DesktopAgent | null>(null);
   const runningLoginAgent = Object.values(statuses).find((status) => status.login?.state === "running")?.agent;
+  const [statusTimedOut, setStatusTimedOut] = useState(false);
+  const statusDeadlineReached = useRef(false);
   const refreshVersion = useRef(0);
   const refreshInFlight = useRef<Promise<void> | null>(null);
 
-  const refresh = useCallback(() => {
+  const refresh = useCallback((refreshInstallations = false) => {
     if (refreshInFlight.current) return refreshInFlight.current;
+    if (statusDeadlineReached.current && !refreshInstallations) return Promise.resolve();
     const version = ++refreshVersion.current;
     const isCurrent = () => refreshVersion.current === version;
     const request = (async () => {
@@ -166,16 +157,25 @@ export default function AgentIntegrationPage() {
       let nextError = "";
       let localBridgeUnavailable = false;
       let localBridgePlatformMismatch = false;
+      let localBridgeVersionMismatch = false;
       let currentPolicies: ExecutorPolicyMap = {};
       const recordBridgeFailure = (reason?: string) => {
         if (reason === ASSISTANT_BRIDGE_PLATFORM_MISMATCH) localBridgePlatformMismatch = true;
+        else if (reason === ASSISTANT_BRIDGE_VERSION_MISMATCH) localBridgeVersionMismatch = true;
         else localBridgeUnavailable = true;
       };
       try {
-        const result = await retryBridgeResult(agentIntegrationStatuses);
+        const result = await retryBridgeResult(() => agentIntegrationStatuses(refreshInstallations))
+          .catch(() => ({ ok: false as const, reason: "operation_failed" }));
         if (!isCurrent()) return;
+        statusDeadlineReached.current = !result.ok && result.reason === "agent_status_timeout";
+        setStatusTimedOut(statusDeadlineReached.current);
         if (result.ok) setStatuses(result.data);
-        else recordBridgeFailure(result.reason);
+        else {
+          setStatuses(unavailableInspections);
+          if (statusDeadlineReached.current) return;
+          recordBridgeFailure(result.reason);
+        }
 
         const [policyResult, bindingResult] = await Promise.all([
           retryBridgeResult(executorIntegrationPolicies),
@@ -186,7 +186,10 @@ export default function AgentIntegrationPage() {
           currentPolicies = policyResult.data;
           setExecutorPolicies(policyResult.data);
         }
-        else recordBridgeFailure(policyResult.reason);
+        else {
+          setExecutorPolicies({});
+          recordBridgeFailure(policyResult.reason);
+        }
 
         if (bindingResult.ok) setBindings(bindingResult.data);
         else recordBridgeFailure(bindingResult.reason);
@@ -211,6 +214,8 @@ export default function AgentIntegrationPage() {
             }
           }
         } catch (executorError) {
+          if (!isCurrent()) return;
+          setExecutors([]);
           nextError = executorError instanceof Error ? executorError.message : String(executorError);
         }
       } finally {
@@ -218,6 +223,7 @@ export default function AgentIntegrationPage() {
           setError(nextError);
           setBridgeUnavailable(localBridgeUnavailable);
           setBridgePlatformMismatch(localBridgePlatformMismatch);
+          setBridgeVersionMismatch(localBridgeVersionMismatch);
           setLoading(false);
           setRefreshing(false);
         }
@@ -244,33 +250,46 @@ export default function AgentIntegrationPage() {
   useEffect(() => {
     let stopped = false;
     let inFlight = false;
-    const markUnavailable = () => setStatuses(current => {
-      const next = { ...current };
-      for (const agent of ["codex", "workbuddy"] as const) {
-        const status = next[agent];
-        if (!status || !(status.enabled ?? status.state === "enabled")) continue;
-        next[agent] = { ...status, issue: { code: "host_unavailable" }, message: "Connection status is unavailable.",
-          connection: { ...status.connection, mcp_configured: status.connection?.mcp_configured ?? false,
-            control_ready: false, presentation_status: "host-offline", runtime_state: "unavailable" } };
-      }
-      return next;
-    });
+    let policyRefreshPending = false;
+    let hostCheckFailed = false;
+    const markUnavailable = () => setStatuses(unavailableInspections);
     const check = async () => {
-      if (stopped || inFlight || document.visibilityState !== "visible" || pendingAgentActions.current.size || refreshInFlight.current) return;
+      if (stopped || inFlight || statusDeadlineReached.current || document.visibilityState !== "visible" || pendingAgentActions.current.size || refreshInFlight.current) return;
       inFlight = true;
       const version = refreshVersion.current;
+      const recheckPolicy = policyRefreshPending;
+      policyRefreshPending = false;
       try {
-        const result = await agentIntegrationStatuses();
-        if (!stopped && version === refreshVersion.current && !pendingAgentActions.current.size) {
-          if (result.ok) setStatuses(result.data); else markUnavailable();
-        }
-      } catch {
-        if (!stopped && version === refreshVersion.current && !pendingAgentActions.current.size) markUnavailable();
-      }
-      finally { inFlight = false; }
+        // The plugin reports execution readiness to Core separately from its local MCP connection.
+        const [result, hosts, policies] = await Promise.all([
+          (async () => {
+            const status = await agentIntegrationStatuses().catch(() => undefined);
+            if (status?.ok || status?.reason === ASSISTANT_BRIDGE_PLATFORM_MISMATCH) return status;
+            await new Promise(resolve => window.setTimeout(resolve, BRIDGE_RETRY_DELAYS_MS[0]));
+            if (stopped || version !== refreshVersion.current) return;
+            return agentIntegrationStatuses().catch(() => undefined);
+          })(),
+          ConversationSettingsApi().listChatExecutors({ silentError: true }).catch(() => undefined),
+          recheckPolicy ? executorIntegrationPolicies().catch(() => undefined) : undefined,
+        ]);
+        if (stopped || version !== refreshVersion.current || pendingAgentActions.current.size) return;
+        if (result?.ok) {
+          setStatuses(result.data);
+          setBridgeUnavailable(false);
+          setBridgePlatformMismatch(false);
+          setBridgeVersionMismatch(false);
+        } else markUnavailable();
+        if (hosts) setExecutors(hosts.data.data?.executors ?? []);
+        else if (hostCheckFailed) setExecutors([]);
+        hostCheckFailed = !hosts;
+        if (policies?.ok) setExecutorPolicies(policies.data);
+      } finally { inFlight = false; }
     };
     const timer = window.setInterval(() => void check(), 5000);
-    const onFocus = () => void check();
+    const onFocus = () => {
+      policyRefreshPending = true;
+      void check();
+    };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     return () => {
@@ -295,7 +314,7 @@ export default function AgentIntegrationPage() {
     let loginAttempt = 0;
     const pollLogin = async () => {
       await refresh();
-      if (!stopped) {
+      if (!stopped && !statusDeadlineReached.current) {
         loginAttempt = Math.min(loginAttempt + 1, LOGIN_RECHECK_DELAYS_MS.length - 1);
         loginTimer = window.setTimeout(() => void pollLogin(), LOGIN_RECHECK_DELAYS_MS[loginAttempt]);
       }
@@ -339,24 +358,33 @@ export default function AgentIntegrationPage() {
   };
 
   const runAction = async (agent: DesktopAgent, nextAction: DesktopAgentIntegrationAction, restartConfirmed = false) => {
-    if (["workbuddy", "codex"].includes(agent) && nextAction === "connect" && !restartConfirmed) {
-      if (agent === "codex") setCodexGuideOpen(true); else setWorkBuddyGuideOpen(true);
+    if (["workbuddy", "codex", "deepseek-harness"].includes(agent) && nextAction === "connect" && !restartConfirmed) {
+      if (agent === "workbuddy" && canSwitchDeployment(statuses.workbuddy)) setWorkBuddyGuide("connect");
+      else openInstallationGuide(agent, true);
       return;
     }
     if (pendingAgentActions.current.has(agent)) return;
     pendingAgentActions.current.add(agent);
     const key = `${agent}:${nextAction}`;
+    const failureMessage = nextAction === "login"
+      ? t("agentIntegration.loginStates.failed")
+      : t(`agentIntegration.setupFeedback.${nextAction === "disconnect" ? "disableFailed" : "enableFailed"}`);
     try {
+      invalidateRefresh();
       setAction(key);
       const result = await agentIntegrationAction(agent, nextAction);
       if (!result.ok) {
-        setError(agent === "deepseek-harness" ? t("agentIntegration.dshErrors.operation_failed") : result.error instanceof Error ? result.error.message : result.error ? String(result.error) : result.reason);
+        const detail = failureMessage;
+        const checked = await agentIntegrationStatuses();
+        if (checked.ok) setStatuses(checked.data);
+        if (["codex", "workbuddy", "deepseek-harness"].includes(agent) && restartConfirmed) throw new Error(detail);
+        setError(detail);
         return;
       }
       invalidateRefresh();
       setStatuses((current) => ({ ...current, [agent]: result.data }));
       setError("");
-      if (nextAction === "disconnect" && !result.data.can_disconnect && !["enabled", "error", "conflict"].includes(result.data.state)) {
+      if (!requiresAgentQuit(result.data) && nextAction === "disconnect" && !result.data.can_disconnect && !["enabled", "error", "conflict"].includes(result.data.state)) {
         message.success(t("agentIntegration.disconnectSuccess", { agent: result.data.display_name }));
       } else if (nextAction === "login") {
         const definition = AGENTS.find((item) => item.id === agent);
@@ -367,12 +395,15 @@ export default function AgentIntegrationPage() {
             : "agentIntegration.loginStarted", { agent: executorName }));
           setPendingLoginAgent(agent);
         }
-      } else if (result.data.state === "enabled" && !["workbuddy", "codex"].includes(agent)) {
+      } else if (result.data.state === "enabled" && !["workbuddy", "codex", "deepseek-harness"].includes(agent)) {
         message.success(t("agentIntegration.enableSuccess", { agent: result.data.display_name }));
       }
       return result.data;
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(failureMessage);
+      const checked = await agentIntegrationStatuses();
+      if (checked.ok) setStatuses(checked.data);
+      if (["codex", "workbuddy", "deepseek-harness"].includes(agent) && restartConfirmed) throw cause;
     } finally {
       pendingAgentActions.current.delete(agent);
       setAction((current) => current === key ? "" : current);
@@ -385,7 +416,9 @@ export default function AgentIntegrationPage() {
     const result = await executorIntegrationAction(provider, nextAction);
     setAction("");
     if (!result.ok) {
-      setError(result.error instanceof Error ? result.error.message : result.error ? String(result.error) : result.reason);
+      setError(t(`agentIntegration.setupFeedback.${nextAction === "disable" ? "disableFailed" : "enableFailed"}`));
+      const checked = await executorIntegrationPolicies();
+      if (checked.ok) setExecutorPolicies(checked.data);
       return;
     }
     invalidateRefresh();
@@ -395,6 +428,7 @@ export default function AgentIntegrationPage() {
       ? "agentIntegration.executorEnableSuccess"
       : "agentIntegration.executorDisableSuccess", { agent: agentName }));
     await refresh();
+    notifyChatExecutorsChanged();
   };
 
   const saveBinding = async (target: DesktopAgentBindingTarget, path?: string) => {
@@ -441,7 +475,7 @@ export default function AgentIntegrationPage() {
         </div>
         <Button
           icon={<ReloadOutlined />}
-          onClick={() => void refresh()}
+          onClick={() => void refresh(true)}
           loading={loading || refreshing}
           disabled={loading || refreshing}
         >
@@ -449,7 +483,7 @@ export default function AgentIntegrationPage() {
         </Button>
       </div>
 
-      {(error || bridgeUnavailable || bridgePlatformMismatch) && (
+      {(error || bridgeUnavailable || bridgePlatformMismatch || bridgeVersionMismatch || statusTimedOut) && (
         <Alert
           type="error"
           showIcon
@@ -457,8 +491,11 @@ export default function AgentIntegrationPage() {
           message={t("agentIntegration.operationFailed")}
           description={(
             <span className="agent-integration-error">
+              {statusTimedOut && <span>{t("agentIntegration.statusTimedOut")}</span>}
               {bridgePlatformMismatch && <span>{t("agentIntegration.bridgePlatformMismatch")}</span>}
-              {bridgePlatformMismatch && (bridgeUnavailable || error) && <br />}
+              {bridgePlatformMismatch && (bridgeVersionMismatch || bridgeUnavailable || error) && <br />}
+              {bridgeVersionMismatch && <span>{t("agentIntegration.bridgeVersionMismatch")}</span>}
+              {bridgeVersionMismatch && (bridgeUnavailable || error) && <br />}
               {bridgeUnavailable && <span>{t("agentIntegration.bridgeUnavailable")}</span>}
               {bridgeUnavailable && error && <br />}
               {error}
@@ -468,6 +505,8 @@ export default function AgentIntegrationPage() {
             setError("");
             setBridgeUnavailable(false);
             setBridgePlatformMismatch(false);
+            setBridgeVersionMismatch(false);
+            setStatusTimedOut(false);
           }}
         />
       )}
@@ -495,14 +534,14 @@ export default function AgentIntegrationPage() {
                       return next;
                     })}
                     onMCPAction={async (agent, operation) => { await runAction(agent, operation); }}
-                    onOpenInstallationGuide={() => agent.id === "codex" ? setCodexGuideOpen(true) : setWorkBuddyGuideOpen(true)}
+                    onOpenInstallationGuide={(reconnect) => openInstallationGuide(agent.id, reconnect)}
                     onExecutorAction={runExecutorAction}
                     onBindingAction={runBindingAction}
                     onExternalConfigurationStarted={(target) => {
                       setExternalConfigurationAgent(target);
                       if (target === "workbuddy") setPendingLoginAgent(target);
                     }}
-                    onRefresh={refresh}
+                    onRefresh={() => refresh(true)}
                     t={t}
                   />
                 ))}
@@ -512,6 +551,13 @@ export default function AgentIntegrationPage() {
         </section>
       </Spin>
       <ExternalCapabilityAccess />
+      {dshGuide && <DSHInstallationGuide
+        status={statuses["deepseek-harness"]}
+        startWithConnect={dshGuide === "connect"}
+        onConnect={() => runAction("deepseek-harness", "connect", true)}
+        onStatus={(status) => setStatuses(current => ({ ...current, "deepseek-harness": status }))}
+        onClose={() => setDSHGuide(null)}
+      />}
       {codexGuideOpen && <WorkBuddyInstallationGuide
         agent="codex"
         status={statuses.codex}
@@ -519,11 +565,13 @@ export default function AgentIntegrationPage() {
         onStatus={(status) => setStatuses(current => ({ ...current, codex: status }))}
         onClose={() => setCodexGuideOpen(false)}
       />}
-      {workBuddyGuideOpen && <WorkBuddyInstallationGuide
+      {workBuddyGuide && <WorkBuddyInstallationGuide
         status={statuses.workbuddy}
+        startWithConnect={workBuddyGuide === "connect"}
         onConnect={() => runAction("workbuddy", "connect", true)}
+        onLogin={() => runAction("workbuddy", "login")}
         onStatus={(status) => setStatuses(current => ({ ...current, workbuddy: status }))}
-        onClose={() => setWorkBuddyGuideOpen(false)}
+        onClose={() => setWorkBuddyGuide(null)}
       />}
       <Modal
         open={manualBindingTarget !== null}
@@ -574,25 +622,24 @@ function executablePathPlaceholderKey(target: DesktopAgentBindingTarget | null):
     : "agentIntegration.executablePathPlaceholderWindowsDesktop";
 }
 
+function canSwitchDeployment(status?: DesktopAgentIntegrationStatus): boolean {
+  return status?.enabled === false && status.can_connect === true && status.issue?.code === "environment_mismatch";
+}
+
 function integrationErrorMessage(agent: DesktopAgent, status: DesktopAgentIntegrationStatus, t: TFunction): string {
-  if (["codex", "workbuddy"].includes(agent) && status.issue && ["startup_unavailable", "installation_unavailable", "cdp_unavailable"].includes(status.issue.code)) {
-    return t(`agentIntegration.connectionErrors.${status.issue.code}`);
-  }
-  if (agent === "codex" && status.issue && !status.connection?.control_ready) return t("agentIntegration.codexInstallGuide.controlUnavailableDescription");
-  if (agent === "workbuddy" && status.state !== "conflict") return workbuddyErrorMessage(status, t);
-  if (agent !== "deepseek-harness") return status.message || "";
-  const code = status.issue?.code;
-  const key = code === "unsupported_version" || code === "dependency_environment" ? code : "operation_failed";
-  let text = t(`agentIntegration.dshErrors.${key}`);
-  if (key === "dependency_environment" && status.issue?.path) {
-    text += ` ${t("agentIntegration.dshErrors.location")}${status.issue.path}`;
-  }
-  const completed = status.profiles?.filter(profile => profile.state === "enabled")
-    .map(profile => profile.name === "desktop" ? "Desktop" : profile.name === "web" ? "Web" : "").filter(Boolean);
-  if (completed?.length && completed.length < (status.profiles?.length || 0)) {
-    text += ` ${t("agentIntegration.dshErrors.partial", { targets: completed.join(", ") })}`;
-  }
-  return text;
+  if (requiresAgentQuit(status)) return t("agentIntegration.quitRequired.description", { agent: status.display_name });
+  if (isDisconnectPending(status)) return t("agentIntegration.quitRequired.exitedDescription", { agent: status.display_name });
+  if (status.inspection_unavailable && !status.issue) return t("agentIntegration.repairRequest.inspectionUnavailable");
+  if (status.issue?.code === "configuration_unreadable") return t("agentIntegration.setupFeedback.readFailed");
+  if (agent === "codex" && canSwitchDeployment(status)) return t("agentIntegration.setupFeedback.codexSwitchDeployment");
+  if (status.state === "conflict" || status.issue?.code === "environment_mismatch") return t("agentIntegration.setupFeedback.environmentMismatch");
+  if (status.retry_action === "disconnect") return t("agentIntegration.setupFeedback.disableFailed");
+  if (status.state === "error" && !status.issue) return t("agentIntegration.setupFeedback.enableFailed");
+  if (agent === "deepseek-harness") return dshErrorMessage(status, t);
+  if (agent === "codex") return codexErrorMessage(status, t);
+  if (agent === "workbuddy") return workbuddyErrorMessage(status, t);
+  const key = status.state === "error" ? "enableFailed" : "connectionUnavailable";
+  return t(`agentIntegration.setupFeedback.${key}`);
 }
 
 function AgentCard({
@@ -623,7 +670,7 @@ function AgentCard({
   bindings: BindingMap;
   onToggle: () => void;
   onMCPAction: (agent: DesktopAgent, action: DesktopAgentIntegrationAction) => Promise<void>;
-  onOpenInstallationGuide: () => void;
+  onOpenInstallationGuide: (reconnect?: boolean) => void;
   onExecutorAction: (provider: DesktopExecutorProvider, action: DesktopExecutorPolicyAction) => Promise<void>;
   onBindingAction: (target: DesktopAgentBindingTarget, clear: boolean) => Promise<void>;
   onExternalConfigurationStarted: (agent: DesktopAgent) => void;
@@ -637,16 +684,16 @@ function AgentCard({
   const mcpClientName = t(`agentIntegration.mcpClients.${agent.id}`);
   const mcpState = mcpStatus?.state || "requirements_missing";
   const mcpPrepared = requirements.length > 0 && requirements.every((item) => item.satisfied) &&
-    !["action_required", "conflict", "error"].includes(mcpState);
+    (!["action_required", "conflict", "error"].includes(mcpState) || canSwitchDeployment(mcpStatus));
   const executorSupported = Boolean(agent.executorName);
-  const executorRuntime = executorRuntimeState(executorStatus, executorPolicy);
+  const executorRuntime = executorRuntimeState(agent, executorStatus, executorPolicy, mcpStatus);
   const executorEnabled = executorRuntime.enabled;
   const executorPrepared = executorSupported && executorRuntime.prepared;
-  const detectionComplete = mcpPrepared && (!executorSupported || executorPrepared);
+  const detectionComplete = mcpPrepared && (!executorSupported || agent.id === "deepseek-harness" || executorPrepared);
   const mcpEnabled = mcpState === "enabled";
   const detected = mcpInstalled || mcpEnabled;
-  const mcpChecked = mcpStatus?.enabled ?? (mcpEnabled || Boolean(mcpStatus?.can_disconnect));
-  const mcpCanToggle = mcpState === "ready" || mcpChecked || Boolean(mcpStatus?.can_connect);
+  const mcpChecked = mcpStatus?.enabled ?? (mcpEnabled || mcpState === "conflict" || Boolean(mcpStatus?.can_disconnect));
+  const mcpCanToggle = mcpStatus?.issue?.code !== "configuration_unreadable" && (mcpState === "ready" || mcpChecked || Boolean(mcpStatus?.can_connect));
 
   return (
     <Card
@@ -657,6 +704,7 @@ function AgentCard({
         <button
           type="button"
           className="agent-integration-card-toggle"
+          id={`agent-integration-toggle-${agent.id}`}
           aria-expanded={expanded}
           onClick={onToggle}
         >
@@ -676,7 +724,11 @@ function AgentCard({
               agent={agent}
               mcpClientName={mcpClientName}
               mcpChecked={mcpChecked}
+              mcpUnknown={mcpStatus?.issue?.code === "configuration_unreadable"}
+              mcpConnectionStatus={t(agentConnectionStatusKey(mcpStatus, mcpChecked), { agent: mcpStatus?.display_name || agent.name })}
+              mcpConnected={agentConnectionReady(mcpStatus)}
               mcpCanToggle={mcpCanToggle}
+              executorStatus={executorStatus}
               executorEnabled={executorEnabled}
               executorPrepared={executorPrepared}
               busyAction={busyAction}
@@ -771,8 +823,16 @@ function CollapsedDetectionSummary({
     }),
     ready: requirement.satisfied,
   }));
-  if (agent.executorName) {
-    const runtime = executorRuntimeState(executorStatus, executorPolicy);
+  if (agent.id === "deepseek-harness") {
+    const runtime = executorRuntimeState(agent, executorStatus, executorPolicy, mcpStatus);
+    items.push({
+      id: "executor-plugin",
+      ready: runtime.prepared,
+      label: runtime.prepared ? t("agentIntegration.compactHostSynchronized")
+        : dshExecutorSetupStatus(agentConnectionReady(mcpStatus), executorStatus, t),
+    });
+  } else if (agent.executorName) {
+    const runtime = executorRuntimeState(agent, executorStatus, executorPolicy, mcpStatus);
     const { installed, ready } = runtime;
     items.push({
       id: "executor-installed",
@@ -807,8 +867,8 @@ function CollapsedDetectionSummary({
       });
     }
   }
-  if (mcpStatus?.message && (["error", "conflict"].includes(mcpStatus.state) || ["workbuddy", "codex"].includes(agent.id) && mcpStatus.issue)) {
-    items.push({ id: "mcp-error", label: integrationErrorMessage(agent.id, mcpStatus, t), ready: false });
+  if (mcpStatus && (mcpStatus.inspection_unavailable || ["error", "conflict"].includes(mcpStatus.state) || mcpStatus.issue)) {
+    items.push({ id: "mcp-error", label: t(agentConnectionStatusKey(mcpStatus, Boolean(mcpStatus.enabled)), { agent: mcpStatus.display_name || agent.name }), ready: false });
   }
   if (!items.length) {
     items.push({ id: "pending", label: t("agentIntegration.waitingForDetection"), ready: false });
@@ -829,7 +889,11 @@ function CompactIntegrationControls({
   agent,
   mcpClientName,
   mcpChecked,
+  mcpUnknown,
+  mcpConnectionStatus,
+  mcpConnected,
   mcpCanToggle,
+  executorStatus,
   executorEnabled,
   executorPrepared,
   busyAction,
@@ -840,7 +904,11 @@ function CompactIntegrationControls({
   agent: AgentDefinition;
   mcpClientName: string;
   mcpChecked: boolean;
+  mcpUnknown: boolean;
+  mcpConnectionStatus: string;
+  mcpConnected: boolean;
   mcpCanToggle: boolean;
+  executorStatus?: ChatExecutorDescriptor;
   executorEnabled: boolean;
   executorPrepared: boolean;
   busyAction: string;
@@ -852,7 +920,9 @@ function CompactIntegrationControls({
     id: "mcp",
     title: t(agent.id === "workbuddy" ? "agentIntegration.workbuddyModeTitle" : agent.id === "codex" ? "agentIntegration.codexModeTitle" : "agentIntegration.mcpModeTitle", { agent: mcpClientName }),
     description: t(agent.id === "workbuddy" ? "agentIntegration.workbuddyModeDescription" : agent.id === "codex" ? "agentIntegration.codexModeDescription" : "agentIntegration.mcpModeDescription", { agent: mcpClientName }),
-    checked: mcpChecked,
+    status: mcpConnectionStatus,
+    ready: mcpConnected,
+    checked: mcpUnknown ? undefined : mcpChecked,
     disabled: !mcpChecked && !mcpCanToggle,
     loading: busyAction === `${agent.id}:connect` || busyAction === `${agent.id}:disconnect`,
     onChange: (checked: boolean) => void onMCPAction(agent.id, checked ? "connect" : "disconnect"),
@@ -862,6 +932,10 @@ function CompactIntegrationControls({
       id: "executor",
       title: t("agentIntegration.executorModeTitle", { agent: agent.executorName }),
       description: t("agentIntegration.executorModeDescription", { agent: agent.executorName }),
+      status: agent.id === "deepseek-harness" && !executorPrepared
+        ? dshExecutorSetupStatus(mcpConnected, executorStatus, t)
+        : t(executorEnabled ? "agentIntegration.enabled" : "agentIntegration.notEnabled"),
+      ready: executorEnabled && (agent.id !== "deepseek-harness" || executorPrepared),
       checked: executorEnabled,
       disabled: !executorEnabled && !executorPrepared,
       loading: busyAction === `executor:${agent.id}:${executorEnabled ? "disable" : "enable"}`,
@@ -876,24 +950,36 @@ function CompactIntegrationControls({
       {methods.map((method) => (
         <Tooltip
           key={method.id}
-          title={<><strong>{method.title}</strong><br />{method.description}</>}
+          title={<><strong>{method.title}</strong><br /><span>{method.description}</span><br /><span>{method.status}</span></>}
           placement="bottom"
         >
-          <div className={`agent-integration-compact-control${method.checked ? " is-enabled" : ""}`}>
+          <div className={`agent-integration-compact-control${method.ready ? " is-ready" : ""}`}>
             <span>{method.title}</span>
-            <Switch
+            {method.checked === undefined ? <span>{t("agentIntegration.setupFeedback.unknown")}</span> : <Switch
               size="small"
               aria-label={method.title}
               checked={method.checked}
               disabled={method.disabled || method.loading}
               loading={method.loading}
               onChange={method.onChange}
-            />
+            />}
           </div>
         </Tooltip>
       ))}
     </div>
   );
+}
+
+function dshExecutorSetupStatus(connected: boolean, executor: ChatExecutorDescriptor | undefined, t: TFunction): string {
+  if (connected && executor?.unavailable_reason_code === "host_offline") {
+    return executorUnavailableReason(executor, t);
+  }
+  if (executor?.host_online && executor.installed && !executor.available &&
+      (executor.unavailable_reason_code === "model_unavailable" || executor.unavailable_reason_code === "login_required" ||
+        executor.unavailable_reason_code === "unavailable" || executor.unavailable_reason?.startsWith("DSH "))) {
+    return executorUnavailableReason(executor, t);
+  }
+  return t(connected ? "agentIntegration.dshExecutorWaiting" : "agentIntegration.dshExecutorConnect");
 }
 
 function AgentConfigurationFlow({
@@ -917,7 +1003,7 @@ function AgentConfigurationFlow({
   busyAction: string;
   bindings: BindingMap;
   onMCPAction: (agent: DesktopAgent, action: DesktopAgentIntegrationAction) => Promise<void>;
-  onOpenInstallationGuide: () => void;
+  onOpenInstallationGuide: (reconnect?: boolean) => void;
   onExecutorAction: (provider: DesktopExecutorProvider, action: DesktopExecutorPolicyAction) => Promise<void>;
   onBindingAction: (target: DesktopAgentBindingTarget, clear: boolean) => Promise<void>;
   onExternalConfigurationStarted: (agent: DesktopAgent) => void;
@@ -927,14 +1013,17 @@ function AgentConfigurationFlow({
   const mcpRequirements = mcpStatus?.requirements || [];
   const mcpPrepared = mcpRequirements.length > 0 && mcpRequirements.every((item) => item.satisfied);
   const mcpEnabled = mcpState === "enabled";
-  const mcpChecked = mcpStatus?.enabled ?? (mcpEnabled || Boolean(mcpStatus?.can_disconnect));
-  const mcpCanToggle = mcpState === "ready" || mcpChecked || Boolean(mcpStatus?.can_connect);
-  const retryDisconnect = mcpStatus?.retry_action === "disconnect" && Boolean(mcpStatus?.can_disconnect);
+  const mcpChecked = mcpStatus?.enabled ?? (mcpEnabled || mcpState === "conflict" || Boolean(mcpStatus?.can_disconnect));
+  const mcpCanToggle = mcpStatus?.issue?.code !== "configuration_unreadable" && (mcpState === "ready" || mcpChecked || Boolean(mcpStatus?.can_connect));
+  const retryDisconnect = mcpStatus?.retry_action === "disconnect";
+  const quitRequired = requiresAgentQuit(mcpStatus);
+  const disconnectPending = isDisconnectPending(mcpStatus);
+  const waitingForAction = quitRequired || disconnectPending;
   const mcpBindingConfigured = Boolean(agent.mcpBindingTarget && bindings[agent.mcpBindingTarget]);
   const mcpInstallationMissing = mcpRequirements.length > 0 && !mcpRequirements[0].satisfied;
 
   const executorSupported = Boolean(agent.executorName);
-  const executorRuntime = executorRuntimeState(executorStatus, executorPolicy);
+  const executorRuntime = executorRuntimeState(agent, executorStatus, executorPolicy, mcpStatus);
   const executorEnabled = executorRuntime.enabled;
   const executorInstalled = executorRuntime.installed;
   const executorReady = executorRuntime.ready;
@@ -994,8 +1083,16 @@ function AgentConfigurationFlow({
 
   const mcpActions = (
     <Space wrap size={8}>
+      {["workbuddy", "codex", "deepseek-harness"].includes(agent.id) && !retryDisconnect && !waitingForAction
+        && !((agent.id === "workbuddy" || agent.id === "codex") && canSwitchDeployment(mcpStatus))
+        && (mcpStatus?.issue || mcpStatus?.connection?.runtime_state === "connection_required" || (agent.id === "deepseek-harness" && mcpChecked))
+        && mcpStatus?.can_connect && (
+        <Button size="small" disabled={busyAction !== ""} onClick={() => onOpenInstallationGuide(true)}>
+          {t(`agentIntegration.${agent.id === "deepseek-harness" ? "dshInstallGuide" : agent.id === "codex" ? "codexInstallGuide" : "workbuddyInstallGuide"}.reconnect`)}
+        </Button>
+      )}
       {!mcpPrepared && !mcpEnabled && (
-        <Button size="small" icon={<LinkOutlined />} href={agent.installURL} target="_blank">
+        <Button size="small" icon={<LinkOutlined />} {...externalLinkProps(agent.installURL)} target="_blank">
           {t("agentIntegration.viewInstallGuide")}
         </Button>
       )}
@@ -1030,7 +1127,7 @@ function AgentConfigurationFlow({
   const executorActions = executorSupported ? (
     <Space wrap size={8}>
       {!executorInstalled && (
-        <Button size="small" icon={<LinkOutlined />} href={agent.executorInstallURL || agent.installURL} target="_blank">
+        <Button size="small" icon={<LinkOutlined />} {...externalLinkProps(agent.executorInstallURL || agent.installURL)} target="_blank">
           {t("agentIntegration.viewExecutorGuide")}
         </Button>
       )}
@@ -1054,7 +1151,7 @@ function AgentConfigurationFlow({
             disabled={busyAction !== "" || mcpStatus?.login?.state === "running"}
             onClick={() => void onMCPAction(agent.id, "login")}
           >
-            {t(agent.executorLoginMode === "interactive"
+            {t(agent.id === "workbuddy" ? "agentIntegration.openWorkBuddy" : agent.executorLoginMode === "interactive"
               ? "agentIntegration.openLoginTerminal"
               : "agentIntegration.login")}
           </Button>
@@ -1094,7 +1191,7 @@ function AgentConfigurationFlow({
 
       </ConfigurationStage>
 
-      {executorSupported && (
+      {executorSupported && agent.id !== "deepseek-harness" && (
         <ConfigurationStage
           step={2}
           title={t("agentIntegration.executorStageTitle", { agent: agent.executorName })}
@@ -1175,46 +1272,44 @@ function AgentConfigurationFlow({
       {preparation}
 
       <ConfigurationStage
-        step={executorSupported ? 3 : 2}
+        step={executorSupported && agent.id !== "deepseek-harness" ? 3 : 2}
         title={t("agentIntegration.integrationStageTitle")}
-        ready={mcpEnabled || executorEnabled}
+        ready={agentConnectionReady(mcpStatus) || executorEnabled}
         status={t("agentIntegration.chooseIntegrationMode")}
       >
         <div className="agent-integration-methods">
           <IntegrationMethod
             title={t(agent.id === "workbuddy" ? "agentIntegration.workbuddyModeTitle" : agent.id === "codex" ? "agentIntegration.codexModeTitle" : "agentIntegration.mcpModeTitle", { agent: mcpClientName })}
             description={t(agent.id === "workbuddy" ? "agentIntegration.workbuddyModeDescription" : agent.id === "codex" ? "agentIntegration.codexModeDescription" : "agentIntegration.mcpModeDescription", { agent: mcpClientName })}
-            help={["workbuddy", "codex"].includes(agent.id) ? (
+            help={["workbuddy", "codex", "deepseek-harness"].includes(agent.id) ? (
               <Button
                 type="text"
                 size="small"
                 className="agent-integration-installation-help"
                 icon={<QuestionCircleOutlined />}
-                onClick={onOpenInstallationGuide}
+                onClick={() => onOpenInstallationGuide()}
               >
-                {t(`agentIntegration.${agent.id === "codex" ? "codexInstallGuide" : "workbuddyInstallGuide"}.entry`)}
+                {t(`agentIntegration.${agent.id === "deepseek-harness" ? "dshInstallGuide" : agent.id === "codex" ? "codexInstallGuide" : "workbuddyInstallGuide"}.entry`)}
               </Button>
             ) : undefined}
-            status={mcpStatus?.connection?.runtime_state === "waiting" ? t("agentIntegration.waitingForApplication")
-              : mcpStatus?.connection?.runtime_state === "connection_required" ? t("agentIntegration.connectionRequired")
-              : mcpChecked && mcpStatus?.issue ? t("agentIntegration.configurationIssue")
-                : mcpStatus?.enabled ? t("agentIntegration.enabled") : mcpCapabilityStatus(mcpState, t)}
-            ready={mcpEnabled && !mcpStatus?.issue && !["waiting", "connection_required"].includes(mcpStatus?.connection?.runtime_state || "")}
+            status={t(agentConnectionStatusKey(mcpStatus, mcpChecked), { agent: mcpStatus?.display_name || agent.name })}
+            ready={agentConnectionReady(mcpStatus)}
             disabled={!mcpCanToggle}
             loading={busyAction === `${agent.id}:connect` || busyAction === `${agent.id}:disconnect`}
-            checked={mcpChecked}
+            checked={mcpStatus?.issue?.code === "configuration_unreadable" ? undefined : mcpChecked}
             onChange={(checked) => void onMCPAction(agent.id, checked ? "connect" : "disconnect")}
           />
           {executorSupported && (
             <IntegrationMethod
               title={t("agentIntegration.executorModeTitle", { agent: agent.executorName })}
               description={t("agentIntegration.executorModeDescription", { agent: agent.executorName })}
-              status={executorEnabled
+              status={agent.id === "deepseek-harness" && !executorPrepared ? dshExecutorSetupStatus(agentConnectionReady(mcpStatus), executorStatus, t)
+                : executorEnabled
                 ? t("agentIntegration.enabled")
                 : executorPrepared
                   ? t("agentIntegration.notEnabled")
                   : t("agentIntegration.configurationIncomplete")}
-              ready={executorEnabled}
+              ready={executorEnabled && (agent.id !== "deepseek-harness" || executorPrepared)}
               disabled={!executorEnabled && !executorPrepared}
               loading={busyAction === `executor:${agent.id}:${executorEnabled ? "disable" : "enable"}`}
               checked={executorEnabled}
@@ -1225,23 +1320,29 @@ function AgentConfigurationFlow({
             />
           )}
         </div>
-        {mcpChecked && mcpStatus?.connection?.runtime_state === "waiting" && (
+        {mcpChecked && !mcpStatus?.issue && mcpStatus?.connection?.runtime_state === "waiting" && (
           <div className="agent-integration-stage-hint" role="status"><InfoCircleFilled />{t("agentIntegration.waitingForApplicationDescription", { agent: agent.name })}</div>
         )}
-        {mcpChecked && mcpStatus?.connection?.runtime_state === "connection_required" && (
-          <div className="agent-integration-stage-hint" role="status"><InfoCircleFilled />{t("agentIntegration.codexInstallGuide.controlUnavailableDescription")}</div>
+        {mcpChecked && !mcpStatus?.issue && mcpStatus?.connection?.runtime_state === "connection_required" && (
+          <div className="agent-integration-stage-hint" role="status"><InfoCircleFilled />{t("agentIntegration.connectionErrors.connection_required", { agent: mcpClientName })}</div>
         )}
-        {mcpStatus?.message && (["error", "conflict"].includes(mcpState) || ["workbuddy", "codex"].includes(agent.id) && mcpStatus.issue) && (
-          <div className="agent-integration-stage-hint is-error" role="alert">
+        {mcpStatus && (mcpStatus.inspection_unavailable || (mcpStatus.message || mcpStatus.issue) && (["error", "conflict"].includes(mcpState) || Boolean(mcpStatus.issue))) && (
+          <div className={`agent-integration-stage-hint ${waitingForAction ? "is-warning" : "is-error"}`} role={waitingForAction ? "status" : "alert"}>
             <WarningOutlined />
             {integrationErrorMessage(agent.id, mcpStatus, t)}
+            {mcpStatus.inspection_unavailable && (waitingForAction || mcpStatus.issue) &&
+              <Typography.Text type="secondary">{t("agentIntegration.repairRequest.inspectionUnavailable")}</Typography.Text>}
           </div>
         )}
-        {agent.id === "deepseek-harness" && mcpState !== "enabled" && (
+        <RepairRequestCopy agent={agent.id} status={mcpStatus}
+          error={mcpStatus && (mcpStatus.issue || ["error", "conflict"].includes(mcpState))
+            ? integrationErrorMessage(agent.id, mcpStatus, t) : undefined} />
+        {mcpState !== "enabled" && (
           <Space>
-            {mcpState === "error" && (retryDisconnect || mcpStatus?.can_connect) && (
+            {(mcpState === "error" || waitingForAction) && (retryDisconnect || mcpStatus?.can_connect) && (
               <Button disabled={Boolean(busyAction)} onClick={() => void onMCPAction(agent.id, retryDisconnect ? "disconnect" : "connect")}>
-                {t(retryDisconnect ? "agentIntegration.retryDisconnection" : "agentIntegration.retryConnection")}
+                {t(waitingForAction ? retryDisconnect ? "agentIntegration.quitRequired.retryDisconnect" : "agentIntegration.quitRequired.retryInstall"
+                  : retryDisconnect ? "agentIntegration.retryDisconnection" : "agentIntegration.retryConnection")}
               </Button>
             )}
           </Space>
@@ -1331,7 +1432,7 @@ function IntegrationMethod({
   ready: boolean;
   disabled: boolean;
   loading: boolean;
-  checked: boolean;
+  checked: boolean | undefined;
   onChange: (checked: boolean) => void;
 }) {
   return (
@@ -1343,13 +1444,13 @@ function IntegrationMethod({
       <div className="agent-integration-method-controls">
         <span className="agent-integration-method-status">{status}</span>
         {help && <div className="agent-integration-method-help">{help}</div>}
-        <Switch
+        {checked !== undefined && <Switch
           aria-label={title}
           checked={checked}
           disabled={disabled || loading}
           loading={loading}
           onChange={onChange}
-        />
+        />}
       </div>
     </div>
   );
@@ -1395,15 +1496,8 @@ function GuideText({ text }: { text: string }) {
     : part);
 }
 
-function mcpCapabilityStatus(state: DesktopAgentIntegrationStatus["state"], t: TFunction) {
-  if (state === "enabled") return t("agentIntegration.enabled");
-  if (state === "action_required") return t("agentIntegration.awaitingConfirmation");
-  if (state === "conflict" || state === "error") return t("agentIntegration.configurationIssue");
-  return t("agentIntegration.notEnabled");
-}
-
 function executorAuthenticationRequired(reason = "") {
   const normalized = reason.toLowerCase();
   return normalized.includes("not signed in") || normalized.includes("not logged in") ||
-    normalized.includes("login required") || normalized.includes("authentication required");
+    normalized.includes("login required") || normalized.includes("authentication required") || normalized.includes("sign-in has expired");
 }

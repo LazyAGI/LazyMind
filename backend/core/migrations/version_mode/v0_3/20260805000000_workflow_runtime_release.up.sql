@@ -1,3 +1,6 @@
+ALTER TABLE plugin_drafts ADD COLUMN authoring_request_hash VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE plugin_drafts ADD COLUMN authoring_context_json TEXT NOT NULL DEFAULT '{}';
+
 CREATE TABLE IF NOT EXISTS external_agent_workflow_tasks (
     id VARCHAR(36) PRIMARY KEY,
     owner_user_id VARCHAR(255) NOT NULL,
@@ -280,6 +283,8 @@ ALTER TABLE conversations
 ALTER TABLE plugin_sessions ADD COLUMN IF NOT EXISTS origin_host VARCHAR(32) NOT NULL DEFAULT 'lazymind';
 ALTER TABLE plugin_sessions ADD COLUMN IF NOT EXISTS origin_ref VARCHAR(255) NOT NULL DEFAULT '';
 ALTER TABLE plugin_sessions ADD COLUMN IF NOT EXISTS controller_host VARCHAR(32) NOT NULL DEFAULT 'lazymind';
+ALTER TABLE plugin_sessions ADD COLUMN IF NOT EXISTS approval_preferences TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE plugin_sessions ADD COLUMN IF NOT EXISTS approval_mode VARCHAR(16) NOT NULL DEFAULT '';
 ALTER TABLE plugin_sessions ADD COLUMN IF NOT EXISTS workflow_mode VARCHAR(16) NOT NULL DEFAULT 'dynamic';
 CREATE INDEX IF NOT EXISTS idx_plugin_sessions_origin ON plugin_sessions(origin_host, origin_ref);
 
@@ -383,6 +388,8 @@ ALTER TABLE conversations
 ALTER TABLE plugin_sessions ADD COLUMN origin_host varchar(32) NOT NULL DEFAULT 'lazymind';
 ALTER TABLE plugin_sessions ADD COLUMN origin_ref varchar(255) NOT NULL DEFAULT '';
 ALTER TABLE plugin_sessions ADD COLUMN controller_host varchar(32) NOT NULL DEFAULT 'lazymind';
+ALTER TABLE plugin_sessions ADD COLUMN approval_preferences TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE plugin_sessions ADD COLUMN approval_mode VARCHAR(16) NOT NULL DEFAULT '';
 ALTER TABLE plugin_sessions ADD COLUMN workflow_mode varchar(16) NOT NULL DEFAULT 'dynamic';
 CREATE INDEX IF NOT EXISTS idx_plugin_sessions_origin ON plugin_sessions(origin_host, origin_ref);
 
@@ -635,10 +642,11 @@ CREATE TABLE IF NOT EXISTS conversation_archive_folders (
     user_id VARCHAR(255) NOT NULL,
     name VARCHAR(255) NOT NULL,
     normalized_name VARCHAR(255) NOT NULL,
+    is_task_conv BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP NOT NULL,
     updated_at TIMESTAMP NOT NULL,
-    CONSTRAINT uk_conversation_archive_folders_user_name
-        UNIQUE (user_id, normalized_name)
+    CONSTRAINT uk_conversation_archive_folders_user_kind_name
+        UNIQUE (user_id, is_task_conv, normalized_name)
 );
 CREATE INDEX IF NOT EXISTS idx_conversations_user_lifecycle
     ON conversations(create_user_id, deleted_at, archived_at, is_task_conv, updated_at);
@@ -700,7 +708,7 @@ ALTER TABLE conversations ADD COLUMN pinned_at DATETIME NULL;
 ALTER TABLE conversations ADD COLUMN history_order INTEGER NULL;
 ALTER TABLE conversations ADD COLUMN unpinned_history_order BIGINT NULL;
 ALTER TABLE conversations ADD COLUMN chat_model_mode VARCHAR(16) NULL;
-ALTER TABLE conversations ADD COLUMN chat_model_id VARCHAR(128) NULL;
+ALTER TABLE conversations ADD COLUMN chat_model_id VARCHAR(64) NULL;
 ALTER TABLE conversations ADD COLUMN chat_model_source VARCHAR(16) NULL;
 ALTER TABLE conversations ADD COLUMN chat_model_snapshot JSON NULL;
 ALTER TABLE conversations ADD COLUMN chat_model_version INTEGER NOT NULL DEFAULT 0;
@@ -716,10 +724,11 @@ CREATE TABLE IF NOT EXISTS conversation_archive_folders (
     user_id VARCHAR(255) NOT NULL,
     name VARCHAR(255) NOT NULL,
     normalized_name VARCHAR(255) NOT NULL,
+    is_task_conv BOOLEAN NOT NULL DEFAULT FALSE,
     created_at DATETIME NOT NULL,
     updated_at DATETIME NOT NULL,
-    CONSTRAINT uk_conversation_archive_folders_user_name
-        UNIQUE (user_id, normalized_name)
+    CONSTRAINT uk_conversation_archive_folders_user_kind_name
+        UNIQUE (user_id, is_task_conv, normalized_name)
 );
 CREATE INDEX IF NOT EXISTS idx_conversations_user_lifecycle
     ON conversations(create_user_id, deleted_at, archived_at, is_task_conv, updated_at);
@@ -829,6 +838,7 @@ CREATE TABLE IF NOT EXISTS external_agent_bindings (
     provider VARCHAR(32) NOT NULL,
     host_id VARCHAR(128) NOT NULL DEFAULT 'host-legacy',
     provider_thread_id VARCHAR(128) NOT NULL,
+    execution_host_id VARCHAR(128) NOT NULL DEFAULT '',
     managed_by_lazymind BOOLEAN NOT NULL DEFAULT FALSE,
     created_by_user_id VARCHAR(255) NOT NULL,
     created_at TIMESTAMP NOT NULL,
@@ -1300,23 +1310,22 @@ CREATE TABLE IF NOT EXISTS external_agent_bindings (
     id VARCHAR(36) PRIMARY KEY,
     conversation_id VARCHAR(36) NOT NULL,
     provider VARCHAR(32) NOT NULL,
-    host_id VARCHAR(128) NOT NULL DEFAULT 'host-legacy',
+    host_id VARCHAR(128) NOT NULL,
     provider_thread_id VARCHAR(128) NOT NULL,
+    execution_host_id VARCHAR(128) NOT NULL DEFAULT '',
     managed_by_lazymind BOOLEAN NOT NULL DEFAULT FALSE,
     created_by_user_id VARCHAR(255) NOT NULL,
-    created_at TIMESTAMP NOT NULL,
-    updated_at TIMESTAMP NOT NULL
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
+    CONSTRAINT uk_external_agent_binding_conversation_provider UNIQUE (conversation_id, provider),
+    CONSTRAINT uk_external_agent_binding_thread UNIQUE (provider, host_id, provider_thread_id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uk_external_agent_binding_conversation_provider
-    ON external_agent_bindings(conversation_id, provider);
-CREATE UNIQUE INDEX IF NOT EXISTS uk_external_agent_binding_thread
-    ON external_agent_bindings(provider, host_id, provider_thread_id);
 
 CREATE TABLE IF NOT EXISTS external_agent_sessions (
     id VARCHAR(36) PRIMARY KEY,
     owner_user_id VARCHAR(255) NOT NULL,
     provider VARCHAR(32) NOT NULL,
-    host_id VARCHAR(128) NOT NULL DEFAULT 'host-legacy',
+    host_id VARCHAR(128) NOT NULL,
     provider_thread_id VARCHAR(128) NOT NULL,
     project_key VARCHAR(128) NOT NULL DEFAULT '',
     project_name VARCHAR(200) NOT NULL DEFAULT '',
@@ -1326,10 +1335,9 @@ CREATE TABLE IF NOT EXISTS external_agent_sessions (
     native_updated_at DATETIME,
     last_seen_at DATETIME NOT NULL,
     created_at DATETIME NOT NULL,
-    updated_at DATETIME NOT NULL
+    updated_at DATETIME NOT NULL,
+    CONSTRAINT uk_external_agent_session UNIQUE (owner_user_id, provider, host_id, provider_thread_id)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uk_external_agent_session
-    ON external_agent_sessions(owner_user_id, provider, host_id, provider_thread_id);
 CREATE INDEX IF NOT EXISTS idx_external_agent_session_catalog
     ON external_agent_sessions(owner_user_id, provider, host_id, active, native_updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_external_agent_session_last_seen ON external_agent_sessions(last_seen_at);
@@ -1405,11 +1413,11 @@ CREATE TABLE IF NOT EXISTS external_agent_operations (
     actor_user_id VARCHAR(255) NOT NULL,
     operation_id VARCHAR(255) NOT NULL,
     kind VARCHAR(64) NOT NULL,
-    request_hash VARCHAR(64) NOT NULL,
+    request_hash VARCHAR(64) NOT NULL DEFAULT '',
     status VARCHAR(32) NOT NULL,
     result TEXT,
-    created_at TIMESTAMP NOT NULL,
-    updated_at TIMESTAMP NOT NULL,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL,
     CONSTRAINT uk_external_agent_operation UNIQUE
         (actor_user_id, operation_id, kind)
 );
@@ -1484,7 +1492,7 @@ CREATE INDEX IF NOT EXISTS idx_knowledge_market_installs_user
 
 -- +migrate Dialect sqlite
 CREATE TABLE IF NOT EXISTS `knowledge_market_items` (
-    `id` varchar(64) NOT NULL,
+    `id` varchar(64),
     `category` varchar(32) NOT NULL,
     `name` varchar(255) NOT NULL,
     `description` text NOT NULL DEFAULT "",
@@ -1941,6 +1949,7 @@ CREATE TABLE conversation_group_states (
 CREATE INDEX idx_conversation_group_states_user ON conversation_group_states(user_id);
 CREATE INDEX idx_conversation_group_states_run ON conversation_group_states(source_run_id);
 CREATE TABLE conversation_organizer_runs (
+ is_task_conv BOOLEAN NOT NULL DEFAULT FALSE,
  id VARCHAR(64) PRIMARY KEY, user_id VARCHAR(255) NOT NULL, status VARCHAR(16) NOT NULL,
  stage VARCHAR(32) NOT NULL DEFAULT 'snapshot', snapshot_json JSON NOT NULL, snapshot_hash VARCHAR(64) NOT NULL,
  model_config_json JSON NOT NULL, preparation_json JSON, stream_json JSON, checkpoint_json JSON, proposal_json JSON, result_json JSON,
@@ -1952,7 +1961,7 @@ CREATE TABLE conversation_organizer_runs (
 CREATE INDEX idx_conversation_organizer_runs_user ON conversation_organizer_runs(user_id);
 CREATE INDEX idx_conversation_organizer_runs_status ON conversation_organizer_runs(status);
 CREATE INDEX idx_conversation_organizer_runs_job ON conversation_organizer_runs(job_id);
-CREATE UNIQUE INDEX uk_conversation_organizer_active_user ON conversation_organizer_runs(user_id) WHERE status IN ('pending','running','applying');
+CREATE UNIQUE INDEX uk_conversation_organizer_active_user ON conversation_organizer_runs(user_id,is_task_conv) WHERE status IN ('pending','running','applying');
 CREATE TABLE conversation_organizer_snapshot_items (
  ordinal INTEGER NOT NULL DEFAULT 0,
  frozen_input JSON,
@@ -2151,7 +2160,7 @@ CREATE TABLE IF NOT EXISTS vocabulary_words (id VARCHAR(36) PRIMARY KEY, owner_i
 CREATE UNIQUE INDEX IF NOT EXISTS uk_vocabulary_word_owner_provider_term ON vocabulary_words(owner_id, provider, language, normalized_term);
 CREATE TABLE IF NOT EXISTS vocabulary_examples (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(64) NOT NULL, word_id VARCHAR(36) NOT NULL, provider_note_id VARCHAR(64) NOT NULL DEFAULT '', sentence TEXT NOT NULL, translation TEXT NOT NULL DEFAULT '', content_origin VARCHAR(32) NOT NULL DEFAULT 'user', created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX IF NOT EXISTS idx_vocabulary_examples_word ON vocabulary_examples(owner_id, word_id);
-CREATE TABLE IF NOT EXISTS vocabulary_source_refs (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(64) NOT NULL, word_id VARCHAR(36) NOT NULL, example_id VARCHAR(36), dataset_id VARCHAR(64) NOT NULL, document_id VARCHAR(64) NOT NULL, segment_id VARCHAR(64) NOT NULL DEFAULT '', page INTEGER, bbox_json TEXT NOT NULL DEFAULT '', selected_text TEXT NOT NULL DEFAULT '', context_sentence TEXT NOT NULL DEFAULT '', created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS vocabulary_source_refs (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(64) NOT NULL, word_id VARCHAR(36) NOT NULL, example_id VARCHAR(36), dataset_id VARCHAR(255) NOT NULL, document_id VARCHAR(128) NOT NULL, segment_id VARCHAR(255) NOT NULL DEFAULT '', page INTEGER, bbox_json TEXT NOT NULL DEFAULT '', selected_text TEXT NOT NULL DEFAULT '', context_sentence TEXT NOT NULL DEFAULT '', created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE UNIQUE INDEX IF NOT EXISTS uk_vocabulary_source_ref ON vocabulary_source_refs(owner_id, word_id, document_id, segment_id, context_sentence);
 CREATE INDEX IF NOT EXISTS idx_vocabulary_source_document ON vocabulary_source_refs(owner_id, document_id);
 CREATE TABLE IF NOT EXISTS vocabulary_provider_operations (id VARCHAR(36) PRIMARY KEY, owner_id VARCHAR(64) NOT NULL, provider VARCHAR(16) NOT NULL, operation_type VARCHAR(32) NOT NULL, payload_json TEXT NOT NULL, idempotency_key VARCHAR(128) NOT NULL, status VARCHAR(24) NOT NULL DEFAULT 'pending', retry_count INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP);
@@ -2254,33 +2263,33 @@ ALTER TABLE vocabulary_examples ADD COLUMN source_name TEXT NOT NULL DEFAULT '';
 ALTER TABLE vocabulary_source_refs ADD COLUMN document_revision TEXT NOT NULL DEFAULT ''; ALTER TABLE vocabulary_provider_operations ADD COLUMN entity_id TEXT NOT NULL DEFAULT '';
 CREATE TABLE vocabulary_wordbooks (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', capability_key TEXT NOT NULL DEFAULT 'english_definition', question_types_json TEXT NOT NULL DEFAULT '["single_choice","text_input","cloze"]', archived_at DATETIME NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(owner_id,name));
 CREATE INDEX idx_vocabulary_wordbook_capability ON vocabulary_wordbooks(owner_id, capability_key);
-CREATE TABLE learning_capability_profiles (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '', profile_key TEXT NOT NULL DEFAULT '', custom_name TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', capability_refs_json TEXT NOT NULL DEFAULT '[]', builtin BOOLEAN NOT NULL DEFAULT FALSE, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE learning_capability_profiles (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT '', profile_key TEXT NOT NULL DEFAULT '', custom_name TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', capability_refs_json TEXT NOT NULL DEFAULT '[]', builtin BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX idx_learning_profiles_owner ON learning_capability_profiles(owner_id, created_at);
-CREATE TABLE learning_knowledge_base_capabilities (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, dataset_id TEXT NOT NULL, capability_key TEXT NOT NULL, capability_version INTEGER NOT NULL DEFAULT 1, enabled BOOLEAN NOT NULL DEFAULT TRUE, display_order INTEGER NOT NULL DEFAULT 0, settings_json TEXT NOT NULL DEFAULT '{}', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(dataset_id, capability_key));
+CREATE TABLE learning_knowledge_base_capabilities (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, dataset_id TEXT NOT NULL, capability_key TEXT NOT NULL, capability_version INTEGER NOT NULL DEFAULT 1, enabled BOOLEAN NOT NULL DEFAULT TRUE, display_order INTEGER NOT NULL DEFAULT 0, settings_json TEXT NOT NULL DEFAULT '{}', created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(dataset_id, capability_key));
 CREATE INDEX idx_learning_kb_cap_owner_dataset ON learning_knowledge_base_capabilities(owner_id, dataset_id);
-CREATE TABLE learning_subjects (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, subject_kind TEXT NOT NULL, normalized_text TEXT NOT NULL, display_text TEXT NOT NULL, language TEXT NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(owner_id, subject_kind, language, normalized_text));
-CREATE TABLE learning_occurrences (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, subject_id TEXT NOT NULL, dataset_id TEXT NOT NULL DEFAULT '', document_id TEXT NOT NULL DEFAULT '', segment_id TEXT NOT NULL DEFAULT '', page INTEGER NULL, bbox_json TEXT NOT NULL DEFAULT '[]', selected_text TEXT NOT NULL, context_text TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, end_offset INTEGER NOT NULL DEFAULT 0, document_revision TEXT NOT NULL DEFAULT '', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE learning_subjects (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, subject_kind TEXT NOT NULL, normalized_text TEXT NOT NULL, display_text TEXT NOT NULL, language TEXT NOT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(owner_id, subject_kind, language, normalized_text));
+CREATE TABLE learning_occurrences (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, subject_id TEXT NOT NULL, dataset_id TEXT NOT NULL DEFAULT '', document_id TEXT NOT NULL DEFAULT '', segment_id TEXT NOT NULL DEFAULT '', page INTEGER NULL, bbox_json TEXT NOT NULL DEFAULT '[]', selected_text TEXT NOT NULL, context_text TEXT NOT NULL DEFAULT '', start_offset INTEGER NOT NULL DEFAULT 0, end_offset INTEGER NOT NULL DEFAULT 0, document_revision TEXT NOT NULL DEFAULT '', created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX idx_learning_occurrence_document ON learning_occurrences(owner_id, document_id, subject_id);
 CREATE UNIQUE INDEX uk_learning_occurrence ON learning_occurrences(owner_id,subject_id,document_id,document_revision,start_offset,end_offset);
-CREATE TABLE learning_contents (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, subject_id TEXT NOT NULL, occurrence_id TEXT NOT NULL DEFAULT '', capability_key TEXT NOT NULL, capability_version INTEGER NOT NULL DEFAULT 1, schema_version INTEGER NOT NULL DEFAULT 1, content_json TEXT NOT NULL DEFAULT '{}', origin TEXT NOT NULL DEFAULT 'user', status TEXT NOT NULL DEFAULT 'published', provider_trace_id TEXT NOT NULL DEFAULT '', model_config_id TEXT NOT NULL DEFAULT '', generator_version TEXT NOT NULL DEFAULT '', user_edited BOOLEAN NOT NULL DEFAULT FALSE, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE learning_contents (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, subject_id TEXT NOT NULL, occurrence_id TEXT NOT NULL DEFAULT '', capability_key TEXT NOT NULL, capability_version INTEGER NOT NULL DEFAULT 1, schema_version INTEGER NOT NULL DEFAULT 1, content_json TEXT NOT NULL DEFAULT '{}', origin TEXT NOT NULL DEFAULT 'user', status TEXT NOT NULL DEFAULT 'published', provider_trace_id TEXT NOT NULL DEFAULT '', model_config_id TEXT NOT NULL DEFAULT '', generator_version TEXT NOT NULL DEFAULT '', user_edited BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX idx_learning_content_subject ON learning_contents(owner_id, capability_key, subject_id);
 CREATE UNIQUE INDEX uk_learning_content ON learning_contents(owner_id,subject_id,occurrence_id,capability_key,schema_version);
-CREATE TABLE learning_books (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', capability_key TEXT NOT NULL, capability_version INTEGER NOT NULL DEFAULT 1, schema_version INTEGER NOT NULL DEFAULT 1, question_types_json TEXT NOT NULL DEFAULT '[]', generation_policy_json TEXT NOT NULL DEFAULT '{}', archived_at DATETIME NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(owner_id, name));
-CREATE TABLE learning_book_entries (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, book_id TEXT NOT NULL, content_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(book_id, content_id));
-CREATE TABLE learning_presets (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL DEFAULT '', document_revision TEXT NOT NULL DEFAULT '', capability_key TEXT NOT NULL, capability_version INTEGER NOT NULL DEFAULT 1, normalized_key TEXT NOT NULL, value_json TEXT NOT NULL DEFAULT '{}', schema_version INTEGER NOT NULL DEFAULT 1, origin TEXT NOT NULL DEFAULT 'user', status TEXT NOT NULL DEFAULT 'published', priority INTEGER NOT NULL DEFAULT 0, user_edited BOOLEAN NOT NULL DEFAULT FALSE, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(owner_id, scope_type, scope_id, capability_key, normalized_key, schema_version));
+CREATE TABLE learning_books (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', capability_key TEXT NOT NULL, capability_version INTEGER NOT NULL DEFAULT 1, schema_version INTEGER NOT NULL DEFAULT 1, question_types_json TEXT NOT NULL DEFAULT '[]', generation_policy_json TEXT NOT NULL DEFAULT '{}', archived_at TIMESTAMP NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(owner_id, name));
+CREATE TABLE learning_book_entries (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, book_id TEXT NOT NULL, content_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(book_id, content_id));
+CREATE TABLE learning_presets (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL DEFAULT '', document_revision TEXT NOT NULL DEFAULT '', capability_key TEXT NOT NULL, capability_version INTEGER NOT NULL DEFAULT 1, normalized_key TEXT NOT NULL, value_json TEXT NOT NULL DEFAULT '{}', schema_version INTEGER NOT NULL DEFAULT 1, origin TEXT NOT NULL DEFAULT 'user', status TEXT NOT NULL DEFAULT 'published', priority INTEGER NOT NULL DEFAULT 0, user_edited BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(owner_id, scope_type, scope_id, capability_key, normalized_key, schema_version));
 CREATE INDEX idx_learning_preset_lookup ON learning_presets(owner_id, capability_key, normalized_key, scope_type, scope_id);
-CREATE TABLE learning_dictionary_imports (id TEXT PRIMARY KEY, provider_key TEXT NOT NULL, source_name TEXT NOT NULL, source_version TEXT NOT NULL, license_id TEXT NOT NULL, source_url TEXT NOT NULL DEFAULT '', checksum TEXT NOT NULL, imported_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(provider_key,source_name,source_version));
+CREATE TABLE learning_dictionary_imports (id TEXT PRIMARY KEY, provider_key TEXT NOT NULL, source_name TEXT NOT NULL, source_version TEXT NOT NULL, license_id TEXT NOT NULL, source_url TEXT NOT NULL DEFAULT '', checksum TEXT NOT NULL, imported_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(provider_key,source_name,source_version));
 CREATE TABLE learning_dictionary_entries (id TEXT PRIMARY KEY, provider_key TEXT NOT NULL, language TEXT NOT NULL, normalized_headword TEXT NOT NULL, display_headword TEXT NOT NULL, payload_json TEXT NOT NULL DEFAULT '{}', priority INTEGER NOT NULL DEFAULT 100, source_name TEXT NOT NULL, source_version TEXT NOT NULL, license_id TEXT NOT NULL, source_locator TEXT NOT NULL DEFAULT '', UNIQUE(provider_key, language, normalized_headword, source_name, source_version));
 CREATE INDEX idx_learning_dictionary_lookup ON learning_dictionary_entries(provider_key, language, normalized_headword, priority);
-CREATE TABLE learning_question_instances (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, card_id TEXT NOT NULL, session_id TEXT NOT NULL, question_type TEXT NOT NULL, question_type_version INTEGER NOT NULL DEFAULT 1, payload_json TEXT NOT NULL DEFAULT '{}', answer_spec_json TEXT NOT NULL DEFAULT '{}', explanation_json TEXT NOT NULL DEFAULT '{}', locale TEXT NOT NULL DEFAULT 'zh-CN', generator_type TEXT NOT NULL, generator_version TEXT NOT NULL DEFAULT '', model_config_id TEXT NOT NULL DEFAULT '', content_version TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'ready', created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE learning_question_instances (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, card_id TEXT NOT NULL, session_id TEXT NOT NULL, question_type TEXT NOT NULL, question_type_version INTEGER NOT NULL DEFAULT 1, payload_json TEXT NOT NULL DEFAULT '{}', answer_spec_json TEXT NOT NULL DEFAULT '{}', explanation_json TEXT NOT NULL DEFAULT '{}', locale TEXT NOT NULL DEFAULT 'zh-CN', generator_type TEXT NOT NULL, generator_version TEXT NOT NULL DEFAULT '', model_config_id TEXT NOT NULL DEFAULT '', content_version TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'ready', created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX idx_learning_question_session ON learning_question_instances(owner_id, session_id, created_at);
-CREATE TABLE learning_cards (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, book_id TEXT NOT NULL, book_entry_id TEXT NOT NULL, content_id TEXT NOT NULL, question_type TEXT NOT NULL, fsrs_card_json TEXT NOT NULL, scheduler_version TEXT NOT NULL, row_version INTEGER NOT NULL DEFAULT 1, suspended INTEGER NOT NULL DEFAULT 0, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(owner_id,book_entry_id,question_type));
+CREATE TABLE learning_cards (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, book_id TEXT NOT NULL, book_entry_id TEXT NOT NULL, content_id TEXT NOT NULL, question_type TEXT NOT NULL, fsrs_card_json TEXT NOT NULL, scheduler_version TEXT NOT NULL, row_version INTEGER NOT NULL DEFAULT 1, suspended BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(owner_id,book_entry_id,question_type));
 CREATE INDEX idx_learning_cards_due ON learning_cards(owner_id,book_id,suspended);
-CREATE TABLE learning_review_sessions (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, book_id TEXT NOT NULL, locale TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', total INTEGER NOT NULL DEFAULT 0, answered INTEGER NOT NULL DEFAULT 0, correct INTEGER NOT NULL DEFAULT 0, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, completed_at DATETIME NULL);
-CREATE TABLE learning_review_session_items (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, session_id TEXT NOT NULL, card_id TEXT NOT NULL, question_instance_id TEXT NOT NULL, position INTEGER NOT NULL, answered_at DATETIME NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(session_id,card_id));
-CREATE TABLE learning_review_answers (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, session_id TEXT NOT NULL, question_instance_id TEXT NOT NULL, answer_json TEXT NOT NULL DEFAULT '{}', feedback_json TEXT NOT NULL DEFAULT '{}', rating TEXT NOT NULL, idempotency_key TEXT NOT NULL DEFAULT '', score REAL NOT NULL DEFAULT 0, correct INTEGER NOT NULL DEFAULT 0, answered_at DATETIME NOT NULL, UNIQUE(owner_id,idempotency_key));
-CREATE TABLE learning_review_logs (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, card_id TEXT NOT NULL, rating TEXT NOT NULL, fsrs_log_json TEXT NOT NULL, idempotency_key TEXT NOT NULL DEFAULT '', reviewed_at DATETIME NOT NULL, UNIQUE(owner_id,idempotency_key));
-CREATE TABLE learning_preanalysis_tasks (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, dataset_id TEXT NOT NULL, document_id TEXT NOT NULL, document_revision TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'queued', capability_keys_json TEXT NOT NULL DEFAULT '[]', request_json TEXT NOT NULL DEFAULT '{}', result_json TEXT NOT NULL DEFAULT '[]', error_message TEXT NOT NULL DEFAULT '', total INTEGER NOT NULL DEFAULT 0, completed INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, started_at DATETIME NULL, completed_at DATETIME NULL, updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE learning_review_sessions (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, book_id TEXT NOT NULL, locale TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', total INTEGER NOT NULL DEFAULT 0, answered INTEGER NOT NULL DEFAULT 0, correct INTEGER NOT NULL DEFAULT 0, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, completed_at TIMESTAMP NULL);
+CREATE TABLE learning_review_session_items (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, session_id TEXT NOT NULL, card_id TEXT NOT NULL, question_instance_id TEXT NOT NULL, position INTEGER NOT NULL, answered_at TIMESTAMP NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(session_id,card_id));
+CREATE TABLE learning_review_answers (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, session_id TEXT NOT NULL, question_instance_id TEXT NOT NULL, answer_json TEXT NOT NULL DEFAULT '{}', feedback_json TEXT NOT NULL DEFAULT '{}', rating TEXT NOT NULL, idempotency_key TEXT NOT NULL DEFAULT '', score REAL NOT NULL DEFAULT 0, correct BOOLEAN NOT NULL DEFAULT FALSE, answered_at TIMESTAMP NOT NULL, UNIQUE(owner_id,idempotency_key));
+CREATE TABLE learning_review_logs (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, card_id TEXT NOT NULL, rating TEXT NOT NULL, fsrs_log_json TEXT NOT NULL, idempotency_key TEXT NOT NULL DEFAULT '', reviewed_at TIMESTAMP NOT NULL, UNIQUE(owner_id,idempotency_key));
+CREATE TABLE learning_preanalysis_tasks (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, dataset_id TEXT NOT NULL, document_id TEXT NOT NULL, document_revision TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'queued', capability_keys_json TEXT NOT NULL DEFAULT '[]', request_json TEXT NOT NULL DEFAULT '{}', result_json TEXT NOT NULL DEFAULT '[]', error_message TEXT NOT NULL DEFAULT '', total INTEGER NOT NULL DEFAULT 0, completed INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, started_at TIMESTAMP NULL, completed_at TIMESTAMP NULL, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP);
 CREATE INDEX idx_learning_preanalysis_document ON learning_preanalysis_tasks(owner_id,dataset_id,document_id,created_at);
 CREATE TABLE vocabulary_wordbook_entries (owner_id TEXT NOT NULL, wordbook_id TEXT NOT NULL, word_id TEXT NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(owner_id,wordbook_id,word_id));
 CREATE TABLE vocabulary_tags (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, name TEXT NOT NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(owner_id,name));
@@ -2311,7 +2320,7 @@ ALTER TABLE datasets ADD COLUMN transition_status TEXT NOT NULL DEFAULT 'idle';
 ALTER TABLE datasets ADD COLUMN reader_fallback_accepted INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE datasets ADD COLUMN processing_config TEXT;
 CREATE INDEX IF NOT EXISTS idx_datasets_processing_level ON datasets(processing_level);
-CREATE TABLE IF NOT EXISTS document_processing_states (dataset_id VARCHAR(255) NOT NULL, document_id VARCHAR(128) NOT NULL, parse_status VARCHAR(16) NOT NULL DEFAULT 'pending', chunk_status VARCHAR(16) NOT NULL DEFAULT 'pending', index_status VARCHAR(16) NOT NULL DEFAULT 'pending', parse_error_code VARCHAR(64) NOT NULL DEFAULT '', parse_error_message TEXT NOT NULL DEFAULT '', chunk_error_code VARCHAR(64) NOT NULL DEFAULT '', chunk_error_message TEXT NOT NULL DEFAULT '', index_error_code VARCHAR(64) NOT NULL DEFAULT '', index_error_message TEXT NOT NULL DEFAULT '', source_fingerprint VARCHAR(128) NOT NULL DEFAULT '', parse_fingerprint VARCHAR(128) NOT NULL DEFAULT '', chunk_fingerprint VARCHAR(128) NOT NULL DEFAULT '', index_fingerprint VARCHAR(128) NOT NULL DEFAULT '', parser_version VARCHAR(128) NOT NULL DEFAULT '', chunker_version VARCHAR(128) NOT NULL DEFAULT '', embedding_version VARCHAR(128) NOT NULL DEFAULT '', parse_artifact_ref TEXT NOT NULL DEFAULT '', chunk_artifact_ref TEXT NOT NULL DEFAULT '', index_artifact_ref TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 1, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(dataset_id,document_id));
+CREATE TABLE IF NOT EXISTS document_processing_states (dataset_id VARCHAR(255) NOT NULL, document_id VARCHAR(128) NOT NULL, parse_status VARCHAR(16) NOT NULL DEFAULT 'pending', chunk_status VARCHAR(16) NOT NULL DEFAULT 'pending', index_status VARCHAR(16) NOT NULL DEFAULT 'pending', parse_error_code VARCHAR(64) NOT NULL DEFAULT '', parse_error_message TEXT NOT NULL DEFAULT '', chunk_error_code VARCHAR(64) NOT NULL DEFAULT '', chunk_error_message TEXT NOT NULL DEFAULT '', index_error_code VARCHAR(64) NOT NULL DEFAULT '', index_error_message TEXT NOT NULL DEFAULT '', source_fingerprint VARCHAR(128) NOT NULL DEFAULT '', parse_fingerprint VARCHAR(128) NOT NULL DEFAULT '', chunk_fingerprint VARCHAR(128) NOT NULL DEFAULT '', index_fingerprint VARCHAR(128) NOT NULL DEFAULT '', parser_version VARCHAR(128) NOT NULL DEFAULT '', chunker_version VARCHAR(128) NOT NULL DEFAULT '', embedding_version VARCHAR(128) NOT NULL DEFAULT '', parse_artifact_ref TEXT NOT NULL DEFAULT '', chunk_artifact_ref TEXT NOT NULL DEFAULT '', index_artifact_ref TEXT NOT NULL DEFAULT '', revision BIGINT NOT NULL DEFAULT 1, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(dataset_id,document_id));
 CREATE INDEX IF NOT EXISTS idx_document_processing_status ON document_processing_states(dataset_id,parse_status,chunk_status,index_status);
 
 -- Artifact V2 metadata baseline. Product write paths stay behind feature flags.
@@ -2885,6 +2894,9 @@ CREATE TABLE user_notification_preferences (
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL
 );
 CREATE TABLE task_notifications (
+ target_json JSON NOT NULL DEFAULT '{}',
+ read_at TIMESTAMP,
+
     id VARCHAR(64) PRIMARY KEY,
     user_id VARCHAR(255) NOT NULL,
     task_id VARCHAR(36) NOT NULL,
@@ -2930,6 +2942,9 @@ CREATE TABLE user_notification_preferences (
     updated_at DATETIME NOT NULL
 );
 CREATE TABLE task_notifications (
+ target_json JSON NOT NULL DEFAULT '{}',
+ read_at TIMESTAMP,
+
     id VARCHAR(64) PRIMARY KEY,
     user_id VARCHAR(255) NOT NULL,
     task_id VARCHAR(36) NOT NULL,
@@ -3319,6 +3334,35 @@ CREATE TABLE task_attempt_timings (
 );
 CREATE INDEX idx_task_attempt_execution ON task_attempt_timings(execution_id);
 
+-- +migrate Dialect postgres,sqlite
+CREATE TABLE conversation_followups (
+    id VARCHAR(36) PRIMARY KEY,
+    conversation_id VARCHAR(36) NOT NULL,
+    content JSON NOT NULL,
+    text TEXT NOT NULL,
+    mode VARCHAR(16) NOT NULL DEFAULT 'queued',
+    status VARCHAR(16) NOT NULL DEFAULT 'pending',
+    sort_order BIGINT NOT NULL DEFAULT 0,
+    revision BIGINT NOT NULL DEFAULT 1,
+    target_run_id VARCHAR(64) NOT NULL DEFAULT '',
+    target_history_id VARCHAR(36) NOT NULL DEFAULT '',
+    steer_id VARCHAR(64) NOT NULL DEFAULT '',
+    idempotency_key VARCHAR(64) NOT NULL,
+    error_code VARCHAR(64) NOT NULL DEFAULT '',
+    error_message TEXT NOT NULL DEFAULT '',
+    accepted_at TIMESTAMP,
+    create_user_id VARCHAR(255) NOT NULL,
+    create_user_name VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    updated_at TIMESTAMP NOT NULL,
+    deleted_at TIMESTAMP
+);
+
+CREATE INDEX idx_conversation_followups_queue
+    ON conversation_followups(conversation_id, status, sort_order);
+CREATE UNIQUE INDEX uk_conversation_followups_idempotency
+    ON conversation_followups(create_user_id, conversation_id, idempotency_key);
+
 -- +migrate Dialect *
 CREATE TABLE academic_document_states (
  metadata_json JSON NOT NULL DEFAULT '{}',
@@ -3341,9 +3385,16 @@ CREATE TABLE academic_user_paper_states (
   dataset_id varchar(255) NOT NULL,
   paper_id varchar(36) NOT NULL,
   is_important BOOLEAN NOT NULL DEFAULT false,
+  reading_status VARCHAR(16) NOT NULL DEFAULT 'unread',
   PRIMARY KEY (user_id, dataset_id, paper_id)
 );
 CREATE TABLE academic_expansions (
+ preparation_json JSON NOT NULL DEFAULT '{}',
+ preparation_revision BIGINT NOT NULL DEFAULT 0,
+ budget_mode VARCHAR(16) NOT NULL DEFAULT 'balanced',
+ reading_json JSON NOT NULL DEFAULT '{}',
+ report_json JSON NOT NULL DEFAULT '{}',
+
  discovery_mode VARCHAR(32) NOT NULL DEFAULT 'external',
  seed_snapshot_json JSON NOT NULL DEFAULT '[]',
  discovery_json JSON NOT NULL DEFAULT '[]',
@@ -3351,7 +3402,7 @@ CREATE TABLE academic_expansions (
   id varchar(36) NOT NULL,
   user_id varchar(255) NOT NULL,
   dataset_id varchar(255) NOT NULL,
-  conversation_id varchar(36) NOT NULL,
+  conversation_id varchar(36) DEFAULT NULL,
   request_key varchar(128) NOT NULL,
   request_owner varchar(255) NOT NULL,
   title text NOT NULL,
@@ -3371,6 +3422,8 @@ CREATE UNIQUE INDEX idx_academic_expansions_conversation_id ON academic_expansio
 CREATE UNIQUE INDEX uk_academic_expansion_request ON academic_expansions(request_key, request_owner);
 CREATE INDEX idx_academic_expansions_deleted_at ON academic_expansions(deleted_at);
 CREATE TABLE academic_expansion_rounds (
+ report_json JSON NOT NULL DEFAULT '{}',
+
  discovery_mode VARCHAR(32) NOT NULL DEFAULT 'external',
   id varchar(36) NOT NULL,
   expansion_id varchar(36) NOT NULL,
@@ -3405,6 +3458,8 @@ CREATE TABLE academic_handoffs (
 CREATE UNIQUE INDEX uk_academic_handoff ON academic_handoffs(user_id, request_key);
 CREATE INDEX idx_academic_handoffs_expansion_id ON academic_handoffs(expansion_id);
 CREATE TABLE academic_paper_contents (
+ quality_json JSON NOT NULL DEFAULT '{}',
+
  source_provider VARCHAR(64) NOT NULL DEFAULT '',
  source_kind VARCHAR(16) NOT NULL DEFAULT 'legacy',
  source_version VARCHAR(64) NOT NULL DEFAULT '',
@@ -3443,7 +3498,7 @@ CREATE TABLE paper_library_folders (
 CREATE INDEX idx_library_folder_parent ON paper_library_folders(dataset_id,parent_id);
 CREATE TABLE paper_library_entries (
  dataset_id VARCHAR(255) NOT NULL, id VARCHAR(255) NOT NULL, academic_work_id VARCHAR(36) NOT NULL,
- folder_id VARCHAR(255) NOT NULL DEFAULT '', status VARCHAR(16) NOT NULL DEFAULT 'unread',
+ folder_id VARCHAR(255) NOT NULL DEFAULT '',
  tags_json JSON NOT NULL, metadata_json JSON NOT NULL, source VARCHAR(32) NOT NULL DEFAULT 'unknown',
  import_method VARCHAR(32) NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '', arxiv_version VARCHAR(64) NOT NULL DEFAULT '',
  revision BIGINT NOT NULL DEFAULT 1 CHECK(revision>0), removed_at TIMESTAMP,
@@ -3456,7 +3511,7 @@ CREATE INDEX idx_library_entry_active ON paper_library_entries(dataset_id,remove
 CREATE TABLE paper_library_notes (
  dataset_id VARCHAR(255) NOT NULL, id VARCHAR(255) NOT NULL, paper_id VARCHAR(255) NOT NULL,
  title TEXT NOT NULL, content TEXT NOT NULL, kind VARCHAR(32) NOT NULL DEFAULT 'note',
- created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL,
+ created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL, source_json JSON NOT NULL DEFAULT '{}',
  PRIMARY KEY(dataset_id,id), FOREIGN KEY(dataset_id,paper_id) REFERENCES paper_library_entries(dataset_id,id)
 );
 CREATE INDEX idx_library_note_paper ON paper_library_notes(dataset_id,paper_id);
@@ -3706,6 +3761,293 @@ ALTER TABLE user_model_providers ADD COLUMN logo_data_url TEXT NOT NULL DEFAULT 
 -- Per-model capability declarations and runtime options.
 ALTER TABLE user_model_provider_group_models ADD COLUMN model_settings TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE user_model_provider_group_models ADD COLUMN enabled BOOLEAN NOT NULL DEFAULT TRUE;
+
+-- Personal AI reading preparation policy.
+-- +migrate Dialect postgres,sqlite
+CREATE TABLE user_reading_policies (
+ user_id VARCHAR(255) PRIMARY KEY,
+ policy_json TEXT NOT NULL,
+ updated_at TIMESTAMP NOT NULL
+);
+
+-- Vocabulary cloud connections and durable outbound operations; portable PostgreSQL/SQLite SQL.
+-- +migrate Dialect postgres,sqlite
+CREATE TABLE IF NOT EXISTS vocabulary_cloud_connections (
+    id VARCHAR(64) PRIMARY KEY,
+    owner_id VARCHAR(64) NOT NULL,
+    provider VARCHAR(32) NOT NULL,
+    token_cipher TEXT NOT NULL,
+    account_key VARCHAR(64) NOT NULL DEFAULT '',
+    enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    target_id TEXT NOT NULL DEFAULT '',
+    target_name TEXT NOT NULL DEFAULT '',
+    add_to_study BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP NOT NULL,
+    updated_at TIMESTAMP NOT NULL,
+    UNIQUE(owner_id, provider)
+);
+
+CREATE TABLE IF NOT EXISTS vocabulary_cloud_operations (
+    id VARCHAR(64) PRIMARY KEY,
+    owner_id VARCHAR(64) NOT NULL,
+    connection_id VARCHAR(64) NOT NULL,
+    provider VARCHAR(32) NOT NULL,
+    word_id VARCHAR(64) NOT NULL,
+    term TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    add_to_study BOOLEAN NOT NULL DEFAULT FALSE,
+    status VARCHAR(32) NOT NULL DEFAULT 'pending',
+    last_error TEXT NOT NULL DEFAULT '',
+    job_id VARCHAR(64) NOT NULL DEFAULT '',
+    created_at TIMESTAMP NOT NULL,
+    updated_at TIMESTAMP NOT NULL,
+    UNIQUE(connection_id, word_id, target_id, add_to_study)
+);
+CREATE INDEX IF NOT EXISTS idx_vocabulary_cloud_operations_owner_updated
+    ON vocabulary_cloud_operations(owner_id, updated_at);
+
+-- +migrate Dialect postgres,sqlite
+-- Bounded reading status/enrollment queries; resource_id stays the user concurrency key.
+CREATE INDEX idx_reading_job_source ON async_jobs
+    (create_user_id, (payload_json ->> 'dataset_id'), (payload_json ->> 'document_id'), (payload_json ->> 'source_sha256'), created_at DESC, id DESC)
+    WHERE job_type = 'document_reading_preparation';
+CREATE INDEX idx_reading_job_enrollment ON async_jobs
+    (resource_type, create_user_id, (payload_json ->> 'dataset_id'), (payload_json ->> 'document_id'))
+    WHERE job_type = 'document_reading_preparation';
+CREATE INDEX idx_reading_job_daily ON async_jobs (job_type, resource_type, create_user_id, created_at);
+CREATE INDEX idx_reading_document_candidates ON documents (create_user_id, created_at, id) WHERE deleted_at IS NULL;
+
+-- GitHub Star invitation state.
+-- +migrate Dialect postgres
+CREATE TABLE IF NOT EXISTS user_github_star_prompts (
+    user_id VARCHAR(255) PRIMARY KEY,
+    prompted_task_ids TEXT NOT NULL DEFAULT '[]',
+    last_prompt_at TIMESTAMP WITH TIME ZONE NULL,
+    supported BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL
+);
+
+-- +migrate Dialect sqlite
+CREATE TABLE IF NOT EXISTS user_github_star_prompts (
+    user_id VARCHAR(255) PRIMARY KEY,
+    prompted_task_ids TEXT NOT NULL DEFAULT '[]',
+    last_prompt_at DATETIME NULL,
+    supported BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at DATETIME NOT NULL,
+    updated_at DATETIME NOT NULL
+);
+
+-- One durable identity and transition state for the shared text-vector space.
+-- +migrate Dialect postgres,sqlite
+CREATE TABLE IF NOT EXISTS embedding_index_states (
+    scope VARCHAR(255) PRIMARY KEY,
+    active_model_id VARCHAR(255) NOT NULL DEFAULT '',
+    active_source VARCHAR(16) NOT NULL DEFAULT '',
+    active_model_name VARCHAR(255) NOT NULL DEFAULT '',
+    active_provider_name VARCHAR(255) NOT NULL DEFAULT '',
+    signature VARCHAR(255) NOT NULL DEFAULT '',
+    phase VARCHAR(32) NOT NULL DEFAULT 'ready',
+    generation BIGINT NOT NULL DEFAULT 1,
+    target_model_id VARCHAR(255) NOT NULL DEFAULT '',
+    target_source VARCHAR(16) NOT NULL DEFAULT '',
+    target_signature VARCHAR(255) NOT NULL DEFAULT '',
+    updated_at TIMESTAMP NOT NULL
+);
+
+CREATE TABLE workflow_action_jobs (
+ id VARCHAR(36) PRIMARY KEY,
+ session_id VARCHAR(36) NOT NULL,
+ slot_id VARCHAR(128) NOT NULL,
+ list_index INTEGER NOT NULL,
+ base_revision INTEGER NOT NULL,
+ base_draft_version BIGINT,
+ status VARCHAR(24) NOT NULL,
+ version BIGINT NOT NULL,
+ request_json TEXT NOT NULL,
+ result_json TEXT NOT NULL,
+ created_at TIMESTAMP NOT NULL,
+ updated_at TIMESTAMP NOT NULL
+);
+CREATE INDEX idx_workflow_action_jobs_session ON workflow_action_jobs(session_id);
+
+-- Personal durable paper guides
+CREATE TABLE paper_guides (
+ id VARCHAR(80) PRIMARY KEY, scope_key VARCHAR(64) NOT NULL UNIQUE, owner_id VARCHAR(128) NOT NULL,
+ dataset_id VARCHAR(128) NOT NULL, document_id VARCHAR(128) NOT NULL, language VARCHAR(8) NOT NULL,
+ published_revision_id TEXT NOT NULL DEFAULT '', candidate_revision_id TEXT NOT NULL DEFAULT '',
+ epoch BIGINT NOT NULL DEFAULT 0, change_version BIGINT NOT NULL DEFAULT 0, deleted BOOLEAN NOT NULL DEFAULT FALSE,
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_paper_guides_document ON paper_guides(dataset_id, document_id);
+CREATE INDEX idx_paper_guides_owner ON paper_guides(owner_id);
+CREATE TABLE paper_guide_revisions (
+ id VARCHAR(80) PRIMARY KEY, guide_id VARCHAR(80) NOT NULL, job_id TEXT NOT NULL DEFAULT '', epoch BIGINT NOT NULL DEFAULT 0,
+ idempotency_key TEXT NOT NULL DEFAULT '', source_sha256 TEXT NOT NULL DEFAULT '', ir_digest TEXT NOT NULL DEFAULT '', snapshot_path TEXT NOT NULL DEFAULT '',
+ model_json TEXT NOT NULL DEFAULT '{}', fingerprint TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'draft', stage TEXT NOT NULL DEFAULT 'queued',
+ error_code TEXT NOT NULL DEFAULT '', dependency_id TEXT NOT NULL DEFAULT '', wait_count INTEGER NOT NULL DEFAULT 0,
+ calls_used INTEGER NOT NULL DEFAULT 0, planned_calls INTEGER NOT NULL DEFAULT 0, extract_calls INTEGER NOT NULL DEFAULT 0, recovery_calls INTEGER NOT NULL DEFAULT 0,
+ correction_count INTEGER NOT NULL DEFAULT 0, active_millis BIGINT NOT NULL DEFAULT 0, change_version BIGINT NOT NULL DEFAULT 0,
+ created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_paper_guide_revisions_guide ON paper_guide_revisions(guide_id);
+CREATE TABLE paper_guide_steps (
+ id VARCHAR(80) PRIMARY KEY, revision_id VARCHAR(80) NOT NULL, step_key VARCHAR(160) NOT NULL, input_hash TEXT NOT NULL DEFAULT '',
+ output_json TEXT NOT NULL DEFAULT '', review_json TEXT NOT NULL DEFAULT '', epoch BIGINT NOT NULL DEFAULT 0,
+ version BIGINT NOT NULL DEFAULT 0, published BOOLEAN NOT NULL DEFAULT FALSE, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ CONSTRAINT idx_paper_guide_step_key UNIQUE(revision_id, step_key)
+);
+CREATE TABLE paper_guide_progress (
+ owner_id VARCHAR(128) NOT NULL, revision_id VARCHAR(80) NOT NULL, section_key TEXT NOT NULL DEFAULT '', block_id TEXT NOT NULL DEFAULT '',
+ "offset" INTEGER NOT NULL DEFAULT 0, mode TEXT NOT NULL DEFAULT 'article', updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(owner_id, revision_id)
+);
+CREATE TABLE reading_usage (
+ user_id VARCHAR(255) NOT NULL,
+ category VARCHAR(32) NOT NULL,
+ source_sha256 VARCHAR(64) NOT NULL,
+ charged_at TIMESTAMP NOT NULL,
+ PRIMARY KEY (user_id, category, source_sha256)
+);
+CREATE INDEX idx_automatic_reading_usage_day ON reading_usage (user_id, category, charged_at);
+
+-- Keep prior automatic work idempotent after upgrade. Read-only cache hits
+-- without a parser attempt or model request do not create study reservations.
+INSERT INTO reading_usage (user_id, category, source_sha256, charged_at)
+SELECT create_user_id, 'ai_study', payload_json ->> 'source_sha256', MIN(started_at)
+FROM async_jobs
+WHERE job_type = 'document_reading_preparation' AND resource_type = 'reading_automatic'
+  AND started_at IS NOT NULL AND COALESCE(payload_json ->> 'source_sha256', '') <> ''
+  AND CAST(COALESCE(result_json ->> 'model_requests', '0') AS INTEGER) > 0
+GROUP BY create_user_id, payload_json ->> 'source_sha256';
+
+INSERT INTO reading_usage (user_id, category, source_sha256, charged_at)
+SELECT create_user_id, 'pdf_parse', payload_json ->> 'source_sha256', MIN(started_at)
+FROM async_jobs
+WHERE job_type = 'document_pdf_ir' AND started_at IS NOT NULL
+  AND CAST(payload_json ->> 'automatic' AS TEXT) IN ('true', '1')
+  AND COALESCE(payload_json ->> 'source_sha256', '') <> ''
+GROUP BY create_user_id, payload_json ->> 'source_sha256';
+
+-- Freeze existing run preferences before defaults can change.
+-- +migrate Dialect postgres
+UPDATE plugin_sessions SET approval_preferences = COALESCE((
+    SELECT json_object_agg(step_id, approval_required)::text FROM workflow_approval_preferences
+    WHERE user_id = plugin_sessions.create_user_id AND workflow_id = plugin_sessions.plugin_id
+), '{}');
+
+-- +migrate Dialect sqlite
+UPDATE plugin_sessions SET approval_preferences = COALESCE((
+    SELECT json_group_object(step_id, json(CASE WHEN approval_required THEN 'true' ELSE 'false' END)) FROM workflow_approval_preferences
+    WHERE user_id = plugin_sessions.create_user_id AND workflow_id = plugin_sessions.plugin_id
+), '{}');
+
+-- +migrate Dialect postgres,sqlite
+ALTER TABLE plugin_slot_revisions ADD COLUMN ppt_notes_revision_id VARCHAR(36);
+
+ALTER TABLE plugin_revisions ADD COLUMN conversation_session_id VARCHAR(36) NOT NULL DEFAULT '';
+ALTER TABLE plugin_sessions ADD COLUMN adaptive_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE plugin_sessions ADD COLUMN adaptive_error TEXT NOT NULL DEFAULT '';
+ALTER TABLE plugin_sessions ADD COLUMN adaptive_attempt_id VARCHAR(36) NOT NULL DEFAULT '';
+ALTER TABLE plugin_sessions ADD COLUMN adaptive_version_id VARCHAR(36) NOT NULL DEFAULT '';
+CREATE TABLE workflow_conversation_versions (
+ source_version_id VARCHAR(36) NOT NULL DEFAULT '',
+ source_edit_version BIGINT NOT NULL DEFAULT 0,
+ selection VARCHAR(16) NOT NULL DEFAULT 'adopted',
+ trial_json TEXT NOT NULL DEFAULT '{}',
+ comparison_json TEXT NOT NULL DEFAULT '{}',
+ question TEXT NOT NULL DEFAULT '',
+ question_step_id VARCHAR(64) NOT NULL DEFAULT '',
+ answer TEXT NOT NULL DEFAULT '',
+ id VARCHAR(36) PRIMARY KEY,
+ session_id VARCHAR(36) NOT NULL,
+ ordinal INTEGER NOT NULL,
+ display_version VARCHAR(64) NOT NULL,
+ base_resource_id VARCHAR(36) NOT NULL,
+ revision_id VARCHAR(36) NOT NULL,
+ files_json TEXT NOT NULL,
+ summary TEXT NOT NULL,
+ changes_json TEXT NOT NULL,
+ outcome VARCHAR(16) NOT NULL,
+ edit_version BIGINT NOT NULL DEFAULT 1,
+ has_unvalidated_edits BOOLEAN NOT NULL DEFAULT FALSE,
+ published_version VARCHAR(64) NOT NULL DEFAULT '',
+ published_revision_id VARCHAR(36) NOT NULL DEFAULT '',
+ created_at TIMESTAMP NOT NULL,
+ updated_at TIMESTAMP NOT NULL
+);
+CREATE UNIQUE INDEX uk_workflow_conversation_version ON workflow_conversation_versions(session_id, ordinal);
+
+CREATE TABLE workflow_adaptive_runs (
+ requirements_json TEXT NOT NULL DEFAULT '[]',
+ comparisons INTEGER NOT NULL DEFAULT 0,
+ step_evaluation_limit INTEGER NOT NULL DEFAULT 0,
+ reassessment_limit INTEGER NOT NULL DEFAULT 0,
+ final_evaluation_limit INTEGER NOT NULL DEFAULT 0,
+ step_evaluations INTEGER NOT NULL DEFAULT 0,
+ reassessments INTEGER NOT NULL DEFAULT 0,
+ final_evaluations INTEGER NOT NULL DEFAULT 0,
+
+ session_id VARCHAR(36) PRIMARY KEY,
+ criteria_json TEXT NOT NULL,
+ evaluation_limit INTEGER NOT NULL,
+ adjustment_limit INTEGER NOT NULL,
+ execution_limit INTEGER NOT NULL,
+ added_node_limit INTEGER NOT NULL,
+ evaluations INTEGER NOT NULL,
+ adjustments INTEGER NOT NULL,
+ extra_executions INTEGER NOT NULL,
+ added_nodes INTEGER NOT NULL,
+ no_improvement_limit INTEGER NOT NULL,
+ no_improvement INTEGER NOT NULL,
+ reserved_steps_json TEXT NOT NULL DEFAULT '{}',
+ user_recoveries INTEGER NOT NULL DEFAULT 0,
+ user_recovery_steps_json TEXT NOT NULL DEFAULT '{}',
+ stop_reason VARCHAR(64) NOT NULL,
+ result VARCHAR(16) NOT NULL,
+ acceptance VARCHAR(32) NOT NULL,
+ best_assessment_id VARCHAR(36) NOT NULL,
+ last_assessment_id VARCHAR(36) NOT NULL,
+ created_at TIMESTAMP NOT NULL,
+ updated_at TIMESTAMP NOT NULL
+);
+CREATE TABLE workflow_adaptive_assessments (
+ claim_state_version BIGINT NOT NULL DEFAULT 0,
+ boundary_task_id VARCHAR(64) NOT NULL DEFAULT '',
+ lease_expires_at TIMESTAMP,
+ feedback_json TEXT NOT NULL DEFAULT '{}',
+ id VARCHAR(36) PRIMARY KEY,
+ session_id VARCHAR(36) NOT NULL,
+ task_id VARCHAR(64) NOT NULL,
+ version_id VARCHAR(36) NOT NULL,
+ revision_id VARCHAR(36) NOT NULL,
+ scope VARCHAR(64) NOT NULL,
+ phase VARCHAR(16) NOT NULL,
+ verdict VARCHAR(32) NOT NULL,
+ summary TEXT NOT NULL,
+ checks_json TEXT NOT NULL,
+ artifacts_json TEXT NOT NULL,
+ met INTEGER NOT NULL,
+ total INTEGER NOT NULL,
+ complete BOOLEAN NOT NULL,
+ created_at TIMESTAMP NOT NULL
+);
+CREATE UNIQUE INDEX uk_adaptive_assessment_task ON workflow_adaptive_assessments(session_id,task_id);
+CREATE INDEX idx_adaptive_assessment_lease ON workflow_adaptive_assessments(phase, lease_expires_at);
+
+-- Native synchronous callers wait until adaptive terminal processing finishes.
+ALTER TABLE plugin_session_steps ADD COLUMN adaptive_boundary_pending BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE plugin_slot_revisions ADD COLUMN restored_from_revision INTEGER;
+
+CREATE TABLE IF NOT EXISTS paper_draft_sections (
+    session_id VARCHAR(36) NOT NULL REFERENCES plugin_sessions(id) ON DELETE CASCADE,
+    scope_id VARCHAR(64) NOT NULL,
+    section_id INTEGER NOT NULL,
+    markdown TEXT NOT NULL,
+    sha256 VARCHAR(64) NOT NULL,
+    metadata TEXT NOT NULL,
+    PRIMARY KEY (scope_id, section_id)
+);
 
 -- +migrate Dialect postgres,sqlite
 ALTER TABLE skill_market_items ADD COLUMN display_i18n JSON NOT NULL DEFAULT '{}';

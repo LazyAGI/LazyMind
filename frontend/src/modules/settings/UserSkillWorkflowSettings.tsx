@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ChangeEvent, ReactNode, RefObject } from "react";
 import { Alert, Empty, Input, Pagination, Skeleton, Switch, message } from "antd";
-import { ApartmentOutlined, AppstoreOutlined } from "@ant-design/icons";
+import SkillSourceIcon from "@/modules/memory/components/SkillManagementSection/SkillSourceIcon";
+import WorkflowIcon from "@/modules/workflow/components/WorkflowIcon";
+import { getWorkflowIcon } from "@/modules/workflow/workflowPresentation";
+import SkillsPluginsIcon from "./SkillsPluginsIcon";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import {
@@ -246,7 +249,7 @@ export default function UserSkillWorkflowSettings({
             controlLabel={t("settingsPage.skills.mySkills")}
             loading={saving.has(key)}
             error={rowErrors[key]}
-            icon={<AppstoreOutlined />}
+            icon={<SkillSourceIcon skill={skill} />}
             onChange={(enabled) => void toggleSkill(skill, enabled)}
           />
         );
@@ -266,7 +269,7 @@ export default function UserSkillWorkflowSettings({
             controlLabel={t("settingsPage.skills.myWorkflows")}
             loading={saving.has(key)}
             error={rowErrors[key]}
-            icon={<ApartmentOutlined />}
+            icon={<WorkflowIcon name={getWorkflowIcon(workflow.source_type === "builtin" ? workflow.workflow_id : undefined)} size={20} />}
             onChange={(enabled) => void toggleWorkflow(workflow, enabled)}
           />
         );
@@ -275,7 +278,7 @@ export default function UserSkillWorkflowSettings({
   return (
     <section className="settings-skill-resources">
       <header className="settings-skill-resources-head">
-        <span className="settings-skill-resources-title-icon" aria-hidden="true"><AppstoreOutlined /></span>
+        <span className="settings-skill-resources-title-icon" aria-hidden="true"><SkillsPluginsIcon /></span>
         <div>
           <h1 ref={headingRef} tabIndex={-1}>{t("settingsPage.skills.title")}</h1>
           <p>{t("settingsPage.skills.description")}</p>
@@ -352,7 +355,7 @@ export default function UserSkillWorkflowSettings({
             <table className="settings-resource-table">
               <thead><tr>
                 <th>{t("settingsPage.skills.resourceName")}</th>
-                <th>{t("settingsPage.skills.resourceInfo")}</th>
+                <th>{t(activeTab === "skills" ? "settingsPage.skills.resourceCategory" : "settingsPage.skills.resourceVersion")}</th>
                 <th>{t("settingsPage.skills.resourceEnabled")}</th>
               </tr></thead>
               <tbody>{rows}</tbody>

@@ -18,6 +18,9 @@ const DefaultMaxRequestBodyBytes = 64 << 10
 
 type HandlerConfig struct {
 	ManagementOnly      bool
+	VocabularyOnly      bool
+	PaperSources        func(context.Context, capability.InvocationContext, capability.PaperSourcesInput) (capability.PaperSourcesResult, error)
+	ImportPapers        func(context.Context, capability.InvocationContext, capability.PaperImportInput) (capability.PaperImportResult, error)
 	AuthorizeCall       func(context.Context, *mcp.CallToolRequest) (capability.InvocationContext, error)
 	Verifier            auth.TokenVerifier
 	MaxRequestBodyBytes int64
@@ -44,7 +47,9 @@ func NewHandler(service *capability.Service, config HandlerConfig) (http.Handler
 	}
 	server := newServer(service)
 	if config.ManagementOnly {
-		server = newManagementServer(service)
+		server = newManagementServer(service, config)
+	} else if config.VocabularyOnly {
+		server = newVocabularyServer(service)
 	}
 	if config.AuthorizeCall != nil {
 		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -56,7 +61,7 @@ func NewHandler(service *capability.Service, config HandlerConfig) (http.Handler
 					}
 					call, err := config.AuthorizeCall(ctx, req)
 					if err != nil {
-						return cloudToolError(err), nil
+						return capabilityToolError(err), nil
 					}
 					ctx = context.WithValue(ctx, trustedInvocationKey{}, call)
 				}
@@ -65,7 +70,7 @@ func NewHandler(service *capability.Service, config HandlerConfig) (http.Handler
 		})
 	}
 	scopes := []string{capability.RequiredPermission}
-	if service.SupportsKnowledgeManagement() {
+	if service.SupportsKnowledgeManagement() && !config.VocabularyOnly {
 		scopes = nil
 	}
 	transport := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
@@ -167,20 +172,7 @@ func newServer(service *capability.Service) *mcp.Server {
 			return nil, result, err
 		})
 	}
-	mcp.AddTool(server, &mcp.Tool{
-		Name: "vocabulary.wordbook.list", Title: "List vocabulary wordbooks",
-		Description: "List wordbooks from the user's currently selected vocabulary backend.", Annotations: annotations,
-	}, func(ctx context.Context, request *mcp.CallToolRequest, input capability.ListVocabularyWordbooksInput) (*mcp.CallToolResult, capability.ListVocabularyWordbooksResult, error) {
-		result, err := service.ListVocabularyWordbooks(ctx, invocation(ctx, request), input)
-		return nil, result, err
-	})
-	mcp.AddTool(server, &mcp.Tool{
-		Name: "vocabulary.word.list", Title: "List vocabulary words",
-		Description: "List words in a selected wordbook or deck. Set due_only=true whenever the user asks which words need review; this uses the authoritative scheduler and must not be inferred from state or review_count.", Annotations: annotations,
-	}, func(ctx context.Context, request *mcp.CallToolRequest, input capability.ListVocabularyWordsInput) (*mcp.CallToolResult, capability.ListVocabularyWordsResult, error) {
-		result, err := service.ListVocabularyWords(ctx, invocation(ctx, request), input)
-		return nil, result, err
-	})
+	addVocabularyTools(server, service)
 	if service.HasExternalCapabilities() {
 		mcp.AddTool(server, &mcp.Tool{
 			Name: "model.list", Title: "List authorized LazyMind models",
@@ -213,9 +205,12 @@ func newServer(service *capability.Service) *mcp.Server {
 				"required":   []string{"result"},
 			},
 			Description: "Execute an available tool through LazyMind after checking ownership, current availability, and the Agent's explicit opt-outs.", Annotations: executionAnnotations(true),
-		}, func(ctx context.Context, request *mcp.CallToolRequest, input capability.InvokeExternalToolInput) (*mcp.CallToolResult, capability.InvokeExternalToolResult, error) {
+		}, func(ctx context.Context, request *mcp.CallToolRequest, input capability.InvokeExternalToolInput) (*mcp.CallToolResult, any, error) {
 			result, err := service.InvokeExternalTool(ctx, invocation(ctx, request), input)
-			return nil, result, err
+			if err != nil {
+				return capabilityToolError(err), nil, nil
+			}
+			return nil, result, nil
 		})
 	}
 	return server
@@ -250,21 +245,24 @@ func addCloudTool[In, Out any](server *mcp.Server, tool *mcp.Tool, handler mcp.T
 			notifyKnowledgeProgress(ctx, request, 1, message)
 		}
 		if err != nil {
-			return cloudToolError(err), nil, nil
+			return capabilityToolError(err), nil, nil
 		}
 		return result, output, nil
 	})
 }
 
-func cloudToolError(err error) *mcp.CallToolResult {
+func capabilityToolError(err error) *mcp.CallToolResult {
 	if err == nil {
 		return nil
 	}
 	var detail *capability.Error
 	if !errors.As(err, &detail) {
-		detail = capability.NewError(capability.Internal, "cloud_document", "cloud document operation failed", false, nil)
+		detail = capability.NewError(capability.Internal, "capability", "capability operation failed", false, nil)
 	}
 	data := map[string]any{"code": detail.Code, "message": detail.Message, "retryable": detail.Retryable}
+	if detail.Upstream != nil {
+		data["upstream"] = detail.Upstream
+	}
 	if detail.Details != nil {
 		data["details"] = detail.Details
 	}

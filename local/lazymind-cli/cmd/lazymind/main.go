@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -22,11 +23,15 @@ import (
 	"lazymind/agentconnector/internal/assistantbridge"
 	"lazymind/agentconnector/internal/chatagent"
 	"lazymind/agentconnector/internal/connectorconfig"
+	"lazymind/agentconnector/internal/connectorlauncher"
 	"lazymind/agentconnector/internal/coreapi"
 	"lazymind/agentconnector/internal/credentials"
 	"lazymind/agentconnector/internal/executorpolicy"
+	"lazymind/agentconnector/internal/localfile"
 	"lazymind/agentconnector/internal/mcpbridge"
+	"lazymind/agentconnector/internal/workflowconnector"
 	"lazymind/agentconnector/internal/workflowhost"
+	"lazymind/agentconnector/internal/workflowmcp"
 )
 
 const agentDiscoveryRetryDelay = 2 * time.Second
@@ -34,7 +39,15 @@ const ownerProcessPollInterval = time.Second
 
 const maxInternalSessionBytes = 1 << 20
 
+var invalidateDesktopApplications = agentexec.InvalidateDesktopApplications
+
 func main() {
+	if handled, code, err := connectorlauncher.Forward(os.Args[1:]); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Error:", err)
+		}
+		os.Exit(code)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
@@ -66,6 +79,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 }
 
 func runInternal(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "workflow-connectors" {
+		return runWorkflowConnectors(ctx, args[1:], stdout)
+	}
 	if len(args) > 0 && args[0] == "codex-recovery" {
 		return runCodexRecovery(ctx, args[1:], stdout)
 	}
@@ -98,11 +114,20 @@ func runInternal(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	flags := flag.NewFlagSet("internal agent "+agent+" "+action, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	agentBinary := flags.String("agent-bin", "", "external Agent CLI executable")
+	refreshInstallations := flags.Bool("refresh-installations", false, "refresh cached desktop installation discovery")
 	if err := flags.Parse(args[3:]); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return errors.New("unexpected internal command arguments")
+	}
+	if *refreshInstallations || action == "connect" {
+		if err := invalidateDesktopApplications(ctx); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			fmt.Fprintf(stderr, "Desktop discovery cache refresh: %v\n", err)
+		}
 	}
 	store, err := credentials.NewStore("", "")
 	if err != nil {
@@ -127,11 +152,17 @@ func runInternal(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		return runInternalCodex(ctx, action, *agentBinary, bridge, stdout)
 	case string(mcpclient.Cursor), string(mcpclient.WorkBuddy), string(mcpclient.Raccoon), string(mcpclient.TRAEWork), string(mcpclient.DeepSeekHarness):
 		if action == "login" {
-			if agent != string(mcpclient.Cursor) {
+			var loginErr error
+			switch mcpclient.Kind(agent) {
+			case mcpclient.Cursor:
+				loginErr = cursor.Login(ctx, *agentBinary)
+			case mcpclient.WorkBuddy:
+				loginErr = workbuddy.Login(ctx)
+			default:
 				return fmt.Errorf("unsupported %s action %q", agent, action)
 			}
-			if err := cursor.Login(ctx, *agentBinary); err != nil {
-				return err
+			if loginErr != nil {
+				return loginErr
 			}
 		}
 		adapter, err := mcpclient.New(mcpclient.Kind(agent), "", bridge)
@@ -159,7 +190,7 @@ func runInternal(ctx context.Context, args []string, stdout, stderr io.Writer) e
 
 func runInternalSession(args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) != 1 {
-		return errors.New("usage: internal session <set|clear|renew|snapshot>")
+		return errors.New("usage: internal session <set|clear|clear-if-current|renew|snapshot>")
 	}
 	store, err := credentials.NewStore("", "")
 	if err != nil {
@@ -215,6 +246,17 @@ func runInternalSession(args []string, stdin io.Reader, stdout io.Writer) error 
 		if err != nil {
 			return err
 		}
+	case "clear-if-current":
+		var request credentials.ClearRequest
+		body, err := io.ReadAll(io.LimitReader(stdin, maxInternalSessionBytes+1))
+		if err != nil || len(body) > maxInternalSessionBytes || json.Unmarshal(body, &request) != nil {
+			return errors.New("expected LazyMind session is required")
+		}
+		cleared, err := store.ClearIfCurrent(request)
+		if err != nil {
+			return err
+		}
+		return printJSON(stdout, map[string]bool{"ok": true, "cleared": cleared})
 	case "clear":
 		if err := store.Clear(); err != nil {
 			return err
@@ -325,7 +367,11 @@ func runInternalExecutor(ctx context.Context, args []string, stdout io.Writer) e
 	default:
 		return fmt.Errorf("unsupported %s executor action %q", provider, action)
 	}
-	status, err := policy.SetEnabled(provider, enabled)
+	store, err := credentials.NewStore("", "")
+	if err != nil {
+		return err
+	}
+	status, err := assistantbridge.SetExecutorEnabled(ctx, policy, store, provider, enabled)
 	if err != nil {
 		return err
 	}
@@ -349,6 +395,8 @@ func runInternalCodex(ctx context.Context, action, binary string, bridge *mcpbri
 	switch action {
 	case "connect":
 		status = adapter.Connect(ctx)
+	case "refresh":
+		status = adapter.Refresh(ctx)
 	case "status":
 		status = adapter.Status(ctx)
 	case "disconnect":
@@ -361,7 +409,7 @@ func runInternalCodex(ctx context.Context, action, binary string, bridge *mcpbri
 	if err := printJSON(stdout, status); err != nil {
 		return err
 	}
-	if action == "connect" && status.State != agentintegration.Enabled {
+	if (action == "connect" || action == "refresh") && status.State != agentintegration.Enabled {
 		return fmt.Errorf("Codex plugin installation did not complete: %s", status.Message)
 	}
 	return nil
@@ -375,15 +423,73 @@ func runAssistant(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	flags := flag.NewFlagSet("assistant "+action, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	address := flags.String("listen", "", "Assistant Bridge loopback address")
+	clientID := flags.String("client-id", "", "deployment identity for shared service ownership")
+	serverURL := flags.String("server-url", "", "deployment origin (credentials remain isolated)")
+	desktop := flags.Bool("desktop", false, "use the Desktop-owned Agent service")
+	ownerPID := flags.Int("owner-pid", 0, "direct Desktop parent process ID")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return errors.New("unexpected Assistant Bridge arguments")
 	}
+	if *desktop {
+		if os.Getenv("LAZYMIND_RUNTIME_PROFILE") != "desktop" || os.Getenv(connectorconfig.EnvironmentKey) != "" {
+			return errors.New("Desktop service requires the desktop runtime profile")
+		}
+		switch action {
+		case "serve":
+			if *ownerPID <= 0 || *clientID != "" || *serverURL != "" {
+				return errors.New("Desktop service requires its direct parent and does not accept Bridge client registration")
+			}
+			if *address == "" {
+				*address = "127.0.0.1:0"
+			}
+			ownerCtx, stop, err := contextWithOwnerProcess(ctx, *ownerPID, os.Getppid, ownerProcessPollInterval)
+			if err != nil {
+				return err
+			}
+			defer stop()
+			// Electron retains the write end for its lifetime, including when
+			// its windows are closed. EOF also works after a Windows crash.
+			go func() {
+				_, _ = io.Copy(io.Discard, os.Stdin)
+				stop()
+			}()
+			return serveAssistant(ownerCtx, *address, true, stderr)
+		case "status":
+			if *ownerPID != 0 || *address != "" || *clientID != "" || *serverURL != "" {
+				return errors.New("Desktop service status uses the current installation")
+			}
+			home, err := connectorconfig.Home()
+			if err != nil {
+				return err
+			}
+			endpoint, err := connectorconfig.ReadDesktopBridgeEndpoint(home)
+			if errors.Is(err, os.ErrNotExist) {
+				return connectorconfig.ErrDesktopBridgeUnavailable
+			}
+			if err != nil {
+				return err
+			}
+			status, err := assistantbridge.DesktopHealth(ctx, home, endpoint)
+			if err != nil {
+				return err
+			}
+			return printJSON(stdout, status)
+		default:
+			return errors.New("Open LazyMind Desktop to start its local Agent service")
+		}
+	}
+	if *ownerPID != 0 {
+		return errors.New("--owner-pid requires assistant serve --desktop")
+	}
+	if os.Getenv("LAZYMIND_DESKTOP_OWNER_PID") != "" && action != "status" {
+		return errors.New("Open LazyMind Desktop to manage its local Agent service")
+	}
 	if *address == "" {
 		var err error
-		*address, err = connectorconfig.BridgeAddress()
+		*address, err = connectorconfig.DeveloperBridgeAddress()
 		if err != nil {
 			return err
 		}
@@ -391,39 +497,50 @@ func runAssistant(ctx context.Context, args []string, stdout, stderr io.Writer) 
 
 	switch action {
 	case "serve":
-		return serveAssistant(ctx, *address, stderr)
+		return serveAssistant(ctx, *address, false, stderr)
 	case "start":
-		status, err := assistantbridge.Start(ctx, *address)
+		status, err := assistantbridge.StartWithClient(ctx, *address, assistantbridge.ClientOptions{ID: *clientID, ServerURL: *serverURL})
 		if err != nil {
 			return err
 		}
 		return printJSON(stdout, status)
 	case "status":
-		status, err := assistantbridge.Health(ctx, *address)
+		status, err := assistantbridge.DeveloperHealth(ctx, *address)
 		if err != nil {
 			return err
 		}
 		return printJSON(stdout, status)
 	case "stop":
-		if err := assistantbridge.Stop(ctx, *address); err != nil {
+		if err := assistantbridge.ReleaseClient(ctx, assistantbridge.ClientOptions{ID: *clientID, ServerURL: *serverURL}); err != nil {
 			return err
 		}
-		return printJSON(stdout, map[string]any{"ok": true, "running": false})
+		return printJSON(stdout, map[string]any{"ok": true, "released": true})
 	default:
 		return fmt.Errorf("unsupported Assistant Bridge action %q", action)
 	}
 }
 
-func serveAssistant(ctx context.Context, address string, stderr io.Writer) error {
+func serveAssistant(ctx context.Context, address string, desktop bool, stderr io.Writer) error {
 	store, err := credentials.NewStore("", "")
 	if err != nil {
 		return err
+	}
+	if desktop {
+		unlock, err := localfile.LockContext(ctx, filepath.Join(store.Directory(), "desktop-bridge.lock"))
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	} else if owned, err := connectorconfig.DesktopBridgeRecorded(store.Directory()); err != nil {
+		return err
+	} else if owned {
+		return errors.New("LazyMind Desktop owns this connector home; use assistant start to select a Local Bridge directory")
 	}
 	bridge, err := mcpbridge.New(store)
 	if err != nil {
 		return err
 	}
-	policy, err := newExecutorPolicy()
+	policy, err := executorpolicy.New(store.Directory())
 	if err != nil {
 		return err
 	}
@@ -431,17 +548,36 @@ func serveAssistant(ctx context.Context, address string, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
+	if desktop {
+		if err := server.SetDesktopOwner(os.Getenv("LAZYMIND_DESKTOP_OWNER_ORIGIN")); err != nil {
+			return err
+		}
+	}
 	api, err := coreapi.New(store)
 	if err != nil {
 		return err
 	}
-	go func() {
+	provision := func(ctx context.Context) {
+		// Fresh installs need the packaged sources. Existing installations keep
+		// their selected release until the user confirms an upgrade.
+		if self, selfErr := os.Executable(); selfErr == nil {
+			var packageErr error
+			if desktop {
+				packageErr = workflowconnector.ProvisionDesktop(ctx, store.Directory(), self)
+			} else {
+				packageErr = workflowconnector.Provision(ctx, store.Directory(), self, false)
+			}
+			if packageErr != nil {
+				_, _ = fmt.Fprintln(stderr, "Workflow Connector package:", packageErr)
+			}
+		}
+	}
+	runHosts := func(ctx context.Context) {
 		if hostErr := runAgentHosts(ctx, api, policy, []string{"codex", "cursor", "workbuddy"}, "", stderr); hostErr != nil && ctx.Err() == nil {
 			_, _ = fmt.Fprintln(stderr, "LazyMind Assistant host stopped:", hostErr)
 		}
-	}()
-	_, _ = fmt.Fprintln(stderr, "LazyMind Assistant Bridge listening on", address)
-	return server.Serve(ctx)
+	}
+	return server.Serve(ctx, provision, runHosts)
 }
 
 func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -504,14 +640,6 @@ func runAgent(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 			return err
 		}
 		defer stopOwnerWatch()
-		if *ownerPID > 0 {
-			for _, provider := range providers {
-				if provider == "workbuddy" || provider == "codex" {
-					go assistantbridge.KeepDesktopAgentsAvailable(hostCtx, credentialStore, stderr)
-					break
-				}
-			}
-		}
 		return runAgentHosts(hostCtx, api, policy, providers, *agentBinary, stderr)
 	}
 	return errors.New("usage: lazymind agent host <run|status>")
@@ -566,10 +694,10 @@ func hostProviders(value string) ([]string, error) {
 	}
 }
 
-func newAgentRunner(provider, binary string) (chatagent.Runner, error) {
+func newAgentRunner(ctx context.Context, provider, binary string) (chatagent.Runner, error) {
 	switch provider {
 	case "codex":
-		return codex.NewChatRunner(binary)
+		return codex.NewChatRunnerWithContext(ctx, binary)
 	case "cursor":
 		return cursor.NewChatRunner(binary)
 	case "workbuddy":
@@ -580,24 +708,36 @@ func newAgentRunner(provider, binary string) (chatagent.Runner, error) {
 }
 
 func runAgentHosts(ctx context.Context, api *coreapi.Client, policy *executorpolicy.Store, providers []string, binary string, stderr io.Writer) error {
+	// This runs once per desktop/Assistant startup, rather than in a provider's
+	// retry loop. A still-running older process must not republish its location.
+	reconcileErr := assistantbridge.ReconcileInstallations(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if reconcileErr != nil {
+		_, _ = fmt.Fprintln(stderr, "LazyMind Agent installation migration:", reconcileErr)
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan error, len(providers))
 	for _, provider := range providers {
 		go func() { results <- runAgentProvider(runCtx, api, policy, provider, binary, stderr) }()
 	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case err := <-results:
-		return err
+	err := <-results
+	cancel()
+	for range providers[1:] {
+		<-results
 	}
+	return err
 }
 
 func runAgentProvider(ctx context.Context, api *coreapi.Client, policy *executorpolicy.Store, provider, binary string, stderr io.Writer) error {
 	lastDiscoveryError := ""
 	for ctx.Err() == nil {
-		runner, discoveryErr := newAgentRunner(provider, binary)
+		runner, discoveryErr := newAgentRunner(ctx, provider, binary)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if discoveryErr != nil {
 			if message := discoveryErr.Error(); message != lastDiscoveryError {
 				_, _ = fmt.Fprintf(stderr, "LazyMind %s Agent unavailable: %v\n", provider, discoveryErr)
@@ -643,6 +783,14 @@ func waitAgentDiscovery(ctx context.Context) bool {
 }
 
 func runMCP(ctx context.Context, args []string) error {
+	if len(args) == 2 && args[0] == "workflow-worker" {
+		store, err := credentials.NewStore("", "")
+		if err != nil {
+			return err
+		}
+		return workflowmcp.RunToolWorker(ctx, store, args[1])
+	}
+
 	if len(args) == 1 && args[0] == "codex-workflow" {
 		return runCodexWorkflowMCP(ctx)
 	}
@@ -675,9 +823,9 @@ Usage:
   lazymind assistant <start|serve|status|stop>
   lazymind agent host <run|status> [--provider codex|cursor|workbuddy|all]
 
-LazyMind Desktop and the Docker Assistant Bridge both expose one-click managed
-connections in Settings -> Assistants. The bridge hosts installed Codex and
-Cursor CLIs, and automatically reuses the runtime and sign-in bundled with WorkBuddy.
+LazyMind Desktop manages local Agent services and connections in Settings ->
+Assistants. Developers can start a separate Assistant Bridge on demand.
+External Chat supports Codex, Cursor, and the CLI bundled with WorkBuddy.
 Raccoon, TRAE Work, and DeepSeek Harness
 remain MCP clients rather than Chat executors.
 Internal Adapter commands are not a public CLI.

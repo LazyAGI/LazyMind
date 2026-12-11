@@ -165,8 +165,8 @@ def test_document_inspection_distinguishes_supported_representations():
 
 
 def test_document_provider_projection_matches_registered_adapters():
-    providers = {provider['id']: provider['capabilities']
-                 for provider in list_document_providers()}
+    catalog = list_document_providers()
+    providers = {provider['id']: provider['capabilities'] for provider in catalog}
 
     assert set(providers) == {
         'feishu', 'github', 'googledrive', 'notion', 'obsidian', 'wechat',
@@ -174,6 +174,8 @@ def test_document_provider_projection_matches_registered_adapters():
     assert providers['googledrive'] == ['load']
     assert 'append' in providers['github']
     assert 'append' not in providers['wechat']
+    templates = next(provider['templates'] for provider in catalog if provider['id'] == 'wechat')
+    assert [item['id'] for item in templates] == ['clean', 'editorial_contrast', 'warm_humanist']
 
 
 def test_chat_tool_calls_work_without_a_workflow_context():
@@ -205,9 +207,9 @@ def test_chat_tool_calls_work_without_a_workflow_context():
 
 
 @pytest.mark.parametrize('response', [
-    '# Title\n\nRevised.',
-    '```markdown\n# Title\n\nRevised.\n```',
-    'Here is the revision:\n# Title\n\nRevised.',
+    '# Title\n\n## 1. Revised\n\nRevised.',
+    '```markdown\n# Title\n\n## 2. Revised\n\nRevised.\n```',
+    'Here is the revision:\n# Title\n\n## 1.1. Revised\n\nRevised.',
 ])
 def test_complete_markdown_revision_uses_shared_tool_once(monkeypatch, tmp_path, response):
     from lazymind.document_tools import revision
@@ -228,7 +230,7 @@ def test_complete_markdown_revision_uses_shared_tool_once(monkeypatch, tmp_path,
         '# Title\n\nOriginal.', 'Polish',
         constraints='Only use SRC-001.', artifact_store=str(tmp_path),
     )
-    assert result == '# Title\n\nRevised.'
+    assert result == '# Title\n\n## Revised\n\nRevised.'
     assert len(calls) == 1
     assert 'SRC-001' in calls[0]
     assert 'Original.' in calls[0]
@@ -500,6 +502,7 @@ def test_write_consumes_conversion_without_converting_again(monkeypatch):
                 "locator": "https://example.test/remote-1",
                 "persisted_document": persisted,
                 "representation": "ir",
+                "warnings": ["WECHAT_HTML_TRUNCATED"],
             }
 
     monkeypatch.setattr(
@@ -513,6 +516,7 @@ def test_write_consumes_conversion_without_converting_again(monkeypatch):
     assert [call[0] for call in calls] == ["require", "write"]
     assert calls[1][1].content == [{"text": "before"}]
     assert result["provider"] == "fake"
+    assert result["warnings"] == ["WECHAT_HTML_TRUNCATED"]
     assert result["persisted_document"]["provider_binding"]["provider"] == "fake"
 
     serialized = json.loads(WriterResourceCapabilities().write_document(

@@ -28,6 +28,8 @@ export interface SendMessageParams {
   citeMessage?: string;
   citeMessages?: string[];
   citeHistoryIds?: (string | undefined)[];
+  /** Captures the paper selection before the request enters a chat queue. */
+  document_context?: Record<string, unknown>;
   clearInput?: boolean;
   fileList?: ChatFileList[];
   fileListRef?: RefObject<ImageUploadImperativeProps | null>;
@@ -60,6 +62,8 @@ export interface SendMessageParams {
 export interface ChatInputImperativeProps {
   clearFiles: () => void;
   element: HTMLDivElement | null;
+  selectWorkflow: (workflow: import("../../utils/workflowLaunch").WorkflowLaunch) => Promise<void>;
+  selectSkill: (skill: Pick<import("../../utils/skillLaunch").SkillLaunch, "skillId" | "name">) => Promise<void>;
   focus: () => void;
   uploadFiles: (files: File[]) => void;
 }

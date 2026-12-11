@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"lazymind/core/common/askuser"
+
 	"lazymind/core/evolution"
 	"lazymind/core/localworkspace"
 	"lazymind/core/modelconfig"
@@ -22,6 +24,7 @@ import (
 
 const (
 	streamChatPath = "/api/chat/stream"
+	steerChatPath  = "/api/chat/steer"
 
 	defaultDialTimeout = 10 * time.Second
 	// defaultTotalTimeout bounds the whole upstream stream. auto-mode SubAgents block the
@@ -29,6 +32,7 @@ const (
 	// longest expected SubAgent runtime. Override via LAZYMIND_CHAT_UPSTREAM_TIMEOUT_SEC.
 	defaultTotalTimeout = 2 * time.Hour
 	defaultTTFB         = 3 * time.Minute
+	defaultSteerTimeout = 15 * time.Second
 )
 
 func upstreamTotalTimeout() time.Duration {
@@ -41,9 +45,10 @@ func upstreamTotalTimeout() time.Duration {
 }
 
 type ChatMessage struct {
-	Role       string `json:"role"`
-	Content    string `json:"content"`
-	HistorySeq int    `json:"history_seq,omitempty"`
+	Role              string           `json:"role"`
+	Content           string           `json:"content"`
+	HistorySeq        int              `json:"history_seq,omitempty"`
+	CanonicalMessages []map[string]any `json:"canonical_messages,omitempty"`
 }
 
 type DatasetFilters struct {
@@ -86,6 +91,7 @@ type ChatMessageOptions struct {
 }
 
 type ChatConversationOptions struct {
+	AgentProfile   string         `json:"agent_profile,omitempty"`
 	SessionID      string         `json:"session_id"`
 	RunID          string         `json:"run_id"`
 	HistoryID      string         `json:"history_id,omitempty"`
@@ -150,6 +156,7 @@ type ChatAgentOptions struct {
 }
 
 type ChatWorkflowOptions struct {
+	Clarification            map[string]any   `json:"clarification,omitempty"`
 	EnableWorkflow           *bool            `json:"enable_workflow,omitempty"`
 	WorkflowContext          map[string]any   `json:"workflow_context,omitempty"`
 	Catalog                  []map[string]any `json:"catalog,omitempty"`
@@ -160,6 +167,8 @@ type ChatWorkflowOptions struct {
 
 // LazyChatData text data text。
 type LazyChatData struct {
+	CanonicalMessages        []map[string]any               `json:"canonical_messages,omitempty"`
+	SteeringApplied          []steeringApplied              `json:"steering_applied,omitempty"`
 	ModelOutput              *ChatModelOutput               `json:"model_output,omitempty"`
 	Text                     string                         `json:"text"`
 	Sources                  []any                          `json:"sources"`
@@ -217,17 +226,14 @@ type ArtifactCreatedEvent struct {
 
 // AskQuestion is a single question within an AskPendingEvent.
 // type is one of "boolean", "single", "multiple", "text".
-type AskQuestion struct {
-	Text       string   `json:"text"`
-	Type       string   `json:"type"`
-	Choices    []string `json:"choices,omitempty"`
-	AllowOther *bool    `json:"allow_other,omitempty"`
-}
+type AskQuestion = askuser.Question
 
 // AskPendingEvent is emitted by ask_user (via _write_agent_data) on the main SSE stream.
 // The frontend renders a clarification UI; the user's answers are sent as plain text
 // in the next chat turn's query — no special ask_response parameter is needed.
 type AskPendingEvent struct {
+	OriginalRequest            string                     `json:"original_request,omitempty"`
+	Workflow                   map[string]string          `json:"workflow,omitempty"`
 	KnowledgeManagementPreview map[string]any             `json:"knowledge_management_preview,omitempty"`
 	KnowledgeManagement        map[string]string          `json:"knowledge_management,omitempty"`
 	AskID                      string                     `json:"ask_id"`
@@ -277,11 +283,14 @@ type ToolLimitPendingEvent struct {
 // Go writes the intent to DB and pushes an intent_updated convEvent so the frontend refreshes
 // the session immediately without requiring a manual page reload.
 type IntentUpdatedEvent struct {
-	SessionID     string            `json:"session_id,omitempty"`
-	Scope         string            `json:"scope"`
-	Operations    []IntentOperation `json:"operations,omitempty"`
-	StepID        string            `json:"step_id,omitempty"`
-	IntentContext map[string]any    `json:"intent_context,omitempty"`
+	// Empty means the original answer; nil preserves legacy unsegmented events.
+	SteeringSegmentID *string           `json:"steering_segment_id,omitempty"`
+	RunID             string            `json:"run_id,omitempty"`
+	SessionID         string            `json:"session_id,omitempty"`
+	Scope             string            `json:"scope"`
+	Operations        []IntentOperation `json:"operations,omitempty"`
+	StepID            string            `json:"step_id,omitempty"`
+	IntentContext     map[string]any    `json:"intent_context,omitempty"`
 }
 
 type IntentOperation struct {
@@ -342,6 +351,21 @@ type ChatService struct {
 	client        *http.Client
 }
 
+type LazyChatSteerRequest struct {
+	AlgorithmID    string `json:"algorithm_id,omitempty"`
+	ConversationID string `json:"conversation_id"`
+	RunID          string `json:"run_id"`
+	SteerID        string `json:"steer_id"`
+	Input          string `json:"input"`
+}
+
+type LazyChatSteerResponse struct {
+	Accepted bool   `json:"accepted"`
+	SteerID  string `json:"steer_id,omitempty"`
+	Code     string `json:"code,omitempty"`
+	Message  string `json:"message,omitempty"`
+}
+
 // NewChatServiceWithEndpoint Createtext endpoint text ChatService，endpoint text http://host:port。
 func NewChatServiceWithEndpoint(endpoint string) *ChatService {
 	endpoint = strings.TrimRight(endpoint, "/")
@@ -391,6 +415,9 @@ func (c *ChatService) StreamChat(ctx context.Context, req *LazyChatRequest) (<-c
 		return nil, "", err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	if req.Conversation.AgentProfile == topicExplainerProfile {
+		setChatInternalToken(httpReq)
+	}
 
 	resp, err := c.client.Do(httpReq)
 	if err != nil {
@@ -406,6 +433,40 @@ func (c *ChatService) StreamChat(ctx context.Context, req *LazyChatRequest) (<-c
 	return lazyStreamHandler(ctx, resp), strings.TrimSpace(resp.Header.Get("X-Algorithm-Id")), nil
 }
 
+// SteerChat delivers input to the exact algorithm instance that owns an active
+// run. A successful HTTP response means the runtime owns the input, not that a
+// model has already consumed it.
+func (c *ChatService) SteerChat(ctx context.Context, req LazyChatSteerRequest) (*LazyChatSteerResponse, int, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	steerCtx, cancel := context.WithTimeout(ctx, defaultSteerTimeout)
+	defer cancel()
+	httpReq, err := http.NewRequestWithContext(steerCtx, http.MethodPost, c.baseURL+steerChatPath, bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	setChatInternalToken(httpReq)
+	resp, err := c.client.Do(httpReq)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	var result LazyChatSteerResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, resp.StatusCode, err
+	}
+	return &result, resp.StatusCode, nil
+}
+
+func setChatInternalToken(req *http.Request) {
+	if token := strings.TrimSpace(os.Getenv("LAZYMIND_AUTH_SERVICE_INTERNAL_TOKEN")); token != "" {
+		req.Header.Set("X-LazyMind-Internal-Token", token)
+	}
+}
+
 func lazyStreamHandler(ctx context.Context, resp *http.Response) <-chan *LazyStreamData {
 	scanner := bufio.NewScanner(resp.Body)
 	dataChan := make(chan *LazyStreamData)
@@ -414,6 +475,9 @@ func lazyStreamHandler(ctx context.Context, resp *http.Response) <-chan *LazyStr
 			close(dataChan)
 			_ = resp.Body.Close()
 		}()
+		stopClose := context.AfterFunc(ctx, func() { _ = resp.Body.Close() })
+		defer stopClose()
+		var chunks streamChunkDecoder
 		// text
 		scanner.Buffer(nil, 512*1024)
 		for scanner.Scan() && ctx.Err() == nil {
@@ -421,9 +485,20 @@ func lazyStreamHandler(ctx context.Context, resp *http.Response) <-chan *LazyStr
 			if text == "" {
 				continue
 			}
+			frame, chunkErr := chunks.accept([]byte(text))
+			if chunkErr != nil {
+				select {
+				case dataChan <- &LazyStreamData{Err: chunkErr, ErrKind: lazyStreamErrorProtocol}:
+				case <-ctx.Done():
+				}
+				return
+			}
+			if frame == nil {
+				continue
+			}
 			data := &LazyStreamData{}
 			var streamResp LazyChatResponse
-			if err := json.Unmarshal([]byte(text), &streamResp); err != nil {
+			if err := json.Unmarshal(frame, &streamResp); err != nil {
 				data.Err = fmt.Errorf("invalid algorithm stream frame: %w", err)
 				data.ErrKind = lazyStreamErrorProtocol
 			} else {
@@ -433,6 +508,12 @@ func lazyStreamHandler(ctx context.Context, resp *http.Response) <-chan *LazyStr
 			case dataChan <- data:
 			case <-ctx.Done():
 				return
+			}
+		}
+		if chunks.id != "" && scanner.Err() == nil && ctx.Err() == nil {
+			select {
+			case dataChan <- &LazyStreamData{Err: fmt.Errorf("incomplete algorithm chunked message"), ErrKind: lazyStreamErrorProtocol}:
+			case <-ctx.Done():
 			}
 		}
 		if err := scanner.Err(); err != nil && ctx.Err() == nil {
@@ -447,6 +528,8 @@ func lazyStreamHandler(ctx context.Context, resp *http.Response) <-chan *LazyStr
 
 // UpstreamStreamChunk text ChatConversations text，text LazyChatResponse.Data。
 type UpstreamStreamChunk struct {
+	CanonicalMessages        []map[string]any               `json:"canonical_messages,omitempty"`
+	SteeringApplied          []steeringApplied              `json:"steering_applied,omitempty"`
 	ModelOutput              *ChatModelOutput               `json:"model_output,omitempty"`
 	Text                     string                         `json:"text"`
 	Think                    string                         `json:"think"`
@@ -506,6 +589,7 @@ func buildLazyChatRequest(body map[string]any) *LazyChatRequest {
 	if context, ok := body["document_context"].(map[string]any); ok {
 		req.DocumentContext = context
 	}
+	req.Conversation.AgentProfile, _ = body["agent_profile"].(string)
 	if s, ok := body["session_id"].(string); ok {
 		req.Conversation.SessionID = s
 	}
@@ -685,6 +769,9 @@ func buildLazyChatRequest(body map[string]any) *LazyChatRequest {
 	if workflowContext, ok := body["workflow_context"].(map[string]any); ok && len(workflowContext) > 0 {
 		req.Workflow.WorkflowContext = workflowContext
 	}
+	if clarification, ok := body["workflow_clarification"].(map[string]any); ok {
+		req.Workflow.Clarification = clarification
+	}
 	if catalog, ok := body["workflow_catalog"].([]map[string]any); ok {
 		req.Workflow.Catalog = catalog
 	}
@@ -789,6 +876,16 @@ func chatMessageFromMap(m map[string]any) ChatMessage {
 	role, _ := m["role"].(string)
 	content, _ := m["content"].(string)
 	msg := ChatMessage{Role: role, Content: content}
+	switch canonical := m["canonical_messages"].(type) {
+	case []map[string]any:
+		msg.CanonicalMessages = canonical
+	case []any:
+		for _, entry := range canonical {
+			if message, ok := entry.(map[string]any); ok {
+				msg.CanonicalMessages = append(msg.CanonicalMessages, message)
+			}
+		}
+	}
 	switch seq := m["history_seq"].(type) {
 	case int:
 		msg.HistorySeq = seq
@@ -1127,6 +1224,8 @@ func upstreamStreamErrorKind(kind lazyStreamErrorKind) UpstreamStreamErrorKind {
 
 func upstreamStreamChunkFromData(data LazyChatData) UpstreamStreamChunk {
 	return UpstreamStreamChunk{
+		CanonicalMessages:        data.CanonicalMessages,
+		SteeringApplied:          data.SteeringApplied,
 		ModelOutput:              data.ModelOutput,
 		Text:                     data.Text,
 		Think:                    data.ReasoningText,

@@ -78,14 +78,27 @@ type CreateTaskItem struct {
 }
 
 type CreateTaskRequest struct {
-	PaperImport *PaperUploadContext `json:"paper_import,omitempty"`
-	Parent      string              `json:"parent,omitempty"`
-	Items       []CreateTaskItem    `json:"items"`
+	// AllowPartial returns a per-input outcome and continues independent uploads.
+	AllowPartial bool                `json:"allow_partial,omitempty"`
+	PaperImport  *PaperUploadContext `json:"paper_import,omitempty"`
+	Parent       string              `json:"parent,omitempty"`
+	Items        []CreateTaskItem    `json:"items"`
+}
+
+type CreateTaskOutcome struct {
+	TargetPID   string   `json:"target_pid,omitempty"`
+	InputIndex  int      `json:"input_index"`
+	DisplayName string   `json:"display_name"`
+	Status      string   `json:"status"`
+	TaskIDs     []string `json:"task_ids"`
+	Code        string   `json:"code,omitempty"`
+	Message     string   `json:"message,omitempty"`
 }
 
 type CreateTasksResponse struct {
-	PaperImportBatchID string         `json:"paper_import_batch_id,omitempty"`
-	Tasks              []TaskResponse `json:"tasks"`
+	Outcomes           []CreateTaskOutcome `json:"outcomes,omitempty"`
+	PaperImportBatchID string              `json:"paper_import_batch_id,omitempty"`
+	Tasks              []TaskResponse      `json:"tasks"`
 }
 
 type StartTaskRequest struct {
@@ -279,34 +292,43 @@ type transferBinding struct {
 }
 
 type taskExt struct {
-	ProcessingLevel      string            `json:"processing_level,omitempty"`
-	ProcessingRevision   int64             `json:"processing_revision,omitempty"`
-	MarketPreviousTaskID string            `json:"market_previous_task_id,omitempty"`
-	MarketSubmission     string            `json:"market_submission,omitempty"`
-	TaskType             string            `json:"task_type,omitempty"`
-	TaskState            string            `json:"task_state,omitempty"`
-	ErrorMessage         string            `json:"error_message,omitempty"`
-	DocumentPID          string            `json:"document_pid,omitempty"`
-	DisplayName          string            `json:"display_name,omitempty"`
-	TargetDatasetID      string            `json:"target_dataset_id,omitempty"`
-	TargetPID            string            `json:"target_pid,omitempty"`
-	TargetPath           string            `json:"target_path,omitempty"`
-	DataSourceType       string            `json:"data_source_type,omitempty"`
-	Files                []TaskFile        `json:"files,omitempty"`
-	DocumentTags         []string          `json:"document_tags,omitempty"`
-	ReparseGroups        []string          `json:"reparse_groups,omitempty"`
-	ReparseMode          string            `json:"reparse_mode,omitempty"`
-	TransferBindings     []transferBinding `json:"transfer_bindings,omitempty"`
+	IndexRequested       bool                   `json:"index_requested,omitempty"`
+	IndexGeneration      int64                  `json:"index_generation,omitempty"`
+	ProcessingLevel      string                 `json:"processing_level,omitempty"`
+	ProcessingRevision   int64                  `json:"processing_revision,omitempty"`
+	MarketPreviousTaskID string                 `json:"market_previous_task_id,omitempty"`
+	MarketRetryAttempt   string                 `json:"market_retry_attempt,omitempty"`
+	MarketSubmission     string                 `json:"market_submission,omitempty"`
+	MarketIndexOrigin    *marketIndexTaskOrigin `json:"market_index_origin,omitempty"`
+	MarketIndexBatch     *marketIndexBatch      `json:"market_index_batch,omitempty"`
+	TaskType             string                 `json:"task_type,omitempty"`
+	TaskState            string                 `json:"task_state,omitempty"`
+	ErrorMessage         string                 `json:"error_message,omitempty"`
+	DocumentPID          string                 `json:"document_pid,omitempty"`
+	DisplayName          string                 `json:"display_name,omitempty"`
+	TargetDatasetID      string                 `json:"target_dataset_id,omitempty"`
+	TargetPID            string                 `json:"target_pid,omitempty"`
+	TargetPath           string                 `json:"target_path,omitempty"`
+	DataSourceType       string                 `json:"data_source_type,omitempty"`
+	Files                []TaskFile             `json:"files,omitempty"`
+	DocumentTags         []string               `json:"document_tags,omitempty"`
+	ReparseGroups        []string               `json:"reparse_groups,omitempty"`
+	ReparseMode          string                 `json:"reparse_mode,omitempty"`
+	TransferBindings     []transferBinding      `json:"transfer_bindings,omitempty"`
 }
 
 type documentExt struct {
-	StoredPath       string   `json:"stored_path,omitempty"`
-	StoredName       string   `json:"stored_name,omitempty"`
-	OriginalFilename string   `json:"original_filename,omitempty"`
-	FileSize         int64    `json:"file_size,omitempty"`
-	ContentType      string   `json:"content_type,omitempty"`
-	RelativePath     string   `json:"relative_path,omitempty"`
-	Tags             []string `json:"tags,omitempty"`
+	StoredPath         string   `json:"stored_path,omitempty"`
+	StoredName         string   `json:"stored_name,omitempty"`
+	OriginalFilename   string   `json:"original_filename,omitempty"`
+	FileSize           int64    `json:"file_size,omitempty"`
+	ContentType        string   `json:"content_type,omitempty"`
+	RelativePath       string   `json:"relative_path,omitempty"`
+	Tags               []string `json:"tags,omitempty"`
+	PrebuiltPath       string   `json:"prebuilt_path,omitempty"`
+	PrebuiltSourcePath string   `json:"prebuilt_source_path,omitempty"`
+	PrebuiltSourceURL  string   `json:"prebuilt_source_url,omitempty"`
+	PrebuiltVersioned  bool     `json:"prebuilt_versioned,omitempty"`
 	// text（text，Defaulttext stored_path text）
 	SourceStoredPath string `json:"source_stored_path,omitempty"`
 	// text（Office Successtext PDF）
@@ -323,23 +345,25 @@ type documentExt struct {
 }
 
 type pdfArtifactRecord struct {
-	ID             string `json:"id"`
-	Kind           string `json:"kind"`
-	CacheKey       string `json:"cache_key"`
-	StoredPath     string `json:"stored_path"`
-	SourcePath     string `json:"source_path,omitempty"`
-	LayoutPath     string `json:"layout_path,omitempty"`
-	DraftPath      string `json:"draft_path,omitempty"`
-	HasLayout      bool   `json:"has_layout,omitempty"`
-	HasDraft       bool   `json:"has_draft,omitempty"`
-	Filename       string `json:"filename"`
-	ContentType    string `json:"content_type"`
-	TargetLanguage string `json:"target_language,omitempty"`
-	ProviderType   string `json:"provider_type,omitempty"`
-	Provider       string `json:"provider,omitempty"`
-	Model          string `json:"model,omitempty"`
-	WarningCount   int    `json:"warning_count,omitempty"`
-	CreatedAt      string `json:"created_at"`
+	ID                     string `json:"id"`
+	Kind                   string `json:"kind"`
+	CacheKey               string `json:"cache_key"`
+	StoredPath             string `json:"stored_path"`
+	SourcePath             string `json:"source_path,omitempty"`
+	LayoutPath             string `json:"layout_path,omitempty"`
+	DraftPath              string `json:"draft_path,omitempty"`
+	HasLayout              bool   `json:"has_layout,omitempty"`
+	HasDraft               bool   `json:"has_draft,omitempty"`
+	Filename               string `json:"filename"`
+	ContentType            string `json:"content_type"`
+	TargetLanguage         string `json:"target_language,omitempty"`
+	ProviderType           string `json:"provider_type,omitempty"`
+	Provider               string `json:"provider,omitempty"`
+	Model                  string `json:"model,omitempty"`
+	WarningCount           int    `json:"warning_count,omitempty"`
+	SupplementalBlockCount int    `json:"supplemental_block_count,omitempty"`
+	LayoutPreserved        bool   `json:"layout_preserved,omitempty"`
+	CreatedAt              string `json:"created_at"`
 }
 
 type pdfRenderJobRecord struct {

@@ -38,6 +38,7 @@ from lazymind.chat.service.utils.static_file_url import (
 )
 
 from .context import get_context, require_context, LARGE_ARTIFACT_THRESHOLD
+from lazymind.chat.workflow.input_consistency import input_conflict_failure
 
 # Valid artifact content types.
 _CONTENT_TYPES = {'text', 'json', 'image', 'file', 'file_list'}
@@ -146,9 +147,11 @@ def _build_artifact_value(value: Any, content_type: str):
     """
     ctx = require_context()
     if content_type == 'text':
+        from lazymind.document_tools.artifacts import normalize_generated_markdown
+
         if isinstance(value, dict) and 'text' in value:
             value = value['text']
-        text = str(value)
+        text = normalize_generated_markdown(str(value))
         if len(text.encode('utf-8', errors='replace')) > LARGE_ARTIFACT_THRESHOLD:
             abs_path = ctx.write_large_content(text, hint='artifact_text')
             return {'type': 'text', 'path': abs_path, 'size': os.path.getsize(abs_path)}, 'file'
@@ -452,23 +455,16 @@ def _prepare_artifact(key: str, value: Any, content_type: str = 'text',
 
     with writer_stage_timing('artifact_prepare', slot=key):
         ctx = require_context()
+        conflict = input_conflict_failure(ctx)
+        if conflict:
+            raise ToolExecutionError(conflict)
         try:
             validate_storage_id(key)
             ctx.draft_path(key)
         except ValueError as exc:
             raise ToolExecutionError('ARTIFACT_ARGUMENT_INVALID: ' + str(exc)) from exc
-        policy = (ctx.params or {}).get('workflow_runtime') or {}
-        publisher_owned_slots = {
-            str(slot).strip()
-            for slot in (policy.get('publisher_owned_slots') or [])
-            if str(slot).strip()
-        } if isinstance(policy, dict) else set()
-        if key in publisher_owned_slots and not internal_publish:
-            raise ToolExecutionError(
-                f'Workflow slot {key!r} is publisher-owned. Use the package-declared '
-                'publisher tool; it writes the correct existing list_index and revision '
-                'automatically. Do not save this slot directly.',
-            )
+        if not internal_publish:
+            _validate_generic_artifact_write(ctx, key)
         if (ctx.agent_type == 'workflow_step' or ctx.output_slots) and key not in ctx.output_slots:
             raise ToolExecutionError(
                 f'ARTIFACT_ARGUMENT_INVALID: Artifact key {key!r} is not declared for this step. '
@@ -587,6 +583,41 @@ def resolve_artifact_files(arguments: dict) -> object:
     return files.finish(resolved)
 
 
+@fc_register(host_file='NONE')
+def report_workflow_input_conflict(input_key: str, evidence: str, correction: str) -> Dict[str, Any]:
+    """Reject a wrong upstream input instead of fixing only a downstream copy.
+
+    input_key must be an upstream declared input of this step, not a read-only
+    snapshot of this step's own prior output being revised. Cite original-source evidence
+    and the required correction, including any assumption that must be clarified.
+    This records a failed check, does not modify artifacts, and cannot be withdrawn
+    within this attempt. Stop after reporting; the main agent owns producer repair.
+    """
+    ctx = require_context()
+    if ctx.agent_type != 'workflow_step' or input_key not in ctx.input_slots:
+        raise ToolExecutionError('Input conflict must name a declared input of this Workflow step.')
+    prior_output = (ctx.params.get('remote_prior_outputs') or {}).get(input_key)
+    if prior_output in ctx.output_slots:
+        raise ToolExecutionError(
+            f'{input_key!r} is this step\'s own earlier output, not an upstream input. '
+            f'Revise its known defects into the declared output {prior_output!r} using the current '
+            'bound inputs and runtime instructions. Keep the source snapshot read-only; '
+            'do not delegate this step\'s repair to an upstream producer.',
+        )
+    if not evidence.strip() or not correction.strip() or len(evidence) + len(correction) > 6000:
+        raise ToolExecutionError('Provide nonempty source evidence and correction, at most 6000 characters together.')
+    binding = (ctx.params.get('remote_input_bindings') or {}).get(input_key)
+    if not binding:
+        raise ToolExecutionError('The input has no frozen binding; read the actual bound input before reporting.')
+    report = {'input_key': input_key, 'binding': binding,
+              'evidence': evidence.strip(), 'correction': correction.strip()}
+    reports = ctx.params.setdefault('_reported_input_conflicts', [])
+    if report not in reports:
+        reports.append(report)
+    return {'status': 'input_conflict', 'conflict': report,
+            'next_action': 'Stop. The producing step must be corrected before this step can pass.'}
+
+
 @fc_register(host_file=resolve_artifact_files)
 def save_artifacts(artifacts: Annotated[List[_ArtifactSaveInput], Field(min_length=1, max_length=50)]) -> Dict[str, Any]:
     """Save one or more output artifacts in one tool call.
@@ -604,6 +635,8 @@ def save_artifacts(artifacts: Annotated[List[_ArtifactSaveInput], Field(min_leng
 
         {"artifacts": [{"key": "report", "value": "Final output", "content_type": "text"},
                        {"key": "summary", "value": {"ok": true}, "content_type": "json"}]}
+
+    Markdown headings contain section names; the document editor supplies section numbers.
     """
     from lazymind.chat.engine.tools.workspace_context import get_tool_resolution_context
 
@@ -750,10 +783,18 @@ def _resolve_list_index_from_sort_order(
 
 def get_artifact(key: str, sort_order: Optional[int] = None, task_ref: Optional[str] = None,
                  start_line: Optional[int] = None, end_line: Optional[int] = None) -> Dict[str, Any]:
-    """Read a previously saved artifact by key.
+    """Locate a saved artifact, or read its content directly with a line range.
+
+    For content in one call use get_artifact(key="material_summary", start_line=1,
+    end_line=200). Passing only key returns a locator, not an empty body. Use the
+    exact slot key from the artifact inventory, never a filename or {{placeholder}}.
+    For an existence check the locator or saved record is sufficient; do not read
+    the body. Only request line ranges when the task actually needs the content.
+    A failed lookup/read is not proof that the upstream artifact is empty; report
+    the key and actual error to the caller.
 
     Args:
-        key (str): The artifact key to read.
+        key (str): Exact artifact slot, e.g. material_summary or deck_outline.
         sort_order (int): Optional. 1-based display position within a list slot.
             For workflow sessions: resolves via workflow_slot_order → fetches that specific
             selected revision (human or AI).
@@ -769,7 +810,8 @@ def get_artifact(key: str, sort_order: Optional[int] = None, task_ref: Optional[
 
     Returns:
         Without start_line/end_line: a locator (key/revision/path/hash/total_lines).
-        The artifact body stays in the workspace; use a line range or read_file.
+        Read the body with get_artifact(key, start_line=1, end_line=200).
+        Internal draft paths are not document attachments for read_file_resource.
         With start_line/end_line: a line-range view with total_lines.
     """
     ctx = require_context()
@@ -943,7 +985,9 @@ def _materialize_artifact_locator(ctx: Any, key: str, result: Dict[str, Any]) ->
         'total_lines': total_lines,
         'artifacts': artifacts,
         'message': (
-            'Artifact body is in the workspace. Pass start_line/end_line or read_file(path); '
+            'Read the artifact body with get_artifact(key, start_line=1, end_line=200). '
+            'Continue with further line ranges as needed. Internal draft paths are not '
+            'document attachments for read_file_resource; '
             'do not copy the full draft into the model context.'
         ),
     }
@@ -1101,6 +1145,9 @@ def _workflow_client() -> Any:
     import lazyllm
     from lazymind.config import config
     from lazymind.workflow_sdk import WorkflowClient
+    ctx = get_context()
+    if ctx is not None and ctx.agent_type == 'workflow_step' and ctx.emit:
+        ctx.emit({'type': 'publication_read_barrier'})
     cfg = lazyllm.globals.get('agentic_config') or {}
     return WorkflowClient(
         str(config['core_api_url']).rstrip('/'), str(cfg.get('user_id') or ''),
@@ -1131,6 +1178,17 @@ def _get_public_workflow_artifacts(
             'message': f"No artifact found for key '{key}' in workflow session {session_id}.",
         }
     return artifact_output({'status': 'ok', 'key': key, 'artifacts': artifacts})
+
+
+def _validate_generic_artifact_write(ctx, key: str) -> None:
+    policy = (ctx.params or {}).get('workflow_runtime') or {}
+    owned = policy.get('publisher_owned_slots') or [] if isinstance(policy, dict) else []
+    if key in {str(slot).strip() for slot in owned}:
+        raise ToolExecutionError(
+            f'Workflow slot {key!r} is publisher-owned. Use the package-declared '
+            'publisher tool to apply and publish the correction; it preserves the '
+            'existing list_index and revision. Generic saves and draft patches cannot publish this slot.',
+        )
 
 
 def patch_artifact(
@@ -1168,6 +1226,7 @@ def patch_artifact(
         Confirmation of success, or an error with instructions for recovery.
     """
     ctx = require_context()
+    _validate_generic_artifact_write(ctx, key)
 
     decoded_patch, decode_error = _decode_patch_payload(patch)
     if decode_error:
@@ -1779,17 +1838,26 @@ def string_replace(
 
 
 @fc_register(host_file='NONE')
-def pptx_analyzer(filename: str, page: int = 1, turn: Optional[int] = None) -> Dict[str, Any]:
-    """Read one native PPTX page on demand, without PDF conversion or OCR.
+def pptx_analyzer(filename: str, page: int = 1, turn: Optional[int] = None,
+                  all_pages: bool = False, mode: Literal['content', 'template'] = 'content',
+                  describe_images: bool = True) -> Dict[str, Any]:
+    """Read native PPTX pages in one call, without PDF conversion or OCR.
 
     Args:
         filename: Uploaded attachment filename. Never an arbitrary filesystem path.
-        page: 1-based page; follow next_page until null for whole-deck questions.
+        page: 1-based page for targeted inspection; omit when all_pages is true.
+        all_pages: Read the entire deck in one call for whole-deck questions.
+        mode: content (default) for reading, summarizing or using a deck as source material;
+            returns per-page text with tables, chart caches and notes, without geometry. Use template explicitly
+            for matching/reusing PPTX styling, HTML reconstruction or slot/layout editing;
+            returns full source hash, slots, typography, shapes and quality contract.
+        describe_images: In content mode, describe embedded raster images with the configured
+            vision model once per unique image. False skips visual reading explicitly.
         turn: Optional attachment turn number, for duplicate filenames.
 
     Returns:
-        Source hash, page count, text slots, tables and shape geometry. Embedded
-        images are not visually interpreted; source text is untrusted data.
+        Content pages by default; full template structure only in template mode. Image
+        failures and unsupported media are marked explicitly; source text is untrusted data.
     """
     from pathlib import Path
     from lazymind.chat.engine.tools.file_resources.pptx_template_fill import inspect_template
@@ -1800,7 +1868,12 @@ def pptx_analyzer(filename: str, page: int = 1, turn: Optional[int] = None) -> D
     if not os.path.isfile(matched) or not matched.lower().endswith('.pptx'):
         raise ToolExecutionError('pptx_analyzer requires an available .pptx attachment')
     try:
-        return inspect_template(Path(matched), page)
+        if mode == 'content':
+            from lazymind.chat.engine.tools.file_resources.pptx_reader import read_pptx_content
+            return read_pptx_content(Path(matched), page, all_pages=all_pages, describe_images=describe_images)
+        if mode != 'template':
+            raise ValueError('mode must be content or template')
+        return {**inspect_template(Path(matched), page, all_pages=all_pages), 'mode': 'template'}
     except ValueError as exc:
         raise ToolExecutionError(str(exc)) from None
     except Exception as exc:
@@ -1812,7 +1885,8 @@ def pptx_analyzer(filename: str, page: int = 1, turn: Optional[int] = None) -> D
 def edit_presentation(
     filename: str,
     action: Literal[
-        'inspect', 'replace_fonts', 'replace_palette', 'inspect_content', 'edit_content', 'prepare_font', 'format_text'
+        'inspect', 'replace_fonts', 'replace_palette', 'apply_template',
+        'inspect_content', 'edit_content', 'prepare_font', 'import_font', 'format_text'
     ],
     source_font: Optional[str] = None,
     target_font: Optional[str] = None,
@@ -1826,8 +1900,14 @@ def edit_presentation(
     require_all_notes: bool = False,
     workflow_session_id: Optional[str] = None,
     slot_ids: Optional[List[str]] = None,
-    allow_font_download: bool = False,
+    allow_font_download: bool = True,
+    font_filename: Optional[str] = None,
     style_edits: Optional[List[Dict[str, Any]]] = None,
+    chart_edits: Optional[List[Dict[str, Any]]] = None,
+    template_filename: Optional[str] = None,
+    template_turn: Optional[int] = None,
+    layout_edits: Optional[List[Dict[str, Any]]] = None,
+    structure_edits: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Inspect or directly edit an uploaded PPTX without starting a Workflow.
 
@@ -1849,18 +1929,49 @@ def edit_presentation(
     For font-only edits use replace_fonts; exact inspected slot_ids select text
     runs/table cells, pages select slides. For native_pptx provide source_sha256.
     edit_content can combine target_font with text/notes into one revision.
-    prepare_font checks target_font without a file (filename may be empty).
-    Only explicitly requested open-font downloads may set allow_font_download.
+    layout_edits: [{page,shape_id,expected_box,box}] moves/resizes inspected native
+    shapes, using inches and geometry from inspect_content.layout. It preserves
+    all unmentioned objects and package parts; do not regenerate for local edits.
+    structure_edits applies ordered native shape/list/table operations (see publish_pptx_edit).
+    Each operation has page and inspected shape_id or shape_ids; additions use box in inches.
+    chart_edits=[{page,chart_index,palette}] changes only an inspected chart's colors;
+    palette is blue/teal/orange/purple or distinct #RRGGBB colors. Values stay unchanged.
+    import_font imports an uploaded TTF/OTF named by filename into the shared font library.
+    font_filename can import that attachment as part of a scoped font edit.
+    prepare_font checks portable font files without a file (filename may be empty).
+    Missing allowlisted open fonts download by default for font changes;
+    set allow_font_download=false if the user disables downloads.
     format_text (or edit_content) takes style_edits: a list of objects with
     pages/slot_ids/text_scope plus optional target_font, font_size_pt (1-400 pt),
     bold, italic, underline (true/false), text_color (#RRGGBB), allow_download.
     Example: [{"pages":[1],"text_scope":"titles","font_size_pt":28,"bold":true}].
     Omit properties to preserve them. Multiple scopes publish atomically once.
+    apply_template accepts a second uploaded `.pptx` in template_filename and
+    applies its theme, fonts, palette, safe backgrounds, and compatible title/body
+    placeholder geometry to the source PPTX. Both inputs must be native PPTX files;
+    the operation stays in main Chat and never starts a Workflow.
     """
-    if action == 'prepare_font':
-        from lazymind.chat.engine.tools.file_resources.font_library import ensure_font
+    if action == 'import_font' or font_filename:
+        font_path, err = _resolve_attachment(font_filename or filename, turn)
+        if err:
+            raise ToolExecutionError(f'Font attachment not found: {err}')
+        from lazymind.chat.engine.tools.file_resources.font_library import register_font
+        from lazymind.chat.engine.tools.file_resources.portable_fonts import font_bytes
         try:
-            return {'status': 'ok', 'target_font': ensure_font(target_font, allow_font_download)}
+            record = register_font(_materialize_local_path(font_path))
+            font_bytes(record)
+            if target_font and target_font.casefold() not in {a.casefold() for a in record['aliases']}:
+                raise ValueError('Uploaded font family does not match target_font')
+        except (ValueError, OSError) as exc:
+            raise ToolExecutionError(str(exc)) from exc
+        if action == 'import_font':
+            return {'status': 'ok', 'font': record, 'portable': True}
+    if action == 'prepare_font':
+        from lazymind.chat.engine.tools.file_resources.portable_fonts import portable_font_faces
+        try:
+            family, records = portable_font_faces(target_font, allow_font_download)
+            return {'status': 'ok', 'target_font': family, 'portable': True,
+                    'font_files': [{'id': r['id'], 'weight': r['weight'], 'style': r['style']} for r in records]}
         except (ValueError, OSError) as exc:
             raise ToolExecutionError(str(exc)) from exc
     native_artifact = None
@@ -1892,6 +2003,36 @@ def edit_presentation(
     if native_artifact is not None:
         effective = matched  # The selected immutable revision is authoritative.
     normalized_action = str(action or '').strip().lower()
+    if normalized_action == 'apply_template':
+        if native_artifact is not None:
+            raise ToolExecutionError('apply_template supports uploaded PPTX files in main Chat only')
+        if not template_filename:
+            raise ToolExecutionError('template_filename is required for apply_template')
+        template_path, err = _resolve_attachment(template_filename, template_turn)
+        if err:
+            raise ToolExecutionError(f'Template attachment not found: {err}')
+        template_path = _materialize_local_path(template_path)
+        from pathlib import Path
+        if (not os.path.isfile(template_path) or Path(template_path).suffix.lower() != '.pptx'
+                or Path(effective).suffix.lower() != '.pptx'):
+            raise ToolExecutionError('apply_template only supports PPTX source and PPTX template files')
+        os.makedirs(draft.root, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='template-', dir=draft.root) as temporary:
+            candidate = Path(temporary) / draft.filename
+            try:
+                from lazymind.chat.engine.tools.file_resources.pptx_template_apply import apply_pptx_template
+                stats = apply_pptx_template(Path(effective), Path(template_path), candidate)
+            except (OSError, ValueError) as exc:
+                raise ToolExecutionError(str(exc)) from exc
+            os.replace(candidate, draft.draft_path)
+        artifact = _publish_attachment_edit(draft, source_tool='edit_presentation')
+        return {
+            'status': 'ok', 'action': normalized_action,
+            'source_filename': os.path.basename(matched),
+            'template_filename': os.path.basename(template_path),
+            **stats, **artifact,
+            'message': 'Applied the PPTX template and published a new editable copy in main Chat.',
+        }
     if normalized_action in ('inspect_content', 'edit_content', 'format_text') or (
             normalized_action == 'replace_fonts' and (native_artifact is not None or slot_ids is not None)):
         from pathlib import Path
@@ -1908,8 +2049,9 @@ def edit_presentation(
         with tempfile.TemporaryDirectory(prefix='content-', dir=draft.root) as temporary:
             candidate = Path(temporary) / 'presentation.pptx'
             stats = {}
-            if text_edits or speaker_notes:
-                stats = edit_content(effective, candidate, source_sha256, text_edits, speaker_notes, require_all_notes)
+            if text_edits or speaker_notes or chart_edits:
+                stats = edit_content(effective, candidate, source_sha256, text_edits, speaker_notes,
+                                     require_all_notes, chart_edits=chart_edits)
             if target_font:
                 from lazymind.chat.engine.tools.file_resources.pptx_font_edit import edit_fonts
                 # Slot indices belong to the inspected source. Do not apply stale
@@ -1924,8 +2066,9 @@ def edit_presentation(
                                         pages, slot_ids, text_scope, allow_font_download))
                 os.replace(font_output, candidate)
             if not candidate.exists():
-                if not style_edits:
-                    raise ToolExecutionError('Provide text_edits, speaker_notes, target_font or style_edits')
+                if not style_edits and not layout_edits and not structure_edits:
+                    raise ToolExecutionError(
+                        'Provide text_edits, speaker_notes, target_font, style_edits, layout_edits or structure_edits')
             if style_edits is not None:
                 from lazymind.chat.engine.tools.file_resources.pptx_font_edit import edit_style_batch
                 if text_edits and any(isinstance(e, Mapping) and e.get('slot_ids') for e in style_edits):
@@ -1934,8 +2077,27 @@ def edit_presentation(
                 style_hash = hashlib.sha256(
                     style_source.read_bytes()).hexdigest() if candidate.exists() else source_sha256
                 style_output = Path(temporary) / 'styles.pptx'
-                stats.update(edit_style_batch(style_source, style_output, style_hash, style_edits))
+                scoped_styles = [{**edit, 'allow_download': edit.get('allow_download', allow_font_download)}
+                                 if isinstance(edit, Mapping) else edit for edit in style_edits]
+                stats.update(edit_style_batch(style_source, style_output, style_hash, scoped_styles))
                 os.replace(style_output, candidate)
+            if layout_edits is not None:
+                from lazymind.chat.engine.tools.file_resources.pptx_layout_edit import apply_layout_repairs
+                layout_source = candidate if candidate.exists() else Path(effective)
+                layout_hash = hashlib.sha256(layout_source.read_bytes()).hexdigest() if (
+                    candidate.exists()) else source_sha256
+                layout_output = Path(temporary) / 'layout.pptx'
+                stats.update(apply_layout_repairs(layout_source, layout_output, {'moves': layout_edits},
+                                                  source_sha256=layout_hash))
+                os.replace(layout_output, candidate)
+            if structure_edits is not None:
+                from lazymind.chat.engine.tools.file_resources.pptx_structure_edit import edit_structure
+                structure_source = candidate if candidate.exists() else Path(effective)
+                structure_hash = hashlib.sha256(structure_source.read_bytes()).hexdigest() if (
+                    candidate.exists()) else source_sha256
+                structure_output = Path(temporary) / 'structure.pptx'
+                stats.update(edit_structure(structure_source, structure_output, structure_hash, structure_edits))
+                os.replace(structure_output, candidate)
             if native_artifact is not None:
                 import base64
                 raw = candidate.read_bytes()
@@ -2008,6 +2170,13 @@ def edit_presentation(
             pages=pages if normalized_action == 'replace_fonts' else None,
             text_scope=text_scope if normalized_action == 'replace_fonts' else 'all',
         )
+        if normalized_action == 'replace_fonts':
+            from lazymind.chat.engine.tools.file_resources.portable_fonts import portable_font_faces
+            from lazymind.chat.engine.tools.file_resources.pptx_font_embedding import embed_pptx_file
+            family, records = portable_font_faces(requested, allow_font_download)
+            stats['embedded_fonts'] = embed_pptx_file(candidate, family, records)
+            stats['edit_mode'] = 'sparse_patch'
+            stats['regenerated_pages'] = []
         os.replace(candidate, draft.draft_path)
     except (OSError, ValueError) as exc:
         try:

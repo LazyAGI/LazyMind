@@ -29,7 +29,7 @@ LazyMind:
 | SenseNova skill piece | In this workflow? | Why |
 |---|---|---|
 | `sn-ppt-standard` run_stage + prompts | Yes → `runtime/` | HTML generation |
-| `export_pptx` (Playwright) | Yes → `runtime/scripts/export_pptx/` | Used by **UI/API** editable export only — **not** a skill tool |
+| `export_pptx` (Playwright) | Yes → `runtime/scripts/export_pptx/` | Shared by UI/API export and the explicit file-delivery tools |
 | `sn-image-base` T2I runner | No | Removed; AI material images use framework `image_generator` in collect_materials |
 | `sn-ppt-entry` | No | Replaced by `ppt_init_deck` + workflow scenario |
 | `sn-ppt-creative` | No | Not used (standard HTML mode only) |
@@ -42,7 +42,7 @@ specific file into `runtime/` and note it here.
 
 ## Material images → final HTML
 
-`collect_materials` always follows analysis. It searches a supplied KB first and
+`collect_materials` follows analysis when source evidence is required. It searches a supplied KB first and
 uses web tools only for a concrete gap; it can complete without web access when
 the request, uploads, or KB are sufficient:
 
@@ -50,7 +50,7 @@ the request, uploads, or KB are sufficient:
 image result does not fail collection or block outline/page generation; the deck
 can use CSS, SVG, and ECharts instead.
 
-1. KB/web hits → `ppt_register_material_images`
+1. KB/web/PDF candidates → `ppt_inspect_material_images` → select → `ppt_register_material_images`
 2. **Only if the user explicitly asks** for AI-generated material images →
    `ppt_generate_material_images` (framework `image_generator`) → same Pool B
 3. Every registered visual is published as an ordered `image` artifact, so the
@@ -58,8 +58,8 @@ can use CSS, SVG, and ECharts instead.
    instead of local paths
 4. `ppt_build_outline` auto-inits the deck and attaches them into
    `info_pack.user_assets.reference_images`, then publishes one Markdown `deck_outline`
-5. `plan_page_prompts` publishes one editable `slide_outline` prompt per page;
-   outline assigns `use_image.reference_image_index`
+5. `plan_page_prompts` publishes one complete editable `slide_outline` per page
+   and a separate `speaker_notes_source` file
 6. `ppt_generate_pages` runs asset-plan + batch-page-html (incl. UI edits) and
    embeds foreground `<img>`
 
@@ -71,16 +71,20 @@ Startup clarification asks whether the user wants a dedicated AI background for
 every slide. The default remains the export-safe CSS/SVG path unless the user
 explicitly enables it.
 
-When enabled, background creation is split into an automatic prompt stage and a human image checkpoint
-immediately after material collection and before outline generation:
+When enabled, background creation has a prompt stage and a generation
+stage before outline planning. Host approval mode controls review pauses:
 
 1. `plan_background_prompts` publishes one editable prompt per page without pausing for approval. Every
    prompt repeats the same visual-series anchor (palette, medium, light,
    texture, camera grammar, edge-detail strategy, recurring motif) while its
    page scene evolves with the deck narrative.
 2. `generate_backgrounds` sends the approved prompts to the configured framework
-   `image_generator`, writes `images/page_NNN_background.*`, publishes aligned
+   `image_generator`, writes `images/page_NNN_background.*`, normalizes to 1280×720, then publishes aligned
    `background_images`, and records `background_images.json`.
+   Pixel inspection is advisory: report findings or unavailable checks without
+   blocking publication or automatically regenerating usable files. Generation
+   prompts still request no text; provider-added generation labels/watermarks do
+   not fail the step.
 
 The prompt step prepares the conversation-scoped deck first; `build_outline`
 later reuses that same deck so approved prompts and generated files are retained.
@@ -105,16 +109,22 @@ and provider reason instead of silently falling back.
 
 ## Optional PPTX template
 
-The startup Ask card exposes a conditional `.pptx` upload. The file remains a
-normal conversation attachment and is bound to the external `template_pptx`
-material. It is never treated as source evidence.
+At startup, ask the user to choose interactive HTML with PPTX export or direct
+native PPTX whenever the request leaves the route open. Reuse an explicit or
+previously confirmed choice. Bind a supplied template to `template_pptx`.
+Both template routes skip style questions and AI backgrounds. HTML recreates
+the template style with components, without using full-slide background images.
+Native PPTX composition can repeat, omit and reorder source layouts to meet the
+requested page count. Template samples are not evidence; a prior work deck may also be evidence when
+the user designates it as such. The selected route is saved as
+`presentation_output_format`; missing route data requires resuming analysis.
 
 When a template is present, `generate_ppt` calls `ppt_analyze_template` first.
 The analyzer caches the original template plus a deterministic OOXML profile
 (slide size, masters, layouts/placeholders, theme fonts and theme colors) and
 applies its palette, typography and layout hints to the existing deck-wide HTML
-style contract before page rendering. Template analysis stays inside the final
-step rather than adding another Workflow checkpoint.
+style contract before page rendering. Whole-template reading happens in analysis; generation reuses and validates
+the bound template before composition, without another visible checkpoint.
 
 ## Deck storage (conversation-scoped)
 
@@ -199,13 +209,103 @@ deletion comes back: the rewriter keeps four columns and the generator invents a
 filler card. `ppt_patch_page_outline` warns about this, and both page prompts
 forbid padding a grid.
 
+## Batch partial edits
+
+After generation, requests such as “把第 2、3 页的卡片加宽”, “给这张表加一列负责人”,
+“删除第 4 行”, “把要点改为编号列表” use the existing presentation revision.
+No material collection, outline generation, or full slide generation runs.
+
+| Operation | Native PPTX | HTML deck |
+| --- | --- | --- |
+| Position and size | Move/resize selected shape IDs; exact boxes in inches | Explicit CSS size/position; relative numeric inline dimensions |
+| Layout | Align edges/centers, distribute, front/back, duplicate text/shapes/pictures | Scoped CSS changes and existing sibling insertion |
+| Add objects | Native text box, list, editable table | Text, ordered/unordered list, table inside an existing container |
+| List edits | Replace list; insert/change/delete items | Replace list; insert/change/delete items |
+| Table edits | Change cells; insert/delete rows and columns | Change cells; insert/delete rows and columns |
+| Delete objects | Delete selected shape IDs | Delete selected element IDs/groups |
+
+`inspect_current_pptx` exposes shape IDs, boxes, table values and paragraphs.
+`publish_pptx_edit(structure_edits=[...])` applies ordered operations in memory and
+publishes one revision after validating the inspected source hash. Untouched ZIP
+parts retain their bytes, including notes and font resources. Row/column insertion
+keeps the table box and redistributes dimensions; existing cell styles are reused.
+Merged tables reject structural edits. Removing the final row/column/item requires
+an explicit whole-object deletion. New content may need a preview check for fit.
+
+For HTML, inspect each page with `ppt_read_page_html`, then submit
+`ppt_edit_pages_html(deck_dir, edits_json=[{page,expected_sha256,ops}])`.
+A single operation may use `els` for several targets. Every page is validated
+before writing; publication failure restores local originals and attempts to
+republish them. Preview rollback failures are reported explicitly. This is
+compensating recovery, not a server transaction across multiple page revisions.
+Table/list indices are 1-based in the sequentially edited state. Delete multiple
+indices in descending order. Preserve the outline when content changes so a later
+user-requested redesign can reuse the revised content.
+
+## Font replacement and portable exports
+
+Font-only follow-ups patch existing content; they never call page generation,
+rewrite the outline, move boxes or regenerate unselected pages. Examples:
+
+- “全文字体换成 Noto Sans SC”：`ppt_replace_deck_fonts`, no `pages` filter.
+- “第一页字体换成 Noto Sans SC”：`pages=[1]`.
+- “全部标题字体换成 Noto Serif SC”：`text_scope=titles`.
+- For selected text, inspect its current element/slot ID and patch only that selection.
+
+For native PPTX, title scope means title placeholders; custom text-box titles
+need inspected slot IDs. Chart/SmartArt parts and text baked into images are not
+rewritten by the native text editor and are disclosed in its result.
+
+Missing fonts from the 67-family cloud catalog download automatically; `allow_font_download=false` disables downloads. Other missing
+fonts fail without changing the document. User-provided
+TTF/OTF files can be imported with `ppt_import_font(filename=...)`; native edits
+also accept `font_filename`. System fonts are copied into the managed library
+only when their font metadata permits editable embedding. Restricted fonts and
+fonts missing the selected text's glyphs are rejected.
+
+HTML font edits contain full font data, so preview and editable export do not
+need the original font library or network. Native PPTX edits embed full font
+files without rebuilding slide content. Editable HTML-to-PPTX export validates
+the required font parts and relationships before replacing the exported file;
+failure preserves the previous export. This guarantees packaged font resources,
+not identical rendering in every presentation application. Existing export and
+artifact-size limits still apply; large fonts can cause an explicit size error.
+
 ## Defaults
 
 - Preview: iframe HTML (`preview_html`), auto-published after `page-html` stages
-- Page generation: one HTML-model call per page by default; set
-  `PPT_PAGE_PROMPT_MODE=llm-rewrite` to restore the legacy per-page rewrite call
-- Page concurrency: 4 by default (the tool accepts 1–8; lower it for rate-limited providers)
-- Export: **click Export in WorkflowPanel** (not part of SubAgent tools). Default =
-  browser raster PPTX. Local/Desktop enables editable export automatically after
+- Page generation uses approved complete page prompts directly; rewrite prompts
+  are reserved for requested edits.
+- Page generation is sequential by default; publication preserves approved order.
+- Export: the interactive deck publishes HTML and notes. The panel exports
+  selected HTML on demand, with browser raster PPTX as the default. The native
+  route publishes the PowerPoint file. Local/Desktop enables editable export after
   its dependency bundle is detected; container deployments use
   `LAZYMIND_OUTPUT_EDITABLE_PPT=true`.
+
+
+## Cloud font and presentation asset libraries
+
+`Font/fonts-20261105.zip` and `Ppt-assets/presentation-assets-20261105.zip`
+are hosted in the ModelScope `CarlosShaoting/lazymind-cst` dataset and mirrored
+in Hugging Face `LazyAGI/LazyMind`. Font and image binaries are not bundled in
+this workflow or committed to GitHub. The asset pack contains 318 named icons
+from 12 collections, with original license notices and per-file checksums.
+
+Preparing or resuming a PPT workflow starts background prefetch of both packs.
+The request returns without waiting for downloads. The first consumer waits for
+its pack if prefetch is still running. Downloads try ModelScope first, then
+Hugging Face; failures report the mirror and reason, and later use retries.
+Concurrent processes share a file lock. Exact byte count and SHA256 are verified
+before safe extraction and atomic publication; partial downloads are discarded.
+
+`LAZYMIND_PPT_RESOURCE_CACHE` overrides the disposable download cache (default:
+`~/.cache/lazymind/presentation-resources`). Selected fonts are converted to
+static faces in `LAZYMIND_FONT_DIR` for portable document embedding; downloading
+the catalog does not install all fonts into the operating system. Completed
+HTML/PPTX documents continue carrying their used fonts and asset license notices.
+
+Resource versions, sizes, SHA256 and supported font names are pinned in
+`algorithm/lazymind/presentation_resources.json`. Updating a pack requires
+uploading identical versioned archives to both mirrors and updating that file.
+Never commit archives or the extracted libraries to the code repository.

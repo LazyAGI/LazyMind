@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -22,6 +23,7 @@ import ChatInput, {
   SKILL_DEPOSIT_MIN_USER_TURNS,
   type SkillDepositStats,
 } from "../ChatInput";
+import FollowUpQueue from "../ChatInput/FollowUpQueue";
 import "./index.scss";
 import MessageList from "./components/MessageList";
 import ChatMessageContent from "./components/ChatMessageContent";
@@ -33,6 +35,7 @@ import { useChatConversation } from "./hooks/useChatConversation";
 import { useCiteMessagesInput } from "./hooks/useCiteMessagesInput";
 import { useThinkingCollapse } from "./hooks/useThinkingCollapse";
 import { useUserMessageEdit } from "./hooks/useUserMessageEdit";
+import { useConversationFollowUps } from "./hooks/useConversationFollowUps";
 import type { ChatContainerProps, ChatImperativeProps } from "./types";
 import { useConversationTrail } from "./hooks/useConversationTrail";
 import { ChatServiceApi } from "@/modules/chat/utils/request";
@@ -61,6 +64,7 @@ const SKILL_DEPOSIT_PROMPT_PREFIXES = ["zh-CN", "en-US"].map((language) =>
 );
 
 function getSkillDepositStats(messageList: any[]): SkillDepositStats {
+  const toolTurnsByHistory = new Map<string, number>();
   return messageList.reduce<SkillDepositStats>(
     (stats, item) => {
       if (item?.role === RoleTypes.USER && !item?.is_resumed) {
@@ -73,7 +77,12 @@ function getSkillDepositStats(messageList: any[]): SkillDepositStats {
       if (item?.role === RoleTypes.ASSISTANT && !item?.archived_failure) {
         const toolCallTurns = Number(item.tool_call_turns ?? 0);
         if (Number.isFinite(toolCallTurns) && toolCallTurns > 0) {
-          stats.toolCallTurns += toolCallTurns;
+          // Steering splits one history into several displayed replies, but
+          // their tool counts are cumulative observations of the same run.
+          const historyId = item.original_history_id || item.history_id;
+          const previous = historyId ? toolTurnsByHistory.get(historyId) ?? 0 : 0;
+          stats.toolCallTurns += Math.max(0, toolCallTurns - previous);
+          if (historyId) toolTurnsByHistory.set(historyId, Math.max(previous, toolCallTurns));
         }
       }
       return stats;
@@ -138,6 +147,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       allowMentions = true,
       allowLocalWorkspace = true,
       embeddingReady,
+      vlmReady,
       multimodalEmbeddingReady,
       rerankReady,
       disabledReason,
@@ -145,6 +155,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       disabledAction,
       onConversationSettingsChange,
       initialConversationSettings,
+      paneHidden = false,
       hasWorkflowSession,
       lockedWorkflowMode,
       conversationTrailEnabled = true,
@@ -152,6 +163,9 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       showSkillDeposit = true,
       showConversationConfig = true,
       showModelSelector = true,
+      composerVariant = "default",
+      paperFollowUps = false,
+      modelSelectionDraft = false,
       fixedThinkingDepth,
       concurrentStream = false,
       thinkingDepth,
@@ -174,6 +188,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
     }, []);
     const workspacePermissionSavingRef = useRef(false);
     const [workspacePermissionSaving, setWorkspacePermissionSaving] = useState(false);
+    const [steeringSuspended, setSteeringSuspended] = useState(false);
     const handleWorkspacePermissionSavingChange = useCallback((saving: boolean) => {
       workspacePermissionSavingRef.current = saving;
       setWorkspacePermissionSaving(saving);
@@ -258,8 +273,19 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       onStreamingChange?.(conversation.isStreaming);
       if (conversation.isStreaming) {
         onRequestPendingChange?.(false);
+      } else {
+        setSteeringSuspended(false);
       }
     }, [conversation.isStreaming, onRequestPendingChange, onStreamingChange]);
+
+    const stopGeneration = useCallback(() => {
+      // Stop is asynchronous, but guidance accepted after this point would be
+      // canceled before the runtime can consume it. Hide/disable steering as
+      // soon as the user requests stop while keeping queue auto-dispatch tied
+      // to the authoritative terminal stream event.
+      setSteeringSuspended(true);
+      conversation.stopGeneration();
+    }, [conversation.stopGeneration]);
 
     const unreadConversationId = conversation.currentConversationIdRef.current || sessionId;
     useEffect(() => {
@@ -278,6 +304,29 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
     }, [conversation.regenerate]);
 
     const chatContentRef = conversation.scroll.chatContentRef;
+    const visibleScroll = useRef<{ sessionId?: string; top: number }>();
+    const hiddenScroll = useRef<{ sessionId?: string; top: number }>();
+    const pauseFollowing = conversation.scroll.pauseFollowing;
+    useLayoutEffect(() => {
+      const container = chatContentRef.current;
+      if (!container) return;
+      if (paneHidden) {
+        if (!hiddenScroll.current || hiddenScroll.current.sessionId !== sessionId) {
+          // A floating composer removes the transcript from layout before this effect runs.
+          const lastVisible = visibleScroll.current;
+          hiddenScroll.current = lastVisible && lastVisible.sessionId === sessionId
+            ? lastVisible : { sessionId, top: container.scrollTop };
+        }
+      } else {
+        const saved = hiddenScroll.current;
+        hiddenScroll.current = undefined;
+        // A streaming reply may have advanced the hidden list while it followed the tail.
+        if (saved && saved.sessionId === sessionId && saved.top !== container.scrollTop) {
+          pauseFollowing();
+          container.scrollTop = saved.top;
+        }
+      }
+    }, [chatContentRef, paneHidden, pauseFollowing, sessionId]);
     const handleConversationWheel = useCallback(
       (event: ReactWheelEvent<HTMLDivElement>) => {
         if (event.deltaY === 0) {
@@ -398,7 +447,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       scrollToEnd: conversation.scroll.scrollToEnd,
     });
 
-    const sendMessage = useCallback(
+    const sendNow = useCallback(
       (params: Parameters<typeof conversation.sendMessage>[0]) => {
         if (modelSelectionSavingRef.current || workspacePermissionSavingRef.current) {
           return Promise.resolve(false);
@@ -407,6 +456,36 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
         return conversation.sendMessage(params);
       },
       [collapseAllThinking, conversation.sendMessage],
+    );
+
+    const followUps = useConversationFollowUps({
+      conversationId: sessionId,
+      isStreaming: conversation.isStreaming,
+      sendNow,
+      onSteerAccepted: conversation.showAcceptedSteering,
+    });
+
+    const sendMessage = useCallback(
+      (params: Parameters<typeof conversation.sendMessage>[0]) => {
+        const activeConversationId =
+          conversation.currentConversationIdRef.current || sessionId;
+        if (
+          (conversation.isStreaming || conversation.activeStreamRef.current) &&
+          activeConversationId &&
+          !activeConversationId.startsWith("temp_")
+        ) {
+          return followUps.enqueue(params, activeConversationId);
+        }
+        return sendNow(params);
+      },
+      [
+        conversation.activeStreamRef,
+        conversation.currentConversationIdRef,
+        conversation.isStreaming,
+        followUps.enqueue,
+        sendNow,
+        sessionId,
+      ],
     );
 
     userEditRef.current = userEdit;
@@ -499,6 +578,12 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
     ]);
 
     useImperativeHandle(ref, () => ({
+      getLatestMessageText: () => {
+        const last = conversation.messageListRef.current.findLast(item =>
+          (item.role === RoleTypes.USER || item.role === RoleTypes.ASSISTANT) &&
+          !item.is_resumed && (item.display_delta || item.delta)?.trim());
+        return (last?.display_delta || last?.delta)?.trim().slice(0, 240);
+      },
       replaceMessageList: conversation.replaceMessageList,
       mergeHistoryPage: conversation.mergeHistoryPage,
       createNewChat: conversation.createNewChat,
@@ -508,8 +593,11 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
         citeMessage,
         citeMessages: nextCiteMessages,
         appendCitations = false,
+        appendText = false,
       }) => {
-        conversation.setContent(text);
+        if (text !== undefined) {
+          conversation.setContent(current => appendText && current.trim() ? `${current}\n\n${text}` : text);
+        }
         if (!appendCitations) {
           clearCiteMessages();
         }
@@ -563,6 +651,9 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
         <div className="chat-box">
           <div className="chat-main-column">
             <MessageList
+              paperFollowUps={paperFollowUps}
+              footer={props.messageFooter}
+              vlmReady={vlmReady}
               onFork={props.onFork}
               forkPending={props.forkPending}
               messageList={conversation.messageList}
@@ -604,7 +695,10 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
               updateAssistantMessage={conversation.updateAssistantMessage}
               onCiteMessage={handleAddCiteMessage}
               onOpenSideChat={onOpenSideChat}
-              onScroll={conversation.scroll.handleScroll}
+              onScroll={() => {
+                if (!paneHidden && chatContentRef.current) visibleScroll.current = { sessionId, top: chatContentRef.current.scrollTop };
+                conversation.scroll.handleScroll();
+              }}
               chatContentRef={conversation.scroll.chatContentRef}
               sessionId={sessionId}
               editingUserMessageIndex={userEdit.editingUserMessageIndex}
@@ -641,6 +735,17 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
               value={conversation.content}
               onChange={conversation.setContent}
               onSend={sendMessage}
+              followUpQueue={(
+                <FollowUpQueue
+                  items={followUps.items}
+                  isStreaming={conversation.isStreaming && !steeringSuspended && followUps.supportsSteering}
+                  onSteer={(item) => void followUps.steer(item)}
+                  onRetry={(item) => void followUps.retry(item)}
+                  onRemove={(item) => void followUps.remove(item)}
+                  onUpdate={(item, text) => void followUps.update(item, text)}
+                  onReorder={(orderedIds) => void followUps.reorder(orderedIds)}
+                />
+              )}
               openHistory={
                 setShowHistoryList ? () => setShowHistoryList(true) : undefined
               }
@@ -659,12 +764,14 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
               allowMentions={allowMentions}
               allowLocalWorkspace={allowLocalWorkspace}
               embeddingReady={embeddingReady}
+              vlmReady={vlmReady}
               multimodalEmbeddingReady={multimodalEmbeddingReady}
               rerankReady={rerankReady}
               sessionId={sessionId}
+              launchAgentProfile={props.launchAgentProfile}
               isStreaming={conversation.isStreaming}
               canStopGeneration={conversation.canStopGeneration}
-              onStopGeneration={conversation.stopGeneration}
+              onStopGeneration={stopGeneration}
               disabled={!canChat || conversation.runtimeWaiting}
               disabledReason={canChat ? undefined : disabledReason}
               disabledDescription={canChat ? undefined : disabledDescription}
@@ -688,6 +795,9 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
               showSkillDeposit={showSkillDeposit}
               showConversationConfig={showConversationConfig}
               showModelSelector={showModelSelector}
+              placeholder={composerVariant === "paper" ? t("paperShell.askPlaceholder") : undefined}
+              composerVariant={composerVariant}
+              modelSelectionDraft={modelSelectionDraft}
               modelSelectorBusy={conversation.runtimeWaiting}
               onModelSelectionSavingChange={handleModelSelectionSavingChange}
               onWorkspacePermissionSavingChange={handleWorkspacePermissionSavingChange}

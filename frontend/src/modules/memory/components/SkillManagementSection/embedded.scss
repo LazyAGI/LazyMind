@@ -257,7 +257,7 @@
     .memory-skill-resource-rail { flex-basis: 148px; padding-inline: 7px; }
     .memory-skill-toolbar { padding: 16px; }
     .memory-skill-installed-filters { padding-inline: 16px; }
-    .memory-skill-market { padding-inline: 16px; }
+    .memory-skill-market-scroll { padding-inline: 16px; }
   }
   @media (max-width: 760px) {
     flex-direction: column;
@@ -319,10 +319,10 @@
   }
 }
 
-// Keep toolbar and cards on the same gutters at intermediate viewport widths.
-.memory-skill-management .memory-skill-toolbar { padding-inline: var(--market-gutter, 24px); }
-.memory-skill-management .memory-skill-market { padding-inline: var(--market-gutter, 24px); }
-@container skill-market (max-width: 560px) {
+// One gutter rule for the marketplace heading and the scrolling card content.
+.memory-skill-management .memory-skill-toolbar,
+.memory-skill-management .memory-skill-market-scroll { padding-inline: 24px; }
+@container (max-width: 820px) {
   .memory-skill-management .memory-skill-toolbar,
-  .memory-skill-management .memory-skill-market { padding-inline: 16px; }
+  .memory-skill-management .memory-skill-market-scroll { padding-inline: 16px; }
 }

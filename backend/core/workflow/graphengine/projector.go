@@ -1,6 +1,59 @@
 package graphengine
 
-import "sort"
+import (
+	"fmt"
+	"sort"
+
+	"lazymind/core/common/executionstatus"
+)
+
+// ResolveRouteTarget preserves a tool's destination while entering the inserted
+// chain first. Only an explicit, unique alias through unconditional edges is valid;
+// arbitrary reachability must never let a tool jump over required work.
+func ResolveRouteTarget(graph *CompiledStateGraph, from, target string) (string, error) {
+	var matches []CompiledEdge
+	direct := false
+	for _, edge := range graph.ControlEdges {
+		if edge.From != from {
+			continue
+		}
+		direct = direct || edge.To == target
+		for _, alias := range edge.TargetAliases {
+			if alias == target {
+				matches = append(matches, edge)
+			}
+		}
+	}
+	if len(matches) == 0 {
+		return target, nil
+	}
+	if len(matches) != 1 || direct {
+		return "", fmt.Errorf("ambiguous route target alias %q from %q", target, from)
+	}
+	if _, ok := graph.Nodes[target]; !ok && target != "__end__" {
+		return "", fmt.Errorf("route target alias %q is not a task step", target)
+	}
+	entry := matches[0].To
+	seen := map[string]bool{}
+	for current := entry; current != target; {
+		node, exists := graph.Nodes[current]
+		if !exists || seen[current] || node.SkipIf != nil {
+			return "", fmt.Errorf("route target alias %q has no unconditional insertion chain", target)
+		}
+		seen[current] = true
+		var next []CompiledEdge
+		for _, edge := range graph.ControlEdges {
+			if edge.From == current {
+				next = append(next, edge)
+			}
+		}
+		if len(next) != 1 || next[0].When != "" || next[0].Legacy != "" || next[0].Condition != nil {
+			return "", fmt.Errorf("route target alias %q crosses a conditional or branching step", target)
+		}
+		current = next[0].To
+	}
+	return entry, nil
+}
 
 func DecideRoute(graph *CompiledStateGraph, from string, materials []MaterialValue) RouteDecision {
 	decision := RouteDecision{}
@@ -103,6 +156,7 @@ func Project(graph *CompiledStateGraph, snapshot RuntimeSnapshot) Projection {
 	latest := map[string]AttemptFact{}
 	stale := map[string]bool{}
 	for _, attempt := range snapshot.Attempts {
+		attempt.Status = executionstatus.Normalize(attempt.Status)
 		if attempt.Validity == "stale" {
 			stale[attempt.StepID] = true
 			continue
@@ -127,6 +181,10 @@ func Project(graph *CompiledStateGraph, snapshot RuntimeSnapshot) Projection {
 		} else {
 			routes[route.From] = route
 		}
+	}
+	// Candidate exits are not a selected route until its decision is persisted.
+	for from := range routes {
+		projection.DecidedRoutes = append(projection.DecidedRoutes, from)
 	}
 	edgesByFrom := map[string][]CompiledEdge{}
 	for _, edge := range graph.ControlEdges {
@@ -176,6 +234,28 @@ func Project(graph *CompiledStateGraph, snapshot RuntimeSnapshot) Projection {
 		}
 	}
 
+	// A pruned direct entry can still be a future step of the selected branch.
+	futureTargets := map[string]bool{}
+	var visitFuture func(string)
+	visitFuture = func(from string) {
+		if futureTargets[from] {
+			return
+		}
+		futureTargets[from] = true
+		if fact, ok := routes[from]; ok {
+			for _, to := range fact.Activated {
+				visitFuture(to)
+			}
+		} else {
+			for _, edge := range edgesByFrom[from] {
+				visitFuture(edge.To)
+			}
+		}
+	}
+	for id := range activeTargets {
+		visitFuture(id)
+	}
+
 	for id := range graph.Nodes {
 		attempt, hasAttempt := latest[id]
 		nodeMode := graph.Nodes[id].Mode
@@ -192,9 +272,9 @@ func Project(graph *CompiledStateGraph, snapshot RuntimeSnapshot) Projection {
 			case "succeeded":
 				projection.Past = append(projection.Past, id)
 				projection.Rewindable = append(projection.Rewindable, id)
-			case "pending", "queued", "claimed", "running", "waiting", "failed", "interrupted", "cancelled", "canceled":
+			case "pending", "queued", "claimed", "running", "waiting", "failed", "interrupted", "canceled":
 				projection.Current = append(projection.Current, id)
-				if attempt.Status == "failed" || attempt.Status == "interrupted" || attempt.Status == "cancelled" || attempt.Status == "canceled" {
+				if attempt.Status == "failed" || attempt.Status == "interrupted" || attempt.Status == "canceled" {
 					projection.Retryable = append(projection.Retryable, id)
 				}
 			}
@@ -203,11 +283,11 @@ func Project(graph *CompiledStateGraph, snapshot RuntimeSnapshot) Projection {
 			node.Branch = "bypassed"
 			projection.Bypassed = append(projection.Bypassed, id)
 		}
-		if prunedTargets[id] && !activeTargets[id] {
+		if prunedTargets[id] && !futureTargets[id] {
 			node.Branch = "pruned"
 			projection.Pruned = append(projection.Pruned, id)
 		}
-		terminalAttempt := hasAttempt && (attempt.Status == "succeeded" || attempt.Status == "pending" || attempt.Status == "queued" || attempt.Status == "claimed" || attempt.Status == "running" || attempt.Status == "waiting" || attempt.Status == "failed" || attempt.Status == "interrupted" || attempt.Status == "cancelled" || attempt.Status == "canceled")
+		terminalAttempt := hasAttempt && (attempt.Status == "succeeded" || attempt.Status == "pending" || attempt.Status == "queued" || attempt.Status == "claimed" || attempt.Status == "running" || attempt.Status == "waiting" || attempt.Status == "failed" || attempt.Status == "interrupted" || attempt.Status == "canceled")
 		if activeTargets[id] && !terminalAttempt && !bypassed[id] {
 			node.Reachability = "reachable"
 			node.Evaluation = Evaluate(graph.Nodes[id].Input, materials)
@@ -258,7 +338,7 @@ func projectedEdgeKey(edge CompiledEdge) string {
 }
 
 func sortProjection(p *Projection) {
-	for _, values := range []*[]string{&p.Past, &p.Current, &p.Reachable, &p.Ready, &p.Retryable, &p.Rewindable, &p.Continue, &p.Blocked, &p.Stale, &p.Pruned, &p.Bypassed} {
+	for _, values := range []*[]string{&p.DecidedRoutes, &p.Past, &p.Current, &p.Reachable, &p.Ready, &p.Retryable, &p.Rewindable, &p.Continue, &p.Blocked, &p.Stale, &p.Pruned, &p.Bypassed} {
 		sort.Strings(*values)
 	}
 }

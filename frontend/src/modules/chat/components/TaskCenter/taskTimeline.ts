@@ -2,6 +2,7 @@ import type { SubAgentTask } from "@/modules/chat/store/taskCenter";
 import type { WorkflowSessionStep } from "@/modules/chat/store/workflowPanel";
 
 import type { OrdinaryTaskView } from "@/modules/chat/types/ordinaryTask";
+import { workflowTaskDisplayStatus } from "@/modules/chat/utils/workflowTaskStatus";
 
 export type OrdinaryTaskState =
   | "complete"
@@ -9,10 +10,11 @@ export type OrdinaryTaskState =
   | "waiting"
   | "failed"
   | "canceled"
-  | "interrupted"
+  | "paused"
   | "outdated";
 
 export interface OrdinaryTaskItem {
+  stageLabel?: string;
   id: string;
   task?: SubAgentTask;
   ordinary?: OrdinaryTaskView;
@@ -98,12 +100,18 @@ function taskState(
   task: SubAgentTask | undefined,
   step: WorkflowSessionStep | undefined,
   validity?: "effective" | "stale",
+  pausedWorkflowSessionId?: string,
 ): OrdinaryTaskState {
   if (validity === "stale") return "outdated";
-  const status = step?.ordinary?.status || step?.status || task?.ordinary?.status || task?.status;
+  if (step?.ordinary?.input_required || task?.ordinary?.input_required
+    || (task?.status === "interrupted" && task.current_phase === "awaiting_input")) return "waiting";
+  const rawStatus = step?.ordinary?.status || step?.status || task?.ordinary?.status || task?.status;
+  const workflowPaused = pausedWorkflowSessionId && (step?.session_id === pausedWorkflowSessionId
+    || task?.ordinary?.session_id === pausedWorkflowSessionId);
+  const status = workflowTaskDisplayStatus(rawStatus ?? '', workflowPaused ? 'paused' : undefined, step?.terminal_code);
   if (status === "succeeded") return "complete";
   if (status === "running") return "running";
-  if (status === "interrupted") return "interrupted";
+  if (status === "paused") return "paused";
   if (status === "canceled" || status === "cancelled") return "canceled";
   if (status === "failed") return "failed";
   return "waiting";
@@ -161,6 +169,8 @@ export function buildOrdinaryTaskTimeline(
   workflowSteps: WorkflowSessionStep[] = [],
   now = Date.now(),
   plannedCount?: number,
+  pausedWorkflowSessionId?: string,
+  stages?: { sessionId?: string; labels?: Record<string, string>; hiddenSteps?: readonly string[] },
 ): OrdinaryTaskTimeline {
   const scopedTasks = currentExecutionTasks(tasks, workflowSteps);
   const taskById = new Map(scopedTasks.map((task) => [task.task_id, task]));
@@ -190,6 +200,22 @@ export function buildOrdinaryTaskTimeline(
           ...attemptTasks.map((task, index) => taskOrder(task, scopedTasks.length + index)),
         )
       : ++stepOnlyOrder;
+    if (selectedAttempt.validity === 'stale') {
+      // No effective attempt remains after rewind. Keep a logical milestone,
+      // not the obsolete task's status, artifacts, progress or execution time.
+      const pending = selectedAttempt.ordinary?.attempt_id == null && selectedAttempt.ordinary?.task_id == null
+        ? selectedAttempt.ordinary : undefined;
+      items.push({
+        id: `workflow:${selectedAttempt.session_id}:${stepId}:pending`,
+        ordinary: pending,
+        step: selectedAttempt,
+        ordinal: 0,
+        retryCount: Math.max(0, attempts.length - 1),
+        state: 'waiting',
+        order: pending?.order ?? order,
+      });
+      continue;
+    }
     items.push({
       id: selectedAttempt.ordinary?.display_key ?? selectedTask?.ordinary?.display_key ?? `workflow:${selectedAttempt.session_id}:${stepId}:${selectedAttempt.id}`,
       ordinary: selectedAttempt.ordinary ?? selectedTask?.ordinary,
@@ -197,7 +223,7 @@ export function buildOrdinaryTaskTimeline(
       step: selectedAttempt,
       ordinal: 0,
       retryCount: Math.max(0, attempts.length - 1),
-      state: taskState(selectedTask, selectedAttempt, selectedAttempt.validity),
+      state: taskState(selectedTask, selectedAttempt, selectedAttempt.validity, pausedWorkflowSessionId),
       validity: selectedAttempt.validity,
       order: selectedAttempt.ordinary?.order ?? order,
       ...intervalFor(selectedTask, selectedAttempt, now),
@@ -212,31 +238,37 @@ export function buildOrdinaryTaskTimeline(
       task,
       ordinal: 0,
       retryCount: 0,
-      state: taskState(task, undefined),
+      state: taskState(task, undefined, undefined, pausedWorkflowSessionId),
       order: taskOrder(task, scopedTasks.length + index),
       ...intervalFor(task, undefined, now),
     });
   });
 
-  items.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
-  items.forEach((item, index) => {
+  const visibleItems = items.filter(item =>
+    !stages?.hiddenSteps?.includes(item.step?.step_id ?? item.ordinary?.workflow_step_id ?? ""));
+  visibleItems.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+  visibleItems.forEach((item, index) => {
     item.ordinal = index + 1;
+    const stepId = item.step?.step_id ?? item.ordinary?.workflow_step_id;
+    if (stages && stepId && (item.step?.session_id ?? item.ordinary?.session_id) === stages.sessionId) {
+      item.stageLabel = stages.labels?.[stepId];
+    }
   });
 
 
-  const effectiveItems = items.filter(item => item.state !== "outdated"
+  const effectiveItems = visibleItems.filter(item => item.state !== "outdated"
     && !["pruned", "bypassed", "stale"].includes(item.ordinary?.status ?? ""));
 
   return {
-    items,
-    groups: groupConcurrentItems(items),
+    items: visibleItems,
+    groups: groupConcurrentItems(visibleItems),
     // Future workflow milestones do not have task records yet. Count them in
     // the summary after execution starts without fabricating task cards.
-    totalCount: effectiveItems.length > 0
+    totalCount: effectiveItems.length > 0 || visibleItems.length < items.length
       ? Math.max(effectiveItems.length, plannedCount ?? 0)
       : 0,
     completedCount: effectiveItems.filter((item) => item.state === "complete").length,
-    failedCount: effectiveItems.filter((item) => ["failed", "canceled", "interrupted"].includes(item.state)).length,
+    failedCount: effectiveItems.filter((item) => item.state === "failed").length,
 
   };
 }
@@ -246,6 +278,7 @@ export function taskCenterDisplayCount(
   workflowSteps: WorkflowSessionStep[] | undefined,
   developerMode: boolean,
   plannedCount?: number,
+  hiddenSteps?: readonly string[],
 ): number {
   return developerMode
     ? tasks.length
@@ -254,5 +287,7 @@ export function taskCenterDisplayCount(
         workflowSteps,
         Date.now(),
         plannedCount,
+        undefined,
+        { hiddenSteps },
       ).totalCount;
 }

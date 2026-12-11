@@ -19,9 +19,22 @@ async function fixture() {
  return { native, receipts, bridge, adapter: new CodexAdapter(native, receipts, bridge, new AbortController().signal) }
 }
 describe('CDP Workflow admission and interruption', () => {
+ it.each(['artifact_edit','model_generate'])('delivers %s without starting a workflow step',async(kind)=>{
+  const {adapter,native,bridge}=await fixture(),action=claim(kind)
+  action.action.execution_id='edit-job';action.control.continuation='completed'
+  bridge.claim=vi.fn().mockResolvedValue({...action,dispatch_token:'lease'})
+  bridge.action.mockResolvedValue(action);bridge.settle=vi.fn().mockResolvedValue(undefined)
+  await createDispatcher(adapter,adapter.host,bridge,'instance',new AbortController().signal).deliver({...action.action,status:'pending'})
+  const message=native.start.mock.calls[0]?.[2]
+  expect(message).toContain(kind==='artifact_edit'?'workflow.action.get':'workflow.generation.claim');expect(message).toContain('job_id=edit-job')
+  expect(message).toContain(kind==='artifact_edit'?'user confirms':'at most two workers');expect(message).not.toContain('Call workflow.state first')
+  expect(bridge.settle).toHaveBeenCalledWith('action-1','instance','lease','accepted',0,'',expect.any(AbortSignal))
+ })
+
  it('sends one notification to the bound chat and saves its actual turn receipt', async () => {
   const {adapter,native,receipts}=await fixture();adapter.host.cacheClaim(claim())
   await expect(adapter.prompt(thread,{actionId:'action-1',message:'continue'},new AbortController().signal)).resolves.toBe(0)
+  expect(native.start).toHaveBeenCalledOnce()
   expect(native.start).toHaveBeenCalledWith(thread,expect.any(String),'[LazyMind action_id=action-1]\ncontinue',expect.any(AbortSignal))
   expect(await receipts.read('action-1')).toMatchObject({status:'accepted',turnId:'turn-new',threadId:thread})
  })
@@ -88,6 +101,16 @@ describe('CDP Workflow admission and interruption', () => {
   }]}]})
   await adapter.host.cancelSession(thread,action)
   expect(native.interrupt).toHaveBeenCalledWith(thread,'turn-owned',JSON.stringify({runId:'run-1',inputs:[]}),expect.any(AbortSignal))
+ })
+ it('records a definitely unsent Stop as rejected and preserves the manual-stop explanation',async()=>{
+  const {adapter,native,bridge,receipts}=await fixture(),action=claim('cancel')
+  bridge.action.mockResolvedValue(action)
+  native.read.mockResolvedValue({id:thread,active:true,turns:[{id:'turn-owned',status:'inProgress',startedAt:Date.parse('2026-10-26T00:00:00Z'),items:[{
+   type:'mcpToolCall',server:'lazymind',tool:'workflow.start',status:'completed',result:{structuredContent:{session_id:'run-1'}}
+  }]}]})
+  native.interrupt.mockResolvedValue({rejected:'Stop the current response in Codex'} as any)
+  await expect(adapter.host.cancelSession(thread,action)).rejects.toThrow('Stop the current response in Codex')
+  expect(await receipts.read(action.action.id)).toMatchObject({kind:'cancel',status:'rejected',turnId:'turn-owned'})
  })
  it('refuses Stop against a new user turn or work started after Stop',async()=>{
   const {adapter,native}=await fixture()

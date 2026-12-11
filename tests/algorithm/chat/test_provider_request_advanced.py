@@ -39,6 +39,97 @@ def test_request_options_preserve_authentication_and_mandatory_body():
     )
 
 
+@pytest.mark.parametrize('model,source,tools,want', [
+    ('gpt-5.6-sol', 'openai', [{'type': 'function', 'function': {'name': 'lookup'}}], 'none'),
+    ('gpt-6-sol', 'openai', [{'type': 'function', 'function': {'name': 'lookup'}}], 'none'),
+    ('gpt-6-luna', 'openai', [{'type': 'function', 'function': {'name': 'lookup'}}], 'none'),
+    ('gpt-6-astra', 'openai', [{'type': 'function', 'function': {'name': 'lookup'}}], None),
+    ('gpt-6.1-sol', 'openai', [{'type': 'function', 'function': {'name': 'lookup'}}], None),
+    ('gpt-5.6-sol', 'openai', [], None),
+    ('gpt-4o', 'openai', [{'type': 'function', 'function': {'name': 'lookup'}}], None),
+    ('gpt-5.6-sol', 'openrouter', [{'type': 'function', 'function': {'name': 'lookup'}}], None),
+])
+def test_chat_completions_tool_compatibility_is_model_scoped(model, source, tools, want):
+    body = {'model': model, 'messages': [], 'tools': tools}
+    result = apply_request_advanced({}, method='POST', url='https://example.test/v1/chat/completions',
+                                    json_body=body, source=source)
+    assert result['json'].get('reasoning_effort') == want
+
+
+def test_disabled_reasoning_still_sends_none_for_openai_chat_tools():
+    result = apply_request_advanced({'extra_body': {'reasoning_effort': 'high'}}, method='POST',
+                                    url='https://api.openai.com/v1/chat/completions',
+                                    json_body={'model': 'gpt-5.6-sol', 'messages': [], 'tools': [{'type': 'function'}]},
+                                    features={'reasoning': False}, source='openai')
+    assert result['json']['reasoning_effort'] == 'none'
+
+
+def test_gpt6_sol_installs_chat_completions_tool_compatibility():
+    import lazyllm
+    from lazyllm.common import new_session
+
+    with new_session('test-gpt6-completions-compatibility'):
+        configure_request_advanced({'llm': {'source': 'openai', 'model': 'gpt-6-sol',
+                                            'base_url': 'https://api.openai.com/v1/'}})
+        assert 'llm' in lazyllm.globals['lazymind_request_advanced']
+
+
+def test_saved_chat_reasoning_effort_uses_responses_shape_after_protocol_switch():
+    result = apply_request_advanced({'extra_body': {'reasoning_effort': 'none'}}, method='POST',
+                                    url='https://api.openai.com/v1/responses',
+                                    json_body={'model': 'gpt-5.6-sol', 'input': [{'role': 'user', 'content': 'Hi'}]},
+                                    source='openai_responses')
+    assert result['json']['reasoning'] == {'effort': 'none'}
+    assert 'reasoning_effort' not in result['json']
+
+
+def test_chat_completions_compatibility_activates_without_advanced_settings(monkeypatch):
+    import lazyllm
+    from lazyllm import AutoModel
+    from lazyllm.common import new_session
+    from lazyllm.module.llms.model_config_inject import inject_model_config
+
+    sent = []
+
+    def send(session, request, **kwargs):
+        sent.append(json.loads(request.body))
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({'choices': [{'message': {'role': 'assistant', 'content': 'ok'},
+                                                    'finish_reason': 'stop'}]}).encode()
+        response._content_consumed = True
+        response.raw = BytesIO()
+        response.request = request
+        return response
+
+    monkeypatch.setattr(requests.Session, 'send', send)
+
+    with new_session('test-completions-compatibility'):
+        config = {'llm': {'source': 'openai', 'model': 'gpt-5.6-sol', 'api_key': 'test-key',
+                          'base_url': 'https://api.openai.com/v1/'}}
+        inject_model_config(config)
+        configure_request_advanced(config)
+        assert lazyllm.globals['lazymind_request_advanced']['llm']['private'] is False
+        assert lazyllm.globals['lazymind_request_advanced']['llm']['model'] == 'gpt-5.6-sol'
+        model = AutoModel(source='dynamic', name='llm', dynamic_auth=True)
+        assert model('Hi', stream_output=False) == 'ok'
+        supplier = next(iter(model._suppliers.values()))
+        generate = supplier._prompt.generate_prompt
+
+        def with_tool(_self, **kwargs):
+            return {**generate(**kwargs), 'tools': [{'type': 'function', 'function': {
+                'name': 'lookup', 'parameters': {'type': 'object', 'properties': {}}}}]}
+
+        with monkeypatch.context() as patch:
+            patch.setattr(type(supplier._prompt), 'generate_prompt', with_tool)
+            assert model('Hi', stream_output=False) == 'ok'
+        assert sent[0].get('reasoning_effort') is None
+        assert sent[1].get('reasoning_effort') == 'none', sent[1]
+        configure_request_advanced({'llm': {'source': 'openai', 'model': 'gpt-4o',
+                                            'base_url': 'https://api.openai.com/v1/'}})
+        assert 'llm' not in lazyllm.globals['lazymind_request_advanced']
+
+
 @pytest.mark.parametrize('config', [
     {'headers': {'Authorization': 'replacement'}}, {'headers': {'X-Test': 'bad\r\nheader'}},
     {'extra_body': {'model': 'replacement'}}, {'extra_body': {'dimensions': 1}},
@@ -70,13 +161,15 @@ def test_dynamic_runtime_applies_options_per_role_without_changing_supplier(monk
     from lazyllm.common import new_session
     from lazyllm.module.llms.model_config_inject import inject_model_config
 
-    calls = []
+    calls, timeouts = [], []
 
     def send(session, request, **kwargs):
         calls.append(request)
+        timeouts.append(kwargs['timeout'])
         response = requests.Response()
         response.status_code = 200
-        response._content = json.dumps({'choices': [{'message': {'content': 'ok'}, 'finish_reason': 'stop'}]}).encode()
+        response._content = json.dumps({'choices': [{'message': {'role': 'assistant', 'content': 'ok'},
+                                                    'finish_reason': 'stop'}]}).encode()
         response._content_consumed = True
         response.raw = BytesIO()
         response.request = request
@@ -86,17 +179,21 @@ def test_dynamic_runtime_applies_options_per_role_without_changing_supplier(monk
     with new_session('test-advanced-runtime'):
         config = {'llm': {'source': 'openai', 'model': 'private-model', 'api_key': 'selected-key',
                           'base_url': 'https://example.test/proxy/v1/',
+                          'timeout': (15, 600),
                           'request_advanced': {'headers': {'X-Gateway-Token': 'first'},
                                                'query': {'tenant': 'one'}, 'extra_body': {'metadata': {'p': 1}}}}}
         inject_model_config(config)
         configure_request_advanced(config)
         model = AutoModel(source='dynamic', name='llm', dynamic_auth=True)
-        assert model('hi', stream_output=False)['content'] == 'ok'
+        assert model('hi', stream_output=False) == 'ok'
         config['llm']['request_advanced'] = {'headers': {'X-Gateway-Token': 'second'}}
         configure_request_advanced(config)
-        assert model('hi', stream_output=False)['content'] == 'ok'
+        assert model('hi', stream_output=False) == 'ok'
+        config['llm']['request_advanced'] = {}
+        configure_request_advanced(config)
+        assert model('hi', stream_output=False) == 'ok'
         configure_request_advanced({})
-        assert model('hi', stream_output=False)['content'] == 'ok'
+        assert model('hi', stream_output=False) == 'ok'
         assert 'lazymind_request_advanced' in lazyllm.globals
     assert calls[0].headers['X-Gateway-Token'] == 'first'
     assert calls[0].url.endswith('?tenant=one')
@@ -104,6 +201,7 @@ def test_dynamic_runtime_applies_options_per_role_without_changing_supplier(monk
     assert calls[1].headers['X-Gateway-Token'] == 'second'
     assert 'tenant=' not in calls[1].url
     assert 'X-Gateway-Token' not in calls[2].headers
+    assert timeouts == [(15, 600)] * 3 + [180]
 
 
 def test_runtime_gateway_credentials_stay_inside_supplier_origin_and_path(monkeypatch):
@@ -381,3 +479,125 @@ def test_runtime_preserves_explicit_unsupported_json_transport_reason(monkeypatc
         monkeypatch.setattr(module, '_get_supplier', lambda: Supplier())
         with pytest.raises(Exception, match='extra JSON body is unsupported'):
             module('test')
+
+
+@pytest.mark.parametrize('host,expected', [
+    ('zenmux.ai', {'enabled': False}), ('example.test', None), ('zenmux.ai.example.test', None),
+])
+def test_disabled_reasoning_does_not_restore_zenmux_default(host, expected):
+    original = {'model': 'deepseek/deepseek-v4-flash', 'messages': [], 'reasoning': {'effort': 'high'}}
+    result = apply_request_advanced({}, method='POST', url=f'https://{host}/api/v1/chat/completions',
+                                    json_body=original, features={'reasoning': False})
+    assert result['json'].get('reasoning') == expected
+    assert original['reasoning'] == {'effort': 'high'}
+
+
+@pytest.mark.parametrize('host,model,expected', [
+    ('api.deepseek.com', 'deepseek-flash', {'type': 'disabled'}),
+    ('aihubmix.com', 'deepseek-v4-flash-0731-fast', {'type': 'disabled'}),
+    ('aihubmix.com', 'unrelated-model', None),
+    ('aihubmix.com.example.test', 'deepseek-v4-flash', None),
+])
+def test_explicit_nonthinking_for_supported_deepseek_routes(host, model, expected):
+    result = apply_request_advanced(
+        {}, method='POST', url=f'https://{host}/v1/chat/completions',
+        json_body={'model': model, 'messages': [], 'thinking': {'type': 'enabled'}},
+        features={'reasoning': False},
+    )
+    assert result['json'].get('thinking') == expected
+
+
+def test_claude_continuation_binding_includes_final_transport_policy(monkeypatch):
+    from inspect import signature
+    from lazyllm.module.llms.onlinemodule.base import OnlineChatModuleBase
+    from lazyllm import AutoModel
+    from lazyllm.common import new_session
+    from lazyllm.components import FunctionCallFormatter
+    from lazyllm.module.llms.model_config_inject import inject_model_config
+    sent = []
+    blocks = [{'type': 'thinking', 'thinking': 'private', 'signature': 'signed'},
+              {'type': 'tool_use', 'id': 'a', 'name': 'read', 'input': {}}]
+    def send(session, request, **kwargs):
+        sent.append(json.loads(request.body))
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({'type': 'message', 'content': blocks, 'stop_reason': 'tool_use'}).encode()
+        response._content_consumed = True
+        response.raw = BytesIO()
+        response.request = request
+        return response
+    monkeypatch.setattr(requests.Session, 'send', send)
+    with new_session('claude-continuation-policy'):
+        config = {'llm': {'source': 'claude', 'model': 'claude-sonnet-5-5', 'api_key': 'fixture',
+                          'base_url': 'https://provider.test/v1/',
+                          'request_advanced': {'extra_body': {'output_config': {'effort': 'max'}}}}}
+        inject_model_config(config)
+        configure_request_advanced(config)
+        model = AutoModel(source='dynamic', name='llm', dynamic_auth=True).prompt('Help the reader.').formatter(
+            FunctionCallFormatter())
+        answer = model('Question', stream_output=False)
+        history = [{'role': 'user', 'content': 'Question'}, answer]
+        result = {'input': {'role': 'tool', 'tool_call_id': 'a', 'content': 'data'}}
+        model(result, llm_chat_history=history, stream_output=False)
+        config['llm']['request_advanced']['extra_body']['output_config']['effort'] = 'high'
+        configure_request_advanced(config)
+        model(result, llm_chat_history=history, stream_output=False)
+    if '_continuation_context' in signature(OnlineChatModuleBase.forward).parameters:
+        assert sent[1]['messages'][1]['content'] == blocks
+    assert all(b['type'] != 'thinking' for b in sent[2]['messages'][1]['content'])
+    assert sent[1]['output_config']['effort'] == 'max'
+    assert sent[2]['output_config']['effort'] == 'high'
+    assert '_continuation_context' not in str(sent)
+
+
+@pytest.mark.parametrize('source,model,path,features,thinking,expected', [
+    ('claude', 'claude-sonnet-5-5', 'messages', {}, {}, {'type': 'adaptive', 'display': 'summarized'}),
+    ('claude', 'claude-sonnet-5-5', 'messages', {}, {'type': 'adaptive', 'display': 'omitted'},
+     {'type': 'adaptive', 'display': 'omitted'}),
+    ('claude', 'claude-sonnet-5-5', 'messages', {}, {'type': 'disabled'}, {'type': 'disabled'}),
+    ('claude', 'claude-sonnet-5-5', 'messages', {}, {'type': 'between_tools'}, {'type': 'between_tools'}),
+    ('claude', 'claude-sonnet-5-5', 'messages', {'reasoning': False}, {}, None),
+    ('claude', 'claude-sonnet-4-6', 'messages', {}, {}, None),
+    ('openai', 'claude-sonnet-5-5', 'messages', {}, {}, None),
+    ('claude', 'claude-sonnet-5-5', 'chat/completions', {}, {}, None),
+])
+def test_public_summary_respects_effective_model_protocol_and_preferences(source, model, path, features,
+                                                                         thinking, expected):
+    body = {'model': model, 'messages': []}
+    if thinking:
+        body['thinking'] = thinking
+    original = deepcopy(body)
+    result = apply_request_advanced({}, method='POST', url=f'https://example.test/v1/{path}',
+                                    json_body=body, source=source, features=features, public_thinking_summary=True)
+    assert result['json'].get('thinking') == expected
+    assert body == original
+
+
+def test_explainer_primary_role_requests_public_summary_on_native_wire(monkeypatch):
+    from lazyllm import AutoModel
+    from lazyllm.common import new_session
+    from lazymind.model_config import inject_model_config
+
+    sent = []
+    def send(session, request, **kwargs):
+        sent.append(json.loads(request.body).get('thinking'))
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b'{"type":"message","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}'
+        response._content_consumed = True
+        response.raw = BytesIO()
+        response.request = request
+        return response
+    monkeypatch.setattr(requests.Session, 'send', send)
+    with new_session('explainer-public-summary'):
+        entry = {'source': 'claude', 'model': 'claude-sonnet-5-5', 'api_key': 'fixture',
+                 'base_url': 'https://example.test/v1/'}
+        models = {'llm': entry, 'vlm': {**entry, 'type': 'vlm'}}
+        primary = AutoModel(source='dynamic', name='llm', dynamic_auth=True)
+        vision = AutoModel(source='dynamic', name='vlm', dynamic_auth=True)
+        inject_model_config(models, request_public_thinking_summary=True)
+        primary('Hello', stream_output=False)
+        vision('Hello', stream_output=False)
+        inject_model_config(models)
+        primary('Hello', stream_output=False)
+    assert sent == [{'type': 'adaptive', 'display': 'summarized'}, None, None]

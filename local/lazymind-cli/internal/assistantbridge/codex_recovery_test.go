@@ -14,7 +14,6 @@ import (
 
 	"lazymind/agentconnector/internal/codexhost"
 	"lazymind/agentconnector/internal/credentials"
-	"lazymind/agentconnector/internal/integrationstate"
 	"lazymind/agentconnector/internal/workflowhost"
 )
 
@@ -75,7 +74,7 @@ func TestCodexRecoveryRequiresCurrentPairingAndCoalescesUntilDismissed(t *testin
 	if third.Request.ID == first.Request.ID {
 		t.Fatal("new operation did not get a new request")
 	}
-	if err := integrationstate.Set(server.store.Directory(), "codex", false); err != nil {
+	if err := workflowhost.Disable(server.store.Directory(), pair.ConnectorID); err != nil {
 		t.Fatal(err)
 	}
 	if w := call("GET", "/v1/codex/recovery?wait=0", pair.Token, ""); w.Code != 403 {
@@ -140,6 +139,24 @@ func TestCodexRecoveryPersistsOperationsAndCompletesOnlyAfterEveryHandoff(t *tes
 	}
 	if current, _ := broker.current("connector"); current != nil {
 		t.Fatal("another account inherited saved request")
+	}
+}
+
+func TestCodexDraftStartRecoveryRequiresBoundVersionAndThread(t *testing.T) {
+	thread := "11111111-2222-3333-4444-555555555555"
+	for _, tc := range []struct {
+		version any
+		driver  string
+		valid   bool
+	}{{3, thread, true}, {0, thread, false}, {1.5, thread, false}, {3, "another-thread", false}} {
+		args, err := json.Marshal(map[string]any{"draft_id": "existing-draft", "expected_version": tc.version, "driver_session_id": tc.driver})
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent := codexhost.RecoveryIntent{ID: strings.Repeat("a", 32), ThreadID: thread, Tool: "workflow.draft.start", Fingerprint: strings.Repeat("b", 64), Arguments: args}
+		if validRecoveryIntent(intent) != tc.valid {
+			t.Fatalf("draft recovery validity: %+v", tc)
+		}
 	}
 }
 

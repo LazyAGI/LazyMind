@@ -7,7 +7,7 @@ import ModelProviderPage, { type AddedProvider, type ProviderOption } from "./Mo
 setupAntdStaticCleanup();
 
 const mocks = vi.hoisted(() => ({
-  providers: vi.fn(), withGroups: vi.fn(), groups: vi.fn(), models: vi.fn(),
+  providers: vi.fn(), withGroups: vi.fn(), groups: vi.fn(), models: vi.fn(), selectableModels: vi.fn(),
   remote: vi.fn(), check: vi.fn(), add: vi.fn(), remove: vi.fn(), finished: vi.fn(), failed: vi.fn(), lookup: vi.fn(),
   current: true,
   translate: (key: string, options?: { name?: string }) => options?.name ? `${key}:${options.name}` : key,
@@ -20,6 +20,7 @@ vi.mock("../api", () => ({
   modelProvidersApi: {
     apiCoreModelProvidersGet: mocks.providers,
     apiCoreModelProvidersWithGroupsGet: mocks.withGroups,
+    apiCoreModelProvidersModelsGet: mocks.selectableModels,
     apiCoreModelProvidersModelProviderIdGroupsGet: mocks.groups,
     apiCoreModelProvidersModelProviderIdGroupsGroupIdModelsGet: mocks.models,
     apiCoreModelProvidersModelProviderIdGroupsGroupIdCheckPost: mocks.check,
@@ -36,10 +37,13 @@ vi.mock("../api", () => ({
 vi.mock("../components/ProviderWorkspace", () => ({ ProviderWorkspace: (props: {
   providers: ProviderOption[];
   configuredProviders: AddedProvider[];
+  highlightedSupplierIds?: ReadonlySet<string>;
   loading: boolean;
   modelsLoading: Record<string, boolean>;
   onKeySaved?: (provider: AddedProvider, groupId: string, isCurrent: () => boolean) => Promise<void>;
-  onSyncModels: (provider: AddedProvider, group: AddedProvider["groups"][number]) => void;
+  onSyncModels: (provider: AddedProvider, group: AddedProvider["groups"][number], isCurrent: () => boolean) => void;
+  onLoadModels: (provider: AddedProvider, group: AddedProvider["groups"][number]) => void;
+  onCheck: (provider: AddedProvider, group: AddedProvider["groups"][number]) => void;
 }) => {
   const option = props.providers[0];
   const provider = props.configuredProviders[0] || (option ? { ...option, groups: [] } : undefined);
@@ -49,9 +53,17 @@ vi.mock("../components/ProviderWorkspace", () => ({ ProviderWorkspace: (props: {
       if (provider) void Promise.resolve(props.onKeySaved?.(provider, group?.id || "store", () => mocks.current)).then(mocks.finished, mocks.failed);
     }}>Key saved</button>
     <button disabled={!provider || !group || props.loading} onClick={() => {
-      if (provider && group) props.onSyncModels(provider, group);
+      if (provider && group) props.onSyncModels(provider, group, () => mocks.current);
     }}>Sync models</button>
+    <button disabled={!provider || !group || props.loading} onClick={() => {
+      if (provider && group) props.onLoadModels(provider, group);
+    }}>Load models</button>
+    <button disabled={!provider || !group || props.loading} onClick={() => {
+      if (provider && group) props.onCheck(provider, group);
+    }}>Check connection</button>
+    <output data-testid="highlighted-suppliers">{[...props.highlightedSupplierIds || []].sort().join(",")}</output>
     <output data-testid="group-models">{JSON.stringify(group?.models || [])}</output>
+    <output data-testid="group-model-count">{group?.modelCount ?? group?.models.length ?? 0}</output>
     <output data-testid="discovery-state">{provider && group && props.modelsLoading[provider.id + ":" + group.id] ? "loading" : "ready"}</output>
   </>;
 } }));
@@ -74,7 +86,7 @@ beforeEach(() => {
   mocks.groups.mockResolvedValue({ data: { groups: [savedGroup] } });
   mocks.models.mockResolvedValue({ data: { models: [] } });
   mocks.remote.mockResolvedValue({ models: [] });
-  mocks.check.mockResolvedValue({ data: { success: false, reason: "model_not_found" } });
+  mocks.check.mockResolvedValue({ data: { success: true } });
   mocks.add.mockImplementation(async (request: { addModelProviderGroupModelOpenAPIRequest: { name: string; model_type: string } }) => ({ data: { id: `saved-${request.addModelProviderGroupModelOpenAPIRequest.name}`, ...request.addModelProviderGroupModelOpenAPIRequest, is_default: false } }));
   mocks.remove.mockResolvedValue({ data: {} });
 });
@@ -90,6 +102,25 @@ async function discoverAfterKeySave() {
   await startDiscoveryAfterKeySave();
   await waitFor(() => expect(mocks.finished).toHaveBeenCalledTimes(1));
 }
+
+it("highlights suppliers with an explicitly supported embedding model", async () => {
+  mocks.providers.mockResolvedValue({ data: { providers: [
+    supplier,
+    { ...supplier, id: "custom-empty", model_types: ["embed"] },
+    { id: "siliconflow", name: "SiliconFlow", model_types: ["embedding"] },
+    { id: "deepseek", name: "DeepSeek", model_types: ["llm", "embed"] },
+    { id: "openai", name: "OpenAI", model_types: ["multimodal_embedding"] },
+  ] } });
+  mocks.selectableModels.mockResolvedValue({ data: { models: [
+    { provider_id: supplier.id, source: "own" },
+    { provider_id: "openai", source: "cloud" },
+  ] } });
+
+  render(<ConfigProvider><ModelProviderPage highlightModelTypes={["embed_main"]} /></ConfigProvider>);
+
+  await waitFor(() => expect(screen.getByTestId("highlighted-suppliers")).toHaveTextContent(/^siliconflow,supplier$/));
+  expect(mocks.selectableModels).toHaveBeenCalledWith({ modelType: "embed_main" }, expect.objectContaining({ silentError: true }));
+});
 
 describe("model discovery after verified key save", () => {
   it("fetches an unverified keyless custom endpoint without requiring a key or verification", async () => {
@@ -132,6 +163,20 @@ describe("model discovery after verified key save", () => {
     expect(mocks.add).toHaveBeenCalledOnce();
   });
 
+  it("verifies an active key before opening the requested model catalog", async () => {
+    let verified = false;
+    mocks.groups.mockImplementation(async () => ({ data: { groups: [{ ...savedGroup, is_verified: verified }] } }));
+    mocks.check.mockImplementation(async () => {
+      verified = true;
+      return { data: { success: true } };
+    });
+    render(<ModelProviderPage />);
+    const sync = await screen.findByRole("button", { name: "Sync models" });
+    await waitFor(() => expect(sync).toBeEnabled());
+    fireEvent.click(sync);
+    await waitFor(() => expect(mocks.remote).toHaveBeenCalledWith("supplier", "store"));
+    expect(mocks.check).toHaveBeenCalledOnce();
+  });
   it("keeps saved model rows usable while the separate connection check is pending", async () => {
     let finish!: (value: { data: { success: boolean; reason: string } }) => void;
     mocks.groups.mockResolvedValue({ data: { groups: [{ ...savedGroup, is_verified: false }] } });
@@ -290,6 +335,68 @@ describe("model discovery after verified key save", () => {
     expect(mocks.remove).not.toHaveBeenCalled();
     expect(await screen.findByRole("dialog")).toBeInTheDocument();
     expect(screen.getByText("modelProvider.catalog.discoveryFailed")).toBeInTheDocument();
+  });
+
+  it("does not suggest catalog models for a custom supplier whose model list is unavailable", async () => {
+    mocks.remote.mockRejectedValue(Object.assign(new Error("model list unavailable"), {
+      response: { status: 502, data: { data: { reason: "model_list_unavailable" } } },
+    }));
+
+    await discoverAfterKeySave();
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText("modelProvider.catalog.discoveryFailed")).toBeInTheDocument();
+    expect(screen.queryByText("gpt-4")).not.toBeInTheDocument();
+  });
+
+  it("hides cached catalog defaults after a custom supplier fails verification", async () => {
+    mocks.check.mockResolvedValue({ data: { success: false, reason: "model_not_found" } });
+    mocks.models.mockResolvedValue({ data: { models: [
+      { id: "catalog-default", name: "catalog-default", model_type: "llm", is_default: true },
+      { id: "manual-model", name: "manual-model", model_type: "llm", is_default: false },
+    ] } });
+    render(<ConfigProvider theme={{ token: { motion: false } }}><ModelProviderPage /></ConfigProvider>);
+    const load = await screen.findByRole("button", { name: "Load models" });
+    fireEvent.click(load);
+    await waitFor(() => expect(screen.getByTestId("group-models")).toHaveTextContent("catalog-default"));
+    expect(screen.getByTestId("group-model-count")).toHaveTextContent("2");
+
+    fireEvent.click(screen.getByRole("button", { name: "Check connection" }));
+
+    await waitFor(() => expect(mocks.check).toHaveBeenCalledOnce());
+    await waitFor(() => expect(screen.getByTestId("group-models")).not.toHaveTextContent("catalog-default"));
+    expect(screen.getByTestId("group-models")).toHaveTextContent("manual-model");
+    expect(screen.getByTestId("group-model-count")).toHaveTextContent("1");
+  });
+
+  it("does not suggest catalog models for an official supplier after authentication failure", async () => {
+    const official = { ...supplier, name: "Doubao", protocol_name: "Doubao", is_custom: false };
+    mocks.providers.mockResolvedValue({ data: { providers: [official] } });
+    mocks.withGroups.mockResolvedValue({ data: { providers: [official] } });
+    mocks.remote.mockRejectedValue(Object.assign(new Error("authentication failed"), {
+      response: { status: 502, data: { data: { reason: "authentication_failed" } } },
+    }));
+
+    await discoverAfterKeySave();
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText("modelProvider.catalog.discoveryFailed")).toBeInTheDocument();
+    expect(screen.queryByText("doubao-seed-1-6-251015")).not.toBeInTheDocument();
+  });
+
+  it("does not assume an official supplier has no model directory after one 404", async () => {
+    const official = { ...supplier, name: "Doubao", protocol_name: "Doubao", is_custom: false };
+    mocks.providers.mockResolvedValue({ data: { providers: [official] } });
+    mocks.withGroups.mockResolvedValue({ data: { providers: [official] } });
+    mocks.remote.mockRejectedValue(Object.assign(new Error("model list unavailable"), {
+      response: { status: 502, data: { data: { reason: "model_list_unavailable" } } },
+    }));
+
+    await discoverAfterKeySave();
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText("modelProvider.catalog.discoveryFailed")).toBeInTheDocument();
+    expect(screen.queryByText("doubao-seed-1-6-251015")).not.toBeInTheDocument();
   });
 
   it("leaves an empty remote catalog empty without creating placeholder models", async () => {

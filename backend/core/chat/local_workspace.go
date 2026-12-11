@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"time"
 
@@ -93,6 +94,15 @@ func ensureConversationWithWorkspaceTx(
 	exists := existingErr == nil
 	if existingErr != nil && !errors.Is(existingErr, gorm.ErrRecordNotFound) {
 		return nil, 0, existingErr
+	}
+	// Only the top-level API field selects the agent profile.
+	conversationSettings = maps.Clone(conversationSettings)
+	if conversationSettings == nil {
+		conversationSettings = map[string]any{}
+	}
+	delete(conversationSettings, "agent_profile")
+	if value, present := raw["agent_profile"]; present {
+		conversationSettings["agent_profile"] = value
 	}
 	if exists && runInBackground && !existing.IsTaskConv {
 		return nil, 0, common.ResolveAppError("conversation group type mismatch", 409)

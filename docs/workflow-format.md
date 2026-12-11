@@ -1,6 +1,6 @@
 # LazyMind 插件格式规范
 
-插件是 LazyMind 的可扩展工作流单元，由最多五个文件组成。本文档是插件格式的**唯一 source of truth**，供开发者查阅和大模型生成时参考。
+插件是 LazyMind 的可扩展工作流单元，由注册文件、步骤规范、Skill 和可选工具组成。本文档是插件格式的**唯一 source of truth**，供开发者查阅和大模型生成时参考。
 
 ---
 
@@ -30,6 +30,92 @@ workflows/<workflow-id>/
 ---
 
 ## 二、workflow.yaml 字段说明
+
+### 外部 Agent 执行
+
+同一工作流由原生 LazyMind 和任意外部 Agent 共用一套业务契约：步骤提示词、输入、输出与验收标准只定义在 `state.yml`，`runtime.execution` 提供双方共用的 Skill、约束与可选工具。原生执行器保留本地工具绑定和已配置的模型；外部 Agent 负责生成和验证，可使用自己的 subagent，也可在同一 Agent 内顺序完成生成和独立的一轮检查（不声称独立执行者验证）。LazyMind 保存步骤、输入、产物版本、状态和调用回执，不另行调度外部步骤的业务模型，也不要求服务端语义验证回执；执行者按声明调用工具。
+
+```yaml
+runtime:
+  execution:
+    version: '1'
+    skills: [scenario/execution.md]
+    constraints:
+      - Validate the actual result and preserve the requested scope.
+    steps:
+      step_one:
+        skills: [scenario/step-one.md]
+        tools:
+          - {name: ppt_export_html, source: package}
+          - {name: 'builtin:image_generator', source: global}
+```
+
+声明必须覆盖图中所有步骤；每一步的 `state.yml` 有非空 `prompt`。`execution.steps` 只接受 `skills`、`constraints` 和 `tools`，禁止重新定义 prompt、acceptance_criteria 或 required_outputs，避免执行器产生两套业务规则。全局与步骤级 Skill、约束合并；Skill 路径必须是包内相对路径。Core 从固定 revision 读取 UTF-8 Skill 正文，在两端同形的 `step_contract.execution.skill_files` 返回路径、内容和 SHA-256；单文件上限 256 KiB，总上限 512 KiB。原生执行器把这些正文传入 SubAgent，外部执行者也须完整读取，分派时原样传给 worker，不能替换为本机其他版本。
+
+契约同时返回 `launch_request`、本次 `user_request` 和固定输入。顶层 `prompt` 是业务说明，`execution` 携带共用 Skill、约束和工具；不再输出 `external_execution` 或 `adapter_instructions`。`objective_ref: "#/prompt"` 表示复用 prompt，另有 objective 时作为额外运行要求。原生 wrapper、工具专用模式和自动保存方式由执行适配器处理，不另写外部业务提示词。
+
+`acceptance_criteria`、`required_outputs`、槽类型、单值/列表、控制边和输入版本均直接使用共同节点的数据契约，可选与条件输出不会因执行器不同变成强制输出。人工审核、提问和停止/重试规则不因使用外部执行器而改变。
+
+`tools` 是允许请求的可选能力，不决定 executor 的归属。`source: global` 指现有 capability gateway 中用户已授权的工具；推荐使用完整工具 ID。`source: package` 需要显式服务适配器，不能仅通过 YAML 声明就远程执行任意包脚本。PPT 提供 `ppt_export_html`、`ppt_render_html`、`ppt_inspect_pptx` 三个无模型适配器；脚本绑定与固定包内容须匹配服务实现。
+
+外部宿主有能力时直接使用宿主能力。能力缺失时先检查已声明的 LazyMind 工具；仍不可用则向用户说明应在 LazyMind 配置哪项功能，保存已完成工作并等待重试。按工具清单和授权调用能力，如实报告限制与检查结果。
+
+执行声明仅使用 `runtime.execution`，不支持 `runtime.external_execution`，也不提供旧契约转换。Core 与 Connector 使用同一协议版本。修改声明后重新发布并启动新运行；运行中不能替换绑定 revision。接入流程见 [外部工作流开发接入](dev/external-workflow.md)。
+
+### 启动前字段与 Ask User
+
+`runtime.clarification_fields` 声明用户决策，不等同于文件或产物槽。启动时先复用本次请求、已提交的结构化答案和已批准默认值；适用且 `required: true` 的字段仍缺少，或请求中的明确取值存在冲突、无法确定时才提问。默认值不能覆盖用户明确排除的选项或未解决的冲突。Python 执行本地解析，Core 在 preparation 和直接启动入口校验；缺少必需信息时不创建 Session。没有新增串行模型解析阶段。
+
+```yaml
+runtime:
+  clarification_fields:
+    - id: output_format
+      label: 导出格式
+      question: 需要哪种交付格式？
+      type: single
+      choice_policy: fixed
+      choices: [docx, md]
+      default: docx
+      allow_other: false
+    - id: word_target
+      label: 目标篇幅
+      question: 正文目标字数是多少？
+      reason: 篇幅决定章节分配和写作工作量。
+      type: text
+      required: true
+      resolution: explicit
+      patterns: ['([0-9]+)\s*字']
+      validation: {format: positive_integer, min: 1000, max: 500000, example: '例如：8000'}
+    - id: use_default_docx_template
+      label: 文档样式
+      question: 是否使用默认投标样式？
+      type: boolean
+      default: 'true'
+      boolean_labels: {'yes': 使用默认投标样式, 'no': 使用基础样式}
+      applies_when: {field: output_format, equals: docx}
+```
+
+字段级别由规则组成，不增加一套独立状态：
+
+| 级别 | 表达方式 | 行为 |
+|---|---|---|
+| blocking | `required: true`，没有可用值或默认值 | 阻止启动，只询问未解决项 |
+| defaultable | 声明 `default`，或由既有执行器自动规划 | 不为收集偏好而阻塞；用户明确值优先 |
+| conditional | `applies_when` | 仅条件成立才解析；可与 blocking/defaultable 组合 |
+
+条件只能引用更早声明的字段，并使用 `equals` 或 `not_equals` 之一。`false` 和 `0` 是已提供的值，是否有效由校验规则决定。`value_aliases` 将展示选项映射为执行参数；`patterns` 是包维护者定义的单捕获组正则，不接受模型生成的正则。`resolution: explicit` 禁止使用模型填写的启动参数作为用户选择，必须来自请求中的可验证表达或已提交答案；主题/写作目标等开放语义字段可由现有主模型依据上下文提取。上传问题的 `attachment.material_id` 等于字段 ID 时，以 Core 的真实输入资源绑定为准；点击“上传”或填写文件名不能满足必需文件校验。
+
+本地别名匹配优先使用完整短语，识别紧邻的否定表达；仅对已声明的开关值互相取反，不从“不要英文”推断“使用中文”。篇幅规则通过不参与捕获的分支排除摘要字数；多个不同的正文数量需要确认，相同数量的不同写法不会重复询问。`validation.max_length: 0` 或省略该字段均表示不限制长度。
+
+PPT 总页数使用 `resolution: grounded_count`，不再通过正则扫描原文。现有 Chat 模型区分总页数、具体页码和章节局部页数，并通过触发工具的 `clarification_extractions` 参数提交所有有效总数及其原文依据，例如 `{"slide_count": [{"value": "3", "evidence": "a three-slide presentation"}]}`。数量归一化为正整数字符串；明确保留模板全部页面时可使用字段声明的规范别名 `preserve_all`。Host 校验结构、数值及引用是否出现在原始请求中，相同值合并，不同值冲突时询问；缺少依据或无效值不能用普通 `input_bindings` 绕过。已提交的澄清答案优先，不重复提取。引用校验只能证明出处存在，含义和数量范围仍由模型判断；此流程不增加模型调用，也不放开其他 `explicit` 字段。
+
+每张普通澄清卡包含 1–3 个问题，一个问题对应一个决策维度，说明缺少该信息的影响。开放建议单选最多 3 项、多选最多 4 项，按需附加“其他”并在选中后输入；多选允许只选一项。固定枚举不截断合法取值：不超过 6 项平铺，超过 6 项使用可搜索选择器，列表显示区域最多 6 行。Boolean 支持语义完整的 `boolean_labels`；text 支持示例、长度、整数及数值范围校验。业务专用审批、环境输入和词汇复习不套用普通澄清问题数量限制。
+
+卡片持久化 `ask_id`、字段 `id`、工作流引用、固定 revision 和本次启动标识。Core 根据会话内已有卡片验证提交，不接受浏览器替换启动身份；后续批次复用已提交字段。已明确、可采用安全默认值或不适用的字段不应重复提问。简单且信息完整的普通问答不注册通用 Ask User 工具。
+
+PPT 页数冲突时，建议选项来自通过原文依据校验的候选，按原文出现顺序去重，沿用卡片的选项数量限制及“其他”入口，不混入无关默认页数。缺少有效候选时继续使用包声明的默认建议；固定选项字段不受影响。PPT 主题复用 Chat 在 `input_bindings.topic` 中提交的语义提取结果，不再通过主题正则重新截取原文；模型应保留主题本身及标题中的有效数字，排除后续页数讨论等制作要求。
+
+内置工作流的默认策略：PPT 主题/页数缺少时阻塞，无模板时 AI 底图必须明确选择，已有模板不询问底图；Writer 复用现有结构/配图规划，不要求用户填写一张参数表；Image 复用原有数量默认和表情包审阅，不因未要求文案而提问；Academic 的主题/类型/篇幅/正文语言/引用格式无安全默认，导出默认 DOCX；Bid 文件与目标字数必需，默认 DOCX 和默认投标样式，效果图未指定则沿用原有自动数量；Product 复用现有路由、阶段篇幅和样例结构，不用旧版严格参数表覆盖当前执行行为。
 
 ### 完整模板
 

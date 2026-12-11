@@ -3,6 +3,7 @@ package source
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -27,6 +28,7 @@ type genericTabularConfig struct {
 	Exclude               []string          `yaml:"exclude"`
 	DocMode               string            `yaml:"doc_mode"`
 	TitleFields           []string          `yaml:"title_fields"`
+	StableIDFields        []string          `yaml:"stable_id_fields"`
 	TitleFallbackTemplate string            `yaml:"title_fallback_template"`
 	FieldDefaults         map[string]string `yaml:"field_defaults"`
 	DocumentTemplate      string            `yaml:"document_template"`
@@ -40,6 +42,7 @@ type genericTabularConfig struct {
 type genericTabularAdapter struct {
 	rule                  *genericMatchRule
 	titleFields           []string
+	stableIDFields        []string
 	titleFallbackTemplate string
 	fieldDefaults         map[string]string
 	documentTemplate      string
@@ -87,6 +90,13 @@ func newGenericTabularAdapter(options Options) (Adapter, error) {
 	if config.RowLimit < 0 {
 		return nil, fmt.Errorf("row_limit must be zero or a positive number")
 	}
+	fields := make(map[string]bool, len(config.StableIDFields))
+	for _, field := range config.StableIDFields {
+		if field == "" || strings.TrimSpace(field) != field || fields[field] {
+			return nil, fmt.Errorf("stable_id_fields must contain distinct nonempty column names")
+		}
+		fields[field] = true
+	}
 	for name, template := range map[string]string{
 		"document_template":       config.DocumentTemplate,
 		"display_name_template":   config.DisplayNameTemplate,
@@ -109,6 +119,7 @@ func newGenericTabularAdapter(options Options) (Adapter, error) {
 	return &genericTabularAdapter{
 		rule:                  rule,
 		titleFields:           config.TitleFields,
+		stableIDFields:        config.StableIDFields,
 		titleFallbackTemplate: config.TitleFallbackTemplate,
 		fieldDefaults:         config.FieldDefaults,
 		documentTemplate:      config.DocumentTemplate,
@@ -157,7 +168,7 @@ func (a *genericTabularAdapter) Materialize(ctx context.Context, root string, fi
 			}
 		}
 		localInput := filepath.Join(root, filepath.FromSlash(file.Path))
-		err := forEachTabularRow(ctx, localInput, file.Path, func(row map[string]any) error {
+		err := forEachTabularRow(ctx, localInput, file.Path, len(a.stableIDFields) > 0, func(row map[string]any) error {
 			if a.rowLimit > 0 && seq >= a.rowLimit {
 				return errTabularRowLimit
 			}
@@ -198,6 +209,8 @@ func (a *genericTabularAdapter) Materialize(ctx context.Context, root string, fi
 			}
 			units = append(units, IngestUnit{
 				LocalPath:    localPath,
+				SourcePath:   file.Path,
+				StableID:     stableTabularRowID(row, a.stableIDFields),
 				DisplayName:  displayName,
 				RelativePath: relativePath,
 				Tags:         renderedTags,
@@ -212,6 +225,27 @@ func (a *genericTabularAdapter) Materialize(ctx context.Context, root string, fi
 		}
 	}
 	return units, nil
+}
+
+func stableTabularRowID(row map[string]any, fields []string) string {
+	if len(fields) == 0 {
+		return ""
+	}
+	key := make([]string, 0, 2*len(fields))
+	for _, field := range fields {
+		switch row[field].(type) {
+		case string, []byte, json.Number, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+		default:
+			return ""
+		}
+		value := strings.TrimSpace(rowString(row[field]))
+		if value == "" {
+			return ""
+		}
+		key = append(key, field, value)
+	}
+	data, _ := json.Marshal(key) // Strings always have a JSON representation.
+	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 func tabularRowStrings(row map[string]any, defaults map[string]string) map[string]string {
@@ -255,7 +289,7 @@ func generatedTabularFileName(seq int, displayName string) string {
 	return fmt.Sprintf("%08d_%s%s", seq, base, ext)
 }
 
-func forEachTabularRow(ctx context.Context, localPath, filePath string, fn func(map[string]any) error) error {
+func forEachTabularRow(ctx context.Context, localPath, filePath string, exactNumbers bool, fn func(map[string]any) error) error {
 	switch strings.ToLower(path.Ext(filePath)) {
 	case ".csv":
 		return forEachCSVRow(ctx, localPath, ',', fn)
@@ -264,7 +298,7 @@ func forEachTabularRow(ctx context.Context, localPath, filePath string, fn func(
 	case ".parquet":
 		return forEachParquetRow(ctx, localPath, fn)
 	case ".jsonl", ".ndjson":
-		return forEachJSONLRow(ctx, localPath, fn)
+		return forEachJSONLRow(ctx, localPath, exactNumbers, fn)
 	default:
 		return fmt.Errorf("unsupported tabular extension %q", path.Ext(filePath))
 	}
@@ -351,7 +385,7 @@ func forEachParquetRow(ctx context.Context, localPath string, fn func(map[string
 	}
 }
 
-func forEachJSONLRow(ctx context.Context, localPath string, fn func(map[string]any) error) error {
+func forEachJSONLRow(ctx context.Context, localPath string, exactNumbers bool, fn func(map[string]any) error) error {
 	file, err := os.Open(localPath)
 	if err != nil {
 		return err
@@ -369,8 +403,15 @@ func forEachJSONLRow(ctx context.Context, localPath string, fn func(map[string]a
 			continue
 		}
 		row := map[string]any{}
-		if err := json.Unmarshal([]byte(line), &row); err != nil {
+		decoder := json.NewDecoder(strings.NewReader(line))
+		if exactNumbers {
+			decoder.UseNumber()
+		}
+		if err := decoder.Decode(&row); err != nil {
 			return fmt.Errorf("decode JSONL row: %w", err)
+		}
+		if err := decoder.Decode(new(any)); err != io.EOF {
+			return fmt.Errorf("invalid trailing JSONL row data")
 		}
 		if err := fn(row); err != nil {
 			return err

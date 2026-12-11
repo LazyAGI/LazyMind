@@ -345,6 +345,22 @@ func PatchConversationSettings(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "conversation not found", http.StatusNotFound)
 		return
 	}
+	if conversationAgentProfile(conversation) == topicExplainerProfile {
+		if _, present := body["workflow_mode"]; present ||
+			(body["enable_workflow"] != nil && body["enable_workflow"] != false) ||
+			(body["enable_subagent"] != nil && body["enable_subagent"] != false) ||
+			(requestedExecutor != "" && requestedExecutor != ChatExecutorLazyMind) {
+			common.ReplyErr(w, "topic explanation has a fixed execution policy", http.StatusConflict)
+			return
+		}
+		delete(updates, "enable_plugin")
+		delete(updates, "enable_subagent")
+		delete(updates, "chat_executor")
+		if len(updates) == 0 {
+			common.ReplyOK(w, nil)
+			return
+		}
+	}
 	if isSidechatConversation(conversation) {
 		if _, present := body["workflow_mode"]; present {
 			common.ReplyErr(w, "sidechat cannot change workflow mode", http.StatusConflict)

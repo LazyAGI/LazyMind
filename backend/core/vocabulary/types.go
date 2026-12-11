@@ -13,7 +13,10 @@ const (
 
 type ProviderSetting struct {
 	OwnerID                string     `json:"-" gorm:"column:owner_id;primaryKey"`
-	SelectedProvider       string     `json:"selected_provider" gorm:"column:selected_provider"`
+	SelectedProvider       string     `json:"selected_provider" gorm:"-"`
+	LegacySelectedProvider string     `json:"-" gorm:"column:selected_provider"`
+	AnkiSyncEnabled        bool       `json:"anki_sync_enabled" gorm:"-"`
+	AnkiSyncAvailable      bool       `json:"anki_sync_available" gorm:"-"`
 	AnkiEndpoint           string     `json:"anki_endpoint" gorm:"column:anki_endpoint"`
 	AnkiDeckName           string     `json:"anki_deck_name" gorm:"column:anki_deck_name"`
 	AnkiModelVersion       int        `json:"anki_model_version" gorm:"column:anki_model_version"`
@@ -75,9 +78,9 @@ type SourceRef struct {
 	OwnerID          string    `json:"-" gorm:"column:owner_id"`
 	WordID           string    `json:"word_id" gorm:"column:word_id"`
 	ExampleID        string    `json:"example_id" gorm:"column:example_id"`
-	DatasetID        string    `json:"dataset_id" gorm:"column:dataset_id"`
-	DocumentID       string    `json:"document_id" gorm:"column:document_id"`
-	SegmentID        string    `json:"segment_id" gorm:"column:segment_id"`
+	DatasetID        string    `json:"dataset_id" gorm:"column:dataset_id;type:varchar(255)"`
+	DocumentID       string    `json:"document_id" gorm:"column:document_id;type:varchar(128)"`
+	SegmentID        string    `json:"segment_id" gorm:"column:segment_id;type:varchar(255)"`
 	Page             *int      `json:"page,omitempty" gorm:"column:page"`
 	BBoxJSON         string    `json:"bbox_json,omitempty" gorm:"column:bbox_json"`
 	SelectedText     string    `json:"selected_text" gorm:"column:selected_text"`
@@ -123,12 +126,15 @@ type AddWordRequest struct {
 }
 
 type AddWordResult struct {
-	Word    Word     `json:"word"`
-	Example *Example `json:"example,omitempty"`
-	Queued  bool     `json:"queued"`
+	CloudQueued bool     `json:"cloud_queued"`
+	Word        Word     `json:"word"`
+	Example     *Example `json:"example,omitempty"`
+	Queued      bool     `json:"queued"`
 }
 
 type ProviderStatus struct {
+	Available         bool       `json:"available"`
+	Enabled           bool       `json:"enabled"`
 	Provider          string     `json:"provider"`
 	Connected         bool       `json:"connected"`
 	Version           int        `json:"version,omitempty"`

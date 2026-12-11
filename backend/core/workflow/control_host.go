@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -75,6 +76,9 @@ func (s WorkflowControlService) Bind(ctx context.Context, owner, sessionID strin
 			binding.CredentialHash = controlstore.Hash([]byte(input.Credential))
 		}
 		binding.Cancellation = input.Cancellation
+		if binding.Provider == "workbuddy" {
+			binding.Cancellation = "none"
+		}
 		encoded, err := json.Marshal(binding)
 		if err != nil {
 			return err
@@ -122,16 +126,24 @@ func (s WorkflowControlService) HostActions(ctx context.Context, owner string, i
 		if err := s.DB.WithContext(ctx).Where("id = ?", action.SessionID).First(&session).Error; err != nil {
 			return page, err
 		}
-		_, err := controlstore.AuthorizeHost(session, identity.ConnectorID, identity.Credential)
+		binding, err := controlstore.AuthorizeHost(session, identity.ConnectorID, identity.Credential)
 		if err != nil {
 			return page, err
 		}
-		page.Actions = append(page.Actions, action)
+		if !blockedWorkBuddyCancel(binding, action) {
+			page.Actions = append(page.Actions, action)
+		}
 	}
 	if len(candidates) == pageSize {
 		page.NextPageToken = candidates[len(candidates)-1].ID
 	}
 	return page, nil
+}
+
+// WorkBuddy cannot fence a session cancellation to a Workflow turn. Leave
+// actions that already have a dispatch owner on their normal receipt path.
+func blockedWorkBuddyCancel(binding controlstore.Binding, action orm.WorkflowHostAction) bool {
+	return binding.Provider == "workbuddy" && action.Kind == "cancel" && action.Status == "pending"
 }
 
 // All action reads and writes revalidate the binding under the session lock.
@@ -185,7 +197,7 @@ func (s WorkflowControlService) ClaimHostAction(ctx context.Context, owner, acti
 	}
 	err := controlstore.Transaction(ctx, s.DB, hint.SessionID, func(tx *gorm.DB, session *orm.WorkflowSession) error {
 		action := &result.Action
-		_, err := authorizeHostAction(tx, *session, owner, actionID, identity, action)
+		binding, err := authorizeHostAction(tx, *session, owner, actionID, identity, action)
 		if err != nil {
 			return err
 		}
@@ -211,6 +223,10 @@ func (s WorkflowControlService) ClaimHostAction(ctx context.Context, owner, acti
 		if action.Status != "pending" {
 			result.Control, err = controlstore.Read(tx, *session)
 			return err
+		}
+		if blockedWorkBuddyCancel(binding, *action) {
+			result.Control, err = controlstore.Read(tx, *session)
+			return err // A worker can still hold a listing from before the upgrade.
 		}
 		// Delivery grants no execution authority; Begin/Claim validate current Workflow state.
 		secret := make([]byte, 32)
@@ -275,6 +291,36 @@ func (s WorkflowControlService) SettleHostAction(ctx context.Context, owner, act
 		}
 		if err := tx.Model(&action).Updates(updates).Error; err != nil {
 			return err
+		}
+		if receipt.Status == "failed" && action.Kind == "continue" && action.ExecutionID != "" && action.ConsumedAt == nil {
+			var attempt orm.WorkflowSessionStep
+			err := tx.Where("id = ? AND session_id = ? AND executor_host = 'external-agent' AND status = 'queued' AND validity = 'effective'", action.ExecutionID, session.ID).First(&attempt).Error
+			if err == nil {
+				// A definitively rejected dispatch cannot launch an unclaimed external
+				// execution. Native executors and already claimed work keep ownership.
+				if err := tx.Model(&attempt).Updates(map[string]any{"status": "failed", "terminal_code": "WORKFLOW_DELIVERY_FAILED", "lease_token": "", "lease_expires_at": nil, "fencing_generation": gorm.Expr("fencing_generation + 1")}).Error; err != nil {
+					return err
+				}
+				if err := FinalizeHostAttempt(ctx, tx, session.ID, attempt.StepID, attempt.ID, "failed"); err != nil {
+					return err
+				}
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+		if receipt.Status == "failed" && action.Kind == "continue" && action.ExecutionID == "" && action.ConsumedAt == nil {
+			var newer int64
+			if err := tx.Model(&orm.WorkflowHostAction{}).Where("session_id = ? AND kind = 'continue' AND created_at > ? AND consumed_at IS NULL AND status NOT IN ?",
+				session.ID, action.CreatedAt, []string{"failed", "superseded"}).Count(&newer).Error; err != nil {
+				return err
+			}
+			if newer == 0 {
+				// Use native controller failure cleanup. A rejected wakeup cannot
+				// leave an idle workflow pretending that its controller is running.
+				if err := failIdleSession(ctx, tx, session.ID); err != nil {
+					return err
+				}
+			}
 		}
 		return controlstore.BumpEvent(tx, session, "delivery.changed", action.ID, "", map[string]any{"status": receipt.Status})
 	})

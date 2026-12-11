@@ -1,4 +1,5 @@
-import { act, fireEvent, render, waitFor } from '@testing-library/react';
+import { renderMarkdownInEditMode } from '@/test/markdownEditMode';
+import { act, fireEvent, waitFor, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { MDXEditorMethods, MDXEditorProps } from '@mdxeditor/editor';
 const capture=vi.hoisted(()=>({change:undefined as MDXEditorProps['onChange'],editor:null as MDXEditorMethods|null}));
@@ -10,17 +11,23 @@ vi.mock('@mdxeditor/editor',async()=>{
   return <actual.MDXEditor {...props} ref={(editor)=>{capture.editor=editor;if(typeof ref==='function')ref(editor);else if(ref)ref.current=editor;}} />;
  })};
 });
+function openOptions(container: HTMLElement) {
+ const details = container.querySelector('details.writer-document-options')!;
+ details.setAttribute('open', '');
+ fireEvent(details, new Event('toggle'));
+}
 it.each([false,true])('keeps source read-only and allows rich editing after returning (reopening more menu: %s)',async(viaPreview)=>{
  const original='Old [https://example.org](https://example.org) A & B.\n';
  const onSave=vi.fn(async(markdown:string)=>({markdown,revision:2}));
- const {container,getByRole}=render(<MarkdownArtifactEditor markdown={original} sourceRevision={1} onSave={onSave} />);
+ const {container,getByRole}=renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={original} sourceRevision={1} onSave={onSave} />);
  await waitFor(()=>expect(container.querySelector('[contenteditable=true]')).toHaveTextContent('Old'));
- container.querySelector('details.writer-document-options')?.setAttribute('open', '');
+ openOptions(container);
  fireEvent.click(getByRole('button',{name:'chat.writerSource.source'}));
  const source=original;
  expect(getByRole('textbox',{name:'chat.writerSource.source'})).toHaveAttribute('readonly');
  fireEvent.change(getByRole('textbox',{name:'chat.writerSource.source'}),{target:{value:source+'Attempted source edit'}});
- if(viaPreview){ container.querySelector('details.writer-document-options')?.removeAttribute('open'); container.querySelector('details.writer-document-options')?.setAttribute('open', ''); }
+ if(viaPreview) container.querySelector('details.writer-document-options')?.removeAttribute('open');
+ openOptions(container);
  fireEvent.click(getByRole('button',{name:'chat.writerLocal.backToDocument'}));
  await waitFor(()=>expect(container.querySelector('[contenteditable=true]')).toHaveTextContent('Old'));
  await act(async()=>capture.editor!.setMarkdown(source.replace('Old','Rich')));
@@ -32,9 +39,34 @@ vi.mock('react-i18next',()=>({initReactI18next:{type:'3rdParty',init:()=>undefin
 vi.mock('./ArtifactRewriteDialog',()=>({ArtifactRewriteInlineDiff:()=>null}));
 import { MarkdownArtifactEditor } from './MarkdownArtifactEditor';
 beforeEach(()=>{capture.change=undefined;});
+it('uses application translations in the real image settings dialog', async () => {
+  vi.stubGlobal('Image', class {
+    onload?: () => void;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  });
+  const onSave = vi.fn(async (markdown: string) => ({ markdown, revision: 2 }));
+  const editor = renderMarkdownInEditMode(<MarkdownArtifactEditor
+    markdown='![Coast](assets/coast.jpg)'
+    sourceRevision={1}
+    resolveImageUrl={async () => '/assets/coast.jpg'}
+    onSave={onSave}
+  />);
+  try {
+    fireEvent.click(await editor.findByTitle('Edit image'));
+    const dialog = within(await editor.findByRole('dialog', { name: 'chat.writerMarkdown.uploadImage.dialogTitle' }));
+    expect(dialog.getByText('chat.writerMarkdown.uploadImage.alt')).toBeVisible();
+    expect(dialog.getByText('chat.writerMarkdown.uploadImage.title')).toBeVisible();
+    fireEvent.click(dialog.getByRole('button', { name: 'common.cancel' }));
+    expect(onSave).not.toHaveBeenCalled();
+  } finally {
+    editor.unmount();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('preserves file margins when real MDX does not emit initial normalization',async()=>{
  const onSave=vi.fn(async(markdown:string)=>({markdown,revision:2}));
- const {container}=render(<MarkdownArtifactEditor markdown={'Old plain\n'} sourceRevision={1} onSave={onSave} />);
+ const {container}=renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={'Old plain\n'} sourceRevision={1} onSave={onSave} />);
  await waitFor(()=>expect(container.querySelector('[contenteditable=true]')).toHaveTextContent('Old plain'));
  await act(async()=>capture.change?.('New plain',false));
  await waitFor(()=>expect(onSave).toHaveBeenCalledTimes(1),{timeout:2500});
@@ -43,7 +75,7 @@ it('preserves file margins when real MDX does not emit initial normalization',as
 it('establishes a fresh source baseline after a clean document update',async()=>{
  const onSave=vi.fn(async(markdown:string)=>({markdown,revision:3}));
  const props={sourceRevision:1,onSave};
- const {container,rerender}=render(<MarkdownArtifactEditor markdown={'Old plain\n'} {...props} />);
+ const {container,rerender}=renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={'Old plain\n'} {...props} />);
  await waitFor(()=>expect(container.querySelector('[contenteditable=true]')).toHaveTextContent('Old plain'));
  rerender(<MarkdownArtifactEditor markdown={'Other plain\n\n'} {...props} sourceRevision={2} />);
  await waitFor(()=>expect(container.querySelector('[contenteditable=true]')).toHaveTextContent('Other plain'));
@@ -54,7 +86,7 @@ it('establishes a fresh source baseline after a clean document update',async()=>
 it('uses the returned source as the baseline when a save normalizes content',async()=>{
  let revision=1;
  const onSave=vi.fn(async(markdown:string)=>({markdown:revision++===1?'Normalized plain\n':markdown,revision}));
- const {container}=render(<MarkdownArtifactEditor markdown={'Old plain\n'} sourceRevision={1} onSave={onSave} />);
+ const {container}=renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={'Old plain\n'} sourceRevision={1} onSave={onSave} />);
  await waitFor(()=>expect(container.querySelector('[contenteditable=true]')).toHaveTextContent('Old plain'));
  await act(async()=>capture.change?.('First edit',false));
  await waitFor(()=>expect(container.querySelector('[contenteditable=true]')).toHaveTextContent('Normalized plain'),{timeout:2500});
@@ -65,7 +97,7 @@ it('uses the returned source as the baseline when a save normalizes content',asy
 it('preserves returned URL and ampersand spelling across another rich save',async()=>{
  let revision=1;
  const onSave=vi.fn(async(markdown:string)=>({markdown:revision++===1?'Normalized https://example.org A & B.\n':markdown,revision}));
- const {container}=render(<MarkdownArtifactEditor markdown={'Old plain\n'} sourceRevision={1} onSave={onSave} />);
+ const {container}=renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={'Old plain\n'} sourceRevision={1} onSave={onSave} />);
  await waitFor(()=>expect(container.querySelector('[contenteditable=true]')).toHaveTextContent('Old plain'));
  await act(async()=>capture.change?.('First edit',false));
  await waitFor(()=>expect(container.querySelector('[contenteditable=true]')).toHaveTextContent('Normalized https://example.org A & B.'),{timeout:2500});
@@ -83,16 +115,17 @@ it('keeps a newer rich edit after viewing source while an older save finishes',a
    if(++count===1)await new Promise<void>(resolve=>{release=resolve;});
    return {markdown,revision:count+1};
  });
- const {container,getByRole}=render(<MarkdownArtifactEditor markdown={'Old [https://example.org](https://example.org)\n'} sourceRevision={1} onSave={onSave} />);
+ const {container,getByRole}=renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={'Old [https://example.org](https://example.org)\n'} sourceRevision={1} onSave={onSave} />);
  await waitFor(()=>expect(container.querySelector('[contenteditable=true]')).toHaveTextContent('Old'));
  await act(async()=>capture.editor!.setMarkdown('First [https://example.org](https://example.org)'));
  await act(async()=>capture.change?.(capture.editor!.getMarkdown(),false));
  await waitFor(()=>expect(onSave).toHaveBeenCalledTimes(1),{timeout:2500});
- container.querySelector('details.writer-document-options')?.setAttribute('open', '');
+ openOptions(container);
  fireEvent.click(getByRole('button',{name:'chat.writerSource.source'}));
  const source='First [https://example.org](https://example.org)\n';
  expect(getByRole('textbox',{name:'chat.writerSource.source'})).toHaveAttribute('readonly');
  fireEvent.change(getByRole('textbox',{name:'chat.writerSource.source'}),{target:{value:source+'Attempted source edit'}});
+ openOptions(container);
  fireEvent.click(getByRole('button',{name:'chat.writerLocal.backToDocument'}));
  await waitFor(()=>expect(container.querySelector('[contenteditable=true]')).toHaveTextContent('First'));
  await act(async()=>capture.editor!.setMarkdown(source.replace('First','Second')));
@@ -110,19 +143,20 @@ it.each([
  {original:'First\n\nSecond\n',source:'First\n\n\nSecond\n',viaPreview:false},
 ])('ignores source whitespace changes and preserves the original on return: %j',async({original,source,viaPreview})=>{
  const onSave=vi.fn(async(markdown:string)=>({markdown,revision:2}));
- const {container,getByRole}=render(<MarkdownArtifactEditor markdown={original} sourceRevision={1} onSave={onSave} />);
+ const {container,getByRole}=renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={original} sourceRevision={1} onSave={onSave} />);
  await waitFor(()=>expect(container.querySelector('[contenteditable=true]')).not.toBeNull());
- container.querySelector('details.writer-document-options')?.setAttribute('open', '');
+ openOptions(container);
  fireEvent.click(getByRole('button',{name:'chat.writerSource.source'}));
  expect(getByRole('textbox',{name:'chat.writerSource.source'})).toHaveAttribute('readonly');
  fireEvent.change(getByRole('textbox',{name:'chat.writerSource.source'}),{target:{value:source}});
- if(viaPreview){ container.querySelector('details.writer-document-options')?.removeAttribute('open'); container.querySelector('details.writer-document-options')?.setAttribute('open', ''); }
+ if(viaPreview) container.querySelector('details.writer-document-options')?.removeAttribute('open');
+ openOptions(container);
  vi.useFakeTimers();
  try {
   fireEvent.click(getByRole('button',{name:'chat.writerLocal.backToDocument'}));
   await act(async()=>vi.advanceTimersByTimeAsync(1500));
   expect(onSave).not.toHaveBeenCalled();
-  container.querySelector('details.writer-document-options')?.setAttribute('open', '');
+  openOptions(container);
   fireEvent.click(getByRole('button',{name:'chat.writerSource.source'}));
   expect(getByRole('textbox',{name:'chat.writerSource.source'})).toHaveValue(original);
  } finally {vi.useRealTimers();}
@@ -131,14 +165,15 @@ it.each([
 it.each([false,true])('does not save attempted source changes or an unchanged mode switch: %s',async(revert)=>{
  const original='Old plain\n';
  const onSave=vi.fn(async(markdown:string)=>({markdown,revision:2}));
- const {container,getByRole}=render(<MarkdownArtifactEditor markdown={original} sourceRevision={1} onSave={onSave} />);
+ const {container,getByRole}=renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={original} sourceRevision={1} onSave={onSave} />);
  await waitFor(()=>expect(container.querySelector('[contenteditable=true]')).not.toBeNull());
- container.querySelector('details.writer-document-options')?.setAttribute('open', '');
+ openOptions(container);
  fireEvent.click(getByRole('button',{name:'chat.writerSource.source'}));
  if(revert){
   fireEvent.change(getByRole('textbox',{name:'chat.writerSource.source'}),{target:{value:original+'\n'}});
   fireEvent.change(getByRole('textbox',{name:'chat.writerSource.source'}),{target:{value:original}});
  }
+ openOptions(container);
  vi.useFakeTimers();
  try {
   fireEvent.click(getByRole('button',{name:'chat.writerLocal.backToDocument'}));
@@ -152,11 +187,12 @@ it('preserves link and text spelling after inspecting read-only source',async()=
  const source=original;
  let revision=1;
  const onSave=vi.fn(async(markdown:string)=>({markdown,revision:++revision}));
- const {container,getByRole}=render(<MarkdownArtifactEditor markdown={original} sourceRevision={1} onSave={onSave} />);
+ const {container,getByRole}=renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={original} sourceRevision={1} onSave={onSave} />);
  await waitFor(()=>expect(container.querySelector('[contenteditable=true]')).toHaveTextContent('Old'));
- container.querySelector('details.writer-document-options')?.setAttribute('open', '');
+ openOptions(container);
  fireEvent.click(getByRole('button',{name:'chat.writerSource.source'}));
  fireEvent.change(getByRole('textbox',{name:'chat.writerSource.source'}),{target:{value:source+'Attempted source edit'}});
+ openOptions(container);
  fireEvent.click(getByRole('button',{name:'chat.writerLocal.backToDocument'}));
  expect(onSave).not.toHaveBeenCalled();
  await act(async()=>capture.editor!.setMarkdown(source.replace('Old','New')));
@@ -176,7 +212,7 @@ it('shows outline prose without labels and keeps it out of editable Markdown acr
   }) + ' -->';
   const original = '# 方案\n\n<a id="block-sec-1"></a>\n## 部署方案\n' + sidecar + '\n\n原有说明。\n';
   const onSave = vi.fn(async (markdown: string) => ({markdown, revision: 2}));
-  const {container, rerender} = render(<MarkdownArtifactEditor markdown={original} sourceRevision={1} onSave={onSave} />);
+  const {container, rerender} = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={original} sourceRevision={1} onSave={onSave} />);
   await waitFor(() => expect(container.querySelector('[data-writer-outline-description]')).toHaveAttribute('data-writer-outline-description', displayed));
   const panel = container.querySelector('[data-writer-outline-description]');
   expect(panel?.tagName).toBe('H2');
@@ -193,4 +229,18 @@ it('shows outline prose without labels and keeps it out of editable Markdown acr
   rerender(<MarkdownArtifactEditor markdown={saved} sourceRevision={2} onSave={onSave} />);
   await waitFor(() => expect(container.querySelectorAll('[data-writer-outline-description]')).toHaveLength(1));
   expect(container.querySelector('[data-writer-outline-description]')).toHaveAttribute('data-writer-outline-description', displayed);
+});
+
+it('renders a paper outline and preserves chart ownership after a heading edit', async () => {
+  const charts = '<!-- paper-charts: ["accuracy", "cost"] -->';
+  const original = '# Paper\n\n<a id="block-sec-1"></a>\n## Results\n' + charts;
+  const onSave = vi.fn(async (markdown: string) => ({markdown, revision: 2}));
+  const {container} = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={original} sourceRevision={1} onSave={onSave} />);
+  await waitFor(() => expect(container.querySelector('[contenteditable=true]')).toHaveTextContent('Results'));
+  expect(container.querySelector('.writer-markdown-editor__parse-fallback')).toBeNull();
+  expect(capture.editor!.getMarkdown()).not.toContain('paper-charts');
+  await act(async () => capture.editor!.setMarkdown(capture.editor!.getMarkdown().replace('Results', 'Verified results')));
+  await act(async () => capture.change?.(capture.editor!.getMarkdown(), false));
+  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1), {timeout: 2500});
+  expect(onSave.mock.calls[0][0]).toContain('## Verified results\n' + charts);
 });

@@ -7,6 +7,7 @@ import {
 import type { ChatSourceCollection } from "@/modules/chat/utils/sourceAdapter";
 import type { SendMessageParams } from "../ChatInput/types";
 import type { ChatMention } from "../ChatInput/MentionEditor";
+import type { AgentProfile } from "@/modules/chat/constants/agentProfile";
 import type { ChatConfig } from "../ChatConfigs";
 import type { ThinkingDepth } from "@/modules/chat/store/chatThink";
 import type { ChatModelOutput, ChatModelRoute, ChatModelSwitchRecord, ConversationHistoryItem } from "@/api/generated/core-client";
@@ -18,8 +19,9 @@ export interface ChatImperativeProps {
   createNewChat: () => void;
   sendMessage: (params: SendMessageParams) => Promise<boolean>;
   prepareMessage: (
-    params: Pick<SendMessageParams, "text" | "citeMessage" | "citeMessages"> & {
+    params: Partial<Pick<SendMessageParams, "text" | "citeMessage" | "citeMessages">> & {
       appendCitations?: boolean;
+      appendText?: boolean;
     },
   ) => void;
   disconnectConversationStream?: (conversationId: string) => void;
@@ -34,6 +36,7 @@ export interface ChatImperativeProps {
     driverMessage: string,
   ) => void;
   focusInput?: () => void;
+  getLatestMessageText?: () => string | undefined;
 }
 
 export interface ChatContainerProps {
@@ -46,7 +49,9 @@ export interface ChatContainerProps {
   forkPending?: boolean;
   canChat?: boolean;
   initialCard?: ReactNode;
+  messageFooter?: ReactNode;
   sessionId?: string;
+  launchAgentProfile?: AgentProfile;
   onOpenSSE: (
     input: any[],
     action: ChatConversationsRequestActionEnum,
@@ -74,6 +79,7 @@ export interface ChatContainerProps {
   /** Disable workspace binding and approvals for document-only conversations. */
   allowLocalWorkspace?: boolean;
   embeddingReady?: boolean | null;
+  vlmReady?: boolean | null;
   multimodalEmbeddingReady?: boolean | null;
   rerankReady?: boolean | null;
   disabledReason?: string;
@@ -83,6 +89,7 @@ export interface ChatContainerProps {
     settings: import("@/modules/chat/utils/request").ConversationRuntimeSettings,
   ) => void;
   initialConversationSettings?: import("@/modules/chat/utils/request").ConversationRuntimeSettings;
+  paneHidden?: boolean;
   hasWorkflowSession?: boolean;
   lockedWorkflowMode?: 'auto' | 'dynamic';
   conversationTrailEnabled?: boolean;
@@ -90,6 +97,9 @@ export interface ChatContainerProps {
   showSkillDeposit?: boolean;
   showConversationConfig?: boolean;
   showModelSelector?: boolean;
+  composerVariant?: "default" | "paper";
+  paperFollowUps?: boolean;
+  modelSelectionDraft?: boolean;
   fixedThinkingDepth?: ThinkingDepth;
   /** Isolates this container's SSE lifecycle from the main conversation. */
   concurrentStream?: boolean;
@@ -122,6 +132,8 @@ export interface ChatMessage {
   files?: {
     name?: string;
     uid?: string;
+    uri?: string;
+    unavailable?: boolean;
   }[];
   finish_reason?: string;
   run_status?: "completed" | "interrupted" | "failed" | "cancelled";
@@ -199,17 +211,14 @@ export interface ChatMessage {
   intent_updated?: {
     scope: "conversation";
     intent_context: Record<string, unknown>;
+    steering_segment_id?: string;
   };
-  knowledge_operations?: import("../../utils/knowledgeOperations").KnowledgeOperation[];
+  knowledge_confirmations?: import("@/modules/chat/types/knowledgeConfirmation").KnowledgeConfirmation[];
   ask_pending?: {
     env_input?: import("../EnvInputCard").EnvironmentInput;
     ask_id: string;
-    questions: Array<{
-      text: string;
-      type: "boolean" | "single" | "multiple" | "text";
-      choices?: string[];
-      allow_other?: boolean;
-    }>;
+    questions: import("../AskCard").AskQuestion[];
+    workflow?: import("../AskCard").AskPending["workflow"];
     title?: string;
     title_i18n_key?: string;
     description?: string;

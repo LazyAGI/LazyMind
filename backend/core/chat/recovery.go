@@ -46,6 +46,7 @@ type conversationArchiveRequest struct {
 
 type archiveFolderRequest struct {
 	Name string `json:"name"`
+	Kind string `json:"kind"`
 }
 
 func recoveryUserID(r *http.Request) string {
@@ -80,14 +81,14 @@ func isArchiveFolderNameConflict(err error) bool {
 	return strings.Contains(message, "unique") || strings.Contains(message, "duplicate")
 }
 
-func resolveArchiveFolderID(db *gorm.DB, userID string, raw *string) (*string, error) {
+func resolveArchiveFolderID(db *gorm.DB, userID string, raw *string, isTask bool) (*string, error) {
 	if raw == nil || strings.TrimSpace(*raw) == "" || strings.EqualFold(strings.TrimSpace(*raw), archiveFolderUnfiled) {
 		return nil, nil
 	}
 	folderID := strings.TrimSpace(*raw)
 	var count int64
 	if err := db.Model(&orm.ConversationArchiveFolder{}).
-		Where("id = ? AND user_id = ?", folderID, userID).
+		Where("id = ? AND user_id = ? AND is_task_conv = ?", folderID, userID, isTask).
 		Count(&count).Error; err != nil {
 		return nil, err
 	}
@@ -244,21 +245,16 @@ func ArchiveConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	db := store.DB()
 	userID := recoveryUserID(r)
-	folderID, err := resolveArchiveFolderID(db, userID, body.FolderID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		common.ReplyErr(w, "archive folder not found", http.StatusNotFound)
-		return
-	}
-	if err != nil {
-		common.ReplyErr(w, "query archive folder failed", http.StatusInternalServerError)
-		return
-	}
 	now := time.Now().UTC()
 	var conversation orm.Conversation
 	newlyArchived := false
 	archivedConversationIDs := []string{}
-	err = conversationgroup.UserTransaction(r.Context(), db, userID, func(tx *gorm.DB) error {
+	err := conversationgroup.UserTransaction(r.Context(), db, userID, func(tx *gorm.DB) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND create_user_id = ? AND deleted_at IS NULL", conversationID, userID).First(&conversation).Error; err != nil {
+			return err
+		}
+		folderID, err := resolveArchiveFolderID(tx, userID, body.FolderID, conversation.IsTaskConv)
+		if err != nil {
 			return err
 		}
 		if conversation.ParentConversationID != nil {
@@ -415,7 +411,8 @@ func RestoreConversation(w http.ResponseWriter, r *http.Request) {
 			} else if err != nil {
 				return err
 			}
-		} else if conversation.DeletedAt != nil {
+		}
+		if canParentSidechat(conversation) && conversation.DeletedAt != nil {
 			var childIDs []string
 			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Model(&orm.Conversation{}).
 				Where(
@@ -481,6 +478,10 @@ func RestoreConversation(w http.ResponseWriter, r *http.Request) {
 }
 
 func purgeConversation(ctxDB *gorm.DB, conversationID, userID string) error {
+	return purgeConversationWithNotify(ctxDB, conversationID, userID, notifySessionEnvClear)
+}
+
+func purgeConversationWithNotify(ctxDB *gorm.DB, conversationID, userID string, notify func(...string)) error {
 	ctx := ctxDB.Statement.Context
 	if ctx == nil {
 		ctx = context.Background()
@@ -494,7 +495,7 @@ func purgeConversation(ctxDB *gorm.DB, conversationID, userID string) error {
 	}
 
 	family := []orm.Conversation{root}
-	if root.ParentConversationID == nil {
+	if canParentSidechat(root) {
 		var children []orm.Conversation
 		if err := ctxDB.Where(
 			"parent_conversation_id = ? AND create_user_id = ? AND relation_type = ?", root.ID, userID, conversationRelationSidechat,
@@ -541,7 +542,7 @@ func purgeConversation(ctxDB *gorm.DB, conversationID, userID string) error {
 		}
 		var lockedFamily []orm.Conversation
 		query := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("create_user_id = ?", userID)
-		if lockedRoot.ParentConversationID == nil {
+		if canParentSidechat(lockedRoot) {
 			query = query.Where("id = ? OR (parent_conversation_id = ? AND relation_type = ?)", lockedRoot.ID, lockedRoot.ID, conversationRelationSidechat)
 		} else {
 			query = query.Where("id = ?", lockedRoot.ID)
@@ -568,6 +569,7 @@ func purgeConversation(ctxDB *gorm.DB, conversationID, userID string) error {
 			args  []any
 		}{
 			{&orm.ChatRunPerformance{}, "conversation_id IN ? AND user_id = ?", []any{conversationIDs, userID}},
+			{&orm.ConversationFollowUp{}, "conversation_id IN ? AND create_user_id = ?", []any{conversationIDs, userID}},
 			{&orm.ChatHistory{}, "conversation_id IN ?", []any{conversationIDs}},
 			{&orm.MultiAnswersChatHistory{}, "conversation_id IN ?", []any{conversationIDs}},
 			{&orm.ConversationArtifact{}, "conversation_id IN ? AND create_user_id = ?", []any{conversationIDs, userID}},
@@ -613,7 +615,7 @@ func purgeConversation(ctxDB *gorm.DB, conversationID, userID string) error {
 	if err != nil {
 		return err
 	}
-	notifySessionEnvClear(conversationIDs...)
+	notify(conversationIDs...)
 	// Only remove files after the database transaction commits. A rollback or
 	// process exit before commit therefore leaves every live conversation and its
 	// workspace intact; a post-commit interruption can only leave unreachable
@@ -682,8 +684,17 @@ func EmptyConversationTrash(w http.ResponseWriter, r *http.Request) {
 func ListConversationArchiveFolders(w http.ResponseWriter, r *http.Request) {
 	db := store.DB()
 	userID := recoveryUserID(r)
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	if kind != "" && kind != "dialog" && kind != "task" {
+		common.ReplyErr(w, "invalid archive folder kind", http.StatusBadRequest)
+		return
+	}
+	query := db.WithContext(r.Context()).Where("user_id = ?", userID)
+	if kind != "" {
+		query = query.Where("is_task_conv = ?", kind == "task")
+	}
 	var folders []orm.ConversationArchiveFolder
-	if err := db.Where("user_id = ?", userID).Order("created_at ASC").Find(&folders).Error; err != nil {
+	if err := query.Order("created_at ASC").Find(&folders).Error; err != nil {
 		common.ReplyErr(w, "query archive folders failed", http.StatusInternalServerError)
 		return
 	}
@@ -736,6 +747,10 @@ func CreateConversationArchiveFolder(w http.ResponseWriter, r *http.Request) {
 		common.ReplyErr(w, "invalid body", http.StatusBadRequest)
 		return
 	}
+	if body.Kind != "" && body.Kind != "dialog" && body.Kind != "task" {
+		common.ReplyErr(w, "invalid archive folder kind", http.StatusBadRequest)
+		return
+	}
 	name, normalized, err := normalizedArchiveFolderName(body.Name)
 	if err != nil {
 		common.ReplyErr(w, err.Error(), http.StatusBadRequest)
@@ -743,7 +758,7 @@ func CreateConversationArchiveFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	folder := orm.ConversationArchiveFolder{
-		ID: uuid.NewString(), UserID: recoveryUserID(r), Name: name, NormalizedName: normalized,
+		ID: uuid.NewString(), UserID: recoveryUserID(r), Name: name, NormalizedName: normalized, IsTaskConv: body.Kind == "task",
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := store.DB().Create(&folder).Error; err != nil {
@@ -821,7 +836,7 @@ func DeleteConversationArchiveFolder(w http.ResponseWriter, r *http.Request) {
 			if moveTarget == folderID {
 				return errArchiveFolderMoveSelf
 			}
-			targetID, err := resolveArchiveFolderID(tx, userID, &moveTarget)
+			targetID, err := resolveArchiveFolderID(tx, userID, &moveTarget, folder.IsTaskConv)
 			if err != nil {
 				return err
 			}
@@ -869,7 +884,7 @@ func PurgeExpiredConversationTrash(ctx context.Context, db *gorm.DB, now time.Ti
 		return 0, 1
 	}
 	for _, row := range rows {
-		if err := purgeConversation(db.WithContext(ctx), row.ID, row.CreateUserID); errors.Is(err, errSidechatRequestBusy) {
+		if err := purgeConversationWithNotify(db.WithContext(ctx), row.ID, row.CreateUserID, notifySessionEnvClearAndWait); errors.Is(err, errSidechatRequestBusy) {
 			continue
 		} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			failed++

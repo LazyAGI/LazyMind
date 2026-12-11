@@ -15,17 +15,59 @@ concurrency:
 jobs:
   macos:
     name: Build and test macOS installer
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/macos-installer.yml
     with:
       git_ref: ${{ github.ref }}
+      enable_updates: ${{ vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' }}
     secrets: inherit
 
   windows:
     name: Build and test Windows installer
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/windows-installer.yml
     with:
       git_ref: ${{ github.ref }}
+      enable_updates: ${{ vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' }}
     secrets: inherit
+
+  publish_macos_update:
+    name: Publish signed macOS update
+    if: vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' && github.ref_type == 'tag' && github.ref_protected
+    needs: macos
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/desktop-update-publish.yml
+    with:
+      update_track: tag
+      skip_installed_upgrade: true
+      platform: macos
+      mac_native_evidence_ready: true
+      unsigned_update_test: ${{ needs.macos && needs.macos.outputs && needs.macos.outputs.official_release == 'false' || false }}
+
+    secrets:
+      MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
+
+  publish_windows_update:
+    name: Publish signed Windows update
+    if: vars.LAZYMIND_DESKTOP_UPDATES_ENABLED != 'false' && vars.LAZYMIND_DESKTOP_UPDATE_PUBLICATION_ENABLED != 'false' && github.ref_type == 'tag' && github.ref_protected
+    needs: windows
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/desktop-update-publish.yml
+    with:
+      update_track: tag
+      skip_installed_upgrade: true
+      platform: windows
+    secrets:
+      MODELSCOPE_UPDATE_TOKEN: ${{ secrets.MODELSCOPE_UPDATE_TOKEN || secrets.MODELSCOPE_API_TOKEN }}
+      WINDOWS_POLICY_UPDATE_PRIVATE_KEY: ${{ github.ref_protected && secrets.WINDOWS_POLICY_UPDATE_PRIVATE_KEY || '' }}
 
   release:
     name: Create draft desktop release
@@ -35,11 +77,23 @@ jobs:
       - windows
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Serialize publication across raw tag aliases of the same package version.
+    concurrency:
+      group: desktop-release-publish
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: write
 
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve release channel
+        id: version_metadata
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: node desktop/scripts/resolve-release-version.mjs --tag "${RELEASE_TAG}" --package desktop/electron/package.json --github-output "${GITHUB_OUTPUT}"
+
       - name: Download tested macOS installer
         uses: actions/download-artifact@v8
         with:
@@ -81,12 +135,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_CHANNEL: ${{ steps.version_metadata.outputs.release_channel }}
+          EXPECTED_PRERELEASE: ${{ steps.version_metadata.outputs.is_prerelease }}
         run: |
           set -euo pipefail
-          expected_prerelease=false
-          if [[ ! "${RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            expected_prerelease=true
-          fi
+          node desktop/scripts/validate-release-identity.mjs --tag "${RELEASE_TAG}" --repository "${GH_REPO}"
+          expected_prerelease="${EXPECTED_PRERELEASE}"
+          echo "Preparing ${RELEASE_CHANNEL} draft release ${RELEASE_TAG}"
 
           if release_json="$(gh release view "${RELEASE_TAG}" --json isDraft,isPrerelease 2>/dev/null)"; then
             if [[ "$(jq -r .isDraft <<<"${release_json}")" != "true" ]]; then

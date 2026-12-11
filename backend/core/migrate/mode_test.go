@@ -102,8 +102,46 @@ func TestRepositoryStructuredMigrationCatalogLoads(t *testing.T) {
 		v03.Aggregate == nil || v03.Aggregate.Version != 20260805000000 {
 		t.Fatalf("unexpected v0_3 mode: %#v", v03)
 	}
-	if len(v03.Dev) != 138 {
-		t.Fatalf("v0_3 dev migration count=%d, want 138", len(v03.Dev))
+	if len(v03.Dev) != 170 {
+		t.Fatalf("v0_3 dev migration count=%d, want 170", len(v03.Dev))
+	}
+	for _, version := range []uint64{
+		20261125064718, 20261125075906, 20261125091535,
+		20261125095334, 20261126023336, 20261126024744,
+		20261126025925, 20261126085535, 20261127084049, 20261201022848, 20261203032616,
+	} {
+		if !containsMigrationFileVersion(v03.Dev, version) {
+			t.Fatalf("v0_3 dev migrations are missing adaptive workflow migration %d", version)
+		}
+	}
+	for _, version := range []uint64{20261124092328, 20261125061444} {
+		if !containsMigrationFileVersion(v03.Dev, version) {
+			t.Fatalf("v0_3 dev migrations are missing workflow approval migration %d", version)
+		}
+	}
+	if !containsMigrationFileVersion(v03.Dev, 20261204080718) {
+		t.Fatal("v0_3 dev migrations are missing the DSH execution host")
+	}
+	if !containsMigrationFileVersion(v03.Dev, 20261125090000) {
+		t.Fatal("v0_3 dev migrations are missing the writer restore source")
+	}
+	if !containsMigrationFileVersion(v03.Dev, 20261123022951) {
+		t.Fatal("v0_3 dev migrations are missing the PPT page revision association")
+	}
+	if !containsMigrationFileVersion(v03.Dev, 20261116090000) {
+		t.Fatal("v0_3 dev migrations are missing the reading usage table")
+	}
+	if !containsMigrationFileVersion(v03.Dev, 20261109100000) {
+		t.Fatal("v0_3 dev migrations are missing the workflow action jobs table")
+	}
+	if !containsMigrationFileVersion(v03.Dev, 20261106040849) {
+		t.Fatal("v0_3 dev migrations are missing the global embedding index state")
+	}
+	if !containsMigrationFileVersion(v03.Dev, 20261105090000) {
+		t.Fatal("v0_3 dev migrations are missing paper note source positions")
+	}
+	if !containsMigrationFileVersion(v03.Dev, 20261103030626) {
+		t.Fatal("v0_3 dev migrations are missing archive folder kind isolation")
 	}
 	if !containsMigrationFileVersion(v03.Dev, 20261021105921) {
 		t.Fatal("v0_3 dev migrations are missing paper library persistence")
@@ -128,6 +166,9 @@ func TestRepositoryStructuredMigrationCatalogLoads(t *testing.T) {
 	}
 	if !containsMigrationFileVersion(v03.Dev, 20261016034717) {
 		t.Fatal("v0_3 dev migrations are missing task execution timing")
+	}
+	if !containsMigrationFileVersion(v03.Dev, 20261021081822) {
+		t.Fatal("v0_3 dev migrations are missing conversation followups")
 	}
 	if !containsMigrationFileVersion(v03.Dev, 20260920093000) {
 		t.Fatal("v0_3 dev migrations are missing user environment variables")

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"lazymind/core/common"
 	"lazymind/core/common/orm"
 )
 
@@ -27,7 +29,7 @@ func testRepo(t *testing.T) *Repository {
 	if err := repo.AutoMigrate(); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.db.AutoMigrate(&orm.WorkflowAttemptInputBinding{}, &orm.WorkflowRouteDecision{}); err != nil {
+	if err := repo.db.AutoMigrate(&orm.WorkflowAttemptInputBinding{}, &orm.WorkflowRouteDecision{}, &orm.WorkflowApprovalPreference{}); err != nil {
 		t.Fatal(err)
 	}
 	return repo
@@ -73,6 +75,42 @@ func TestWaitTaskStatusesReturnsConcreteFailureReason(t *testing.T) {
 	want := `MEDIA_CAPABILITY_DEPENDENCY_MISSING {"status":"blocked","missing":[{"id":"video_generator"}]}`
 	if got := statuses[taskID].FailureReason; got != want {
 		t.Fatalf("failure reason = %q, want %q", got, want)
+	}
+}
+
+func TestWaitTaskStatusesWaitsForAllPauseReceipts(t *testing.T) {
+	for _, pendingTask := range []string{"selected", "parallel"} {
+		t.Run(pendingTask, func(t *testing.T) {
+			repo := testRepo(t)
+			if err := repo.db.AutoMigrate(&orm.SubAgentTask{}, &orm.SubAgentStep{}, &orm.WorkflowSessionStep{}); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"selected", "parallel"} {
+				code := "WORKFLOW_STOPPED"
+				if id == pendingTask {
+					code = "WORKFLOW_STOP_REQUESTED"
+				}
+				if err := repo.db.Create(&orm.WorkflowSessionStep{
+					ID: id, SessionID: "session", TaskID: id, StepID: id, Attempt: 1,
+					Status: "interrupted", TerminalCode: code,
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+			defer cancel()
+			if _, err := repo.WaitTaskStatuses(ctx, "session", []string{"selected"}); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Chat was released before executor exit: %v", err)
+			}
+			if err := repo.db.Model(&orm.WorkflowSessionStep{}).Where("id = ?", pendingTask).
+				Update("terminal_code", "WORKFLOW_STOPPED").Error; err != nil {
+				t.Fatal(err)
+			}
+			statuses, err := repo.WaitTaskStatuses(t.Context(), "session", []string{"selected"})
+			if err != nil || statuses["selected"].TerminalCode != "WORKFLOW_STOPPED" {
+				t.Fatalf("confirmed pause did not release Chat: %+v, %v", statuses, err)
+			}
+		})
 	}
 }
 
@@ -128,7 +166,7 @@ func TestDeleteArtifactCreatesTombstoneAndPreservesHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := repo.db.Create(&orm.WorkflowSession{ID: "s1", CreateUserID: "u1",
-		WorkflowID: "wf", Status: "active", StateVersion: 1, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+		WorkflowID: "wf", Status: "active", StateVersion: 8, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
 		t.Fatal(err)
 	}
 	caption := "original"
@@ -143,15 +181,19 @@ func TestDeleteArtifactCreatesTombstoneAndPreservesHistory(t *testing.T) {
 		Validity: "effective", ChangeSource: "agent", CreatedAt: now}).Error; err != nil {
 		t.Fatal(err)
 	}
+	current, err := repo.ReadArtifact(ctx, "u1", "a1")
+	if err != nil || !current.Selected || current.SelectionVersion != 8 {
+		t.Fatalf("selected artifact lost its session clock: %#v err=%v", current, err)
+	}
 	deleted, err := repo.DeleteArtifact(ctx, "u1", "a1", 1, "cmd-delete")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !deleted.Deleted || deleted.Revision != 2 || deleted.Validity != "deleted" || !deleted.Selected {
+	if !deleted.Deleted || deleted.Revision != 2 || deleted.Validity != "deleted" || !deleted.Selected || deleted.SelectionVersion != 9 {
 		t.Fatalf("unexpected tombstone: %#v", deleted)
 	}
 	original, err := repo.ReadArtifact(ctx, "u1", "a1")
-	if err != nil || original.Selected || original.Deleted || string(original.Value) != `{"text":"kept"}` {
+	if err != nil || original.Selected || original.SelectionVersion != 0 || original.Deleted || string(original.Value) != `{"text":"kept"}` {
 		t.Fatalf("history was not preserved: %#v err=%v", original, err)
 	}
 	if _, err := repo.DeleteArtifact(ctx, "u1", deleted.ID, 2, "cmd-again"); !errors.Is(err, ErrIdempotencyConflict) {
@@ -618,6 +660,73 @@ func TestPreparationIsOwnerScopedAndConsumedOnce(t *testing.T) {
 	}
 }
 
+func TestPreparationMissingClarificationCannotBeConsumed(t *testing.T) {
+	repo := testRepo(t)
+	prepared, _, err := repo.Prepare(context.Background(), "owner", "missing", "workflow", "workflow.v1",
+		json.RawMessage(`{}`), json.RawMessage(`{"status":"needs_input"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, consumed, err := repo.Consume(context.Background(), prepared.ID, "owner", "session"); !errors.Is(err, ErrPreparationNotReady) || consumed {
+		t.Fatalf("incomplete preparation consumed: %v, %v", consumed, err)
+	}
+	got, err := repo.PreparationByKey(context.Background(), "owner", "missing")
+	if err != nil || got.ConsumedAt != nil || got.SessionID != "" {
+		t.Fatalf("rejected consume changed state: %#v %v", got, err)
+	}
+}
+
+func TestConsumeReservesSQLiteWriterBeforeReading(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "prepare.db") + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(0)"
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, handle := range []*gorm.DB{db, other} {
+		sqlDB, err := handle.DB()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sqlDB.Close() })
+	}
+	if err := db.AutoMigrate(&Preparation{}); err != nil {
+		t.Fatal(err)
+	}
+	repo := New(db)
+	prepared, _, err := repo.Prepare(t.Context(), "owner", "key", "workflow", "workflow.v1",
+		json.RawMessage(`{}`), json.RawMessage(`{"status":"ready"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var competingErr error
+	var queried bool
+	if err := db.Callback().Query().After("gorm:query").Register("test:competing_writer", func(tx *gorm.DB) {
+		if queried || tx.Statement.Table != "workflow_preparations" {
+			return
+		}
+		queried = true
+		competingErr = other.Model(&Preparation{}).Where("id = ?", prepared.ID).
+			Update("updated_at", time.Now().UTC()).Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, consumed, err := repo.Consume(t.Context(), prepared.ID, "owner", "session")
+	if err != nil || !consumed || got.SessionID != "session" {
+		t.Fatalf("consume under writer contention: consumed=%v session=%q err=%v", consumed, got.SessionID, err)
+	}
+	if !queried || !common.IsSQLiteBusy(competingErr) {
+		t.Fatalf("writer was not reserved before read: queried=%v competing error=%v", queried, competingErr)
+	}
+	got, consumed, err = repo.Consume(t.Context(), prepared.ID, "owner", "other-session")
+	if err != nil || consumed || got.SessionID != "session" {
+		t.Fatalf("consume replay changed owner session: consumed=%v session=%q err=%v", consumed, got.SessionID, err)
+	}
+}
+
 func TestCreateHostSessionReplacesOnlyTerminalExternalSessions(t *testing.T) {
 	repo := testRepo(t)
 	ctx := context.Background()
@@ -929,6 +1038,7 @@ func TestAutomaticArgumentBudgetUsesTerminalCodeInsteadOfDisplayText(t *testing.
 		limit              int
 	}{
 		{"structured", "TOOL_ARGUMENT_RETRY_EXHAUSTED", `{"error":"参数修复次数已耗尽"}`, 2},
+		{"non_retryable_tool", "WORKFLOW_TOOL_NON_RETRYABLE", `{"error":"image size is invalid"}`, 0},
 		{"ordinary_failure", "LAZYMIND_EXECUTION_FAILED", `{"error":"network failure","debug":"TOOL_ARGUMENT_RETRY_EXHAUSTED: quoted example"}`, MaxAutomaticWorkflowStepAttempts},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -942,6 +1052,31 @@ func TestAutomaticArgumentBudgetUsesTerminalCodeInsteadOfDisplayText(t *testing.
 			limit, err := repo.AutomaticAttemptLimit(context.Background(), "session", "draft")
 			if err != nil || limit != test.limit {
 				t.Fatal(limit, err)
+			}
+		})
+	}
+}
+
+func TestWaitTaskStatusesWaitsForAdaptiveBoundary(t *testing.T) {
+	for _, validity := range []string{"effective", "stale"} {
+		t.Run(validity, func(t *testing.T) {
+			db := orm.MigrateTestDB(t, &orm.WorkflowSessionStep{}, &orm.SubAgentTask{}, &orm.SubAgentStep{}).DB
+			repo := New(db)
+			step := orm.WorkflowSessionStep{ID: "attempt", TaskID: "task", SessionID: "session", StepID: "draft", Attempt: 1, Status: "succeeded", Validity: validity, AdaptiveBoundaryPending: true}
+			if err := db.Create(&step).Error; err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+			defer cancel()
+			if _, err := repo.WaitTaskStatuses(ctx, "session", []string{"task"}); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Chat was released before adaptive processing: %v", err)
+			}
+			if err := db.Model(&step).Update("adaptive_boundary_pending", false).Error; err != nil {
+				t.Fatal(err)
+			}
+			statuses, err := repo.WaitTaskStatuses(t.Context(), "session", []string{"task"})
+			if err != nil || statuses["task"].Validity != validity {
+				t.Fatalf("finished boundary not released: %+v %v", statuses, err)
 			}
 		})
 	}

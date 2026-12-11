@@ -1,7 +1,14 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { message } from "antd";
+import { StrictMode } from "react";
 
+import { TopicExplainerPreviewContext } from "../MarkdownViewer/TopicExplainerPreviewContext";
 import AskCard, { type AskPending } from "./index";
+
+import { askDraftStore } from "@/modules/chat/store/askAnswerDraft";
+
+beforeEach(() => { askDraftStore.clear(); sessionStorage.clear(); });
 
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: vi.fn() },
@@ -15,6 +22,254 @@ vi.mock("@/modules/chat/utils/chunkUpload", () => ({
 }));
 
 describe("AskCard read-only history", () => {
+  it.each(["getItem", "setItem"] as const)("allows typing and navigation when browser storage.%s fails", method => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const storage = vi.spyOn(sessionStorage, method).mockImplementation(() => { throw new DOMException("Storage unavailable", method === "getItem" ? "SecurityError" : "QuotaExceededError"); });
+    try {
+      const props = { navigationKey: "storage-failure", askPending: { ask_id: "storage-failure", questions: [
+        { text: "First", type: "text" as const }, { text: "Second", type: "text" as const },
+      ] }, onSubmit: vi.fn() };
+      const view = render(<AskCard {...props} />);
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "Still editable" } });
+      expect(screen.getByRole("textbox")).toHaveValue("Still editable");
+      fireEvent.click(screen.getByRole("button", { name: /chat.askCardNext/ }));
+      act(() => { window.dispatchEvent(new Event("pagehide")); });
+      expect(screen.getByText("Second")).toBeVisible();
+      view.unmount();
+      render(<AskCard {...props} />);
+      expect(screen.getByText("Second")).toBeVisible();
+      expect(warn).toHaveBeenCalled();
+    } finally { storage.mockRestore(); warn.mockRestore(); }
+  });
+
+  it("remembers the question without an answer edit and isolates conversation and card scopes", () => {
+    const props = { askPending: { ask_id: "ask", questions: [
+      { text: "First", type: "text" as const },
+      { text: "Second", type: "text" as const },
+      { text: "Third", type: "text" as const },
+    ] }, onSubmit: vi.fn(), onAnswerChange: vi.fn(), navigationKey: "conversation-a:history:ask" };
+    const view = render(<AskCard {...props} />);
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardNext/ }));
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardNext/ }));
+    expect(screen.getByText("Third")).toBeVisible();
+    view.unmount();
+    const restored = render(<AskCard {...props} />);
+    expect(screen.getByText("Third")).toBeVisible();
+    restored.rerender(<AskCard {...props} navigationKey="conversation-b:history:ask" />);
+    expect(screen.getByText("First")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Go to question 2" }));
+    restored.rerender(<AskCard {...props} />);
+    expect(screen.getByText("Third")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardPrev/ }));
+    restored.unmount();
+    render(<AskCard {...props} />);
+    expect(screen.getByText("Second")).toBeVisible();
+    expect(props.onAnswerChange).not.toHaveBeenCalled();
+  });
+
+  it("remembers automatic advance after selecting an option", () => {
+    vi.useFakeTimers();
+    const props = { navigationKey: "auto-advance", askPending: { ask_id: "auto", questions: [
+      { text: "Choose", type: "single" as const, choices: ["A", "B"] },
+      { text: "Follow-up", type: "text" as const },
+    ] }, onSubmit: vi.fn() };
+    try {
+      const view = render(<AskCard {...props} />);
+      fireEvent.click(screen.getByRole("radio", { name: "A" }));
+      act(() => { vi.advanceTimersByTime(180); });
+      expect(screen.getByText("Follow-up")).toBeVisible();
+      view.unmount();
+      render(<AskCard {...props} />);
+      expect(screen.getByText("Follow-up")).toBeVisible();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["-1", "3", "invalid"])("ignores an invalid saved question index (%s)", saved => {
+    sessionStorage.setItem("askDraft:bounds", JSON.stringify({ questionIndex: saved === "invalid" ? saved : Number(saved) }));
+    render(<AskCard navigationKey="bounds" askPending={{ ask_id: "bounds", questions: [
+      { text: "Only question", type: "text" },
+    ] }} onSubmit={vi.fn()} />);
+    expect(screen.getByText("Only question")).toBeVisible();
+  });
+
+  it("does not write navigation storage while typing", () => {
+    const write = vi.spyOn(sessionStorage, "setItem");
+    try {
+      render(<AskCard navigationKey="typing" askPending={{ ask_id: "typing", questions: [
+        { text: "Text?", type: "text" },
+      ] }} onSubmit={vi.fn()} />);
+      write.mockClear();
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "a" } });
+      fireEvent.change(screen.getByRole("textbox"), { target: { value: "ab" } });
+      expect(write).not.toHaveBeenCalled();
+    } finally { write.mockRestore(); }
+  });
+
+  it("notifies draft changes once per edit when React replays state updaters", () => {
+    const changed = vi.fn();
+    render(<StrictMode><AskCard askPending={{ ask_id: "typing", questions: [
+      { id: "text", text: "Text?", type: "text" },
+    ] }} onAnswerChange={changed} onSubmit={vi.fn()} /></StrictMode>);
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "a" } });
+    fireEvent.change(input, { target: { value: "ab" } });
+    expect(input).toHaveValue("ab");
+    expect(changed.mock.calls).toEqual([
+      [0, { type: "text", value: "a" }],
+      [0, { type: "text", value: "ab" }],
+    ]);
+  });
+
+  it("submits every optional question as unanswered without requiring any input", async () => {
+    const submit = vi.fn().mockResolvedValue(true);
+    render(<AskCard onSubmit={submit} askPending={{ ask_id: "optional", questions: [
+      { id: "text", text: "Text?", type: "text", required: false, validation: { min_length: 5 } },
+      { id: "single", text: "Single?", type: "single", required: false, choices: ["A", "B"] },
+      { id: "multiple", text: "Multiple?", type: "multiple", required: false, choices: ["A", "B"] },
+      { id: "boolean", text: "Boolean?", type: "boolean", required: false },
+    ] }} />);
+    for (let index = 0; index < 3; index++) {
+      fireEvent.click(screen.getByRole("button", { name: /chat.askCardNext/ }));
+    }
+    const button = screen.getByRole("button", { name: "chat.askCardSubmit" });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit.mock.calls[0][0].structured.questions.map((q: { answer: unknown }) => q.answer))
+      .toEqual([null, null, null, null]);
+  });
+
+  it("does not carry answers from a previous card into a different field", () => {
+    const props = { onSubmit: vi.fn() };
+    const { rerender } = render(<AskCard {...props} askPending={{ ask_id: "first", questions: [
+      { id: "topic", text: "Topic?", type: "text", required: true },
+    ] }} />);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "RAG" } });
+    rerender(<AskCard {...props} askPending={{ ask_id: "second", questions: [
+      { id: "length", text: "Length?", type: "text", required: true },
+    ] }} />);
+    expect(screen.getByRole("textbox")).toHaveValue("");
+  });
+  it("requires a valid answer and submits its stable id", async () => {
+    const submit = vi.fn().mockResolvedValue(false);
+    render(<AskCard onSubmit={submit} askPending={{ ask_id: "required", questions: [{
+      id: "count", text: "How many?", reason: "Controls output size", type: "text", required: true,
+      validation: { format: "positive_integer", min: 1, max: 10, example: "1–10" },
+    }] }} />);
+    const button = screen.getByRole("button", { name: "chat.askCardSubmit" });
+    expect(button).toBeDisabled();
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "0" } });
+    expect(button).toBeDisabled();
+    fireEvent.change(input, { target: { value: "3" } });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    await waitFor(() => expect(submit).toHaveBeenCalled());
+    expect(submit.mock.calls[0][0].structured.questions[0]).toMatchObject({ id: "count", answer: { value: "3" } });
+  });
+
+  it.each(["text", "single", "multiple"] as const)(
+    "treats max_length=0 as unlimited for %s answers", async (type) => {
+      const submit = vi.fn().mockResolvedValue(false);
+      render(<AskCard onSubmit={submit} askPending={{ ask_id: "unlimited", questions: [{
+        id: "source", text: "Source?", type, required: true, validation: { max_length: 0 },
+        ...(type !== "text" ? { choices: ["A", "__ask_user_other__"] } : {}),
+      }] }} />);
+      if (type !== "text") {
+        fireEvent.click(screen.getByRole(type === "single" ? "radio" : "checkbox", {
+          name: "chat.askCardOtherOption",
+        }));
+      }
+      const input = screen.getByRole("textbox");
+      expect(input).not.toHaveAttribute("maxlength");
+      fireEvent.change(input, { target: { value: "A complete original paragraph" } });
+      const button = screen.getByRole("button", { name: "chat.askCardSubmit" });
+      expect(button).toBeEnabled();
+      fireEvent.click(button);
+      await waitFor(() => expect(submit).toHaveBeenCalled());
+      expect(submit.mock.calls[0][0].structured.questions[0].answer).toMatchObject(
+        type === "text" ? { value: "A complete original paragraph" } : { otherText: "A complete original paragraph" },
+      );
+    },
+  );
+
+  it("retains a positive business length limit", () => {
+    render(<AskCard onSubmit={vi.fn()} askPending={{ ask_id: "bounded", questions: [{
+      id: "source", text: "Source?", type: "text", required: true,
+      validation: { min_length: 2, max_length: 10 },
+    }] }} />);
+    const input = screen.getByRole("textbox");
+    expect(input).toHaveAttribute("maxlength", "10");
+    fireEvent.change(input, { target: { value: "A" } });
+    expect(screen.getByRole("button", { name: "chat.askCardSubmit" })).toBeDisabled();
+    fireEvent.change(input, { target: { value: "A paragraph".slice(0, 10) } });
+    expect(screen.getByRole("button", { name: "chat.askCardSubmit" })).toBeEnabled();
+  });
+
+  it("keeps the custom lesson duration in its option and restores it after switching", () => {
+    render(<TopicExplainerPreviewContext.Provider value="topic_explainer">
+      <AskCard onSubmit={vi.fn()} askPending={{ ask_id: "duration", questions: [{
+        text: "预计讲解时间", type: "single", choices: ["约 5 分钟", "__ask_user_other__"],
+      }] }} />
+    </TopicExplainerPreviewContext.Provider>);
+    const other = screen.getByRole("radio", { name: "chat.askCardOtherOption" });
+    fireEvent.click(other);
+    const input = screen.getByRole("textbox");
+    expect(other.closest(".explainer-ask__custom-choice")).toContainElement(input);
+    fireEvent.change(input, { target: { value: "12分钟" } });
+    fireEvent.click(screen.getByRole("radio", { name: "约 5 分钟" }));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(other);
+    expect(screen.getByRole("textbox")).toHaveValue("12分钟");
+  });
+
+  it("allows one multiple selection and inline Other with the selected options", async () => {
+    const submit = vi.fn().mockResolvedValue(false);
+    render(<AskCard onSubmit={submit} askPending={{ ask_id: "multiple", questions: [{
+      id: "style", text: "Style?", type: "multiple", required: true,
+      choices: ["A", "B", "__ask_user_other__"],
+    }] }} />);
+    const button = screen.getByRole("button", { name: "chat.askCardSubmit" });
+    fireEvent.click(screen.getByRole("checkbox", { name: "A" }));
+    expect(button).toBeEnabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: "chat.askCardOtherOption" }));
+    expect(button).toBeDisabled();
+    fireEvent.change(screen.getByPlaceholderText("chat.askCardOtherPlaceholder"), { target: { value: "Custom" } });
+    fireEvent.click(button);
+    await waitFor(() => expect(submit).toHaveBeenCalled());
+    expect(submit.mock.calls[0][0].structured.questions[0].answer).toEqual({
+      type: "multiple", value: ["A", "__ask_user_other__"], otherText: "Custom",
+    });
+  });
+
+  it("uses searchable selection for more than six fixed choices without removing any", async () => {
+    const submit = vi.fn().mockResolvedValue(false);
+    render(<AskCard onSubmit={submit} askPending={{ ask_id: "enum", questions: [{
+      id: "format", text: "Format?", type: "single", required: true, choice_policy: "fixed",
+      choices: ["A", "B", "C", "D", "E", "F", "G"],
+    }] }} />);
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole("combobox"));
+    fireEvent.click(await screen.findByText("G"));
+    fireEvent.click(screen.getByRole("button", { name: "chat.askCardSubmit" }));
+    await waitFor(() => expect(submit).toHaveBeenCalled());
+    expect(submit.mock.calls[0][0].structured.questions[0].answer.value).toBe("G");
+  });
+
+  it("shows semantic boolean labels and preserves their stable values", async () => {
+    const submit = vi.fn().mockResolvedValue(false);
+    render(<AskCard onSubmit={submit} askPending={{ ask_id: "boolean", questions: [{
+      id: "backgrounds", text: "Backgrounds?", type: "boolean", required: true,
+      choices: ["__ask_user_yes__", "__ask_user_no__"],
+      boolean_labels: { yes: "Generate backgrounds", no: "Use ordinary backgrounds" },
+    }] }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Use ordinary backgrounds" }));
+    fireEvent.click(screen.getByRole("button", { name: "chat.askCardSubmit" }));
+    await waitFor(() => expect(submit).toHaveBeenCalled());
+    expect(submit.mock.calls[0][0].text).toContain("Use ordinary backgrounds");
+    expect(submit.mock.calls[0][0].structured.questions[0].answer.value).toBe("__ask_user_no__");
+  });
+
   it.each([
     { type: "single", value: "old-option", otherText: "" },
     { type: "multiple", value: ["new-option"], otherText: "" },
@@ -109,6 +364,11 @@ describe("AskCard read-only history", () => {
       }],
     }} onSubmit={onSubmit} />);
 
+    expect(screen.queryByRole("button", { name: /chat\.askCardUploadFile/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "Upload template" }));
+    expect(screen.getByRole("button", { name: /chat\.askCardUploadFile/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: "No template" }));
+    expect(screen.queryByRole("button", { name: /chat\.askCardUploadFile/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("radio", { name: "Upload template" }));
     expect(screen.getByRole("button", { name: /chat\.askCardUploadFile/ })).toBeInTheDocument();
     const submit = screen.getByRole("button", { name: "chat.askCardSubmit" });
@@ -122,6 +382,35 @@ describe("AskCard read-only history", () => {
     expect(onSubmit.mock.calls[0][0].files).toEqual([
       expect.objectContaining({ name: "brand.pptx", uri: "/uploads/template.pptx" }),
     ]);
+  });
+
+  it("warns about missing visual understanding only after an image attachment is accepted", async () => {
+    const warning = vi.spyOn(message, "warning").mockImplementation(() => undefined as never);
+    try {
+      const upload = async (askId: string, file: File, accepted: boolean) => {
+        const view = render(<AskCard vlmReady={false} askPending={{
+          ask_id: askId,
+          questions: [{ text: "Upload material?", type: "single", choices: ["Upload material"],
+            attachment: { when_choice: "Upload material", material_id: "material",
+              accept: [".pdf", ".png"], max_files: 2 } }],
+        }} onSubmit={vi.fn()} />);
+        fireEvent.click(screen.getByRole("radio", { name: "Upload material" }));
+        fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+        if (accepted) await screen.findByText(file.name);
+        view.unmount();
+      };
+
+      await upload("document-material", new File(["pdf"], "notes.pdf", { type: "application/pdf" }), true);
+      expect(warning).not.toHaveBeenCalledWith("chat.vlmNotReadyWarning");
+
+      await upload("large-material", new File([new Uint8Array(5 * 1024 * 1024 + 1)], "oversized.png", { type: "image/png" }), false);
+      expect(warning).not.toHaveBeenCalledWith("chat.vlmNotReadyWarning");
+
+      await upload("image-material", new File(["image"], "photo.png", { type: "image/png" }), true);
+      expect(warning).toHaveBeenCalledWith("chat.vlmNotReadyWarning");
+    } finally {
+      warning.mockRestore();
+    }
   });
 
   it("submits more than three academic papers without a count limit", async () => {
@@ -204,101 +493,129 @@ describe("AskCard read-only history", () => {
   });
 });
 
-vi.mock("@/components/request", () => ({ axiosInstance: { post: vi.fn() }, BASE_URL: "" }));
+describe("topic explainer planning card", () => {
+  const outline = "建议的讲解顺序如下，是否接受？① 从稠密 FFN 到 MoE → ② 路由：softmax、top-k → ③ 用新案例自测。";
+  const pending: AskPending = { ask_id: "explainer", title: "MoE 路由与训练损失", questions: [
+    { id: "outline", text: outline, type: "single", required: true, choices: ["接受这个顺序"] },
+    { id: "background", text: "哪些概念需要补充？", type: "text" },
+  ] };
 
-import { axiosInstance } from "@/components/request";
-
-describe("Knowledge management confirmation", () => {
-  const pending: AskPending = {
-    ask_id: "kb-confirm",
-    knowledge_management: { confirmation_id: "kb-confirm", arguments_digest: "args-digest", snapshot: "version-1" },
-    questions: [{ text: "Delete Papers?", type: "boolean", choices: ["__ask_user_yes__", "__ask_user_no__"] }],
-  };
-
-  it("shows create parameters and highlights irreversible deletion", () => {
-    const { rerender } = render(<AskCard askPending={{ ...pending, knowledge_management_preview: { creation: { name: "Papers", description: "Reading", scene: "academic_papers", paths: ["Papers/Archive"] }, folder_count: 1 } }} onSubmit={vi.fn()} />);
-    expect(screen.getByLabelText("chat.askCardAria")).toHaveTextContent("academic_papers");
-    expect(screen.getByLabelText("chat.askCardAria")).toHaveTextContent("Papers/Archive");
-    rerender(<AskCard askPending={{ ...pending, knowledge_management_preview: { impact: "删除后不可恢复。历史任务记录保留。" } }} onSubmit={vi.fn()} />);
-    expect(screen.getByRole("alert")).toHaveTextContent("删除后不可恢复");
-  });
-
-  it.each([true, false])("shows preview scope and impact with top-level labels %s", (hasLabels) => {
-    render(<AskCard askPending={{ ...pending,
-      title: hasLabels ? "Delete archive" : undefined,
-      description: hasLabels ? "Papers / Archive" : undefined,
-      knowledge_management_preview: {
-        title: "Delete archive", description: "Papers / Archive",
-        resources: [{ resource_ref: { kind: "folder", knowledge_base_id: "kb-1", directory_id: "archive-1" },
-          name: "Archive", path: "Papers/Archive" }],
-        destination: { resource_ref: { knowledge_base_id: "kb-2" }, name: "Reviewed", path: "Research/Reviewed" },
-        document_count: 12, folder_count: 2, total_bytes: 8192,
-        counts: { references: 3 }, impact: ["Remove original documents and search entries"],
-      },
-    }} onSubmit={vi.fn()} />);
-    expect(screen.getAllByText("Papers / Archive")).toHaveLength(1);
-    expect(screen.getAllByText("Delete archive")).toHaveLength(1);
-    const card = screen.getByLabelText("chat.askCardAria");
-    expect(card).toHaveTextContent("kb-1");
-    expect(card).toHaveTextContent("archive-1");
-    expect(card).toHaveTextContent("Papers/Archive");
-    expect(card).toHaveTextContent("Research/Reviewed");
-    expect(card).not.toHaveTextContent("[object Object]");
-    expect(card).toHaveTextContent("12");
-    expect(card).toHaveTextContent("8192");
-    expect(card).toHaveTextContent("references: 3");
-    expect(card).toHaveTextContent("Remove original documents and search entries");
-  });
-
-  it.each(["yes", "no"])("submits explicit %s through the common callback", async (choice) => {
-    vi.mocked(axiosInstance.post).mockResolvedValueOnce({ data: { data: { status: "allowed" } } });
+  it("typesets the outline, preserves answers and submits the original questions", async () => {
     const onSubmit = vi.fn();
-    render(<AskCard askPending={pending} onSubmit={onSubmit} />);
-    const submit = screen.getByRole("button", { name: "chat.askCardSubmit" });
-    expect(submit).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: `common.${choice}` }));
-    fireEvent.click(submit);
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
-      structured: expect.objectContaining({ ask_id: "kb-confirm" }),
-    })));
-    expect(axiosInstance.post).not.toHaveBeenCalled();
-    await waitFor(() => expect(screen.queryByRole("button", { name: "chat.askCardSubmit" })).toBeNull());
-    const summary = screen.getByRole("button", { name: choice === "yes" ? /chat.askCardConfirmed/ : /chat.askCardCancelled/ });
-    expect(summary).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText("Delete Papers?")).toBeNull();
-    fireEvent.click(summary);
-    expect(summary).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: `common.${choice}` })).toBeDisabled();
-    expect(screen.queryByRole("button", { name: "chat.askCardSubmit" })).toBeNull();
-    fireEvent.click(summary);
-    expect(screen.queryByText("Delete Papers?")).toBeNull();
+    const view = render(<TopicExplainerPreviewContext.Provider value="topic_explainer">
+      <AskCard askPending={pending} onSubmit={onSubmit} />
+    </TopicExplainerPreviewContext.Provider>);
+    expect(screen.getAllByRole("listitem").map(item => item.textContent)).toEqual([
+      "从稠密 FFN 到 MoE", "路由：softmax、top-k", "用新案例自测。",
+    ]);
+    expect(screen.queryByRole("button", { name: /Go to question/ })).not.toBeInTheDocument();
+    const lead = "建议的讲解顺序如下，是否接受？";
+    const group = screen.getByRole("group", { name: lead });
+    expect(group).toHaveAccessibleDescription(/chat.explainerAskRequired.*chat.explainerAskSingle/);
+    const next = screen.getByRole("button", { name: /chat.askCardNext/ });
+    expect(next).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: "接受这个顺序" }));
+    fireEvent.click(next);
+    expect(screen.getByRole("heading", { name: "哪些概念需要补充？" })).toHaveFocus();
+    fireEvent.change(screen.getByRole("textbox", { name: "哪些概念需要补充？" }), { target: { value: "负载均衡" } });
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardPrev/ }));
+    expect(screen.getByRole("radio", { name: "接受这个顺序" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardNext/ }));
+    fireEvent.click(screen.getByRole("button", { name: /chat.explainerAskStart/ }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    expect(onSubmit.mock.calls[0][0].text).toContain("接受这个顺序");
+    expect(onSubmit.mock.calls[0][0].text).not.toContain("路由：softmax");
+    expect(onSubmit.mock.calls[0][0].structured.questions[0].text).toBe(outline);
+    expect(onSubmit.mock.calls[0][0].structured.questions[1].answer.value).toBe("负载均衡");
+    await waitFor(() => expect(view.container.querySelector(".ask-wizard__summary")).toBeInTheDocument());
   });
 
-  it.each(["yes", "no"])("restores a persisted %s decision collapsed with read-only details", (choice) => {
-    render(<AskCard askPending={{ ...pending, title: "Delete archive",
-      knowledge_management_preview: { resources: [{ name: "Archive", path: "Papers/Archive" }] },
-    }} answered savedAnswers={{ 0: { type: "boolean", value: `__ask_user_${choice}__` } }} onSubmit={vi.fn()} />);
-    const summary = screen.getByRole("button", { name: /chat.askCardExpand/ });
-    expect(summary).toHaveAttribute("aria-expanded", "false");
-    expect(summary).toHaveTextContent(choice === "yes" ? "chat.askCardConfirmed" : "chat.askCardCancelled");
-    expect(summary).toHaveTextContent("Delete archive");
-    expect(screen.queryByText(/Papers\/Archive/)).toBeNull();
-    fireEvent.click(summary);
-    expect(screen.getByText(/Papers\/Archive/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: `common.${choice}` })).toHaveClass("ant-btn-primary");
-    expect(screen.getByRole("button", { name: `common.${choice}` })).toBeDisabled();
-    expect(screen.queryByRole("button", { name: "chat.askCardSubmit" })).toBeNull();
+  it.each(["rejected", "exception"])("announces a %s submission and retries with the same draft", async mode => {
+    const onSubmit = vi.fn();
+    if (mode === "rejected") onSubmit.mockResolvedValueOnce(false);
+    else onSubmit.mockRejectedValueOnce(new Error("offline"));
+    onSubmit.mockResolvedValueOnce(true);
+    render(<TopicExplainerPreviewContext.Provider value="topic_explainer">
+      <AskCard askPending={{ ask_id: "retry", questions: [{ text: "Example?", type: "text" }] }} onSubmit={onSubmit} />
+    </TopicExplainerPreviewContext.Provider>);
+    const field = screen.getByRole("textbox", { name: "Example?" });
+    fireEvent.change(field, { target: { value: "Three tokens" } });
+    const start = screen.getByRole("button", { name: /chat.explainerAskStart/ });
+    fireEvent.click(start);
+    expect(await screen.findByRole("alert")).toHaveTextContent("chat.explainerAskFailed");
+    expect(field).toHaveValue("Three tokens");
+    fireEvent.click(start);
+    const summary = await screen.findByRole("button", { name: /chat.askCardAnswered/ });
+    expect(summary).toHaveFocus();
+    expect(onSubmit.mock.calls[0][0]).toEqual(onSubmit.mock.calls[1][0]);
   });
 
-  it("retains the decision for retry when the business endpoint rejects the request", async () => {
-    const onSubmit = vi.fn().mockRejectedValueOnce(new Error("snapshot changed"));
-    render(<AskCard askPending={pending} onSubmit={onSubmit} />);
-    fireEvent.click(screen.getByRole("button", { name: "common.yes" }));
-    const submit = screen.getByRole("button", { name: "chat.askCardSubmit" });
-    fireEvent.click(submit);
-    await waitFor(() => expect(submit).toBeEnabled());
-    expect(screen.getByRole("alert")).toHaveTextContent("chat.knowledgeConfirmationFailed");
-    expect(screen.queryByRole("button", { name: /chat.askCardExpand/ })).toBeNull();
-    expect(onSubmit).toHaveBeenCalledTimes(1);
+  it("allows browsing a read-only partial response and relates validation to the active field", () => {
+    const props = { askPending: { ask_id: "bounds", questions: [
+      { text: "Group size?", type: "text" as const, reason: "Used for the example.", required: true,
+        validation: { format: "integer" as const, min: 2, max: 4 } },
+      { text: "Optional note?", type: "text" as const },
+    ] }, onSubmit: vi.fn() };
+    const view = render(<TopicExplainerPreviewContext.Provider value="topic_explainer"><AskCard {...props} />
+    </TopicExplainerPreviewContext.Provider>);
+    const size = screen.getByRole("textbox", { name: "Group size?" });
+    fireEvent.change(size, { target: { value: "5" } });
+    expect(size).toHaveAttribute("aria-invalid", "true");
+    expect(size).toHaveAccessibleDescription(/Used for the example.*chat.explainerAskIntegerRange/);
+    expect(screen.getByRole("button", { name: /chat.askCardNext/ })).toBeDisabled();
+    view.rerender(<TopicExplainerPreviewContext.Provider value="topic_explainer">
+      <AskCard {...props} answered />
+    </TopicExplainerPreviewContext.Provider>);
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardExpand/ }));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /chat.askCardNext/ }));
+    expect(screen.getByRole("heading", { name: "Optional note?" })).toHaveFocus();
+    expect(screen.queryByRole("button", { name: /chat.explainerAskStart/ })).not.toBeInTheDocument();
+  });
+
+  it("waits for required uploads on their question and allows an optional final answer to be skipped", async () => {
+    const onSubmit = vi.fn();
+    const { container } = render(<TopicExplainerPreviewContext.Provider value="topic_explainer">
+      <AskCard askPending={{ ask_id: "sources", questions: [
+        { text: "Source?", type: "single", choices: ["Upload"], attachment: {
+          when_choice: "Upload", material_id: "source", accept: [".pptx"], required: true,
+        } },
+        { text: "Notes?", type: "text" },
+      ] }} onSubmit={onSubmit} />
+    </TopicExplainerPreviewContext.Provider>);
+    fireEvent.click(screen.getByRole("radio", { name: "Upload" }));
+    const next = screen.getByRole("button", { name: /chat.askCardNext/ });
+    expect(next).toBeDisabled();
+    expect(screen.getByRole("group", { name: "Source?" })).toHaveAccessibleDescription(/chat.askCardUploadRequired/);
+    fireEvent.change(container.querySelector('input[type="file"]')!, {
+      target: { files: [new File(["fixture"], "source.pptx")] },
+    });
+    await waitFor(() => expect(next).toBeEnabled());
+    fireEvent.click(next);
+    fireEvent.click(screen.getByRole("button", { name: /chat.explainerAskStart/ }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());
+    expect(onSubmit.mock.calls[0][0].files).toHaveLength(1);
+    expect(onSubmit.mock.calls[0][0].structured.questions[1].answer).toBeNull();
+  });
+
+  it("keeps ordinary chat and workflow cards in their original layout", () => {
+    const props = { askPending: pending, onSubmit: vi.fn() };
+    const view = render(<AskCard {...props} />);
+    expect(screen.getByText(outline)).toBeVisible();
+    view.rerender(<TopicExplainerPreviewContext.Provider value="topic_explainer">
+      <AskCard {...props} askPending={{ ...pending, workflow: { workflow_ref: "test", startup_request_id: "1" } }} />
+    </TopicExplainerPreviewContext.Provider>);
+    expect(screen.getByText(outline)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Go to question 2" })).toBeVisible();
+  });
+
+  it("preserves decimals and mathematical expressions inside a numbered outline", () => {
+    const text = "Reading order: 1. Baseline 0.1 → 1.0 2. Compare N·Σ fᵢPᵢ";
+    render(<TopicExplainerPreviewContext.Provider value="topic_explainer">
+      <AskCard askPending={{ ask_id: "numbered", questions: [{ text, type: "text" }] }} onSubmit={vi.fn()} />
+    </TopicExplainerPreviewContext.Provider>);
+    expect(screen.getAllByRole("listitem").map(item => item.textContent)).toEqual([
+      "Baseline 0.1 → 1.0", "Compare N·Σ fᵢPᵢ",
+    ]);
   });
 });

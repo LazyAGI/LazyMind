@@ -14,18 +14,16 @@ vi.mock("react-i18next", () => ({
 vi.mock("./api", () => ({
   listShowcaseCases: vi.fn(),
 }));
-vi.mock("./classification", () => ({
-  showcaseEntryType: (type: string) => type === "chat" ? "chat" : "work",
-  showcaseTechnologyType: (type: string) => type === "workflow" ? "workflow" : "skill",
-}));
 vi.mock("./CaseCard", () => ({
   default: ({
     item,
     primaryAction,
+    entryType,
   }: {
     item: { title: string };
     primaryAction?: string;
-  }) => <div data-primary-action={primaryAction}>{item.title}</div>,
+    entryType?: string;
+  }) => <div data-primary-action={primaryAction} data-entry-type={entryType}>{item.title}</div>,
 }));
 
 const listShowcaseCasesMock = vi.mocked(listShowcaseCases);
@@ -37,23 +35,29 @@ describe("GalleryPage", () => {
         { id: "chat-skill", title: "Chat skill", type: "chat", category: "内容创作", gallery: true, tasks: [] },
         { id: "work-skill", title: "Work skill", type: "work", category: "信息分析", gallery: true, tasks: [] },
         { id: "workflow", title: "Workflow", type: "workflow", category: "内容创作", gallery: true, tasks: [] },
+        { id: "paper-reading", title: "论文阅读", type: "page", page_action: "open_paper_library", category: "信息分析", gallery: true, tasks: [], featured_order: 0 },
+        { id: "topic-explainer", title: "知识讲解", type: "page", page_action: "open_topic_explainer", category: "信息分析", gallery: true, tasks: [], featured_order: 1 },
       ],
       categories: ["全部", "内容创作", "信息分析"],
       total: 3,
     } as never);
   });
 
-  it("opens one unified capability center from legacy typed URLs", async () => {
+  it.each(["chat", "work"] as const)("keeps %s capabilities separate in the full gallery", async (mode) => {
     render(
-      <MemoryRouter initialEntries={["/agent/chat/cases?type=work"]}>
+      <MemoryRouter initialEntries={[`/agent/chat/cases?showcase_entry=${mode}`]}>
         <GalleryPage />
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText("Work skill")).toBeInTheDocument();
-    expect(screen.getByText("Work skill")).toHaveAttribute("data-primary-action", "details");
-    expect(screen.getByText("Workflow")).toBeInTheDocument();
-    expect(screen.getByText("Chat skill")).toBeInTheDocument();
+    expect(await screen.findByText("论文阅读")).toBeInTheDocument();
+    expect(Boolean(screen.queryByText("知识讲解"))).toBe(mode === "chat");
+    for (const title of ["Chat skill", "Work skill", "Workflow"]) {
+      const card = screen.queryByText(title);
+      expect(Boolean(card)).toBe(title === "Chat skill" ? mode === "chat" : mode === "work");
+      if (card) expect(card).toHaveAttribute("data-entry-type", mode);
+    }
+    expect(screen.queryByRole("combobox", { name: "showcase.filters.capabilityType" })).not.toBeInTheDocument();
   });
 
   it("keeps featured Skills as chat cases and chat enhancements", async () => {
@@ -69,11 +73,9 @@ describe("GalleryPage", () => {
       total: 5,
     } as never);
 
-    render(<MemoryRouter><GalleryPage /></MemoryRouter>);
+    render(<MemoryRouter initialEntries={["/agent/chat/cases?showcase_entry=chat"]}><GalleryPage /></MemoryRouter>);
     expect(await screen.findByText("MBTI")).toBeInTheDocument();
 
-    fireEvent.mouseDown(screen.getByRole("combobox", { name: "showcase.filters.capabilityType" }));
-    fireEvent.click(await screen.findByText("showcase.filters.capability.chat"));
     ["MBTI", "Prompt Engineering", "Graphic Design", "Live Commerce", "Skill Creator"].forEach((title) => {
       expect(screen.getByText(title)).toBeInTheDocument();
     });
@@ -87,5 +89,17 @@ describe("GalleryPage", () => {
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "showcase.filters.technologyType" }));
     fireEvent.click(await screen.findByText("showcase.filters.technology.workflow"));
     expect(screen.getByText("showcase.noMatches")).toBeInTheDocument();
+  });
+
+  it.each(["chat", "work"] as const)("finds paper reading from the %s entry and the page form", async (mode) => {
+    render(<MemoryRouter initialEntries={[`/agent/chat/cases?showcase_entry=${mode}`]}><GalleryPage /></MemoryRouter>);
+    await screen.findByText("论文阅读");
+    expect(screen.getByText("论文阅读")).toHaveAttribute("data-entry-type", mode);
+    fireEvent.change(screen.getByRole("textbox", { name: "showcase.searchLabel" }), { target: { value: "论文阅读" } });
+    expect(screen.getByText("论文阅读")).toBeInTheDocument();
+    expect(screen.queryByText("Workflow")).not.toBeInTheDocument();
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "showcase.filters.technologyType" }));
+    fireEvent.click(await screen.findByText("showcase.filters.technology.page"));
+    expect(screen.getByText("论文阅读")).toBeInTheDocument();
   });
 });

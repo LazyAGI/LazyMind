@@ -1,10 +1,13 @@
-import { submitKnowledgeDecision } from "../SourceImports/api";
-import { ExecutionResults, SourceImportProvider } from "../SourceImports";
+import { AGENTS } from "@/modules/agentIntegration/catalog";
+import { chatProviderDisplayName } from "@/modules/chat/utils/providerDisplay";
+import KnowledgeConfirmationCard from "../KnowledgeConfirmationCard";
+import type { KnowledgeConfirmation } from "@/modules/chat/types/knowledgeConfirmation";
+import { SourceImportProvider } from "../SourceImports";
 import { ReferenceSourcesButton } from "../SourceImports/ReferenceSources";
 export { ChatSourcePanel } from "../SourceImports/ReferenceSources";
 import { Button, Divider, Flex, message, Modal, Spin, Tooltip } from "antd";
 import { trim, debounce } from "lodash";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useReducer, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -23,8 +26,7 @@ import {
   ChatConversationsResponseFinishReasonEnum,
   FeedBackChatHistoryRequestTypeEnum,
 } from "@/api/generated/chatbot-client";
-import type { ChatModelRoute, ChatModelSwitchRecord } from "@/api/generated/core-client";
-import { formatModelSwitchLabel } from "@/modules/chat/utils/modelSwitchDisplay";
+import type { ChatModelRoute } from "@/api/generated/core-client";
 import { AgentAppsAuth } from "@/components/auth";
 import {
   isAskPendingReadOnly,
@@ -34,10 +36,14 @@ import {
 } from "@/modules/chat/utils/message";
 import type { ExternalExecutionProjection } from "@/modules/chat/utils/message";
 import { ChatServiceApi, decideToolLimit } from "@/modules/chat/utils/request";
+import { copyMessage } from "@/modules/chat/utils/copyMessage";
 import { useWorkflowStore } from "@/modules/chat/store/workflowPanel";
+import { askDraftStore } from "@/modules/chat/store/askAnswerDraft";
 import { WorkflowPanel } from "@/modules/chat/components/WorkflowPanel";
 import MultiAnswerDisplay, { type PreferenceType } from "../MultiAnswerDisplay";
 import FeedbackModal from "../FeedbackModal";
+import { TopicExplainerPreviewContext } from "../MarkdownViewer/TopicExplainerPreviewContext";
+import { TOPIC_EXPLAINER_PROFILE } from "../../constants/agentProfile";
 import AskCard from "@/modules/chat/components/AskCard";
 import EnvInputCard from "@/modules/chat/components/EnvInputCard";
 import MailDraftCard, { type MailDraftPreview } from "@/modules/chat/components/MailDraftCard";
@@ -58,45 +64,6 @@ import {
 } from "@/modules/knowledge/api/translation";
 import { usePdfSelectionTranslation } from "@/modules/knowledge/pages/knowledge/translationUiState";
 
-async function copyTextToClipboard(text: string) {
-  const normalizedText = text.trim();
-  if (!normalizedText) {
-    return;
-  }
-
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(normalizedText);
-      return;
-    }
-  } catch {}
-
-  const textarea = document.createElement("textarea");
-  textarea.value = normalizedText;
-  textarea.setAttribute("readonly", "");
-  textarea.style.position = "fixed";
-  textarea.style.top = "0";
-  textarea.style.left = "0";
-  textarea.style.width = "1px";
-  textarea.style.height = "1px";
-  textarea.style.opacity = "0";
-  textarea.style.pointerEvents = "none";
-
-  document.body.appendChild(textarea);
-  textarea.focus();
-  textarea.select();
-  textarea.setSelectionRange(0, normalizedText.length);
-
-  try {
-    const copied = document.execCommand("copy");
-    if (!copied) {
-      throw new Error();
-    }
-  } finally {
-    document.body.removeChild(textarea);
-  }
-}
-
 interface FeedbackState {
   showModal: boolean;
   isSubmitting: boolean;
@@ -106,10 +73,8 @@ interface FeedbackState {
 }
 
 export function externalProviderDisplayName(provider: string): string {
-  if (provider.toLowerCase() === "workbuddy") {
-    return "WorkBuddy";
-  }
-  return provider.charAt(0).toUpperCase() + provider.slice(1);
+  const id = provider.toLowerCase();
+  return AGENTS.find((agent) => agent.id === id)?.name ?? (provider.charAt(0).toUpperCase() + provider.slice(1));
 }
 
 function ExternalExecutionSummary({
@@ -132,7 +97,7 @@ function ExternalExecutionSummary({
     >
       <summary>
         <span className="external-execution-dot" />
-        <span>{provider}</span>
+        <span>{execution.model ? `${provider} · ${execution.model}` : provider}</span>
         <span className="external-execution-status">{status}</span>
       </summary>
       <div className="external-execution-details">
@@ -182,11 +147,13 @@ function ExternalExecutionSummary({
 }
 
 function ModelRouteSummary({ route }: { route?: ChatModelRoute }) {
-  const { t } = useTranslation();
-  if (!route?.provider_name || !route.model_name) {
+  const { t, i18n } = useTranslation();
+  if (!route || !route.model_name) {
     return null;
   }
-  const model = `${route.provider_name} · ${route.model_name}`;
+  const provider = chatProviderDisplayName(route, i18n.language);
+  if (!provider) return null;
+  const model = `${provider} · ${route.model_name}`;
   const label = t(
     route.mode === "auto"
       ? "chat.modelRouteAutoLabel"
@@ -204,29 +171,6 @@ function ModelRouteSummary({ route }: { route?: ChatModelRoute }) {
   return reason ? <Tooltip title={reason}>{content}</Tooltip> : content;
 }
 
-function ModelSwitchHistory({ records }: { records?: ChatModelSwitchRecord[] }) {
-  const { t } = useTranslation();
-  if (!records?.length) return null;
-  const unknownWindow = t("chat.modelFallbackWindowUnknown");
-  return (
-    <details style={{ minWidth: 0, overflowWrap: "anywhere" }}>
-      <summary>{t("chat.modelFallbackHistory")}</summary>
-      <ol>
-        {records.map(record => (
-          <li key={record.event_id}>
-            <span>{formatModelSwitchLabel(record.from, record.from_max_input_tokens, unknownWindow)}</span>{" → "}
-            <span>{formatModelSwitchLabel(record.to, record.to_max_input_tokens, unknownWindow)}</span>
-            <div>{record.reason_code === "model_config_unavailable" || record.reason_code === "model_context_not_fit"
-              ? t(`chat.modelFallbackReason.${record.reason_code}`)
-              : t(`chat.runStatus.codes.${record.reason_code}`, { defaultValue: t("chat.modelFallbackReason.unknown") })}</div>
-            <div>{t("chat.modelFallbackSucceeded")}</div>
-            {record.context_compacted === true ? <div>{t("chat.modelFallbackContextAdapted")}</div> : null}
-          </li>
-        ))}
-      </ol>
-    </details>
-  );
-}
 
 type FeedbackAction =
   | { type: "OPEN_MODAL"; historyId: string }
@@ -352,6 +296,7 @@ const AssistantMessage = (props: any) => {
     renderText,
     updateMessage,
     sessionId,
+    vlmReady,
     conversationFiles,
     onPreferenceSelect,
     isLatestDualAnswer,
@@ -359,8 +304,15 @@ const AssistantMessage = (props: any) => {
     onOpenSideChat,
     hasLaterUserMessage,
   } = props;
+  const profile = useContext(TopicExplainerPreviewContext);
   const currentItemRef = useRef(item);
   currentItemRef.current = item;
+  const askDraftKey = JSON.stringify([sessionId, item.history_id || item.id, item.ask_pending?.ask_id]);
+  const currentAskDraftKeyRef = useRef(askDraftKey);
+  currentAskDraftKeyRef.current = askDraftKey;
+  useEffect(() => {
+    if (item.ask_answered) askDraftStore.clearAnswers(askDraftKey);
+  }, [askDraftKey, item.ask_answered]);
   const selectionActionsRef = useRef<HTMLDivElement | null>(null);
   const citeSelectionTextRef = useRef("");
   const [translationSource, setTranslationSource] = useState("");
@@ -390,11 +342,17 @@ const AssistantMessage = (props: any) => {
         .catch(() => {});
     }, 600),
   );
-  useEffect(() => () => {
-    // Preserve the last edit when navigating away. The bound ask ID prevents
-    // this pending save from writing into a replacement card.
-    persistAskAnswersRef.current.flush();
-  }, [sessionId, item.history_id, item.ask_pending?.ask_id]);
+  useEffect(() => {
+    // A reload may restore an edit whose debounce never reached the server.
+    if (sessionId && item.history_id && item.ask_pending?.ask_id && !item.ask_answered) {
+      const draft = askDraftStore.getAnswers(askDraftKey);
+      if (draft) persistAskAnswersRef.current(sessionId, item.history_id, item.ask_pending.ask_id, draft);
+    }
+    return () => {
+      // The bound ask ID prevents this pending save from targeting a replacement card.
+      persistAskAnswersRef.current.flush();
+    };
+  }, [sessionId, item.history_id, item.ask_pending?.ask_id, askDraftKey]);
   const [feedbackState, dispatch] = useReducer(feedbackReducer, {
     showModal: false,
     isSubmitting: false,
@@ -416,12 +374,7 @@ const AssistantMessage = (props: any) => {
   }, [item?.feed_back, item?.history_id]);
 
   const handleCopy = async (text?: string) => {
-    try {
-      await copyTextToClipboard(text || "");
-      message.success(t("chat.copySuccess"));
-    } catch {
-      message.error(t("chat.copyFailedManual"));
-    }
+    await copyMessage(text || "", t);
   };
 
   const hideCiteButton = useCallback(() => {
@@ -976,6 +929,7 @@ const AssistantMessage = (props: any) => {
               <ChatExportActions
                 key={`${sessionId}:${answerHistoryId}`}
                 content={answer.content || ""}
+                rawContent={answer.raw_delta}
                 exports={answer.exports}
                 sources={answer.sources}
                 conversationId={sessionId}
@@ -999,7 +953,6 @@ const AssistantMessage = (props: any) => {
               </Tooltip>
             )}
             {renderSourceButton(answer.sources)}
-            <ExecutionResults operations={answer.knowledge_operations || (answerIndex === 0 ? item.knowledge_operations : [])} />
           </div>
           {showFullToolbar && (
             <Flex>
@@ -1087,7 +1040,8 @@ const AssistantMessage = (props: any) => {
             {!item.fork_read_only && sessionId && item.exports?.length > 0 && (
               <ChatExportActions
                 key={`${sessionId}:${item.history_id || item.id}`}
-                content={item.display_delta || item.delta || ""}
+                content={item.delta || ""}
+                rawContent={item.raw_delta}
                 exports={item.exports}
                 sources={item.sources}
                 conversationId={sessionId}
@@ -1111,7 +1065,6 @@ const AssistantMessage = (props: any) => {
               </Tooltip>
             )}
             {renderSourceButton(item.sources)}
-            <ExecutionResults operations={item.knowledge_operations} />
             {renderForkAction()}
           </div>
           <Flex>
@@ -1223,10 +1176,7 @@ const AssistantMessage = (props: any) => {
       const hasMailDrafts = Boolean(askPending.mail_draft || askPending.mail_drafts?.length);
       const independentQuestion = hasMailDrafts && askPending.mail_draft_only === false;
       let isReadOnly: boolean;
-      if (askPending.knowledge_management) {
-        // Work confirmations remain pending independently of later chat turns.
-        isReadOnly = Boolean(item.ask_answered);
-      } else if (independentQuestion) {
+      if (independentQuestion) {
         // A mail confirmation is a later user turn, but does not answer this question.
         isReadOnly = Boolean(item.ask_answered || props.supersededAskPending);
       } else {
@@ -1356,18 +1306,19 @@ const AssistantMessage = (props: any) => {
         <>
         {mailCards}
         <AskCard
-          key={askPending.ask_id}
+          key={askDraftKey}
+          navigationKey={askDraftKey}
           askPending={askPending}
+          vlmReady={vlmReady}
           disabled={isReadOnly}
           answered={!!item.ask_answered}
-          savedAnswers={item.ask_saved_answers}
+          savedAnswers={(!item.ask_answered && askDraftStore.getAnswers(askDraftKey)) || item.ask_saved_answers}
           onAnswerChange={(idx, ans) => {
             const currentAnswers = {
-              ...(item.ask_saved_answers || {}),
+              ...(askDraftStore.getAnswers(askDraftKey) ?? item.ask_saved_answers),
               [idx]: ans,
             };
-            // Update in-memory message immediately so answers survive session switches.
-            updateMessage({ ...item, ask_saved_answers: currentAnswers });
+            askDraftStore.setAnswers(askDraftKey, currentAnswers);
             // Debounced write to backend so answers survive page reload.
             if (sessionId && item.history_id) {
               persistAskAnswersRef.current(
@@ -1379,19 +1330,6 @@ const AssistantMessage = (props: any) => {
             }
           }}
           onSubmit={async (payload) => {
-            persistAskAnswersRef.current.cancel();
-            if (askPending.knowledge_management) {
-              const answer = payload.structured.questions[0]?.answer;
-              await submitKnowledgeDecision(askPending.knowledge_management,
-                answer?.type === "boolean" && answer.value === "__ask_user_yes__");
-              const current = currentItemRef.current;
-              if (current.ask_pending?.ask_id === payload.structured.ask_id) {
-                updateMessage({ ...current, ask_answered: true,
-                  ask_saved_answers: Object.fromEntries(payload.structured.questions.map((question, idx) => [idx, question.answer])),
-                });
-              }
-              return true;
-            }
             const started = await props.sendMessage?.(payload.text, undefined, {
               ask_answers_structured: payload.structured,
               ...(payload.files?.length ? { files: payload.files } : {}),
@@ -1399,7 +1337,9 @@ const AssistantMessage = (props: any) => {
             if (!started) return false;
             // Deletion confirmations are consumed by Core; history remains authoritative.
             if (askPending.user_env_delete) return true;
-            if (currentItemRef.current.ask_pending?.ask_id !== askPending.ask_id) return true;
+            askDraftStore.clearAnswers(askDraftKey);
+            if (currentAskDraftKeyRef.current !== askDraftKey) return true;
+            persistAskAnswersRef.current.cancel();
             updateMessage({
               ...currentItemRef.current,
               ask_answered: true,
@@ -1413,6 +1353,7 @@ const AssistantMessage = (props: any) => {
         </>
       );
     }
+    if (item.knowledge_confirmations?.some((card: KnowledgeConfirmation) => card.status === "pending")) return null;
     // Show stop button while still streaming (no card present).
     if (runActive) {
       return (
@@ -1469,6 +1410,7 @@ const AssistantMessage = (props: any) => {
     );
 
   const shouldShowLoading =
+    !item.knowledge_confirmations?.length &&
     !item.model_retry &&
     !(item.delta && trim(item.delta)?.length > 0) &&
     !(item.reasoning_content && trim(item.reasoning_content)?.length > 0) &&
@@ -1488,7 +1430,17 @@ const AssistantMessage = (props: any) => {
     hasMultipleAnswers &&
     (item.selected_answer_index === undefined ||
       item.selected_answer_index === null);
+  const hasVisibleAnswer = Boolean(trim(item.display_delta || item.delta || "")) ||
+    Boolean(shouldUseMultiAnswerStyle && item.answers?.some((answer: any) => trim(answer.content || "")));
+  const displayTerminal = item.run_terminal ? {
+    ...item.run_terminal,
+    partial_output: item.run_terminal.partial_output && hasVisibleAnswer,
+  } : undefined;
   const modalFeedbackRecord = getFeedbackRecord(feedbackState.targetHistoryId);
+
+  const knowledgeCards = item.knowledge_confirmations?.map((card: KnowledgeConfirmation) => (
+    <KnowledgeConfirmationCard key={card.confirmation_id} card={card} readOnly={Boolean(item.fork_read_only)} />
+  ));
 
   if (shouldUseMultiAnswerStyle) {
     return (
@@ -1500,10 +1452,10 @@ const AssistantMessage = (props: any) => {
         <IdentityAvatar className="chat-avatar" kind="soul" size={32} />
         <div className="chat-bot-box-multi">
         <div className="chat-bot">
-            <ModelRouteSummary route={item.model_route} />
+            {!item.execution && <ModelRouteSummary route={item.model_route} />}
             <ExternalExecutionSummary execution={item.execution} />
             <RunStatusCard
-              terminal={item.run_terminal}
+              terminal={displayTerminal}
               conversationId={sessionId}
               providerId={item.model_route?.provider_id}
               providerName={item.model_route?.provider_name}
@@ -1553,7 +1505,7 @@ const AssistantMessage = (props: any) => {
               }}
               onSelectAnswer={onSelectAnswer}
               disabled={!runCompleted}
-              renderFooter={(answerIndex, full) => runCompleted ? renderAnswerFooter(answerIndex, full) : <div className="chat-assistant-msg-tool-actions">{renderSourceButton(item.answers[answerIndex]?.sources)}<ExecutionResults operations={item.answers[answerIndex]?.knowledge_operations || (answerIndex === 0 ? item.knowledge_operations : [])} /></div>}
+              renderFooter={(answerIndex, full) => runCompleted ? renderAnswerFooter(answerIndex, full) : <div className="chat-assistant-msg-tool-actions">{renderSourceButton(item.answers[answerIndex]?.sources)}</div>}
               initialSelectedIndex={item.selected_answer_index}
               initialPreference={item.answer_preference}
               isStreaming={
@@ -1569,6 +1521,7 @@ const AssistantMessage = (props: any) => {
             onContinue={configurationTaskEnded && index === length - 1 && props.sendMessage
               ? () => props.sendMessage?.(t("toolConfiguration.continueMessage")) : undefined}
           />}
+          {knowledgeCards}
           {!item.fork_read_only && (item.ask_pending || index === length - 1) && (
             <MessagePartBoundary fallback={<span>{t("chat.messageRenderFailed")}</span>}>
               <MessagePart render={() => renderBottom()} />
@@ -1596,6 +1549,13 @@ const AssistantMessage = (props: any) => {
     );
   }
 
+  const inlineQuestions = profile === TOPIC_EXPLAINER_PROFILE && Boolean(item.ask_pending?.questions?.length);
+  const bottomControls = !item.fork_read_only && (item.ask_pending || index === length - 1) && (
+    <MessagePartBoundary fallback={<span>{t("chat.messageRenderFailed")}</span>}>
+      <MessagePart render={() => renderBottom()} />
+    </MessagePartBoundary>
+  );
+
   return (
     <div
       className="chat-assistant-msg-single-answer-wrap"
@@ -1605,11 +1565,10 @@ const AssistantMessage = (props: any) => {
       <IdentityAvatar className="chat-avatar" kind="soul" size={32} />
       <div className="chat-bot-box-single">
         <div className="chat-bot">
-          <ModelRouteSummary route={item.model_route} />
-          <ModelSwitchHistory records={item.model_switches} />
+          {!item.execution && <ModelRouteSummary route={item.model_route} />}
           <ExternalExecutionSummary execution={item.execution} />
           <RunStatusCard
-            terminal={item.run_terminal}
+            terminal={displayTerminal}
             conversationId={sessionId}
             providerId={item.model_route?.provider_id}
             providerName={item.model_route?.provider_name}
@@ -1634,9 +1593,9 @@ const AssistantMessage = (props: any) => {
             ChatConversationsResponseFinishReasonEnum.FinishReasonUnknown &&
             renderError()}
 
-          {}
+          {inlineQuestions && bottomControls}
           {runCompleted && !item.onboardingInfo && renderFooter()}
-          {!runCompleted && <div className="chat-assistant-msg-tool-actions">{renderSourceButton(item.sources)}<ExecutionResults operations={item.knowledge_operations} /></div>}
+          {!runCompleted && <div className="chat-assistant-msg-tool-actions">{renderSourceButton(item.sources)}</div>}
           {item.fork_read_only && !item.delta && <span>{t("chat.fork.emptyTerminal")}</span>}
         </div>
         {!item.fork_read_only && sessionId && item.history_id && <ToolConfigurationCard
@@ -1644,11 +1603,8 @@ const AssistantMessage = (props: any) => {
           onContinue={configurationTaskEnded && index === length - 1 && props.sendMessage
             ? () => props.sendMessage?.(t("toolConfiguration.continueMessage")) : undefined}
         />}
-        {!item.fork_read_only && (item.ask_pending || index === length - 1) && (
-          <MessagePartBoundary fallback={<span>{t("chat.messageRenderFailed")}</span>}>
-            <MessagePart render={() => renderBottom()} />
-          </MessagePartBoundary>
-        )}
+        {knowledgeCards}
+        {!inlineQuestions && bottomControls}
         {index === length - 1 && workflowSession && sessionId && (
           <WorkflowPanel
             key={sessionId}

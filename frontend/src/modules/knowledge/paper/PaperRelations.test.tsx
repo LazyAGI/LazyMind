@@ -6,7 +6,11 @@ import { listExpansions, type Expansion } from '../api/paperWorkflows';
 import { libraryFixture, paperFixture } from './__tests__/fixtures';
 import PaperDetailDrawer from './PaperDetailDrawer';
 vi.mock('./PaperAttachmentPreview', () => ({ default: () => <div>附件预览</div> }));
-vi.mock('../api/academicReferences', () => ({ listAcademicReferences: vi.fn(), extractAcademicReferences: vi.fn() }));
+vi.mock('../api/academicReferences', () => ({
+    listAcademicReferences: vi.fn(), extractAcademicReferences: vi.fn(),
+    getBibliographyCompletion: vi.fn().mockResolvedValue({ status: 'idle', task_name: '补充完整题录' }),
+    retryBibliographyCompletion: vi.fn(),
+}));
 vi.mock('../api/paperWorkflows', () => ({ listExpansions: vi.fn() }));
 function fixture() {
     const data = libraryFixture({ papers: [
@@ -31,6 +35,7 @@ function fixture() {
 function expansion(): Expansion {
     return {
         id: 'expansion', dataset_id: 'library', conversation_id: 'chat', title: 'Efficient adaptation', goal: 'review', status: 'completed', version: 2,
+        preparation_revision: 1, budget_mode: 'balanced',
         created_at: '2026-10-26T00:00:00Z', updated_at: '2026-10-26T00:00:00Z',
         result: { user_instruction: '', candidate_directions: [], selected_directions: ['Adaptation'], papers: [
                 { paper: { paper_id: 'work-current', title: 'Current paper', abstract: null }, is_seed: false, is_important: false, seed_relation: 'Builds on the seed method', direction_relation: 'Reduces adaptation cost', key_contribution: 'A compact adaptation method' },
@@ -48,6 +53,29 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 describe('paper relations in the detail drawer', () => {
+    it('opens sources identified in citation text and explains references without a source', async () => {
+        vi.mocked(listAcademicReferences).mockResolvedValue([
+            { ID: 'library', RawText: 'Author. Target paper. doi: 10.1234/target.' },
+            { ID: 'external', RawText: 'Author. External method. arXiv:2305.14314v2, 2023.' },
+            { ID: 'doi', RawText: 'Author. Another method. https://doi.org/10.1234/external.' },
+            { ID: 'unresolved', RawText: 'Author. A reference without an identifier. 2024.' },
+        ]);
+        const onOpenPaper = vi.fn();
+        const data = fixture();
+        data.papers[0].parse = 'ready'; // Reference extraction requires observed parsing success.
+        show(data, { onOpenPaper });
+        const citations = screen.getByRole('region', { name: '引用文献' });
+        const external = await within(citations).findByRole('link', { name: /打开来源：.*External method/ });
+        expect(external).toHaveAttribute('href', 'https://arxiv.org/abs/2305.14314');
+        expect(external).toHaveAttribute('target', '_blank');
+        expect(within(citations).getByRole('link', { name: /打开来源：.*Another method/ })).toHaveAttribute('href', 'https://doi.org/10.1234/external');
+        fireEvent.click(within(citations).getByRole('button', { name: '查看库内论文：Target paper' }));
+        expect(onOpenPaper).toHaveBeenCalledWith('target');
+        const unresolved = within(citations).getByText('Author. A reference without an identifier. 2024.').closest('article')!;
+        expect(within(unresolved).getByText('未识别来源')).toBeInTheDocument();
+        expect(within(unresolved).queryByRole('link')).not.toBeInTheDocument();
+    });
+
     it('reports failed reference loading to notifications and resolves it after retry', async () => {
         const notify = vi.fn(); const resolve = vi.fn();
         vi.mocked(listAcademicReferences).mockRejectedValueOnce(new Error('references unavailable'));
@@ -90,7 +118,9 @@ describe('paper relations in the detail drawer', () => {
         ]);
         vi.mocked(listExpansions).mockResolvedValue([expansion(), { ...expansion(), id: 'unpublished', version: 0, title: 'Unpublished expansion' }]);
         const onOpenPaper = vi.fn();
-        show(fixture(), { onOpenPaper });
+        const data = fixture();
+        data.papers[0].parse = 'ready'; // Reference extraction requires observed parsing success.
+        show(data, { onOpenPaper });
         expect(await screen.findByRole('link', { name: /External method/ })).toHaveAttribute('href', 'https://arxiv.org/abs/2305.14314');
         expect(extractAcademicReferences).toHaveBeenCalledWith('pdf-current', true);
         const expansionRegion = screen.getByRole('region', { name: '论文扩展' });

@@ -46,6 +46,9 @@ func TestMain(m *testing.M) {
 	_ = os.Setenv(localHostHomeEnvVar, home)
 	_ = os.Setenv("HOME", home)
 	_ = os.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	// Production uses the OS account rather than the service-scoped HOME.
+	// All ordinary CLI tests must still write only within this test fixture.
+	resolveRuntimeRecoveryRoot = func() (string, error) { return filepath.Join(home, "LazyMindUpdater"), nil }
 	code := m.Run()
 	_ = os.RemoveAll(home)
 	os.Exit(code)
@@ -977,6 +980,7 @@ func TestKillStaleRuntimeProcessesStopsScannerOrphan(t *testing.T) {
 		t.Fatalf("ensure dirs: %v", err)
 	}
 	cmd := exec.Command("sleep", "60")
+	configureChildProcess(cmd, false)
 	if err := cmd.Start(); err != nil {
 		t.Skipf("sleep command unavailable: %v", err)
 	}
@@ -995,6 +999,9 @@ func TestKillStaleRuntimeProcessesStopsScannerOrphan(t *testing.T) {
 	manager.processScanner = func(paths RuntimePaths) ([]LocalProcessRecord, error) {
 		return []LocalProcessRecord{{
 			Service:     "test-orphan",
+			Executable:  "sleep",
+			OwnerRoot:   paths.RuntimeRoot,
+			StartID:     processStartIdentity(cmd.Process.Pid),
 			PID:         cmd.Process.Pid,
 			RepoRoot:    paths.RepoRoot,
 			RuntimeRoot: paths.RuntimeRoot,
@@ -1875,25 +1882,26 @@ func TestDerivedToolInstallPathsUseLocalBuildRoot(t *testing.T) {
 			t.Fatalf("%s is outside runtime root %s", path, paths.RuntimeRoot)
 		}
 	}
-	if paths.AuthServiceVenvDir != filepath.Join(paths.BuildRoot, "deps", "python", "auth-service") {
+	platform := runtime.GOOS + "-" + runtime.GOARCH
+	if paths.AuthServiceVenvDir != filepath.Join(paths.BuildRoot, "deps", "python", platform, "auth-service") {
 		t.Fatalf("auth-service venv = %q", paths.AuthServiceVenvDir)
 	}
-	if paths.ChannelGatewayVenvDir != filepath.Join(paths.BuildRoot, "deps", "python", "channel-gateway") {
+	if paths.ChannelGatewayVenvDir != filepath.Join(paths.BuildRoot, "deps", "python", platform, "channel-gateway") {
 		t.Fatalf("channel gateway venv = %q", paths.ChannelGatewayVenvDir)
 	}
-	if paths.AlgorithmVenv != filepath.Join(paths.BuildRoot, "deps", "python", "algorithm") {
+	if paths.AlgorithmVenv != filepath.Join(paths.BuildRoot, "deps", "python", platform, "algorithm") {
 		t.Fatalf("algorithm venv = %q", paths.AlgorithmVenv)
 	}
 	if paths.FrontendNodeModules != filepath.Join(paths.BuildRoot, "deps", "node", "frontend") {
 		t.Fatalf("frontend node_modules = %q", paths.FrontendNodeModules)
 	}
-	if paths.PythonRuntimeDir != filepath.Join(paths.BuildRoot, "runtimes", "python") {
+	if paths.PythonRuntimeDir != filepath.Join(paths.BuildRoot, "runtimes", "python", platform) {
 		t.Fatalf("python runtime dir = %q", paths.PythonRuntimeDir)
 	}
 	if paths.NodeRuntimeDir != filepath.Join(paths.BuildRoot, "runtimes", "node") {
 		t.Fatalf("node runtime dir = %q", paths.NodeRuntimeDir)
 	}
-	if paths.PythonStateDir != filepath.Join(paths.RuntimeRoot, "state", "python") {
+	if paths.PythonStateDir != filepath.Join(paths.RuntimeRoot, "state", "python", platform) {
 		t.Fatalf("python state dir = %q", paths.PythonStateDir)
 	}
 }
@@ -2313,7 +2321,7 @@ func TestWaitForRuntimeStoppedReportsStructuredTimeout(t *testing.T) {
 	manager.probeAPI = func(int, time.Duration) bool { return true }
 	manager.downTimeout = 10 * time.Millisecond
 	manager.pollInterval = time.Millisecond
-	err := manager.waitForRuntimeStopped(context.Background(), RuntimeConfig{ProcessComposePort: 19080}, RuntimePaths{LogFilePath: "runtime.log"})
+	err := manager.waitForRuntimeStopped(context.Background(), RuntimeConfig{ProcessComposePort: 19080}, RuntimePaths{LogFilePath: "runtime.log"}, false)
 	if runtimeFailureFact(err) != runtimeFailureFactStopTimeout {
 		t.Fatalf("stop timeout fact = %q, err=%v", runtimeFailureFact(err), err)
 	}
@@ -2324,6 +2332,40 @@ func TestWaitForRuntimeStoppedReportsStructuredTimeout(t *testing.T) {
 	diagnostic := classifyRuntimeFailure(err, failureContext)
 	if diagnostic.Code != runtimeDiagnosticCodeStopTimeout || diagnostic.Details == nil || diagnostic.Details.TimeoutMs != 10 {
 		t.Fatalf("stop timeout diagnostic = %+v", diagnostic)
+	}
+}
+
+func TestWaitForRuntimeStoppedRequiresWindowsDesktopProxyPortToClose(t *testing.T) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	port := listener.Addr().(*net.TCPAddr).Port
+	manager := NewRuntimeManager(&fakeRunner{t: t}, "local-runtime-manager")
+	manager.processScanner = func(RuntimePaths) ([]LocalProcessRecord, error) { return nil, nil }
+	manager.downTimeout = 100 * time.Millisecond
+	manager.pollInterval = 10 * time.Millisecond
+	cfg := RuntimeConfig{Profile: "desktop", LocalProxy: LocalProxyConfig{Address: "127.0.0.1", Port: port}}
+	paths := RuntimePaths{RuntimeRoot: t.TempDir()}
+	if err := manager.waitForRuntimeStopped(t.Context(), cfg, paths, false); err != nil {
+		t.Fatalf("proxy listener must not affect the supervisor stop phase: %v", err)
+	}
+	err = manager.waitForRuntimeStopped(t.Context(), cfg, paths, true)
+	failureContext, ok := runtimeFailureContextFromError(err)
+	if runtimeFailureFact(err) != runtimeFailureFactStopTimeout || !ok || !containsString(failureContext.BlockingServices, localProxyProcessName) {
+		t.Fatalf("the open proxy port must block shutdown, got context %+v, error %v", failureContext, err)
+	}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := manager.waitForRuntimeStopped(canceled, cfg, paths, true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled proxy check must not report shutdown success: %v", err)
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.waitForRuntimeStopped(t.Context(), cfg, paths, true); err != nil {
+		t.Fatalf("closed proxy port should allow shutdown: %v", err)
 	}
 }
 

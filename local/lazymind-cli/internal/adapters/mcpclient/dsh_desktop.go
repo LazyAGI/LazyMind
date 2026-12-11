@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/credentials"
 	"lazymind/agentconnector/internal/localfile"
+	"lazymind/agentconnector/internal/workflowconnector"
 )
 
 var dshDesktopProfiles = []string{"desktop", "web"}
@@ -56,9 +58,10 @@ func (a *Adapter) forDSHProfile(name, cli string) *Adapter {
 
 // Records preserve retry intent and diagnostics. Readiness is checked against disk.
 type dshInstallRecord struct {
-	Action   string            `json:"action,omitempty"`
-	Root     string            `json:"root"`
-	Profiles map[string]string `json:"profiles"`
+	Action            string            `json:"action,omitempty"`
+	PendingDisconnect bool              `json:"pending_disconnect,omitempty"`
+	Root              string            `json:"root"`
+	Profiles          map[string]string `json:"profiles"`
 }
 
 func (a *Adapter) dshRecordPath() string {
@@ -108,6 +111,66 @@ func validDSHDesktopManifest() error {
 	return fmt.Errorf("Desktop manifest %s is incomplete; start DSH Desktop once", path)
 }
 
+// DSH's plugin add command selects newly added bundles, but leaves existing
+// dependencies unselected. An explicit LazyMind connection should enable its bundle.
+func enableDSHWorkflowBundle(ctx context.Context, profile string) error {
+	path := filepath.Join(profile, "package.json")
+	unlock, err := lockDSHPatch(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var manifest, dsh, settings map[string]json.RawMessage
+	var bundles []string
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(manifest["dsh"], &dsh); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(dsh["profile"], &settings); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(settings["bundles"], &bundles); err != nil {
+		return err
+	}
+	if slices.Contains(bundles, dshWorkflowPackage) {
+		return nil
+	}
+	var dependencies map[string]string
+	if err := json.Unmarshal(manifest["dependencies"], &dependencies); err != nil {
+		return err
+	}
+	if dependencies[dshWorkflowPackage] == "" {
+		return errors.New("DSH Workflow is not a profile dependency")
+	}
+	if _, err := dshModuleVersion(profile, dshWorkflowPackage); err != nil {
+		return fmt.Errorf("read installed DSH Workflow bundle: %w", err)
+	}
+	settings["bundles"], err = json.Marshal(append(bundles, dshWorkflowPackage))
+	if err != nil {
+		return err
+	}
+	dsh["profile"], err = json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	manifest["dsh"], err = json.Marshal(dsh)
+	if err != nil {
+		return err
+	}
+	body, err = json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeConfigFile(path, append(body, '\n'))
+}
+
 // Catch hand-written entries, including entries in multi-row inserts. We only
 // edit the exact row shape created by this installation.
 func hasLazyMindEntry(node *yaml.Node) bool {
@@ -134,52 +197,26 @@ func (a *Adapter) checkDSHOwnership() error {
 	mcpCount, workflowCount := 0, 0
 	for _, row := range yamlSequence(doc).Content {
 		if dshEntryID(row) == "mcp-lazymind" {
+			plugin := mappingValue(row, "insert").Content[0]
+			config := mappingValue(plugin, "config")
+			if scalarValue(plugin, "name") != "@deepseek-ai/dsh-mcp-client" ||
+				scalarValue(config, "transport") != "stdio" || scalarValue(config, "serverName") != serverName {
+				return fmt.Errorf("unsupported LazyMind entry in %s", path)
+			}
 			mcpCount++
-			if reference := decodeDSHStdio(row).Env[connectorconfig.EnvironmentKey]; reference != "" {
-				c, err := connectorconfig.Load(reference)
-				if err != nil {
-					return err
-				}
-				if c.Profile != filepath.Dir(path) {
-					return fmt.Errorf("MCP connection does not belong to %s", path)
-				}
-			}
-			if !stateForStdio(decodeDSHStdio(row), a.self, a.home, a.hostID, DeepSeekHarness).owned {
-				return fmt.Errorf("unmanaged LazyMind MCP entry in %s", path)
-			}
 		} else if scalarValue(row, "id") == dshWorkflowRow {
 			workflowCount++
-			file := scalarValue(mappingValue(row, "config"), "pairingFile")
-			if reference := scalarValue(mappingValue(row, "config"), "connectorConfig"); reference != "" {
-				connection, err := connectorconfig.Load(reference)
-				if err != nil {
-					return err
-				}
-				if connection.Home != a.home || connection.Provider != string(DeepSeekHarness) || connection.Profile != filepath.Dir(a.dshConfigPath()) {
-					return errors.New("DSH connection ownership mismatch")
-				}
-				file = connection.PairingFile
-			}
-			// A disabled row with no config is the tombstone left by disconnect.
-			if file == "" && scalarValue(row, "disabled") == "true" {
-				continue
-			}
-			if file == "" || filepath.Dir(filepath.Clean(file)) != filepath.Join(a.home, "workflow-hosts") {
-				return fmt.Errorf("unmanaged Workflow entry in %s", path)
-			}
-			body, err := os.ReadFile(file)
-			var pair struct {
-				Profile string `json:"profile"`
-			}
-			if err != nil || json.Unmarshal(body, &pair) != nil || pair.Profile != filepath.Dir(path) {
-				return fmt.Errorf("Workflow pairing does not belong to %s", path)
-			}
 		} else if hasLazyMindEntry(row) {
-			return fmt.Errorf("hand-written LazyMind entry in %s; reconcile it before connecting", path)
+			return fmt.Errorf("unsupported LazyMind entry in %s", path)
 		}
 	}
+
 	if mcpCount > 1 || workflowCount > 1 {
 		return fmt.Errorf("duplicate LazyMind entries in %s", path)
+	}
+	state := dshConfigState(doc, filepath.Dir(path), a.self, a.home, a.hostID)
+	if state.configured && state.managedHome == "" || state.workflowOccupied {
+		return fmt.Errorf("unsupported LazyMind entry in %s", path)
 	}
 	return nil
 }
@@ -208,6 +245,40 @@ func (a *Adapter) inspectDSHDesktop(ctx context.Context) dshDesktopRuntime {
 
 func (a *Adapter) dshDesktopStatus(ctx context.Context) agentintegration.Status {
 	return a.dshDesktopStatusWithRuntime(a.inspectDSHDesktop(ctx))
+}
+
+// Configuration stays enabled until disconnection succeeds. Keep the pending
+// user action separate so status reads and live heartbeats cannot complete it.
+func (a *Adapter) inspectDSHPendingDisconnect(ctx context.Context, s *agentintegration.Status) {
+	if !a.desktopDSHMode() {
+		return
+	}
+	r, err := a.dshRecord()
+	if err != nil || !r.PendingDisconnect || !s.CanDisconnect {
+		return
+	}
+	s.RetryAction = "disconnect"
+	// Preserve actionable configuration failures, including partially removed profiles.
+	if s.Issue != nil || s.State == agentintegration.Failed || s.State == agentintegration.Conflict {
+		return
+	}
+	cli, err := agentexec.FindDSHDesktopCLI()
+	var running bool
+	if err == nil {
+		running, err = a.isDSHDesktopRunning(ctx, cli)
+	}
+	if err != nil {
+		s.State, s.Issue = agentintegration.Failed, dshIssue("process_inspection_failed", "")
+		sanitizeDSHStatus(s)
+		return
+	}
+	if running {
+		*s = agentintegration.RequireQuit(*s, "disconnect")
+		return
+	}
+	s.State = agentintegration.ActionRequired
+	s.Issue = &agentintegration.Issue{Code: "disconnect_pending"}
+	s.Message = "DeepSeek Harness has quit. Retry disconnection to finish."
 }
 
 // Re-read managed files on every call. A disconnect never changes dependencies,
@@ -252,11 +323,14 @@ func (a *Adapter) dshDesktopStatusWithRuntime(runtime dshDesktopRuntime) (s agen
 				p.State, p.Message = agentintegration.Failed, err.Error()
 				failed = true
 			} else {
-				managed := state.configured && state.owned
+				managed := state.configured
 				_, recorded := record.Profiles[name]
 				s.CanDisconnect = s.CanDisconnect || managed || recorded
 				partial = partial || managed
-				if managed && state.current && target.dshWorkflowConfigured() {
+				if managed && !state.owned || state.workflowMismatch {
+					p.State = agentintegration.Conflict
+				}
+				if managed && state.current && !state.workflowMismatch && target.dshWorkflowInstalled() {
 					p.State = agentintegration.Enabled
 					complete++
 				}
@@ -346,7 +420,23 @@ func (s dshFileSnapshot) restore() error {
 
 // Package manager changes are intentionally retained. Roll back only the
 // profile patch and pairing if publication of the managed connection fails.
-func (a *Adapter) changeDSHProfile(ctx context.Context, connect bool) (err error) {
+func (a *Adapter) changeDSHProfile(ctx context.Context, source *workflowconnector.Installation) (err error) {
+	connect := source != nil
+	unlock, err := a.lockDSHProfile(ctx)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := a.checkDSHOwnership(); err != nil {
+		return err
+	}
+	if a.dshProfile() != "desktop" {
+		if running, err := a.dshProfileRunning(); err != nil {
+			return err
+		} else if running {
+			return errors.New("fully quit the selected DSH profile before changing its connection")
+		}
+	}
 	// Cooperate with DSH's atomic writer, which uses an exclusive .lock file.
 	if err = os.MkdirAll(filepath.Dir(a.dshConfigPath()), 0700); err != nil {
 		return err
@@ -380,6 +470,13 @@ func (a *Adapter) changeDSHProfile(ctx context.Context, connect bool) (err error
 	if !connect {
 		if err = lockPatch(); err != nil {
 			return err
+		}
+		state, err := readDSHConfig(a.dshConfigPath(), a.self, a.home, a.hostID)
+		if err != nil {
+			return err
+		}
+		if (state.configured && !state.owned) || state.workflowMismatch {
+			return nil
 		}
 	}
 	patch, err := snapshotDSHFile(a.dshConfigPath())
@@ -417,15 +514,16 @@ func (a *Adapter) changeDSHProfile(ctx context.Context, connect bool) (err error
 			}
 			file := scalarValue(mappingValue(row, "config"), "pairingFile")
 			if reference := scalarValue(mappingValue(row, "config"), "connectorConfig"); reference != "" {
-				connection, err := connectorconfig.Load(reference)
-				if err != nil {
-					return err
+				connection, loadErr := loadLocalConnection(reference, a.home, a.hostID, DeepSeekHarness, filepath.Dir(a.dshConfigPath()))
+				file = ""
+				if loadErr == nil {
+					file = connection.PairingFile
 				}
-				if connection.Home != a.home || connection.Provider != string(DeepSeekHarness) || connection.Profile != filepath.Dir(a.dshConfigPath()) {
-					return errors.New("DSH connection ownership mismatch")
-				}
-				file = connection.PairingFile
 			}
+			if file != "" && filepath.Dir(filepath.Clean(file)) != filepath.Join(a.home, "workflow-hosts") {
+				file = ""
+			}
+
 			if file != "" {
 				pair, e := snapshotDSHFile(file)
 				if e != nil {
@@ -443,15 +541,23 @@ func (a *Adapter) changeDSHProfile(ctx context.Context, connect bool) (err error
 		}
 	}()
 	if connect {
-		if _, err = a.installDSHWorkflow(ctx, lockPatch); err != nil {
+		if err = a.installDSHWorkflow(ctx, *source, lockPatch); err != nil {
 			return err
 		}
-		return writeManagedConfig(DeepSeekHarness, a.dshConfigPath(), a.self, a.home, a.hostID, true)
+		if err = writeManagedConfig(DeepSeekHarness, a.dshConfigPath(), a.self, a.home, a.hostID, true); err != nil {
+			return err
+		}
+		if a.dshCLI != "" {
+			if err = enableDSHWorkflowBundle(ctx, filepath.Dir(a.dshConfigPath())); err != nil {
+				return fmt.Errorf("enable installed DSH Workflow bundle: %w", err)
+			}
+		}
+		return nil
 	}
 	if err = a.disconnectDSHWorkflow(); err != nil {
 		return err
 	}
-	return removeManagedConfig(DeepSeekHarness, a.dshConfigPath())
+	return removeManagedConfig(DeepSeekHarness, a.dshConfigPath(), a.home, a.hostID)
 }
 
 func (a *Adapter) connectDSHDesktop(ctx context.Context) agentintegration.Status {
@@ -470,7 +576,8 @@ func (a *Adapter) changeDSHDesktop(ctx context.Context, connect bool) agentinteg
 	defer cancel()
 	runtime := a.inspectDSHDesktop(ctx)
 	s := a.dshDesktopStatusWithRuntime(runtime)
-	if connect && (!s.CanConnect || s.State == agentintegration.Enabled) {
+	a.inspectConfiguration(&s)
+	if connect && !s.CanConnect {
 		return s
 	}
 	if !connect && !s.CanDisconnect {
@@ -492,14 +599,27 @@ func (a *Adapter) changeDSHDesktop(ctx context.Context, connect bool) agentinteg
 		runtime = a.inspectDSHDesktop(ctx)
 	}
 	s = a.dshDesktopStatusWithRuntime(runtime)
-	if connect && (!s.CanConnect || s.State == agentintegration.Enabled) {
+	a.inspectConfiguration(&s)
+	if connect && !s.CanConnect {
 		return s
+	}
+	if !connect && !s.CanDisconnect {
+		return s
+	}
+	var source *workflowconnector.Installation
+	if connect {
+		installed, err := workflowconnector.DSHRelease(ctx, a.home, a.diagnosticExecutable())
+		if err != nil {
+			return dshFailure(s, err)
+		}
+		source = &installed
 	}
 	r, err := a.dshRecord()
 	if err != nil {
 		return dshFailure(s, err)
 	}
 	r.Action = "connect"
+	r.PendingDisconnect = !connect
 	s.RetryAction = ""
 	if !connect {
 		r.Action = "disconnect"
@@ -514,33 +634,67 @@ func (a *Adapter) changeDSHDesktop(ctx context.Context, connect bool) agentinteg
 	if err := writeConfigFile(a.dshRecordPath(), body); err != nil {
 		return dshFailure(s, err)
 	}
-	cli, _ := agentexec.FindDSHDesktopCLI()
-	if running, err := agentexec.DSHDesktopRunning(ctx, cli); err != nil {
-		return dshFailure(s, fmt.Errorf("check running Desktop: %w", err))
+	cli := runtime.cli
+	if running, err := a.isDSHDesktopRunning(ctx, cli); err != nil {
+		log.Printf("DSH process inspection: %v", err)
+		s.State, s.Issue = agentintegration.Failed, dshIssue("process_inspection_failed", "")
+		sanitizeDSHStatus(&s)
+		return s
 	} else if running {
-		return dshFailure(s, errors.New("fully quit DSH Desktop before changing the connection"))
+		return agentintegration.RequireQuit(s, r.Action)
+	}
+	if !connect {
+		globalPath := filepath.Join(dshHome(), "cordis.patch.yml")
+		global, readErr := readYAMLDocument(globalPath)
+		if readErr != nil {
+			return dshFailure(s, readErr)
+		}
+		if findDSHEntry(global) != nil {
+			unlock, lockErr := lockDSHPatch(ctx, globalPath)
+			if lockErr != nil {
+				return dshFailure(s, lockErr)
+			}
+			removeErr := removeDSHConfig(globalPath)
+			unlock()
+			if removeErr != nil {
+				return dshFailure(s, removeErr)
+			}
+		}
+	}
+	var targets []*Adapter
+	for _, p := range s.Profiles {
+		target := a.forDSHProfile(p.Name, cli)
+		for _, inspected := range runtime.inspection.Profiles {
+			if inspected.Name == p.Name {
+				target.dshMCPReady = inspected.Diagnostic == "" && inspected.MCPPath != "" && inspected.MCPVersion != ""
+			}
+		}
+		if connect && p.State == agentintegration.Enabled && target.dshWorkflowConfigured(*source) {
+			continue
+		}
+		targets = append(targets, target)
 	}
 	if connect {
+		if len(targets) == 0 {
+			return s
+		}
 		if _, err := a.bridge.Probe(ctx); err != nil {
 			return dshFailure(s, fmt.Errorf("LazyMind MCP is unavailable: %w", err))
 		}
 	}
-	for _, p := range s.Profiles {
-		if connect && p.State == agentintegration.Enabled {
-			continue
-		}
-		target := a.forDSHProfile(p.Name, cli)
+	for _, target := range targets {
+		name := target.dshProfile()
 		if err := target.checkDSHOwnership(); err != nil {
-			r.Profiles[p.Name] = err.Error()
-			log.Printf("DSH %s integration: %v", p.Name, err)
-		} else if err := target.changeDSHProfile(ctx, connect); err != nil {
-			r.Profiles[p.Name] = err.Error()
-			log.Printf("DSH %s integration: %v", p.Name, err)
+			r.Profiles[name] = err.Error()
+			log.Printf("DSH %s integration: %v", name, err)
+		} else if err := target.changeDSHProfile(ctx, source); err != nil {
+			r.Profiles[name] = err.Error()
+			log.Printf("DSH %s integration: %v", name, err)
 		} else {
 			if connect {
-				r.Profiles[p.Name] = ""
+				r.Profiles[name] = ""
 			} else {
-				delete(r.Profiles, p.Name)
+				delete(r.Profiles, name)
 			}
 		}
 		body, _ := json.Marshal(r)
@@ -551,5 +705,17 @@ func (a *Adapter) changeDSHDesktop(ctx context.Context, connect bool) agentinteg
 	if connect {
 		return a.dshDesktopStatus(ctx)
 	}
-	return a.dshDesktopStatusWithRuntime(runtime)
+	s = a.dshDesktopStatusWithRuntime(runtime)
+	a.inspectConfiguration(&s)
+	if s.State == agentintegration.Ready && s.Enabled != nil && !*s.Enabled && !s.CanDisconnect {
+		r.PendingDisconnect = false
+		body, err := json.Marshal(r)
+		if err != nil {
+			return dshFailure(s, err)
+		}
+		if err := writeConfigFile(a.dshRecordPath(), body); err != nil {
+			return dshFailure(s, fmt.Errorf("save DSH disconnection result: %w", err))
+		}
+	}
+	return s
 }

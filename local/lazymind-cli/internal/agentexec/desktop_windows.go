@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -21,18 +22,21 @@ type windowsInstalledApplication struct {
 }
 
 func platformDesktopInstalled(spec DesktopApplication, _ bool) bool {
-	return platformDesktopApplication(spec) != "" || hasInstalledApplication(spec.DisplayNames)
+	if platformDesktopApplication(spec) != "" {
+		return true
+	}
+	return !spec.RequireNamedExecutable && hasInstalledApplication(spec.DisplayNames)
 }
 
 func platformDesktopApplication(spec DesktopApplication) string {
-	paths := platformDesktopApplications(spec)
+	paths := platformDesktopApplications(context.Background(), spec)
 	if len(paths) > 0 {
 		return paths[0]
 	}
 	return ""
 }
 
-func platformDesktopApplications(spec DesktopApplication) []string {
+func platformDesktopApplications(ctx context.Context, spec DesktopApplication) []string {
 	var paths []string
 	for _, name := range spec.ExecutableNames {
 		if executable := appPath(name); executable != "" {
@@ -44,8 +48,27 @@ func platformDesktopApplications(spec DesktopApplication) []string {
 			paths = append(paths, executable)
 		}
 	}
-	for _, application := range windowsInstalledApplications() {
-		if !matchesInstalledDisplayName(application.displayName, normalizedDisplayNames(spec.DisplayNames)) {
+	paths = append(paths, registeredDesktopApplicationPaths(spec, windowsInstalledApplications())...)
+	paths = append(paths, findWindowsPackagedDesktopApplications(spec, func(names []string) ([]byte, error) {
+		return queryWindowsAppPackages(ctx, names)
+	})...)
+	return windowsDesktopApplicationPaths(spec, paths)
+}
+
+func windowsDesktopApplicationPaths(spec DesktopApplication, paths []string) []string {
+	if spec.RequireNamedExecutable {
+		paths = slices.DeleteFunc(paths, func(path string) bool {
+			return !matchesDesktopExecutable(path, spec.ExecutableNames)
+		})
+	}
+	return uniqueWindowsPaths(paths)
+}
+
+func registeredDesktopApplicationPaths(spec DesktopApplication, applications []windowsInstalledApplication) []string {
+	var paths []string
+	wanted := normalizedDisplayNames(spec.DisplayNames)
+	for _, application := range applications {
+		if !matchesInstalledDisplayName(application.displayName, wanted) {
 			continue
 		}
 		if fileExists(application.location) {
@@ -59,8 +82,12 @@ func platformDesktopApplications(spec DesktopApplication) []string {
 			}
 		}
 	}
-	paths = append(paths, findWindowsPackagedDesktopApplications(spec, queryWindowsAppPackages)...)
-	return uniqueWindowsPaths(paths)
+	return paths
+}
+
+func matchesDesktopExecutable(path string, names []string) bool {
+	executable := filepath.Base(path)
+	return slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(executable, name) })
 }
 
 func registeredProtocolExecutable(protocol string) string {
@@ -179,16 +206,29 @@ func directoryExists(path string) bool {
 	return err == nil && info.IsDir()
 }
 
-func queryWindowsAppPackages(names []string) ([]byte, error) {
+func queryWindowsAppPackages(ctx context.Context, names []string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, desktopPackageQueryTimeout)
+	defer cancel()
+	directory, err := desktopPackageCacheDirectory()
+	if err != nil {
+		return nil, err
+	}
+	return (desktopPackageCache{directory: directory, now: time.Now}).query(ctx, names, runWindowsAppPackageQuery)
+}
+
+func windowsAppPackageCommand(ctx context.Context, system string, names []string) *exec.Cmd {
+	command := exec.CommandContext(ctx, filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe"),
+		"-NoProfile", "-NonInteractive", "-Command", windowsAppPackageQuery(names))
+	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	command.WaitDelay = 250 * time.Millisecond
+	return command
+}
+
+func runWindowsAppPackageQuery(ctx context.Context, names []string) ([]byte, error) {
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
 	// Use Windows PowerShell's Appx module, not a PATH shim or redirected AppData.
-	command := exec.CommandContext(ctx, filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe"),
-		"-NoProfile", "-NonInteractive", "-Command", windowsAppPackageQuery(names))
-	command.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	return command.Output()
+	return windowsAppPackageCommand(ctx, system, names).Output()
 }

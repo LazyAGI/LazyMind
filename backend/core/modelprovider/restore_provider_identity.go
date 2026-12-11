@@ -88,7 +88,7 @@ func restoredSupplier(tx *gorm.DB, userID string, payload credentialvault.Provid
 	if count == 0 && resolution != credentialvault.ConflictSaveCopy && strings.EqualFold(name, source.Name) && normalizeBaseURLForCompare(payload.BaseURL) == normalizeBaseURLForCompare(source.BaseURL) {
 		updates := map[string]any{}
 		if payload.RequestConfig != "" {
-			source.RequestConfig, err = encryptRestoredRequestConfig(source, payload.RequestConfig, managers...)
+			source.RequestConfig, err = restoredRequestConfig(payload.RequestConfig)
 			if err != nil {
 				return source, err
 			}
@@ -97,6 +97,11 @@ func restoredSupplier(tx *gorm.DB, userID string, payload credentialvault.Provid
 		if _, service := ProviderServiceIdentity(source); service != "" && service != "standard" {
 			source.ProtocolName = restoredServiceAdapter(source, payload)
 			updates["protocol_name"] = source.ProtocolName
+		}
+		if len(updates) > 0 {
+			if err := guardEmbeddingRuntimeMutation(tx, userID, source.ID, "", ""); err != nil {
+				return source, err
+			}
 		}
 		if len(updates) > 0 {
 			if err := tx.Model(&source).Updates(updates).Error; err != nil {
@@ -111,7 +116,7 @@ func restoredSupplier(tx *gorm.DB, userID string, payload credentialvault.Provid
 	row.Capabilities = strings.Join(modelSupplierCapabilities(row.Capabilities), ",")
 	row.ActiveKeyGroupID, row.ActiveKeyID, row.ActiveKeyInitialized, row.ActiveKeyRevision = "", "", false, 0
 	row.BaseModel = orm.BaseModel{CreateUserID: userID, CreatedAt: now, UpdatedAt: now}
-	row.RequestConfig, err = encryptRestoredRequestConfig(row, payload.RequestConfig, managers...)
+	row.RequestConfig, err = restoredRequestConfig(payload.RequestConfig)
 	if err != nil {
 		return row, err
 	}

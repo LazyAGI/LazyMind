@@ -45,6 +45,8 @@ class RemoteExecutorClient:
             except ValueError:
                 raise exc
             error = body.get('error') if isinstance(body, dict) else None
+            if error is None and isinstance(body, dict) and body.get('code') and body.get('message'):
+                error = body
             if isinstance(error, dict) and isinstance(error.get('message'), str):
                 code = str(error.get('code') or 'WORKFLOW_REMOTE_ERROR')
                 raise httpx.HTTPStatusError(
@@ -88,12 +90,22 @@ class RemoteExecutorClient:
     async def task_event(self, client: httpx.AsyncClient, task: str, lease: str,
                          event: Dict[str, Any]) -> httpx.Response:
         url = f'{self.base_url}/internal/subagent/tasks/{task}/events'
+        options = {}
+        if event.get('type') in {'done', 'error'}:
+            # Core commits the terminal event, then synchronously evaluates the
+            # adaptive boundary before acknowledging it. That boundary can contain
+            # multiple model calls, each bounded by Core's existing evaluation
+            # timeout and budgets. The ordinary 30s event read timeout must not
+            # cancel that work halfway through. Keep connect/write/pool limits.
+            timeout = httpx.Timeout(client.timeout)
+            timeout.read = None
+            options['timeout'] = timeout
         for attempt in range(6):
             response = await client.post(
-                url, headers=self.headers(lease), json=event,
+                url, headers=self.headers(lease), json=event, **options,
             )
             if response.status_code != 503 or attempt == 5:
-                response.raise_for_status()
+                self.data(response)
                 return response
             # Core uses 503 for transient SQLite writer contention. Retrying the
             # same fenced event keeps the workflow Attempt and task projection
@@ -143,11 +155,12 @@ class RemoteExecutorClient:
         response.raise_for_status()
         return response
 
-    async def cancel(self, client: httpx.AsyncClient, attempt: str, lease: str) -> httpx.Response:
+    async def cancel(self, client: httpx.AsyncClient, attempt: str, lease: str,
+                     *, input_required: Dict[str, Any] | None = None) -> httpx.Response:
         payload = {
             'lease_token': lease,
-            'error_code': 'WORKFLOW_STOPPED',
-            'result': {},
+            'error_code': 'WORKFLOW_INPUT_REQUIRED' if input_required else 'WORKFLOW_STOPPED',
+            'result': {'input_required': input_required} if input_required else {},
         }
         response = await client.post(f'{self.base_url}/internal/workflow-attempts/{attempt}:cancel',
                                      headers=self.headers(lease), json=payload)

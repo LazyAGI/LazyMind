@@ -24,6 +24,7 @@ interface UseLocalPathTreeParams {
   getPreferredLocalAgentId: () => string;
   recommendationsEnabled?: boolean;
   autoPromptDiscovery?: boolean;
+  includeDiscoveryRoots?: boolean;
 }
 
 export function useLocalPathTree({
@@ -32,6 +33,7 @@ export function useLocalPathTree({
   getPreferredLocalAgentId,
   recommendationsEnabled = false,
   autoPromptDiscovery = true,
+  includeDiscoveryRoots = false,
 }: UseLocalPathTreeParams) {
   const [localPathOptions, setLocalPathOptions] = useState<LocalPathTreeNode[]>([]);
   const [localPathLoading, setLocalPathLoading] = useState(false);
@@ -110,6 +112,11 @@ export function useLocalPathTree({
           recommendations.push(...(access?.items || []));
         }
         if (access?.discoveryConsentGranted && access.discoveryRoots.length > 0) {
+          if (includeDiscoveryRoots) {
+            for (const path of access.discoveryRoots) {
+              recommendations.push({ key: path, value: path, path, title: path.split(/[/\\]/).filter(Boolean).pop() || path });
+            }
+          }
           const discovery = await discoverLocalFolders();
           if (discovery) {
             if (recommendationsRequestSeqRef.current !== requestSeq) {
@@ -150,7 +157,7 @@ export function useLocalPathTree({
     setLocalPathRecommendationsError("");
     try {
       const access = await chooseLocalDiscoveryRoots();
-      if (!recommendationsEnabledRef.current) {
+      if (!recommendationsEnabledRef.current || access?.canceled) {
         return;
       }
       if (access) {

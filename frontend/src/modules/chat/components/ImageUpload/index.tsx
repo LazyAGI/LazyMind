@@ -23,6 +23,7 @@ export interface ImageUploadImperativeProps {
   getFiles: () => (RcFile & { uri: string })[];
   clear: () => void;
   uploadFiles: (files: File[]) => void;
+  uploadExampleFiles: (files: File[], signal: AbortSignal) => Promise<File[]>;
   getUploadingCount: () => number;
   openFileDialog: () => void;
 }
@@ -39,7 +40,9 @@ interface Props {
   onBeforeAddFiles?: (
     newFiles: File[],
     currentFiles: (RcFile & { uri?: string })[],
+    preserveExisting?: boolean,
   ) => OnBeforeAddFilesResult;
+  onFilesAdded?: (files: File[]) => void;
 }
 interface FileItem extends RcFile {
   uri: string;
@@ -57,7 +60,7 @@ export const allowedFileTypes = [
 // Keep this list aligned with algorithm CHAT_TEXT_EXTENSIONS and core common textFileExtensions.
 export const allowedTextTypes = [
   ".txt", ".md", ".markdown", ".lmd", ".json", ".jsonl", ".ndjson",
-  ".xml", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".log", ".sql",
+  ".xml", ".svg", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".log", ".sql",
   ".html", ".htm", ".css", ".scss", ".sass", ".less",
   ".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
   ".java", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".cs",
@@ -72,6 +75,7 @@ export const allowedUploadTypes = [
   ...allowedFileTypes,
   ...allowedTextTypes,
 ];
+export const EXAMPLE_FILE_UID_PREFIX = "example-upload-";
 
 export type OnBeforeAddFilesResult = {
   filesToAdd: File[];
@@ -104,6 +108,7 @@ const ImageUpload = forwardRef<ImageUploadImperativeProps, Props>(
       disabled = false,
       disabledReason,
       onBeforeAddFiles,
+      onFilesAdded,
     } = props;
     const [files, setFiles] = useState<FileItem[]>([]);
     const [uploadingCount, setUploadingCount] = useState(0);
@@ -201,53 +206,53 @@ const ImageUpload = forwardRef<ImageUploadImperativeProps, Props>(
       return true;
     };
 
-    const uploadFile = (
-      file: RcFile | UploadFile,
-      onSuccess?: (uri: string) => void,
-      onError?: () => void,
-    ) => {
+    const finishUpload = async (file: RcFile, signal?: AbortSignal) => {
+      const { uid } = file;
+      const isAttached = () => filesRef.current.some((item) => item.uid === uid);
       setUploadingCount((prev) => prev + 1);
-
-      uploadFileInChunks(file as File, {
-        timeout: 2 * 60 * 1000,
-      })
-        .then((storedPath) => {
-          setUploadingCount((prev) => prev - 1);
-          onSuccess?.(storedPath);
-        })
-        .catch((error) => {
-          console.error(t("chat.fileUploadFailedLog"), error);
-          message.error(localizeErrorCode("2000509"));
-          setUploadingCount((prev) => prev - 1);
-          onError?.();
+      try {
+        const uri = await uploadFileInChunks(file, {
+          timeout: 2 * 60 * 1000,
+          ...(signal ? { signal } : {}),
         });
+        if (!signal?.aborted && isAttached()) {
+          commitFiles(attachUriToFile(filesRef.current, uid, uri));
+        }
+        return true;
+      } catch (error) {
+        if (signal && (signal.aborted || !isAttached())) return true;
+        console.error(t("chat.fileUploadFailedLog"), error);
+        message.error(localizeErrorCode("2000509"));
+        onRemove(uid);
+        return false;
+      } finally {
+        setUploadingCount((prev) => prev - 1);
+      }
     };
 
-    const runAddFiles = (toAdd: File[], _baseFileList: FileItem[]) => {
-      toAdd.forEach((file) => {
+    const runAddFiles = (toAdd: File[], signal?: AbortSignal) => {
+      const added: File[] = [];
+      const outcomes = toAdd.map(async (file) => {
         const rcFile = file as RcFile;
-        rcFile.uid = `rc-upload-${Date.now()}-${Math.random()}`;
-        if (!validateFileType(file, types)) {
-          return;
+        const uid = `${signal ? EXAMPLE_FILE_UID_PREFIX : "rc-upload-"}${Date.now()}-${Math.random()}`;
+        rcFile.uid = uid;
+        if (signal?.aborted || !validateFileType(file, types) || !validateFileSize(file) || !tryAppendFile(rcFile)) {
+          return file;
         }
-        if (!validateFileSize(file)) {
-          return;
-        }
-        if (!tryAppendFile(rcFile)) {
-          return;
-        }
-        uploadFile(
-          rcFile,
-          (uri) => {
-            commitFiles(attachUriToFile(filesRef.current, rcFile.uid, uri));
-          },
-          () => {
-            commitFiles(
-              filesRef.current.filter((f) => f.uid !== rcFile.uid),
-            );
-          },
-        );
+        added.push(file);
+        return await finishUpload(rcFile, signal) ? null : file;
       });
+      if (added.length > 0) {
+        if (signal) {
+          const addedIds = new Set(added.map((file) => (file as RcFile).uid));
+          signal.addEventListener("abort", () => {
+            const remaining = filesRef.current.filter((file) => !addedIds.has(file.uid));
+            if (remaining.length !== filesRef.current.length) commitFiles(remaining);
+          }, { once: true });
+        }
+        onFilesAdded?.(added);
+      }
+      return Promise.all(outcomes).then((results) => results.filter((file): file is File => file !== null));
     };
 
     const uploadProps: UploadProps = {
@@ -271,7 +276,7 @@ const ImageUpload = forwardRef<ImageUploadImperativeProps, Props>(
           onRemove(uid);
         }
       },
-      getFiles: () => files,
+      getFiles: () => filesRef.current,
       clear: () => commitFiles([]),
       getUploadingCount: () => uploadingCount,
       openFileDialog: () => {
@@ -312,23 +317,26 @@ const ImageUpload = forwardRef<ImageUploadImperativeProps, Props>(
           message.warning(t("chat.maxThreeFilesAndImages"));
           return;
         }
-        const current = [...files];
+        const current = [...filesRef.current];
         const result = onBeforeAddFiles?.(droppedFiles, current);
         if (result) {
-          applyBeforeAddResult(result, current);
+          applyBeforeAddResult(result);
           return;
         }
-        runAddFiles(droppedFiles, current);
+        void runAddFiles(droppedFiles);
+      },
+      uploadExampleFiles: async (exampleFiles, signal) => {
+        if (signal.aborted) return exampleFiles;
+        const result = onBeforeAddFiles?.(exampleFiles, filesRef.current, true);
+        if (result) showBeforeAddMessages(result);
+        if (result?.clearFirst) return exampleFiles;
+        const filesToAdd = result?.filesToAdd ?? exampleFiles;
+        const failed = await runAddFiles(filesToAdd, signal);
+        return [...exampleFiles.filter((file) => !filesToAdd.includes(file)), ...failed];
       },
     }));
 
-    function applyBeforeAddResult(
-      result: OnBeforeAddFilesResult,
-      current: FileItem[],
-    ) {
-      if (!result) {
-        return;
-      }
+    function showBeforeAddMessages(result: NonNullable<OnBeforeAddFilesResult>) {
       const docExclusive = t("chat.docImageExclusive");
       result.toasts.forEach((toastText) => {
         if (toastText === docExclusive) {
@@ -337,11 +345,15 @@ const ImageUpload = forwardRef<ImageUploadImperativeProps, Props>(
           message.info(toastText);
         }
       });
+    }
+
+    function applyBeforeAddResult(result: NonNullable<OnBeforeAddFilesResult>) {
+      showBeforeAddMessages(result);
       if (result.clearFirst) {
         commitFiles([]);
       }
       if (result.filesToAdd.length > 0) {
-        runAddFiles(result.filesToAdd, result.clearFirst ? [] : current);
+        void runAddFiles(result.filesToAdd);
       }
     }
 
@@ -358,15 +370,16 @@ const ImageUpload = forwardRef<ImageUploadImperativeProps, Props>(
         return;
       }
 
-      const rawFile = toRawFile(file);
+      // Ant Design clones info.file when beforeUpload returns false, losing the native disk path.
+      const rawFile = info.fileList.find(item => item.uid === file.uid)?.originFileObj ?? toRawFile(file);
 
       if (!validateFileType(rawFile, types)) return Upload.LIST_IGNORE;
       if (!validateFileSize(rawFile)) return Upload.LIST_IGNORE;
 
-      const current = [...files];
+      const current = [...filesRef.current];
       const result = onBeforeAddFiles?.([rawFile], current);
       if (result) {
-        applyBeforeAddResult(result, current);
+        applyBeforeAddResult(result);
         return Upload.LIST_IGNORE;
       }
 
@@ -378,15 +391,8 @@ const ImageUpload = forwardRef<ImageUploadImperativeProps, Props>(
       if (!tryAppendFile(rcFile)) {
         return Upload.LIST_IGNORE;
       }
-      uploadFile(
-        rcFile,
-        (uri) => {
-          commitFiles(attachUriToFile(filesRef.current, rcFile.uid, uri));
-        },
-        () => {
-          commitFiles(filesRef.current.filter((f) => f.uid !== rcFile.uid));
-        },
-      );
+      onFilesAdded?.([rawFile]);
+      void finishUpload(rcFile);
       return Upload.LIST_IGNORE;
     }
 

@@ -1,10 +1,10 @@
 import { useTranslation } from "react-i18next";
 import { getLocalizedErrorMessage } from "@/components/request";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Input, message, Modal, Popover, Select, Tooltip } from "antd";
+import { Alert, Button, Input, message, Modal, Popover, Segmented, Select, Space, Tooltip } from "antd";
 import SkillModuleState from "./SkillModuleState";
-import { AppstoreOutlined, SearchOutlined } from "@ant-design/icons";
-import { useNavigate } from "react-router-dom";
+import { SearchOutlined } from "@ant-design/icons";
+import { Link, useNavigate } from "react-router-dom";
 import WorkflowInstalledView from "./WorkflowInstalledView";
 import { AgentAppsAuth } from "@/components/auth";
 import { isAdminRole } from "@/modules/dataSource/utils/role";
@@ -18,7 +18,6 @@ import {
   getSkillMarketItem,
   installSkillFromMarket,
   listBuiltinSkills,
-  listSkillMarketPage,
   listSkillMarketTagCatalog,
   organizeSkills,
   type SkillOrganizeDepth,
@@ -38,6 +37,9 @@ import SkillManagementToolbar, {
   type SkillOrganizeStatus,
 } from "./SkillManagementToolbar";
 import SkillMarketView from "./SkillMarketView";
+import SkillMarketCategoryFilter, { SkillMarketCategorySummary } from "./SkillMarketCategoryFilter";
+import { getMarketPage, type MarketCategoryFilter } from "./skillMarketCategories";
+import { loadAdminMarketCatalog } from "./skillMarketCatalog";
 import ExpandableTitleSearch from "./ExpandableTitleSearch";
 import {
   collectMarketTags,
@@ -46,7 +48,6 @@ import {
 import { mapMarketSkillRecordToAsset } from "./skillMarketMockData";
 import NewWorkflowModal from "@/modules/workflow/components/NewWorkflowModal";
 import { shouldShowSkillMessageCenter } from "./collaborationVisibility";
-import { renderSkillCategoryIcon } from "./skillCategoryIcon";
 import {
   canSubmitSkillOrganize,
   isSkillOrganizeEligible,
@@ -66,7 +67,6 @@ function describeSkillOrganizeError(
 }
 
 export default function SkillManagementSection() {
-  const { i18n } = useTranslation();
   const listContentRef = useRef<HTMLDivElement>(null);
   const marketRequestIdRef = useRef(0);
   const organizePollingControllerRef = useRef<AbortController | null>(null);
@@ -82,7 +82,9 @@ export default function SkillManagementSection() {
   const [batchCallModeLoading, setBatchCallModeLoading] = useState(false);
   const batchCallModeLock = useRef(false);
   const [draftReviewOpen, setDraftReviewOpen] = useState(false);
-  const [organizeApprovalOpen, setOrganizeApprovalOpen] = useState(false);
+  const [reviewKind, setReviewKind] = useState<"organize" | "drafts">("drafts");
+  const [pendingOrganizeCount, setPendingOrganizeCount] = useState(0);
+  const [organizeApplying, setOrganizeApplying] = useState(false);
   const [organizeApprovalToken, setOrganizeApprovalToken] = useState(0);
   const [draftApplying, setDraftApplying] = useState(false);
   const [pendingDraftCount, setPendingDraftCount] = useState(0);
@@ -95,6 +97,7 @@ export default function SkillManagementSection() {
   const [organizeRunStatus, setOrganizeRunStatus] = useState<SkillOrganizeTaskStatus | "">("");
   const [organizeElapsedMs, setOrganizeElapsedMs] = useState(0);
   const [organizeError, setOrganizeError] = useState("");
+  const [organizeErrorCode, setOrganizeErrorCode] = useState("");
   const [organizeBlockingSkills, setOrganizeBlockingSkills] = useState<string[]>([]);
   const [organizeDraftConflict, setOrganizeDraftConflict] = useState(false);
   const [organizePendingReviewWarning, setOrganizePendingReviewWarning] = useState(false);
@@ -102,15 +105,14 @@ export default function SkillManagementSection() {
   const [selectedOrganizeSkills, setSelectedOrganizeSkills] = useState<
     Map<string, StructuredAsset>
   >(new Map());
-  const [memoryTableBodyHeight, setMemoryTableBodyHeight] = useState<number>();
   const [marketKeyword, setMarketKeyword] = useState("");
   const [marketSearchExpanded, setMarketSearchExpanded] = useState(false);
-  const [marketCategoryExpanded, setMarketCategoryExpanded] = useState(false);
   const [debouncedMarketKeyword, setDebouncedMarketKeyword] = useState("");
   const [adminPublishOpen, setAdminPublishOpen] = useState(false);
   const [marketCatalogAssets, setMarketCatalogAssets] = useState<MarketSkillAsset[]>([]);
   const [marketTags, setMarketTags] = useState<string[]>([]);
   // Use a ref for the builtin cache so updating it never triggers useCallback/useEffect rebuilds.
+  const { i18n } = useTranslation();
   const marketLocale = i18n.resolvedLanguage || i18n.language;
   const marketBuiltinLocaleRef = useRef(marketLocale);
   const [marketTagLabels, setMarketTagLabels] = useState<Record<string, string>>({});
@@ -120,7 +122,8 @@ export default function SkillManagementSection() {
   const [marketCatalogLoading, setMarketCatalogLoading] = useState(false);
   const [marketListPage, setMarketListPage] = useState(1);
   const [marketListPageSize, setMarketListPageSize] = useState(DEFAULT_MARKET_PAGE_SIZE);
-  const [marketListTotal, setMarketListTotal] = useState(0);
+  const [marketColumns, setMarketColumns] = useState(1);
+  const [marketMajorCategory, setMarketMajorCategory] = useState<MarketCategoryFilter>("all");
   const [marketInstallingId, setMarketInstallingId] = useState<string>();
   const [marketDeletingId, setMarketDeletingId] = useState<string>();
 
@@ -134,6 +137,7 @@ export default function SkillManagementSection() {
     skillLoading,
     skillListError,
     refreshSkillAssets,
+    refreshSkillMetadata,
     genericColumns,
     cloudSkillLoading,
     cloudSkillError,
@@ -164,7 +168,7 @@ export default function SkillManagementSection() {
   } = useMemoryManagementOutletContext();
 
   useEffect(() => {
-    if (skillLoading || draftReviewOpen) return;
+    if (skillView === "workflows" || skillLoading || draftReviewOpen) return;
     let current = true;
     void listPendingSkillDrafts().then((rows) => {
       if (current) setPendingDraftCount(rows.length);
@@ -172,7 +176,7 @@ export default function SkillManagementSection() {
       // Keep the review entry available; its full page reports load errors and retry.
     });
     return () => { current = false; };
-  }, [skillLoading, skillAssets, organizeStatus, draftReviewOpen]);
+  }, [skillView, skillLoading, skillAssets, organizeStatus, draftReviewOpen]);
 
   useEffect(() => {
     const latest = new Map<string, StructuredAsset>(skillAssets.map((skill: StructuredAsset) => [skill.id, skill]));
@@ -241,7 +245,7 @@ export default function SkillManagementSection() {
 
   useEffect(() => {
     setMarketListPage(1);
-  }, [debouncedMarketKeyword, marketCategory, marketSkillSource, marketListPageSize]);
+  }, [debouncedMarketKeyword, marketCategory, marketMajorCategory, marketSkillSource, marketListPageSize, marketColumns]);
 
   const ensureMarketBuiltins = useCallback(async (forceRefresh = false) => {
     if (marketBuiltinLocaleRef.current !== marketLocale) {
@@ -261,6 +265,7 @@ export default function SkillManagementSection() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [marketLocale]);
 
+  const includeAdminMarketSkills = marketSkillSource !== "builtin";
   const loadMarketCatalog = useCallback(async (forceRefreshBuiltins = false) => {
     const requestId = ++marketRequestIdRef.current;
     setMarketCatalogLoading(true);
@@ -270,88 +275,23 @@ export default function SkillManagementSection() {
         return;
       }
 
-      const filteredBuiltins =
-        marketSkillSource === "admin"
-          ? []
-          : filterMarketSkills(builtins, {
-              keyword: debouncedMarketKeyword,
-              tag: marketCategory,
-              source: "builtin",
-            });
-
-      if (marketSkillSource === "builtin") {
-        const start = (marketListPage - 1) * marketListPageSize;
-        setMarketCatalogAssets(
-          filteredBuiltins.slice(start, start + marketListPageSize) as MarketSkillAsset[],
-        );
-        setMarketListTotal(filteredBuiltins.length);
-        return;
-      }
-
-      const builtinCount = marketSkillSource === "all" ? filteredBuiltins.length : 0;
-      const start = (marketListPage - 1) * marketListPageSize;
-      const end = start + marketListPageSize;
-      const pageItems: MarketSkillAsset[] = [];
-
-      if (builtinCount > 0 && start < builtinCount) {
-        pageItems.push(
-          ...(filteredBuiltins.slice(start, Math.min(end, builtinCount)) as MarketSkillAsset[]),
-        );
-      }
-
-      const marketStart = Math.max(0, start - builtinCount);
-      const marketEnd = Math.max(0, end - builtinCount);
-      const needMarketItems = marketEnd > marketStart;
-      const apiPage = needMarketItems
-        ? Math.floor(marketStart / marketListPageSize) + 1
-        : 1;
-
-      const firstPage = await listSkillMarketPage({
-        page: apiPage,
-        pageSize: marketListPageSize,
+      const filteredBuiltins = filterMarketSkills(builtins, {
         keyword: debouncedMarketKeyword,
-        tags: marketCategory === "all" ? undefined : [marketCategory],
+        tag: marketCategory,
+        source: "builtin",
       });
-      if (requestId !== marketRequestIdRef.current) {
-        return;
-      }
-
-      if (needMarketItems) {
-        const offsetInPage = marketStart % marketListPageSize;
-        const needed = marketEnd - marketStart;
-        let records = firstPage.records.slice(offsetInPage, offsetInPage + needed);
-
-        if (
-          records.length < needed &&
-          firstPage.total > apiPage * marketListPageSize
-        ) {
-          const secondPage = await listSkillMarketPage({
-            page: apiPage + 1,
-            pageSize: marketListPageSize,
-            keyword: debouncedMarketKeyword,
-            tags: marketCategory === "all" ? undefined : [marketCategory],
-          });
-          if (requestId !== marketRequestIdRef.current) {
-            return;
-          }
-          records = [
-            ...records,
-            ...secondPage.records.slice(0, needed - records.length),
-          ];
-        }
-
-        pageItems.push(...records.map(mapMarketSkillRecordToAsset));
-      }
-
-      setMarketCatalogAssets(pageItems);
-      setMarketListTotal(builtinCount + firstPage.total);
+      const adminRecords = includeAdminMarketSkills
+        ? await loadAdminMarketCatalog(debouncedMarketKeyword, marketCategory)
+        : [];
+      if (requestId !== marketRequestIdRef.current) return;
+      setMarketCatalogAssets([...filteredBuiltins, ...adminRecords.map(mapMarketSkillRecordToAsset)]);
     } catch (error) {
       if (requestId !== marketRequestIdRef.current) {
         return;
       }
       console.error("Load skill plaza catalog failed:", error);
       setMarketCatalogAssets([]);
-      setMarketListTotal(0);
+      message.error(t("admin.memorySkillMarketLoadFailed"));
     } finally {
       if (requestId === marketRequestIdRef.current) {
         setMarketCatalogLoading(false);
@@ -360,10 +300,8 @@ export default function SkillManagementSection() {
   }, [
     debouncedMarketKeyword,
     ensureMarketBuiltins,
+    includeAdminMarketSkills,
     marketCategory,
-    marketListPage,
-    marketListPageSize,
-    marketSkillSource,
     t,
   ]);
 
@@ -375,6 +313,7 @@ export default function SkillManagementSection() {
       setMarketTagLabels(catalog.tagLabels);
     } catch (error) {
       console.error("Load skill plaza tags failed:", error);
+      if (marketBuiltinLocaleRef.current !== marketLocale) return;
       setMarketTags([]);
       setMarketTagLabels({});
     }
@@ -388,55 +327,18 @@ export default function SkillManagementSection() {
     void Promise.all([loadMarketCatalog(), loadMarketTags()]);
   }, [loadMarketCatalog, loadMarketTags, skillView]);
 
+  const matchingMarketAssets = useMemo(() => filterMarketSkills(marketCatalogAssets, {
+    keyword: "", tag: "all", source: marketSkillSource,
+  }), [marketCatalogAssets, marketSkillSource]);
+  const marketPage = useMemo(() => getMarketPage(
+    matchingMarketAssets, marketMajorCategory, marketListPage, marketListPageSize, marketColumns,
+  ), [matchingMarketAssets, marketMajorCategory, marketListPage, marketListPageSize, marketColumns]);
+  const marketSkillAssets = marketPage.items;
+  const marketListTotal = marketPage.total;
+
   useEffect(() => {
-    if (skillView !== "workflows") {
-      return undefined;
-    }
-
-    const contentElement = listContentRef.current;
-    if (!contentElement) {
-      return undefined;
-    }
-
-    const updateTableHeight = () => {
-      const headerElement =
-        contentElement.querySelector<HTMLElement>(".ant-table-thead");
-      const paginationElement = contentElement.querySelector<HTMLElement>(
-        ".ant-table-pagination",
-      );
-      const availableHeight =
-        contentElement.getBoundingClientRect().height -
-        (headerElement?.getBoundingClientRect().height ?? 0) -
-        (paginationElement?.getBoundingClientRect().height ?? 0) -
-        12;
-      const nextBodyHeight = Math.max(120, Math.floor(availableHeight));
-
-      setMemoryTableBodyHeight((previous) =>
-        previous === nextBodyHeight ? previous : nextBodyHeight,
-      );
-    };
-
-    updateTableHeight();
-    const resizeObserver = new ResizeObserver(updateTableHeight);
-    resizeObserver.observe(contentElement);
-    const mutationObserver = new MutationObserver(updateTableHeight);
-    mutationObserver.observe(contentElement, { childList: true, subtree: true });
-    window.addEventListener("resize", updateTableHeight);
-
-    return () => {
-      resizeObserver.disconnect();
-      mutationObserver.disconnect();
-      window.removeEventListener("resize", updateTableHeight);
-    };
-  }, [
-    skillView,
-    skillListPage,
-    skillListPageSize,
-    skillAssets.length,
-    filteredInstalledSkillTree.length,
-  ]);
-
-  const marketSkillAssets = marketCatalogAssets;
+    if (marketListPage !== marketPage.page) setMarketListPage(marketPage.page);
+  }, [marketListPage, marketPage.page]);
 
   const installedTableData = filteredInstalledSkillTree;
 
@@ -448,7 +350,7 @@ export default function SkillManagementSection() {
   }, [marketBuiltinAssets, marketSkillSource, marketTags]);
 
   const messageCenterCount = incomingPendingCount;
-  const hasPendingOrganizeDrafts = pendingDraftCount > 0 || skillAssets.some((skill: StructuredAsset) => skill.draft?.hasUncommittedDraft);
+  const hasPendingOrganizeDrafts = pendingOrganizeCount > 0 || pendingDraftCount > 0 || skillAssets.some((skill: StructuredAsset) => skill.draft?.hasUncommittedDraft);
   const manualSkillReviewCount = manualSkillReviewSummary?.qualifiedSessionCount ?? 0;
   const manualSkillReviewButtonBusy =
     manualSkillReviewRunning ||
@@ -477,9 +379,7 @@ export default function SkillManagementSection() {
       ? t("admin.memorySkillOrganizeDisabledReviewRunning")
       : undefined;
 
-  const tableScroll = memoryTableBodyHeight
-    ? { x: 656, y: memoryTableBodyHeight }
-    : { x: 656 };
+  const tableScroll = { x: 656 };
 
   const handleSkillSelectionChange = (records: StructuredAsset[], selected: boolean) => {
     setSelectedSkills((previous) => {
@@ -577,6 +477,7 @@ export default function SkillManagementSection() {
 
     setOrganizeDepth(mode);
     setOrganizeError("");
+    setOrganizeErrorCode("");
     setOrganizeBlockingSkills([]);
     setOrganizeDraftConflict(false);
     setOrganizeStatus("idle");
@@ -667,6 +568,7 @@ export default function SkillManagementSection() {
         if (!isCurrent()) return;
         if (task.status === "failed") {
           setOrganizeError(skillOrganizeErrorText(task.errorCode, task.error, t));
+          setOrganizeErrorCode(task.errorCode);
           setOrganizeDraftConflict(task.errorCode === "skill_organize_draft_conflict");
           setOrganizeStatus("error");
           return;
@@ -680,7 +582,6 @@ export default function SkillManagementSection() {
         await refreshSkillAssetsRef.current({ page: skillListPageRef.current });
         if (!isCurrent()) return;
         setOrganizeStatus("success");
-        setOrganizeApprovalOpen(true);
         setOrganizeApprovalToken((token) => token + 1);
       } catch (error) {
         if (!isCurrent()) {
@@ -688,6 +589,7 @@ export default function SkillManagementSection() {
         }
         console.error("Skill organize task failed:", error);
         setOrganizeError(describeSkillOrganizeError(error, t));
+        setOrganizeErrorCode(skillOrganizeErrorDetails(error).code);
         setOrganizeStatus("error");
       } finally {
         if (isCurrent()) {
@@ -749,6 +651,7 @@ export default function SkillManagementSection() {
       organizeRequestIdRef.current = "";
       setOrganizeStatus("skipped");
       setOrganizeError("");
+      setOrganizeErrorCode("");
       if (result?.pendingReview) setOrganizePendingReviewWarning(true);
       setOrganizeSubmitting(false);
       setOrganizeRunStatus("");
@@ -758,6 +661,7 @@ export default function SkillManagementSection() {
     } catch (error) {
       if (organizePollingControllerRef.current !== pollingController) return;
       setOrganizeError(describeSkillOrganizeError(error, t));
+      setOrganizeErrorCode(skillOrganizeErrorDetails(error).code);
     } finally {
       organizeCancellingRef.current = false;
     }
@@ -784,6 +688,7 @@ export default function SkillManagementSection() {
     setOrganizeSubmitting(true);
     setOrganizeStatus("running");
     setOrganizeError("");
+    setOrganizeErrorCode("");
     setOrganizeBlockingSkills([]);
     setOrganizeDraftConflict(false);
     // Exit selection mode immediately so the page stays usable while the
@@ -814,6 +719,7 @@ export default function SkillManagementSection() {
       setOrganizeBlockingSkills(detail.blockingSkills);
       setOrganizeDraftConflict(detail.code === "skill_organize_draft_conflict");
       setOrganizeError(describeSkillOrganizeError(error, t));
+      setOrganizeErrorCode(skillOrganizeErrorDetails(error).code);
       setOrganizeStatus("error");
       setOrganizeSubmitting(false);
     }
@@ -916,21 +822,14 @@ export default function SkillManagementSection() {
             throw new Error("Skill market delete was not confirmed");
           }
 
-          const nextTotal = Math.max(0, marketListTotal - 1);
-          const lastPage = Math.max(1, Math.ceil(nextTotal / marketListPageSize));
           setMarketCatalogAssets((previous) =>
             previous.filter(
               (asset) => (asset.marketItemId || asset.id) !== marketItemId,
             ),
           );
-          setMarketListTotal(nextTotal);
 
           await loadMarketTags();
-          if (marketListPage > lastPage) {
-            setMarketListPage(lastPage);
-          } else {
-            await loadMarketCatalog();
-          }
+          await loadMarketCatalog();
           message.success(t("admin.memorySkillMarketDeleteSuccess"));
         } catch (error) {
           console.error("Delete market skill failed:", error);
@@ -946,48 +845,16 @@ export default function SkillManagementSection() {
   const installingUid = marketInstallingId || [...builtinSkillEnableLoading][0];
   const marketFilters = (
     <div className="memory-skill-market-toolbar-filters">
-      <div className="memory-skill-market-category-popover">
-        <Tooltip title={t("admin.memorySkillMarketTags")}>
-          <Button
-            aria-label={t("admin.memorySkillMarketTags")}
-            aria-expanded={marketCategoryExpanded}
-            className={marketCategory !== "all" ? "is-active" : undefined}
-            icon={<AppstoreOutlined />}
-            onClick={() => setMarketCategoryExpanded((expanded) => !expanded)}
-          />
-        </Tooltip>
-        {marketCategoryExpanded ? (
-          <div className="memory-skill-category-bar is-popover">
-            <button
-              type="button"
-              className={`memory-skill-category-pill ${marketCategory === "all" ? "is-active" : ""}`}
-              onClick={() => {
-                setMarketCategory("all");
-                setMarketListPage(1);
-                setMarketCategoryExpanded(false);
-              }}
-            >
-              <AppstoreOutlined />
-              {t("admin.memorySkillCategoryAll")}
-            </button>
-            {marketFilterTags.map((item) => (
-              <button
-                key={item}
-                type="button"
-                className={`memory-skill-category-pill ${marketCategory === item ? "is-active" : ""}`}
-                onClick={() => {
-                  setMarketCategory(item);
-                  setMarketListPage(1);
-                  setMarketCategoryExpanded(false);
-                }}
-              >
-                {renderSkillCategoryIcon(item)}
-                {marketTagLabels[item] || marketBuiltinAssets.find((asset) => asset.tag_labels?.[item])?.tag_labels?.[item] || item}
-              </button>
-            ))}
-          </div>
-        ) : null}
-      </div>
+      <SkillMarketCategoryFilter
+        t={t}
+        value={marketMajorCategory}
+        groups={marketPage.groups}
+        onChange={(value) => { setMarketMajorCategory(value); setMarketListPage(1); }}
+        tags={marketFilterTags}
+        tagLabels={Object.assign({}, ...marketBuiltinAssets.map(asset => asset.tag_labels || {}), marketTagLabels)}
+        tag={marketCategory}
+        onTagChange={(value) => { setMarketCategory(value); setMarketListPage(1); }}
+      />
       <Popover
         trigger="click"
         placement="bottomRight"
@@ -1037,13 +904,37 @@ export default function SkillManagementSection() {
   );
 
   return (
-    <div className="memory-skill-management">
-      <SkillManagementNavigation t={t} skillView={skillView} onSkillViewChange={handleSkillViewChange} disabled={draftApplying || batchCallModeLoading} />
+    <div className={`memory-skill-management${skillView === "workflows" ? " is-workflow-view" : ""}`}>
+      <SkillManagementNavigation t={t} skillView={skillView} onSkillViewChange={handleSkillViewChange} disabled={draftApplying || organizeApplying || batchCallModeLoading} />
       <div className="memory-skill-workspace-main">
       {draftReviewOpen ? (
+        <Segmented
+          style={{ flexShrink: 0, alignSelf: "flex-start", marginBottom: 12 }}
+          value={reviewKind}
+          disabled={draftApplying || organizeApplying}
+          onChange={(value) => setReviewKind(value as "organize" | "drafts")}
+          options={[
+            { value: "organize", label: t("admin.memorySkillOrganizeApprovalTitle") },
+            { value: "drafts", label: t("admin.memorySkillDraftReviewTitle") },
+          ]}
+        />
+      ) : null}
+      {skillView === "installed" ? (
+        <SkillOrganizeApprovalPanel
+          t={t}
+          hiddenRequestId={organizeRunStatus ? organizeRequestIdRef.current : ""}
+          expanded={draftReviewOpen && reviewKind === "organize"}
+          refreshToken={organizeApprovalToken}
+          onExpandedChange={(open) => { if (!draftApplying) setDraftReviewOpen(open); }}
+          onPendingCountChange={setPendingOrganizeCount}
+          onApplyingChange={setOrganizeApplying}
+          onApplied={() => refreshSkillAssetsRef.current({ preserveChangeProposals: true })}
+        />
+      ) : null}
+      {draftReviewOpen ? (reviewKind === "drafts" ? (
         <SkillDraftReviewPanel
           t={t}
-          onClose={() => setDraftReviewOpen(false)}
+          onClose={() => { if (!organizeApplying) setDraftReviewOpen(false); }}
           onApplied={async () => {
             const generation = organizeGenerationRef.current;
             const clearDraftConflict = organizeStatus === "error" && organizeDraftConflict;
@@ -1052,13 +943,14 @@ export default function SkillManagementSection() {
             setOrganizeBlockingSkills([]);
             setOrganizeDraftConflict(false);
             setOrganizeError("");
+            setOrganizeErrorCode("");
             setOrganizeStatus((status) => status === "error" ? "idle" : status);
           }}
           onPendingCountChange={setPendingDraftCount}
           onApplyingChange={setDraftApplying}
           onOpenSkill={(id) => navigate(`/memory-management/skills/${encodeURIComponent(id)}`)}
         />
-      ) : (<>
+      ) : null) : (<>
       <SkillManagementToolbar
         t={t}
         skillView={skillView}
@@ -1092,8 +984,8 @@ export default function SkillManagementSection() {
         marketFilters={marketFilters}
         onAdminPublish={() => setAdminPublishOpen(true)}
         onNewWorkflow={() => setNewWorkflowOpen(true)}
-        pendingDraftCount={pendingDraftCount}
-        onReviewDrafts={() => setDraftReviewOpen(true)}
+        pendingDraftCount={pendingDraftCount + pendingOrganizeCount}
+        onReviewDrafts={() => { setReviewKind(pendingOrganizeCount > 0 ? "organize" : "drafts"); setDraftReviewOpen(true); }}
         headingExtra={
           skillView === "installed" ? (
             <ExpandableTitleSearch
@@ -1126,20 +1018,12 @@ export default function SkillManagementSection() {
             {organizeError && organizePendingReviewWarning ? <p>{t("admin.memorySkillOrganizeCancelledPendingReview")}</p> : null}
             {organizeBlockingSkills.length ? <ul>{organizeBlockingSkills.map((path) => <li key={path}>{path}</li>)}</ul> : null}
           </> : undefined}
-          action={organizeDraftConflict || hasPendingOrganizeDrafts
-            ? <Button onClick={() => { cancelSkillOrganize(); setDraftReviewOpen(true); }}>{t("admin.memorySkillDraftReviewTitle")}</Button>
-            : undefined}
-        />
-      ) : null}
-
-      {skillView === "installed" ? (
-        <SkillOrganizeApprovalPanel
-          t={t}
-          hiddenRequestId={organizeRunStatus ? organizeRequestIdRef.current : ""}
-          expanded={organizeApprovalOpen}
-          refreshToken={organizeApprovalToken}
-          onExpandedChange={setOrganizeApprovalOpen}
-          onApplied={() => refreshSkillAssetsRef.current({ preserveChangeProposals: true })}
+          action={<Space>
+            {["skill_organize_model_unavailable", "skill_organize_model_transport"].includes(organizeErrorCode) &&
+              <Link to="/settings?section=model_defaults">{t("admin.memorySkillOrganizeConfigureModel")}</Link>}
+            {(organizeDraftConflict || hasPendingOrganizeDrafts) &&
+              <Button onClick={() => { cancelSkillOrganize(); setReviewKind(!organizeDraftConflict && pendingOrganizeCount > 0 ? "organize" : "drafts"); setDraftReviewOpen(true); }}>{t("admin.memorySkillDraftReviewTitle")}</Button>}
+          </Space>}
         />
       ) : null}
 
@@ -1192,6 +1076,7 @@ export default function SkillManagementSection() {
 
       {skillView === "market" ? (
         <div className="memory-skill-market-panel">
+          <SkillMarketCategorySummary t={t} value={marketMajorCategory} total={marketListTotal} />
           <SkillMarketView
             t={t}
             loading={marketCatalogLoading}
@@ -1203,9 +1088,11 @@ export default function SkillManagementSection() {
             onDelete={handleMarketDelete}
             installingUid={installingUid}
             deletingUid={marketDeletingId}
-            page={marketListPage}
+            page={marketPage.page}
             pageSize={marketListPageSize}
             total={marketListTotal}
+            pageCount={marketPage.pageCount}
+            onColumnsChange={setMarketColumns}
             onPageChange={(nextPage, nextPageSize) => {
               setMarketListPage(nextPage);
               setMarketListPageSize(nextPageSize);
@@ -1219,8 +1106,8 @@ export default function SkillManagementSection() {
         t={t}
         onClose={() => setAdminPublishOpen(false)}
         onPublished={async () => {
-          await refreshSkillAssets({ page: skillListPage });
-          await Promise.all([loadMarketCatalog(), loadMarketTags()]);
+          refreshSkillMetadata?.();
+          await Promise.all([refreshSkillAssets({ page: skillListPage }), loadMarketCatalog(), loadMarketTags()]);
         }}
       />
 
@@ -1228,8 +1115,6 @@ export default function SkillManagementSection() {
         <WorkflowInstalledView
           t={t}
           onNewWorkflow={() => setNewWorkflowOpen(true)}
-          tableScroll={tableScroll}
-          listContentRef={listContentRef}
           hideSearch
           searchInput={workflowSearchInput}
           query={workflowQuery}

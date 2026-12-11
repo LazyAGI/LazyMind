@@ -36,12 +36,24 @@ class SourceState {
     }).catch(() => this.emit({ inspectError: true })).finally(() => { this.inspection = undefined; });
     return this.inspection;
   };
+  recordFulltext = (rows: api.InspectedSource[]) => {
+    if (!rows.length) return;
+    const found = new Set(rows.map(row => row.source_id));
+    this.emit({ inspections: this.snapshot.inspections.map(row =>
+      row.needs_pdf_lookup && found.has(row.source_id) ? { ...row, needs_pdf_lookup: false } : row) });
+  };
   refresh = (): Promise<void> => {
     if (this.query) return this.query;
     this.query = api.listSourceImports(this.context).then(rows => {
-      const previous = this.snapshot.items;
-      this.emit({ items: rows.map(row => row.status === "unknown"
-        ? { ...row, ...previous.find(old => old.item_id === row.item_id), state_unavailable: true } : row), queryError: false });
+      const previous = new Map(this.snapshot.items.map(row => [row.item_id, row]));
+      this.emit({ items: rows.map(row => {
+        const last = previous.get(row.item_id);
+        if (row.status === "unknown") return { ...row, ...last, state_unavailable: true };
+        if (row.state_unavailable && last && last.document_id === row.document_id) {
+          return { ...row, processing_status: last.processing_status, processing_level: last.processing_level };
+        }
+        return row;
+      }), queryError: false });
     }).catch(() => this.emit({ queryError: true })).finally(() => {
       this.query = undefined;
       this.schedule();
@@ -51,7 +63,8 @@ class SourceState {
   schedule = () => {
     clearTimeout(this.timer);
     if (this.pollers.size && !document.hidden && this.snapshot.items.some(row =>
-      row.state_unavailable || ["pending", "running", "unknown"].includes(row.status))) {
+      row.state_unavailable || ["pending", "running", "waiting_retry", "unknown"].includes(row.status) ||
+      row.processing_status === "pending" || row.processing_status === "running")) {
       this.timer = setTimeout(() => void this.refresh(), 3000);
     }
   };
@@ -90,5 +103,5 @@ export function useSourceImportState(context: api.SourceContext, opened: boolean
   }, [key]);
   const snapshot = useSyncExternalStore(entry.subscribe, entry.getSnapshot);
   useEffect(() => opened ? entry.poll() : undefined, [entry, opened]);
-  return { ...snapshot, refresh: entry.refresh, inspect: entry.inspect };
+  return { ...snapshot, refresh: entry.refresh, inspect: entry.inspect, recordFulltext: entry.recordFulltext };
 }

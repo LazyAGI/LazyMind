@@ -1,12 +1,19 @@
+import { externalLinkProps } from '@/runtime/externalNavigation';
+import ExternalLink from '@/components/ExternalLink';
+import DocumentPdfParseStatus from './DocumentPdfParseStatus';
+import type { PdfIRState } from '../api/pdfIR';
 import PaperAuthors from './PaperAuthors';
 import {v4 as uuidv4} from 'uuid';
-import { useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
-import { Alert, Button, Dropdown, Input, Modal, Tabs, Tag, Tooltip } from 'antd';
-import { EditOutlined, ArrowLeftOutlined, CloseOutlined, DownOutlined, EllipsisOutlined, ExclamationCircleOutlined, FilePdfOutlined, InfoCircleOutlined, PlusOutlined, PushpinOutlined, ReadOutlined } from '@ant-design/icons';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { Alert, Button, Dropdown, Input, message, Modal, Select, Tabs, Tag, Tooltip } from 'antd';
+import { EditOutlined, ArrowLeftOutlined, CheckCircleOutlined, CloseOutlined, ClockCircleOutlined, DownOutlined, EllipsisOutlined, ExclamationCircleOutlined, FilePdfOutlined, InfoCircleOutlined, LoadingOutlined, PlusOutlined, PushpinOutlined, ReadOutlined } from '@ant-design/icons';
 import type { PaperLibraryData, PaperRecord, Attachment } from './libraryModel';
 import { readingSummary } from './libraryModel';
-import { importMethodLabel, safePaperUrl, type PaperEdits } from './model';
+import { getPaperTags, paperImportMethodName, paperSourceProviderLabels, safePaperUrl, sourceLabel, statusLabel, type PaperEdits } from './model';
 import type { PdfViewPosition } from '@/components/ui/RenderPdf';
+import { recognizeAttachment } from './attachmentPdf';
+import { getBibliographyCompletion, retryBibliographyCompletion, type BibliographyCompletionState } from '../api/academicReferences';
+import type { PaperMetadata } from './model';
 import PaperAttachmentPreview from './PaperAttachmentPreview';
 import type { DocumentAcademic } from '../api/paperWorkflows';
 import PaperMetadataForm from '../components/PaperTasks/PaperMetadataForm';
@@ -29,14 +36,16 @@ interface Props {
     onClose: () => void;
     onAddNote: (id:string,content:string)=>Promise<void>;
     disabled?: boolean;
+    personalDisabled?: boolean;
     onOpenAttachment?: (documentId: string) => void;
     onOpenPaper?: (id: string) => void;
     onEdit?: () => void;
     onSave?: (edits: PaperEdits) => Promise<boolean>;
     editError?: string | null;
     onRetryIdentification?: () => Promise<void>;
-    onReparse?: () => void;
-    reparseDisabledReason?: string;
+    onBibliographyUpdated?: () => void;
+    onReparse?: (document: string, force: boolean) => Promise<PdfIRState>;
+    reparseDisabledReason?: (document: string) => string | undefined;
     onAddPdf?: () => void;
     onDetachAttachment?: (attachment: Attachment) => Promise<void>;
     onNotification?: (notice: PaperNotification) => void;
@@ -45,18 +54,39 @@ interface Props {
 function sourceName(attachment?: Attachment) {
     if (!attachment)
         return '未记录';
-    if (attachment.sourceProvider === 'arxiv' || attachment.source === 'arxiv')
-        return 'arXiv';
     if (attachment.importMethod === 'upload' || attachment.sourceProvider === 'upload')
-        return '上传文件';
+        return '本地文件';
+    if (attachment.sourceProvider === 'arxiv')
+        return 'arXiv';
     const url = safePaperUrl(attachment.sourceUrl);
     if (url)
         return new URL(url).hostname;
-    return attachment.sourceProvider && attachment.sourceProvider !== 'manual' ? attachment.sourceProvider : '未记录';
+    return '未记录';
 }
-export default function PaperDetailDrawer({ datasetId, paper, data, initialTab = 'overview', initialEditing = false, mode = 'drawer', importanceControl, onSetPrimaryAttachment, academic, onClose, onAddNote, onOpenAttachment, onOpenPaper, onEdit, onSave, editError, onRetryIdentification, onReparse, reparseDisabledReason, onAddPdf, onDetachAttachment, onNotification, onNotificationResolved, disabled = false }: Props) {
-    const [tab, setTab] = useState(initialTab);
+export default function PaperDetailDrawer({ datasetId, paper, data, initialTab = 'overview', initialEditing = false, mode = 'drawer', importanceControl, onStatusChange, onSetPrimaryAttachment, academic, onClose, onAddNote, onOpenAttachment, onOpenPaper, onEdit, onSave, editError, onRetryIdentification, onBibliographyUpdated, onReparse, reparseDisabledReason, onAddPdf, onDetachAttachment, onNotification, onNotificationResolved, disabled = false, personalDisabled = disabled }: Props) {
+    const [tab, setTab] = useState<PaperDetailTab>(initialEditing ? 'overview' : initialTab);
     const [editing, setEditing] = useState(initialEditing);
+    const [recognized, setRecognized] = useState<PaperMetadata>();
+    const [recognizing, setRecognizing] = useState(false);
+    const [bibliography, setBibliography] = useState<BibliographyCompletionState>();
+    const refreshedBibliography = useRef(false);
+    const bibliographyUpdated = useRef(onBibliographyUpdated);
+    bibliographyUpdated.current = onBibliographyUpdated;
+    useEffect(() => {
+        let active = true;
+        const load = () => { void getBibliographyCompletion(datasetId, paper.id).then(state => {
+            if (!active) return;
+            setBibliography(state);
+            if ((state.status === 'succeeded' || state.status === 'incomplete') && !refreshedBibliography.current) {
+                refreshedBibliography.current = true;
+                bibliographyUpdated.current?.();
+            }
+        }).catch(() => {}); };
+        load();
+        const timer = window.setInterval(load, 5000);
+        return () => { active = false; window.clearInterval(timer); };
+    }, [datasetId, paper.id]);
+    const [messageApi, messageHolder] = message.useMessage();
     const [note, setNote] = useState('');
  const noteDraft=useRef<{id:string;content:string}|null>(null);
     const [saving, setSaving] = useState(false);
@@ -65,6 +95,7 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
     const [selectedAttachmentId, setSelectedAttachmentId] = useState<string | null>(null);
     const [positions, setPositions] = useState<Record<string, PdfViewPosition>>({});
     const current = data.papers.find((item) => item.id === paper.id) || paper;
+    const draftMetadata = recognized || current.metadata;
     const notes = useMemo(() => data.notes.filter((item) => current.noteIds.includes(item.id)), [data.notes, current.noteIds]);
     const attachments = data.attachments.filter((item) => current.attachmentIds.includes(item.id) && item.available !== false);
     const pdfs = attachments.filter(isStoredPdfAttachment);
@@ -72,12 +103,15 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
     const primaryPdf = pdfs.find(item => item.isPrimary) || pdfs[0];
     const primary = primaryPdf || attachments[0];
     const selectedAttachment = attachments.find(item => item.id === selectedAttachmentId) || primary;
-    const method = primary?.importMethod || current.importMethod;
-    const sourceUrl = safePaperUrl(primary?.sourceUrl);
+    const sourceUrl = safePaperUrl(current.sourceUrl);
+    const attachmentSourceUrl = safePaperUrl(primary?.sourceUrl);
+    const { titleSource, authorsSource } = current.metadata;
+    const hasFieldSources = !!(titleSource || authorsSource);
+    const sourceNames = { filename: '文件名暂填', missing: '待补全', pdf: 'PDF 识别', manual: '人工编辑' };
     const identifyStatus = academic?.state.manual ? '已手动确认' : ({ pending: '待识别', processing: '识别中', succeeded: '识别成功', failed: '识别失败' }[academic?.state.status || ''] || '未记录');
     const readButton = <Tooltip title={!primaryPdf ? '请先在附件中添加 PDF' : undefined}><Button type="primary" aria-label="阅读 PDF" icon={<ReadOutlined aria-hidden />} disabled={!primaryPdf} href={primaryPdf?.contentRef && !onOpenAttachment ? `/lib/knowledge/knowledge/${encodeURIComponent(datasetId)}/${encodeURIComponent(primaryPdf.contentRef)}` : undefined} onClick={primaryPdf?.contentRef && onOpenAttachment ? () => onOpenAttachment(primaryPdf.contentRef!) : undefined}>阅读 PDF</Button></Tooltip>;
-    const run = async (action: () => Promise<void>, fallback: string) => {
-        if (disabled || savingRef.current)
+    const run = async (action: () => Promise<void>, fallback: string, personal = false) => {
+        if ((personal ? personalDisabled : disabled) || savingRef.current)
             return;
         savingRef.current = true;
         setSaving(true);
@@ -93,6 +127,14 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
             setSaving(false);
         }
     };
+    const changeTab = (next: PaperDetailTab) => {
+        if (editing) {
+            void messageApi.warning({ key: 'paper-metadata-editing', content: '请先保存题录或取消编辑，再切换标签页。' });
+            return;
+        }
+        if (!saving)
+            setTab(next);
+    };
     const addNote = () => {
         if (!note.trim())
             return;
@@ -104,6 +146,7 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
     const attachmentLabel = (item: Attachment) => item.name + (item.sourceVersion && !item.name.toLowerCase().includes(item.sourceVersion.toLowerCase()) ? ` · ${item.sourceVersion}` : '');
     return <div className={mode === 'drawer' ? 'paper-detail-mask' : 'paper-detail-page'} onClick={(event) => { if (mode === 'drawer' && event.target === event.currentTarget && !saving)
         onClose(); }}>
+    {messageHolder}
     <section className={mode === 'drawer' ? 'paper-detail-drawer' : 'paper-detail-content'} role={mode === 'drawer' ? 'dialog' : 'region'} aria-modal={mode === 'drawer' ? true : undefined} aria-label="文献详情">
       <header className="paper-detail-head">
         <div className="paper-detail-toolbar">
@@ -113,58 +156,112 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
           </div>
         </div>
         <div className="paper-detail-title"><h2>{current.metadata.title}</h2>{importanceControl}</div>
-        <p className="paper-detail-authors"><PaperAuthors authors={current.metadata.authors} /></p>
+        <p className="paper-detail-authors"><PaperAuthors authors={current.metadata.authors} empty="作者待补全" /></p>
         <p className="paper-detail-publication">{current.metadata.venue} {current.metadata.year || ''}</p>
-        <div className="paper-detail-facts">{readButton}</div>
-      </header>
-      {!pdfs.length && <p className="paper-detail-read-hint"><InfoCircleOutlined /><span>请先在<button type="button" className="paper-detail-tab-link" disabled={saving || editing} onClick={() => setTab('attachments')}>附件</button>中添加 PDF</span></p>}
-      {(current.parse === 'failed' || current.parse === 'parsing') && <div className="paper-detail-summary">
-        <div className="paper-detail-attachment-summary">
-          {current.parse === 'failed' && <>
-            <span className="paper-detail-status-failed" role="status" aria-label="正文解析状态"><ExclamationCircleOutlined />正文解析失败</span>
-            {onReparse && <Tooltip title={reparseDisabledReason}><Button size="small" disabled={disabled || saving || editing || !!reparseDisabledReason} onClick={onReparse}>重新解析</Button></Tooltip>}
-          </>}
-          {current.parse === 'parsing' && <span role="status" aria-label="正文解析状态">正文解析中</span>}
+        <div className="paper-detail-actions">
+          {readButton}
+          {onAddPdf && <Button icon={<PlusOutlined aria-hidden="true"/>} disabled={disabled || saving || editing} onClick={onAddPdf}>添加 PDF</Button>}
+          {onStatusChange ? <Select<PaperRecord['status']>
+            className="paper-detail-reading-status"
+            aria-label="论文阅读状态"
+            value={current.status}
+            disabled={personalDisabled || saving}
+            options={Object.entries(statusLabel).map(([value, label]) => ({ value, label }))}
+            onChange={(status: PaperRecord['status']) => void run(() => onStatusChange(status), '阅读状态保存失败', true)}
+          /> : <Tag>{statusLabel[current.status]}</Tag>}
+          {onSave && <Button type="text" disabled={disabled || saving} onClick={() => {
+            if (editing) {
+                setEditing(false);
+                return;
+            }
+            setRecognized(undefined);
+            onEdit?.();
+            setTab('overview');
+            setEditing(true);
+          }}>{editing ? '取消编辑' : '编辑题录'}</Button>}
         </div>
-
-      </div>}
+      </header>
+      {!pdfs.length && <p className="paper-detail-read-hint"><InfoCircleOutlined /><span>请先在<button type="button" className="paper-detail-tab-link" disabled={saving || editing} onClick={() => changeTab('attachments')}>附件</button>中添加 PDF</span></p>}
       {error && (onNotification ? <p className="paper-detail-error" role="status">{error}</p> : <Alert className="paper-detail-error" type="error" showIcon message="操作未完成" description={error}/>)}
       {current.associationConflict && <Alert type="warning" showIcon message="附件归属待核对" description={current.associationConflict}/>}
-      <Tabs activeKey={tab} onChange={(next: string) => { if (!saving && !editing)
-        setTab(next as PaperDetailTab); }} items={[
+      <Tabs activeKey={tab} onChange={(next: string) => changeTab(next as PaperDetailTab)} items={[
             { key: 'overview', label: '概览', children: <div className="paper-detail-section">
           <div className="paper-detail-section-head">
-            <div className="paper-detail-info-heading"><h3>论文信息</h3>{onSave && !editing && <Tooltip title="编辑文献信息"><Button className="paper-detail-edit" type="text" size="small" aria-label="编辑文献信息" icon={<EditOutlined />} disabled={disabled || saving} onClick={() => { onEdit?.(); setEditing(true); }} /></Tooltip>}</div>
+            <div className="paper-detail-info-heading"><h3>论文信息</h3>{onSave && !editing && <Tooltip title="编辑文献信息"><Button className="paper-detail-edit" type="text" size="small" aria-label="编辑文献信息" icon={<EditOutlined />} disabled={disabled || saving} onClick={() => { setRecognized(undefined); onEdit?.(); setEditing(true); }} /></Tooltip>}</div>
             <div className="paper-detail-identification">
-              {academic && <span className={academic.state.status === 'failed' && !academic.state.manual ? 'paper-detail-status-failed' : undefined} role="status" aria-label="论文信息自动识别">{identifyStatus}</span>}
+              {primaryPdf && onSave && !editing && <Button size="small" loading={recognizing} disabled={disabled || saving} onClick={async () => {
+                if (savingRef.current) return;
+                savingRef.current = true;
+                setSaving(true);
+                setRecognizing(true);
+                onEdit?.();
+                try {
+                    const { metadata: found } = await recognizeAttachment(datasetId, primaryPdf);
+                    if (!(found.title || found.authors.length || found.year || found.venue || found.abstract)) {
+                        void messageApi.warning('未能从 PDF 正文确认题录，可手动补全。');
+                        return;
+                    }
+                    setRecognized({ ...current.metadata,
+                        title: found.title || current.metadata.title,
+                        authors: found.authors.length ? found.authors : current.metadata.authors,
+                        year: found.year || current.metadata.year,
+                        venue: found.venue || current.metadata.venue,
+                        abstract: found.abstract || current.metadata.abstract,
+                    });
+                    setEditing(true);
+                } catch (error) {
+                    void messageApi.error(error instanceof Error ? error.message : '题录识别失败，请重试');
+                } finally {
+                    savingRef.current = false;
+                    setSaving(false);
+                    setRecognizing(false);
+                }
+              }}>从 PDF 重新识别</Button>}
+              {academic && !hasFieldSources && <span className={academic.state.status === 'failed' && !academic.state.manual ? 'paper-detail-status-failed' : undefined} role="status" aria-label="论文信息自动识别">{identifyStatus}</span>}
               {academic?.state.status === 'failed' && onRetryIdentification && <Button size="small" aria-label="重试自动识别" disabled={disabled || saving || editing} loading={saving} onClick={() => void run(onRetryIdentification, '自动识别重试失败，请稍后重试')}>重试自动识别</Button>}
             </div>
           </div>
+          {primaryPdf && bibliography && <div className={`paper-detail-bibliography paper-detail-bibliography--${bibliography.status}`} role="status" aria-label="补充完整题录">
+            <span className="paper-detail-bibliography-icon" aria-hidden="true">{{ idle: <ClockCircleOutlined />, pending: <ClockCircleOutlined />, running: <LoadingOutlined spin />, succeeded: <CheckCircleOutlined />, failed: <ExclamationCircleOutlined />, incomplete: <InfoCircleOutlined /> }[bibliography.status]}</span>
+            <div className="paper-detail-bibliography-copy">
+              <strong>{{ idle: '等待补全题录', pending: '等待补全题录', running: '正在补全题录', succeeded: '题录已补全', failed: '补全未完成', incomplete: '题录已部分补全' }[bibliography.status]}</strong>
+              <span>{bibliography.status === 'failed' ? bibliography.error || '在线检索或 PDF 提取未完成，已保存的文献不受影响。' : bibliography.status === 'incomplete' ? '已保留识别到的信息；缺少的内容可稍后重试。' : bibliography.status === 'succeeded' ? '已自动补充可确认的信息。' : '后台查找公开题录并提取 PDF 信息，不影响阅读。'}</span>
+            </div>
+            {(bibliography.status === 'idle' || bibliography.status === 'failed' || bibliography.status === 'incomplete') && <Button type="text" size="small" className="paper-detail-bibliography-retry" disabled={disabled || saving}
+              onClick={() => void run(async () => { const state = await retryBibliographyCompletion(datasetId, paper.id); setBibliography(state); if (state.status === 'succeeded' || state.status === 'incomplete') { refreshedBibliography.current = true; bibliographyUpdated.current?.(); } else { refreshedBibliography.current = false; } }, '补充完整题录重试失败')}>重新补全题录</Button>}
+          </div>}
           {editing ? <>
             {editError && (onNotification ? <p role="status">{editError}</p> : <Alert type="error" showIcon message="文献信息尚未保存" description={editError}/>)}
-            <PaperMetadataForm value={{...current.metadata,authors:current.metadata.authors.join('; '),doi:current.metadata.identifiers.doi,arxiv_id:current.metadata.identifiers.arxiv,tags:current.tags.join(';')}} disabled={disabled || saving} includeTags onSave={value => run(async () => {
+            {recognized && <p role="status">已从主 PDF 读取题录，请核对后保存。未识别出的字段保留原值。</p>}
+            <PaperMetadataForm value={{...draftMetadata,authors:draftMetadata.authors.join('; '),doi:current.metadata.identifiers.doi,arxiv_id:current.metadata.identifiers.arxiv,tags:current.tags.join(';')}} disabled={disabled || saving} includeTags onSave={value => run(async () => {
                             const saved = await onSave!({ title: value.title, authors: value.authors || '', venue: value.venue || '', year: value.year || 0, doi: value.doi, arxiv: value.arxiv_id, abstract: value.abstract, tags: (value.tags || '').split(/[;；]/) });
                             if (saved)
                                 setEditing(false);
                         }, '论文信息保存失败，请重试')}/>
             <Button disabled={disabled || saving} onClick={() => setEditing(false)}>取消编辑</Button>
           </> : <>
-            <dl><dt>标题</dt><dd>{current.metadata.title}</dd><dt>作者</dt><dd>{current.metadata.authors.join('、') || '未填写'}</dd><dt>年份</dt><dd>{current.metadata.year || '未填写'}</dd><dt>会议／期刊</dt><dd>{current.metadata.venue || '未填写'}</dd><dt>DOI</dt><dd>{current.metadata.identifiers.doi || '未填写'}</dd><dt>arXiv</dt><dd>{current.metadata.identifiers.arxiv ? `${current.metadata.identifiers.arxiv}${current.arxivVersion || ''}` : '未填写'}</dd><dt>摘要</dt><dd>{current.metadata.abstract ?? '未填写'}</dd></dl>
-            <div className="paper-detail-tags">{current.tags.filter(tag => tag !== 'paper' && !tag.startsWith('arxiv:')).map(tag => <Tag key={tag}>{tag}</Tag>)}</div>
+            <dl><dt>标题</dt><dd>{current.metadata.title}</dd>{titleSource && <><dt>标题来源</dt><dd>{sourceNames[titleSource]}</dd></>}{authorsSource && <><dt>作者来源</dt><dd>{sourceNames[authorsSource]}</dd></>}<dt>年份</dt><dd>{current.metadata.year || '待补全'}</dd><dt>会议／期刊</dt><dd>{current.metadata.venue || '待补全'}</dd><dt>DOI</dt><dd>{current.metadata.identifiers.doi || '未填写'}</dd><dt>arXiv</dt><dd>{current.metadata.identifiers.arxiv ? `${current.metadata.identifiers.arxiv}${current.arxivVersion || ''}` : '未填写'}</dd><dt>摘要</dt><dd>{current.metadata.abstract || '待补全'}</dd></dl>
+            <div className="paper-detail-tags">{getPaperTags(current.tags).map(tag => <Tag key={tag}>{tag}</Tag>)}</div>
           </>}
           <div className="paper-detail-section-head"><h3>全文附件</h3></div>
-          <p className="paper-detail-muted">{pdfs.length ? <button type="button" className="paper-detail-tab-link" onClick={() => setTab('attachments')}>PDF · {pdfs.length} 份，查看附件与版本</button> : attachments.length ? '尚未添加入库 PDF，可在附件页查看其他材料。' : '尚未添加 PDF。'}</p>
-          <div className="paper-detail-section-head"><h3>来源</h3></div>
-          <dl><dt>导入方式</dt><dd>{method ? importMethodLabel[method] || '未记录' : '未记录'}</dd><dt>原文来源</dt><dd>{sourceName(primary)}</dd><dt>原始链接</dt><dd>{sourceUrl ? <a href={sourceUrl} target="_blank" rel="noopener noreferrer">{sourceUrl}</a> : '未记录'}</dd><dt>来源版本</dt><dd>{primary?.sourceVersion || '未记录'}</dd></dl>
+          <p className="paper-detail-muted">{pdfs.length ? <button type="button" className="paper-detail-tab-link" onClick={() => changeTab('attachments')}>PDF · {pdfs.length} 份，查看附件与版本</button> : attachments.length ? '尚未添加入库 PDF，可在附件页查看其他材料。' : '仅题录，尚未添加 PDF。'}</p>
+          <div className="paper-detail-section-head"><h3>导入信息</h3></div>
+          <dl aria-label="论文导入信息"><dt>导入方式</dt><dd>{paperImportMethodName(current.importMethod)}</dd><dt>导入来源</dt><dd>{sourceLabel[current.source] || '未记录'}</dd><dt>原始链接</dt><dd>{sourceUrl ? <ExternalLink href={sourceUrl} target="_blank" rel="noopener noreferrer">{sourceUrl}</ExternalLink> : '未记录'}</dd></dl>
+          {primary && <><div className="paper-detail-section-head"><h3>主附件来源</h3></div>
+          <dl aria-label="主附件来源"><dt>附件导入方式</dt><dd>{paperImportMethodName(primary.importMethod)}</dd><dt>原文来源</dt><dd>{sourceName(primary)}</dd><dt>全文提供方</dt><dd>{paperSourceProviderLabels[primary.sourceProvider || ''] || '未记录'}</dd><dt>附件链接</dt><dd>{attachmentSourceUrl ? <ExternalLink href={attachmentSourceUrl} target="_blank" rel="noopener noreferrer">{attachmentSourceUrl}</ExternalLink> : '未记录'}</dd><dt>来源版本</dt><dd>{primary.sourceVersion || '未记录'}</dd></dl></>}
         </div> },
             { key: 'attachments', label: `附件 ${summary.attachments}`, children: selectedAttachment ? <div className="paper-attachment-frame">
               <div className="paper-attachment-bar">
                 <div className="paper-attachment-identity"><span className="paper-attachment-icon"><FilePdfOutlined /></span><div className="paper-attachment-name">
                   <div className="paper-attachment-name-line">{attachments.length > 1 ? <label className="paper-attachment-selector"><select aria-label="选择预览附件与版本" disabled={saving || editing} value={selectedAttachment.id} onChange={event => setSelectedAttachmentId(event.target.value)}>{attachments.map(item => <option key={item.id} value={item.id}>{attachmentLabel(item)}</option>)}</select><DownOutlined /></label> : <strong>{attachmentLabel(selectedAttachment)}</strong>}{selectedAttachment.id === primaryPdf?.id && <span className="paper-attachment-primary"><PushpinOutlined />主附件</span>}</div>
-                  <span className="paper-attachment-meta">{[sourceName(selectedAttachment), !selectedAttachment.sourceVersion ? '版本未标注' : '', selectedAttachment.size ? `${(selectedAttachment.size / 1024 / 1024).toFixed(1)} MB` : ''].filter(Boolean).join(' · ')}</span>
+                  <span className="paper-attachment-meta">{[paperImportMethodName(selectedAttachment.importMethod), sourceName(selectedAttachment), !selectedAttachment.sourceVersion ? '版本未标注' : '', selectedAttachment.size ? `${(selectedAttachment.size / 1024 / 1024).toFixed(1)} MB` : ''].filter(Boolean).join(' · ')}</span>
+                  {isStoredPdfAttachment(selectedAttachment) && <div><DocumentPdfParseStatus dataset={datasetId} document={selectedAttachment.contentRef!} initial={selectedAttachment.pdf_structure} observeOnMount={false}
+                    fallback={selectedAttachment.parse || (selectedAttachment.id === primaryPdf?.id ? current.parse : 'unknown')}
+                    fallbackError={selectedAttachment.processingError || (selectedAttachment.id === primaryPdf?.id ? current.processingError : undefined)} onSubmit={onReparse}
+                    disabledReason={disabled ? '当前文档暂不可编辑' : saving || editing ? '正在编辑，暂不可解析' : !onReparse ? '当前文档为只读' : reparseDisabledReason?.(selectedAttachment.contentRef!)} /></div>}
                 </div></div>
                 <div className="paper-attachment-controls">
-                  {selectedAttachment.contentRef ? <Button href={onOpenAttachment ? undefined : `/lib/knowledge/knowledge/${encodeURIComponent(datasetId)}/${encodeURIComponent(selectedAttachment.contentRef)}`} onClick={onOpenAttachment ? () => onOpenAttachment(selectedAttachment.contentRef!) : undefined}>阅读此附件</Button> : safePaperUrl(selectedAttachment.sourceUrl) ? <Button href={safePaperUrl(selectedAttachment.sourceUrl)} target="_blank" rel="noopener noreferrer">打开原文 ↗</Button> : null}
+                  {selectedAttachment.contentRef ? <Button href={onOpenAttachment ? undefined : `/lib/knowledge/knowledge/${encodeURIComponent(datasetId)}/${encodeURIComponent(selectedAttachment.contentRef)}`} onClick={onOpenAttachment ? () => onOpenAttachment(selectedAttachment.contentRef!) : undefined}>阅读此附件</Button> : safePaperUrl(selectedAttachment.sourceUrl) ? <Button {...externalLinkProps(safePaperUrl(selectedAttachment.sourceUrl))} target="_blank" rel="noopener noreferrer">打开原文 ↗</Button> : null}
                   {onSetPrimaryAttachment && isStoredPdfAttachment(selectedAttachment) && selectedAttachment.id !== primaryPdf?.id && <Button type="text" aria-label="设为主附件" icon={<PushpinOutlined aria-hidden />} disabled={disabled || saving || editing} onClick={() => void run(() => onSetPrimaryAttachment(selectedAttachment), '主附件设置失败，请重试')}>设为主附件</Button>}
                   {(onAddPdf || onDetachAttachment) && <Dropdown trigger={['click']} menu={{ items: [
                     ...(onAddPdf ? [{ key: 'add', label: '添加 PDF', icon: <PlusOutlined aria-hidden />, disabled: disabled || saving || editing, onClick: onAddPdf }] : []),
@@ -172,11 +269,11 @@ export default function PaperDetailDrawer({ datasetId, paper, data, initialTab =
                   ] }}><Button type="text" icon={<EllipsisOutlined />} aria-label="附件操作" /></Dropdown>}
                 </div>
               </div>
-              {selectedAttachment.contentRef ? <PaperAttachmentPreview key={`${datasetId}:${selectedAttachment.contentRef}`} datasetId={datasetId} attachment={selectedAttachment} position={positions[selectedAttachment.contentRef]} onPositionChange={position => setPositions(current => ({ ...current, [selectedAttachment.contentRef!]: position }))} /> : <p className="paper-attachment-preview-status">此附件尚无入库原文件，可通过原始链接阅读。</p>}
+              {selectedAttachment.contentRef ? <PaperAttachmentPreview key={`${datasetId}:${selectedAttachment.contentRef}`} datasetId={datasetId} attachment={selectedAttachment} canWrite={!!onReparse && !disabled && !saving && !editing} position={positions[selectedAttachment.contentRef]} onPositionChange={position => setPositions(current => ({ ...current, [selectedAttachment.contentRef!]: position }))} /> : <p className="paper-attachment-preview-status">此附件尚无入库原文件，可通过原始链接阅读。</p>}
             </div> : <div className="paper-detail-section"><p className="paper-detail-muted">尚未添加 PDF。</p>{onAddPdf && <Button disabled={disabled || saving || editing} onClick={onAddPdf}>添加 PDF</Button>}</div> },
             { key: 'notes', label: `笔记 ${summary.notes}`, children: <div className="paper-detail-section"><p className="paper-detail-muted">这篇论文的所有 PDF 附件共用笔记。</p><Input.TextArea disabled={disabled || saving} value={note} rows={3} placeholder="写下这篇文献的阅读笔记" onChange={(event: ChangeEvent<HTMLTextAreaElement>) => setNote(event.target.value)}/><Button type="primary" loading={saving} disabled={disabled || saving || !note.trim()} onClick={addNote}>添加笔记</Button>{notes.map(item => <div className="paper-detail-note" key={item.id}><strong>{item.title}</strong><p>{item.content}</p></div>)}</div> },
-            { key: 'annotations', label: `批注 ${(data.annotations || []).filter(item => item.paperId === current.id).length}`, children: <div className="paper-detail-section">{(data.annotations || []).filter(item => item.paperId === current.id).map(item => <article className="paper-detail-note" key={item.id}>{item.page && <strong>第 {item.page} 页</strong>}{item.quote && <blockquote>{item.quote}</blockquote>}<p>{item.comment}</p></article>)}</div> },
-            { key: 'relations', label: '关系', children: <PaperRelations key={current.id} datasetId={datasetId} paper={current} data={data} attachments={attachments} onOpenPaper={onOpenPaper} onAttachments={() => setTab('attachments')} onNotification={onNotification} onNotificationResolved={onNotificationResolved}/> },
+            { key: 'annotations', label: '批注', children: <div className="paper-detail-section">{(data.annotations || []).filter(item => item.paperId === current.id).map(item => <article className="paper-detail-note" key={item.id}>{item.page && <strong>第 {item.page} 页</strong>}{item.quote && <blockquote>{item.quote}</blockquote>}<p>{item.comment}</p></article>)}</div> },
+            { key: 'relations', label: '关系', children: <PaperRelations key={current.id} datasetId={datasetId} paper={current} data={data} attachments={attachments} onOpenPaper={onOpenPaper} onAttachments={() => changeTab('attachments')} onNotification={onNotification} onNotificationResolved={onNotificationResolved}/> },
         ]}/>
     </section>
   </div>;

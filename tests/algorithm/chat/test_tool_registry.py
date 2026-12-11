@@ -34,6 +34,21 @@ def test_capability_denial_does_not_leak_across_positive_clause():
     ) is False
 
 
+@pytest.mark.parametrize('constraint', ['不要修改资料库', '不要删除知识库', '禁止修改资料库'])
+def test_read_only_library_request_keeps_content_tools(constraint):
+    lazyllm.globals['agentic_config'] = {'filters': {'kb_id': 'selected-kb'}}
+    configs = filter_tools(DEFAULT_TOOLS, user_query=f'读取已选择资料库的论文。{constraint}')
+    assert 'kb' in {cfg.name for cfg in configs}
+
+
+def test_selected_library_ids_are_available_to_metadata_tool_calls():
+    kb_config = next(cfg for cfg in DEFAULT_TOOLS if cfg.name == 'kb')
+    lazyllm.globals['agentic_config'] = {'filters': {'kb_id': ['library-one', 'library-two']}}
+    appendices = collect_system_prompt_appendices([kb_config])
+    policy = '\n'.join(appendices.get('tool_policy', []))
+    assert 'library-one' in policy and 'library-two' in policy
+
+
 @pytest.fixture(autouse=True)
 def reset_dynamic_tool_auth():
     old_auth = lazyllm.globals.config['dynamic_tool_auth']
@@ -55,9 +70,9 @@ def _tool_group(name: str) -> dict:
     return next(group for group in get_all_tool_groups() if group['name'] == name)
 
 
-def test_web_search_requires_at_least_one_search_key():
-    assert 'web_search' not in _active_tool_names()
-    assert _tool_group('web_search')['active'] is False
+def test_web_search_is_available_without_a_search_key():
+    assert 'web_search' in _active_tool_names()
+    assert _tool_group('web_search')['active'] is True
 
     lazyllm.globals.config['dynamic_tool_auth'] = {'bing': 'bing-token'}
 
@@ -79,7 +94,7 @@ def test_wikipedia_remains_available_without_web_provider():
     lazyllm.globals.config['dynamic_tool_auth'] = {}
     lazyllm.globals['agentic_config'] = {'query': 'AI 视频是什么'}
 
-    assert 'web_search' not in _active_tool_names()
+    assert 'web_search' in _active_tool_names()
     assert 'wikipedia' in _active_tool_names()
 
 
@@ -119,7 +134,12 @@ def test_missing_rag_keeps_temporary_search_and_attachment_readers(monkeypatch, 
     lazyllm.globals['agentic_config'] = {'files': ['paper.pdf'], 'filters': {'kb_id': ['kb-1']}}
     configs = filter_tools([*DEFAULT_TOOLS, *USER_ATTACHMENT_TOOL_CONFIGS], include_unready=True)
     names = {cfg.name for cfg in configs}
-    assert 'kb' not in names
+    assert 'kb' in names
+    kb_config = next(cfg for cfg in configs if cfg.name == 'kb')
+    assert [d['function']['name'] for d in ToolManager([kb_config.tool]).tools_description] == [
+        'KBToolkit_read_document',
+    ]
+    assert [method['name'] for method in _tool_group('kb')['methods']] == ['read_document']
     assert 'temp_kb' in names
     assert {'read_user_attachment', 'find_user_attachment'} <= names
     assert _tool_group('temp_kb')['active'] is True
@@ -298,7 +318,7 @@ def test_search_tool_descriptions_distinguish_open_web_from_encyclopedic_lookup(
     wikipedia_config = next(cfg for cfg in DEFAULT_TOOLS if cfg.name == 'wikipedia')
     policy = '\n'.join(collect_system_prompt_appendices([web_config])['tool_policy'])
 
-    assert 'Wikipedia' not in policy
+    assert 'Wikipedia fallback is background evidence only' in policy
     assert 'current information' in web_config.tool['desc']
     assert 'stable encyclopedic background' in wikipedia_config.description_en
     assert 'not for news' in wikipedia_config.description_en
@@ -677,15 +697,15 @@ def test_all_real_project_factories_remain_admitted_with_known_dependencies(tmp_
         assert all(item.host_file_access is not HostFileAccess.UNDECLARED for item in metadata.values())
 
 
-@pytest.mark.parametrize('callback_position', ['initialize_session', 'user_input', 'handoff_session', 'handoff_user_input'])
+@pytest.mark.parametrize('callback_position', ['session', 'user_input', 'handoff_session', 'handoff_user_input'])
 def test_workflow_factory_rejects_unreviewed_callback_chains(callback_position):
     from lazyllm.tools.agent import ToolManager
     from lazymind.chat.workflow import workflow_manager as workflows
     toolkit = workflows.HostWorkflowToolkit(workflows._client)
     def unreviewed():
         pytest.fail('an unreviewed callback must not execute')
-    if callback_position == 'initialize_session':
-        tool = workflows._safe_session_tools(toolkit, '', initialize_session=unreviewed)[0]
+    if callback_position == 'session':
+        tool = workflows._safe_session_tools(toolkit, unreviewed)[0]
     elif callback_position == 'user_input':
         tool = workflows._safe_session_tools(toolkit, 'session', user_input=unreviewed)[2]
     elif callback_position == 'handoff_session':
@@ -709,7 +729,10 @@ def test_search_credentials_do_not_survive_an_unconfigured_request():
     inject_tool_config({'tavily': 'test-token'})
     assert 'web_search' in _active_tool_names()
     inject_tool_config({})
-    assert 'web_search' not in _active_tool_names()
+    assert not (lazyllm.globals.config['dynamic_tool_auth'] or {}).get('tavily')
+    assert 'web_search' in _active_tool_names()
+    assert any(method['name'] == 'KeenableSearch' and method['active']
+               for method in _tool_group('web_search')['methods'])
 
 
 def test_management_group_is_separate_from_native_read_kb_and_requires_core_scope():
@@ -722,3 +745,43 @@ def test_management_group_is_separate_from_native_read_kb_and_requires_core_scop
     assert group['provider_id'] == 'lazymind-knowledge'
     lazyllm.globals['agentic_config']['system_mcp_config'][0]['allowed_tools'] = []
     assert _tool_group('knowledge_management')['active'] is False
+
+
+def test_vocabulary_queries_use_the_system_tool_controls():
+    assert _tool_group('vocabulary')['active'] is False
+    lazyllm.globals['agentic_config'] = {'system_mcp_config': [
+        {'id': 'lazymind-vocabulary', 'allowed_tools': ['vocabulary.wordbook.list', 'vocabulary.word.list']}]}
+    group = _tool_group('vocabulary')
+    assert group['active'] is True
+    assert group['can_disable'] is True
+    assert [method['name'] for method in group['methods']] == ['vocabulary.wordbook.list', 'vocabulary.word.list']
+    lazyllm.globals['agentic_config']['system_mcp_config'][0]['allowed_tools'] = []
+    assert _tool_group('vocabulary')['active'] is False
+
+
+def test_active_document_exposes_reader_without_rag_or_retrieval_filters(monkeypatch):
+    from lazyllm.tools.agent.toolsManager import ToolManager
+    from lazymind.chat.engine.tools.infra import core_api_client
+
+    monkeypatch.setenv('LAZYMIND_RAG_ENABLED', '0')
+    lazyllm.globals['agentic_config'] = {
+        'filters': {},
+        'document_context': {'dataset_id': 'paper-library', 'document_id': 'paper-1'},
+    }
+    configs = filter_tools(DEFAULT_TOOLS)
+    assert 'kb' in {cfg.name for cfg in configs}
+    toolkit = next(cfg.tool for cfg in configs if cfg.name == 'kb')
+    assert toolkit.__lazy_source__() is False
+    manager = ToolManager([toolkit])
+    assert [d['function']['name'] for d in manager.tools_description] == ['KBToolkit_read_document']
+    calls = []
+    monkeypatch.setattr(core_api_client, 'get_core_api', lambda path: calls.append(path) or {'text': 'ReasonSeg has 1218 pairs.'})
+    assert toolkit.read_document('paper-library', 'paper-1')['text'].startswith('ReasonSeg')
+    assert calls == ['/datasets/paper-library/documents/paper-1:read']
+    assert lazyllm.globals['agentic_config']['filters'] == {}
+
+
+@pytest.mark.parametrize('document', [{}, {'dataset_id': 'paper-library'}, {'document_id': 'paper-1'}, {'dataset_id': ' ', 'document_id': 'paper-1'}])
+def test_incomplete_document_does_not_activate_reader(document):
+    lazyllm.globals['agentic_config'] = {'filters': {}, 'document_context': document}
+    assert 'kb' not in _active_tool_names()

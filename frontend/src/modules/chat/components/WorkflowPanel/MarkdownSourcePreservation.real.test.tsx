@@ -1,4 +1,5 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { renderMarkdownInEditMode } from '@/test/markdownEditMode';
+import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { $createParagraphNode, $createTextNode, $getRoot, type LexicalEditor } from 'lexical';
 import i18n from '@/i18n';
@@ -69,10 +70,83 @@ function publishedSource(markdown: string) {
   return markdown.replace(/^<a id="block-user-[^"]+"><\/a>\r?\n/gm, '');
 }
 
+it('edits Markdown containing comments, literal tags, JSON and formulas without changing their source', async () => {
+  const markdown = [
+    '<!-- 汇报共 8 页 -->', '', '# 方法与证据', '',
+    '<!-- 多行注释', '保留内部说明 {"pages":8}', '-->', '',
+    '原始段落<!-- 行内备注 -->。', '',
+    '标签示例 <sup>/<sub>，JSON {"color":"#FFFFFF"}。', '',
+    '上标 x<sup>2</sup> 与下标 H<sub>2</sub>O。', '',
+    '行内公式 $\\frac{1}{n}$，复杂度 $O(n)$。', '',
+    '$$', '\\sum_{i=1}^{n} i', '$$', '',
+    '行内代码 `<!-- 示例 -->` 与 `{value}`。', '',
+    '```html', '<!-- 代码注释 -->', '<sup>', '{"code": true}', '```', '',
+    '| 指标 | 数值 |', '| --- | --- |', '| 准确率 | 95% |', '',
+    '<a id="paper-ref-1" />', '', '[来源](#paper-ref-1)',
+  ].join('\n');
+  let flush: (() => Promise<boolean>) | undefined;
+  const onSave = vi.fn(async (value: string) => ({ markdown: value, revision: 2 }));
+  const { container } = renderMarkdownInEditMode(<SlotEditingContext.Provider value={{ setEditing: vi.fn(), registerFooterAction: () => () => {},
+    registerFlush: (_key, callback) => { flush = callback; return () => {}; },
+  }}><MarkdownArtifactEditor editingKey='compatibility' markdown={markdown} sourceRevision={1} onSave={onSave} /></SlotEditingContext.Provider>);
+  await waitFor(() => expect(capture.editor).not.toBeNull());
+  expect(capture.importError).toBe('');
+  const content = container.querySelector('.mdxeditor-root-contenteditable')!;
+  expect(content).not.toHaveTextContent('汇报共 8 页');
+  expect(content).not.toHaveTextContent('保留内部说明');
+  expect(content).not.toHaveTextContent('行内备注');
+  expect(content).toHaveTextContent('标签示例 <sup>/<sub>，JSON {"color":"#FFFFFF"}。');
+  expect(content.querySelector('sup')).toHaveTextContent('2');
+  expect(content.querySelector('sub')).toHaveTextContent('2');
+  expect(Array.from(content.querySelectorAll('annotation[encoding="application/x-tex"]'), node => node.textContent))
+    .toEqual(['\\frac{1}{n}', 'O(n)', '\\sum_{i=1}^{n} i']);
+  expect(content).toHaveTextContent('<!-- 示例 -->');
+  expect(content).toHaveTextContent('<!-- 代码注释 -->');
+  expect(content.querySelector('a[href="#paper-ref-1"]')).toBeInTheDocument();
+  expect(onSave).not.toHaveBeenCalled();
+  for (const [before, after] of [['原始段落。', '修改段落。'], ['修改段落。', '再次修改。']]) {
+    await replaceText(before, after);
+    await act(async () => expect(await flush!()).toBe(true));
+    expect(publishedSource(onSave.mock.calls[onSave.mock.calls.length - 1][0])).toBe(markdown.replace('原始段落', after.slice(0, -1)));
+  }
+});
+
+it.each([
+  ['multiline code span', '代码 ``first\n<!-- 示例 -->\n<sup> {value}``。', '\n'],
+  ['indented code', '    <!-- 示例 -->\n    <sup> {value}', '\n'],
+  ['quoted code block', '> ```html\n> <!-- 示例 -->\n> <sup> {value}\n> ```', '\n'],
+  ['quoted formula', '> $$\n> \\frac{1}{n}\n> $$', '\n'],
+  ['CRLF and Unicode', '<!-- 注释 😀 -->\n\n中文 $x_{i}$ 与 `{"中文":1}`。', '\r\n'],
+])('preserves %s source through save, reload and another save', async (_kind, fragment, newline) => {
+  const markdown = ['先前段落。', '', fragment, '', '最后段落。', ''].join('\n').replace(/\n/g, newline);
+  let revision = 1;
+  const onSave = vi.fn(async (value: string) => ({ markdown: value, revision: ++revision }));
+  let flush: (() => Promise<boolean>) | undefined;
+  const context = { setEditing: vi.fn(), registerFooterAction: () => () => {},
+    registerFlush: (_key: string, callback: () => Promise<boolean>) => { flush = callback; return () => {}; } };
+  const view = (value: string, version: number) => <SlotEditingContext.Provider value={context}>
+    <MarkdownArtifactEditor editingKey='roundtrip' markdown={value} sourceRevision={version} onSave={onSave} />
+  </SlotEditingContext.Provider>;
+  const { rerender } = renderMarkdownInEditMode(view(markdown, 1));
+  await waitFor(() => expect(capture.editor).not.toBeNull());
+  expect(capture.importError).toBe('');
+  expect(onSave).not.toHaveBeenCalled();
+  await replaceText('先前段落。', '编辑段落。');
+  await act(async () => expect(await flush!()).toBe(true));
+  const firstSave = markdown.replace('先前段落。', '编辑段落。');
+  expect(onSave.mock.calls[0][0]).toBe(firstSave);
+  rerender(view(firstSave, 2));
+  await replaceText('最后段落。', '再次修改。');
+  await act(async () => expect(await flush!()).toBe(true));
+  expect(onSave).toHaveBeenCalledTimes(2);
+  expect(onSave.mock.calls[1][0]).toBe(firstSave.replace('最后段落。', '再次修改。'));
+  expect(capture.importError).toBe('');
+});
+
 it('saves only a new section and a later text edit, retaining untouched README source', async () => {
   let revision = 1;
   const onSave = vi.fn(async (markdown: string) => ({ markdown, revision: ++revision }));
-  render(<MarkdownArtifactEditor markdown={source} sourceRevision={1} onSave={onSave} resolveImageUrl={resolveImageUrl} />);
+  renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={source} sourceRevision={1} onSave={onSave} resolveImageUrl={resolveImageUrl} />);
   await waitFor(() => expect(capture.editor).not.toBeNull());
   expect(onSave).not.toHaveBeenCalled();
   await act(async () => capture.editor!.update(() => {
@@ -91,8 +165,11 @@ it('saves only a new section and a later text edit, retaining untouched README s
 
 it('retains an unsaved edit, blocks publication and allows retry after mapping aborts', async () => {
   let flush: (() => Promise<boolean>) | undefined;
-  const onSave = vi.fn(async (markdown: string) => ({ markdown, revision: 2 }));
-  render(<SlotEditingContext.Provider value={{ setEditing: vi.fn(), registerFooterAction: () => () => {},
+  let finishSave: (() => void) | undefined;
+  const onSave = vi.fn((markdown: string) => new Promise<{ markdown: string; revision: number }>(resolve => {
+    finishSave = () => resolve({ markdown, revision: 2 });
+  }));
+  renderMarkdownInEditMode(<SlotEditingContext.Provider value={{ setEditing: vi.fn(), registerFooterAction: () => () => {},
     registerFlush: (_key, callback) => { flush = callback; return () => {}; },
   }}><MarkdownArtifactEditor editingKey='readme' markdown={source} sourceRevision={1} onSave={onSave} resolveImageUrl={resolveImageUrl} /></SlotEditingContext.Provider>);
   await waitFor(() => expect(capture.editor).not.toBeNull());
@@ -104,16 +181,22 @@ it('retains an unsaved edit, blocks publication and allows retry after mapping a
   expect(capture.editor!.getRootElement()).toHaveTextContent('Unsaved paragraph.');
   // A read-only source view must not crash the editor or expose a silently
   // reformatted replacement when its mapping is unavailable.
-  document.querySelector<HTMLDetailsElement>('.writer-document-options')!.open = true;
-  fireEvent.click(screen.getByRole('button', { name: '源码' }));
+  const menu = document.querySelector<HTMLDetailsElement>('.writer-document-options')!;
+  act(() => { menu.open = true; fireEvent(menu, new Event('toggle')); });
+  fireEvent.click(screen.getByRole('button', { name: '查看源码' }));
   expect(onSave).not.toHaveBeenCalled();
-  expect(screen.queryByRole('textbox', { name: '源码' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('textbox', { name: '查看源码' })).not.toBeInTheDocument();
   capture.abortDiff = false;
   fireEvent.click(screen.getByRole('button', { name: '重试' }));
   await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
-  expect(publishedSource(onSave.mock.calls[0][0])).toBe(source.replace('Original paragraph.', 'Unsaved paragraph.'));
-  expect(screen.getByRole('textbox', { name: '源码' })).toHaveValue(onSave.mock.calls[0][0]);
-  expect(screen.getByRole('textbox', { name: '源码' })).toHaveAttribute('readonly');
+  const savedMarkdown = onSave.mock.calls[0][0];
+  const unsavedMarkdown = source.replace('Original paragraph.', 'Unsaved paragraph.');
+  expect(publishedSource(savedMarkdown)).toBe(unsavedMarkdown);
+  // Calling onSave starts persistence; its receipt updates the source preview.
+  await waitFor(() => expect(screen.getByRole('textbox', { name: '查看源码' })).toHaveValue(unsavedMarkdown));
+  await act(async () => { finishSave!(); });
+  await waitFor(() => expect(screen.getByRole('textbox', { name: '查看源码' })).toHaveValue(savedMarkdown));
+  expect(screen.getByRole('textbox', { name: '查看源码' })).toHaveAttribute('readonly');
 }, 15000);
 
 it('round-trips the repository README editor input with only the added content in the diff', async () => {
@@ -125,7 +208,7 @@ it('round-trips the repository README editor input with only the added content i
     return images.map((image, index) => `![${image[2]}](${image[1]})\n\n*${captions[index][1]}*`).join('\n\n');
   });
   const onSave = vi.fn(async (markdown: string) => ({ markdown, revision: 2 }));
-  render(<MarkdownArtifactEditor markdown={editorReadme} sourceRevision={1} onSave={onSave} resolveImageUrl={resolveImageUrl} />);
+  renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={editorReadme} sourceRevision={1} onSave={onSave} resolveImageUrl={resolveImageUrl} />);
   expect(capture.importError).toBe('');
   await waitFor(() => expect(capture.editor).not.toBeNull());
   await act(async () => capture.editor!.update(() => {
@@ -135,4 +218,65 @@ it('round-trips the repository README editor input with only the added content i
   }));
   await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1), { timeout: 4000 });
   expect(publishedSource(onSave.mock.calls[0][0])).toBe(editorReadme.replace('## 快速开始', '新增安全合规说明。\n\n## 快速开始'));
+}, 15000);
+
+it.each(['ref-001', 'SRC-001', 'KB-001', 'source.v2_甲'])('preserves and navigates citation %s across real editor saves', async (id) => {
+  const manuscript = '# 论文\n\nOriginal paragraph.\n\n依据[\\[1\\]](#paper-ref-ref-001)。\n\n'
+    + '<a id="block-chart-001" data-paper-figure-label="图1"></a>\n![图1 比较](https://example.org/chart.svg)\n\n'
+    + '<a id="paper-references-start"></a>\n\n**参考文献**\n\n'
+    + '<a id="paper-ref-ref-001"></a>\n\n[1] 作者. 标题. 2026.\n\n'
+    + '<a id="paper-references-end"></a>';
+  const source = manuscript.replaceAll('paper-ref-ref-001', `paper-ref-${id}`);
+  const onSave = vi.fn(async (markdown: string) => ({ markdown, revision: 2 }));
+  renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={source} sourceRevision={1} onSave={onSave} resolveImageUrl={resolveImageUrl} />);
+  await waitFor(() => expect(capture.editor).not.toBeNull());
+  expect(capture.importError).toBe('');
+  await replaceText('Original paragraph.', 'Edited paragraph.');
+  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1), { timeout: 3000 });
+  expect(publishedSource(onSave.mock.calls[0][0])).toBe(source.replace('Original paragraph.', 'Edited paragraph.'));
+  const target = document.getElementById(`paper-ref-${id}`)!;
+  expect(target).toHaveClass('writer-markdown-editor__system-anchor');
+  const surface = document.querySelector<HTMLElement>('.writer-markdown-editor__surface')!;
+  // JSDOM does not lay out the document; model an overflowing editor viewport.
+  surface.style.overflowY = 'auto';
+  Object.defineProperties(surface, {
+    clientHeight: { value: 300 },
+    scrollHeight: { value: 1800 },
+    clientTop: { value: 1 },
+  });
+  surface.scrollTop = 100;
+  vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 200, 600, 300));
+  vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 900, 600, 20));
+  surface.scrollTo = vi.fn();
+  const link = document.querySelector<HTMLAnchorElement>(`a[href="#paper-ref-${id}"]`)!;
+  expect(link.textContent).toBe('[1]');
+  fireEvent.click(link);
+  expect(surface.scrollTo).toHaveBeenCalledTimes(1);
+  expect(surface.scrollTo).toHaveBeenCalledWith({ top: 791, behavior: 'smooth' });
+}, 15000);
+
+it('selects a bibliography entry and saves a canonical citation through the real editor', async () => {
+  Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect(20, 40, 160, 20) });
+  const source = '# 论文\n\nOriginal paragraph.\n\n'
+    + '<a id="paper-references-start"></a>\n\n**参考文献**\n\n'
+    + '<a id="paper-ref-SRC-甲"></a>\n\n[1] Author. Study.\n\n'
+    + '<a id="paper-references-end"></a>';
+  const onSave = vi.fn(async (markdown: string) => ({ markdown, revision: 2 }));
+  const { container } = renderMarkdownInEditMode(<MarkdownArtifactEditor markdown={source} sourceRevision={1} onSave={onSave} />);
+  await waitFor(() => expect(capture.editor).not.toBeNull());
+  const paragraph = Array.from(container.querySelectorAll('p')).find(p => p.textContent === 'Original paragraph.')!;
+  const range = document.createRange();
+  range.selectNodeContents(paragraph);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(range);
+  fireEvent.mouseUp(paragraph);
+  const trigger = await screen.findByTitle(i18n.t('chat.writerIR.crossReference'));
+  fireEvent.mouseDown(trigger);
+  fireEvent.click(trigger);
+  fireEvent.click(await screen.findByTitle('[1] Author. Study.'));
+  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1), { timeout: 3000 });
+  expect(publishedSource(onSave.mock.calls[0][0])).toBe(source.replace(
+    'Original paragraph.', 'Original paragraph.[\\[1\\]](#paper-ref-SRC-甲)',
+  ));
+  expect(container.querySelector('a[href="#paper-ref-SRC-甲"]')).toHaveTextContent('[1]');
 }, 15000);

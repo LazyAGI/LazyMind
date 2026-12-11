@@ -1,0 +1,4 @@
+DROP INDEX IF EXISTS idx_adaptive_assessment_lease;
+ALTER TABLE workflow_adaptive_assessments DROP COLUMN lease_expires_at;
+ALTER TABLE workflow_adaptive_assessments DROP COLUMN boundary_task_id;
+ALTER TABLE workflow_adaptive_assessments DROP COLUMN claim_state_version;

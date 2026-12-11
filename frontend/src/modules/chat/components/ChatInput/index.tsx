@@ -1,3 +1,4 @@
+import { composerMenuMaxHeight, composerMenuPlacement } from "./composerMenuLayout";
 import { getLocalizedErrorMessage } from "@/components/request";
 import {
   useState,
@@ -19,6 +20,7 @@ import {
   CloseOutlined,
   CommentOutlined,
   EditOutlined,
+  LoadingOutlined,
   PaperClipOutlined,
   PlusOutlined,
   SettingOutlined,
@@ -33,12 +35,13 @@ import ImageUpload, {
   allowedFileTypes,
   allowedTextTypes,
   allowedUploadTypes,
+  EXAMPLE_FILE_UID_PREFIX,
   ImageUploadImperativeProps,
   OnBeforeAddFilesResult,
 } from "../ImageUpload";
 import { fileToBase64 } from "@/modules/chat/utils/upload";
 import { useChatMessageStore } from "@/modules/chat/store/chatMessage";
-import { useChatInputStore } from "@/modules/chat/store/chatInput";
+import { NEW_CHAT_INPUT_DRAFT_KEY, useChatInputStore } from "@/modules/chat/store/chatInput";
 import { resolveMarkdownImageUrlAsync } from "@/modules/knowledge/utils/imageUrl";
 import { getRuntimeMode, isLocalLikeRuntimeMode } from "@/runtime/mode";
 
@@ -53,6 +56,9 @@ import ChatSelector, { type ChatSelectorImperativeProps } from "../ChatSelector"
 import PromptModal, { PromptImperativeProps } from "../PromptModal";
 import { appendPromptToDraft } from "../PromptModal/promptLibrary";
 import ChatConfigModal from "./ChatConfigModal";
+import { useWorkflowSelection } from "./useWorkflowSelection";
+import { useShowcaseAttachments } from "./useShowcaseAttachments";
+import type { ShowcaseCaseAttachment } from "@/modules/showcase/api";
 import type { ConversationRuntimeSettings } from "../../utils/request";
 import { WorkflowSessionApi } from "../../utils/request";
 import { useWorkflowStore } from "@/modules/chat/store/workflowPanel";
@@ -140,7 +146,9 @@ import {
   useChatThinkStore,
   type ThinkingDepth,
 } from "@/modules/chat/store/chatThink";
-import { CHAT_SUBMIT_INPUT_EVENT, CHAT_CAPTURE_MODE_DRAFT_EVENT } from "@/modules/chat/constants/chat";
+import { CHAT_SUBMIT_INPUT_EVENT, CHAT_CAPTURE_MODE_DRAFT_EVENT, CHAT_SELECT_CONVERSATION_EVENT, selectChatConversationFilter } from "@/modules/chat/constants/chat";
+import type { AgentProfile } from "@/modules/chat/constants/agentProfile";
+import type { ShowcaseEntryType } from "@/modules/showcase/classification";
 import { useChatNewMessageStore } from "@/modules/chat/store/chatNewMessage";
 import { useTranslation } from "react-i18next";
 import { PromptServiceApi } from "@/modules/chat/utils/request";
@@ -285,6 +293,7 @@ function DismissedWorkflowRestoreButton({
 }
 
 const MAX_UPLOAD_FILES = 3;
+const isExampleAttachment = (file: ComposerFileCandidate) => file.id.startsWith(`upload:${EXAMPLE_FILE_UID_PREFIX}`);
 export const SKILL_DEPOSIT_MIN_USER_TURNS = 3;
 export const SKILL_DEPOSIT_MIN_TOOL_CALL_TURNS = 8;
 
@@ -427,7 +436,8 @@ interface ChatInputProps {
   draftWorkspace?: Pick<SendMessageParams, "workspace_id" | "workspace_permission_mode" | "project_name">;
   value: string;
   onChange: (value: string) => void;
-  onSend?: (params: SendMessageParams) => void;
+  onSend?: (params: SendMessageParams) => void | boolean | Promise<void | boolean>;
+  followUpQueue?: ReactNode;
   placeholder?: string;
   openHistory?: () => void;
   openNewChat?: () => void;
@@ -450,26 +460,32 @@ interface ChatInputProps {
   /** Bump to remount the chat config popover (e.g. when starting a fresh welcome-screen chat). */
   configResetKey?: number | string;
   sessionId?: string;
+  launchAgentProfile?: AgentProfile;
+  /** Optional persistence key for composers that do not have a conversation yet. */
+  draftKey?: string;
   isStreaming?: boolean;
   /** Stop availability can outlive the Chat stream during workflow hand-off. */
   canStopGeneration?: boolean;
   onStopGeneration?: () => void;
   embeddingReady?: boolean | null;
+  vlmReady?: boolean | null;
   /** Called when workflow settings change (e.g. from the chat config popover). */
   onConversationSettingsChange?: (settings: ConversationRuntimeSettings) => void;
   /** Initial workflow settings to pre-populate the config popover. */
   initialConversationSettings?: ConversationRuntimeSettings;
   /** When true, the allow-workflow toggle in config is locked (workflow session is active). */
   hasWorkflowSession?: boolean;
-  /** Immutable mode selected when the active Workflow Session was created. */
+  /** Current mode of the active Workflow Session. */
   lockedWorkflowMode?: 'auto' | 'dynamic';
   /** Optional case-driven category selectors shown in the welcome composer. */
   showcaseSelection?: ShowcaseSelection;
+  showcaseAttachments?: readonly ShowcaseCaseAttachment[];
   /** Resources bound by a curated experience and included in every send. */
   boundMentions?: ChatMention[];
   multimodalEmbeddingReady?: boolean | null;
   rerankReady?: boolean | null;
   disabled?: boolean;
+  disabledLoading?: boolean;
   disabledReason?: string;
   disabledDescription?: ReactNode;
   disabledAction?: ReactNode;
@@ -489,6 +505,9 @@ interface ChatInputProps {
   showConversationConfig?: boolean;
   /** Hide the main-chat model picker in specialized composers that own a separate model contract. */
   showModelSelector?: boolean;
+  /** Minimal toolbar for document reading; resource invocation remains in the editor. */
+  composerVariant?: "default" | "paper";
+  modelSelectionDraft?: boolean;
   /** Locks model switching after a message was submitted but before the stream opens. */
   modelSelectorBusy?: boolean;
   /** Reports persisted model-selection saves so sibling retry actions can share the lock. */
@@ -507,7 +526,7 @@ interface ChatInputProps {
 interface ShowcaseSelectControl {
   value?: string;
   selectedLabel?: string;
-  options: Array<{ value: string; label: string; description?: string }>;
+  options: Array<{ value: string; label: string; description?: string; pageAction?: string }>;
   ariaLabel: string;
   placeholder?: string;
   heading: string;
@@ -523,6 +542,7 @@ export interface ShowcaseSelection {
   onClear?: () => void;
   skill: ShowcaseSelectControl;
   task?: ShowcaseSelectControl;
+  showTasksOnOpen?: boolean;
 }
 
 export interface SkillDepositStats {
@@ -532,6 +552,7 @@ export interface SkillDepositStats {
 
 interface SendButtonProps {
   canStopGeneration: boolean;
+  hasDraft: boolean;
   sendDisabled: boolean;
   disabled: boolean;
   sendLabel: string;
@@ -541,6 +562,7 @@ interface SendButtonProps {
 }
 const SendButton: React.FC<SendButtonProps> = ({
   canStopGeneration,
+  hasDraft,
   sendDisabled,
   disabled,
   sendLabel,
@@ -548,7 +570,10 @@ const SendButton: React.FC<SendButtonProps> = ({
   onSend,
   onStop,
 }) => {
-  const isStopMode = canStopGeneration && Boolean(onStop);
+  // While a response is running, an empty composer controls that response.
+  // As soon as the user types a valid follow-up, the same control submits the
+  // draft to the queue so it can subsequently be steered or sent normally.
+  const isStopMode = canStopGeneration && Boolean(onStop) && !hasDraft;
   // Send prerequisites (empty input, runtime/config readiness) must not block stop.
   const isDisabled = !isStopMode && (sendDisabled || disabled);
 
@@ -578,6 +603,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       value,
       onChange,
       onSend,
+      followUpQueue,
       placeholder,
       openHistory,
       isChatContent,
@@ -595,13 +621,17 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       allowLocalWorkspace = true,
       configResetKey,
       sessionId,
+      launchAgentProfile,
+      draftKey,
       isStreaming = false,
       onStopGeneration,
       embeddingReady,
+      vlmReady,
       multimodalEmbeddingReady,
       rerankReady,
       disabled = false,
       disabledReason,
+      disabledLoading = false,
       disabledDescription,
       disabledAction,
       citeMessage,
@@ -617,6 +647,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       hasWorkflowSession,
       lockedWorkflowMode,
       showcaseSelection,
+      showcaseAttachments,
       boundMentions = [],
       runInBackground = false,
       showThinkingDepth = true,
@@ -624,6 +655,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       showSkillDeposit = true,
       showConversationConfig = true,
       showModelSelector = true,
+      composerVariant = "default",
+      modelSelectionDraft = false,
       modelSelectorBusy = false,
       onModelSelectionSavingChange,
       onWorkspacePermissionSavingChange,
@@ -634,7 +667,10 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       thinkingDepth: controlledThinkingDepth,
       onThinkingDepthChange,
     } = props;
-    const showWorkspaceEnvironment = runInBackground && allowLocalWorkspace && isLocalLikeRuntimeMode(getRuntimeMode());
+    const inputDraftKey = sessionId ?? draftKey;
+    const persistedConversationId = sessionId && !sessionId.startsWith("temp_") ? sessionId : undefined;
+    const previewAgentProfile = persistedConversationId ? undefined : launchAgentProfile;
+    const showWorkspaceEnvironment = composerVariant !== "paper" && runInBackground && allowLocalWorkspace && isLocalLikeRuntimeMode(getRuntimeMode());
     const [workspaceId, setWorkspaceId] = useState<string>();
     const [projectName, setProjectName] = useState<string>();
     const [projectValid, setProjectValid] = useState(true);
@@ -670,6 +706,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
     }, []);
     const [workspacePermissionMode, setWorkspacePermissionMode] = useState<WorkspacePermissionMode>("ask_as_needed");
     const fileListRef = useRef<ImageUploadImperativeProps | null>(null);
+    const showcaseAttachmentLoad = useShowcaseAttachments(showcaseAttachments, fileListRef);
+    const showcaseAttachmentsPending = showcaseAttachmentLoad.status === "preparing" || showcaseAttachmentLoad.status === "failed";
     const knowledgeSelectorRef = useRef<ChatSelectorImperativeProps | null>(null);
     const promptRef = useRef<PromptImperativeProps>(null);
     const batchChatRef = useRef<BatchChatImperativeProps | null>(null);
@@ -708,14 +746,24 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       return [...merged.values()];
     }, [allowKnowledgeBaseSelection, allowMentions, boundMentions, featuredMentions, mentions, ragReady]);
     const [contextRuntimeSettings, setContextRuntimeSettings] = useState(initialConversationSettings);
+    const handleRuntimeSettingsChange = useCallback((settings: ConversationRuntimeSettings) => {
+      setContextRuntimeSettings(settings);
+      onConversationSettingsChange?.(settings);
+    }, [onConversationSettingsChange]);
+    const { beforeWorkflowSelect, validateWorkflowSelection, busy: selectingWorkflow } = useWorkflowSelection({
+      conversationId: sessionId,
+      runInBackground,
+      settings: contextRuntimeSettings,
+      onChange: handleRuntimeSettingsChange,
+    });
     const [contextUsageReset, setContextUsageReset] = useState(0);
-    const [menuHeight, setMenuHeight] = useState(420);
+    const [menuHeight, setMenuHeight] = useState(composerMenuMaxHeight);
     const [activeMenu, setActiveMenu] = useState<string | null>(null);
     useLayoutEffect(() => {
       const updateHeight = () => {
         const rect = innerRef.current?.querySelector('.input-bottom-actions')?.getBoundingClientRect();
         if (!rect || !rect.height) return;
-        setMenuHeight(Math.max(1, Math.min(420, Math.max(rect.top - 16, window.innerHeight - rect.bottom - 16))));
+        setMenuHeight(Math.max(1, Math.min(composerMenuMaxHeight, Math.max(rect.top - 16, window.innerHeight - rect.bottom - 16))));
       };
       updateHeight();
       window.addEventListener('resize', updateHeight);
@@ -760,7 +808,6 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       const session = state.sessionByConversation[sessionId];
       return (
         session?.status === "active" ||
-        session?.status === "waiting" ||
         Boolean(state.autoRunningByConversation[sessionId])
       );
     });
@@ -779,40 +826,80 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
     }, [initialConversationSettings]);
 
     const [fileList, setFileList] = useState<ChatFileList[]>([]);
+    // Each uploader owns only its local files; late callbacks must preserve
+    // restored attachments and uploads from other mounted conversations.
+    const uploaderDraft = useMemo(() => ({ files: new Map<string, string | undefined>() }), [inputDraftKey]);
+    const activeUploaderDraft = useRef<typeof uploaderDraft | null>(uploaderDraft);
+    useLayoutEffect(() => {
+      activeUploaderDraft.current = uploaderDraft;
+      return () => { activeUploaderDraft.current = null; };
+    }, [uploaderDraft]);
+    const savedUploads = useChatInputStore(state => inputDraftKey !== undefined
+      ? state.inputFiles[inputDraftKey] ?? EMPTY_COMPOSER_FILES : EMPTY_COMPOSER_FILES);
     const [removedTransferredFiles, setRemovedTransferredFiles] = useState<string[]>([]);
     useEffect(() => { setRemovedTransferredFiles([]); }, [props.transferredDraft]);
     const localUploadIds = new Set(fileList.map(file => `upload:${file.uid}`));
-    const transferredUploads = [...new Map((props.transferredDraft?.files || EMPTY_COMPOSER_FILES).map(file => [file.id, file])).values()]
+    const transferredUploads = [...new Map([...savedUploads, ...(props.transferredDraft?.files || EMPTY_COMPOSER_FILES)].map(file => [file.id, file])).values()]
       .filter(file => file.id.startsWith('upload:') && file.input?.uri && !removedTransferredFiles.includes(file.id) && !localUploadIds.has(file.id));
-    const displayedFiles = [...fileList, ...transferredUploads.map(file => ({ uid: file.id, name: file.name, base64: file.input?.input_type === 'image' ? file.input.uri : '', suffix: file.name.slice(file.name.lastIndexOf('.')), size: '' }))];
+    const displayedFiles = [...fileList, ...transferredUploads.map(file => ({ uid: file.id, name: file.name, base64: '', previewUrl: file.input?.uri, suffix: file.name.slice(file.name.lastIndexOf('.')), size: '' }))];
     const conversationFiles = props.conversationFiles ?? EMPTY_COMPOSER_FILES;
     const composerFiles = useMemo(() => {
       const uploaded = fileListRef.current?.getFiles() ?? [];
-      const files = [...conversationFiles.filter(file => !removedTransferredFiles.includes(file.id)), ...fileList.map(file => {
+      const files = [...conversationFiles.filter(file => !removedTransferredFiles.includes(file.id)), ...transferredUploads, ...fileList.map(file => {
         const stored = uploaded.find(item => item.uid === file.uid);
         return { id: `upload:${file.uid}`, name: file.name, disabled: !stored?.uri,
           input: stored?.uri ? { input_type: allowedImageTypes.includes(file.suffix.toLowerCase()) ? 'image' as const : 'file' as const, uri: stored.uri, filename: file.name } : undefined };
       })];
       return [...new Map(files.map(file => [file.id, file])).values()];
-    }, [conversationFiles, fileList, removedTransferredFiles]);
+    }, [conversationFiles, fileList, removedTransferredFiles, savedUploads, props.transferredDraft]);
     const prepareReferences = () => buildComposerReferences(effectiveMentions, composerFiles, [...transferredUploads.map(file => file.input!), ...(fileListRef.current?.getFiles() ?? []).filter(file => file.uri).map(file => ({
       input_type: allowedImageTypes.includes(file.name.substring(file.name.lastIndexOf('.')).toLowerCase()) ? 'image' as const : 'file' as const,
       uri: file.uri, filename: file.name,
     }))], value);
     useEffect(() => { setActiveMenu(null); }, [runInBackground, sessionId]);
+
+    useEffect(() => {
+      if (props.transferredDraft) textAreaRef.current?.focusAtEnd();
+    }, [props.transferredDraft]);
+
+    const handleCapabilityModeChange = useCallback((entryType: ShowcaseEntryType, draft: {
+      text: string;
+      mentions: ChatMention[];
+      featuredSelection: { caseId: string };
+    }) => {
+      const modeDraft = { ...draft, files: composerFiles.filter(file =>
+        !isExampleAttachment(file) && (file.id.startsWith('upload:') && Boolean(file.input?.uri)
+        || draft.mentions.some(mention => mention.type === 'file' && mention.resource_id === file.id)),
+      ) };
+      useChatInputStore.getState().setModeDraft(modeDraft);
+      useChatInputStore.getState().saveInputContent(NEW_CHAT_INPUT_DRAFT_KEY, draft.text, draft.mentions);
+      useChatInputStore.getState().saveInputFiles(NEW_CHAT_INPUT_DRAFT_KEY, modeDraft.files.filter(file => file.id.startsWith('upload:')));
+      sessionStorage.removeItem(CHAT_PENDING_CONVERSATION_GROUP_KEY);
+      selectChatConversationFilter(entryType === 'work' ? 'task' : 'normal');
+      window.dispatchEvent(new CustomEvent(CHAT_SELECT_CONVERSATION_EVENT, {
+        detail: { conversationId: '', runInBackground: entryType === 'work', source: 'mention' },
+      }));
+    }, [composerFiles]);
     // Keep synchronous mode-switch capture aligned with the committed composer.
     // Async uploads can commit before passive effects update the old listener.
     useLayoutEffect(() => {
       const transferDraft = (event: Event) => {
         const detail = (event as CustomEvent).detail;
-        if (!allowMentions || !allowLocalWorkspace || detail?.runInBackground === undefined || detail.runInBackground === runInBackground
+        if (isChatContent || !allowMentions || !allowLocalWorkspace || detail?.runInBackground === undefined || detail.runInBackground === runInBackground
           || !innerRef.current?.getClientRects().length) return;
-        detail.draft = { text: value, mentions: [...mentions], featuredSelection: useFeaturedSelectionStore.getState().selections[sessionId || "new"], files: composerFiles.filter(file => file.id.startsWith('upload:') && Boolean(file.input?.uri) || mentions.some(mention => mention.type === 'file' && mention.resource_id === file.id)) };
+        const capabilityBindings = [...boundMentions, ...featuredMentions].filter(mention => mention.type === 'skill' || mention.type === 'workflow');
+        const draft = textAreaRef.current?.getDraftWithoutMentions(capabilityBindings) ?? { text: value, mentions: [...mentions] };
+        detail.draft = { ...draft, files: composerFiles.filter(file =>
+          !isExampleAttachment(file) && (file.id.startsWith('upload:') && Boolean(file.input?.uri)
+          || draft.mentions.some(mention => mention.type === 'file' && mention.resource_id === file.id)),
+        ) };
         useChatInputStore.getState().setModeDraft(detail.draft);
+        useChatInputStore.getState().saveInputContent(NEW_CHAT_INPUT_DRAFT_KEY, draft.text, draft.mentions);
+        useChatInputStore.getState().saveInputFiles(NEW_CHAT_INPUT_DRAFT_KEY, detail.draft.files.filter((file: ComposerFileCandidate) => file.id.startsWith('upload:')));
       };
       window.addEventListener(CHAT_CAPTURE_MODE_DRAFT_EVENT, transferDraft, true);
       return () => window.removeEventListener(CHAT_CAPTURE_MODE_DRAFT_EVENT, transferDraft, true);
-    }, [runInBackground, value, mentions, composerFiles, sessionId, allowMentions, allowLocalWorkspace]);
+    }, [runInBackground, value, mentions, composerFiles, boundMentions, featuredMentions, isChatContent, allowMentions, allowLocalWorkspace]);
     const { setPendingMessage, clearPendingMessage } = useChatMessageStore();
     const { saveInputContent, getInputContent, getInputMentions, clearInputContent } =
       useChatInputStore();
@@ -870,13 +957,9 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
     const debouncedSaveInput = useMemo(
       () =>
         debounce((conversationId: string, content: string, draftMentions: ChatMention[]) => {
-          if (!content || content.trim() === "") {
-            clearInputContent(conversationId);
-          } else {
-            saveInputContent(conversationId, content, draftMentions);
-          }
+          saveInputContent(conversationId, content, draftMentions);
         }, 500),
-      [saveInputContent, clearInputContent],
+      [saveInputContent],
     );
 
     const clearMultiData = useCallback(() => {
@@ -889,8 +972,10 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
         return [];
       });
       fileListRef.current?.clear();
+      setRemovedTransferredFiles((props.transferredDraft?.files ?? []).map(file => file.id));
+      if (inputDraftKey !== undefined) useChatInputStore.getState().saveInputFiles(inputDraftKey, []);
       setTimeout(() => onHeightChange?.(), 0);
-    }, [onHeightChange]);
+    }, [onHeightChange, inputDraftKey, props.transferredDraft]);
 
     useImperativeHandle(
       ref,
@@ -900,6 +985,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
           clearPendingMessage();
         },
         element: innerRef.current,
+        selectWorkflow: async (workflow) => { await textAreaRef.current?.selectWorkflow(workflow); },
+        selectSkill: async (skill) => { await textAreaRef.current?.selectSkill(skill); },
         focus: () => {
           textAreaRef.current?.focus?.();
         },
@@ -923,37 +1010,44 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       ],
     );
 
-    useEffect(() => {
-      if (draftRef.current.sessionId === sessionId && draftRef.current.content !== value) {
-        draftRef.current = { sessionId, content: value, mentions: [] };
+    useLayoutEffect(() => {
+      if (draftRef.current.sessionId === inputDraftKey && draftRef.current.content !== value) {
+        draftRef.current = { sessionId: inputDraftKey, content: value, mentions: [] };
       }
-    }, [sessionId, value]);
+    }, [inputDraftKey, value]);
 
     useEffect(() => {
-      if (sessionId === draftRef.current.sessionId) return;
+      if (inputDraftKey === draftRef.current.sessionId) return;
       debouncedSaveInput.cancel();
       const previous = draftRef.current;
       if (previous.sessionId !== undefined) {
-        if (previous.content.trim()) saveInputContent(previous.sessionId, previous.content, previous.mentions);
-        else clearInputContent(previous.sessionId);
-        if (previous.content.trim() && previous.sessionId.startsWith("temp_") && sessionId && !sessionId.startsWith("temp_")) {
-          saveInputContent(sessionId, previous.content, previous.mentions);
+        saveInputContent(previous.sessionId, previous.content, previous.mentions);
+        const previousFiles = useChatInputStore.getState().inputFiles[previous.sessionId] ?? [];
+        if ((previous.content.trim() || previousFiles.length) && previous.sessionId.startsWith("temp_") && inputDraftKey && !inputDraftKey.startsWith("temp_")) {
+          saveInputContent(inputDraftKey, previous.content, previous.mentions);
+          useChatInputStore.getState().saveInputFiles(inputDraftKey, previousFiles);
           clearInputContent(previous.sessionId);
         }
       }
-      const content = sessionId !== undefined ? getInputContent(sessionId) : value;
-      const savedMentions = sessionId !== undefined ? getInputMentions(sessionId) : [];
-      draftRef.current = { sessionId, content, mentions: savedMentions };
+      const content = inputDraftKey !== undefined ? getInputContent(inputDraftKey) : value;
+      const savedMentions = inputDraftKey !== undefined ? getInputMentions(inputDraftKey) : [];
+      draftRef.current = { sessionId: inputDraftKey, content, mentions: savedMentions };
+      setFileList(previousFiles => {
+        previousFiles.forEach(file => {
+          if (file.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(file.previewUrl);
+        });
+        return [];
+      });
+      setRemovedTransferredFiles([]);
       setMentions(savedMentions);
       if (content !== value) onChange(content);
-    }, [sessionId, value, onChange, saveInputContent, getInputContent, getInputMentions, clearInputContent, debouncedSaveInput]);
+    }, [inputDraftKey, value, onChange, saveInputContent, getInputContent, getInputMentions, clearInputContent, debouncedSaveInput]);
 
     useEffect(() => () => {
       debouncedSaveInput.cancel();
       const draft = draftRef.current;
       if (draft.sessionId !== undefined) {
-        if (draft.content.trim()) saveInputContent(draft.sessionId, draft.content, draft.mentions);
-        else clearInputContent(draft.sessionId);
+        saveInputContent(draft.sessionId, draft.content, draft.mentions);
       }
     }, [saveInputContent, clearInputContent, debouncedSaveInput]);
 
@@ -967,7 +1061,30 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
 
       return () => clearInterval(interval);
     }, []);
-    const updateImageList = async (list: RcFile[]) => {
+    const updateImageList = async (list: (RcFile & { uri?: string })[]) => {
+      // Save uploaded references before generating previews, including when the
+      // upload finishes after its conversation's composer has unmounted.
+      if (inputDraftKey !== undefined) {
+        const store = useChatInputStore.getState();
+        const previousFiles = uploaderDraft.files;
+        // Catalog files belong to the active case.
+        const draftFiles = list.filter(file => !file.uid.startsWith(EXAMPLE_FILE_UID_PREFIX));
+        uploaderDraft.files = new Map(draftFiles.map(file => [`upload:${file.uid}`, file.uri]));
+        // Apply only this upload event's changes. Replaying its whole list
+        // would restore files removed or sent by a newer composer instance.
+        const completed = draftFiles.filter(file => file.uri && previousFiles.get(`upload:${file.uid}`) !== file.uri);
+        const completedIds = new Set(completed.map(file => `upload:${file.uid}`));
+        store.saveInputFiles(inputDraftKey, [
+          ...(store.inputFiles[inputDraftKey] ?? []).filter(file => !completedIds.has(file.id)
+            && !(previousFiles.has(file.id) && !uploaderDraft.files.has(file.id))),
+          ...completed.map(file => ({
+            id: `upload:${file.uid}`, name: file.name,
+            input: { input_type: allowedImageTypes.includes(file.name.substring(file.name.lastIndexOf('.')).toLowerCase()) ? 'image' as const : 'file' as const,
+              uri: file.uri!, filename: file.name },
+          })),
+        ]);
+      }
+      if (activeUploaderDraft.current !== uploaderDraft) return;
       const data: ChatFileList[] = [];
       for (let i = 0; i < list.length; i++) {
         const suffix = list[i].name
@@ -993,6 +1110,12 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
           obj.previewUrl = URL.createObjectURL(list[i]);
         }
         data.push(obj);
+      }
+      if (activeUploaderDraft.current !== uploaderDraft) {
+        data.forEach(file => {
+          if (file.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(file.previewUrl);
+        });
+        return;
       }
       setFileList((prev) => {
         prev.forEach((item) => {
@@ -1022,6 +1145,14 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       setTimeout(() => onHeightChange?.(), 0);
     };
 
+    const removeTransferredFiles = useCallback((uids: string[]) => {
+      setRemovedTransferredFiles(ids => [...ids, ...uids]);
+      if (inputDraftKey !== undefined) {
+        const store = useChatInputStore.getState();
+        store.saveInputFiles(inputDraftKey, (store.inputFiles[inputDraftKey] ?? []).filter(file => !uids.includes(file.id)));
+      }
+    }, [inputDraftKey]);
+
     const onKnowledgeBaseChange = (
       knowledgeBaseId: string[],
       creators: string[],
@@ -1041,9 +1172,20 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
 
     const hasKB = (chatConfig?.knowledgeBaseId?.length ?? 0) > 0;
     const onBeforeAddFiles = useCallback(
-      (newFiles: File[], currentFiles: { name: string }[]) =>
-        preprocessUpload(newFiles, currentFiles, hasKB, t),
-      [hasKB, t],
+      (newFiles: File[], currentFiles: { name: string }[], preserveExisting?: boolean) => {
+        const result = preprocessUpload(newFiles, [...currentFiles, ...transferredUploads], hasKB, t);
+        if (result?.clearFirst && !preserveExisting) removeTransferredFiles(transferredUploads.map(file => file.id));
+        return result;
+      },
+      [hasKB, t, transferredUploads, removeTransferredFiles],
+    );
+    const onFilesAdded = useCallback(
+      (files: File[]) => {
+        if (vlmReady === false && files.some(isImage)) {
+          message.warning(t("chat.vlmNotReadyWarning"));
+        }
+      },
+      [t, vlmReady],
     );
     const normalizedCiteMessages = useMemo(() => {
       if (citeMessages) {
@@ -1054,16 +1196,20 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       return normalizedCiteMessage ? [normalizedCiteMessage] : [];
     }, [citeMessage, citeMessages]);
     const isPromptPolishing = Boolean(polishingSuggestionKey);
+    const hasSendableDraft = Boolean(value.trim())
+      || composerFiles.some(file => localUploadIds.has(file.id) && file.input?.input_type === 'image')
+      || transferredUploads.some(file => file.input?.input_type === 'image');
     const isSendDisabled =
       disabled ||
       isPromptPolishing ||
       modelSelectionSaving ||
       (runInBackground && (workspacePermissionSaving || !projectValid)) ||
       resolvingSkillWorkflow ||
-      !value?.trim() ||
+      showcaseAttachmentsPending ||
+      !hasSendableDraft ||
       isUploading;
     const shouldShowPromptSuggestions =
-      showPromptSuggestions &&
+      composerVariant !== "paper" && showPromptSuggestions &&
       !disabled &&
       !isStreaming &&
       value.trim().length > 0;
@@ -1164,6 +1310,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
         if (!useWorkflow) {
           return originalMentions;
         }
+        if (!await beforeWorkflowSelect()) return originalMentions;
         return [
           ...originalMentions.filter((mention) => (
             mention.type !== "skill" || mention.resource_id !== skillMention.resource_id
@@ -1178,7 +1325,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       } catch {
         return originalMentions;
       }
-    }, [t]);
+    }, [beforeWorkflowSelect, t]);
 
     const handleSend = async () => {
       if (disabled) {
@@ -1190,7 +1337,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       if ((runInBackground && (!projectValid || workspacePermissionSavingRef.current)) || modelSelectionSaving) {
         return;
       }
-      if (isStreaming || isSendDisabled || resolvingSkillWorkflow || featuredBusy) {
+      if (isSendDisabled || resolvingSkillWorkflow || featuredBusy || selectingWorkflow) {
         return;
       }
       const normalizedText = value.trim();
@@ -1200,13 +1347,15 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
       let resolvedMentions = references.mentions;
       try {
         resolvedMentions = await resolveSkillWorkflowMentions(references.mentions);
+        if (resolvedMentions.some((mention) => mention.type === "workflow")
+          && !await validateWorkflowSelection()) return;
       } finally {
         setResolvingSkillWorkflow(false);
       }
-      const storedInitialModelSelection = !sessionId
+      const storedInitialModelSelection = (!sessionId || modelSelectionDraft)
         ? toChatModelSelectionRequest(
             useModelSelectionStore.getState().selections[
-              NEW_CHAT_MODEL_SELECTION_KEY
+              modelSelectionDraft && sessionId ? sessionId : NEW_CHAT_MODEL_SELECTION_KEY
             ],
           )
         : undefined;
@@ -1247,7 +1396,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
         create_time: new Date().toISOString(),
         ...(runInBackground ? { run_in_background: true } : {}),
         ...(runInBackground && workspaceId ? { workspace_id: workspaceId, workspace_permission_mode: workspacePermissionMode, project_name: projectName } : {}),
-        ...(!sessionId && effectiveInitialModelSelection
+        ...((!sessionId || modelSelectionDraft) && effectiveInitialModelSelection
           ? { initial_model_selection: effectiveInitialModelSelection }
           : {}),
       };
@@ -1256,16 +1405,19 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
         setPendingMessage(sendParams);
         setIsChatContent?.(true);
       } else {
-        onSend?.(sendParams);
+        const submitted = await onSend?.(sendParams);
+        if (submitted === false) {
+          return;
+        }
         clearMultiData();
       }
 
-      draftRef.current = { sessionId, content: "", mentions: [] };
+      draftRef.current = { sessionId: inputDraftKey, content: "", mentions: [] };
       setContextUsageReset((current) => current + 1);
 
-      if (sessionId !== undefined) {
+      if (inputDraftKey !== undefined) {
         debouncedSaveInput.cancel();
-        clearInputContent(sessionId);
+        clearInputContent(inputDraftKey);
       }
       onChange("");
       setMentions([]);
@@ -1287,7 +1439,11 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
     };
 
     const handleInputChange = (text: string) => {
-      draftRef.current = { sessionId, content: text, mentions: [] };
+      const draftMentions = draftRef.current.mentions;
+      draftRef.current = { sessionId: inputDraftKey, content: text, mentions: draftMentions };
+      if (draftKey !== undefined && inputDraftKey !== undefined) {
+        saveInputContent(inputDraftKey, text, draftMentions);
+      }
       onChange(text);
       setText(text);
     };
@@ -1295,10 +1451,10 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
     const handleMentionsChange = useCallback((nextMentions: ChatMention[]) => {
       setMentions(nextMentions);
       const draft = draftRef.current;
-      if (draft.sessionId !== sessionId) return;
+      if (draft.sessionId !== inputDraftKey) return;
       draft.mentions = nextMentions;
-      if (sessionId !== undefined) debouncedSaveInput(sessionId, draft.content, nextMentions);
-    }, [sessionId, debouncedSaveInput]);
+      if (inputDraftKey !== undefined) debouncedSaveInput(inputDraftKey, draft.content, nextMentions);
+    }, [inputDraftKey, debouncedSaveInput]);
 
     const handleApplyPromptSuggestion = async (
       suggestion: (typeof PROMPT_SUGGESTIONS)[number],
@@ -1321,12 +1477,12 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
           return;
         }
         textAreaRef.current?.setPlainText(nextPrompt);
-        draftRef.current = { sessionId, content: nextPrompt, mentions: [] };
+        draftRef.current = { sessionId: inputDraftKey, content: nextPrompt, mentions: [] };
         setMentions([]);
         onChange(nextPrompt);
         setText(nextPrompt);
-        if (sessionId !== undefined) {
-          debouncedSaveInput(sessionId, nextPrompt, []);
+        if (inputDraftKey !== undefined) {
+          debouncedSaveInput(inputDraftKey, nextPrompt, []);
         }
         setTimeout(() => onHeightChange?.(), 0);
       } catch {
@@ -1441,7 +1597,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
 
     return (
       <div
-        className={`input-wrapper${disabled ? " is-disabled" : ""}`}
+        className={`input-wrapper${disabled ? " is-disabled" : ""}${composerVariant === "paper" ? " paper-chat-composer" : ""}`}
         ref={innerRef}
       >
         <div ref={setApprovalContainer} className="workspace-approval-slot" />
@@ -1453,8 +1609,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
             role="status"
             aria-live="polite"
           >
-            <span className="chat-input-disabled-icon" aria-hidden="true">
-              <SettingOutlined />
+            <span className={`chat-input-disabled-icon${disabledLoading ? " is-loading" : ""}`} aria-hidden="true">
+              {disabledLoading ? <LoadingOutlined spin /> : <SettingOutlined />}
             </span>
             <div className="chat-input-disabled-copy">
               {disabledReason ? (
@@ -1473,11 +1629,23 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
             ) : null}
           </div>
         ) : null}
+        {followUpQueue}
         <div className="input-container">
           <div className={`chat-input-surface${showWorkspaceEnvironment ? " has-environment" : ""}`}>
           <div className="input-top">
             <div className="input-field">
-              <ShowChatFileList fileList={displayedFiles} onRemove={uid => uid.startsWith("upload:") ? setRemovedTransferredFiles(ids => [...ids, uid]) : removeImage(uid)} />
+              <ShowChatFileList fileList={displayedFiles} onRemove={uid => uid.startsWith("upload:") ? removeTransferredFiles([uid]) : removeImage(uid)} />
+              {showcaseAttachmentLoad.status === "preparing" ? (
+                <div className="chat-input-example-attachments" role="status">
+                  <LoadingOutlined aria-hidden="true" spin />
+                  {t("showcase.preparingExampleAttachments")}
+                </div>
+              ) : showcaseAttachmentLoad.status === "failed" ? (
+                <div className="chat-input-example-attachments" role="alert">
+                  <span>{t("showcase.exampleAttachmentsFailed")}</span>
+                  <Button size="small" onClick={showcaseAttachmentLoad.retry}>{t("showcase.retryExampleAttachments")}</Button>
+                </div>
+              ) : null}
               {normalizedCiteMessages.length > 0 && (
                 <div className="cite-message-preview-list">
                   {normalizedCiteMessages.map((messageText, index) => (
@@ -1526,13 +1694,15 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                 </div>
               )}
               <MentionEditor
-                key={sessionId}
+                key={inputDraftKey}
                 ref={textAreaRef}
                 runInBackground={runInBackground}
                 conversationId={sessionId}
                 fileCandidates={composerFiles}
                 onQueryOpen={() => setActiveMenu(null)}
-                initialMentions={sessionId !== undefined ? getInputMentions(sessionId) : props.transferredDraft?.mentions}
+                onEntryModeChange={allowMentions && allowLocalWorkspace ? handleCapabilityModeChange : undefined}
+                entryModeSwitchDisabled={isUploading}
+                initialMentions={inputDraftKey !== undefined ? getInputMentions(inputDraftKey) : props.transferredDraft?.mentions}
                 placeholder={placeholder || t(allowMentions
                   ? "chat.inputPlaceholder"
                   : "chat.inputPlaceholderWithoutMentions")}
@@ -1541,6 +1711,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                 onMentionsChange={handleMentionsChange}
                 allowKnowledgeBaseSelection={allowKnowledgeBaseSelection}
                 allowMentions={allowMentions}
+                workflowDisabled={contextRuntimeSettings?.enable_workflow === false}
+                beforeWorkflowSelect={beforeWorkflowSelect}
                 disabledMentionReasons={knowledgeBaseSelectable ? undefined : {
                   knowledge_base: knowledgeBaseDisabledReason,
                 }}
@@ -1555,8 +1727,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                     disabled ||
                     isPromptPolishing ||
                     modelSelectionSaving ||
-                    (runInBackground && (workspacePermissionSaving || !projectValid)) ||
-                    isStreaming
+                    (runInBackground && (workspacePermissionSaving || !projectValid))
                   ) return;
                   void handleSend();
                   setNewMessage(false);
@@ -1567,7 +1738,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
               <div className="input-bottom-actions">
                 <div className="input-bottom-actions-left chat-core-actions">
                   <div className="chat-add-resource">
-                    <Popover
+                    {composerVariant !== "paper" && <Popover
                       trigger="click"
                       open={addMenuOpen}
                       onOpenChange={(open: boolean) => {
@@ -1579,13 +1750,11 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                         }
                         setAddMenuOpen(open);
                       }}
-                      placement="topLeft"
-                      classNames={{ root: "chat-add-resource-popover" }}
+                      {...composerMenuPlacement}
+                      styles={{ body: { maxHeight: menuHeight } }}
+                      classNames={{ root: "chat-composer-menu chat-add-resource-popover" }}
                       content={
                         <div id={addMenuId} className="chat-add-resource-menu">
-                          <button type="button" onClick={() => { setAddMenuOpen(false); setRecordingOpen(true); }}>
-                            <VideoCameraOutlined className="chat-add-resource-menu-icon" />{t("recording.title")}
-                          </button>
                             <button
                               type="button"
                               onClick={() => {
@@ -1603,21 +1772,6 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                               <PaperClipOutlined className="chat-add-resource-menu-icon" />
                               {t("chat.addAttachment")}
                             </button>
-                          {showSkillDeposit && isChatContent && (
-                            <Tooltip title={skillDepositTooltip}>
-                              <span className="chat-add-resource-menu-tooltip-anchor">
-                                <button
-                                  type="button"
-                                  disabled={isSkillDepositDisabled}
-                                  aria-disabled={isSkillDepositDisabled}
-                                  onClick={handleSkillDeposit}
-                                >
-                                  <BulbOutlined className="chat-add-resource-menu-icon" />
-                                  {t("chat.skillDeposit")}
-                                </button>
-                              </span>
-                            </Tooltip>
-                          )}
                           {allowKnowledgeBaseSelection ? (
                             <Tooltip title={knowledgeBaseEnabled ? undefined : knowledgeBaseDisabledReason}>
                               <span className="chat-add-resource-menu-tooltip-anchor">
@@ -1639,6 +1793,24 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                               </span>
                             </Tooltip>
                           ) : null}
+                          {showSkillDeposit && isChatContent && (
+                            <Tooltip title={skillDepositTooltip}>
+                              <span className="chat-add-resource-menu-tooltip-anchor">
+                                <button
+                                  type="button"
+                                  disabled={isSkillDepositDisabled}
+                                  aria-disabled={isSkillDepositDisabled}
+                                  onClick={handleSkillDeposit}
+                                >
+                                  <BulbOutlined className="chat-add-resource-menu-icon" />
+                                  {t("chat.skillDeposit")}
+                                </button>
+                              </span>
+                            </Tooltip>
+                          )}
+                          <button type="button" onClick={() => { setAddMenuOpen(false); setRecordingOpen(true); }}>
+                            <VideoCameraOutlined className="chat-add-resource-menu-icon" />{t("recording.title")}
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -1664,8 +1836,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                           <PlusOutlined className="chat-add-resource-icon" aria-hidden="true" />
                         </button>
                       </Tooltip>
-                    </Popover>
-                    {allowKnowledgeBaseSelection ? (
+                    </Popover>}
+                    {composerVariant !== "paper" && allowKnowledgeBaseSelection ? (
                       <div className="chat-add-resource-hidden-selector">
                         <ChatSelector
                           ref={knowledgeSelectorRef}
@@ -1681,12 +1853,14 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                     ) : null}
                     <div className="chat-add-resource-hidden-upload">
                       <ImageUpload
+                        key={inputDraftKey}
                         updateFiles={updateImageList}
                         listNum={fileList.length}
                         ref={fileListRef}
                         types={uploadTypes}
                         max={Math.max(0, MAX_UPLOAD_FILES - transferredUploads.length)}
                         onBeforeAddFiles={onBeforeAddFiles}
+                        onFilesAdded={onFilesAdded}
                         disabled={disabled || isPromptPolishing}
                         disabledReason={isPromptPolishing ? t("chat.promptPolishing") : disabledReason}
                         icon={<span />}
@@ -1695,12 +1869,14 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                   </div>
                   {showModelSelector ? (
                     <ChatModelSelector
+                      iconOnly={composerVariant === "paper"}
                       key={`${sessionId || "new"}:${configResetKey ?? ""}`}
-                      conversationId={sessionId}
+                      conversationId={modelSelectionDraft ? undefined : sessionId}
+                      draftSelectionKey={modelSelectionDraft ? sessionId : undefined}
                       menuHeight={menuHeight}
                       open={activeMenu === "model"}
                       onOpenChange={open => setActiveMenu(open ? "model" : null)}
-                      thinkingDepth={showThinkingDepth ? effectiveThinkingDepth : undefined}
+                      thinkingDepth={composerVariant !== "paper" && showThinkingDepth ? effectiveThinkingDepth : undefined}
                       thinkingDepthDisabled={disabled || isStreaming || Boolean(fixedThinkingDepth)}
                       onThinkingDepthChange={handleThinkingDepthChange}
                       disabled={
@@ -1724,13 +1900,13 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                       onSelectionChange={handleModelSelectionChange}
                     />
                   ) : null}
-                  {allowMentions && <FeaturedCapabilityMenu
+                  {composerVariant !== "paper" && allowMentions && <FeaturedCapabilityMenu
                     menuHeight={menuHeight} selectionKey={sessionId || "new"} controls={showcaseSelection} runInBackground={runInBackground}
                     open={activeMenu === 'featured'} onOpenChange={open => setActiveMenu(open ? 'featured' : null)}
                     disabled={disabled || isStreaming} onBindingChange={handleFeaturedBindingChange}
                     onPromptChange={prompt => textAreaRef.current?.setPlainText(prompt)}
                   />}
-                  {showHistoryButton && openHistory && (
+                  {composerVariant !== "paper" && showHistoryButton && openHistory && (
                     <div
                       className={`input-bottom-actions-left-item ${showHistoryList ? "selected" : ""}`}
                       onClick={openHistory}
@@ -1738,29 +1914,27 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                       {t("chat.chatHistory")}
                     </div>
                   )}
-                  {sideChatAction}
-                  {showConversationConfig && <ChatConfigModal
+                  {composerVariant !== "paper" && sideChatAction}
+                  {composerVariant !== "paper" && showConversationConfig && <ChatConfigModal
                     menuHeight={menuHeight}
                     open={activeMenu === "config"}
                     onOpenChange={open => setActiveMenu(open ? "config" : null)}
                     key={configResetKey != null ? `config-reset-${configResetKey}` : undefined}
                     conversationId={sessionId && !sessionId.startsWith("temp_") ? sessionId : undefined}
-                    initialSettings={initialConversationSettings}
+                    initialSettings={contextRuntimeSettings}
                     disabled={disabled || isStreaming}
                     hasWorkflowSession={hasWorkflowSession}
                     lockedWorkflowMode={lockedWorkflowMode}
-                    onSave={(settings) => {
-                      setContextRuntimeSettings(settings);
-                      onConversationSettingsChange?.(settings);
-                    }}
+                    onSendWorkflowMessage={onSend ? (text, workflow_control) => onSend({ text, workflow_control }) : undefined}
+                    onSave={handleRuntimeSettingsChange}
                   />}
-                  {showConversationConfig && sessionId && !sessionId.startsWith("temp_") && (
+                  {composerVariant !== "paper" && showConversationConfig && sessionId && !sessionId.startsWith("temp_") && (
                     <DismissedWorkflowRestoreButton conversationId={sessionId} />
                   )}
                 </div>
 
                 <div className="input-bottom-actions-right">
-                  {showThinkingDepth && !showModelSelector && (
+                  {composerVariant !== "paper" && showThinkingDepth && !showModelSelector && (
                     <Select
                       aria-label={t("chat.thinkingDepth")}
                       className="chat-thinking-depth-select"
@@ -1775,10 +1949,10 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                       }))}
                     />
                   )}
-                  <div className="input-bottom-actions-right-item">
+                  {composerVariant !== "paper" && <div className="input-bottom-actions-right-item">
                     <ContextUsageButton
-                      disabled={disabled || isUploading || isStreaming || featuredBusy || prepareReferences().unavailable}
-                      resetKey={`${sessionId ?? "new"}:${contextUsageReset}`}
+                      disabled={disabled || isUploading || isStreaming || featuredBusy || showcaseAttachmentsPending || prepareReferences().unavailable}
+                      resetKey={`${previewAgentProfile ?? sessionId ?? "new"}:${contextUsageReset}`}
                       staleKey={JSON.stringify({
                         text: value,
                         mentions: effectiveMentions.map((item) => [item.type, item.resource_id]),
@@ -1797,9 +1971,8 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                       buildRequest={() => {
                         const references = prepareReferences();
                         return {
-                          ...(sessionId && !sessionId.startsWith("temp_")
-                            ? { conversation_id: sessionId }
-                            : {}),
+                          ...(persistedConversationId ? { conversation_id: persistedConversationId } : {}),
+                          ...(previewAgentProfile ? { agent_profile: previewAgentProfile } : {}),
                           input: [
                             {
                               input_type: "text",
@@ -1817,15 +1990,16 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
                           thinking_depth: effectiveThinkingDepth,
                           ...(runInBackground ? { run_in_background: true } : {}),
                           ...(runInBackground && workspaceId ? { workspace_id: workspaceId, workspace_permission_mode: workspacePermissionMode, project_name: projectName } : {}),
-                          ...contextRuntimeSettings,
+                          ...(previewAgentProfile ? {} : contextRuntimeSettings),
                         };
                       }}
                     />
-                  </div>
+                  </div>}
                   <div className="input-bottom-actions-right-item">
                     <SendButton
                       canStopGeneration={props.canStopGeneration ?? isStreaming}
-                      sendDisabled={isSendDisabled || featuredBusy}
+                      hasDraft={hasSendableDraft}
+                      sendDisabled={isSendDisabled || featuredBusy || selectingWorkflow}
                       disabled={disabled}
                       sendLabel={t("chat.send")}
                       stopLabel={t("chat.stopGenerate")}
@@ -1894,7 +2068,7 @@ const ChatInput = forwardRef<ChatInputImperativeProps, ChatInputProps>(
             </div>
           ) : null}
         </div>
-        {showPerformanceStats ? (
+        {composerVariant !== "paper" && showPerformanceStats ? (
           <PerformanceStatsBar stats={performanceStats} running={isStreaming} />
         ) : null}
         <PromptModal

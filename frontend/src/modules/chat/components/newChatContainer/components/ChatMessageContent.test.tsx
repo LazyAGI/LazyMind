@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { RoleTypes } from "@/modules/chat/constants/common";
 import ChatMessageContent from "./ChatMessageContent";
 import { buildChatMessageListFromHistory } from "@/modules/chat/utils/message";
 import { useThinkingCollapse } from "../hooks/useThinkingCollapse";
@@ -19,6 +20,31 @@ vi.mock("react-i18next", async (importOriginal) => ({
 vi.mock("@/modules/chat/components/MarkdownViewer", () => ({
   default: ({ children }: { children?: React.ReactNode }) => <>{children}</>,
 }));
+
+describe("imported agent question replies", () => {
+  const entries = [
+    { questionItemId: "internal-id", question: "选择输出格式？", answer: "HTML\n导出 PPTX" },
+    { questionItemId: "image-id", question: "是否生成底图？", answer: "启用" },
+  ];
+  const wrap = (body: string) => `<send_user_message_question_reply>\n${body}\n</send_user_message_question_reply>`;
+  const renderText = (delta: string, role = RoleTypes.USER) => render(<ChatMessageContent
+    item={{ role, delta }} isThinkingCollapsed={() => false} onToggleThinkingCollapse={vi.fn()} />);
+
+  it("renders each question and answer on separate lines and preserves answer line breaks", () => {
+    const { container } = renderText(wrap(JSON.stringify(entries)));
+    expect(container.querySelector(".chat-text")?.textContent).toBe("选择输出格式？\nHTML\n导出 PPTX\n\n是否生成底图？\n启用");
+  });
+
+  it.each([
+    [RoleTypes.USER, wrap("invalid JSON")],
+    [RoleTypes.USER, wrap(JSON.stringify([entries[0], { question: "缺少答案" }]))],
+    [RoleTypes.USER, "示例：" + wrap(JSON.stringify(entries))],
+    [RoleTypes.ASSISTANT, wrap(JSON.stringify(entries))],
+  ] as const)("preserves other %s content verbatim", (role, text) => {
+    const { container } = renderText(text, role);
+    expect(container.querySelector(".chat-text")?.textContent).toBe(text);
+  });
+});
 
 describe("ChatMessageContent provider retry", () => {
   it("keeps the provider retry inside the assistant message", () => {
@@ -170,19 +196,19 @@ describe("ChatMessageContent thinking terminal", () => {
     }
   });
 
-  it("restores an exhausted tool-only history without an active thinking title", () => {
+  it.each(["", "KEPT TEXT"])("restores exhausted history while preserving partial text %j without an active thinking title", (partialText) => {
     const messages = buildChatMessageListFromHistory([{
       id: "exhausted-history", query: "save once", run_id: "exhausted-run", run_status: "failed",
       run_terminal: failedTerminal, thinking_time_s: 1,
       model_output: { run_id: "exhausted-run", call_index: 4, phase: "rollback" },
       reasoning_content: "KEPT SDK THINK",
-      result: 'KEPT TEXT<tp>KEPT TOOL</tp><tool_call>{"name":"save_chat_artifact"}</tool_call><trp>KEPT FILE</trp><tool_result>{"saved_count":1}</tool_result>',
+      result: partialText + '<tp>KEPT TOOL</tp><tool_call>{"name":"save_chat_artifact"}</tool_call><trp>KEPT FILE</trp><tool_result>{"saved_count":1}</tool_result>',
     }]);
-    expect(messages[1].delta).toBe("");
+    expect(messages[1].delta).toBe(partialText);
     render(<ChatMessageContent item={messages[1]} isThinkingCollapsed={() => false} onToggleThinkingCollapse={vi.fn()} />);
     expect(screen.getByText("chat.runStatus.failed (1s)")).toBeInTheDocument();
     expect(screen.queryByText(/chat.thinking/)).not.toBeInTheDocument();
-    for (const text of ["KEPT TEXT", "KEPT TOOL", "KEPT FILE", "KEPT SDK THINK"]) {
+    for (const text of [partialText, "KEPT TOOL", "KEPT FILE", "KEPT SDK THINK"].filter(Boolean)) {
       expect(screen.getAllByText(new RegExp(text))).toHaveLength(1);
     }
     expect(screen.queryByText(/saved_count/)).not.toBeInTheDocument();
@@ -222,4 +248,12 @@ describe("ChatMessageContent thinking terminal", () => {
     expect(screen.queryByText(/chat.thinking|chat.runStatus/)).not.toBeInTheDocument();
     expect(screen.getByText("KEPT ANSWER")).toBeInTheDocument();
   });
+});
+
+it("does not duplicate ordinary chat tool previews as knowledge activity", () => {
+  const call = '<tool_call>{"id":"ordinary","name":"calculator","arguments":{"expression":"2+2"}}</tool_call>';
+  const { container } = render(<ChatMessageContent item={{role:"assistant",raw_delta:call,reasoning_content:"正在计算 2+2",delta:"4",run_status:"completed"}}
+    isThinkingCollapsed={() => false} onToggleThinkingCollapse={vi.fn()} />);
+  expect(container.querySelector(".knowledge-tool-activity")).toBeNull();
+  expect(screen.getByText("正在计算 2+2")).toBeInTheDocument();
 });

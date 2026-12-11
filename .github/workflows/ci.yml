@@ -5,7 +5,7 @@ name: CI
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main, master, 'dev/*']
+    branches: [main, master, 'dev/*', fix-1106]
     paths-ignore:
       - "**.md"
       - ".git*"
@@ -16,6 +16,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  test-ppt-export:
+    needs: [lint, doc_check]
+    # Playwright 1.58.2 cannot install Chromium dependencies on Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: workflows/ppt-workflow/runtime/scripts/export_pptx
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: workflows/ppt-workflow/runtime/scripts/export_pptx/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install "fonttools>=4,<5"
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+
   verify-skill-lock:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -59,10 +84,12 @@ jobs:
               # Rebuild and hash-check local packages using the existing frozen
               # catalog path; unchanged remote packages need no download.
               verify_args=(--catalog-only --frozen-lockfile)
-            else
+            elif ! git -C ../.. diff --quiet "$base_sha" HEAD -- skills/builtin-skills.lock.json; then
               git show "$base_sha:skills/builtin-skills.lock.json" > /tmp/base-builtin-skills.lock.json
               verify_args+=(--verify-lock-base /tmp/base-builtin-skills.lock.json)
             fi
+            # With an unchanged lock, full verification must use pinned versions
+            # instead of regenerating entries from the latest remote packages.
           fi
           go run ./cmd/builtin-skill-bundle \
             --sources ../../skills/builtin-sources.yaml \
@@ -88,6 +115,9 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      - name: Check built-in Workflow source provenance
+        run: python3 scripts/generate_workflow_source_metadata.py --check
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -130,6 +160,27 @@ jobs:
 
       - name: Doc check
         run: pip install pytest && python -m pytest tests/doc_check/ -v
+
+  test-office-convert:
+    needs: [lint, doc_check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install PDF renderer and CJK font dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-wqy-zenhei fonts-dejavu-core
+          python -m pip install -r backend/office-convert-service/requirements.txt
+          sudo mkdir -p /var/lib/lazymind/uploads
+          sudo chown "$USER" /var/lib/lazymind/uploads
+      - name: Test PDF preservation, continuation, and advisory diagnostics
+        run: python -m unittest discover -s backend/office-convert-service -p 'test_*.py' -v
 
   test-frontend:
     needs: [lint, doc_check]
@@ -200,6 +251,10 @@ jobs:
         if: matrix.shard == 1
         working-directory: frontend
         run: pnpm typecheck
+      - name: Verify PDF CMap assets and Chinese text decoding
+        if: matrix.shard == 1
+        working-directory: frontend
+        run: pnpm test:pdf-cmaps
       - name: Test frontend including model settings and workflow boundaries
         working-directory: frontend
         run: pnpm test --shard=${{ matrix.shard }}/4 --maxWorkers=2 --minWorkers=1
@@ -235,15 +290,17 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25.11'
           cache-dependency-path: |
+            backend/core/go.sum
             local/local-proxy/go.sum
             local/local-runtime-manager/go.sum
             local/lazymind-cli/go.sum
       - uses: pnpm/action-setup@v4
-        if: runner.os == 'Linux'
         with:
           version: '10.0.0'
       - uses: actions/setup-node@v4
@@ -251,13 +308,79 @@ jobs:
         with:
           node-version: '24'
           cache: pnpm
-          cache-dependency-path: integrations/dsh-workflow/pnpm-lock.yaml
+          cache-dependency-path: |
+            integrations/dsh-workflow/pnpm-lock.yaml
+            integrations/codex-workflow/pnpm-lock.yaml
+            integrations/workbuddy-workflow/connector/pnpm-lock.yaml
+      - uses: actions/setup-node@v4
+        if: runner.os != 'Linux'
+        with:
+          node-version: '24'
+      - name: Test and verify the desktop Workflow Connector release packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          pnpm --dir integrations/dsh-workflow install --frozen-lockfile
+          pnpm --dir integrations/dsh-workflow typecheck
+          pnpm --dir integrations/dsh-workflow test
+          pnpm --dir integrations/dsh-workflow bundle
+          pnpm --dir integrations/dsh-workflow exec vitest run --root ../workflow-agent-core
+          pnpm --dir integrations/codex-workflow install --frozen-lockfile
+          pnpm --dir integrations/codex-workflow typecheck
+          pnpm --dir integrations/codex-workflow test
+          pnpm --dir integrations/workbuddy-workflow/connector install --frozen-lockfile
+          pnpm --dir integrations/workbuddy-workflow/connector typecheck
+          pnpm --dir integrations/workbuddy-workflow/connector test
+          pnpm --dir integrations/dsh-workflow stage-connectors "$RUNNER_TEMP/workflow-cli/bin"
+          LAZYMIND_TEST_DSH_CONNECTOR="$RUNNER_TEMP/workflow-cli/bin/workflow-connectors/dsh" go -C local/lazymind-cli test ./internal/workflowconnector -run TestBuiltDSHConnectorPackage -v
+          git diff --exit-code -- integrations/dsh-workflow/lib local/lazymind-cli/internal/workflowpresentation/assets/presentation.html
+      - name: Test Desktop Agent status, recovery and discovery wiring
+        run: node --test desktop/scripts/agent-connection.test.mjs desktop/electron/tests/agent-recovery.test.js desktop/electron/tests/agent-discovery-refresh.test.js
+      - name: Verify the packaged WorkBuddy connector process on macOS and Windows
+        if: runner.os != 'Linux'
+        working-directory: integrations/workbuddy-workflow/connector
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm exec vitest run tests/process.test.ts --reporter=verbose
       - name: Test Local Proxy
         working-directory: local/local-proxy
         run: go test ./... -v
       - name: Test Local Runtime Manager
         working-directory: local/local-runtime-manager
-        run: go test ./... -v
+        run: go test ./... -count=1 -v
+      - name: Test Core schema compatibility during desktop upgrade
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        working-directory: backend/core
+        run: >-
+          go test -count=1 -run '^Test(DesktopUpdateCoreFormatFixtureMatchesSchemaOwner|CoreSchemaQuotedLineEndings)$'
+          update_bootstrap.go update_format_recipe.go core_schema_sql.go desktop_update_format_producer_test.go
+      - name: Test external conversation sync and workflow results
+        if: runner.os == 'macOS' || runner.os == 'Windows'
+        working-directory: backend/core
+        env:
+          TEST_DB_DRIVER: sqlite
+        run: >-
+          go test -count=1 -v
+          -run '^Test(ExternalSessionCatalogSnapshotHidesRemovedConversation|CursorResyncRestoresNativeConversationDateWithoutTurnTimestamp|ArtifactPublicationExposesExternalResultsWithoutChatTrace)$'
+          ./chat ./externalcontext ./workflow/executor
+      - name: Test in-place macOS update builds
+        if: runner.os == 'macOS'
+        working-directory: local/local-runtime-manager
+        run: >-
+          go test -tags lazymind_unsigned_test -count=1 -v
+          -run '^(TestInPlace|TestCachedUnsignedHelper|TestUnsignedV2|TestVerifyUnsignedV2MacBundle|TestCompletedUnsignedInstall|TestUnsignedWorkspace|TestUnsignedRuntime)'
+          . ./internal/desktopupdate ./cmd/update-helper ./cmd/unsigned-update-helper
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Linux'
+        with:
+          python-version: '3.11'
+      - name: Test signed update history
+        if: runner.os == 'Linux'
+        run: >-
+          python -m unittest -v
+          desktop/scripts/test_update_public_baseline.py
       - name: Test LazyMind Agent Connector
         if: runner.os != 'Windows'
         working-directory: local/lazymind-cli
@@ -271,7 +394,8 @@ jobs:
         run: |
           $diagnostics = Join-Path $env:RUNNER_TEMP 'go-cli-diagnostics'
           New-Item -ItemType Directory -Force -Path $diagnostics | Out-Null
-          go test ./... -json "-debug-actiongraph=$diagnostics/actions.json" 2> "$diagnostics/cache.log" |
+          # Keep short CLI probe deadlines independent of the other native lifecycle tests.
+          go test -p 1 ./... -json "-debug-actiongraph=$diagnostics/actions.json" 2> "$diagnostics/cache.log" |
             Tee-Object -FilePath "$diagnostics/tests.jsonl"
           $testExitCode = $LASTEXITCODE
           Get-Content "$diagnostics/cache.log"
@@ -282,16 +406,6 @@ jobs:
         with:
           name: go-cli-diagnostics-windows
           path: ${{ runner.temp }}/go-cli-diagnostics
-      - name: Test and verify the bundled DSH plugin
-        if: runner.os == 'Linux'
-        working-directory: integrations/dsh-workflow
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm typecheck
-          pnpm test
-          pnpm bundle
-          (cd ../../local/lazymind-cli && go run ./cmd/package-workflow-bundle)
-          git diff --exit-code -- lib ../../local/lazymind-cli/internal/adapters/mcpclient/assets/dsh-workflow.tgz
 
   test-desktop-shell:
     needs: [lint, doc_check]
@@ -310,28 +424,70 @@ jobs:
         with:
           node-version: '20'
       - uses: actions/setup-go@v5
-        if: runner.os == 'Windows'
         with:
           go-version: '1.25.11'
-          cache-dependency-path: local/lazymind-cli/go.sum
-      - name: Build native Bridge for lifecycle regression
-        if: runner.os == 'Windows'
-        shell: powershell
-        working-directory: local/lazymind-cli
-        run: |
-          go build -o "$env:RUNNER_TEMP\lazymind.exe" ./cmd/lazymind
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          "LAZYMIND_TEST_BRIDGE_EXE=$env:RUNNER_TEMP\lazymind.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          cache-dependency-path: local/local-runtime-manager/go.sum
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10.0.0'
+      - name: Prepare update-helper test dependencies
+        shell: bash
+        working-directory: local/local-runtime-manager
+        run: go list -mod=readonly -deps ./cmd/update-helper > /dev/null
+
+      - name: Install Desktop test dependencies
+        working-directory: desktop/electron
+        run: pnpm install --frozen-lockfile
       - name: Test Desktop shell
         shell: bash
         run: |
+          specs=()
+          for spec in desktop/scripts/*.test.mjs; do
+            case "$spec" in
+              */agent-connection.test.mjs|*/assistant-bridge-*.test.mjs) ;;
+              *) specs+=("$spec") ;;
+            esac
+          done
           if [ "$RUNNER_OS" = "Windows" ]; then
-            # Keep PowerShell lifecycle deadlines independent of concurrent
-            # filesystem scans and archive extraction on the shared runner.
-            node --test --test-concurrency=1 desktop/scripts/*.test.mjs desktop/electron/tests/agent-recovery.test.js
+            node --test --test-concurrency=1 "${specs[@]}"
           else
-            node --test desktop/scripts/*.test.mjs desktop/electron/tests/agent-recovery.test.js
+            node --test "${specs[@]}"
           fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test desktop update publisher offline
+        run: >-
+          python -m unittest
+          desktop/scripts/test_publish_desktop_update.py
+          desktop/scripts/test_update_publication_transport.py
+          desktop/scripts/test_platform_update_publication.py
+          desktop/scripts/test_macos_release_coordination.py
+          desktop/scripts/test_shared_update_signing_key.py
+          desktop/scripts/test_update_ci_plan.py
+          desktop/scripts/test_core_schema_line_endings.py
+          desktop/scripts/test_desktop_delta_build.py
+          desktop/scripts/test_update_evidence_artifacts.py
+          desktop/scripts/test_update_historical_evidence.py
+
+  test-desktop-index-compatibility:
+    needs: [lint, doc_check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: algorithm/requirements-local.txt
+      - name: Test the desktop reader against a persisted Milvus Lite index
+        run: |
+          python -m pip install -r algorithm/requirements-local.txt
+          python -c 'import milvus_lite'
+          python -m unittest -v desktop/scripts/test_update_native_index_probe.py
 
   test-auth-service:
     needs: [lint, doc_check]
@@ -372,10 +528,16 @@ jobs:
       - name: Check incremental coverage ≥0%
         run: diff-cover coverage-auth.xml --compare-branch=origin/main --fail-under=0
 
-  test-backend-core:
+  test-backend-core-shards:
     needs: [lint, doc_check]
+    name: Test backend core (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [root, chat, workflow, other]
     permissions:
       contents: read
     services:
@@ -400,27 +562,140 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25.11'
-          cache-dependency-path: |
-            backend/core/go.sum
-            tests/backend/core/go.sum
+          cache: false
+
+      - name: Resolve core Go cache paths
+        id: core-go-cache
+        working-directory: backend/core
+        run: |
+          {
+            echo "modules=$(go env GOMODCACHE)"
+            echo "build=$(go env GOCACHE)"
+            echo "version=$(go env GOVERSION)"
+            echo "image=${ImageOS:-$RUNNER_OS}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Restore core Go modules
+        id: core-go-modules
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.core-go-cache.outputs.modules }}
+          key: core-go-modules-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.core-go-cache.outputs.version }}-${{ hashFiles('backend/core/go.mod', 'backend/core/go.sum', 'tests/backend/core/go.mod', 'tests/backend/core/go.sum') }}
+
+      - name: Cache core shard build outputs
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.core-go-cache.outputs.build }}
+          key: core-go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.core-go-cache.outputs.image }}-${{ steps.core-go-cache.outputs.version }}-${{ matrix.shard }}-${{ hashFiles('backend/core/go.mod', 'backend/core/go.sum', 'tests/backend/core/go.mod', 'tests/backend/core/go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            core-go-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.core-go-cache.outputs.image }}-${{ steps.core-go-cache.outputs.version }}-${{ matrix.shard }}-${{ hashFiles('backend/core/go.mod', 'backend/core/go.sum', 'tests/backend/core/go.mod', 'tests/backend/core/go.sum') }}-
+
+      - name: Test core CI partitioning and aggregation
+        if: matrix.shard == 'other'
+        run: python3 -m unittest discover -s scripts/tests -p test_core_ci.py
+
+      - name: Prepare the model catalog for Core startup tests
+        if: matrix.shard == 'root' || matrix.shard == 'other'
+        run: python3 frontend/scripts/generate_upstream_model_catalog.py --backend-out backend/core/config/upstream_model_catalog.json
+
+      - name: Select core test packages
+        shell: bash
+        working-directory: backend/core
+        env:
+          CORE_SHARD: ${{ matrix.shard }}
+        run: go list ./... | python3 ../../scripts/core_test_shard.py "$CORE_SHARD" > "$RUNNER_TEMP/core-test-packages"
 
       - name: Verify migration and target-upgrade paths
+        if: matrix.shard == 'other'
         env:
           MIGRATION_TEST_POSTGRES_DSN: postgres://root:test-password@127.0.0.1:5432/postgres?sslmode=disable
-        run: bash scripts/test_migration_upgrade.sh
+        # Compare against the base of this checkout even if main advances while queued.
+        run: bash scripts/test_migration_upgrade.sh "${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}"
 
       - name: Test backend core (SQLite) with coverage
-        run: cd backend/core && go test ./... -v -timeout 40m -coverprofile=coverage-core.out
+        working-directory: backend/core
+        run: |
+          # Workflow files outside the Go module do not invalidate cached test results.
+          go clean -testcache
+          mapfile -t packages < "$RUNNER_TEMP/core-test-packages"
+          go test "${packages[@]}" -v -timeout 40m -coverprofile=coverage-core-${{ matrix.shard }}.out
 
       - name: Test backend core (PostgreSQL)
+        working-directory: backend/core
         env:
           TEST_DB_DRIVER: postgres
           TEST_DB_DSN: postgres://root:test-password@127.0.0.1:5432/postgres?sslmode=disable
         # Match SQLite instrumentation to reuse database-independent test results.
-        run: cd backend/core && go test ./... -v -timeout 40m -cover
+        run: |
+          mapfile -t packages < "$RUNNER_TEMP/core-test-packages"
+          go test "${packages[@]}" -v -timeout 40m -cover
 
       - name: Test backend core integration module
+        if: matrix.shard == 'other'
         run: cd tests/backend/core && go mod tidy && go test ./... -v -timeout 40m
+
+      - name: Save core Go modules
+        if: matrix.shard == 'other' && steps.core-go-modules.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.core-go-cache.outputs.modules }}
+          key: ${{ steps.core-go-modules.outputs.cache-primary-key }}
+
+      - name: Upload backend core shard coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-core-shard-${{ matrix.shard }}
+          path: backend/core/coverage-core-${{ matrix.shard }}.out
+          if-no-files-found: error
+
+  test-backend-core:
+    needs: [test-backend-core-shards]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Require every core shard to pass
+        env:
+          SHARDS_RESULT: ${{ needs.test-backend-core-shards.result }}
+        run: |
+          if [ "$SHARDS_RESULT" != "success" ]; then
+            echo "Core test shards did not all pass ($SHARDS_RESULT)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.11'
+          cache-dependency-path: |
+            backend/core/go.sum
+            tests/backend/core/go.sum
+
+      - name: Download backend core shard coverage
+        uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-core-shard-*
+          path: ${{ runner.temp }}/core-coverage
+          merge-multiple: true
+
+      - name: Merge backend core coverage
+        run: |
+          # Package sets are disjoint, so each coverage block occurs in one profile.
+          echo 'mode: set' > backend/core/coverage-core.out
+          for shard in root chat workflow other; do
+            profile="$RUNNER_TEMP/core-coverage/coverage-core-$shard.out"
+            test -s "$profile"
+            if [ "$(head -n 1 "$profile")" != 'mode: set' ]; then
+              echo "Unexpected coverage mode in $profile"
+              exit 1
+            fi
+            tail -n +2 "$profile" >> backend/core/coverage-core.out
+          done
 
       - name: Generate coverage reports for backend-core
         run: |
@@ -546,8 +821,23 @@ jobs:
           key: lazyllm-wheel-v1-${{ runner.os }}-${{ runner.arch }}-py${{ steps.python.outputs.python-version }}-${{ steps.lazyllm.outputs.revision }}
 
       - uses: pandoc/actions/setup@v1
+        if: runner.os != 'Windows'
         with:
           version: '3.11'
+
+      - name: Install Pandoc on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'pandoc.zip'
+          Invoke-WebRequest 'https://github.com/jgm/pandoc/releases/download/3.11/pandoc-3.11-windows-x86_64.zip' -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '2ab72baf2399450e148ddf7a2a8689806c42e1bba71862b57e220fd9b8456d3d') {
+            throw 'Unexpected Pandoc archive checksum'
+          }
+          Expand-Archive $archive -DestinationPath $env:RUNNER_TEMP
+          $bin = Join-Path $env:RUNNER_TEMP 'pandoc-3.11'
+          & "$bin/pandoc.exe" --version
+          $bin >> $env:GITHUB_PATH
 
       - name: Install ripgrep
         run: |
@@ -597,6 +887,9 @@ jobs:
           package = Path(importlib.util.find_spec('lazyllm').origin).parent
           shutil.copy2('algorithm/lazyllm/pyproject.toml', package / 'pyproject.toml')
 
+      - name: Install Chromium for HTML preview tests
+        run: python -m playwright install --only-shell chromium
+
       - name: Verify lazyllm install
         run: |
           python -c "from lazyllm.tools.agent.skill_manager import SkillManager; print('tools OK')"
@@ -608,6 +901,7 @@ jobs:
         shell: python
         env:
           LAZYLLM_INIT_DOC: "1"
+          PYTHONUTF8: "1"
         run: |
           import subprocess
           import sys

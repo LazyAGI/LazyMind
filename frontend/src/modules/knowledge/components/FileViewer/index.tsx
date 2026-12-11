@@ -1,3 +1,4 @@
+import type { PdfScrollSyncEndpoint } from "@/components/ui/pdfScrollSync";
 import {
   forwardRef,
   useCallback,
@@ -33,6 +34,7 @@ import {
   type PdfTextSelection,
   type PdfReferenceAction,
 } from "@/components/ui";
+import type {PdfNoteColor,PdfNoteHighlight} from '@/components/ui/pdfNoteHighlights';
 import { normalizeProxyableUrl } from "@/modules/knowledge/utils/request";
 import { isSingleEnglishWord } from "@/modules/knowledge/api/translation";
 import { paragraphSelectionsOverlap } from "./paragraphSelection";
@@ -40,14 +42,38 @@ import { extractPdfSelectionContext } from "@/components/ui/pdfSelectionContext"
 import { normalizePdfSelectionText } from "@/components/ui/pdfSelectionText";
 
 import "./index.scss";
+import "@/components/ui/PdfPaperReader.css";
+import ParsedDocumentPreview, { type ParsedPreviewTarget } from "./ParsedDocumentPreview";
 import type { ExcelSelection } from "./renderers/render-excel";
 
 export interface FileViewerRef {
   exportImagePdf: () => Promise<void>;
   getPdfData: () => ArrayBuffer | null;
+  getPdfVersion: () => object | null;
 }
 
 interface FileViewerProps {
+  parsedFallbackTarget?: ParsedPreviewTarget;
+  paperMode?: boolean;
+  pdfScrollSync?: PdfScrollSyncEndpoint;
+  pdfToolbarMode?: "full" | "navigation" | "none";
+  pdfSelectableText?: boolean;
+  onPdfNoteSelection?: (selection: PdfTextSelection, note: string, color: PdfNoteColor, id: string) => Promise<void>;
+  pdfNoteHighlights?: PdfNoteHighlight[];
+  onPdfNoteHighlightClick?: (id:string) => void;
+  pdfHeaderCenter?: ReactNode;
+  pdfHeaderStart?: ReactNode;
+  pdfHeaderEnd?: ReactNode | ((tools: ReactNode) => ReactNode);
+  onPdfStudyOpenChange?: (open: boolean) => void;
+  studyResultsHost?: HTMLElement | null;
+  onOpenStudyResults?: () => void;
+  onPdfIRDocumentChange?: (document: import("@/modules/knowledge/api/pdfIR").PdfIRDocument | undefined) => void;
+  onPdfOutlineChange?: (outline: import("@/modules/knowledge/api/pdfOutline").PdfNativeOutlineItem[]) => void;
+  pdfNavigateTo?: {id: string; requestId: number};
+  pdfQuoteRequest?: {quote: string; requestId: number};
+  pdfNavigateToPage?: {page: number; requestId: number};
+  pdfNavigateToPosition?: {page:number;progress:number;requestId:number;sourceLocator?:boolean;bbox?:number[]};
+  pdfIRTarget?: import("@/modules/knowledge/api/pdfIR").PdfIRTarget;
   renderMarkdown?: (markdown: string) => ReactNode;
   data?: ArrayBuffer;
   onPreviewError?: () => void;
@@ -213,6 +239,8 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
     return "unknown";
   }, [fileSuffix]);
 
+  const useParsedFallback = fileType === "unknown" && !!props.parsedFallbackTarget;
+
   const handlePreviewSelection = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     if (event.target instanceof Node && textSelectionActionRef.current?.contains(event.target)) return;
     if (props.paragraphSelectionMode) {
@@ -294,6 +322,10 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
   );
 
   useEffect(() => {
+    if (useParsedFallback) {
+      setFileData(null); setLoading(false); setPreviewError(null);
+      return;
+    }
     if (props.data !== undefined) {
       setFileData(props.data); setLoading(false); setPreviewError(null);
       return;
@@ -323,7 +355,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
         setFileData(null);
       });
     return () => { cancelled = true; };
-  }, [resolvedFileUrl, getFileData, props.data, onPreviewError]);
+  }, [resolvedFileUrl, getFileData, props.data, onPreviewError, useParsedFallback]);
 
   useEffect(() => {
     if (!fileData || (fileType !== "image" && fileType !== "video" && fileType !== "audio")) {
@@ -370,6 +402,18 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
     }
   }, [fileData, fileType]);
 
+  const [pdfFingerprint, setPdfFingerprint] = useState<{data: ArrayBuffer; hash: string}>();
+  useEffect(() => {
+    let cancelled = false;
+    if (props.pdfIRTarget && fileType === "pdf" && fileData && globalThis.crypto?.subtle) {
+      const source = fileData;
+      void crypto.subtle.digest("SHA-256", source.slice(0)).then(digest => {
+        if (!cancelled) setPdfFingerprint({data: source, hash: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")});
+      }).catch(() => { if (!cancelled) setPdfFingerprint(undefined); });
+    }
+    return () => { cancelled = true; };
+  }, [fileData, fileType, props.pdfIRTarget?.dataset, props.pdfIRTarget?.document]);
+
   const renderFile = useMemo(() => {
     if (!fileData) {
       return null;
@@ -384,6 +428,26 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
       case "pdf":
         return pdfPreviewData ? (
           <RenderPdf
+            pdfScrollSync={props.pdfScrollSync}
+            paperMode={props.paperMode}
+            pdfToolbarMode={props.pdfToolbarMode}
+            pdfSelectableText={props.pdfSelectableText}
+            pdfHeaderStart={props.pdfHeaderStart}
+            pdfHeaderCenter={props.pdfHeaderCenter}
+            pdfHeaderEnd={props.pdfHeaderEnd}
+            key={`${props.pdfIRTarget?.dataset || ""}:${props.pdfIRTarget?.document || ""}:${props.file || ""}`}
+            onStudyOpenChange={props.onPdfStudyOpenChange}
+            pdfIRTarget={props.pdfIRTarget}
+            studyResultsHost={props.studyResultsHost} onOpenStudyResults={props.onOpenStudyResults}
+            onPdfIRDocumentChange={props.onPdfIRDocumentChange}
+            onPdfOutlineChange={props.onPdfOutlineChange}
+            pdfNavigateTo={props.pdfNavigateTo}
+            pdfQuoteRequest={props.pdfQuoteRequest}
+            pdfNavigateToPage={props.pdfNavigateToPage}
+            pdfNavigateToPosition={props.pdfNavigateToPosition}
+            savedNoteHighlights={props.pdfNoteHighlights}
+            onNoteHighlightClick={props.onPdfNoteHighlightClick}
+            pdfSourceHash={pdfFingerprint?.data === fileData ? pdfFingerprint?.hash : undefined}
             className="scroll-container"
             style={{
               height: "100%",
@@ -393,6 +457,7 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
             metadata={meta}
             content={content}
             onAskSelection={props.onPdfSelection}
+            onNoteSelection={props.onPdfNoteSelection}
             askSelectionLabel={t("knowledge.askPdfSelection")}
             onTranslateSelection={props.onPdfTranslateSelection}
             onRetranslateSelection={props.onPdfRetranslateSelection}
@@ -402,8 +467,6 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
             translateSelectionLabel={t("knowledge.translateSelection")}
             translateSelectionDisabled={!props.translationConfigured}
             translateSelectionDisabledTip={t("knowledge.translationConfigureTip")}
-            translateSelectionConfigureLabel={t("knowledge.translationConfigureAction")}
-            translateSelectionConfigureUrl="/settings?section=model_defaults&service=translation"
             learningSelectionActions={props.learningSelectionActions}
             onLearningSelection={props.onLearningSelection}
             onPdfKindDetected={props.onPdfKindDetected}
@@ -496,11 +559,31 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
     mediaObjectUrl,
     meta,
     pdfPreviewData,
+    pdfFingerprint,
+    props.pdfIRTarget,
+    props.pdfScrollSync,
+    props.pdfToolbarMode,
+    props.pdfSelectableText,
+    props.paperMode,
+    props.studyResultsHost, props.onOpenStudyResults,
+    props.onPdfIRDocumentChange,
+    props.onPdfOutlineChange,
+    props.pdfNavigateTo,
+    props.pdfNavigateToPage,
+    props.pdfQuoteRequest,
+    props.pdfNavigateToPosition,
+    props.pdfNoteHighlights,
+    props.onPdfNoteHighlightClick,
+    props.pdfHeaderStart,
+    props.pdfHeaderCenter,
+    props.pdfHeaderEnd,
+    props.file,
     props.fileName,
     props.renderMarkdown,
     props.onPreviewError,
     onPreviewError,
     props.onPdfSelection,
+    props.onPdfNoteSelection,
     props.onPdfKindDetected,
     props.onPdfTranslateSelection,
     props.onPdfViewPositionChange,
@@ -542,12 +625,21 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
     () => ({
       exportImagePdf,
       getPdfData: () => fileData && fileType === "pdf" ? fileData.slice(0) : null,
+      getPdfVersion: () => fileType === "pdf" ? fileData ?? null : null,
     }),
     [exportImagePdf, fileData, fileType],
   );
 
   return (
     <div className={`file-viewer-container${props.paragraphSelectionMode?" is-paragraph-selecting":""}`}>
+      {fileType === "pdf" && (loading || !fileData || !pdfPreviewData) && (props.pdfHeaderStart || props.pdfHeaderEnd) && <div className="pdf-reader-workspace" style={{flexShrink:0}}>
+        <nav className="pdf-reader-modebar pdf-reader-header" aria-label={t("pdfReader.reading")}>
+          <div className="pdf-reader-header-start">{props.pdfHeaderStart}</div>
+          {props.pdfHeaderCenter && <div className="paper-mode-switch-slot">{props.pdfHeaderCenter}</div>}
+          <div />
+          <div className="pdf-reader-header-end">{typeof props.pdfHeaderEnd === "function" ? props.pdfHeaderEnd(null) : props.pdfHeaderEnd}</div>
+        </nav>
+      </div>}
       {props.paragraphSelectionMode?<div className="file-viewer-paragraph-selection-panel"><div className="file-viewer-paragraph-selection-bar"><span>{t("learning.paragraphSelectionInstruction")}</span><strong>{t("learning.paragraphSelectionCount",{count:paragraphSelections.length})}</strong>{paragraphSelections.length?<button type="button" onClick={()=>setParagraphSelections([])}>{t("learning.clearParagraphSelections")}</button>:null}<button type="button" onClick={props.onParagraphSelectionCancel}>{t("learning.exitParagraphSelection")}</button><button type="button" disabled={!paragraphSelections.length} onClick={()=>props.onParagraphSelectionConfirm?.(paragraphSelections)}>{t("common.confirm")}</button></div>{paragraphSelections.length?<div className="file-viewer-paragraph-selection-list">{paragraphSelections.map((item,index)=><div key={`${item.page}-${item.text}-${index}`} title={item.text}><span>{index+1}. {item.text}</span><button type="button" aria-label={t("learning.removeSelectedParagraph",{index:index+1})} onClick={()=>setParagraphSelections(current=>current.filter((_,currentIndex)=>currentIndex!==index))}>×</button></div>)}</div>:null}</div>:null}
       <div ref={previewRef} className="file-viewer-content" onMouseUp={handlePreviewSelection}>
         {textSelectionAction&&!props.paragraphSelectionMode ? (
@@ -615,9 +707,14 @@ const FileViewer = forwardRef<FileViewerRef, FileViewerProps>((props, ref) => {
             >{action.label}</button>)}
           </span>
         ) : null}
-        {loading && renderLoading}
-        {!loading && !fileData && renderEmpty}
-        {!loading && fileData && renderFile}
+        {useParsedFallback && props.parsedFallbackTarget ? <ParsedDocumentPreview
+          key={`${props.parsedFallbackTarget.dataset}/${props.parsedFallbackTarget.document}`}
+          {...props.parsedFallbackTarget}
+        /> : <>
+          {loading && renderLoading}
+          {!loading && !fileData && renderEmpty}
+          {!loading && fileData && renderFile}
+        </>}
       </div>
     </div>
   );

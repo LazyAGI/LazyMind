@@ -5,6 +5,7 @@ Routes:
     POST /api/writer/documents:convert   Convert Writer document content.
     POST /api/document/actions:invoke    Invoke a shared built-in document action.
     POST /api/document:inspect           Inspect Markdown or Writer IR content.
+    POST /api/document:normalize-generated Normalize generated Markdown headings.
     GET  /api/document/providers         List registered document providers.
     POST /api/subagent/tasks:cancel      LazyMind task cancellation callback.
 """
@@ -25,7 +26,7 @@ from typing import Any, Dict, List, Literal, Optional
 import httpx
 import yaml
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from lazymind.chat.engine.tool_auth import inject_tool_config
 from lazyllm.tools.writer.data_models import WriterDocument
@@ -38,6 +39,7 @@ from lazymind.document_tools import (
     list_document_providers,
     sync_writer_documents,
 )
+from lazymind.document_tools.artifacts import normalize_generated_markdown
 from lazymind.config import config
 from lazymind.model_config import inject_model_config
 from lazymind.workflow_sdk import WorkflowClient
@@ -125,10 +127,13 @@ class TaskCancelRequest(BaseModel):
     task_id: Optional[str] = None
     conversation_id: Optional[str] = None
     history_id: Optional[str] = None
+    attempt_id: Optional[str] = None
+    lease_token: Optional[str] = None
 
 
 class TaskCancelResponse(BaseModel):
     ok: bool
+    executor_stopped: Optional[bool] = None
 
 
 class WorkflowDriverRequest(BaseModel):
@@ -158,7 +163,7 @@ class WriterDocumentConvertRequest(BaseModel):
     target_format: Literal['markdown', 'lmd', 'latex']
     content: str
     document_id: str = 'writer-document'
-    language: Literal['zh-CN', 'en-US'] = 'zh-CN'
+    language: Literal['zh-CN', 'en-US'] | None = None
     materialized_numbering: bool = True
 
 
@@ -170,6 +175,7 @@ class PptExportPage(BaseModel):
 class PptExportRequest(BaseModel):
     pages: List[PptExportPage]
     filename: Optional[str] = None
+    embed_fonts: bool = True
 
 
 def _writer_artifact(result: dict, key: Optional[str] = None) -> str:
@@ -193,6 +199,7 @@ class WorkflowActionInvokeRequest(BaseModel):
     arguments: Dict[str, Any] = Field(default_factory=dict)
     artifact_store: str = ''
     llm_config: Optional[Dict[str, Any]] = None
+    generation_responses: Optional[list[Dict[str, Any]]] = None
     tool_config: Optional[Dict[str, Any]] = None
 
 
@@ -209,6 +216,10 @@ class DocumentActionInvokeRequest(BaseModel):
 class DocumentInspectRequest(BaseModel):
     artifact: Any
     document_schema: str = Field(default='', alias='schema')
+
+
+class GeneratedMarkdownRequest(BaseModel):
+    text: str
 
 
 @router.post(
@@ -319,6 +330,11 @@ def inspect_document_artifact(request: DocumentInspectRequest) -> Dict[str, Any]
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+@router.post('/api/document:normalize-generated', summary='Normalize generated Markdown headings')
+def normalize_generated_document(request: GeneratedMarkdownRequest) -> Dict[str, str]:
+    return {'text': normalize_generated_markdown(request.text)}
+
+
 @router.get('/api/document/providers', summary='List document providers')
 def document_providers() -> Dict[str, Any]:
     return {'providers': list_document_providers()}
@@ -408,7 +424,12 @@ def invoke_workflow_action(request: WorkflowActionInvokeRequest) -> Dict[str, An
             kwargs['artifact_store'] = request.artifact_store
         if 'slot' in parameters:
             kwargs['slot'] = request.slot
-        return {'result': tool(**kwargs)}
+        from lazymind.chat.workflow.action_generation import generation_scope, GenerationRequired
+        try:
+            with generation_scope(request.generation_responses):
+                return {'result': tool(**kwargs)}
+        except GenerationRequired as pending:
+            return {'result': {'status': 'needs_generation', 'generation_request': pending.request}}
     except HTTPException:
         raise
     except DocumentActionError as exc:
@@ -432,11 +453,15 @@ def invoke_workflow_action(request: WorkflowActionInvokeRequest) -> Dict[str, An
         ) from exc
     except ValueError as exc:
         code = str(getattr(exc, 'error_code', 'WORKFLOW_ACTION_INVALID'))
+        logger.warning('Workflow artifact action rejected: workflow=%s action=%s phase=%s code=%s reason=%s',
+                       request.workflow_id, request.action, request.phase, code, str(exc))
         detail: Dict[str, Any] = {'code': code, 'message': str(exc)}
         detail.update(getattr(exc, 'details', {}) or {})
         status = 409 if code in {'SELECTION_AMBIGUOUS', 'SELECTION_STALE'} else 422
         raise HTTPException(status_code=status, detail=detail) from exc
     except TypeError as exc:
+        logger.warning('Workflow artifact action arguments rejected: workflow=%s action=%s phase=%s reason=%s',
+                       request.workflow_id, request.action, request.phase, str(exc))
         raise HTTPException(
             status_code=422,
             detail={'code': 'WORKFLOW_ACTION_INVALID', 'message': str(exc)},
@@ -476,7 +501,8 @@ async def workflow_driver(req: WorkflowDriverRequest) -> WorkflowDriverResponse:
     return WorkflowDriverResponse(message=result['message'])
 
 
-@router.post('/api/workflow/task-cancel', response_model=TaskCancelResponse, summary='Cancel a running SubAgent task')
+@router.post('/api/workflow/task-cancel', response_model=TaskCancelResponse, response_model_exclude_none=True,
+             summary='Cancel a running SubAgent task')
 async def task_cancel(req: TaskCancelRequest) -> TaskCancelResponse:
     """Enqueue a cancel signal for a running SubAgent ReAct loop.
 
@@ -490,6 +516,7 @@ async def task_cancel(req: TaskCancelRequest) -> TaskCancelResponse:
     """
     from lazymind.chat.service.chat_service import _active_sessions, _active_turn_sessions
     from lazymind.chat.engine.agent_runtime.cancellation import request_cancel
+    from lazymind.chat.engine.agent_runtime.steering import steering_registry
     try:
         sid: Optional[str] = None
         if req.conversation_id:
@@ -499,9 +526,47 @@ async def task_cancel(req: TaskCancelRequest) -> TaskCancelResponse:
             sid = req.task_id
 
         if not sid:
+            # In router mode the parent process receives Core callbacks while
+            # the active chat session (and steering inbox) lives in exactly one
+            # child worker. Fan the cancellation out to the current workers;
+            # non-owners answer ``ok: false`` and the owner closes steering
+            # acceptance before interrupting its ReAct loop.
+            if (
+                req.conversation_id
+                and config['enable_router']
+                and not config['router_child_proxied_only']
+            ):
+                from lazymind.router.core.registry import get_global_registry
+
+                workers = await get_global_registry().list_active_instances()
+                urls = sorted({worker.url.rstrip('/') for worker in workers})
+                headers = {
+                    'X-LazyMind-Internal-Token': str(config['core_internal_token'] or ''),
+                }
+                async with httpx.AsyncClient(timeout=5.0, trust_env=False, headers=headers) as client:
+                    for url in urls:
+                        try:
+                            response = await client.post(
+                                f'{url}/api/workflow/task-cancel',
+                                json=req.model_dump(),
+                            )
+                            body = response.json()
+                        except (httpx.HTTPError, ValueError):
+                            continue
+                        if response.status_code == 200 and body.get('ok') is True:
+                            return TaskCancelResponse(ok=True)
             return TaskCancelResponse(ok=False)
 
+        if req.conversation_id:
+            steering_registry.stop_accepting_for_session(req.conversation_id, sid)
         request_cancel(sid)
+        if req.task_id and req.attempt_id and req.lease_token:
+            # Only the parent process owns the Workflow Executor, including in
+            # router mode. Model workers cannot confirm this attempt's exit.
+            from lazymind.chat.workflow.remote_executor import workflow_attempt_is_running
+
+            return TaskCancelResponse(ok=True, executor_stopped=not workflow_attempt_is_running(
+                req.attempt_id, req.lease_token))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
     return TaskCancelResponse(ok=True)
@@ -554,6 +619,11 @@ async def export_ppt_from_html(req: PptExportRequest):
         document = re.search(r'(?is)(<!doctype\s+html\b[\s\S]*?</html>|<html\b[\s\S]*?</html>)', value)
         return document.group(1).strip() if document else value
 
+    def export_error_for_log(detail: str) -> str:
+        detail = re.sub(r'''(?i)data:[^\s"'<>]+''', 'data:[redacted]', detail)
+        detail = re.sub(r'''(?i)(https?://[^\s"'<>?]+)\?[^\s"'<>]+''', r'\1?[redacted]', detail)
+        return detail.strip()[-4000:]
+
     workspace = Path(os.environ.get('LAZYMIND_SUBAGENT_WORKSPACE') or '/data/subagent')
     job_id = f'ppt_export_{uuid.uuid4().hex[:12]}'
     deck_dir = workspace / '.ppt_on_demand' / job_id
@@ -575,10 +645,14 @@ async def export_ppt_from_html(req: PptExportRequest):
         if os.name == 'nt':
             options['creationflags'] = subprocess.CREATE_NO_WINDOW
         export_env = os.environ.copy()
+        export_env['LAZYMIND_FONT_SUBSET_PYTHON'] = sys.executable
         if export_env.get('LAZYMIND_NODE_RUN_AS_NODE', '').strip().lower() == 'true':
             export_env['ELECTRON_RUN_AS_NODE'] = '1'
+        args = [export_node, export_cli, '--deck-dir', str(deck_dir), '--force']
+        if not req.embed_fonts:
+            args.append('--no-embed-fonts')
         process = await asyncio.create_subprocess_exec(
-            export_node, export_cli, '--deck-dir', str(deck_dir), '--force',
+            *args,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             env=export_env, **options,
         )
@@ -586,6 +660,8 @@ async def export_ppt_from_html(req: PptExportRequest):
         raw = stdout.decode('utf-8', errors='replace')
         if process.returncode != 0:
             detail = stderr.decode('utf-8', errors='replace') or raw
+            logger.error('PPTX export failed: job=%s pages=%d exit_code=%s error=%s',
+                         job_id, len(pages), process.returncode, export_error_for_log(detail))
             shutil.rmtree(deck_dir, ignore_errors=True)
             raise HTTPException(status_code=502, detail=f'ppt-export failed: {detail[-1500:]}')
     else:
@@ -594,8 +670,11 @@ async def export_ppt_from_html(req: PptExportRequest):
             or 'http://ppt-export:8099'
         ).rstrip('/')
         url = f'{export_base}/export'
+        export_body: Dict[str, Any] = {'deck_dir': str(deck_dir)}
+        if not req.embed_fonts:
+            export_body['embed_fonts'] = False
         request = urllib.request.Request(
-            url, data=json.dumps({'deck_dir': str(deck_dir)}).encode('utf-8'),
+            url, data=json.dumps(export_body).encode('utf-8'),
             headers={'Content-Type': 'application/json'}, method='POST',
         )
         try:
@@ -603,6 +682,7 @@ async def export_ppt_from_html(req: PptExportRequest):
                 raw = response.read().decode('utf-8', errors='replace')
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode('utf-8', errors='replace') if exc.fp else str(exc)
+            logger.error('PPTX export failed: job=%s pages=%d upstream_status=%s', job_id, len(pages), exc.code)
             shutil.rmtree(deck_dir, ignore_errors=True)
             raise HTTPException(status_code=502, detail=f'ppt-export failed: {detail[:1500]}') from exc
         except Exception as exc:
@@ -614,6 +694,11 @@ async def export_ppt_from_html(req: PptExportRequest):
     except json.JSONDecodeError:
         payload = {}
     ok = isinstance(payload, dict) and (payload.get('status') == 'ok' or payload.get('success') is True)
+    if ok and not req.embed_fonts and payload.get('fontEmbeddingEnabled') is not False:
+        shutil.rmtree(deck_dir, ignore_errors=True)
+        raise HTTPException(
+            status_code=502, detail='The installed PPTX exporter does not support exporting without embedded fonts.',
+        )
     pptx_path = deck_dir / f'{job_id}.pptx'
     if not pptx_path.exists():
         candidates = list(deck_dir.glob('*.pptx'))
@@ -624,6 +709,8 @@ async def export_ppt_from_html(req: PptExportRequest):
             if isinstance(payload, dict)
             else ''
         )
+        logger.error('PPTX export produced no file: job=%s pages=%d exporter_ok=%s error=%s',
+                     job_id, len(pages), ok, export_error_for_log(detail))
         shutil.rmtree(deck_dir, ignore_errors=True)
         raise HTTPException(status_code=502, detail=detail or 'PPTX not produced')
 
@@ -648,3 +735,63 @@ async def export_ppt_from_html(req: PptExportRequest):
         filename=filename,
         background=BackgroundTask(cleanup, str(temp_path)),
     )
+
+
+class WorkflowOptimizeRequest(BaseModel):
+    assessment_only: bool = False
+    evaluation_wait_supported: bool = False
+    reuse: List[Dict[str, Any]] = Field(default_factory=list, max_length=8)
+    mechanism_version: int = 0
+    experiments: List[Dict[str, Any]] = Field(default_factory=list)
+    execution: Optional[Dict[str, Any]] = None
+    references: List[Dict[str, Any]] = Field(default_factory=list)
+    requirements: List[Dict[str, str]] = Field(default_factory=list)
+    comparison: Optional[Dict[str, Any]] = None
+    criteria: List[Dict[str, str]] = Field(default_factory=list)
+    workflow_mode: str = 'dynamic'
+    runtime: str = ''
+    session_id: str
+    step_id: str
+    result: str
+    intent: str
+    workflow_yaml: str
+    state_yaml: str
+    artifacts: str
+    history: List[str] = Field(default_factory=list)
+    llm_config: Optional[Dict[str, Any]] = None
+
+
+@router.post('/api/workflow/optimize', summary='Evaluate a conversation workflow amendment')
+async def workflow_optimize(req: WorkflowOptimizeRequest):
+    import asyncio
+    from lazyllm.module.llms.onlinemodule.base.model_outcome import ModelCallError
+    from lazymind.chat.workflow.adaptive_optimizer import optimize_workflow
+    from lazymind.chat.workflow.adaptive_evidence import AdaptiveEvidenceUnavailable
+    from lazymind.vision_model import VisionModelUnavailable
+    try:
+        return await asyncio.to_thread(optimize_workflow, req.model_dump())
+    except (AdaptiveEvidenceUnavailable, VisionModelUnavailable) as exc:
+        logger.warning('Workflow evidence could not be inspected for %s: %s', req.session_id, exc)
+        raise HTTPException(status_code=422, detail={
+            'code': 'WORKFLOW_OPTIMIZER_EVIDENCE_UNAVAILABLE',
+            'message': str(exc),
+        }) from exc
+    except ModelCallError as exc:
+        failure = exc.terminal.failure
+        logger.warning('Workflow model failed for %s: %s', req.session_id,
+                       failure.public_dict() if failure else 'unclassified')
+        raise HTTPException(status_code=503, detail={
+            'code': 'WORKFLOW_OPTIMIZER_MODEL_FAILED',
+            'failure': failure.public_dict() if failure else {},
+        }) from exc
+    except ValidationError as exc:
+        failures = [{'path': error['loc'], 'type': error['type'], 'message': error['msg']}
+                    for error in exc.errors(include_input=False, include_context=False, include_url=False)]
+        logger.warning('Workflow optimization returned invalid output for %s: %s', req.session_id, failures)
+        raise HTTPException(status_code=422, detail={
+            'code': 'WORKFLOW_OPTIMIZER_INVALID_OUTPUT',
+            'message': 'Optimizer output did not satisfy the workflow schema',
+        }) from exc
+    except Exception as exc:
+        logger.exception('Workflow optimization failed for %s', req.session_id)
+        raise HTTPException(status_code=503, detail='Workflow optimization failed') from exc

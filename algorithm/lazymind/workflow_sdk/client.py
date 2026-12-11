@@ -16,6 +16,8 @@ import httpx
 from .input_bindings import normalize_input_bindings
 
 CONTRACT_VERSION = 'workflow.v1'
+MAX_SKILL_ZIP_BYTES = 100 << 20
+SKILL_ZIP_SUBMISSION_TIMEOUT = 300.0
 
 
 class WorkflowClientError(RuntimeError):
@@ -58,6 +60,7 @@ class AdvanceRequest:
     handoff: bool = False
     retry_origin: str = 'automatic'
     command_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    resume_for_rerun: bool = False
 
 
 @dataclass(frozen=True)
@@ -168,10 +171,11 @@ class WorkflowClient:
                                       status_code=response.status_code) from exc
         if response.status_code >= 400 or (isinstance(body, dict) and (
                 body.get('ok') is False or body.get('code', 0) not in (0, '0', None))):
-            error = body.get('error', {}) if isinstance(body, dict) else {}
-            error = error if isinstance(error, dict) else {}
-            data = body.get('data', {}) if isinstance(body, dict) else {}
+            data = body.get('data', body.get('result', {})) if isinstance(body, dict) else {}
             data = data if isinstance(data, dict) else {}
+            error = body.get('error') if isinstance(body, dict) else {}
+            error = error or data.get('error') or {}
+            error = error if isinstance(error, dict) else {}
             raise WorkflowClientError(
                 str(data.get('error_code') or error.get('code') or 'WORKFLOW_REQUEST_FAILED'),
                 str(data.get('error_message') or error.get('message')
@@ -456,6 +460,9 @@ class WorkflowClient:
                    'workflow_mode': request.workflow_mode,
                    'retry_origin': request.retry_origin,
                    'steps': [asdict(step) for step in request.steps]}
+        if request.resume_for_rerun:
+            payload['resume_for_rerun'] = True
+            payload['trigger_history_id'] = self.trigger_history_id
         if self.enable_tool_retrieval is not None:
             payload['parent_agentic_config'] = {'enable_tool_retrieval': self.enable_tool_retrieval}
         if self.trace_context is not None:
@@ -519,12 +526,14 @@ class WorkflowClient:
 
     def create_workflow_draft(self, name: str, skill_id: str = '', revision_id: str = '',
                               tree_hash: str = '', files: Optional[Dict[str, str]] = None,
-                              source_type: str = '') -> WorkflowResponse:
+                              source_type: str = '', *, idempotency_key: str = '',
+                              task_context: Optional[Dict[str, Any]] = None, diagnose: bool = False) -> WorkflowResponse:
         source_type = source_type or ('skill' if skill_id else 'blank')
         return self._decode(self.transport.post(
             self.base_url + '/workflow-authoring/v1/drafts',
             json={'name': name, 'skill_id': skill_id, 'revision_id': revision_id,
-                  'tree_hash': tree_hash, 'files': files or {}, 'source_type': source_type},
+                  'tree_hash': tree_hash, 'files': files or {}, 'source_type': source_type,
+                  'idempotency_key': idempotency_key, 'task_context': task_context, 'diagnose': diagnose},
             headers=self._headers(), timeout=self.timeout,
         ))
 
@@ -563,6 +572,19 @@ class WorkflowClient:
             headers=self._headers(), timeout=self.timeout,
         ))
 
+    def update_workflow_draft_files(self, draft_id: str, files: Dict[str, str],
+                                    expected_version: int, *, diagnose: bool = True,
+                                    request_update: str = '',
+                                    task_context: Optional[Dict[str, Any]] = None) -> WorkflowResponse:
+        """Atomically update related files against one observed draft version."""
+        return self._decode(self.transport.put(
+            f'{self.base_url}/workflow-authoring/v1/drafts/{quote(draft_id, safe="")}/files',
+            json={'files': files, 'expected_version': expected_version, 'diagnose': diagnose,
+                  'request_update': request_update,
+                  **({'task_context': task_context} if task_context is not None else {})},
+            headers=self._headers(), timeout=self.timeout,
+        ))
+
     def validate_workflow_draft(self, draft_id: str) -> WorkflowResponse:
         return self._decode(self.transport.post(
             f'{self.base_url}/workflow-drafts/{quote(draft_id, safe="")}:validate',
@@ -577,6 +599,19 @@ class WorkflowClient:
         return self._decode(self.transport.post(
             f'{self.base_url}/workflow-authoring/v1/drafts/{quote(draft_id, safe="")}:publish',
             json={}, headers=self._headers(), timeout=self.timeout,
+        ))
+
+    def start_workflow_draft(self, draft_id: str, expected_version: int, conversation_id: str,
+                             request_context: str, workflow_mode: str,
+                             input_bindings: Optional[Dict[str, Any]] = None) -> WorkflowResponse:
+        """Start an unpublished conversation workflow from an exact authored draft."""
+        return self._decode(self.transport.post(
+            f'{self.base_url}/workflow-authoring/v1/drafts/{quote(draft_id, safe="")}:start',
+            json={'expected_version': expected_version, 'conversation_id': conversation_id,
+                  'request_context': request_context, 'workflow_mode': workflow_mode,
+                  'trigger_history_id': self.trigger_history_id,
+                  'input_bindings': normalize_input_bindings(input_bindings)},
+            headers=self._headers(), timeout=self.timeout,
         ))
 
     def start_skill_workflow_task(self, agent_type: str, skill: Dict[str, Any],
@@ -601,9 +636,16 @@ class WorkflowClient:
             'idempotency_key': command_id,
         }
         try:
+            request_timeout = self.timeout
+            if skill.get('zip_base64'):
+                # A 100 MiB ZIP expands to roughly 134 MiB of JSON before the
+                # server can acknowledge the task. Keep the normal short
+                # timeout for URL sources, but do not turn a large local upload
+                # into a false TASK_SUBMISSION_UNCERTAIN result.
+                request_timeout = max(request_timeout, SKILL_ZIP_SUBMISSION_TIMEOUT)
             response = self._decode(self.transport.post(
                 self.base_url + '/external-agent/workflow-tasks',
-                json=payload, headers=self._headers(command_id), timeout=self.timeout,
+                json=payload, headers=self._headers(command_id), timeout=request_timeout,
             ))
         except httpx.RequestError as exc:
             raise WorkflowClientError(
@@ -623,11 +665,11 @@ class WorkflowClient:
         path = Path(source.pop('zip_path')).expanduser()
         try:
             with path.open('rb') as archive:
-                content = archive.read((20 << 20) + 1)
+                content = archive.read(MAX_SKILL_ZIP_BYTES + 1)
         except OSError as exc:
             raise WorkflowClientError('SKILL_ZIP_UNREADABLE', f'Cannot read Skill ZIP: {exc}') from exc
-        if not content or len(content) > 20 << 20:
-            raise WorkflowClientError('SKILL_ZIP_INVALID', 'Skill ZIP must be non-empty and no larger than 20 MiB.')
+        if not content or len(content) > MAX_SKILL_ZIP_BYTES:
+            raise WorkflowClientError('SKILL_ZIP_INVALID', 'Skill ZIP must be non-empty and no larger than 100 MiB.')
         source['zip_base64'] = base64.b64encode(content).decode('ascii')
         return source
 

@@ -39,6 +39,7 @@ test("maps bridge methods to their exact IPC channels and arguments", async () =
   const ipc = fakeIPC();
   const bridge = createDesktopBridge(ipc);
   const cases = [
+    ["openExternal", ["https://example.org"], "lazymind:openExternal", ["https://example.org"]],
     ["recordingInputPermission", [], "lazymind:recordingInputPermission", []],
     ["recordingInputSettings", [], "lazymind:recordingInputSettings", []],
     ["recordingInputStart", [1000], "lazymind:recordingInputStart", [1000]],
@@ -46,8 +47,10 @@ test("maps bridge methods to their exact IPC channels and arguments", async () =
     ["recordingInputCancel", ["session"], "lazymind:recordingInputCancel", ["session"]],
     ["openLogsDir", [], "lazymind:openLogsDir", []],
     ["openDataDir", [], "lazymind:openDataDir", []],
+    ["openNotificationSettings", ["https://ignored.example"], "lazymind:openNotificationSettings", []],
     ["runtimeStatus", [], "lazymind:runtimeStatus", []],
-    ["agentIntegrationStatuses", [], "lazymind:agentIntegrationStatuses", []],
+    ["agentIntegrationStatuses", [], "lazymind:agentIntegrationStatuses", [false]],
+    ["agentIntegrationStatuses", [true], "lazymind:agentIntegrationStatuses", [true]],
     ["agentIntegrationAction", ["cursor", "connect"], "lazymind:agentIntegrationAction", ["cursor", "connect"]],
     ["executorIntegrationPolicies", [], "lazymind:executorIntegrationPolicies", []],
     ["executorIntegrationAction", ["codex", "disable"], "lazymind:executorIntegrationAction", ["codex", "disable"]],
@@ -55,7 +58,7 @@ test("maps bridge methods to their exact IPC channels and arguments", async () =
     ["agentExecutableBind", ["codex-cli", "D:\\Agents\\codex.exe"], "lazymind:agentExecutableBind", ["codex-cli", "D:\\Agents\\codex.exe"]],
     ["agentExecutableClear", ["codex-cli"], "lazymind:agentExecutableClear", ["codex-cli"]],
     ["assistantSessionSet", [{ access_token: "access" }], "lazymind:assistantSessionSet", [{ access_token: "access" }]],
-    ["assistantSessionClear", [], "lazymind:assistantSessionClear", []],
+    ["assistantSessionClear", [{ expected_session: { access_token: "old" } }], "lazymind:assistantSessionClear", [{ expected_session: { access_token: "old" } }]],
     ["restartRuntime", [], "lazymind:restartRuntime", []],
     ["restartRuntime", [{ reload: false }], "lazymind:restartRuntime", [{ reload: false }]],
     ["resetRuntime", ["all"], "lazymind:resetRuntime", ["all"]],

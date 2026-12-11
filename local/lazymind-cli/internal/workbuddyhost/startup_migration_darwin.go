@@ -8,29 +8,27 @@ import (
 	"time"
 
 	"lazymind/agentconnector/internal/desktopsetup"
-	"lazymind/agentconnector/internal/integrationstate"
 	"lazymind/agentconnector/internal/localfile"
 )
 
 func migrateDesktopStartup(ctx context.Context, home, account string) error {
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	unlock, err := desktopsetup.Lock(home, "workbuddy")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if !registered(home) {
+		return nil
+	}
 	return migrateLoginEnvironment(bounded, home, account, launchEnvironment{bounded})
 }
 
 // Older installations only set the current login's environment. Install their
 // persistent login job once, without turning ordinary supervision into repair.
 func migrateLoginEnvironment(ctx context.Context, home, account string, env startupEnvironment) error {
-	unlock, err := desktopsetup.Lock(home, "workbuddy")
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	if err := ctx.Err(); err != nil {
-		return err
-	}
-	choice, err := integrationstate.Read(home, "workbuddy")
-	if err != nil || choice != nil && !*choice {
 		return err
 	}
 	dir := filepath.Join(home, "workbuddy-workflow")
@@ -54,11 +52,6 @@ func migrateLoginEnvironment(ctx context.Context, home, account string, env star
 			return nil
 		} else if !os.IsNotExist(err) {
 			return err
-		}
-		if choice != nil {
-			// New installs persist a choice before setup; a failed new install is
-			// not a legacy installation to silently finish in the background.
-			return nil
 		}
 	}
 	// Revalidate under the setup lock: account failures and disabled pairings

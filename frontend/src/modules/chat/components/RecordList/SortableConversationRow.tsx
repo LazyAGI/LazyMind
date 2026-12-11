@@ -1,3 +1,4 @@
+import { Tooltip } from "antd";
 import type { ReactNode } from "react";
 import { HolderOutlined } from "@ant-design/icons";
 import { useSortable } from "@dnd-kit/sortable";
@@ -35,7 +36,7 @@ export default function SortableConversationRow({
         listeners?.onPointerDown?.(event);
       }}
     >
-      {!hideDragHandle && <button
+      {!hideDragHandle && <Tooltip title={t("chat.reorderConversationHint")}><button
         ref={setActivatorNodeRef}
         {...attributes}
         {...listeners}
@@ -43,9 +44,8 @@ export default function SortableConversationRow({
         className="record-drag-handle"
         aria-disabled={disabled}
         aria-label={t("chat.reorderConversation", { name: title })}
-        title={t("chat.reorderConversationHint")}
         onClick={(event) => event.stopPropagation()}
-      ><HolderOutlined /></button>}
+      ><HolderOutlined /></button></Tooltip>}
       {children}
     </div>
   );

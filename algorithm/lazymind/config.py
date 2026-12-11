@@ -142,6 +142,12 @@ config = Config(prefix='LAZYMIND', home='~/.lazyllm_rag')
 _LAZYMIND_ROOT = os.path.dirname(__file__)
 config.add('runtime_mode', str, 'cloud', 'RUNTIME_MODE',
            description='LazyMind runtime mode profile: cloud or local.')
+config.add('workflow_phase1_enabled', bool, True, 'WORKFLOW_PHASE1_ENABLED',
+           description='Enable compact authoring receipts and lossless adaptive evidence pooling.')
+config.add('workflow_serial_advance_enabled', bool, True, 'WORKFLOW_SERIAL_ADVANCE_ENABLED',
+           description='Expose bounded serial advancement using existing runtime control gates.')
+config.add('workflow_evaluation_wait_enabled', bool, True, 'WORKFLOW_EVALUATION_WAIT_ENABLED',
+           description='Allow evidence-bound scheduling of intermediate workflow assessments.')
 
 # ---------------------------------------------------------------------------
 # Chat
@@ -187,6 +193,12 @@ config.add(
     'WORKFLOWS_DIR',
     description='Directory containing workflow packages. Each sub-directory is one workflow.',
 )
+config.add('paper_review_min_paper_count', int, 12, 'PAPER_REVIEW_MIN_PAPER_COUNT',
+           description='Default lower bound for F2 papers; explicit user counts take precedence.',
+           post_action=_require_positive_config_value('LAZYMIND_PAPER_REVIEW_MIN_PAPER_COUNT'))
+config.add('paper_review_max_paper_count', int, 20, 'PAPER_REVIEW_MAX_PAPER_COUNT',
+           description='Default upper bound for F2 papers, not a count to fill.',
+           post_action=_require_positive_config_value('LAZYMIND_PAPER_REVIEW_MAX_PAPER_COUNT'))
 config.add('model_config_path', str, 'dynamic', 'MODEL_CONFIG_PATH',
            description='Runtime model config YAML path. Shorthand aliases are auto-resolved to absolute paths.',
            alias={
@@ -333,7 +345,7 @@ config.add('context_compression_trigger_ratio', float, 0.9, 'CONTEXT_COMPRESSION
            description='Compress when estimated tokens reach this fraction of the effective input budget.')
 config.add('context_compression_target_ratio', float, 0.45, 'CONTEXT_COMPRESSION_TARGET_RATIO',
            description='Target fraction of the effective input budget after compression.')
-config.add('context_compression_reserved_output_tokens', int, 8192,
+config.add('context_compression_reserved_output_tokens', int, 32768,
            'CONTEXT_COMPRESSION_RESERVED_OUTPUT_TOKENS',
            description='Tokens reserved when computing the effective input budget; not a model output limit.')
 config.add(
@@ -547,12 +559,8 @@ config.add('evo_chat_source', str, None, 'EVO_CHAT_SOURCE', description='Evo cha
 
 os.environ.setdefault('LAZYLLM_READER_USE_CACHE', str(bool(config['reader_use_cache'])).lower())
 
-# MinerU online SSL: default verify (lazyllm mineru_ssl_verify=True).
-# Skip only when LAZYMIND_RUNTIME_MODE=local or LAZYLLM_MINERU_SSL_VERIFY=false.
-_runtime_mode = (config['runtime_mode'] or 'cloud').strip().lower()
-_ssl_verify_env = os.environ.get('LAZYLLM_MINERU_SSL_VERIFY', '').strip().lower()
-if _runtime_mode == 'local' or _ssl_verify_env in ('false', '0', 'no'):
-    os.environ['LAZYLLM_MINERU_SSL_VERIFY'] = 'false'
+# Local runtimes use the same certificate verification defaults as cloud.
+# Official MinerU alias compatibility lives in common.mineru_transport.
 
 config.add('memory_maintenance_workers', int, 2, 'MEMORY_MAINTENANCE_WORKERS',
            description='Dedicated shared Memory Review and Organizer worker capacity.')

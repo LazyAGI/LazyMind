@@ -1,5 +1,6 @@
 # Add your algorithm dependencies here. lazyllm[rag] is provided by the base image.
 httpx>=0.24.0
+filelock>=3.13
 python-multipart
 opensearch-py
 setuptools>=69.0.0,<80.0.0
@@ -19,6 +20,8 @@ fonttools>=4.0.0,<5.0.0
 uvicorn
 fastapi
 pymupdf==1.24.14
+# Paper attachment reading uses LazyLLM PDFReader without the optional RAG bundle.
+pypdf>=5.0.0,<6.0.0
 scikit-learn==1.6.1
 umap-learn>=0.5.7
 Levenshtein
@@ -38,6 +41,12 @@ jsonschema>=4
 markdown-it-py>=3.0.0,<5.0.0
 jieba>=0.42.1,<1
 pandas==2.3.3
+# Paper F4: explicit scientific execution dependencies (not just transitive ones).
+pydantic>=2,<3
+numpy>=1.26,<3
+scipy>=1.11,<2
+matplotlib==3.10.8
+seaborn==0.13.2
 opentelemetry-sdk>=1.27.0,<2.0.0
 opentelemetry-exporter-otlp-proto-http>=1.27.0,<2.0.0
 psycopg[binary]>=3,<4
@@ -52,3 +61,9 @@ nbconvert==7.17.1
 # context-manager contract. MCP 2.x changed that return shape and makes every
 # remote MCP connection fail before tools can be listed.
 mcp>=1.7.0,<2.0.0
+
+# Topic Explainer previews authored HTML with a locally installed browser.
+playwright>=1.50,<2
+
+# Topic Explainer typesets formulas without external scripts.
+latex2mathml==3.81.0

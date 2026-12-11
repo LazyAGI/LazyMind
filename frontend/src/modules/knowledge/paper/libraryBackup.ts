@@ -8,6 +8,8 @@ export function parseLibraryBackup(text: string): PaperLibraryData {
     const value = JSON.parse(text);
     if (!value || ![3, 4].includes(value.schemaVersion) || !['papers', 'folders', 'attachments', 'notes'].every(key => Array.isArray(value[key])))
         throw new Error('不是有效的文献库备份');
+    if (value.collectionTags !== undefined && (!Array.isArray(value.collectionTags) || !value.collectionTags.every((tag: unknown) => typeof tag === 'string')))
+        throw new Error('文献库备份的标签数据无效');
     if (value.schemaVersion === 4) {
         if (!value.papers.every((paper: PaperRecord) => paper?.id && typeof paper.metadata?.title === 'string' && Array.isArray(paper.metadata.authors) && paper.metadata.identifiers && Array.isArray(paper.attachmentIds) && Array.isArray(paper.noteIds)))
             throw new Error('文献库备份的论文数据无效');

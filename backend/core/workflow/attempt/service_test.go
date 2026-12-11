@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +33,28 @@ func queue(t *testing.T, service *Service, id, session, step string) {
 	if _, err := service.Queue(context.Background(), QueueRequest{AttemptID: id,
 		SessionID: session, StepID: step, Payload: json.RawMessage(`{"kind":"execute"}`)}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClaimReturnsPersistedDeadline(t *testing.T) {
+	db := orm.MigrateTestDB(t, &orm.WorkflowSession{}, &orm.WorkflowSessionStep{}, &orm.WorkflowOutbox{}, &orm.WorkflowEvent{})
+	if err := db.Create(&orm.WorkflowSession{ID: "session", CreateUserID: "owner"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	service := New(db.DB, Config{LeaseDuration: time.Minute})
+	now := time.Now().UTC().Truncate(time.Second).Add(123456789 * time.Nanosecond)
+	service.now = func() time.Time { return now }
+	queue(t, service, "attempt", "session", "step")
+	claim, err := service.Claim(t.Context(), "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored orm.WorkflowSessionStep
+	if err := db.First(&stored, "id = ?", claim.AttemptID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.LeaseExpiresAt == nil || !claim.LeaseExpiresAt.Equal(*stored.LeaseExpiresAt) {
+		t.Fatalf("claim deadline %v differs from stored deadline %v", claim.LeaseExpiresAt, stored.LeaseExpiresAt)
 	}
 }
 
@@ -314,5 +338,114 @@ func TestNativeRoutingIgnoresExternalExecutorOverride(t *testing.T) {
 	claim, err := service.ClaimForHost(t.Context(), "native-worker", "lazymind")
 	if err != nil || claim.AttemptID != "native-attempt" {
 		t.Fatalf("native routing changed: %+v %v", claim, err)
+	}
+}
+
+func TestClaimHookSharesTheLeaseTransaction(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint(fail), func(t *testing.T) {
+			service, db := testService(t)
+			queue(t, service, "hook-attempt", "hook-session", "step")
+			calls := 0
+			service.config.OnClaim = func(ctx context.Context, tx *gorm.DB, id string) error {
+				calls++
+				var row orm.WorkflowSessionStep
+				if err := tx.First(&row, "id = ?", id).Error; err != nil {
+					return err
+				}
+				if row.LeaseToken == "" || row.Status != "claimed" {
+					t.Fatal("hook ran before lease assignment")
+				}
+				if err := tx.Model(&orm.WorkflowOutbox{}).Where("attempt_id = ?", id).Update("payload_json", json.RawMessage(`{"frozen":true}`)).Error; err != nil {
+					return err
+				}
+				if fail {
+					return errors.New("freeze failed")
+				}
+				return nil
+			}
+			_, err := service.Claim(t.Context(), "native-worker")
+			if (err != nil) != fail || calls != 1 {
+				t.Fatalf("claim=%v calls=%d", err, calls)
+			}
+			var row orm.WorkflowSessionStep
+			if err := db.First(&row, "id = ?", "hook-attempt").Error; err != nil {
+				t.Fatal(err)
+			}
+			var outbox orm.WorkflowOutbox
+			if err := db.First(&outbox, "attempt_id = ?", row.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if fail && (row.Status != "queued" || row.LeaseToken != "" || strings.Contains(string(outbox.PayloadJSON), "frozen")) {
+				t.Fatal("failed snapshot did not roll back claim")
+			}
+			if !fail && !strings.Contains(string(outbox.PayloadJSON), "frozen") {
+				t.Fatal("snapshot did not commit with lease")
+			}
+		})
+	}
+}
+
+// A rolled-back settlement must re-read its lease, not retry only the failed
+// UPDATE with a stale authorization snapshot.
+func TestTerminalContentionRetriesWholeSettlementAndRechecksLease(t *testing.T) {
+	for _, expire := range []bool{false, true} {
+		t.Run(fmt.Sprint(expire), func(t *testing.T) {
+			service, db := testService(t)
+			if err := db.AutoMigrate(&orm.WorkflowSession{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&orm.WorkflowSession{ID: "session", CreateUserID: "owner"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			queue(t, service, "contention-attempt", "session", "step")
+			claim, err := service.Claim(t.Context(), "worker")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var initialEvents int64
+			if err := db.Model(&orm.WorkflowEvent{}).Where("event_type = ?", "attempt.patch").Count(&initialEvents).Error; err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			if err := db.Callback().Update().After("gorm:update").Register("test:terminal_contention", func(tx *gorm.DB) {
+				if tx.Statement.Table == "plugin_session_steps" {
+					if values, ok := tx.Statement.Dest.(map[string]any); ok && values["status"] == "succeeded" {
+						calls++
+						if calls == 1 {
+							tx.AddError(errors.New("database is locked (517)"))
+							if expire {
+								service.now = func() time.Time { return claim.LeaseExpiresAt.Add(time.Second) }
+							}
+						}
+					}
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { db.Callback().Update().Remove("test:terminal_contention") })
+			err = service.Complete(t.Context(), claim.AttemptID, claim.LeaseToken, json.RawMessage(`{"summary":"verified"}`))
+			if expire && !errors.Is(err, ErrLeaseLost) {
+				t.Fatalf("expired lease accepted: %v", err)
+			}
+			if !expire && err != nil {
+				t.Fatal(err)
+			}
+			row, err := service.Attempt(t.Context(), claim.AttemptID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var count int64
+			if err := db.Model(&orm.WorkflowEvent{}).Where("event_type = ?", "attempt.patch").Count(&count).Error; err != nil {
+				t.Fatal(err)
+			}
+			if expire {
+				if row.Status != "claimed" || count != initialEvents {
+					t.Fatalf("rolled-back settlement leaked: %s %d", row.Status, count)
+				}
+			} else if row.Status != "succeeded" || calls != 2 || count != initialEvents+1 {
+				t.Fatalf("settlement not exactly once: %s calls=%d events=%d", row.Status, calls, count)
+			}
+		})
 	}
 }

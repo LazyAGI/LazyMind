@@ -10,6 +10,9 @@ from functools import wraps
 from http import HTTPStatus
 from io import BytesIO
 import json
+import hashlib
+import inspect
+import math
 import posixpath
 import re
 import threading
@@ -27,6 +30,12 @@ _PROTECTED_BODY = frozenset({
 _ACTIVE_POLICY = ContextVar('lazymind_provider_request_policy', default=None)
 _HOOK_LOCK = threading.Lock()
 _INSTALLED = False
+
+
+def _chat_completions_tools_require_no_reasoning(model):
+    name = str(model or '').lower()
+    return (bool(re.match(r'^gpt-5\.[456](?:[.-]|$)', name))
+            or name in {'gpt-6-sol', 'gpt-6-luna'})
 
 
 class ProviderRequestConfigurationError(ValueError):
@@ -117,10 +126,11 @@ def _sanitize_failed_response(response, policy):
 
 
 def _configuration_error_in_chain(error):
+    from lazyllm.module.llms.onlinemodule.base.protocol_ir import ProtocolCapabilityError
     seen = set()
     while error is not None and id(error) not in seen:
         seen.add(id(error))
-        if isinstance(error, ProviderRequestConfigurationError):
+        if isinstance(error, (ProviderRequestConfigurationError, ProtocolCapabilityError)):
             return error
         error = error.__cause__ or error.__context__
     return None
@@ -179,7 +189,7 @@ def validate_request_advanced(config):
 
 
 def apply_request_advanced(config, *, method, url, headers=None, json_body=None, data=None, files=None,
-                           features=None, source=''):
+                           features=None, source='', public_thinking_summary=False):
     """Apply options at the final HTTP boundary; adapter-owned values win.
 
     GET catalog/check requests have no body. A configured extra body on a
@@ -218,10 +228,44 @@ def apply_request_advanced(config, *, method, url, headers=None, json_body=None,
     if feature_disables and 'json' in result:
         from lazymind.model_features import apply_model_features
         result['json'] = apply_model_features(result['json'], features, source)
+        # ZenMux defaults to reasoning when the field is omitted. An explicit
+        # disabled feature must disable upstream reasoning, not restore defaults.
+        endpoint = urlsplit(str(url))
+        model = str(result['json'].get('model', ''))
+        if features.get('reasoning') is False and endpoint.path.rstrip('/').endswith('/chat/completions'):
+            if endpoint.hostname == 'zenmux.ai':
+                result['json']['reasoning'] = {'enabled': False}
+            elif endpoint.hostname in ('api.deepseek.com', 'aihubmix.com') and (
+                model.startswith('deepseek-v4') or model == 'deepseek-flash'
+            ):
+                result['json']['thinking'] = {'type': 'disabled'}
+
+    body = result.get('json')
+    if (public_thinking_summary and source == 'claude' and isinstance(body, dict)
+            and method.upper() == 'POST' and parsed.path.rstrip('/').endswith('/messages')
+            and body.get('model') == 'claude-sonnet-5-5' and (features or {}).get('reasoning') is not False):
+        # An explicit mode or display in either request or provider defaults takes precedence.
+        default_mode = {'type': 'adaptive'}
+        configured = extra.get('thinking', default_mode)
+        effective = body.get('thinking', default_mode)
+        if (all(isinstance(item, dict) and item.get('type') == 'adaptive' for item in (configured, effective))
+                and 'display' not in effective):
+            result['json'] = {**body, 'thinking': {**effective, 'display': configured.get('display', 'summarized')}}
+            body = result['json']
+    # These Chat Completions models only accept function tools with reasoning disabled.
+    if (str(source).lower() == 'openai' and isinstance(body, dict)
+            and urlsplit(str(url)).path.rstrip('/').endswith('/chat/completions')
+            and body.get('tools') and _chat_completions_tools_require_no_reasoning(body.get('model'))):
+        body['reasoning_effort'] = 'none'
+    if (str(source).lower() == 'openai_responses' and isinstance(body, dict)
+            and urlsplit(str(url)).path.rstrip('/').endswith('/responses')):
+        legacy_effort = body.pop('reasoning_effort', None)
+        if legacy_effort is not None and 'reasoning' not in body:
+            body['reasoning'] = {'effort': legacy_effort}
     return result
 
 
-def configure_request_advanced(model_config):
+def configure_request_advanced(model_config, *, request_public_thinking_summary=False):
     """Replace this LazyLLM session's private, per-role transport settings."""
     import lazyllm
     policies = {}
@@ -229,21 +273,32 @@ def configure_request_advanced(model_config):
         if not isinstance(entry, dict):
             continue
         advanced = validate_request_advanced(entry.get('request_advanced'))
+        timeout = entry.get('timeout')
+        if timeout is not None:
+            timeout = tuple(timeout) if isinstance(timeout, (tuple, list)) else (timeout, timeout)
+            if len(timeout) != 2 or any(type(value) not in (int, float) or not math.isfinite(value) or value <= 0
+                                        for value in timeout):
+                raise ProviderRequestConfigurationError('request timeout must contain positive finite numbers')
         kind = str(entry.get('type') or 'llm').lower()
         features = entry.get('features') if kind in {'llm', 'vlm', 'chat'} else None
         features = features if isinstance(features, dict) else {}
         feature_disables = any(features.get(key) is False for key in ('tool_calling', 'reasoning'))
         private = any(advanced.get(key) for key in ('headers', 'query', 'extra_body'))
-        if not feature_disables and not private:
+        source = str(entry.get('source') or '').lower()
+        model = str(entry.get('model') or '').lower()
+        completions_compatibility = source == 'openai' and _chat_completions_tools_require_no_reasoning(model)
+        summary = (request_public_thinking_summary and role == 'llm' and source == 'claude'
+                   and model == 'claude-sonnet-5-5' and features.get('reasoning') is not False)
+        if not (feature_disables or private or completions_compatibility or summary) and timeout is None:
             continue
         base = str(entry.get('base_url') or '').strip()
         parsed = urlsplit(base)
         if private and (parsed.scheme not in {'http', 'https'} or not parsed.hostname
                         or parsed.query or parsed.fragment or parsed.username or parsed.password):
             raise ProviderRequestConfigurationError('advanced request configuration requires a valid supplier API root')
-        policies[role] = {'base': base, 'advanced': advanced, 'source': str(entry.get('source') or '').lower(),
-                          'model': str(entry.get('model') or '').lower(), 'features': deepcopy(features),
-                          'private': private, 'kind': kind}
+        policies[role] = {'base': base, 'advanced': advanced, 'source': source,
+                          'model': model, 'features': deepcopy(features),
+                          'private': private, 'kind': kind, 'timeout': timeout, 'public_thinking_summary': summary}
     lazyllm.globals['lazymind_request_advanced'] = policies
     _install_runtime_hooks()
 
@@ -260,6 +315,13 @@ def _within_supplier(url, base):
         prefix = ''
     return ((target.scheme.lower(), target.netloc.lower()) == (root.scheme.lower(), root.netloc.lower())
             and (not prefix or target_path == prefix or target_path.startswith(prefix + '/')))
+
+
+def request_read_timeout(role='llm'):
+    """Expose the current role's transport wait budget to its stream consumer."""
+    import lazyllm
+    timeout = (lazyllm.globals.get('lazymind_request_advanced') or {}).get(role, {}).get('timeout')
+    return timeout[1] if timeout is not None else None
 
 
 def _install_runtime_hooks():
@@ -281,6 +343,7 @@ def _install_runtime_hooks():
                     policy['advanced'], method=method, url=url, headers=kwargs.get('headers'),
                     json_body=kwargs.get('json'), data=kwargs.get('data'), files=kwargs.get('files'),
                     features=policy['features'], source=policy['source'],
+                    public_thinking_summary=policy['public_thinking_summary'],
                 )
                 url = applied.pop('url')
                 kwargs.update(applied)
@@ -305,6 +368,8 @@ def _install_runtime_hooks():
                 return original_forward(module, *args, **kwargs)
             validate_runtime_request_transport(policy['source'], policy['kind'], policy['model'])
             merged = module._merge_dynamic_forward_kwargs(kwargs)
+            if policy['timeout'] is not None:
+                merged.setdefault('timeout', policy['timeout'])
             target = merged.get('url') or merged.get('base_url') or policy['base']
             if policy['private'] and not _within_supplier(target, policy['base']):
                 raise ProviderRequestConfigurationError(
@@ -314,6 +379,16 @@ def _install_runtime_hooks():
             token = _ACTIVE_POLICY.set(active)
             try:
                 supplier = copy(module._get_supplier())
+                from lazyllm.module.llms.onlinemodule.base import OnlineChatModuleBase
+                if (isinstance(supplier, OnlineChatModuleBase)
+                        and '_continuation_context' in inspect.signature(supplier.forward).parameters):
+                    # Bind opaque continuation to the defaults applied at the HTTP
+                    # boundary too. Only a digest enters the model-call metadata.
+                    binding = {key: policy[key] for key in ('advanced', 'features', 'source')}
+                    if policy['public_thinking_summary']:
+                        binding['public_thinking_summary'] = True
+                    merged['_continuation_context'] = hashlib.sha256(
+                        json.dumps(binding, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
                 profile = getattr(supplier, 'RESPONSE_PROFILE', None)
                 active['response_profile'] = profile
                 if profile is not None:
@@ -339,6 +414,9 @@ def _install_runtime_hooks():
                 if isinstance(exc, ModelCallError):
                     # Preserve structured categories/status used by the chat UI.
                     raise ModelCallError('provider request failed', exc.terminal) from None
+                from lazymind.chat.engine.agent_runtime.model_calls import ContextCapacityError, UnsupportedModelInput
+                if isinstance(exc, (ContextCapacityError, UnsupportedModelInput)):
+                    raise
                 raise ProviderRequestFailure(**(active['failure'] or {})) from None
             finally:
                 _ACTIVE_POLICY.reset(token)

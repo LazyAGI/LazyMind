@@ -1,5 +1,5 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactElement } from "react";
-import { Alert, Button, Select, Skeleton, Switch, Tag, Tooltip } from "antd";
+import { useEffect, useId, useRef, useState, type ReactElement } from "react";
+import { Alert, Button, message, Select, Skeleton, Tooltip } from "antd";
 import {
   CheckCircleOutlined,
   AudioOutlined,
@@ -19,12 +19,12 @@ import {
   TranslationOutlined,
 } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
-import { runtimeFeatures } from "@/runtime/features";
 import { getProviderDisplayName, getProviderSearchText } from "../providerDisplayNames";
 import { useFocusModality } from "../hooks/useFocusModality";
 import { revealModelSetting } from "../utils/revealModelSetting";
 import {
   cloudServiceConfigs,
+  isSelectableModelOption,
   normalizeProviderKey,
   useDefaultModelConfig,
   type CloudServiceCategory,
@@ -36,7 +36,7 @@ import {
   type VerifiedCloudServiceResponse,
 } from "../hooks/useDefaultModelConfig";
 import { formatContextWindow } from "../maxInputTokens";
-import { probeHealthVersion, readModelProbeHealth, subscribeProbeHealth } from "../modelProbeHealth";
+import { ModelProbeButton } from "./ModelProbeButton";
 import "./DefaultModelConfigPanel.scss";
 
 export type {
@@ -64,7 +64,7 @@ interface DefaultModelConfigPanelProps extends UseDefaultModelConfigOptions {
   onConfigureToolService?: (category: "search" | "academic" | "parsing" | "translation") => void;
   toolServiceSummaries?: Partial<Record<"search" | "academic" | "parsing" | "translation", string>>;
   onConfigureCloudService: (service: CloudServiceSlotKey) => void;
-  onConfigureProviders: () => void;
+  onConfigureProviders: (capability: ModelCapability) => void;
   onRetrySetup: () => void;
 }
 
@@ -218,32 +218,33 @@ export default function DefaultModelConfigPanel({
   const { t, i18n } = useTranslation();
   const focusModality = useFocusModality();
   const language = i18n?.resolvedLanguage || i18n?.language;
-  const probeHealth = useSyncExternalStore(subscribeProbeHealth, probeHealthVersion, () => 0);
   const {
     visibleModuleConfigs,
     isAdmin,
     lazyMindCloudAvailable,
+    cloudSessionKnown,
     defaultLoadState,
+    defaultLoadFailed,
+    hasLoadedModelSelections,
+    selectedServicesLoadState,
     savingCapabilities,
+    previewingEmbedding,
     selectedModels,
     selectedModelMaxInputTokens,
     moduleModelOptions,
     moduleModelOptionStates,
     modelReadyStatus,
-    shareStatus,
     selectedCloudServices,
     cloudServiceOptions,
     cloudServiceOptionStates,
     cloudServiceReadyStatus,
-    cloudServiceShareStatus,
-    isModelConfigured,
+    hasPersistedSelection,
+    isUsable,
     isCloudServiceConfigured,
     loadModuleModels,
     loadVerifiedCloudService,
     handleModelSelection,
     handleCloudServiceSelection,
-    toggleShareModel,
-    toggleShareCloudService,
     retryDefaultModelState,
     capabilityReadyStates,
     retryCapabilityReadiness,
@@ -274,6 +275,17 @@ export default function DefaultModelConfigPanel({
         ? current : [...current, highlightedGroup]);
     }
   }, [highlightedGroup, highlightTarget]);
+  const [openCapability, setOpenCapability] = useState<ModelCapability>();
+  const [probing, setProbing] = useState(false);
+  const optionActions = useRef(new Map<string, HTMLSpanElement>());
+  const menuSession = useRef<AbortController>();
+  const closeSelection = () => {
+    menuSession.current?.abort();
+    menuSession.current = undefined;
+    setProbing(false);
+    setOpenCapability(undefined);
+  };
+  useEffect(() => () => menuSession.current?.abort(), []);
   const selectInteractionProps = {
     popupClassName: `model-provider-select-dropdown model-defaults-select-dropdown${keyboardNavigation ? " is-keyboard-navigation" : ""}`,
     onMouseDown: () => setKeyboardNavigation(false),
@@ -305,16 +317,27 @@ export default function DefaultModelConfigPanel({
     return () => window.cancelAnimationFrame(frame);
   }, [highlightTarget, modelProviderSetupState, moduleModelOptions, defaultLoadState, expandedGroups]);
 
-  const modelCards = visibleModuleConfigs.map((module) => {
+  const renderHelp = (title: string, description: string) => (
+    <Tooltip placement="top" title={description} trigger={["hover", "focus"]}>
+      <button
+        aria-label={t("modelProvider.moduleHelpAria", { title })}
+        className="model-provider-default-help"
+        type="button"
+      >
+        <QuestionCircleOutlined />
+      </button>
+    </Tooltip>
+  );
+
+  const modelCards = (hasLoadedModelSelections ? visibleModuleConfigs : []).map((module) => {
+    const selectedValue = selectedModels[module.key];
     const options = (moduleModelOptions[module.key] || []).filter(
-			(option) => lazyMindCloudAvailable || option.source !== "cloud",
-		  );
+      (option) => option.value === selectedValue || lazyMindCloudAvailable || option.source !== "cloud",
+    );
     const optionState = moduleModelOptionStates[module.key];
     const optionLoading = optionState === "loading";
-    const hasAvailableOptions = options.some((option) =>
-      option.model.availability !== "unavailable" &&
-      option.model.lifecycle !== "deprecated" && option.model.lifecycle !== "retired",
-    );
+    const isSelectable = (option: typeof options[number]) => isSelectableModelOption(option, lazyMindCloudAvailable);
+    const hasAvailableOptions = options.some(isSelectable);
     const keyword = (moduleModelSearchKeywords[module.key] || "").trim().toLowerCase();
     const visibleOptions = options.filter((option) =>
       !keyword || `${option.model.name} ${getProviderSearchText(option.provider, language)}`.toLowerCase().includes(keyword),
@@ -340,13 +363,27 @@ export default function DefaultModelConfigPanel({
     const moduleSubtitle = t(module.subtitleKey);
     const maxInputTokens = selectedModelMaxInputTokens[module.key];
     const contextWindow = formatContextWindow(maxInputTokens);
-    const selectedOption = options.find(
-      (option) => option.value === selectedModels[module.key],
-    );
+    const selectedOption = options.find((option) => option.value === selectedValue);
     const selectedIsCloud = selectedOption?.source === "cloud";
-
-    const configured = isModelConfigured(module.key);
-    const saving = savingCapabilities.has(module.key);
+    const persisted = hasPersistedSelection(module.key);
+    const usable = isUsable(module.key);
+    const hasRuntimeFallback = !persisted && !isAdmin && !!modelReadyStatus[module.key]?.ready;
+    const configured = persisted || hasRuntimeFallback;
+    const selectedUnavailable = selectedOption && !usable &&
+      (!selectedIsCloud || cloudSessionKnown || selectedOption.model.availability === "unavailable");
+    const saving = savingCapabilities.has(module.key) || (module.key === "embed_main" && previewingEmbedding);
+    const editing = openCapability === module.key;
+    const menuSignal = editing ? menuSession.current?.signal : undefined;
+    const selectModel = (value: string, tested = false) => {
+      closeSelection();
+      if (value === selectedValue) return;
+      handleModelSelection(module.key, value, tested ? (modelName) => {
+        void message.success({
+          content: t("modelProvider.probe.selectionApplied", { slot: moduleTitle, model: modelName }),
+          duration: 1,
+        });
+      } : undefined);
+    };
     return { key: module.key, configured, node: (
       <div
         ref={module.key === highlightTarget ? highlightedRowRef : undefined}
@@ -367,33 +404,7 @@ export default function DefaultModelConfigPanel({
             ) : null}
             <span className="model-provider-default-title-text">{moduleTitle}</span>
           </label>
-          <Tooltip placement="top" title={moduleSubtitle} trigger={["hover", "focus"]}>
-            <button
-              aria-label={t("modelProvider.moduleHelpAria", {
-                title: moduleTitle,
-              })}
-              className="model-provider-default-help"
-              type="button"
-            >
-              <QuestionCircleOutlined />
-            </button>
-          </Tooltip>
-          {module.restricted ? (
-            <Tooltip
-              placement="top"
-              title={
-                !isAdmin
-                  ? t("modelProvider.restrictedAdminOnly")
-                  : undefined
-              }
-            >
-              <span className="model-provider-limited-tag-wrap">
-                <Tag className="model-provider-limited-tag">
-                  {t("modelProvider.limited")}
-                </Tag>
-              </span>
-            </Tooltip>
-          ) : null}
+          {renderHelp(moduleTitle, moduleSubtitle)}
           {!isAdmin && capabilityReadyStates[module.key] === "ready" ? (
             <Tooltip
               title={getModelReadyTooltip(t, modelReadyStatus[module.key])}
@@ -417,13 +428,23 @@ export default function DefaultModelConfigPanel({
         <div className="model-provider-default-controls">
         <div className="model-provider-default-input">
         {!configured && <p className="model-provider-pending-description">{moduleSubtitle}</p>}
-        {!isAdmin && (capabilityReadyStates[module.key] === "error" || capabilityReadyStates[module.key] === "loading") ? (
+        {selectedUnavailable ? (
+          <Alert type="warning" showIcon message={t("modelProvider.modelNotReadyTip")} description={
+            selectedOption.model.unavailableReason === "index_identity_unverified" ? t("knowledge.embeddingIndexUnknown")
+              : selectedOption.model.unavailableReason === "index_cleanup_in_progress" ? t("knowledge.embeddingIndexClearing")
+              : selectedOption.model.unavailableReason === "index_cleanup_incomplete" ? t("knowledge.embeddingIndexCleanupFailed")
+              : selectedOption.model.unavailableReason === "index_cleared" ? t("knowledge.embeddingIndexCleared")
+              : t(`modelProvider.unavailableReasons.${["credentials_unavailable", "disabled", "runtime_unsupported", "cloud_signed_out"].includes(selectedOption.model.unavailableReason || "") ? selectedOption.model.unavailableReason : "unknown"}`)
+          } action={!selectedOption.model.unavailableReason?.startsWith("index_") &&
+            <Button size="small" onClick={() => onConfigureProviders(module.key)}>{t("modelProvider.configureUnavailableModel")}</Button>}
+          />
+        ) : null}
+        {!isAdmin && capabilityReadyStates[module.key] === "error" ? (
           <Alert type="warning" showIcon message={t("modelProvider.capabilityStatusLoadFailed")}
-            action={<Button size="small" aria-label={t("common.retry")} disabled={capabilityReadyStates[module.key] === "loading"}
-              loading={capabilityReadyStates[module.key] === "loading"}
+            action={<Button size="small" aria-label={t("common.retry")}
               onClick={() => void retryCapabilityReadiness(module.key)}>{t("common.retry")}</Button>} />
         ) : null}
-        {modelProviderSetupState === "loading" || (!configured && !hasAvailableOptions && modelProviderSetupState === "ready" && (!optionState || optionLoading)) ? (
+        {!persisted && (modelProviderSetupState === "loading" || (!configured && !hasAvailableOptions && modelProviderSetupState === "ready" && (!optionState || optionLoading))) ? (
           <div role="status" aria-label={t("common.loading")}><Skeleton.Input active block size="small" /></div>
         ) : null}
         {modelProviderSetupState === "error" || (!configured && optionState === "error") ? (
@@ -431,27 +452,28 @@ export default function DefaultModelConfigPanel({
             action={<Button size="small" onClick={modelProviderSetupState === "error" ? onRetrySetup : () => void loadModuleModels(module.key, true)}>{t("common.retry")}</Button>} />
         ) : null}
         {modelProviderSetupState === "empty" || (!configured && modelProviderSetupState === "ready" && optionState === "ready" && !hasAvailableOptions) ? (
-          <Button className="model-provider-configure-capability" type="text" size="small"
-            disabled={(module.restricted && !isAdmin) || saving} onClick={onConfigureProviders}>
+          <Button
+            className="model-provider-configure-capability"
+            type="text"
+            size="small"
+            disabled={(module.restricted && !isAdmin) || saving}
+            onClick={() => onConfigureProviders(module.key)}
+          >
             {t(module.restricted && !isAdmin
               ? "modelProvider.contactAdminToConfigure"
               : "modelProvider.configureCapability")}
             <RightOutlined aria-hidden="true" />
           </Button>
         ) : null}
-        {modelProviderSetupState === "ready" && (configured || hasAvailableOptions) && <Select
+        {(persisted || (modelProviderSetupState === "ready" && (hasRuntimeFallback || hasAvailableOptions))) && <Select
           allowClear={!module.required}
           className={`model-provider-model-select${configured && contextWindow ? " has-context-window" : ""}`}
-          disabled={(module.restricted && !isAdmin) || saving}
+          disabled={modelProviderSetupState !== "ready" || (module.restricted && !isAdmin) || saving}
           filterOption={false}
           id={`model-provider-${module.key.toLowerCase()}`}
           listHeight={340}
           virtual={false}
           optionLabelProp="label"
-          labelRender={({ value, label }) => {
-            const option = options.find((item) => item.value === value);
-            return option ? renderModelValue(option) : label;
-          }}
           placeholder={
             (modelReadyStatus[module.key]?.model_name && modelReadyStatus[module.key]?.logo_data_url
               ? <span className="model-provider-select-value">
@@ -469,6 +491,20 @@ export default function DefaultModelConfigPanel({
                 : t("modelProvider.optionalModelPlaceholder"))
           }
           {...selectInteractionProps}
+          onInputKeyDown={(event) => {
+            selectInteractionProps.onInputKeyDown();
+            if (!editing || event.key !== "Tab") return;
+            // rc-select otherwise treats Tab as selecting the active option.
+            event.stopPropagation();
+            if (event.shiftKey) return;
+            const activeId = event.currentTarget.getAttribute("aria-activedescendant");
+            const action = activeId && document.getElementById(activeId)
+              ?.querySelector<HTMLButtonElement>(".model-probe-control button:not(:disabled)");
+            if (action) {
+              event.preventDefault();
+              action.focus({ preventScroll: true });
+            }
+          }}
           showSearch
           suffixIcon={
             <span className="model-provider-select-suffix">
@@ -480,8 +516,14 @@ export default function DefaultModelConfigPanel({
               <DownOutlined className="model-provider-select-caret" />
             </span>
           }
-          value={selectedModels[module.key]}
-          onChange={(value) => handleModelSelection(module.key, value)}
+          open={editing}
+          // rc-select treats undefined as uncontrolled and displays an unsaved option.
+          value={selectedValue ?? null}
+          onClear={() => {
+            closeSelection();
+            handleModelSelection(module.key, undefined);
+          }}
+          onSelect={(value: string) => selectModel(value)}
           onSearch={(value) => {
             if (value.trim()) {
               setCollapsedSuppliers((current) => ({ ...current, [module.key]: [] }));
@@ -493,8 +535,17 @@ export default function DefaultModelConfigPanel({
           }}
           onDropdownVisibleChange={(open) => {
             if (open) {
-              void loadModuleModels(module.key, true);
-            } else {
+              if (!editing) {
+                menuSession.current?.abort();
+                menuSession.current = new AbortController();
+                setProbing(false);
+                setOpenCapability(module.key);
+              }
+              void loadModuleModels(module.key);
+            } else if (editing && !Array.from(optionActions.current.values()).some(
+              (action) => action.contains(document.activeElement),
+            )) {
+              closeSelection();
               setKeyboardNavigation(false);
             }
           }}
@@ -504,7 +555,7 @@ export default function DefaultModelConfigPanel({
               ? t("common.loading")
               : <div className="model-provider-options-empty">
                   <span>{t("modelProvider.noModelOptions")}</span>
-                  <Button type="link" size="small" onClick={onConfigureProviders}>{t("modelProvider.providerSetupAction")}</Button>
+                  <Button type="link" size="small" onClick={() => onConfigureProviders(module.key)}>{t("modelProvider.providerSetupAction")}</Button>
                 </div>
           }
         >
@@ -533,7 +584,6 @@ export default function DefaultModelConfigPanel({
               }>
                 {(collapsed ? [] : supplier.options).map((option) => {
                   const { provider, model, value } = option;
-                  const supplierDisplayName = getProviderDisplayName(provider, language);
                   const displayName =
                     module.key === "image_generator"
                       ? formatUnifiedImageDisplayName(
@@ -544,37 +594,52 @@ export default function DefaultModelConfigPanel({
                   return (
                     <Select.Option
                       key={value}
-                      title={`${displayName} · ${supplierDisplayName}`}
-                      disabled={
-                        model.availability === "unavailable" ||
-                        model.enabled === false ||
-                        model.lifecycle === "deprecated" ||
-                        model.lifecycle === "retired" ||
-                        (probeHealth >= 0 && readModelProbeHealth(model.id)?.status === "failed")
-                      }
+                      title=""
+                      disabled={probing || !isSelectable(option)}
                       label={renderModelValue(option)}
                       value={value}
                     >
-                      <Tooltip
-                        title={`${displayName} · ${supplierDisplayName}`}
-                        placement="right"
-                        overlayClassName="model-provider-option-tooltip"
-                      >
-                        <span className="model-provider-select-option is-child" title="">
+                      <span className="model-provider-probe-option">
+                        <span className="model-provider-select-option is-child">
                           <ProviderLogo provider={provider} logoUrl={model.logoDataUrl} compact />
                           <span className="model-provider-select-copy">
                             <strong>{displayName}</strong>
-                            <small>
-                              {option.source === "cloud"
-                                ? t("modelProvider.cloudSystemReadOnly")
-                                : supplierDisplayName}
-                            </small>
                           </span>
                           {formatContextWindow(model.maxInputTokens) ? (
                             <span className="model-provider-context-badge">{formatContextWindow(model.maxInputTokens)}</span>
                           ) : null}
                         </span>
-                      </Tooltip>
+                        {editing && <span
+                          ref={(node) => {
+                            if (node) optionActions.current.set(value, node);
+                            else optionActions.current.delete(value);
+                          }}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClickCapture={() => document.getElementById(`model-provider-${module.key.toLowerCase()}`)?.focus({ preventScroll: true })}
+                          onClick={(event) => event.stopPropagation()}
+                          onBlur={(event) => {
+                            if (!event.currentTarget.closest(".ant-select-dropdown")?.contains(event.relatedTarget) &&
+                                event.relatedTarget?.id !== `model-provider-${module.key.toLowerCase()}`) closeSelection();
+                          }}
+                          onKeyDown={(event) => {
+                            event.stopPropagation();
+                            if (event.key === "Escape") {
+                              document.getElementById(`model-provider-${module.key.toLowerCase()}`)?.focus();
+                              closeSelection();
+                            }
+                          }}
+                        >
+                          <ModelProbeButton modelId={model.id} modelName={displayName}
+                            providerId={provider.id} groupId={option.group.id}
+                            disabled={probing || !isSelectable(option)}
+                            signal={menuSignal}
+                            onPendingChange={(pending) => {
+                              if (menuSignal && !menuSignal.aborted) setProbing(pending);
+                            }}
+                            onVerified={(status) => selectModel(value, status === "passed")}
+                          />
+                        </span>}
+                      </span>
                     </Select.Option>
                   );
                 })}
@@ -583,21 +648,6 @@ export default function DefaultModelConfigPanel({
           })}
         </Select>}
         </div>
-        {configured && isAdmin && !runtimeFeatures.hideUserGroupSurfaces && !selectedIsCloud ? (
-          <Tooltip title={t(shareStatus[module.key] ? "modelProvider.shareOn" : "modelProvider.shareOff")}>
-            <span className="model-provider-share-control">
-              <span aria-hidden="true">{t(shareStatus[module.key] ? "modelProvider.shared" : "modelProvider.unshared")}</span>
-              <Switch
-                aria-label={t("modelProvider.shareToggleAria", { title: moduleTitle })}
-                checked={!!shareStatus[module.key]}
-                disabled={saving}
-                className="model-provider-share-switch"
-                size="small"
-                onChange={(checked) => void toggleShareModel(module.key, checked)}
-              />
-            </span>
-          </Tooltip>
-        ) : null}
         </div>
       </div>
     ) };
@@ -633,17 +683,7 @@ export default function DefaultModelConfigPanel({
           >
             <span className="model-provider-default-title-text">{serviceTitle}</span>
           </label>
-          <Tooltip placement="top" title={serviceSubtitle} trigger={["hover", "focus"]}>
-            <button
-              aria-label={t("modelProvider.moduleHelpAria", {
-                title: serviceTitle,
-              })}
-              className="model-provider-default-help"
-              type="button"
-            >
-              <QuestionCircleOutlined />
-            </button>
-          </Tooltip>
+          {renderHelp(serviceTitle, serviceSubtitle)}
           {setupState === "ready" && !isAdmin && capabilityReadyStates[service.key] === "ready" ? (
             <Tooltip
               title={getCloudServiceReadyTooltip(t, cloudReady)}
@@ -667,13 +707,13 @@ export default function DefaultModelConfigPanel({
         <div className="model-provider-default-controls">
         <div className="model-provider-default-input">
         {!configured && <p className="model-provider-pending-description">{t(service.setupDescriptionKey)}</p>}
-        {!isAdmin && (capabilityReadyStates[service.key] === "error" || capabilityReadyStates[service.key] === "loading") ? (
+        {!isAdmin && capabilityReadyStates[service.key] === "error" ? (
           <Alert type="warning" showIcon message={t("modelProvider.capabilityStatusLoadFailed")}
-            action={<Button size="small" aria-label={t("common.retry")} disabled={capabilityReadyStates[service.key] === "loading"}
-              loading={capabilityReadyStates[service.key] === "loading"}
+            action={<Button size="small" aria-label={t("common.retry")}
               onClick={() => void retryCapabilityReadiness(service.key)}>{t("common.retry")}</Button>} />
         ) : null}
-        {setupState === "loading" || (!configured && !options.length && setupState === "ready" && (!optionState || optionLoading)) ? (
+        {selectedServicesLoadState === "loading" || setupState === "loading" ||
+          (selectedServicesLoadState === "ready" && !configured && !options.length && setupState === "ready" && (!optionState || optionLoading)) ? (
           <div role="status" aria-label={t("common.loading")}><Skeleton.Input active block size="small" /></div>
         ) : null}
         {setupState === "error" || (!configured && optionState === "error") ? (
@@ -758,7 +798,7 @@ export default function DefaultModelConfigPanel({
             </Select.Option>
           ))}
         </Select>}
-        {setupState === "empty" || setupState === "ready" ? (
+        {selectedServicesLoadState === "ready" && (setupState === "empty" || setupState === "ready") ? (
           <Button className="model-provider-configure-capability" type="text" size="small" disabled={saving} onClick={() => onConfigureCloudService(service.key)}>
             {t("modelProvider.configureCapability")}
             <RightOutlined aria-hidden="true" />
@@ -766,45 +806,45 @@ export default function DefaultModelConfigPanel({
         ) : null}
 
         </div>
-        {configured && setupState === "ready" && isAdmin && !runtimeFeatures.hideUserGroupSurfaces ? (
-          <Tooltip title={t(cloudServiceShareStatus[service.key] ? "modelProvider.shareOn" : "modelProvider.shareOff")}>
-            <span className="model-provider-share-control">
-              <span aria-hidden="true">{t(cloudServiceShareStatus[service.key] ? "modelProvider.shared" : "modelProvider.unshared")}</span>
-              <Switch
-                aria-label={t("modelProvider.shareToggleAria", { title: serviceTitle })}
-                checked={!!cloudServiceShareStatus[service.key]}
-                disabled={saving}
-                className="model-provider-share-switch"
-                size="small"
-                onChange={(checked) => toggleShareCloudService(service.key, checked)}
-              />
-            </span>
-          </Tooltip>
-        ) : null}
         </div>
       </div>
     ) };
   });
 
   const toolCards = onConfigureToolService ? ([
-    { key: "searchEngine", category: "search", title: "搜索引擎", icon: SearchOutlined },
-    { key: "academicSearch", category: "academic", title: "学术搜索引擎", icon: ReadOutlined },
-    { key: "cloudParsing", category: "parsing", title: "文档解析（OCR）", icon: ScanOutlined },
-    { key: "machineTranslation", category: "translation", title: "机器翻译", icon: TranslationOutlined },
-  ] as const).map((service) => ({
-    key: service.key,
-    configured: Boolean(toolServiceSummaries?.[service.category]),
-    node: <div key={service.key} role="group" aria-label={service.title} className="model-provider-default-row model-provider-cloud-service-row default-services-tool-row">
-      <div className="model-provider-default-meta"><span className="model-provider-default-title">{service.title}</span></div>
-      <div className="model-provider-default-controls">
-        <button type="button" className="default-services-tool-picker" aria-label={t("modelProvider.configureCapability")} onClick={() => onConfigureToolService(service.category)}>
-          <span className="default-services-tool-icon" aria-hidden="true"><service.icon /></span>
-          <span className="default-services-summary" title={toolServiceSummaries?.[service.category] || "尚未配置"}>{toolServiceSummaries?.[service.category] || "尚未配置"}</span>
-          <span className="default-services-tool-action">{t("modelProvider.configureCapability")}<RightOutlined aria-hidden="true" /></span>
-        </button>
-      </div>
-    </div>,
-  })) : cloudCards;
+    { key: "searchEngine", category: "search", title: t("modelProvider.defaults.services.search"), icon: SearchOutlined },
+    { key: "academicSearch", category: "academic", title: t("modelProvider.defaults.services.academic"), icon: ReadOutlined },
+    { key: "cloudParsing", category: "parsing", title: t("modelProvider.defaults.services.parsing"), icon: ScanOutlined },
+    { key: "machineTranslation", category: "translation", title: t("modelProvider.defaults.services.translation"), icon: TranslationOutlined },
+  ] as const).map((service) => {
+    const summary = toolServiceSummaries?.[service.category];
+    return {
+      key: service.key,
+      configured: Boolean(summary),
+      node: (
+        <div key={service.key} role="group" aria-label={service.title} className="model-provider-default-row">
+          <div className="model-provider-default-meta">
+            <span className="model-provider-default-title">{service.title}</span>
+            {renderHelp(service.title, t(`modelProvider.defaults.serviceHelp.${service.category}`))}
+          </div>
+          <div className="model-provider-default-controls">
+            <Button
+              className="model-provider-default-picker"
+              aria-label={t("modelProvider.configureCapability")}
+              aria-haspopup="dialog"
+              onClick={() => onConfigureToolService(service.category)}
+            >
+              {summary && <span className="model-provider-cloud-service-icon" aria-hidden="true"><service.icon /></span>}
+              <span className={summary ? "model-provider-select-value-text" : "model-provider-default-picker-placeholder"}>
+                {summary || t("modelProvider.defaults.notConfigured")}
+              </span>
+              <RightOutlined className="model-provider-default-picker-caret" aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      ),
+    };
+  }) : cloudCards;
   const cards = [...modelCards, ...toolCards];
   const basicCards = cards.filter((card) => card.key === "llm" || card.key === "embed_main");
 
@@ -835,22 +875,24 @@ export default function DefaultModelConfigPanel({
 		/>
 	  ) : null}
 
-      {defaultLoadState === "loading" ? (
+      {!hasLoadedModelSelections && defaultLoadState === "loading" ? (
         <div role="status" aria-live="polite">
           <span>{t("common.loading")}</span>
           <Skeleton active paragraph={{ rows: 4 }} />
         </div>
-      ) : defaultLoadState === "error" ? (
+      ) : null}
+      {defaultLoadFailed ? (
         <Alert type="error" showIcon message={t("modelProvider.defaultConfigLoadFailed")}
           action={<Button onClick={retryDefaultModelState}>{t("common.retry")}</Button>} />
-      ) : (
+      ) : null}
+      {hasLoadedModelSelections || selectedServicesLoadState === "ready" || Object.keys(selectedCloudServices).length > 0 ? (
         <>
-          <section className="model-defaults-basic" aria-label={t("modelProvider.defaults.basicTitle")}>
+          {hasLoadedModelSelections && <section className="model-defaults-basic" aria-label={t("modelProvider.defaults.basicTitle")}>
             <div className="model-defaults-section-heading">
               <h3>{t("modelProvider.defaults.basicTitle")}</h3>
             </div>
             <div className="model-defaults-rows">{basicCards.map((card) => card.node)}</div>
-          </section>
+          </section>}
           <div className="model-defaults-extensions-heading">
             <h3>{t("modelProvider.defaults.extensionsTitle")}</h3>
             <p>{t("modelProvider.defaults.extensionsDescription")}</p>
@@ -891,7 +933,7 @@ export default function DefaultModelConfigPanel({
             })}
           </div>
         </>
-      )}
+      ) : null}
     </section>
   );
 }

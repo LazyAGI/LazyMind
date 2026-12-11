@@ -32,46 +32,43 @@ func DeleteConversationGroup(w http.ResponseWriter, r *http.Request) {
 		uid = "0"
 	}
 	id := common.PathVar(r, "group_id")
-	var group orm.ConversationGroup
-	if err := store.DB().Where("id=? AND user_id=? AND deleted_at IS NULL", id, uid).Take(&group).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			common.ReplyErr(w, "conversation group not found", 404)
-		} else {
-			common.ReplyErr(w, "internal server error", 500)
-		}
-		return
-	}
-	if group.Kind != conversationgroup.KindProject {
-		conversationgroup.DeleteGroup(w, r)
-		return
-	}
-	var ids []string
+	var trashedIDs []string
 	err := conversationgroup.UserTransaction(r.Context(), store.DB(), uid, func(tx *gorm.DB) error {
+		var group orm.ConversationGroup
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND user_id=? AND deleted_at IS NULL", id, uid).Take(&group).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&orm.Conversation{}).Where("create_user_id=? AND deleted_at IS NULL AND id IN (SELECT conversation_id FROM conversation_group_members WHERE group_id=? AND user_id=?)", uid, id, uid).Order("id").Pluck("id", &ids).Error; err != nil {
-			return err
-		}
-		var err error
-		ids, err = expandOwnedConversationFamilyIDs(r.Context(), tx, uid, ids)
-		if err != nil {
+		var memberIDs []string
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Model(&orm.Conversation{}).Where("create_user_id=? AND deleted_at IS NULL AND id IN (SELECT conversation_id FROM conversation_group_members WHERE group_id=? AND user_id=?)", uid, id, uid).Order("id").Pluck("id", &memberIDs).Error; err != nil {
 			return err
 		}
 		now := time.Now().UTC()
-		if err := trashConversationsTx(r.Context(), tx, uid, ids, now); err != nil {
+		if group.Kind == conversationgroup.KindProject {
+			var err error
+			trashedIDs, err = expandOwnedConversationFamilyIDs(r.Context(), tx, uid, memberIDs)
+			if err != nil {
+				return err
+			}
+			if err := trashConversationsTx(r.Context(), tx, uid, trashedIDs, now); err != nil {
+				return err
+			}
+		} else if err := conversationgroup.RequireOrganizerUnlocked(r.Context(), tx, uid, memberIDs, ""); err != nil {
 			return err
 		}
-		return tx.Model(&group).Updates(map[string]any{"deleted_at": now, "updated_at": now}).Error
+		return conversationgroup.DeleteGroupTx(tx, &group, now)
 	})
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			common.ReplyErr(w, "conversation group not found", 404)
+		} else if errors.Is(err, conversationgroup.ErrConversationOrganizing) {
+			common.ReplyErr(w, err.Error(), http.StatusConflict)
 		} else {
 			common.ReplyErr(w, "internal server error", 500)
 		}
 		return
 	}
-	notifySessionEnvClear(ids...)
+	if len(trashedIDs) > 0 {
+		notifySessionEnvClear(trashedIDs...)
+	}
 	writeConversationJSON(w, 200, map[string]any{})
 }

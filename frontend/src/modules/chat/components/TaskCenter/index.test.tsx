@@ -3,12 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TFunction } from "i18next";
 import type { SubAgentTask } from "@/modules/chat/store/taskCenter";
 import { useTaskCenterStore } from "@/modules/chat/store/taskCenter";
-import type { WorkflowSessionStep } from "@/modules/chat/store/workflowPanel";
+import { useWorkflowStore, type WorkflowSession, type WorkflowSessionStep } from "@/modules/chat/store/workflowPanel";
 import TaskCenter from "./index";
 import type { OrdinaryTaskView } from "@/modules/chat/types/ordinaryTask";
 import { ordinary } from "./ordinaryTestFixtures";
 import type { ChatModelSwitchRecord } from "@/api/generated/core-client";
-import { useWorkflowStore } from "@/modules/chat/store/workflowPanel";
 import { workflowUICacheKey } from '@/modules/chat/utils/workflowUIIdentity';
 
 vi.mock("@/modules/knowledge/components/FileViewer", () => ({ default: () => <div>File viewer</div> }));
@@ -111,6 +110,67 @@ const workflowSteps = [
 ];
 
 describe("TaskCenter display modes", () => {
+  it.each([false, true])('uses a gray cancellation marker instead of the pause icon (developer=%s)', developerMode => {
+    useTaskCenterStore.setState({ tasksByConversation: { 'conversation-1': [task('canceled', 1, 'canceled')] } });
+    const view = render(<TaskCenter sessionId='conversation-1' developerMode={developerMode} />);
+    const badge = view.container.querySelector(developerMode ? '.task-status-canceled' : '.ordinary-task-card.is-canceled .ordinary-task-status');
+    const marker = developerMode ? badge : view.container.querySelector('.ordinary-step-node');
+    expect(badge).toHaveTextContent('taskCenter.statusCanceled');
+    expect(marker?.querySelector('.anticon-stop')).toBeInTheDocument();
+    expect(marker?.querySelector('.anticon-pause-circle')).not.toBeInTheDocument();
+    expect(getComputedStyle(badge!).color).toBe('rgb(122, 132, 147)');
+  });
+
+  it("scopes user pauses by workflow and includes abnormal interruptions in failure results", () => {
+    useWorkflowStore.setState({ sessionByConversation: { "conversation-1": {
+      session_id: "session-1", conversation_id: "conversation-1", workflow_id: "writer", status: "waiting",
+      workflow_mode: "dynamic", current_step_id: "write", created_at: iso(0), updated_at: iso(10),
+      projection: { display: { status: "paused", reason: "user_stopped", approval_step_id: "" } },
+    } } });
+    useTaskCenterStore.setState({ tasksByConversation: { "conversation-1": [
+      { ...task("paused", 1, "interrupted"), ordinary: ordinary("paused", { session_id: "session-1", status: "interrupted" }) },
+      { ...task("older", 2, "interrupted"), ordinary: ordinary("older", { session_id: "older-session", status: "interrupted" }) },
+      task("failed", 3, "failed"),
+    ] } });
+    render(<TaskCenter sessionId="conversation-1" developerMode />);
+    const card = (id: string) => within(screen.getByText(`image-workflow:${id}`).closest<HTMLElement>('.task-card')!);
+    expect(card("paused").getByText("taskCenter.statusPaused")).toBeInTheDocument();
+    expect(card("older").getByText("taskCenter.statusFailed")).toBeInTheDocument();
+    expect(card("failed").getByText("taskCenter.statusFailed")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'taskCenter.filterPaused' }));
+    expect(screen.getByText('image-workflow:paused')).toBeInTheDocument();
+    expect(screen.queryByText('image-workflow:older')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'taskCenter.filterFailed' }));
+    expect(screen.getByText('image-workflow:failed')).toBeInTheDocument();
+    expect(screen.getByText('image-workflow:older')).toBeInTheDocument();
+    expect(screen.queryByText('image-workflow:paused')).not.toBeInTheDocument();
+  });
+
+  it.each([false, true])("presents an interrupted child as paused in ordinary and developer views (developer=%s)", developerMode => {
+    useWorkflowStore.setState({ sessionByConversation: { "conversation-1": {
+      session_id: "session-1", conversation_id: "conversation-1", workflow_id: "writer", status: "waiting",
+      workflow_mode: "dynamic", current_step_id: "write", created_at: iso(0), updated_at: iso(10),
+      projection: { display: { status: "paused", reason: "user_stopped", approval_step_id: "" } },
+    } } });
+    useTaskCenterStore.setState({ tasksByConversation: { "conversation-1": [{ ...task("paused", 1, "interrupted"),
+      ordinary: ordinary("paused", { session_id: "session-1", status: "interrupted", process_state: "available", process_steps: [{
+        step_id: "search", revision: 1, order: 1, title: "Paused search", status: "interrupted",
+        started_at: null, finished_at: null, elapsed_ms: null,
+      }] }),
+    }] } });
+
+    const view = render(<TaskCenter sessionId="conversation-1" developerMode={developerMode} />);
+
+    expect(screen.getAllByText("taskCenter.statusPaused").length).toBeGreaterThan(0);
+    expect(screen.queryByText("taskCenter.statusInterrupted", { selector: ".task-status" })).not.toBeInTheDocument();
+    expect(screen.queryByText("taskCenter.ordinaryFailedSummary")).not.toBeInTheDocument();
+    if (!developerMode) {
+      expect(view.container.querySelector('.ordinary-task-card')).toHaveClass('is-paused');
+      expect(view.container.querySelector('.ordinary-thinking-item')).toHaveClass('is-paused');
+      expect(view.container.querySelector('.ordinary-thinking-item')).toHaveTextContent('taskCenter.statusPaused');
+    }
+  });
+
   it("keeps developer text from separate model calls in separate visible log entries", () => {
     useTaskCenterStore.setState({ tasksByConversation: { "conversation-1": [{ ...task("model", 1, "running"), execution_log: [
       { type: "text", content: "FIRST CALL", model_output: { run_id: "execution", call_index: 1 } },
@@ -173,13 +233,32 @@ describe("TaskCenter display modes", () => {
 
   afterEach(() => {
     cleanup();
-    useWorkflowStore.setState({ sessionByConversation: {} });
+    useWorkflowStore.setState({ sessionByConversation: {}, workflowUIByWorkflow: {} });
     useTaskCenterStore.setState({
       tasksByConversation: {},
       _loadingTasks: {},
       _taskLoadErrors: {},
       runsByConversation: {},
     });
+  });
+
+  it("labels a revision awaiting input separately from interrupted execution", () => {
+    useTaskCenterStore.setState({ tasksByConversation: { "conversation-1": [{
+      ...task("revise_document", 1, "interrupted"), current_phase: "awaiting_input", progress_pct: 7,
+    }] } });
+    render(<TaskCenter sessionId="conversation-1" developerMode />);
+    expect(screen.getByText("chat.workflowInputRequired")).toBeInTheDocument();
+  });
+
+  it("shows the public clarification question in ordinary mode", () => {
+    const view = ordinary("revision", { status: "canceled", input_required: "请确认采用哪些意见" });
+    useTaskCenterStore.setState({ tasksByConversation: { "conversation-1": [{
+      ...task("revision", 1, "interrupted"), ordinary: view,
+    }] } });
+    render(<TaskCenter sessionId="conversation-1" developerMode={false} />);
+    expect(screen.getAllByText("chat.workflowInputRequired")).toHaveLength(2);
+    expect(screen.getByText("请确认采用哪些意见")).toHaveAttribute("role", "status");
+    expect(screen.queryByText("taskCenter.ordinaryFailedSummary")).not.toBeInTheDocument();
   });
 
   it('reads task presentation from the session-pinned revision rather than the workflow cache', () => {
@@ -197,12 +276,39 @@ describe("TaskCenter display modes", () => {
         [workflowUICacheKey('smoke', 'v2', 'en-US')]: { task_presentation: { grouped: false } },
       },
     });
-    const view = render(<TaskCenter sessionId='conversation-1' />);
-    expect(view.container.querySelector('.ordinary-task-count')).toHaveTextContent('1');
+    const view = render(<TaskCenter sessionId='conversation-1' plannedCount={5} />);
+    expect(view.container.querySelector('.ordinary-task-count')).toHaveTextContent('5');
+    expect(screen.getByText('Completed 2/5')).toBeInTheDocument();
+    const card = within(screen.getByRole('article', { name: 'Workflow task history' }));
+    expect(card.getAllByRole('listitem')).toHaveLength(4);
+    expect(card.getByRole('progressbar')).toHaveAttribute('max', '5');
+    expect(card.getByRole('progressbar')).toHaveAttribute('value', '2');
     act(() => useWorkflowStore.setState(state => ({ sessionByConversation: {
       'conversation-1': { ...state.sessionByConversation['conversation-1']!, session_id: 'run-2', pinned_revision_id: 'v2' },
     } })));
-    expect(view.container.querySelector('.ordinary-task-count')).toHaveTextContent('4');
+    expect(screen.queryByRole('article', { name: 'Workflow task history' })).not.toBeInTheDocument();
+    expect(view.container.querySelector('.ordinary-task-count')).toHaveTextContent('5');
+  });
+
+  it('counts only visible stages in grouped progress, including the next planned stage', () => {
+    const rows = [step('prep', 'prepare', 1, 'effective'), step('a', 'analyze', 1, 'effective')];
+    useTaskCenterStore.setState({ tasksByConversation: {} });
+    useWorkflowStore.setState({
+      sessionByConversation: { 'conversation-1': {
+        session_id: 'session-1', workflow_id: 'smoke', status: 'active', steps: rows,
+      } as WorkflowSession },
+      workflowUIByWorkflow: { [workflowUICacheKey('smoke', undefined, 'en-US')]: { task_presentation: { grouped: true, hidden_steps: ['prepare'] } } },
+    });
+    const page = (steps: WorkflowSessionStep[]) => <TaskCenter sessionId="conversation-1" workflowSteps={steps} plannedCount={2} />;
+    const view = render(page(rows));
+    const card = within(screen.getByRole('article', { name: 'Workflow task history' }));
+    expect(card.getAllByRole('listitem')).toHaveLength(1);
+    expect(card.getByRole('progressbar')).toHaveAttribute('value', '1');
+    expect(card.getByRole('progressbar')).toHaveAttribute('max', '2');
+    view.rerender(page([{ ...rows[0], status: 'running' }, rows[1], step('b', 'report', 1, 'effective')]));
+    expect(card.getAllByRole('listitem')).toHaveLength(2);
+    expect(card.getByRole('progressbar')).toHaveAttribute('value', '2');
+    expect(card.getByRole('progressbar')).toHaveAttribute('max', '2');
   });
 
   it("shows authoritative initialization timing before the first child exists", () => {
@@ -285,6 +391,23 @@ describe("TaskCenter display modes", () => {
     render(<TaskCenter sessionId="conversation-1" />);
     expect(screen.getByRole("progressbar")).toHaveAttribute("value", "0");
     expect(screen.getByRole("progressbar")).toHaveAttribute("max", "1");
+  });
+
+  it('preserves developer task cards even when a workflow declares grouped presentation', () => {
+    const visible = { ...workflowSteps[0], ordinary: ordinary('public-stage', {
+      title: '文献综述', workflow_step_id: 'analyze', status: 'succeeded',
+    }) };
+    useWorkflowStore.setState({
+      sessionByConversation: { 'conversation-1': {
+        session_id: 'session-1', workflow_id: 'paper-writing', status: 'completed', steps: [visible],
+      } as WorkflowSession },
+      workflowUIByWorkflow: { [workflowUICacheKey('paper-writing', undefined, 'en-US')]: {
+        task_presentation: { grouped: true, hidden_steps: ['prepare'] },
+      } },
+    });
+    render(<TaskCenter sessionId="conversation-1" developerMode workflowSteps={[visible]} />);
+    expect(screen.queryByRole('article', { name: '工作流任务执行记录' })).not.toBeInTheDocument();
+    expect(screen.getByText('raw trace analyze')).toBeInTheDocument();
   });
 
   it("shows the designed progress bar and estimated timeline for a completed plan", () => {

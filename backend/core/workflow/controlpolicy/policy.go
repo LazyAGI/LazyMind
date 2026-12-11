@@ -11,11 +11,13 @@ type Facts struct {
 	Status                  string
 	Dismissed               bool
 	PendingReviews          int64
+	PendingInput            bool
 	ActiveAttempts          int64
 	NativeAttempts          int64
 	BindingRequired         bool
 	Bound                   bool
 	AutomaticRetryAvailable bool
+	AssessmentPending       bool
 }
 
 type Admission struct {
@@ -30,11 +32,20 @@ func Decide(f Facts) (continuation string, admission Admission) {
 	if f.BindingRequired && !f.Bound {
 		return "binding_required", Admission{Reason: "binding_required"}
 	}
+	if f.PendingInput {
+		if f.ActiveAttempts > 0 {
+			return "draining", Admission{Reason: "input_required"}
+		}
+		return "awaiting_user", Admission{Reason: "input_required"}
+	}
 	if f.PendingReviews > 0 {
 		if f.ActiveAttempts > 0 {
 			return "draining", Admission{Reason: "review_pending"}
 		}
 		return "awaiting_user", Admission{Reason: "review_pending"}
+	}
+	if f.AssessmentPending {
+		return "awaiting_assessment", Admission{Reason: "adaptive_assessment_pending"}
 	}
 	if f.Status == "completed" {
 		return "completed", Admission{Reason: "session_completed"}

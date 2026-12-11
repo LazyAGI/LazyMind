@@ -1,6 +1,12 @@
-function createDesktopBridge(ipcRenderer) {
+function createDesktopBridge(ipcRenderer, webUtils) {
   return {
     platform: process.platform,
+    collectMarkdownImages: (file, references) => {
+      const filename = webUtils?.getPathForFile(file);
+      if (!filename) return Promise.resolve({ images: [], warnings: ['无法确定原始 Markdown 文件位置。'] });
+      return ipcRenderer.invoke('lazymind:collectMarkdownImages', { filename, references });
+    },
+    openExternal: (url) => ipcRenderer.invoke("lazymind:openExternal", url),
     ...(process.platform === "darwin" ? {
       recordingNativeStart: () => ipcRenderer.invoke("lazymind:recordingNativeStart"),
       recordingNativeStop: (id) => ipcRenderer.invoke("lazymind:recordingNativeStop", id),
@@ -23,9 +29,24 @@ function createDesktopBridge(ipcRenderer) {
     browserOpen: (url) => ipcRenderer.invoke("lazymind:browserOpen", url),
     openLogsDir: () => ipcRenderer.invoke("lazymind:openLogsDir"),
     openDataDir: () => ipcRenderer.invoke("lazymind:openDataDir"),
+    openNotificationSettings: () => ipcRenderer.invoke("lazymind:openNotificationSettings"),
     openBrowserExtensionDir: () => ipcRenderer.invoke("lazymind:openBrowserExtensionDir"),
     runtimeStatus: () => ipcRenderer.invoke("lazymind:runtimeStatus"),
-    agentIntegrationStatuses: () => ipcRenderer.invoke("lazymind:agentIntegrationStatuses"),
+    updateStatus: () => ipcRenderer.invoke("lazymind:update:status"),
+    updateCheck: () => ipcRenderer.invoke("lazymind:update:check"),
+    updateDownload: (releaseId) => ipcRenderer.invoke("lazymind:update:download", releaseId),
+    updateResume: () => ipcRenderer.invoke("lazymind:update:resume"),
+    updateInstall: (releaseId) => ipcRenderer.invoke("lazymind:update:install", releaseId),
+    updateLater: () => ipcRenderer.invoke("lazymind:update:later"),
+    updateCancel: () => ipcRenderer.invoke("lazymind:update:cancel"),
+    updateReveal: () => ipcRenderer.invoke("lazymind:update:reveal"),
+    onUpdateState: (handler) => {
+      const listener = (_event, state) => handler(state);
+      ipcRenderer.on("lazymind:update:state", listener);
+      return () => ipcRenderer.removeListener("lazymind:update:state", listener);
+    },
+    appVersion: () => ipcRenderer.invoke("lazymind:appVersion"),
+    agentIntegrationStatuses: (refreshInstallations = false) => ipcRenderer.invoke("lazymind:agentIntegrationStatuses", refreshInstallations === true),
     agentIntegrationAction: (agent, action) => ipcRenderer.invoke("lazymind:agentIntegrationAction", agent, action),
     executorIntegrationPolicies: () => ipcRenderer.invoke("lazymind:executorIntegrationPolicies"),
     executorIntegrationAction: (provider, action) => ipcRenderer.invoke("lazymind:executorIntegrationAction", provider, action),
@@ -35,7 +56,7 @@ function createDesktopBridge(ipcRenderer) {
     agentExecutableBind: (target, executablePath) => ipcRenderer.invoke("lazymind:agentExecutableBind", target, executablePath),
     agentExecutableClear: (target) => ipcRenderer.invoke("lazymind:agentExecutableClear", target),
     assistantSessionSet: (session) => ipcRenderer.invoke("lazymind:assistantSessionSet", session),
-    assistantSessionClear: () => ipcRenderer.invoke("lazymind:assistantSessionClear"),
+    assistantSessionClear: (request) => ipcRenderer.invoke("lazymind:assistantSessionClear", request),
     restartRuntime: (options) => options === undefined
       ? ipcRenderer.invoke("lazymind:restartRuntime")
       : ipcRenderer.invoke("lazymind:restartRuntime", { reload: options?.reload !== false }),
@@ -53,6 +74,8 @@ function createDesktopBridge(ipcRenderer) {
     clearObsidianRoot: () => ipcRenderer.invoke("lazymind:clearObsidianRoot"),
     selectExecutable: (target) => ipcRenderer.invoke("lazymind:selectExecutable", target),
     exportDiagnostics: () => ipcRenderer.invoke("lazymind:exportDiagnostics"),
+    localFileAction: (payload) => ipcRenderer.invoke("lazymind:localFileAction", payload),
+    openChatExternal: (url) => ipcRenderer.invoke("lazymind:openChatExternal", url),
     showItemInFolder: (payload) => ipcRenderer.invoke("lazymind:showItemInFolder", payload),
     saveFileAs: (payload) => ipcRenderer.invoke("lazymind:saveFileAs", payload),
     downloadFile: (payload) => ipcRenderer.invoke("lazymind:downloadFile", payload),
@@ -62,6 +85,7 @@ function createDesktopBridge(ipcRenderer) {
     openCloudLogin: (url) => ipcRenderer.invoke("lazymind:openCloudLogin", url),
     openManagedProviderAuthorization: (url) => ipcRenderer.invoke("lazymind:openManagedProviderAuthorization", url),
     openFeishuCLIAuthorization: (url) => ipcRenderer.invoke("lazymind:openFeishuCLIAuthorization", url),
+    openGitHubCLIAuthorization: (url) => ipcRenderer.invoke("lazymind:openGitHubCLIAuthorization", url),
     openCloudRegister: () => ipcRenderer.invoke("lazymind:openCloudRegister"),
     openCloudTokenPlan: (url) => ipcRenderer.invoke("lazymind:openCloudTokenPlan", url),
     onStartupDiagnosticsUpdate: (handler) => {
@@ -73,8 +97,8 @@ function createDesktopBridge(ipcRenderer) {
   };
 }
 
-function installDesktopBridge(contextBridge, ipcRenderer) {
-  const bridge = createDesktopBridge(ipcRenderer);
+function installDesktopBridge(contextBridge, ipcRenderer, webUtils) {
+  const bridge = createDesktopBridge(ipcRenderer, webUtils);
   contextBridge.exposeInMainWorld("lazymindDesktop", bridge);
   return bridge;
 }
@@ -91,6 +115,7 @@ function storedNotificationUser(target, raw) {
 
 function installNotificationSessionSync(target, bridge) {
   let previous;
+  let previousSession;
   const sync = () => {
     let user;
     try { user = storedNotificationUser(target, target.localStorage.getItem("lazymind:user")); } catch { /* Treat invalid storage as logged out. */ }
@@ -102,8 +127,13 @@ function installNotificationSessionSync(target, bridge) {
     const fingerprint = JSON.stringify(value);
     if (previous === fingerprint) return;
     previous = fingerprint;
-    const operation = value ? bridge.assistantSessionSet(value) : bridge.assistantSessionClear();
-    Promise.resolve(operation).catch(() => {
+    const expected = previousSession;
+    if (value) previousSession = value;
+    const operation = value ? bridge.assistantSessionSet(value)
+      : expected ? bridge.assistantSessionClear({ expected_session: expected }) : undefined;
+    Promise.resolve(operation).then(() => {
+      if (!value && previousSession === expected) previousSession = undefined;
+    }).catch(() => {
       // A later readiness/login event can retry; never log session material.
       if (previous === fingerprint) previous = undefined;
     });
@@ -134,9 +164,9 @@ function restoreNotificationSession(target, ipcRenderer) {
 }
 
 if (process.type === "renderer") {
-  const { contextBridge, ipcRenderer } = require("electron");
+  const { contextBridge, ipcRenderer, webUtils } = require("electron");
   restoreNotificationSession(window, ipcRenderer);
-  const bridge = installDesktopBridge(contextBridge, ipcRenderer);
+  const bridge = installDesktopBridge(contextBridge, ipcRenderer, webUtils);
   installNotificationSessionSync(window, bridge);
 }
 

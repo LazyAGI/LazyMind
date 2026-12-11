@@ -91,7 +91,7 @@ func (m *FrontendManager) Run(ctx context.Context, cfg RuntimeConfig, paths Runt
 		unregisterLocalProcess(paths, frontendProcessName, os.Getpid())
 	}()
 	if res, err := m.runner.Run(ctx, run); err != nil {
-		return fmt.Errorf("frontend caddy exited: %w (%s)", err, commandResultDetail(res))
+		return fmt.Errorf("frontend caddy exited: %w (%s)", observedServiceCommandError(err), commandResultDetail(res))
 	}
 	return nil
 }
@@ -152,7 +152,6 @@ func frontendBuildEnv() []string {
 	}
 	env := []string{
 		"VITE_LAZYMIND_MODE=" + mode,
-		"VITE_VOCABULARY_ENABLED=" + envText("VITE_VOCABULARY_ENABLED", "true"),
 	}
 	for _, key := range []string{"VITE_HIDE_EVO", "VITE_API_BASE_URL", "VITE_APP_LOGO", "VITE_APP_CHAT_TITLE"} {
 		if value := strings.TrimSpace(os.Getenv(key)); value != "" {

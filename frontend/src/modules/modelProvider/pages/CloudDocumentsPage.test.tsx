@@ -1,3 +1,12 @@
+vi.mock("@/modules/vocabulary/cloudApi", () => ({
+  listCloudConnections: vi.fn(async()=>[]), listCloudOperations: vi.fn(async()=>[]),
+}));
+vi.mock("@/runtime/mode", async(importOriginal)=>({
+  ...await importOriginal<typeof import("@/runtime/mode")>(),
+  isVocabularyEnabled: vi.fn(()=>true),
+}));
+import { isVocabularyEnabled } from "@/runtime/mode";
+import { listCloudConnections } from "@/modules/vocabulary/cloudApi";
 import {
   fireEvent,
   render,
@@ -114,7 +123,7 @@ vi.mock("../constants/cloudProviderOptions", () => ({
 }));
 
 vi.mock("../components/CloudDocumentProviderPanel", () => ({
-  default: () => <div>provider-list</div>,
+  default: ({additionalCards}: {additionalCards?: import("react").ReactNode}) => <div>provider-list{additionalCards}</div>,
   CloudDocumentModals: () => null,
 }));
 
@@ -157,6 +166,8 @@ describe("CloudDocumentsPage onboarding", () => {
   });
 
   beforeEach(() => {
+    vi.mocked(isVocabularyEnabled).mockReturnValue(true);
+    vi.mocked(listCloudConnections).mockClear();
     mocks.getConnection.mockReset();
     mocks.authorize.mockReset();
     mocks.enable.mockReset();
@@ -180,6 +191,23 @@ describe("CloudDocumentsPage onboarding", () => {
       handleOpenNotionSetup: vi.fn(),
       handleOpenGitHubSetup: vi.fn(),
     };
+  });
+
+  it("excludes vocabulary providers from document connections even when enabled", async()=>{
+    vi.mocked(listCloudConnections).mockResolvedValueOnce([{provider:"eudic",configured:true,enabled:true,target_id:"book",target_name:"Book",add_to_study:false,pending:0,failed:0,succeeded:0,last_error:""}]);
+    renderPage();
+    expect(await screen.findByText("0 / 7")).toBeInTheDocument();
+    expect(listCloudConnections).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /欧路词典|墨墨/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"在对话中引用云文档"})).toBeDisabled();
+  });
+
+  it("does not request vocabulary endpoints when the feature is disabled", async()=>{
+    vi.mocked(isVocabularyEnabled).mockReturnValue(false);
+    renderPage();
+    await screen.findByText("现在进行");
+    expect(listCloudConnections).not.toHaveBeenCalled();
+    expect(screen.queryByText("vocabularyCloud.title")).not.toBeInTheDocument();
   });
 
   it.each(["feishu", "notion", "googledrive"])("reauthorizes the exact %s connection without automatically starting OAuth", async (provider) => {

@@ -54,7 +54,7 @@ RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
         curl ffmpeg fonts-noto-cjk fonts-wqy-zenhei nodejs \
-        libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxcb1 ripgrep; \
+        libgl1 libglib2.0-0 libsm6 libxext6 libxrender1 libxcb1 ripgrep libseccomp2; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
       amd64) pandoc_arch="amd64"; pandoc_sha="${PANDOC_SHA256_AMD64}" ;; \
@@ -77,6 +77,11 @@ COPY algorithm/requirements.txt algorithm/requirements-cloud.txt /app/algorithm/
 RUN pip install --no-cache-dir \
         -r algorithm/requirements.txt \
         -r algorithm/requirements-cloud.txt
+
+# Provision the matching browser before source COPY so ordinary code edits reuse it.
+# Generation must not download a browser on demand.
+RUN python -m playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
 
 # Pre-warm tiktoken encoding cache so the worker never needs to fetch it at
 # runtime (openaipublic.blob.core.windows.net may be unreachable in air-gapped

@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+from pathlib import Path
 import time
 import uuid
 from collections import Counter
@@ -38,7 +39,9 @@ from .telemetry import append_event, emit_tool_call, emit_tool_result
 
 _EXPANDED_BUDGET_TOOLS = {
     'advance_step',
+    'advance_ready_steps',
     'advance_step_and_hand_off',
+    'resume_and_rerun_step',
     'create_workflow_draft',
     'create_subagent',
 }
@@ -152,9 +155,18 @@ class _FailureBatchDecision:
 class ToolCallQuota:
     """Cap how many times a tool may execute in one agent run."""
 
-    def __init__(self, call_limits: dict[str, int] | None = None):
+    def __init__(self, call_limits: dict[str, int] | None = None, observer=None):
+        self._observer = observer
         self._limits = {str(name): int(limit) for name, limit in (call_limits or {}).items()}
         self._counts: Counter = Counter()
+        self._publish_budget()
+
+    def _publish_budget(self):
+        if self._observer is not None:
+            names = set(self._counts) | {name for name in self._limits if not name.endswith('*')}
+            self._observer({name: {'limit': limit, 'used': self._counts[name],
+                                   'remaining': max(0, limit - self._counts[name])}
+                            for name in sorted(names) if (limit := self._limit_for(name)) is not None})
 
     def _limit_for(self, name: str) -> int | None:
         if name in self._limits:
@@ -189,6 +201,7 @@ class ToolCallQuota:
         for record in records:
             if record.disposition is ToolExecutionDisposition.EXECUTED:
                 self._counts[record.tool_name] += 1
+        self._publish_budget()
 
 
 class FailureRetryPolicy:
@@ -571,6 +584,29 @@ class ToolExecutionMiddleware:
         elif result.get('ok') is True:
             self._argument_failures[name] = 0
 
+    def _workflow_input_path_error(self, prepared):
+        """Reject nonexistent managed input locators before invoking a tool.
+
+        Do not repair or guess a path, validate output destinations, or refund
+        an executed tool. Only Host-bound input files define this contract.
+        """
+        files = self._tool_context.workflow_input_files
+        if not files or not prepared.ready:
+            return None
+        for intent in prepared.host_files:
+            if intent.operation != 'read':
+                continue
+            path = Path(intent.path)
+            candidates = sorted(name for name in files if Path(name).name == path.name)
+            if not candidates or path.exists():
+                continue
+            return tool_failure(
+                'Invalid arguments: declared read references a nonexistent Workflow input path. '
+                'Copy the exact bound input locator; no tool execution occurred. '
+                'Bound files with this filename: ' + json.dumps(candidates, ensure_ascii=False)
+            )
+        return None
+
     def execute_with_records(self, tools: Any, verbose: bool = False,
                              allowed_tool_names: set[str] | None = None):
         del verbose
@@ -579,6 +615,7 @@ class ToolExecutionMiddleware:
         if self._cancel_check is not None:
             self._cancel_check(None)
         prepared_calls: list[PreparedToolCall] = []
+        input_path_errors: set[int] = set()
         decision: _FailureBatchDecision | None = None
         authorization_reasons: dict[int, str] = {}
         started_at = 0.0
@@ -606,7 +643,18 @@ class ToolExecutionMiddleware:
             decision = self._failure_policy.decide(prepared_calls, workspace_indices)
             blocked = dict(decision.blocked_results)
             pending = list(decision.pending_indices)
-            for index, result in self._call_quota.decide(prepared_calls).items():
+            for index in tuple(pending):
+                error = self._workflow_input_path_error(prepared_calls[index])
+                if error is not None:
+                    name = prepared_calls[index].tool_name
+                    self._argument_limits.setdefault(name, DEFAULT_ARGUMENT_REPAIR_LIMIT)
+                    self._observe_argument_result(name, error, allowed_tool_names)
+                    input_path_errors.add(index)
+                    blocked[index] = error
+                    pending.remove(index)
+            quota_calls = [replace(item, validated_arguments=None) if index in input_path_errors else item
+                           for index, item in enumerate(prepared_calls)]
+            for index, result in self._call_quota.decide(quota_calls).items():
                 if index not in blocked:
                     blocked[index] = result
                     if index in pending:
@@ -773,6 +821,13 @@ class ToolExecutionMiddleware:
         for result, record in executed:
             if record.index in decision.blocked_results or record.index in decision.duplicate_sources:
                 continue
+            # ToolsManager wraps a returned image error as a successful invocation.
+            # Expose the image tool's failure to retry policy and workflow completion.
+            if (record.tool_name in {'image_generator', 'image_editor'}
+                    and isinstance(result, dict) and result.get('ok') is True
+                    and isinstance(result.get('value'), dict) and result['value'].get('ok') is False):
+                result = result['value']
+                record = replace(record, result=result)
             if (record.disposition is ToolExecutionDisposition.EXECUTED
                     and record.tool_name in {'run_script', 'run_skill_script'}
                     and self._opaque_tool_is_trusted(record.tool_name)):
@@ -824,7 +879,8 @@ class ToolExecutionMiddleware:
         self._capture_documents(completed_records)
         if not guarded_batch:
             for record in completed_records:
-                self._observe_argument_result(record.tool_name, record.result, allowed_tool_names)
+                if record.index not in input_path_errors:
+                    self._observe_argument_result(record.tool_name, record.result, allowed_tool_names)
         # Input repair has its own budget; execution failures retain their old policy.
         self._failure_policy.observe([r for r in completed_records if not _explicit_argument_error(r)])
         self._call_quota.observe(completed_records)

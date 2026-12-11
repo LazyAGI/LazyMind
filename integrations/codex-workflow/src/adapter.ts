@@ -4,6 +4,7 @@ import { AdmissionRejected, type RuntimeAdapter } from '../../workflow-agent-cor
 import type { ActionClaim, HostTransport } from '../../workflow-agent-core/src/transport'
 import { CodexNative } from './native'
 import { NativeReceipts } from './receipts'
+import type { HostLogRead } from '../../workflow-agent-core/src/log-record'
 import { workflowTurnEvidence } from './ownership'
 
 export class CodexAdapter implements RuntimeAdapter<string> {
@@ -13,9 +14,12 @@ export class CodexAdapter implements RuntimeAdapter<string> {
     cacheClaim: (claim: ActionClaim) => { this.claims.set(claim.action.id, claim) },
     cancelSession: (thread: string, claim: ActionClaim) => this.cancelOwned(thread, claim),
   }
-  constructor(private native: Pick<CodexNative, 'read' | 'start' | 'interrupt'>,
+  constructor(private native: Pick<CodexNative, 'read' | 'start' | 'interrupt'> & Partial<Pick<CodexNative, 'readLogs'>>,
     private receipts: NativeReceipts, private bridge: HostTransport, private signal: AbortSignal,
     private recovery?: { available(): void; unavailable(thread?: string): Promise<void> }) {}
+  readLogs(read: HostLogRead, signal: AbortSignal) {
+    return this.native.readLogs?.(read, signal) ?? Promise.resolve([])
+  }
   id(thread: string) { return thread }
   warn(message: string) { console.warn(message) }
   async resolve(thread: string) {
@@ -31,7 +35,7 @@ export class CodexAdapter implements RuntimeAdapter<string> {
       return false
     }
   }
-  private validate(thread: string, claim: ActionClaim, kind: 'continue' | 'cancel') {
+  private validate(thread: string, claim: ActionClaim, kind: 'continue' | 'cancel' | 'artifact_edit' | 'model_generate') {
     const { action, control } = claim
     if (action.kind !== kind || action.status !== 'dispatching' || action.consumed_at || action.native_session_id !== thread
       || control.session_id !== action.session_id || !control.binding?.bound || control.binding.driver_session_id !== thread
@@ -42,7 +46,8 @@ export class CodexAdapter implements RuntimeAdapter<string> {
     const claim = this.claims.get(input.actionId)
     this.claims.delete(input.actionId)
     if (!claim) throw new AdmissionRejected('Workflow notification has not been claimed')
-    this.validate(thread, claim, 'continue')
+    const kind = claim.action.kind === 'model_generate' ? 'model_generate' : claim.action.kind === 'artifact_edit' ? 'artifact_edit' : 'continue'
+    this.validate(thread, claim, kind)
     if (await this.receipts.read(input.actionId)) throw new Error('Message was already attempted; do not resend')
     const before = await this.native.read(thread, signal)
     if (before.active) throw new AdmissionRejected('Codex chat became busy; no message was sent')
@@ -59,7 +64,7 @@ export class CodexAdapter implements RuntimeAdapter<string> {
         receipt.status = 'rejected'
         await this.receipts.write(receipt)
         await delay(250, undefined, { signal })
-        this.validate(thread, await this.bridge.action(input.actionId, signal), 'continue')
+        this.validate(thread, await this.bridge.action(input.actionId, signal), kind)
         signal.throwIfAborted()
         receipt.status = 'sending'
         await this.receipts.write(receipt)
@@ -104,7 +109,11 @@ export class CodexAdapter implements RuntimeAdapter<string> {
     await this.receipts.write({ actionId: claim.action.id, runId: claim.action.session_id, threadId: thread,
       kind: 'cancel', turnId: target.id, status: 'sending' })
     const result = await this.native.interrupt(thread, target.id, expectedOwnership, this.signal)
-    if (result?.rejected) throw new AdmissionRejected(result.rejected)
+    if (result?.rejected) {
+      await this.receipts.write({ actionId: claim.action.id, runId: claim.action.session_id, threadId: thread,
+        kind: 'cancel', turnId: target.id, status: 'rejected' })
+      throw new AdmissionRejected(result.rejected)
+    }
     if (result.interruptedTurnId !== target.id) throw new Error('The target turn interruption was not confirmed')
     await this.receipts.write({ actionId: claim.action.id, runId: claim.action.session_id, threadId: thread,
       kind: 'cancel', turnId: target.id, status: 'accepted' })

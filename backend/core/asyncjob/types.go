@@ -3,6 +3,7 @@ package asyncjob
 import (
 	"context"
 	"encoding/json"
+	"gorm.io/gorm"
 	"time"
 )
 
@@ -40,6 +41,13 @@ type Job struct {
 type Result struct {
 	Permanent bool
 
+	// RetryAt overrides retry backoff only when it is in the future.
+	RetryAt time.Time
+	// DeferAttempt refunds this attempt for a non-permanent failure with a
+	// future RetryAt, e.g. an upstream rate limit. Invalid times use the normal
+	// retry budget and backoff, preventing an immediate unbounded retry loop.
+	DeferAttempt bool
+
 	ResultJSON       json.RawMessage
 	ErrorCode        string
 	ErrorDetailsJSON json.RawMessage
@@ -70,6 +78,10 @@ type EnqueueRequest struct {
 }
 
 type Options struct {
+	BootstrapKey string
+	// RequireLiveLease prevents an expired attempt from renewing its own lease.
+	// Opt in for fenced workflows; existing jobs retain their heartbeat behavior.
+	RequireLiveLease   bool
 	SerializeResources bool
 	JobTypes           []string
 	ExcludeJobTypes    []string
@@ -79,4 +91,11 @@ type Options struct {
 	Concurrency  int
 	PollInterval time.Duration
 	LockTTL      time.Duration
+}
+
+// FencedReporter serializes a short domain checkpoint with cancellation and
+// lease takeover. Callbacks must not perform network or filesystem work.
+type FencedReporter interface {
+	Reporter
+	WithLease(context.Context, func(*gorm.DB) error) error
 }

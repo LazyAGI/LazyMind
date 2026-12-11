@@ -98,12 +98,33 @@ func TestOrdinaryModelFallbackReconnectHydratesCommittedThenOpenCall(t *testing.
 	}}
 	store.Init(db, db, stateStore)
 	t.Cleanup(func() { store.Init(nil, nil, nil) })
-	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer cancel()
+	ctx, cancel := context.WithCancel(t.Context())
 	req := httptest.NewRequest(http.MethodGet, "/tasks/replay:stream", nil).WithContext(ctx)
 	req = mux.SetURLVars(req, map[string]string{"task_id": "replay"})
-	rec := httptest.NewRecorder()
-	StreamTask(rec, req)
+	rec := &executionStreamRecorder{ResponseRecorder: httptest.NewRecorder(), frames: make(chan executionStreamFrame, 128)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		StreamTask(rec, req)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	// End the live request after replay reaches the open call, not after an
+	// arbitrary database latency budget. The timer only guards a missing event.
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	openReplayed := false
+	for !openReplayed {
+		select {
+		case frame := <-rec.frames:
+			openReplayed = frame.Type == "think" && frame.Think == "OPEN"
+		case <-done:
+			t.Fatal("task stream ended before replaying the open model call")
+		case <-timer.C:
+			t.Fatal("task stream did not replay the open model call")
+		}
+	}
+	cancel()
+	<-done
 	body := rec.Body.String()
 	closed := strings.Index(body, `"phase":"rollback"`)
 	opened := strings.Index(body, `"phase":"begin"`)
@@ -688,5 +709,24 @@ func TestOrdinaryModelFallbackSwitchCommitRetryKeepsOriginalWireIdempotent(t *te
 	if attempts != 2 || posts != 1 || err != nil || viewErr != nil || task.Status != StatusSucceeded || bText != 1 || bThink != 1 || tools != 1 || switches != 1 || published != 1 || record.CurrentModel.ModelID != "b" || record.ModelOutput.Phase != "commit" || len(view.ProcessSteps) != 1 || len(view.StageArtifacts) != 1 || view.ModelSwitch == nil || view.ModelSwitch.To.ModelName != "b" || view.ModelSwitch.ToMaxInputTokens == nil || *view.ModelSwitch.ToMaxInputTokens != 8192 {
 		raw, _ := json.Marshal(steps)
 		t.Fatalf("retried switch/original-wire duplicate changed outcome: attempts=%d posts=%d err=%v status=%s text=%d think=%d tools=%d switches=%d published=%d viewErr=%v rows=%s", attempts, posts, err, task.Status, bText, bThink, tools, switches, published, viewErr, raw)
+	}
+}
+
+func TestTaskFallbackDeploymentSwitch(t *testing.T) {
+	t.Setenv("LAZYMIND_CHAT_MODEL_FALLBACK_ENABLED", "false")
+	db := orm.MigrateAllModelsForTest(t).DB
+	seedTaskModel(t, db, "actor", "a", false)
+	seedTaskModel(t, db, "actor", "b", false)
+	task := &orm.SubAgentTask{CreateUserID: "actor"}
+	req := &RunRequest{}
+	if err := prepareTaskModelInput(t.Context(), db, task, req); err != nil {
+		t.Fatal(err)
+	}
+	if req.ModelFallbackCurrentID != "own:a" || len(req.ModelFallbackCandidates) != 1 || req.ModelFallbackInitialSwitch != nil {
+		t.Fatal("disabled task fallback authorized another model")
+	}
+	req.InheritedModelOrigin = &InheritedModelOrigin{Identity: common.ModelSwitchIdentity{CandidateID: "own:missing", ModelID: "missing", Source: "own"}}
+	if err := prepareTaskModelInput(t.Context(), db, task, req); !errors.Is(err, errTaskModelsExhausted) {
+		t.Fatalf("missing inherited model must fail without switching: %v", err)
 	}
 }

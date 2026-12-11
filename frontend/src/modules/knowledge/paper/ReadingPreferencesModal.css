@@ -1,0 +1,36 @@
+.reading-preferences .ant-modal-content { padding: 28px; border-radius: 20px; }
+.reading-preferences .ant-modal-header { margin-bottom: 24px; }
+.reading-preferences .ant-modal-body { max-height: calc(100dvh - 220px); overflow-y: auto; scrollbar-width: thin; }
+.reading-preferences .ant-modal-footer { margin-top: 22px; }
+.reading-preferences-title { display: flex; align-items: center; gap: 12px; font-size: 19px; }
+.reading-preferences-title > div > span { display: block; margin-top: 3px; font-size: 13px; font-weight: 400; opacity: .55; }
+.reading-preferences-emblem { display: grid; place-items: center; width: 42px; height: 42px; border: 1px solid currentColor; border-radius: 13px; color: #1677ff; font-size: 21px; }
+.reading-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; font-weight: 600; }
+.reading-section-hint { color: var(--reading-muted); font-size: 12px; font-weight: 400; }
+.reading-model-heading { margin-top: 0; }
+.reading-provider-selections { margin-bottom: 20px; padding: 4px 16px 12px; border-radius: 12px; background: var(--reading-surface); }
+.reading-capability { display: grid; grid-template-columns: minmax(0, 1fr) 124px; gap: 16px; align-items: center; padding: 10px 0; }
+.reading-capability strong { font-size: 13px; font-weight: 500; }
+.reading-capability p { margin: 3px 0 0; color: var(--reading-muted); font-size: 12px; line-height: 1.6; }
+.reading-provider-selections .reading-capability { grid-template-columns: minmax(0, 1fr) minmax(180px, 58%); }
+.reading-provider-selections a { margin-left: 7px; font-size: 12px; white-space: nowrap; }
+.reading-provider-selections .ant-select { min-width: 0; width: 100%; }
+.reading-provider-selections .ant-typography { margin: 2px 0 0; font-size: 12px; }
+.reading-capabilities { padding: 4px 14px; margin-bottom: 16px; border: 1px solid var(--reading-border); border-radius: 12px; }
+.reading-capabilities .reading-capability + .reading-capability { border-top: 1px solid var(--reading-border); }
+.reading-unavailable { display: flex; justify-content: space-between; padding: 10px 0; color: var(--reading-muted); font-size: 12px; }
+.reading-preferences .ant-collapse { margin-top: 12px; }
+.reading-preferences .ant-collapse > .ant-collapse-item > .ant-collapse-header { padding: 12px 0; }
+.reading-quota-summary { margin-bottom: 12px; }
+.reading-quota-row { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; font-variant-numeric: tabular-nums; }
+.reading-limits { display: flex; flex-direction: column; gap: 12px; }
+.reading-limits label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.reading-limits .ant-typography { font-size: 12px; }
+.reading-preferences .reading-cost-note { margin: 2px 0 0; font-size: 12px; line-height: 1.7; }
+.reading-preferences .ant-alert { margin-bottom: 12px; }
+@media (max-width: 560px) {
+  .reading-preferences .ant-modal-content { padding: 20px; border-radius: 16px; }
+  .reading-preferences .ant-modal-body { max-height: calc(100dvh - 200px); }
+  .reading-provider-selections .reading-capability { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .reading-capability { grid-template-columns: minmax(0, 1fr) 108px; gap: 8px; }
+}

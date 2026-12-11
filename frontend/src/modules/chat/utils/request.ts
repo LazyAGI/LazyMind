@@ -88,6 +88,103 @@ export interface PromptLibraryListParams {
 export const CHAT_STREAM_URL = `${coreApiBaseUrl}/conversations:chat`;
 export const CHAT_RESUME_STREAM_URL = `${coreApiBaseUrl}/conversations:resumeChat`;
 
+export type ConversationFollowUpStatus =
+  | "pending"
+  | "steering"
+  | "accepted"
+  | "failed"
+  | "dispatching";
+
+export interface ConversationFollowUp {
+  id: string;
+  conversation_id: string;
+  content: Record<string, unknown>;
+  text: string;
+  mode: "queued" | "steer";
+  status: ConversationFollowUpStatus;
+  sort_order: number;
+  revision: number;
+  target_run_id?: string;
+  target_history_id?: string;
+  steer_id?: string;
+  error_code?: string;
+  error_message?: string;
+  accepted_at?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ConversationFollowUpList {
+  items: ConversationFollowUp[];
+  active_run_id: string;
+  supports_steering: boolean;
+}
+
+const followUpPath = (conversationId: string) =>
+  `${coreApiBaseUrl}/conversations/${encodeURIComponent(conversationId)}/follow-ups`;
+
+const followUpItemPath = (conversationId: string, followUpId: string) =>
+  `${followUpPath(conversationId)}/${encodeURIComponent(followUpId)}`;
+
+function envelopeData<T>(response: AxiosResponse<{ data: T }>) {
+  return response.data.data;
+}
+
+export const ConversationFollowUpApi = {
+  list(conversationId: string) {
+    return axiosInstance
+      .get<{ data: ConversationFollowUpList }>(followUpPath(conversationId), { silentError: true } as never)
+      .then(envelopeData);
+  },
+  create(conversationId: string, body: { text: string; content: Record<string, unknown>; idempotency_key: string }) {
+    return axiosInstance
+      .post<{ data: ConversationFollowUp }>(followUpPath(conversationId), body, { silentError: true } as never)
+      .then(envelopeData);
+  },
+  update(conversationId: string, followUpId: string, body: { text: string; content: Record<string, unknown> }) {
+    return axiosInstance
+      .patch<{ data: ConversationFollowUp }>(followUpItemPath(conversationId, followUpId), body, { silentError: true } as never)
+      .then(envelopeData);
+  },
+  remove(conversationId: string, followUpId: string) {
+    return axiosInstance.delete(followUpItemPath(conversationId, followUpId), { silentError: true } as never);
+  },
+  reorder(conversationId: string, orderedIds: string[]) {
+    return axiosInstance.post(`${followUpPath(conversationId)}:reorder`, { ordered_ids: orderedIds }, { silentError: true } as never);
+  },
+  steer(conversationId: string, followUpId: string, expectedRunId: string) {
+    return axiosInstance
+      .post<{ data: { item: ConversationFollowUp; delivery_mode: "steer" | "queued"; reason?: string } }>(
+        `${followUpItemPath(conversationId, followUpId)}:steer`,
+        { expected_run_id: expectedRunId },
+        { silentError: true } as never,
+      )
+      .then(envelopeData);
+  },
+  retry(conversationId: string, followUpId: string) {
+    return axiosInstance
+      .post<{ data: ConversationFollowUp }>(`${followUpItemPath(conversationId, followUpId)}:retry`, {}, { silentError: true } as never)
+      .then(envelopeData);
+  },
+  claimNext(conversationId: string) {
+    return axiosInstance
+      .post<{ data: { item: ConversationFollowUp | null } }>(`${followUpPath(conversationId)}:claim-next`, {}, { silentError: true } as never)
+      .then(envelopeData);
+  },
+  complete(conversationId: string, followUpId: string, success: boolean, error?: unknown, requeue = false) {
+    return axiosInstance.post(
+      `${followUpItemPath(conversationId, followUpId)}:complete`,
+      {
+        success,
+        requeue,
+        error_code: success ? "" : "send_failed",
+        error_message: success ? "" : String(error || "The queued message could not be sent"),
+      },
+      { silentError: true } as never,
+    );
+  },
+};
+
 export interface ContextUsageItem {
   item_id: string;
   category: string;
@@ -355,6 +452,9 @@ export type WriterNumberingUpdate =
   };
 
 export interface RenderWriterDocumentResult {
+  revision?: number;
+  draft_version?: number;
+  selection_version?: number;
   title: string;
   representation: WriterDocumentRepresentation;
   document: RenderedWriterDocument;
@@ -380,7 +480,16 @@ export interface PptHtmlComputedStyle {
   font_weight?: string;
 }
 
+export interface PptTextBlock {
+  occurrence: number;
+  el: string;
+  tag: string;
+  segments: string[];
+  direct_index?: number;
+}
+
 export interface PptHtmlSelectionTarget {
+  text_block?: PptTextBlock;
   el: string;
   index?: number;
   dom_path?: number[];
@@ -395,6 +504,7 @@ export type RewriteSelection =
   | { type: 'markdown'; selected_text: string }
   | {
     type: 'ppt_html';
+    text_block?: PptTextBlock;
     page: number;
     el: string;
     /** 1-based occurrence among elements carrying the same data-el. */
@@ -490,9 +600,27 @@ export interface ExecuteArtifactActionResult {
 
 type PublicationRequestOptions = RawAxiosRequestConfig & { silentError?: boolean };
 
+export interface LogRecord { time: string; event: string }
+
+export interface WorkflowRunLogExport {
+  run_id: string;
+  cutoff: string;
+  scheduling: LogRecord[];
+  agent: LogRecord[];
+  host_required: boolean;
+  host_provider?: string;
+  host_grant?: string;
+}
+
 // Workflow Session API.
 export function WorkflowSessionApi() {
   return {
+    getRunLogs(sessionId: string, cutoffMS: number, options?: PublicationRequestOptions) {
+      return axiosInstance.get<{ result: WorkflowRunLogExport }>(
+        `${coreApiBaseUrl}/workflow-sessions/${encodeURIComponent(sessionId)}/log-export`,
+        { ...options, silentError: true, params: { cutoff_ms: cutoffMS } } as PublicationRequestOptions,
+      );
+    },
     pauseSession(sessionId: string) {
       return axiosInstance.post(`${coreApiBaseUrl}/workflow-sessions/${encodeURIComponent(sessionId)}:pause`);
     },
@@ -524,7 +652,7 @@ export function WorkflowSessionApi() {
       return axiosInstance.get<{ data: import('@/api/generated/core-client').DocumentPublicationGroupState }>(`${coreApiBaseUrl}/workflow-artifacts/${encodeURIComponent(artifactId)}/publications`, options);
     },
     getObsidianPublicationStatus(options?: PublicationRequestOptions) {
-      return axiosInstance.get<{ data: import('@/api/generated/core-client').PublicationTargetCheck }>(`${coreApiBaseUrl}/document-providers/obsidian/status`, options);
+      return axiosInstance.get<{ data: import('@/api/generated/core-client').PublicationTargetCheck }>(`${coreApiBaseUrl}/document-providers/obsidian/status`, { timeout: 120 * 1000, ...options });
     },
     preflightPublication(artifactId: string, body: import('@/api/generated/core-client').DocumentPublicationGroupRequest, options?: PublicationRequestOptions) {
       return axiosInstance.post<{ data: import('@/api/generated/core-client').PublicationPreflightResult }>(`${coreApiBaseUrl}/workflow-artifacts/${encodeURIComponent(artifactId)}/publications:preflight`, body, options);
@@ -600,7 +728,7 @@ export function WorkflowSessionApi() {
     },
     setApprovalPreference(
       sessionId: string,
-      payload: { step_id: string; scope: 'step' | 'following'; approval_required: false },
+      payload: { step_id?: string; scope: 'step' | 'following' | 'session' | 'workflow'; approval_required: boolean; remember?: boolean; expected_state_version?: number },
       options?: RawAxiosRequestConfig,
     ) {
       return axiosInstance.post(
@@ -633,6 +761,12 @@ export function WorkflowSessionApi() {
         `${coreApiBaseUrl}/workflow-sessions/${encodeURIComponent(sessionId)}/slots/${encodeURIComponent(slotId)}/items/idx/${listIndex}`,
         { ...options, data: orderVersion !== undefined ? { order_version: orderVersion } : undefined },
       );
+    },
+    savePptPage(sessionId: string, index: number, body: {
+      slide: {revision: number; draft_version?: number; text?: string};
+      notes?: {list_index: number; revision: number; draft_version?: number; text?: string; file?: {path: string; size: number}};
+    }) {
+      return axiosInstance.patch(`${coreApiBaseUrl}/workflow-sessions/${encodeURIComponent(sessionId)}/slots/preview_html/items/idx/${index}`, {ppt_page_edit: body});
     },
     patchSlotItem(
       sessionId: string,
@@ -688,8 +822,31 @@ export function WorkflowSessionApi() {
       }>(
         `${coreApiBaseUrl}/workflow-sessions/${encodeURIComponent(sessionId)}/slots/${encodeURIComponent(slotId)}/items/idx/${listIndex}:action-preview`,
         payload,
-        options,
+        options ? { ...options, signal: undefined } : undefined,
       );
+      let pending = response.data.data as unknown as { status: string; job_id?: string };
+      if (pending.job_id && pending.status === 'waiting_agent') {
+        const jobUrl = `${coreApiBaseUrl}/workflow-sessions/${encodeURIComponent(sessionId)}/artifact-actions/${encodeURIComponent(pending.job_id)}`;
+        const cancel = () => { void axiosInstance.post(jobUrl, { cancel: true }, { silentError: true } as RawAxiosRequestConfig).catch(() => undefined); };
+        options?.signal?.addEventListener?.('abort', cancel, { once: true });
+        try {
+          if (options?.signal?.aborted) { cancel(); throw new Error('Edit cancelled'); }
+          while (pending.status === 'waiting_agent') {
+            await new Promise(resolve => window.setTimeout(resolve, 1500));
+            if (options?.signal?.aborted) throw new Error('Edit cancelled');
+            const update = await axiosInstance.get(jobUrl, options);
+            pending = update.data.data;
+            response.data.data = update.data.data;
+          }
+          if (pending.status !== 'ready') throw new Error('Edit cancelled');
+        } catch (error) {
+          cancel();
+          options?.signal?.removeEventListener?.('abort', cancel);
+          throw error;
+        } finally {
+          options?.signal?.removeEventListener?.('abort', cancel);
+        }
+      }
       const result = response.data.data;
       if ('type' in payload.input) {
         if (!('results' in result) || !Array.isArray(result.results) || result.results.length !== 1) {
@@ -699,6 +856,10 @@ export function WorkflowSessionApi() {
         return { ...response, data: { ...response.data, data: { ...preview, ...results[0] } } };
       }
       return { ...response, data: { ...response.data, data: result as RewriteSelectionPreview } };
+    },
+    cancelArtifactActionPreview(sessionId: string, token: string) {
+      if (!token.startsWith('external:')) return Promise.resolve();
+      return axiosInstance.post(`${coreApiBaseUrl}/workflow-sessions/${encodeURIComponent(sessionId)}/artifact-actions/${encodeURIComponent(token.slice('external:'.length))}`, { cancel: true }, { silentError: true } as RawAxiosRequestConfig);
     },
     executeArtifactAction(
       sessionId: string,
@@ -736,8 +897,9 @@ export function WorkflowSessionApi() {
     },
     renderWriterDocument(
       sessionId: string,
-      slot: WriterDocumentSlot,
+      slot: WriterDocumentSlot | 'source_materials',
       options?: RawAxiosRequestConfig,
+      listIndex?: number,
     ) {
       return axiosInstance.post<{
         code: number;
@@ -745,7 +907,7 @@ export function WorkflowSessionApi() {
         data: RenderWriterDocumentResult;
       }>(
         `${coreApiBaseUrl}/workflow-sessions/${encodeURIComponent(sessionId)}/writer-document:render`,
-        { slot },
+        { slot, ...(listIndex !== undefined ? { list_index: listIndex } : {}) },
         options,
       );
     },
@@ -962,6 +1124,13 @@ export function ChatServiceApi() {
         { history_id: historyId, ask_id: askId, answers },
         withJsonOptions({ silentError: true, ...options } as RawAxiosRequestConfig),
       );
+    },
+    listDocumentPreviewHistory(dataset: string, document: string, pageToken: string | undefined, signal: AbortSignal, conversationId?: string) {
+      const options = { signal, silentError: true };
+      return coreDefaultClient.apiCoreConversationsGet({
+        view: "document_preview_history", sourceDatasetId: dataset, sourceDocumentId: document,
+        conversationId, pageToken, pageSize: 25,
+      }, options);
     },
     conversationServiceListConversations(
       requestParameters: ConversationServiceApiConversationServiceListConversationsRequest = {},
@@ -1365,6 +1534,7 @@ export interface ChatExecutorDescriptor {
   available: boolean;
   connected?: boolean;
   unavailable_reason?: string;
+  unavailable_reason_code?: 'host_offline' | 'not_installed' | 'not_activated' | 'login_required' | 'model_unavailable' | 'unavailable' | 'inbound_only';
 }
 
 interface ChatExecutorsResponse {
@@ -1589,7 +1759,7 @@ export function ConversationSettingsApi() {
         options,
       );
     },
-    listChatExecutors(options?: RawAxiosRequestConfig) {
+    listChatExecutors(options?: RawAxiosRequestConfig & { silentError?: boolean }) {
       return axiosInstance.get<ChatExecutorsResponse>(
         `${coreApiBaseUrl}/chat/executors`,
         options,

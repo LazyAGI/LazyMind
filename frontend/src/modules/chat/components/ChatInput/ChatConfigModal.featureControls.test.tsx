@@ -1,14 +1,32 @@
+import { message } from 'antd';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ChatConfigPopover from './ChatConfigModal';
+import { useWorkflowStore } from '../../store/workflowPanel';
+import type { WorkflowSession } from '../../store/workflowPanel';
+import { MemoryRouter } from 'react-router-dom';
 
 const mocks = vi.hoisted(() => ({
   fetchUserUiPreferences: vi.fn(),
   getChatSettings: vi.fn(),
   listChatExecutors: vi.fn(),
+  executorIntegrationPolicies: vi.fn(),
   patchConversationSettings: vi.fn(),
   onSave: vi.fn(),
+  getSession: vi.fn(),
+  applyApproval: vi.fn(),
+  refresh: vi.fn(),
+}));
+
+vi.mock('@/runtime/desktopBridge', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/runtime/desktopBridge')>(),
+  executorIntegrationPolicies: mocks.executorIntegrationPolicies,
+}));
+
+vi.mock('../../utils/workflowApprovalSettings', async () => ({
+  ...await vi.importActual<typeof import('../../utils/workflowApprovalSettings')>('../../utils/workflowApprovalSettings'),
+  applyWorkflowApprovalSettings: mocks.applyApproval,
 }));
 
 vi.mock('antd', async () => {
@@ -19,9 +37,20 @@ vi.mock('antd', async () => {
   };
 });
 
-vi.mock('react-i18next', () => ({
+vi.mock('react-i18next', async () => ({
+  ...await vi.importActual<typeof import('react-i18next')>('react-i18next'),
   useTranslation: () => ({
-    t: (key: string) => ({
+    t: (key: string, values?: { name?: string }) => ({
+      'chat.executorGuide.title': '对话执行者配置指南',
+      'chat.executorGuide.helpFor': `查看 ${values?.name} 的配置指南`,
+      'chat.executorGuide.openSettings': `打开 ${values?.name} 集成设置`,
+      'chat.executorGuide.connectTitle': '连接 LazyMind 插件',
+      'chat.executorUnavailableReason.login_required': '未登录',
+      'chat.executorUnavailableReason.not_installed': '未安装',
+      'chat.executorUnavailableReason.not_activated': '未激活',
+      'chat.executorUnavailableReason.inbound_only': '仅支持 MCP',
+      'chat.executorGuide.inboundDescription': `${values?.name} 仅支持通过 MCP 调用 LazyMind`,
+
       'chat.conversationConfig': '对话配置',
       'chat.conversationConfigExecutor': '对话执行者',
       'chat.conversationConfigExecutorTooltip': '执行者说明',
@@ -29,7 +58,9 @@ vi.mock('react-i18next', () => ({
       'chat.conversationConfigExecutorUnavailable': '执行者不可用',
       'chat.conversationConfigWorkflowExecution': '工作流执行方式',
       'chat.conversationConfigWorkflowExecutionTooltip': '工作流说明',
-      'chat.conversationConfigWorkflowExecutionDesc': '工作流执行说明',
+      'chat.conversationConfigWorkflowAutoDesc': 'AI 可直接使用工作流连续完成任务。',
+      'chat.conversationConfigWorkflowApprovalDesc': '仅在敏感或关键操作前请你确认。',
+      'chat.conversationConfigWorkflowDisabledDesc': 'AI 不会使用工作流。',
       'chat.conversationConfigWorkflowAuto': '自动执行',
       'chat.conversationConfigWorkflowApproval': '按需审批',
       'chat.conversationConfigWorkflowDisabled': '禁用',
@@ -44,6 +75,7 @@ vi.mock('react-i18next', () => ({
 }));
 
 vi.mock('../../utils/request', () => ({
+  WorkflowSessionApi: () => ({ getSession: mocks.getSession }),
   ChatServiceApi: () => ({
     conversationServiceGetConversationDetail: vi.fn(),
   }),
@@ -62,6 +94,7 @@ vi.mock('@/modules/user/uiPreferencesApi', () => ({
 
 describe('ChatConfigPopover feature control independence', () => {
   beforeEach(() => {
+    vi.mocked(message.error).mockClear();
     mocks.fetchUserUiPreferences.mockReset();
     mocks.fetchUserUiPreferences.mockResolvedValue({
       task_center_enabled: false,
@@ -70,9 +103,88 @@ describe('ChatConfigPopover feature control independence', () => {
     mocks.getChatSettings.mockReset();
     mocks.getChatSettings.mockResolvedValue({ data: { data: {} } });
     mocks.listChatExecutors.mockReset();
+    mocks.executorIntegrationPolicies.mockReset().mockResolvedValue({ ok: true, data: {} });
     mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [] } } });
     mocks.patchConversationSettings.mockReset();
     mocks.onSave.mockReset();
+    mocks.getSession.mockReset().mockResolvedValue({ data: { data: { session: { saved_approval_mode: 'dynamic' } } } });
+    mocks.applyApproval.mockReset().mockResolvedValue(undefined);
+    mocks.refresh.mockReset().mockResolvedValue(undefined);
+    useWorkflowStore.setState({ sessionByConversation: {}, loadActiveSession: mocks.refresh });
+  });
+
+  it.each([['codex', 'Codex'], ['deepseek-harness', 'DeepSeek Harness']])(
+    'disables %s when local execution is off even if its host is available', async (id, name) => {
+      const host = { id, display_name: name, kind: 'external', installed: true, host_online: true, available: true };
+      mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [host] } } });
+      mocks.executorIntegrationPolicies.mockResolvedValue({ ok: true, data: { [id]: { provider: id, enabled: false } } });
+      render(<MemoryRouter><ChatConfigPopover conversationId="test-chat" initialSettings={{ chat_executor: 'lazymind' }} onSave={mocks.onSave} /></MemoryRouter>);
+      fireEvent.click(screen.getByRole('button', { name: '对话配置' }));
+      await waitFor(() => expect(screen.getByRole('radio', { name })).toHaveAccessibleDescription('未激活'));
+      const disabled = screen.getByRole('radio', { name });
+      expect(disabled).toBeDisabled();
+      fireEvent.click(disabled);
+      expect(screen.getByRole('radio', { name: 'LazyMind' })).toBeChecked();
+      expect(mocks.patchConversationSettings).not.toHaveBeenCalled();
+
+      mocks.executorIntegrationPolicies.mockResolvedValue({ ok: true, data: { [id]: { provider: id, enabled: true } } });
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      await waitFor(() => expect(screen.getByRole('radio', { name })).toBeEnabled());
+    },
+  );
+
+  it('shows the reason for each disabled executor and opens its specific guide without switching the chat', async () => {
+    const core = (id: string, unavailable_reason_code: string) => ({
+      id, display_name: id, kind: 'external', installed: true, host_online: true, available: false, unavailable_reason_code,
+    });
+    const statuses = [core('codex', 'not_activated'), core('cursor', 'not_installed'), core('workbuddy', 'login_required')];
+    mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: statuses } } });
+    render(<MemoryRouter><ChatConfigPopover conversationId="test-chat" initialSettings={{ chat_executor: 'lazymind' }} onSave={mocks.onSave} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: '对话配置' }));
+    const group = await screen.findByRole('radiogroup', { name: '对话执行者' });
+    expect(within(group).getAllByRole('radio')).toHaveLength(5);
+    expect(within(group).queryByRole('radio', { name: /Raccoon|TRAE Work/ })).toBeNull();
+    for (const [name, reason] of [['Codex', '未激活'], ['Cursor', '未安装'], ['WorkBuddy', '未登录']]) {
+      const radio = within(group).getByRole('radio', { name });
+      await waitFor(() => expect(radio).toHaveAccessibleDescription(reason));
+      expect(radio).toBeDisabled();
+    }
+
+    fireEvent.click(within(group).getByRole('button', { name: '查看 Cursor 的配置指南' }));
+    const guide = await screen.findByRole('dialog');
+    expect(within(guide).getByText('对话执行者配置指南')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '对话配置' })).toHaveAttribute('aria-expanded', 'false');
+    expect(within(guide).getAllByRole('listitem')).toHaveLength(3);
+    const link = within(guide).getByRole('link', { name: '打开 Cursor 集成设置' });
+    expect(link).toHaveAttribute('href', '/settings?section=assistants&agent=cursor');
+    expect(link).toHaveAttribute('target', '_blank');
+    fireEvent.click(within(guide).getByRole('button', { name: /close/i }));
+    expect(mocks.patchConversationSettings).not.toHaveBeenCalled();
+
+    mocks.listChatExecutors.mockResolvedValue({ data: { data: { executors: [{ ...statuses[1], available: true }] } } });
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    const reopenedGroup = await screen.findByRole('radiogroup', { name: '对话执行者' });
+    const installed = within(reopenedGroup).getByRole('group', { name: 'chat.executorInstalled' });
+    const cursor = await within(installed).findByRole('radio', { name: 'Cursor' });
+    expect(cursor).toBeEnabled();
+    expect(within(reopenedGroup).getAllByRole('radio').slice(0, 2).map(option => option.textContent)).toEqual(['LazyMind', 'Cursor']);
+    fireEvent.click(cursor);
+    await waitFor(() => expect(mocks.patchConversationSettings).toHaveBeenCalledWith('test-chat', { chat_executor: 'cursor' }));
+  });
+
+  it('opens the DSH plugin guide from the header question mark', async () => {
+    render(<MemoryRouter><ChatConfigPopover initialSettings={{ chat_executor: 'deepseek-harness' }} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole('button', { name: '对话配置' }));
+    fireEvent.click(await screen.findByRole('button', { name: '对话执行者配置指南' }));
+    const guide = await screen.findByRole('dialog');
+    expect(within(guide).getByText(/连接 LazyMind 插件/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '对话配置' })).toHaveAttribute('aria-expanded', 'false');
+    expect(within(guide).getByAltText('agentIntegration.dshInstallGuide.imageAlt')).toHaveAttribute('src', '/installation-guides/deepseek-harness/enable.png');
+    expect(within(guide).getByRole('link')).toHaveAttribute('href', '/settings?section=assistants&agent=deepseek-harness');
+    fireEvent.click(within(guide).getByRole('button', { name: /close/i }));
+    expect(screen.getByRole('button', { name: '对话配置' })).toHaveAttribute('aria-expanded', 'true');
+
+    expect(screen.queryByRole('button', { name: /查看 (Raccoon|TRAE Work) 的配置指南/ })).toBeNull();
   });
 
   it('stays closed after being disabled while open', async () => {
@@ -340,12 +452,15 @@ describe('ChatConfigPopover feature control independence', () => {
     expect(disabledMode).toBeChecked();
   });
 
-  it('locks the execution mode to the active workflow session', async () => {
+  it.each([false, true])('updates active settings without changing defaults; conflict=%s', async conflict => {
+    if (conflict) mocks.applyApproval.mockRejectedValue({ response: { status: 409, data: { error: { code: 'STATE_VERSION_CONFLICT' } } } });
     mocks.fetchUserUiPreferences.mockResolvedValue({
       task_center_enabled: true,
       workflows_enabled: true,
     });
 
+    const active = { session_id: 'run', workflow_mode: 'dynamic', approval_mode: 'dynamic', state_version: 3 } as WorkflowSession;
+    useWorkflowStore.setState({ sessionByConversation: { 'conversation-1': active } });
     render(
       <ChatConfigPopover
         conversationId="conversation-1"
@@ -361,12 +476,21 @@ describe('ChatConfigPopover feature control independence', () => {
 
     fireEvent.click(screen.getByText('对话配置'));
     const workflowControl = await screen.findByLabelText('工作流执行方式');
-    const radios = within(workflowControl).getAllByRole('radio');
     await waitFor(() => {
       expect(within(workflowControl).getByRole('radio', { name: '按需审批' })).toBeChecked();
-      expect(radios.every((radio) => radio.hasAttribute('disabled'))).toBe(true);
+      expect(within(workflowControl).getByRole('radio', { name: '自动执行' })).toBeEnabled();
+      expect(within(workflowControl).getByRole('radio', { name: '禁用' })).toBeDisabled();
     });
     fireEvent.click(within(workflowControl).getByRole('radio', { name: '自动执行' }));
+    await waitFor(() => expect(mocks.applyApproval).toHaveBeenCalledWith(active, 'auto', true, undefined));
+    if (conflict) {
+      await waitFor(() => expect(message.error).toHaveBeenCalledOnce());
+      expect(mocks.refresh).toHaveBeenCalledWith('conversation-1', { silentError: true });
+      expect(within(workflowControl).getByRole('radio', { name: '按需审批' })).toBeChecked();
+      expect(mocks.applyApproval).toHaveBeenCalledOnce();
+    } else {
+      expect(mocks.refresh).toHaveBeenCalledWith('conversation-1');
+    }
     expect(mocks.patchConversationSettings).not.toHaveBeenCalled();
   });
 });

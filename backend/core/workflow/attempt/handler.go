@@ -165,4 +165,4 @@ func (h Handler) terminal(w http.ResponseWriter, r *http.Request, status string)
 
 func (h Handler) Complete(w http.ResponseWriter, r *http.Request) { h.terminal(w, r, "succeeded") }
 func (h Handler) Fail(w http.ResponseWriter, r *http.Request)     { h.terminal(w, r, "failed") }
-func (h Handler) Cancel(w http.ResponseWriter, r *http.Request)   { h.terminal(w, r, "cancelled") }
+func (h Handler) Cancel(w http.ResponseWriter, r *http.Request)   { h.terminal(w, r, "canceled") }

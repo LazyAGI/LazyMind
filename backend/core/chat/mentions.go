@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -151,6 +152,9 @@ func applyChatMentions(ctx context.Context, db *gorm.DB, raw map[string]any, use
 	resolved := resolvedChatMentions{}
 	var datasetIDs, conversationIDs []string
 	for _, mention := range mentions {
+		if raw["agent_profile"] == topicExplainerProfile && !explainerSupportsMention(mention) {
+			continue
+		}
 		denied := (mention.Type == "tool" || mention.Type == "workflow") && mentionIsDenied(query, mention)
 		switch mention.Type {
 		case "document_directory":
@@ -445,6 +449,8 @@ const recentMentionResourceLimit = 10
 
 const conversationWorkflowBindingKey = "workflow_binding"
 
+var errConversationWorkflowsDisabled = errors.New("workflow is paused: enable workflows in conversation settings before selecting")
+
 func workflowSessionTerminal(session *orm.WorkflowSession) bool {
 	return session == nil || session.Dismissed || session.Status == workflow.SessionStatusCompleted ||
 		session.Status == workflow.SessionStatusFailed
@@ -457,13 +463,13 @@ func resolveConversationWorkflowBinding(
 	currentRefs, excludedRefs []string,
 	enabled, persist bool,
 ) ([]string, error) {
+	if !enabled && len(currentRefs) > 0 {
+		return nil, errConversationWorkflowsDisabled
+	}
 	if conversationID == "" {
 		return currentRefs, nil
 	}
-	// An explicit Workflow mention is an affirmative per-turn selection. It
-	// must take precedence over a persisted conversation toggle; otherwise the
-	// selection is discarded before applyWorkflowSelection can register its
-	// bound trigger tool.
+	// Only persist explicit selections after the conversation has enabled workflows.
 	if len(currentRefs) > 0 {
 		if persist {
 			return currentRefs, writeConversationWorkflowBinding(
@@ -476,16 +482,6 @@ func resolveConversationWorkflowBinding(
 	if err != nil {
 		return nil, err
 	}
-	// New user conversations intentionally start with general Workflow discovery
-	// disabled. An explicit @workflow mention is nevertheless an affirmative
-	// selection, and its exact binding must survive clarification turns before a
-	// Session exists. Otherwise an ask_user answer arrives without a mention, the
-	// bound trigger disappears, and ChatAgent falls back to unrelated tools/skills.
-	// Keep only the explicitly bound Workflow enabled here; applyWorkflowSelection
-	// will continue to restrict the request to this single ref.
-	if !enabled && boundRef == "" {
-		return nil, nil
-	}
 	for _, ref := range excludedRefs {
 		if ref == boundRef {
 			if persist {
@@ -493,6 +489,9 @@ func resolveConversationWorkflowBinding(
 			}
 			return nil, nil
 		}
+	}
+	if !enabled {
+		return nil, nil
 	}
 
 	var latest orm.WorkflowSession
@@ -510,6 +509,19 @@ func resolveConversationWorkflowBinding(
 		}
 		if latest.WorkflowRef != "" {
 			boundRef = latest.WorkflowRef
+			if boundRef == "conversation:"+latest.ID {
+				// The private revision stays pinned to this session. Catalog selection
+				// and user enable/disable policy still belong to its original workflow.
+				var baseline orm.WorkflowConversationVersion
+				if err := db.WithContext(ctx).Where("session_id=? AND ordinal=0", latest.ID).First(&baseline).Error; err != nil {
+					return nil, err
+				}
+				var base orm.WorkflowResource
+				if err := db.WithContext(ctx).First(&base, "id=?", baseline.BaseResourceID).Error; err != nil {
+					return nil, err
+				}
+				boundRef = base.WorkflowRef
+			}
 			if persist {
 				if err := writeConversationWorkflowBinding(ctx, db, conversationID, boundRef); err != nil {
 					return nil, err
@@ -572,6 +584,10 @@ func writeConversationWorkflowBinding(ctx context.Context, db *gorm.DB, conversa
 func buildMentionResourceContext(ctx context.Context, db *gorm.DB, userID string, histories []orm.ChatHistory, raw map[string]any) string {
 	current, _ := parseChatMentions(raw)
 	recent := recentHistoryMentions(histories, recentMentionTurnLimit)
+	if raw["agent_profile"] == topicExplainerProfile {
+		current = slices.DeleteFunc(current, func(m chatMention) bool { return !explainerSupportsMention(m) })
+		recent = slices.DeleteFunc(recent, func(m chatMention) bool { return !explainerSupportsMention(m) })
+	}
 	if len(current) == 0 && len(recent) == 0 {
 		return ""
 	}
@@ -749,7 +765,6 @@ func mergeMentionedWorkflows(ctx context.Context, db *gorm.DB, userID string, re
 		}
 		if strings.HasPrefix(ref, "builtin:") {
 			forcedBuiltins = append(forcedBuiltins, strings.TrimPrefix(ref, "builtin:"))
-			continue
 		}
 		if item, ok := byRef[ref]; ok {
 			selected = append(selected, item)
@@ -764,7 +779,11 @@ func mergeMentionedWorkflows(ctx context.Context, db *gorm.DB, userID string, re
 			Where("p.plugin_ref=? AND p.status='active' AND (p.owner_user_id=? OR p.owner_user_id='')", ref, userID).Take(&row).Error; err != nil { // workflow-naming: persistence
 			return nil, nil, fmt.Errorf("workflow mention is not accessible: %s", ref)
 		}
-		selected = append(selected, map[string]any{"workflow_ref": row.WorkflowRef, "workflow_id": row.WorkflowID, "name": row.Name, "description": row.Description, "when_to_use": row.WhenToUse, "source_type": row.SourceType, "remote_root": "remote://" + row.RelativeRoot, "revision_id": row.HeadRevisionID, "revision_no": row.Version, "tree_hash": row.TreeHash})
+		item := map[string]any{"workflow_ref": row.WorkflowRef, "workflow_id": row.WorkflowID, "name": row.Name, "description": row.Description, "when_to_use": row.WhenToUse, "source_type": row.SourceType, "remote_root": "remote://" + row.RelativeRoot, "revision_id": row.HeadRevisionID, "revision_no": row.Version, "tree_hash": row.TreeHash}
+		if policy, ok := workflow.RuntimePolicyForRevision(ctx, db, userID, ref, row.HeadRevisionID); ok {
+			item["runtime"] = policy
+		}
+		selected = append(selected, item)
 	}
 	return selected, forcedBuiltins, nil
 }
@@ -827,7 +846,9 @@ func applyWorkflowSelection(
 		return fmt.Errorf("at most one workflow mention is allowed per turn")
 	}
 	if len(mentionedRefs) > 0 {
-		reqBody["enable_workflow"] = true
+		if enabled, _ := reqBody["enable_workflow"].(bool); !enabled {
+			return errConversationWorkflowsDisabled
+		}
 		reqBody["allowed_workflow_refs"] = mentionedRefs
 	}
 	delete(reqBody, "workflow_activations")
@@ -932,7 +953,7 @@ func buildWorkflowActivation(item map[string]any, workflowRef string) map[string
 		"tool_name":    "trigger_" + stem + "_workflow",
 		"tool_description": strings.TrimSpace(fmt.Sprintf(
 			"Start the exact executable Workflow %q explicitly selected by the user and return its Ready frontier. This is execution, not resource lookup. %s %s",
-			name, fmt.Sprint(item["description"]), fmt.Sprint(item["when_to_use"]),
+			name, optionalActivationString(item["description"]), optionalActivationString(item["when_to_use"]),
 		)),
 		"prompt": "The user explicitly selected an executable Workflow with @workflow. Apply its declared Runtime startup clarification policy first; ask only for missing declared fields. When no declared field is missing, call its bound trigger directly. Do not search for the Workflow as an artifact, do not merely explain it, and do not call list_workflows or select another Workflow.",
 	}

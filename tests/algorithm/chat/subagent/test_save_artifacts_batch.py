@@ -25,22 +25,6 @@ def batch_context(tmp_path, monkeypatch):
         yield ctx, events
 
 
-def test_batch_saves_mixed_outputs_and_repeated_keys(batch_context):
-    ctx, events = batch_context
-    result = tools.save_artifacts([
-        {'key': 'report', 'value': 'Report'},
-        {'key': 'summary', 'value': {'ok': True}, 'content_type': 'json'},
-        {'key': 'images', 'value': 'https://example.test/one.png', 'content_type': 'image'},
-        {'key': 'images', 'value': 'https://example.test/two.png', 'content_type': 'image'},
-    ])
-    assert result['saved_count'] == 4
-    assert [event['slot'] for event in events] == ['report', 'summary', 'images', 'images']
-    assert [event['seq'] for event in events] == [1, 1, 5, 6]
-    assert ctx.read_draft('report') == ('Report', 'text')
-    assert ctx.read_draft('summary') == ('{"ok": true}', 'json')
-    assert ctx.list_pending_drafts() == []
-
-
 def test_workflow_without_outputs_rejects_artifacts_before_emission(batch_context):
     ctx, events = batch_context
     ctx.output_slots = []

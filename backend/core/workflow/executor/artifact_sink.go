@@ -18,6 +18,7 @@ import (
 
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
+	"lazymind/core/taskcenter"
 	"lazymind/core/workflow/artifactfile"
 	"lazymind/core/workflow/artifactgraph"
 	"lazymind/core/workflow/publication"
@@ -102,11 +103,19 @@ func NormalizeArtifact(attempt AttemptContext, artifact Artifact) (Artifact, err
 	if err := validateDeclaredArtifactType(attempt, artifact); err != nil {
 		return artifact, controlstore.Reject("OUTPUT_TYPE_MISMATCH", err.Error())
 	}
+	value, err := artifactfile.NormalizeImageValue(artifact.ContentType, artifact.Value)
+	if err != nil {
+		return artifact, controlstore.Reject("INVALID_ARTIFACT", err.Error())
+	}
+	artifact.Value = value
 	return artifact, nil
 }
 
 // Immutable files have content hashes; their generated storage path is not identity.
 func artifactIdentity(raw json.RawMessage, contentType string) []byte {
+	if normalized, err := artifactfile.NormalizeImageValue(contentType, raw); err == nil {
+		raw = normalized
+	}
 	var value any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
@@ -137,6 +146,31 @@ func (sink DBArtifactSink) Save(ctx context.Context, attempt AttemptContext, art
 		return err
 	}
 	controlled := controlstore.Controlled(sessionInfo)
+	if UsesPPTImageContract(attempt) && attempt.StepID == "generate_ppt" {
+		switch artifact.Slot {
+		case "native_pptx", "preview_html", "preview_notes":
+			format, err := pptOption(sink.DB.WithContext(ctx), attempt, "presentation_output_format")
+			if err != nil {
+				return err
+			}
+			if !controlstore.PresentationSlotAllowed(format, artifact.Slot) {
+				return controlstore.Reject("INVALID_ARTIFACT", "Output slot does not match the selected presentation format: "+artifact.Slot)
+			}
+		}
+	}
+	validatePPT := attempt.Metadata["executor_host"] == "external-agent" && UsesPPTImageContract(attempt)
+	if validatePPT && (artifact.Slot == "material_images" || artifact.Slot == "background_images") {
+		imageValue, err := normalizePPTImageUpload(artifact.Slot, artifact.Value)
+		if err != nil {
+			return err
+		}
+		artifact.Value = imageValue
+	}
+	value, err := artifactfile.NormalizeImageValue(artifact.ContentType, artifact.Value)
+	if err != nil {
+		return controlstore.Reject("INVALID_ARTIFACT", err.Error())
+	}
+	artifact.Value = value
 	var storedValue json.RawMessage
 	var cleanupDirectory string
 	transactionalOutputs, err := publication.PublicationEnabled(sink.DB.WithContext(ctx), sessionInfo)
@@ -184,7 +218,14 @@ func (sink DBArtifactSink) Save(ctx context.Context, attempt AttemptContext, art
 				if err := tx.First(&saved, "id = ?", *existing.HumanArtifactID).Error; err != nil {
 					return err
 				}
-				if saved.ContentType != artifact.ContentType || !bytes.Equal(artifactIdentity(saved.Value, saved.ContentType), artifactIdentity(storedValue, artifact.ContentType)) {
+				replayValue := storedValue
+				if validatePPT {
+					replayValue, err = preparePPTOutput(tx, attempt, artifact.Slot, storedValue, existing.ListIndex)
+					if err != nil {
+						return err
+					}
+				}
+				if saved.ContentType != artifact.ContentType || !bytes.Equal(artifactIdentity(saved.Value, saved.ContentType), artifactIdentity(replayValue, artifact.ContentType)) {
 					return controlstore.Reject("COMMAND_CONFLICT", "artifact sequence was already published with different content")
 				}
 				return nil
@@ -224,7 +265,26 @@ func (sink DBArtifactSink) Save(ctx context.Context, attempt AttemptContext, art
 		}
 		listIndex, _, err := artifactListIndex(tx, attempt, artifact, cardinality)
 		if err != nil {
+			// A batch publisher may repeat an unchanged companion item. This
+			// acknowledges exact retained content without allocating a revision,
+			// widening the edit scope or replacing its original verification.
+			if len(attempt.PartialSelector) > 0 && cardinality == "list" {
+				unchanged, checkErr := retainedPublicationMatches(tx, attempt, artifact, storedValue)
+				if checkErr != nil {
+					return checkErr
+				}
+				if unchanged {
+					return nil
+				}
+			}
 			return err
+		}
+		preparedValue := storedValue
+		if validatePPT {
+			preparedValue, err = preparePPTOutput(tx, attempt, artifact.Slot, storedValue, listIndex)
+			if err != nil {
+				return err
+			}
 		}
 		revision, err := nextArtifactRevision(tx, attempt.SessionID, artifact.Slot, cardinality, listIndex)
 		if err != nil {
@@ -260,7 +320,7 @@ func (sink DBArtifactSink) Save(ctx context.Context, attempt AttemptContext, art
 		}
 		seq := artifact.Seq
 		if err := tx.Create(&orm.WorkflowHumanArtifact{ID: valueID, SessionID: attempt.SessionID,
-			Slot: artifact.Slot, ContentType: artifact.ContentType, Value: storedValue,
+			Slot: artifact.Slot, ContentType: artifact.ContentType, Value: preparedValue,
 			Caption: caption, CreatedAt: now}).Error; err != nil {
 			return err
 		}
@@ -298,6 +358,9 @@ func (sink DBArtifactSink) Save(ctx context.Context, attempt AttemptContext, art
 			StateVersion: stateVersion, PayloadJSON: payload, CreatedAt: now}).Error; err != nil {
 			return err
 		}
+		if err := taskcenter.EnsureExternalWorkflowConversation(ctx, tx, *session, now); err != nil {
+			return err
+		}
 		persisted = true
 		return nil
 	})
@@ -307,11 +370,53 @@ func (sink DBArtifactSink) Save(ctx context.Context, attempt AttemptContext, art
 	return err
 }
 
+func retainedPublicationMatches(tx *gorm.DB, attempt AttemptContext, artifact Artifact, value json.RawMessage) (bool, error) {
+	var metadata map[string]any
+	if json.Unmarshal(value, &metadata) != nil {
+		return false, nil
+	}
+	index := metadataListIndex(metadata)
+	if index == nil {
+		return false, nil
+	}
+	var current orm.WorkflowSlotRevision
+	err := tx.Where("session_id=? AND slot_id=? AND list_index=? AND producer_attempt_id=? AND selected=? AND validity=? AND change_source=?", attempt.SessionID, artifact.Slot, *index, attempt.AttemptID, true, "effective", "reuse").First(&current).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if current.HumanArtifactID == nil {
+		return false, nil
+	}
+	var saved orm.WorkflowHumanArtifact
+	if err := tx.First(&saved, "id=?", *current.HumanArtifactID).Error; err != nil {
+		return false, err
+	}
+	return saved.ContentType == artifact.ContentType && bytes.Equal(artifactIdentity(saved.Value, saved.ContentType), artifactIdentity(value, artifact.ContentType)), nil
+}
+
 func artifactListIndex(tx *gorm.DB, attempt AttemptContext, artifact Artifact, cardinality string) (*int, bool, error) {
 	if cardinality != "list" {
+		if len(attempt.PartialSelector) > 0 {
+			return nil, false, fmt.Errorf("single output outside partial replacement scope: %s", artifact.Slot)
+		}
 		return nil, false, nil
 	}
-	if selected := attempt.PartialSelector[artifact.Slot]; len(selected) > 0 {
+	if len(attempt.PartialSelector) > 0 {
+		selected := attempt.PartialSelector[artifact.Slot]
+		var metadata map[string]any
+		if json.Unmarshal(artifact.Value, &metadata) == nil {
+			if index := metadataListIndex(metadata); index != nil {
+				for _, allowed := range selected {
+					if allowed == *index {
+						return index, false, nil
+					}
+				}
+				return nil, false, fmt.Errorf("artifact outside partial replacement scope: %s[%d]", artifact.Slot, *index)
+			}
+		}
 		position := artifact.Seq - 1
 		if position < 0 || position >= len(selected) {
 			return nil, false, gorm.ErrInvalidData
@@ -452,7 +557,8 @@ func stringValue(value any) string {
 // ValidateRequiredOutputs keeps completion policy shared by managed, remote,
 // and externally hosted execution paths.
 func ValidateRequiredOutputs(ctx context.Context, db *gorm.DB, attempt AttemptContext) error {
-	if len(attempt.RequiredOutputs) == 0 {
+	validatePPT := attempt.Metadata["executor_host"] == "external-agent" && UsesPPTImageContract(attempt)
+	if len(attempt.RequiredOutputs) == 0 && !validatePPT {
 		return nil
 	}
 	var rows []orm.WorkflowSlotRevision
@@ -469,6 +575,12 @@ func ValidateRequiredOutputs(ctx context.Context, db *gorm.DB, attempt AttemptCo
 		if !seen[slot] {
 			return errors.New("required output missing: " + slot)
 		}
+	}
+	if validatePPT {
+		return validatePPTCompletion(db.WithContext(ctx), attempt, rows)
+	}
+	if UsesPaperAgentContract(attempt) {
+		return validatePaperCompletion(ctx, db, attempt, rows)
 	}
 	return nil
 }

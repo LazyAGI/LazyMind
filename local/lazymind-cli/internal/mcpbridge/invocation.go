@@ -56,6 +56,13 @@ func invocationMiddleware(
 					clientName = "unknown-mcp-client"
 				}
 			}
+			var pairedSource *coreapi.InvocationSource
+			if sourceProvider == "deepseek-harness" {
+				pairedSource, err = dshInvocationSource(recorder, call.Params.Name, &call.Params.Arguments)
+				if err != nil {
+					return nil, err
+				}
+			}
 			requestHash, requestSummary := summarizeArguments(call.Params.Arguments)
 			start := coreapi.InvocationStart{
 				ClientName: clientName, ClientVersion: clientVersion,
@@ -66,10 +73,14 @@ func invocationMiddleware(
 			}
 			if strings.TrimSpace(os.Getenv("LAZYMIND_CONVERSATION_ID")) == "" &&
 				strings.TrimSpace(os.Getenv("LAZYMIND_EXTERNAL_REF")) == "" {
-				start.Source = invocationSource(
-					sourceProvider, call.Params.Meta, call.Params.Name,
-					call.Params.Arguments,
-				)
+				if sourceProvider == "deepseek-harness" {
+					start.Source = pairedSource
+				} else {
+					start.Source = invocationSource(
+						sourceProvider, call.Params.Meta, call.Params.Name,
+						call.Params.Arguments,
+					)
+				}
 			}
 			started, err := recorder.StartInvocation(ctx, invocationID, start)
 			if err != nil {
@@ -122,6 +133,11 @@ func invocationSource(
 		return nil
 	}
 	nested, _ := metadata["x-codex-turn-metadata"].(map[string]any)
+	if encoded, ok := metadata["x-codex-turn-metadata"].(string); provider == "codex" && ok {
+		if err := json.Unmarshal([]byte(encoded), &nested); err != nil {
+			nested = nil
+		}
+	}
 	threadID := firstMetadataString(metadata, nested,
 		"threadId", "thread_id", "conversationId", "conversation_id", "sessionId", "session_id")
 	if threadID == "" {
@@ -171,7 +187,7 @@ func invocationSourceMessage(toolName string, arguments json.RawMessage) string 
 	}
 	keys := []string{}
 	switch toolName {
-	case "workflow.start":
+	case "workflow.start", "workflow.draft.create":
 		keys = []string{"request_context"}
 	case "knowledge.search", "cloud_document.search":
 		keys = []string{"query"}

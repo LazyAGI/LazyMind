@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"lazymind/core/common/orm"
+	"lazymind/core/workflow/runstate"
 )
 
 // ApplyLifecycle shares stop/resume effects across command formats. The caller
@@ -39,7 +40,7 @@ func ApplyLifecycle(tx *gorm.DB, session *orm.WorkflowSession, commandID string,
 			updates := map[string]any{"status": "interrupted", "terminal_code": "WORKFLOW_STOPPED", "lease_expires_at": nil, "updated_at": now}
 			if controlled {
 				attempts = attempts.Where("validity = ?", "effective")
-				updates = map[string]any{"status": "cancelled", "lease_token": "", "lease_expires_at": nil,
+				updates = map[string]any{"status": "canceled", "terminal_code": "WORKFLOW_STOPPED", "lease_token": "", "lease_expires_at": nil,
 					"fencing_generation": gorm.Expr("fencing_generation + 1"), "updated_at": now}
 			}
 			if controlled {
@@ -59,7 +60,7 @@ func ApplyLifecycle(tx *gorm.DB, session *orm.WorkflowSession, commandID string,
 				return "", false, err
 			}
 			if err := tx.Model(&orm.WorkflowOutbox{}).Where("session_id = ? AND status IN ?", session.ID, []string{"pending", "claimed"}).
-				Updates(map[string]any{"status": "cancelled", "updated_at": now}).Error; err != nil {
+				Updates(map[string]any{"status": "canceled", "updated_at": now}).Error; err != nil {
 				return "", false, err
 			}
 			if controlled {
@@ -69,6 +70,7 @@ func ApplyLifecycle(tx *gorm.DB, session *orm.WorkflowSession, commandID string,
 				}
 			}
 			session.Status = "stopped"
+			session.LastStoppedAt = &now
 		}
 	} else {
 		if session.Status != "stopped" {
@@ -93,15 +95,22 @@ func ApplyLifecycle(tx *gorm.DB, session *orm.WorkflowSession, commandID string,
 			if err := tx.Model(&orm.WorkflowHostAction{}).Where("session_id = ? AND kind = 'cancel' AND consumed_at IS NULL", session.ID).Update("consumed_at", now).Error; err != nil {
 				return "", false, err
 			}
-			session.Status = "waiting"
-		} else {
-			session.Status = "active"
 		}
+		var pending int64
+		if controlled {
+			if err := tx.Model(&orm.WorkflowReviewCheckpoint{}).Where("session_id = ? AND status = ?", session.ID, "pending").Count(&pending).Error; err != nil {
+				return "", false, err
+			}
+		}
+		session.Status = runstate.AfterControl(session.Status, "resume", pending > 0, false)
 		changed = true
 	}
 	if changed {
-		updates := map[string]any{"status": session.Status, "updated_at": now}
-		if err := tx.Model(session).Updates(updates).Error; err != nil {
+		fields := map[string]any{}
+		if stopped {
+			fields["last_stopped_at"] = session.LastStoppedAt
+		}
+		if err := runstate.Write(tx, session, session.Status, fields); err != nil {
 			return "", false, err
 		}
 	}
@@ -120,8 +129,12 @@ func EnqueueHostAction(tx *gorm.DB, session orm.WorkflowSession, commandID, kind
 		return "", Reject("BINDING_REQUIRED", "a paired host is required to resume automatically")
 	}
 	var previous orm.WorkflowHostAction
-	err = tx.Where("session_id = ? AND kind = ? AND consumed_at IS NULL AND status IN ?",
-		session.ID, kind, []string{"pending", "dispatching", "unknown", "accepted"}).Order("created_at DESC").First(&previous).Error
+	query := tx.Where("session_id = ? AND kind = ? AND consumed_at IS NULL AND status IN ?",
+		session.ID, kind, []string{"pending", "dispatching", "unknown", "accepted"})
+	if kind == "model_generate" {
+		query = query.Where("execution_id = ?", executionID)
+	}
+	err = query.Order("created_at DESC").First(&previous).Error
 	if err == nil {
 		if previous.Status == "unknown" && kind == "continue" {
 			return "", Reject("DELIVERY_UNKNOWN", "reconcile the previous host delivery before sending another")
@@ -138,7 +151,7 @@ func EnqueueHostAction(tx *gorm.DB, session orm.WorkflowSession, commandID, kind
 	action := orm.WorkflowHostAction{ID: uuid.NewString(), SessionID: session.ID, CommandID: commandID, Kind: kind,
 		ConnectorID: binding.ConnectorID, NativeSessionID: binding.DriverSession,
 		ExecutionID: executionID, Status: "pending", CreatedAt: now, UpdatedAt: now}
-	if kind == "cancel" && binding.Cancellation == "none" {
+	if kind == "cancel" && (binding.Cancellation == "none" || binding.Provider == "workbuddy") {
 		action.Status = "failed"
 		action.LastError = "This host does not support interrupting the current turn; Workflow is stopped in Core."
 	}
@@ -155,7 +168,7 @@ func ConsumeContinuation(tx *gorm.DB, sessionID, executionID string) error {
 		query = query.Where("execution_id = ?", executionID)
 	} else {
 		settled := tx.Model(&orm.WorkflowSessionStep{}).Select("id").Where("session_id = ? AND status IN ?", sessionID,
-			[]string{"succeeded", "failed", "cancelled", "interrupted"})
+			[]string{"succeeded", "failed", "canceled", "cancelled", "interrupted"})
 		query = query.Where("execution_id = '' OR execution_id IN (?)", settled)
 	}
 	return query.Where("consumed_at IS NULL").Updates(map[string]any{

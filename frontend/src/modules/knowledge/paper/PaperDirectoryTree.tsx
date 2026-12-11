@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Tree, Tooltip, type TreeDataNode } from 'antd';
-import { DatabaseOutlined, DeleteOutlined, DownOutlined, FolderOutlined, PlusOutlined } from '@ant-design/icons';
+import { DeleteOutlined, DownOutlined, FolderOutlined, PlusOutlined } from '@ant-design/icons';
 import { useDroppable } from '@dnd-kit/core';
 import type { PaperLibraryData } from './model';
 import { indexFolderCounts } from './libraryIndex';
-export const PAPER_LIBRARY_ROOT = 'paper-library-root';
 interface DirectoryNode extends TreeDataNode {
     key: string;
     label: string;
@@ -40,18 +39,18 @@ function FolderTitle({ node, acceptsDrop, dropTarget, disabled, onCreateFolder, 
 }
 export default function PaperDirectoryTree(props: Props) {
     const { data, title, active, folderId, disabled, draggedIds, dropFolderId, onSelectFolder, onCreateFolder, onDeleteFolder } = props;
-    const [expanded, setExpanded] = useState<string[]>([PAPER_LIBRARY_ROOT]);
+    const [expanded, setExpanded] = useState<string[]>([]);
     const initialized = useRef(false);
     useEffect(() => {
         if (!initialized.current && data.folders.length) {
             initialized.current = true;
-            setExpanded([PAPER_LIBRARY_ROOT, ...data.folders.map(folder => folder.id)]);
+            setExpanded(data.folders.map(folder => folder.id));
         }
     }, [data.folders]);
     useEffect(() => {
         if (!active)
             return;
-        const parents = new Set<string>([PAPER_LIBRARY_ROOT]);
+        const parents = new Set<string>();
         let id = folderId;
         while (id && !parents.has(id)) {
             parents.add(id);
@@ -67,19 +66,19 @@ export default function PaperDirectoryTree(props: Props) {
             const siblings = children.get(parent) || [];
             siblings.push(folder); children.set(parent, siblings);
         }
-        const build = (id: string | null, label: string, parentPath = ''): DirectoryNode => ({
-            key: id || PAPER_LIBRARY_ROOT, label, path: parentPath ? `${parentPath} / ${label}` : label, folderId: id,
-            icon: id ? <FolderOutlined /> : <DatabaseOutlined />,
-            count: id ? counts.get(id) || 0 : data.papers.length,
-            children: (children.get(id) || []).map(folder => build(folder.id, folder.name, parentPath ? `${parentPath} / ${label}` : label)),
+        const build = (id: string, label: string, parentPath: string): DirectoryNode => ({
+            key: id, label, path: `${parentPath} / ${label}`, folderId: id,
+            icon: <FolderOutlined />,
+            count: counts.get(id) || 0,
+            children: (children.get(id) || []).map(folder => build(folder.id, folder.name, `${parentPath} / ${label}`)),
         });
-        return [build(null, title)];
+        return (children.get(null) || []).map(folder => build(folder.id, folder.name, title));
     }, [data.papers, data.folders, title]);
     const draggedPapers = useMemo(() => {
         const ids = new Set(draggedIds);
         return data.papers.filter(paper => ids.has(paper.id));
     }, [data.papers, draggedIds]);
-    return <Tree<DirectoryNode> className="paper-directory-tree" aria-label="论文目录" showIcon blockNode switcherIcon={<DownOutlined />} treeData={nodes} expandedKeys={expanded} selectedKeys={active ? [folderId || PAPER_LIBRARY_ROOT] : []} onExpand={keys => setExpanded(keys.map(String))} onSelect={(_, info) => {
+    return <Tree<DirectoryNode> className="paper-directory-tree" aria-label="论文目录" showIcon blockNode switcherIcon={<DownOutlined />} treeData={nodes} expandedKeys={expanded} selectedKeys={active && folderId ? [folderId] : []} onExpand={keys => setExpanded(keys.map(String))} onSelect={(_, info) => {
             onSelectFolder(info.node.folderId || null);
         }} titleRender={node => {
             const target = node.folderId || 'none';

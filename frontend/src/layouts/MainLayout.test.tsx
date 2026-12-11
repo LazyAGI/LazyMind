@@ -22,14 +22,14 @@ const mocks = vi.hoisted(() => ({
   refreshRecordList: vi.fn(),
   getDataset: vi.fn(),
   fetchPreferences: vi.fn().mockResolvedValue({ document_directories_enabled: true }),
-  listDirectoryBatches: vi.fn().mockResolvedValue([]),
 }));
+
+vi.mock('@/modules/taskCenter/useWorkflowChanges', () => ({ useWorkflowChanges: vi.fn() }));
 
 vi.mock("@/modules/user/uiPreferencesApi", () => ({
  fetchUserUiPreferences: mocks.fetchPreferences,
  USER_UI_PREFERENCES_CHANGED_EVENT: "lazymind:user-ui-preferences-changed",
 }));
-vi.mock("@/modules/documentDirectories/api", () => ({ listBatches: mocks.listDirectoryBatches }));
 vi.mock("@/modules/knowledge/utils/request", () => ({ KnowledgeBaseServiceApi: () => ({ datasetServiceGetDataset: mocks.getDataset }) }));
 
 beforeEach(() => {
@@ -155,6 +155,50 @@ describe("MainLayout conversation removal", () => {
     expect(readChatConversationFilters()).toEqual({ filter: "normal", sources: ["codex", "workbuddy"] });
   });
 
+  it("shows the desktop patch version without the prerelease suffix", async () => {
+    vi.stubEnv("VITE_APP_VERSION", "0.5.0");
+    vi.stubGlobal("lazymindDesktop", { appVersion: async () => "0.6.2-beta.1" });
+    try {
+      render(<MemoryRouter><MainLayout /></MemoryRouter>);
+      expect(await screen.findByText("v0.6.2")).toBeVisible();
+      expect(screen.queryByText(/beta/)).not.toBeInTheDocument();
+      expect(screen.queryByText("v0.5.0")).not.toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("shows the configured web version and hides it when the sidebar collapses", async () => {
+    vi.stubEnv("VITE_APP_VERSION", "v0.5.1-alpha.0");
+    vi.stubGlobal("lazymindDesktop", undefined);
+    try {
+      render(<MemoryRouter><MainLayout /></MemoryRouter>);
+      expect(await screen.findByText("v0.5.1")).toBeVisible();
+      expect(screen.queryByText(/alpha/)).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "layout.collapseMenu" }));
+      expect(screen.queryByText("v0.5.1")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "layout.expandMenu" }));
+      expect(screen.getByText("v0.5.1")).toBeVisible();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([undefined, "", "   "])("shows the default version in local mode when the build version is %s", async (version) => {
+    vi.stubEnv("VITE_LAZYMIND_MODE", "local");
+    vi.stubEnv("VITE_APP_VERSION", version);
+    vi.stubGlobal("lazymindDesktop", undefined);
+    try {
+      render(<MemoryRouter><MainLayout /></MemoryRouter>);
+      expect(await screen.findByText("v0.5.1")).toBeVisible();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('captures the draft before notifying the page about a mode change', () => {
     const events: string[] = [];
     const capture = () => events.push('capture');
@@ -268,7 +312,7 @@ describe("MainLayout conversation removal", () => {
   it("keeps the home logo free of unread notifications without clearing conversation unread state", () => {
     useConversationUnreadStore.setState({ counts: { current: 2, other: 5 } });
     render(<MemoryRouter initialEntries={["/agent/chat/home/current"]}><MainLayout /></MemoryRouter>);
-    const logo = screen.getByRole("button", { name: "LazyMind", exact: true });
+    const logo = screen.getByRole("button", { name: "LazyMind" });
     expect(logo.querySelector(".ant-badge-count")).not.toBeInTheDocument();
     expect(within(logo).queryByRole("status")).not.toBeInTheDocument();
     expect(useConversationUnreadStore.getState().counts).toEqual({ current: 2, other: 5 });
@@ -325,6 +369,24 @@ describe("MainLayout resizable navigation", () => {
   function resizeHandle() {
     return screen.getByRole("separator", { name: "layout.resizeSidebar" });
   }
+
+  it.each([
+    ["/lib/knowledge/detail/regular", "layout.resourceLib"],
+    ["/cloud-documents", "layout.resourceLib"],
+    ["/document-directories", "layout.resourceLib"],
+    ["/memory-management/skills", "layout.aiEvolution"],
+    ["/task-center", "layout.taskCenter"],
+    ["/agent/chat/home", ""],
+  ])("highlights only the current module on %s", async (path, activeLabel) => {
+    renderLayout(path);
+    await waitFor(() => {
+      for (const label of ["layout.resourceLib", "layout.aiEvolution", "layout.taskCenter"]) {
+        const button = screen.getByRole("button", { name: label });
+        if (label === activeLabel) expect(button).toHaveClass("is-active");
+        else expect(button).not.toHaveClass("is-active");
+      }
+    });
+  });
 
   it.each([
     "/agent/chat/home",
@@ -667,9 +729,8 @@ describe("MainLayout resizable navigation", () => {
 });
 
 describe("MainLayout document directory feature control", () => {
-  it("hides navigation, stops polling and redirects an open directory when disabled", async () => {
+  it("hides navigation and redirects an open directory when disabled", async () => {
     mocks.fetchPreferences.mockResolvedValue({ document_directories_enabled: true });
-    mocks.listDirectoryBatches.mockClear();
     render(<MemoryRouter initialEntries={["/document-directories"]}>
       <Routes><Route element={<MainLayout />}>
         <Route path="/document-directories" element={<div>Directory content</div>} />
@@ -679,19 +740,15 @@ describe("MainLayout document directory feature control", () => {
     expect(await screen.findByText("Directory content")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "layout.resourceLib" }));
     expect(await screen.findByText("directories.title")).toBeInTheDocument();
-    await waitFor(() => expect(mocks.listDirectoryBatches).toHaveBeenCalled());
-    const calls = mocks.listDirectoryBatches.mock.calls.length;
     act(() => window.dispatchEvent(new CustomEvent("lazymind:user-ui-preferences-changed", { detail: { document_directories_enabled: false } })));
     expect(await screen.findByText("Knowledge settings")).toBeInTheDocument();
     expect(screen.queryByText("Directory content")).not.toBeInTheDocument();
     expect(screen.queryByText("directories.title")).not.toBeInTheDocument();
-    expect(mocks.listDirectoryBatches).toHaveBeenCalledTimes(calls);
     act(() => window.dispatchEvent(new CustomEvent("lazymind:user-ui-preferences-changed", { detail: { document_directories_enabled: true } })));
     expect(await screen.findByText("directories.title")).toBeInTheDocument();
   });
-  it.each([undefined, false])("does not load directory content or batches when the preference is %s", async (enabled) => {
+  it.each([undefined, false])("does not load directory content when the preference is %s", async (enabled) => {
     mocks.fetchPreferences.mockResolvedValueOnce({ document_directories_enabled: enabled });
-    mocks.listDirectoryBatches.mockClear();
     render(<MemoryRouter initialEntries={["/document-directories/example"]}>
       <Routes><Route element={<MainLayout />}>
         <Route path="/document-directories/:id" element={<div>Directory content</div>} />
@@ -700,6 +757,5 @@ describe("MainLayout document directory feature control", () => {
     </MemoryRouter>);
     expect(await screen.findByText("Knowledge settings")).toBeInTheDocument();
     expect(screen.queryByText("Directory content")).not.toBeInTheDocument();
-    expect(mocks.listDirectoryBatches).not.toHaveBeenCalled();
   });
 });

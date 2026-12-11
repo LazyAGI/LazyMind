@@ -29,6 +29,9 @@ type Config struct {
 	Profile     string `json:"profile,omitempty"`
 	PairingFile string `json:"pairing_file,omitempty"`
 	Controlled  bool   `json:"controlled"`
+	// WorkflowInputRoots optionally restricts local Workflow input reads. Empty
+	// means explicit absolute paths use the Connector account's file permissions.
+	WorkflowInputRoots []string `json:"workflow_input_roots,omitempty"`
 	// Overrides are an explicit manual configuration, never imported from the
 	// installing process's inherited environment.
 	Overrides map[string]string `json:"overrides,omitempty"`
@@ -43,12 +46,20 @@ var overrideKeys = map[string]bool{
 }
 
 func Managed() bool {
-	return strings.TrimSpace(os.Getenv(EnvironmentKey)) != "" || os.Getenv("LAZYMIND_RUNTIME_PROFILE") == "desktop"
+	profile := os.Getenv("LAZYMIND_RUNTIME_PROFILE")
+	return strings.TrimSpace(os.Getenv(EnvironmentKey)) != "" || profile == "desktop" || profile == "bridge" || profile == LocalBridgeProfile
 }
 
 func Path(home, provider, profile string) string {
 	hash := sha256.Sum256([]byte(provider + "\x00" + filepath.Clean(profile)))
 	return filepath.Join(home, "connections", provider+"-"+hex.EncodeToString(hash[:8])+".json")
+}
+
+// Revision identifies the exact settings a runtime resolved.
+func (c Config) Revision() string {
+	body, _ := json.Marshal(c)
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
 }
 
 func Load(path string) (Config, error) {
@@ -95,6 +106,11 @@ func (c Config) Validate() error {
 	}
 	if c.PairingFile != "" && (!filepath.IsAbs(c.PairingFile) || filepath.Dir(c.PairingFile) != filepath.Join(c.Home, "workflow-hosts")) {
 		return errors.New("pairing must belong to this LazyMind home")
+	}
+	for _, root := range c.WorkflowInputRoots {
+		if !filepath.IsAbs(root) || filepath.Clean(root) != root {
+			return errors.New("workflow_input_roots must contain clean absolute directory paths")
+		}
 	}
 	for name, value := range c.Overrides {
 		if !overrideKeys[name] {
@@ -165,6 +181,16 @@ func URL(name, fallback string) (string, error) {
 	value := Value(name)
 	if value == "" {
 		value = fallback
+		if name == "LAZYMIND_ASSISTANT_BRIDGE_URL" {
+			home, err := Home()
+			if err != nil {
+				return "", err
+			}
+			value, err = bridgeFallback(home, fallback)
+			if err != nil {
+				return "", err
+			}
+		}
 	}
 	if err := ValidateURL(name, value); err != nil {
 		return "", err
@@ -192,6 +218,7 @@ func Save(c Config) (string, error) {
 			return "", errors.New("connection ownership mismatch")
 		}
 		c.Overrides = previous.Overrides
+		c.WorkflowInputRoots = previous.WorkflowInputRoots
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
@@ -265,6 +292,13 @@ func (c Config) URL(name, fallback string) (string, error) {
 	value := strings.TrimSpace(c.Overrides[name])
 	if value == "" {
 		value = fallback
+		if name == "LAZYMIND_ASSISTANT_BRIDGE_URL" {
+			var err error
+			value, err = bridgeFallback(c.Home, fallback)
+			if err != nil {
+				return "", err
+			}
+		}
 	}
 	if err := ValidateURL(name, value); err != nil {
 		return "", err
@@ -275,6 +309,27 @@ func (c Config) URL(name, fallback string) (string, error) {
 func BridgeAddress() (string, error) {
 	value, err := URL("LAZYMIND_ASSISTANT_BRIDGE_URL", DefaultBridgeURL)
 	if err != nil {
+		return "", err
+	}
+	u, _ := url.Parse(value)
+	return u.Host, nil
+}
+
+// DeveloperBridgeAddress reads the registration for the selected developer home.
+func DeveloperBridgeAddress() (string, error) {
+	const name = "LAZYMIND_ASSISTANT_BRIDGE_URL"
+	home, err := DeveloperBridgeHome()
+	if err != nil {
+		return "", err
+	}
+	value := Value(name)
+	if value == "" {
+		value, err = developerBridgeURL(home, DefaultBridgeURL)
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := ValidateURL(name, value); err != nil {
 		return "", err
 	}
 	u, _ := url.Parse(value)

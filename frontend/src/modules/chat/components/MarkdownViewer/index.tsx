@@ -1,12 +1,14 @@
-import { SourceImportActions } from "../SourceImports";
+import ExternalLink from '@/components/ExternalLink';
+import { PaperCitationNavigation, parsePaperCitation } from "./paperCitation";
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import classnames from "classnames";
 import "katex/dist/katex.min.css";
-import { Dropdown, Image, Popover, message } from "antd";
+import { Dropdown, Image, Popover, Tooltip, message } from "antd";
 import type { MenuProps } from "antd";
+import { SourceImportActions } from "../SourceImports";
 import rehypeSanitize from "rehype-sanitize";
 import { useTranslation } from "react-i18next";
 import "../../../../components/MarkdownViewer/markdown.scss";
@@ -60,6 +62,8 @@ import { toArtifactFiles } from '../ArtifactCollectorCard/artifactFiles';
 import HtmlBlock from "./HtmlBlock";
 import MermaidBlock from "./MermaidBlock";
 import EditableBlock from "./EditableBlock";
+import remarkLocalFiles, { localFilePath } from "./remarkLocalFiles";
+import { actOnLocalChatFile, getExternalBrowserBridge, openChatExternal } from "@/runtime/desktopBridge";
 import remarkSourceCitations from "./remarkSourceCitations";
 import {
   getLanguageFromClassName,
@@ -69,9 +73,11 @@ import {
 import {
   type ChatSource,
   findSourceByCitationId,
+  getCitationSources,
+  getSourceCitationId,
   getSourceEvidenceText,
   getSourceFaviconUrl,
-  getSourceHref,
+  getSourceOriginalHref,
   getSourceLabel,
   getSourceSubtitle,
   isExternalSource,
@@ -87,13 +93,8 @@ const BARE_URL_PATTERN = /(?<!\(|\[)(https?:\/\/[^\s<>[\]"'`（）。，、；�
 // Fullwidth and CJK punctuation that should never be treated as part of a URL.
 const TRAILING_FULLWIDTH_PUNCT = /[（）。，、；：！？…—\u3000-\u303F\uFF00-\uFFEF]+$/;
 const SAFE_INLINE_IMAGE_DATA = /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,/i;
-const EDITABLE_FENCE_PATTERN = /```editable[ \t]*\r?\n[\s\S]*?\r?\n```/g;
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)/gm;
 
-const markdownRemarkWorkflows = [
-  [remarkGfm, { singleTilde: false }],
-  remarkSourceCitations,
-  remarkMath,
-];
 const markdownRehypeWorkflows = [
   rehypeRaw,
   rehypeKatex,
@@ -161,12 +162,15 @@ function SourcePreview({ sources }: { sources: ChatSource[] }) {
   if (!source) {
     return null;
   }
-  const sourceHref = getSourceHref(source);
-  const sourceUrl = isExternalSource(source) && /^https?:\/\//i.test(sourceHref)
-    ? sourceHref
-    : "";
+  const sourceHref = getSourceOriginalHref(source);
+  const sourceUrl = isExternalSource(source) ? sourceHref : null;
   const previewText = getSourcePreviewText(source);
   const hasMultipleSources = sources.length > 1;
+  const preview = <>
+    <strong className="md-source-preview-title">{getSourceLabel(source)}</strong>
+    {previewText && <p className="md-source-preview-summary">{previewText}</p>}
+    {sourceUrl && <span className="md-source-preview-url">{sourceUrl}</span>}
+  </>;
 
   return (
     <div className="md-source-preview">
@@ -197,17 +201,15 @@ function SourcePreview({ sources }: { sources: ChatSource[] }) {
           </span>
         )}
       </div>
-      <a
+      {sourceHref ? <ExternalLink
         className="md-source-preview-link"
         href={sourceHref}
         target="_blank"
         rel="noopener noreferrer"
       >
-        <strong className="md-source-preview-title">{getSourceLabel(source)}</strong>
-        {previewText && <p className="md-source-preview-summary">{previewText}</p>}
-        {sourceUrl && <span className="md-source-preview-url">{sourceUrl}</span>}
-      </a>
-      <SourceImportActions source={source} />
+        {preview}
+      </ExternalLink> : <div className="md-source-preview-link">{preview}</div>}
+      <SourceImportActions source={source} inline />
     </div>
   );
 }
@@ -247,15 +249,25 @@ function normalizeMarkdownForDisplay(content: string) {
     );
   let result = "";
   let cursor = 0;
-
-  for (const match of content.matchAll(EDITABLE_FENCE_PATTERN)) {
-    const index = match.index ?? 0;
-    result += normalizeFragment(content.slice(cursor, index));
-    result += match[0];
-    cursor = index + match[0].length;
+  let openFence = "";
+  // Preserve code verbatim, including partial fences while a reply streams.
+  // Rewriting a URL in a script also invalidates its content-security hash.
+  for (const match of content.matchAll(FENCE_LINE)) {
+    const [line, marker, info] = match;
+    const index = match.index!;
+    if (!openFence) {
+      if (marker[0] === "`" && info.includes("`")) continue;
+      result += normalizeFragment(content.slice(cursor, index));
+      cursor = index;
+      openFence = marker;
+    } else if (marker.startsWith(openFence) && !info.trim()) {
+      result += content.slice(cursor, index + line.length);
+      cursor = index + line.length;
+      openFence = "";
+    }
   }
-
-  return result + normalizeFragment(content.slice(cursor));
+  const tail = content.slice(cursor);
+  return result + (openFence ? tail : normalizeFragment(tail));
 }
 
 const ImageComponent = (props: any) => {
@@ -311,7 +323,7 @@ const ImageComponent = (props: any) => {
   const { node: _node, src: _src, ...imageProps } = props;
 
   return (
-    <figure className="md-image-figure">
+    <figure className="md-image-figure" data-image-source={props.src}>
       <Image
         {...imageProps}
         src={resolvedSrc}
@@ -332,7 +344,6 @@ const ImageComponent = (props: any) => {
         onError={() => setImageLoadError(true)}
         onLoad={() => setImageLoadError(false)}
       />
-      {props.alt ? <figcaption>{props.alt}</figcaption> : null}
     </figure>
   );
 };
@@ -364,6 +375,27 @@ const CodeComponent = (props: any) => {
   );
 };
 
+function LegacyPaperList({ code, isStreaming }: { code: string; isStreaming: boolean }) {
+  let data: unknown;
+  try { data = JSON.parse(code); } catch {
+    return isStreaming ? null : <pre>{code}</pre>;
+  }
+  if (!Array.isArray(data) || data.length === 0 || data.length > 500 ||
+      data.some(row => typeof row?.title !== "string" || !row.title.trim())) {
+    return <pre>{code}</pre>;
+  }
+  const rows = data as { title: string; authors?: string[]; year?: number; doi?: string; arxiv_id?: string }[];
+  return <ol>{rows.map((row, index) => {
+    const details = [
+      Array.isArray(row.authors) ? row.authors.filter(name => typeof name === "string").join(", ") : "",
+      typeof row.year === "number" && row.year ? String(row.year) : "",
+      typeof row.doi === "string" ? row.doi : "",
+      typeof row.arxiv_id === "string" ? row.arxiv_id : "",
+    ].filter(Boolean).join(" · ");
+    return <li key={index}>{row.title}{details && <small> · {details}</small>}</li>;
+  })}</ol>;
+}
+
 const PreComponent = (props: any) => {
   const {
     isStreaming,
@@ -382,6 +414,11 @@ const PreComponent = (props: any) => {
     const rawLanguage = getRawLanguageFromClassName(childProps.className);
     const language = getLanguageFromClassName(childProps.className);
     const code = String(childProps.children ?? "").replace(/\n$/, "");
+
+    if (rawLanguage === "paper-list") {
+      // Previously saved answers may contain this block.
+      return <LegacyPaperList code={code} isStreaming={isStreaming} />;
+    }
 
     if (rawLanguage === "editable" && !isStreaming && conversationId && historyId) {
       return (
@@ -418,12 +455,14 @@ function ArtifactFileLink({
   children,
   href,
   filename,
+  source,
   pending,
   target,
 }: {
   children: ReactNode;
   href: string;
   filename: string;
+  source?: string;
   pending?: boolean;
   target?: ArtifactPreviewTarget;
 }) {
@@ -516,6 +555,7 @@ function ArtifactFileLink({
   );
 
   return (
+    <Tooltip title={source || href || undefined} mouseEnterDelay={1.5}>
     <span className="md-file-actions">
     <Dropdown
       trigger={["contextMenu"]}
@@ -530,10 +570,27 @@ function ArtifactFileLink({
       {t('chat.fileDownload')}
     </button>}
     </span>
+    </Tooltip>
   );
 }
 
+function LocalFileLink({ path, children }: { path: string; children: ReactNode }) {
+  const { t } = useTranslation();
+  const run = async (action: "open" | "reveal") => {
+    try { await actOnLocalChatFile(path, action); }
+    catch { message.error(t(action === "reveal" ? "chat.fileRevealFailed" : "chat.fileOpenFailed")); }
+  };
+  return <Dropdown trigger={["contextMenu"]} menu={{ items: [{
+    key: "reveal", label: t(isAppleDesktopPlatform() ? "chat.fileShowInFinder" : "chat.fileShowInFolder"),
+    onClick: () => void run("reveal"),
+  }] }}>
+    <a href="#" title={path} onClick={event => { event.preventDefault(); void run("open"); }}>{children}</a>
+  </Dropdown>;
+}
+
 const LinkComponent = (props: any) => {
+  const navigatePaper = useContext(PaperCitationNavigation);
+  const { t } = useTranslation();
   const { isStreaming, markSources, artifacts, conversationId } = useContext(
     MarkdownRenderContext,
   );
@@ -619,6 +676,17 @@ const LinkComponent = (props: any) => {
     inlineText,
     inlineBlobType,
   ]);
+  const paperCitation = parsePaperCitation(href);
+  if (paperCitation) {
+    return navigatePaper ? (
+      <button type="button" className="paper-answer-citation" onClick={() => navigatePaper(paperCitation)}>
+        {props.children}
+      </button>
+    ) : <span>{props.children}</span>;
+  }
+  const localPath = localFilePath(href);
+  if (localPath) return <LocalFileLink path={localPath}>{props.children}</LocalFileLink>;
+
   const sourceCitationIds = parseSourceCitationIds(href);
 
   if (sourceCitationIds.length) {
@@ -628,7 +696,7 @@ const LinkComponent = (props: any) => {
     const source = sources[0];
     const resolvedSources = sources.filter((item): item is ChatSource => Boolean(item));
     const overflowCount = sourceCitationIds.length - 1;
-    const sourceHref = source ? getSourceHref(source) : "";
+    const sourceHref = source ? getSourceOriginalHref(source) : null;
     const chipLabel = source
       ? getSourceBrandName(source)
       : "Source";
@@ -641,8 +709,8 @@ const LinkComponent = (props: any) => {
         )}
       </>
     );
-    const chip = source ? (
-      <a
+    const chip = sourceHref ? (
+      <ExternalLink
         className={classnames("md-source-chip", {
           "md-source-chip--pending": isStreaming,
           "md-source-chip--clickable": true,
@@ -654,9 +722,10 @@ const LinkComponent = (props: any) => {
         title={chipLabel}
       >
         {chipContent}
-      </a>
+      </ExternalLink>
     ) : (
-      <span className="md-source-chip md-source-chip--pending">
+      <span className={classnames("md-source-chip", { "md-source-chip--pending": !source || isStreaming })}
+        tabIndex={source && !isStreaming ? 0 : undefined}>
         {chipContent}
       </span>
     );
@@ -683,6 +752,9 @@ const LinkComponent = (props: any) => {
       <ArtifactFileLink
         href={resolvedHref}
         filename={artifactFilename}
+        source={typeof linkedArtifact?.value?.path === 'string'
+          ? linkedArtifact.value.path.trim() || artifactSignSource
+          : artifactSignSource}
         target={linkedArtifact && toArtifactFiles([linkedArtifact])[0]
           ? filePreviewTarget(toArtifactFiles([linkedArtifact])[0])
           : urlPreviewTarget(resolvedHref, artifactFilename || String(props.children || 'file'), conversationId)}
@@ -698,6 +770,7 @@ const LinkComponent = (props: any) => {
       <ArtifactFileLink
         href={resolvedHref}
         filename={basenameFromPath(href)}
+        source={href}
         target={urlPreviewTarget(resolvedHref || href, basenameFromPath(href), conversationId)}
         pending={!resolvedHref}
       >
@@ -707,13 +780,22 @@ const LinkComponent = (props: any) => {
   }
 
   return (
-    <a
+    <ExternalLink
       href={resolvedHref || undefined}
+      onClick={event => {
+        if (/^https?:/i.test(resolvedHref) && getExternalBrowserBridge()) return;
+        if (!/^(https?:|mailto:)/i.test(resolvedHref)) return;
+        const opened = openChatExternal(resolvedHref);
+        if (opened) {
+          event.preventDefault();
+          void opened.catch(() => message.error(t("chat.linkOpenFailed")));
+        }
+      }}
       target="_blank"
       rel="noreferrer"
     >
       {props.children}
-    </a>
+    </ExternalLink>
   );
 };
 
@@ -808,10 +890,16 @@ const MarkdownViewer = memo((props: any) => {
   const [markSources, setMarkSources] = useState<ChatSource[]>([]);
 
   useEffect(() => {
-    if (sources && sources.length > 0) {
-      setMarkSources(sources);
-    }
+    const citationSources = getCitationSources(sources);
+    if (citationSources.length) setMarkSources(citationSources);
   }, [sources]);
+
+  const markdownRemarkWorkflows = useMemo(() => [
+    [remarkGfm, { singleTilde: false }],
+    [remarkSourceCitations, new Set(markSources.map(getSourceCitationId))],
+    remarkMath,
+    remarkLocalFiles,
+  ], [markSources]);
 
   const renderContextValue = useMemo(
     () => ({

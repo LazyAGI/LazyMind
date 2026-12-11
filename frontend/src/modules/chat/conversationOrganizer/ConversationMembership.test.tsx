@@ -40,7 +40,13 @@ describe("ConversationMembership Trash confirmation", () => {
     const more = screen.getByRole("button", { name: "conversationOrganizer.conversationMore" });
     if (trigger === "hover") fireEvent.mouseEnter(more);
     else fireEvent.contextMenu(more);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "conversationOrganizer.renameConversation" }));
+    const actions = within(await screen.findByRole("menu")).getAllByRole("menuitem");
+    expect(actions.map(action => action.textContent)).toEqual([
+      "conversationOrganizer.renameConversation", "conversationOrganizer.groups",
+      "settingsPage.recovery.archiveAction", "common.delete",
+    ]);
+    expect(actions.every(action => action.querySelector(".anticon"))).toBe(true);
+    fireEvent.click(actions[0]);
     expect(rename).toHaveBeenCalledOnce();
   });
 

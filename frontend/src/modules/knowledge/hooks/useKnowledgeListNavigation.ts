@@ -79,15 +79,16 @@ export function useKnowledgeListReturn() {
   const location = useLocation();
   const origin = getKnowledgeListOrigin(location.state);
 
+  const listUrl = origin?.url || KNOWLEDGE_LIST_PATH;
   const returnToList = (afterDelete = false) => {
     if (origin && !afterDelete) {
       navigate(-1);
     } else {
-      navigate(origin?.url || KNOWLEDGE_LIST_PATH, {
+      navigate(listUrl, {
         replace: true,
         state: origin ? { knowledgeListScroll: origin.scroll } : undefined,
       });
     }
   };
-  return { returnToList, listUrl: origin?.url || KNOWLEDGE_LIST_PATH };
+  return { returnToList, listUrl };
 }

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Mapping
 from lazyllm.tools.agent import ToolExecutionError
 from lazyllm.tools.writer.data_models import (
+    MediaAssetLibrary,
     SectionInstruction,
     WriterDocument,
     WritingContext,
@@ -31,6 +32,7 @@ from lazyllm.tools.writer.utils import (
     parse_document_markdown,
     save_artifact_json,
     set_document_editable,
+    strip_heading_numbering,
     writer_document_from_lmd,
     writer_document_to_lmd,
     writer_document_to_markdown,
@@ -283,7 +285,7 @@ def _write_document_input(root: Path, name: str, value: str) -> str:
     content = _document_value(value)
     if isinstance(content, str):
         path = root / f'{name}.md'
-        path.write_text(content, encoding='utf-8')
+        path.write_text(content, encoding='utf-8', newline='')
         return str(path)
     return _write_input_artifact(root, f'{name}.lmd', content, WRITER_IR_SCHEMA)
 
@@ -305,7 +307,7 @@ def _primary_data(result: dict) -> Any:
 
 
 def _markdown_heading_key(value: str) -> str:
-    text = re.sub(r'^\s*\d+(?:\.\d+)*[、.．\s　]+', '', str(value or ''))
+    text = strip_heading_numbering(str(value or ''))
     return re.sub(r'[\s\W_]+', '', text, flags=re.UNICODE).lower()
 
 
@@ -329,6 +331,22 @@ def _markdown_heading_rows(lines: list[str]) -> list[tuple[int, int, str]]:
                 (index, len(heading.group('marks')), heading.group('title').strip())
             )
     return rows
+
+
+def normalize_generated_markdown(markdown: str) -> str:
+    """Remove numbering from generated headings."""
+    lines = markdown.splitlines(keepends=True)
+    for index, level, title in _markdown_heading_rows([line.rstrip('\r\n') for line in lines]):
+        if level == 1:
+            continue
+        # A decimal directly followed by a unit/name is content, not a section number.
+        if re.match(r'^\d+(?:\.\d+)+[^\W\d_]', title.lstrip('《')):
+            continue
+        clean = strip_heading_numbering(title)
+        if clean != title:
+            heading = _MARKDOWN_ATX_HEADING_RE.match(lines[index].rstrip('\r\n'))
+            lines[index] = lines[index][:heading.start('title')] + clean + lines[index][heading.end('title'):]
+    return ''.join(lines)
 
 
 def _normalize_streamed_markdown_section(
@@ -417,12 +435,14 @@ def markdown_to_writer_document(
     *,
     document_id: str,
     stage: str = 'final',
+    media_assets: dict[str, Any] | None = None,
 ) -> WriterDocument:
     """Convert the established Markdown subset to Writer IR."""
     return parse_document_markdown(
         markdown,
         document_id=document_id,
         stage=stage,
+        media_assets=MediaAssetLibrary.model_validate(media_assets) if media_assets is not None else None,
     )
 
 
@@ -457,10 +477,35 @@ def _numbering_payload(view: Any, numbering: Mapping[str, Any]) -> dict[str, Any
     return {'ordered_style': view.ordered_style, 'entries': entries}
 
 
+def markdown_prose(markdown):
+    """Mask fences while preserving offsets for exact source edits."""
+    lines, fence = [], None
+    for line in markdown.splitlines(keepends=True):
+        marker = re.match(r'^\s{0,3}(`{3,}|~{3,})', line)
+        hidden = fence is not None or marker is not None
+        if marker:
+            token = marker[1]
+            if fence is None:
+                fence = token
+            elif token[0] == fence[0] and len(token) >= len(fence):
+                fence = None
+        lines.append(re.sub(r'[^\r\n]', ' ', line) if hidden else line)
+    return ''.join(lines)
+
+
+def strip_paper_chart_numbering(markdown: str) -> str:
+    """Undo only explicitly marked figure labels in paper slot files."""
+    pattern = (r'(<a id="block-[A-Za-z][A-Za-z0-9_-]{0,63}") data-paper-figure-label="(图[0-9]+)"'
+               r'(></a>\s*!\[)\2 ')
+    for match in reversed(list(re.finditer(pattern, markdown_prose(markdown)))):
+        markdown = markdown[:match.start()] + match[1] + match[3] + markdown[match.end():]
+    return markdown
+
+
 def render_document(value: Any) -> dict[str, Any]:
     """Render canonical editable content and its generated numbering sidecar."""
     if isinstance(value, str):
-        document = ensure_markdown_heading_anchors(value)
+        document = ensure_markdown_heading_anchors(strip_paper_chart_numbering(value))
         view = build_numbering_view_from_markdown(document)
         numbering = compute_numbering(view)
         title_match = re.search(r'^#\s+(.+)$', document, re.MULTILINE)
@@ -493,6 +538,8 @@ def save_document(
             raise ValueError(
                 'base artifact representation does not match Markdown edit'
             )
+        value = strip_paper_chart_numbering(value)
+        base_value = strip_paper_chart_numbering(base_value)
         base_numbering = compute_numbering(
             build_numbering_view_from_markdown(base_value)
         )
@@ -567,3 +614,10 @@ __all__ = [
     'save_document',
     'writer_schema',
 ]
+
+
+def validate_paper_svg(svg):
+    """Use the F4 publication policy, including inert Matplotlib styles."""
+    from .paper.analysis.validation import validate_svg
+
+    validate_svg(svg)

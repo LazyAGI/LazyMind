@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { PptPageEditContext } from './PptPageEditor';
+import { editSvgText, slideTextEditor } from './slideTextEdit';
 import { createPortal } from 'react-dom';
+import { HighlightOutlined } from '@ant-design/icons';
 import { ArtifactSourceButton } from '../ArtifactSourceButton';
 import type { SlotRevision } from '@/modules/chat/store/workflowPanel';
 import {
@@ -20,6 +23,8 @@ import {
 } from './exportHtmlToPptx';
 import { htmlWithInlinedEcharts } from './echartsInline';
 import { resolveSlideAssets } from './slideAssets';
+import { DEFAULT_SLIDE_CANVAS as DEFAULT_CANVAS, measureSlideCanvas } from './slideCanvas';
+export { measureSlideCanvas, type SlideCanvasSize } from './slideCanvas';
 
 /** Compatibility shape used by the current composite preview pager. */
 export interface SlideNavigation {
@@ -63,15 +68,15 @@ interface FittedFrame {
   top: number;
 }
 
-/** Fit the fixed 1600×900 slide into any composite material frame. */
-export function fitSlideFrame(containerW: number, containerH: number): FittedFrame {
+/** Fit the slide's own canvas into the material frame without adding body margins. */
+export function fitSlideFrame(containerW: number, containerH: number, canvas = DEFAULT_CANVAS): FittedFrame {
   if (!containerW || containerW < 1) return { scale: 0.5, left: 0, top: 0 };
-  const availableH = containerH > 0 ? containerH : containerW * 9 / 16;
-  const scale = Math.max(0.02, Math.min(containerW / 1600, availableH / 900, 1));
+  const availableH = containerH > 0 ? containerH : containerW * canvas.height / canvas.width;
+  const scale = Math.max(0.02, Math.min(containerW / canvas.width, availableH / canvas.height, 1));
   return {
     scale,
-    left: Math.max(0, (containerW - 1600 * scale) / 2),
-    top: Math.max(0, (availableH - 900 * scale) / 2),
+    left: Math.max(0, (containerW - canvas.width * scale) / 2),
+    top: Math.max(0, (availableH - canvas.height * scale) / 2),
   };
 }
 
@@ -99,11 +104,11 @@ export function pptClickedText(target: HTMLElement, clicked: HTMLElement): strin
   return (source.innerText || source.textContent || target.innerText || target.textContent || '').trim();
 }
 
-function scaleFromViewport(): number {
+function scaleFromViewport(canvas = DEFAULT_CANVAS): number {
   if (typeof window === 'undefined') return 0.8;
   return Math.max(0.25, Math.min(
-    (window.innerWidth - 64) / 1600,
-    (window.innerHeight - 104) / 900,
+    (window.innerWidth - 64) / canvas.width,
+    (window.innerHeight - 104) / canvas.height,
     1,
   ));
 }
@@ -159,6 +164,7 @@ const EDITOR_STYLE = `
   [data-selection-scope="group"],
   [data-lazymind-selection-group="true"],
   [data-lazymind-selection-target="visual"] { cursor: crosshair !important; }
+  [data-ppt-text-block], [data-ppt-text-block] * { cursor: text !important; }
   .lazymind-ppt-edit-hover-overlay,
   .lazymind-ppt-edit-group-hover-overlay,
   .lazymind-ppt-edit-selection-overlay,
@@ -488,6 +494,15 @@ export function SlotHtmlSlide({
   allowExpand?: boolean;
   expandedAccessory?: ReactNode;
 }) {
+  const pageEdit = useContext(PptPageEditContext);
+  const updateText = pageEdit?.update;
+  const savePage = pageEdit?.save;
+  const textRuns = useRef<ReturnType<typeof slideTextEditor> | null>(null);
+  const [textSelection, setTextSelection] = useState<{
+    frame: HTMLIFrameElement; node: HTMLElement; text: string;
+  } | null>(null);
+  // A manual page save reloads srcDoc. Reopen the selection on the saved revision.
+  const pendingTextAction = useRef<{zoomed: boolean; block: string; text: string; revision: number; slide: string} | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const frameCleanupRef = useRef(new Map<HTMLIFrameElement, () => void>());
@@ -498,9 +513,10 @@ export function SlotHtmlSlide({
   const [sourceHtml, setSourceHtml] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [fittedFrame, setFittedFrame] = useState<FittedFrame | null>(null);
+  const [canvasSize, setCanvasSize] = useState(DEFAULT_CANVAS);
   const [internalExpanded, setInternalExpanded] = useState(false);
   const [hovered, setHovered] = useState(false);
-  const [expandedScale, setExpandedScale] = useState(scaleFromViewport);
+  const [expandedScale, setExpandedScale] = useState(() => scaleFromViewport());
   const [selection, setSelection] = useState<ArtifactRewriteSelection | null>(null);
   const [editPreview, setEditPreview] = useState<RewriteSelectionPreview | null>(null);
   const [applying, setApplying] = useState(false);
@@ -511,6 +527,10 @@ export function SlotHtmlSlide({
   const page = slot.sort_order ?? ((slot.list_index ?? 0) + 1);
   const listIndex = slot.list_index ?? -1;
   const actionSlotId = slotId || slot.slot_id || slot.slot;
+  const slideIdentity = `${sessionId}:${actionSlotId}:${listIndex}:${slot.producer_attempt_id ?? slot.attempt ?? ""}`;
+  const artifactSnapshot = JSON.stringify(slot.artifact_value ?? null);
+  const appliedBaseline = useRef<{ identity: string; revision: number; draftVersion: number } | null>(null);
+  const loadGeneration = useRef(0);
   const editable = Boolean(sessionId && actionSlotId && !readOnly && !compact && page > 0);
   const displayHtml = editPreview?.candidate_html || html;
   const pagedNavigation = navigation && 'index' in navigation ? navigation : undefined;
@@ -541,27 +561,25 @@ export function SlotHtmlSlide({
     clearSelectedNode();
   }, [clearSelectedNode]);
   const setExpanded = useCallback((next: boolean) => {
+    setTextSelection(null);
     setInternalExpanded(next);
     pagedNavigation?.onExpandedChange(next);
     onExpandedChange?.(next);
   }, [onExpandedChange, pagedNavigation]);
-  const closeExpanded = useCallback(() => {
+  const closeExpanded = useCallback(async () => {
+    if (savePage && !await savePage()) return;
     clearSelection();
     setExpanded(false);
-  }, [clearSelection, setExpanded]);
+  }, [clearSelection, setExpanded, savePage]);
 
   useEffect(() => {
     editPreviewRef.current = editPreview;
   }, [editPreview]);
 
-  useEffect(() => {
-    setLocalRevision(slot.revision);
-    setLocalDraftVersion(slot.draft_version);
-  }, [slot.draft_version, slot.revision]);
 
   useEffect(() => {
     if (!expanded) return undefined;
-    const update = () => setExpandedScale(scaleFromViewport());
+    const update = () => setExpandedScale(scaleFromViewport(canvasSize));
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') closeExpanded();
     };
@@ -572,7 +590,7 @@ export function SlotHtmlSlide({
       window.removeEventListener('resize', update);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [closeExpanded, expanded]);
+  }, [closeExpanded, expanded, canvasSize]);
 
   useEffect(() => () => {
     frameCleanupRef.current.forEach((cleanup) => cleanup());
@@ -581,57 +599,73 @@ export function SlotHtmlSlide({
   }, [clearSelectedNode]);
 
   useEffect(() => {
+    const saved = appliedBaseline.current;
+    if (saved?.identity === slideIdentity && (
+      slot.revision < saved.revision
+      || (slot.revision === saved.revision && (slot.draft_version ?? 0) < saved.draftVersion)
+    )) return;
+    // Once the server acknowledges our edit, a later selection may legitimately move back.
+    appliedBaseline.current = null;
+    setLocalRevision(slot.revision);
+    setLocalDraftVersion(slot.draft_version);
+    const generation = ++loadGeneration.current;
+    const artifactValue = JSON.parse(artifactSnapshot);
     let cancelled = false;
     setError(null);
     setEditPreview(null);
     editPreviewRef.current = null;
     setApplyError(undefined);
+    setTextSelection(null);
     clearSelection();
     (async () => {
-      const text = await loadArtifactText(slot.artifact_value);
-      if (cancelled) return;
-      const extracted = extractHtmlFromArtifact(text) || extractHtmlFromArtifact(slot.artifact_value);
+      const text = await loadArtifactText(artifactValue);
+      if (cancelled || generation !== loadGeneration.current) return;
+      const extracted = extractHtmlFromArtifact(text) || extractHtmlFromArtifact(artifactValue);
       if (!extracted) {
         setError('Not a valid HTML slide');
         setHtml(null);
         return;
       }
-      const withCharts = await htmlWithInlinedEcharts(extracted);
-      if (!cancelled) {
+      const runs = updateText && editable ? slideTextEditor(extracted) : null;
+      const withCharts = await htmlWithInlinedEcharts(runs?.preview ?? extracted);
+      if (!cancelled && generation === loadGeneration.current) {
+        textRuns.current = runs;
         setHtml(withCharts);
         setSourceHtml(extracted);
       }
     })().catch(() => {
-      if (!cancelled) {
+      if (!cancelled && generation === loadGeneration.current) {
         setError('Failed to load HTML slide');
         setHtml(null);
       }
     });
     return () => { cancelled = true; };
-  }, [clearSelection, slot.artifact_value, slot.revision, slot.slot_id]);
+  }, [artifactSnapshot, clearSelection, slideIdentity, slot.draft_version, slot.revision, updateText, editable]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return undefined;
     const update = () => {
       const rect = viewport.getBoundingClientRect();
-      setFittedFrame(fitSlideFrame(Math.max(0, rect.width), Math.max(0, rect.height)));
+      setFittedFrame(fitSlideFrame(Math.max(0, rect.width), Math.max(0, rect.height), canvasSize));
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(viewport);
     return () => observer.disconnect();
-  }, [compact]);
+  }, [compact, canvasSize]);
 
   const selectElements = useCallback((
     frame: HTMLIFrameElement,
     candidateNodes: HTMLElement[],
     clicked: HTMLElement,
     additive = false,
+    excerpt?: string,
   ) => {
     const candidates = candidateNodes.map((target): SelectedPptElement => {
-      const stableEl = selectionElementId(target);
-      const structuralPath = target.dataset.el ? null : pptDomPath(target);
+      const block = excerpt !== undefined ? textRuns.current?.selection(Number(target.dataset.pptTextBlock)) : undefined;
+      const stableEl = block ? '__lazymind_text_block' : selectionElementId(target);
+      const structuralPath = target.dataset.el || block ? null : pptDomPath(target);
       const computed = frame.contentWindow?.getComputedStyle(target);
       const computedStyle: PptHtmlComputedStyle | undefined = computed ? {
         font_size: computed.fontSize,
@@ -643,11 +677,12 @@ export function SlotHtmlSlide({
         font_weight: computed.fontWeight,
       } : undefined;
       const textSource = candidateNodes.length === 1 ? clicked : target;
-      const selectedText = pptClickedText(target, textSource);
+      const selectedText = excerpt ?? pptClickedText(target, textSource);
       return {
         node: target,
         target: {
           el: stableEl,
+          ...(block ? { text_block: block } : {}),
           index: dataElOccurrenceIndex(target),
           ...(structuralPath ? {
             dom_path: structuralPath,
@@ -706,6 +741,7 @@ export function SlotHtmlSlide({
       type: 'ppt_html',
       page,
       el: primary.el,
+      ...(primary.text_block ? { text_block: primary.text_block } : {}),
       ...(primary.index ? { index: primary.index } : {}),
       ...(primary.dom_path ? { dom_path: primary.dom_path } : {}),
       ...(primary.tag ? { tag: primary.tag } : {}),
@@ -732,12 +768,91 @@ export function SlotHtmlSlide({
     frameCleanupRef.current.get(frame)?.();
     const doc = frame.contentDocument;
     if (!doc) return;
+    const measured = measureSlideCanvas(doc);
+    setCanvasSize(current => current.width === measured.width && current.height === measured.height ? current : measured);
     applyHtmlPreviewCompatibilityFallbacks(doc);
     const style = doc.createElement('style');
     style.dataset.lazymindPptEditor = 'true';
     style.textContent = EDITOR_STYLE;
     doc.head?.appendChild(style);
     markImplicitPptSelectionGroups(doc);
+    const runs = textRuns.current;
+    let svgEditor: { label: HTMLElement; input: HTMLInputElement } | null = null;
+    const textHost = (target: EventTarget | null) => svgEditor && target === svgEditor.input
+      ? svgEditor.label : (target as Element | null)?.closest?.<HTMLElement>('[data-ppt-text-block]');
+    if (runs && updateText) {
+      doc.querySelectorAll<HTMLElement>('[data-ppt-text-block]').forEach(node => {
+        const content = runs.content(Number(node.dataset.pptTextBlock));
+        if (content !== undefined && node.innerHTML !== content) node.innerHTML = content;
+        if (node.closest('svg')) {
+          node.setAttribute('tabindex', '0');
+          node.style.pointerEvents = 'all';
+        } else {
+          node.contentEditable = 'plaintext-only';
+        }
+        node.style.cursor = 'text';
+      });
+    }
+    const pending = pendingTextAction.current;
+    if (pending && pending.slide === slideIdentity && slot.revision !== pending.revision
+      && pending.zoomed === frame.classList.contains('slot-html-slide__frame--zoomed')) {
+      pendingTextAction.current = null;
+      const node = doc.querySelector<HTMLElement>(`[data-ppt-text-block="${CSS.escape(pending.block)}"]`);
+      if (node?.textContent === pending.text) {
+        selectElements(frame, [node], node, false, pending.text);
+      }
+    }
+    let clickedText: HTMLElement | null = null;
+    const onTextSelection = () => {
+      const range = doc.getSelection();
+      const anchor = range?.anchorNode;
+      const element = anchor?.nodeType === Node.ELEMENT_NODE ? anchor as Element : anchor?.parentElement;
+      const node = svgEditor?.label ?? textHost(element ?? null) ?? clickedText;
+      const active = node && (doc.activeElement === node || svgEditor?.label === node)
+        && (!range || range.isCollapsed || svgEditor || (range.focusNode && node.contains(range.focusNode)));
+      const text = node?.textContent ?? '';
+      setTextSelection(active && text.trim() ? {frame, node, text} : null);
+    };
+    // SVG text does not provide a native editing caret. Edit the label in an
+    // HTML input over its rendered bounds, keeping SVG layout in the source.
+    const editSvgLabel = (label: HTMLElement) => {
+      if (svgEditor?.label === label) return;
+      svgEditor?.input.blur();
+      const rect = label.getBoundingClientRect();
+      const input = doc.createElement('input');
+      input.setAttribute('aria-label', '编辑图中文字');
+      input.value = label.textContent ?? '';
+      input.style.cssText = 'position:fixed;z-index:2147483647;box-sizing:border-box;border:1px solid #4683ff;border-radius:3px;background:white;color:#17243a;padding:0 3px;';
+      Object.assign(input.style, {
+        left: rect.left + 'px', top: rect.top + 'px', width: Math.max(40, rect.width + 8) + 'px',
+        height: Math.max(20, rect.height + 2) + 'px', fontSize: Math.max(12, rect.height * 0.8) + 'px',
+        fontFamily: doc.defaultView?.getComputedStyle(label).fontFamily,
+      });
+      svgEditor = {label, input};
+      doc.body.append(input);
+      input.addEventListener('blur', () => {
+        svgEditor = null;
+        input.remove();
+        setTextSelection(current => current?.node === label ? null : current);
+      }, {once: true});
+      input.addEventListener('select', onTextSelection);
+      input.focus();
+      input.select();
+      onTextSelection();
+    };
+    const onInput = (event: Event) => {
+      const node = textHost(event.target);
+      if (!runs || !node || !updateText) return;
+      const index = Number(node.dataset.pptTextBlock);
+      if (svgEditor?.label === node) editSvgText(node, svgEditor.input.value);
+      updateText('slide', runs.editBlock(index, node), runs.original);
+      onTextSelection();
+      for (const other of frameCleanupRef.current.keys()) {
+        if (other === frame) continue;
+        const peer = other.contentDocument?.querySelector<HTMLElement>(`[data-ppt-text-block="${index}"]`);
+        if (peer) peer.innerHTML = node.innerHTML;
+      }
+    };
     let hoverCandidateKey = '';
     let hoverOverlay: HTMLDivElement | null = null;
     const setHoverCandidate = (candidate: PptHoverCandidate | null) => {
@@ -759,6 +874,7 @@ export function SlotHtmlSlide({
       const candidate = editable && !editPreviewRef.current
         ? resolvePptHoverCandidate(event.target, event.clientX, event.clientY)
         : null;
+      if (runs && textHost(event.target)) { setHoverCandidate(null); return; }
       const alreadySelected = candidate
         && candidate.targets.length === selectedElementsRef.current.length
         && candidate.targets.every((target) => (
@@ -771,6 +887,16 @@ export function SlotHtmlSlide({
         ? resolvePptHoverCandidate(event.target, event.clientX, event.clientY)
         : null;
       setHoverCandidate(null);
+      const node = textHost(event.target);
+      if (runs && node) {
+        if (node.closest('svg')) editSvgLabel(node);
+        clickedText = node;
+        onTextSelection();
+        clearSelection();
+        return;
+      }
+      clickedText = null;
+      if (runs) setTextSelection(null);
       if (candidate) {
         event.preventDefault();
         event.stopPropagation();
@@ -785,7 +911,22 @@ export function SlotHtmlSlide({
       clearSelection();
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (runs && event.key === 'Enter' && !event.isComposing) {
+        const node = textHost(event.target);
+        if (node?.closest('svg')) {
+          event.preventDefault();
+          if (svgEditor) svgEditor.input.blur();
+          else editSvgLabel(node);
+          return;
+        }
+      }
+      if (event.key === 'Escape' && svgEditor) svgEditor.input.blur();
+      if (clickedText) {
+        clickedText = null;
+        setTextSelection(null);
+      }
       if (event.key !== 'Escape' || editPreviewRef.current) return;
+      doc.getSelection()?.removeAllRanges();
       clearSelection();
     };
     const onMouseEnter = () => setHovered(true);
@@ -796,6 +937,8 @@ export function SlotHtmlSlide({
     const onWheel = (event: WheelEvent) => {
       forwardSlideFrameWheel(frame, event);
     };
+    if (runs) doc.addEventListener('selectionchange', onTextSelection);
+    doc.addEventListener('input', onInput);
     doc.addEventListener('mousemove', onMouseMove);
     doc.addEventListener('click', onClick);
     doc.addEventListener('mouseenter', onMouseEnter);
@@ -803,7 +946,10 @@ export function SlotHtmlSlide({
     doc.addEventListener('wheel', onWheel, { passive: false });
     doc.addEventListener('keydown', onKeyDown);
     const cleanup = () => {
+      svgEditor?.input.remove();
       setHoverCandidate(null);
+      doc.removeEventListener('selectionchange', onTextSelection);
+      doc.removeEventListener('input', onInput);
       doc.removeEventListener('mousemove', onMouseMove);
       doc.removeEventListener('click', onClick);
       doc.removeEventListener('mouseenter', onMouseEnter);
@@ -813,14 +959,18 @@ export function SlotHtmlSlide({
       style.remove();
     };
     frameCleanupRef.current.set(frame, cleanup);
-  }, [clearSelection, editable, selectElements]);
+  }, [clearSelection, editable, selectElements, slideIdentity, slot.revision, updateText]);
 
   const cancelPreview = useCallback(() => {
+    const token = editPreviewRef.current?.commit?.token;
+    if (sessionId && token?.startsWith('external:')) {
+      void WorkflowSessionApi().cancelArtifactActionPreview(sessionId, token).catch(() => undefined);
+    }
     setEditPreview(null);
     editPreviewRef.current = null;
     setApplyError(undefined);
     clearSelection();
-  }, [clearSelection]);
+  }, [clearSelection, sessionId]);
 
   const persistPreview = useCallback(async (preview: RewriteSelectionPreview) => {
     const token = preview.commit?.token;
@@ -849,6 +999,10 @@ export function SlotHtmlSlide({
       if (typeof result.revision !== 'number' || typeof result.draft_version !== 'number') {
         throw new Error('invalid apply baseline');
       }
+      appliedBaseline.current = {
+        identity: slideIdentity, revision: result.revision, draftVersion: result.draft_version,
+      };
+      ++loadGeneration.current;
       setLocalRevision(result.revision);
       setLocalDraftVersion(result.draft_version);
       if (preview.candidate_html) {
@@ -866,11 +1020,44 @@ export function SlotHtmlSlide({
     } finally {
       setApplying(false);
     }
-  }, [actionSlotId, clearSelection, listIndex, onRefresh, sessionId]);
+  }, [actionSlotId, clearSelection, listIndex, onRefresh, sessionId, slideIdentity]);
 
   const retryPersistPreview = useCallback(() => {
     if (editPreview && !applying) void persistPreview(editPreview);
   }, [applying, editPreview, persistPreview]);
+
+  const hasTextSelection = Boolean(textSelection);
+  useEffect(() => {
+    if (!hasTextSelection) return;
+    const dismiss = (event: Event) => {
+      if (!(event.target as Element)?.closest?.('.slot-html-slide__ai-action')) setTextSelection(null);
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    document.addEventListener('focusin', dismiss, true);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss, true);
+      document.removeEventListener('focusin', dismiss, true);
+    };
+  }, [hasTextSelection]);
+
+  const renderTextAction = (zoomed: boolean) => {
+    if (!editable || !textSelection || selection || editPreview || expanded !== zoomed) return null;
+    const { frame, node, text } = textSelection;
+    if (!frame.isConnected || !node.isConnected || frame.classList.contains('slot-html-slide__frame--zoomed') !== zoomed) return null;
+    return <button type='button' className='slot-html-slide__ai-action'
+      onMouseDown={event => event.preventDefault()} onClick={async () => {
+        if (pageEdit?.dirty && node.dataset.pptTextBlock !== undefined) {
+          pendingTextAction.current = {zoomed, block: node.dataset.pptTextBlock, text, revision: slot.revision, slide: slideIdentity};
+          if (!await pageEdit.save()) pendingTextAction.current = null;
+          return;
+        }
+        if (savePage && !await savePage()) return;
+        setTextSelection(null);
+        selectElements(frame, [node], node, false, text);
+      }}>
+      <HighlightOutlined aria-hidden />AI 润色
+    </button>;
+  };
 
   if (error && !expanded) return <div className='slot-html-slide slot-html-slide--error'>{error}</div>;
   if ((!html || fittedFrame == null) && !expanded) {
@@ -895,8 +1082,8 @@ export function SlotHtmlSlide({
         position: 'absolute',
         left: zoomed ? 0 : (fittedFrame?.left ?? 0),
         top: zoomed ? 0 : (fittedFrame?.top ?? 0),
-        width: 1600,
-        height: 900,
+        width: canvasSize.width,
+        height: canvasSize.height,
         transform: `scale(${zoomed ? expandedScale : (fittedFrame?.scale ?? 0.5)})`,
         transformOrigin: 'top left',
       }}
@@ -918,18 +1105,15 @@ export function SlotHtmlSlide({
       <div ref={viewportRef} className='slot-html-slide__viewport slot-html-slide__viewport--interactive'>
         {renderFrame(false)}
         <ArtifactSourceButton value={editPreview?.candidate_html || sourceHtml} overlay />
-        {editable && !editPreview && (
+        <div className='slot-html-slide__preview-actions'>
+          {renderTextAction(false)}
+          {allowExpand && (
+            <button type='button' className='slot-html-slide__expand-button'
+              onClick={() => setExpanded(true)} aria-label='放大幻灯片'>放大</button>
+          )}
+        </div>
+        {editable && !updateText && !editPreview && (
           <div className='slot-html-slide__edit-hint'>点击元素进行 AI 修改</div>
-        )}
-        {allowExpand && (
-          <button
-            type='button'
-            className='slot-html-slide__expand-button'
-            onClick={() => setExpanded(true)}
-            aria-label='放大幻灯片'
-          >
-            放大
-          </button>
         )}
         {editPreview && (
           <div className='slot-html-slide__edit-confirm' role='status'>
@@ -940,13 +1124,13 @@ export function SlotHtmlSlide({
                   : editPreview.target.el || '所选元素'}…`
                 : applyError
                   ? '自动保存失败'
-                  : '正在准备保存…'}
+                  : editPreview.commit?.token?.startsWith('external:') ? '请确认修改，确认后同时保存预览和 PPTX。' : '正在准备保存…'}
             </span>
             {applyError && <span className='slot-html-slide__edit-error'>{applyError}</span>}
-            {applyError && (
+            {(applyError || (!applying && editPreview.commit?.token?.startsWith('external:'))) && (
               <>
                 <button type='button' onClick={cancelPreview}>取消候选</button>
-                <button type='button' className='is-primary' onClick={retryPersistPreview}>重试保存</button>
+                <button type='button' className='is-primary' onClick={retryPersistPreview}>{applyError ? '重试保存' : '确认修改'}</button>
               </>
             )}
           </div>
@@ -962,7 +1146,7 @@ export function SlotHtmlSlide({
           baseRevision={localRevision}
           baseDraftVersion={localDraftVersion}
           selection={selection}
-          terminology='edit'
+          terminology={selection?.type === 'ppt_html' && selection.text_block ? 'polish' : 'edit'}
           interactionRootRef={hostRef}
           onClose={clearSelection}
           onApplied={() => undefined}
@@ -972,7 +1156,7 @@ export function SlotHtmlSlide({
             editPreviewRef.current = preview;
             setEditPreview(preview);
             setExpanded(false);
-            void persistPreview(preview);
+            if (!preview.commit?.token?.startsWith('external:')) void persistPreview(preview);
           }}
         />
       )}
@@ -980,6 +1164,7 @@ export function SlotHtmlSlide({
       {expanded && typeof document !== 'undefined' && createPortal(
         <div
           className='slot-html-slide__zoom-overlay'
+          ref={element => { if (element) element.inert = Boolean(pageEdit?.saving); }}
           role='dialog'
           aria-modal='true'
           aria-label='放大幻灯片预览'
@@ -987,7 +1172,10 @@ export function SlotHtmlSlide({
             if (event.target === event.currentTarget) closeExpanded();
           }}
         >
-          <button type='button' className='slot-html-slide__zoom-close' aria-label='关闭放大预览' onClick={closeExpanded}>×</button>
+          <div className='slot-html-slide__zoom-controls'>
+            {renderTextAction(true)}
+            <button type='button' className='slot-html-slide__zoom-close' aria-label='关闭放大预览' onClick={closeExpanded}>×</button>
+          </div>
           {pagedNavigation && pagedNavigation.total > 1 && (
             <>
               <button
@@ -1013,7 +1201,7 @@ export function SlotHtmlSlide({
           )}
           <div
             className='slot-html-slide__zoom-stage'
-            style={{ width: 1600 * expandedScale, height: 900 * expandedScale }}
+            style={{ width: canvasSize.width * expandedScale, height: canvasSize.height * expandedScale }}
           >
             {error ? <div className='slot-html-slide--error'>{error}</div>
               : srcDoc ? renderFrame(true) : <div className='slot-html-slide--loading'>正在加载幻灯片…</div>}

@@ -55,7 +55,7 @@ func (m *LocalProxyManager) Run(ctx context.Context, cfg RuntimeConfig, paths Ru
 		Env:  localProxyEnv(cfg, paths),
 	}
 	if res, err := m.runner.Run(ctx, run); err != nil {
-		return fmt.Errorf("local-proxy exited: %w (%s)", err, strings.TrimSpace(res.Stderr))
+		return fmt.Errorf("local-proxy exited: %w (%s)", observedServiceCommandError(err), strings.TrimSpace(res.Stderr))
 	}
 	return nil
 }
@@ -64,8 +64,8 @@ func (m *LocalProxyManager) Down(ctx context.Context, cfg RuntimeConfig, paths R
 	if err := paths.EnsureAllDirs(); err != nil {
 		return err
 	}
-	if runtime.GOOS == "windows" {
-		records, err := scanLocalRuntimeProcesses(paths)
+	if runtime.GOOS == "windows" || cfg.Profile == "desktop" {
+		records, err := discoverLocalRuntimeProcessesChecked(paths, cfg, scanLocalRuntimeProcesses)
 		if err != nil {
 			return fmt.Errorf("scan local-proxy processes: %w", err)
 		}

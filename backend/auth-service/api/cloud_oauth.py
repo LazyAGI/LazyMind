@@ -1,7 +1,11 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
+from fastapi.responses import JSONResponse
 
 from core.deps import current_user, require_internal_service_token
+from core.database import SessionLocal
 from core.rbac import permission_required
+from core import rbac
+from core.errors import AppException, ErrorCodes
 from models import User
 from schemas.cloud_oauth import (
     CloudConnectionCreateBody,
@@ -22,11 +26,165 @@ from schemas.cloud_oauth import (
     CloudOAuthCallbackResponse,
     FeishuCLIConnectionMirrorBody,
     ManagedConnectionMirrorBody,
+    GitHubCLISessionCreateBody,
+    GitHubCLISessionResponse,
+    GitHubStarBody,
+    GitHubStarDeferredAccepted,
+    GitHubStarDeferredBody,
+    GitHubStarDeferredResult,
+    GitHubStarDeferredStatus,
+    GitHubStarLocalBody,
+    GitHubStarLocalCapability,
+    GitHubStarLocalResult,
+    GitHubStarResult,
+    GitHubStarStatus,
 )
 from services.cloud_oauth_service import cloud_oauth_service
+from services.github_cli_auth import github_cli_auth_service
+from services.github_star_service import GitHubStarService
+from services.github_star_deferred import GitHubStarDeferredService
+
+github_star_service = GitHubStarService(connections=cloud_oauth_service)
+github_star_deferred_service = GitHubStarDeferredService(
+    session_factory=SessionLocal, star_service=github_star_service,
+    probe=github_cli_auth_service.runner.probe if github_cli_auth_service.host_credentials_enabled else None,
+    enabled=github_cli_auth_service.host_credentials_enabled,
+)
 
 
+# The permission exporter also runs under /app, without an auth-service directory.
+_API_PREFIX = '/api/authservice'
 router = APIRouter(prefix='/v1/cloud', tags=['cloud-oauth'])
+
+
+def _github_star_call(function, **kwargs):
+    try:
+        return function(**kwargs)
+    except AppException as exc:
+        return JSONResponse(status_code=exc.http_code,
+                            content={'code': exc.code, 'message': exc.message,
+                                     'reason': getattr(exc, 'reason',
+                                                       'permission_denied' if exc.http_code == 403 else 'unavailable')},
+                            headers={'Cache-Control': 'no-store'})
+    except Exception:
+        status, code, message = ErrorCodes.GITHUB_STAR_UNAVAILABLE
+        return JSONResponse(status_code=status, content={'code': code, 'message': message, 'reason': 'unavailable'},
+                            headers={'Cache-Control': 'no-store'})
+
+
+@router.get('/github/star', response_model=GitHubStarStatus)
+@permission_required('model.read')
+def github_star_status(response: Response, connection_id: str = Query(default='', max_length=64),  # noqa: B008
+                       user: User = Depends(current_user)):  # noqa: B008
+    response.headers['Cache-Control'] = 'no-store'
+    result = _github_star_call(github_star_service.status, owner_user_id=str(user.id), connection_id=connection_id)
+    if isinstance(result, dict):
+        role = getattr(user, 'role', None)
+        result['can_star'] = (
+            getattr(role, 'name', None) == 'system-admin'
+            or 'model.write' in rbac.get_effective_permission_codes(user)
+        )
+    return result
+
+
+@router.put('/github/star', response_model=GitHubStarResult)
+@permission_required('model.write')
+def github_star(body: GitHubStarBody, response: Response, user: User = Depends(current_user)):  # noqa: B008
+    response.headers['Cache-Control'] = 'no-store'
+    return _github_star_call(github_star_service.star, owner_user_id=str(user.id),
+                             connection_id=body.connection_id, expected_account_id=body.expected_account_id,
+                             confirmed=body.confirmed)
+
+
+@router.get('/github/star/local', response_model=GitHubStarLocalCapability)
+@permission_required('model.write')
+def github_star_local_capability(response: Response, user: User = Depends(current_user)):  # noqa: B008
+    response.headers['Cache-Control'] = 'no-store'
+    probe = github_cli_auth_service.runner.probe if github_cli_auth_service.host_credentials_enabled else None
+    return _github_star_call(github_star_service.local_capability, probe=probe)
+
+
+@router.put('/github/star/local', response_model=GitHubStarLocalResult)
+@permission_required('model.write')
+def github_star_local(body: GitHubStarLocalBody, response: Response, user: User = Depends(current_user)):  # noqa: B008
+    response.headers['Cache-Control'] = 'no-store'
+    probe = github_cli_auth_service.runner.probe if github_cli_auth_service.host_credentials_enabled else None
+    return _github_star_call(github_star_service.star_local, confirmed=body.confirmed, probe=probe)
+
+
+@router.get('/github/star/deferred', response_model=GitHubStarDeferredStatus)
+@permission_required('model.read')
+def github_star_deferred_status(response: Response, user: User = Depends(current_user)):  # noqa: B008
+    response.headers['Cache-Control'] = 'no-store'
+    return _github_star_call(github_star_deferred_service.status, owner_user_id=str(user.id))
+
+
+@router.post('/github/star/deferred', response_model=GitHubStarDeferredAccepted)
+@permission_required('model.write')
+def github_star_deferred_receive(body: GitHubStarDeferredBody, response: Response,
+                                 user: User = Depends(current_user)):  # noqa: B008
+    response.headers['Cache-Control'] = 'no-store'
+    return _github_star_call(github_star_deferred_service.receive, owner_user_id=str(user.id),
+                             confirmed=body.confirmed, source=body.source,
+                             connection_id=body.connection_id or '', expected_account_id=body.expected_account_id or '')
+
+
+@router.delete('/github/star/deferred', response_model=GitHubStarDeferredResult)
+@permission_required('model.write')
+def github_star_deferred_cancel(response: Response,
+                                intent_id: str = Query(min_length=1, max_length=64),  # noqa: B008
+                                user: User = Depends(current_user)):  # noqa: B008
+    response.headers['Cache-Control'] = 'no-store'
+    return _github_star_call(github_star_deferred_service.cancel, owner_user_id=str(user.id), intent_id=intent_id)
+
+
+def _github_cli_call(function, *args, **kwargs):
+    try:
+        return function(*args, **kwargs)
+    except AppException as exc:
+        status, code, message = exc.http_code, exc.code, exc.message
+    except Exception:
+        status, code, message = ErrorCodes.GITHUB_CLI_FAILED
+    return JSONResponse(status_code=status, content={'code': code, 'message': message},
+                        headers={'Cache-Control': 'no-store'})
+
+
+@router.post('/github/cli/sessions', response_model=GitHubCLISessionResponse)
+@permission_required('model.write')
+def start_github_cli_session(body: GitHubCLISessionCreateBody, response: Response,
+                             user: User = Depends(current_user)):  # noqa: B008
+    response.headers['Cache-Control'] = 'no-store'
+    return _github_cli_call(github_cli_auth_service.start, owner_user_id=str(user.id),
+                            attempt_id=body.attempt_id, reauthorize_connection_id=body.reauthorize_connection_id,
+                            force_web=body.force_web)
+
+
+@router.get('/github/cli/sessions/{session_id}', response_model=GitHubCLISessionResponse)
+@permission_required('model.write')
+def get_github_cli_session(session_id: str, response: Response, user: User = Depends(current_user)):  # noqa: B008
+    response.headers['Cache-Control'] = 'no-store'
+    return _github_cli_call(github_cli_auth_service.get, session_id, owner_user_id=str(user.id))
+
+
+@router.delete('/github/cli/sessions/{session_id}', response_model=GitHubCLISessionResponse)
+@permission_required('model.write')
+def cancel_github_cli_session(session_id: str, response: Response, user: User = Depends(current_user)):  # noqa: B008
+    response.headers['Cache-Control'] = 'no-store'
+    return _github_cli_call(github_cli_auth_service.cancel, session_id, owner_user_id=str(user.id))
+
+
+@router.get('/github/cli/attempts/{attempt_id}', response_model=GitHubCLISessionResponse)
+@permission_required('model.write')
+def get_github_cli_attempt(attempt_id: str, response: Response, user: User = Depends(current_user)):  # noqa: B008
+    response.headers['Cache-Control'] = 'no-store'
+    return _github_cli_call(github_cli_auth_service.get_attempt, attempt_id, owner_user_id=str(user.id))
+
+
+@router.delete('/github/cli/attempts/{attempt_id}', response_model=GitHubCLISessionResponse)
+@permission_required('model.write')
+def cancel_github_cli_attempt(attempt_id: str, response: Response, user: User = Depends(current_user)):  # noqa: B008
+    response.headers['Cache-Control'] = 'no-store'
+    return _github_cli_call(github_cli_auth_service.cancel_attempt, attempt_id, owner_user_id=str(user.id))
 
 
 @router.post('/{provider}/connections', response_model=CloudConnectionCreateResponse)
@@ -215,6 +373,9 @@ def delete_connection(
     connection_id: str,
     user: User = Depends(current_user),  # noqa: B008
 ):
+    connection = cloud_oauth_service.get_connection(connection_id, user_id=str(user.id))
+    if connection.get('token_source') == 'github_cli':
+        return _github_cli_call(github_cli_auth_service.disconnect, connection_id, owner_user_id=str(user.id))
     return cloud_oauth_service.delete_connection(connection_id, user_id=str(user.id))
 
 

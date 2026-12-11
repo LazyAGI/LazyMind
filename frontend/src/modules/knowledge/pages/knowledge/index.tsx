@@ -1,29 +1,47 @@
-import { Button, Input, message, Modal, Popover, Progress, Segmented, Tooltip, Row, Col, Select, Tabs } from "antd";
-import { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import type { ChangeEvent } from "react";
+import { ReadOutlined } from '@ant-design/icons';
+import PaperReadingWorkspace from "@/modules/knowledge/components/PaperReadingWorkspace";
+import ExternalLink from '@/components/ExternalLink';
+import { createPdfScrollSync } from "@/components/ui/pdfScrollSync";
+import FileUtils from "@/modules/knowledge/utils/file";
+import { TIME_FORMAT } from "@/modules/knowledge/constants/common";
+import { Alert, Button, Input, message, Modal, Popover, Segmented, Tag, Tooltip, Select, Switch, Spin } from "antd";
+import { isAxiosError } from "axios";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react";
+import type { ChangeEvent, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import {
+  ArrowLeftOutlined,
+  InfoCircleOutlined,
+  EditOutlined,
+  TranslationOutlined,
+  MoreOutlined,
+  PlusOutlined,
   CopyOutlined,
-  DoubleLeftOutlined,
-  DoubleRightOutlined,
+  CloseOutlined,
   FileImageOutlined,
-  FileSearchOutlined,
-  HistoryOutlined,
+  MenuOutlined,
+  MessageOutlined,
   SnippetsOutlined,
-  SettingOutlined,
 } from "@ant-design/icons";
-import PaperBreadcrumb from "../../paper/PaperBreadcrumb";
 import { isPaperLibrary } from "../../paper/store";
+import { safePaperUrl } from "../../paper/model";
 import moment from "moment";
 import { Doc } from "@/api/generated/core-client";
-import type { Conversation } from "@/api/generated/chatbot-client";
 import { Segment } from "@/api/generated/knowledge-client";
 
 import type { Dataset as KnowledgeDataset } from "@/api/generated/knowledge-client";
 import FileViewer, {
   type FileViewerRef,
 } from "@/modules/knowledge/components/FileViewer";
+import KnowledgeTabs from "./components/KnowledgeTabs";
+import PaperReaderDetails from "./components/PaperReaderDetails";
+import { PaperPaneDivider } from "./components/PaperPaneDivider";
+import PaperPanelLayoutMenu, {type PaperPanelLayout} from "./components/PaperPanelLayoutMenu";
+import { PaperToolDock } from "./components/PaperToolDock";
+import { PaperOutlineRail } from "./components/PaperOutlineRail";
+import { PaperReaderSidebar } from "./components/PaperReaderSidebar";
+import type { PdfIRDocument } from "@/modules/knowledge/api/pdfIR";
 import {
   DocumentServiceApi,
   SegmentServiceApi,
@@ -34,40 +52,36 @@ import {
   DEVELOPER_ACTIVE_EVENT,
   isDeveloperModeActive,
 } from "@/utils/developerMode";
-import { DetailPageHeader, type PdfReferenceAction, type PdfTextSelection, type PdfViewPosition } from "@/components/ui";
+import { type PdfReferenceAction, type PdfTextSelection, type PdfViewPosition } from "@/components/ui";
+import type {PdfNoteColor,PdfNoteHighlight} from '@/components/ui/pdfNoteHighlights';
+import type {PdfNoteSource} from '@/modules/knowledge/paper/libraryModel';
+import {listPdfDocumentHighlights,savePdfSelectionNote} from '@/modules/knowledge/paper/selectionNotes';
 import type { DocumentChatSelection } from "@/modules/knowledge/components/PdfTemporaryChat/types";
 import PdfTemporaryChat from "@/modules/knowledge/components/PdfTemporaryChat";
-import { readCachedPdfChat, touchCachedPdfChat } from "@/modules/knowledge/components/PdfTemporaryChat/cache";
+import type { PdfTemporaryChatHandle } from "@/modules/knowledge/components/PdfTemporaryChat";
+import HistoryMenu from "@/modules/knowledge/components/PdfTemporaryChat/HistoryMenu";
 import { localizeErrorCode } from "@/components/request";
-import { ChatServiceApi } from "@/modules/chat/utils/request";
 import { TranslationUnavailableError } from "@/modules/knowledge/api/translation";
 import { translationProviderDisplayName } from "@/modules/modelProvider/translationProviderNames";
 import { getTranslationProgressLabel, resolveDocumentTranslationProvider, useDocumentTranslationService, usePdfSelectionTranslation } from "./translationUiState";
 import {
-  completePdfRenderJob,
-  createSearchablePdfJob,
   ensureDocumentParsed,
   createTranslationPdfJob,
-  deletePdfArtifact,
   getPdfCapabilities,
   getPdfData,
   getPdfTranslationDraft,
-  listPdfLayoutBlocks,
   isActivePdfJob,
   latestActiveTranslationJob,
   latestTranslationJob,
-  pdfArtifactContentUrl,
   matchPdfTranslationDraftBlock,
   retranslatePdfDraftBlock,
   revisePdfTranslation,
   updatePdfRenderJob,
   type PdfArtifact,
   type PdfCapabilities,
-  type PdfLayoutBlock,
   type PdfRenderJob,
   type PdfTranslationDraftBlock,
 } from "@/modules/knowledge/api/pdfArtifacts";
-import { buildSearchablePdf } from "@/modules/knowledge/utils/pdfDocumentRenderer";
 import { translatableDocumentExtensions } from "@/modules/knowledge/utils/documentTranslation";
 import AddVocabularyModal from "@/modules/vocabulary/AddVocabularyModal";
 import DocumentVocabularyPanel from "@/modules/vocabulary/DocumentVocabularyPanel";
@@ -76,21 +90,24 @@ import { isVocabularyEnabled } from "@/runtime/mode";
 import AddLearningContentModal, { type LearningSelection } from "@/modules/learning/AddLearningContentModal";
 import { getKnowledgeBaseCapabilities, getLearningCatalog, type LearningCapability } from "@/modules/learning/api";
 import DocumentLearningPanel from "@/modules/learning/DocumentLearningPanel";
-import DocumentReferencesPanel from "@/modules/knowledge/components/DocumentReferencesPanel";
 import { extractAcademicReferences, listAcademicReferences } from "@/modules/knowledge/api/academicReferences";
 import { capabilityFamilies, capabilityFamily, capabilityFamilyI18nKey, chooseFamilyCapability, type CapabilityFamily } from "@/modules/learning/capabilityFamilies";
 import { normalizePdfSelectionText } from "@/components/ui/pdfSelectionText";
+import FullDocumentTranslationPanel from "./FullDocumentTranslationPanel";
 import PaperTranslationPanel from "./PaperTranslationPanel";
-import PdfTranslationNotice from "./PdfTranslationNotice";
+import PdfTranslationNotice, { createPdfTranslationProgress } from "./PdfTranslationNotice";
 import {
   processingLevelSupportsSegments,
   type ProcessingLevel,
 } from "@/modules/knowledge/utils/processingLevel";
 import "./index.scss";
+import "./paperWorkspace.scss";
 
 type KnowledgeDetail = Doc & {
   file_url?: string;
   download_file_url?: string;
+  prebuilt_source_path?: string;
+  prebuilt_source_url?: string;
 };
 
 type KnowledgeDatasetWithProcessingLevel = KnowledgeDataset & {
@@ -140,23 +157,123 @@ async function writeTextToClipboard(text: string) {
 const KnowledgeDocumentContent = () => {
   const { t, i18n } = useTranslation();
   const displayTranslationName = (name: string) => translationProviderDisplayName(name, i18n.resolvedLanguage || i18n.language || "zh-CN");
-  const [knowledgeDetail, setKnowledgeDetail] = useState<KnowledgeDetail>();
-
+  const [loadedDocument, setLoadedDocument] = useState<{key:string;detail:KnowledgeDetail}>();
+  const [documentLoadFailed, setDocumentLoadFailed] = useState(false);
+  const [documentLoadAttempt, setDocumentLoadAttempt] = useState(0);
   const { knowledgeBaseId = "", knowledgeId = "" } = useParams();
+  const documentKey=`${knowledgeBaseId}:${knowledgeId}`;
+  const knowledgeDetail=loadedDocument?.key===documentKey?loadedDocument.detail:undefined;
+  const prebuiltSourcePath = knowledgeDetail?.prebuilt_source_path?.trim();
+  const currentDataset=useDatasetPermissionStore(state=>state.currentDataset);
+  const requestedDatasetId=useDatasetPermissionStore(state=>state.requestedDatasetId);
+  const datasetError=useDatasetPermissionStore(state=>state.datasetError);
+  const documentExtension = (knowledgeDetail?.display_name || "").split(".").pop()?.toLowerCase() || "";
+  const isPdfDocument = documentExtension === "pdf";
+  const datasetIdentified=currentDataset?.dataset_id===knowledgeBaseId;
+  const datasetFailed=requestedDatasetId===knowledgeBaseId&&Boolean(datasetError);
+  // Wait for the library scene so a paper PDF never flashes the generic workspace.
+  const documentReady=Boolean(knowledgeDetail)&&(!isPdfDocument||datasetIdentified);
+  const isPaperDocument=isPdfDocument&&datasetIdentified&&isPaperLibrary(currentDataset?.scene);
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const [segmentDetail, setSegmentDetail] = useState<Segment>();
+  const [missingCitation, setMissingCitation] = useState<{ group: string; segmentId: string }>();
   const [developerActive, setDeveloperActive] = useState(isDeveloperModeActive);
   const fileViewerRef = useRef<FileViewerRef>(null);
+  const [guideMode, setGuideMode] = useState(false);
+  const [documentActionsOpen, setDocumentActionsOpen] = useState(false);
+  const [guidePreviousPdfPosition,setGuidePreviousPdfPosition]=useState<{page:number;progress:number}>();
+  useEffect(()=>setGuidePreviousPdfPosition(undefined),[knowledgeBaseId,knowledgeId]);
+  const [sourceMounted, setSourceMounted] = useState(false);
+  const sourcePaneRef = useCallback((node: HTMLDivElement | null) => setSourceMounted(!!node), []);
+  const paperChatRef = useRef<PdfTemporaryChatHandle>(null);
   const [canExportImagePdf, setCanExportImagePdf] = useState(false);
   const [exportingImagePdf, setExportingImagePdf] = useState(false);
   const [documentChatSelection, setDocumentChatSelection] =
     useState<DocumentChatSelection | null>(null);
-  const [previewSideTab, setPreviewSideTab] = useState("translation");
+  const [studyResultsHost, setStudyResultsHost] = useState<HTMLDivElement | null>(null);
+  const [previewSideTab, setPreviewSideTab] = useState("chat");
+  const [translationPanelMode, setTranslationPanelMode] = useState<"selection" | "document">("selection");
+  const [paperDetailsOpened, setPaperDetailsOpened] = useState(false);
+  useEffect(() => {if(previewSideTab === "info" || previewSideTab === "notes")setPaperDetailsOpened(true);}, [previewSideTab]);
+  const [paperNavTab, setPaperNavTab] = useState("outline");
+  const [panelLayout,setPanelLayout]=useState<PaperPanelLayout>('right');
+  const [floatingPosition,setFloatingPosition]=useState({x:32,y:56});
+  const panelRef=useRef<HTMLDivElement>(null);
+  const panelDrag=useRef<{x:number;y:number;left:number;top:number}>();
+  const [notesRevision,setNotesRevision]=useState(0);
+  const [selectedNoteId,setSelectedNoteId]=useState<string>();
+  const [paperNotesTab,setPaperNotesTab]=useState<"notes"|"vocabulary">("notes");
+  const paperNotesLabel=isVocabularyEnabled()?(i18n.language.startsWith("zh")?"笔记和生词":"Notes & vocabulary"):(i18n.language.startsWith("zh")?"笔记":"Notes");
+  const [savedNotes,setSavedNotes]=useState<{key:string;highlights:PdfNoteHighlight[]}>();
+  const [paperAssistantWidth, setPaperAssistantWidth] = useState(() => {
+    try { const saved = Number(localStorage.getItem("paper-reader:assistant-width")); return Number.isFinite(saved) && saved >= 320 ? saved : 400; } catch { return 400; }
+  });
+  const resizePaperAssistant = (width: number) => {
+    setPaperAssistantWidth(width);
+    try { localStorage.setItem("paper-reader:assistant-width", String(width)); } catch { /* Reading remains usable without storage. */ }
+  };
+  const [paperIR, setPaperIR] = useState<PdfIRDocument>();
+  const paperSourceReady = useMemo(() => paperIR?.blocks.some(block => Boolean(block.text?.trim() || block.latex?.trim() || block.table?.rows?.length || block.image?.captions?.length)), [paperIR]);
+  const [pdfNavigateTo, setPdfNavigateTo] = useState<{id:string;requestId:number}>();
+  const [pdfQuoteRequest, setPdfQuoteRequest] = useState<{ quote: string; requestId: number }>();
+  const [pdfNavigateToPage, setPdfNavigateToPage] = useState<{page:number;requestId:number}>();
+  const [pdfNavigateToPosition,setPdfNavigateToPosition]=useState<{page:number;progress:number;requestId:number;sourceLocator?:boolean;bbox?:number[]}>();
+  useEffect(()=>{
+    if(!isPaperDocument || !sourceMounted)return;
+    const key=`${knowledgeBaseId}/${knowledgeId}`;
+    let cancelled=false;
+    void listPdfDocumentHighlights(knowledgeBaseId,knowledgeId).then(highlights=>{
+      if(!cancelled)setSavedNotes({key,highlights});
+    }).catch(()=>{/* Notes remain usable while the library request is unavailable. */});
+    return()=>{cancelled=true;};
+  },[isPaperDocument,sourceMounted,knowledgeBaseId,knowledgeId,notesRevision]);
+  const [nativePdfOutline,setNativePdfOutline]=useState<import('@/modules/knowledge/api/pdfOutline').PdfNativeOutlineItem[]>([]);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const previewPaperAssistantWidth = useCallback((width: number | undefined) => {
+    const element = workspaceRef.current;
+    if (!element) return;
+    if (width === undefined) {
+      element.removeAttribute("data-pane-resizing");
+      element.style.removeProperty("--paper-assistant-preview-width");
+      return;
+    }
+    // Update layout through CSS without rerendering the whole workspace.
+    // PDF viewers reuse their canvas and throttle geometry updates separately.
+    element.setAttribute("data-pane-resizing", "true");
+    element.style.setProperty("--paper-assistant-preview-width", `${width}px`);
+  }, []);
+  const navigationSequence = useRef(0);
+  const [workspaceWidth, setWorkspaceWidth] = useState(1440);
   const [previewSideCollapsed, setPreviewSideCollapsed] = useState(false);
-  const [documentChatHistory, setDocumentChatHistory] = useState<Conversation[]>([]);
-  const [selectedDocumentConversation, setSelectedDocumentConversation] = useState<string>();
-  const [chatHistoryPopoverOpen, setChatHistoryPopoverOpen] = useState(false);
+  const [activatedDocumentChatKey,setActivatedDocumentChatKey] = useState<string>();
+  useEffect(() => {
+    const element=workspaceRef.current;if(!element)return;
+    let previous=1440;
+    const update=(width:number)=>{
+      if(width<=0)return;
+      setWorkspaceWidth(width);
+      if(width<900&&previous>=900)setPreviewSideCollapsed(true);
+      previous=width;
+    };
+    update(element.getBoundingClientRect().width);
+    if(typeof ResizeObserver==='undefined')return;
+    const observer=new ResizeObserver(entries=>update(entries[0]?.contentRect.width||0));observer.observe(element);
+    return()=>observer.disconnect();
+  }, [documentReady]);
+  useEffect(()=>{setPdfQuoteRequest(undefined);setPaperDetailsOpened(false);setPanelLayout("right");setPreviewSideTab("chat");setPaperIR(undefined);setNativePdfOutline([]);setPdfNavigateTo(undefined);setPdfNavigateToPage(undefined);setPdfNavigateToPosition(undefined);setPaperNavTab("outline");},[knowledgeBaseId,knowledgeId]);
+  const navigatePaperPage=useCallback((page:number)=>{setPdfNavigateToPage({page,requestId:++navigationSequence.current});},[]);
+  const navigatePaperBlock=useCallback((id:string)=>{
+    setPdfNavigateTo({id,requestId:++navigationSequence.current});
+  },[]);
+  const [segmentViewKey, setSegmentViewKey] = useState("");
+  const [segmentViewOptions, setSegmentViewOptions] = useState<
+    Array<{ label: ReactNode; value: string }>
+  >([]);
+  const [showSegmentSequence, setShowSegmentSequence] = useState(true);
+  const [activeDocumentChat, setActiveDocumentChat] = useState<{ documentKey: string; id: string; title?: string }>();
+  const activeChat = activeDocumentChat?.documentKey === documentKey ? activeDocumentChat : undefined;
+  const zh = i18n.language.startsWith("zh");
   const {
     configured: translationConfigured,
     provider: translationProvider,
@@ -211,9 +328,16 @@ const KnowledgeDocumentContent = () => {
   } = usePdfSelectionTranslation(onTranslationError);
   const [vocabularySelection, setVocabularySelection] = useState<PdfTextSelection | null>(null);
   const [vocabularyRefreshToken, setVocabularyRefreshToken] = useState(0);
-  const [referenceImportSelection, setReferenceImportSelection] = useState<{ text: string; referenceId?: string; requestId: number }>();
+  const handleVocabularyAdded=()=>{
+    setVocabularyRefreshToken(value=>value+1);
+    if(isVocabularyEnabled()){
+      if(isPaperDocument){setPaperNotesTab("vocabulary");setPreviewSideTab("notes");}
+      else{setPaperNavTab("vocabulary");setPreviewSideTab("navigation");}
+    }
+    setPreviewSideCollapsed(false);
+  };
   const [referenceActions, setReferenceActions] = useState<PdfReferenceAction[]>([]);
-  const [, setReferenceCount] = useState<number>();
+  const [referenceCount, setReferenceCount] = useState<number>();
   const referencePreanalysisDocument = useRef("");
   const [referencePreanalysisRetry, setReferencePreanalysisRetry] = useState(0);
   const [learningSelection,setLearningSelection]=useState<LearningSelection|null>(null);
@@ -225,11 +349,27 @@ const KnowledgeDocumentContent = () => {
   const [processingLevel, setProcessingLevel] =
     useState<ProcessingLevel>("indexed");
   const [pdfCapabilities, setPdfCapabilities] = useState<PdfCapabilities>();
-  const [originalPdfKind, setOriginalPdfKind] = useState<"image_only" | "native_text" | "mixed" | "unknown">("unknown");
-  const [pdfSourceView, setPdfSourceView] = useState<"original" | "searchable" | "translation" | "comparison">("original");
-  const [selectedPdfArtifact, setSelectedPdfArtifact] = useState<PdfArtifact>();
+  const [revisionArtifact, setRevisionArtifact] = useState<PdfArtifact>();
+  const [selectedTranslationArtifact, setSelectedTranslationArtifact] = useState<PdfArtifact>();
+  const selectTranslationArtifact = useCallback((artifact: PdfArtifact) => {
+    setSelectedTranslationArtifact(artifact);
+  }, []);
+  const showFullTranslation = useCallback(() => {
+    setTranslationPanelMode("document");
+    setPreviewSideTab("translation");
+    setPreviewSideCollapsed(false);
+  }, []);
+  const sidebarTranslation = selectedTranslationArtifact
+    ?? pdfCapabilities?.translations[pdfCapabilities.translations.length - 1];
   const [pdfViewPosition, setPdfViewPosition] = useState<PdfViewPosition>({ page: 1, progress: 0 });
   const [pdfTask, setPdfTask] = useState<PdfRenderJob>();
+  const [pdfProgress] = useState(createPdfTranslationProgress);
+  const [scrollSync] = useState(createPdfScrollSync);
+  const [syncScroll, setSyncScroll] = useState(false);
+  const toggleSyncScroll = useCallback((enabled: boolean) => {
+    scrollSync.setEnabled(enabled);
+    setSyncScroll(enabled);
+  }, [scrollSync]);
   const [pdfTaskDetail, setPdfTaskDetail] = useState("");
   const [translationPreparing, setTranslationPreparing] = useState(false);
   const [translationTarget, setTranslationTarget] = useState("zh");
@@ -240,8 +380,10 @@ const KnowledgeDocumentContent = () => {
   const [revisionLoading, setRevisionLoading] = useState(false);
   const [revisionTranslatingWith, setRevisionTranslatingWith] = useState<"api" | "llm">();
   const cancelledPdfJobsRef = useRef(new Set<string>());
+  const prebuiltSegmentsReady =
+    Boolean(prebuiltSourcePath) && datasetIdentified && knowledgeDetail?.processing_status === "ready";
   const canShowSegments =
-    developerActive && processingLevelSupportsSegments(processingLevel);
+    (developerActive || prebuiltSegmentsReady) && processingLevelSupportsSegments(processingLevel);
 
   const refreshPdfCapabilities = useCallback(async () => {
     if (!knowledgeBaseId || !knowledgeId) return;
@@ -257,19 +399,14 @@ const KnowledgeDocumentContent = () => {
           setPdfTaskDetail("");
         }
       }
-      if (capabilities.searchable_artifact && pdfSourceView === "original") {
-        setSelectedPdfArtifact(capabilities.searchable_artifact);
-        setPdfSourceView("searchable");
-      }
     } catch {
       setPdfCapabilities(undefined);
     }
-  }, [knowledgeBaseId, knowledgeId, pdfSourceView]);
+  }, [knowledgeBaseId, knowledgeId]);
 
-  useEffect(() => { void refreshPdfCapabilities(); }, [refreshPdfCapabilities]);
+  useEffect(() => { if (sourceMounted) void refreshPdfCapabilities(); }, [sourceMounted, refreshPdfCapabilities]);
 
   useEffect(() => {
-    setOriginalPdfKind("unknown");
     cancelledPdfJobsRef.current.clear();
     try {
       const cached = sessionStorage.getItem(`lazymind:pdf-position:${knowledgeId}`);
@@ -281,7 +418,11 @@ const KnowledgeDocumentContent = () => {
   }, [knowledgeId]);
 
   const handlePdfViewPositionChange = useCallback((position: PdfViewPosition) => {
-    setPdfViewPosition(position);
+    // The reader already owns pixel-accurate progress. Feeding every progress
+    // update back through this large workspace rerenders the PDF and every
+    // assistant pane. React state is only needed when the outline page changes;
+    // the exact position is still persisted for a later reopen.
+    setPdfViewPosition(current => current?.page === position.page ? current : position);
     try {
       sessionStorage.setItem(`lazymind:pdf-position:${knowledgeId}`, JSON.stringify(position));
     } catch {
@@ -289,11 +430,8 @@ const KnowledgeDocumentContent = () => {
     }
   }, [knowledgeId]);
 
-  const handleOriginalPdfKindDetected = useCallback((kind: "image_only" | "native_text" | "mixed") => {
-    setOriginalPdfKind(kind);
-  }, []);
 
-  useEffect(()=>{ if(!knowledgeBaseId)return; Promise.all([getLearningCatalog(),getKnowledgeBaseCapabilities(knowledgeBaseId)]).then(([catalog,configured])=>{const enabled=new Set(configured.filter(x=>x.enabled).map(x=>x.capability_key));setLearningCapabilities(catalog.capabilities.filter(x=>enabled.has(x.key)));setLearningLocalAvailable(catalog.local_available)}).catch(()=>setLearningCapabilities([])); },[knowledgeBaseId]);
+  useEffect(()=>{ if(!sourceMounted || !knowledgeBaseId)return; Promise.all([getLearningCatalog(),getKnowledgeBaseCapabilities(knowledgeBaseId)]).then(([catalog,configured])=>{const enabled=new Set(configured.filter(x=>x.enabled).map(x=>x.capability_key));setLearningCapabilities(catalog.capabilities.filter(x=>enabled.has(x.key)));setLearningLocalAvailable(catalog.local_available)}).catch(()=>setLearningCapabilities([])); },[sourceMounted,knowledgeBaseId]);
 
   useEffect(()=>setLearningAnalysisSelection(undefined),[knowledgeId]);
 
@@ -305,20 +443,16 @@ const KnowledgeDocumentContent = () => {
   useEffect(() => {
     referencePreanalysisDocument.current = "";
     setReferencePreanalysisRetry(0);
-    setReferenceImportSelection(undefined);
     setReferenceActions([]);
     setReferenceCount(undefined);
   }, [knowledgeId]);
 
-  useEffect(() => {
-    if (!canShowSegments && previewSideTab === "segments") {
-      setPreviewSideTab("chat");
-    }
-  }, [canShowSegments, previewSideTab]);
 
   const translatePdfSelection = useCallback(async (selection: PdfTextSelection) => {
     const text = normalizePdfSelectionText(selection.text);
     setTranslationSource(text);
+
+    setTranslationPanelMode("selection");
     setPreviewSideTab("translation");
     setPreviewSideCollapsed(false);
     await translateSelectedText(text);
@@ -341,48 +475,36 @@ const KnowledgeDocumentContent = () => {
     setVocabularyWord(words[0]);
   }, []);
 
-  const refreshDocumentChatHistory = useCallback(() => {
-    if (!knowledgeId) return;
-    ChatServiceApi().conversationServiceListConversations(
-      { pageSize: 100 },
-      {
-        params: {
-          include_ephemeral: true,
-          source_type: "pdf_preview",
-          source_document_id: knowledgeId,
-          is_task_conv: false,
-        },
-        silentError: true,
-      } as never,
-    ).then((response) => {
-      const conversations = response.data.conversations || [];
-      setDocumentChatHistory(conversations);
-      const cached = readCachedPdfChat(knowledgeId);
-      if (cached && conversations.some((item) => item.conversation_id === cached.conversationId)) {
-        setSelectedDocumentConversation((current) => current || cached.conversationId);
-      }
-    }).catch(() => {});
-  }, [knowledgeId]);
+  const askPdfSelection = useCallback((selection: PdfTextSelection & Pick<DocumentChatSelection, "quickExplain">) => {
 
-  useEffect(() => {
-    setSelectedDocumentConversation(undefined);
-    refreshDocumentChatHistory();
-  }, [refreshDocumentChatHistory]);
-
-  const askPdfSelection = useCallback((selection: PdfTextSelection) => {
+    setActivatedDocumentChatKey(documentKey);
+    setPreviewSideTab("chat");
     setDocumentChatSelection({ source: "pdf", ...selection });
     setPreviewSideCollapsed(false);
-    setPreviewSideTab("chat");
-  }, []);
+  }, [documentKey]);
 
-  const importReferenceSelection = useCallback((selection: PdfTextSelection) => {
-    setReferenceImportSelection({ text: selection.text, referenceId: selection.referenceId, requestId: Date.now() });
-    setPreviewSideCollapsed(false);
-    setPreviewSideTab("references");
-  }, []);
+  const notePdfSelection=useCallback(async(selection:PdfTextSelection,note:string,color:PdfNoteColor,id:string)=>{
+    const source:Omit<PdfNoteSource,'attachmentId'>={page:selection.page,color,quote:selection.text,
+      ...(selection.rects?.length?{rects:selection.rects}:{}),
+      ...(selection.bbox?{bbox:selection.bbox}:{})};
+    await savePdfSelectionNote(knowledgeBaseId,knowledgeId,note,source,id);
+    const key=`${knowledgeBaseId}/${knowledgeId}`;
+    if(selection.rects?.length)setSavedNotes(current=>({key,highlights:[...(current?.key===key?current.highlights.filter(item=>item.id!==id):[]),{id,page:selection.page,color,rects:selection.rects!}]}));
+    setNotesRevision(value=>value+1);
+    message.success(i18n.language.startsWith('zh')?'笔记已保存':'Note saved');
+  },[knowledgeBaseId,knowledgeId,i18n.language]);
+  const choosePanelLayout=(mode:PaperPanelLayout)=>{
+    setPanelLayout(mode);setPreviewSideCollapsed(false);
+    if(mode==='floating')setFloatingPosition({x:Math.max(8,workspaceWidth-Math.min(paperAssistantWidth,workspaceWidth-72)-72),y:56});
+  };
+  const moveFloatingPanel=(x:number,y:number)=>{
+    const bounds=workspaceRef.current?.getBoundingClientRect();const panel=panelRef.current?.getBoundingClientRect();
+    if(!bounds||!panel)return;
+    setFloatingPosition({x:Math.min(Math.max(8,x),Math.max(8,bounds.width-panel.width-8)),y:Math.min(Math.max(8,y),Math.max(8,bounds.height-panel.height-8))});
+  };
 
   const preanalyzeReferences = useCallback(() => {
-    if (!knowledgeId || referencePreanalysisDocument.current === knowledgeId) return;
+    if (!isPaperDocument || !knowledgeId || referencePreanalysisDocument.current === knowledgeId) return;
     referencePreanalysisDocument.current = knowledgeId;
     void listAcademicReferences(knowledgeId)
       .then((items) => items.length ? items : extractAcademicReferences(knowledgeId, true))
@@ -417,17 +539,56 @@ const KnowledgeDocumentContent = () => {
           setReferenceCount(0);
         }
       });
-  }, [knowledgeId]);
+  }, [knowledgeId, isPaperDocument]);
 
-  useEffect(() => { preanalyzeReferences(); }, [preanalyzeReferences, referencePreanalysisRetry]);
+  useEffect(() => { if (sourceMounted) preanalyzeReferences(); }, [sourceMounted, preanalyzeReferences, referencePreanalysisRetry]);
 
 
+  const handleSegmentViewOptionsChange = useCallback(
+    (options: Array<{ label: ReactNode; value: string }>) => {
+      setSegmentViewOptions(options);
+    },
+    [],
+  );
+
+  const askSegment = useCallback((
+    segment: Segment,
+    selectedText?: string,
+    segmentGroup?: string,
+  ) => {
+    let metadata: Record<string, unknown> = {};
+    if (segment.meta) {
+      try {
+        metadata = JSON.parse(segment.meta) as Record<string, unknown>;
+      } catch {
+        metadata = {};
+      }
+    }
+    const rawPage = Number(metadata.page);
+    const rawBbox = metadata.bbox;
+    setPreviewSideTab("chat");
+    setActivatedDocumentChatKey(documentKey);
+    setDocumentChatSelection({
+      source: "segment",
+      text: selectedText || segment.display_content || segment.content || "",
+      page: Number.isFinite(rawPage) ? rawPage + 1 : undefined,
+      bbox: Array.isArray(rawBbox) && rawBbox.length === 4
+        ? rawBbox.map(Number) as [number, number, number, number]
+        : undefined,
+      segmentId: segment.segment_id,
+      segmentNumber: segment.number,
+      group: segmentGroup,
+    });
+    setPreviewSideCollapsed(false);
+  }, [documentKey]);
 
   const {
     getDatasetDetail: getKbDetail,
     loadDataset,
   } = useDatasetPermissionStore();
 
+
+  const hasWritePermission = useDatasetPermissionStore((state) => state.hasWritePermission());
 
   const group = useMemo(() => {
     return searchParams.get("group_name") || "";
@@ -436,26 +597,23 @@ const KnowledgeDocumentContent = () => {
   const segmentId = useMemo(() => {
     return searchParams.get("segement_id") || "";
   }, [searchParams]);
-
-  const getDetail = useCallback(() => {
-    DocumentServiceApi()
-      .documentServiceGetDocument({
-        dataset: knowledgeBaseId,
-        document: knowledgeId,
-      })
-      .then((res) => {
-        setKnowledgeDetail(res.data);
-      });
-  }, [knowledgeBaseId, knowledgeId]);
+  const hasCitationLookup = Boolean(segmentId && (group || prebuiltSourcePath));
 
   useEffect(() => {
     let cancelled = false;
-    getDetail();
+    setDocumentLoadFailed(false);
+    DocumentServiceApi()
+      .documentServiceGetDocument({dataset: knowledgeBaseId, document: knowledgeId})
+      .then((res) => {
+        if (!res.data) throw new Error("Missing document metadata");
+        if (!cancelled) setLoadedDocument({key:documentKey,detail:res.data});
+      })
+      .catch(() => { if (!cancelled) setDocumentLoadFailed(true); });
     void loadDataset(knowledgeBaseId).then(dataset => {
       if (!cancelled) setProcessingLevel((dataset as KnowledgeDatasetWithProcessingLevel).processing_level || "indexed");
     }).catch(() => {});
     return () => { cancelled = true; };
-  }, [getDetail, knowledgeBaseId, loadDataset]);
+  }, [documentKey, documentLoadAttempt, knowledgeBaseId, knowledgeId, loadDataset]);
 
   useEffect(() => {
     const syncDeveloperActive = () => {
@@ -485,48 +643,49 @@ const KnowledgeDocumentContent = () => {
     };
   }, []);
 
-  const getSegmentDetail = useCallback(() => {
-    if (group && segmentId) {
-      SegmentServiceApi()
-        .segmentServiceGetSegment({
-          dataset: knowledgeBaseId,
-          document: knowledgeId,
-          segment: segmentId,
-          group: group,
-        })
-        .then((res) => {
-          setSegmentDetail(res.data);
-        });
-    }
-  }, [group, segmentId, knowledgeBaseId, knowledgeId]);
-
   useEffect(() => {
-    getSegmentDetail();
-  }, [group, segmentId, getSegmentDetail]);
+    setSegmentDetail(undefined);
+    setMissingCitation(undefined);
+    if (!hasCitationLookup) return;
+
+    const controller = new AbortController();
+    void SegmentServiceApi()
+      .segmentServiceGetSegment({
+        dataset: knowledgeBaseId,
+        document: knowledgeId,
+        segment: segmentId,
+        group: group || undefined,
+      }, { signal: controller.signal })
+      .then((res) => {
+        if (!controller.signal.aborted) setSegmentDetail(res.data);
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted && isAxiosError(error) && error.response?.status === 404) {
+          setMissingCitation({ group, segmentId });
+        }
+      });
+    return () => controller.abort();
+  }, [group, hasCitationLookup, knowledgeBaseId, knowledgeId, segmentId]);
 
   const originalPreviewFile = useMemo(() => {
-    const filePath = knowledgeDetail?.file_url;
+    const filePath = /\.pdf$/i.test(knowledgeDetail?.display_name || "")
+      ? knowledgeDetail?.download_file_url || knowledgeDetail?.file_url
+      : knowledgeDetail?.file_url;
     if (!filePath) {
       return "";
     }
 
     const fileUrl = `${window.location.origin}/api/core${filePath}`;
     return normalizeProxyableUrl(fileUrl);
-  }, [knowledgeDetail?.download_file_url, knowledgeDetail?.file_url]);
+  }, [knowledgeDetail?.display_name, knowledgeDetail?.download_file_url, knowledgeDetail?.file_url]);
 
-  const previewFile = useMemo(() => {
-    if (pdfSourceView !== "original" && pdfSourceView !== "comparison" && selectedPdfArtifact) {
-      return pdfArtifactContentUrl(knowledgeBaseId, knowledgeId, selectedPdfArtifact.id);
-    }
-    if (pdfSourceView === "comparison" && pdfCapabilities?.searchable_artifact) {
-      return pdfArtifactContentUrl(knowledgeBaseId, knowledgeId, pdfCapabilities.searchable_artifact.id);
-    }
-    return originalPreviewFile;
-  }, [knowledgeBaseId, knowledgeId, originalPreviewFile, pdfCapabilities?.searchable_artifact, pdfSourceView, selectedPdfArtifact]);
-
-  const translationPreviewFile = useMemo(() => selectedPdfArtifact
-    ? pdfArtifactContentUrl(knowledgeBaseId, knowledgeId, selectedPdfArtifact.id)
-    : "", [knowledgeBaseId, knowledgeId, selectedPdfArtifact]);
+  const previewFile = originalPreviewFile;
+  const sourceVersion = useMemo(() => ({ url: originalPreviewFile, updated: knowledgeDetail?.update_time }),
+    [originalPreviewFile, knowledgeDetail?.update_time]);
+  const getGuidePdfVersion = useCallback(() => fileViewerRef.current?.getPdfVersion() ??
+    (originalPreviewFile ? sourceVersion : null), [sourceVersion, originalPreviewFile]);
+  const getGuidePdfData = useCallback(() => fileViewerRef.current?.getPdfData() ??
+    (originalPreviewFile ? getPdfData(originalPreviewFile) : null), [originalPreviewFile]);
 
   const handleExportImagePdf = useCallback(async () => {
     if (!canExportImagePdf || exportingImagePdf) {
@@ -542,65 +701,6 @@ const KnowledgeDocumentContent = () => {
       setExportingImagePdf(false);
     }
   }, [canExportImagePdf, exportingImagePdf]);
-
-  const runSearchablePdf = useCallback(async (force = false): Promise<PdfArtifact | undefined> => {
-    const created = await createSearchablePdfJob(knowledgeBaseId, knowledgeId, force);
-    if (created.artifact) {
-      setSelectedPdfArtifact(created.artifact);
-      setPdfSourceView("searchable");
-      return created.artifact;
-    }
-    const job = created.job;
-    if (!job) return undefined;
-    setPdfTask({ ...job, status: "RUNNING", stage: "PREPARING", progress: 2 });
-    try {
-      const source = fileViewerRef.current?.getPdfData();
-      if (!source) throw new Error("PDF 尚未加载完成");
-      let blocks: PdfLayoutBlock[] = [];
-      try {
-        blocks = await listPdfLayoutBlocks(knowledgeBaseId, knowledgeId);
-      } catch { /* Reader has not produced layout nodes yet. */ }
-      if (!blocks.length) {
-        setPdfTask((current) => current ? { ...current, stage: "PARSING_READER", progress: 3 } : current);
-        setPdfTaskDetail("尚未解析，正在通过文档 Reader 生成 parsed root nodes");
-        for (let attempt = 0; attempt < 150; attempt++) {
-          const parsed = await ensureDocumentParsed(knowledgeBaseId, knowledgeId);
-          if (parsed.status === "failed") throw new Error("文档 Reader 解析失败");
-          if (parsed.status === "parsed") {
-            try { blocks = await listPdfLayoutBlocks(knowledgeBaseId, knowledgeId); } catch { blocks = []; }
-            if (blocks.length) break;
-          }
-          setPdfTaskDetail("文档 Reader 正在解析");
-          await wait(2000);
-        }
-        if (!blocks.length) throw new Error("文档解析超时，或 Reader 未产生区域布局节点");
-      }
-      await updatePdfRenderJob(knowledgeBaseId, knowledgeId, job.id, { status: "RUNNING", stage: "WRITING_TEXT_LAYER", progress: 5 });
-      const blob = await buildSearchablePdf(source, blocks, ({ page, pages, progress, stage }) => {
-        const next = 5 + Math.round(progress * 0.85);
-        setPdfTask((current) => current ? { ...current, status: "RUNNING", stage: "WRITING_TEXT_LAYER", progress: next } : current);
-        setPdfTaskDetail(stage === "font" ? "正在准备 PDF 中文字体，首次导出需要联网下载…" : `${page} / ${pages} 页`);
-      });
-      setPdfTask((current) => current ? { ...current, stage: "VERIFYING", progress: 94 } : current);
-      const filename = `${(knowledgeDetail?.display_name || "document").replace(/\.pdf$/i, "")}-searchable.pdf`;
-      const artifact = await completePdfRenderJob(knowledgeBaseId, knowledgeId, job.id, blob, filename, 0, blocks);
-      setPdfTask({ ...job, status: "READY", stage: "READY", progress: 100, artifact_id: artifact.id });
-      setSelectedPdfArtifact(artifact);
-      setPdfSourceView("searchable");
-      await refreshPdfCapabilities();
-      message.success("已生成并缓存可搜索 PDF");
-      return artifact;
-    } catch (error) {
-      const rawDetail = error instanceof Error ? error.message : "";
-      const detail = /status code 502|bad gateway/i.test(rawDetail)
-        ? "读取 Reader 文本块失败，请确认文档已解析完成后重试"
-        : rawDetail || "生成可搜索 PDF 失败";
-      await updatePdfRenderJob(knowledgeBaseId, knowledgeId, job.id, { status: "FAILED", stage: "FAILED", progress: 0, error_message: detail }).catch(() => undefined);
-      setPdfTask({ ...job, status: "FAILED", stage: "FAILED", progress: 0, error_message: detail });
-      message.error(detail);
-      return undefined;
-    }
-  }, [knowledgeBaseId, knowledgeDetail?.display_name, knowledgeId, refreshPdfCapabilities]);
 
   const runTranslationPdf = useCallback(async (force = false, basis?: PdfArtifact, requestedGroupId?: string) => {
     if (translationPreparing) return;
@@ -662,8 +762,8 @@ const KnowledgeDocumentContent = () => {
         source_filename: filename,
       });
       if (created.artifact) {
-        setSelectedPdfArtifact(created.artifact);
-        setPdfSourceView("translation");
+        selectTranslationArtifact(created.artifact);
+        showFullTranslation();
         setPdfTaskDetail("");
         message.success("已加载缓存译本");
         return;
@@ -681,7 +781,7 @@ const KnowledgeDocumentContent = () => {
     } finally {
       setTranslationPreparing(false);
     }
-  }, [knowledgeBaseId, knowledgeDetail?.display_name, knowledgeId, originalPreviewFile, refreshPdfCapabilities, translationDocumentProviders, translationMode, translationPreparing, translationProvider, translationProviderGroupId, translationTarget]);
+  }, [knowledgeBaseId, knowledgeDetail?.display_name, knowledgeId, originalPreviewFile, refreshPdfCapabilities, showFullTranslation, selectTranslationArtifact, translationDocumentProviders, translationMode, translationPreparing, translationProvider, translationProviderGroupId, translationTarget]);
 
   const openTranslationRegeneration = useCallback((artifact: PdfArtifact) => {
     setRegenerationArtifact(artifact);
@@ -701,23 +801,28 @@ const KnowledgeDocumentContent = () => {
     const job = pdfTask?.kind === "TRANSLATION_PDF" && isActivePdfJob(pdfTask)
       ? pdfTask
       : latestActiveTranslationJob(pdfCapabilities?.jobs || []);
-    if (!job) return;
+    if (!job || cancelledPdfJobsRef.current.has(job.id)) return;
     cancelledPdfJobsRef.current.add(job.id);
-    await updatePdfRenderJob(knowledgeBaseId, knowledgeId, job.id, {
-      status: "CANCELLED",
-      stage: "CANCELLED",
-      progress: job.progress,
-      error_message: "用户已取消翻译",
-    });
+    try {
+      await updatePdfRenderJob(knowledgeBaseId, knowledgeId, job.id, {
+        status: "CANCELLED",
+        stage: "CANCELLED",
+        progress: job.progress,
+        error_message: "用户已取消翻译",
+      });
+    } catch (error) {
+      // A rejected cancellation must not suppress subsequent backend progress.
+      cancelledPdfJobsRef.current.delete(job.id);
+      message.error(error instanceof Error ? error.message : "取消翻译失败，请重试");
+      return;
+    }
     setPdfTask({ ...job, status: "CANCELLED", stage: "CANCELLED", error_message: "用户已取消翻译" });
     await refreshPdfCapabilities();
     message.success("翻译任务已取消");
   }, [knowledgeBaseId, knowledgeId, pdfCapabilities?.jobs, pdfTask, refreshPdfCapabilities]);
 
   const openTranslationRevision = useCallback(async (selection: PdfTextSelection, textKind: "source" | "translation" = "translation") => {
-    const translationArtifact = selectedPdfArtifact?.kind === "TRANSLATION_PDF"
-      ? selectedPdfArtifact
-      : pdfCapabilities?.translations[pdfCapabilities.translations.length - 1];
+    const translationArtifact = sidebarTranslation;
     if (!translationArtifact?.has_draft) {
       message.warning("这个译本没有可编辑草稿，请重新生成译本后再试");
       return;
@@ -729,7 +834,7 @@ const KnowledgeDocumentContent = () => {
         message.warning(`未能定位所选${textKind === "source" ? "原文" : "译文"}对应的翻译段落，请重新选择完整段落`);
         return;
       }
-      setSelectedPdfArtifact(translationArtifact);
+      setRevisionArtifact(translationArtifact);
       setRevisionBlock(block);
       setRevisionText(block.translated_text);
       setRevisionProvider(undefined);
@@ -737,14 +842,14 @@ const KnowledgeDocumentContent = () => {
     } catch (error) {
       message.error(error instanceof Error ? error.message : "读取翻译草稿失败");
     }
-  }, [knowledgeBaseId, knowledgeId, pdfCapabilities?.translations, selectedPdfArtifact]);
+  }, [knowledgeBaseId, knowledgeId, sidebarTranslation]);
 
   const retranslateRevisionBlock = useCallback(async (providerType: "api" | "llm") => {
-    if (!selectedPdfArtifact || !revisionBlock) return;
+    if (!revisionArtifact || !revisionBlock) return;
     setRevisionLoading(true);
     setRevisionTranslatingWith(providerType);
     try {
-      const result = await retranslatePdfDraftBlock(knowledgeBaseId, knowledgeId, selectedPdfArtifact.id, {
+      const result = await retranslatePdfDraftBlock(knowledgeBaseId, knowledgeId, revisionArtifact.id, {
         block_id: revisionBlock.id,
         provider_type: providerType,
       });
@@ -756,79 +861,71 @@ const KnowledgeDocumentContent = () => {
       setRevisionLoading(false);
       setRevisionTranslatingWith(undefined);
     }
-  }, [knowledgeBaseId, knowledgeId, revisionBlock, selectedPdfArtifact]);
+  }, [knowledgeBaseId, knowledgeId, revisionBlock, revisionArtifact]);
 
   const confirmTranslationRevision = useCallback(async () => {
-    if (!selectedPdfArtifact || !revisionBlock || !revisionText.trim()) return;
+    if (!revisionArtifact || !revisionBlock || !revisionText.trim()) return;
     setRevisionLoading(true);
     try {
-      const artifact = await revisePdfTranslation(knowledgeBaseId, knowledgeId, selectedPdfArtifact.id, {
+      const artifact = await revisePdfTranslation(knowledgeBaseId, knowledgeId, revisionArtifact.id, {
         [revisionBlock.id]: revisionText.trim(),
       }, revisionProvider);
       await refreshPdfCapabilities();
-      setSelectedPdfArtifact(artifact);
-      setPdfSourceView("translation");
+      selectTranslationArtifact(artifact);
+      showFullTranslation();
       setRevisionModalOpen(false);
-      message.success("已生成新的翻译版 PDF，原译本保持不变");
+      message.success("已更新当前译本");
     } catch (error) {
       message.error(error instanceof Error ? error.message : "生成新版译本失败");
     } finally {
       setRevisionLoading(false);
     }
-  }, [knowledgeBaseId, knowledgeId, refreshPdfCapabilities, revisionBlock, revisionProvider, revisionText, selectedPdfArtifact]);
+  }, [knowledgeBaseId, knowledgeId, refreshPdfCapabilities, revisionBlock, revisionProvider, revisionText, revisionArtifact, showFullTranslation, selectTranslationArtifact]);
 
   useEffect(() => {
     const activeJob = latestActiveTranslationJob(pdfCapabilities?.jobs || []);
     if (!activeJob) return;
     setPdfTask(activeJob);
     setPdfTaskDetail("后端正在执行，刷新或关闭页面不会中断");
+    let disposed = false;
+    let inFlight = false;
     const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const capabilities = await getPdfCapabilities(knowledgeBaseId, knowledgeId);
-        setPdfCapabilities(capabilities);
+        if (disposed || cancelledPdfJobsRef.current.has(activeJob.id)) return;
         const updated = capabilities.jobs.find((job) => job.id === activeJob.id);
         if (!updated) return;
+        pdfProgress.update(updated);
+        // Only terminal transitions change the workspace and selected artifact.
+        if (isActivePdfJob(updated)) return;
+        setPdfCapabilities(capabilities);
         setPdfTask(updated);
         if (updated.status === "READY") {
           const artifact = capabilities.translations.find((item) => item.id === updated.artifact_id);
           if (artifact) {
-            setSelectedPdfArtifact(artifact);
-            setPdfSourceView("translation");
+            selectTranslationArtifact(artifact);
+            showFullTranslation();
           }
           message.success("翻译完成并已缓存");
         } else if (updated.status === "FAILED") {
           message.error(updated.error_message || "文档翻译失败");
         }
       } catch { /* Keep the persisted task running and retry on the next poll. */ }
+      finally { inFlight = false; }
     };
     const timer = window.setInterval(() => { void poll(); }, 1500);
-    return () => window.clearInterval(timer);
-  }, [knowledgeBaseId, knowledgeId, pdfCapabilities?.jobs]);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [knowledgeBaseId, knowledgeId, pdfCapabilities?.jobs, pdfProgress, showFullTranslation, selectTranslationArtifact]);
 
-  const removePdfArtifact = useCallback((artifact: PdfArtifact) => {
-    Modal.confirm({
-      title: artifact.kind === "SEARCHABLE_PDF" ? "删除普通版 PDF？" : "删除这个翻译版本？",
-      content: "删除后文件不可恢复，但可以重新生成。原始文档不受影响。",
-      okText: "删除",
-      okButtonProps: { danger: true },
-      cancelText: "取消",
-      onOk: async () => {
-        await deletePdfArtifact(knowledgeBaseId, knowledgeId, artifact.id);
-        if (artifact.kind === "SEARCHABLE_PDF") {
-          setSelectedPdfArtifact(undefined);
-          setPdfSourceView("original");
-        } else if (selectedPdfArtifact?.id === artifact.id) {
-          setSelectedPdfArtifact(pdfCapabilities?.searchable_artifact);
-          setPdfSourceView(pdfCapabilities?.searchable_artifact ? "searchable" : "original");
-        }
-        await refreshPdfCapabilities();
-        message.success("版本已删除");
-      },
-    });
-  }, [knowledgeBaseId, knowledgeId, pdfCapabilities?.searchable_artifact, refreshPdfCapabilities, selectedPdfArtifact?.id]);
 
-  const documentExtension = (knowledgeDetail?.display_name || "").split(".").pop()?.toLowerCase() || "";
-  const isPdfDocument = documentExtension === "pdf";
+  useEffect(() => { setPaperNavTab("outline");  }, [isPaperDocument, knowledgeId]);
+  useLayoutEffect(() => {
+    if (!documentReady) return;
+    const width = workspaceRef.current?.getBoundingClientRect().width || 1440;
+    setPreviewSideCollapsed(!isPaperDocument || width < 900);
+  }, [documentKey,documentReady,isPaperDocument]);
   const canTranslateDocument = translatableDocumentExtensions.includes(documentExtension);
   const translationInProgress = translationPreparing || Boolean(pdfTask?.kind === "TRANSLATION_PDF" && isActivePdfJob(pdfTask)) ||
     Boolean(latestActiveTranslationJob(pdfCapabilities?.jobs || []));
@@ -854,89 +951,6 @@ const KnowledgeDocumentContent = () => {
         <Tooltip title={displayName}>
           <span className="detail-title-text">{displayName}</span>
         </Tooltip>
-        <Segmented
-          size="small"
-          value={pdfSourceView === "comparison" ? "comparison" : pdfSourceView === "translation" ? "translation" : pdfCapabilities?.searchable_artifact ? "searchable" : "original"}
-          options={[
-            { label: isPdfDocument ? "普通版" : "原文", value: isPdfDocument && pdfCapabilities?.searchable_artifact ? "searchable" : "original" },
-            ...(pdfCapabilities?.translations.length ? [{ label: "翻译版", value: "translation" }] : []),
-            ...(isPdfDocument && pdfCapabilities?.translations.length ? [{ label: "对照版", value: "comparison" }] : []),
-          ]}
-          onChange={(value) => {
-            const view = value as "original" | "searchable" | "translation" | "comparison";
-            setPdfSourceView(view);
-            if (view === "comparison") setPreviewSideCollapsed(true);
-            if (view === "original") setSelectedPdfArtifact(undefined);
-            if (view === "searchable") setSelectedPdfArtifact(pdfCapabilities?.searchable_artifact);
-            if (view === "translation" || view === "comparison") {
-              setSelectedPdfArtifact((current) => current?.kind === "TRANSLATION_PDF"
-                ? current
-                : pdfCapabilities?.translations[pdfCapabilities.translations.length - 1]);
-            }
-          }}
-        />
-        {isPdfDocument && pdfCapabilities?.searchable_artifact ? (
-          <Button
-            type="text"
-            size="small"
-            onClick={() => {
-              if (pdfSourceView === "original") {
-                setSelectedPdfArtifact(pdfCapabilities.searchable_artifact);
-                setPdfSourceView("searchable");
-              } else {
-                setSelectedPdfArtifact(undefined);
-                setPdfSourceView("original");
-              }
-            }}
-          >
-            {pdfSourceView === "original" ? "返回普通 PDF" : "查看原始文件"}
-          </Button>
-        ) : null}
-        {pdfCapabilities?.translations.length ? (
-          <Select
-            size="small"
-            aria-label="选择缓存译本"
-            placeholder="缓存译本"
-            style={{ width: 150 }}
-            value={pdfSourceView === "translation" || pdfSourceView === "comparison" ? selectedPdfArtifact?.id : undefined}
-            options={pdfCapabilities.translations.map((artifact) => ({
-              value: artifact.id,
-              label: `${artifact.target_language === "en" ? "英文" : "中文"} · ${artifact.provider_type === "llm" ? "大模型" : "翻译 API"}`,
-            }))}
-            onChange={(id) => {
-              setSelectedPdfArtifact(pdfCapabilities.translations.find((artifact) => artifact.id === id));
-              if (pdfSourceView !== "comparison") setPdfSourceView("translation");
-            }}
-          />
-        ) : null}
-        {(isPdfDocument && pdfCapabilities?.searchable_artifact) || ((pdfSourceView === "translation" || pdfSourceView === "comparison") && selectedPdfArtifact) ? (
-          <Popover
-            trigger="click"
-            content={<div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-              {(pdfSourceView === "translation" || pdfSourceView === "comparison") && selectedPdfArtifact ? <>
-                <Button type="text" size="small" onClick={() => openTranslationRegeneration(selectedPdfArtifact)}>重新生成当前译本</Button>
-                <Button type="text" danger size="small" onClick={() => removePdfArtifact(selectedPdfArtifact)}>删除当前译本</Button>
-              </> : pdfCapabilities?.searchable_artifact ? <>
-                <Button type="text" size="small" onClick={() => void runSearchablePdf(true)}>重新生成普通版</Button>
-                <Button type="text" danger size="small" onClick={() => removePdfArtifact(pdfCapabilities.searchable_artifact!)}>删除普通版</Button>
-              </> : null}
-            </div>}
-          >
-            <Tooltip title="管理当前文档版本">
-              <Button type="text" size="small" icon={<SettingOutlined />} aria-label="管理当前文档版本" />
-            </Tooltip>
-          </Popover>
-        ) : null}
-        {isPdfDocument && originalPdfKind === "image_only" && !pdfCapabilities?.searchable_artifact ? (
-          <Button size="small" icon={<FileSearchOutlined />} onClick={() => void runSearchablePdf()}>
-            转为普通 PDF
-          </Button>
-        ) : null}
-        {!pdfCapabilities?.translations.length ? (
-          <Button size="small" type="primary" loading={translationInProgress} disabled={translationInProgress} onClick={openNewTranslation}>
-            {translationInProgress ? "翻译进行中" : "翻译文档"}
-          </Button>
-        ) : null}
         {learningCapabilities.length ? <Tooltip title={t("learning.quickReference")}>
           <Button
             type="text"
@@ -965,259 +979,239 @@ const KnowledgeDocumentContent = () => {
     learningCapabilities.length,
     knowledgeDetail?.display_name,
     isPdfDocument,
-    originalPdfKind,
-    pdfCapabilities,
-    pdfSourceView,
-    runSearchablePdf,
-    runTranslationPdf,
-    removePdfArtifact,
-    selectedPdfArtifact?.id,
     t,
-    translationInProgress,
   ]);
 
-  return (
-    <div className="knowledge-container !h-full !items-start">
-      {getKbDetail()?.dataset_id === knowledgeBaseId && isPaperLibrary(getKbDetail()?.scene) && <PaperBreadcrumb
-        libraryName={getKbDetail()?.display_name || "论文库"}
-        libraryHref={`/lib/knowledge/detail/${knowledgeBaseId}`}
-        onKnowledgeClick={() => navigate("/lib/knowledge/list")}
-        onLibraryClick={() => navigate(`/lib/knowledge/detail/${knowledgeBaseId}`)}
-        paperTitle={knowledgeDetail?.display_name}
-      />}
-      <DetailPageHeader
-        breadcrumbs={getKbDetail()?.dataset_id === knowledgeBaseId && isPaperLibrary(getKbDetail()?.scene) ? undefined : [
-          { title: t("layout.knowledgeBase"), href: "/lib/knowledge/list" },
+  const prebuiltSourceUrl = prebuiltSourcePath ? safePaperUrl(knowledgeDetail?.prebuilt_source_url) : undefined;
+  const documentMetadata = [
           {
-            title: getKbDetail()?.display_name || t("knowledge.detail"),
-            href: `/lib/knowledge/detail/${getKbDetail()?.dataset_id}`,
+            label: t("knowledge.source"),
+            value: prebuiltSourceUrl ? (
+              <ExternalLink href={prebuiltSourceUrl} rel="noreferrer noopener" target="_blank">
+                {prebuiltSourcePath}
+              </ExternalLink>
+            ) : prebuiltSourcePath || t("knowledge.localFile"),
           },
-          { title: knowledgeDetail?.display_name },
-        ]}
-        title={pageTitle}
-        onBack={() => {
-          const bool = ["aiwrite", "aireview", "chat"].includes(
-            searchParams.get("from") ?? "",
-          );
-          if (bool) {
-            navigate(`/lib/knowledge/detail/${knowledgeBaseId}?from=aiwrite`);
-          } else {
-            navigate(-1);
-          }
-        }}
-        titleExtra={
-          developerActive ? (
-            <div>
-              <span
-                style={{
-                  marginRight: "4px",
-                  color: "var(--color-text-description)",
-                }}
+          {
+            label: t("knowledge.createTime"),
+            value: moment(knowledgeDetail?.create_time).format(TIME_FORMAT),
+          },
+          {
+            label: t("knowledge.creator"),
+            value: knowledgeDetail?.creator || "-",
+          },
+          {
+            label: t(prebuiltSourcePath ? "knowledge.documentTextFile" : "knowledge.originalFile"),
+            value: (
+              <ExternalLink
+                href={isPdfDocument ? originalPreviewFile : previewFile}
+                rel="noreferrer noopener"
+                target="_blank"
+                title={knowledgeDetail?.display_name}
               >
-                ID: {knowledgeId}
-              </span>
-              <Tooltip title={t("common.copy")}>
-                <Button
-                  type="text"
-                  size="small"
-                  aria-label={t("common.copy")}
-                  icon={<CopyOutlined />}
-                  style={{ color: "var(--color-text-description)" }}
-                  onClick={async () => {
-                    try {
-                      await writeTextToClipboard(knowledgeId);
-                      message.success(t("knowledge.copySuccess"));
-                    } catch {
-                      message.error(t("knowledge.copyFailedManual"));
-                    }
-                  }}
-                />
-              </Tooltip>
-            </div>
-          ) : null
-        }
+                {knowledgeDetail?.display_name}
+              </ExternalLink>
+            ),
+            hidden: !hasWritePermission,
+          },
+          {
+            label: t("knowledge.updateTime"),
+            value: moment(knowledgeDetail?.update_time).format(TIME_FORMAT),
+          },
+          {
+            label: t("knowledge.size"),
+            value:
+              FileUtils.formatFileSize(knowledgeDetail?.document_size) || "-",
+          },
+          {
+            label: t("knowledge.tags"),
+            value:
+              knowledgeDetail?.tags && knowledgeDetail?.tags.length > 0
+                ? knowledgeDetail.tags.map((tag) => (
+                    <Tag style={{ marginLeft: "8px" }} key={tag}>
+                      {tag}
+                    </Tag>
+                  ))
+                : "-",
+          },
+        ];
 
-      />
-      <Row gutter={[12, 12]} className="knowledge-preview-layout mt-6 min-h-0 w-full flex-1">
-        <Col
-          flex={previewSideCollapsed ? "auto" : "0 0 62.5%"}
-          className="knowledge-preview-file-column min-h-0 min-w-0"
-        >
-          {pdfTask?.kind === "SEARCHABLE_PDF" && pdfTask.status !== "READY" ? (
-            <div className={`pdf-processing-card is-${pdfTask.status.toLowerCase()}`}>
-              <div><strong>{pdfTask.status === "FAILED" ? "转换失败" : "正在生成可搜索 PDF"}</strong><span>{pdfTaskDetail}</span></div>
-              <Progress percent={pdfTask.progress} status={pdfTask.status === "FAILED" ? "exception" : "active"} size="small" />
-              {pdfTask.error_message ? <div className="pdf-processing-card__error">{pdfTask.error_message}</div> : null}
-            </div>
-          ) : null}
-          {pdfSourceView === "comparison" && translationPreviewFile ? (
-            <div className="knowledge-pdf-comparison">
-              <div className="knowledge-pdf-comparison__pane">
-                <span className="knowledge-pdf-comparison__label">普通版</span>
-                <FileViewer
-                  ref={fileViewerRef}
-                  file={previewFile}
-                  fileName={knowledgeDetail?.display_name || ""}
-                  onExportReadyChange={setCanExportImagePdf}
-                  onPdfSelection={askPdfSelection}
-                  onPdfTranslateSelection={translatePdfSelection}
-                  onPdfRetranslateSelection={(selection) => void openTranslationRevision(selection, "source")}
-                  onAddVocabularySelection={isVocabularyEnabled() ? addVocabularySelection : undefined}
-                  translationConfigured={translationConfigured}
-                  pdfViewPosition={pdfViewPosition}
-                  onPdfViewPositionChange={handlePdfViewPositionChange}
-                />
-              </div>
-              <div className="knowledge-pdf-comparison__pane">
-                <span className="knowledge-pdf-comparison__label">翻译版</span>
-                <FileViewer
-                  file={translationPreviewFile}
-                  fileName={knowledgeDetail?.display_name || ""}
-                  onPdfSelection={askPdfSelection}
-                  onPdfTranslateSelection={translatePdfSelection}
-                  onPdfRetranslateSelection={(selection) => void openTranslationRevision(selection, "translation")}
-                  onAddVocabularySelection={isVocabularyEnabled() ? addVocabularySelection : undefined}
-                  translationConfigured={translationConfigured}
-                  pdfViewPosition={pdfViewPosition}
-                  onPdfViewPositionChange={handlePdfViewPositionChange}
-                />
-              </div>
-            </div>
-          ) : (
+  const readerBackButton = <button className="paper-library-back" type="button" onClick={()=>navigate(`/lib/knowledge/detail/${knowledgeBaseId}${["aiwrite","aireview","chat"].includes(searchParams.get("from")||"")?"?from=aiwrite":""}`)}><ArrowLeftOutlined/><span>{isPaperDocument ? (i18n.language.startsWith("zh")?"论文集":"Paper collection") : (getKbDetail()?.display_name || t("layout.knowledgeBase"))}</span></button>;
+  const readerDocumentActions = (readingTools?: React.ReactNode) => <div className="paper-workspace-header-actions">
+    <Popover open={documentActionsOpen} onOpenChange={setDocumentActionsOpen} trigger="click" placement="bottomRight" overlayClassName="paper-document-actions-popover" content={<div className="paper-document-actions">
+      <strong>{knowledgeDetail?.display_name}</strong>
+      <div>{pageTitle}</div>
+      {isPaperDocument && !guideMode && <Button type="text" icon={<InfoCircleOutlined/>} onClick={() => {
+        setDocumentActionsOpen(false);
+        setPreviewSideTab("info");
+        setPreviewSideCollapsed(false);
+      }}>{t("paperTasks.paperInfo")}</Button>}
+      {readingTools}
+      {!isPaperDocument && <dl className="paper-document-metadata">{documentMetadata.filter(item=>!item.hidden).map(item=><div key={item.label}><dt>{item.label}</dt><dd>{item.value}</dd></div>)}</dl>}
+      {developerActive && <div><code>{knowledgeId}</code><Button type="text" icon={<CopyOutlined/>} aria-label={t("common.copy")} onClick={async()=>{try{await writeTextToClipboard(knowledgeId);message.success(t("knowledge.copySuccess"));}catch{message.error(t("knowledge.copyFailedManual"));}}}/></div>}
+    </div>}><Button type="text" icon={<MoreOutlined/>} aria-label={i18n.language.startsWith("zh")?"文档操作":"Document actions"}/></Popover>
+  </div>;
+
+  // Unknown file types must not fall through to the legacy non-PDF layout.
+  if (!documentReady) {
+    const zh = i18n.language.startsWith("zh");
+    return <div className="paper-document-loading">
+      <div className="paper-document-loading-surface">
+        <Button type="text" icon={<ArrowLeftOutlined/>} onClick={() => navigate(`/lib/knowledge/detail/${knowledgeBaseId}`)}>{zh ? "返回" : "Back"}</Button>
+        <div className="paper-document-loading-status" role={documentLoadFailed || datasetFailed ? "alert" : "status"}>
+          {documentLoadFailed || datasetFailed ? <>
+            <span>{datasetFailed && !documentLoadFailed ? (zh ? "资料库加载失败，请重试" : "Could not load the library. Please retry.") : (zh ? "文档加载失败，请重试" : "Could not load the document. Please retry.")}</span>
+            <Button onClick={() => setDocumentLoadAttempt(value => value + 1)}>{zh ? "重试" : "Retry"}</Button>
+          </> : <><Spin/><span>{zh ? "正在加载文档…" : "Loading document…"}</span></>}
+        </div>
+      </div>
+    </div>;
+  }
+
+  return (
+    <div className={`knowledge-container is-document-reader !h-full !items-start${isPaperDocument ? " is-paper-document" : ""}`}>
+      <div ref={workspaceRef} className="knowledge-preview-layout knowledge-paper-workspace" data-panel-layout={panelLayout} data-panel-open={!previewSideCollapsed} data-narrow={workspaceWidth<1100} data-compact={workspaceWidth<900} style={{"--paper-assistant-width": `${Math.min(paperAssistantWidth, Math.max(320, workspaceWidth * .5))}px`} as React.CSSProperties}>
+        <PaperReadingWorkspace dataset={knowledgeBaseId} document={knowledgeId} title={knowledgeDetail?.display_name || ""} eligible={isPaperDocument} back={readerBackButton}
+          ir={paperIR} getPdfData={getGuidePdfData} getPdfVersion={getGuidePdfVersion} onModeChange={setGuideMode}
+          auxiliaryOpen={!previewSideCollapsed} auxiliaryTab={previewSideTab}
+          onAuxiliary={tab=>{setPreviewSideCollapsed(!tab);if(tab){setPreviewSideTab(tab);if(tab==="chat")setActivatedDocumentChatKey(documentKey);}}}
+          onPaperCitation={target => {
+            const requestId = ++navigationSequence.current;
+            if ("page" in target) {
+              setPdfQuoteRequest(undefined);
+              setPdfNavigateToPage({page: target.page, requestId});
+            } else {
+              setPdfQuoteRequest({quote: target.quote, requestId});
+            }
+          }}
+          onReturnSource={guidePreviousPdfPosition?()=>{setPdfNavigateToPosition({...guidePreviousPdfPosition,requestId:++navigationSequence.current});setGuidePreviousPdfPosition(undefined);}:undefined}
+          onNavigate={e=>{setGuidePreviousPdfPosition(pdfViewPosition);setPdfNavigateTo(undefined);const bbox=e.locator.kind==="page"?undefined:e.locator.bbox;setPdfNavigateToPosition({page:e.locator.page+1,progress:Math.max(0,(bbox?.[1]||0)-.1),requestId:++navigationSequence.current,sourceLocator:true,bbox});}}
+          source={(readingModeSwitch) => <>        <div ref={sourcePaneRef} className="knowledge-preview-file-column paper-reader-pane">
+          {!isPdfDocument && <header className="document-reader-header">{readerBackButton}<span title={knowledgeDetail?.display_name}>{knowledgeDetail?.display_name}</span>{readerDocumentActions()}</header>}
+          {prebuiltSourcePath && missingCitation?.group === group && missingCitation.segmentId === segmentId && (
+            <Alert banner showIcon type="warning" message={t("knowledge.missingHistoricalCitation")} />
+          )}
+          {isPdfDocument && !guideMode && <PaperOutlineRail document={paperIR} nativeOutline={nativePdfOutline} currentPage={pdfViewPosition.page} onNavigate={navigatePaperBlock} onNavigatePage={navigatePaperPage}/> }
             <FileViewer
               ref={fileViewerRef}
+              pdfScrollSync={guideMode ? undefined : scrollSync.source}
+              paperMode={isPaperDocument}
+              pdfHeaderStart={readerBackButton}
+              pdfHeaderCenter={readingModeSwitch}
+              pdfHeaderEnd={readerDocumentActions}
+              pdfIRTarget={isPaperDocument ? {dataset: knowledgeBaseId, document: knowledgeId, canWrite: hasWritePermission} : undefined}
+              studyResultsHost={studyResultsHost}
+              onOpenStudyResults={isPaperDocument ? () => {setPreviewSideTab("study");setPreviewSideCollapsed(false);} : undefined}
+              onPdfIRDocumentChange={setPaperIR}
+              onPdfOutlineChange={setNativePdfOutline}
+              pdfNavigateTo={pdfNavigateTo}
+              pdfQuoteRequest={pdfQuoteRequest}
+              pdfNavigateToPage={pdfNavigateToPage}
+              pdfNavigateToPosition={pdfNavigateToPosition}
+              pdfNoteHighlights={savedNotes?.key===`${knowledgeBaseId}/${knowledgeId}`?savedNotes.highlights:[]}
+              onPdfNoteHighlightClick={id=>{setPaperNotesTab('notes');setSelectedNoteId(id);setPreviewSideTab('notes');setPreviewSideCollapsed(false);}}
+              parsedFallbackTarget={{dataset: knowledgeBaseId, document: knowledgeId}}
               file={previewFile}
               fileName={knowledgeDetail?.display_name || ""}
               segment={segmentDetail}
               onExportReadyChange={setCanExportImagePdf}
-              onPdfKindDetected={pdfSourceView === "original" ? handleOriginalPdfKindDetected : undefined}
-              onImportReferenceSelection={importReferenceSelection}
               referenceActions={referenceActions}
+              onPdfNoteSelection={isPaperDocument && hasWritePermission ? notePdfSelection : undefined}
               onPdfSelection={askPdfSelection}
               onPdfTranslateSelection={translatePdfSelection}
               onPdfRetranslateSelection={pdfCapabilities?.translations.length
-                ? (selection) => void openTranslationRevision(selection, pdfSourceView === "translation" ? "translation" : "source")
+                ? (selection) => void openTranslationRevision(selection, "source")
                 : undefined}
-              onAddVocabularySelection={isVocabularyEnabled() ? addVocabularySelection : undefined}
+              onAddVocabularySelection={isPaperDocument && isVocabularyEnabled() ? addVocabularySelection : undefined}
               translationConfigured={translationConfigured}
-              learningSelectionActions={capabilityFamilies(learningCapabilities).map(family=>({key:family,label:t(capabilityFamilyI18nKey(family)),languages:Array.from(new Set(learningCapabilities.filter(item=>item.key!=="pinyin"&&family===capabilityFamily(item.key)).flatMap(item=>item.languages))),subjectKinds:Array.from(new Set(learningCapabilities.filter(item=>family===capabilityFamily(item.key)).flatMap(item=>item.subject_kinds))),disabled:!learningLocalAvailable,disabledTip:t("vocabulary.localOnlyDesktop")}))}
-              onLearningSelection={(family,selection)=>{const capability=chooseFamilyCapability(learningCapabilities,family as CapabilityFamily,selection.text);if(capability)setLearningSelection({capabilityKey:capability.key,selection})}}
+              learningSelectionActions={[
+                ...(isPaperDocument ? [{key:"explanation",label:t("knowledge.pdfQuickExplain")}] : []),
+                ...capabilityFamilies(learningCapabilities)
+                  .filter(family=>!isPaperDocument||family!=="explanation")
+                  .map(family=>({key:family,label:t(capabilityFamilyI18nKey(family)),languages:Array.from(new Set(learningCapabilities.filter(item=>item.key!=="pinyin"&&family===capabilityFamily(item.key)).flatMap(item=>item.languages))),subjectKinds:Array.from(new Set(learningCapabilities.filter(item=>family===capabilityFamily(item.key)).flatMap(item=>item.subject_kinds))),disabled:!learningLocalAvailable,disabledTip:t("vocabulary.localOnlyDesktop")})),
+              ]}
+              onLearningSelection={(family,selection)=>{
+                if(isPaperDocument&&family==="explanation"){
+                  askPdfSelection({...selection,question:t("knowledge.pdfQuickExplainPrompt"),quickExplain:true});
+                  return;
+                }
+                const capability=chooseFamilyCapability(learningCapabilities,family as CapabilityFamily,selection.text);
+                if(capability)setLearningSelection({capabilityKey:capability.key,selection});
+              }}
               paragraphSelectionMode={paragraphSelectionMode}
               onParagraphSelectionCancel={()=>setParagraphSelectionMode(false)}
               onParagraphSelectionConfirm={selections=>{setParagraphSelectionMode(false);setLearningAnalysisSelection({selections,requestId:Date.now()});setQuickReferenceOpen(true)}}
               pdfViewPosition={pdfViewPosition}
               onPdfViewPositionChange={handlePdfViewPositionChange}
             />
-          )}
-        </Col>
-        <Col
-          flex={previewSideCollapsed ? "0 0 48px" : "0 0 37.5%"}
-          className="knowledge-preview-panel-column min-h-0 min-w-0"
-        >
-          <div
-            style={{
-              height: "100%",
-              display: "flex",
-              flexDirection: "column",
-              overflow: "hidden",
-              paddingBottom: "4px",
-            }}
-          >
-            {knowledgeDetail ? (
-              <>
-                {!previewSideCollapsed ? <PdfTranslationNotice documentId={knowledgeId} job={pdfTask} preparing={translationPreparing} detail={pdfTaskDetail} providerLabel={displayTranslationName(getTranslationProgressLabel(pdfTask, translationPreparing, translationMode, translationProvider))} onCancel={() => void cancelTranslationJob()} /> : null}
-                <div className={`knowledge-preview-side${previewSideCollapsed ? " is-collapsed" : ""}`}>
-                  <Tabs
-                    className="knowledge-preview-mode-tabs"
-                    tabBarGutter={8}
-                    activeKey={previewSideTab}
-                    onChange={setPreviewSideTab}
-                    tabBarExtraContent={(
-                      <div className="knowledge-preview-toolbar">
-                        {previewSideTab === "chat" ? (
-                          <Popover
-                            trigger="click"
-                            placement="bottomRight"
-                            open={chatHistoryPopoverOpen}
-                            onOpenChange={setChatHistoryPopoverOpen}
-                            content={<Select
-                              allowClear
-                              className="knowledge-preview-chat-history-select"
-                              placeholder={t("knowledge.pdfChatHistoryPlaceholder")}
-                              value={selectedDocumentConversation}
-                              options={documentChatHistory.map((conversation) => ({
-                                value: conversation.conversation_id || "",
-                                label: `${conversation.display_name || t("knowledge.pdfChatPanelLabel")} · ${moment(conversation.update_time).format("MM-DD HH:mm")}`,
-                              })).filter((option) => Boolean(option.value))}
-                              onChange={(value: string | undefined) => {
-                                setSelectedDocumentConversation(value || undefined);
-                                if (value) touchCachedPdfChat(knowledgeId, value);
-                                setChatHistoryPopoverOpen(false);
-                              }}
-                            />}
-                          >
-                            <Button type="text" icon={<HistoryOutlined />} aria-label="选择历史对话" title="选择历史对话" />
-                          </Popover>
-                        ) : null}
-                        <Button
-                          type="text"
-                          icon={<DoubleRightOutlined />}
-                          aria-label={t("common.collapse")}
-                          title={t("common.collapse")}
-                          onClick={() => setPreviewSideCollapsed(true)}
-                        />
-                      </div>
-                    )}
-                    items={[
-                      { key: "translation", label: "翻译", children: <PaperTranslationPanel source={translationSource} result={translationResult} loading={translationLoading} providers={translationDocumentProviders} providerGroupId={defaultTranslationProviderGroupId} providerSaving={translationProviderSaving} providersLoading={translationStatusRefreshing} onProviderChange={(groupId) => void selectDefaultTranslationProvider(groupId)} onTranslate={translateTypedText} onRetranslateWithLLM={() => void retranslateSelectedTextWithLLM(translationSource)} /> },
-                      {
-                        key: "chat",
-                        label: t("knowledge.pdfChatTab"),
-                        children: (
-                          <PdfTemporaryChat
-                            datasetId={knowledgeBaseId}
-                            documentId={knowledgeId}
-                            fileName={knowledgeDetail.display_name || ""}
-                            selection={documentChatSelection || undefined}
-                            conversationToLoad={selectedDocumentConversation}
-                            onConversationChange={setSelectedDocumentConversation}
-                            onHistoryChange={refreshDocumentChatHistory}
-                            onClose={() => {
-                              setDocumentChatSelection(null);
-                              setPreviewSideTab("translation");
-                            }}
-                          />
-                        ),
-                      },
-                      ...(isVocabularyEnabled() ? [{
-                        key: "vocabulary",
-                        label: "生词",
-                        children: <DocumentVocabularyPanel documentId={knowledgeId} refreshToken={vocabularyRefreshToken} />,
-                      }] : []),
-                      {
-                        key: "references",
-                        label: "参考文献",
-                        children: <DocumentReferencesPanel documentId={knowledgeId} targetDatasetId={knowledgeBaseId} importSelection={referenceImportSelection} onActionsChange={setReferenceActions} onReferenceCountChange={setReferenceCount} />,
-                      },
-                    ]}
-                  />
+
+        </div>
+</>}
+          divider={<>        {!previewSideCollapsed && (panelLayout==="left" || panelLayout==="right") && workspaceWidth >= 900 && <PaperPaneDivider side={panelLayout==="left"?"left":"right"} width={Math.min(paperAssistantWidth, Math.max(320,workspaceWidth*.5))} maxWidth={Math.max(320,workspaceWidth*.5)} onChange={resizePaperAssistant} onPreview={previewPaperAssistantWidth} label={i18n.language.startsWith("zh") ? "调整助手宽度" : "Resize assistant"} />}
+</>}
+          auxiliary={<>        <div ref={panelRef} style={panelLayout==="floating"?{"--paper-panel-x":`${floatingPosition.x}px`,"--paper-panel-y":`${floatingPosition.y}px`} as React.CSSProperties:undefined} className={`paper-chat-pane knowledge-preview-panel-column${previewSideCollapsed?" is-collapsed":""}`} aria-hidden={previewSideCollapsed}>
+          {knowledgeDetail&&<>
+            <div className="paper-chat-open-content">
+              <div className={`paper-chat-toolbar${previewSideTab === "chat" && isPaperDocument ? " paper-chat-toolbar--assistant" : ""}`} tabIndex={panelLayout==='floating'?0:undefined} aria-label={panelLayout==='floating'?(i18n.language.startsWith("zh")?"移动浮动面板":"Move floating panel"):undefined}
+                onPointerDown={event=>{if(panelLayout!=='floating'||event.button!==0||!event.currentTarget.contains(event.target as Node)||(event.target as HTMLElement).closest('button,input,select,.ant-segmented'))return;panelDrag.current={x:event.clientX,y:event.clientY,left:floatingPosition.x,top:floatingPosition.y};event.currentTarget.setPointerCapture(event.pointerId);}}
+                onPointerMove={event=>{const start=panelDrag.current;if(start)moveFloatingPanel(start.left+event.clientX-start.x,start.top+event.clientY-start.y);}}
+                onPointerUp={()=>{panelDrag.current=undefined;}} onPointerCancel={()=>{panelDrag.current=undefined;}} onLostPointerCapture={()=>{panelDrag.current=undefined;}}
+                onKeyDown={event=>{if(panelLayout!=='floating'||event.target!==event.currentTarget)return;const offset=event.key==='ArrowLeft'?[-24,0]:event.key==='ArrowRight'?[24,0]:event.key==='ArrowUp'?[0,-24]:event.key==='ArrowDown'?[0,24]:undefined;if(offset){event.preventDefault();moveFloatingPanel(floatingPosition.x+offset[0],floatingPosition.y+offset[1]);}}}
+              ><strong title={previewSideTab === "chat" ? activeChat?.title : undefined}>{previewSideTab==="study"?<ReadOutlined/>:previewSideTab==="navigation"?<MenuOutlined/>:previewSideTab==="translation"?<TranslationOutlined/>:previewSideTab==="info"?<InfoCircleOutlined/>:previewSideTab==="notes"?<EditOutlined/>:<MessageOutlined/>} {previewSideTab==="study" ? "研读结果" : previewSideTab==="navigation" ? t("paperShell.documentNavigation") : previewSideTab==="translation" ? (i18n.language.startsWith("zh") ? "翻译" : "Translation") : previewSideTab==="info" ? (i18n.language.startsWith("zh") ? "论文信息" : "Paper information") : previewSideTab==="notes" ? paperNotesLabel : activeChat?.title || (isPaperDocument?t("paperShell.assistant",{defaultValue:"Paper assistant"}):t("paperShell.documentAssistant",{defaultValue:"Document assistant"}))}</strong>{previewSideTab === "translation" && (<div className="knowledge-translation-modes knowledge-translation-modes--header"><Segmented size="small" value={translationPanelMode} options={[{label:"划词翻译",value:"selection"},{label:"全文翻译",value:"document"}]} onChange={(value: string | number) => {
+                  if (value === "document") showFullTranslation();
+                  else setTranslationPanelMode("selection");
+                }} /></div>)}<div className="paper-chat-toolbar-actions">
+                {previewSideTab === "chat" && <>
+                  <Button type="text" size="small" icon={<PlusOutlined aria-hidden/>} onClick={() => paperChatRef.current?.startNewConversation()}>{zh ? "新建对话" : "New chat"}</Button>
+                  <HistoryMenu key={documentKey} dataset={knowledgeBaseId} document={knowledgeId} active={activeChat?.id} zh={zh}
+                    onSelect={row => paperChatRef.current?.openConversation(row) ?? Promise.resolve(false)} />
+                </>}
+                <PaperPanelLayoutMenu value={panelLayout} onChange={choosePanelLayout}/><Button type="text" icon={<CloseOutlined/>} title={previewSideTab === "chat" && isPaperDocument ? (zh ? "关闭论文助手" : "Close paper assistant") : undefined} aria-label={previewSideTab==="study"?"关闭研读结果":isPaperDocument && previewSideTab === "chat" ? (zh ? "关闭论文助手" : "Close paper assistant") : isPaperDocument?t("paperShell.collapseChat",{defaultValue:"Collapse assistant"}):t("paperShell.collapseDocumentAssistant",{defaultValue:"Collapse document assistant"})} onClick={()=>setPreviewSideCollapsed(true)}/>
+              </div></div>
+              {isPaperDocument && previewSideTab === "study" && !previewSideCollapsed && <div className="paper-assistant-pane" ref={setStudyResultsHost}/>}
+              {!isPaperDocument && <div className="paper-assistant-pane document-navigation-pane" hidden={previewSideTab !== "navigation"}>
+          <PaperReaderSidebar paperMode={datasetIdentified&&isPaperLibrary(currentDataset?.scene)} currentPage={pdfViewPosition.page} isPdf={isPdfDocument} document={paperIR} nativeOutline={nativePdfOutline} activeTab={paperNavTab} onTabChange={setPaperNavTab} onNavigate={navigatePaperBlock} onNavigatePage={navigatePaperPage} onCollapse={()=>setPreviewSideCollapsed(true)} referenceCount={referenceCount}
+            segments={canShowSegments&&knowledgeDetail?<><div className="paper-segment-options"><Select value={segmentViewKey||undefined} options={segmentViewOptions} onChange={setSegmentViewKey}/><label>{t("knowledge.sequence")} <Switch size="small" checked={showSegmentSequence} onChange={setShowSegmentSequence}/></label></div><KnowledgeTabs knowledgeDetail={knowledgeDetail} onGetItemInfo={setSegmentDetail} onAskSegment={developerActive ? askSegment : undefined} activeKey={segmentViewKey} onActiveKeyChange={setSegmentViewKey} onOptionsChange={handleSegmentViewOptionsChange} showSequence={showSegmentSequence}/></>:undefined}
+          />
+              </div>}
+              <div className="paper-assistant-pane" hidden={previewSideTab !== "translation"}>
+                <div className="paper-assistant-pane" hidden={translationPanelMode !== "selection"}>
+                <PaperTranslationPanel source={translationSource} result={translationResult} loading={translationLoading} providers={translationDocumentProviders} providerGroupId={defaultTranslationProviderGroupId} providerSaving={translationProviderSaving} providersLoading={translationStatusRefreshing} onProviderChange={(groupId) => void selectDefaultTranslationProvider(groupId)} onTranslate={translateTypedText} onRetranslateWithLLM={() => void retranslateSelectedTextWithLLM(translationSource)} />
                 </div>
-                {previewSideCollapsed ? (
-                  <div className="knowledge-preview-collapsed">
-                    <Button
-                      type="text"
-                      icon={<DoubleLeftOutlined />}
-                      aria-label={t("common.expand")}
-                      title={t("common.expand")}
-                      onClick={() => setPreviewSideCollapsed(false)}
-                    />
-                  </div>
-                ) : null}
-              </>
-            ) : null}
-          </div>
-        </Col>
-      </Row>
+                {translationPanelMode === "document" && <FullDocumentTranslationPanel
+                  datasetId={knowledgeBaseId} documentId={knowledgeId}
+                  artifact={sidebarTranslation}
+                  scrollSync={guideMode ? undefined : scrollSync.translation} syncScroll={guideMode ? false : syncScroll} onSyncScrollChange={toggleSyncScroll}
+                  supported={canTranslateDocument} busy={translationInProgress}
+                  canWrite={hasWritePermission}
+                  progressNotice={<PdfTranslationNotice progress={pdfProgress} documentId={knowledgeId} job={pdfTask} preparing={translationPreparing} detail={pdfTaskDetail} providerLabel={displayTranslationName(getTranslationProgressLabel(pdfTask, translationPreparing, translationMode, translationProvider))} onCancel={() => void cancelTranslationJob()} />}
+                  onTranslate={openNewTranslation}
+                  onRetranslateSelection={selection => void openTranslationRevision(selection, "translation")}
+                  onRegenerate={openTranslationRegeneration}
+                  onHalfWidth={workspaceWidth >= 900 && (panelLayout === "left" || panelLayout === "right") ? () => resizePaperAssistant(workspaceWidth * .5) : undefined}
+                />}
+              </div>
+              {paperDetailsOpened && <div className="paper-assistant-pane" hidden={previewSideTab !== "info" && previewSideTab !== "notes"}><PaperReaderDetails documentVocabulary={isVocabularyEnabled()?<DocumentVocabularyPanel documentId={knowledgeId} refreshToken={vocabularyRefreshToken}/>:undefined} datasetId={knowledgeBaseId} documentId={knowledgeId} fileName={knowledgeDetail.display_name||""} canWrite={hasWritePermission} refreshToken={notesRevision} selectedNoteId={selectedNoteId} initialTab={previewSideTab==="notes"?paperNotesTab:"info"} onTabChange={setPaperNotesTab} onNoteDeleted={id=>{setSelectedNoteId(current=>current===id?undefined:current);setSavedNotes(current=>current?{...current,highlights:current.highlights.filter(item=>item.id!==id)}:current);}} onNavigatePage={page=>{setPdfNavigateToPage({page,requestId:++navigationSequence.current});}} onNavigateNote={source=>{setPdfNavigateToPosition({page:source.page,progress:Math.max(0,(source.rects?.[0]?.[1]??0)-.12),requestId:++navigationSequence.current});}}/></div>}
+              <div className="paper-assistant-pane" hidden={previewSideTab !== "chat"}>
+              {(isPaperDocument || activatedDocumentChatKey===documentKey) && <PdfTemporaryChat paperSourceReady={paperSourceReady} newConversationInToolbar ref={paperChatRef} key={`${knowledgeBaseId}:${knowledgeId}`} paperMode={isPaperDocument} onClearSelection={()=>setDocumentChatSelection(null)} onNavigateSelection={selection=>{if(selection.page){handlePdfViewPositionChange({page:selection.page,progress:0});setPdfNavigateToPage({page:selection.page,requestId:++navigationSequence.current});}}} datasetId={knowledgeBaseId} documentId={knowledgeId} fileName={knowledgeDetail.display_name||""} selection={documentChatSelection||undefined} onConversationChange={(id, title) => setActiveDocumentChat(id ? { documentKey, id, title } : undefined)} onClose={()=>{setDocumentChatSelection(null);setPreviewSideCollapsed(true);}}/>}
+              </div>
+            </div>
+
+          </>}
+        </div>
+</>}
+          dock={<>        <PaperToolDock label={i18n.language.startsWith("zh")?"阅读工具":"Reading tools"} activeTool={previewSideCollapsed ? undefined : previewSideTab}
+          tools={[
+            ...(isPaperDocument?[{id:"study",label:"研读结果",icon:<ReadOutlined/>},{id:"notes",label:paperNotesLabel,icon:<EditOutlined/>}]:[]),
+            ...(!isPaperDocument?[{id:"navigation",label:t("paperShell.documentNavigation"),icon:<MenuOutlined/>}]:[]),
+            {id:"translation",label:i18n.language.startsWith("zh")?"翻译":"Translation",icon:<TranslationOutlined/>},
+            {id:"chat",label:t(isPaperDocument?"paperShell.assistant":"paperShell.documentAssistant"),icon:<MessageOutlined/>},
+          ]}
+          onChange={tool=>{if(!tool){setPreviewSideCollapsed(true);return;}setPreviewSideTab(tool);setPreviewSideCollapsed(false);if(tool==="chat")setActivatedDocumentChatKey(documentKey);}}
+        >
+        </PaperToolDock></>}
+        />
+      </div>
       <Modal
         open={translationModalOpen}
         title={regenerationArtifact ? "重新生成当前译本" : "翻译文档"}
@@ -1229,7 +1223,7 @@ const KnowledgeDocumentContent = () => {
         onOk={() => void runTranslationPdf(Boolean(regenerationArtifact), regenerationArtifact, regenerationProviderGroupId)}
       >
         <div className="pdf-translation-config">
-          <div className="pdf-translation-config-row"><label>翻译方式</label><Segmented block disabled={Boolean(regenerationArtifact)} value={translationDialogMode} onChange={(value) => setTranslationMode(value as "api" | "llm")} options={[{ label: "翻译 API", value: "api", disabled: translationStatusRefreshing || !translationDocumentSupported }, { label: "LazyMind 大模型", value: "llm" }]} /></div>
+          <div className="pdf-translation-config-row"><label>翻译方式</label><Segmented block disabled={Boolean(regenerationArtifact)} value={translationDialogMode} onChange={(value: string | number) => setTranslationMode(value as "api" | "llm")} options={[{ label: "翻译 API", value: "api", disabled: translationStatusRefreshing || !translationDocumentSupported }, { label: "LazyMind 大模型", value: "llm" }]} /></div>
           {translationDialogMode === "api" ? <div className="pdf-translation-config-row">
             <label htmlFor="pdf-translation-provider">翻译 API 来源</label>
             <Select
@@ -1253,7 +1247,7 @@ const KnowledgeDocumentContent = () => {
             暂无可用于文档翻译的 API，可在 <a href="/settings?section=model_defaults&service=translation">默认模型</a> 中启用。
           </p> : null}
           <div className="pdf-translation-config-row"><label>目标语言</label><Select disabled={Boolean(regenerationArtifact)} value={translationTarget} onChange={setTranslationTarget} options={[{ label: "简体中文", value: "zh" }, { label: "英文", value: "en" }]} /></div>
-          <p>翻译会保留支持格式的文档结构、表格和图片，仅替换可翻译文字。若原件是图片 PDF，会先生成并缓存文本 PDF。</p>
+          <p>优先保留文档版式；PDF 原文字框容纳不下译文时，将生成标明原文页码的重排译文，图表请对照原文阅读。若原件是图片 PDF，会先生成并缓存文本 PDF。</p>
         </div>
       </Modal>
       <Modal
@@ -1337,15 +1331,16 @@ const KnowledgeDocumentContent = () => {
         segmentId={segmentDetail?.segment_id}
         context={vocabularySelection?.context || segmentDetail?.content || vocabularySelection?.text || undefined}
         onClose={() => setVocabularySelection(null)}
-        onAdded={() => { setVocabularyRefreshToken((value) => value + 1); setPreviewSideTab("vocabulary"); setPreviewSideCollapsed(false); }}
+        onAdded={handleVocabularyAdded}
       /> : null}
-      <AddLearningContentModal value={learningSelection} datasetId={knowledgeBaseId} documentId={knowledgeId} segmentId={segmentDetail?.segment_id} context={learningSelection?.selection.context||segmentDetail?.content} onClose={()=>setLearningSelection(null)} onAdded={()=>{setVocabularyRefreshToken(v=>v+1);setPreviewSideCollapsed(false)}} />
+      <AddLearningContentModal value={learningSelection} datasetId={knowledgeBaseId} documentId={knowledgeId} segmentId={segmentDetail?.segment_id} context={learningSelection?.selection.context||segmentDetail?.content} onClose={()=>setLearningSelection(null)} />
     </div>
   );
 };
 
 const Detail = () => {
-  return <KnowledgeDocumentContent />;
+  const {knowledgeBaseId, knowledgeId} = useParams();
+  return <KnowledgeDocumentContent key={`${knowledgeBaseId}:${knowledgeId}`} />;
 };
 
 export default Detail;

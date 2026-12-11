@@ -1,3 +1,4 @@
+import KnowledgeLibraryLogo from "@/modules/knowledge/components/KnowledgeLibraryLogo";
 import type { PaperUploadContext } from "../../api/academicReferences";
 import {
   Alert,
@@ -22,6 +23,7 @@ import { useParams } from "react-router-dom";
 import {
   CopyOutlined,
   DownOutlined,
+  RightOutlined,
 } from "@ant-design/icons";
 import { Link, useNavigate } from "react-router-dom";
 import { useKnowledgeListReturn } from "../../hooks/useKnowledgeListNavigation";
@@ -52,7 +54,6 @@ import { getImportErrorMessage } from "@/modules/knowledge/utils/importError";
 import { inspectFinishedImportTasks, mergeTrackedImportTasks, reconcileImportTaskFailures, type ImportTaskFailure, type ImportTaskState } from "./importTaskFailures";
 import { TaskTab } from "./components/ImportTaskList";
 import { createPaperPdfUploader } from "@/modules/knowledge/paper/pdfUpload";
-import { RuntimeReadinessError, waitForRuntimeCapability } from "@/runtime/readiness";
 import { DocumentServiceApi, TaskServiceApi } from "../../utils/request";
 import { useDatasetPermissionStore } from "@/modules/knowledge/store/dataset_permission";
 import {
@@ -66,10 +67,7 @@ import {
 
 import { DetailPageHeader } from "@/components/ui";
 import KnowledgeBaseSyncNow from "@/modules/knowledge/components/KnowledgeBaseSyncNow";
-import {
-  effectiveProcessingLevel,
-  type ProcessingLevel,
-} from "@/modules/knowledge/utils/processingLevel";
+import type { ProcessingLevel } from "@/modules/knowledge/utils/processingLevel";
 import { useRAGComponent } from "@/modules/modelProvider/contexts/RAGComponentContext";
 
 import "./index.scss";
@@ -126,11 +124,6 @@ const Detail = () => {
   const { t } = useTranslation();
   const { availability: ragAvailability } = useRAGComponent();
   const ragReady = ragAvailability === "ready";
-  const ragUnavailableReason = ragAvailability === "checking"
-    ? "正在检查本地知识库组件状态"
-    : ragAvailability === "error"
-      ? "无法确认本地知识库组件状态，请重试"
-      : "请先安装本地知识库组件，并重启本地服务";
   const knowledgeListRef = useRef<IKnowledgeListRef>(null);
   const createFolderRef = useRef<RenameModalRef>(null);
   const importKnowledgeRef = useRef<IImportKnowledgeModalRef>();
@@ -150,6 +143,7 @@ const Detail = () => {
   >(null);
   const [documentParsingEnabled, setDocumentParsingEnabled] = useState<boolean | null>(null);
   const [uploadingNoticeVisible, setUploadingNoticeVisible] = useState(false);
+  const [queuedTotal, setQueuedTotal] = useState(0);
   const [taskPollingError, setTaskPollingError] = useState("");
   const [importTaskFailures, setImportTaskFailures] = useState<ImportTaskFailure[]>([]);
   const isAdmin = AgentAppsAuth.getUserInfo()?.role === "system-admin";
@@ -297,9 +291,7 @@ const Detail = () => {
         newTaskList.forEach((task: ImportTaskState) => {
           if (task.task_id) taskInspectionTokensRef.current.delete(task.task_id);
         });
-        // Tasks in WORKING state are actively being parsed by the algorithm service.
-        // Tasks in WAITING state are still uploading / queued before parsing starts.
-        const uploadingTasks = newTaskList.filter(
+        const queuedTasks = newTaskList.filter(
           (t: any) => t.task_state === "WAITING",
         );
         if (newTaskList.length === 0) {
@@ -309,9 +301,7 @@ const Detail = () => {
         // Use total_size from the backend for an accurate count; fall back to
         // the length of the current page if total_size is absent.
         setRunningTotal(data.total_size ?? newTaskList.length);
-        // Show notice only while files are still uploading; once upload is done
-        // the user can safely close the tab even if parsing continues in the background.
-        setUploadingNoticeVisible(uploadingTasks.length > 0);
+        setQueuedTotal(queuedTasks.length);
         importingTaskListRef.current = newTaskList;
       },
       onError: (error) => {
@@ -433,15 +423,6 @@ const Detail = () => {
     if (!file.name.toLowerCase().endsWith(".pdf")) throw new Error("请选择 PDF 文件");
     if (file.size > 500 * 1024 * 1024) throw new Error("单个 PDF 文件不能超过 500 MB");
 
-    try {
-      if (effectiveProcessingLevel(detail?.processing_level) !== "stored") {
-        await waitForRuntimeCapability("parser");
-      }
-    } catch (error) {
-      if (error instanceof RuntimeReadinessError) throw new Error(t("runtime.initializationFailed"));
-      throw error;
-    }
-
     const { documentId, tasks } = await uploadPaperPdfTask(file, hasWritePermission ? "DEFAULT" : "UPLOAD", importContext);
     if (activeDatasetIdRef.current === id) {
       importingTaskListRef.current = mergeTrackedImportTasks(importingTaskListRef.current, tasks);
@@ -451,17 +432,10 @@ const Detail = () => {
     return documentId;
   }
 
-  const isDocumentParsingUnavailable = documentParsingEnabled !== true;
   const storageOnly = !ragReady || detail?.processing_level === "stored";
-  const importDisabled = ragAvailability === "checking" || ragAvailability === "error" ||
-    (!storageOnly && (isDocumentParsingUnavailable || embeddingReady === false || multimodalEmbeddingReady === false));
-  const importDisabledReason = ragAvailability === "checking" || ragAvailability === "error"
-    ? ragUnavailableReason
-    : !storageOnly && isDocumentParsingUnavailable
-      ? documentParsingEnabled === false
-        ? "文档解析已暂停，请在设置中重新启用"
-        : "正在读取文档解析状态"
-      : undefined;
+  // Upload permissions are independent of downstream processing services.
+  const importDisabled = false;
+  const importDisabledReason: string | undefined = undefined;
   const showDataSourceSync = isDatasetCreatedByDataSource(
     detail as DatasetWithDataSourceFlag | undefined,
   );
@@ -487,7 +461,7 @@ const Detail = () => {
         className="knowledge-detail-header"
         title={
           <span className="knowledge-detail-title-copy">
-            <strong>{detail?.display_name}</strong>
+            <strong><KnowledgeLibraryLogo scene={detail?.scene} compact />{detail?.display_name}</strong>
             {detail?.desc ? <small>{detail.desc}</small> : null}
           </span>
         }
@@ -528,19 +502,32 @@ const Detail = () => {
       />}
       {(taskPollingError || importTaskFailures.length > 0) && (
         <Alert
-          className="knowledge-parsing-notice"
+          className="knowledge-parsing-notice knowledge-import-error"
           type="error"
           showIcon
-          message={importTaskFailures.length ? "文献导入出现错误" : "无法获取导入进度"}
-          description={
-            <div style={{ maxHeight: 180, overflowY: "auto", whiteSpace: "pre-wrap" }}>
-              {taskPollingError && <div>{taskPollingError}</div>}
-              {importTaskFailures.map((failure) => <div key={failure.taskId}>{failure.message}</div>)}
+          message={
+            <div className="knowledge-import-error__heading">
+              <span>{t(importTaskFailures.length ? "knowledge.importFailedTitle" : "knowledge.importProgressUnavailable")}</span>
+              {importTaskFailures.length > 0 && (
+                <span className="knowledge-import-error__count">
+                  {t("knowledge.importFailureCount", { count: importTaskFailures.length })}
+                </span>
+              )}
             </div>
           }
+          description={
+            <details className="knowledge-import-error__details">
+              <summary>{t("knowledge.importErrorDetails")}<DownOutlined aria-hidden /></summary>
+              <div className="knowledge-import-error__messages">
+                {taskPollingError && <div>{taskPollingError}</div>}
+                {importTaskFailures.map((failure) => <div key={failure.taskId}>{failure.message}</div>)}
+              </div>
+            </details>
+          }
           action={
-            <Button size="small" onClick={() => importTaskRef.current?.handleOpen({ dataset_id: id, initialTab: TaskTab.Failed })}>
-              查看失败任务
+            <Button size="small" icon={<RightOutlined />} iconPosition="end"
+              onClick={() => importTaskRef.current?.handleOpen({ dataset_id: id, initialTab: TaskTab.Failed })}>
+              {t("knowledge.viewFailedImportTasks")}
             </Button>
           }
         />
@@ -553,18 +540,23 @@ const Detail = () => {
           showIcon
         />
       )}
+      {!paperLibrary && !uploadingNoticeVisible && queuedTotal > 0 && (
+        <Alert className="knowledge-parsing-notice" type="info" showIcon
+          message={t("knowledge.documentsQueuedForParsing", { count: queuedTotal })} />
+      )}
       {paperLibrary && detail ? (
         <div className="paper-library-page">
           <PaperLibrary
             key={id}
             datasetId={id}
             title={detail.display_name || "论文库"}
+            listHref={listUrl}
+            listLabel={t("layout.knowledgeBase")}
+            backLabel={t("knowledge.backToLibrary")}
             onOpenAttachment={documentId => navigate(`/lib/knowledge/knowledge/${encodeURIComponent(id)}/${encodeURIComponent(documentId)}`)}
             onBack={() => returnToList()}
             onUploadPdf={uploadPaperPdf}
-            processingLevel={effectiveProcessingLevel(detail.processing_level)}
-            parsers={detail.parsers}
-            canParse={ragReady && documentParsingEnabled !== false}
+            canParse={documentParsingEnabled !== false}
           />
         </div>
       ) : null}
@@ -585,7 +577,6 @@ const Detail = () => {
               <KnowledgeBaseSyncNow
                 datasetId={detail.dataset_id}
                 documentParsingEnabled={documentParsingEnabled}
-                enabled={ragReady}
                 onSyncComplete={refreshKnowledgeAfterSync}
               />
             ) : null}
@@ -594,8 +585,6 @@ const Detail = () => {
                 color="primary"
                 variant="outlined"
                 ghost
-                disabled={!ragReady}
-                title={!ragReady ? ragUnavailableReason : undefined}
                 onClick={() => {
                   createFolderRef.current?.onOpen({
                     title: t("knowledge.createFolder"),
@@ -710,7 +699,6 @@ const Detail = () => {
                             )}
                           </>
                         ),
-                        disabled: !ragReady,
                       },
                     ],
                     onClick: ({ key }: { key: string }) => {
@@ -764,7 +752,6 @@ const Detail = () => {
                     {
                       key: "batchMove",
                       label: t("knowledge.batchMove"),
-                      disabled: !ragReady,
                       onClick: () => {
                         knowledgeListRef.current?.openBatchMove?.();
                       },
@@ -772,7 +759,6 @@ const Detail = () => {
                     {
                       key: "batchDelete",
                       label: t("knowledge.batchDelete"),
-                      disabled: !ragReady,
                       onClick: () => {
                         knowledgeListRef.current?.deleteKnowledge();
                       },
@@ -780,7 +766,6 @@ const Detail = () => {
                     {
                       key: "batchReparse",
                       label: t("knowledge.batchReparse"),
-                      disabled: !ragReady || isDocumentParsingUnavailable,
                       onClick: () => {
                         knowledgeListRef.current?.restartCheckedKnowledge();
                       },
@@ -831,8 +816,8 @@ const Detail = () => {
       <ImportKnowledgeModal
         storageOnly={detail?.processing_level === "stored"}
         ref={importKnowledgeRef}
-        onParsingStart={() => setUploadingNoticeVisible(true)}
-        onParsingSettled={() => setUploadingNoticeVisible(false)}
+        onUploadStart={() => setUploadingNoticeVisible(true)}
+        onUploadSettled={() => setUploadingNoticeVisible(false)}
         onOk={({ pId, tasks = [] } = {}) => {
           importingTaskListRef.current = mergeTrackedImportTasks(importingTaskListRef.current, tasks);
           getImportingTotal();

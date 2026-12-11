@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import inspect
 import json
 import logging
@@ -28,6 +29,15 @@ from lazymind.chat.engine.agent_runtime.env_runtime import inject_runtime_env
 from lazymind.chat.engine.tools.workspace_context import workflow_execution_scope
 
 LOG = logging.getLogger(__name__)
+
+_active_attempts: set[tuple[str, str]] = set()
+_active_attempts_lock = threading.Lock()
+
+
+def workflow_attempt_is_running(attempt_id: str, lease_token: str) -> bool:
+    """Include setup and cleanup, not just the Agent's token stream."""
+    with _active_attempts_lock:
+        return (attempt_id, lease_token) in _active_attempts
 
 
 def _base_url() -> str:
@@ -81,9 +91,14 @@ class RemoteWorkflowExecutor:
                     await asyncio.sleep(self.poll_seconds)
 
     async def _run_claim(self, client: httpx.AsyncClient, claim: Dict[str, Any]) -> None:
+        execution = (str(claim['attempt_id']), str(claim['lease_token']))
+        with _active_attempts_lock:
+            _active_attempts.add(execution)
         try:
             await self._execute_claim(client, claim)
         finally:
+            with _active_attempts_lock:
+                _active_attempts.discard(execution)
             # A fenced lease stops publication immediately, but only executor
             # exit confirms tools have finished. Never acknowledge from heartbeat.
             await self.runtime.acknowledge_stop(client, str(claim['attempt_id']), str(claim['lease_token']))
@@ -94,9 +109,17 @@ class RemoteWorkflowExecutor:
         task_id = ''
         try:
             context = await self.runtime.context(client, attempt_id, lease)
+            if context.get('objective_ref') == '#/prompt':
+                objective = str(context.get('prompt') or '')
+                if context.get('objective'):
+                    objective += '\n\nRuntime objective:\n' + str(context['objective'])
+                context['objective'] = objective
             metadata = context.get('metadata') or {}
             task_id = str(metadata.get('task_id') or attempt_id)
             spec = await self.runtime.execution_spec(client, task_id, lease)
+            from .external_model import model_config
+            spec['llm_config'] = model_config(
+                context, self.base_url, attempt_id, lease, spec.get('llm_config'))
             task = dict(spec.get('task') or {})
             workspace = str(spec['workspace_path'])
             pathlib.Path(workspace).mkdir(parents=True, exist_ok=True)
@@ -146,6 +169,8 @@ class RemoteWorkflowExecutor:
             failure_code = 'LAZYMIND_EXECUTION_FAILED'
             terminal_event: Optional[Dict[str, Any]] = None
             post_step_checkpoint = None
+            from .publication_barrier import PublicationBarrier
+            publication_barrier = PublicationBarrier(lease_lost)
             try:
                 from lazymind.chat.engine.subagent.runner import run_subagent_stream
                 params = dict(spec.get('params') or {})
@@ -167,9 +192,11 @@ class RemoteWorkflowExecutor:
                 # compiled step may request values, references, or fenced local paths.
                 # Keep every form out of attachment-only tools.
                 params['remote_inputs'] = inputs
+                params['remote_input_bindings'] = context.get('inputs') or {}
                 params['remote_input_types'] = input_types
                 params['remote_input_transports'] = input_transports
                 params['remote_input_value_slots'] = direct_value_slots
+                params['remote_prior_outputs'] = dict(context.get('prior_outputs') or {})
                 task.update({
                     'id': task_id,
                     'params': params,
@@ -177,6 +204,61 @@ class RemoteWorkflowExecutor:
                     'input_slots': task.get('input_slots') or [],
                     'output_slots': task.get('output_slots') or [],
                 })
+                # Both executors receive the same pinned Skills and constraints.
+                # Native tool bindings remain in the task; they do not replace
+                # the package's shared business instructions.
+                execution = context.get('execution') or {}
+                if execution.get('output_validator') == 'paper-agent-v1':
+                    params['_paper_execution'] = {
+                        'session_id': context['session_id'], 'attempt_id': context['attempt_id'],
+                        'revision': context['workflow_revision'], 'step_id': context['step_id'],
+                        'bindings': context.get('inputs') or {},
+                        'request': context.get('user_request') or '',
+                        'launch_request': context.get('launch_request') or '',
+                        'lease_hash': hashlib.sha256(lease.encode()).hexdigest(), 'check_liveness': True,
+                        'knowledge_scope': context.get('knowledge_scope'),
+                        'available_tools': [tool['name'] for tool in execution.get('tools', [])
+                                            if tool.get('source') == 'package'],
+                    }
+
+                shared_instructions = [str(value) for value in execution.get('constraints', [])]
+                if metadata.get('adaptive_enabled') == 'true':
+                    from .acceptance_policy import REQUIREMENT_INTERPRETATION
+                    shared_instructions.append(REQUIREMENT_INTERPRETATION)
+                # Core's immutable attempt context owns runtime-only instructions
+                # (including answered clarification and adaptive trial evidence).
+                # execution_spec.params predates dispatch and does not contain
+                # these refinements. Deliver them to the model without editing
+                # the reusable workflow prompt or inheriting stale parent goals.
+                if context.get('instruction'):
+                    shared_instructions.append(
+                        'Instructions for this execution attempt only:\n' + str(context['instruction']))
+                prior_outputs = context.get('prior_outputs') or {}
+                if prior_outputs:
+                    task['input_slots'] = sorted(set(task.get('input_slots') or []) | set(prior_outputs))
+                    shared_instructions.append(
+                        'Read-only sources from BEFORE this adaptive trial (not current outputs): '
+                        + json.dumps(prior_outputs, ensure_ascii=False)
+                        + '. For prior content you need to revise, use these exact input aliases with get_artifact '
+                        'if its full value is not already supplied in the bound inputs. Do not reread every '
+                        'unchanged configuration value. '
+                        'The normal output slots were invalidated for this new attempt; do not use '
+                        'find_artifact on those output slots to locate the old source. Publish new results '
+                        'only to the original declared output slots; never overwrite the source file. '
+                        'These are YOUR OWN earlier outputs supplied as revision sources, not upstream '
+                        'authority. Correct their known defects in the new outputs according to the current '
+                        'bound inputs and runtime amendments. Do not report_workflow_input_conflict on '
+                        'these aliases or delegate their repair to an upstream producer: this step owns '
+                        'that repair. Real conflicts in other steps\' bound outputs must still be reported.')
+                for skill in execution.get('skill_files', []):
+                    shared_instructions.append(
+                        f"Pinned workflow Skill ({skill['path']}):\n{skill['content']}")
+                if shared_instructions:
+                    task['objective'] = '\n\n'.join([
+                        str(task.get('objective') or context.get('objective') or context.get('prompt') or ''),
+                        'Shared workflow instructions (apply to every executor):',
+                        *shared_instructions,
+                    ])
                 checkpoint = context.get('post_step_checkpoint')
                 if checkpoint:
                     # Core pins this completed execution only when retrying its
@@ -224,6 +306,7 @@ class RemoteWorkflowExecutor:
                     initial_steps = list(spec.get('steps') or [])
                     stream = run_subagent_stream(
                         task_id=task_id,
+                        publication_barrier=publication_barrier,
                         resume=bool(initial_steps),
                         model_config=spec.get('llm_config'),
                         tool_config=spec.get('tool_config'),
@@ -242,6 +325,10 @@ class RemoteWorkflowExecutor:
                     frames = bounded_frames(
                         stream, params, lambda: self._cancel_subagent(task_id),
                     ) if policy_for(params) else stream
+                    if metadata.get('adaptive_enabled') == 'true' and context.get('acceptance_criteria'):
+                        frames = self._verified_publications(
+                            frames, context, inputs, workspace, spec.get('llm_config'), lease_lost,
+                        )
                     async with aclosing(frames):
                         async for frame in frames:
                             event = self._parse_frame(frame)
@@ -266,13 +353,18 @@ class RemoteWorkflowExecutor:
                                 await self.runtime.artifact(client, attempt_id, lease, artifact)
                                 artifacts.append(artifact)
                                 check_artifacts.append(check_artifact or artifact)
+                                publication_barrier.committed(artifact['slot'], artifact['seq'])
+                            elif kind == 'publication_barrier':
+                                continue
                             elif kind not in {'done', 'error'}:
                                 await self.runtime.task_event(client, task_id, lease, event)
 
                             if kind in {'task_start', 'progress'}:
                                 await self.runtime.progress(client, attempt_id, lease, {
                                     'progress': event.get('progress', 0),
-                                    'phase': event.get('current_phase', kind)})
+                                    'phase': event.get('current_phase', kind),
+                                    **({'public_display': event['public_display']}
+                                       if 'public_display' in event else {})})
                             elif kind == 'done':
                                 terminal_event = event
                                 summary = str(event.get('summary') or '')
@@ -314,6 +406,7 @@ class RemoteWorkflowExecutor:
                     'type': 'error', 'status': 'failed', 'message': failure,
                 }
             finally:
+                publication_barrier.close()
                 stopped.set()
                 heartbeat_thread.join(timeout=1)
 
@@ -321,7 +414,11 @@ class RemoteWorkflowExecutor:
                 return
             try:
                 if self._was_interrupted(terminal_event):
-                    await self.runtime.cancel(client, attempt_id, lease)
+                    pending = control.get('awaiting_input')
+                    if pending:
+                        await self.runtime.cancel(client, attempt_id, lease, input_required=pending)
+                    else:
+                        await self.runtime.cancel(client, attempt_id, lease)
                 elif failure:
                     failure_options = {}
                     if failure_code != 'LAZYMIND_EXECUTION_FAILED':
@@ -346,6 +443,56 @@ class RemoteWorkflowExecutor:
                 # Runtime terminal state wins first; the ordinary LazyMind event is
                 # then persisted and invokes existing Chat handoff/synthetic hooks.
                 await self.runtime.task_event(client, task_id, lease, terminal_event)
+
+    async def _verified_publications(self, frames, context, inputs, workspace, llm_config, lease_lost):
+        """Keep one tool's contiguous publication batch together, preserving checkpoints."""
+        from .publication_verification import verify_publication
+        pending = []
+        checked = set(context.get('required_outputs') or []) | set(context.get('visible_outputs') or [])
+
+        async def flush():
+            artifacts = [{key: event.get(key) for key in ('slot', 'content_type', 'seq', 'value')}
+                         for _, event in pending if event.get('slot') in checked]
+            if artifacts:
+                receipt = await asyncio.to_thread(
+                    verify_publication, context, inputs, artifacts, workspace, llm_config,
+                )
+                # These receipts are replayed as tool calls after recovery. Keep
+                # their IDs within provider limits even for long output names.
+                identity = json.dumps([context['attempt_id'], artifacts[0]['slot'], artifacts[0]['seq']])
+                call_id = 'publication-' + hashlib.sha256(identity.encode()).hexdigest()[:48]
+                calls = {'type': 'tool_calls', 'tool_calls': [{
+                    'id': call_id, 'name': 'workflow_verify_publication', 'args': {},
+                }]}
+                results = {'type': 'tool_results', 'tool_results': [{
+                    'tool_call_id': call_id, 'name': 'workflow_verify_publication',
+                    'result': json.dumps({'ok': True, 'verification': receipt}, ensure_ascii=False),
+                }]}
+                results['durable_tool_results'] = results['tool_results']
+                if not lease_lost.is_set():
+                    for event in (calls, results):
+                        yield 'data: ' + json.dumps(event, ensure_ascii=False) + '\n\n'
+            if not lease_lost.is_set():
+                for frame, _ in pending:
+                    yield frame
+            pending.clear()
+
+        async with aclosing(frames):
+            async for frame in frames:
+                event = self._parse_frame(frame)
+                if event and event.get('type') == 'artifact':
+                    pending.append((frame, event))
+                    continue
+                if pending:
+                    if self._was_interrupted(event) or lease_lost.is_set():
+                        pending.clear()
+                    else:
+                        async for output in flush():
+                            yield output
+                yield frame
+            if pending and not lease_lost.is_set():
+                async for output in flush():
+                    yield output
 
     @staticmethod
     def _was_interrupted(event: Optional[Dict[str, Any]]) -> bool:
@@ -406,9 +553,8 @@ class RemoteWorkflowExecutor:
     ) -> None:
         """Run pinned deterministic checks without starting another SubAgent.
 
-        The package policy maps function parameters to artifacts produced by the
-        current step. Results are mirrored as ordinary tool events so Chat can
-        render configuration cards and retain an exact failure reason.
+        The package maps function parameters to bound inputs and current step outputs.
+        Chat receives ordinary tool events for the results and failure reasons.
         """
         policy = params.get('workflow_runtime') or {}
         checks = policy.get('post_step_checks') if isinstance(policy, dict) else []
@@ -453,6 +599,18 @@ class RemoteWorkflowExecutor:
                         f'deterministic post-step check input is missing: {material_id}'
                     )
                 arguments[str(parameter)] = values[material_id]
+            inputs = params.get('remote_inputs') or {}
+            for parameter, material in (check.get('input_arguments') or {}).items():
+                if parameter in arguments:
+                    raise RuntimeError(f'duplicate post-step check argument: {parameter}')
+                if material not in inputs:
+                    raise RuntimeError(f'deterministic post-step check input is not bound: {material}')
+                arguments[parameter] = inputs[material]
+            artifacts_argument = str(check.get('artifacts_argument') or '').strip()
+            if artifacts_argument:
+                if artifacts_argument in arguments:
+                    raise RuntimeError(f'duplicate post-step check argument: {artifacts_argument}')
+                arguments[artifacts_argument] = artifacts
             call_id = f'post-step-check-{index}'
             await self.runtime.task_event(client, task_id, lease, {
                 'type': 'tool_calls',

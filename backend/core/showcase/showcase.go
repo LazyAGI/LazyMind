@@ -57,16 +57,23 @@ type ShowcaseCaseResult struct {
 	ProductReport *ShowcaseCaseProductReport `yaml:"product_report,omitempty" json:"product_report,omitempty"`
 }
 
+// ShowcaseCaseAttachment is a packaged input that can be uploaded with a case.
+type ShowcaseCaseAttachment struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
 // ShowcaseCaseTask is a selectable task shown on a case detail page.
 type ShowcaseCaseTask struct {
-	ID          string             `json:"id"`
-	Title       string             `json:"title"`
-	Description string             `json:"description"`
-	OutputLabel string             `json:"output_label"`
-	PromptShort string             `json:"prompt_short"`
-	Prompt      string             `json:"prompt"`
-	Steps       []ShowcaseCaseStep `json:"steps"`
-	Result      ShowcaseCaseResult `json:"result"`
+	ID          string                   `json:"id"`
+	Title       string                   `json:"title"`
+	Description string                   `json:"description"`
+	OutputLabel string                   `json:"output_label"`
+	PromptShort string                   `json:"prompt_short"`
+	Prompt      string                   `json:"prompt"`
+	Attachments []ShowcaseCaseAttachment `json:"attachments,omitempty"`
+	Steps       []ShowcaseCaseStep       `json:"steps"`
+	Result      ShowcaseCaseResult       `json:"result"`
 }
 
 // ShowcaseCase is the API view of one published Featured capability definition.
@@ -89,6 +96,7 @@ type ShowcaseCase struct {
 	Tasks             []ShowcaseCaseTask `json:"tasks"`
 	BuiltinSkillUID   string             `json:"builtin_skill_uid,omitempty"`
 	WorkflowRef       string             `json:"workflow_ref,omitempty"`
+	PageAction        string             `json:"page_action,omitempty"`
 	Featured          bool               `json:"featured"`
 	Hot               bool               `json:"hot"`
 	FeaturedOrder     int                `json:"featured_order"`
@@ -179,7 +187,7 @@ func validateFeaturedBindings(catalog Catalog, builtinCatalogPath string) error 
 		byUID[entry.UID] = entry
 	}
 	for _, definition := range catalog.Cases {
-		if definition.Type == TypeWorkflow {
+		if definition.Type == TypeWorkflow || definition.Type == TypePage {
 			continue
 		}
 		if definition.Skill == nil {

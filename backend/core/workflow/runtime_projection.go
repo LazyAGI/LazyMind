@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"lazymind/core/common/executionstatus"
 	"net/http"
 	"strings"
 	"time"
@@ -20,7 +21,9 @@ import (
 	"lazymind/core/workflow/displaystate"
 	"lazymind/core/workflow/executor"
 	"lazymind/core/workflow/graphengine"
-	"lazymind/core/workflow/publication"
+	"lazymind/core/workflow/graphsnapshot"
+	"lazymind/core/workflow/runstate"
+	workflowstore "lazymind/core/workflow/store"
 )
 
 const workflowDefinitionChangedCode = "WORKFLOW_DEFINITION_CHANGED"
@@ -86,6 +89,9 @@ func loadSessionGraph(ctx context.Context, db *gorm.DB, session *orm.WorkflowSes
 }
 
 func decodeSessionRevisionGraph(session *orm.WorkflowSession, revision *orm.WorkflowRevision) (*graphengine.CompiledStateGraph, error) {
+	if revision.ConversationSessionID != "" && revision.ConversationSessionID != session.ID {
+		return nil, fmt.Errorf("conversation workflow revision belongs to another session")
+	}
 	if len(revision.CompiledGraph) == 0 {
 		return nil, fmt.Errorf("plugin revision %s has no compiled graph", revision.ID)
 	}
@@ -109,119 +115,112 @@ func decodeSessionRevisionGraph(session *orm.WorkflowSession, revision *orm.Work
 }
 
 func loadRuntimeSnapshot(ctx context.Context, db *gorm.DB, sessionID string, graph *graphengine.CompiledStateGraph) (graphengine.RuntimeSnapshot, error) {
-	var attempts []orm.WorkflowSessionStep
-	if err := db.WithContext(ctx).Where("session_id = ?", sessionID).Order("created_at ASC").Find(&attempts).Error; err != nil {
+	var session orm.WorkflowSession
+	if err := db.WithContext(ctx).Where("id = ?", sessionID).First(&session).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return graphengine.RuntimeSnapshot{}, err
 	}
-	var revisions []orm.WorkflowSlotRevision
-	if err := db.WithContext(ctx).Where("session_id = ? AND selected = ?", sessionID, true).Find(&revisions).Error; err != nil {
-		return graphengine.RuntimeSnapshot{}, err
-	}
-	var inputBindings []orm.WorkflowInputBinding
-	if err := db.WithContext(ctx).Where("workflow_session_id = ? AND validity = 'effective'", sessionID).
-		Find(&inputBindings).Error; err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such table") {
-		return graphengine.RuntimeSnapshot{}, err
-	}
-	var decisions []orm.WorkflowRouteDecision
-	if err := db.WithContext(ctx).Where("session_id = ?", sessionID).Order("created_at ASC").Find(&decisions).Error; err != nil {
-		return graphengine.RuntimeSnapshot{}, err
-	}
-	snapshot := graphengine.RuntimeSnapshot{}
-	var controlledSession orm.WorkflowSession
-	if err := db.WithContext(ctx).Where("id = ?", sessionID).First(&controlledSession).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return graphengine.RuntimeSnapshot{}, err
-	}
-	controlled := controlstore.Controlled(controlledSession)
-	acceptedRevisions := map[string]bool{}
-	if controlled {
-		var reviews []orm.WorkflowReviewCheckpoint
-		if err := db.WithContext(ctx).Where("session_id = ? AND status = ?", sessionID, "accepted").Find(&reviews).Error; err != nil {
-			return graphengine.RuntimeSnapshot{}, err
-		}
-		for _, review := range reviews {
-			var manifest controlstore.Manifest
-			if err := json.Unmarshal([]byte(review.ManifestJSON), &manifest); err != nil {
-				return graphengine.RuntimeSnapshot{}, err
-			}
-			for _, item := range manifest.Items {
-				acceptedRevisions[item.RevisionID] = true
-			}
-		}
-	}
-	for _, row := range attempts {
-		validity := row.Validity
-		if validity == "" {
-			validity = "effective"
-		}
-		snapshot.Attempts = append(snapshot.Attempts, graphengine.AttemptFact{StepID: row.StepID, Status: row.Status, Validity: validity})
-	}
-	for _, row := range revisions {
-		validity := row.Validity
-		if validity == "" {
-			validity = "effective"
-		}
-		valid := validity == "effective"
-		if controlled && valid {
-			valid = false
-			for _, producer := range attempts {
-				if producer.ID == row.ProducerAttemptID || (producer.StepID == row.StepID && producer.Attempt == row.Attempt) {
-					valid = producer.Status == "succeeded" && producer.Validity == "effective" && (!producer.ReviewRequired || acceptedRevisions[row.ID])
-					break
-				}
-			}
-		}
-		snapshot.Materials = append(snapshot.Materials, graphengine.MaterialValue{MaterialID: row.SlotID, RevisionID: row.ID, Valid: valid})
-	}
-	for _, row := range inputBindings {
-		// Startup answers may share a name with a normalized step output.
-		// They remain session inputs, but cannot witness a material whose
-		// pinned contract declares a step producer, even before it has run.
-		if graph.MaterialProducers[row.MaterialID].Kind == "step" {
-			continue
-		}
-		snapshot.Materials = append(snapshot.Materials, graphengine.MaterialValue{
-			MaterialID: row.MaterialID, RevisionID: row.ID, Valid: true,
-		})
-	}
-	for _, row := range decisions {
-		var active, pruned, bypassed []string
-		_ = json.Unmarshal(row.ActivatedJSON, &active)
-		_ = json.Unmarshal(row.PrunedJSON, &pruned)
-		_ = json.Unmarshal(row.BypassedJSON, &bypassed)
-		snapshot.Routes = append(snapshot.Routes, graphengine.RouteFact{From: row.FromStepID, Activated: active, Pruned: pruned, Bypassed: bypassed, Validity: row.Validity})
-	}
-	if err := publication.ProjectInputs(db.WithContext(ctx), controlledSession, &snapshot); err != nil {
-		return graphengine.RuntimeSnapshot{}, err
-	}
-	return snapshot, nil
+	session.ID = sessionID
+	return graphsnapshot.Load(db.WithContext(ctx), session, graph)
 }
 
 type projectionResponse struct {
-	Display        displaystate.View                `json:"display"`
-	Control        *controlstore.Snapshot           `json:"control,omitempty"`
-	Status         string                           `json:"status"`
-	CurrentStepID  string                           `json:"current_step_id"`
-	SessionID      string                           `json:"session_id"`
-	StateVersion   int64                            `json:"state_version"`
-	GraphHash      string                           `json:"graph_hash"`
-	SchemaVersion  string                           `json:"schema_version"`
-	Projection     graphengine.Projection           `json:"projection"`
-	Graph          *graphengine.CompiledStateGraph  `json:"graph"`
-	AttemptHistory map[string][]attemptHistoryDTO   `json:"attempt_history"`
-	InputWitnesses map[string][]graphengine.Witness `json:"input_witnesses"`
+	AdaptiveRun      map[string]string                        `json:"adaptive_run,omitempty"`
+	ArtifactPreviews map[string]workflowstore.ArtifactPreview `json:"artifact_previews,omitempty"`
+	Display          displaystate.View                        `json:"display"`
+	Control          *controlstore.Snapshot                   `json:"control,omitempty"`
+	Status           string                                   `json:"status"`
+	CurrentStepID    string                                   `json:"current_step_id"`
+	SessionID        string                                   `json:"session_id"`
+	StateVersion     int64                                    `json:"state_version"`
+	GraphHash        string                                   `json:"graph_hash"`
+	SchemaVersion    string                                   `json:"schema_version"`
+	Projection       graphengine.Projection                   `json:"projection"`
+	Graph            *graphengine.CompiledStateGraph          `json:"graph"`
+	AttemptHistory   map[string][]attemptHistoryDTO           `json:"attempt_history"`
+	InputWitnesses   map[string][]graphengine.Witness         `json:"input_witnesses"`
+}
+
+type StepProgress struct {
+	StepID string `json:"step_id"`
+	Label  string `json:"label,omitempty"`
+	Status string `json:"status"`
+}
+
+// ReadStepProgress reads the pinned workflow's route and current attempts
+// without building the panel's artifact and attempt history.
+func ReadStepProgress(ctx context.Context, db *gorm.DB, session *orm.WorkflowSession) ([]StepProgress, error) {
+	if session.WorkflowRevisionID == "" || session.GraphSchemaVersion != "" && session.GraphSchemaVersion != graphengine.SchemaVersion {
+		return recordedStepProgress(ctx, db, session.ID)
+	}
+	graph, err := loadSessionGraph(ctx, db, session)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// Some old revisions have been removed while their attempts remain.
+		return recordedStepProgress(ctx, db, session.ID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := loadRuntimeSnapshot(ctx, db, session.ID, graph)
+	if err != nil {
+		return nil, err
+	}
+	projection := graphengine.Project(graph, snapshot)
+	steps := make([]StepProgress, 0, len(graph.StaticOrder))
+	for _, id := range graph.StaticOrder {
+		if id == "__start__" || id == "__end__" {
+			continue
+		}
+		node, state := graph.Nodes[id], projection.Nodes[id]
+		if state.Execution == "none" && (state.Branch == "bypassed" || state.Branch == "pruned" ||
+			node.SkipIf != nil && graphengine.Evaluate(node.SkipIf, snapshot.Materials).Satisfied) {
+			continue
+		}
+		steps = append(steps, StepProgress{StepID: id, Label: node.Label, Status: state.Execution})
+	}
+	return steps, nil
+}
+
+func recordedStepProgress(ctx context.Context, db *gorm.DB, sessionID string) ([]StepProgress, error) {
+	attempts, err := ListSteps(ctx, db, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	var steps []StepProgress
+	index := make(map[string]int)
+	latest := make(map[string]int)
+	for _, attempt := range attempts {
+		if attempt.Validity == "stale" {
+			continue
+		}
+		if i, ok := index[attempt.StepID]; ok {
+			if attempt.Attempt >= latest[attempt.StepID] {
+				steps[i].Status = attempt.Status
+				latest[attempt.StepID] = attempt.Attempt
+			}
+			continue
+		}
+		index[attempt.StepID] = len(steps)
+		latest[attempt.StepID] = attempt.Attempt
+		steps = append(steps, StepProgress{StepID: attempt.StepID, Status: attempt.Status})
+	}
+	return steps, nil
 }
 
 type attemptHistoryDTO struct {
-	AttemptID     string  `json:"attempt_id"`
-	Attempt       int     `json:"attempt"`
-	TaskID        string  `json:"task_id"`
-	Status        string  `json:"status"`
-	Validity      string  `json:"validity"`
-	DurationSec   float64 `json:"duration_sec"`
-	ArtifactCount int64   `json:"artifact_count"`
-	StartedAt     string  `json:"started_at"`
-	UpdatedAt     string  `json:"updated_at"`
-	IntentContext string  `json:"intent_context,omitempty"`
+	FencingGeneration int64           `json:"fencing_generation,omitempty"`
+	ExecutorHost      string          `json:"executor_host,omitempty"`
+	AttemptID         string          `json:"attempt_id"`
+	Attempt           int             `json:"attempt"`
+	TaskID            string          `json:"task_id"`
+	Status            string          `json:"status"`
+	TerminalCode      string          `json:"terminal_code,omitempty"`
+	Validity          string          `json:"validity"`
+	DurationSec       float64         `json:"duration_sec"`
+	ArtifactCount     int64           `json:"artifact_count"`
+	StartedAt         string          `json:"started_at"`
+	UpdatedAt         string          `json:"updated_at"`
+	IntentContext     string          `json:"intent_context,omitempty"`
+	InputRequired     json.RawMessage `json:"input_required,omitempty"`
 }
 
 func projectSession(ctx context.Context, db *gorm.DB, session *orm.WorkflowSession) (projectionResponse, error) {
@@ -240,35 +239,38 @@ func projectSession(ctx context.Context, db *gorm.DB, session *orm.WorkflowSessi
 	if err := db.WithContext(ctx).Where("session_id = ?", session.ID).Order("created_at ASC").Find(&attempts).Error; err != nil {
 		return projectionResponse{}, err
 	}
+	hiddenSlots, _, err := ordinarySlotPresentation(ctx, db, session.WorkflowRevisionID)
+	if err != nil {
+		return projectionResponse{}, err
+	}
 	for _, attempt := range attempts {
 		validity := attempt.Validity
 		if validity == "" {
 			validity = "effective"
 		}
-		var artifactCount int64
-		if attempt.TaskID != "" {
-			if err := db.WithContext(ctx).Model(&orm.SubAgentArtifact{}).
-				Where("task_id = ?", attempt.TaskID).Count(&artifactCount).Error; err != nil {
-				return projectionResponse{}, err
-			}
-		}
-		if artifactCount == 0 {
-			if err := db.WithContext(ctx).Model(&orm.WorkflowSlotRevision{}).
-				Where("producer_attempt_id = ?", attempt.ID).Count(&artifactCount).Error; err != nil {
-				return projectionResponse{}, err
-			}
+		// Count the public deliverables, not internal records or saved revisions.
+		artifacts, err := ordinaryAttemptArtifacts(ctx, db, session, attempt, graph, "", hiddenSlots)
+		if err != nil {
+			return projectionResponse{}, err
 		}
 		duration := attempt.UpdatedAt.Sub(attempt.CreatedAt).Seconds()
 		if duration < 0 {
 			duration = 0
 		}
+		var pending struct {
+			InputRequired json.RawMessage `json:"input_required"`
+		}
+		if attempt.TerminalCode == "WORKFLOW_INPUT_REQUIRED" {
+			_ = json.Unmarshal([]byte(attempt.ResultJSON), &pending)
+		}
 		attemptHistory[attempt.StepID] = append(attemptHistory[attempt.StepID], attemptHistoryDTO{
-			AttemptID: attempt.ID, Attempt: attempt.Attempt, TaskID: attempt.TaskID, Status: attempt.Status, Validity: validity,
+			FencingGeneration: attempt.FencingGeneration, ExecutorHost: attempt.ExecutorHost, AttemptID: attempt.ID, Attempt: attempt.Attempt, TaskID: attempt.TaskID, Status: attempt.Status, TerminalCode: attempt.TerminalCode, Validity: validity,
 			IntentContext: intentMap[attempt.StepID],
-			DurationSec:   duration, ArtifactCount: artifactCount, StartedAt: attempt.CreatedAt.UTC().Format(time.RFC3339), UpdatedAt: attempt.UpdatedAt.UTC().Format(time.RFC3339Nano),
+			InputRequired: pending.InputRequired,
+			DurationSec:   duration, ArtifactCount: int64(len(artifacts)), StartedAt: attempt.CreatedAt.UTC().Format(time.RFC3339), UpdatedAt: attempt.UpdatedAt.UTC().Format(time.RFC3339Nano),
 		})
 		var bindings []orm.WorkflowAttemptInputBinding
-		if err := db.WithContext(ctx).Where("attempt_id = ?", attempt.ID).Order("created_at ASC").Find(&bindings).Error; err != nil {
+		if err := db.WithContext(ctx).Where("attempt_id = ? AND source_type <> 'adaptive_reuse'", attempt.ID).Order("created_at ASC").Find(&bindings).Error; err != nil {
 			return projectionResponse{}, err
 		}
 		for _, binding := range bindings {
@@ -288,17 +290,46 @@ func projectSession(ctx context.Context, db *gorm.DB, session *orm.WorkflowSessi
 			}
 		}
 	}
-	display, err := displaystate.Read(db.WithContext(ctx), *session)
+	display, err := displaystate.ReadProjected(db.WithContext(ctx), *session, projection.Completed)
 	if err != nil {
 		return projectionResponse{}, err
 	}
-	if display.Status == "waiting" {
+	if display.Status == "waiting" || display.Status == "waiting_input" || display.Status == "paused" {
 		projection.Completed = false
 	}
+	previews := map[string]workflowstore.ArtifactPreview{}
+	if session.WorkflowID == "paper-writing" && session.Status != "stopped" && !session.Dismissed {
+		for _, row := range attempts {
+			if row.ExecutorHost != "external-agent" || row.Validity == "stale" ||
+				(row.Status != "claimed" && row.Status != "running") {
+				continue
+			}
+			preview, err := workflowstore.LatestArtifactPreview(ctx, db, session.ID, row.ID)
+			if err != nil {
+				return projectionResponse{}, err
+			}
+			if preview != nil && preview.StreamID == fmt.Sprintf("%s:%d", row.ID, row.FencingGeneration) {
+				previews[row.ID] = *preview
+			}
+		}
+	}
+	var adaptive map[string]string
+	if session.AdaptiveVersionID != "" {
+		var run orm.WorkflowAdaptiveRun
+		err := db.First(&run, "session_id=?", session.ID).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return projectionResponse{}, err
+		}
+		if err == nil {
+			adaptive = map[string]string{"result": run.Result, "acceptance": run.Acceptance, "reason": run.StopReason}
+		}
+	}
 	return projectionResponse{
-		Display: display,
-		Control: control,
-		Status:  session.Status, CurrentStepID: session.CurrentStepID,
+		AdaptiveRun:      adaptive,
+		ArtifactPreviews: previews,
+		Display:          display,
+		Control:          control,
+		Status:           session.Status, CurrentStepID: session.CurrentStepID,
 		SessionID: session.ID, StateVersion: session.StateVersion, GraphHash: graph.GraphHash, SchemaVersion: graph.SchemaVersion,
 		Projection: projection, Graph: graph, AttemptHistory: attemptHistory, InputWitnesses: inputWitnesses,
 	}, nil
@@ -322,11 +353,25 @@ func GetSessionProjection(w http.ResponseWriter, r *http.Request) {
 	var projection projectionResponse
 	err := store.DB().WithContext(r.Context()).Transaction(func(tx *gorm.DB) error {
 		var session orm.WorkflowSession
-		if err := tx.Where("id = ? AND dismissed = false", common.PathVar(r, "session_id")).First(&session).Error; err != nil {
+		// Dismissal hides the chat panel; an explicitly addressed, authorized run
+		// still needs its projection and event stream for historical viewing.
+		if err := tx.Where("id = ?", common.PathVar(r, "session_id")).First(&session).Error; err != nil {
 			return err
 		}
 		var err error
 		projection, err = projectSession(r.Context(), tx, &session)
+		// Recover previously completed runs masked by the old handoff projection.
+		if err == nil && projection.Projection.Completed && projection.Display.Status == "completed" && session.Status != SessionStatusCompleted {
+			locked, lockErr := artifactgraph.LockSession(tx, session.ID)
+			if lockErr != nil {
+				return lockErr
+			}
+			projection, err = projectSession(r.Context(), tx, locked)
+			if err == nil && projection.Projection.Completed && projection.Display.Status == "completed" && locked.Status != SessionStatusCompleted {
+				err = writeSessionProjection(r.Context(), tx, locked, projection)
+				projection.Status, projection.StateVersion = locked.Status, locked.StateVersion
+			}
+		}
 		return err
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -357,7 +402,7 @@ func persistRouteDecision(ctx context.Context, db *gorm.DB, sessionID, from, att
 }
 
 func freezeRouteDecision(ctx context.Context, db *gorm.DB, sessionID, from, taskID string) error {
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
 		session, err := artifactgraph.LockSession(tx, sessionID)
 		if err != nil {
 			return err
@@ -386,6 +431,10 @@ func freezeRouteDecision(ctx context.Context, db *gorm.DB, sessionID, from, task
 		}
 		if result.Control != nil && strings.TrimSpace(result.Control.NextStep) != "" {
 			target := strings.TrimSpace(result.Control.NextStep)
+			target, err = graphengine.ResolveRouteTarget(graph, from, target)
+			if err != nil {
+				return err
+			}
 			selected := graphengine.SelectRouteTarget(graph, from, target, decision)
 			if len(selected.Activated) != 1 || selected.Activated[0] != target {
 				return fmt.Errorf("control.next_step %q is not a reachable choice from %q", target, from)
@@ -406,6 +455,7 @@ func freezeRouteDecision(ctx context.Context, db *gorm.DB, sessionID, from, task
 // LazyMind's managed ChatAgent after a Host-neutral Attempt reaches terminal
 // state. Host transport and product names never enter the graph algorithm.
 func FinalizeHostAttempt(ctx context.Context, db *gorm.DB, sessionID, stepID, attemptID, status string) error {
+	status = executionstatus.Normalize(status)
 	return common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
 		// Retry admission uses the same lock. Recheck the callback's identity
 		// after acquiring it so an obsolete attempt cannot end its replacement.
@@ -503,10 +553,8 @@ func finalizeHostAttempt(ctx context.Context, db *gorm.DB, sessionID, stepID, at
 			return nil
 		}
 		return freezeRouteDecision(ctx, db, sessionID, stepID, attemptID)
-	case "failed":
-		return UpdateSessionStatus(ctx, db, sessionID, SessionStatusFailed)
-	case "cancelled", "interrupted":
-		return UpdateSessionStatus(ctx, db, sessionID, SessionStatusWaiting)
+	case "failed", "canceled", "interrupted":
+		return reconcileRunStatus(ctx, db, &session)
 	default:
 		return gorm.ErrInvalidData
 	}
@@ -520,36 +568,12 @@ func reconcileSessionProjection(ctx context.Context, db *gorm.DB, session *orm.W
 	if err != nil {
 		return err
 	}
-	status := SessionStatusWaiting
-	if session.Status == "pausing" {
-		status = "pausing"
-	} else if projected.Projection.Completed {
-		status = SessionStatusCompleted
-	} else {
-		for _, id := range projected.Projection.Current {
-			switch projected.Projection.Nodes[id].Execution {
-			case "pending", "queued", "claimed", "running":
-				status = SessionStatusActive
-			case "failed":
-				if status != SessionStatusActive {
-					status = SessionStatusFailed
-				}
-			}
-		}
-		// A ready successor is part of the already admitted execution. Keep
-		// its preparation interval open until the driver advances or explicitly
-		// yields; no worker running between steps is not itself a failure.
-		if session.Status == SessionStatusActive && len(projected.Projection.Current) == 0 &&
-			len(projected.Projection.Ready) > 0 && projected.Display.Status == "running" {
-			status = SessionStatusActive
-		}
-	}
-	updates := map[string]any{
-		"status":        status,
-		"state_version": gorm.Expr("state_version + 1"),
-		"updated_at":    time.Now().UTC(),
-	}
-	if err := db.WithContext(ctx).Model(&orm.WorkflowSession{}).Where("id = ?", session.ID).Updates(updates).Error; err != nil {
+	return writeSessionProjection(ctx, db, session, projected)
+}
+
+func writeSessionProjection(ctx context.Context, db *gorm.DB, session *orm.WorkflowSession, projected projectionResponse) error {
+	status := projectedRunStatus(*session, projected)
+	if err := runstate.Write(db.WithContext(ctx), session, status, map[string]any{"state_version": gorm.Expr("state_version + 1")}); err != nil {
 		return err
 	}
 	session.Status, session.StateVersion = status, session.StateVersion+1

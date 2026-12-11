@@ -7,21 +7,28 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 
-	"lazymind/agentconnector/internal/agentexec"
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/localfile"
 )
 
 type managedConfigState struct {
-	configured bool
-	owned      bool
-	current    bool
-	command    string
-	arguments  []string
+	configured         bool
+	managedHome        string
+	owned              bool
+	current            bool
+	command            string
+	arguments          []string
+	reference          string
+	workflowConfigured bool
+	workflowReference  string
+	workflowCommand    string
+	workflowMismatch   bool
+	workflowOccupied   bool
 }
 
 type rawMCPFile map[string]json.RawMessage
@@ -30,11 +37,10 @@ func readManagedConfig(kind Kind, path, self, home, hostID string) (managedConfi
 	if kind == DeepSeekHarness {
 		return readDSHConfig(path, self, home, hostID)
 	}
-	root, servers, err := readJSONConfig(path)
+	_, servers, err := readJSONConfig(path)
 	if err != nil {
 		return managedConfigState{}, err
 	}
-	_ = root
 	rawEntry, exists := servers[serverName]
 	if !exists {
 		return managedConfigState{}, nil
@@ -50,14 +56,26 @@ func writeManagedConfig(kind Kind, path, self, home, hostID string, controlled b
 	if kind == DeepSeekHarness {
 		return writeDSHConfig(path, self, home, hostID, controlled)
 	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	unlock, err := localfile.Lock(path + ".lazymind-lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	root, servers, err := readJSONConfig(path)
 	if err != nil {
 		return err
 	}
-	if raw := servers[serverName]; raw != nil {
+
+	if raw, exists := servers[serverName]; exists {
 		var existing stdioMCPDefinition
-		if json.Unmarshal(raw, &existing) != nil || !stateForStdio(existing, self, home, hostID, kind).owned {
-			return errors.New("refusing to replace unmanaged LazyMind MCP entry")
+		if err := json.Unmarshal(raw, &existing); err != nil {
+			return err
+		}
+		if managedStdioHome(existing, kind, "") == "" {
+			return fmt.Errorf("MCP server %q already exists outside this integration", serverName)
 		}
 	}
 	if _, err := connectorconfig.Save(connectorconfig.Config{Home: home, Provider: string(kind), HostID: hostID, Controlled: kind == WorkBuddy}); err != nil {
@@ -68,6 +86,10 @@ func writeManagedConfig(kind Kind, path, self, home, hostID string, controlled b
 		return err
 	}
 	servers[serverName] = entry
+	return writeJSONConfig(path, root, servers)
+}
+
+func writeJSONConfig(path string, root rawMCPFile, servers map[string]json.RawMessage) error {
 	encodedServers, err := json.Marshal(servers)
 	if err != nil {
 		return err
@@ -80,25 +102,39 @@ func writeManagedConfig(kind Kind, path, self, home, hostID string, controlled b
 	return writeConfigFile(path, append(body, '\n'))
 }
 
-func removeManagedConfig(kind Kind, path string) error {
+func removeManagedConfig(kind Kind, path, home, hostID string) error {
 	if kind == DeepSeekHarness {
 		return removeDSHConfig(path)
 	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	unlock, err := localfile.Lock(path + ".lazymind-lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	root, servers, err := readJSONConfig(path)
 	if err != nil {
 		return err
 	}
+	raw, exists := servers[serverName]
+	if !exists {
+		return nil
+	}
+	var entry stdioMCPDefinition
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		return err
+	}
+	if !ownedManagedStdio(entry, home, hostID, kind, "") {
+		return fmt.Errorf("MCP server %q already exists outside this integration", serverName)
+	}
+
 	delete(servers, serverName)
-	encodedServers, err := json.Marshal(servers)
-	if err != nil {
-		return err
-	}
-	root["mcpServers"] = encodedServers
-	body, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeConfigFile(path, append(body, '\n'))
+	return writeJSONConfig(path, root, servers)
 }
 
 func readJSONConfig(path string) (rawMCPFile, map[string]json.RawMessage, error) {
@@ -122,6 +158,12 @@ func readJSONConfig(path string) (rawMCPFile, map[string]json.RawMessage, error)
 			return nil, nil, fmt.Errorf("decode mcpServers in %s: %w", path, err)
 		}
 	}
+	if root == nil {
+		root = rawMCPFile{}
+	}
+	if servers == nil {
+		servers = map[string]json.RawMessage{}
+	}
 	return root, servers, nil
 }
 
@@ -129,62 +171,108 @@ func managedStdio(self, home, hostID string, kind Kind) stdioMCPDefinition {
 	return stdioMCPDefinition{Type: "stdio", Command: self, Args: []string{"mcp", "proxy"}, Env: connectorconfig.Environment(connectorconfig.Path(home, string(kind), ""))}
 }
 
-func ownedStdio(entry stdioMCPDefinition, self, home string) bool {
-	if entry.Type != "" && entry.Type != "stdio" ||
-		!agentexec.SameExecutable(entry.Command, self) || len(entry.Args) != 2 ||
-		entry.Args[0] != "mcp" || entry.Args[1] != "proxy" {
+func stateForStdio(entry stdioMCPDefinition, self, home, hostID string, kind Kind) managedConfigState {
+	return stateForProfileStdio(entry, self, home, hostID, kind, "")
+}
+
+func stateForProfileStdio(entry stdioMCPDefinition, self, home, hostID string, kind Kind, profile string) managedConfigState {
+	owned := ownedManagedStdio(entry, home, hostID, kind, profile)
+	current := owned && sameManagedPath(entry.Command, self)
+	if reference := entry.Env[connectorconfig.EnvironmentKey]; reference != "" && current && kind == WorkBuddy {
+		c, err := connectorconfig.Load(reference)
+		current = err == nil && c.Controlled
+	}
+	state := managedConfigState{
+		configured: true, owned: owned,
+		current: current,
+		command: entry.Command, arguments: append([]string(nil), entry.Args...), reference: entry.Env[connectorconfig.EnvironmentKey],
+	}
+	state.managedHome = managedStdioHome(entry, kind, profile)
+	return state
+}
+
+// Identity is independent of an executable's lifetime: an upgrade may have
+// removed that executable already. Never infer ownership from its name alone.
+func ownedManagedStdio(entry stdioMCPDefinition, home, hostID string, kind Kind, profile string) bool {
+	if !isManagedProxy(entry) {
 		return false
 	}
-	if path := entry.Env[connectorconfig.EnvironmentKey]; path != "" {
-		config, err := connectorconfig.Load(path)
-		return err == nil && filepath.Clean(config.Home) == filepath.Clean(home)
+	if reference := entry.Env[connectorconfig.EnvironmentKey]; reference != "" {
+		_, err := loadLocalConnection(reference, home, hostID, kind, profile)
+		return err == nil
 	}
-	configuredHome := normalizedManagedHome(entry.Env["LAZYMIND_HOME"])
-	if configuredHome == home {
+	if home == "" || hostID == "" || !sameManagedPath(normalizedManagedHome(entry.Env["LAZYMIND_HOME"]), home) ||
+		entry.Env["LAZYMIND_AGENT_HOST_ID"] != hostID || entry.Env["LAZYMIND_AGENT_PROVIDER"] != string(kind) {
+		return false
+	}
+	if profile == "" {
 		return true
 	}
-	if configuredHome != "" || home == "" {
+	// Old DSH entries predate connector records. Their scoped pairing provides
+	// the profile identity; a home/host match alone must not claim another profile.
+	file := entry.Env["LAZYMIND_WORKFLOW_PAIRING_FILE"]
+	if filepath.Dir(file) != filepath.Join(home, "workflow-hosts") {
 		return false
 	}
-	userHome, err := os.UserHomeDir()
-	return err == nil && filepath.Clean(home) == filepath.Join(userHome, ".lazymind")
-}
-
-func currentStdio(entry stdioMCPDefinition, self, home, hostID string, kind Kind) bool {
-	if !ownedStdio(entry, self, home) || len(entry.Env) != 1 {
+	var pair struct {
+		Provider    string `json:"provider"`
+		Profile     string `json:"profile"`
+		ConnectorID string `json:"connector_id"`
+	}
+	body, err := os.ReadFile(file)
+	if err != nil || json.Unmarshal(body, &pair) != nil || pair.Profile != profile {
 		return false
 	}
-	c, err := connectorconfig.Load(entry.Env[connectorconfig.EnvironmentKey])
-	return err == nil && c.Provider == string(kind) && c.HostID == hostID && (kind != WorkBuddy || c.Controlled)
+	return pair.Provider == string(kind) || (pair.Provider == "" && kind == DeepSeekHarness && strings.HasPrefix(pair.ConnectorID, "dsh-"))
 }
 
-func stateForStdio(entry stdioMCPDefinition, self, home, hostID string, kind Kind) managedConfigState {
-	owned := ownedStdio(entry, self, home)
-	if reference := entry.Env[connectorconfig.EnvironmentKey]; reference != "" && owned {
-		c, err := connectorconfig.Load(reference)
-		owned = err == nil && c.Provider == string(kind) && c.HostID == hostID
-	}
-	if kind == WorkBuddy && !owned {
-		owned = legacyWorkBuddyStdio(entry, home, hostID)
-	}
-	return managedConfigState{
-		configured: true, owned: owned,
-		current: currentStdio(entry, self, home, hostID, kind),
-		command: entry.Command, arguments: append([]string(nil), entry.Args...),
-	}
+func isManagedProxy(entry stdioMCPDefinition) bool {
+	return (entry.Type == "" || entry.Type == "stdio") && filepath.IsAbs(entry.Command) &&
+		len(entry.Args) == 2 && entry.Args[0] == "mcp" && entry.Args[1] == "proxy"
 }
 
-// Older desktop packages wrote their staging path into WB. Match the exact
-// managed invocation and local identity before relocating that entry.
-func legacyWorkBuddyStdio(entry stdioMCPDefinition, home, hostID string) bool {
-	command := filepath.ToSlash(entry.Command)
-	return filepath.IsAbs(entry.Command) &&
-		strings.HasSuffix(command, "/LazyMind.app/Contents/Resources/runtime/bin/lazymind") &&
-		(entry.Type == "" || entry.Type == "stdio") && len(entry.Args) == 2 &&
-		entry.Args[0] == "mcp" && entry.Args[1] == "proxy" &&
-		home != "" && normalizedManagedHome(entry.Env["LAZYMIND_HOME"]) == home &&
-		hostID != "" && entry.Env["LAZYMIND_AGENT_HOST_ID"] == hostID &&
-		entry.Env["LAZYMIND_AGENT_PROVIDER"] == "workbuddy"
+func referenceHome(reference string, kind Kind, profile string) string {
+	if filepath.IsAbs(reference) {
+		home := filepath.Dir(filepath.Dir(reference))
+		if sameManagedPath(reference, connectorconfig.Path(home, string(kind), profile)) {
+			return home
+		}
+	}
+	return ""
+}
+
+func managedStdioHome(entry stdioMCPDefinition, kind Kind, profile string) string {
+	if !isManagedProxy(entry) {
+		return ""
+	}
+	if reference := entry.Env[connectorconfig.EnvironmentKey]; reference != "" {
+		return referenceHome(reference, kind, profile)
+	}
+	home := normalizedManagedHome(entry.Env["LAZYMIND_HOME"])
+	if filepath.IsAbs(home) && entry.Env["LAZYMIND_AGENT_HOST_ID"] != "" && entry.Env["LAZYMIND_AGENT_PROVIDER"] == string(kind) {
+		return home
+	}
+	return ""
+}
+
+func loadLocalConnection(reference, home, hostID string, kind Kind, profile string) (connectorconfig.Config, error) {
+	if home == "" || hostID == "" || !sameManagedPath(reference, connectorconfig.Path(home, string(kind), profile)) {
+		return connectorconfig.Config{}, errors.New("connection ownership mismatch")
+	}
+	c, err := connectorconfig.Load(reference)
+	if err == nil && (!sameManagedPath(c.Home, home) || c.HostID != hostID || c.Provider != string(kind) || !sameManagedPath(c.Profile, profile)) {
+		err = errors.New("connection ownership mismatch")
+	}
+	return c, err
+}
+
+// Compare registered paths without resolving an executable or a foreign mount.
+func sameManagedPath(left, right string) bool {
+	left, right = filepath.Clean(left), filepath.Clean(right)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(left, right)
+	}
+	return left == right
 }
 
 func normalizedManagedHome(value string) string {
@@ -234,10 +322,7 @@ func writeConfigFile(path string, body []byte) error {
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	if err := localfile.Replace(temporaryPath, path); err != nil {
-		return err
-	}
-	return os.Chmod(path, 0o600)
+	return localfile.Replace(temporaryPath, path)
 }
 
 func readDSHConfig(path, self, home, hostID string) (managedConfigState, error) {
@@ -245,19 +330,44 @@ func readDSHConfig(path, self, home, hostID string) (managedConfigState, error) 
 	if err != nil {
 		return managedConfigState{}, err
 	}
+	return dshConfigState(document, filepath.Dir(path), self, home, hostID), nil
+}
+
+func dshConfigState(document *yaml.Node, profile, self, home, hostID string) managedConfigState {
+	var state managedConfigState
+	var mcp stdioMCPDefinition
 	entry := findDSHEntry(document)
-	if entry == nil {
-		return managedConfigState{}, nil
+	if entry != nil {
+		mcp = scopedDSHStdio(document, entry)
+		state = stateForProfileStdio(mcp, self, home, hostID, DeepSeekHarness, profile)
 	}
-	stdio := decodeDSHStdio(entry)
-	state := stateForStdio(stdio, self, home, hostID, DeepSeekHarness)
-	if reference := stdio.Env[connectorconfig.EnvironmentKey]; reference != "" {
-		c, err := connectorconfig.Load(reference)
-		if err != nil || c.Profile != filepath.Dir(path) {
-			state.owned, state.current = false, false
+	for _, row := range yamlSequence(document).Content {
+		if scalarValue(row, "id") != dshWorkflowRow {
+			continue
 		}
+		config := mappingValue(row, "config")
+		state.workflowConfigured = scalarValue(row, "disabled") != "true"
+		state.workflowReference = scalarValue(config, "connectorConfig")
+		state.workflowCommand = scalarValue(config, "command")
+		if state.workflowReference != "" {
+			connection, err := loadLocalConnection(state.workflowReference, home, hostID, DeepSeekHarness, profile)
+			state.workflowMismatch = err != nil
+			state.workflowOccupied = !filepath.IsAbs(state.workflowCommand) || referenceHome(state.workflowReference, DeepSeekHarness, profile) == ""
+			state.workflowMismatch = state.workflowMismatch || state.workflowOccupied
+			// A current Workflow registration can identify a generated MCP row
+			// with a missing environment. Only explicit connect may adopt it.
+			if !state.workflowMismatch && state.workflowConfigured && connection.Controlled &&
+				isManagedProxy(mcp) && len(mcp.Env) == 0 && hasEmptyDSHMCPEnvironment(entry) &&
+				sameManagedPath(mcp.Command, self) && sameManagedPath(mcp.Command, state.workflowCommand) {
+				state.managedHome = home
+			}
+		} else if config != nil && !state.owned {
+			state.workflowOccupied = state.managedHome == "" || scalarValue(config, "pairingFile") == ""
+			state.workflowMismatch = true
+		}
+		break
 	}
-	return state, nil
+	return state
 }
 
 func writeDSHConfig(path, self, home, hostID string, controlled bool) error {
@@ -356,6 +466,19 @@ func dshEntryID(item *yaml.Node) string {
 	return scalarValue(insert.Content[0], "id")
 }
 
+func hasEmptyDSHMCPEnvironment(item *yaml.Node) bool {
+	config := mappingValue(mappingValue(item, "insert").Content[0], "config")
+	env := mappingValue(config, "env")
+	if env != nil && (env.Kind != yaml.MappingNode || len(env.Content) != 0) {
+		return false
+	}
+	// A YAML merge can supply env even when the MCP row omits the key.
+	var decoded struct {
+		Env map[string]any `yaml:"env"`
+	}
+	return config.Decode(&decoded) == nil && len(decoded.Env) == 0
+}
+
 func decodeDSHStdio(item *yaml.Node) stdioMCPDefinition {
 	insert := mappingValue(item, "insert")
 	if insert == nil || len(insert.Content) != 1 {
@@ -378,6 +501,29 @@ func decodeDSHStdio(item *yaml.Node) stdioMCPDefinition {
 		}
 	}
 	return result
+}
+
+// Older DSH packages kept the pairing reference on the Workflow row rather
+// than in MCP's env. Use it only as ownership evidence; never change those keys.
+func scopedDSHStdio(document, item *yaml.Node) stdioMCPDefinition {
+	entry := decodeDSHStdio(item)
+	if entry.Env[connectorconfig.EnvironmentKey] != "" || entry.Env["LAZYMIND_WORKFLOW_PAIRING_FILE"] != "" {
+		return entry
+	}
+	for _, row := range yamlSequence(document).Content {
+		if scalarValue(row, "id") != dshWorkflowRow {
+			continue
+		}
+		file := scalarValue(mappingValue(row, "config"), "pairingFile")
+		if file != "" {
+			if entry.Env == nil {
+				entry.Env = map[string]string{}
+			}
+			entry.Env["LAZYMIND_WORKFLOW_PAIRING_FILE"] = file
+		}
+		break
+	}
+	return entry
 }
 
 func newDSHEntry(self, configPath string) (*yaml.Node, error) {

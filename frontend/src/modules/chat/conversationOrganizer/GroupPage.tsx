@@ -34,7 +34,7 @@ export default function ConversationGroupPage() {
   const { t } = useTranslation();
   const modelGuard = useChatModelProviderGuard();
   const [group, setGroup] = useState<ConversationGroup | null>(null);
-  const namesLocked = useOrganizerNameLock(!group?.is_task_conv);
+  const namesLocked = useOrganizerNameLock(Boolean(group), Boolean(group?.is_task_conv));
   const [conversations, setConversations] = useState<ConversationGroupMember[]>([]);
   const [nextPageToken, setNextPageToken] = useState("");
   const [loading, setLoading] = useState(true);
@@ -85,13 +85,19 @@ export default function ConversationGroupPage() {
     setNextPageToken("");
     setEditing(false);
     setRenamingId(null);
-    const refresh = () => void load();
+    const refresh = (event?: Event) => {
+      if ((event as CustomEvent | undefined)?.detail?.deletedGroupId === groupId) {
+        navigate("/agent/chat/home", { replace: true });
+        return;
+      }
+      void load();
+    };
     refresh(); window.addEventListener(CONVERSATION_GROUPS_CHANGED_EVENT, refresh); window.addEventListener("focus", refresh);
     return () => { ++loadGeneration.current; window.removeEventListener(CONVERSATION_GROUPS_CHANGED_EVENT, refresh); window.removeEventListener("focus", refresh); };
-  }, [load]);
+  }, [load, groupId, navigate]);
 
   useEffect(() => {
-    if (group) selectChatConversationFilter(group.is_task_conv ? "task" : "normal");
+    if (group) selectChatConversationFilter(group.is_task_conv ? "task" : "normal", { remember: false });
   }, [group?.id, group?.is_task_conv, group?.kind]);
 
   const startChat = () => {
@@ -129,7 +135,7 @@ export default function ConversationGroupPage() {
       <Dropdown trigger={["click"]} menu={{ items: [
         { key: "pin", label: t(group.kind === "project" ? (group.pinned ? "conversationProject.unpin" : "conversationProject.pin") : (group.pinned ? "conversationOrganizer.unpinGroup" : "conversationOrganizer.pinGroup")), onClick: async () => { await updateGroupPlacement(group.id, { pinned: !group.pinned }); emitConversationGroupsChanged(); } },
         { key: "edit", label: t(group.kind === "project" ? "conversationProject.edit" : "conversationOrganizer.editGroup"), onClick: () => { form.setFieldsValue({ name: group.name, scope: group.scope }); setSaveError(""); setEditing(true); } },
-        { key: "remove", label: t(group.kind === "project" ? "conversationProject.remove" : "conversationOrganizer.removeGroup"), danger: true, onClick: () => Modal.confirm({ title: t(group.kind === "project" ? "conversationProject.removeConfirm" : "conversationOrganizer.removeConfirm", { name: group.name }), content: t(group.kind === "project" ? "conversationProject.removeHint" : "conversationOrganizer.removeHint", { count: group.total_member_count ?? group.member_count }), okText: t(group.kind === "project" ? "conversationProject.remove" : "conversationOrganizer.removeGroup"), cancelText: t("common.cancel"), onOk: async () => { await deleteConversationGroup(group.id); emitConversationGroupsChanged(); navigate("/agent/chat/home"); } }) },
+        { key: "remove", label: t(group.kind === "project" ? "conversationProject.remove" : "conversationOrganizer.removeGroup"), danger: true, onClick: () => Modal.confirm({ title: t(group.kind === "project" ? "conversationProject.removeConfirm" : "conversationOrganizer.removeConfirm", { name: group.name }), content: t(group.kind === "project" ? "conversationProject.removeHint" : "conversationOrganizer.removeHint", { count: group.total_member_count ?? group.member_count }), okText: t(group.kind === "project" ? "conversationProject.remove" : "conversationOrganizer.removeGroup"), okButtonProps: { danger: true }, cancelText: t("common.cancel"), onOk: async () => { await deleteConversationGroup(group.id); emitConversationGroupsChanged(group.id); } }) },
       ] }}><Button type="text" icon={<MoreOutlined />} aria-label={t("conversationOrganizer.groupMore", { name: group.name })} /></Dropdown>
     </header>
     {group.kind === "project" ? <p>{group.path}</p> : <div className="conversation-group-page-scope">
@@ -137,7 +143,7 @@ export default function ConversationGroupPage() {
       <Button type="link" size="small" icon={<EditOutlined />} onClick={() => { form.setFieldsValue({ name: group.name, scope: group.scope }); setSaveError(""); setEditing(true); }}>{t(group.scope ? "conversationOrganizer.editGroupShort" : "conversationOrganizer.fillScope")}</Button>
     </div>}
     <div className="conversation-group-page-composer-hint">{t("conversationOrganizer.groupComposerHint", { name: group.name })}</div>
-    <div className="conversation-group-page-composer"><ChatInput runInBackground={Boolean(group.is_task_conv)} draftGroupId={group.id} disabled={!modelGuard.canChat} disabledReason={t(modelGuard.isChecking ? "chat.modelProviderChecking" : "chat.modelProviderRequiredTitle")} embeddingReady={modelGuard.embeddingReady} multimodalEmbeddingReady={modelGuard.multimodalEmbeddingReady} rerankReady={modelGuard.rerankReady} value={prompt} onChange={setPrompt} isChatContent={false} showHistoryButton={false} showHistoryList={false} showPromptSuggestions={false} chatConfig={chatConfig} setChatConfig={setChatConfig} placeholder={t("conversationOrganizer.composerPlaceholder", { name: group.name })} setIsChatContent={value => { if (value) startChat(); }} /></div>
+    <div className="conversation-group-page-composer"><ChatInput runInBackground={Boolean(group.is_task_conv)} draftGroupId={group.id} disabled={!modelGuard.canChat} disabledReason={t(modelGuard.isChecking ? "chat.modelProviderChecking" : "chat.modelProviderRequiredTitle")} embeddingReady={modelGuard.embeddingReady} vlmReady={modelGuard.vlmReady} multimodalEmbeddingReady={modelGuard.multimodalEmbeddingReady} rerankReady={modelGuard.rerankReady} value={prompt} onChange={setPrompt} isChatContent={false} showHistoryButton={false} showHistoryList={false} showPromptSuggestions={false} chatConfig={chatConfig} setChatConfig={setChatConfig} placeholder={t("conversationOrganizer.composerPlaceholder", { name: group.name })} setIsChatContent={value => { if (value) startChat(); }} /></div>
     <section className="conversation-group-page-list">
       <div className="conversation-group-page-list-heading">{t(group.kind === "project" ? "conversationProject.conversations" : "conversationOrganizer.groupConversations")}<span>{group.member_count}</span></div>
       {conversations.length === 0 ? <div className="conversation-group-page-empty"><Empty description={t("conversationOrganizer.empty")} /><Button type="primary" icon={<PlusOutlined />} onClick={startChat}>{t("conversationOrganizer.startFirst")}</Button></div> : <ScopedConversationList items={conversations} scope={`${groupId}:${assistants || ""}`} disabled={loading || sorting || Boolean(renamingId)}

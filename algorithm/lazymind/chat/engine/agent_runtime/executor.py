@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import re
 import types
@@ -43,6 +44,10 @@ from .tool_call_guard import (
 )
 from .tool_limit_control import tool_limit_decision_coordinator
 from .skill_sandbox import configure_skill_sandbox
+
+
+# Older LazyLLM releases deliver context notices but do not persist them in history.
+_SUPPORTS_PERSIST_MODEL_CONTEXT = 'persist_model_context' in inspect.signature(_agent_mod.ReactAgent).parameters
 
 
 def _sanitize_tools(tools: list[Any]) -> list[Any]:
@@ -114,10 +119,24 @@ def _skill_filesystem(fs: Any, skills_dir: Optional[str]) -> Any:
     return fs
 
 
+AGENT_MODULE_TRACE = {
+    'by_class': {
+        'FunctionCall': False, 'ToolManager': False,
+        'Pipeline': False, 'Diverter': False,
+        'ReactAgent': False, 'FallbackLLM': False, 'CancellableLLM': False,
+    },
+    'by_name': {
+        '_build_history': False, '_post_action': False,
+        '_safe_call': False, '_indexed_call': False, '_stop': False,
+    },
+}
+
+
 class AgentInvocation:
     """LazyLLM-traceable boundary for one in-process agent invocation."""
 
-    __span_name__ = 'invoke_agent'
+    __span_name__ = 'ChatAgent'
+    __trace_exclude__ = {'plan'}
     _type = 'agent'
     _agent_name = 'ChatAgent'
 
@@ -129,6 +148,11 @@ class AgentInvocation:
 
     def __call__(self):
         return self._executor.stream_agent(self._agent, self._plan)
+
+    def stream(self, **trace_context):
+        if not lazyllm.config['trace_enabled']:
+            return self()
+        return lazyllm.enable_trace(self, **trace_context)
 
 
 class _ChatWithoutTools(_agent_mod.ReactAgent):
@@ -149,13 +173,21 @@ class AgentExecutor:
 
         options = plan.execution_options
         from lazymind.model_features import feature_is_enabled
-        tools_enabled = feature_is_enabled('tool_calling', options.llm_config)
+        tools_enabled = options.allow_tools and feature_is_enabled('tool_calling', options.llm_config)
         llm = bounded_model_for_role(llm, options.llm_config)
         fallback_state = None
         if options.model_candidates and not options.context_preview:
             from .model_fallback import FallbackLLM, create_fallback_state
             fallback_state = create_fallback_state(llm, options)
-            llm = FallbackLLM(fallback_state, cancel_check=options.extra_stop_condition)
+            llm = FallbackLLM(fallback_state, cancel_check=options.extra_stop_condition,
+                              attempt_timeout=options.model_attempt_timeout_seconds,
+                              visual_tool_input=options.visual_tool_input)
+        elif (options.extra_stop_condition is not None and not options.context_preview
+              and isinstance(llm, lazyllm.OnlineChatModule)):
+            from .model_cancellation import CancellableLLM
+            llm = CancellableLLM(llm, cancel_check=options.extra_stop_condition,
+                                 attempt_timeout=options.model_attempt_timeout_seconds,
+                                 visual_tool_input=options.visual_tool_input)
         keep_full_turns = options.keep_full_turns
         if keep_full_turns is None:
             keep_full_turns = int(_cfg['agentic_keep_full_turns'])
@@ -172,7 +204,10 @@ class AgentExecutor:
                 summarizer=llm.auxiliary_call if fallback_state is not None else None,
                 budget_provider=(lambda: fallback_state.budget) if fallback_state is not None else None,
                 workspace=options.workspace,
+                first_exposure_tool_bytes=options.first_exposure_tool_bytes,
             )
+        if history_compactor is not None and options.history_compactor_wrapper is not None:
+            history_compactor = options.history_compactor_wrapper(history_compactor)
         run_id = uuid.uuid4().hex[:12]
         observer = (
             make_runtime_observer(
@@ -264,7 +299,7 @@ class AgentExecutor:
             'force_summarize_context': plan.force_summarize_context,
             'on_max_retries': (
                 tool_limit_decision_coordinator.on_max_retries
-                if plan.role == AgentRole.CHAT else None
+                if plan.role == AgentRole.CHAT and options.allow_round_extension else None
             ),
         }
         optional = {
@@ -286,6 +321,8 @@ class AgentExecutor:
             'final_summary_call': (
                 (lambda prompt: llm.auxiliary_call('', prompt)) if fallback_state is not None else None),
         }
+        if options.persist_model_context and _SUPPORTS_PERSIST_MODEL_CONTEXT:
+            kwargs['persist_model_context'] = True
         kwargs.update({key: value for key, value in optional.items() if value is not None})
         if not tools_enabled:
             kwargs['enable_builtin_tools'] = False
@@ -317,7 +354,7 @@ class AgentExecutor:
         agent._tools_manager = ToolExecutionMiddleware(
             CitationResultMiddleware(agent._tools_manager),
             failure_policy=FailureRetryPolicy(options.tool_failure_limits),
-            call_quota=ToolCallQuota(options.tool_call_limits),
+            call_quota=ToolCallQuota(options.tool_call_limits, observer=options.tool_call_budget_observer),
             argument_limits={name: DEFAULT_ARGUMENT_REPAIR_LIMIT for name in plan.stop_tools},
             expanded_round_limit=(options.expanded_round_limit if options.expanded_round_limit is not None
                                   else max(2, int(_cfg['agentic_expanded_max_rounds']))),
@@ -360,8 +397,20 @@ class AgentExecutor:
 
     @staticmethod
     def runtime_llm(agent: Any) -> Any:
-        """Return the module that actually issued the agent's model calls."""
+        """Return the configured module that actually issues model calls.
+
+        ReactAgent creates its FunctionCall model lazily.  Resolving the model
+        before ``build_agent`` returns the unconfigured source model instead of
+        the shared copy carrying the agent prompt, formatter, and history.  A
+        stream hook installed on that source model can therefore bypass the
+        complete model request context.
+        """
         function_call = getattr(agent, '_fc', None)
+        if function_call is None:
+            build_agent = getattr(agent, 'build_agent', None)
+            if callable(build_agent):
+                build_agent()
+                function_call = getattr(agent, '_fc', None)
         function_call_llm = getattr(function_call, '_llm', None)
         if function_call_llm is not None:
             return function_call_llm
@@ -430,6 +479,10 @@ class AgentExecutor:
                        for error in self._exception_chain(exc)):
                     yield 'event', {'tag': 'model_fallback_failed', 'fallback_code': 'runtime_failure'}
                 terminal = self._find_model_terminal(exc)
+                if terminal:
+                    terminal_summary = {key: terminal.get(key) for key in (
+                        'model_call_id', 'kind', 'finish', 'attempt_count', 'duration_ms', 'usage')}
+                    lazyllm.LOG.warning(f'[AgentExecutor] failed model call terminal: {terminal_summary}')
                 model_call_id = str((terminal or {}).get('model_call_id') or '')
                 if terminal and model_call_id not in finished_model_calls:
                     if getattr(agent, '_model_fallback_state', None) is None:

@@ -74,6 +74,7 @@ func init() {
 
 	for _, source := range []string{
 		"current memory operation failed",
+		"query user profile status failed",
 		"memory module is not configured",
 		"memory store db is not configured",
 		"episode repository unavailable",

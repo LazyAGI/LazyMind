@@ -479,6 +479,9 @@ func (c *HTTPCoreClient) doJSON(ctx context.Context, method, endpoint string, in
 	}
 	httpReq.Header.Set("Accept", "application/json")
 	c.setAuthHeaders(httpReq, userID, userName)
+	if method == http.MethodPost && endpoint == "/datasets" && c.internalToken != "" {
+		httpReq.Header.Set("X-LazyMind-Internal-Token", c.internalToken)
+	}
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
 		return err
@@ -564,14 +567,16 @@ func encodeBody(in any) (io.Reader, error) {
 
 func decodeCoreError(resp *http.Response) error {
 	var body map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&body)
+	decoder := json.NewDecoder(resp.Body)
+	decoder.UseNumber()
+	_ = decoder.Decode(&body)
 	code := stringFromAny(body["code"])
 	message := stringFromAny(body["message"])
 	if code == "" {
 		code = ErrCodeCoreSubmitFailed
-	}
-	if resp.StatusCode == http.StatusConflict {
-		code = ErrCodeIdempotencyKeyReused
+		if resp.StatusCode == http.StatusConflict {
+			code = ErrCodeIdempotencyKeyReused
+		}
 	}
 	return &Error{Code: code, Message: message, StatusCode: resp.StatusCode, Body: body}
 }

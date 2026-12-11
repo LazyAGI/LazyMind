@@ -3,10 +3,11 @@
 interface ImportMetaEnv {
   readonly VITE_API_BASE_URL: string;
   readonly VITE_LAZYMIND_MODE?: string;
-  readonly VITE_VOCABULARY_ENABLED?: string;
   readonly VITE_HIDE_EVO?: string;
   readonly VITE_APP_LOGO?: string;
   readonly VITE_APP_CHAT_TITLE?: string;
+  readonly VITE_APP_VERSION?: string;
+  readonly VITE_USER_AGREEMENT_VERSION?: string;
 }
 
 interface ImportMeta {
@@ -17,6 +18,10 @@ declare global {
   interface Window {
     BASENAME?: string;
     lazymindDesktop?: {
+      collectMarkdownImages?: (file: File, references: string[]) => Promise<{
+        images: import('./modules/chat/utils/markdownImages').LocalMarkdownImage[]; warnings: string[];
+      }>;
+      appVersion?: () => Promise<string>;
       recordingNativeStart?: () => Promise<{ session_id: string; startedAt: number }>;
       recordingNativeStop?: (id: string) => Promise<import("./modules/chat/components/SkillRecording/nativeCapture").NativeRecordingResult>;
       recordingNativeCancel?: () => Promise<void>;
@@ -45,9 +50,11 @@ declare global {
       clearObsidianRoot?: () => Promise<unknown> | unknown;
       exportDiagnostics?: () => Promise<string> | string;
       openCloudLogin?: (url: string) => Promise<unknown> | unknown;
+      openGitHubCLIAuthorization?: (url: string) => Promise<unknown> | unknown;
       openCloudRegister?: () => Promise<unknown> | unknown;
       openCloudTokenPlan?: (url: string) => Promise<unknown> | unknown;
       notifyAppReady?: () => void;
+      openExternal?: (url: string) => Promise<void>;
     };
   }
 }

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
 	"gorm.io/gorm"
@@ -23,6 +24,16 @@ import (
 
 func controlledService(t *testing.T) (*Service, *gorm.DB, Execution) {
 	t.Helper()
+	service, db := prepareControlledService(t)
+	execution, err := service.Begin(t.Context(), "owner", "session-1", "attempt-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service, db, execution
+}
+
+func prepareControlledService(t *testing.T) (*Service, *gorm.DB) {
+	t.Helper()
 	service, db := hostedTestService(t)
 	service.Completion = &execution.Service{DB: db, Store: service.Store, Attempts: service.Attempts, Contexts: service.Contexts}
 	if err := db.AutoMigrate(&orm.WorkflowReviewCheckpoint{}, &orm.WorkflowHostAction{}, &orm.WorkflowApprovalPreference{}, &orm.WorkflowTransitionCommand{}); err != nil {
@@ -35,11 +46,7 @@ func controlledService(t *testing.T) (*Service, *gorm.DB, Execution) {
 	if err := db.Model(&orm.WorkflowSessionStep{}).Where("id = ?", "attempt-1").Update("review_required", true).Error; err != nil {
 		t.Fatal(err)
 	}
-	execution, err := service.Begin(context.Background(), "owner", "session-1", "attempt-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return service, db, execution
+	return service, db
 }
 
 func successfulSubmission(handle string) testCompletion {
@@ -68,7 +75,7 @@ func TestControlSnapshotSharesNativeDocumentCapabilities(t *testing.T) {
 	oldDB, oldState := corestore.DB(), corestore.State()
 	corestore.Init(db, db, nil)
 	t.Cleanup(func() { corestore.Init(oldDB, oldDB, oldState) })
-	read := func(handler http.HandlerFunc) []map[string]any {
+	read := func(handler http.HandlerFunc, external bool) []map[string]any {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodGet, "/workflow-sessions/session-1", nil)
 		r = mux.SetURLVars(r, map[string]string{"session_id": "session-1"})
@@ -82,16 +89,40 @@ func TestControlSnapshotSharesNativeDocumentCapabilities(t *testing.T) {
 			Data struct {
 				Session struct {
 					Slots []map[string]any `json:"slots"`
+					Steps []struct {
+						ID        string `json:"id"`
+						SessionID string `json:"session_id"`
+						Ordinary  *struct {
+							Title          string            `json:"title"`
+							StageArtifacts []json.RawMessage `json:"stage_artifacts"`
+							Pages          struct {
+								StageArtifacts struct {
+									Total int `json:"total"`
+								} `json:"stage_artifacts"`
+							} `json:"pages"`
+						} `json:"ordinary"`
+					} `json:"steps"`
+					Runs []json.RawMessage `json:"ordinary_runs"`
 				} `json:"session"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
+		if external {
+			session := result.Data.Session
+			if len(session.Steps) != 1 || session.Steps[0].ID != "attempt-1" || session.Steps[0].SessionID != "session-1" {
+				t.Fatalf("external execution history lost identity: %+v", session.Steps)
+			}
+			step := session.Steps[0]
+			if step.Ordinary == nil || step.Ordinary.Title == "" || len(step.Ordinary.StageArtifacts) != 1 || step.Ordinary.Pages.StageArtifacts.Total != 1 || len(session.Runs) != 1 {
+				t.Fatalf("external snapshot lost public execution evidence: %+v", session)
+			}
+		}
 		return result.Data.Session.Slots
 	}
-	native := read(workflowcore.GetSessionDetail)
-	external := read((workflowcore.WorkflowControlHandler{Service: workflowcore.WorkflowControlService{DB: db}}).Read)
+	native := read(workflowcore.GetSessionDetail, false)
+	external := read((workflowcore.WorkflowControlHandler{Service: workflowcore.WorkflowControlService{DB: db}}).Read, true)
 	if len(native) != 1 || len(external) != 1 {
 		t.Fatalf("slots: native=%v external=%v", native, external)
 	}
@@ -169,6 +200,77 @@ func TestControlledStaleHandleCannotPublishArtifacts(t *testing.T) {
 	db.Model(&orm.WorkflowSlotRevision{}).Count(&count)
 	if count != 0 {
 		t.Fatal("a fenced worker polluted the selected artifacts")
+	}
+}
+
+func TestControlledClaimRetryReturnsTheSameLiveLease(t *testing.T) {
+	service, _ := prepareControlledService(t)
+	claim := func(id string) (int, Execution) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"claim_id":"`+id+`"}`))
+		request = mux.SetURLVars(request, map[string]string{"session_id": "session-1", "attempt_id": "attempt-1"})
+		request.Header.Set("X-User-Id", "owner")
+		response := httptest.NewRecorder()
+		(Handler{Service: service}).Begin(response, request)
+		var envelope struct {
+			Result Execution `json:"result"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		return response.Code, envelope.Result
+	}
+	status, original := claim("begin-command")
+	if status != http.StatusOK || original.ExecutionHandle == "" {
+		t.Fatalf("claim failed: HTTP %d", status)
+	}
+	status, replay := claim("begin-command")
+	if status != http.StatusOK || replay.ExecutionHandle != original.ExecutionHandle || !replay.LeaseExpires.Equal(original.LeaseExpires) {
+		t.Fatalf("claim did not replay the live lease: HTTP %d", status)
+	}
+	if status, _ := claim("another-command"); status != http.StatusConflict {
+		t.Fatalf("a second claim succeeded: HTTP %d", status)
+	}
+	if _, err := service.Resume(t.Context(), "owner", "session-1", "attempt-1"); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := claim("begin-command"); status != http.StatusConflict {
+		t.Fatalf("a revoked claim was replayed: HTTP %d", status)
+	}
+}
+
+func TestHostedHeartbeatRenewsOnlyTheCurrentLiveLease(t *testing.T) {
+	service, db, execution := controlledService(t)
+	setExpiry := func(expires time.Time) {
+		t.Helper()
+		if err := db.Model(&orm.WorkflowSessionStep{}).Where("id = ?", execution.ExecutionID).Update("lease_expires_at", expires).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	pendingExpiry := time.Now().UTC().Add(15 * time.Second)
+	setExpiry(pendingExpiry)
+	if _, err := service.Heartbeat(t.Context(), "owner", "session-1", execution.ExecutionID, "old-handle"); err == nil {
+		t.Fatal("heartbeat accepted a stale handle")
+	}
+	expires, err := service.Heartbeat(t.Context(), "owner", "session-1", execution.ExecutionID, execution.ExecutionHandle)
+	if err != nil || !expires.After(pendingExpiry) {
+		t.Fatalf("heartbeat did not renew the lease: %v %v", expires, err)
+	}
+	setExpiry(time.Now().UTC().Add(-time.Minute))
+	if _, err := service.Heartbeat(t.Context(), "owner", "session-1", execution.ExecutionID, execution.ExecutionHandle); err == nil {
+		t.Fatal("heartbeat revived an expired lease")
+	}
+	var session orm.WorkflowSession
+	if err := db.First(&session, "id = ?", "session-1").Error; err != nil {
+		t.Fatal(err)
+	}
+	state, err := controlstore.Read(db, session)
+	if err != nil || len(state.ActiveExecutionIDs) != 0 || !reflect.DeepEqual(state.ExpiredExecutionIDs, []string{execution.ExecutionID}) {
+		t.Fatalf("expired execution was not visible as recoverable: %+v %v", state, err)
+	}
+	resumed, err := service.Resume(t.Context(), "owner", "session-1", execution.ExecutionID)
+	if err != nil || resumed.ExecutionHandle == execution.ExecutionHandle {
+		t.Fatalf("resume did not issue a new handle: %v", err)
 	}
 }
 
@@ -280,7 +382,7 @@ func TestConfirmationCannotAcceptADeletedRequiredOutput(t *testing.T) {
 }
 
 func TestApprovalPreferenceEntryPointsShareFuturePolicy(t *testing.T) {
-	for _, scope := range []string{"step", "following"} {
+	for _, scope := range []string{"step", "following", "session"} {
 		for _, entry := range []string{"preference", "confirmation"} {
 			t.Run(scope+"/"+entry, func(t *testing.T) {
 				service, db, execution := controlledService(t)
@@ -293,7 +395,7 @@ func TestApprovalPreferenceEntryPointsShareFuturePolicy(t *testing.T) {
 				if entry == "preference" {
 					corestore.Init(db, nil, nil)
 					t.Cleanup(func() { corestore.Init(nil, nil, nil) })
-					body, _ := json.Marshal(map[string]any{"step_id": review.StepID, "scope": scope, "approval_required": false})
+					body, _ := json.Marshal(map[string]any{"step_id": review.StepID, "scope": scope, "approval_required": false, "expected_state_version": result.Control.StateVersion})
 					request := func(mcp bool) *http.Request {
 						r := httptest.NewRequest(http.MethodPost, "/workflow-sessions/session-1:approval-preference", strings.NewReader(string(body)))
 						r = mux.SetURLVars(r, map[string]string{"session_id": "session-1"})
@@ -330,7 +432,18 @@ func TestApprovalPreferenceEntryPointsShareFuturePolicy(t *testing.T) {
 				if scope == "following" {
 					step = "*"
 				}
-				if len(preferences) != 1 || preferences[0].StepID != step || preferences[0].ApprovalRequired {
+				if scope == "session" {
+					if len(preferences) != 0 {
+						t.Fatalf("current run leaked into future policy: %+v", preferences)
+					}
+					var session orm.WorkflowSession
+					if err := db.First(&session, "id = ?", "session-1").Error; err != nil {
+						t.Fatal(err)
+					}
+					if session.ApprovalMode != "auto" || session.WorkflowMode != "auto" {
+						t.Fatalf("current run mode: %+v", session)
+					}
+				} else if len(preferences) != 1 || preferences[0].StepID != step || preferences[0].ApprovalRequired {
 					t.Fatalf("future approval policy: %+v", preferences)
 				}
 				var current orm.WorkflowReviewCheckpoint

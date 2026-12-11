@@ -49,7 +49,7 @@ func notificationPaths() map[string]any {
 	for _, entry := range []struct{ Path, Method, Input, Output, Description string }{
 		{"/user/notification-preferences", "get", "", "NotificationPreferences", "Read scheduled-task notification defaults and global gate"},
 		{"/user/wechat-notification-targets", "get", "", "WeChatNotificationTargets", "List unique confirmed WeChat recipients from owned saved schedule notification rules; does not check connectivity"},
-		{"/user/notification-preferences", "patch", "NotificationPreferencesPatch", "NotificationPreferences", "Compare revision; closing requires the exact current affected run IDs"},
+		{"/user/notification-preferences", "patch", "NotificationPreferencesPatch", "NotificationPreferences", "Compare revision; closing requires confirmation of every currently affected run; completed confirmed runs do not require another confirmation"},
 		{"/schedules/{schedule_id}/notifications", "get", "", "ScheduleNotificationView", "Read configuration and current channel availability"},
 		{"/schedules/{schedule_id}/notifications", "put", "ScheduleNotificationUpdate", "ScheduleNotificationView", "Update next-run configuration with an independent revision"},
 		{"/schedules/{schedule_id}/notifications:reset", "post", "ScheduleNotificationReset", "ScheduleNotificationView", "Copy current defaults into this schedule"},
@@ -96,7 +96,7 @@ func notificationPaths() map[string]any {
 		if entry.method == "put" {
 			params = append(params, param("path", "schedule_id", true, strSchema()))
 		}
-		operation := op("Save schedule and optional notification draft atomically", params, jsonBody(scheduleBody, true), response(200, "Schedule", obj(prop("id", strSchema()), prop("name", strSchema()))))
+		operation := op("Save schedule and optional notification draft atomically", params, jsonBody(scheduleBody, true), response(200, "Schedule", refSchema("ScheduleResponse")))
 		operation["description"] = "notification is optional. Omission retains legacy defaults on creation and preserves the rule on update. Send config or clear:true, not both. Updates compare notification.revision; conflicts roll back all task edits. Creation ignores the supplied revision. Runs and history are unchanged."
 		operation["tags"] = []string{"TaskNotifications"}
 		paths[entry.path] = map[string]any{entry.method: operation}

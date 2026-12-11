@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,10 +69,10 @@ func TestUpstreamModelUsesTypedMetadataAndExactInputLimit(t *testing.T) {
 	}{
 		{name: "typed image", json: `{"name":"opaque-model","model_type":"text2image","input":["text","image"],"output":["text","image"]}`, typeName: "text2image"},
 		{name: "typed embed", json: `{"name":"opaque-model","model_type":"multimodal_embedding","input":["text","image"],"output":["text"]}`, typeName: "multimodal_embedding"},
-		{name: "explicit input", json: `{"name":"gpt-4o","input":["text"],"output":["text"],"context":200000,"max_input":123456}`, typeName: "llm", tokens: "123456"},
+		{name: "context is not input ceiling", json: `{"name":"gpt-6-sol","input":["text"],"output":["text"],"context":1050000,"max_input":922000,"max_output":128000}`, typeName: "llm", tokens: "1050000"},
 		{name: "context beats legacy window", json: `{"name":"gpt-4o","input":["text"],"output":["text"],"context":1000000}`, typeName: "llm", tokens: "1000000"},
 		{name: "binary window exact", json: `{"name":"unknown-chat","input":["text"],"output":["text"],"context":131072}`, typeName: "llm", tokens: "131072"},
-		{name: "embedding input", json: `{"name":"opaque-model","model_type":"embed","input":["text"],"output":["text"],"context":8192,"max_input":8191}`, typeName: "embed", tokens: "8191"},
+		{name: "embedding context", json: `{"name":"opaque-model","model_type":"embed","input":["text"],"output":["text"],"context":8192,"max_input":8191}`, typeName: "embed", tokens: "8192"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var item upstreamCatalogModel
@@ -88,12 +89,19 @@ func TestUpstreamModelUsesTypedMetadataAndExactInputLimit(t *testing.T) {
 
 func TestBundledUpstreamCatalogHasModalities(t *testing.T) {
 	path := "../config/upstream_model_catalog.json"
-	if _, err := os.Stat(path); err != nil {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
 		t.Skip("upstream catalog is fetched at image build time and is not checked in")
 	}
-	catalog, err := loadUpstreamCatalog("../config/upstream_model_catalog.json")
 	if err != nil {
-		t.Fatalf("load upstream catalog: %v", err)
+		t.Fatal(err)
+	}
+	var catalog struct {
+		upstreamCatalogFile
+		Sources []string `json:"sources"`
+	}
+	if err := json.Unmarshal(raw, &catalog); err != nil {
+		t.Fatal(err)
 	}
 	var found *upstreamCatalogModel
 	for i := range catalog.Providers["Claude"] {
@@ -109,8 +117,14 @@ func TestBundledUpstreamCatalogHasModalities(t *testing.T) {
 	if !containsModality(found.Input, "image") || !containsModality(found.Input, "text") || !containsModality(found.Output, "text") {
 		t.Fatalf("unexpected modalities: %+v", found)
 	}
-	if len(catalog.Providers["OpenRouter"]) == 0 {
-		t.Fatal("OpenRouter catalog is empty")
+	router := catalog.Providers["OpenRouter"]
+	if router == nil {
+		t.Fatal("upstream catalog is missing the OpenRouter model list")
+	}
+	for _, source := range catalog.Sources {
+		if strings.HasPrefix(source, "https://openrouter.ai/") && len(router) == 0 {
+			t.Fatal("catalog lists OpenRouter as a source but contains no OpenRouter models")
+		}
 	}
 }
 

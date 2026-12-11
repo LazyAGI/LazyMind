@@ -120,9 +120,12 @@ func SetActiveProviderKey(w http.ResponseWriter, r *http.Request) {
 		if err := saveActiveProviderKey(tx, &parent, req.GroupID, req.KeyID, verified, now); err != nil {
 			return err
 		}
-		return refreshProviderSelectionBackup(tx, parent, now)
+		return refreshProviderSelectionBackup(tx, parent, "", now)
 	})
 	if err != nil {
+		if replyEmbeddingMutationConflict(w, err) {
+			return
+		}
 		if errors.Is(err, errConnectionChanged) {
 			common.ReplyErr(w, err.Error(), http.StatusConflict)
 		} else {
@@ -143,6 +146,15 @@ func keyMatchingID(groupID, keyID, pool string) string {
 }
 
 func saveActiveProviderKey(tx *gorm.DB, parent *orm.UserModelProvider, groupID, keyID string, verified bool, now time.Time) error {
+	return saveActiveProviderKeyWithGuard(tx, parent, groupID, keyID, verified, now, true)
+}
+
+func saveActiveProviderKeyWithGuard(tx *gorm.DB, parent *orm.UserModelProvider, groupID, keyID string, verified bool, now time.Time, guard bool) error {
+	if guard && (parent.ActiveKeyGroupID != groupID || parent.ActiveKeyID != keyID) {
+		if err := guardEmbeddingRuntimeMutation(tx, parent.CreateUserID, parent.ID, "", ""); err != nil {
+			return err
+		}
+	}
 	nextRevision := parent.ActiveKeyRevision + 1
 	if err := tx.Model(parent).Updates(map[string]any{"active_key_group_id": groupID, "active_key_id": keyID, "active_key_initialized": true, "active_key_revision": nextRevision, "updated_at": now}).Error; err != nil {
 		return err
@@ -159,13 +171,16 @@ func setSupplierVerification(tx *gorm.DB, parent orm.UserModelProvider, verified
 
 // Selection is part of the encrypted credential record. Advance its revision
 // and AAD together so a running older upload cannot consume this outbox update.
-func refreshProviderSelectionBackup(tx *gorm.DB, parent orm.UserModelProvider, now time.Time) error {
+func refreshProviderSelectionBackup(tx *gorm.DB, parent orm.UserModelProvider, alreadyUpdatedGroupID string, now time.Time) error {
 	var groups []orm.UserModelProviderGroup
 	if err := tx.Where("user_model_provider_id = ? AND create_user_id = ? AND deleted_at IS NULL", parent.ID, parent.CreateUserID).Find(&groups).Error; err != nil {
 		return err
 	}
 	for i := range groups {
 		group := &groups[i]
+		if group.ID == alreadyUpdatedGroupID {
+			continue
+		}
 		pool, err := apiKeyForGroup(tx, group)
 		if err != nil {
 			return err
@@ -204,10 +219,21 @@ func initializeProviderActiveKey(tx *gorm.DB, parent *orm.UserModelProvider) err
 	for i := range groups {
 		pool, err := apiKeyForGroup(tx, &groups[i])
 		if err != nil {
+			// Unreadable encrypted groups remain visible for explicit recovery.
+			// A database write failure must still fail initialization.
+			if strings.TrimSpace(groups[i].APIKeyCiphertext) != "" {
+				if _, decryptErr := apiKeyForGroup(nil, &groups[i]); decryptErr != nil {
+					continue
+				}
+			}
 			return err
 		}
 		if keys := splitAPIKeys(pool); len(keys) > 0 {
-			return saveActiveProviderKey(tx, parent, groups[i].ID, groupKeyID(groups[i].ID, keys[0]), groups[i].IsVerified, time.Now())
+			// An uninitialized legacy supplier already used the first saved key
+			// through this resolver. Persisting that implicit choice does not
+			// change the embedding runtime. User-initiated key additions and
+			// rotations still go through the guarded save path.
+			return saveActiveProviderKeyWithGuard(tx, parent, groups[i].ID, groupKeyID(groups[i].ID, keys[0]), groups[i].IsVerified, time.Now(), false)
 		}
 	}
 	return nil
@@ -289,6 +315,7 @@ type RuntimeProviderConfiguration struct {
 	BaseURL  string
 	APIKey   string
 	Advanced credentialvault.ProviderRequestAdvanced
+	Protocol string
 }
 
 // ResolveProviderRuntimeConfiguration reads credentials and private request
@@ -299,6 +326,7 @@ func ResolveProviderRuntimeConfiguration(ctx context.Context, db *gorm.DB, group
 	}
 	var baseURL, key string
 	var advanced credentialvault.ProviderRequestAdvanced
+	var protocol string
 	var unavailable error
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var requested orm.UserModelProviderGroup
@@ -309,6 +337,7 @@ func ResolveProviderRuntimeConfiguration(ctx context.Context, db *gorm.DB, group
 		if err := tx.Where("id = ? AND create_user_id = ? AND deleted_at IS NULL", requested.UserModelProviderID, requested.CreateUserID).Take(&parent).Error; err != nil {
 			return err
 		}
+		protocol = savedRequestConfig(tx, parent).DefaultProtocol
 		baseURL = connectionBaseURL(parent, requested.BaseURL)
 		if !hasSharedProviderEndpoint(parent) {
 			pool, err := apiKeyForGroup(tx, &requested)
@@ -336,6 +365,14 @@ func ResolveProviderRuntimeConfiguration(ctx context.Context, db *gorm.DB, group
 			return err
 		}
 		if parent.ActiveKeyID == "" {
+			// Initialization skips unreadable groups so settings can recover them.
+			// Preserve the requested credential's error for runtime compatibility;
+			// only an initialized empty selection means an explicit disable.
+			if !parent.ActiveKeyInitialized {
+				if _, err := apiKeyForGroup(nil, &requested); err != nil {
+					return err
+				}
+			}
 			hasKeys, err := hasStoredProviderKeys(tx, parent)
 			if err != nil {
 				return err
@@ -372,7 +409,7 @@ func ResolveProviderRuntimeConfiguration(ctx context.Context, db *gorm.DB, group
 	if unavailable != nil {
 		return RuntimeProviderConfiguration{}, unavailable
 	}
-	return RuntimeProviderConfiguration{BaseURL: baseURL, APIKey: key, Advanced: advanced}, nil
+	return RuntimeProviderConfiguration{BaseURL: baseURL, APIKey: key, Advanced: advanced, Protocol: protocol}, nil
 }
 
 func ResolveProviderAPIKey(ctx context.Context, db *gorm.DB, groupID string) (string, error) {

@@ -11,7 +11,9 @@ import (
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/store"
+	"lazymind/core/tasktiming"
 	"lazymind/core/workflow/controlstore"
+	"lazymind/core/workflow/runstate"
 )
 
 // PauseNativeWorkflowHTTP pauses only the selected native session, never its
@@ -43,7 +45,9 @@ func PauseNativeWorkflowHTTP(w http.ResponseWriter, r *http.Request) {
 // worker calls it after its executor (including tools and cleanup) has exited.
 // The old lease token identifies that exact execution even after it was fenced.
 func ConfirmNativeStop(ctx context.Context, db *gorm.DB, attemptID, token string) error {
-	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	var stoppedSessionID string
+	err := common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
+		stoppedSessionID = ""
 		var step orm.WorkflowSessionStep
 		if err := tx.Where("id = ?", attemptID).First(&step).Error; err != nil {
 			return err
@@ -62,8 +66,17 @@ func ConfirmNativeStop(ctx context.Context, db *gorm.DB, attemptID, token string
 		if step.LeaseToken != token {
 			return controlstore.Reject("LEASE_LOST", "stop receipt belongs to a different execution")
 		}
-		if err := tx.Model(&step).Where("terminal_code = ?", "WORKFLOW_STOP_REQUESTED").UpdateColumn("terminal_code", "WORKFLOW_STOPPED").Error; err != nil {
-			return err
+		updated := tx.Model(&step).Where("terminal_code = ?", "WORKFLOW_STOP_REQUESTED").UpdateColumn("terminal_code", "WORKFLOW_STOPPED")
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected > 0 {
+			payload, _ := json.Marshal(map[string]any{"attempt_id": step.ID, "status": step.Status, "terminal_code": "WORKFLOW_STOPPED"})
+			if err := tasktiming.PersistWorkflowEvent(tx, &orm.WorkflowEvent{SessionID: session.ID, OwnerUserID: session.CreateUserID,
+				ContractVersion: "workflow.v1", EventType: "attempt.patch", EntityID: step.ID,
+				StateVersion: session.StateVersion, PayloadJSON: payload, CreatedAt: time.Now().UTC()}); err != nil {
+				return err
+			}
 		}
 		var pending int64
 		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id = ? AND terminal_code = ?", session.ID, "WORKFLOW_STOP_REQUESTED").Count(&pending).Error; err != nil {
@@ -72,14 +85,20 @@ func ConfirmNativeStop(ctx context.Context, db *gorm.DB, attemptID, token string
 		if pending > 0 || session.Status != "pausing" {
 			return nil
 		}
-		session.Status = SessionStatusWaiting
-		session.StateVersion++
-		session.UpdatedAt = time.Now().UTC()
-		if err := tx.Model(&session).Updates(map[string]any{"status": session.Status, "state_version": session.StateVersion, "updated_at": session.UpdatedAt}).Error; err != nil {
+		if err := runstate.Write(tx, &session, SessionStatusWaiting, map[string]any{"state_version": session.StateVersion + 1}); err != nil {
 			return err
 		}
-		return appendSessionStateEvent(tx, session, "workflow.patch", json.RawMessage(`{"status":"waiting"}`))
+		session.StateVersion++
+		if err := appendSessionStateEvent(tx, session, "workflow.patch", json.RawMessage(`{"status":"waiting"}`)); err != nil {
+			return err
+		}
+		stoppedSessionID = session.ID
+		return nil
 	})
+	if err == nil && stoppedSessionID != "" {
+		NotifyWorkflowRuntimeUpdated(ctx, db, stoppedSessionID, attemptID, "paused")
+	}
+	return err
 }
 
 func ConfirmNativeStopHTTP(w http.ResponseWriter, r *http.Request) {

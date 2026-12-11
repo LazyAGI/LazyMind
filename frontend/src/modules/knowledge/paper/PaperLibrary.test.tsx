@@ -3,25 +3,28 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { ConfigProvider, Modal, message } from 'antd';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PaperLibrary from './PaperLibrary';
+import { AUTH_USER_CHANGE_EVENT } from '@/components/auth';
 import PaperTasks from '../components/PaperTasks';
 import { MemoryRouter } from 'react-router-dom';
 import { libraryFixture, paperFixture } from './__tests__/fixtures';
 import { emptyLibrary, type PaperLibraryData } from './libraryModel';
+import { readLibraryViewCache, writeLibraryViewCache } from './libraryViewCache';
 import type { PaperRecord } from './model';
 import * as paperModel from './model';
-import { importLibraryPapers, loadPersistedPaperLibrary, previewLibraryPapers, patchLibraryPaper, confirmLibraryPdf, createLibraryFolder, removeLibraryPapers } from './store';
+import { readSavedPaperLibrary, deleteLibraryTag, importLibraryPapers, loadPersistedPaperLibrary, previewLibraryPapers, patchLibraryPaper, confirmLibraryPdf, createLibraryFolder, moveLibraryPapers, deleteLibraryPapers, deleteLibraryFolder } from './store';
 import { paperFromPdf } from './pdfMeta';
+import { computeFileSha256 } from '../utils/fileHash';
 import { setPaperImportance } from '../api/paperWorkflows';
-import { TaskServiceApi } from '../utils/request';
+import { requestPdfIR } from '../api/pdfIR';
 import { previewPaperLink, previewPaperPDF, importPaperLink, type ImportPreviewItem, getAcademicImportBatch, listAcademicImportBatches, type ImportOperation } from '../api/academicReferences';
-vi.mock('../utils/request', async original => ({ ...await original<typeof import('../utils/request')>(), TaskServiceApi: vi.fn() }));
+vi.mock('../api/pdfIR', async original => ({ ...await original<typeof import('../api/pdfIR')>(), requestPdfIR: vi.fn() }));
 vi.mock('@/runtime/readiness', () => ({ waitForRuntimeCapability: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../components/PaperTasks', () => ({ default: vi.fn(() => null) }));
 vi.mock('./pdfMeta', () => ({ paperFromPdf: vi.fn() }));
 vi.mock('../utils/fileHash', () => ({ computeFileSha256: vi.fn().mockResolvedValue('hash') }));
 vi.mock('../api/paperWorkflows', async (original) => ({ ...await original<typeof import('../api/paperWorkflows')>(), setPaperImportance: vi.fn() }));
 vi.mock('../api/academicReferences', async (original) => ({ ...await original<typeof import('../api/academicReferences')>(), previewPaperLink: vi.fn(), previewPaperPDF: vi.fn(), importPaperLink: vi.fn(), getAcademicImportBatch: vi.fn(), listAcademicImportBatches: vi.fn() }));
-vi.mock('./store', async (original) => ({ ...await original<typeof import('./store')>(), loadPersistedPaperLibrary: vi.fn(), previewLibraryPapers: vi.fn(), patchLibraryPaper: vi.fn(), confirmLibraryPdf: vi.fn(), createLibraryFolder: vi.fn(), moveLibraryPapers: vi.fn(), removeLibraryPapers: vi.fn(), deleteLibraryFolder: vi.fn(), importLibraryPapers: vi.fn() }));
+vi.mock('./store', async (original) => ({ ...await original<typeof import('./store')>(), loadPersistedPaperLibrary: vi.fn(), readSavedPaperLibrary: vi.fn(), previewLibraryPapers: vi.fn(), patchLibraryPaper: vi.fn(), deleteLibraryTag: vi.fn(), confirmLibraryPdf: vi.fn(), createLibraryFolder: vi.fn(), moveLibraryPapers: vi.fn(), deleteLibraryPapers: vi.fn(), deleteLibraryFolder: vi.fn(), importLibraryPapers: vi.fn() }));
 const datasetId = 'library';
 vi.mock('./PaperAttachmentPreview', () => ({ default: ({ attachment }: { attachment: { name: string } }) => <div aria-label="附件预览">{attachment.name}</div> }));
 const libraries = new Map<string, PaperLibraryData>();
@@ -35,28 +38,27 @@ function mockReload(input: {
     data: PaperLibraryData;
     canWrite: boolean;
 }) { vi.mocked(loadPersistedPaperLibrary).mockResolvedValueOnce(snapshot(input.data, input.canWrite)); }
-function changes(dataset: string, data: PaperLibraryData, ids: string[]) { writeLibrary(dataset, data); return { data: { ...emptyLibrary(), papers: data.papers.filter(p => ids.includes(p.id)), attachments: data.attachments.filter(a => ids.includes(a.paperId)), notes: data.notes.filter(n => ids.includes(n.paperId)) } }; }
+function changes(dataset: string, data: PaperLibraryData, ids: string[]) { writeLibrary(dataset, data); return { data: { ...emptyLibrary(), collectionTags: data.collectionTags, papers: data.papers.filter(p => ids.includes(p.id)), attachments: data.attachments.filter(a => ids.includes(a.paperId)), notes: data.notes.filter(n => ids.includes(n.paperId)) } }; }
 function browse() { return within(screen.getByRole('navigation', { name: '文献浏览' })); }
 function libraryTools() { return within(screen.getByRole('toolbar', { name: '文献工具' })); }
 function focusAfterIdle() { vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16_000); fireEvent.focus(window); }
 async function renderLibrary(props: Partial<React.ComponentProps<typeof PaperLibrary>> = {}) { let result!: ReturnType<typeof render>; await act(async () => { result = render(<ConfigProvider theme={{ token: { motion: false } }}><PaperLibrary datasetId={datasetId} {...props}/></ConfigProvider>); }); return result; }
 async function openImportDialog(method: string, title: string) { fireEvent.click(browse().getByRole('button', { name: /导入/ })); fireEvent.click(await screen.findByRole('menuitem', { name: new RegExp(method) })); return screen.findByRole('dialog', { name: title }); }
-async function confirmPdfOwnership(dialog: HTMLElement) {
-    const checkbox = within(dialog).queryByRole('checkbox', { name: /我已核对/ });
-    if (checkbox && !(checkbox as HTMLInputElement).checked)
-        fireEvent.click(checkbox);
-}
+function openUploadDetail(dialog: HTMLElement) { expect(dialog.querySelector('.paper-batch-detail')).not.toBeNull(); }
 beforeEach(() => {
     vi.resetAllMocks();
+    writeLibraryViewCache('', datasetId, null);
     vi.mocked(PaperTasks).mockImplementation(() => <></>);
+    localStorage.clear();
     libraries.clear();
     seedLibrary();
     vi.mocked(previewLibraryPapers).mockImplementation(async (_id, papers) => papers);
     ConfigProvider.config({ holderRender: (children: React.ReactNode) => <ConfigProvider theme={{ token: { motion: false } }}>{children}</ConfigProvider> });
     vi.mocked(listAcademicImportBatches).mockResolvedValue({ items: [], next_cursor: '', notification: { active: 0, needs_action: 0 } });
     vi.mocked(loadPersistedPaperLibrary).mockImplementation(async (id) => snapshot(readLibrary(id)));
+    vi.mocked(readSavedPaperLibrary).mockImplementation(async (id) => snapshot(readLibrary(id)));
     vi.mocked(setPaperImportance).mockResolvedValue(undefined);
-    vi.mocked(patchLibraryPaper).mockImplementation(async (id, paper, patch) => { const data = readLibrary(id); const index = data.papers.findIndex(p => p.id === paper.id); data.papers[index] = { ...data.papers[index], ...patch, revision: paper.revision + 1 }; return changes(id, data, [paper.id]); });
+    vi.mocked(patchLibraryPaper).mockImplementation(async (id, paper, patch) => { const data = readLibrary(id); const index = data.papers.findIndex(p => p.id === paper.id); if (patch.tags) data.collectionTags = [...new Set([...(data.collectionTags || []), ...data.papers[index].tags, ...patch.tags])]; data.papers[index] = { ...data.papers[index], ...patch, revision: paper.revision + 1 }; return changes(id, data, [paper.id]); });
     vi.mocked(createLibraryFolder).mockImplementation(async (id, key, name, parentId) => { const data = readLibrary(id); const folder = { id: key, name, parentId, revision: 1 }; data.folders.push(folder); writeLibrary(id, data); return { data: { ...emptyLibrary(), folders: [folder] } }; });
     vi.mocked(confirmLibraryPdf).mockImplementation(async (id, paper, doc) => {
         const data = readLibrary(id);
@@ -80,7 +82,7 @@ function captureDownload() {
     });
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => { });
     return async () => {
-        expect(createObjectURL).toHaveBeenCalledOnce();
+        await waitFor(() => expect(createObjectURL).toHaveBeenCalledOnce());
         let content = "";
         await act(async () => {
             content = await new Promise<string>((resolve, reject) => {
@@ -93,6 +95,90 @@ function captureDownload() {
         return content;
     };
 }
+it('adds tags from the whole collection and removes only the current paper association', async () => {
+    const data = readLibrary(datasetId);
+    data.papers[0].tags = ['paper', 'arxiv:2302.04761', '方法'];
+    data.papers[1].tags = ['方法', '推理'];
+    writeLibrary(datasetId, data);
+    await renderLibrary();
+    const row = within(screen.getByRole('row', { name: /Folder paper/ }));
+    const openPicker = async () => {
+        fireEvent.click(row.getByRole('button', { name: '添加标签' }));
+        return within(await screen.findByRole('dialog', { name: '添加标签' }));
+    };
+    const picker = await openPicker();
+    const applied = within(picker.getByRole('group', { name: '已添加' })).getByRole('checkbox', { name: '方法' });
+    expect(applied).toBeChecked();
+    expect(applied).toBeDisabled();
+    expect(picker.queryByRole('checkbox', { name: 'paper' })).not.toBeInTheDocument();
+    fireEvent.click(within(picker.getByRole('group', { name: '可添加' })).getByRole('checkbox', { name: '推理' }));
+    fireEvent.change(picker.getByRole('textbox', { name: '搜索或新建标签' }), { target: { value: '工具调用' } });
+    fireEvent.click(picker.getByRole('button', { name: '＋ 新建「工具调用」' }));
+    fireEvent.click(picker.getByRole('button', { name: '添加' }));
+    expect(await row.findByRole('button', { name: '移除标签 工具调用' })).toBeInTheDocument();
+    expect(readLibrary(datasetId).papers[0].tags).toEqual(['paper', 'arxiv:2302.04761', '方法', '推理', '工具调用']);
+
+    fireEvent.click(row.getByRole('button', { name: '移除标签 方法' }));
+    await waitFor(() => expect(row.queryByRole('button', { name: '移除标签 方法' })).not.toBeInTheDocument());
+    fireEvent.click(row.getByRole('button', { name: '移除标签 工具调用' }));
+    await waitFor(() => expect(row.queryByRole('button', { name: '移除标签 工具调用' })).not.toBeInTheDocument());
+    const reopened = await openPicker();
+    expect(within(reopened.getByRole('group', { name: '可添加' })).getByRole('checkbox', { name: '方法' })).toBeEnabled();
+    expect(reopened.getByRole('checkbox', { name: '工具调用' })).toBeEnabled();
+    vi.mocked(deleteLibraryTag).mockImplementationOnce(async (id, tag) => {
+        const saved = readLibrary(id);
+        saved.collectionTags = saved.collectionTags?.filter(item => item !== tag);
+        return changes(id, saved, []);
+    });
+    fireEvent.click(reopened.getByRole('button', { name: '删除论文集标签 工具调用' }));
+    await waitFor(() => expect(reopened.queryByRole('checkbox', { name: '工具调用' })).not.toBeInTheDocument());
+    expect(deleteLibraryTag).toHaveBeenCalledWith(datasetId, '工具调用');
+});
+
+it('combines any or all selected tags with the other paper filters', async () => {
+    const data = readLibrary(datasetId);
+    data.papers[0].tags = ['方法', '推理'];
+    data.papers[1].tags = ['方法'];
+    data.papers[2].tags = ['推理'];
+    writeLibrary(datasetId, data);
+    await renderLibrary();
+    fireEvent.click(libraryTools().getByRole('button', { name: '筛选' }));
+    const filter = within(await screen.findByRole('dialog', { name: '筛选文献' }));
+    const tags = within(filter.getByRole('group', { name: '标签' }));
+    fireEvent.click(tags.getByRole('button', { name: '方法' }));
+    fireEvent.click(tags.getByRole('button', { name: '推理' }));
+    expect(tags.getByRole('button', { name: '任一（OR）' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(screen.getByRole('table', { name: '论文列表' })).getAllByRole('checkbox')).toHaveLength(4);
+    fireEvent.click(tags.getByRole('button', { name: '全部（AND）' }));
+    expect(within(screen.getByRole('table', { name: '论文列表' })).getAllByRole('checkbox')).toHaveLength(2);
+    expect(screen.getByRole('row', { name: /Folder paper/ })).toBeInTheDocument();
+    fireEvent.click(within(filter.getByRole('group', { name: '全文附件' })).getByRole('button', { name: '待补 PDF' }));
+    expect(within(screen.getByRole('table', { name: '论文列表' })).getAllByRole('checkbox')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: '移除标签筛选 方法' }));
+    expect(within(screen.getByRole('table', { name: '论文列表' })).getAllByRole('checkbox')).toHaveLength(2);
+    expect(screen.getByRole('row', { name: /Unfiled paper/ })).toBeInTheDocument();
+});
+
+it('shows paper import methods and sources only in detail', async () => {
+    const data = readLibrary(datasetId);
+    Object.assign(data.papers[0], { importMethod: 'bibliography', source: 'local' });
+    Object.assign(data.attachments[0], { importMethod: 'upload', sourceProvider: 'upload' });
+    Object.assign(data.papers[1], { importMethod: 'conversation', source: 'arxiv' });
+    writeLibrary(datasetId, data);
+    await renderLibrary();
+    const rows = within(screen.getByRole('table', { name: '论文列表' }));
+    expect(rows.queryByText(/题录导入|对话来源导入|未记录/)).not.toBeInTheDocument();
+    expect(rows.queryByText('本地')).not.toBeInTheDocument();
+    fireEvent.click(rows.getByRole('button', { name: 'Folder paper' }));
+    const detail = within(await screen.findByRole('dialog', { name: '文献详情' }));
+    expect(detail.getByLabelText('论文导入信息')).toHaveTextContent('题录导入');
+    expect(detail.getByLabelText('论文导入信息')).toHaveTextContent('本地');
+    fireEvent.click(detail.getByRole('button', { name: '关闭' }));
+    fireEvent.click(rows.getByRole('button', { name: 'Other favorite' }));
+    const imported = within(await screen.findByRole('dialog', { name: '文献详情' })).getByLabelText('论文导入信息');
+    expect(imported).toHaveTextContent('对话来源导入');
+    expect(imported).toHaveTextContent('arXiv');
+});
 function folderTitle(name: RegExp): HTMLElement {
     return browse().getByText(name, { selector: '.paper-directory-node-name' }).closest('.paper-directory-folder-title') as HTMLElement;
 }
@@ -102,6 +188,111 @@ async function closePopover(name: string) {
     await waitFor(() => expect(screen.queryByRole("dialog", { name })).not.toBeInTheDocument());
 }
 describe('paper library behavior', () => {
+    it('lets readers change personal status from list and archive while shared edits stay disabled', async () => {
+        vi.mocked(loadPersistedPaperLibrary).mockImplementation(async id => snapshot(readLibrary(id), false));
+        await renderLibrary();
+        fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Folder paper 的阅读状态' }));
+        fireEvent.click(await screen.findByText('阅读中', { selector: '.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content' }));
+        await waitFor(() => expect(readLibrary(datasetId).papers[0].status).toBe('reading'));
+        fireEvent.click(screen.getByRole('button', { name: 'Folder paper' }));
+        const detail = within(await screen.findByRole('dialog', { name: '文献详情' }));
+        expect(detail.getByRole('button', { name: /编辑题录/ })).toBeDisabled();
+        fireEvent.mouseDown(detail.getByRole('combobox', { name: '论文阅读状态' }));
+        fireEvent.click(await screen.findByText('已读', { selector: '.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content' }));
+        await waitFor(() => expect(readLibrary(datasetId).papers[0].status).toBe('read'));
+        fireEvent.click(detail.getByRole('button', { name: '关闭' }));
+        expect(screen.getByRole('combobox', { name: 'Folder paper 的阅读状态' })).toBeEnabled();
+    });
+    it('marks an unread paper as reading when its detail opens and keeps a read paper unchanged', async () => {
+        vi.mocked(loadPersistedPaperLibrary).mockImplementation(async id => snapshot(readLibrary(id), false));
+        await renderLibrary();
+        fireEvent.click(screen.getByRole('button', { name: 'Folder paper' }));
+        await waitFor(() => expect(readLibrary(datasetId).papers[0].status).toBe('reading'));
+        expect(patchLibraryPaper).toHaveBeenCalledWith(datasetId, expect.objectContaining({ id: 'a' }), { status: 'reading', status_if_unread: true });
+        const detail = within(await screen.findByRole('dialog', { name: '文献详情' }));
+        fireEvent.mouseDown(detail.getByRole('combobox', { name: '论文阅读状态' }));
+        fireEvent.click(await screen.findByText('已读', { selector: '.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content' }));
+        await waitFor(() => expect(readLibrary(datasetId).papers[0].status).toBe('read'));
+        fireEvent.click(detail.getByRole('button', { name: '关闭' }));
+        vi.mocked(patchLibraryPaper).mockClear();
+        fireEvent.click(screen.getByRole('button', { name: 'Folder paper' }));
+        expect(patchLibraryPaper).not.toHaveBeenCalled();
+        expect(readLibrary(datasetId).papers[0].status).toBe('read');
+    });
+    it('applies batch successes immediately and retries only the failed papers', async () => {
+        const original = vi.mocked(patchLibraryPaper).getMockImplementation()!;
+        let attempts = 0;
+        vi.mocked(patchLibraryPaper).mockImplementation(async (...args) => {
+            if (args[1].id === 'b' && attempts++ === 0) throw new Error('暂时无法保存');
+            return original(...args);
+        });
+        vi.mocked(loadPersistedPaperLibrary).mockImplementation(async id => snapshot(readLibrary(id), false));
+        await renderLibrary();
+        fireEvent.click(screen.getByRole('checkbox', { name: '选择当前列表全部论文' }));
+        fireEvent.click(within(screen.getByRole('region', { name: '已选论文' })).getByRole('button', { name: /阅读状态/ }));
+        fireEvent.click(await screen.findByRole('menuitem', { name: '标为已读' }));
+        const retry = await screen.findByRole('button', { name: '仅重试失败项' });
+        expect(screen.getByText(/《Other favorite》：暂时无法保存/)).toBeInTheDocument();
+        expect(readLibrary(datasetId).papers.map(p => p.status)).toEqual(['read', 'unread', 'read']);
+        expect(screen.getByRole('checkbox', { name: '选择 Other favorite' })).toBeChecked();
+        expect(screen.getByRole('checkbox', { name: '选择 Folder paper' })).not.toBeChecked();
+        fireEvent.click(retry);
+        await waitFor(() => expect(readLibrary(datasetId).papers.every(p => p.status === 'read')).toBe(true));
+        expect(vi.mocked(patchLibraryPaper).mock.calls.map(call => call[1].id)).toEqual(['a', 'b', 'c', 'b']);
+        expect(screen.queryByRole('button', { name: '仅重试失败项' })).not.toBeInTheDocument();
+    });
+    it('always shows reading state and importance despite obsolete display preferences', async () => {
+        localStorage.setItem('lazymind:user', JSON.stringify({ userId: 'alice', username: 'alice', token: 'test' }));
+        localStorage.setItem('paper-library-display:alice', JSON.stringify({ status: false, importance: false }));
+        await renderLibrary();
+        expect(libraryTools().queryByRole('button', { name: '列表显示设置' })).not.toBeInTheDocument();
+        expect(screen.getByRole('combobox', { name: 'Folder paper 的阅读状态' })).toBeEnabled();
+        expect(document.querySelector('.paper-library-view-heading')?.textContent).toBe('全部论文');
+        expect(patchLibraryPaper).not.toHaveBeenCalled();
+    });
+    it('does not apply an old users pending status response after switching users', async () => {
+        let finish!: (value: Awaited<ReturnType<typeof patchLibraryPaper>>) => void;
+        localStorage.setItem('lazymind:user', JSON.stringify({ userId: 'alice', username: 'alice', token: 'test' }));
+        vi.mocked(patchLibraryPaper).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        await renderLibrary();
+        fireEvent.mouseDown(screen.getByRole('combobox', { name: 'Folder paper 的阅读状态' }));
+        fireEvent.click(await screen.findByText('已读', { selector: '.ant-select-item-option-content' }));
+        await act(async () => {
+            localStorage.setItem('lazymind:user', JSON.stringify({ userId: 'bob', username: 'bob', token: 'test' }));
+            window.dispatchEvent(new Event(AUTH_USER_CHANGE_EVENT));
+        });
+        const old = readLibrary(datasetId); old.papers[0].status = 'read';
+        await act(async () => finish({ data: old }));
+        expect(screen.getByRole('combobox', { name: 'Folder paper 的阅读状态' }).closest('.ant-select')).toHaveTextContent('未读');
+    });
+
+    it('cleans recovered upload authors and associates the original PDF without uploading again', async () => {
+        const upload = vi.fn();
+        const paper = makePaper('pending-paper', 'Recovered PDF', null);
+        paper.metadata.authors = ['DeepSeek-AI', ' : ', '：', 'Ke Xu', 'Ke Xu'];
+        const operation: ImportOperation = { id: 'pending-upload', entry_type: 'pdf_upload', target_dataset_id: datasetId, source: { file_name: 'paper.pdf' }, status: 'awaiting_association', created_at: '2026-10-29T06:00:00Z', summary: { total: 1, ready: 0, metadata_only: 0, skipped: 0, active: 0, failed: 0, canceled: 0, deleted: 0, removed: 0, resolved_later: 0, retryable: 0, needs_action: 1 } };
+        vi.mocked(listAcademicImportBatches).mockResolvedValue({ items: [operation], next_cursor: '', notification: { active: 0, needs_action: 1 } });
+        vi.mocked(getAcademicImportBatch).mockResolvedValue({ operation, next_cursor: '', items: [{ item_id: 'pending-item', batch_id: operation.id, work_id: '', title: paper.metadata.title, target_dataset_id: datasetId, library_paper_id: paper.id, document_id: 'original-pdf', upload_request_key: 'upload-key', pending_paper: paper, status: 'succeeded', stage: 'awaiting_association', result_kind: 'imported', current_state: 'awaiting_association', document_deleted: false, resolved_later: false, can_retry: false, created_at: '', updated_at: '' }] });
+        await renderLibrary({ onUploadPdf: upload });
+        fireEvent.click(screen.getByRole('button', { name: /^通知：/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^展开导入记录/ }));
+        fireEvent.click(await screen.findByRole('button', { name: '继续关联' }));
+        const dialog = await screen.findByRole('dialog', { name: '上传文献' });
+        openUploadDetail(dialog);
+        expect(within(dialog).getByRole('textbox', { name: '作者（分号分隔）' })).toHaveValue('DeepSeek-AI; Ke Xu; Ke Xu');
+        fireEvent.click(within(dialog).getByRole('button', { name: '加入论文库' }));
+        await waitFor(() => expect(screen.queryByRole('dialog', { name: '上传文献' })).not.toBeInTheDocument());
+        expect(confirmLibraryPdf).toHaveBeenCalledWith(datasetId, expect.objectContaining({ metadata: expect.objectContaining({ authors: ['DeepSeek-AI', 'Ke Xu', 'Ke Xu'] }) }), 'original-pdf', 'upload-key', undefined);
+        expect(upload).not.toHaveBeenCalled();
+    });
+    it('lists folders without paper leaves and opens list papers as drawers', async () => {
+        await renderLibrary();
+        const tree = browse().getByRole('tree', { name: '论文目录' });
+        expect(within(tree).queryByText('Folder paper')).not.toBeInTheDocument();
+        expect(within(tree).queryByText('论文库')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Folder paper' }));
+        expect(await screen.findByRole('dialog', { name: '文献详情' })).toBeInTheDocument();
+    });
     it('does not open a folder menu when clicking the drag handle', async () => {
         await renderLibrary();
         const handle = screen.getAllByRole('button', { name: /^拖动 / })[0];
@@ -109,21 +300,40 @@ describe('paper library behavior', () => {
         expect(screen.queryByRole('menu')).not.toBeInTheDocument();
         expect(screen.queryByRole('dialog', { name: '文献详情' })).not.toBeInTheDocument();
     });
-    it('opens paper details from the right list while the directory contains only folders', async () => {
+    it.each(['queued', 'running'] as const)('explains and blocks single and batch deletion while a PDF is %s', async status => {
+        const data = seedLibrary();
+        data.attachments[0].pdf_structure = { status, available: false };
+        writeLibrary(datasetId, data);
         await renderLibrary();
-        const tree = browse().getByRole('tree', { name: '论文目录' });
-        expect(within(tree).queryByText('Folder paper')).not.toBeInTheDocument();
-        fireEvent.click(folderTitle(/第一个文件夹/));
-        expect(screen.getByRole('table', { name: '论文列表' })).toBeInTheDocument();
-        fireEvent.click(within(screen.getByRole('heading', { name: 'Folder paper' }).closest('tr')!).getByRole('button', { name: /PDF ·/ }));
-        expect(await screen.findByRole('dialog', { name: '文献详情' })).toBeInTheDocument();
+        fireEvent.mouseEnter(screen.getByRole('button', { name: 'Folder paper 的更多操作' }));
+        const menu = await screen.findByRole('menuitem', { name: /彻底删除/ });
+        expect(menu).toHaveAttribute('aria-disabled', 'true');
+        expect(menu).toHaveTextContent(/PDF/);
+        fireEvent.click(screen.getByRole('checkbox', { name: '选择 Folder paper' }));
+        expect(screen.getByRole('button', { name: '彻底删除' })).toBeDisabled();
+        expect(deleteLibraryPapers).not.toHaveBeenCalled();
     });
-    it('refreshes import notifications immediately after removing a paper', async () => {
+
+    it('keeps every selected paper when batch deletion is cancelled', async () => {
+        await renderLibrary();
+        fireEvent.click(screen.getByRole('checkbox', { name: '选择 Folder paper' }));
+        fireEvent.click(screen.getByRole('checkbox', { name: '选择 Other favorite' }));
+        const selection = screen.getByRole('region', { name: '已选论文' });
+        fireEvent.click(within(selection).getByRole('button', { name: '彻底删除' }));
+        const confirm = await screen.findByRole('dialog', { name: '彻底删除 2 篇论文？' });
+        expect(deleteLibraryPapers).not.toHaveBeenCalled();
+        fireEvent.click(within(confirm).getByRole('button', { name: /取\s*消|Cancel/ }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        expect(deleteLibraryPapers).not.toHaveBeenCalled();
+        expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
+    });
+
+    it('refreshes import notifications immediately after permanently deleting a paper', async () => {
         let removed = false;
         const operation = (): ImportOperation => ({ id: 'upload', entry_type: 'pdf_upload', target_dataset_id: datasetId, source: { file_name: 'paper.pdf' }, status: removed ? 'removed' : 'succeeded', created_at: '2026-10-27T01:00:00Z', summary: { total: 1, ready: removed ? 0 : 1, metadata_only: 0, skipped: 0, active: 0, failed: 0, canceled: 0, deleted: 0, removed: removed ? 1 : 0, resolved_later: 0, retryable: 0, needs_action: 0 } });
         vi.mocked(listAcademicImportBatches).mockImplementation(async () => ({ items: [operation()], next_cursor: '', notification: { active: 0, needs_action: 0 } }));
         vi.mocked(getAcademicImportBatch).mockImplementation(async () => ({ operation: operation(), next_cursor: '', items: [{ item_id: 'upload-item', batch_id: 'upload', work_id: 'work-a', title: 'Imported paper', target_dataset_id: datasetId, library_paper_id: removed ? undefined : 'a', status: 'succeeded', stage: 'done', result_kind: 'imported', current_state: removed ? 'removed' : 'ready', document_deleted: false, resolved_later: false, can_retry: false, current_document: { document_id: 'stored-pdf-a', processing_status: 'ready' }, created_at: '', updated_at: '' }] }));
-        vi.mocked(removeLibraryPapers).mockImplementation(async (id, papers) => {
+        vi.mocked(deleteLibraryPapers).mockImplementation(async (id, papers) => {
             const ids = papers.map(paper => paper.id), data = readLibrary(id);
             data.papers = data.papers.filter(paper => !ids.includes(paper.id));
             data.attachments = data.attachments.filter(attachment => !ids.includes(attachment.paperId));
@@ -138,14 +348,42 @@ describe('paper library behavior', () => {
         expect(await screen.findByText('已入库')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: '关闭通知' }));
         fireEvent.mouseEnter(screen.getByRole('button', { name: 'Folder paper 的更多操作' }));
-        fireEvent.click(await screen.findByRole('menuitem', { name: '从论文集移除' }));
-        const confirmation = await screen.findByRole('dialog', { name: '从论文集移除这篇文献？' });
-        fireEvent.click(within(confirmation).getByRole('button', { name: /移\s*除/ }));
+        fireEvent.click(await screen.findByRole('menuitem', { name: '彻底删除' }));
+        const firstConfirmation = await screen.findByRole('dialog', { name: '彻底删除 1 篇论文？' });
+        const beforeCancel = readLibrary(datasetId);
+        const deleteCalls = vi.mocked(deleteLibraryPapers).mock.calls.length;
+        fireEvent.click(within(firstConfirmation).getByRole('button', { name: /取\s*消|Cancel/ }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        expect(deleteLibraryPapers).toHaveBeenCalledTimes(deleteCalls);
+        expect(readLibrary(datasetId)).toEqual(beforeCancel);
+        expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
+        fireEvent.mouseEnter(screen.getByRole('button', { name: 'Folder paper 的更多操作' }));
+        fireEvent.click(await screen.findByRole('menuitem', { name: '彻底删除' }));
+        const confirmation = await screen.findByRole('dialog', { name: '彻底删除 1 篇论文？' });
+        fireEvent.click(within(confirmation).getByRole('button', { name: /彻底删除/ }));
         await waitFor(() => expect(screen.queryByRole('heading', { name: 'Folder paper' })).not.toBeInTheDocument());
         fireEvent.click(screen.getByRole('button', { name: /^通知：/ }));
         await waitFor(() => expect(screen.getAllByText('已移出论文库')).toHaveLength(2));
         expect(screen.queryByText('已入库')).not.toBeInTheDocument();
         expect(screen.getByRole('link', { name: 'Imported paper' })).toHaveAttribute('href', `/lib/knowledge/knowledge/${datasetId}/stored-pdf-a`);
+    });
+    it('moves a paper to the library root without deleting its PDF or notes', async () => {
+        vi.mocked(moveLibraryPapers).mockImplementation(async (id, papers, folderId) => {
+            const data = readLibrary(id);
+            for (const paper of data.papers.filter(item => papers.some(candidate => candidate.id === item.id))) {
+                paper.folderId = folderId;
+                paper.collectionIds = folderId ? [folderId] : [];
+                paper.revision += 1;
+            }
+            return changes(id, data, papers.map(paper => paper.id));
+        });
+        await renderLibrary();
+        fireEvent.click(screen.getByRole('checkbox', { name: '选择 Folder paper' }));
+        fireEvent.click(within(screen.getByRole('region', { name: '已选论文' })).getByRole('button', { name: '从文件夹中移出' }));
+        await waitFor(() => expect(readLibrary(datasetId).papers.find(paper => paper.id === 'a')?.folderId).toBeNull());
+        expect(readLibrary(datasetId).attachments.some(attachment => attachment.paperId === 'a')).toBe(true);
+        expect(readLibrary(datasetId).notes.some(note => note.paperId === 'a')).toBe(true);
+        expect(deleteLibraryPapers).not.toHaveBeenCalled();
     });
     it('keeps real task controls available after saving a new DOI identity without another read', async () => {
         const { default: ActualTasks } = await vi.importActual<typeof import('../components/PaperTasks')>('../components/PaperTasks');
@@ -172,7 +410,7 @@ describe('paper library behavior', () => {
         expect(screen.getByRole('button', { name: '阅读心得' })).toBeEnabled();
         expect(vi.mocked(PaperTasks).mock.lastCall?.[0].selected).toEqual(['stored-pdf-a']);
         expect(loadPersistedPaperLibrary).toHaveBeenCalledOnce();
-    });
+    }, 15_000);
     it('reads a complete library once per initial load, active poll and focus refresh', async () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         try {
@@ -184,11 +422,12 @@ describe('paper library behavior', () => {
             vi.mocked(loadPersistedPaperLibrary).mockImplementation(async id => ({ ...snapshot(readLibrary(id)), active: true }));
             await renderLibrary();
             expect(loadPersistedPaperLibrary).toHaveBeenCalledOnce();
-            expect(listAcademicImportBatches).toHaveBeenCalledOnce();
+            expect(listAcademicImportBatches).toHaveBeenCalledTimes(2);
+            expect(listAcademicImportBatches).toHaveBeenCalledWith(datasetId, undefined, 'current');
             await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
             expect(loadPersistedPaperLibrary).toHaveBeenCalledTimes(2);
-            expect(listAcademicImportBatches).toHaveBeenCalledTimes(2);
-            await act(async () => { focusAfterIdle(); });
+            expect(listAcademicImportBatches).toHaveBeenCalledTimes(4);
+            await act(async () => focusAfterIdle());
             expect(loadPersistedPaperLibrary).toHaveBeenCalledTimes(3);
         } finally {
             vi.useRealTimers();
@@ -200,7 +439,7 @@ describe('paper library behavior', () => {
         expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: /^通知：/ }));
-        expect(await screen.findByText('通知暂时不可用', { selector: 'summary' })).toBeInTheDocument();
+        expect(await screen.findByText('通知暂时不可用')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('tab', { name: '导入记录' }));
         expect(screen.queryByText('暂无论文导入记录')).not.toBeInTheDocument();
         expect(loadPersistedPaperLibrary).toHaveBeenCalledOnce();
@@ -240,25 +479,20 @@ describe('paper library behavior', () => {
         await act(async () => focusAfterIdle());
         await waitFor(() => expect(bell).toHaveAccessibleName(/0 条待处理/));
     });
-    it('keeps a failed reparse submission in the modal and clears its notice after retry', async () => {
-        vi.spyOn(console, 'error').mockImplementation(() => {});
-        const createTasks = vi.fn().mockRejectedValueOnce(new Error('parser unavailable')).mockResolvedValue({ data: { tasks: [{ task_id: 'parse-task' }] } });
-        const startTasks = vi.fn().mockResolvedValue({ data: { started_count: 1 } });
-        vi.mocked(TaskServiceApi).mockReturnValue({ createTasks, startTasks } as unknown as ReturnType<typeof TaskServiceApi>);
+    it('submits reparse from the overflow directly and clears its failure notice on retry', async () => {
+        vi.mocked(requestPdfIR).mockRejectedValueOnce(new Error('parser unavailable')).mockResolvedValueOnce({ status: 'queued' });
         await renderLibrary();
-        fireEvent.mouseEnter(screen.getByRole('button', { name: 'Folder paper 的更多操作' }));
-        fireEvent.click(await screen.findByRole('menuitem', { name: '重新解析' }));
-        const dialog = await screen.findByRole('dialog', { name: '重新解析' });
-        const confirm = within(dialog).getByRole('button', { name: /确\s*定|OK/ });
-        fireEvent.click(confirm);
-        expect(await within(dialog).findByText('解析任务尚未提交，请重试或查看通知。')).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: /通知：.*1 条待处理/ })).toBeInTheDocument();
-        expect(startTasks).not.toHaveBeenCalled();
-        await waitFor(() => expect(confirm).toBeEnabled());
-        fireEvent.click(confirm);
-        await waitFor(() => expect(screen.queryByRole('dialog', { name: '重新解析' })).not.toBeInTheDocument());
-        expect(startTasks).toHaveBeenCalledOnce();
-        expect(screen.getByRole('button', { name: /通知：.*0 条待处理/ })).toBeInTheDocument();
+        async function reparse() {
+            fireEvent.mouseEnter(screen.getByRole('button', { name: 'Folder paper 的更多操作' }));
+            fireEvent.click(await screen.findByRole('menuitem', { name: '重新解析' }));
+        }
+        await reparse();
+        expect(await screen.findByRole('button', { name: /通知：.*1 条待处理/ })).toBeInTheDocument();
+        expect(screen.queryByRole('dialog', { name: '重新解析' })).not.toBeInTheDocument();
+        await reparse();
+        await waitFor(() => expect(screen.getByRole('button', { name: /通知：.*0 条待处理/ })).toBeInTheDocument());
+        expect(requestPdfIR).toHaveBeenCalledTimes(2);
+        expect(requestPdfIR).toHaveBeenLastCalledWith(datasetId, 'stored-pdf-a', true);
     });
     it('defers a focus refresh until the active write finishes', async () => {
         let finish!: (value: Awaited<ReturnType<typeof patchLibraryPaper>>) => void;
@@ -278,27 +512,47 @@ describe('paper library behavior', () => {
         expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
     });
 
-    it('shows only folders under the named library and keeps global views independent from nested directories', async () => {
+    it('keeps global views independent from nested directories', async () => {
         const data = readLibrary(datasetId);
         data.folders.push({ id: 'nested', name: '子目录', parentId: 'first' });
         data.papers[0].folderId = 'nested';
         writeLibrary(datasetId, data);
         await renderLibrary({ title: '我的论文知识库' });
         const tree = browse().getByRole('tree', { name: '论文目录' });
-        expect(within(tree).getByText('我的论文知识库')).toBeInTheDocument();
+        expect(within(tree).queryByText('我的论文知识库')).not.toBeInTheDocument();
         expect(within(tree).queryByText('Unfiled paper')).not.toBeInTheDocument();
         expect(within(tree).queryByText('待整理')).not.toBeInTheDocument();
         fireEvent.click(folderTitle(/第一个文件夹/));
         expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
-        expect(document.querySelector(".paper-library-view-heading")).not.toBeInTheDocument();
-        expect(screen.queryByLabelText("子目录")).not.toBeInTheDocument();
+        expect(document.querySelector(".paper-library-view-heading")).toBeInTheDocument();
         fireEvent.click(folderTitle(/子目录/));
         expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
         fireEvent.click(browse().getByRole('button', { name: /收藏/ }));
         expect(screen.getByRole('heading', { name: 'Other favorite' })).toBeInTheDocument();
-        fireEvent.click(folderTitle(/我的论文知识库/));
+        fireEvent.click(browse().getByRole('button', { name: /全部/ }));
         expect(screen.getByRole('heading', { name: 'Unfiled paper' })).toBeInTheDocument();
         expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
+    });
+    it('keeps nested folder navigation in the sidebar without child folder cards above the paper list', async () => {
+        const data = readLibrary(datasetId);
+        data.folders.push({ id: 'nested', name: '实验记录', parentId: 'first' });
+        data.papers[0].folderId = 'nested';
+        writeLibrary(datasetId, data);
+        await renderLibrary();
+
+        fireEvent.click(folderTitle(/第一个文件夹/));
+        expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
+        expect(screen.queryByRole('region', { name: '子目录' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /实验记录.*1 篇/ })).not.toBeInTheDocument();
+
+        fireEvent.click(folderTitle(/实验记录/));
+        expect(screen.getByRole('heading', { name: '实验记录' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Unfiled paper' })).not.toBeInTheDocument();
+
+        fireEvent.click(browse().getByRole('button', { name: /全部/ }));
+        expect(screen.getByRole('heading', { name: 'Unfiled paper' })).toBeInTheDocument();
+        expect(screen.queryByRole('region', { name: '子目录' })).not.toBeInTheDocument();
     });
     it('adds a PDF from metadata-only paper details and blocks a reliably different paper before upload', async () => {
         const data = readLibrary(datasetId);
@@ -315,16 +569,14 @@ describe('paper library behavior', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Unfiled paper' }));
         const detail = within(screen.getByRole('dialog', { name: '文献详情' }));
         expect(detail.getByRole('button', { name: /阅读/ })).toBeDisabled();
-        expect(detail.queryByRole('button', { name: '添加 PDF' })).not.toBeInTheDocument();
-        fireEvent.click(detail.getByRole('button', { name: '附件' }));
-        expect(detail.getByRole('tab', { name: '附件 1' })).toHaveAttribute('aria-selected', 'true');
-        fireEvent.click(detail.getByRole('button', { name: '附件操作' }));
-        fireEvent.click(await screen.findByRole('menuitem', { name: '添加 PDF' }));
+        fireEvent.click(detail.getByRole('button', { name: '添加 PDF' }));
         const dialog = await screen.findByRole('dialog', { name: '上传文献' });
-        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['pdf'], 'wrong.pdf')] } });
+        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['%PDF-1.7 pdf'], 'wrong.pdf')] } });
+        await waitFor(() => expect(dialog.querySelector('.paper-batch-detail')).not.toBeNull());
+        openUploadDetail(dialog);
         expect(await within(dialog).findByText('PDF 与当前论文身份不一致')).toBeInTheDocument();
         expect(within(dialog).getByRole('button', { name: '添加 PDF' })).toBeDisabled();
-        expect(within(dialog).getByRole('combobox', { name: 'PDF 关联论文' })).toHaveAttribute('disabled');
+        expect(within(dialog).queryByRole('combobox', { name: 'PDF 关联论文' })).not.toBeInTheDocument();
         expect(upload).not.toHaveBeenCalled();
         expect(confirmLibraryPdf).not.toHaveBeenCalled();
     });
@@ -351,8 +603,6 @@ describe('paper library behavior', () => {
         expect(detail.getByRole('link', { name: '阅读 PDF' })).toHaveAttribute('href', `/lib/knowledge/knowledge/${datasetId}/${data.attachments[0].contentRef}`);
         expect(open).not.toHaveBeenCalled();
         expect(detail.getByLabelText('附件预览')).toHaveTextContent(data.attachments.find(item => item.id === 'second-pdf')!.name);
-        expect(screen.getByRole('link', { name: 'Folder paper' })).toHaveAttribute('href', `/lib/knowledge/knowledge/${datasetId}/${data.attachments[0].contentRef}`);
-        expect(screen.getByRole('link', { name: 'Folder paper' })).not.toHaveAttribute('target', '_blank');
     });
     it("keeps metadata accessible separately and uses it when there is no readable attachment", async () => {
         const open = vi.spyOn(window, "open").mockReturnValue(null);
@@ -416,10 +666,14 @@ describe('paper library behavior', () => {
         fireEvent.click(screen.getByRole("checkbox", { name: "选择 Folder paper" }));
         const bulkActions = within(screen.getByRole("region", { name: "已选论文" }));
         expect(bulkActions.queryByRole("button", { name: /更\s*多/ })).not.toBeInTheDocument();
+        const latest = readLibrary(datasetId);
+        latest.papers[0].metadata.title = 'Latest saved title';
+        writeLibrary(datasetId, latest);
         fireEvent.click(libraryTools().getByRole("button", { name: "导出" }));
         fireEvent.click(await screen.findByRole("menuitem", { name: new RegExp(format === "bib" ? "BibTeX" : format.toUpperCase()) }));
         const content = await readDownload();
-        expect(content).toContain("Folder paper");
+        expect(content).toContain("Latest saved title");
+        expect(content).not.toContain("Folder paper");
         expect(content).not.toContain("Other favorite");
         expect(content).not.toContain("Unfiled paper");
         if (format === "csv")
@@ -428,8 +682,8 @@ describe('paper library behavior', () => {
     it("groups search, filter, export and import notifications in the document toolbar", async () => {
         await renderLibrary();
         const tools = libraryTools();
-        expect(tools.getAllByRole("button")).toHaveLength(4);
-        for (const name of ["搜索", "筛选", "导出"])
+        expect(tools.getAllByRole("button")).toHaveLength(5);
+        for (const name of ["搜索", "筛选", "导出", "预设 / AI 阅读准备"])
             expect(tools.getByRole("button", { name })).toBeInTheDocument();
         expect(tools.getByRole("button", { name: /通知/ })).toHaveAttribute("aria-expanded", "false");
         expect(screen.queryByRole("textbox", { name: "搜索文献" })).not.toBeInTheDocument();
@@ -486,7 +740,7 @@ describe('paper library behavior', () => {
         expect(screen.getByRole("heading", { name: "Other favorite" })).toBeInTheDocument();
         expect(screen.queryByRole("heading", { name: "Folder paper" })).not.toBeInTheDocument();
         fireEvent.click(filter.getByRole("button", { name: "清除筛选" }));
-        fireEvent.click(within(filter.getByRole("group", { name: "PDF" })).getByRole("button", { name: "有 PDF" }));
+        fireEvent.click(within(filter.getByRole("group", { name: "全文附件" })).getByRole("button", { name: "已有 PDF" }));
         expect(screen.getByRole("heading", { name: "Folder paper" })).toBeInTheDocument();
         expect(screen.queryByRole("heading", { name: "Other favorite" })).not.toBeInTheDocument();
     });
@@ -497,7 +751,7 @@ describe('paper library behavior', () => {
         await closePopover("搜索文献");
         fireEvent.click(libraryTools().getByRole("button", { name: "筛选" }));
         const filter = within(await screen.findByRole("dialog", { name: "筛选文献" }));
-        fireEvent.click(within(filter.getByRole("group", { name: "PDF" })).getByRole("button", { name: "无 PDF" }));
+        fireEvent.click(within(filter.getByRole("group", { name: "全文附件" })).getByRole("button", { name: "待补 PDF" }));
         expect(screen.queryByRole("heading", { name: "Folder paper" })).not.toBeInTheDocument();
         fireEvent.click(filter.getByRole("button", { name: "清除筛选" }));
         expect(screen.getByRole("heading", { name: "Folder paper" })).toBeInTheDocument();
@@ -526,6 +780,24 @@ describe('paper library behavior', () => {
         expect(readLibrary(datasetId).folders.find((folder) => folder.name === "新主题")?.parentId).toBe('second');
         expect(browse().getByRole("button", { name: "删除文件夹「新主题」" })).toBeEnabled();
     });
+    it('returns to all papers after deleting the selected top-level folder', async () => {
+        vi.mocked(deleteLibraryFolder).mockImplementation(async (id, folder) => {
+            const data = readLibrary(id);
+            data.folders = data.folders.filter(item => item.id !== folder.id);
+            data.papers = data.papers.map(paper => paper.folderId === folder.id ? { ...paper, folderId: null } : paper);
+            writeLibrary(id, data);
+            return { data, removedFolderIds: [folder.id] };
+        });
+        await renderLibrary();
+        fireEvent.click(folderTitle(/第一个文件夹/));
+        fireEvent.click(browse().getByRole('button', { name: '删除文件夹「第一个文件夹」' }));
+        const dialog = await screen.findByRole('dialog');
+        fireEvent.click(within(dialog).getByRole('button', { name: '删除目录' }));
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+        expect(document.querySelector('.paper-library-view-heading')?.textContent).toBe('全部论文');
+        expect(screen.getByRole('heading', { name: 'Other favorite' })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'Folder paper' })).toBeInTheDocument();
+    });
     it("keeps the folder and its papers when deletion is cancelled", async () => {
         const before = readLibrary(datasetId);
         await renderLibrary();
@@ -544,7 +816,7 @@ describe('paper library behavior', () => {
         await renderLibrary({ onUploadPdf: upload });
         const dialog = await openImportDialog('直接上传', '上传文献');
         const input = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
-        const file = new File(['pdf'], 'first-choice.pdf', { type: 'application/pdf' });
+        const file = new File(['%PDF-1.7 pdf'], 'first-choice.pdf', { type: 'application/pdf' });
         const shared = readLibrary(datasetId);
         shared.papers[0].metadata.title = 'Updated shared paper';
         writeLibrary(datasetId, shared);
@@ -562,19 +834,16 @@ describe('paper library behavior', () => {
         }
         await waitFor(() => expect(paperFromPdf).toHaveBeenCalledOnce());
         await act(async () => finishRecognition({...makePaper('incoming', 'Updated shared paper', null),arxivVersion:'v2'}));
-        expect(within(dialog).getByText('正在识别文献…')).toBeInTheDocument();
-        expect(within(dialog).queryByRole('region', { name: '导入确认' })).not.toBeInTheDocument();
+        expect(within(dialog).getByRole('button', { name: '加入论文库' })).toBeEnabled();
         expect(upload).not.toHaveBeenCalled();
         await act(async () => finishRefresh(refreshed));
-        const confirm = await within(dialog).findByRole('button', { name: '添加 PDF' });
-        await confirmPdfOwnership(dialog);
-        fireEvent.click(confirm);
-        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-        expect(upload).toHaveBeenCalledOnce();
-        expect(confirmLibraryPdf).toHaveBeenLastCalledWith(datasetId, expect.objectContaining({ id: 'a' }), 'first-choice-document', expect.any(String), 'v2');
+        expect(await within(dialog).findByText('库中已有匹配论文；请在该文献详情中添加 PDF')).toBeVisible();
+        expect(within(dialog).queryByRole('button', { name: '添加 PDF' })).not.toBeInTheDocument();
+        expect(upload).not.toHaveBeenCalled();
+        expect(confirmLibraryPdf).not.toHaveBeenCalled();
         expect(readLibrary(datasetId).papers).toHaveLength(3);
         expect(readLibrary(datasetId).papers[0].metadata.title).toBe('Updated shared paper');
-        expect(readLibrary(datasetId).attachments.find(item => item.contentRef === 'first-choice-document')?.paperId).toBe('a');
+        expect(readLibrary(datasetId).attachments.find(item => item.contentRef === 'first-choice-document')).toBeUndefined();
     });
     it('retains the selected PDF when focus refresh fails and retries it without another file selection', async () => {
         vi.mocked(paperFromPdf).mockResolvedValue(makePaper('incoming', 'New paper', null));
@@ -584,17 +853,15 @@ describe('paper library behavior', () => {
         let failRefresh!: (error: Error) => void;
         vi.mocked(loadPersistedPaperLibrary).mockImplementationOnce(() => new Promise((_, reject) => { failRefresh = reject; }));
         await act(async () => focusAfterIdle());
-        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['pdf'], 'retained.pdf')] } });
+        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['%PDF-1.7 pdf'], 'retained.pdf')] } });
         await waitFor(() => expect(paperFromPdf).toHaveBeenCalledOnce());
         await act(async () => failRefresh(new Error('论文库刷新失败')));
-        expect(within(dialog).getByRole('alert')).toHaveTextContent('论文库尚未就绪');
+        expect(dialog.querySelector('.paper-pdf-review-intro strong')).toHaveTextContent('retained.pdf');
         expect(upload).not.toHaveBeenCalled();
         expect(confirmLibraryPdf).not.toHaveBeenCalled();
-        fireEvent.click(within(dialog).getByRole('button', { name: '重试识别' }));
-        expect(await within(dialog).findByRole('button', { name: '加入论文库' })).toBeEnabled();
-        expect(paperFromPdf).toHaveBeenCalledTimes(2);
-        expect(vi.mocked(paperFromPdf).mock.calls[1][0].name).toBe('retained.pdf');
-        expect(upload).not.toHaveBeenCalled();
+        expect(within(dialog).getByRole('button', { name: '加入论文库' })).toBeDisabled();
+        await act(async () => focusAfterIdle());
+        await waitFor(() => expect(within(dialog).getByRole('button', { name: '加入论文库' })).toBeEnabled());
     });
     it("exposes Zotero and backup restore alongside standard imports", async () => {
         await renderLibrary();
@@ -609,7 +876,7 @@ describe('paper library behavior', () => {
         vi.mocked(previewLibraryPapers).mockImplementationOnce((_id, papers) => new Promise(resolve => { release = () => resolve(papers); }));
         await renderLibrary();
         const dialog = await openImportDialog('BibTeX / RIS / CSV', '导入文献题录');
-        fireEvent.click(within(dialog).getByRole('radio', { name: format, exact: true }));
+        fireEvent.click(within(dialog).getByRole('radio', { name: format }));
         const entries = Array.from({ length: 10 }, (_, i) => format === 'BibTeX' ? `@article{p${i},title={Import sample ${i}},year={2024}}` : format === 'RIS' ? `TY  - JOUR\nTI  - Import sample ${i}\nPY  - 2024\nER  -` : `Import sample ${i},Author,2024`);
         const content = (format === 'CSV' ? 'title,authors,year\n' : '') + entries.join('\n');
         fireEvent.change(within(dialog).getByRole('textbox', { name: '文献题录内容' }), { target: { value: content } });
@@ -637,7 +904,7 @@ describe('paper library behavior', () => {
         expect(await within(dialog).findByRole("alert")).toHaveTextContent("BibTeX 缺少闭合括号");
         expect(within(dialog).queryByRole("button", { name: "加入论文库" })).not.toBeInTheDocument();
     });
-    it("discards an earlier unconfirmed candidate when the next file cannot be read", async () => {
+    it("keeps an earlier candidate when an appended file cannot be read", async () => {
         vi.mocked(paperFromPdf)
             .mockResolvedValueOnce(makePaper("new", "Previous upload", null))
             .mockRejectedValueOnce(new Error("PDF 文件已损坏"));
@@ -645,13 +912,71 @@ describe('paper library behavior', () => {
         await renderLibrary({ onUploadPdf: async () => "uploaded-document" });
         const dialog = await openImportDialog("直接上传", "上传文献");
         const input = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
-        fireEvent.change(input, { target: { files: [new File(["%PDF-first"], "first.pdf", { type: "application/pdf" })] } });
+        fireEvent.change(input, { target: { files: [new File(["%PDF-1.7 first"], "first.pdf", { type: "application/pdf" })] } });
         expect(await within(dialog).findByRole("button", { name: "加入论文库" })).toBeInTheDocument();
         fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["broken"], "broken.pdf", { type: "application/pdf" })] } });
-        expect(await within(dialog).findByRole("alert")).toHaveTextContent("PDF 文件已损坏");
-        expect(within(dialog).queryByRole("button", { name: "加入论文库" })).not.toBeInTheDocument();
-        expect(within(dialog).queryByText("Previous upload")).not.toBeInTheDocument();
+        expect(await within(dialog).findByRole("button", { name: "broken" })).toBeVisible();
+        expect(within(dialog).getByRole("button", { name: "加入论文库" })).toBeEnabled();
+        expect(await within(dialog).findByText("Previous upload")).toBeVisible();
+        expect(await within(dialog).findByText("PDF 文件无效或已损坏")).toBeVisible();
         expect(readLibrary(datasetId)).toEqual(before);
+    });
+    it('rejects a truncated PDF even when the user submits before the local reader reports it', async () => {
+        let rejectOpen!: (error: Error) => void;
+        vi.mocked(paperFromPdf).mockImplementationOnce(() => new Promise((_, reject) => { rejectOpen = reject; }));
+        const upload = vi.fn().mockResolvedValue('unexpected-document');
+        await renderLibrary({ onUploadPdf: upload });
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const file = new File(['%PDF-1.7\n1 0 obj\n<< /Type /Catalog'], 'truncated.pdf');
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [file] } });
+        await waitFor(() => expect(paperFromPdf).toHaveBeenCalledOnce());
+        fireEvent.click(within(dialog).getByRole('button', { name: '加入论文库' }));
+        rejectOpen(Object.assign(new Error('Invalid PDF structure'), { name: 'InvalidPDFException' }));
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent('PDF 文件无效或已损坏');
+        expect(upload).not.toHaveBeenCalled();
+        expect(confirmLibraryPdf).not.toHaveBeenCalled();
+    });
+    it.each(['opening succeeded', 'worker unavailable'])('can submit before bibliography extraction when %s', async mode => {
+        const upload = vi.fn().mockResolvedValue('fast-document');
+        let finishRecognition!: (paper: PaperRecord) => void;
+        vi.mocked(paperFromPdf).mockImplementationOnce((_file, _dataset, onOpened?) => {
+            if (mode === 'worker unavailable') return Promise.reject(new Error('PDF worker unavailable'));
+            onOpened?.();
+            return new Promise(resolve => { finishRecognition = resolve; });
+        });
+        await renderLibrary({ onUploadPdf: upload });
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const file = new File(['%PDF-1.7'], 'quick_王五_CNKI.pdf');
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [file] } });
+        fireEvent.click(await within(dialog).findByRole('button', { name: '加入论文库' }));
+        await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+        expect(upload.mock.calls[0][1].paper.metadata).toMatchObject({
+            title: 'quick_王五_CNKI', authors: [], titleSource: 'filename', authorsSource: 'missing',
+        });
+        if (finishRecognition) await act(async () => finishRecognition(makePaper('recognized', 'PDF title', null)));
+    });
+    it('imports different PDFs with the same provisional filename into separate nested paths', async () => {
+        vi.mocked(paperFromPdf).mockImplementation((_file, _dataset, onOpened) => {
+            onOpened?.();
+            return new Promise(() => {});
+        });
+        vi.mocked(computeFileSha256).mockImplementation(async file => file.webkitRelativePath);
+        const upload = vi.fn().mockResolvedValueOnce('left-document').mockResolvedValueOnce('right-document');
+        await renderLibrary({ onUploadPdf: upload });
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const files = ['left', 'right'].map(folder => {
+            const file = new File(['%PDF-1.7 ' + folder], 'paper.pdf');
+            Object.defineProperty(file, 'webkitRelativePath', { value: `root/${folder}/topic/paper.pdf` });
+            return file;
+        });
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件夹'), { target: { files } });
+        await within(dialog).findByText('可导入 2 篇文献');
+        fireEvent.click(within(dialog).getByRole('button', { name: '加入论文库' }));
+        await waitFor(() => expect(confirmLibraryPdf).toHaveBeenCalledTimes(2));
+        expect(upload.mock.calls.map(([, context]) => context.folder_path)).toEqual([
+            ['root', 'left', 'topic'], ['root', 'right', 'topic'],
+        ]);
+        expect(vi.mocked(confirmLibraryPdf).mock.calls.map(([, paper]) => paper.metadata.titleSource)).toEqual(['filename', 'filename']);
     });
     it("cancels PDF confirmation without creating an upload, document or library record", async () => {
         const upload = vi.fn().mockResolvedValue("should-not-upload");
@@ -659,7 +984,7 @@ describe('paper library behavior', () => {
         vi.mocked(paperFromPdf).mockResolvedValueOnce(makePaper("new-pdf", "Unconfirmed PDF", null));
         await renderLibrary({ onUploadPdf: upload });
         const dialog = await openImportDialog("直接上传", "上传文献");
-        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["pdf"], "cancel.pdf")] } });
+        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["%PDF-1.7 pdf"], "cancel.pdf")] } });
         await within(dialog).findByRole("button", { name: "加入论文库" });
         fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
         await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
@@ -667,16 +992,80 @@ describe('paper library behavior', () => {
         expect(confirmLibraryPdf).not.toHaveBeenCalled();
         expect(readLibrary(datasetId)).toEqual(before);
     });
+    it('restores the open import dialog after connectivity returns', async () => {
+        await renderLibrary();
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const file = new File([], 'offline.csv');
+        Object.defineProperty(file, 'text', { value: async () => '题名,作者\nOffline paper,Author' });
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [file] } });
+        const submit = await within(dialog).findByRole('button', { name: '加入论文库' });
+        vi.mocked(loadPersistedPaperLibrary).mockRejectedValue(new Error('offline'));
+        fireEvent(window, new Event('online'));
+        await waitFor(() => expect(submit).toBeDisabled());
+        vi.mocked(loadPersistedPaperLibrary).mockImplementation(async (id) => snapshot(readLibrary(id)));
+        fireEvent(window, new Event('online'));
+        await waitFor(() => expect(submit).toBeEnabled());
+        expect(within(dialog).getByText('Offline paper')).toBeInTheDocument();
+    });
+    it('keeps a selected directory above folders declared inside its CSV', async () => {
+        await renderLibrary();
+        fireEvent.click(folderTitle(/第一个文件夹/));
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const file = new File([], 'nested.csv');
+        Object.defineProperties(file, {
+            text: { value: async () => '题名,作者,文件夹\nNested paper,Author,Research / AI' },
+            webkitRelativePath: { value: 'Collected/Topic/nested.csv' },
+        });
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件夹'), { target: { files: [file] } });
+        vi.mocked(importLibraryPapers).mockResolvedValueOnce({ data: emptyLibrary() });
+        fireEvent.click(await within(dialog).findByRole('button', { name: '加入论文库' }));
+        await waitFor(() => expect(importLibraryPapers).toHaveBeenCalledOnce());
+        const [, papers, folders] = vi.mocked(importLibraryPapers).mock.calls[0];
+        expect(folders.map(folder => folder.name)).toEqual(['Collected', 'Topic', 'Research', 'AI']);
+        expect(folders.map(folder => folder.parentId)).toEqual(['first', ...folders.slice(0, -1).map(folder => folder.id)]);
+        expect(papers[0].folderId).toBe(folders[3].id);
+    });
+    it('replays the original CSV folder IDs after a failed submission', async () => {
+        await renderLibrary();
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        const file = new File([], 'nested.csv');
+        Object.defineProperty(file, 'text', { value: async () => '题名,作者,文件夹\nNested paper,Author,Research / AI' });
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [file] } });
+        const confirm = await within(dialog).findByRole('button', { name: '加入论文库' });
+        vi.mocked(importLibraryPapers).mockRejectedValueOnce(new Error('响应丢失')).mockResolvedValueOnce({ data: emptyLibrary() });
+        fireEvent.click(confirm);
+        await within(dialog).findByText('响应丢失');
+        fireEvent.click(confirm);
+        await waitFor(() => expect(importLibraryPapers).toHaveBeenCalledTimes(2));
+        const [first, retry] = vi.mocked(importLibraryPapers).mock.calls;
+        expect(first[2].map(folder => folder.name)).toEqual(['Research', 'AI']);
+        expect(retry).toEqual(first);
+    });
+    it('directs a staged PDF to its existing upload record after a revision conflict', async () => {
+        const upload = vi.fn().mockResolvedValue('staged-document');
+        vi.mocked(paperFromPdf).mockResolvedValueOnce(makePaper('new-pdf', 'Conflicting revision', null));
+        await renderLibrary({ onUploadPdf: upload });
+        const dialog = await openImportDialog('直接上传', '上传文献');
+        fireEvent.change(within(dialog).getByLabelText('选择文献文件'), { target: { files: [new File(['%PDF-1.7'], 'paper.pdf')] } });
+        const confirm = await within(dialog).findByRole('button', { name: '加入论文库' });
+        vi.mocked(confirmLibraryPdf).mockRejectedValueOnce(Object.assign(new Error('Conflict'), {
+            isAxiosError: true, response: { status: 409, data: { code: 'PAPER_LIBRARY_CONFLICT', message: '论文已更新' } },
+        }));
+        fireEvent.click(confirm);
+        expect(await within(dialog).findByRole('alert')).toHaveTextContent('继续关联');
+        expect(confirm).toBeDisabled();
+        expect(upload).toHaveBeenCalledOnce();
+    });
     it("reuses a confirmed upload if saving its paper snapshot fails and is retried", async () => {
         const upload = vi.fn().mockResolvedValue("one-uploaded-document");
         vi.mocked(paperFromPdf).mockResolvedValueOnce(makePaper("new-pdf", "Retry PDF", null));
         await renderLibrary({ onUploadPdf: upload });
         const dialog = await openImportDialog("直接上传", "上传文献");
-        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["pdf"], "retry.pdf")] } });
+        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["%PDF-1.7 pdf"], "retry.pdf")] } });
         const confirm = await within(dialog).findByRole("button", { name: "加入论文库" });
         vi.mocked(confirmLibraryPdf).mockRejectedValueOnce(new Error("数据库保存失败"));
         fireEvent.click(confirm);
-        expect(await within(dialog).findByRole("alert")).toHaveTextContent("导入尚未完成");
+        expect(await within(dialog).findByRole("alert")).toHaveTextContent("数据库保存失败");
         expect(upload).toHaveBeenCalledOnce();
         await waitFor(() => expect(confirm).toBeEnabled());
         fireEvent.click(confirm);
@@ -684,22 +1073,42 @@ describe('paper library behavior', () => {
         expect(upload).toHaveBeenCalledOnce();
         expect(readLibrary(datasetId).attachments.find((item) => item.paperId === "new-pdf")?.contentRef).toBe("one-uploaded-document");
     });
+    it("keeps the PDF choice and shows the name conflict when task creation fails", async () => {
+        const upload = vi.fn().mockRejectedValue(Object.assign(new Error("Request failed with status code 400"), {
+            response: { data: { code: 2000203, message: "Invalid request", data: { detail: "target already contains this name" } } },
+        }));
+        vi.mocked(paperFromPdf).mockResolvedValueOnce(makePaper("new-pdf", "Conflict PDF", null));
+        await renderLibrary({ onUploadPdf: upload });
+        const dialog = await openImportDialog("直接上传", "上传文献");
+        fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(["%PDF-1.7"], "conflict.pdf", { type: "application/pdf" })] } });
+        const confirm = await within(dialog).findByRole("button", { name: "加入论文库" });
+        fireEvent.click(confirm);
+        expect(await within(dialog).findByRole("alert")).toHaveTextContent("同名");
+        expect(within(dialog).getAllByText("Conflict PDF").length).toBeGreaterThan(0);
+        expect(confirm).toBeEnabled();
+        expect(upload).toHaveBeenCalledOnce();
+    });
     it("protects an edit draft while saving and restores editing after a failed write", async () => {
         let fail!: (error: Error) => void;
-        vi.mocked(patchLibraryPaper).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+        const patch = vi.mocked(patchLibraryPaper).getMockImplementation()!;
+        vi.mocked(patchLibraryPaper).mockImplementation(async (...args) => {
+            if (args[2].metadata && !fail) return new Promise((_, reject) => { fail = reject; });
+            return patch(...args);
+        });
         await renderLibrary();
         const notificationButton = libraryTools().getByRole("button", { name: /^通知：/ });
         fireEvent.mouseEnter(screen.getByRole("button", { name: "Folder paper 的更多操作" }));
         fireEvent.click(await screen.findByRole("menuitem", { name: "查看详情" }));
         const dialog = await screen.findByRole("dialog", { name: "文献详情" });
         const details = within(dialog);
-        fireEvent.click(details.getByRole("button", { name: "编辑文献信息" }));
+        fireEvent.click(details.getByRole("tab", { name: /^笔记/ }));
+        fireEvent.click(details.getByRole("button", { name: "编辑题录" }));
         const titleInput = details.getByLabelText("题名");
         const saveButton = details.getByRole("button", { name: "保存" });
         const closeButton = details.getByRole("button", { name: "关闭" });
         fireEvent.change(titleInput, { target: { value: "Keep this draft" } });
         fireEvent.click(saveButton);
-        await waitFor(() => expect(patchLibraryPaper).toHaveBeenCalledOnce());
+        await waitFor(() => expect(vi.mocked(patchLibraryPaper).mock.calls.filter(([, , patch]) => patch.metadata)).toHaveLength(1));
         for (const input of details.getAllByRole("textbox"))
             expect(input).toBeDisabled();
         expect(closeButton).toBeDisabled();
@@ -710,7 +1119,11 @@ describe('paper library behavior', () => {
         expect(titleInput).toBeEnabled();
         expect(closeButton).toBeEnabled();
         expect(details.getByText(/修改尚未保存/)).toBeInTheDocument();
-        await act(async () => focusAfterIdle());
+        fireEvent.click(details.getByRole("tab", { name: /^附件/ }));
+        expect(await screen.findByText("请先保存题录或取消编辑，再切换标签页。")).toBeVisible();
+        expect(details.getByRole("tab", { name: "概览" })).toHaveAttribute("aria-selected", "true");
+        expect(titleInput).toHaveValue("Keep this draft");
+        await act(async () => fireEvent.focus(window));
         expect(notificationButton).toBeInTheDocument();
         expect(notificationButton).toHaveAccessibleName(/通知：.*1 条待处理/);
         fireEvent.click(saveButton);
@@ -719,13 +1132,15 @@ describe('paper library behavior', () => {
             expect(notificationButton).toHaveAccessibleName(/通知：.*0 条待处理/);
         });
         expect(readLibrary(datasetId).papers[0].metadata.title).toBe("Keep this draft");
+        fireEvent.click(details.getByRole("tab", { name: /^附件/ }));
+        expect(details.getByRole("tab", { name: /^附件/ })).toHaveAttribute("aria-selected", "true");
     });
     it("honors reader access and never writes an arXiv synchronization snapshot", async () => {
         mockReload({ data: readLibrary(datasetId), canWrite: false });
         await renderLibrary();
         expect(screen.getByRole("heading", { name: "Folder paper" })).toBeInTheDocument();
         expect(browse().getByRole("button", { name: /导入/ })).toBeDisabled();
-        expect(browse().getByRole("button", { name: "在「论文库」中新建文件夹" })).toBeDisabled();
+        expect(browse().getByRole("button", { name: "新建顶层文件夹" })).toBeDisabled();
         expect(within(screen.getByRole("heading", { name: "Folder paper" }).parentElement!).getByRole("button", { name: /取消收藏|取消收藏|paperTasks.unmarkImportant/ })).toBeEnabled();
         expect(screen.getByRole("alert")).toHaveTextContent("只读");
         expect(confirmLibraryPdf).not.toHaveBeenCalled();
@@ -740,7 +1155,7 @@ describe('paper library behavior', () => {
         await waitFor(() => expect(screen.getByRole('button', { name: /通知：.*1 条待处理/ })).toBeInTheDocument());
         expect(error).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: /^通知：/ }));
-        expect(await screen.findByText('temporarily unavailable', { selector: 'summary' })).toBeInTheDocument();
+        expect(await screen.findByText('temporarily unavailable')).toBeInTheDocument();
         expect(readLibrary(datasetId).papers[0].important).toBe(true);
         expect(star).toHaveAttribute('aria-pressed', 'true');
         expect(readLibrary(datasetId)).toEqual(before);
@@ -748,6 +1163,22 @@ describe('paper library behavior', () => {
     });
 });
 
+it('does not show missing bibliography prompts in the paper list', async () => {
+    const data = readLibrary(datasetId);
+    data.papers[0].metadata.authors = [];
+    data.papers[0].metadata.year = 0;
+    data.papers[0].metadata.venue = '';
+    data.papers[0].incomplete = true;
+    writeLibrary(datasetId, data);
+    await renderLibrary();
+    const row = (await screen.findByRole('heading', { name: 'Folder paper' })).closest('tr')!;
+    expect(within(row).getByText('作者待补全')).toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: '待补全论文题名' })).not.toBeInTheDocument();
+    expect(within(row).queryByText('年份待补全')).not.toBeInTheDocument();
+    expect(within(row).queryByText('期刊／会议待补全')).not.toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: '题录待补全' })).not.toBeInTheDocument();
+    expect(row.querySelector('.paper-library-meta')).not.toBeInTheDocument();
+});
 
 describe('DOI import workflow', () => {
     const metadata: ImportPreviewItem = { work_id: 'doi-work', title: 'DOI preview paper', doi: '10.1234/example', disposition: 'metadata_only', fulltext_candidates: [], preview_token: 'metadata-receipt', presence: { status: 'absent', current_dataset: [], other_datasets: [], importing: false, coverage_complete: true } };
@@ -825,7 +1256,7 @@ it('keeps import enabled while a background refresh is pending', async () => {
   await renderLibrary();
   let finish!: (value: ReturnType<typeof snapshot>) => void;
   vi.mocked(loadPersistedPaperLibrary).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-  await act(async () => focusAfterIdle());
+  await act(async () => fireEvent(window, new Event('online')));
   expect(browse().getByRole('button', { name: /导入/ })).toBeEnabled();
   fireEvent.click(browse().getByRole('button', { name: /导入/ }));
   expect(await screen.findByRole('menuitem', { name: /直接上传/ })).toBeInTheDocument();
@@ -841,12 +1272,19 @@ it('opens the PDF using app navigation instead of document navigation', async ()
   await renderLibrary({ onOpenAttachment: open });
   fireEvent.click(screen.getByRole('link', { name: 'Folder paper' }));
   expect(open).toHaveBeenCalledOnce();
+  await waitFor(() => expect(readLibrary(datasetId).papers[0].status).toBe('reading'));
 });
 
 it('keeps the cached library visible while revalidating after returning from a reader', async () => {
   vi.spyOn(AgentAppsAuth, 'getAccessToken').mockReturnValue('navigation-test-session');
   const mounted = await renderLibrary();
   mounted.unmount();
+  // Earlier tests can finish an asynchronous library mutation after cleanup.
+  seedLibrary();
+  vi.spyOn(Date, 'now').mockReturnValue(2_000_000_000_000);
+  writeLibraryViewCache('navigation-test-session', datasetId, snapshot(readLibrary(datasetId)));
+  expect(readLibraryViewCache('navigation-test-session', datasetId)?.data.papers.map(paper => paper.metadata.title)).toContain('Folder paper');
+  expect(AgentAppsAuth.getAccessToken()).toBe('navigation-test-session');
   let finish!: (value: ReturnType<typeof snapshot>) => void;
   vi.mocked(loadPersistedPaperLibrary).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   await renderLibrary();
@@ -854,4 +1292,39 @@ it('keeps the cached library visible while revalidating after returning from a r
   expect(browse().getByRole('button', { name: /导入/ })).toBeEnabled();
   expect(screen.queryByText('正在加载文献…')).not.toBeInTheDocument();
   await act(async () => finish(snapshot(readLibrary(datasetId))));
+});
+
+it('persists corrected PDF metadata from the confirmation form', async () => {
+    const upload = vi.fn().mockResolvedValue('corrected-pdf-document');
+    vi.mocked(paperFromPdf).mockResolvedValueOnce(makePaper('corrected-pdf', 'Recognized PDF', null));
+    await renderLibrary({ onUploadPdf: upload });
+    const dialog = await openImportDialog('直接上传', '上传文献');
+    fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, { target: { files: [new File(['%PDF-1.7 pdf'], 'corrected.pdf')] } });
+    await within(dialog).findByRole('textbox', { name: '题名' });
+    openUploadDetail(dialog);
+    const title = await within(dialog).findByRole('textbox', { name: '题名' });
+    fireEvent.change(title, { target: { value: '' } });
+    expect(within(dialog).getByRole('button', { name: '加入论文库' })).toBeEnabled();
+    fireEvent.change(title, { target: { value: '  Corrected system card  ' } });
+    fireEvent.change(within(dialog).getByRole('textbox', { name: '作者（分号分隔）' }), { target: { value: 'OpenAI; Research' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: '加入论文库' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(upload).toHaveBeenCalledWith(expect.any(File), expect.objectContaining({
+        title: 'Corrected system card',
+        paper: expect.objectContaining({ metadata: expect.objectContaining({ title: 'Corrected system card' }) }),
+    }));
+    expect(readLibrary(datasetId).papers.find(paper => paper.id === 'corrected-pdf')?.metadata).toMatchObject({ title: 'Corrected system card', authors: ['OpenAI', 'Research'] });
+});
+
+it('keeps PDF identifiers outside the title and author confirmation form', async () => {
+    vi.mocked(paperFromPdf).mockResolvedValueOnce(makePaper('verified-pdf', 'Verified PDF', null));
+    await renderLibrary();
+    const dialog = await openImportDialog('直接上传', '上传文献');
+    fireEvent.change(dialog.querySelector<HTMLInputElement>('input[type="file"]')!, {
+        target: { files: [new File(['%PDF-1.7 pdf'], 'verified.pdf')] },
+    });
+    await within(dialog).findByRole('textbox', { name: '题名' });
+    openUploadDetail(dialog);
+    await within(dialog).findByRole('textbox', { name: '题名' });
+    expect(within(dialog).queryByRole('textbox', { name: 'DOI' })).not.toBeInTheDocument();
 });

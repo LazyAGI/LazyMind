@@ -13,11 +13,13 @@ import {
 } from "@ant-design/icons";
 import { RoleTypes } from "@/modules/chat/constants/common";
 import AssistantMessage from "../../AssistantMessage";
+import PaperFollowUps from "./PaperFollowUps";
 import ChatImages from "../../ChatImages";
 import ChatFiles from "../../ChatFiles";
 import type { PreferenceType } from "../../MultiAnswerDisplay";
 import "../index.scss";
 import dayjs from "dayjs";
+import { useWorkflowMentionNames, workflowMentionLabel } from "@/modules/chat/store/workflowMentionNames";
 import { useTranslation } from "react-i18next";
 import type { ChatMention } from "../../ChatInput/MentionEditor";
 import {
@@ -27,6 +29,8 @@ import {
 import { IdentityAvatar } from "@/modules/identityAvatar";
 import type { ChatSource } from "@/modules/chat/utils/sourceAdapter";
 import { mailDraftsFromAskPending } from "@/modules/chat/utils/message";
+
+const WORKFLOW_CONTROL_NOTIFICATION_PATTERN = /^\[LazyMind action_id=[^\]\r\n]+\]\r?\nLazyMind workflow \S+ has a control notification\. Call workflow\.state first; the notification may be delayed\.[\s\S]*Do not create a new workflow\.$/;
 
 const MENTION_ICONS = {
   knowledge_base: <DatabaseOutlined />,
@@ -61,6 +65,8 @@ function mentionHref(mention: ChatMention) {
 }
 
 function UserMessageWithMentions({ text, mentions }: { text: string; mentions?: ChatMention[] }) {
+  const { i18n } = useTranslation();
+  const workflowNames = useWorkflowMentionNames(i18n?.resolvedLanguage || i18n?.language || "");
   if (!Array.isArray(mentions) || mentions.length === 0) return <>{text}</>;
   let cursor = 0;
   const ranges = mentions.map((mention) => {
@@ -78,7 +84,8 @@ function UserMessageWithMentions({ text, mentions }: { text: string; mentions?: 
   }).sort((a, b) => a.start - b.start);
   const renderReference = (mention: ChatMention, index: number) => {
     const href = mentionHref(mention);
-    const label = `${mention.display_name}\n${mention.type}\nID: ${mention.resource_id}`;
+    const name = mention.type === "workflow" ? workflowMentionLabel(workflowNames, mention.resource_id, mention.display_name) : mention.display_name;
+    const label = `${name}\n${mention.type}\nID: ${mention.resource_id}`;
     return (
       <Tooltip title={<span style={{ whiteSpace: "pre-line" }}>{label}</span>} key={`${mention.mention_id}-${index}`}>
         <a
@@ -94,7 +101,7 @@ function UserMessageWithMentions({ text, mentions }: { text: string; mentions?: 
           }}
         >
           {MENTION_ICONS[mention.type] || <BookOutlined />}
-          <span>{mention.display_name}</span>
+          <span>{name}</span>
         </a>
       </Tooltip>
     );
@@ -118,6 +125,7 @@ function UserMessageWithMentions({ text, mentions }: { text: string; mentions?: 
 }
 
 interface MessageListProps {
+  paperFollowUps?: boolean;
   onFork?: (historyId: string) => void;
   forkPending?: boolean;
   messageList: any[];
@@ -133,11 +141,12 @@ interface MessageListProps {
   regenerateDisabled?: boolean;
   chatBusy?: boolean;
   stopGeneration: () => void;
-  renderText: (item: any) => React.ReactNode;
+  renderText: (item: any, key?: string) => React.ReactNode;
   updateAssistantMessage: (data: any, id?: string, index?: number) => void;
   onScroll?: () => void;
   chatContentRef?: React.RefObject<HTMLDivElement>;
   sessionId?: string;
+  vlmReady?: boolean | null;
   onPreferenceSelect?: (preference: PreferenceType, sessionId?: string) => void;
   editingUserMessageIndex?: number | null;
   editingUserMessageText?: string;
@@ -305,6 +314,7 @@ function mailboxDraftKey(draft: any) {
 }
 
 const MessageList: React.FC<MessageListProps> = ({
+  paperFollowUps = false,
   onFork,
   forkPending,
   messageList,
@@ -321,6 +331,7 @@ const MessageList: React.FC<MessageListProps> = ({
   onScroll,
   chatContentRef,
   sessionId = "",
+  vlmReady,
   onPreferenceSelect,
   editingUserMessageIndex = null,
   editingUserMessageText = "",
@@ -338,6 +349,8 @@ const MessageList: React.FC<MessageListProps> = ({
 }) => {
   const { t } = useTranslation();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const latestAssistantIndex = messageList.findLastIndex(message =>
+    message.role === RoleTypes.ASSISTANT && !message.archived_failure);
   const latestMailCards = useMemo(() => {
     const latest = new Map<string, number>();
     messageList.forEach((message, index) => {
@@ -417,7 +430,7 @@ const MessageList: React.FC<MessageListProps> = ({
   };
 
   const renderUser = (item: any, index: number) => {
-    const isLastUserMessage = index === lastUserIndex;
+    const isLastUserMessage = index === lastUserIndex && !item.steering_message;
     const isEditing = editingUserMessageIndex === index;
     const citeMessageList = isEditing
       ? editingUserMessageCites
@@ -583,6 +596,7 @@ const MessageList: React.FC<MessageListProps> = ({
     );
   };
 
+  let paperExpansionTurn = false;
   return (
     <div
       className="message-container chat-content"
@@ -592,8 +606,23 @@ const MessageList: React.FC<MessageListProps> = ({
     >
       {messageList.length > 0 &&
         messageList.map((item, index) => {
+          if (item.role === RoleTypes.USER && !item.steering_message) {
+            paperExpansionTurn = item.mentions?.some((mention: ChatMention) =>
+              mention.type === "workflow" && mention.resource_id === "builtin:paper_expansion",
+            ) ?? false;
+          }
+          // Native hosts import dispatcher notifications as user turns. Hide
+          // only their bubbles; keep the turn and its reply for execution tracking.
+          if (item.role === RoleTypes.USER && WORKFLOW_CONTROL_NOTIFICATION_PATTERN.test(
+            String(item.display_delta || item.delta || "").trim(),
+          )) return null;
           // Retried attempts remain in history, but only the current reply is shown.
           if (item.role === RoleTypes.ASSISTANT && item.archived_failure) return null;
+          const next = messageList[index + 1];
+          if (item.role === RoleTypes.ASSISTANT && next?.steering_pending
+            && next.history_id === item.history_id
+            && !String(item.display_delta || item.delta || "").trim()
+            && !item.ask_pending && !item.knowledge_confirmations?.length && !item.answers?.length && !item.images?.length && !item.files?.length) return null;
           const historyId = item.history_id || item.id;
           const pending = item.ask_pending;
           const hasMailDraft = Boolean(
@@ -628,11 +657,14 @@ const MessageList: React.FC<MessageListProps> = ({
                   regenerateDisabled={regenerateDisabled}
                   chatBusy={chatBusy}
                   stopGeneration={stopGeneration}
-                  renderText={renderText}
+                  renderText={paperExpansionTurn
+                    ? (message: any, key?: string) => renderText({ ...message, paperExpansionTurn: true }, key)
+                    : renderText}
                   updateMessage={(msg: any) =>
                     updateAssistantMessage(msg, msg.id || msg.history_id, index)
                   }
                   sessionId={sessionId}
+                  vlmReady={vlmReady}
                   conversationFiles={conversationFiles}
                   supersededAskPending={(latestOrdinaryAsks.get(pending?.ask_id) ?? index) > index}
                   supersededMailDraftIds={mailDraftsFromAskPending(pending)
@@ -666,6 +698,19 @@ const MessageList: React.FC<MessageListProps> = ({
                       item.answers.length >= 2
                     )
                   }
+                />
+              )}
+              {paperFollowUps && item.role === RoleTypes.ASSISTANT && historyId && (
+                <PaperFollowUps
+                  key={`paper-followups-${sessionId}-${historyId}`}
+                  conversationId={sessionId}
+                  historyId={historyId}
+                  questions={item.prompt_questions}
+                  completed={item.finish_reason === "FINISH_REASON_STOP" && (!item.run_status || item.run_status === "completed")}
+                  latest={index === latestAssistantIndex}
+                  busy={chatBusy}
+                  hasAnswer={Boolean(String(item.delta || "").trim())}
+                  onSelect={question => sendMessage(question, true)}
                 />
               )}
             </div>

@@ -46,7 +46,11 @@ func TestWorkBuddySetupReadsCurrentTrustAndEnableChoices(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "mcp-approvals.json"), []byte(tc.approvals), 0600); err != nil {
 				t.Fatal(err)
 			}
-			trusted, enabled := workbuddySetup(path)
+			trusted, enabled, err := workbuddySetup(path)
+			wantError := tc.name == "malformed approvals" || tc.name == "invalid disabled value"
+			if (err != nil) != wantError {
+				t.Fatalf("error=%v; want error=%v", err, wantError)
+			}
 			if trusted != tc.trusted || enabled != tc.enabled {
 				t.Fatalf("trusted=%v enabled=%v; want %v %v", trusted, enabled, tc.trusted, tc.enabled)
 			}
@@ -62,8 +66,35 @@ func TestWorkBuddySetupMissingOrMalformedConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if trusted, enabled := workbuddySetup(path); trusted || enabled {
+		if trusted, enabled, err := workbuddySetup(path); trusted || enabled || err == nil {
 			t.Fatalf("accepted missing or malformed connector: %s", body)
 		}
+	}
+}
+
+func TestWorkBuddyConnectPreservesRevokedOrRejectedApproval(t *testing.T) {
+	for _, tc := range []struct{ name, source, destination string }{
+		{"revoked source clears stale destination", "null", "123"},
+		{"rejected destination stays rejected", "123", "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "mcp.json")
+			before := legacyTestStdio(filepath.Join(dir, "old"), dir, "host", WorkBuddy)
+			after := managedStdio(filepath.Join(dir, "new"), dir, "host", WorkBuddy)
+			source := workbuddyApprovalKey(before, dir)
+			target := workbuddyApprovalKey(after, dir)
+			approvalsPath := filepath.Join(dir, "mcp-approvals.json")
+			writeTestFile(t, approvalsPath, `{"`+source+`":`+tc.source+`,"`+target+`":`+tc.destination+`}`)
+			if _, err := updateWorkBuddyApproval(t.Context(), path, before, after, dir, true); err != nil {
+				t.Fatal(err)
+			}
+			body, err := os.ReadFile(approvalsPath)
+			var approvals map[string]json.RawMessage
+			if err != nil || json.Unmarshal(body, &approvals) != nil ||
+				string(approvals[source]) != tc.source || string(approvals[target]) != "null" {
+				t.Fatalf("changed WorkBuddy trust choices: %s, %v", body, err)
+			}
+		})
 	}
 }

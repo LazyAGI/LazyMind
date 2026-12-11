@@ -1,4 +1,6 @@
 import base64
+import json
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -8,9 +10,52 @@ from lazymind.workflow_toolkit import (
     HostWorkflowToolkit,
     WORKFLOW_SKILL_NAME,
     load_workflow_package_tools,
+    materialize_workflow_package,
     workflow_skills_dir,
 )
 from lazymind.workflow_sdk import WorkflowClientError
+
+
+@pytest.mark.parametrize('matching', [True, False])
+def test_pinned_package_runs_only_matching_installed_dependencies(monkeypatch, tmp_path, matching):
+    monkeypatch.setattr('tempfile.gettempdir', lambda: str(tmp_path / 'cache'))
+    runtime = tmp_path / 'runtime'
+    monkeypatch.setenv('LAZYMIND_RUNTIME_ROOT', str(runtime))
+    bundle = runtime / 'deps' / 'generic-tool'
+    module = bundle / 'node_modules' / 'test-dependency'
+    module.mkdir(parents=True)
+    (module / 'package.json').write_text('{"name":"test-dependency","version":"1.0.0","main":"index.js"}')
+    (module / 'index.js').write_text('module.exports = "original";')
+    manifest = b'{"dependencies":{"test-dependency":"1.0.0"}}'
+    lock = b'{"packages":{"node_modules/test-dependency":{"version":"1.0.0"}}}'
+    (bundle / 'package.json').write_bytes(manifest)
+    (bundle / 'package-lock.json').write_bytes(lock if matching else b'{}')
+    files = {'runtime/package.json': manifest, 'runtime/package-lock.json': lock,
+             'runtime/main.cjs': b'console.log(require("test-dependency"));'}
+    root = materialize_workflow_package('generic', 'rev', 'tree', files)
+    if not matching:
+        assert not (root / 'runtime/node_modules').exists()
+        return
+    (module / 'index.js').write_text('module.exports = "upgraded";')
+    assert subprocess.check_output(['node', str(root / 'runtime/main.cjs')], text=True).strip() == 'original'
+    monkeypatch.setenv('LAZYMIND_RUNTIME_ROOT', str(tmp_path / 'other-runtime'))
+    other = materialize_workflow_package('generic', 'rev', 'tree', files)
+    assert other != root and not (other / 'runtime/node_modules').exists()
+
+
+def test_installed_dependency_version_is_verified(monkeypatch, tmp_path):
+    monkeypatch.setattr('tempfile.gettempdir', lambda: str(tmp_path / 'cache'))
+    monkeypatch.setenv('LAZYMIND_RUNTIME_ROOT', str(tmp_path))
+    bundle = tmp_path / 'deps' / 'tool'
+    module = bundle / 'node_modules' / 'dep'
+    module.mkdir(parents=True)
+    (module / 'package.json').write_text('{"version":"2.0.0"}')
+    files = {'package.json': json.dumps({'dependencies': {'dep': '1.0.0'}}).encode(),
+             'package-lock.json': json.dumps({'packages': {'node_modules/dep': {'version': '1.0.0'}}}).encode()}
+    for name, body in files.items():
+        (bundle / name).write_bytes(body)
+    with pytest.raises(RuntimeError, match='does not match'):
+        materialize_workflow_package('generic', 'rev', 'tree', files)
 
 
 def test_common_toolkit_exposes_complete_skill_capabilities():
@@ -41,6 +86,27 @@ def test_package_tool_loader_skips_published_test_modules():
     )
 
     assert loaded['selected_tool']() == 'ok'
+
+
+def test_materialized_package_uses_short_distinct_cache_keys(monkeypatch, tmp_path):
+    from pathlib import PureWindowsPath
+
+    monkeypatch.setattr('tempfile.gettempdir', lambda: str(tmp_path))
+    relative = 'runtime/scripts/export_pptx/tests/font-resources-browser.test.mjs'
+    files = {relative: b'first revision'}
+    workflow = 'w' * 36
+    revision = 'r' * 36
+    root = materialize_workflow_package(workflow, revision, 'a' * 64, files)
+    assert materialize_workflow_package(workflow, revision, 'a' * 64, files) == root
+    assert (root / relative).read_bytes() == b'first revision'
+    windows_path = PureWindowsPath(r'C:\Users\long-windows-profile-name\AppData\Local\Temp',
+                                   (root / relative).relative_to(tmp_path).as_posix())
+    assert len(str(windows_path)) < 260
+
+    revised = materialize_workflow_package(workflow, revision, 'b' * 64, {relative: b'new revision'})
+    assert revised != root
+    assert (revised / relative).read_bytes() == b'new revision'
+    assert (root / relative).read_bytes() == b'first revision'
 
 
 def test_advance_step_exposes_strict_step_command_schema_and_accepts_it():
@@ -104,11 +170,12 @@ def test_prepare_workflow_persists_request_context_for_session_defaults():
     }
 
 
-def test_advance_step_returns_failure_for_chat_agent_retry_decision():
+@pytest.mark.parametrize('status', ['failed', 'canceled', 'interrupted'])
+def test_advance_step_returns_failure_for_chat_agent_retry_decision(status):
     client = MagicMock()
     client.advance.return_value.result = {
         'accepted': True,
-        'attempt_statuses': {'task-1': 'failed'},
+        'attempt_statuses': {'task-1': status},
         'attempt_results': [{
             'task_id': 'task-1', 'step_id': 'prompt', 'attempt': 1,
             'failure_reason': 'image_generator: provider returned no image files',
@@ -121,12 +188,69 @@ def test_advance_step_returns_failure_for_chat_agent_retry_decision():
     result = toolkit.advance_step('session-1', 1, [{'step_id': 'prompt'}])
 
     assert result['outcome'] == 'step_failed'
+    assert result['status'] == 'failed'
+    assert result['failed_attempts'] == {'task-1': status}
     assert result['retryable_steps'] == ['prompt']
     assert result['retry_remaining'] == 2
     assert result['failure_reasons'] == {
         'task-1': 'image_generator: provider returned no image files',
     }
     assert result['next_action']['decision_owner'] == 'ChatAgent'
+
+
+@pytest.mark.parametrize('status', ['canceled', 'interrupted', 'succeeded'])
+def test_confirmed_pause_returns_a_user_boundary_not_a_failure_or_next_step(status):
+    client = MagicMock()
+    client.advance.return_value.result = {
+        'attempt_statuses': {'task-1': status},
+        'workflow_state': {'status': 'waiting', 'display': {'status': 'paused', 'reason': 'user_stopped'}},
+        'projection': {'ready': ['next'], 'retryable': ['prompt']},
+    }
+    result = HostWorkflowToolkit(lambda: client).advance_step('session', 1, [{'step_id': 'prompt'}])
+    assert result['status'] == 'paused'
+    assert result['outcome'] == 'workflow_paused'
+    assert result['ready_steps'] == result['retryable_steps'] == []
+    assert result['next_action']['tool'] is None
+    assert 'failed_attempts' not in result
+
+
+def test_abnormal_interruption_remains_a_failure():
+    client = MagicMock()
+    client.advance.return_value.result = {
+        'attempt_statuses': {'task-1': 'interrupted'},
+        'attempt_results': [{'task_id': 'task-1', 'failure_reason': 'executor lost'}],
+        'workflow_state': {'display': {'status': 'failed'}},
+        'projection': {'retryable': ['prompt']},
+    }
+    result = HostWorkflowToolkit(lambda: client).advance_step('session', 1, [{'step_id': 'prompt'}])
+    assert result['outcome'] == 'step_failed'
+    assert result['failure_reasons'] == {'task-1': 'executor lost'}
+
+
+@pytest.mark.parametrize('status,reason', [('running', 'preparing'), ('waiting', 'next_step_required')])
+@pytest.mark.parametrize('language,notice', [('zh', '步骤已完成。'), ('en', 'Step completed.')])
+def test_successful_step_between_dispatches_renders_success(status, reason, language, notice):
+    from lazymind.chat.service.component.tool_rendering import _tool_result_preview
+    from lazymind.chat.workflow.workflow_manager import _with_terminal_agent_control
+
+    receipt = {
+        'attempt_status': 'succeeded', 'attempt_statuses': {'retry-task': 'succeeded'},
+        'projection': {'ready': ['finish']},
+        'workflow_state': {
+            'status': 'waiting', 'display': {'status': status, 'reason': reason},
+            'attempt_history': {'choose': [
+                {'attempt': 1, 'status': 'canceled', 'validity': 'stale',
+                 'input_required': {'question': '请选择通知配色'}},
+                {'attempt': 2, 'status': 'succeeded', 'validity': 'effective'},
+            ]},
+        },
+    }
+    result = _with_terminal_agent_control(HostWorkflowToolkit.execution_result(receipt))
+
+    assert result['outcome'] == 'step_succeeded'
+    assert result['ready_steps'] == ['finish']
+    assert '_agent_control' not in result
+    assert _tool_result_preview('advance_step', {'ok': True, 'value': result}, language=language).strip() == notice
 
 
 def test_advance_step_does_not_retry_missing_media_configuration():
@@ -302,3 +426,47 @@ def test_reorder_pages_rejects_bad_permutations_or_misaligned_lists(order):
     with pytest.raises(ValueError):
         HostWorkflowToolkit(lambda: client).reorder_artifact_pages('session', ['slides'], order)
     client.reorder_slot_orders.assert_not_called()
+
+
+def test_ppt_preparation_starts_background_libraries_only_for_ppt(monkeypatch):
+    from unittest.mock import Mock
+    from lazymind import presentation_resources
+    prefetch = Mock()
+    monkeypatch.setattr(presentation_resources, 'prefetch', prefetch)
+    client = MagicMock()
+    client.prepare_workflow.return_value.result = {'status': 'missing_inputs'}
+    toolkit = HostWorkflowToolkit(lambda: client)
+    toolkit.prepare_workflow('writer')
+    prefetch.assert_not_called()
+    assert toolkit.prepare_workflow('ppt-workflow') == {'status': 'missing_inputs'}
+    prefetch.assert_called_once_with()
+
+
+@pytest.mark.parametrize('run', [
+    {'result': 'partial', 'acceptance': 'needs_improvement'},
+    {'result': 'failed', 'acceptance': 'unknown'},
+    {'result': 'running', 'acceptance': 'unknown'},
+])
+def test_graph_end_cannot_override_final_acceptance(run):
+    result = HostWorkflowToolkit.execution_result({
+        'attempt_statuses': {'last': 'succeeded'},
+        'projection': {'completed': True},
+        'workflow_state': {'adaptive_run': run},
+    })
+    assert result['status'] == 'failed'
+    assert result['outcome'] == 'workflow_acceptance_failed'
+    assert result['next_action']['tool'] is None
+
+
+@pytest.mark.parametrize('status', ['failed', 'canceled'])
+def test_adaptive_replacement_continues_past_superseded_failure(status):
+    result = HostWorkflowToolkit.execution_result({
+        'attempt_statuses': {'old': status},
+        'attempt_results': [{'task_id': 'old', 'status': status, 'validity': 'stale'}],
+        'projection': {'completed': False, 'ready': ['replacement']},
+        'workflow_state': {'adaptive_run': {'result': 'running', 'acceptance': 'unknown'}},
+    })
+    assert result['status'] == 'active'
+    assert result['outcome'] == 'workflow_adjusted'
+    assert result['ready_steps'] == ['replacement']
+    assert result['superseded_attempts'] == ['old']

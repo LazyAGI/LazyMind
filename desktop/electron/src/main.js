@@ -25,6 +25,16 @@ const { createInputRecorder } = require("./input-recording");
 const { createRecordingHelper } = require("./recording-helper");
 const { resolveWindowsDesktopPaths } = require("./desktop-paths");
 const { resolveRuntimeLocalFile } = require("./runtime-local-file");
+const { createDesktopUpdater, registerUpdateIPC, sendUpdateState } = require("./update-controller");
+const { createUpdateHelperClient } = require("./update-helper-client");
+const { createDownloadIntentStore } = require("./update-download-intent");
+const { createInstallIntentStore, createCLIInstallIntentStore } = require("./update-install-intent");
+const { createNativeUpdateInstaller } = require("./native-update-installer");
+const { createUpdateRuntimeClient } = require("./update-runtime-client");
+const { readRuntimeUpdateState } = require("./runtime-update-state");
+const { guardDesktopStartup, prepareDesktopStartup, adoptDesktopRepair, recordUpdateStartup } = require("./update-startup");
+const { localFileAction, openChatExternal } = require("./chat-link-actions");
+const { collectMarkdownImages } = require('./markdown-images');
 const { revealDirectoryFile } = require("./directory-file");
 const {
   desktopRuntimeReady,
@@ -47,16 +57,21 @@ const {
 const { clearFrontendCaches } = require("./frontend-cache");
 const {
   installExternalNavigationHandler,
+  canOpenWebURL,
   isTrustedCloudNavigation,
   isTrustedFeishuCLINavigation,
+  isTrustedGitHubCLINavigation,
 } = require("./external-navigation");
 const { loadDesktopCloudConfiguration } = require("./cloud-release-config");
 const { startCloudOAuthCallbackRelay } = require("./cloud-oauth-callback-relay");
 const { clearTemporaryCredentials: clearRuntimeTemporaryCredentials } = require("./temporary-credential-cleanup");
 const { waitForRendererWithRuntimeRecovery } = require("./renderer-recovery");
 const { createDesktopNotifications, isTrustedNotificationSender } = require("./native-notifications.js");
+const { createNotificationRuntimeReader } = require("./notification-runtime.js");
 const { createNotificationSession } = require("./notification-session.js");
 const { createAgentRecovery, runRecoveryCommand } = require("./agent-recovery.js");
+const { createPageRecovery } = require("./page-recovery.js");
+const { registerNotificationSettingsIPC } = require("./notification-settings.js");
 const {
   desktopNotificationAPIOrigin,
   desktopNotificationInstanceID,
@@ -95,21 +110,14 @@ const isInstallerWarmup = isWindows && process.argv.includes("--installer-warmup
 const windowsDesktopPaths = isWindows
   ? resolveWindowsDesktopPaths(process.env, app.getPath("home"))
   : null;
-if (windowsDesktopPaths) {
-  for (const dir of [
-    windowsDesktopPaths.profileDir,
-    windowsDesktopPaths.logsDir,
-    windowsDesktopPaths.crashDumpsDir,
-  ]) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  app.setPath("userData", windowsDesktopPaths.profileDir);
-  app.setPath("sessionData", windowsDesktopPaths.profileDir);
-  app.setPath("crashDumps", windowsDesktopPaths.crashDumpsDir);
-  app.setAppLogsPath(windowsDesktopPaths.logsDir);
-}
 
 const isPackaged = app.isPackaged;
+const unsignedTestProfile = isPackaged && require("../package.json").lazymindUnsignedTest === true
+  ? require("./unsigned-test-profile").initializeTestProfile(app, { allowPortableLaunch: require("../package.json").lazymindSharedAdhoc === true }) : null;
+const currentVersion = app.getVersion();
+let currentReleaseId;
+let committedStartupTransaction;
+let runtimePrestarted = false;
 const desktopDevURL = !isPackaged
   ? normalizeLoopbackURL(process.env.LAZYMIND_DESKTOP_DEV_URL, "LAZYMIND_DESKTOP_DEV_URL")
   : "";
@@ -125,7 +133,10 @@ const ownerToken = randomUUID();
 const localWorkspaceCandidates = new Map();
 const internalServiceToken = randomBytes(32).toString("base64url");
 const clientInstanceId = `ci_${randomBytes(24).toString("base64url")}`;
-const runtimeResourcesRoot = process.env.LAZYMIND_DESKTOP_RESOURCES_ROOT ||
+// The in-place installer reads user data in its existing location, but
+// executes only the manager and update helpers bundled in the running app.
+const binaryPathOverrides = unsignedTestProfile ? {} : process.env;
+const runtimeResourcesRoot = binaryPathOverrides.LAZYMIND_DESKTOP_RESOURCES_ROOT ||
   (isPackaged
     ? path.join(process.resourcesPath, "runtime")
     : path.resolve(__dirname, "..", "..", "build", desktopTarget, "runtime"));
@@ -136,9 +147,30 @@ const cloudConfiguration = loadDesktopCloudConfiguration({
 });
 const cloudBaseURL = cloudConfiguration.baseURL;
 const cloudRegisterLocale = String(process.env.LAZYMIND_CLOUD_REGISTER_LOCALE || "zh-CN").trim();
-const repoRoot = process.env.LAZYMIND_DESKTOP_REPO_ROOT ||
+const repoRoot = binaryPathOverrides.LAZYMIND_DESKTOP_REPO_ROOT ||
   (isPackaged ? path.join(runtimeResourcesRoot, "app") : path.resolve(__dirname, "..", "..", ".."));
-const explicitRuntimeRoot = process.env.LAZYMIND_DESKTOP_RUNTIME_ROOT || "";
+let explicitRuntimeRoot = process.env.LAZYMIND_DESKTOP_RUNTIME_ROOT || "";
+const sidecarPath = binaryPathOverrides.LAZYMIND_DESKTOP_SIDECAR ||
+  path.join(runtimeResourcesRoot, "bin", `local-runtime-manager${isWindows ? ".exe" : ""}`);
+try {
+  guardDesktopStartup({ isPackaged, sidecarPath, args: sidecarArgs("startup-guard"), env: { ...process.env } });
+} catch (error) {
+  recordUpdateStartup(() => windowsDesktopPaths?.logsDir || app.getPath("logs"), {
+    installedVersion: currentVersion, action: "startup-guard", reason: error.code || "update_startup_blocked",
+  });
+  dialog.showErrorBox("LazyMind update recovery", "Startup is blocked while an update requires recovery. Open the independent LazyMind update recovery entry to continue.");
+  app.exit(1);
+  throw error;
+}
+if (windowsDesktopPaths) {
+  for (const dir of [windowsDesktopPaths.profileDir, windowsDesktopPaths.logsDir, windowsDesktopPaths.crashDumpsDir]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  app.setPath("userData", windowsDesktopPaths.profileDir);
+  app.setPath("sessionData", windowsDesktopPaths.profileDir);
+  app.setPath("crashDumps", windowsDesktopPaths.crashDumpsDir);
+  app.setAppLogsPath(windowsDesktopPaths.logsDir);
+}
 const desktopLogsDir = app.getPath("logs");
 const desktopCredentialIdentityPath = path.join(app.getPath("userData"), "credential-device.json");
 const localFolderAccessStatePath = path.join(app.getPath("userData"), "local-folder-access.json");
@@ -151,15 +183,13 @@ const cursorWorkspaceStorageRoot = path.join(
   "workspaceStorage",
 );
 const startupLogPath = path.join(desktopLogsDir, "desktop-startup.log");
-const sidecarPath = process.env.LAZYMIND_DESKTOP_SIDECAR ||
-  path.join(runtimeResourcesRoot, "bin", `local-runtime-manager${isWindows ? ".exe" : ""}`);
 const editablePptDependencyConfigPath = path.join(
   runtimeResourcesRoot,
   "config",
   "editable-ppt-dependencies.json",
 );
 const agentConnectorPath = resolveAgentConnectorPath({
-  override: process.env.LAZYMIND_DESKTOP_AGENT_CONNECTOR,
+  override: binaryPathOverrides.LAZYMIND_DESKTOP_AGENT_CONNECTOR,
   isExternalRuntimeDev,
   repoRoot,
   runtimeResourcesRoot,
@@ -178,6 +208,7 @@ const agentConnectorStatusTimeoutMs = 30 * 1000;
 const agentConnectorDisconnectTimeoutMs = 60 * 1000;
 const agentConnectorInstallTimeoutMs = 660 * 1000;
 const agentConnectorWorkBuddyInstallTimeoutMs = 120 * 1000;
+const agentConnectorCodexInstallTimeoutMs = 120 * 1000;
 const agentConnectorBindingTimeoutMs = 30 * 1000;
 const agentConnectorLoginTimeoutMs = 2 * 60 * 1000;
 const macInstallationWarmupMarker = macWarmupMarkerPath(app.getPath("userData"));
@@ -207,6 +238,8 @@ let tray;
 let rendererReadyWait;
 let runtimeProcess;
 let runtimeRestartPromise;
+let checkingComponentRefresh = false;
+let componentRefreshLease;
 let runtimeStopping = false;
 let agentHostProcess;
 let agentHostRestartTimer;
@@ -219,14 +252,37 @@ let sidecarStructuredFailure = "";
 let sidecarEventBuffer = "";
 let homeReadyStatus = null;
 let homeReadyWaiters = [];
+let agentHostFrontendPort;
 let guardProcess;
 let guardPID = 0;
+let guardReadyPromise;
 let guardWatchTimer;
 let currentStatus = null;
 let cloudOAuthCallbackRelay = null;
 let ownerReleaseRetries = 0;
 let isQuitting = false;
 let allowWindowClose = false;
+let desktopUpdateAdmission = true;
+let desktopUpdateWork = 0;
+const browserRecorders = new Set();
+function assertDesktopUpdateAdmission() {
+  if (!desktopUpdateAdmission) throw Object.assign(new Error("update_preparing"), { code: "update_preparing" });
+}
+function handleDesktopWork(channel, handler) {
+  ipcMain.handle(channel, async (...args) => {
+    assertDesktopUpdateAdmission(); desktopUpdateWork++;
+    try { return await handler(...args); } finally { desktopUpdateWork--; }
+  });
+}
+function stopDesktopUpdateChild(child, requestStop = process => process.kill()) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => { child.removeListener("close", onClose); reject(Object.assign(new Error("runtime_stop_failed"), { code: "runtime_stop_failed" })); }, 10_000);
+    const onClose = () => { clearTimeout(timeout); resolve(); };
+    child.once("close", onClose);
+    requestStop(child);
+  });
+}
 let windowHiddenByUser = false;
 let startupLogEntries = [];
 let startupLogWriteFailed = false;
@@ -245,6 +301,22 @@ let notificationSessionRevision = 0;
 let sessionWrites = Promise.resolve();
 let notificationRenewalCandidate;
 const notificationSession = createNotificationSession();
+async function readNotificationRuntime() {
+  const status = await readStatus({ timeout: 10000 });
+  return {
+    ready: desktopNotificationRuntimeReady(status, isExternalRuntimeDev),
+    apiOrigin: desktopNotificationAPIOrigin(status, isExternalRuntimeDev),
+    frontendOrigin: notificationFrontendOrigin(),
+    instanceId: desktopNotificationInstanceID(status, isExternalRuntimeDev),
+  };
+}
+
+const readResidentNotificationRuntime = createNotificationRuntimeReader({
+  readRuntime: readNotificationRuntime,
+  getMonitor: () => runtimeStopping || isQuitting ? null : runtimeProcess,
+  getRuntimeRoot: currentRuntimeRoot,
+});
+
 const desktopNotifications = createDesktopNotifications({
   Notification,
   statePath: path.join(app.getPath("userData"), "native-notifications.json"),
@@ -274,15 +346,19 @@ const desktopNotifications = createDesktopNotifications({
       return result.session;
     }));
   },
+  isTargetVisible: (target) => {
+    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isFocused()) return false;
+    try {
+      const url = new URL(mainWindow.webContents.getURL());
+      return url.origin === notificationFrontendOrigin()
+        && url.pathname.endsWith(`/lib/knowledge/detail/${encodeURIComponent(target.dataset_id)}`)
+        && url.searchParams.get("expansion_id") === target.expansion_id;
+    } catch { return false; }
+  },
   getRuntime: async () => {
-    const status = await readStatus({ timeout: 10000 });
-    return {
-      ready: !isQuitting && !isInstallerWarmup && app.isReady()
-        && desktopNotificationRuntimeReady(status, isExternalRuntimeDev),
-      apiOrigin: desktopNotificationAPIOrigin(status, isExternalRuntimeDev),
-      frontendOrigin: notificationFrontendOrigin(),
-      instanceId: desktopNotificationInstanceID(status, isExternalRuntimeDev),
-    };
+    if (isQuitting || runtimeStopping || isInstallerWarmup || !app.isReady()) return null;
+    const runtime = await (isExternalRuntimeDev ? readNotificationRuntime() : readResidentNotificationRuntime());
+    return isQuitting || runtimeStopping ? null : runtime;
   },
   openPath: async (url, stillCurrent) => {
     await showActiveWindow();
@@ -383,7 +459,8 @@ function sidecarEnv() {
     LAZYMIND_CLIENT_INSTANCE_ID: clientInstanceId,
     LAZYMIND_CLOUD_BASE_URL: cloudBaseURL,
     LAZYMIND_DESKTOP_APP_VERSION: app.getVersion(),
-    LAZYMIND_DESKTOP_OWNER_PID: String(process.pid),
+    LAZYMIND_DESKTOP_OWNER_PID: isExternalRuntimeDev ? "" : String(process.pid),
+    LAZYMIND_DESKTOP_OWNER_ORIGIN: isExternalRuntimeDev ? "" : desktopFrontendOrigin(agentHostFrontendPort),
     LAZYMIND_RUNTIME_RESOURCES_ROOT: runtimeResourcesRoot,
     LAZYMIND_LOCAL_NETWORK_PROFILE: "localhost",
     LAZYMIND_LOCAL_PORTS_PINNED: "false",
@@ -393,8 +470,6 @@ function sidecarEnv() {
     LAZYMIND_NODE_EXECUTABLE: process.execPath,
     LAZYMIND_NODE_RUN_AS_NODE: "true",
     VITE_LAZYMIND_MODE: "desktop",
-    VITE_VOCABULARY_ENABLED: "true",
-    LAZYMIND_VOCABULARY_ENABLED: "true",
     PYTHONDONTWRITEBYTECODE: "1",
     LAZYMIND_FILE_WATCHER_EXTRA_ALLOWED_ROOTS_JSON: JSON.stringify(localFolderAccess.allowedRoots),
   };
@@ -453,6 +528,10 @@ function finishStartupMetrics(outcome, failureCode) {
   const metrics = startupMetricsRecorder.finish(outcome, failureCode);
   if (!metrics) {
     return;
+  }
+  if (committedStartupTransaction) {
+    metrics.updateTransactionId = committedStartupTransaction;
+    metrics.appPid = process.pid;
   }
   try {
     writeStartupMetrics(startupMetricsHistoryPath, metrics);
@@ -540,9 +619,9 @@ function waitForHomeReadySignal() {
   return new Promise((resolve) => homeReadyWaiters.push(resolve));
 }
 
-function captureSidecarChunk(source, chunk) {
+function captureSidecarChunk(source, chunk, { warmup = false } = {}) {
   const text = String(chunk);
-  appendStartupChunk(source, text);
+  if (!warmup) appendStartupChunk(source, text);
   if (source === "sidecar.stderr") {
     sidecarStderrTail = `${sidecarStderrTail}${text}`.slice(-maxSidecarFailureBytes);
   }
@@ -560,6 +639,7 @@ function captureSidecarChunk(source, chunk) {
     }
     try {
       const event = JSON.parse(line.slice(markerIndex + marker.length));
+      if (warmup && event?.phase !== "python-cluster") continue;
       if (event?.event === "capability.ready" && event?.capability === "home") {
         publishHomeReady(Number(event.frontendPort));
       }
@@ -619,6 +699,26 @@ function captureSidecarChunk(source, chunk) {
           status: "starting",
           phase: "Sample conversations ready",
           message: "Starting the local services and importing sample conversations...",
+          progress: null,
+        });
+      }
+      if (event?.phase === "python-cluster" && event?.event === "phase.started") {
+        const isChinese = app.getLocale().toLowerCase().startsWith("zh");
+        updateStartupState({
+          status: "starting",
+          phase: isChinese ? "准备技能聚类" : "Preparing skill clustering",
+          message: isChinese
+            ? "正在下载并校验技能聚类组件…"
+            : "Downloading and verifying the skill clustering component...",
+          progress: null,
+        });
+      }
+      if (event?.phase === "python-cluster" && ["phase.completed", "phase.skipped"].includes(event.event)) {
+        const isChinese = app.getLocale().toLowerCase().startsWith("zh");
+        updateStartupState({
+          status: "starting",
+          phase: isChinese ? "启动本地服务" : "Starting local services",
+          message: isChinese ? "正在启动本地服务…" : "Starting the local services...",
           progress: null,
         });
       }
@@ -692,24 +792,77 @@ function broadcastStartupDiagnostics(extra = {}) {
   });
 }
 
+function watchWindowsUpdatePythonProgress() {
+  const logPath = path.join(path.dirname(desktopLogsDir), "update-bootstrap.log");
+  const startedAt = Date.now();
+  let previousSize = 0;
+  let reading = false;
+  let stopped = false;
+  const timer = setInterval(async () => {
+    if (stopped || reading) return;
+    reading = true;
+    let file;
+    try {
+      // The detached runtime keeps writing its own log even if this waiter exits.
+      file = await fs.promises.open(logPath, "r");
+      const { size } = await file.stat();
+      if (!size || size === previousSize) return;
+      const buffer = Buffer.alloc(Math.min(size, 16 * 1024));
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, size - buffer.length);
+      previousSize = size;
+      const lines = buffer.toString("utf8", 0, bytesRead).split(/\r?\n/);
+      lines.pop(); // A write in progress will be visible on the next read.
+      const marker = "[startup-event] ";
+      for (const line of lines.reverse()) {
+        if (!line.startsWith(marker)) continue;
+        const event = JSON.parse(line.slice(marker.length));
+        if (event.phase !== "python-payload" || !(Date.parse(event.timestamp) >= startedAt)) continue;
+        if (!stopped) captureSidecarChunk("sidecar.stdout", `${line}\n`);
+        break;
+      }
+    } catch {
+      // Progress is optional while the runtime creates or rotates its log.
+    } finally {
+      if (file) await file.close().catch(() => {});
+      reading = false;
+    }
+  }, 1000);
+  timer.unref();
+  return () => { stopped = true; clearInterval(timer); };
+}
+
 function runSidecar(command, extra = [], options = {}) {
   return new Promise((resolve, reject) => {
-    execFile(sidecarPath, sidecarArgs(command, extra), {
+    let deadline;
+    let timedOut = false;
+    const stopProgress = isWindows && command === "update-bootstrap" && extra[0] === "--action"
+      && (extra[1] === "activate" || extra[1] === "up")
+      ? watchWindowsUpdatePythonProgress() : undefined;
+    const child = execFile(sidecarPath, sidecarArgs(command, extra), {
       env: options.env || sidecarEnv(),
-      timeout: options.timeout,
+      timeout: options.timeoutCode ? undefined : options.timeout,
       windowsHide: isWindows,
     }, (error, stdout, stderr) => {
+      clearTimeout(deadline);
+      stopProgress?.();
       if (error) {
+        if (timedOut) error.code = options.timeoutCode;
         error.message = `${error.message}\n${stdout || ""}\n${stderr || ""}`;
         reject(error);
         return;
       }
       resolve(stdout);
     });
+    if (options.timeoutCode && options.timeout > 0) {
+      deadline = setTimeout(() => { timedOut = child.kill(); }, options.timeout);
+      deadline.unref();
+    }
+    options.onSpawn?.(child);
+    if (options.onStdout) child.stdout?.on("data", options.onStdout);
   });
 }
 
-function runAgentConnector(agent, action) {
+function runAgentConnector(agent, action, refreshInstallations = false) {
   const allowedActions = {
     all: new Set(["status"]),
     codex: new Set(["connect", "status", "disconnect", "login"]),
@@ -727,13 +880,17 @@ function runAgentConnector(agent, action) {
   }
   const installWorkflow = ["deepseek-harness", "workbuddy", "codex"].includes(agent) && action === "connect";
   const run = () => runConnectorJSON(
-    ["internal", "agent", agent, action],
-    installWorkflow ? (agent === "workbuddy" ? agentConnectorWorkBuddyInstallTimeoutMs : agentConnectorInstallTimeoutMs)
+    ["internal", "agent", agent, action, ...(action === "status" && refreshInstallations === true ? ["--refresh-installations"] : [])],
+    installWorkflow ? (agent === "workbuddy" ? agentConnectorWorkBuddyInstallTimeoutMs
+      : agent === "codex" ? agentConnectorCodexInstallTimeoutMs : agentConnectorInstallTimeoutMs)
       : agent === "deepseek-harness" && action === "disconnect" ? agentConnectorDisconnectTimeoutMs
       : action === "status" ? agentConnectorStatusTimeoutMs : agentConnectorActionTimeoutMs,
+    undefined,
+    { hardTimeout: action === "status" },
   );
   if (installWorkflow) {
-    return runConnectorJSON(["assistant", "start"], agentConnectorActionTimeoutMs).then(run).then(result => {
+    startAgentHost();
+    return run().then(result => {
       if (agent === "codex") agentRecovery.start();
       return result;
     });
@@ -745,6 +902,10 @@ function runAgentConnector(agent, action) {
 }
 
 function startAgentLogin(agent) {
+  assertDesktopUpdateAdmission();
+  desktopUpdateWork++;
+  let released = false;
+  const release = () => { if (!released) { released = true; desktopUpdateWork--; } };
   clearAgentLogin(agent);
   const login = { status: { state: "running" }, child: null, timer: null };
   agentLogins.set(agent, login);
@@ -766,12 +927,13 @@ function startAgentLogin(agent) {
     login.child = child;
     login.timer = setTimeout(() => {
       finish("failed", "Login timed out. Try signing in again.");
-      stopAgentLoginProcess(child);
+      stopAgentLoginProcess(child, agent);
     }, agentConnectorLoginTimeoutMs);
     child.stdout?.on("data", (chunk) => { stdout = (stdout + chunk).slice(-65536); });
     child.stderr?.on("data", (chunk) => { stderr = (stderr + chunk).slice(-8192); });
     child.once("error", (error) => finish("failed", error.message));
     child.once("close", (code, signal) => {
+      release();
       if (signal) {
         finish("cancelled", "Login was cancelled.");
         return;
@@ -795,6 +957,7 @@ function startAgentLogin(agent) {
       }
     });
   } catch (error) {
+    release();
     finish("failed", error.message);
   }
   return runAgentConnector(agent, "status");
@@ -817,11 +980,17 @@ function clearAgentLogin(agent) {
   agentLogins.delete(agent);
   if (!login) return;
   clearTimeout(login.timer);
-  if (login.status.state === "running") stopAgentLoginProcess(login.child);
+  if (login.status.state === "running") stopAgentLoginProcess(login.child, agent);
 }
 
-function stopAgentLoginProcess(child) {
+function stopAgentLoginProcess(child, agent) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  // WorkBuddy login opens the native desktop. Cancel only our waiter so its
+  // window and user sessions survive timeout/cancellation.
+  if (agent === "workbuddy") {
+    child.kill();
+    return;
+  }
   if (isWindows && Number.isInteger(child.pid) && child.pid > 0) {
     execFile("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
       windowsHide: true,
@@ -840,6 +1009,7 @@ async function runExecutorConnector(provider, action) {
     codex: new Set(["status", "enable", "disable"]),
     cursor: new Set(["status", "enable", "disable"]),
     workbuddy: new Set(["status", "enable", "disable"]),
+    "deepseek-harness": new Set(["status", "enable", "disable"]),
   };
   if (!allowedActions[provider]?.has(action)) {
     throw new Error(`Unsupported external executor action: ${provider}/${action}`);
@@ -848,7 +1018,7 @@ async function runExecutorConnector(provider, action) {
     ["internal", "executor", provider, action],
     agentConnectorActionTimeoutMs,
   );
-  if (action !== "status") {
+  if (action !== "status" && provider !== "deepseek-harness") {
     restartAgentHost();
   }
   return result;
@@ -886,7 +1056,7 @@ function readAgentBindings() {
 function restartAgentHost() {
   agentHostRestartAttempts = 0;
   if (agentHostProcess) {
-    agentHostProcess.kill();
+    agentHostProcess.stdin.end();
   } else {
     startAgentHost();
   }
@@ -894,23 +1064,35 @@ function restartAgentHost() {
 
 function runConnectorJSON(args, timeout, input, options = {}) {
   return new Promise((resolve, reject) => {
+    let closed = false, finish;
     const child = execFile(agentConnectorPath, args, {
       env: sidecarEnv(),
-      timeout,
+      // Go can intercept SIGTERM while a synchronous filesystem read is blocked.
+      // Abort settles the call independently of the child exit.
+      timeout: options.hardTimeout ? undefined : timeout,
       windowsHide: isWindows,
-      signal: options.signal,
+      signal: options.hardTimeout ? AbortSignal.timeout(timeout) : options.signal,
     }, (error, stdout, stderr) => {
-      if (error) {
-        error.message = String(stderr || stdout || error.message).trim();
-        reject(error);
+      if (options.hardTimeout && error?.code === "ABORT_ERR") {
+        child.kill("SIGKILL");
+        resolve({ reason: "agent_status_timeout" });
         return;
       }
-      try {
-        resolve(JSON.parse(stdout));
-      } catch (parseError) {
-        reject(new Error(`LazyMind connector returned invalid JSON: ${parseError.message}`));
-      }
+      finish = () => {
+        if (error) {
+          error.message = String(stderr || stdout || error.message).trim();
+          reject(error);
+          return;
+        }
+        try {
+          resolve(JSON.parse(stdout));
+        } catch (parseError) {
+          reject(new Error(`LazyMind connector returned invalid JSON: ${parseError.message}`));
+        }
+      };
+      if (!options.waitForClose || closed) finish();
     });
+    if (options.waitForClose) child.once("close", () => { closed = true; finish?.(); });
     if (input !== undefined) {
       child.stdin?.end(`${JSON.stringify(input)}\n`);
     }
@@ -919,14 +1101,17 @@ function runConnectorJSON(args, timeout, input, options = {}) {
 
 const agentRecovery = createAgentRecovery({
   BrowserWindow, ipcMain, screen,
+  canStart: () => !runtimeStopping && !isQuitting && desktopUpdateAdmission,
   locale: () => app.getLocale(),
-  wait: signal => runConnectorJSON(["internal", "codex-recovery", "wait"], 30000, undefined, { signal }),
-  dismiss: id => runConnectorJSON(["internal", "codex-recovery", "dismiss", id], 5000),
-  check: (id, signal) => runConnectorJSON(["internal", "codex-recovery", "status", id], 10000, undefined, {signal}),
-  finishView: id => runConnectorJSON(["internal", "codex-recovery", "view-complete", id], 5000),
-  reconnect: (id, onStage, signal) => runRecoveryCommand({
-    spawn, executable: agentConnectorPath, env: sidecarEnv(), id, onStage, signal,
-  }),
+  wait: signal => runConnectorJSON(["internal", "codex-recovery", "wait"], 30000, undefined, { signal, waitForClose: true }),
+  dismiss: id => runConnectorJSON(["internal", "codex-recovery", "dismiss", id], 5000, undefined, { waitForClose: true }),
+  check: (id, signal) => runConnectorJSON(["internal", "codex-recovery", "status", id], 10000, undefined, { signal, waitForClose: true }),
+  finishView: id => runConnectorJSON(["internal", "codex-recovery", "view-complete", id], 5000, undefined, { waitForClose: true }),
+  reconnect: async (id, onStage, signal) => {
+    assertDesktopUpdateAdmission(); desktopUpdateWork++;
+    try { await runRecoveryCommand({ spawn, executable: agentConnectorPath, env: sidecarEnv(), id, onStage, signal }); }
+    finally { desktopUpdateWork--; }
+  },
   log: message => appendStartupLog("agent-recovery", message),
 });
 let recoverySessionIdentity;
@@ -945,22 +1130,27 @@ function scheduleAgentHostRestart() {
   agentHostRestartTimer.unref?.();
 }
 
-function startAgentHost() {
-  if (runtimeStopping || agentHostProcess || isQuitting || isInstallerWarmup || !fs.existsSync(agentConnectorPath)) {
+function startAgentHost(frontendPort = agentHostFrontendPort) {
+  agentHostFrontendPort = frontendPort;
+  if (runtimeStopping || agentHostProcess || isQuitting || isInstallerWarmup || isExternalRuntimeDev || !fs.existsSync(agentConnectorPath)) {
     return;
   }
+  if (!desktopFrontendOrigin(frontendPort)) return;
   clearTimeout(agentHostRestartTimer);
   agentRecovery.start();
   agentHostRestartTimer = undefined;
   const child = spawn(agentConnectorPath, [
-    "agent", "host", "run", "--provider", "all", "--owner-pid", String(process.pid),
+    "assistant", "serve", "--desktop", "--owner-pid", String(process.pid),
   ], {
     env: sidecarEnv(),
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: ["pipe", "ignore", "pipe"],
     detached: false,
     windowsHide: isWindows,
   });
   agentHostProcess = child;
+  // EOF requests a graceful shutdown. The pipe may already be closed when
+  // Desktop is handling the exit of a failed child.
+  child.stdin.on("error", () => {});
   clearTimeout(agentHostStableTimer);
   agentHostStableTimer = setTimeout(() => {
     agentHostRestartAttempts = 0;
@@ -993,6 +1183,7 @@ async function runInstallerWarmup() {
   await runInstallerWarmupLifecycle({
     startRuntime: () => runSidecar("up", maintenanceArgs, {
       timeout: timeoutSeconds * 1000,
+      onStdout: (chunk) => captureSidecarChunk("sidecar.stdout", chunk, { warmup: true }),
     }),
     readStatus,
     createRenderer: () => new BrowserWindow({
@@ -1039,6 +1230,10 @@ async function createInstallationWarmupWindow() {
     error: null,
   });
   appendStartupLog("desktop", "showing first-launch preparation window");
+  return openStartupProgressWindow();
+}
+
+async function openStartupProgressWindow() {
   const window = new BrowserWindow(browserWindowOptions(true));
   startupWindow = window;
   window.once("closed", () => {
@@ -1047,7 +1242,12 @@ async function createInstallationWarmupWindow() {
     }
   });
   attachManagedClose(window);
-  await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(loadingHTML())}`);
+  try {
+    await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(loadingHTML())}`);
+  } catch (error) {
+    disposeInstallationWarmupWindow(window);
+    throw error;
+  }
   broadcastStartupDiagnostics();
   return window;
 }
@@ -1063,7 +1263,12 @@ function disposeInstallationWarmupWindow(window) {
 
 async function runMacInstallationWarmupIfNeeded() {
   const version = app.getVersion();
-  if (!isMac || !isPackaged || macWarmupCompleted(macInstallationWarmupMarker, version)) {
+  if (!isMac || !isPackaged) {
+    return;
+  }
+  await startGuard();
+  // Installer warmup would stop the runtime already verified by update startup.
+  if (runtimePrestarted || macWarmupCompleted(macInstallationWarmupMarker, version)) {
     return;
   }
   startupMetricsRecorder.mark("macWarmupStarted");
@@ -1078,8 +1283,14 @@ async function runMacInstallationWarmupIfNeeded() {
 }
 
 function startGuard() {
-  if (guardProcess || guardPID || !fs.existsSync(sidecarPath)) {
+  if (guardPID) {
     return;
+  }
+  if (guardProcess) {
+    return guardReadyPromise;
+  }
+  if (!fs.existsSync(sidecarPath)) {
+    throw new Error("Desktop runtime guard executable is missing");
   }
   ensureDesktopLogDirs();
   const shutdownLog = path.join(desktopLogsDir, "desktop-shutdown.log");
@@ -1107,26 +1318,43 @@ function startGuard() {
   try {
     guardProcess = spawn(sidecarPath, sidecarArgs("guard", ["--owner-pid", String(process.pid)]), {
       env: sidecarShutdownEnv(),
-      stdio: ["ignore", "ignore", errFd],
+      stdio: ["ignore", "pipe", errFd],
       detached: true,
       windowsHide: isWindows,
     });
   } catch (error) {
     appendStartupLog("error", `failed to start desktop runtime guard: ${serializeError(error)}`);
-    return;
+    throw error;
   } finally {
     if (typeof errFd === "number") {
       fs.closeSync(errFd);
     }
   }
-  guardProcess.once("exit", (code, signal) => {
-    appendStartupLog(
-      "desktop",
-      `runtime guard exited with code ${code ?? "null"} signal ${signal ?? "null"}`,
-    );
-    guardProcess = null;
+  const child = guardProcess;
+  guardReadyPromise = new Promise((resolve, reject) => {
+    let output = "";
+    let ready = false;
+    child.stdout.on("data", (chunk) => {
+      output += String(chunk);
+      if (output.split(/\r?\n/).includes("desktop-guard-ready")) {
+        ready = true;
+        resolve();
+      }
+    });
+    child.once("error", (error) => {
+      guardProcess = null;
+      guardReadyPromise = undefined;
+      reject(error);
+    });
+    child.once("exit", (code, signal) => {
+      appendStartupLog("desktop", `runtime guard exited with code ${code ?? "null"} signal ${signal ?? "null"}`);
+      guardProcess = null;
+      guardReadyPromise = undefined;
+      if (!ready) reject(new Error("Desktop runtime guard exited before it was ready"));
+    });
   });
-  guardProcess.unref();
+  child.unref();
+  return guardReadyPromise;
 }
 
 function quoteWindowsArgument(value) {
@@ -1197,6 +1425,7 @@ function startWindowsGuard() {
 }
 
 function detachRuntimeMonitor() {
+ runtimePrestarted = false;
   const proc = runtimeProcess;
   if (!proc) {
     return;
@@ -1366,7 +1595,7 @@ function restartRuntimeAfterFolderAccessChange({ reload = true } = {}) {
     clearTimeout(agentHostStableTimer);
     agentHostRestartTimer = undefined;
     agentHostStableTimer = undefined;
-    agentHostProcess?.kill();
+    agentHostProcess?.stdin.end();
     appendStartupLog("desktop", "runtime restart: stopping services and auxiliary processes");
     const monitor = runtimeProcess;
     let monitorClosed = Promise.resolve();
@@ -1393,7 +1622,7 @@ function restartRuntimeAfterFolderAccessChange({ reload = true } = {}) {
       const status = await waitForRuntimeReady();
       const window = activeWindow();
       if (reload && window && !window.isDestroyed()) window.webContents.reload();
-      startAgentHost();
+      startAgentHost(status.config.frontendPort);
       appendStartupLog("desktop", "runtime restart completed");
       return status;
     } catch (error) {
@@ -1407,6 +1636,59 @@ function restartRuntimeAfterFolderAccessChange({ reload = true } = {}) {
   return runtimeRestartPromise;
 }
 
+// Core installs verified overlays in the background. Running Python processes
+// keep their original environment until the desktop can restart them at idle.
+function scheduleComponentRefresh(status) {
+  if (!isPackaged || isInstallerWarmup || checkingComponentRefresh || !status.ownerMatched || !status.runtimeRoot) return;
+  const selection = path.join(status.runtimeRoot, "deps", "python-components", "selected-update.json");
+  if (!fs.existsSync(selection)) return;
+  checkingComponentRefresh = true;
+  let identity;
+  const updating = () => { const state = desktopUpdater.getState(); return state.pendingUpdate || state.updating; };
+  async function check() {
+    let finished = false;
+    try {
+      if (componentRefreshLease) { await updateRuntime.resume(componentRefreshLease); componentRefreshLease = undefined; }
+      if (isQuitting || runtimeStopping || runtimeRestartPromise || !desktopUpdateAdmission || updating()) return;
+      const record = JSON.parse(await fs.promises.readFile(selection, "utf8"));
+      if (!Array.isArray(record.wanted) || !record.wanted.length) { finished = true; return; }
+      identity ??= await invokeUpdateHelper("config");
+      if (identity.status !== "enabled" || identity.config.releaseId !== record.releaseId) { finished = true; return; }
+      const port = Number(currentStatus?.config?.localProxy?.Port ?? currentStatus?.config?.localProxy?.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return;
+      const gateway = `http://127.0.0.1:${port}`;
+      const settings = { redirect: "error", signal: AbortSignal.timeout(10_000) };
+      const login = await fetch(`${gateway}/_local/admin-session`, { ...settings, method: "POST" });
+      if (!login.ok) return;
+      const { token } = await login.json();
+      if (!token) return;
+      const response = await fetch(`${gateway}/api/core/system-dependencies/python`, {
+        ...settings, headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) return;
+      const { data } = await response.json();
+      if (!Array.isArray(data)) return;
+      const selected = data.filter(row => record.wanted.includes(row.id));
+      if (selected.every(row => row.active)) { finished = true; return; }
+      if (!selected.some(row => row.installed && row.restartRequired && row.installedRevision && row.installedRevision === record.verifiedComponents?.[row.id])) return;
+      if ((await updateRuntime.status()).active || updating() || !desktopUpdateAdmission) return;
+      componentRefreshLease = updateRuntime.nextEpoch();
+      if (!(await updateRuntime.pause(componentRefreshLease)).active && !isQuitting && !updating()) {
+        await restartRuntimeAfterFolderAccessChange({ reload: false });
+      }
+      await updateRuntime.resume(componentRefreshLease);
+      componentRefreshLease = undefined;
+    } catch (error) {
+      if (error.code === "ENOENT" && !componentRefreshLease) finished = true;
+      else appendStartupLog("desktop", "Could not refresh optional components yet; will retry when idle");
+    } finally {
+      if (finished || isQuitting) checkingComponentRefresh = false;
+      else setTimeout(check, 30_000).unref();
+    }
+  }
+  setTimeout(check, 5_000).unref();
+}
+
 function logStartupContext() {
   appendStartupLog("desktop", `sidecar: ${sidecarPath}`);
   appendStartupLog("desktop", `resources: ${runtimeResourcesRoot}`);
@@ -1418,6 +1700,7 @@ function logStartupContext() {
 }
 
 function startRuntime() {
+  if (runtimePrestarted) return;
   if (isExternalRuntimeDev) {
     return;
   }
@@ -1428,6 +1711,8 @@ function startRuntime() {
   resetStartupLogsForRun();
   ensureDesktopLogDirs();
   runtimeProcessExit = null;
+  homeReadyStatus = null;
+  agentHostFrontendPort = undefined;
   sidecarStderrTail = "";
   sidecarStructuredFailure = "";
   sidecarEventBuffer = "";
@@ -1488,7 +1773,7 @@ function beginFastQuit(reason = "quit") {
   clearTimeout(agentHostStableTimer);
   agentHostRestartTimer = undefined;
   agentHostStableTimer = undefined;
-  agentHostProcess?.kill();
+  agentHostProcess?.stdin.end();
   agentHostProcess = undefined;
   cloudOAuthCallbackRelay?.close();
   cloudOAuthCallbackRelay = null;
@@ -1636,7 +1921,8 @@ async function waitForRuntimeReady(options = {}) {
       if (ownedReady && status.config?.frontendPort) {
         if (!targetCapability) {
           startupMetricsRecorder.mark("runtimeReady");
-          startGuard();
+          scheduleComponentRefresh(status);
+          await startGuard();
           updateStartupState({ status: "ready", phase: "Ready", message: "LazyMind is ready." });
         }
         return status;
@@ -1868,7 +2154,7 @@ function loadingHTML() {
       <div class="summary">
         <div id="steps" class="steps"></div>
       </div>
-      <pre id="log" class="log empty">Waiting for startup output...</pre>
+      <pre id="log" class="log empty" tabindex="0" aria-label="Startup output">Waiting for startup output...</pre>
     </div>
   </aside>
   <script>
@@ -2028,18 +2314,45 @@ function browserWindowOptions(show = true) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      backgroundThrottling: false,
+      // Hidden chat renderers must complete startup before Chromium throttles them.
+      backgroundThrottling: show,
     },
   };
 }
 
-function attachExternalNavigationHandler(window) {
+const pageRecovery = createPageRecovery({
+  BrowserWindow, ipcMain, dialog, locale: () => app.getLocale(),
+  enabled: () => !isQuitting && startupState.status === 'ready',
+  report: code => appendStartupLog('error', code),
+});
+
+async function showExternalNavigationFailure(window, url) {
+  appendStartupLog('error', 'EXTERNAL_BROWSER_OPEN_FAILED');
+  const zh = /^zh/i.test(app.getLocale());
+  while (!isQuitting && !window.isDestroyed()) {
+    const { response } = await dialog.showMessageBox(window, {
+      type: 'error', message: zh ? '无法打开浏览器，请重试' : 'Unable to open the browser. Please try again.',
+      buttons: zh ? ['重试', '复制链接', '取消'] : ['Retry', 'Copy link', 'Cancel'], defaultId: 0, cancelId: 2,
+    });
+    if (response === 1) clipboard.writeText(url);
+    if (response !== 0) return;
+    try { await shell.openExternal(url); return; } catch { /* Keep explicit recovery available. */ }
+  }
+}
+
+function attachExternalNavigationHandler(window, frontendURL) {
   installExternalNavigationHandler(
     window.webContents,
     (url) => shell.openExternal(url),
-    (error) => appendStartupLog("error", `failed to open external URL: ${serializeError(error)}`),
-    { webPreferences: { preload: path.join(__dirname, "preload.js") } },
+    (_error, url) => { void showExternalNavigationFailure(window, url).catch(() => {}); },
+    { icon: windowsDesktopIconPath(), webPreferences: { preload: path.join(__dirname, "preload.js") } },
+    frontendURL,
   );
+  pageRecovery.attach(window, frontendURL);
+  window.webContents.on('did-create-window', (child, details) => {
+    try { if (new URL(details.url).origin === new URL(frontendURL).origin) pageRecovery.attach(child, frontendURL); }
+    catch { /* External popups have no application recovery target. */ }
+  });
 }
 
 function configuredCloudOrigin() {
@@ -2090,6 +2403,14 @@ async function openTrustedCloudNavigation(rawURL, purpose) {
 async function openTrustedFeishuCLINavigation(rawURL) {
   if (!isTrustedFeishuCLINavigation(rawURL)) {
     throw new Error("Feishu CLI authorization navigation was rejected");
+  }
+  await shell.openExternal(rawURL);
+  return { opened: true };
+}
+
+async function openTrustedGitHubCLINavigation(rawURL) {
+  if (!isTrustedGitHubCLINavigation(rawURL)) {
+    throw new Error("GitHub authorization navigation was rejected");
   }
   await shell.openExternal(rawURL);
   return { opened: true };
@@ -2184,10 +2505,10 @@ function showActiveWindow() {
       void app.dock.show();
     }
   }
-  if (!frontendOpeningAllowed) {
+  const window = activeWindow();
+  if (!frontendOpeningAllowed && !(isWindows && window && window === startupWindow)) {
     return Promise.resolve();
   }
-  const window = activeWindow();
   if (window && !window.isDestroyed()) {
     if (window.isMinimized()) {
       window.restore();
@@ -2268,7 +2589,7 @@ function createRendererReadyWait(window) {
 
 function createHiddenRendererAttempt(frontendPort) {
   const window = new BrowserWindow(browserWindowOptions(false));
-  attachExternalNavigationHandler(window);
+  attachExternalNavigationHandler(window, `${desktopFrontendOrigin(frontendPort)}/agent/chat/home`);
   mainWindow = window;
   window.once("closed", () => {
     if (mainWindow === window) {
@@ -2307,7 +2628,7 @@ function createHiddenRendererAttempt(frontendPort) {
 
 async function createDesktopDevWindow() {
   const window = new BrowserWindow(browserWindowOptions(false));
-  attachExternalNavigationHandler(window);
+  attachExternalNavigationHandler(window, desktopDevRendererURL(desktopDevURL));
   mainWindow = window;
   window.once("closed", () => {
     if (mainWindow === window) {
@@ -2332,6 +2653,7 @@ async function createDesktopDevWindow() {
     currentStatus = desktopDevRuntimeStatus(externalRuntimeURL);
     updateStartupState({ status: "ready", phase: "Ready", message: "Desktop development mode is ready." });
     window.show();
+    window.webContents.setBackgroundThrottling(true);
     window.focus();
     appendStartupLog("desktop", "Desktop development renderer ready");
     finishStartupMetrics("success");
@@ -2378,10 +2700,9 @@ async function createWindow() {
   broadcastStartupDiagnostics();
   try {
     const status = await waitForDesktopHomeReady();
-    if (isQuitting || windowHiddenByUser || nextStartupWindow.isDestroyed()) {
-      return;
-    }
-    startAgentHost();
+    if (isQuitting) return;
+    startAgentHost(status.config.frontendPort);
+    if (windowHiddenByUser || nextStartupWindow.isDestroyed()) return;
     const runtimeReadyPromise = waitForRuntimeReady();
     const readyRendererAttempt = await waitForRendererWithRuntimeRecovery({
       startAttempt: async () => {
@@ -2417,6 +2738,7 @@ async function createWindow() {
     nextStartupWindow.removeAllListeners("close");
     nextStartupWindow.hide();
     readyRendererAttempt.window.show();
+    readyRendererAttempt.window.webContents.setBackgroundThrottling(true);
     startupMetricsRecorder.mark("mainWindowVisible");
     readyRendererAttempt.window.focus();
     appendStartupLog("desktop", "frontend window ready");
@@ -2449,11 +2771,33 @@ ipcMain.on("lazymind:renderer-ready", (event) => {
   rendererReadyWait.notify();
 });
 
+ipcMain.handle('lazymind:collectMarkdownImages', async (event, payload) => {
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  if (isQuitting || !isTrustedNotificationSender(event, owner, notificationFrontendOrigin())
+    || typeof payload?.filename !== 'string' || payload.filename.length > 4096
+    || !Array.isArray(payload.references) || payload.references.length > 32) {
+    return { images: [], warnings: ['无法读取引用图片。'] };
+  }
+  try {
+    const access = loadAccessState(localFolderAccessStatePath);
+    return await collectMarkdownImages(payload.filename, payload.references, access.allowedRoots);
+  } catch { return { images: [], warnings: ['引用图片读取失败，正文仍可使用。'] }; }
+});
+
 ipcMain.handle("lazymind:runtimeStatus", () => readStatus());
-ipcMain.handle("lazymind:agentIntegrationStatuses", () => runAgentConnector("all", "status"));
-ipcMain.handle("lazymind:agentIntegrationAction", (_event, agent, action) => runAgentConnector(agent, action));
+ipcMain.handle('lazymind:openExternal', async (event, url) => {
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  if (isQuitting || !isTrustedNotificationSender(event, owner, notificationFrontendOrigin()) || !canOpenWebURL(url)) {
+    throw new Error('EXTERNAL_NAVIGATION_REJECTED');
+  }
+  try { await shell.openExternal(url); }
+  catch { throw new Error('EXTERNAL_BROWSER_OPEN_FAILED'); }
+});
+ipcMain.handle("lazymind:appVersion", () => app.getVersion());
+ipcMain.handle("lazymind:agentIntegrationStatuses", (_event, refreshInstallations) => runAgentConnector("all", "status", refreshInstallations === true));
+handleDesktopWork("lazymind:agentIntegrationAction", (_event, agent, action) => runAgentConnector(agent, action));
 ipcMain.handle("lazymind:executorIntegrationPolicies", () => runExecutorConnector("all", "status"));
-ipcMain.handle("lazymind:executorIntegrationAction", (_event, provider, action) => runExecutorConnector(provider, action));
+handleDesktopWork("lazymind:executorIntegrationAction", (_event, provider, action) => runExecutorConnector(provider, action));
 ipcMain.handle("lazymind:ankiIntegrationStatus", async () => {
   const candidates = isMac
     ? ["/Applications/Anki.app", path.join(app.getPath("home"), "Applications", "Anki.app")]
@@ -2479,8 +2823,8 @@ ipcMain.handle("lazymind:openAnki", async () => {
   return { opened: true };
 });
 ipcMain.handle("lazymind:agentExecutableBindings", () => readAgentBindings());
-ipcMain.handle("lazymind:agentExecutableBind", (_event, target, executablePath) => runAgentBinding(target, "set", executablePath));
-ipcMain.handle("lazymind:agentExecutableClear", (_event, target) => runAgentBinding(target, "clear"));
+handleDesktopWork("lazymind:agentExecutableBind", (_event, target, executablePath) => runAgentBinding(target, "set", executablePath));
+handleDesktopWork("lazymind:agentExecutableClear", (_event, target) => runAgentBinding(target, "clear"));
 const browserPreferencePath = path.join(app.getPath("userData"), "browser-preference.json");
 let browserEngine = "builtin";
 try {
@@ -2503,15 +2847,17 @@ const managedBrowser = new BrowserConnection({
       : createBrowserAdapter({ BrowserWindow, session, partition });
     const controller = new BrowserController(adapter);
     const recorder = new BrowserRecorder(adapter);
+    browserRecorders.add(recorder);
     return {
       browserName: browserEngine === "edge" ? "Microsoft Edge" : "LazyMind Browser",
       browserVersion: browserEngine === "edge" ? "" : process.versions.chrome,
-      dispatch: (action, payload) => action.startsWith("recording_")
-        ? recorder.dispatch(action, payload)
-        : action === "capture_current_page"
-        ? captureCurrentPage(payload, adapter)
-        : controller.dispatch(action, payload),
-      dispose: async () => { await recorder.dispose(); await adapter.dispose(); },
+      dispatch: async (action, payload) => {
+        assertDesktopUpdateAdmission(); desktopUpdateWork++;
+        try { return await (action.startsWith("recording_") ? recorder.dispatch(action, payload)
+          : action === "capture_current_page" ? captureCurrentPage(payload, adapter) : controller.dispatch(action, payload)); }
+        finally { desktopUpdateWork--; }
+      },
+      dispose: async () => { await recorder.dispose(); browserRecorders.delete(recorder); await adapter.dispose(); },
     };
   },
 });
@@ -2520,6 +2866,65 @@ function assertBrowserIPC(event) {
     throw new Error("Browser control is only available from the LazyMind main window");
   }
 }
+const invokeUpdateHelper = createUpdateHelperClient({
+  helperPath: path.join(runtimeResourcesRoot, "bin", isWindows ? "lazymind-update-helper.exe" : "lazymind-update-helper"),
+  report: message => appendStartupLog("update", message),
+});
+const updateInstallerOptions = { currentVersion: app.getVersion(), isPackaged: app.isPackaged,
+  resourcesPath: process.resourcesPath, setQuitting: (value) => { isQuitting = value; allowWindowClose = value; }, quit: () => app.quit() };
+const nativeUpdateInstaller = unsignedTestProfile
+  ? require("./unsigned-test-installer").createUnsignedTestInstaller({ ...updateInstallerOptions, profile: unsignedTestProfile })
+  : createNativeUpdateInstaller(updateInstallerOptions);
+const updateRuntime = createUpdateRuntimeClient({
+  runSidecar,
+  localWork: () => desktopUpdateWork + Number(Boolean(runtimeRestartPromise)) + Number(inputRecorder.isActive()) + Number(Boolean(nativeRecording?.isActive()))
+    + [...browserRecorders].reduce((sum, recorder) => sum + recorder.sessions.size, 0),
+  setAdmission: (value) => { desktopUpdateAdmission = value; },
+  stopAuxiliary: async () => {
+    runtimeStopping = true;
+    await agentRecovery.stop();
+    clearTimeout(agentHostRestartTimer); clearTimeout(agentHostStableTimer);
+    agentHostRestartTimer = undefined; agentHostStableTimer = undefined;
+    await managedBrowser.clear();
+    // The ready sidecar is a status monitor, not the service supervisor. Close
+    // it before the strict process census to avoid waiting for its own marker.
+    await Promise.all([
+      stopDesktopUpdateChild(agentHostProcess, agent => agent.stdin.end()),
+      stopDesktopUpdateChild(runtimeProcess),
+    ]);
+  },
+  verifyStartup: async () => {
+    const status = await waitForRuntimeReady();
+    if (status.overallStatus !== "ready" || !status.ownerMatched) throw Object.assign(new Error("update_startup_failed"), { code: "update_startup_failed" });
+    const config = await invokeUpdateHelper("config");
+    if (config.status !== "enabled") throw Object.assign(new Error("build_identity_mismatch"), { code: "build_identity_mismatch" });
+    return { configuration: config.config, local: await readRuntimeUpdateState(runSidecar, process.getSystemVersion()) };
+  },
+});
+const desktopUpdater = createDesktopUpdater({
+  currentVersion: app.getVersion(),
+  downloadIntent: createDownloadIntentStore(path.join(app.getPath("userData"), "update-download-intent.json")),
+  installIntent: isPackaged ? createCLIInstallIntentStore(path.join(app.getPath("userData"), "update-install-intent.json"), {
+    invokeSync: (action, tx) => require("node:child_process").execFileSync(sidecarPath,
+      sidecarArgs("update-bootstrap", ["--action", action, ...(tx ? ["--transaction-id", tx] : [])]),
+      { env: sidecarEnv(), encoding: "utf8", timeout: 180_000, maxBuffer: 1024 * 1024, windowsHide: isWindows }),
+    invoke: (action, tx, epoch) => runSidecar("update-bootstrap",
+      ["--action", action, "--transaction-id", tx, ...(epoch ? ["--epoch", String(epoch)] : [])], { timeout: 180_000 }),
+  }) : createInstallIntentStore(path.join(app.getPath("userData"), "update-install-intent.json")),
+  nativeInstaller: nativeUpdateInstaller, runtime: updateRuntime,
+  invokeHelper: invokeUpdateHelper,
+  readLocalState: () => readRuntimeUpdateState(runSidecar, process.getSystemVersion()),
+  revealPackage: (file) => shell.showItemInFolder(file),
+  report: (reason) => appendStartupLog("update", reason),
+});
+registerUpdateIPC({ ipcMain, updater: { ...desktopUpdater, install: (...args) => {
+  if (componentRefreshLease) throw Object.assign(new Error("runtime restart in progress"), { code: "tasks_active" });
+  return desktopUpdater.install(...args);
+} },
+  authorize: (event) => isTrustedNotificationSender(event, mainWindow, notificationFrontendOrigin()),
+});
+desktopUpdater.subscribe((state) => sendUpdateState(mainWindow, notificationFrontendOrigin(), state));
+app.on("will-quit", () => desktopUpdater.dispose());
 let nativeRecordingOwner = null;
 const nativeRecording = process.platform === "darwin" ? createRecordingHelper({
   source: app.isPackaged ? path.join(process.resourcesPath, "recording-helper", "LazyMind Recorder.app") : path.resolve(__dirname, "../../build/recording-helper/LazyMind Recorder.app"),
@@ -2527,7 +2932,7 @@ const nativeRecording = process.platform === "darwin" ? createRecordingHelper({
   onEvent: (message) => { if (nativeRecordingOwner && !nativeRecordingOwner.isDestroyed()) nativeRecordingOwner.send("lazymind:recordingNativeEvent", message); },
   log: (stage, message) => appendStartupLog("recording-helper", `${stage}: ${message}`),
 }) : null;
-ipcMain.handle("lazymind:recordingNativeStart", async (event) => {
+handleDesktopWork("lazymind:recordingNativeStart", async (event) => {
   assertBrowserIPC(event);
   if (!nativeRecording) throw new Error("recording-helper-unavailable");
   nativeRecordingOwner = event.sender;
@@ -2549,7 +2954,7 @@ ipcMain.handle("lazymind:recordingInputSettings", (event) => {
   assertBrowserIPC(event);
   if (process.platform === "darwin") return shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
 });
-ipcMain.handle("lazymind:recordingInputStart", (event, startedAt) => {
+handleDesktopWork("lazymind:recordingInputStart", (event, startedAt) => {
   assertBrowserIPC(event);
   if (process.platform === "darwin" && !systemPreferences.isTrustedAccessibilityClient(false)) throw new Error("recording-input-permission");
   return inputRecorder.start(startedAt);
@@ -2567,7 +2972,7 @@ let recordingOwner = null;
 app.on("before-quit", () => { inputRecorder.cancel(); nativeRecording?.dispose(); });
 let browserSessionUpdate = Promise.resolve();
 const browserStatus = () => ({ ...managedBrowser.status(), engine: browserEngine, edgeAvailable: Boolean(findEdge()) });
-ipcMain.handle("lazymind:browserSessionSet", (event, value) => {
+handleDesktopWork("lazymind:browserSessionSet", (event, value) => {
   assertBrowserIPC(event);
   browserSessionUpdate = browserSessionUpdate.catch(() => {}).then(() => managedBrowser.setSession(value));
   return browserSessionUpdate;
@@ -2576,7 +2981,7 @@ ipcMain.handle("lazymind:browserStatus", (event) => {
   assertBrowserIPC(event);
   return browserStatus();
 });
-ipcMain.handle("lazymind:browserSelect", (event, engine) => {
+handleDesktopWork("lazymind:browserSelect", (event, engine) => {
   assertBrowserIPC(event);
   browserSessionUpdate = browserSessionUpdate.catch(() => {}).then(async () => {
     if (!["builtin", "edge"].includes(engine)) throw new Error("Unsupported browser");
@@ -2593,13 +2998,18 @@ ipcMain.handle("lazymind:browserSelect", (event, engine) => {
   });
   return browserSessionUpdate;
 });
-ipcMain.handle("lazymind:browserOpen", async (event, url) => {
+handleDesktopWork("lazymind:browserOpen", async (event, url) => {
   assertBrowserIPC(event);
   await browserSessionUpdate;
   return managedBrowser.open(url);
 });
 app.on("will-quit", () => { void managedBrowser.clear(); });
 
+registerNotificationSettingsIPC({
+  ipcMain,
+  shell,
+  isTrustedSender: (event) => !isQuitting && isTrustedNotificationSender(event, mainWindow, notificationFrontendOrigin()),
+});
 ipcMain.handle("lazymind:assistantSessionSet", async (event, value) => {
   if (isQuitting || !isTrustedNotificationSender(event, mainWindow, notificationFrontendOrigin())) {
     throw new Error("DESKTOP_SESSION_UNAVAILABLE");
@@ -2630,29 +3040,44 @@ ipcMain.handle("lazymind:assistantSessionSet", async (event, value) => {
   }
   return result;
 });
-ipcMain.handle("lazymind:assistantSessionClear", async (event) => {
+ipcMain.handle("lazymind:assistantSessionClear", async (event, request) => {
   if (isQuitting || !isTrustedNotificationSender(event, mainWindow, notificationFrontendOrigin())) {
     throw new Error("DESKTOP_SESSION_UNAVAILABLE");
   }
-  notificationSessionRevision += 1;
-  await agentRecovery.stop();
-  recoverySessionIdentity = undefined;
-  notificationRenewalCandidate = undefined;
-  notificationSession.clear();
-  desktopNotifications.clearSession();
-  return (sessionWrites = sessionWrites.catch(() => {}).then(() =>
-    runConnectorJSON(["internal", "session", "clear"], agentConnectorActionTimeoutMs)));
+  if (!request?.expected_session?.server_url || !request.expected_session.access_token || !request.expected_session.refresh_token) {
+    throw new Error("DESKTOP_SESSION_INVALID");
+  }
+  const expected = request.expected_session;
+  const remembered = notificationSession.restore(expected);
+  const matches = remembered && (request.allow_renewed || remembered.access_token === expected.access_token && remembered.refresh_token === expected.refresh_token);
+  const revision = matches ? ++notificationSessionRevision : notificationSessionRevision;
+  const stopping = matches ? agentRecovery.stop() : Promise.resolve();
+  const result = await (sessionWrites = sessionWrites.catch(() => {}).then(() =>
+    runConnectorJSON(["internal", "session", "clear-if-current"], agentConnectorActionTimeoutMs, request)));
+  await stopping;
+  // Disk cleanup is conditional and idempotent. A parallel clear may already
+  // have removed the file; this matching memory session still needs to expire.
+  if (matches && revision === notificationSessionRevision) {
+    notificationSessionRevision += 1;
+    recoverySessionIdentity = undefined;
+    notificationRenewalCandidate = undefined;
+    notificationSession.clear();
+    desktopNotifications.clearSession();
+    await agentRecovery.stop();
+  }
+  return result;
 });
+
 ipcMain.on("lazymind:notificationSessionRestore", (event, value) => {
   // Synchronous, memory-only lookup runs in preload before application code.
   // It never waits for disk/network or exposes credentials to a different frame.
   event.returnValue = !isQuitting && isTrustedNotificationSender(event, mainWindow, notificationFrontendOrigin())
     ? notificationSession.restore(value) : null;
 });
-ipcMain.handle("lazymind:restartRuntime", async (_event, options) => {
+handleDesktopWork("lazymind:restartRuntime", async (_event, options) => {
   return restartRuntimeAfterFolderAccessChange({ reload: options?.reload !== false });
 });
-ipcMain.handle("lazymind:resetRuntime", async (_event, scope = "kb") => {
+handleDesktopWork("lazymind:resetRuntime", async (_event, scope = "kb") => {
   await runSidecar("reset", ["--scope", scope]);
   return readStatus();
 });
@@ -2691,7 +3116,7 @@ ipcMain.handle("lazymind:openBrowserExtensionDir", async () => {
   return { ok: true, path: target };
 });
 ipcMain.handle("lazymind:localFolderAccessStatus", () => localFolderAccessSnapshot());
-ipcMain.handle("lazymind:chooseLocalDiscoveryRoots", async () => {
+handleDesktopWork("lazymind:chooseLocalDiscoveryRoots", async () => {
   const isChinese = app.getLocale().toLowerCase().startsWith("zh");
   const previous = loadAccessState(localFolderAccessStatePath);
   const consent = await dialog.showMessageBox(activeWindow(), {
@@ -2746,7 +3171,7 @@ ipcMain.handle("lazymind:chooseLocalDiscoveryRoots", async () => {
   });
   return { ...saved, available: true, canceled: false };
 });
-ipcMain.handle("lazymind:discoverLocalFolders", async () => {
+handleDesktopWork("lazymind:discoverLocalFolders", async () => {
   const access = loadAccessState(localFolderAccessStatePath);
   if (!access.discoveryConsentGranted || access.discoveryRoots.length === 0) {
     return {
@@ -2766,7 +3191,7 @@ ipcMain.handle("lazymind:discoverLocalFolders", async () => {
   });
   return { ...access, available: true, ...result };
 });
-ipcMain.handle("lazymind:authorizeLocalFolders", async (_event, requestedPaths) => {
+handleDesktopWork("lazymind:authorizeLocalFolders", async (_event, requestedPaths) => {
   const pathsToAuthorize = Array.isArray(requestedPaths) ? requestedPaths : [];
   if (pathsToAuthorize.length === 0) {
     return { granted: true, addedRoots: [], ...localFolderAccessSnapshot() };
@@ -2811,7 +3236,7 @@ ipcMain.handle("lazymind:authorizeLocalFolders", async (_event, requestedPaths) 
     throw error;
   }
 });
-ipcMain.handle("lazymind:selectFolder", async () => {
+handleDesktopWork("lazymind:selectFolder", async () => {
   const result = await dialog.showOpenDialog(activeWindow(), { properties: ["openDirectory"] });
   return result.canceled ? null : result.filePaths[0];
 });
@@ -2840,7 +3265,7 @@ async function desktopWorkspaceRuntime() {
   if (!userId) throw new Error("Desktop session identity is unavailable");
   return { corePort, session, userId };
 }
-ipcMain.handle("lazymind:selectLocalWorkspace", async (event) => {
+handleDesktopWork("lazymind:selectLocalWorkspace", async (event) => {
   const result = await dialog.showOpenDialog(activeWindow(), {
     title: "选择本地工作区",
     buttonLabel: "选择",
@@ -2872,7 +3297,7 @@ ipcMain.handle("lazymind:selectLocalWorkspace", async (event) => {
     expires_in_seconds: 300,
   };
 });
-ipcMain.handle("lazymind:reauthorizeLocalWorkspace", async (event, workspaceId) => {
+handleDesktopWork("lazymind:reauthorizeLocalWorkspace", async (event, workspaceId) => {
   const workspace_id = String(workspaceId || "").trim();
   if (!workspace_id || workspace_id.length > 128) {
     throw Object.assign(new Error("Invalid workspace"), {
@@ -2929,7 +3354,7 @@ ipcMain.handle("lazymind:reauthorizeLocalWorkspace", async (event, workspaceId) 
     expires_in_seconds: 300,
   };
 });
-ipcMain.handle("lazymind:authorizeLocalWorkspace", async (event, selectionToken) => {
+handleDesktopWork("lazymind:authorizeLocalWorkspace", async (event, selectionToken) => {
   const selection_token = String(selectionToken || "").trim();
   const candidate = localWorkspaceCandidates.get(selection_token);
   if (!candidate || selection_token.length > 128 || candidate.webContentsId !== event.sender.id) {
@@ -2976,7 +3401,7 @@ ipcMain.handle("lazymind:authorizeLocalWorkspace", async (event, selectionToken)
   return responseBody.data;
 });
 ipcMain.handle("lazymind:obsidianConfigStatus", () => obsidianConfigSnapshot());
-ipcMain.handle("lazymind:selectObsidianRoot", async () => {
+handleDesktopWork("lazymind:selectObsidianRoot", async () => {
   const result = await dialog.showOpenDialog(activeWindow(), {
     title: "选择 Obsidian 扫描根目录",
     properties: ["openDirectory"],
@@ -2989,7 +3414,7 @@ ipcMain.handle("lazymind:selectObsidianRoot", async () => {
   saveObsidianConfig(obsidianConfigPath, root);
   return { ...obsidianConfigSnapshot(), canceled: false };
 });
-ipcMain.handle("lazymind:clearObsidianRoot", async () => {
+handleDesktopWork("lazymind:clearObsidianRoot", async () => {
   clearObsidianConfig(obsidianConfigPath);
   await restartRuntimeAfterFolderAccessChange();
   return obsidianConfigSnapshot();
@@ -3023,6 +3448,9 @@ ipcMain.handle("lazymind:openManagedProviderAuthorization", async (_event, url) 
 });
 ipcMain.handle("lazymind:openFeishuCLIAuthorization", async (_event, url) => {
   return openTrustedFeishuCLINavigation(String(url || ""));
+});
+ipcMain.handle("lazymind:openGitHubCLIAuthorization", async (_event, url) => {
+  return openTrustedGitHubCLINavigation(String(url || ""));
 });
 ipcMain.handle("lazymind:openCloudRegister", async () => {
   const url = cloudRegisterURL();
@@ -3131,6 +3559,9 @@ async function materializeArtifactFile(payload, destPath) {
   return destPath;
 }
 
+ipcMain.handle("lazymind:localFileAction", (_event, payload) => localFileAction(payload, shell));
+ipcMain.handle("lazymind:openChatExternal", (_event, url) => openChatExternal(url, shell));
+
 ipcMain.handle("lazymind:showItemInFolder", async (_event, payload) => {
   if (payload?.directoryEntry) {
     return revealDirectoryFile(payload.directoryEntry, {
@@ -3162,7 +3593,7 @@ ipcMain.handle("lazymind:showItemInFolder", async (_event, payload) => {
   return { ok: true, path: dest };
 });
 
-ipcMain.handle("lazymind:saveFileAs", async (_event, payload) => {
+handleDesktopWork("lazymind:saveFileAs", async (_event, payload) => {
   const filename = safeArtifactFilename(payload?.filename);
   const result = await dialog.showSaveDialog(activeWindow(), {
     defaultPath: filename,
@@ -3174,7 +3605,7 @@ ipcMain.handle("lazymind:saveFileAs", async (_event, payload) => {
   return { ok: true, path: result.filePath };
 });
 
-ipcMain.handle("lazymind:downloadFile", async (_event, payload) => {
+handleDesktopWork("lazymind:downloadFile", async (_event, payload) => {
   const dest = uniqueFilePath(app.getPath("downloads"), payload?.filename);
   await materializeArtifactFile(payload, dest);
   return { ok: true, path: dest };
@@ -3193,6 +3624,7 @@ ipcMain.handle("lazymind:exportDiagnostics", async () => {
     logsDir: currentRuntimeLogsDir(),
     desktopLogsDir,
     desktopStartupLog: startupLogPath,
+    desktopUpdateRecoveryLog: path.join(desktopLogsDir, "desktop-update-recovery.log"),
     desktopStartupMetrics: startupMetricsHistoryPath,
     startupMetrics: startupMetricsRecorder.snapshot(),
     lastStartupError,
@@ -3208,13 +3640,112 @@ if (!hasSingleInstanceLock) {
     app.quit();
   }
 } else {
+  if (isMac && isPackaged) {
+    const executablePath = app.getPath("exe");
+    fs.watchFile(executablePath, { persistent: false, interval: 1000 }, (current) => {
+      if (current.nlink === 0) {
+        beginFastQuit("application-removed");
+      }
+    });
+    app.once("will-quit", () => fs.unwatchFile(executablePath));
+  }
   app.on("second-instance", () => {
     void showActiveWindow();
   });
   app.on("activate", () => {
     void showActiveWindow();
   });
+  app.on("browser-window-focus", (_event, window) => {
+    if (window === mainWindow && !rendererReadyWait && !isQuitting) void desktopUpdater.checkOnFocus();
+  });
   app.whenReady().then(async () => {
+    let updatePreparationWindow;
+    const startupParameters = { isPackaged, currentVersion, currentReleaseId, ownerToken, invoke: runSidecar,
+      onRecovery: event => recordUpdateStartup(() => app.getPath("logs"), event),
+      onBootstrapStep(action) {
+        if (isInstallerWarmup) return;
+        const zh = app.getLocale().toLowerCase().startsWith("zh");
+        const phase = action === "inspect"
+          ? (zh ? "正在检查已安装的版本" : "Checking the installed version")
+          : action === "activate"
+          ? (zh ? "正在准备更新" : "Preparing the update")
+          : action === "up"
+            ? (zh ? "正在启动更新后的版本" : "Starting the updated version")
+            : (zh ? "正在确认更新" : "Verifying the update");
+        updateStartupState({ status: "starting", phase, progress: null, error: null,
+          message: zh ? "完成后将自动打开 LazyMind。" : "LazyMind will open when the update is ready." });
+        updatePreparationWindow ||= openStartupProgressWindow().catch(error => {
+          appendStartupLog("error", `failed to show update progress: ${serializeError(error)}`);
+        });
+      },
+      onRuntimeStarted: (runtimeRoot) => {
+        if (!runtimeRoot || !path.isAbsolute(runtimeRoot)) throw new Error("update_storage_mismatch");
+        explicitRuntimeRoot = runtimeRoot;
+        return startGuard();
+      } };
+    try {
+      let startup;
+      for (;;) {
+        try {
+          startup = await prepareDesktopStartup(startupParameters);
+          break;
+        } catch (error) {
+          if (error?.code !== "update_startup_timeout" || !isWindows || isInstallerWarmup) throw error;
+          const zh = app.getLocale().toLowerCase().startsWith("zh");
+          const title = zh ? "后台启动超时" : "Updated services did not start in time";
+          const message = zh ? "本地服务在等待时限内未就绪。可以重试并继续当前更新。"
+            : "Local services did not become ready before the deadline. Retry to continue this update.";
+          updateStartupState({ status: "failed", phase: title, message, progress: null });
+          const choice = await dialog.showMessageBox({ type: "warning", title, message,
+            buttons: zh ? ["重试", "退出"] : ["Retry", "Exit"], defaultId: 0, cancelId: 1 });
+          if (choice.response !== 0) { app.exit(1); return; }
+        }
+      }
+      if (!startup.allowed) {
+        const choice = await dialog.showMessageBox({ type: "warning", title: "LazyMind update needs repair",
+          message: "Update verification has not finished. Install a supported repair version, then verify this version.",
+          buttons: ["Verify this version", "Exit"], defaultId: 1, cancelId: 1 });
+        if (choice.response !== 0) { app.exit(1); return; }
+        startup = await adoptDesktopRepair(startupParameters);
+      }
+      if (startup.runtimeRoot && path.isAbsolute(startup.runtimeRoot)) explicitRuntimeRoot = startup.runtimeRoot;
+      runtimePrestarted = startup.runtimeStarted;
+      if (startup.transactionId) {
+        if (isWindows) committedStartupTransaction = startup.transactionId;
+        desktopUpdater.completeNativeStartup(startup.transactionId);
+      }
+      if (isWindows && startup.stoppedUpdate && desktopUpdater.consumeStoppedWindowsUpdate(startup.stoppedUpdate, currentReleaseId)) {
+        const zh = app.getLocale().toLowerCase().startsWith("zh");
+        void dialog.showMessageBox({ type: "info", title: zh ? "已停止更新" : "Update stopped",
+          message: zh ? "安装目录中有不属于此版本的文件。文件已保留，你可以继续使用当前版本。"
+            : "The installation contains files outside this release. They have been kept and you can continue using this version." })
+          .catch(() => appendStartupLog("update", "windows_delta_unowned_content"));
+      }
+    } catch (error) {
+      let message = "The installed version could not be verified. Reopen the app or install a supported repair version.";
+      if (isWindows && error?.code === "update_service_identity_failed" && error.service) {
+        message = app.getLocale().toLowerCase().startsWith("zh") ? `本地服务 ${error.service} 启动前的安装身份校验失败。请查看更新启动日志。`
+          : `Installation identity verification failed before ${error.service} could start. Check the update startup log.`;
+      } else if (isWindows && error?.code === "update_service_start_failed" && error.service) {
+        message = app.getLocale().toLowerCase().startsWith("zh") ? `本地服务 ${error.service} 未能启动。请查看该服务的启动日志。`
+          : `The local service ${error.service} could not start. Check its startup log.`;
+      } else if (isWindows && error?.code === "update_service_exited" && error.service && Number.isSafeInteger(error.exitCode)) {
+        const zh = app.getLocale().toLowerCase().startsWith("zh");
+        message = zh ? `本地服务 ${error.service} 在启动完成前退出（退出码 ${error.exitCode}）。请查看该服务的启动日志。`
+          : `The local service ${error.service} exited before startup completed (exit code ${error.exitCode}). Check its startup log.`;
+      } else if (error?.code === "handoff_restart_required") {
+        message = 'Restart your computer, then reopen LazyMind and choose "Verify this version".';
+      } else if (error?.code === "update_original_target_required") {
+        const target = error.targetVersion ? `version ${error.targetVersion}` : "the version from the interrupted update";
+        message = `Update verification for ${target} is unfinished. Reopen that version to resume. If you need the installer, contact support. Your update record has been kept.`;
+      } else if (error?.code === "repair_target_not_accepted") {
+        message = "This version could not take over the unfinished update. Contact support for a supported repair version. Your update record has been kept.";
+      }
+      dialog.showErrorBox("LazyMind update needs repair", message);
+      app.exit(1); return;
+    } finally {
+      if (updatePreparationWindow) disposeInstallationWarmupWindow(await updatePreparationWindow);
+    }
     installScreenCapture({ session: session.defaultSession, desktopCapturer, Menu, getWindow: () => mainWindow,
       log: (stage, details = {}) => appendStartupLog("screen-capture", `${stage} ${JSON.stringify(details)}`),
       onSelected: (source) => {
@@ -3262,16 +3793,32 @@ if (!hasSingleInstanceLock) {
         }
         return showActiveWindow();
       },
-      (error) => {
+      async (error) => {
         finishStartupMetrics("failed", "mac-installation-warmup");
         console.error("LazyMind macOS installation warmup failed:", error);
-        dialog.showErrorBox(
-          "LazyMind installation warmup failed",
-          `LazyMind could not prepare its local runtime. Reopen the app to retry.\n\n${serializeError(error)}`,
+        setStartupFailure(
+          error,
+          "LazyMind could not prepare its local runtime. Review the startup log below, then reopen the app to retry.",
         );
-        app.exit(1);
+        const failureWindow = new BrowserWindow(browserWindowOptions(true));
+        startupWindow = failureWindow;
+        failureWindow.once("closed", () => {
+          startupWindow = undefined;
+          beginFastQuit("warmup-failed");
+        });
+        await failureWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(loadingHTML())}`);
+        broadcastStartupDiagnostics();
       },
-    );
+    ).then((result) => {
+      if (!frontendOpeningAllowed) {
+        return result;
+      }
+      // Keep discovery out of the startup critical path, including background
+      // launches where the renderer was closed while services were preparing.
+      const updateStart = setTimeout(() => { void desktopUpdater.start(); }, 15_000);
+      updateStart.unref();
+      return result;
+    });
   });
   app.on("window-all-closed", () => {
     if (isExternalRuntimeDev) {
