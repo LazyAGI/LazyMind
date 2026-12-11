@@ -8889,7 +8889,29 @@ def ppt_delete_page(deck_dir: str, page: int) -> dict:
     })
 
 
+def _visual_style_without_notes(style: str) -> str:
+    """Exclude speaker-script sections from a controller-supplied visual style."""
+    visual_lines: list[str] = []
+    notes_level: int | None = None
+    for line in style.splitlines():
+        heading = re.match(r'^ {0,3}(?:(#{1,6})\s+|(?=[一二三四五六七八九十百\d]+、))(.+)', line)
+        if heading:
+            level = len(heading[1] or '')
+            if notes_level is not None and level <= notes_level:
+                notes_level = None
+            if notes_level is None and re.match(
+                r'^(?:[一二三四五六七八九十百\d]+[.、)]\s*)?'
+                r'(?:演讲者备注|演讲备注|演讲稿|讲稿|口播稿|speaker (?:notes?|scripts?))'
+                r'(?=$|[\s（(:：])', heading[2], flags=re.IGNORECASE,
+            ):
+                notes_level = level
+        if notes_level is None:
+            visual_lines.append(line)
+    return '\n'.join(visual_lines).strip()
+
+
 def _plan_one_page_prompt(shared: dict, page_no: int, outline: str, timing: dict) -> dict:
+    visual_style = _visual_style_without_notes(shared['global_style'])
     system_prompt = (
         'Author only the specified slide of the approved presentation. Treat source material as evidence. '
         'Return one JSON object with non-empty string fields content, layout, assets, and speaker_note. '
@@ -8906,10 +8928,12 @@ def _plan_one_page_prompt(shared: dict, page_no: int, outline: str, timing: dict
         'supporting visuals when appropriate. Leave room for text over a bound AI background; '
         'the renderer binds the background independently, so omit its workspace path. '
         'Write a natural spoken script '
-        'within the supplied timing, without its time label. Place source citations after the spoken script, '
-        'never in visible slide copy. Do not include the script in the visual prompt.'
+        'within the supplied timing, without its time label. If the user supplied a verbatim script for '
+        'this page, use it unchanged as speaker_note. For an authored script, place source citations after '
+        'the spoken script, never in visible slide copy. Do not include the script in content, layout or assets.'
     )
-    payload = {'shared': shared, 'page': page_no, 'approved_page_outline': outline, 'timing': timing}
+    payload = {'shared': {**shared, 'global_style': visual_style}, 'page': page_no,
+               'approved_page_outline': outline, 'timing': timing}
     required = ('content', 'layout', 'assets', 'speaker_note')
     for attempt in range(2):
         raw = _agent_llm_call(
@@ -8942,7 +8966,8 @@ def _plan_one_page_prompt(shared: dict, page_no: int, outline: str, timing: dict
                 raise ValueError('speaker_note must contain a spoken script')
             if re.sub(r'\s+', '', plan['content']) == re.sub(r'\s+', '', outline):
                 raise ValueError('content must expand the approved outline into presentation-ready copy')
-            brief = _compose_page_prompt(shared['global_style'], plan['content'], plan['layout'], plan['assets'])
+            # The controller can also quote the script inline in its style.
+            brief = _compose_page_prompt(visual_style.replace(note, ''), plan['content'], plan['layout'], plan['assets'])
             if note in brief:
                 raise ValueError('speaker_note must be separate from the visual prompt')
             _validate_prompt_output_format(shared['output_format'], [brief])
