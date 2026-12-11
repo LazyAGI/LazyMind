@@ -23,7 +23,14 @@ beforeEach(() => {
 afterEach(cleanup);
 describe("source imports", () => {
   it("opens the currently selected citation and offers single import from a grouped inline card", async () => {
-    const popup = { opener: window as Window | null, document: document.implementation.createHTMLDocument(), location: { replace: vi.fn() } };
+    const popup = { opener: window as Window | null, document: document.implementation.createHTMLDocument() };
+    const navigate = vi.fn();
+    popup.document.addEventListener("click", (event) => {
+      if (event.target instanceof HTMLAnchorElement) {
+        event.preventDefault();
+        navigate(event.target.href, event.target.rel, event.target.target, popup.opener);
+      }
+    });
     const open = vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
     try {
       const { container } = view(<MarkdownViewer sources={sources}>{"Compare [1](#source-a) and [2](#source-b)."}</MarkdownViewer>);
@@ -31,9 +38,7 @@ describe("source imports", () => {
       fireEvent.click(await screen.findByRole("button", { name: "Next source" }));
       fireEvent.click(screen.getByRole("button", { name: "打开原文" }));
       expect(open).toHaveBeenCalledWith("about:blank", "_blank");
-      expect(popup.opener).toBeNull();
-      expect(popup.document.querySelector('meta[name="referrer"]')?.getAttribute("content")).toBe("no-referrer");
-      expect(popup.location.replace).toHaveBeenCalledWith(sources[1].url);
+      expect(navigate.mock.calls).toEqual([[sources[1].url, "noreferrer", "_self", null]]);
       expect(await screen.findByRole("button", { name: "加入知识库" })).toBeEnabled();
     } finally {
       open.mockRestore();

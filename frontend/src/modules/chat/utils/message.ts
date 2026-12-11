@@ -182,6 +182,7 @@ export type ConversationHistoryRecord = Omit<
     sources?: ChatSourceCollection | Array<Record<string, unknown>>;
     second_id?: string;
     second_reasoning_content?: string;
+    thinking_activity?: string;
     second_result?: string;
     thinking_time_s?: number | string;
     second_thinking_time_s?: number | string;
@@ -363,8 +364,9 @@ export function buildChatMessageListFromHistory(
       ? stripCitationFromText(rawQuery)
       : rawQuery;
 
+    const automaticTurn = record.synthetic_source === "driver" || record.synthetic_source === "auto_continue";
     list.push({
-      role: RoleTypes.USER,
+      role: automaticTurn ? RoleTypes.SYSTEM : RoleTypes.USER,
       mail_confirmation: mailConfirmationMetadata(record.mail_confirmation),
       history_id: record.id,
       seq: record.seq,
@@ -544,6 +546,7 @@ export function buildChatMessageListFromHistory(
         knowledge_confirmations: confirmations.filter(card => card.steering_segment >= steeringMessages.length),
       } : {}),
       reasoning_content: displayReasoningContent,
+      thinking_activity: steeringMessages.length ? undefined : record.thinking_activity,
       delta: displayAssistantContent,
       exports: record.exports,
       raw_delta: assistantOffset > 0 || record.assistant_remainder !== undefined

@@ -37,6 +37,7 @@ import {
 import type { ExternalExecutionProjection } from "@/modules/chat/utils/message";
 import { ChatServiceApi, decideToolLimit } from "@/modules/chat/utils/request";
 import { copyMessage } from "@/modules/chat/utils/copyMessage";
+import { getTopicExplainerAnswer } from "@/modules/chat/utils/topicExplainerAnswer";
 import { useWorkflowStore } from "@/modules/chat/store/workflowPanel";
 import { askDraftStore } from "@/modules/chat/store/askAnswerDraft";
 import { WorkflowPanel } from "@/modules/chat/components/WorkflowPanel";
@@ -305,6 +306,8 @@ const AssistantMessage = (props: any) => {
     hasLaterUserMessage,
   } = props;
   const profile = useContext(TopicExplainerPreviewContext);
+  const visibleAnswer = () => profile === TOPIC_EXPLAINER_PROFILE
+    ? getTopicExplainerAnswer(item) : item.display_delta || item.delta;
   const currentItemRef = useRef(item);
   currentItemRef.current = item;
   const askDraftKey = JSON.stringify([sessionId, item.history_id || item.id, item.ask_pending?.ask_id]);
@@ -1034,7 +1037,7 @@ const AssistantMessage = (props: any) => {
               <Button
                 className="tool-btn"
                 icon={<CopyOutlined />}
-                onClick={() => handleCopy(item.delta)}
+                onClick={() => handleCopy(visibleAnswer())}
               />
             </Tooltip>
             {!item.fork_read_only && sessionId && item.exports?.length > 0 && (
@@ -1430,7 +1433,7 @@ const AssistantMessage = (props: any) => {
     hasMultipleAnswers &&
     (item.selected_answer_index === undefined ||
       item.selected_answer_index === null);
-  const hasVisibleAnswer = Boolean(trim(item.display_delta || item.delta || "")) ||
+  const hasVisibleAnswer = Boolean(trim(visibleAnswer() || "")) ||
     Boolean(shouldUseMultiAnswerStyle && item.answers?.some((answer: any) => trim(answer.content || "")));
   const displayTerminal = item.run_terminal ? {
     ...item.run_terminal,

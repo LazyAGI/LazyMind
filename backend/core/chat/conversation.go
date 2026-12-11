@@ -1339,7 +1339,7 @@ func mergeChunksToFirstChunk(chunks []*ChatChunkResponse) *ChatChunkResponse {
 	if len(chunks) == 0 {
 		return nil
 	}
-	var fullDelta, fullReasoning string
+	var fullDelta, fullReasoning, activity string
 	var toolCallTurns *int
 	var intentUpdated *IntentUpdatedEvent
 	var modelRoute *chatModelRoute
@@ -1368,7 +1368,7 @@ func mergeChunksToFirstChunk(chunks []*ChatChunkResponse) *ChatChunkResponse {
 					if modelOutput != nil && metadata.CallIndex <= modelOutput.CallIndex {
 						continue
 					}
-					checkpoint = &ChatChunkResponse{Delta: fullDelta, ReasoningContent: fullReasoning, Sources: sources, Exports: exports}
+					checkpoint = &ChatChunkResponse{Delta: fullDelta, ReasoningContent: fullReasoning, ThinkingActivity: activity, Sources: sources, Exports: exports}
 				} else if modelOutput != nil && (metadata.CallIndex != modelOutput.CallIndex || modelOutput.Phase != "begin") {
 					continue
 				}
@@ -1377,7 +1377,7 @@ func mergeChunksToFirstChunk(chunks []*ChatChunkResponse) *ChatChunkResponse {
 				}
 			}
 			if modelOutput == nil && metadata.CallIndex == 0 || modelOutput != nil && metadata.RunID != modelOutput.RunID {
-				fullDelta, fullReasoning, sources, exports, modelSwitches = "", "", nil, nil, nil
+				fullDelta, fullReasoning, activity, sources, exports, modelSwitches = "", "", "", nil, nil, nil
 				toolCallTurns = nil
 			}
 			if modelOutput == nil || metadata.Phase != "" {
@@ -1398,9 +1398,12 @@ func mergeChunksToFirstChunk(chunks []*ChatChunkResponse) *ChatChunkResponse {
 			exports = ch.Exports
 		}
 		if ch.ModelOutput != nil && ch.DeltaMode == ChatDeltaModeReplace {
-			fullReasoning, sources, exports = ch.ReasoningContent, ch.Sources, ch.Exports
+			fullReasoning, activity, sources, exports = ch.ReasoningContent, ch.ThinkingActivity, ch.Sources, ch.Exports
 		} else {
 			fullReasoning += ch.ReasoningContent
+			if ch.DeltaMode != ChatDeltaModeReplace {
+				activity += thinkingActivityDelta(ch.ReasoningContent, ch.Delta)
+			}
 		}
 		if ch.IntentUpdated != nil {
 			intentUpdated = ch.IntentUpdated
@@ -1416,7 +1419,7 @@ func mergeChunksToFirstChunk(chunks []*ChatChunkResponse) *ChatChunkResponse {
 		}
 		if ch.RuntimeEvent != nil {
 			if ch.RuntimeEvent.Type == RuntimeEventRunFinished && checkpoint != nil {
-				fullDelta, fullReasoning, sources, exports = checkpoint.Delta, checkpoint.ReasoningContent, checkpoint.Sources, checkpoint.Exports
+				fullDelta, fullReasoning, activity, sources, exports = checkpoint.Delta, checkpoint.ReasoningContent, checkpoint.ThinkingActivity, checkpoint.Sources, checkpoint.Exports
 				checkpoint = nil
 				if modelOutput != nil {
 					copy := *modelOutput
@@ -1437,6 +1440,7 @@ func mergeChunksToFirstChunk(chunks []*ChatChunkResponse) *ChatChunkResponse {
 		Delta:            fullDelta,
 		DeltaMode:        ChatDeltaModeReplace,
 		ReasoningContent: fullReasoning,
+		ThinkingActivity: activity,
 		ToolCallTurns:    toolCallTurns,
 		Sources:          sources,
 		Exports:          exports,
@@ -1979,6 +1983,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 	sources := retrievalSources(h.RetrievalResult)
 	var input any
 	var mentions any
+	var syntheticSource string
 	var mailConfirmation map[string]any
 	var askPending any
 	var knowledgeConfirmations json.RawMessage
@@ -1995,6 +2000,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 		var ext struct {
 			Input                  any                 `json:"input"`
 			Mentions               any                 `json:"mentions"`
+			SyntheticSource        any                 `json:"synthetic_source"`
 			KnowledgeOperations    []map[string]any    `json:"knowledge_operations"`
 			MailConfirmation       map[string]any      `json:"mail_confirmation"`
 			AskPending             any                 `json:"ask_pending"`
@@ -2012,6 +2018,7 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 		if err := json.Unmarshal(h.Ext, &ext); err == nil {
 			input = ext.Input
 			mentions = ext.Mentions
+			syntheticSource, _ = ext.SyntheticSource.(string)
 			mailConfirmation = mailConfirmationHistoryMetadata(ext.MailConfirmation)
 			askPending = ext.AskPending
 			knowledgeConfirmations = ext.KnowledgeConfirmations
@@ -2044,6 +2051,9 @@ func chatHistoryToResponseItem(h orm.ChatHistory) map[string]any {
 		"run_id":            h.RunID,
 		"run_status":        h.RunStatus,
 		"prompt_questions":  promptQuestions,
+	}
+	if syntheticSource != "" {
+		item["synthetic_source"] = syntheticSource
 	}
 	hydrateSteeringTimeline(h, item)
 	if len(knowledgeConfirmations) > 0 {
