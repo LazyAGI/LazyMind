@@ -34,16 +34,31 @@ func upgradePDFIRProjectionWithLimit(d *pdfir.Document, result pdfIRResult, limi
 		return
 	}
 	upgraded, err := pdfir.AdaptZIP(raw, d.SourceSHA256, d.Parser.Model)
-	if err != nil || len(upgraded.Blocks) < len(d.Blocks) {
+	if err != nil || len(upgraded.Blocks) == 0 {
 		warn()
 		return
 	}
-	// Check provenance against every original block before replacing the cache.
-	for i, b := range d.Blocks {
-		candidate := upgraded.Blocks[i]
+	// Compare source IDs, since a recovered caption can appear ahead of an
+	// older projected caption. Preserve any old caption target for bookmarks.
+	byID := make(map[string]pdfir.Block, len(upgraded.Blocks))
+	for _, block := range upgraded.Blocks {
+		byID[block.ID] = block
+	}
+	for _, b := range d.Blocks {
+		candidate, ok := byID[b.ID]
+		if !ok && pdfir.IsProjectedCaption(d.SourceSHA256, b) {
+			upgraded.Blocks = append(upgraded.Blocks, b)
+			continue
+		}
+		if !ok {
+			warn()
+			return
+		}
 		candidate.Table = nil
+		candidate.FormulaStudy = nil
 		candidate.Image = nil
 		b.Table = nil
+		b.FormulaStudy = nil
 		b.Image = nil
 		if !reflect.DeepEqual(b, candidate) {
 			warn()

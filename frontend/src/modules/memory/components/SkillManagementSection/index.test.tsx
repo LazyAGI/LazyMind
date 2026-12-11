@@ -212,6 +212,29 @@ describe("SkillManagementSection organize task recovery", () => {
     expect(skillApiMocks.listBuiltinSkills).toHaveBeenCalledTimes(1);
   });
 
+  it("retains each builtin install failure across view changes and clears it after successful installation", async () => {
+    const failed = { id: "builtin-writer", name: "Writer", description: "", category: "writing", tags: [], content: "", marketSource: "builtin" };
+    const error = new Error("all download sources failed");
+    const install = vi.fn().mockRejectedValueOnce(error).mockResolvedValue(undefined);
+    skillApiMocks.listBuiltinSkills.mockResolvedValue([failed]);
+    skillApiMocks.listSkillMarketTags.mockResolvedValue([]);
+    const context = { ...contextMocks.useMemoryManagementOutletContext(), skillView: "market", marketSkillSource: "builtin", handleEnableBuiltinSkill: install };
+    contextMocks.useMemoryManagementOutletContext.mockReturnValue(context);
+    const { rerender } = render(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
+    await waitFor(() => expect(viewMocks.market.total).toBe(1));
+    await act(async () => viewMocks.market.onInstall(failed));
+    expect(viewMocks.market.installErrors.get(failed.id)).toBe(error);
+    contextMocks.useMemoryManagementOutletContext.mockReturnValue({ ...context, skillView: "installed" });
+    rerender(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
+    contextMocks.useMemoryManagementOutletContext.mockReturnValue(context);
+    rerender(<MemoryRouter><SkillManagementSection /></MemoryRouter>);
+    expect(viewMocks.market.installErrors.get(failed.id)).toBe(error);
+    expect(install).toHaveBeenCalledTimes(1);
+    await act(async () => viewMocks.market.onInstall(failed));
+    expect(viewMocks.market.installErrors.has(failed.id)).toBe(false);
+    expect(viewMocks.market.skillAssets[0].installed).toBe(true);
+  });
+
   it("switches to builtin skills while the admin catalog is pending and ignores its stale failure", async () => {
     const builtin = { id: "builtin-writer", name: "Writer", description: "", category: "writing", tags: [], content: "", marketSource: "builtin" };
     skillApiMocks.listBuiltinSkills.mockResolvedValue([builtin]);

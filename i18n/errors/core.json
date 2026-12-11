@@ -2298,6 +2298,7 @@
   "2004413": { "en-US": "The guide format or generation instructions changed. Generate a new revision; existing content remains readable.", "zh-CN": "导读格式或生成规则已更新，请重新生成；已有内容仍可阅读。" },
   "2004414": { "en-US": "The model request timed out. Published content and used budget are preserved; resume later or explicitly generate with another model.", "zh-CN": "模型请求超时，已保留已发布内容和已用预算；可稍后续跑，或明确选择其他模型重新生成。" },
   "2004415": { "en-US": "The model service could not complete the request. Published content and used budget are preserved; retry later.", "zh-CN": "模型服务未能完成请求，已保留已发布内容和已用预算，请稍后重试。" },
+  "2004417": { "en-US": "The model service has run out of credit. Check the provider account balance or choose another model when regenerating.", "zh-CN": "模型服务额度不足。请检查提供商账户额度，或重新生成并更换模型。" },
   "2004416": { "en-US": "The source pages could not be verified. The original PDF and earlier guides are still available.", "zh-CN": "无法核实来源页码。仍可阅读原文和已有导读。" },
   "2006000": {"en-US": "Answer the pending workflow question before another adjustment", "zh-CN": "请先回答工作流中待处理的问题，再进行下一次调整"},
   "2006001": {"en-US": "Rerun requires a previously executed step", "zh-CN": "只能重新执行已经运行过的步骤"},
