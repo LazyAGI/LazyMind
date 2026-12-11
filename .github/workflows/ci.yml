@@ -348,8 +348,20 @@ jobs:
         working-directory: local/local-proxy
         run: go test ./... -v
       - name: Test Local Runtime Manager
+        if: runner.os != 'Windows'
         working-directory: local/local-runtime-manager
         run: go test ./... -count=1 -v
+      - name: Test Local Runtime Manager on disposable Windows runner
+        if: runner.os == 'Windows'
+        working-directory: local/local-runtime-manager
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'Process tests require an isolated GitHub-hosted runner.'
+          }
+          $env:LAZYMIND_TEST_DISPOSABLE_ACCOUNT_SID = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          go test ./... -count=1 -v
+          exit $LASTEXITCODE
       - name: Test Core schema compatibility during desktop upgrade
         if: runner.os == 'macOS' || runner.os == 'Windows'
         working-directory: backend/core
@@ -609,7 +621,8 @@ jobs:
         if: matrix.shard == 'other'
         env:
           MIGRATION_TEST_POSTGRES_DSN: postgres://root:test-password@127.0.0.1:5432/postgres?sslmode=disable
-        run: bash scripts/test_migration_upgrade.sh
+        # Compare against the base of this checkout even if main advances while queued.
+        run: bash scripts/test_migration_upgrade.sh "${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}"
 
       - name: Test backend core (SQLite) with coverage
         working-directory: backend/core
@@ -820,8 +833,23 @@ jobs:
           key: lazyllm-wheel-v1-${{ runner.os }}-${{ runner.arch }}-py${{ steps.python.outputs.python-version }}-${{ steps.lazyllm.outputs.revision }}
 
       - uses: pandoc/actions/setup@v1
+        if: runner.os != 'Windows'
         with:
           version: '3.11'
+
+      - name: Install Pandoc on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'pandoc.zip'
+          Invoke-WebRequest 'https://github.com/jgm/pandoc/releases/download/3.11/pandoc-3.11-windows-x86_64.zip' -OutFile $archive
+          if ((Get-FileHash $archive).Hash -ne '2ab72baf2399450e148ddf7a2a8689806c42e1bba71862b57e220fd9b8456d3d') {
+            throw 'Unexpected Pandoc archive checksum'
+          }
+          Expand-Archive $archive -DestinationPath $env:RUNNER_TEMP
+          $bin = Join-Path $env:RUNNER_TEMP 'pandoc-3.11'
+          & "$bin/pandoc.exe" --version
+          $bin >> $env:GITHUB_PATH
 
       - name: Install ripgrep
         run: |

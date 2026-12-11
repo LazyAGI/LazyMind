@@ -2,6 +2,7 @@
 """Validate a persisted v2 RAG index with the target release's Python runtime."""
 
 import argparse
+import base64
 from contextlib import closing, contextmanager, ExitStack
 import hashlib
 import importlib.util
@@ -145,8 +146,8 @@ def fixture_fingerprint(fixture):
     return hashlib.sha256(json.dumps(entries, separators=(',', ':')).encode()).hexdigest()
 
 
-def load_json(filename):
-    require(filename.stat().st_size <= MAX_METADATA, 'Update metadata exceeds the size limit')
+def load_json(filename, *, max_bytes=MAX_METADATA):
+    require(filename.stat().st_size <= max_bytes, 'Update metadata exceeds the size limit')
     return json.loads(filename.read_text(encoding='utf-8'))
 
 
@@ -333,11 +334,21 @@ def run_windows_installer(executable, arguments, *, timeout):
                    {'LM_EVIDENCE_EXECUTABLE': str(executable), 'LM_EVIDENCE_ARGUMENTS': arguments}, timeout=timeout)
 
 
+def windows_default_install_paths(local_app_data):
+    default = local_app_data / 'Programs/LazyMind'
+    app, data = default / 'App', default / 'Data'
+    if os.path.lexists(app / '.lazymind-installed'):
+        require(read_plain_file(app, '.lazymind-installed').stat().st_size == 0, 'Invalid App storage marker')
+        read_plain_file(data, '.lazymind-data-owner')
+        return app, data
+    return default, local_app_data / 'LazyMind'
+
+
 def install_windows_default(package):
-    install_dir = Path(os.environ['LOCALAPPDATA']) / 'Programs/LazyMind'
-    require(not os.path.lexists(install_dir), 'Refusing to reuse an existing Windows installation')
+    local_app_data = Path(os.environ['LOCALAPPDATA'])
+    require(not os.path.lexists(local_app_data / 'Programs/LazyMind'), 'Refusing to reuse an existing Windows installation')
     run_windows_installer(package, '/S --full-install', timeout=1950)
-    return install_dir
+    return windows_default_install_paths(local_app_data)[0]
 
 
 def remove_empty_install_tree(directory):
@@ -379,8 +390,10 @@ def materialized_app(package, release, directory, unsigned_test, *, mode='offici
         verified_installed_manifest(install_dir / 'resources', release)
         yield install_dir / 'resources'
     finally:
-        probe(role + '.uninstall', run_windows_installer, uninstall, '/S', timeout=300)
-        probe(role + '.cleanup-empty-directories', remove_empty_install_tree, install_dir)
+        split_storage = (install_dir / '.lazymind-installed').is_file()
+        flags = '/S --purge-lazymind-local-data' if split_storage else '/S'
+        probe(role + '.uninstall', run_windows_installer, uninstall, flags, timeout=300)
+        probe(role + '.cleanup-empty-directories', remove_empty_install_tree, install_dir.parent if split_storage else install_dir)
 
 
 def format_profile(runtime):
@@ -478,7 +491,29 @@ def index_worker(python, command, fixture, overlay, runtime, abi):
     return row['id'] == EXPECTED_ID
 
 
-def download_source(release, target, directory, *, include_feed=False):
+def download_source_artifact(publisher, opener, path, artifact):
+    def read():
+        try:
+            response = opener.open(artifact['url'], timeout=60)
+        except HTTPError as error:
+            if path.name == 'feed.json' and error.code == 404:
+                error.close()
+                return  # A missing optional delta baseline still allows a full upgrade.
+            raise
+        created = False
+        try:
+            with response as stream, path.open('xb') as file:
+                created = True
+                publisher.digest(stream, artifact, write=file.write)
+        except BaseException:
+            if created:
+                path.unlink()
+            raise
+
+    publisher.verified_read(read, path.name, retry_integrity=True)
+
+
+def download_source(release, target, directory, *, include_feed=False, include_package=True):
     config = target['config']
     require(all(release[key] == config[key] for key in ('platform', 'arch', 'signingIdentity', 'updaterProtocol')),
             'Historical release is not for the target platform, signer and updater')
@@ -489,7 +524,9 @@ def download_source(release, target, directory, *, include_feed=False):
     opener = build_opener(publisher.PinnedRedirects(origins))
     package = directory / ('package.zip' if release['platform'] == 'darwin' else 'package.exe')
     catalog = directory / 'components.json'
-    downloads = [(catalog, release['components']), (package, release['package'])]
+    downloads = [(catalog, release['components'])]
+    if include_package:
+        downloads.append((package, release['package']))
     if include_feed and release['feed']['size'] <= MAX_METADATA:
         downloads.append((directory / 'feed.json', release['feed']))
     if config['mode'] == 'windows-policy':
@@ -505,22 +542,7 @@ def download_source(release, target, directory, *, include_feed=False):
         require(type(limit) is int and limit > 0 and SHA256.fullmatch(artifact['sha256']), 'Invalid artifact size or SHA-256')
         metadata_limit = publisher.MAX_INSTALLED_MANIFEST_BYTES if path.name == 'installed-manifest.json' else MAX_METADATA
         require(path == package or limit <= metadata_limit, path.name + ' exceeds the size limit')
-        digest = hashlib.sha256()
-        size = 0
-        try:
-            response = opener.open(url, timeout=60)
-        except HTTPError as error:
-            if path.name == 'feed.json' and error.code == 404:
-                error.close()
-                continue  # A missing optional delta baseline still allows a full upgrade.
-            raise
-        with response as stream, path.open('xb') as file:
-            while chunk := stream.read(min(1024 * 1024, limit - size + 1)):
-                size += len(chunk)
-                require(size <= limit, path.name + ' exceeds signed size')
-                digest.update(chunk)
-                file.write(chunk)
-        require(size == limit and digest.hexdigest() == artifact['sha256'], path.name + ' size or SHA-256 mismatch')
+        download_source_artifact(publisher, opener, path, artifact)
     return package, catalog
 
 
@@ -541,52 +563,61 @@ def write_json(path, value):
         stream.write('\n')
 
 
+def windows_manifest_inventory(directory, release):
+    manifest = verified_installed_manifest(directory, release)
+    envelope = load_json(manifest, max_bytes=release['installedManifest']['size'])
+    # The release descriptor comes from the verified policy or the sealed build.
+    # Its digest authenticates the complete installed-manifest envelope.
+    body = json.loads(base64.b64decode(envelope['payload'], validate=True))
+    require(body['schemaVersion'] == 1 and body['kind'] == 'windows-installed-manifest'
+            and all(body[key] == release[key] for key in ('releaseId', 'version', 'platform', 'arch')),
+            'Windows installed manifest is for a different release')
+    return body['files']
+
+
+def build_windows_pair_delta(output_dir, source_dir, old, new, resources, target_dir):
+    delta = load_script('desktop-update-delta.py')
+    if not (source_dir / 'feed.json').exists():
+        return
+    old_bytes = verified_file(source_dir, 'feed.json', old['feed']).read_bytes()
+    if not old_bytes.lstrip().startswith(b'{'):
+        return
+    index = json.loads(old_bytes).get('fileDelta')
+    proof_path = target_dir / 'delta-build.json'
+    if not index or 'emptyDirectories' not in index or not proof_path.is_file():
+        return  # This Windows baseline predates sealed empty-directory evidence.
+    require(index['version'] == 1 and index['targetReleaseId'] == old['releaseId']
+            and index['targetPackageSHA256'] == old['package']['sha256'], 'Foreign historical delta index')
+    proof = load_json(proof_path)
+    delta.check_proof(proof, new)
+    before = delta.windows_tree(windows_manifest_inventory(source_dir, old), old, index['emptyDirectories'])
+    after = delta.windows_tree(windows_manifest_inventory(resources, new), new, proof['emptyDirectories'])
+
+    def open_file(name):
+        return read_plain_file(resources.parent, name).open('rb')
+
+    require(delta.semver(old['version']) < delta.semver(new['version']), 'Invalid delta upgrade order')
+    output_dir.mkdir(parents=True, exist_ok=True)
+    delta.write_delta(output_dir / (old['releaseId'] + '.zip'), old, new, before, after, open_file, {}, {}, None, None)
+
+
 def build_pair_delta(output_dir, old_package, source, new_package, target, resources, target_dir):
     """Both complete packages have been opened by the native evidence runner."""
-    import base64
-    delta = load_script('desktop-update-delta.py')
     old, new = source['release'], target['release']
-    windows = new['platform'] == 'windows'
-    with ExitStack() as files:
-        before_meta, after_meta = {}, {}
-        root_mode = open_metadata = None
-        if windows:
-            if not (old_package.parent / 'feed.json').exists():
-                return
-            old_bytes = verified_file(old_package.parent, 'feed.json', old['feed']).read_bytes()
-            if not old_bytes.lstrip().startswith(b'{'):
-                return
-            old_feed = json.loads(old_bytes)
-            index = old_feed.get('fileDelta')
-            proof_path = target_dir / 'delta-build.json'
-            if not index or 'emptyDirectories' not in index or not proof_path.is_file():
-                return  # This Windows baseline predates sealed empty-directory evidence.
-            require(index['version'] == 1 and index['targetReleaseId'] == old['releaseId']
-                    and index['targetPackageSHA256'] == old['package']['sha256'], 'Foreign historical delta index')
-            proof = load_json(proof_path)
-            delta.check_proof(proof, new)
+    if new['platform'] == 'windows':
+        return build_windows_pair_delta(output_dir, old_package.parent, old, new, resources, target_dir)
 
-            def inventory(root, release, empty):
-                envelope = json.loads(verified_installed_manifest(root, release).read_bytes())
-                body = json.loads(base64.b64decode(envelope['payload'], validate=True))
-                return delta.windows_tree(body['files'], release, empty)
+    delta = load_script('desktop-update-delta.py')
+    with zipfile.ZipFile(old_package) as old_zip, zipfile.ZipFile(new_package) as new_zip:
+        before, before_meta, _, _ = delta.mac_tree(old_zip, old)
+        after, after_meta, root_mode, members = delta.mac_tree(new_zip, new)
 
-            before = inventory(old_package.parent, old, index['emptyDirectories'])
-            after = inventory(resources, new, proof['emptyDirectories'])
+        def open_file(name):
+            return new_zip.open(members['LazyMind.app/' + name])
 
-            def open_file(name):
-                return read_plain_file(resources.parent, name).open('rb')
-        else:
-            old_zip = files.enter_context(zipfile.ZipFile(old_package))
-            new_zip = files.enter_context(zipfile.ZipFile(new_package))
-            before, before_meta, _, _ = delta.mac_tree(old_zip, old)
-            after, after_meta, root_mode, members = delta.mac_tree(new_zip, new)
+        def open_metadata(name):
+            return new_zip.open(members[name])
 
-            def open_file(name):
-                return new_zip.open(members['LazyMind.app/' + name])
-
-            def open_metadata(name):
-                return new_zip.open(members[name])
         require(delta.semver(old['version']) < delta.semver(new['version']), 'Invalid delta upgrade order')
         output_dir.mkdir(parents=True, exist_ok=True)
         delta.write_delta(output_dir / (old['releaseId'] + '.zip'), old, new, before, after,

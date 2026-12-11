@@ -1,5 +1,6 @@
 """Exercise recovery from signed public history when the build artifact is unavailable."""
 
+import base64
 import copy
 import hashlib
 import io
@@ -200,9 +201,15 @@ class PublicBaselineTests(unittest.TestCase):
         release = record['release']
         record['config']['mode'] = 'windows-policy'
         release['installedManifest'] = dict(release['components'], url=FIXTURE['BASE'] + 'installed-manifest.json')
+        files = [{'path': 'LazyMind.exe', 'sha256': 'a' * 64, 'size': 42}]
+        body = {key: release[key] for key in ('releaseId', 'version', 'platform', 'arch')}
+        body.update(schemaVersion=1, kind='windows-installed-manifest', files=files)
+        envelope = json.dumps({'payload': base64.b64encode(json.dumps(body).encode()).decode()}).encode()
         for field, size, ok in [('installedManifest', 4 << 20, True), ('installedManifest', (4 << 20) + 1, False),
                                 ('components', (1 << 20) + 1, False)]:
             data = {key: b'x' * (size if key == field else 3) for key in ('package', 'components', 'installedManifest')}
+            if field == 'installedManifest':
+                data[field] = envelope.ljust(size, b' ')
             for key, raw in data.items():
                 artifact = release[key]
                 artifact.update(size=len(raw), sha256=hashlib.sha256(raw).hexdigest())
@@ -211,7 +218,9 @@ class PublicBaselineTests(unittest.TestCase):
                 directory = Path(tmp)
                 if ok:
                     PROBE['download_source'](release, record, directory)
-                    self.assertEqual(PROBE['verified_installed_manifest'](directory, release).stat().st_size, size)
+                    self.assertEqual(PROBE['windows_manifest_inventory'](directory, release), files)
+                    with self.assertRaisesRegex(ValueError, 'size limit'):
+                        PROBE['load_json'](directory / 'installed-manifest.json')
                 else:
                     with self.assertRaisesRegex(ValueError, 'size limit'):
                         PROBE['download_source'](release, record, directory)

@@ -3,6 +3,7 @@ package subagent
 import (
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"lazymind/core/common/orm"
 )
@@ -47,11 +48,15 @@ func TestToTaskDTO(t *testing.T) {
 // TestToStepDTO maps SubAgentStep fields to DTO.
 func TestToStepDTO(t *testing.T) {
 	s := &orm.SubAgentStep{
-		Seq:     3,
-		Role:    "text",
-		Content: []byte(`{"key":"value"}`),
+		CreatedAt: time.Now().UTC(),
+		Seq:       3,
+		Role:      "text",
+		Content:   []byte(`{"key":"value"}`),
 	}
 	dto := toStepDTO(s)
+	if dto.CreatedAt == nil || !dto.CreatedAt.Equal(s.CreatedAt) {
+		t.Fatal("expected persisted step creation time")
+	}
 	if dto.Seq != 3 || dto.Role != "text" {
 		t.Fatalf("got seq=%d role=%s", dto.Seq, dto.Role)
 	}

@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/storagepath"
 )
 
 const windowsUninstallerName = "Uninstall LazyMind.exe"
@@ -46,8 +48,30 @@ func (p *windowsDeltaPlan) checkWindowsGuardedFiles(ctx context.Context, app str
 		if policyCacheDirectoryIsReparsePoint(actual) || (!actual.IsDir() && !actual.Mode().IsRegular()) {
 			return failure(windowsUnownedContent, nil)
 		}
+		if p.storageMarker != "" && strings.EqualFold(name, p.storageMarker) {
+			if actual.IsDir() || actual.Size() != 0 || seen[p.storageMarker] {
+				return failure(windowsUnownedContent, nil)
+			}
+			if _, err := hashWindowsInstalledFile(ctx, root, name, 0, identities); err != nil {
+				return failure(windowsUnownedContent, err)
+			}
+			seen[p.storageMarker] = true
+			return nil
+		}
 		tree := &p.before
 		canonical := tree.names[strings.ToUpper(name)]
+		if canonical == "" && strings.EqualFold(name, storagepath.LegacyProgramManifest) {
+			digest, err := storagepath.LegacyProgramDigestForApp(app)
+			if err != nil || digest == "" || actual.IsDir() || actual.Size() > storagepath.MaxProgramManifestBytes || seen[storagepath.LegacyProgramManifest] {
+				return failure(windowsUnownedContent, err)
+			}
+			hash, err := hashWindowsInstalledFile(ctx, root, name, actual.Size(), identities)
+			if err != nil || hash != digest {
+				return failure(windowsUnownedContent, err)
+			}
+			seen[storagepath.LegacyProgramManifest] = true
+			return nil
+		}
 		if strings.EqualFold(name, windowsUninstallerName) {
 			if actual.IsDir() || seen[windowsUninstallerName] || p.registeredUninstaller == nil {
 				return failure(windowsUnownedContent, nil)
@@ -134,7 +158,7 @@ func (p *windowsDeltaPlan) checkWindowsGuardedFiles(ctx context.Context, app str
 			return failure(windowsUnownedContent, errors.New("missing signed source file"))
 		}
 	}
-	if !seen[windowsUninstallerName] {
+	if !seen[windowsUninstallerName] || (p.storageMarker != "" && !seen[p.storageMarker]) {
 		return failure(windowsUnownedContent, nil)
 	}
 	return ctx.Err()

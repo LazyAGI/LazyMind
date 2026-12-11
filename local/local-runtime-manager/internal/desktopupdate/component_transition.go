@@ -1,15 +1,12 @@
 package desktopupdate
 
-import (
-	"reflect"
-	"slices"
-)
+import "slices"
 
 func UpdateComponentIDs() []string { return []string{"rag", "cluster"} }
 
 func IsUpdateComponent(id string) bool { return slices.Contains(UpdateComponentIDs(), id) }
 
-func validUpdateComponent(meta ComponentDescriptor) bool {
+func ValidUpdateComponent(meta ComponentDescriptor) bool {
 	if !IsUpdateComponent(meta.ID) || !digestPattern.MatchString(meta.Revision) || !digestPattern.MatchString(meta.SHA256) ||
 		!digestPattern.MatchString(meta.Tag) || !digestPattern.MatchString(meta.BaseFingerprint) || meta.PythonABI == "" || len(meta.Packages) == 0 || len(meta.Packages) > 256 {
 		return false
@@ -41,26 +38,4 @@ func validateComponentTransitions(transitions map[string]ComponentTransition, ta
 		}
 	}
 	return nil
-}
-
-func matchSourceComponents(transitions map[string]ComponentTransition, state LocalState, c Config) string {
-	if len(state.Components) != len(state.ComponentMetadata) {
-		return "component_state_unknown"
-	}
-	for id, revision := range state.Components {
-		meta, ok := state.ComponentMetadata[id]
-		if !ok || meta.ID != id || meta.Revision != revision || !validUpdateComponent(meta) || meta.Platform != c.Platform || meta.Arch != c.Arch {
-			return "component_state_unknown"
-		}
-	}
-	meta, ok := state.ComponentMetadata["rag"]
-	if !ok {
-		return ""
-	}
-	for _, accepted := range transitions["rag"].SourceClasses {
-		if accepted.Tag == meta.Tag && accepted.PythonABI == meta.PythonABI && accepted.BaseFingerprint == meta.BaseFingerprint && reflect.DeepEqual(accepted.Packages, meta.Packages) {
-			return ""
-		}
-	}
-	return "component_update_incompatible"
 }

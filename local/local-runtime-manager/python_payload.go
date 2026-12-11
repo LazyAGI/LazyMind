@@ -3,14 +3,18 @@ package main
 import (
 	"archive/zip"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/storagepath"
 	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/winfile"
 )
 
@@ -68,6 +72,15 @@ func prepareBundledPythonRuntime(ctx context.Context, paths RuntimePaths, report
 	if markerErr != nil && !os.IsNotExist(markerErr) {
 		return fmt.Errorf("read bundled Python payload marker: %w", markerErr)
 	}
+	protectedLegacy := false
+	if runtime.GOOS == "windows" {
+		manifest := filepath.Join(paths.ResourcesRoot, "..", "..", storagepath.LegacyProgramManifest)
+		_, err := os.Lstat(manifest)
+		if err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("inspect installed program inventory: %w", err)
+		}
+		protectedLegacy = err == nil
+	}
 	if report != nil {
 		report(pythonPayloadProgress{Stage: "opening"})
 	}
@@ -84,6 +97,23 @@ func prepareBundledPythonRuntime(ctx context.Context, paths RuntimePaths, report
 	}
 	progress.Stage = "installing"
 	progress.TotalRoots = len(pythonPayloadRoots)
+	alreadyPublished := make(map[string]bool)
+	if protectedLegacy {
+		for _, rel := range pythonPayloadRoots {
+			destination := filepath.Join(paths.ResourcesRoot, filepath.FromSlash(rel))
+			if err := storagepath.CheckLocalPath(paths.ResourcesRoot, destination); err != nil {
+				return fmt.Errorf("inspect bundled Python destination %s: %w", destination, err)
+			}
+			if _, err := os.Lstat(destination); err == nil {
+				if err := verifyPublishedPythonDirectory(filepath.Join(stagingRoot, filepath.FromSlash(rel)), destination); err != nil {
+					return err
+				}
+				alreadyPublished[rel] = true
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
 	if report != nil {
 		report(progress)
 	}
@@ -93,17 +123,19 @@ func prepareBundledPythonRuntime(ctx context.Context, paths RuntimePaths, report
 		if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
 			return fmt.Errorf("create bundled Python parent directory: %w", err)
 		}
-		err := winfile.RetryOperation(ctx, func() error {
-			return os.RemoveAll(destination)
-		}, pythonPayloadRetryOptions(progress, report))
-		if err != nil {
-			return fmt.Errorf("replace bundled Python directory %s: %w", destination, err)
+		if !protectedLegacy {
+			if err := winfile.RetryOperation(ctx, func() error {
+				return os.RemoveAll(destination)
+			}, pythonPayloadRetryOptions(progress, report)); err != nil {
+				return fmt.Errorf("replace bundled Python directory %s: %w", destination, err)
+			}
 		}
-		err = winfile.RetryOperation(ctx, func() error {
-			return os.Rename(source, destination)
-		}, pythonPayloadRetryOptions(progress, report))
-		if err != nil {
-			return fmt.Errorf("install bundled Python directory %s: %w", destination, err)
+		if !alreadyPublished[relativeRoot] {
+			if err := winfile.RetryOperation(ctx, func() error {
+				return os.Rename(source, destination)
+			}, pythonPayloadRetryOptions(progress, report)); err != nil {
+				return fmt.Errorf("install bundled Python directory %s: %w", destination, err)
+			}
 		}
 		progress.Stage = "installing"
 		progress.CompletedRoots = index + 1
@@ -131,6 +163,70 @@ func prepareBundledPythonRuntime(ctx context.Context, paths RuntimePaths, report
 		_ = os.Remove(archivePath)
 	}
 	return nil
+}
+
+// An interrupted warmup can leave one verified root installed. Reuse it only
+// when it matches the newly extracted tree, without modifying either tree.
+func verifyPublishedPythonDirectory(source, destination string) error {
+	want := make(map[string]bool)
+	if err := filepath.WalkDir(source, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(source, name)
+		if err == nil {
+			want[rel] = entry.IsDir()
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	if err := filepath.WalkDir(destination, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(destination, name)
+		if err != nil {
+			return err
+		}
+		dir, ok := want[rel]
+		if !ok || dir != entry.IsDir() || (!dir && !entry.Type().IsRegular()) {
+			return fmt.Errorf("existing file prevents safely replacing the bundled Python runtime: %s", name)
+		}
+		delete(want, rel)
+		if dir {
+			return nil
+		}
+		actual, err := bundledPythonFileHash(name)
+		if err != nil {
+			return err
+		}
+		expected, err := bundledPythonFileHash(filepath.Join(source, rel))
+		if err != nil {
+			return err
+		}
+		if actual != expected {
+			return fmt.Errorf("existing file prevents safely replacing the bundled Python runtime: %s", name)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if len(want) != 0 {
+		return fmt.Errorf("existing bundled Python directory is incomplete: %s", destination)
+	}
+	return nil
+}
+
+func bundledPythonFileHash(name string) (string, error) {
+	file, err := os.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	hash := sha256.New()
+	_, err = io.Copy(hash, file)
+	return fmt.Sprintf("%x", hash.Sum(nil)), err
 }
 
 func keepSignedPythonPayload(ctx context.Context, paths RuntimePaths) (bool, error) {

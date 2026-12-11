@@ -32,6 +32,8 @@ func componentFreeSpace(dir string) (uint64, error) {
 	err := syscall.Statfs(dir, &stat)
 	return stat.Bavail * uint64(stat.Bsize), err
 }
+func configureComponentCommand(_ *exec.Cmd) {}
+
 func configureComponentProbe(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
