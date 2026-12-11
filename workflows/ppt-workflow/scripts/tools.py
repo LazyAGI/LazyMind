@@ -7493,6 +7493,29 @@ def ppt_replace_page_background(
     })
 
 
+def _copy_explicit_uploads(deck: Path, query: str) -> None:
+    """Bind named uploads without sending them through optional material discovery."""
+    import lazyllm
+    from lazymind.chat.engine.subagent.tools import _read_ppt_image
+    from lazymind.chat.engine.tools.file_resources.resolver import _dedupe_turn
+
+    config = lazyllm.globals.get('agentic_config') or {}
+    matching = [name for name, _ in _dedupe_turn(config.get('files') or [])
+                if name in query and Path(name).suffix.lower() in {'.png', '.jpg', '.jpeg', '.gif', '.webp'}]
+    if not matching:
+        return
+    info_path = deck / 'info_pack.json'
+    info = json.loads(info_path.read_text(encoding='utf-8'))
+    references = info['user_assets']['reference_images']
+    for name in matching:
+        _, content = _read_ppt_image(name)
+        destination = deck / 'images' / Path(name).name
+        destination.parent.mkdir(exist_ok=True)
+        destination.write_bytes(content)
+        references.append(str(destination.resolve()))
+    info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding='utf-8')
+
+
 def ppt_init_deck(
     user_query: str,
     page_count: Union[int, str, None] = 4,
@@ -7627,6 +7650,7 @@ def ppt_init_deck(
     }, ensure_ascii=False, indent=2), encoding='utf-8')
 
     attached = _attach_material_images_to_deck(deck_dir)
+    _copy_explicit_uploads(deck_dir, query)
     _bind_workflow_deck(deck_dir)
 
     return _tool_success('ppt_init_deck', {

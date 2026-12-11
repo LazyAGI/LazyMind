@@ -161,3 +161,21 @@ def test_sdk_passes_draft_version(monkeypatch):
     monkeypatch.setattr(client, '_decode', lambda r: r)
     client.patch_artifact('r1', 3, {'text': 'x'}, base_draft_version=2)
     assert transport.patch.call_args.kwargs['json']['base_draft_version'] == 2
+
+
+def test_slide_edits_keep_the_selected_deck_content(deck, tmp_path):
+    from lazymind.chat.engine.tools.file_resources.pptx_slide_edit import edit_slides
+
+    output = tmp_path / 'edited.pptx'
+    edit_slides(deck, output, inspect_content(deck)['sha256'], [
+        {'op': 'reorder', 'order': [2, 1]},
+        {'op': 'insert', 'page': 3, 'title': 'Added', 'body': 'New body', 'notes': 'New notes'},
+    ], None)
+    slides = Presentation(output).slides
+    assert [slide.shapes.title.text for slide in slides] == ['Results', '2026/11/30', 'Added']
+    assert slides[0].notes_slide.notes_text_frame.text == 'Existing notes'
+    assert slides[2].notes_slide.notes_text_frame.text == 'New notes'
+    with ZipFile(deck) as before, ZipFile(output) as after:
+        for page in (1, 2):
+            part = f'ppt/slides/slide{page}.xml'
+            assert before.read(part) == after.read(part)

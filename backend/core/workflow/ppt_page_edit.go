@@ -232,3 +232,100 @@ func savePPTPage(ctx context.Context, db *gorm.DB, sid, owner string, idx int, e
 	}
 	return result, nil
 }
+
+type pptPageInsert struct {
+	HTML             string `json:"html"`
+	Notes            string `json:"notes"`
+	Position         int    `json:"position"`
+	BaseOrderVersion *int   `json:"base_order_version"`
+}
+
+func handlePPTPageInsert(w http.ResponseWriter, r *http.Request, sid string, page pptPageInsert) {
+	if page.Position < 1 || page.BaseOrderVersion == nil || page.HTML == "" {
+		common.ReplyErr(w, "page, position and order version are required", http.StatusBadRequest)
+		return
+	}
+	db := store.DB()
+	if db == nil {
+		common.ReplyErr(w, "store not initialized", http.StatusInternalServerError)
+		return
+	}
+	ctx := r.Context()
+	result, err := insertPPTPage(ctx, db, sid, page)
+	if errors.Is(err, ErrConflict) || errors.Is(err, gorm.ErrRecordNotFound) {
+		common.ReplyErr(w, "page order changed or is not editable", http.StatusConflict)
+		return
+	}
+	if err != nil {
+		common.ReplyErr(w, "page insert failed", http.StatusInternalServerError)
+		return
+	}
+	for _, change := range result.Changes {
+		NotifyWorkflowArtifactUpdated(ctx, db, sid, change.StepID, change.SlotID, change.Slot, change.Revision, change.ListIndex, "human")
+	}
+	common.ReplyOK(w, result)
+}
+
+func insertPPTPage(ctx context.Context, db *gorm.DB, sid string, page pptPageInsert) (pptPageResult, error) {
+	var result pptPageResult
+	err := common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
+		result = pptPageResult{}
+		session, err := lockArtifactMutationSession(tx, sid)
+		if err != nil {
+			return err
+		}
+		if !isPPTPreviewSlot(session, "preview_html") {
+			return ErrConflict
+		}
+		step, err := GetLatestStep(ctx, tx, sid, "generate_ppt")
+		if err != nil {
+			return err
+		}
+		if step == nil || step.Status != StepStatusSucceeded {
+			return ErrConflict
+		}
+		var pageCount int
+		for _, slot := range []struct{ id, text string }{{"preview_html", page.HTML}, {"preview_notes", page.Notes}} {
+			order, err := GetSlotOrder(ctx, tx, sid, slot.id)
+			if err != nil {
+				return err
+			}
+			if order == nil {
+				return ErrConflict
+			}
+			var indices []int
+			if err := json.Unmarshal(order.OrderList, &indices); err != nil {
+				return err
+			}
+			if slot.id == "preview_html" {
+				pageCount = len(indices)
+				if order.OrderVersion != *page.BaseOrderVersion || page.Position > pageCount+1 {
+					return ErrConflict
+				}
+			} else if len(indices) != pageCount {
+				return ErrConflict
+			}
+			value, _ := json.Marshal(map[string]string{"text": slot.text})
+			saved, err := WriteSlotRevisionWithHumanArtifact(ctx, tx,
+				sid, slot.id, slot.id, step.StepID, step.Attempt, "list", nil, "text", value, nil, "human", nil, nil)
+			if err != nil {
+				return err
+			}
+			if page.Position <= pageCount {
+				updated, err := GetSlotOrder(ctx, tx, sid, slot.id)
+				if err != nil {
+					return err
+				}
+				at := page.Position - 1
+				indices = append(append(indices[:at:at], *saved.ListIndex), indices[at:]...)
+				if err := ReorderSlot(ctx, tx, sid, slot.id, indices, updated.OrderVersion); err != nil {
+					return err
+				}
+			}
+			result.Changes = append(result.Changes, toSlotDTO(saved))
+		}
+		result.Revision, result.NotesRevision = result.Changes[0].Revision, result.Changes[1].Revision
+		return tx.Model(&orm.WorkflowSession{}).Where("id = ?", sid).Select("state_version").Scan(&result.StateVersion).Error
+	})
+	return result, err
+}

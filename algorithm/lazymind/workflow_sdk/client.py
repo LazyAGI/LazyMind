@@ -416,6 +416,16 @@ class WorkflowClient:
     def read_artifact(self, artifact_id: str) -> WorkflowResponse:
         return self._read(f'/workflow-artifacts/{quote(artifact_id, safe="")}')
 
+    def insert_ppt_page(self, session_id: str, position: int, html: str, notes: str,
+                        base_order_version: int) -> WorkflowResponse:
+        """Publish a new preview and its notes in the same transaction."""
+        return self._decode(self.transport.post(
+            f'{self.base_url}/workflow-sessions/{quote(session_id, safe="")}/slots/preview_html/items',
+            json={'ppt_page': {'position': position, 'html': html, 'notes': notes,
+                               'base_order_version': base_order_version}},
+            headers=self._headers(), timeout=self.timeout,
+        ))
+
     def patch_ppt_page(self, session_id: str, list_index: int, revision: int, html: str,
                        *, draft_version: Optional[int] = None) -> WorkflowResponse:
         """Checkpoint one existing PPT preview by its stable index and revision."""

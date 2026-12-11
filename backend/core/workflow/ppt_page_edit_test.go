@@ -136,3 +136,41 @@ func TestPPTPageCheckpointAndRollback(t *testing.T) {
 		t.Fatalf("save during execution: %v", err)
 	}
 }
+
+func TestInsertPPTPageKeepsExistingPairs(t *testing.T) {
+	db := newHandlerTestDB(t)
+	if err := db.AutoMigrate(&orm.WorkflowHumanArtifact{}); err != nil {
+		t.Fatal(err)
+	}
+	const sid = "ppt-page-insert"
+	const step = "generate_ppt"
+	for _, value := range []any{
+		&orm.WorkflowSession{ID: sid, WorkflowID: "ppt-workflow", CreateUserID: "owner"},
+		&orm.WorkflowSessionStep{ID: "generate", SessionID: sid, StepID: step, Attempt: 1, Status: StepStatusSucceeded},
+		&orm.WorkflowSlotOrder{SessionID: sid, SlotID: "preview_html", OrderList: json.RawMessage("[2]"), OrderVersion: 4},
+		&orm.WorkflowSlotOrder{SessionID: sid, SlotID: "preview_notes", OrderList: json.RawMessage("[5]"), OrderVersion: 4},
+	} {
+		if err := db.Create(value).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	version := 4
+	page := pptPageInsert{HTML: "<h1>Added</h1>", Notes: "New notes", Position: 1, BaseOrderVersion: &version}
+	result, err := insertPPTPage(t.Context(), db.DB, sid, page)
+	if err != nil || len(result.Changes) != 2 {
+		t.Fatalf("insert: %+v, %v", result, err)
+	}
+	for slot, prior := range map[string]int{"preview_html": 2, "preview_notes": 5} {
+		order, err := GetSlotOrder(t.Context(), db.DB, sid, slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var indices []int
+		if err := json.Unmarshal(order.OrderList, &indices); err != nil || len(indices) != 2 || indices[1] != prior {
+			t.Fatalf("%s order: %v, %v", slot, indices, err)
+		}
+	}
+	if _, err := insertPPTPage(t.Context(), db.DB, sid, page); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale insertion: %v", err)
+	}
+}

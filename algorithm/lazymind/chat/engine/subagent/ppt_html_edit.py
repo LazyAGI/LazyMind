@@ -1,6 +1,7 @@
 """Edit one selected HTML preview without re-entering the rendering workflow."""
 import base64
 import hashlib
+from html import escape, unescape
 import re
 from pathlib import Path
 from typing import Any, Dict
@@ -10,7 +11,7 @@ from lazyllm.tools import fc_register
 from lazyllm.tools.agent import ToolExecutionError
 
 from .context import require_context
-from .tools import _materialize_local_path, _workflow_client
+from .tools import _materialize_local_path, _read_ppt_image, _workflow_client
 
 _RECEIPT = 'ppt_html_color_receipt'
 _OPENING_TAG = re.compile(r"""<[\w:-]+(?:[^"'<>]|"[^"]*"|'[^']*')*>""")
@@ -31,30 +32,90 @@ def _text_nodes(soup):
             yield node
 
 
-def _recolor(markup: str, target: str, color: str) -> str:
+def _find_text(soup, target: str) -> Tag:
     target = ' '.join(target.split())
-    if not target or not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
-        raise ToolExecutionError('Provide exact visible text and a six-digit hex color')
-    soup = BeautifulSoup(markup, 'html.parser')
     matches = [node for node in _text_nodes(soup) if _text(node) == target]
     ancestors = {id(parent) for node in matches for parent in node.parents}
     matches = [node for node in matches if id(node) not in ancestors]
     if len(matches) != 1:
         raise ToolExecutionError('The text must identify exactly one visible element on this page')
-    node = matches[0]
+    return matches[0]
+
+
+def _opening_tag(markup: str, node: Tag):
     lines = markup.split('\n', node.sourceline - 1)
     start = len(markup) - len(lines[-1]) + node.sourcepos
     opening = _OPENING_TAG.match(markup, start)
     if opening is None:
         raise ToolExecutionError('Unable to locate the original opening tag')
+    return opening
+
+
+def _replace_tag(markup: str, soup, node: Tag, attrs: dict) -> str:
+    opening = _opening_tag(markup, node)
+    tag = soup.new_tag(node.name, attrs=attrs).decode().removesuffix(f'</{node.name}>')
+    return markup[:opening.start()] + tag + markup[opening.end():]
+
+
+def _recolor(markup: str, target: str, color: str) -> str:
+    if not re.fullmatch(r'#[0-9a-fA-F]{6}', color):
+        raise ToolExecutionError('Provide a six-digit hex color')
+    soup = BeautifulSoup(markup, 'html.parser')
+    node = _find_text(soup, target)
     attrs = dict(node.attrs)
     existing = attrs.get('style', '').strip().rstrip(';')
     declaration = f'color: {color.upper()} !important;'
     if existing.split(';')[-1].strip() == declaration.rstrip(';'):
         return markup
     attrs['style'] = f'{existing}; {declaration}' if existing else declaration
-    tag = soup.new_tag(node.name, attrs=attrs).decode().removesuffix(f'</{node.name}>')
-    return markup[:start] + tag + markup[opening.end():]
+    return _replace_tag(markup, soup, node, attrs)
+
+
+def _replace_text(markup: str, target: str, replacement: str) -> str:
+    soup = BeautifulSoup(markup, 'html.parser')
+    node = _find_text(soup, target)
+    opening = _opening_tag(markup, node)
+    match = re.match(r'([^<]*)</', markup[opening.end():])
+    if match is None or ' '.join(unescape(match[1]).split()) != _text(node):
+        raise ToolExecutionError('Select an exact text element without embedded objects')
+    return markup[:opening.end()] + escape(replacement) + markup[opening.end() + len(match[1]):]
+
+
+def _replace_image(markup: str, filename: str, image_index: int | None) -> str:
+    soup = BeautifulSoup(markup, 'html.parser')
+    images = (soup.body or soup).find_all('img')
+    if image_index is None and len(images) == 1:
+        image_index = 1
+    if image_index is None or not 1 <= image_index <= len(images):
+        raise ToolExecutionError('Select an existing foreground picture by its inspected index')
+    node = images[image_index - 1]
+    mime, content = _read_ppt_image(filename)
+    attrs = dict(node.attrs)
+    attrs.pop('srcset', None)
+    attrs['src'] = f'data:{mime};base64,{base64.b64encode(content).decode()}'
+    return _replace_tag(markup, soup, node, attrs)
+
+
+def _new_page(markup: str, title: str, body: str) -> str:
+    soup = BeautifulSoup(markup, 'html.parser')
+    if not soup.body or not title.strip():
+        raise ToolExecutionError('A reference slide and a title are required')
+    heading = soup.body.select_one('[data-el="title"], h1, h2')
+    paragraph = soup.body.select_one('[data-el="narrative"], [data-el="body"], p')
+    if (not heading or not paragraph or heading is paragraph
+            or heading in paragraph.parents or paragraph in heading.parents):
+        raise ToolExecutionError('The reference slide needs separate title and body elements')
+    # Copy the reference layout and its stylesheet, retaining only title and body content.
+    keep = {id(node) for target in (heading, paragraph) for node in (target, *target.parents)}
+    for node in list(soup.body.find_all(True)):
+        if node.parent is not None and id(node) not in keep:
+            node.extract()
+    heading.string, paragraph.string = title, body
+    if soup.title:
+        soup.title.string = title
+    for script in soup.find_all('script'):
+        script.decompose()
+    return str(soup)
 
 
 def _read_page(page: int):
@@ -69,7 +130,8 @@ def _read_page(page: int):
                   and row.get('validity') == 'effective' and row.get('sort_order') == page]
     if page < 1 or len(candidates) != 1:
         raise ToolExecutionError('The requested preview page is missing or ambiguous')
-    row = client.read_artifact(candidates[0]['artifact_id']).result
+    selected = candidates[0]
+    row = {**client.read_artifact(selected['artifact_id']).result, 'order_version': selected['order_version']}
     value = row.get('value')
     if isinstance(value, str):
         markup = value
@@ -87,7 +149,7 @@ def _read_page(page: int):
 
 
 def _source_token(row: dict, markup: str) -> str:
-    identity = (row['artifact_id'], row['revision'], row.get('draft_version', 0), markup)
+    identity = (row['artifact_id'], row['revision'], row.get('draft_version', 0), row['order_version'], markup)
     return hashlib.sha256(repr(identity).encode()).hexdigest()
 
 
@@ -95,41 +157,74 @@ def _source_token(row: dict, markup: str) -> str:
 def inspect_current_ppt_html(page: int) -> Dict[str, Any]:
     """Read candidate visible texts for one existing HTML preview page (one-based)."""
     _, _, row, markup = _read_page(page)
-    texts = dict.fromkeys(_text(node) for node in _text_nodes(BeautifulSoup(markup, 'html.parser')))
+    soup = BeautifulSoup(markup, 'html.parser')
+    texts = dict.fromkeys(_text(node) for node in _text_nodes(soup))
+    images = (soup.body or soup).find_all('img')
     return {
         'page': page,
         'source_token': _source_token(row, markup),
-        'visible_text': [text for text in texts if len(text) <= 250][:100],
+        'visible_text': [text for text in texts if len(text) <= 500][:100],
+        'pictures': [{'index': index, 'alt': str(node.get('alt', ''))[:100]}
+                     for index, node in enumerate(images, 1)],
     }
 
 
-@fc_register(host_file='NONE')
-def publish_ppt_html_color(page: int, exact_text: str, color: str, source_token: str) -> Dict[str, Any]:
-    """Apply a six-digit hex text color to one uniquely identified element and checkpoint that page."""
+def _publish(page: int, source_token: str, edit, *, insertion: tuple[int, str] | None = None):
     ctx = require_context()
     if ctx.local_artifacts([_RECEIPT]):
-        raise ToolExecutionError('This task already applied its color edit')
+        raise ToolExecutionError('This task already published an edit')
     client, session, row, markup = _read_page(page)
     if _source_token(row, markup) != source_token:
         raise ToolExecutionError('The page changed after inspection; inspect again before publishing')
-    edited = _recolor(markup, exact_text, color)
+    edited = edit(markup)
     revision = row['revision']
-    if edited != markup:
+    if insertion:
+        page, notes = insertion
+        revision = client.insert_ppt_page(session, page, edited, notes, row['order_version']).result['revision']
+    elif edited != markup:
         revision = client.patch_ppt_page(
             session, row['list_index'], revision, edited, draft_version=row.get('draft_version', 0),
         ).result['revision']
-    receipt = {'data': {'page': page, 'revision': revision, 'text': exact_text, 'color': color.upper()}}
+    receipt = {'data': {'page': page, 'revision': revision}}
     seq = ctx.next_artifact_seq(_RECEIPT)
     ctx.record_local_artifact(_RECEIPT, 'json', receipt, seq)
     ctx.emit({'type': 'artifact', 'slot': _RECEIPT, 'content_type': 'json', 'value': receipt, 'seq': seq})
     return receipt['data']
 
 
+@fc_register(host_file='NONE')
+def publish_ppt_html_color(page: int, exact_text: str, color: str, source_token: str) -> Dict[str, Any]:
+    """Apply a six-digit hex text color to the exact inspected text."""
+    return _publish(page, source_token, lambda markup: _recolor(markup, exact_text, color))
+
+
+@fc_register(host_file='NONE')
+def publish_ppt_html_text(page: int, exact_text: str, replacement: str, source_token: str) -> Dict[str, Any]:
+    """Replace one exact visible text element, preserving its layout, attributes and other content."""
+    return _publish(page, source_token, lambda markup: _replace_text(markup, exact_text, replacement))
+
+
+@fc_register(host_file='NONE')
+def publish_ppt_html_image(page: int, filename: str, source_token: str,
+                           image_index: int | None = None) -> Dict[str, Any]:
+    """Replace one foreground picture with a named upload, preserving the picture box and page."""
+    return _publish(page, source_token, lambda markup: _replace_image(markup, filename, image_index))
+
+
+@fc_register(host_file='NONE')
+def insert_ppt_html_page(reference_page: int, position: int, title: str, body: str,
+                         notes: str, source_token: str) -> Dict[str, Any]:
+    """Insert one slide and its notes, using an inspected neighboring page as the style reference."""
+    return _publish(reference_page, source_token, lambda markup: _new_page(markup, title, body),
+                    insertion=(position, notes))
+
+
 def runtime_extension():
     from .extensions import RuntimeExtension
 
     return RuntimeExtension(
-        tools=lambda: [inspect_current_ppt_html, publish_ppt_html_color],
+        tools=lambda: [inspect_current_ppt_html, publish_ppt_html_color, publish_ppt_html_text,
+                       publish_ppt_html_image, insert_ppt_html_page],
         output_instruction='Inspect the requested page, then publish once. Publication emits the required receipt.',
         publisher_owned_outputs=True,
         inherit_skills=False,

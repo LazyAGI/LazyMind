@@ -18,7 +18,7 @@ def test_recolor_reads_last_published_copy_and_patches_one_stable_index(monkeypa
     monkeypatch.setattr(ppt_html_edit, '_workflow_client', lambda: client)
     client.list_artifacts.return_value.result = {'artifacts': [
         {'artifact_id': f'page-{index}', 'slot': 'preview_html', 'list_index': index,
-         'sort_order': page, 'validity': 'effective', 'revision': 3}
+         'sort_order': page, 'order_version': 1, 'validity': 'effective', 'revision': 3}
         for page, index in enumerate((6, 9, 2), 1)
     ]}
     client.read_artifact.return_value.result = {'artifact_id': 'page-9', 'list_index': 9,
@@ -44,3 +44,11 @@ def test_recolor_reads_last_published_copy_and_patches_one_stable_index(monkeypa
     assert all(call.args == ('page-9',) for call in client.read_artifact.call_args_list)
     assert result['revision'] == 4
     ctx.record_local_artifact.assert_called_once()
+
+
+def test_html_copy_and_color_keep_prior_changes():
+    markup = '<html><body><h1>Results</h1><p class="body">Long text</p></body></html>'
+    copied = ppt_html_edit._replace_text(markup, 'Long text', 'Short text')
+    edited = ppt_html_edit._recolor(copied, 'Results', '#007C78')
+    assert edited == ('<html><body><h1 style="color: #007C78 !important;">Results</h1>'
+                      '<p class="body">Short text</p></body></html>')
