@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -151,6 +152,9 @@ func applyChatMentions(ctx context.Context, db *gorm.DB, raw map[string]any, use
 	resolved := resolvedChatMentions{}
 	var datasetIDs, conversationIDs []string
 	for _, mention := range mentions {
+		if raw["agent_profile"] == topicExplainerProfile && !explainerSupportsMention(mention) {
+			continue
+		}
 		denied := (mention.Type == "tool" || mention.Type == "workflow") && mentionIsDenied(query, mention)
 		switch mention.Type {
 		case "document_directory":
@@ -505,6 +509,19 @@ func resolveConversationWorkflowBinding(
 		}
 		if latest.WorkflowRef != "" {
 			boundRef = latest.WorkflowRef
+			if boundRef == "conversation:"+latest.ID {
+				// The private revision stays pinned to this session. Catalog selection
+				// and user enable/disable policy still belong to its original workflow.
+				var baseline orm.WorkflowConversationVersion
+				if err := db.WithContext(ctx).Where("session_id=? AND ordinal=0", latest.ID).First(&baseline).Error; err != nil {
+					return nil, err
+				}
+				var base orm.WorkflowResource
+				if err := db.WithContext(ctx).First(&base, "id=?", baseline.BaseResourceID).Error; err != nil {
+					return nil, err
+				}
+				boundRef = base.WorkflowRef
+			}
 			if persist {
 				if err := writeConversationWorkflowBinding(ctx, db, conversationID, boundRef); err != nil {
 					return nil, err
@@ -567,6 +584,10 @@ func writeConversationWorkflowBinding(ctx context.Context, db *gorm.DB, conversa
 func buildMentionResourceContext(ctx context.Context, db *gorm.DB, userID string, histories []orm.ChatHistory, raw map[string]any) string {
 	current, _ := parseChatMentions(raw)
 	recent := recentHistoryMentions(histories, recentMentionTurnLimit)
+	if raw["agent_profile"] == topicExplainerProfile {
+		current = slices.DeleteFunc(current, func(m chatMention) bool { return !explainerSupportsMention(m) })
+		recent = slices.DeleteFunc(recent, func(m chatMention) bool { return !explainerSupportsMention(m) })
+	}
 	if len(current) == 0 && len(recent) == 0 {
 		return ""
 	}

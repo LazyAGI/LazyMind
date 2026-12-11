@@ -11,10 +11,12 @@ import (
 	"lazymind/core/agent"
 	"lazymind/core/algo"
 	"lazymind/core/chat"
+	"lazymind/core/common/taskdisplay"
 	"lazymind/core/credentialvault"
 	"lazymind/core/datasource"
 	"lazymind/core/doc"
 	"lazymind/core/evalset"
+	"lazymind/core/knowledge_market"
 	"lazymind/core/mcp"
 	"lazymind/core/modelconfig"
 	"lazymind/core/modelprovider"
@@ -47,6 +49,11 @@ type workflowSessionReadResponse struct {
 	Code    int                     `json:"code"`
 	Message string                  `json:"message"`
 	Data    workflowSessionReadData `json:"data"`
+}
+type generatedWorkflowStartResponse struct {
+	Code    int                                   `json:"code"`
+	Message string                                `json:"message"`
+	Data    workflow.GeneratedWorkflowStartResult `json:"data"`
 }
 type workflowArtifactReadResponse struct {
 	ContractVersion string                 `json:"contract_version"`
@@ -219,6 +226,10 @@ func newSchemaBuilder() *schemaBuilder {
 
 func operationRegistryOpenAPISpec() map[string]any {
 	builder := newSchemaBuilder()
+	// Workflow responses reuse the ordinary display contract. Its owner adds
+	// constraints and shared Chat references that reflection alone cannot infer.
+	builder.seen[reflect.TypeOf(taskdisplay.OrdinaryTaskView{})] = "OrdinaryTaskView"
+	builder.seen[reflect.TypeOf(taskdisplay.OrdinaryRunView{})] = "OrdinaryRunView"
 	paths := map[string]any{}
 	for _, op := range append(registeredCoreOperations(), workflowControlOperations()...) {
 		pathItem, _ := paths[op.Path].(map[string]any)
@@ -1261,13 +1272,14 @@ type providerRequestProtocolOpenAPIItem struct {
 }
 
 type providerRequestConfigOpenAPIResponse struct {
-	Advanced        *credentialvault.ProviderRequestAdvanced `json:"advanced,omitempty" desc:"Owner-private custom headers, query parameters and extra JSON body. Omit on updates to preserve; an empty object clears. Authentication, model/input and streaming fields are managed by LazyMind."`
-	DefaultProtocol string                                   `json:"default_protocol" enum:"openai,openai-responses,anthropic"`
-	Protocols       []providerRequestProtocolOpenAPIItem     `json:"protocols"`
+	AdvancedUnavailable bool                                     `json:"advanced_unavailable,omitempty" desc:"Legacy encrypted options could not be read. Preserve them unless the user explicitly chooses to replace or clear them."`
+	Advanced            *credentialvault.ProviderRequestAdvanced `json:"advanced,omitempty" desc:"Custom headers, query parameters and extra JSON body, stored locally as plaintext JSON. Omit on updates to preserve; an empty object clears. Authentication, model/input and streaming fields are managed by LazyMind."`
+	DefaultProtocol     string                                   `json:"default_protocol" enum:"openai,openai-responses,anthropic"`
+	Protocols           []providerRequestProtocolOpenAPIItem     `json:"protocols"`
 }
 
 type updateProviderRequestConfigOpenAPIRequest struct {
-	Advanced        *credentialvault.ProviderRequestAdvanced `json:"advanced,omitempty" desc:"Owner-private custom headers, query parameters and extra JSON body. Omit on updates to preserve; an empty object clears. Authentication, model/input and streaming fields are managed by LazyMind."`
+	Advanced        *credentialvault.ProviderRequestAdvanced `json:"advanced,omitempty" desc:"Custom headers, query parameters and extra JSON body, stored locally as plaintext JSON. Omit on updates to preserve; an empty object clears. Authentication, model/input and streaming fields are managed by LazyMind."`
 	DefaultProtocol string                                   `json:"default_protocol" enum:"openai,openai-responses,anthropic"`
 	Endpoints       map[string]string                        `json:"endpoints,omitempty" desc:"Optional API-root overrides keyed by openai, openai-responses or anthropic. Empty resets that protocol to its default root. Unsupported protocol keys are rejected."`
 }
@@ -2510,8 +2522,21 @@ type knowledgeMarketDomainsOpenAPIResponse struct {
 }
 
 type knowledgeMarketInstallOpenAPIResponse struct {
-	JobID string `json:"job_id"`
-	State string `json:"state"`
+	JobID       string `json:"job_id"`
+	State       string `json:"state"`
+	ParentJobID string `json:"parent_job_id,omitempty" desc:"Public installation task to follow for an index retry. The job_id can identify an internal index job."`
+}
+
+type knowledgeMarketInstallPreviewOpenAPIResponse struct {
+	Code    int                             `json:"code"`
+	Message string                          `json:"message"`
+	Data    knowledge_market.InstallPreview `json:"data"`
+}
+
+type knowledgeMarketPrebuiltUpdatePreviewOpenAPIResponse struct {
+	Code    int                                    `json:"code"`
+	Message string                                 `json:"message"`
+	Data    knowledge_market.PrebuiltUpdatePreview `json:"data"`
 }
 
 type knowledgeMarketTaskPathParams struct {
@@ -2550,6 +2575,14 @@ type knowledgeMarketTaskFilesQueryParams struct {
 	Status   string `query:"status" enum:"success,failed,canceled,unfinished" desc:"Default failed."`
 }
 
+type knowledgeMarketTaskCancelQueryParams struct {
+	Scope string `query:"scope" enum:"index" desc:"Cancel only indexing started by this installation. Omit to stop file submission or cancel waiting files."`
+}
+
+type knowledgeMarketUpdateQueryParams struct {
+	PreviewDigest string `query:"preview_digest" desc:"Require the same installed and target releases returned by the read-only update preview."`
+}
+
 type knowledgeMarketTaskFileOpenAPIResponse struct {
 	FileID     string `json:"file_id"`
 	Name       string `json:"name"`
@@ -2579,11 +2612,14 @@ type knowledgeMarketTaskProgressOpenAPIResponse struct {
 }
 
 type knowledgeMarketTaskListItemOpenAPIResponse struct {
-	Parse        *knowledgeMarketTaskParseOpenAPIResponse `json:"parse,omitempty"`
-	DisplayState string                                   `json:"display_state,omitempty"`
-	CanCancel    bool                                     `json:"can_cancel,omitempty"`
-	CanRetry     bool                                     `json:"can_retry,omitempty"`
-	CanDelete    bool                                     `json:"can_delete,omitempty"`
+	IndexProgress  *knowledge_market.InstallIndexProgress   `json:"index_progress,omitempty"`
+	DatasetDeleted bool                                     `json:"dataset_deleted,omitempty"`
+	Parse          *knowledgeMarketTaskParseOpenAPIResponse `json:"parse,omitempty"`
+	DisplayState   string                                   `json:"display_state,omitempty"`
+	CanCancel      bool                                     `json:"can_cancel,omitempty"`
+	CanCancelIndex bool                                     `json:"can_cancel_index,omitempty"`
+	CanRetry       bool                                     `json:"can_retry,omitempty"`
+	CanDelete      bool                                     `json:"can_delete,omitempty"`
 
 	Stage          string                                     `json:"stage,omitempty"`
 	OverallPercent int64                                      `json:"overall_percent,omitempty"`
@@ -2651,10 +2687,12 @@ type knowledgeMarketFileFailureOpenAPIResponse struct {
 }
 
 type knowledgeMarketTaskDetailOpenAPIResponse struct {
-	DisplayState string `json:"display_state,omitempty"`
-	CanCancel    bool   `json:"can_cancel,omitempty"`
-	CanRetry     bool   `json:"can_retry,omitempty"`
-	CanDelete    bool   `json:"can_delete,omitempty"`
+	IndexProgress  *knowledge_market.InstallIndexProgress `json:"index_progress,omitempty"`
+	DisplayState   string                                 `json:"display_state,omitempty"`
+	CanCancel      bool                                   `json:"can_cancel,omitempty"`
+	CanCancelIndex bool                                   `json:"can_cancel_index,omitempty"`
+	CanRetry       bool                                   `json:"can_retry,omitempty"`
+	CanDelete      bool                                   `json:"can_delete,omitempty"`
 
 	JobID          string                                     `json:"job_id"`
 	JobType        string                                     `json:"job_type"`
@@ -2680,16 +2718,17 @@ type knowledgeMarketTaskDetailOpenAPIResponse struct {
 }
 
 type knowledgeMarketInstallsOpenAPIResponseItem struct {
-	MarketItemID     string `json:"market_item_id"`
-	Name             string `json:"name"`
-	Icon             string `json:"icon"`
-	Domain           string `json:"domain"`
-	InstallState     string `json:"install_state"`
-	InstalledVersion string `json:"installed_version"`
-	DatasetID        string `json:"dataset_id"`
-	InstalledAt      string `json:"installed_at,omitempty"`
-	UpdatedAt        string `json:"updated_at"`
-	Active           bool   `json:"active"`
+	MarketItemID      string `json:"market_item_id"`
+	Name              string `json:"name"`
+	Icon              string `json:"icon"`
+	Domain            string `json:"domain"`
+	InstallState      string `json:"install_state"`
+	InstalledVersion  string `json:"installed_version"`
+	PrebuiltInstalled bool   `json:"prebuilt_installed,omitempty"`
+	DatasetID         string `json:"dataset_id"`
+	InstalledAt       string `json:"installed_at,omitempty"`
+	UpdatedAt         string `json:"updated_at"`
+	Active            bool   `json:"active"`
 }
 
 type knowledgeMarketInstallsOpenAPIResponse struct {
@@ -2827,7 +2866,7 @@ type personalizationSettingOpenAPIResponse struct {
 }
 
 type chatConversationDefaultsOpenAPI struct {
-	ChatExecutor   string `json:"chat_executor" enum:"lazymind,codex,cursor,workbuddy"`
+	ChatExecutor   string `json:"chat_executor" enum:"lazymind,codex,cursor,workbuddy,deepseek-harness"`
 	EnableWorkflow bool   `json:"enable_workflow"`
 	WorkflowMode   string `json:"workflow_mode" enum:"auto,dynamic"`
 	EnableSubagent bool   `json:"enable_subagent"`
@@ -2839,7 +2878,7 @@ type chatEntryDefaultsOpenAPI struct {
 }
 
 type chatConversationDefaultsPatchOpenAPIRequest struct {
-	ChatExecutor   *string `json:"chat_executor,omitempty" enum:"lazymind,codex,cursor,workbuddy"`
+	ChatExecutor   *string `json:"chat_executor,omitempty" enum:"lazymind,codex,cursor,workbuddy,deepseek-harness"`
 	EnableWorkflow *bool   `json:"enable_workflow,omitempty"`
 	WorkflowMode   *string `json:"workflow_mode,omitempty" enum:"auto,dynamic"`
 	EnableSubagent *bool   `json:"enable_subagent,omitempty"`
@@ -2904,6 +2943,7 @@ type userUIPreferencesOpenAPIResponse struct {
 	DocumentDirectoriesEnabled    bool   `json:"document_directories_enabled"`
 	PerformanceStatsEnabled       bool   `json:"performance_stats_enabled"`
 	UserPreferenceConfigured      bool   `json:"user_preference_configured"`
+	UserProfileConfigured         bool   `json:"user_profile_configured"`
 	UpdatedAt                     string `json:"updated_at"`
 }
 
@@ -2918,22 +2958,25 @@ type settingsFeatureControlsOpenAPIResponse struct {
 }
 
 type settingsOverviewCountsOpenAPIResponse struct {
-	Total      int64 `json:"total"`
-	Enabled    int64 `json:"enabled"`
-	Verified   int64 `json:"verified"`
-	Runnable   int64 `json:"runnable"`
-	Configured int64 `json:"configured"`
+	ModelProviders   int64 `json:"model_providers"`
+	ExternalServices int64 `json:"external_services"`
+	Total            int64 `json:"total"`
+	Enabled          int64 `json:"enabled"`
+	Verified         int64 `json:"verified"`
+	Runnable         int64 `json:"runnable"`
+	Configured       int64 `json:"configured"`
 }
 
 type settingsOverviewSectionOpenAPIResponse struct {
-	ID               string                                `json:"id"`
-	Title            string                                `json:"title"`
-	Route            string                                `json:"route"`
-	RawEnabled       *bool                                 `json:"raw_enabled,omitempty"`
-	EffectiveEnabled *bool                                 `json:"effective_enabled,omitempty"`
-	Counts           settingsOverviewCountsOpenAPIResponse `json:"counts"`
-	Status           string                                `json:"status"`
-	Detail           string                                `json:"detail"`
+	ModelSupplierPreview []modelprovider.ConfiguredModelSupplier `json:"model_supplier_preview,omitempty"`
+	ID                   string                                  `json:"id"`
+	Title                string                                  `json:"title"`
+	Route                string                                  `json:"route"`
+	RawEnabled           *bool                                   `json:"raw_enabled,omitempty"`
+	EffectiveEnabled     *bool                                   `json:"effective_enabled,omitempty"`
+	Counts               settingsOverviewCountsOpenAPIResponse   `json:"counts"`
+	Status               string                                  `json:"status"`
+	Detail               string                                  `json:"detail"`
 }
 
 type settingsOverviewIssueOpenAPIResponse struct {
@@ -3159,6 +3202,11 @@ func registeredCoreOperations() []openAPIOperation {
 			200: resp("Document preview result", documentActionPreviewOpenAPIResponse{}), 400: resp("Invalid input or missing baseline/model", documentActionErrorOpenAPIResponse{}), 403: resp("Permission denied", documentActionErrorOpenAPIResponse{}), 404: resp("Artifact not found", documentActionErrorOpenAPIResponse{}), 409: resp("Stale baseline, preview or unavailable mutation", documentActionErrorOpenAPIResponse{}), 422: resp("Unsupported document action", documentActionErrorOpenAPIResponse{}), 500: resp("Document action could not be saved", documentActionErrorOpenAPIResponse{}), 502: resp("Document action service failed", documentActionErrorOpenAPIResponse{})}},
 		{Method: "POST", Path: "/workflow-artifacts/{artifact_id}/document-actions:execute", Summary: "Apply a document rewrite, numbering or cross-reference update", Tags: []string{"workflow"}, RequestBody: jsonBodyOf(documentActionExecuteOpenAPIRequest{}, true), Responses: map[int]openAPIResponse{
 			200: resp("Document save result", documentRewriteExecuteOpenAPIResponse{}), 400: resp("Invalid input or missing baseline/model", documentActionErrorOpenAPIResponse{}), 403: resp("Permission denied", documentActionErrorOpenAPIResponse{}), 404: resp("Artifact not found", documentActionErrorOpenAPIResponse{}), 409: resp("Stale baseline, preview or unavailable mutation", documentActionErrorOpenAPIResponse{}), 422: resp("Unsupported document action", documentActionErrorOpenAPIResponse{}), 500: resp("Document action could not be saved", documentActionErrorOpenAPIResponse{}), 502: resp("Document action service failed", documentActionErrorOpenAPIResponse{})}},
+		{Method: "POST", Path: "/workflow-authoring/v1/drafts", Summary: "Create an idempotent authoring draft with durable task source", Tags: []string{"workflow"}, RequestBody: jsonBodyOf(workflow.CreateAuthoringDraftRequest{}, true), Responses: map[int]openAPIResponse{200: {Description: "Saved draft and optional diagnostics"}, 409: {Description: "Creation key conflict"}}},
+		{Method: "PUT", Path: "/workflow-authoring/v1/drafts/{draft_id}/files", Summary: "Atomically update related draft files at an expected version", Tags: []string{"workflow"}, RequestBody: jsonBodyOf(workflow.UpdateAuthoringDraftFilesRequest{}, true), Responses: map[int]openAPIResponse{200: {Description: "Saved draft and optional version-bound diagnostics"}, 409: {Description: "Draft version conflict"}}},
+		{Method: "POST", Path: "/workflow-authoring/v1/drafts/{draft_id}:start", Summary: "Start an unpublished generated workflow with an editable initial version", Tags: []string{"workflow"}, RequestBody: jsonBodyOf(workflow.StartGeneratedWorkflowRequest{}, true), Responses: map[int]openAPIResponse{
+			200: resp("Generated conversation workflow", generatedWorkflowStartResponse{}), 400: {Description: "Disabled workflow or invalid draft"}, 403: {Description: "Conversation is unavailable"}, 404: {Description: "Draft or conversation not found"}, 409: {Description: "Draft or start request changed"},
+		}},
 		{Method: "GET", Path: "/workflow-sessions/{session_id}/slots", Summary: "Read Workflow artifacts with document descriptors", Tags: []string{"workflow"}, Responses: map[int]openAPIResponse{200: resp("Workflow artifact read result", workflowSlotsReadResponse{})}},
 		{Method: "GET", Path: "/workflow-sessions/{session_id}", Summary: "Read Workflow artifacts with document descriptors", Tags: []string{"workflow"}, Responses: map[int]openAPIResponse{200: resp("Workflow artifact read result", workflowSessionReadResponse{})}},
 		{Method: "GET", Path: "/conversations/{conversation_id}/workflow-sessions:active", Summary: "Read Workflow artifacts with document descriptors", Tags: []string{"workflow"}, Responses: map[int]openAPIResponse{200: resp("Workflow artifact read result", workflowSessionReadResponse{})}},
@@ -4383,22 +4431,65 @@ func registeredCoreOperations() []openAPIOperation {
 			Responses:   map[int]openAPIResponse{200: resp("Knowledge market item", knowledgeMarketDetailOpenAPIResponse{})},
 		},
 		{
+			Method:      "GET",
+			Path:        "/knowledge-market/items/{market_item_id}/install-preview",
+			Summary:     "Preview installation of a prebuilt knowledge base",
+			Description: "Returns verified release counts and embedding model availability. If the model is ready, the response includes a short-lived confirmation value for this user, release, and model. Previewing has no installation side effects.",
+			Tags:        []string{"knowledge-market"},
+			PathParams:  knowledgeMarketItemPathParams{},
+			Responses: map[int]openAPIResponse{
+				200: resp("Prebuilt knowledge market installation preview", knowledgeMarketInstallPreviewOpenAPIResponse{}),
+				400: refResp("User or market item ID is missing", "ErrorResponse"),
+				404: refResp("Published market item not found or prebuilt preview is unavailable", "ErrorResponse"),
+				502: refResp("Release metadata is invalid or unavailable", "ErrorResponse"),
+			},
+		},
+		{
+			Method:      "GET",
+			Path:        "/knowledge-market/items/{market_item_id}/update-preview",
+			Summary:     "Preview changes to an installed prebuilt knowledge base",
+			Description: "Compares verified release manifests and reports changed source document IDs and the size of the required chunk objects. This read-only operation does not download chunk objects, enqueue tasks, or modify the installed knowledge base.",
+			Tags:        []string{"knowledge-market"},
+			PathParams:  knowledgeMarketItemPathParams{},
+			Responses: map[int]openAPIResponse{
+				200: resp("Prebuilt knowledge market update preview", knowledgeMarketPrebuiltUpdatePreviewOpenAPIResponse{}),
+				400: refResp("User or market item ID is missing", "ErrorResponse"),
+				403: refResp("Dataset access denied", "ErrorResponse"),
+				404: refResp("Published or installed knowledge base not found", "ErrorResponse"),
+				409: refResp("Prebuilt installation is not eligible for preview or its release source changed", "ErrorResponse"),
+				502: refResp("Release metadata is invalid or unavailable", "ErrorResponse"),
+			},
+		},
+		{
 			Method:      "POST",
 			Path:        "/knowledge-market/items/{market_item_id}:install",
 			Summary:     "Install an official knowledge base",
-			Description: "Enqueues a background install job that downloads the package, creates a personal dataset and submits every file to the parsing/vectorizing pipeline. Returns the job id; progress is polled via GET /knowledge-market/tasks/{job_id}. Conflicts with an in-flight install/update of the same item return 409.",
+			Description: "Enqueues the install job. Prebuilt items default to text chunks. An indexed request requires a valid confirmation value from the install preview and records the confirmed model and release for the job. Prebuilt jobs currently import text chunks. An empty body preserves the existing original-source install behavior. Poll progress at GET /knowledge-market/tasks/{job_id}.",
 			Tags:        []string{"knowledge-market"},
 			PathParams:  knowledgeMarketItemPathParams{},
-			Responses:   map[int]openAPIResponse{200: resp("Install job enqueued", knowledgeMarketInstallOpenAPIResponse{})},
+			RequestBody: jsonBodyOf(knowledge_market.InstallRequest{}, false),
+			Responses: map[int]openAPIResponse{
+				200: resp("Install job enqueued", knowledgeMarketInstallOpenAPIResponse{}),
+				400: refResp("Invalid install request or missing confirmation", "ErrorResponse"),
+				404: refResp("Published market item not found", "ErrorResponse"),
+				409: refResp("Install conflict or confirmation must be renewed", "ErrorResponse"),
+				502: refResp("Release metadata is invalid or unavailable", "ErrorResponse"),
+			},
 		},
 		{
 			Method:      "POST",
 			Path:        "/knowledge-market/items/{market_item_id}:update",
 			Summary:     "Update one installed official knowledge base",
-			Description: "Enqueues a background update job (strategy A: clear old documents then import the new package). No-change updates finish with updated=false and write nothing. Conflicts with an in-flight install/update of the same item return 409; not-installed items return 404.",
+			Description: "Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.",
 			Tags:        []string{"knowledge-market"},
 			PathParams:  knowledgeMarketItemPathParams{},
-			Responses:   map[int]openAPIResponse{200: resp("Update job enqueued", knowledgeMarketInstallOpenAPIResponse{})},
+			QueryParams: knowledgeMarketUpdateQueryParams{},
+			Responses: map[int]openAPIResponse{
+				200: resp("Update job enqueued", knowledgeMarketInstallOpenAPIResponse{}),
+				400: refResp("Invalid update preview digest", "ErrorResponse"),
+				404: refResp("Published or installed knowledge base not found", "ErrorResponse"),
+				409: refResp("The update preview changed or the installation is busy", "ErrorResponse"),
+			},
 		},
 		{
 			Method:      "POST",
@@ -4445,19 +4536,23 @@ func registeredCoreOperations() []openAPIOperation {
 		{
 			Method:      "POST",
 			Path:        "/knowledge-market/tasks/{job_id}:retry",
-			Summary:     "Retry a failed knowledge market task",
-			Description: "Enqueues new work for the current user's failed or partially failed task. Successful files are retained. Active or successful tasks return 409.",
+			Summary:     "Retry knowledge market processing or indexing",
+			Description: "Retries failed file processing while retaining successful files. For an indexed prebuilt installation, resubmits only confirmed indexing failures or work that was never sent. The parent_job_id identifies the public task to follow. Recovering an already accepted receipt without submitting new work returns the original installation job_id with state succeeded. Active or ineligible work returns 409.",
 			Tags:        []string{"knowledge-market"},
 			PathParams:  knowledgeMarketTaskPathParams{},
-			Responses:   map[int]openAPIResponse{200: resp("Retry enqueued", knowledgeMarketInstallOpenAPIResponse{})},
+			Responses: map[int]openAPIResponse{
+				200: resp("Retry accepted or an original receipt recovered", knowledgeMarketInstallOpenAPIResponse{}),
+				409: refResp("Active or ineligible work", "ErrorResponse"),
+			},
 		},
 
 		{
 			Method: "POST", Path: "/knowledge-market/tasks/{job_id}:cancel",
-			Summary:     "Stop further submission and cancel waiting files",
-			Description: "Stops the current user's latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.",
+			Summary:     "Stop further submission and cancel waiting processing or indexing",
+			Description: "Without a scope, stops the current user's latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.",
 			Tags:        []string{"knowledge-market"}, PathParams: knowledgeMarketTaskPathParams{},
-			Responses: map[int]openAPIResponse{200: resp("Cancellation outcome", knowledgeMarketTaskCancelOpenAPIResponse{}), 401: resp("Authentication required", knowledgeMarketTaskErrorOpenAPIResponse{}), 403: resp("Dataset access denied", knowledgeMarketTaskErrorOpenAPIResponse{}), 404: resp("Task not found", knowledgeMarketTaskErrorOpenAPIResponse{}), 409: resp("Task cannot be canceled", knowledgeMarketTaskErrorOpenAPIResponse{}), 503: resp("Cancellation service unavailable", knowledgeMarketTaskErrorOpenAPIResponse{})},
+			QueryParams: knowledgeMarketTaskCancelQueryParams{},
+			Responses:   map[int]openAPIResponse{200: resp("Cancellation outcome", knowledgeMarketTaskCancelOpenAPIResponse{}), 400: resp("Invalid cancellation scope", knowledgeMarketTaskErrorOpenAPIResponse{}), 401: resp("Authentication required", knowledgeMarketTaskErrorOpenAPIResponse{}), 403: resp("Dataset access denied", knowledgeMarketTaskErrorOpenAPIResponse{}), 404: resp("Task not found", knowledgeMarketTaskErrorOpenAPIResponse{}), 409: resp("Task cannot be canceled", knowledgeMarketTaskErrorOpenAPIResponse{}), 503: resp("Cancellation service unavailable", knowledgeMarketTaskErrorOpenAPIResponse{})},
 		},
 
 		{

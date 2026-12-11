@@ -24,14 +24,14 @@ func InvalidateAttempts(tx *gorm.DB, session *orm.WorkflowSession, queue []orm.W
 		switch current.Status {
 		case "pending", "queued", "claimed", "running":
 			now := time.Now().UTC()
-			updates["status"] = "cancelled"
+			updates["status"] = "canceled"
 			updates["lease_token"] = ""
 			updates["lease_expires_at"] = nil
 			updates["fencing_generation"] = gorm.Expr("fencing_generation + 1")
 			updates["terminal_code"] = "WORKFLOW_REGENERATED"
 			updates["updated_at"] = now
 			if err := tx.Model(&orm.WorkflowOutbox{}).Where("attempt_id = ? AND status IN ?", current.ID, []string{"pending", "claimed"}).
-				Updates(map[string]any{"status": "cancelled", "updated_at": now}).Error; err != nil {
+				Updates(map[string]any{"status": "canceled", "updated_at": now}).Error; err != nil {
 				return err
 			}
 			if current.TaskID != "" {

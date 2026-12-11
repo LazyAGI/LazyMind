@@ -12,12 +12,14 @@ interface Props {
   onSuccess?: () => void | Promise<void>;
   vm?: SyncKnowledgeBaseCreationVm;
   hideProviderModal?: boolean;
+  localOnly?: boolean;
 }
 
 const SyncKnowledgeBaseCreationFlowInner: FC<{
   vm: SyncKnowledgeBaseCreationVm;
   hideProviderModal?: boolean;
-}> = ({ vm, hideProviderModal = false }) => {
+  localOnly?: boolean;
+}> = ({ vm, hideProviderModal = false, localOnly = false }) => {
   const {
     t,
     form,
@@ -59,12 +61,12 @@ const SyncKnowledgeBaseCreationFlowInner: FC<{
 
   return (
     <>
-      <DataSourceManagementModals
+      {!localOnly && <DataSourceManagementModals
         vm={vm}
         titleKey="knowledge.createFromCloudDocumentsTitle"
         introKey="knowledge.createFromCloudDocumentsIntro"
         hideProviderModal={hideProviderModal}
-      />
+      />}
 
       <DataSourceWizardModal
         t={t}
@@ -88,6 +90,7 @@ const SyncKnowledgeBaseCreationFlowInner: FC<{
         feishuTargetLoading={feishuTargetLoading}
         feishuTargetTreeData={feishuTargetTreeData}
         allowTypeSelection={false}
+        requireInitialSync={localOnly}
         onClose={handleCloseWizard}
         onPrev={() => setWizardStep((step) => step - 1)}
         onNext={handleNextStep}
@@ -120,13 +123,14 @@ const SyncKnowledgeBaseCreationFlowInner: FC<{
 };
 
 const SyncKnowledgeBaseCreationFlowWithHook: FC<
-  Pick<Props, "onSuccess" | "hideProviderModal">
-> = ({ onSuccess, hideProviderModal }) => {
-  const vm = useSyncKnowledgeBaseCreation({ onSuccess });
+  Pick<Props, "onSuccess" | "hideProviderModal" | "localOnly">
+> = ({ onSuccess, hideProviderModal, localOnly }) => {
+  const vm = useSyncKnowledgeBaseCreation({ onSuccess, localOnly });
   return (
     <SyncKnowledgeBaseCreationFlowInner
       vm={vm}
       hideProviderModal={hideProviderModal}
+      localOnly={localOnly}
     />
   );
 };
@@ -135,12 +139,14 @@ const SyncKnowledgeBaseCreationFlow: FC<Props> = ({
   onSuccess,
   vm,
   hideProviderModal,
+  localOnly,
 }) => {
   if (vm) {
     return (
       <SyncKnowledgeBaseCreationFlowInner
         vm={vm}
         hideProviderModal={hideProviderModal}
+        localOnly={localOnly}
       />
     );
   }
@@ -149,6 +155,7 @@ const SyncKnowledgeBaseCreationFlow: FC<Props> = ({
     <SyncKnowledgeBaseCreationFlowWithHook
       onSuccess={onSuccess}
       hideProviderModal={hideProviderModal}
+      localOnly={localOnly}
     />
   );
 };

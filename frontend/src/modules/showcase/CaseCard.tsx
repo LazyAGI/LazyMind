@@ -1,4 +1,5 @@
-import type { MouseEvent } from "react";
+import { useRef, useState, type MouseEvent } from "react";
+import { Tooltip } from "antd";
 import { Link, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -8,9 +9,13 @@ import {
   ScheduleOutlined,
   ReadOutlined,
 } from "@ant-design/icons";
+import WorkflowIcon from "@/modules/workflow/components/WorkflowIcon";
+import { getWorkflowIcon } from "@/modules/workflow/workflowPresentation";
 import {
   buildShowcaseLaunchPath,
+  showcaseBuiltinWorkflowId,
   showcaseEntryType,
+  showcasePageActionLabelKey,
   showcaseTechnologyType,
   showcasePagePath,
   type ShowcaseEntryType,
@@ -43,13 +48,18 @@ export default function CaseCard({
 }: CaseCardProps) {
   const { t } = useTranslation();
   const location = useLocation();
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [titleTooltipOpen, setTitleTooltipOpen] = useState(false);
   const coverClass = COVER_CLASS_BY_OUTPUT_TYPE[item.output_type] || "report";
   const entryType = showcaseEntryType(item.type, preferredEntryType);
   const technologyType = showcaseTechnologyType(item.type);
+  const workflowId = showcaseBuiltinWorkflowId(item);
+  const showWritingIcon = workflowId === "paper-writing" || workflowId === "writer-workflow";
   const entryTypeLabel = t(`showcase.filters.capability.${entryType}`);
   const technologyTypeLabel = t(`showcase.filters.technology.${technologyType}`);
   const detailPath = `/agent/chat/cases/${encodeURIComponent(item.id)}`;
-  const pagePath = showcasePagePath(item.page_action, entryType);
+  const pagePath = showcasePagePath(item.page_action);
+  const pageActionLabelKey = showcasePageActionLabelKey(item.page_action);
   const launchPath = pagePath || buildShowcaseLaunchPath(item.id, item.type, undefined, entryType);
   const isDetailPrimary = !pagePath && primaryAction === "details";
   const primaryPath = isDetailPrimary ? detailPath : launchPath;
@@ -99,30 +109,44 @@ export default function CaseCard({
         <div className="showcase-card-category">{item.category}</div>
         <div className="showcase-card-output">{item.output_label}</div>
         <div className="showcase-card-title-row">
-          <Link
-            className="showcase-card-title-link"
-            to={primaryPath}
-            state={isDetailPrimary ? detailState : undefined}
-            onClick={isDetailPrimary ? undefined : handleTry}
+          <Tooltip
+            title={item.title}
+            placement="top"
+            trigger={["hover", "focus"]}
+            mouseEnterDelay={1}
+            mouseLeaveDelay={0}
+            open={titleTooltipOpen}
+            onOpenChange={(open) => {
+              const title = titleRef.current;
+              setTitleTooltipOpen(Boolean(open && title && title.scrollWidth > title.clientWidth));
+            }}
           >
-            <h3>{item.title}</h3>
-            <span
-              className={`showcase-capability-icon is-${entryType}`}
-              role="img"
-              aria-label={entryTypeLabel}
+            <Link
+              className="showcase-card-title-link"
+              to={primaryPath}
+              state={isDetailPrimary ? detailState : undefined}
+              onClick={isDetailPrimary ? undefined : handleTry}
             >
-              {pagePath ? <ReadOutlined aria-hidden="true" /> : entryType === "chat"
-                ? <MessageOutlined aria-hidden="true" />
-                : <ScheduleOutlined aria-hidden="true" />}
-            </span>
-          </Link>
+              <h3 ref={titleRef}>{item.title}</h3>
+              <span
+                className={`showcase-capability-icon is-${entryType}`}
+                role="img"
+                aria-label={entryTypeLabel}
+              >
+                {showWritingIcon ? <WorkflowIcon name={getWorkflowIcon(workflowId)} size={14} />
+                  : pagePath ? <ReadOutlined aria-hidden="true" /> : entryType === "chat"
+                  ? <MessageOutlined aria-hidden="true" />
+                  : <ScheduleOutlined aria-hidden="true" />}
+              </span>
+            </Link>
+          </Tooltip>
           <Link
             className="showcase-detail-link"
             to={secondaryPath}
             state={isDetailPrimary ? undefined : detailState}
             onClick={isDetailPrimary || pagePath ? handleTry : undefined}
           >
-            {t(pagePath ? "showcase.openPaperLibrary" : isDetailPrimary ? "showcase.experienceNow" : "showcase.viewDetail")}
+            {t(pagePath && pageActionLabelKey ? pageActionLabelKey : isDetailPrimary ? "showcase.experienceNow" : "showcase.viewDetail")}
             <ArrowRightOutlined aria-hidden="true" />
           </Link>
         </div>

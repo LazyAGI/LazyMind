@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { isWriterSystemAnchorBlock } from './writerIR';
 import {
+  normalizePaperHeadingNumbers,
   applyWriterMarkdownInternalReference,
   collectWriterMarkdownDomAnchors,
   collectWriterMarkdownOutline,
@@ -15,6 +16,13 @@ import {
 } from './writerMarkdownAnchors';
 
 describe('Writer Markdown system anchors', () => {
+  it('keeps distinct image anchors with their captions when the same asset is swapped', () => {
+    const a = '![First](same.png)', b = '![Second](same.png)';
+    const original = `<a id="block-a"></a>\n${a}\n\n<a id="block-b"></a>\n${b}`;
+    const moved = protectWriterMarkdownHeadingAnchors(original, `${b}\n\n${a}`);
+    expect(collectWriterMarkdownDomAnchors(moved).map(entry => entry.anchorId)).toEqual(['block-b', 'block-a']);
+  });
+
   it.each(['新增段落', '新增段落\n\n第二段'])('moves the old sidecar when inserting %s before a heading', (inserted) => {
     const anchor = '<a id="block-sec-1" numbering="restart"></a>';
     const source = `${anchor}\n## 原标题\n\n[引用](#block-sec-1)`;
@@ -576,4 +584,13 @@ describe('paper bibliography references', () => {
     expect(removeWriterMarkdownInternalReference(source, 'Alpha[1] beta[1]', 5, '[1]'))
       .toBe(`Alpha beta${citation}\n\n${bibliography}`);
   });
+});
+
+
+it('normalizes paper heading labels without changing quantities, lists or fenced examples', () => {
+  const source = '# 2026 Study\r\n## 1. Background\r\n### 1.2 Methods ###\r\n## 一、结果\r\n'
+    + '## 3.3V supply\r\n## 1.5℃ rise\r\n1. List item\r\n```md\r\n## 1. Example\r\n```\r\n';
+  const result = normalizePaperHeadingNumbers(source);
+  expect(result).toBe(source.replace('## 1. Background', '## Background')
+    .replace('### 1.2 Methods', '### Methods').replace('## 一、结果', '## 结果'));
 });

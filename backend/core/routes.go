@@ -66,6 +66,7 @@ import (
 	workflowexecutor "lazymind/core/workflow/executor"
 	workflowfacade "lazymind/core/workflow/facade"
 	workflowhosted "lazymind/core/workflow/hosted"
+	"lazymind/core/workflow/paperadapter"
 	workflowstore "lazymind/core/workflow/store"
 	workflowstream "lazymind/core/workflow/stream"
 	"lazymind/core/workflowtool"
@@ -248,7 +249,7 @@ func registerAllRoutes(r *mux.Router) {
 		Contexts:  workflowexecutor.DBContextLoader{DB: corestore.DB()},
 		Artifacts: workflowexecutor.DBArtifactSink{DB: corestore.DB()},
 	}
-	attemptHandler := workflowattempt.Handler{Service: workflowattempt.New(corestore.DB(), workflowattempt.Config{})}
+	attemptHandler := workflowattempt.Handler{Service: workflowattempt.New(corestore.DB(), workflowattempt.Config{OnClaim: workflowexecutor.FreezePaperInputs})}
 	remoteExecutorHandler := workflowexecutor.RemoteHandler{
 		DB: corestore.DB(), Attempts: attemptHandler.Service,
 		Finish: func(ctx context.Context, owner, sessionID, attemptID string, input workflowexecutor.Completion) error {
@@ -271,7 +272,10 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "POST", "/internal/workflow-attempts/{attempt_id}:stop-ack", nil, workflow.ConfirmNativeStopHTTP)
 	handleAPI(r, "POST", "/internal/workflow-attempts/{attempt_id}/model/v1/chat/completions", nil, workflow.ModelCompletion)
 	hostedHandler := workflowhosted.Handler{Service: hostedService}
-	workflowToolHandler := workflowtool.Handler{Service: &workflowtool.Service{DB: corestore.DB()}}
+	workflowToolService := &workflowtool.Service{DB: corestore.DB()}
+	paperToolAdapter := &paperadapter.Adapter{DB: corestore.DB(), ReadKnowledge: workflowToolService.ReadSelectedKnowledge}
+	workflowToolService.Adapters = map[string]workflowtool.ToolAdapter{"paper-agent-v1": paperToolAdapter}
+	workflowToolHandler := workflowtool.Handler{Service: workflowToolService}
 	workflowControl := workflow.WorkflowControlHandler{Service: workflow.WorkflowControlService{DB: corestore.DB()}}
 	handleAPI(r, "GET", "/workflow-control/capabilities", []string{"qa.read"}, workflowControl.Capabilities)
 
@@ -305,6 +309,8 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "POST", "/academic/mock-handoffs/{handoff_id}:submit", []string{"qa.write"}, academic.SubmitMockHandoff)
 	handleAPI(r, "GET", "/academic/chat-context", []string{"qa.read"}, academic.AcademicChatContext)
 	handleAPI(r, "PATCH", "/academic/documents/{document_id}/identity", []string{"document.write"}, academic.UpdateDocumentIdentity)
+	handleAPI(r, "GET", "/academic/library/{paper_id}/bibliography", []string{"document.read"}, academic.BibliographyCompletion)
+	handleAPI(r, "POST", "/academic/library/{paper_id}/bibliography", []string{"document.write"}, academic.BibliographyCompletion)
 	handleAPI(r, "PUT", "/academic/papers/{paper_id}/importance", []string{"document.read"}, academic.SetImportance)
 	handleAPI(r, "POST", "/academic/paper-selections:resolve", []string{"document.read"}, academic.ResolvePaperSelection)
 	handleAPI(r, "POST", "/academic/review-topic:generate", []string{"document.read"}, academic.GenerateReviewTopic)
@@ -326,6 +332,7 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "POST", "/academic/documents/{document_id}/references:extract", []string{"document.write"}, academic.ExtractReferences)
 	handleAPI(r, "GET", "/academic/library", []string{"document.read"}, academic.GetPaperLibrary)
 	handleAPI(r, "PATCH", "/academic/library/papers/{library_paper_id}", []string{"document.read"}, academic.PatchLibraryPaper)
+	handleAPI(r, "POST", "/academic/library/tags:delete", []string{"document.write"}, academic.DeleteLibraryTag)
 	handleAPI(r, "POST", "/academic/library/papers:move", []string{"document.write"}, academic.MoveLibraryPapers)
 	handleAPI(r, "POST", "/academic/library/papers:remove", []string{"document.write"}, academic.RemoveLibraryPapers)
 	handleAPI(r, "POST", "/academic/library/papers:delete", []string{"document.write"}, academic.DeleteLibraryPapers)
@@ -341,6 +348,7 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "POST", "/academic/sources:lookup-pdfs", []string{"document.write"}, academic.LookupSourcePDFs)
 	handleAPI(r, "GET", "/academic/source-targets", []string{"document.read"}, academic.ListSourceTargets)
 	handleAPI(r, "POST", "/academic/works:presence", []string{"document.read"}, academic.CheckPresence)
+	handleAPI(r, "POST", "/academic/pdf-metadata:recognize", []string{"document.write"}, academic.RecognizePDFMetadata)
 	handleAPI(r, "POST", "/academic/imports:preview", []string{"document.read"}, academic.PreviewImport)
 	handleAPI(r, "POST", "/academic/imports", []string{"document.write"}, academic.CreateImport)
 	handleAPI(r, "GET", "/academic/imports", []string{"document.read"}, academic.ListImports)
@@ -402,6 +410,14 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "GET", "/datasets/{dataset}/documents/{document}:content", []string{"document.read"}, doc.GetDocumentContent)
 	handleAPI(r, "GET", "/datasets/{dataset}/documents/{document}:download", []string{"document.read"}, doc.DownloadDocument)
 	handleAPI(r, "GET", "/datasets/{dataset}/documents/{document}", []string{"document.read"}, doc.GetDocument)
+	handleAPI(r, "POST", "/datasets/{dataset}/documents/{document}/paper-questions", []string{"document.read"}, doc.GeneratePaperQuestions)
+	handleAPI(r, "GET", "/datasets/{dataset}/documents/{document}/paper-guide", []string{"document.read"}, doc.GetPaperGuide)
+	handleAPI(r, "POST", "/datasets/{dataset}/documents/{document}/paper-guide:generate", []string{"document.read"}, doc.GeneratePaperGuide)
+	handleAPI(r, "GET", "/datasets/{dataset}/documents/{document}/paper-guide/revisions/{revision}", []string{"document.read"}, doc.GetPaperGuideRevision)
+	handleAPI(r, "GET", "/datasets/{dataset}/documents/{document}/paper-guide/revisions/{revision}/evidence/{evidence}", []string{"document.read"}, doc.GetPaperGuideEvidence)
+	handleAPI(r, "POST", "/datasets/{dataset}/documents/{document}/paper-guide/runs/{run}:cancel", []string{"document.read"}, doc.CancelPaperGuide)
+	handleAPI(r, "POST", "/datasets/{dataset}/documents/{document}/paper-guide/runs/{run}:resume", []string{"document.read"}, doc.ResumePaperGuide)
+	handleAPI(r, "PUT", "/datasets/{dataset}/documents/{document}/paper-guide/progress", []string{"document.read"}, doc.SavePaperGuideProgress)
 	handleAPI(r, "GET", "/datasets/{dataset}/documents/{document}/pdf-ir", []string{"document.read"}, doc.GetPDFIR)
 	handleAPI(r, "POST", "/datasets/{dataset}/documents/{document}/pdf-ir/formulas/{block}/explanation", []string{"document.read"}, doc.ExplainPDFFormula)
 	handleAPI(r, "POST", "/datasets/{dataset}/documents/{document}/pdf-ir/blocks/{block}/explanation", []string{"document.read"}, doc.ExplainPDFVisual)
@@ -569,6 +585,7 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "POST", "/conversations/{child_id}/retain", []string{"qa.write"}, chat.RetainSidechat)
 	handleAPI(r, "DELETE", "/conversations/{child_id}/sidechat", []string{"qa.write"}, chat.DiscardSidechat)
 	handleAPI(r, "POST", "/conversations/{conversation_id}:promote", []string{"qa.write"}, chat.PromoteConversation)
+	handleAPI(r, "POST", "/conversations/{conversation_id}/histories/{history_id}:prompt-questions", []string{"qa.write"}, chat.GeneratePaperHistoryFollowUps)
 	handleAPI(r, "POST", "/conversations/{conversation_id}:pin", []string{"qa.write"}, chat.PinConversation)
 	handleAPI(r, "POST", "/conversations/{conversation_id}:unpin", []string{"qa.write"}, chat.UnpinConversation)
 	handleAPI(r, "POST", "/conversations/{conversation_id}:reorder", []string{"qa.write"}, chat.ReorderConversation)
@@ -640,6 +657,7 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "GET", "/workflow-drafts/{draft_id}/repair-runs/{repair_id}", []string{"qa.read"}, workflow.GetWorkflowRepairRun)
 	handleAPI(r, "POST", "/workflow-drafts/{draft_id}:repair-preview", []string{"qa.read"}, workflow.PreviewWorkflowRepair)
 	handleAPI(r, "POST", "/workflow-drafts/{draft_id}:publish", []string{"qa.write"}, workflow.PublishWorkflowDraft)
+	handleAPI(r, "POST", "/workflow-authoring/v1/drafts/{draft_id}:start", []string{"qa.write"}, workflow.StartGeneratedWorkflow)
 	handleAPI(r, "POST", "/workflow-drafts/{draft_id}:restore", []string{"qa.write"}, workflow.RestoreWorkflowDraft)
 	handleAPI(r, "DELETE", "/workflow-drafts/{draft_id}:purge", []string{"qa.write"}, workflow.PurgeWorkflowDraft)
 	handleAPI(r, "DELETE", "/workflow-drafts/{draft_id}", []string{"qa.write"}, workflow.DeleteWorkflowDraft)
@@ -746,8 +764,11 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "POST", "/workflow-sessions/{session_id}/hosted-attempts/{attempt_id}:heartbeat", []string{"qa.write"}, hostedHandler.Heartbeat)
 	handleAPI(r, "POST", "/workflow-sessions/{session_id}/hosted-attempts/{attempt_id}:submit", []string{"qa.write"}, hostedHandler.Submit)
 	handleAPI(r, "POST", "/workflow-sessions/{session_id}/hosted-attempts/{attempt_id}:complete", []string{"qa.write"}, hostedHandler.Complete)
+	handleAPI(r, "POST", "/workflow-sessions/{session_id}/hosted-attempts/{attempt_id}/preview", []string{"qa.write"}, hostedHandler.Preview)
 	handleAPI(r, "POST", "/workflow-sessions/{session_id}/hosted-attempts/{attempt_id}/artifacts", []string{"qa.write"}, hostedHandler.Publish)
 	handleAPI(r, "POST", "/workflow-sessions/{session_id}/hosted-attempts/{attempt_id}/tools:list", []string{"qa.read"}, workflowToolHandler.List)
+	handleAPI(r, "POST", "/workflow-sessions/{session_id}/hosted-attempts/{attempt_id}/workers:grant", []string{"qa.write"}, workflowToolHandler.GrantWorker)
+	handleAPI(r, "POST", "/internal/workflow-attempts/{attempt_id}/paper-data", nil, paperToolAdapter.Data)
 	handleAPI(r, "POST", "/workflow-sessions/{session_id}/hosted-attempts/{attempt_id}/tools:call", []string{"qa.write"}, workflowToolHandler.Call)
 	handleAPI(r, "POST", "/workflow-sessions/{session_id}/input-bindings", []string{"qa.write"}, workflowFacade.BindInput)
 	handleAPI(r, "GET", "/workflow-sessions/{session_id}/input-bindings", []string{"qa.read"}, workflowFacade.ListInputs)
@@ -795,6 +816,8 @@ func registerAllRoutes(r *mux.Router) {
 		return projection, nil
 	}}
 	handleAPI(r, "GET", "/workflow-sessions/{session_id}/events", []string{"qa.read"}, workflowEvents.ServeHTTP)
+	handleAPI(r, "GET", "/workflow-sessions/{session_id}/log-export", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflowFacade.RunLogs)))
+	handleAPI(r, "POST", "/workflow-sessions/{session_id}/log-export", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflowFacade.VerifyHostLogGrant)))
 	handleAPI(r, "GET", "/conversations/{conversation_id}/workflow-sessions", []string{"qa.read"}, workflow.ListConversationSessions)
 	handleAPI(r, "GET", "/conversations/{conversation_id}/workflow-sessions:active", []string{"qa.read"}, workflow.GetActiveConversationSession)
 	handleAPI(r, "GET", "/conversations/{conversation_id}/workflow-sessions:latest", []string{"qa.read"}, workflow.GetLatestConversationSession)
@@ -814,6 +837,16 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "POST", "/workflow-sessions/{session_id}:approval-preference", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.SetWorkflowApprovalPreference)))
 	// Compatibility alias: old clients receive the same authoritative projection;
 	// no independent BFS state calculation remains on an active route.
+	handleAPI(r, "GET", "/workflow-sessions/{session_id}/adaptive-best", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.GetAdaptiveBest)))
+	handleAPI(r, "GET", "/workflow-sessions/{session_id}/adaptive-versions", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.GetAdaptiveVersions)))
+	handleAPI(r, "PUT", "/workflow-sessions/{session_id}/adaptive", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.SetAdaptiveEnabled)))
+	handleAPI(r, "GET", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.GetAdaptiveVersion)))
+	handleAPI(r, "PUT", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.SaveAdaptiveVersion)))
+	handleAPI(r, "GET", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}/validation", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.ValidateAdaptiveVersion)))
+	handleAPI(r, "POST", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}/answer", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.AnswerAdaptiveQuestion)))
+	handleAPI(r, "POST", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}/edit-history", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.EditAdaptiveHistoricalVersion)))
+	handleAPI(r, "POST", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}/repair", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.RepairAdaptiveVersion)))
+	handleAPI(r, "POST", "/workflow-sessions/{session_id}/adaptive-versions/{version_id}/publish", []string{"qa.write"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.PublishAdaptiveVersion)))
 	handleAPI(r, "GET", "/workflow-sessions/{session_id}/state-graph", []string{"qa.read"}, workflowFacade.SessionAccess(http.HandlerFunc(workflow.GetSessionProjection)))
 	handleAPI(r, "GET", "/workflow-sessions/{session_id}/projection", []string{"qa.read"}, workflowFacade.GetProjection)
 	handleAPI(r, "GET", "/internal/workflow-sessions/{session_id}/projection", nil, workflow.GetSessionProjection)
@@ -963,6 +996,8 @@ func registerAllRoutes(r *mux.Router) {
 	handleAPI(r, "GET", "/knowledge-market", []string{"qa.read"}, knowledge_market.MarketList)
 	handleAPI(r, "GET", "/knowledge-market/domains", []string{"qa.read"}, knowledge_market.MarketDomains)
 	handleAPI(r, "GET", "/knowledge-market/items/{market_item_id}", []string{"qa.read"}, knowledge_market.MarketGet)
+	handleAPI(r, "GET", "/knowledge-market/items/{market_item_id}/install-preview", []string{"qa.read"}, knowledge_market.MarketInstallPreview)
+	handleAPI(r, "GET", "/knowledge-market/items/{market_item_id}/update-preview", []string{"qa.read"}, knowledge_market.MarketPrebuiltUpdatePreview)
 	handleAPI(r, "POST", "/knowledge-market/items/{market_item_id}:install", []string{"qa.write"}, systemdeps.RequireRAG(knowledge_market.MarketInstall))
 	handleAPI(r, "POST", "/knowledge-market/items/{market_item_id}:update", []string{"qa.write"}, systemdeps.RequireRAG(knowledge_market.MarketUpdate))
 	handleAPI(r, "POST", "/knowledge-market:update-all", []string{"qa.write"}, systemdeps.RequireRAG(knowledge_market.MarketUpdateAll))

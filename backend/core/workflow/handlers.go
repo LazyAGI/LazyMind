@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
+	"lazymind/core/common/taskdisplay"
 	"lazymind/core/store"
 	"lazymind/core/subagent"
 	"lazymind/core/workflow/document"
@@ -51,12 +52,17 @@ func enrichArtifactValue(raw json.RawMessage, contentType string) json.RawMessag
 
 // sessionDTO is the frontend shape for a WorkflowSession.
 type sessionDTO struct {
-	StateVersion   int64  `json:"state_version"`
-	SessionID      string `json:"session_id"`
-	ConversationID string `json:"conversation_id"`
-	WorkflowID     string `json:"workflow_id"`
-	WorkflowMode   string `json:"workflow_mode"`
-	ControllerHost string `json:"controller_host"`
+	OrdinaryTasks     []taskdisplay.OrdinaryTaskView `json:"ordinary_tasks,omitempty"`
+	OrdinaryRuns      []taskdisplay.OrdinaryRunView  `json:"ordinary_runs,omitempty"`
+	OrdinaryRevision  int64                          `json:"ordinary_revision,omitempty"`
+	StateVersion      int64                          `json:"state_version"`
+	SessionID         string                         `json:"session_id"`
+	ConversationID    string                         `json:"conversation_id"`
+	WorkflowID        string                         `json:"workflow_id"`
+	WorkflowMode      string                         `json:"workflow_mode"`
+	ApprovalMode      string                         `json:"approval_mode,omitempty"`
+	SavedApprovalMode string                         `json:"saved_approval_mode,omitempty"`
+	ControllerHost    string                         `json:"controller_host"`
 	// PinnedRevisionID is retained for immutable runtime identity; version numbers
 	// are intentionally not exposed because they are not a reliable UI run label.
 	PinnedRevisionID string    `json:"pinned_revision_id,omitempty"`
@@ -71,33 +77,38 @@ type sessionDTO struct {
 
 // stepDTO summarises one plugin_session_steps attempt for UI history.  // workflow-naming: persistence
 type stepDTO struct {
-	ExecutorHost  string    `json:"executor_host,omitempty"`
-	StepID        string    `json:"step_id"`
-	Attempt       int       `json:"attempt"`
-	TaskID        string    `json:"task_id"`
-	Status        string    `json:"status"`
-	Validity      string    `json:"validity"`
-	IntentContext string    `json:"intent_context,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
+	ID            string                        `json:"id"`
+	SessionID     string                        `json:"session_id"`
+	UpdatedAt     time.Time                     `json:"updated_at"`
+	Ordinary      *taskdisplay.OrdinaryTaskView `json:"ordinary,omitempty"`
+	ExecutorHost  string                        `json:"executor_host,omitempty"`
+	StepID        string                        `json:"step_id"`
+	Attempt       int                           `json:"attempt"`
+	TaskID        string                        `json:"task_id"`
+	Status        string                        `json:"status"`
+	Validity      string                        `json:"validity"`
+	IntentContext string                        `json:"intent_context,omitempty"`
+	CreatedAt     time.Time                     `json:"created_at"`
 }
 
 // slotDTO represents a currently-selected slot revision, with its artifact value inline.
 type slotDTO struct {
-	ArtifactID    string                    `json:"artifact_id"`
-	Document      *document.Descriptor      `json:"document,omitempty"`
-	DocumentError *document.ProjectionError `json:"document_error,omitempty"`
-	SlotID        string                    `json:"slot_id"`
-	Revision      int                       `json:"revision"`
-	ListIndex     *int                      `json:"list_index,omitempty"`
-	SortOrder     *int                      `json:"sort_order,omitempty"`
-	Selected      bool                      `json:"selected"`
-	Slot          string                    `json:"slot"`
-	CreatedAt     time.Time                 `json:"created_at"`
-	ContentType   string                    `json:"content_type,omitempty"`
-	ArtifactValue json.RawMessage           `json:"artifact_value,omitempty"`
-	DraftVersion  int64                     `json:"draft_version,omitempty"`
-	Caption       *string                   `json:"caption,omitempty"`
-	ChangeSource  string                    `json:"change_source,omitempty"`
+	SelectionVersion int64                     `json:"selection_version,omitempty"`
+	ArtifactID       string                    `json:"artifact_id"`
+	Document         *document.Descriptor      `json:"document,omitempty"`
+	DocumentError    *document.ProjectionError `json:"document_error,omitempty"`
+	SlotID           string                    `json:"slot_id"`
+	Revision         int                       `json:"revision"`
+	ListIndex        *int                      `json:"list_index,omitempty"`
+	SortOrder        *int                      `json:"sort_order,omitempty"`
+	Selected         bool                      `json:"selected"`
+	Slot             string                    `json:"slot"`
+	CreatedAt        time.Time                 `json:"created_at"`
+	ContentType      string                    `json:"content_type,omitempty"`
+	ArtifactValue    json.RawMessage           `json:"artifact_value,omitempty"`
+	DraftVersion     int64                     `json:"draft_version,omitempty"`
+	Caption          *string                   `json:"caption,omitempty"`
+	ChangeSource     string                    `json:"change_source,omitempty"`
 	// Write-back state is calculated from the server-side Writer revision history
 	// and source document. It must not be inferred from a locally edited artifact.
 	WriteBackReady     bool   `json:"write_back_ready,omitempty"`
@@ -132,6 +143,7 @@ func toSessionDTO(s *orm.WorkflowSession) sessionDTO {
 		ConversationID:   s.ConversationID,
 		WorkflowID:       s.WorkflowID,
 		WorkflowMode:     normalizeSessionWorkflowMode(s.WorkflowMode),
+		ApprovalMode:     s.ApprovalMode,
 		ControllerHost:   s.ControllerHost,
 		PinnedRevisionID: s.WorkflowRevisionID,
 		Status:           s.Status,
@@ -142,8 +154,24 @@ func toSessionDTO(s *orm.WorkflowSession) sessionDTO {
 	}
 }
 
+// Saved preferences are user/workflow metadata, independent of this run's frozen policy.
+func enrichApprovalPreference(db *gorm.DB, session *orm.WorkflowSession, dto *sessionDTO) error {
+	var prefs []orm.WorkflowApprovalPreference
+	if err := db.Where("user_id = ? AND workflow_id = ? AND step_id = ?", session.CreateUserID, session.WorkflowID, "*").Find(&prefs).Error; err != nil {
+		return err
+	}
+	if len(prefs) > 0 {
+		dto.SavedApprovalMode = "auto"
+		if prefs[0].ApprovalRequired {
+			dto.SavedApprovalMode = "dynamic"
+		}
+	}
+	return nil
+}
+
 func toStepDTO(r *orm.WorkflowSessionStep) stepDTO {
 	return stepDTO{
+		ID: r.ID, SessionID: r.SessionID, UpdatedAt: r.UpdatedAt,
 		ExecutorHost: r.ExecutorHost,
 		StepID:       r.StepID,
 		Attempt:      r.Attempt,
@@ -172,6 +200,7 @@ func buildStepIntentMap(ctx context.Context, db *gorm.DB, sessionID string) map[
 
 func toSlotDTO(r *orm.WorkflowSlotRevision) slotDTO {
 	return slotDTO{
+		SelectionVersion:  r.SelectionVersion,
 		ArtifactID:        r.ID,
 		SlotID:            r.SlotID,
 		Revision:          r.Revision,
@@ -239,22 +268,16 @@ func enrichSlots(ctx context.Context, db *gorm.DB, sessionID string, slots []slo
 	// for persistence/concurrency, but do not expose them as formal versions.
 	revCounts := map[string]int{}
 	versionNumbers := map[string]map[int]int{}
-	type revisionNumberRow struct {
-		SlotID       string `gorm:"column:slot_id"`
-		ListIndex    *int   `gorm:"column:list_index"`
-		Revision     int    `gorm:"column:revision"`
-		ChangeSource string `gorm:"column:change_source"`
-	}
-	var revisionRows []revisionNumberRow
+	var revisionRows []orm.WorkflowSlotRevision
 	db.WithContext(ctx).
 		Model(&orm.WorkflowSlotRevision{}).
-		Select("slot_id, list_index, revision, change_source").
+		Select("slot_id, list_index, revision, change_source, step_id, attempt, producer_attempt_id").
 		Where("session_id = ?", sessionID).
 		Order("slot_id ASC, list_index ASC, revision ASC").
 		Scan(&revisionRows)
-	for _, revision := range revisionRows {
+	for i, revision := range revisionRows {
 		key := slotRevisionVersionKey(revision.SlotID, revision.ListIndex)
-		if !isWriterWorkingDraftRevision(revision.SlotID, revision.ChangeSource) {
+		if !isWriterWorkingDraftRevision(revision.SlotID, revision.ChangeSource) && (i == 0 || !samePPTGeneration(revisionRows[i-1], revision)) {
 			revCounts[key]++
 		}
 		if versionNumbers[key] == nil {
@@ -386,7 +409,11 @@ func slotRevisionVersionKey(slotID string, listIndex *int) string {
 }
 
 func isWriterWorkingDraftRevision(slotID, changeSource string) bool {
-	return (slotID == "draft_document" || slotID == "flat_draft_document") && changeSource == "human"
+	return isWriterFinalSlot(slotID) && changeSource == "human"
+}
+
+func isWriterFinalSlot(slotID string) bool {
+	return slotID == "draft_document" || slotID == "flat_draft_document"
 }
 
 // ListConversationSessions handles GET /conversations/{conversation_id}/workflow-sessions.
@@ -447,6 +474,10 @@ func GetSessionDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto := toSessionDTO(s)
+	if err := enrichApprovalPreference(db.WithContext(r.Context()), s, &dto); err != nil {
+		common.ReplyErr(w, "query approval preference failed", http.StatusInternalServerError)
+		return
+	}
 	// Load slots inline.
 	revisions, _ := LoadDisplaySlots(ctx, db, sessionID)
 	for i := range revisions {
@@ -664,6 +695,10 @@ func GetActiveConversationSession(w http.ResponseWriter, r *http.Request) {
 		healStaleActiveSession(r.Context(), db, s)
 	}
 	dto := toSessionDTO(s)
+	if err := enrichApprovalPreference(db.WithContext(r.Context()), s, &dto); err != nil {
+		common.ReplyErr(w, "query approval preference failed", http.StatusInternalServerError)
+		return
+	}
 	revisions, _ := LoadDisplaySlots(r.Context(), db, s.ID)
 	for i := range revisions {
 		dto.Slots = append(dto.Slots, toSlotDTO(&revisions[i]))
@@ -704,6 +739,10 @@ func GetLatestConversationSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dto := toSessionDTO(s)
+	if err := enrichApprovalPreference(db.WithContext(r.Context()), s, &dto); err != nil {
+		common.ReplyErr(w, "query approval preference failed", http.StatusInternalServerError)
+		return
+	}
 	revisions, _ := LoadDisplaySlots(r.Context(), db, s.ID)
 	for i := range revisions {
 		dto.Slots = append(dto.Slots, toSlotDTO(&revisions[i]))

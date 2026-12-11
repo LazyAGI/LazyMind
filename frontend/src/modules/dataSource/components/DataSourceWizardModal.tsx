@@ -8,6 +8,7 @@ import type {
 } from "../constants/types";
 import type { LocalPathRecommendation } from "../utils/feishuTarget";
 import type { DesktopLocalFolderAccessState } from "@/runtime/desktopBridge";
+import { isDesktopRuntime } from "@/runtime/mode";
 import WizardTypeStep from "./wizard/WizardTypeStep";
 import WizardConnectionStep from "./wizard/WizardConnectionStep";
 import type { LocalPathSelectOption } from "./wizard/treeSelectUtils";
@@ -36,6 +37,7 @@ interface DataSourceWizardModalProps {
   feishuTargetLoading?: boolean;
   feishuTargetTreeData?: DataNode[];
   allowTypeSelection?: boolean;
+  requireInitialSync?: boolean;
   onClose: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -76,6 +78,7 @@ export default function DataSourceWizardModal({
   feishuTargetLoading = false,
   feishuTargetTreeData = [],
   allowTypeSelection = true,
+  requireInitialSync = false,
   onClose,
   onPrev,
   onNext,
@@ -129,22 +132,26 @@ export default function DataSourceWizardModal({
             ) : null}
             {wizardStep === 1 ? (
               <>
-                <Button
-                  disabled={saving}
-                  loading={savingMode === "create"}
-                  onClick={() => onSave("create")}
-                >
-                  {isEditMode
-                    ? t("admin.dataSourceSaveOnly")
-                    : t("admin.dataSourceCreateOnly")}
-                </Button>
+                {!requireInitialSync && (
+                  <Button
+                    disabled={saving}
+                    loading={savingMode === "create"}
+                    onClick={() => onSave("create")}
+                  >
+                    {isEditMode
+                      ? t("admin.dataSourceSaveOnly")
+                      : t("admin.dataSourceCreateOnly")}
+                  </Button>
+                )}
                 <Button
                   type="primary"
                   disabled={saving}
                   loading={savingMode === "createAndSync"}
                   onClick={() => onSave("createAndSync")}
                 >
-                  {isEditMode
+                  {requireInitialSync
+                    ? t("modelProvider.cloudDocuments.localSaveAndSync")
+                    : isEditMode
                     ? t("admin.dataSourceSaveAndSync")
                     : t("admin.dataSourceCreateAndSync")}
                 </Button>
@@ -181,6 +188,7 @@ export default function DataSourceWizardModal({
         {wizardStep === 1 ? (
           selectedType ? (
             <WizardConnectionStep
+              showFolderImport={isDesktopRuntime() && !allowTypeSelection && !isEditMode}
               t={t}
               form={form}
               selectedType={selectedType}

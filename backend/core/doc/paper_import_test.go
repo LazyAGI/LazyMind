@@ -36,7 +36,7 @@ func TestPaperUploadRecordsOriginalTaskAndReplaysWithoutAnotherDocument(t *testi
 	if err := db.Create(&source).Error; err != nil {
 		t.Fatal(err)
 	}
-	req := CreateTaskRequest{PaperImport: &PaperUploadContext{IdempotencyKey: "upload-request", LibraryPaperID: "library-paper", Title: "Uploaded study", SourceVersion: "v2", Paper: mustJSON(map[string]any{"id": "library-paper", "metadata": map[string]any{"title": "Uploaded study", "authors": []string{}}, "tags": []string{}})}, Items: []CreateTaskItem{{UploadFileID: source.UploadFileID}}}
+	req := CreateTaskRequest{PaperImport: &PaperUploadContext{IdempotencyKey: "upload-request", BatchGroupID: "one-dialog", LibraryPaperID: "library-paper", Title: "Uploaded study", SourceVersion: "v2", Paper: mustJSON(map[string]any{"id": "library-paper", "metadata": map[string]any{"title": "Uploaded study", "authors": []string{}}, "tags": []string{}})}, Items: []CreateTaskItem{{UploadFileID: source.UploadFileID}}}
 	request := httptest.NewRequest("POST", "/", nil)
 	request.Header.Set("X-User-Id", "user-1")
 	request, batchID, replay, err := preparePaperUpload(request, &dataset, req)
@@ -53,6 +53,16 @@ func TestPaperUploadRecordsOriginalTaskAndReplaysWithoutAnotherDocument(t *testi
 	}
 	var item orm.PaperImportItem
 	db.Where("batch_id=?", batchID).Take(&item)
+	var batch orm.PaperImportBatch
+	if err := db.Where("id=?", batchID).Take(&batch).Error; err != nil {
+		t.Fatal(err)
+	}
+	var sourceContext struct {
+		BatchGroupID string `json:"batch_group_id"`
+	}
+	if err := json.Unmarshal(batch.SourceContextJSON, &sourceContext); err != nil || sourceContext.BatchGroupID != "one-dialog" {
+		t.Fatalf("upload group lost: %+v %v", sourceContext, err)
+	}
 	if item.DocumentTaskID != tasks[0].ID || item.TitleSnapshot != "Uploaded study" || item.AcademicWorkID != "" {
 		t.Fatalf("bad receipt: %+v", item)
 	}

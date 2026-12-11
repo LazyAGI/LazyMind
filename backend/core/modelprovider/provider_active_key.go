@@ -120,7 +120,7 @@ func SetActiveProviderKey(w http.ResponseWriter, r *http.Request) {
 		if err := saveActiveProviderKey(tx, &parent, req.GroupID, req.KeyID, verified, now); err != nil {
 			return err
 		}
-		return refreshProviderSelectionBackup(tx, parent, now)
+		return refreshProviderSelectionBackup(tx, parent, "", now)
 	})
 	if err != nil {
 		if replyEmbeddingMutationConflict(w, err) {
@@ -171,13 +171,16 @@ func setSupplierVerification(tx *gorm.DB, parent orm.UserModelProvider, verified
 
 // Selection is part of the encrypted credential record. Advance its revision
 // and AAD together so a running older upload cannot consume this outbox update.
-func refreshProviderSelectionBackup(tx *gorm.DB, parent orm.UserModelProvider, now time.Time) error {
+func refreshProviderSelectionBackup(tx *gorm.DB, parent orm.UserModelProvider, alreadyUpdatedGroupID string, now time.Time) error {
 	var groups []orm.UserModelProviderGroup
 	if err := tx.Where("user_model_provider_id = ? AND create_user_id = ? AND deleted_at IS NULL", parent.ID, parent.CreateUserID).Find(&groups).Error; err != nil {
 		return err
 	}
 	for i := range groups {
 		group := &groups[i]
+		if group.ID == alreadyUpdatedGroupID {
+			continue
+		}
 		pool, err := apiKeyForGroup(tx, group)
 		if err != nil {
 			return err

@@ -1,6 +1,12 @@
-function createDesktopBridge(ipcRenderer) {
+function createDesktopBridge(ipcRenderer, webUtils) {
   return {
     platform: process.platform,
+    collectMarkdownImages: (file, references) => {
+      const filename = webUtils?.getPathForFile(file);
+      if (!filename) return Promise.resolve({ images: [], warnings: ['无法确定原始 Markdown 文件位置。'] });
+      return ipcRenderer.invoke('lazymind:collectMarkdownImages', { filename, references });
+    },
+    openExternal: (url) => ipcRenderer.invoke("lazymind:openExternal", url),
     ...(process.platform === "darwin" ? {
       recordingNativeStart: () => ipcRenderer.invoke("lazymind:recordingNativeStart"),
       recordingNativeStop: (id) => ipcRenderer.invoke("lazymind:recordingNativeStop", id),
@@ -26,6 +32,19 @@ function createDesktopBridge(ipcRenderer) {
     openNotificationSettings: () => ipcRenderer.invoke("lazymind:openNotificationSettings"),
     openBrowserExtensionDir: () => ipcRenderer.invoke("lazymind:openBrowserExtensionDir"),
     runtimeStatus: () => ipcRenderer.invoke("lazymind:runtimeStatus"),
+    updateStatus: () => ipcRenderer.invoke("lazymind:update:status"),
+    updateCheck: () => ipcRenderer.invoke("lazymind:update:check"),
+    updateDownload: (releaseId) => ipcRenderer.invoke("lazymind:update:download", releaseId),
+    updateResume: () => ipcRenderer.invoke("lazymind:update:resume"),
+    updateInstall: (releaseId) => ipcRenderer.invoke("lazymind:update:install", releaseId),
+    updateLater: () => ipcRenderer.invoke("lazymind:update:later"),
+    updateCancel: () => ipcRenderer.invoke("lazymind:update:cancel"),
+    updateReveal: () => ipcRenderer.invoke("lazymind:update:reveal"),
+    onUpdateState: (handler) => {
+      const listener = (_event, state) => handler(state);
+      ipcRenderer.on("lazymind:update:state", listener);
+      return () => ipcRenderer.removeListener("lazymind:update:state", listener);
+    },
     appVersion: () => ipcRenderer.invoke("lazymind:appVersion"),
     agentIntegrationStatuses: (refreshInstallations = false) => ipcRenderer.invoke("lazymind:agentIntegrationStatuses", refreshInstallations === true),
     agentIntegrationAction: (agent, action) => ipcRenderer.invoke("lazymind:agentIntegrationAction", agent, action),
@@ -55,6 +74,8 @@ function createDesktopBridge(ipcRenderer) {
     clearObsidianRoot: () => ipcRenderer.invoke("lazymind:clearObsidianRoot"),
     selectExecutable: (target) => ipcRenderer.invoke("lazymind:selectExecutable", target),
     exportDiagnostics: () => ipcRenderer.invoke("lazymind:exportDiagnostics"),
+    localFileAction: (payload) => ipcRenderer.invoke("lazymind:localFileAction", payload),
+    openChatExternal: (url) => ipcRenderer.invoke("lazymind:openChatExternal", url),
     showItemInFolder: (payload) => ipcRenderer.invoke("lazymind:showItemInFolder", payload),
     saveFileAs: (payload) => ipcRenderer.invoke("lazymind:saveFileAs", payload),
     downloadFile: (payload) => ipcRenderer.invoke("lazymind:downloadFile", payload),
@@ -76,8 +97,8 @@ function createDesktopBridge(ipcRenderer) {
   };
 }
 
-function installDesktopBridge(contextBridge, ipcRenderer) {
-  const bridge = createDesktopBridge(ipcRenderer);
+function installDesktopBridge(contextBridge, ipcRenderer, webUtils) {
+  const bridge = createDesktopBridge(ipcRenderer, webUtils);
   contextBridge.exposeInMainWorld("lazymindDesktop", bridge);
   return bridge;
 }
@@ -143,9 +164,9 @@ function restoreNotificationSession(target, ipcRenderer) {
 }
 
 if (process.type === "renderer") {
-  const { contextBridge, ipcRenderer } = require("electron");
+  const { contextBridge, ipcRenderer, webUtils } = require("electron");
   restoreNotificationSession(window, ipcRenderer);
-  const bridge = installDesktopBridge(contextBridge, ipcRenderer);
+  const bridge = installDesktopBridge(contextBridge, ipcRenderer, webUtils);
   installNotificationSessionSync(window, bridge);
 }
 

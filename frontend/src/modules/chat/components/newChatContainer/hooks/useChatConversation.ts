@@ -1,3 +1,4 @@
+import { useTranslation } from "react-i18next";
 import { emitConversationGroupsChanged } from "../../../conversationOrganizer/api";
 import { getLocalizedErrorMessage } from "@/components/request";
 import { useEffect, useRef, useState, type RefObject } from "react";
@@ -143,6 +144,7 @@ export function useChatConversation({
   onRequestPendingChange,
   t,
 }: UseChatConversationOptions) {
+  const { i18n } = useTranslation();
   const navigate = useNavigate();
   const [modelFallbackNotification, modelFallbackNotificationHolder] = notification.useNotification({
     placement: "bottomRight", duration: 0, pauseOnHover: false, stack: false,
@@ -163,7 +165,7 @@ export function useChatConversation({
   const ffmpegPromptOpenRef = useRef(false);
   const continuedMediaCapabilityFailuresRef = useRef<Set<string>>(new Set());
   const runtimeWaitAbortRef = useRef<AbortController | null>(null);
-  const runtimeWaitInProgressRef = useRef(false);
+  const pendingResumeRef = useRef<AbortController | null>(null);
   const regenerateInProgressRef = useRef(false);
   const mediaCapabilityCheckInProgressRef = useRef(false);
   const pendingClientConversationIdRef = useRef("");
@@ -346,6 +348,7 @@ export function useChatConversation({
     return () => {
       for (const timer of modelFallbackTimersRef.current.values()) clearTimeout(timer);
       modelFallbackTimersRef.current.clear();
+      cancelPendingResume();
       runtimeWaitAbortRef.current?.abort();
       unsubscribeTasks();
       unsubscribeWorkflow();
@@ -387,13 +390,12 @@ export function useChatConversation({
 
   async function waitForChatRuntime(
     operation: RuntimeWaitingOperation = "chat",
+    controller = new AbortController(),
   ) {
-    if (runtimeWaitInProgressRef.current) {
+    if (runtimeWaitAbortRef.current) {
       return false;
     }
 
-    runtimeWaitInProgressRef.current = true;
-    const controller = new AbortController();
     runtimeWaitAbortRef.current = controller;
 
     try {
@@ -413,9 +415,8 @@ export function useChatConversation({
     } finally {
       if (runtimeWaitAbortRef.current === controller) {
         runtimeWaitAbortRef.current = null;
+        setRuntimeWaiting(false);
       }
-      runtimeWaitInProgressRef.current = false;
-      setRuntimeWaiting(false);
     }
   }
 
@@ -776,7 +777,7 @@ export function useChatConversation({
       currentEntry.timer = null;
       currentEntry.attempt = nextAttempt;
       void openResumeSSE(conversationId, true).then((opened) => {
-        if (!opened) {
+        if (!opened && streamRecoveryRegistryRef.current.get(conversationId) === currentEntry) {
           void handleStreamRecoveryFailure(conversationId, 0);
         }
       });
@@ -858,7 +859,8 @@ export function useChatConversation({
         (e as any).status,
       );
       if (mappedError && !(isResume && mappedError.terminal.reason === "runtime_failure")) {
-        confirmPendingClientConversation(errorConversationId);
+        // A pre-creation rejection can include an error code but has no saved turn.
+        if (mappedError.historyId) confirmPendingClientConversation(errorConversationId);
         if (!conversationHasAuthoritativeTerminal(errorConversationId)) {
           markStructuredChatFailure(
             errorConversationId,
@@ -919,8 +921,8 @@ export function useChatConversation({
       message: t("chat.modelFallbackSucceeded"),
       description: [
         t("chat.modelFallbackDescription", {
-          from: formatModelSwitchLabel(record.from, record.from_max_input_tokens, unknownWindow),
-          to: formatModelSwitchLabel(record.to, record.to_max_input_tokens, unknownWindow), reason,
+          from: formatModelSwitchLabel(record.from, record.from_max_input_tokens, unknownWindow, i18n.language),
+          to: formatModelSwitchLabel(record.to, record.to_max_input_tokens, unknownWindow, i18n.language), reason,
         }),
         record.context_compacted === true ? t("chat.modelFallbackContextAdapted") : undefined,
       ].filter(Boolean).join(" "),
@@ -1468,19 +1470,38 @@ export function useChatConversation({
     }
   }
 
+  function cancelPendingResume() {
+    const controller = pendingResumeRef.current;
+    if (!controller) return;
+    pendingResumeRef.current = null;
+    controller.abort();
+    if (runtimeWaitAbortRef.current === controller) {
+      runtimeWaitAbortRef.current = null;
+      setRuntimeWaiting(false);
+    }
+    onRequestPendingChange?.(false);
+  }
+
   async function openResumeSSE(
     conversationId: string,
     isRecoveryCycle = false,
   ): Promise<boolean> {
     if (
       !onOpenResumeSSE ||
+      currentConversationIdRef.current !== conversationId ||
+      pendingResumeRef.current ||
       isModelSelectionSaving?.() ||
       isWorkspacePermissionSaving?.()
     ) {
       return false;
     }
+    const controller = new AbortController();
+    pendingResumeRef.current = controller;
     onRequestPendingChange?.(true);
-    if (!(await waitForChatRuntime())) {
+    const ready = await waitForChatRuntime("chat", controller);
+    if (pendingResumeRef.current !== controller) return false;
+    if (!ready) {
+      pendingResumeRef.current = null;
       if (!isRecoveryCycle) {
         void handleStreamRecoveryFailure(conversationId, 0);
       }
@@ -1488,6 +1509,7 @@ export function useChatConversation({
       return false;
     }
     if (isModelSelectionSaving?.() || isWorkspacePermissionSaving?.()) {
+      pendingResumeRef.current = null;
       onRequestPendingChange?.(false);
       return false;
     }
@@ -1497,7 +1519,6 @@ export function useChatConversation({
     activeStreamRef.current = true;
     setLoading(true);
     setIsStreaming(true);
-    currentConversationIdRef.current = conversationId;
 
     const callbacks: Record<string, (e: CustomEvent) => void> = {
       message: (e) => onMessage(e),
@@ -1518,6 +1539,10 @@ export function useChatConversation({
       );
       const sse =
         sseOrPromise instanceof Promise ? await sseOrPromise : sseOrPromise;
+      if (pendingResumeRef.current !== controller) {
+        sse?.close?.();
+        return false;
+      }
       sseRef.current = sse;
 
       streamManager.registerStream(conversationId, sse, callbacks, undefined, {
@@ -1531,6 +1556,7 @@ export function useChatConversation({
       streamManager.saveMessageList(conversationId, currentList);
       return true;
     } catch (error) {
+      if (pendingResumeRef.current !== controller) return false;
       console.error("Failed to open resume SSE:", error);
       rollbackFailedStreamOpen(conversationId, sseRef.current);
       if (!isRecoveryCycle) {
@@ -1538,6 +1564,8 @@ export function useChatConversation({
       }
       onRequestPendingChange?.(false);
       return false;
+    } finally {
+      if (pendingResumeRef.current === controller) pendingResumeRef.current = null;
     }
   }
 
@@ -1828,7 +1856,7 @@ export function useChatConversation({
     }
     if (
       activeStreamRef.current ||
-      runtimeWaitInProgressRef.current ||
+      runtimeWaitAbortRef.current ||
       loading ||
       isModelSelectionSaving?.() ||
       isWorkspacePermissionSaving?.()
@@ -2035,11 +2063,16 @@ export function useChatConversation({
     setMessageList(newMessageList);
 
     scroll.scrollToEnd();
+    // The runtime recognizes rewind commands by step ID. Keep the visible name in history.
+    const rewindStepId = params.workflow_control?.kind === 'rewind' && params.workflow_control.step_id;
     const opened = await openSSE(
-      inputs,
+      rewindStepId ? inputs.map(input => input.input_type === 'text'
+        ? { ...input, text: `${t('chat.workflowRollbackPrefix')}${rewindStepId}` }
+        : input) : inputs,
       ChatConversationsRequestActionEnum.ChatActionNext,
       {
         ...(params.initial_model_selection ? { initial_model_selection: params.initial_model_selection } : {}),
+        ...(rewindStepId ? { display_query: normalizedText } : {}),
         ...(params.workflow_control ? { workflow_control: params.workflow_control } : {}),
         ...(params.run_in_background ? { run_in_background: true } : {}),
         ...(params.workspace_id ? { workspace_id: params.workspace_id, workspace_permission_mode: params.workspace_permission_mode, project_name: params.project_name } : {}),
@@ -2157,7 +2190,10 @@ export function useChatConversation({
   function replaceMessageList(id: string, list: any[], preserveScroll = false) {
     const userEdit = getUserEdit();
     const previousConversationId = currentConversationIdRef.current;
-    if (previousConversationId !== id) clearModelFallbackNotifications();
+    if (previousConversationId !== id) {
+      cancelPendingResume();
+      clearModelFallbackNotifications();
+    }
     if (previousConversationId === id) scroll.trackNewContent(messageListRef.current, list);
     if (previousConversationId && previousConversationId !== id) {
       userEdit?.persistCurrentUserMessageEditDraft(previousConversationId);
@@ -2238,6 +2274,7 @@ export function useChatConversation({
   }
 
   function createNewChat() {
+    cancelPendingResume();
     clearModelFallbackNotifications();
     chatInputRef.current?.clearFiles();
     setFileList([]);
@@ -2327,7 +2364,7 @@ export function useChatConversation({
     if (
       activeStreamRef.current ||
       loading ||
-      runtimeWaitInProgressRef.current ||
+      runtimeWaitAbortRef.current ||
       regenerateInProgressRef.current ||
       isModelSelectionSaving?.() ||
       isWorkspacePermissionSaving?.()

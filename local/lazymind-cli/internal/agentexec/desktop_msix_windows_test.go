@@ -3,6 +3,7 @@ package agentexec
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -57,12 +58,33 @@ function Get-AppxPackageManifest { throw 'fixture manifest error' }`, 0, false},
 }
 
 func TestWindowsAppPackageSystemQueryMissingIdentity(t *testing.T) {
-	body, err := queryWindowsAppPackages([]string{"LazyMind.Nonexistent.Discovery.Test.Package"})
+	body, err := queryWindowsAppPackages(t.Context(), []string{"LazyMind.Nonexistent.Discovery.Test.Package"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var packages []windowsAppPackage
 	if err := json.Unmarshal(body, &packages); err != nil || len(packages) != 0 {
 		t.Fatalf("packages=%s, err=%v", body, err)
+	}
+}
+
+func TestWindowsAppPackageSystemQueryCancelsCacheWait(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	directory, err := desktopPackageCacheDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := (desktopPackageCache{directory: directory, now: time.Now}).lock(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	timer := time.AfterFunc(50*time.Millisecond, cancel)
+	defer timer.Stop()
+	if _, err := queryWindowsAppPackages(ctx, []string{"OpenAI.Codex"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled package query while cache is locked: %v", err)
 	}
 }

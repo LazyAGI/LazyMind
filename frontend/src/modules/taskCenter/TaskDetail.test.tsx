@@ -40,6 +40,7 @@ const translations: Record<string, string> = {
   'taskCenter.statusSucceeded': '已完成',
   'taskCenter.statusWaiting': '等待审批',
   'taskCenter.statusWaitingInput': '等待输入',
+  'taskCenter.statusUnknown': '状态待确认',
   'taskCenter.stepFallback': '执行步骤 {{index}}',
   'taskCenter.stepPrepare': '准备任务',
   'taskCenter.taskGoal': '任务目标',
@@ -197,13 +198,39 @@ describe('TaskDetail', () => {
     expect(screen.getByText('幻灯片')).toBeInTheDocument();
   });
 
-  it('keeps a visible but bypassed prompt-planning step and labels it as skipped', async () => {
+  it.each(['queued', 'claimed'])('shows the current PPT %s attempt as running', async status => {
+    const { pptTask, projection } = mockPptWorkflow();
+    projection.attempt_history.generate_ppt[0].status = status;
+    render(<TaskDetail task={pptTask} onClose={vi.fn()} onOpenConversation={vi.fn()} />);
+
+    const step = (await screen.findByText('幻灯片')).closest('.task-step');
+    expect(step).toHaveTextContent('进行中');
+    expect(step).toHaveTextContent('当前步骤');
+    expect(step).toHaveClass('is-running', 'is-current');
+    expect(step?.querySelector('.anticon-sync')).toBeInTheDocument();
+    expect(screen.queryByText('状态待确认')).not.toBeInTheDocument();
+  });
+
+  it.each(['queued', 'claimed'])('focuses a %s execution before a future pending step', async status => {
+    const current = { ...task, steps: [
+      { step_id: 'prepare', status: 'pending' },
+      { step_id: 'write', status },
+    ] };
+    vi.mocked(getTask).mockResolvedValue(current);
+    render(<TaskDetail task={current} onClose={vi.fn()} onOpenConversation={vi.fn()} />);
+
+    expect((await screen.findByText('准备任务')).closest('.task-step')).not.toHaveClass('is-current');
+    expect(document.querySelector('.task-step.is-current')).toHaveTextContent('进行中');
+  });
+
+  it('hides bypassed steps even when developer mode exposes internal planning', async () => {
     vi.mocked(isDeveloperModeActive).mockReturnValue(true);
     const { pptTask, projection } = mockPptWorkflow();
     projection.projection.nodes.plan_page_prompts.branch = 'bypassed';
     render(<TaskDetail task={pptTask} onClose={vi.fn()} onOpenConversation={vi.fn()} />);
-    expect((await screen.findByText('每页提示词')).closest('.task-step')).toHaveTextContent('已跳过');
-    expect(document.querySelectorAll('.task-step')).toHaveLength(5);
+    await screen.findByText('幻灯片');
+    expect(screen.queryByText('每页提示词')).not.toBeInTheDocument();
+    expect(document.querySelectorAll('.task-step')).toHaveLength(4);
   });
 
   it('refreshes authoritative step states with the open task instead of retaining the initial snapshot', async () => {

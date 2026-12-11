@@ -397,9 +397,14 @@ def make_history_compactor(
     summarizer: Optional[Callable[[str, str], str]] = None,
     workspace: Optional[str] = None,
     budget_provider: Optional[Callable[[], ContextBudget]] = None,
+    first_exposure_tool_bytes: Optional[int] = None,
 ) -> Callable[..., tuple[list[dict[str, Any]], list[dict[str, Any]]]]:
     """Build a mid-turn history projector compatible with ReactAgent/FunctionCall."""
 
+    if first_exposure_tool_bytes is not None and (
+        type(first_exposure_tool_bytes) is not int or first_exposure_tool_bytes <= 0
+    ):
+        raise ValueError('first_exposure_tool_bytes must be a positive integer')
     budget = build_context_budget(max_input_tokens, llm_config=llm_config)
     default_keep = (
         keep_recent if keep_recent is not None else int(config['agentic_keep_full_turns'])
@@ -410,7 +415,7 @@ def make_history_compactor(
             history, keep_full_turns, budget=budget_provider() if budget_provider is not None else budget,
             default_keep=default_keep, trigger=trigger,
             llm=llm, summarizer=summarizer,
-            workspace=workspace, **kwargs,
+            workspace=workspace, first_exposure_tool_bytes=first_exposure_tool_bytes, **kwargs,
         )
 
     return _compact
@@ -422,7 +427,7 @@ def _finish_projection(state, prior_len):
 
 
 def _compact_history(history, keep_full_turns=None, *, budget, default_keep, trigger,
-                     llm=None, summarizer=None, workspace=None, **kwargs):
+                     llm=None, summarizer=None, workspace=None, first_exposure_tool_bytes=None, **kwargs):
     current_round_messages = list(kwargs.get('current_round_messages') or [])
     combined = list(history) + current_round_messages
     prior_len = len(history)
@@ -441,6 +446,11 @@ def _compact_history(history, keep_full_turns=None, *, budget, default_keep, tri
     stable = state['entries']
     before_total = non_history_tokens + projection_tokens(stable)
 
+    # A profile can expose larger bounded results once, only when they fit the
+    # current model budget. Fallback to the ordinary cap on capacity pressure;
+    # subsequent pressure-driven history pruning remains unchanged below.
+    first_exposure_limit = (first_exposure_tool_bytes
+                            if before_total <= budget.effective_input_budget else None)
     mandatory_plans: list[tuple[int, ToolCompactionPlan]] = []
     for index, entry in enumerate(stable):
         message = entry['message']
@@ -448,7 +458,7 @@ def _compact_history(history, keep_full_turns=None, *, budget, default_keep, tri
             entry.get('kind') == 'full'
             and not entry.get('model_visible')
             and message.get('role') == 'tool'
-            and is_oversized_tool_result(message.get('content'))
+            and is_oversized_tool_result(message.get('content'), threshold=first_exposure_limit)
         ):
             plan = _plan_entry(entry, workspace=workspace)
             if plan.compactor != 'noop' and plan.after_tokens < plan.before_tokens:

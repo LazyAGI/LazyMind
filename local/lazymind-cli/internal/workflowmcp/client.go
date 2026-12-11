@@ -4,22 +4,28 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"lazymind/agentconnector/internal/connectorconfig"
 	"lazymind/agentconnector/internal/coreapi"
+	"lazymind/agentconnector/internal/hostevidence"
 )
 
 const contractVersion = "workflow.v1"
 const ControlProtocol = "workflow.control.v1"
+
+var dshSessionPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,256}$`)
 
 type StartOrigin struct {
 	ConversationID string
@@ -27,14 +33,15 @@ type StartOrigin struct {
 }
 
 type Client struct {
-	api                *coreapi.Client
-	origin             StartOrigin
-	HostProvider       string
-	RequireHostBinding bool
-	BindController     func(context.Context, string, string) error
-	ResolveDriver      func(context.Context, *mcp.CallToolRequest, string) (string, error)
-	EnsureHostReady    func(context.Context) error
-	leaseRenewal       *stepLeaseRenewal
+	api                 *coreapi.Client
+	origin              StartOrigin
+	HostProvider        string
+	RequireHostBinding  bool
+	BindController      func(context.Context, string, string) error
+	ResolveDriver       func(context.Context, *mcp.CallToolRequest, string) (string, error)
+	EnsureHostReady     func(context.Context) error
+	CollectHostEvidence func(context.Context, CompleteInput) (*hostevidence.Evidence, http.Header, error)
+	leaseRenewal        *stepLeaseRenewal
 }
 
 type executionReadinessKey struct{}
@@ -53,11 +60,12 @@ func (c *Client) executionContext(ctx context.Context) (context.Context, error) 
 }
 
 type Projection struct {
-	WebURL           string         `json:"web_url,omitempty"`
-	AgentInstruction string         `json:"agent_instruction,omitempty"`
-	Control          map[string]any `json:"control,omitempty"`
-	SessionID        string         `json:"session_id"`
-	StateVersion     int64          `json:"state_version"`
+	AdaptiveRun      map[string]string `json:"adaptive_run,omitempty"`
+	WebURL           string            `json:"web_url,omitempty"`
+	AgentInstruction string            `json:"agent_instruction,omitempty"`
+	Control          map[string]any    `json:"control,omitempty"`
+	SessionID        string            `json:"session_id"`
+	StateVersion     int64             `json:"state_version"`
 	Projection       struct {
 		Past       []string         `json:"past"`
 		Current    []string         `json:"current"`
@@ -80,6 +88,8 @@ type Projection struct {
 }
 
 type StartInput struct {
+	AdaptiveEnabled     bool                     `json:"adaptive_enabled,omitempty" jsonschema:"Enable the existing Core dynamic optimizer, selective reruns and independent acceptance. Never submit acceptance on behalf of the evaluator."`
+	WorkflowMode        string                   `json:"workflow_mode,omitempty" jsonschema:"auto or dynamic; omitted preserves the current default and saved panel approval preference"`
 	WorkflowID          string                   `json:"workflow_id" jsonschema:"required,LazyMind Workflow identifier"`
 	RequestContext      string                   `json:"request_context,omitempty" jsonschema:"The user's task or desired outcome"`
 	RevisionID          string                   `json:"revision_id,omitempty" jsonschema:"Published Workflow revision; preserve the revision_id returned with needs_input when submitting answers"`
@@ -110,6 +120,8 @@ type StartResult struct {
 	Status                     string           `json:"status,omitempty"`
 	PreparationID              string           `json:"preparation_id"`
 	SessionID                  string           `json:"session_id,omitempty"`
+	IdempotencyKey             string           `json:"idempotency_key,omitempty"`
+	BindingStatus              string           `json:"binding_status,omitempty"`
 	WorkflowID                 string           `json:"workflow_id"`
 	RevisionID                 string           `json:"revision_id,omitempty"`
 	Questions                  []map[string]any `json:"questions,omitempty"`
@@ -236,13 +248,16 @@ type CompleteInput struct {
 }
 
 type CompleteResult struct {
-	Control          map[string]any `json:"control,omitempty"`
-	Receipt          map[string]any `json:"receipt,omitempty"`
-	StateUnavailable bool           `json:"state_unavailable,omitempty"`
-	ExecutionID      string         `json:"execution_id"`
-	AttemptStatus    string         `json:"attempt_status"`
-	AlreadyTerminal  bool           `json:"already_terminal,omitempty"`
-	State            Projection     `json:"state"`
+	AssessmentError     string         `json:"assessment_error,omitempty"`
+	StateError          string         `json:"state_error,omitempty"`
+	EvidenceUnavailable string         `json:"evidence_unavailable,omitempty"`
+	Control             map[string]any `json:"control,omitempty"`
+	Receipt             map[string]any `json:"receipt,omitempty"`
+	StateUnavailable    bool           `json:"state_unavailable,omitempty"`
+	ExecutionID         string         `json:"execution_id"`
+	AttemptStatus       string         `json:"attempt_status"`
+	AlreadyTerminal     bool           `json:"already_terminal,omitempty"`
+	State               Projection     `json:"state"`
 }
 
 type Artifact struct {
@@ -306,6 +321,10 @@ func (c *Client) List(ctx context.Context) (map[string]any, error) {
 }
 
 func (c *Client) Get(ctx context.Context, workflowID, revisionID string) (map[string]any, error) {
+	return c.getWorkflow(ctx, workflowID, revisionID, false)
+}
+
+func (c *Client) getWorkflow(ctx context.Context, workflowID, revisionID string, reference bool) (map[string]any, error) {
 	if strings.TrimSpace(workflowID) == "" {
 		return nil, errors.New("workflow_id is required")
 	}
@@ -318,7 +337,33 @@ func (c *Client) Get(ctx context.Context, workflowID, revisionID string) (map[st
 	if err != nil {
 		return nil, err
 	}
+	files := result["files"]
 	keepHostGetFiles(result)
+	if reference {
+		decoded := map[string]string{}
+		assets := []string{}
+		sources, ok := files.(map[string]any)
+		if !ok {
+			return nil, errors.New("workflow package files missing")
+		}
+		for path, raw := range sources {
+			encoded, ok := raw.(string)
+			if !ok {
+				return nil, errors.New("invalid workflow package file")
+			}
+			body, err := base64.StdEncoding.DecodeString(encoded)
+			if err != nil {
+				return nil, err
+			}
+			if utf8.Valid(body) {
+				decoded[path] = string(body)
+			} else {
+				assets = append(assets, path)
+			}
+		}
+		sort.Strings(assets)
+		result["files"], result["asset_paths"] = decoded, assets
+	}
 	return result, nil
 }
 
@@ -509,13 +554,8 @@ func (c *Client) Start(ctx context.Context, input StartInput) (StartResult, erro
 	if err != nil {
 		return StartResult{}, err
 	}
-	if (c.HostProvider == "codex" || c.HostProvider == "workbuddy") && c.RequireHostBinding {
-		if !codexThreadPattern.MatchString(input.DriverSessionID) {
-			return StartResult{}, errors.New("Native driver session UUID is missing; use verified host identity, never the Workflow session_id")
-		}
-		if c.BindController == nil {
-			return StartResult{}, errors.New("Workflow host pairing is not configured")
-		}
+	if err := c.validateStartDriver(input.DriverSessionID); err != nil {
+		return StartResult{}, err
 	}
 	if input.IdempotencyKey == "" {
 		var err error
@@ -548,6 +588,7 @@ func (c *Client) Start(ctx context.Context, input StartInput) (StartResult, erro
 		"idempotency_key": input.IdempotencyKey, "workflow_id": input.WorkflowID,
 		"input_bindings": input.InputBindings, "origin_host": "external-agent", "origin_ref": "mcp",
 		"controller_host": "external-agent", "request_context": input.RequestContext,
+		"adaptive_enabled": input.AdaptiveEnabled, "workflow_mode": input.WorkflowMode,
 	}
 	if input.RevisionID != "" {
 		request["revision_id"] = input.RevisionID
@@ -555,22 +596,7 @@ func (c *Client) Start(ctx context.Context, input StartInput) (StartResult, erro
 	if len(input.ClarificationValues) > 0 {
 		request["clarification_values"] = input.ClarificationValues
 	}
-	origin := c.origin
-	if c.HostProvider == "workbuddy" && c.RequireHostBinding {
-		origin.ExternalRef = "workbuddy:" + input.DriverSessionID
-		origin.ConversationID = ""
-	}
-	if invocation, ok := coreapi.InvocationFromContext(ctx); ok && !(c.HostProvider == "workbuddy" && c.RequireHostBinding) {
-		if strings.TrimSpace(origin.ExternalRef) == "" {
-			origin.ExternalRef = strings.TrimSpace(invocation.ExternalRef)
-		}
-		if strings.TrimSpace(origin.ConversationID) == "" {
-			origin.ConversationID = strings.TrimSpace(invocation.ConversationID)
-		}
-	}
-	if origin.ExternalRef == "" && c.HostProvider == "codex" && c.RequireHostBinding {
-		origin.ExternalRef = "codex:" + input.DriverSessionID
-	}
+	origin := c.startOrigin(ctx, input.DriverSessionID)
 	if origin.ExternalRef != "" {
 		request["origin_ref"] = origin.ExternalRef
 	}
@@ -603,7 +629,7 @@ func (c *Client) Start(ctx context.Context, input StartInput) (StartResult, erro
 			WorkflowID: input.WorkflowID, RevisionID: revisionID,
 			Questions: prepared.Questions, ClarificationValues: prepared.ClarificationValues,
 			MissingClarificationFields: prepared.MissingClarificationFields, MissingInputs: prepared.MissingInputs,
-			AgentInstruction: "No Workflow session has been created. Ask the returned questions using their exact field IDs. Merge the returned clarification_values with the user's answers and submit them as clarification_values to workflow.start, preserving request_context and revision_id. Resolve missing_inputs with actual imported sources via inputs or input_bindings. Use a new idempotency_key when answers or inputs change; preserve the key only for unchanged-payload retries. Do not call workflow.step.begin or open a Workflow panel before a session_id is returned.",
+			AgentInstruction: "No Workflow session has been created. Ask the returned questions using their exact field IDs. When a question has recommended_choice, present that choice first and mark it as recommended. Wait for the user's selection and submit the original choice without the recommendation suffix. Merge the returned clarification_values with the user's answers and submit them as clarification_values to workflow.start, preserving request_context and revision_id. Resolve missing_inputs with actual imported sources via inputs or input_bindings. Use a new idempotency_key when answers or inputs change; preserve the key only for unchanged-payload retries. Do not call workflow.step.begin or open a Workflow panel before a session_id is returned.",
 		}, nil
 	case "", "ready":
 		// Older Core versions returned only preparation_id. Keep that contract
@@ -620,23 +646,49 @@ func (c *Client) Start(ctx context.Context, input StartInput) (StartResult, erro
 		map[string]any{"session_id": input.SessionID}, &consumed); err != nil {
 		return StartResult{}, err
 	}
-	if (c.HostProvider == "codex" || c.HostProvider == "workbuddy") && c.RequireHostBinding {
-		if err := c.BindController(ctx, consumed.SessionID, input.DriverSessionID); err != nil {
-			return StartResult{}, fmt.Errorf("workflow %s was created but controller binding failed: %w; retry workflow.start with idempotency_key=%s and session_id=%s", consumed.SessionID, err, input.IdempotencyKey, consumed.SessionID)
-		}
-	}
-	state, err := c.State(ctx, consumed.SessionID)
-	if err != nil {
-		return StartResult{}, err
+	if strings.TrimSpace(consumed.SessionID) == "" {
+		return StartResult{}, errors.New("Workflow preparation did not return a created session ID")
 	}
 	workflowID := strings.TrimSpace(consumed.WorkflowID)
 	if workflowID == "" {
 		workflowID = input.WorkflowID
 	}
-	return StartResult{
+	result := StartResult{
 		Status: "started", PreparationID: prepared.PreparationID, SessionID: consumed.SessionID, WorkflowID: workflowID,
-		RevisionID: strings.TrimSpace(consumed.RevisionID), State: &state,
-	}, nil
+		RevisionID: strings.TrimSpace(consumed.RevisionID),
+	}
+	if c.RequireHostBinding {
+		result.IdempotencyKey = input.IdempotencyKey
+		result.BindingStatus = "pending"
+		result.AgentInstruction = "The Workflow session was created. Reuse its session_id and idempotency_key with the same workflow.start arguments if binding needs a retry."
+	}
+	return c.finishStart(ctx, result, input.DriverSessionID)
+}
+
+func (c *Client) finishStart(ctx context.Context, result StartResult, driverID string) (StartResult, error) {
+	if c.RequireHostBinding && (c.HostProvider == "codex" || c.HostProvider == "workbuddy") {
+		if err := c.BindController(ctx, result.SessionID, driverID); err != nil {
+			// The successful consume receipt is the retry identity even when
+			// the separate host binding request failed.
+			return result, nil
+		}
+	}
+	state, err := c.State(ctx, result.SessionID)
+	if err != nil {
+		if c.RequireHostBinding {
+			return result, nil
+		}
+		return StartResult{}, err
+	}
+	result.State = &state
+	if c.RequireHostBinding {
+		binding, _ := state.Control["binding"].(map[string]any)
+		if binding["bound"] == true && binding["driver_session_id"] == driverID {
+			result.BindingStatus = "confirmed"
+			result.AgentInstruction = ""
+		}
+	}
+	return result, nil
 }
 
 func (c *Client) Begin(ctx context.Context, input BeginInput) (BeginResult, error) {
@@ -747,22 +799,36 @@ func (c *Client) Complete(ctx context.Context, input CompleteInput) (CompleteRes
 		"executor_ref": input.ExecutorRef, "execution_handle": input.ExecutionHandle,
 	}
 	var result CompleteResult
-	err := c.api.DoJSON(ctx, http.MethodPost, "/workflow-sessions/"+url.PathEscape(input.SessionID)+
-		"/hosted-attempts/"+url.PathEscape(input.ExecutionID)+":complete", payload, &result)
+	var headers http.Header
+	var evidenceError string
+	if c.CollectHostEvidence != nil && input.Outcome == "succeeded" {
+		evidence, collectedHeaders, err := c.CollectHostEvidence(ctx, input)
+		if err != nil {
+			evidenceError = "Native execution evidence could not be verified; independent acceptance must keep unproven execution requirements unknown. Check the paired host and use a fresh worker with the exact step contract."
+		} else {
+			payload["host_evidence"], headers = evidence, collectedHeaders
+		}
+	}
+	err := c.api.DoJSONHeaders(ctx, http.MethodPost, "/workflow-sessions/"+url.PathEscape(input.SessionID)+
+		"/hosted-attempts/"+url.PathEscape(input.ExecutionID)+":complete", payload, &result, headers)
 	if err != nil {
 		return CompleteResult{}, err
 	}
 	c.stopStepLease(input.SessionID, input.ExecutionID, input.ExecutionHandle)
+	result.EvidenceUnavailable = evidenceError
 	result.State, err = c.State(ctx, input.SessionID)
-	if err != nil && result.Control != nil {
+	if err != nil && result.Receipt != nil {
 		// The terminal transaction succeeded. A read outage must not turn it into a failed tool.
 		result.StateUnavailable = true
-		result.State = Projection{SessionID: input.SessionID, Control: result.Control}
+		result.StateError = err.Error()
+		result.Control = nil
+		result.State = Projection{SessionID: input.SessionID}
 		result.State.AgentInstruction = "Completion was accepted. Read workflow.state to refresh the projection before further execution."
 		return result, nil
 	}
 	if result.State.Control != nil {
 		result.Control = result.State.Control
+		result.StateUnavailable, result.StateError = false, ""
 	}
 	return result, err
 }
@@ -827,4 +893,47 @@ func (c *Client) Publish(ctx context.Context, input PublishInput, artifact map[s
 	var result map[string]any
 	err := c.api.DoJSON(ctx, http.MethodPost, "/workflow-sessions/"+url.PathEscape(input.SessionID)+"/hosted-attempts/"+url.PathEscape(input.ExecutionID)+"/artifacts", payload, &result)
 	return result, err
+}
+
+func (c *Client) validateStartDriver(driverID string) error {
+	synchronousBinding := c.RequireHostBinding && (c.HostProvider == "codex" || c.HostProvider == "workbuddy")
+	dshBinding := c.RequireHostBinding && c.HostProvider == "deepseek-harness"
+	if dshBinding && !dshSessionPattern.MatchString(driverID) {
+		return errors.New("DeepSeek Harness must provide the issuing native session ID")
+	}
+	if synchronousBinding {
+		if !codexThreadPattern.MatchString(driverID) {
+			return errors.New("Native driver session UUID is missing; use verified host identity, never the Workflow session_id")
+		}
+		if c.BindController == nil {
+			return errors.New("Workflow host pairing is not configured")
+		}
+	}
+	return nil
+}
+
+func (c *Client) startOrigin(ctx context.Context, driverID string) StartOrigin {
+	dshBinding := c.RequireHostBinding && c.HostProvider == "deepseek-harness"
+	origin := c.origin
+	useNativeOrigin := dshBinding || c.HostProvider == "workbuddy" && c.RequireHostBinding
+	if useNativeOrigin {
+		origin.ExternalRef = c.HostProvider + ":" + driverID
+		origin.ConversationID = ""
+	}
+	if invocation, ok := coreapi.InvocationFromContext(ctx); ok {
+		if !useNativeOrigin && strings.TrimSpace(origin.ExternalRef) == "" {
+			origin.ExternalRef = strings.TrimSpace(invocation.ExternalRef)
+		}
+		// DSH keeps its native origin and the Core conversation from the verified invocation.
+		if (dshBinding || !useNativeOrigin) && strings.TrimSpace(origin.ConversationID) == "" {
+			origin.ConversationID = strings.TrimSpace(invocation.ConversationID)
+		}
+	}
+	if origin.ExternalRef == "" && c.HostProvider == "codex" && c.RequireHostBinding {
+		origin.ExternalRef = "codex:" + driverID
+	}
+	if origin.ExternalRef == "" {
+		origin.ExternalRef = "mcp"
+	}
+	return origin
 }

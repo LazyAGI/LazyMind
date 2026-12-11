@@ -38,6 +38,33 @@ it('can read a shared main-process manager through two desktop windows', async (
   expect(rpc.startTurn).toHaveBeenCalledOnce()
 })
 
+it('continues an RPC conversation with a local history subscription when stream roles are unavailable', async () => {
+  const rpc = Object.assign(() => {}, {
+    getHostId: async () => 'local',
+    getConversation: async () => ({ id: 'thread', resumeState: 'resumed', turns: [] }),
+    getStreamRole: vi.fn().mockRejectedValue(new TypeError("'getStreamRole' is not a function.")),
+    hasLocalHistorySubscription: vi.fn().mockResolvedValue(false),
+    startTurn: vi.fn().mockResolvedValue({ turnId: 'next-turn' }),
+  })
+  vi.stubGlobal('__lazymindCodexManager', rendererManager(rpc))
+  const input = { kind: 'start', threadId: 'thread', clientId: 'client', message: 'continue' }
+
+  await expect(codexOperation(input)).resolves.toMatchObject({ retryable: true })
+  expect(rpc.startTurn).not.toHaveBeenCalled()
+  expect(rpc.hasLocalHistorySubscription).toHaveBeenCalledWith('thread')
+
+  rpc.hasLocalHistorySubscription.mockResolvedValue(true)
+  await expect(codexOperation({ kind: 'read', threadId: 'thread' })).resolves.toMatchObject({ ready: true, owner: false })
+  await expect(codexOperation(input)).resolves.toEqual({ accepted: true, turnId: 'next-turn' })
+
+  const transportError = new Error('RPC closed')
+  rpc.getStreamRole.mockRejectedValueOnce(transportError)
+  rpc.hasLocalHistorySubscription.mockClear()
+  await expect(codexOperation(input)).rejects.toBe(transportError)
+  expect(rpc.hasLocalHistorySubscription).not.toHaveBeenCalled()
+  expect(rpc.startTurn).toHaveBeenCalledOnce()
+})
+
 it.each([false, true])('rejects RPC interruption without an atomic ownership guard (steering=%s)', async (steering) => {
   const liveTurn = { id: 'turn', status: 'inProgress', items: [
     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.start', status: 'completed', result: { structuredContent: { session_id: 'run' } } },

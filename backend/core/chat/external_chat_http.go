@@ -41,14 +41,17 @@ func ListChatExecutors(w http.ResponseWriter, r *http.Request) {
 			}
 			status.Installed, status.HostOnline, status.Available = host.Installed, host.HostOnline, host.Available
 			status.UnavailableReason = host.UnavailableReason
-			var connectedSessions int64
-			if err := store.DB().WithContext(r.Context()).Model(&orm.ExternalAgentSession{}).
-				Where("owner_user_id = ? AND provider = ? AND active = ?", owner, definition.ID, true).
-				Count(&connectedSessions).Error; err != nil {
+			status.UnavailableReasonCode = host.UnavailableReasonCode
+			db := store.DB().WithContext(r.Context())
+			native := db.Model(&orm.ExternalAgentSession{}).Select("1").
+				Where("owner_user_id = ? AND provider = ? AND active = ?", owner, definition.ID, true)
+			managed := db.Model(&orm.Conversation{}).Select("1").
+				Joins("JOIN external_agent_bindings b ON b.conversation_id = conversations.id AND b.created_by_user_id = conversations.create_user_id").
+				Where("conversations.create_user_id = ? AND conversations.deleted_at IS NULL AND conversations.archived_at IS NULL AND b.provider = ? AND b.managed_by_lazymind = ?", owner, definition.ID, true)
+			if err := db.Raw("SELECT EXISTS (?) OR EXISTS (?)", native, managed).Scan(&status.Connected).Error; err != nil {
 				common.ReplyErr(w, err.Error(), http.StatusServiceUnavailable)
 				return
 			}
-			status.Connected = connectedSessions > 0
 		}
 		executors = append(executors, status)
 	}
@@ -72,6 +75,7 @@ func ExternalChatHostStatus(w http.ResponseWriter, r *http.Request) {
 	common.ReplyOK(w, map[string]any{
 		"provider": provider, "installed": status.Installed, "host_online": status.HostOnline,
 		"available": status.Available, "unavailable_reason": status.UnavailableReason,
+		"unavailable_reason_code": status.UnavailableReasonCode,
 	})
 }
 
@@ -82,9 +86,10 @@ func SyncExternalAgentSessions(w http.ResponseWriter, r *http.Request) {
 		HostID               string                          `json:"host_id"`
 		Sessions             []externalcontext.NativeSession `json:"sessions"`
 		Reset                bool                            `json:"reset"`
+		VisibleThreadIDs     []string                        `json:"visible_thread_ids"`
 		SessionAccessEnabled *bool                           `json:"session_access_enabled"`
 	}
-	if owner == "" || !isExternalChatProvider(provider) ||
+	if owner == "" || !common.ExternalConversationSource(provider) ||
 		json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20)).Decode(&input) != nil {
 		common.ReplyErr(w, "invalid external Agent session catalog", http.StatusBadRequest)
 		return
@@ -94,6 +99,12 @@ func SyncExternalAgentSessions(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if input.SessionAccessEnabled != nil && !*input.SessionAccessEnabled {
 		err = service.DisableSessionCatalog(r.Context(), owner, provider)
+	} else if input.VisibleThreadIDs != nil {
+		if provider != ChatExecutorDSH || input.Reset || len(input.Sessions) != 0 {
+			err = externalcontext.ErrInvalidSource
+		} else {
+			err = service.ReconcileDSHSessionCatalog(r.Context(), owner, input.HostID, input.VisibleThreadIDs)
+		}
 	} else {
 		updated, err = service.SyncSessionCatalog(
 			r.Context(), owner, provider, strings.TrimSpace(input.HostID), input.Sessions, input.Reset,
@@ -115,7 +126,7 @@ func SyncExternalAgentSessions(w http.ResponseWriter, r *http.Request) {
 func ListExternalAgentSessions(w http.ResponseWriter, r *http.Request) {
 	owner := store.UserID(r)
 	provider := strings.ToLower(strings.TrimSpace(mux.Vars(r)["provider"]))
-	if owner == "" || !isExternalChatProvider(provider) {
+	if owner == "" || !common.ExternalConversationSource(provider) {
 		common.ReplyErr(w, "unsupported external chat provider", http.StatusBadRequest)
 		return
 	}
@@ -158,7 +169,7 @@ func BindExternalAgentSession(w http.ResponseWriter, r *http.Request) {
 	provider := strings.ToLower(strings.TrimSpace(mux.Vars(r)["provider"]))
 	threadID := strings.TrimSpace(mux.Vars(r)["thread_id"])
 	hostID := strings.TrimSpace(r.URL.Query().Get("host_id"))
-	if owner == "" || !isExternalChatProvider(provider) || hostID == "" || threadID == "" {
+	if owner == "" || !common.ExternalConversationSource(provider) || hostID == "" || threadID == "" {
 		common.ReplyErr(w, "unsupported external chat provider", http.StatusBadRequest)
 		return
 	}
@@ -231,13 +242,16 @@ func ClaimExternalChatRun(w http.ResponseWriter, r *http.Request) {
 	if len(input.UnavailableReason) > 512 {
 		input.UnavailableReason = input.UnavailableReason[:512]
 	}
-	installed, ready := true, true
+	// Earlier CLI hosts omitted both fields. DSH execution requires an explicit
+	// opt-in and readiness report from its paired host.
+	installed, ready := provider != ChatExecutorDSH, provider != ChatExecutorDSH
 	if input.Installed != nil {
 		installed = *input.Installed
 	}
 	if input.Ready != nil {
 		ready = *input.Ready
 	}
+	ready = ready && installed
 	app := newExternalChatApplication(store.DB())
 	if err := app.reportHost(r.Context(), owner, provider, input.HostID, installed, ready, input.UnavailableReason); err != nil {
 		common.ReplyErr(w, err.Error(), http.StatusServiceUnavailable)

@@ -14,6 +14,7 @@ export type OrdinaryTaskState =
   | "outdated";
 
 export interface OrdinaryTaskItem {
+  stageLabel?: string;
   id: string;
   task?: SubAgentTask;
   ordinary?: OrdinaryTaskView;
@@ -107,7 +108,7 @@ function taskState(
   const rawStatus = step?.ordinary?.status || step?.status || task?.ordinary?.status || task?.status;
   const workflowPaused = pausedWorkflowSessionId && (step?.session_id === pausedWorkflowSessionId
     || task?.ordinary?.session_id === pausedWorkflowSessionId);
-  const status = workflowTaskDisplayStatus(rawStatus ?? '', workflowPaused ? 'paused' : undefined);
+  const status = workflowTaskDisplayStatus(rawStatus ?? '', workflowPaused ? 'paused' : undefined, step?.terminal_code);
   if (status === "succeeded") return "complete";
   if (status === "running") return "running";
   if (status === "paused") return "paused";
@@ -169,6 +170,7 @@ export function buildOrdinaryTaskTimeline(
   now = Date.now(),
   plannedCount?: number,
   pausedWorkflowSessionId?: string,
+  stages?: { sessionId?: string; labels?: Record<string, string>; hiddenSteps?: readonly string[] },
 ): OrdinaryTaskTimeline {
   const scopedTasks = currentExecutionTasks(tasks, workflowSteps);
   const taskById = new Map(scopedTasks.map((task) => [task.task_id, task]));
@@ -198,6 +200,22 @@ export function buildOrdinaryTaskTimeline(
           ...attemptTasks.map((task, index) => taskOrder(task, scopedTasks.length + index)),
         )
       : ++stepOnlyOrder;
+    if (selectedAttempt.validity === 'stale') {
+      // No effective attempt remains after rewind. Keep a logical milestone,
+      // not the obsolete task's status, artifacts, progress or execution time.
+      const pending = selectedAttempt.ordinary?.attempt_id == null && selectedAttempt.ordinary?.task_id == null
+        ? selectedAttempt.ordinary : undefined;
+      items.push({
+        id: `workflow:${selectedAttempt.session_id}:${stepId}:pending`,
+        ordinary: pending,
+        step: selectedAttempt,
+        ordinal: 0,
+        retryCount: Math.max(0, attempts.length - 1),
+        state: 'waiting',
+        order: pending?.order ?? order,
+      });
+      continue;
+    }
     items.push({
       id: selectedAttempt.ordinary?.display_key ?? selectedTask?.ordinary?.display_key ?? `workflow:${selectedAttempt.session_id}:${stepId}:${selectedAttempt.id}`,
       ordinary: selectedAttempt.ordinary ?? selectedTask?.ordinary,
@@ -226,21 +244,27 @@ export function buildOrdinaryTaskTimeline(
     });
   });
 
-  items.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
-  items.forEach((item, index) => {
+  const visibleItems = items.filter(item =>
+    !stages?.hiddenSteps?.includes(item.step?.step_id ?? item.ordinary?.workflow_step_id ?? ""));
+  visibleItems.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+  visibleItems.forEach((item, index) => {
     item.ordinal = index + 1;
+    const stepId = item.step?.step_id ?? item.ordinary?.workflow_step_id;
+    if (stages && stepId && (item.step?.session_id ?? item.ordinary?.session_id) === stages.sessionId) {
+      item.stageLabel = stages.labels?.[stepId];
+    }
   });
 
 
-  const effectiveItems = items.filter(item => item.state !== "outdated"
+  const effectiveItems = visibleItems.filter(item => item.state !== "outdated"
     && !["pruned", "bypassed", "stale"].includes(item.ordinary?.status ?? ""));
 
   return {
-    items,
-    groups: groupConcurrentItems(items),
+    items: visibleItems,
+    groups: groupConcurrentItems(visibleItems),
     // Future workflow milestones do not have task records yet. Count them in
     // the summary after execution starts without fabricating task cards.
-    totalCount: effectiveItems.length > 0
+    totalCount: effectiveItems.length > 0 || visibleItems.length < items.length
       ? Math.max(effectiveItems.length, plannedCount ?? 0)
       : 0,
     completedCount: effectiveItems.filter((item) => item.state === "complete").length,
@@ -254,6 +278,7 @@ export function taskCenterDisplayCount(
   workflowSteps: WorkflowSessionStep[] | undefined,
   developerMode: boolean,
   plannedCount?: number,
+  hiddenSteps?: readonly string[],
 ): number {
   return developerMode
     ? tasks.length
@@ -262,5 +287,7 @@ export function taskCenterDisplayCount(
         workflowSteps,
         Date.now(),
         plannedCount,
+        undefined,
+        { hiddenSteps },
       ).totalCount;
 }

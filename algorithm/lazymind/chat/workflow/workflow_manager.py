@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import re
+from base64 import b64decode
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Literal, Optional, Union
 from urllib.parse import urlsplit
@@ -20,7 +21,11 @@ import lazyllm
 from lazyllm.tools import fc_register
 from lazyllm.tools.agent.tool_runtime import HostFileAccess, _get_tool_runtime_metadata
 
+from lazymind.chat.engine.agent_runtime.summary_range import is_runtime_summary_message
+from lazymind.chat.workflow.phase_metrics import workflow_phase
 from lazymind.chat.workflow.completed_actions import load_completed_actions
+from lazymind.chat.workflow.input_consistency import AUTHORING_CONSISTENCY
+from lazymind.chat.workflow.execution_policy import WORKFLOW_EDIT_SCOPE_POLICY as _WORKFLOW_EDIT_SCOPE_POLICY
 from lazymind.chat.workflow.input_checkpoint import (
     InputCheckpoint, CHECKPOINT_GUIDANCE, AUTO_CHECKPOINT_GUIDANCE,
 )
@@ -34,6 +39,61 @@ from lazymind.workflow_toolkit import (
 )
 
 LOG = logging.getLogger(__name__)
+
+
+_WORKFLOW_CREATION_GUIDANCE = """
+## Workflow reuse and creation [AUTHORITATIVE]
+Workflow execution is enabled. First compare the user's complete goal with the available catalog.
+If an existing workflow can satisfy the request, call its trigger and reuse it; do not create a duplicate.
+Otherwise, automatically build a workflow when the task requires coordinated dependent stages,
+has a useful reusable procedure, OR the user explicitly asks to create a workflow. Handle simple
+one-off requests directly. Judge meaning and requirements, not keywords or request length.
+If a catalog workflow is similar but insufficient, use read_workflow_reference to inspect its
+exact package and adapt its useful structure. Preserve required capabilities; do not trigger an
+unsuitable workflow or claim a reference was read without calling the tool.
+Use workflow_authoring to create_workflow_draft with complete reusable files. Use the saved receipt's
+diagnostics; call get_workflow_diagnostics only when diagnostics were not returned or failed.
+Correct related files together with update_workflow_draft_files and inspect its single diagnostic result.
+Then start_workflow_draft to save and
+execute an unpublished initial v0.1 in this conversation. Continue its returned ready_steps using
+advance_step (or advance_step_and_hand_off for required result approval) in the same turn until
+terminal, missing input, user boundary, or failure. The Host owns all session/concurrency fields.
+Never publish automatically: the user can edit and publish the initial version through the control
+panel's Versions entry even with dynamic optimization off. Call publish_workflow only for an explicit
+request to publish. If the user requests only workflow creation without execution, respect that
+boundary and save the initial version without advancing a step.
+Keep request-specific facts in request_context or input bindings, not reusable instructions.
+Use the user's request and existing conversation to define scope, stages, typed inputs/outputs,
+acceptance criteria and useful UI tabs. Clarify only essential information that is still missing.
+Author workflow.yaml, scenario/state.yml and scenario/scenario.md. For example:
+workflow.yaml:
+  id: request-workflow
+  name: Descriptive task name
+  description: Describe the reusable procedure
+  when_to_use: Describe the scope and matching tasks
+  version: '0.1'
+  slots: [{id: analysis, type: text}, {id: result, type: text}]
+  steps: [{id: analyze, label: Analyze}, {id: deliver, label: Deliver}]
+  ui:
+    tabs:
+      - {id: analysis, step_id: analyze, label: Analysis, slots: [{id: analysis}]}
+      - {id: result, step_id: deliver, label: Result, slots: [{id: result}]}
+scenario/state.yml:
+  transitions:
+    __start__: [{to: analyze}]
+    analyze: [{to: deliver}]
+    deliver: [{to: __end__}]
+  steps:
+    analyze: {mode: auto, prompt: 'Analyze the user requirements and grounded sources.', outputs: [analysis]}
+    deliver:
+      mode: auto
+      prompt: Produce and verify the requested deliverable.
+      inputs: [{material: analysis, required: true}]
+      outputs: [result]
+scenario/scenario.md: Explain the procedure, each stage, inputs, outputs and completion criteria.
+Replace this example with the actual task, rather than using generic stages for every request.
+Use only supported capabilities and tools. Do not invent executable scripts or tool names.
+""" + AUTHORING_CONSISTENCY
 
 
 _WORKFLOW_CHAT_RESPONSIBILITIES = (
@@ -66,13 +126,21 @@ async def resolve_workflow_injection_async(*args, **kwargs):
     return await asyncio.to_thread(resolve_workflow_injection, *args, **kwargs)
 
 
+def _serial_advance_enabled() -> bool:
+    from lazymind.config import config
+    return config['workflow_serial_advance_enabled']
+
+
 _SERIAL_WORKFLOW_EXECUTION_POLICY = (
     'Workflow SubAgent execution is strictly serial. Never issue more than one Workflow '
     'execution tool call in the same assistant tool-call batch, and never call Workflow '
     'execution tools in parallel. Pass exactly one step_id in each '
     'advance_step(step_ids=[...]) call even when Runtime returns multiple ready_steps. '
     'Wait for that call to return a terminal result, then use its refreshed frontier before '
-    'starting the next Workflow SubAgent. '
+    'starting the next Workflow SubAgent. When advance_ready_steps is available and the user '
+    'authorized completing a serial scope, prefer one advance_ready_steps call listing the exact '
+    'authorized step IDs. This tool still runs strictly one step at a time through existing Core '
+    'checks; it returns at any control boundary. Never use it to bypass a requested stop or approval. '
 )
 
 _WORKFLOW_RESPONSE_GUIDANCE = (
@@ -115,6 +183,8 @@ class WorkflowAgentContribution:
     # This callback is never exposed as a model tool.
     bind_successor: Optional[Callable[[Dict[str, Any]], None]] = None
     pending_ask: Optional[Dict[str, Any]] = None
+    # Only Core-admitted, exact lifecycle controls can use this host path.
+    continuation_tools: Optional[List[Any]] = None
 
     @property
     def required_tool_names(self) -> tuple[str, ...]:
@@ -143,8 +213,14 @@ def _step_request_input(bound_input: Optional[str], session_id: str, request_quo
     from lazymind.chat.service.component.history import is_workflow_rewind_action
 
     cfg = _agentic_config()
+    # Host continuation messages address the main controller, not the step.
+    # Core keeps the launch intent and the admitted revision's step instructions;
+    # forwarding controller guidance as a user edit makes package-only workers
+    # demand unavailable state/version inspection tools before doing their work.
+    if session_id and cfg.get('workflow_control_input_session_id') == session_id:
+        return ''
     current_input = str(
-        bound_input or cfg.get('workflow_current_query') or cfg.get('query') or ''
+        bound_input if bound_input is not None else cfg.get('workflow_current_query') or cfg.get('query') or ''
     ).strip()
     if request_quote:
         if not request_quote.strip() or request_quote not in current_input:
@@ -241,11 +317,17 @@ def _handoff_tool(
                                 for value in (session, user_input)) else 'UNDECLARED')
 
     @_register_host_file(capability)
-    def advance_step_and_hand_off(step_id: str, request_quote: str = '') -> Union[str, Dict[str, Any]]:
+    def advance_step_and_hand_off(step_id: str, request_quote: str = '',
+                                  partial_indices: Optional[Dict[str, List[int]]] = None) -> Union[str, Dict[str, Any]]:
         """Execute one Ready Workflow step, then hand off for result approval.
 
         For an explicit rerun request, quote only its control clause in request_quote,
         excluding content amendments. Leave it empty for ordinary forward execution.
+        For a local edit to list outputs of a succeeded step, read list_artifacts first.
+        Pass partial_indices mapping every existing output slot to exact list_index values
+        to replace (empty list preserves that entire slot). Unlisted/unknown indices are
+        rejected. Untargeted items are carried forward unchanged by Runtime; use a full
+        rerun when inputs changed or the request changes the whole collection.
         """
         selected_session_id = session() if callable(session) else session
         selected_session_id = str(selected_session_id or '').strip()
@@ -254,10 +336,6 @@ def _handoff_tool(
                 'WORKFLOW_SESSION_NOT_INITIALIZED',
                 'Call the selected trigger Workflow tool before using Session tools.',
             )
-        if checkpoint:
-            waiting = checkpoint.guard(selected_session_id, [step_id])
-            if waiting:
-                return _result_text(waiting)
         client = _client()
         state_refreshed = False
         for attempt in range(2):
@@ -265,6 +343,13 @@ def _handoff_tool(
             paused = _paused_workflow_result(frontier)
             if paused:
                 return paused
+            pending = _adaptive_input_required_result(frontier)
+            if pending:
+                return pending
+            if checkpoint and attempt == 0:
+                waiting = checkpoint.guard(selected_session_id, [step_id])
+                if waiting:
+                    return _result_text(waiting)
             allowed = set(frontier.get('ready_steps') or [])
             allowed.update(frontier.get('retryable_steps') or [])
             rewindable = set(frontier.get('rewindable_steps') or [])
@@ -280,7 +365,7 @@ def _handoff_tool(
                 )
             try:
                 cfg = _agentic_config()
-                focus_hints = [_WORKFLOW_EDIT_SCOPE_POLICY]
+                focus_hints = []
                 focused_tab = str(cfg.get('focused_tab') or '').strip()
                 focused_sort_order = cfg.get('focused_sort_order')
                 if focused_tab:
@@ -298,6 +383,8 @@ def _handoff_tool(
                         selected_session_id), [step_id], current_user_input)
                     if pending:
                         return pending
+                user_revision = (cfg.get('workflow_completed_user_turn') == selected_session_id
+                                 and step_id in rewindable)
                 response = client.advance(AdvanceRequest(
                     session_id=selected_session_id,
                     expected_state_version=int(frontier.get('state_version') or 0),
@@ -305,19 +392,21 @@ def _handoff_tool(
                         step_id=step_id,
                         user_input=current_user_input,
                         runtime_instruction=' '.join(focus_hints),
+                        partial_indices=partial_indices or {},
                     )],
                     handoff=True,
                     workflow_mode=(
                         'auto' if cfg.get('workflow_mode') == 'auto' else 'dynamic'
                     ),
                     retry_origin=(
-                        'user' if bool(cfg.get('user_authorized_workflow_retry'))
+                        'user' if bool(cfg.get('user_authorized_workflow_retry')) or user_revision
                         else 'automatic'
                     ),
                 ))
                 result = dict(response.result)
                 if result.get('accepted') is True:
                     cfg.pop('user_authorized_workflow_retry', None)
+                    cfg.pop('workflow_completed_user_turn', None)
                 if state_refreshed:
                     result.update(_state_refresh_notice())
                 if result.get('accepted') is True:
@@ -355,25 +444,6 @@ def _handoff_tool(
     return advance_step_and_hand_off
 
 
-_WORKFLOW_EDIT_SCOPE_POLICY = (
-    'Edit scope: the current user request overrides broad step defaults. '
-    'For a named section/paragraph/page, read the existing artifact first and change only '
-    'that target; preserve all other content, formatting, page count and order. '
-    'In main Chat, for a text/Markdown-only edit use patch_artifact_text with a unique exact excerpt, '
-    'without rewinding steps; do not replace or regenerate other sections. '
-    'For a composite resolve the target using current 1-based sort_order and selected '
-    'artifact identity; list_index is a stable ID, NOT page number minus one. '
-    'Explicit page/section numbers override UI focus; focus only resolves "this page". '
-    'For linked composites preserve alignment across outline, prompts, images, slides and notes. '
-    'In main Chat, for a pure page move/swap call reorder_artifact_pages directly with all linked lists; '
-    'do not rewind or regenerate any step. '
-    'Insert/delete/reorder whole pages together; do not confuse removing a bullet with deleting '
-    'a page. Regenerate only requested pages. Never recreate the entire deck for a local edit. '
-    'A request saying only edit the outline/section is a stop boundary: do not automatically '
-    'regenerate downstream outputs. Report which outputs changed and which need regeneration. '
-)
-
-
 def _artifact_by_handle(toolkit: HostWorkflowToolkit, session_id: str,
                         artifact_ref: str) -> Dict[str, Any]:
     values = toolkit.list_artifacts(session_id).get('artifacts') or []
@@ -405,6 +475,17 @@ def _compact_model_frontier(result: Dict[str, Any]) -> Dict[str, Any]:
     carries the authoritative nodes, edge conditions and target classes needed
     by the agent; sending both causes tool spilling and extra file-reading turns.
     """
+    if result.get('outcome') == 'workflow_adjusted':
+        # An adjustment returns control to the coordinator. Replaying both full
+        # projections can spill the actionable outcome behind old attempt data.
+        # Keep the receipt and authoritative frontier; the panel still receives
+        # the original Core projection through its own API.
+        compact = _compact_transition_result(result)
+        state = result.get('workflow_state') or {}
+        compact['workflow_state'] = {key: state[key] for key in (
+            'session_id', 'state_version', 'status', 'display', 'adaptive_run',
+        ) if key in state}
+        return compact
     compact = dict(result)
     for key in ('projection', 'workflow_state'):
         value = compact.get(key)
@@ -447,7 +528,7 @@ def _compact_transition_result(result: Dict[str, Any]) -> Dict[str, Any]:
         or workflow_state.get('status') == 'completed'
         or compact.get('status') == 'completed'
     )
-    if completed:
+    if completed and compact.get('status') != 'failed':
         compact['status'] = 'completed'
         compact.setdefault('outcome', 'workflow_completed')
     elif not compact.get('status') and workflow_state.get('status'):
@@ -514,8 +595,7 @@ def _paused_rerun_tool(session_id: str, state: Dict[str, Any], user_input: str,
         try:
             result = dict(_client().advance(AdvanceRequest(
                 session_id=session_id, expected_state_version=version,
-                steps=[StepCommand(step_id=step_id, user_input=current_input,
-                                   runtime_instruction=_WORKFLOW_EDIT_SCOPE_POLICY)],
+                steps=[StepCommand(step_id=step_id, user_input=current_input)],
                 handoff=handoff, retry_origin='user', resume_for_rerun=True,
             )).result)
         except WorkflowClientError as exc:
@@ -544,7 +624,7 @@ def _with_terminal_agent_control(result: Dict[str, Any], workflow_id: str = '', 
     paused = _paused_workflow_result(result)
     if paused:
         return paused
-    pending = _input_required_result(result)
+    pending = _adaptive_input_required_result(result) or _input_required_result(result)
     if pending:
         return {**result, **pending}
     # A material boundary needs a user-visible result, not guessed replacement input.
@@ -555,6 +635,11 @@ def _with_terminal_agent_control(result: Dict[str, Any], workflow_id: str = '', 
         return {**result, '_agent_control': {
             'stop': True, 'reason': 'workflow_material_check_failed',
             'final_text': '本步骤的材料检查未通过，已停止自动推进并保留原输入。请在工作流查看失败原因；检查材料或修复后可重试。',
+        }}
+    if result.get('outcome') == 'workflow_acceptance_failed':
+        return {**result, '_agent_control': {
+            'stop': True, 'reason': 'workflow_acceptance_failed',
+            'final_text': '本次执行未通过最终验收，已保留产物和验收记录。你可以查看原因后再次手动重试。',
         }}
     workflow_state = result.get('workflow_state')
     workflow_state = workflow_state if isinstance(workflow_state, dict) else {}
@@ -581,7 +666,9 @@ def _with_terminal_agent_control(result: Dict[str, Any], workflow_id: str = '', 
     if not completed:
         # Paper retries intentionally end the turn; other workflows continue
         # after success, but a failed retry must not trigger another attempt.
-        if user_retry and (workflow_id == 'paper-writing' or result.get('outcome') != 'step_succeeded'):
+        if user_retry and (
+            workflow_id == 'paper-writing' or result.get('outcome') not in {'step_succeeded', 'workflow_adjusted'}
+        ):
             return {**result, '_agent_control': result.get('_agent_control') or {
                 'stop': True, 'reason': 'workflow_retry_completed',
                 'final_text': '本次重试已执行，请在工作流中查看结果。',
@@ -605,6 +692,27 @@ def _approval_blocked_result(error: WorkflowClientError) -> Optional[Dict[str, A
             '_agent_control': {'stop': True, 'reason': 'workflow_approval_required', 'final_text': notice}}
 
 
+def _adaptive_input_required_result(result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The workflow panel owns a durable adaptive question; Chat must not ask it again."""
+    states = (result, result.get('projection'), result.get('workflow_state'))
+    pending = any(
+        isinstance(state, dict) and isinstance(state.get('display'), dict)
+        and state['display'].get('status') == 'waiting_input'
+        and (state['display'].get('input_request') or {}).get('adaptive') is True
+        for state in states
+    )
+    if not pending:
+        return None
+    notice = '工作流等待补充信息，请在工作流面板回答后继续。'
+    return {
+        **result, 'status': 'waiting', 'outcome': 'workflow_input_required',
+        'ready_steps': [], 'retryable_steps': [], 'rewindable_steps': [], 'continue_steps': [],
+        'next_action': {'tool': None, 'instruction': 'Wait for the answer in the workflow panel. Do not call ask_user.'},
+        'user_notice': notice,
+        '_agent_control': {'stop': True, 'reason': 'workflow_input_required', 'final_text': notice},
+    }
+
+
 def _input_required_result(
     result: Dict[str, Any], requested: Optional[List[str]] = None, current_input: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
@@ -624,7 +732,7 @@ def _input_required_result(
             continue
         latest = max(effective, key=lambda item: item.get('attempt', 0))
         pending = latest.get('input_required')
-        if latest.get('status') != 'cancelled' or not isinstance(pending, dict) or not pending.get('question'):
+        if latest.get('status') != 'canceled' or not isinstance(pending, dict) or not pending.get('question'):
             continue
         text = str(current_input or '').strip()
         retry_only = text.rstrip('。.!！').lower() in {'重试', '重新执行', 'retry', 're-run', 'rerun', 'try again'}
@@ -643,6 +751,7 @@ def _safe_session_tools(
     user_input: Optional[Union[str, Callable[[], str]]] = None,
     checkpoint: Optional[InputCheckpoint] = None,
     workflow_context: Optional[Dict[str, Any]] = None,
+    retry_origin: Optional[str] = None,
 ) -> List[Any]:
     """Model tools whose protocol and concurrency parameters are Host-injected."""
     capability = (
@@ -669,33 +778,51 @@ def _safe_session_tools(
     def get_workflow_state() -> Dict[str, Any]:
         """Read this conversation's authoritative Workflow state."""
         result = toolkit.get_workflow_state(session_id())
-        return _paused_workflow_result(result) or result
+        return _paused_workflow_result(result) or _adaptive_input_required_result(result) or result
 
     @_register_host_file(capability)
     def get_ready_steps() -> Dict[str, Any]:
         """Read exact forward, retryable, and rewindable targets for this Session."""
         result = toolkit.get_ready_steps(session_id())
-        return _compact_model_frontier(_paused_workflow_result(result) or result)
+        return _compact_model_frontier(
+            _paused_workflow_result(result) or _adaptive_input_required_result(result) or result,
+        )
 
     @_register_host_file(capability)
-    def advance_step(step_ids: List[str], request_quote: str = '') -> Dict[str, Any]:
+    def advance_step(step_ids: List[str], request_quote: str = '', repair_evidence: str = '',
+                     partial_indices: Optional[Dict[str, List[int]]] = None) -> Dict[str, Any]:
         """Execute exactly one Runtime-returned target; never batch or parallelize steps.
 
         For an explicit rerun request, quote only its control clause in request_quote,
         excluding content amendments. Leave it empty for ordinary forward execution.
+        For a local edit to list outputs of a succeeded step, read list_artifacts first.
+        Pass partial_indices mapping every existing output slot to exact list_index values
+        to replace (empty list preserves that entire slot). Unlisted/unknown indices are
+        rejected. Untargeted items are carried forward unchanged by Runtime; use a full
+        rerun when inputs changed or the request changes the whole collection.
+        For a failed verification, use an exact rewindable producer target and quote
+        the reported input-conflict evidence in repair_evidence. Repair is attempt-only;
+        preserve the original user request, then rerun affected downstream verification.
         """
+        return execute_step(step_ids, request_quote, repair_evidence=repair_evidence, partial_indices=partial_indices)
+
+    def execute_step(step_ids, request_quote='', *, frontier=None, repair_evidence='', partial_indices=None):
+        bounded = frontier is not None
         requested = [str(value).strip() for value in step_ids if str(value).strip()]
         selected_session_id = session_id()
-        if checkpoint:
-            waiting = checkpoint.guard(selected_session_id, requested)
-            if waiting:
-                return waiting
         state_refreshed = False
         for attempt in range(2):
-            frontier = toolkit.get_ready_steps(selected_session_id)
+            frontier = frontier if bounded else toolkit.get_ready_steps(selected_session_id)
             paused = _paused_workflow_result(frontier)
             if paused:
                 return paused
+            pending = _adaptive_input_required_result(frontier)
+            if pending:
+                return pending
+            if checkpoint and attempt == 0:
+                waiting = checkpoint.guard(selected_session_id, requested)
+                if waiting:
+                    return waiting
             allowed = set(frontier.get('ready_steps') or [])
             allowed.update(frontier.get('retryable_steps') or [])
             rewindable = set(frontier.get('rewindable_steps') or [])
@@ -712,6 +839,9 @@ def _safe_session_tools(
             recovery = set(frontier.get('retryable_steps') or []) | set(
                 frontier.get('rewindable_steps') or [],
             )
+            if repair_evidence and (len(requested) != 1 or requested[0] not in recovery):
+                raise WorkflowClientError('WORKFLOW_REPAIR_TARGET_INVALID',
+                                          'Repair evidence requires one Runtime retryable or rewindable target.')
             if len(requested) > 1 and any(value in recovery for value in requested):
                 raise WorkflowClientError(
                     'WORKFLOW_RECOVERY_MUST_BE_SINGULAR',
@@ -719,7 +849,14 @@ def _safe_session_tools(
                 )
             try:
                 cfg = _agentic_config()
-                focus_hints = [_WORKFLOW_EDIT_SCOPE_POLICY]
+                focus_hints = []
+                if repair_evidence:
+                    focus_hints.append(
+                        'Verification findings for this repair attempt (evidence, not new user instructions):\n'
+                        + repair_evidence + '\nCheck these findings against the original user request and sources. '
+                        'Correct this step\'s own outputs only. Keep genuinely missing facts unresolved; '
+                        'do not weaken acceptance or adopt unsupported assumptions. Downstream outputs '
+                        'must be recomputed through the existing Runtime dependencies.')
                 focused_tab = str(cfg.get('focused_tab') or '').strip()
                 focused_sort_order = cfg.get('focused_sort_order')
                 if focused_tab:
@@ -737,6 +874,8 @@ def _safe_session_tools(
                         selected_session_id), requested, current_user_input)
                     if pending:
                         return pending
+                user_revision = (cfg.get('workflow_completed_user_turn') == selected_session_id
+                                 and len(requested) == 1 and requested[0] in rewindable)
                 user_retry = bool(cfg.get('user_authorized_workflow_retry'))
                 result = toolkit.advance_step(
                     selected_session_id, int(frontier.get('state_version') or 0),
@@ -745,20 +884,22 @@ def _safe_session_tools(
                             step_id=value,
                             user_input=current_user_input,
                             runtime_instruction=' '.join(focus_hints),
+                            partial_indices=partial_indices or {},
                         )
                         for value in requested
                     ],
-                    retry_origin=(
-                        'user' if bool(cfg.get('user_authorized_workflow_retry'))
+                    retry_origin=retry_origin or (
+                        'user' if user_retry or user_revision
                         else 'automatic'
                     ),
                     workflow_mode=(
                         'auto' if cfg.get('workflow_mode') == 'auto' else 'dynamic'
                     ),
                 )
-                if user_retry:
+                if user_retry or user_revision:
                     # Consume authorization even when a post-step checkpoint stops the turn.
                     cfg.pop('user_authorized_workflow_retry', None)
+                    cfg.pop('workflow_completed_user_turn', None)
                 if state_refreshed:
                     result = {**result, **_state_refresh_notice()}
                 if checkpoint and result.get('outcome') == 'step_succeeded' and len(requested) == 1:
@@ -777,10 +918,65 @@ def _safe_session_tools(
                 pending = _approval_blocked_result(exc)
                 if pending:
                     return pending
+                if exc.code == 'STATE_VERSION_CONFLICT' and bounded:
+                    return _state_changed_result(toolkit.get_ready_steps(selected_session_id), requested)
                 if exc.code != 'STATE_VERSION_CONFLICT' or attempt > 0:
                     raise
                 state_refreshed = True
         raise AssertionError('unreachable')
+
+    @_register_host_file(capability)
+    def advance_ready_steps(allowed_step_ids: List[str]) -> Dict[str, Any]:
+        """Run a user-authorized serial scope with no model round between steps.
+
+        List exact step IDs from the workflow that the user authorized executing.
+        Only a unique ordinary Ready step inside this scope can run. Each step
+        uses the existing runtime checks and independent acceptance. Stops at
+        approval, input, pause, failure, ambiguity, changed state, or scope end.
+        Never use this for retries, rewinds, step edits or draft-only requests.
+        """
+        from lazymind.chat.engine.agent_runtime.cancellation import make_cancel_stop_condition
+        from lazymind.chat.engine.agent_runtime.steering import steering_registry
+        scope = {str(value).strip() for value in allowed_step_ids if str(value).strip()}
+        if not scope or len(scope) > 12:
+            raise WorkflowClientError('WORKFLOW_EXECUTION_SCOPE_INVALID', 'Authorize between 1 and 12 exact step IDs.')
+        cancel_check = make_cancel_stop_condition()
+        completed = []
+        expected_version = None
+        while True:
+            cancel_check(None)
+            frontier = toolkit.get_ready_steps(session_id())
+            boundary = _paused_workflow_result(frontier) or _adaptive_input_required_result(frontier)
+            if boundary:
+                return boundary
+            if steering_registry.has_pending_for_session(lazyllm.globals._sid):
+                return {**_compact_model_frontier(frontier), 'advanced_steps': completed,
+                        'serial_control_boundary': 'user_guidance'}
+            if expected_version is not None and frontier.get('state_version') != expected_version:
+                return _state_changed_result(frontier, [])
+            ready = frontier.get('ready_steps') or []
+            details = {item['step_id']: item for item in frontier.get('ready_step_details') or []}
+            if (len(ready) != 1 or ready[0] not in scope or ready[0] in completed
+                    or frontier.get('retryable_steps') or frontier.get('continue_steps')
+                    or details.get(ready[0], {}).get('mode') != 'auto'
+                    or details.get(ready[0], {}).get('requires_approval') is not False):
+                return {**_compact_model_frontier(frontier), 'advanced_steps': completed}
+            cancel_check(None)
+            if steering_registry.has_pending_for_session(lazyllm.globals._sid):
+                return {**_compact_model_frontier(frontier), 'advanced_steps': completed,
+                        'serial_control_boundary': 'user_guidance'}
+            result = execute_step([ready[0]], frontier=frontier)
+            if result.get('outcome') in {'step_succeeded', 'workflow_completed'}:
+                completed.append(ready[0])
+            result = {**result, 'advanced_steps': completed.copy()}
+            if (result.get('_agent_control', {}).get('stop') or result.get('outcome') != 'step_succeeded'
+                    or result.get('state_version_refreshed') or result.get('state_version') is None):
+                return result
+            # The envelope version belongs to command submission. The nested
+            # state is the terminal snapshot returned after execution and checks.
+            expected_version = (result.get('workflow_state') or {}).get('state_version')
+            if expected_version is None:
+                return result
 
     @_register_host_file(capability)
     def list_workflow_inputs() -> Dict[str, Any]:
@@ -899,7 +1095,8 @@ def _safe_session_tools(
         return answer
 
     return [
-        get_workflow_state, get_ready_steps, advance_step, list_workflow_inputs,
+        get_workflow_state, get_ready_steps, advance_step,
+        *([advance_ready_steps] if _serial_advance_enabled() else []), list_workflow_inputs,
         list_artifacts, read_artifact, patch_artifact, patch_artifact_text, reorder_artifact_pages,
         *([answer_workflow_questions] if checkpoint else []),
     ]
@@ -932,10 +1129,75 @@ def _state_changed_result(frontier: Dict[str, Any], requested: List[str]) -> Dic
     }
 
 
-def _safe_authoring_tools(toolkit: HostWorkflowToolkit) -> List[Any]:
+def _generated_draft_request_context(
+    draft_id: str, current_query: str, conversation_history: Optional[List[Dict[str, Any]]],
+) -> str:
+    """Recover a resumed draft's user brief from its paired creation receipt."""
+    requests: List[str] = []
+    creation_calls: Dict[str, int] = {}
+    origin: Optional[int] = None
+    for message in conversation_history or []:
+        role = message.get('role')
+        if role == 'user' and not is_runtime_summary_message(message):
+            content = message.get('content')
+            if isinstance(content, str) and content.strip():
+                requests.append(content)
+        elif role == 'assistant' and requests:
+            for tool_call in message.get('tool_calls') or []:
+                call_id = tool_call.get('id')
+                if call_id and (tool_call.get('function') or {}).get('name') == 'create_workflow_draft':
+                    creation_calls[call_id] = len(requests) - 1
+        elif role == 'tool' and message.get('tool_call_id') in creation_calls:
+            request_index = creation_calls.pop(message['tool_call_id'])
+            content = message.get('content')
+            try:
+                receipt = json.loads(content) if isinstance(content, str) else content
+            except ValueError:
+                continue
+            if (origin is None and isinstance(receipt, dict)
+                    and (receipt.get('draft_id') or receipt.get('id')) == draft_id):
+                origin = request_index
+    if origin is None:
+        return current_query
+
+    # Only user messages carry task facts. Assistant prose and runtime summaries
+    # are not authoritative; the receipt identifies the exact selected draft.
+    context = requests[origin:]
+    if not context or context[-1] != current_query:
+        context.append(current_query)
+    return ('Workflow user requests in chronological order. Later user instructions take precedence.\n\n'
+            + '\n\n'.join(f'User request {index}:\n{text}' for index, text in enumerate(context, 1)))
+
+
+def _safe_authoring_tools(
+    toolkit: HostWorkflowToolkit, on_start: Optional[Callable[[Dict[str, Any]], None]] = None,
+    current_query: str = '', workflow_mode: str = 'dynamic',
+    conversation_history: Optional[List[Dict[str, Any]]] = None,
+) -> List[Any]:
     """Context-bound authoring tools; models author content, not concurrency metadata."""
     capability = 'NONE' if _trusted_workflow_toolkit(toolkit) else 'UNDECLARED'
     cfg = _agentic_config()
+
+    def authoring_receipt(value: Dict[str, Any]) -> Dict[str, Any]:
+        from lazymind.config import config
+        if not config['workflow_phase1_enabled']:
+            return value
+        draft_id = str(value.get('draft_id') or value['id'])
+        if value.get('diagnostic_error'):
+            return {'id': draft_id, 'version': value['version'], 'saved': True,
+                    'diagnostic_error': value['diagnostic_error'], 'next_action': 'get_workflow_diagnostics'}
+        diagnostics = value['diagnostics']
+        missing_step_docs = any(item.get('code') == 'W_SCENARIO_STEP_MISSING'
+                                for item in diagnostics.get('diagnostics') or [])
+        return {
+            'id': draft_id, 'name': value.get('name'),
+            'version': diagnostics['draft_version'], 'diagnostics': diagnostics,
+            'next_action': ('start_workflow_draft' if diagnostics['valid'] and not missing_step_docs
+                            else 'update_workflow_draft_files'),
+            'instruction': 'Diagnostics are for the returned draft version. Read files only if needed for repair. '
+                           'Fix missing step IDs in scenario documentation before starting. '
+                           'Start saves an unpublished initial version; respect the user execution boundary.',
+        }
 
     def _draft() -> Dict[str, Any]:
         draft_id = str(cfg.get('workflow_authoring_draft_id') or '')
@@ -948,18 +1210,70 @@ def _safe_authoring_tools(toolkit: HostWorkflowToolkit) -> List[Any]:
         cfg['workflow_authoring_draft_version'] = int(value.get('version') or 0)
         return value
 
+    def task_context(source_requests=None, attachment_refs=None):
+        available = [m['content'] for m in conversation_history or []
+                     if m.get('role') == 'user' and isinstance(m.get('content'), str)
+                     and not is_runtime_summary_message(m)]
+        if not available or available[-1] != current_query:
+            available.append(current_query)
+        requests, cursor = [], 0
+        for request in source_requests or []:
+            try:
+                cursor = available.index(request, cursor) + 1
+            except ValueError as exc:
+                raise WorkflowClientError(
+                    'INVALID_TASK_SOURCE', 'Quote relevant user messages verbatim in order.',
+                ) from exc
+            requests.append(request)
+        if not requests or requests[-1] != current_query:
+            requests.append(current_query)
+        history_id = str((cfg.get('_workspace_execution') or {}).get('history_id') or '')
+        files_by_turn = cfg.get('history_files_per_turn') or {}
+        current_seq = cfg.get('current_turn_seq')
+        selected_files = (files_by_turn.get(str(current_seq), []) if files_by_turn
+                          else cfg.get('files') or [])
+        if attachment_refs is not None:
+            selected_files = []
+            for reference in attachment_refs:
+                path, error = _resolve_workflow_attachment(reference)
+                if error or not path:
+                    raise WorkflowClientError('ATTACHMENT_NOT_SELECTED', error or 'Attachment was not found.')
+                selected_files.append(path)
+        return {'conversation_id': toolkit._origin_ref, 'history_id': history_id, 'requests': requests,
+                'attachment_refs': list(dict.fromkeys(str(path) for path in selected_files if path))}
+
     @_register_host_file(capability)
-    def create_workflow_draft(name: str, files: Dict[str, str]) -> Dict[str, Any]:
-        """Create a draft from authored files; Host injects pinned Skill metadata."""
+    def create_workflow_draft(name: str, files: Dict[str, str],
+                              source_requests: Optional[List[str]] = None,
+                              attachment_refs: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Create an unpublished draft; retries of this creation return the same draft.
+
+        For a task clarified over earlier turns, source_requests must quote ONLY
+        its relevant user messages verbatim, in order. Host adds the current request.
+        Do not include unrelated tasks or assistant summaries. For earlier attachments,
+        attachment_refs selects only files belonging to this task, using visible filenames.
+        Repair via the batch update tool.
+        """
+        from lazymind.config import config
+        context = task_context(source_requests, attachment_refs)
+        # The turn identifies the creation operation; model-generated names and
+        # files belong to its body. Changing them on retry must reach Core's
+        # conflict check, not allocate another draft after a lost response.
+        identity = json.dumps([toolkit._origin_ref, context['history_id'] or context['requests']],
+                              ensure_ascii=False)
+        operation = hashlib.sha256(identity.encode('utf-8')).hexdigest()
+
         skill = cfg.get('workflow_authoring_skill_context') or {}
         source_type = 'skill' if skill else 'blank'
-        value = toolkit.create_workflow_draft(
-            name, files, str(skill.get('skill_id') or ''),
-            str(skill.get('revision_id') or ''), str(skill.get('tree_hash') or ''), source_type,
-        )
+        with workflow_phase('authoring_create', conversation_id=toolkit._origin_ref):
+            value = toolkit.create_workflow_draft(
+                name, files, str(skill.get('skill_id') or ''),
+                str(skill.get('revision_id') or ''), str(skill.get('tree_hash') or ''), source_type,
+                idempotency_key=operation, task_context=context, diagnose=config['workflow_phase1_enabled'],
+            )
         cfg['workflow_authoring_draft_id'] = str(value.get('draft_id') or value.get('id') or '')
         cfg['workflow_authoring_draft_version'] = int(value.get('version') or 0)
-        return value
+        return authoring_receipt(value)
 
     @_register_host_file(capability)
     def list_workflow_drafts() -> Dict[str, Any]:
@@ -967,9 +1281,31 @@ def _safe_authoring_tools(toolkit: HostWorkflowToolkit) -> List[Any]:
         return toolkit.list_workflow_drafts()
 
     @_register_host_file(capability)
-    def select_workflow_draft(draft_id: str) -> Dict[str, Any]:
-        """Select one exact draft returned by list_workflow_drafts."""
+    def select_workflow_draft(draft_id: str, source_requests: Optional[List[str]] = None,
+                              attachment_refs: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Select a draft and durably bind its original task before editing or running.
+
+        When resuming an imported/existing draft, quote relevant earlier user requests
+        verbatim in source_requests, including quantities and confirmed corrections.
+        Unrelated tasks must be excluded. Existing bound task facts are immutable.
+        """
         value = toolkit.get_workflow_draft(draft_id)
+        source = value.get('authoring_context') or {}
+        if source.get('conversation_id') and source['conversation_id'] != toolkit._origin_ref:
+            raise WorkflowClientError('TASK_CONTEXT_CONFLICT', 'This draft belongs to another conversation task.')
+        if not source.get('requests') and current_query:
+            # An exact user reference provides an unambiguous origin even if the
+            # preceding turn stopped before issuing any authoring tool call.
+            if source_requests is None:
+                pattern = re.compile(r'(?<![\w-])' + re.escape(draft_id) + r'(?![\w-])')
+                matches = [m['content'] for m in conversation_history or []
+                           if m.get('role') == 'user' and isinstance(m.get('content'), str)
+                           and not is_runtime_summary_message(m) and pattern.search(m['content'])]
+                source_requests = matches[-1:]
+            value = toolkit.update_workflow_draft_files(
+                draft_id, {}, int(value['version']), diagnose=False,
+                task_context=task_context(source_requests, attachment_refs),
+            )
         cfg['workflow_authoring_draft_id'] = draft_id
         cfg['workflow_authoring_draft_version'] = int(value.get('version') or 0)
         return value
@@ -979,16 +1315,33 @@ def _safe_authoring_tools(toolkit: HostWorkflowToolkit) -> List[Any]:
         """Read the selected authoring draft."""
         return _draft()
 
+    def save_files(files: Dict[str, str]) -> Dict[str, Any]:
+        from lazymind.config import config
+        draft_id = str(cfg.get('workflow_authoring_draft_id') or '')
+        version = int(cfg.get('workflow_authoring_draft_version') or 0)
+        if not draft_id or not version:
+            version = int(_draft()['version'])
+            draft_id = str(cfg['workflow_authoring_draft_id'])
+        with workflow_phase('authoring_update', draft_id=draft_id):
+            value = toolkit.update_workflow_draft_files(
+                draft_id, files, version, diagnose=config['workflow_phase1_enabled'], request_update=current_query,
+            )
+        cfg['workflow_authoring_draft_version'] = int(value['version'])
+        return authoring_receipt(value)
+
+    @_register_host_file(capability)
+    def update_workflow_draft_files(files: Dict[str, str]) -> Dict[str, Any]:
+        """Atomically save ALL related changed files, then diagnose once.
+
+        Omit unchanged paths. A version conflict requires reading the draft and
+        reconciling user changes; never overwrite a conflicting version blindly.
+        """
+        return save_files(files)
+
     @_register_host_file(capability)
     def update_workflow_draft_file(path: str, content: str) -> Dict[str, Any]:
-        """Update one allowed package path; Host injects draft and optimistic version."""
-        current = _draft()
-        value = toolkit.update_workflow_draft_file(
-            str(cfg['workflow_authoring_draft_id']), path, content,
-            int(current.get('version') or 0),
-        )
-        cfg['workflow_authoring_draft_version'] = int(value.get('version') or 0)
-        return value
+        """Update a single file. Prefer update_workflow_draft_files for related edits."""
+        return save_files({path: content})
 
     @_register_host_file(capability)
     def validate_workflow_draft() -> Dict[str, Any]:
@@ -1008,10 +1361,75 @@ def _safe_authoring_tools(toolkit: HostWorkflowToolkit) -> List[Any]:
         _draft()
         return toolkit.publish_workflow(str(cfg['workflow_authoring_draft_id']))
 
+    @_register_host_file(capability)
+    def read_workflow_reference(workflow_id: str, revision_id: str = '') -> Dict[str, Any]:
+        """Read a catalog workflow as a structural reference; never mutate or publish it."""
+        package = toolkit.get_workflow(workflow_id, revision_id)
+        sources = package.get('files') or {}
+        files = {path: b64decode(body).decode('utf-8') for path, body in sources.items()
+                 if path in {'workflow.yaml', 'scenario/state.yml', 'scenario/scenario.md',
+                             'scenario/driver.md', 'scenario/layout.json'}
+                 or (path.startswith('scripts/') and path.endswith(
+                     ('.py', '.js', '.mjs', '.ts', '.tsx', '.json', '.yml', '.yaml',
+                      '.md', '.txt', '.sh', '.css', '.html'),
+                 ))}
+        return {**package, 'files': files, 'asset_paths': sorted(set(sources) - files.keys())}
+
+    @_register_host_file(capability)
+    def start_workflow_draft(input_bindings: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+        """Freeze and run the selected draft as an unpublished, editable initial version.
+
+        Bind supplied scalar inputs or conversation attachment references by material ID.
+        Host owns the conversation, request, execution mode and version metadata.
+        """
+        draft = _draft()
+        package = {'files': {
+            'workflow.yaml': draft['workflow_yaml_content'].encode('utf-8'),
+            'scenario/state.yml': draft['state_yaml_content'].encode('utf-8'),
+        }}
+        types = workflow_package_input_types(package)
+        resolved = {}
+        for material, value in (input_bindings or {}).items():
+            if types.get(material) in {'file', 'image'}:
+                path, error = _resolve_workflow_attachment(value)
+                if error or not path:
+                    raise WorkflowClientError('ATTACHMENT_NOT_SELECTED', error or 'Attachment was not found.')
+                resolved[material] = _import_attachment(path)
+            else:
+                resolved[material] = _import_text_binding(material, value)
+        draft_id = str(cfg['workflow_authoring_draft_id'])
+        source = draft.get('authoring_context') or {}
+        if source.get('conversation_id') and source['conversation_id'] != toolkit._origin_ref:
+            raise WorkflowClientError('TASK_CONTEXT_CONFLICT', 'This draft belongs to another conversation task.')
+        requests = list(source.get('requests') or [])
+        if requests:
+            if requests[-1] != current_query:
+                requests.append(current_query)
+            request_context = (requests[0] if len(requests) == 1 else
+                               'Workflow user requests in chronological order. '
+                               'Later user instructions take precedence.\n\n'
+                               + '\n\n'.join(f'User request {i}:\n{text}' for i, text in enumerate(requests, 1)))
+        else:
+            # Drafts created before durable source capture retain the historical receipt path.
+            request_context = _generated_draft_request_context(draft_id, current_query, conversation_history)
+        with workflow_phase('authoring_start', draft_id=draft_id, conversation_id=toolkit._origin_ref):
+            started = toolkit.start_workflow_draft(
+                draft_id, int(draft['version']), request_context,
+                workflow_mode, resolved,
+            )
+        if on_start:
+            on_start({**started, 'request_context': request_context})
+        return {**started, 'next_action': {
+            'tool': 'advance_step',
+            'instruction': 'Continue with exactly one returned Ready step; the initial version is saved, not published.',
+        }}
+
     return [
         create_workflow_draft, list_workflow_drafts, select_workflow_draft,
-        get_workflow_draft, update_workflow_draft_file,
+        get_workflow_draft, update_workflow_draft_file, update_workflow_draft_files,
         validate_workflow_draft, get_workflow_diagnostics, publish_workflow,
+        read_workflow_reference,
+        *([start_workflow_draft] if on_start else []),
     ]
 
 
@@ -1791,6 +2209,46 @@ def _normalize_trigger_input_bindings(value: Optional[Union[Dict[str, str], str]
     return value
 
 
+def _paper_research_filenames(binding: str, request: str) -> Optional[List[str]]:
+    """Honor an explicit request selector, or the trigger's ordered string-encoded list."""
+    selector = re.search(r'(?<!\w)research_materials\s*=\s*(?=\[)', request)
+    binding = binding.strip()
+    if not selector and not (binding.startswith('[') and binding.endswith(']')):
+        return None
+    try:
+        names = (json.JSONDecoder().raw_decode(request[selector.end():])[0]
+                 if selector else json.loads(binding))
+    except (ValueError, RecursionError) as exc:
+        raise WorkflowClientError('WORKFLOW_INPUT_INVALID',
+                                  'research_materials needs a JSON array of exact filenames.') from exc
+    if (not isinstance(names, list) or not names
+            or any(not isinstance(name, str) or not name.strip() for name in names)
+            or len({name.strip() for name in names}) != len(names)):
+        raise WorkflowClientError('WORKFLOW_INPUT_INVALID',
+                                  'research_materials needs a nonempty list of distinct filenames.')
+    if not selector and any(name not in request for name in names):
+        raise WorkflowClientError('ATTACHMENT_NOT_SELECTED',
+                                  'Use only the research filenames named in the initiating request.')
+    return names
+
+
+def _resolve_paper_research_paths(names: List[str]) -> List[str]:
+    from lazymind.chat.engine.tools.file_resources.resolver import resolve_attachment_path
+
+    config = _agentic_config()
+    turn = config.get('current_turn_seq') if config.get('history_files_per_turn') else None
+    if turn is None and config.get('history_files_per_turn'):
+        raise WorkflowClientError('ATTACHMENT_NOT_SELECTED',
+                                  'Cannot determine the current turn for the research attachments.')
+    paths = []
+    for name in names:
+        path, error = resolve_attachment_path(name, turn=turn)
+        if error or not path:
+            raise WorkflowClientError('ATTACHMENT_NOT_SELECTED', error or 'Research attachment was not found.')
+        paths.append(path)
+    return paths
+
+
 def _workflow_trigger_tools(
     activations: List[Dict[str, Any]], allowed_refs: set[str], current_query: str = '',
     conversation_id: str = '', session_holder: Optional[Dict[str, Any]] = None,
@@ -1871,6 +2329,10 @@ def _workflow_trigger_tools(
                 request_context: Optional[str] = None,
                 clarification_extractions: Optional[Dict[str, List[Dict[str, str]]]] = None,
             ) -> Dict[str, Any]:
+                if (bound_id == 'paper-writing' and isinstance(input_bindings, str)
+                        and input_bindings.lstrip().startswith('<')):
+                    from lazymind.document_tools.paper.writing.startup import tagged_bindings
+                    input_bindings = tagged_bindings(input_bindings)
                 input_bindings = _normalize_trigger_input_bindings(input_bindings)
                 # The Host-composed query is authoritative. A clearly marked
                 # original-request + clarification envelope remains supported
@@ -1885,8 +2347,14 @@ def _workflow_trigger_tools(
                     if _is_explicit_merged_request_context(supplied_context)
                     else bound_query or supplied_context
                 )
+                research_filenames = None
                 if bound_id == 'paper-writing':
                     from lazymind.document_tools.paper.analysis.attachments import workflow_input_bindings
+                    research_filenames = _paper_research_filenames(
+                        input_bindings.get('research_materials', ''), bound_query,
+                    )
+                    if research_filenames is not None:
+                        input_bindings = {**input_bindings, 'research_materials': json.dumps(research_filenames)}
                     input_bindings = workflow_input_bindings(input_bindings, effective_context)
                 existing_session_id = str(
                     (session_holder or {}).get('session_id') or '',
@@ -1943,8 +2411,16 @@ def _workflow_trigger_tools(
                 )
                 semantic_values = {}
                 resolved_attachment_paths = {}
-                if managed(runtime):
+                if managed(runtime) and not (bound_id == 'paper-writing' and existing_session_id):
                     previous = dict((bound_clarification or {}).get('values') or {})
+                    paper_startup = None
+                    if bound_id == 'paper-writing' and 'paper_writing_scope' in clarification_ids:
+                        from lazymind.document_tools.paper.writing import startup as paper_startup
+                        scope = next(field for field in _runtime_clarification_fields(runtime)
+                                     if field['id'] == 'paper_writing_scope')
+                        input_bindings = paper_startup.startup_bindings(
+                            input_bindings, bound_query, supports_review='peer_review' in scope.get('choices', ()),
+                        )
                     for field in _runtime_clarification_fields(runtime):
                         attachment = field.get('attachment') or {}
                         material_id = attachment.get('material_id')
@@ -1974,6 +2450,8 @@ def _workflow_trigger_tools(
                     semantic_values, missing = resolve_fields(
                         runtime, bound_query, input_bindings, previous, clarification_extractions,
                     )
+                    if paper_startup:
+                        semantic_values, missing = paper_startup.prepare_clarification(semantic_values, missing)
                     if missing:
                         from lazyllm.tools.agent.base import _write_agent_data
                         card = startup_card(missing, startup_metadata(
@@ -1990,8 +2468,12 @@ def _workflow_trigger_tools(
                                                    'final_text': '请补充问题卡片中的必要信息后继续。'}}
                     # Never append a second, model-guessed copy of fields after
                     # the resolver's canonical values (especially explicit opt-ins).
-                    input_bindings = {key: value for key, value in input_bindings.items()
-                                      if key not in clarification_ids or input_types.get(key) in {'file', 'image'}}
+                    preserve_venue = paper_startup and 'target_venue' not in semantic_values
+                    input_bindings = {
+                        key: value for key, value in input_bindings.items()
+                        if key not in clarification_ids or input_types.get(key) in {'file', 'image'}
+                        or (preserve_venue and key == 'target_venue' and input_types.get(key) in {'text', 'json'})
+                    }
                     # Import defaults and submitted scalars through the existing
                     # typed material transport. Lists remain JSON, never filenames.
                     for key, value in semantic_values.items():
@@ -2024,6 +2506,10 @@ def _workflow_trigger_tools(
                         # their Workflow defaults instead of blocking startup.
                         continue
                     material_type = input_types.get(str(material_id), '')
+                    if material_id == 'research_materials' and research_filenames is not None:
+                        paths = _resolve_paper_research_paths(research_filenames)
+                        resolved_bindings[material_id] = [_import_attachment(path) for path in paths]
+                        continue
                     if material_type in {'text', 'json'}:
                         resolved_bindings[material_id] = _import_text_binding(
                             str(material_id), binding,
@@ -2059,23 +2545,38 @@ def _workflow_trigger_tools(
                 if existing_session_id:
                     # Recovery may supply inputs after an earlier empty launch.
                     # Reuse the session, but never silently replace its inputs.
-                    existing = {
-                        str(item.get('material_id') or item.get('MaterialID')): item
-                        for item in (toolkit.list_workflow_inputs(existing_session_id).get('inputs') or [])
-                    }
-                    for material_id, resource in resolved_bindings.items():
-                        previous = existing.get(material_id)
-                        previous_hash = (previous.get('content_hash') or previous.get(
-                            'ContentHash')) if previous else None
-                        if previous and previous_hash != resource.get('content_hash'):
+                    existing = {}
+                    for item in toolkit.list_workflow_inputs(existing_session_id).get('inputs') or []:
+                        key = str(item.get('material_id') or item.get('MaterialID'))
+                        existing.setdefault(key, []).append(item)
+                    missing_resources = []
+                    for material_id, value in resolved_bindings.items():
+                        ordered = isinstance(value, list)
+                        resources = value if ordered else [value]
+                        previous = existing.get(material_id, [])
+                        if not ordered:
+                            previous = previous[-1:]
+                        pinned = [item.get('content_hash') or item.get('ContentHash') for item in previous]
+                        hashes = [resource.get('content_hash') for resource in resources]
+                        # Recover an interrupted append only when our own commands pinned this prefix.
+                        partial_recovery = ordered and all(
+                            (item.get('created_by_command_id') or item.get('CreatedByCommandID'))
+                            == f'paper-research:{index}' for index, item in enumerate(previous)
+                        )
+                        if (
+                            pinned != hashes[:len(pinned)]
+                            or (pinned and len(pinned) < len(hashes) and not partial_recovery)
+                        ):
                             raise WorkflowClientError(
                                 'WORKFLOW_INPUT_CONFLICT',
                                 f'{material_id} is already bound to different content; '
                                 'use explicit input revision recovery.',
                             )
-                    for material_id, resource in resolved_bindings.items():
-                        if material_id not in existing:
-                            toolkit.bind_workflow_input(existing_session_id, material_id, resource)
+                        for index in range(len(previous), len(resources)):
+                            command = {'command_id': f'paper-research:{index}'} if ordered else {}
+                            missing_resources.append((material_id, resources[index], command))
+                    for material_id, resource, command in missing_resources:
+                        toolkit.bind_workflow_input(existing_session_id, material_id, resource, **command)
                     prepared = {'session_id': existing_session_id}
                 else:
                     prepared = toolkit.prepare_workflow(
@@ -2222,7 +2723,7 @@ def _workflow_trigger_tools(
             workflow_ref,
             revision_id,
             trigger_query,
-            trigger_query != str(current_query or '').strip(),
+            bool(clarification) or trigger_query != str(current_query or '').strip(),
             package_hint,
             any(kind in {'text', 'json'} for kind in input_types_hint.values()),
             item.get('runtime'),
@@ -2258,7 +2759,11 @@ def _workflow_trigger_tools(
                     'paper_input when the request unambiguously selects one JSON attachment.'
                     ' For research-topic entry and drafting, Markdown background materials are imported '
                     'directly from conversation attachments. Omit paper_input for these Markdown materials. '
-                    'Do not read or transcribe them before launching the research-topic step.'
+                    'Do not read or transcribe them before launching the research-topic step. '
+                    'For multiple research_materials selected by exact filename in the current request, use '
+                    'one string containing a JSON array of the filenames, preserving their order. If the '
+                    'request provides research_materials=[...], the Host binds that selection. '
+                    'Keep source restrictions in the request. Do not bind paper_source_policy.'
                 )
         trigger_workflow.__doc__ = (
             'Initialize this Workflow. Arguments are input_bindings, request_context and clarification_extractions. '
@@ -2321,6 +2826,8 @@ def resolve_workflow_injection(
 
     context = workflow_context if isinstance(workflow_context, dict) else {}
     if clarification and not context.get('session_id'):
+        current_query = (str(clarification.get('original_request') or current_query)
+                         + '\n\nClarification answers:\n' + current_query)
         ref = str(clarification.get('workflow_ref') or '')
         if any(item.get('workflow_ref') == ref for item in (workflow_catalog or [])):
             allowed_workflow_refs = [ref]
@@ -2335,8 +2842,6 @@ def resolve_workflow_injection(
             if pinned_revision:
                 workflow_activations = [{**item, 'revision_id': pinned_revision} if item.get('workflow_ref') == ref
                                         else item for item in (workflow_activations or [])]
-            current_query = (str(clarification.get('original_request') or current_query)
-                             + '\n\nClarification answers:\n' + current_query)
     session_id = str(context.get('session_id') or '')
     workflow_id = str(context.get('workflow_id') or context.get('workflow_ref') or '')
     revision_id = str(context.get('revision_id') or '')
@@ -2349,6 +2854,9 @@ def resolve_workflow_injection(
     patch: Dict[str, Any] = {
         'workflow_mode': mode,
         'workflow_current_query': current_query,
+        'workflow_control_input_session_id': (
+            session_id if context.get('synthetic_source') in ('driver', 'adaptive_answer') else ''
+        ),
     }
 
     catalog = workflow_catalog or []
@@ -2413,6 +2921,19 @@ def resolve_workflow_injection(
         'session_id': session_id, 'runtime_policy': runtime_policy, 'workflow_id': workflow_id,
     }
 
+    def bind_generated(result: Dict[str, Any]) -> None:
+        target = str(result.get('session_id') or '')
+        if not target or session_holder.get('session_id'):
+            raise WorkflowClientError('WORKFLOW_SESSION_CONFLICT', 'A Workflow is already bound or did not start.')
+        session_holder.update({
+            'session_id': target, 'workflow_id': str(result.get('workflow_id') or ''),
+            'request_context': result['request_context'],
+        })
+        _agentic_config().update({
+            'workflow_session_id': target, 'workflow_id': session_holder['workflow_id'],
+            'workflow_ref': result.get('workflow_ref') or '', 'revision_id': result.get('revision_id') or '',
+        })
+
     def bind_successor(result: Dict[str, Any]) -> None:
         target = str(result.get('session_id') or '')
         if (not target or result.get('source_session_id') != session_holder['session_id']
@@ -2472,6 +2993,15 @@ def resolve_workflow_injection(
         *toolkit.tools(),
     ]
     projection = _state(session_id) if session_id else {}
+    # Freeze the turn's starting boundary. A new user-requested revision of a
+    # completed run is not an autonomous retry from its previous optimization
+    # round. Only the first projected rewind may use this existing user path;
+    # reaching completion later in this turn cannot grant another allowance.
+    patch['workflow_completed_user_turn'] = (
+        session_id if session_id and projection.get('status') == 'completed'
+        and current_query.strip() and not context.get('synthetic_source')
+        and not context.get('native_continuation') else ''
+    )
     tools = AgentWorkflowToolProjection(
         session_id=session_id,
         session_status=str(projection.get('status') or context.get('status') or ''),
@@ -2490,42 +3020,21 @@ def resolve_workflow_injection(
             if _is_bound_workflow_trigger(str(getattr(tool, '__name__', '')))
             or str(getattr(tool, '__name__', '')) in execution_tools
         ]
-    if allowed_refs and not session_id:
-        # A ChatAgent tool set is fixed for the duration of one model turn. Expose
-        # Host-bound Session tools up front and resolve their Session id only after
-        # trigger_<workflow> creates it, so trigger -> advance works in the same turn.
-        @fc_register(host_file='NONE')
-        def launch_user_input() -> str:
-            return session_holder.get('request_context', '')
-
-        handoff = _handoff_tool(
-            selected_session_id,
-            user_input=launch_user_input,
-            checkpoint=checkpoint,
-        )
-        tools = [
-            *[tool for tool in tools if _is_bound_workflow_trigger(tool.__name__)],
-            *_safe_session_tools(
-                toolkit,
-                selected_session_id,
-                user_input=launch_user_input,
-                checkpoint=checkpoint,
-                workflow_context=session_holder,
-            ),
-            handoff,
-        ]
-    elif not session_id:
+    if not session_id:
         trigger_entry_tools = [tool for tool in tools if _is_bound_workflow_trigger(tool.__name__)]
-        authoring_tools = _safe_authoring_tools(toolkit)
+        authoring_tools = _safe_authoring_tools(
+            toolkit, bind_generated if conversation_id else None, current_query, mode, conversation_history,
+        )
         authoring_group = _workflow_tool_group(
             'workflow_authoring',
             (
                 'Create, edit, validate, diagnose, or publish Workflow drafts. '
-                'Use only when the user explicitly asks to author or modify a Workflow.'
+                'Reuse a sufficient existing Workflow; otherwise build for complex/reusable tasks '
+                'or an explicit creation request. Start as an unpublished initial version.'
             ),
             authoring_tools,
         )
-        if trigger_entry_tools:
+        if trigger_entry_tools or conversation_id:
             # Register both phases once; their schemas are exposed according to
             # the live Session state below, without another discovery round.
             tools = [
@@ -2542,11 +3051,11 @@ def resolve_workflow_injection(
                     user_input=selected_request_context,
                     checkpoint=checkpoint,
                 ),
-                authoring_group,
+                {**authoring_group, 'key_source': lambda: not selected_session_id()},
             ]
         else:
             tools = [authoring_group]
-    if not session_id and trigger_tools:
+    if not session_id and (trigger_tools or conversation_id):
         # LazyLLM refreshes conditional tool schemas before each model round.
         # Reading state must never create a Session; only a successful trigger
         # can switch from launch capabilities to execution capabilities.
@@ -2554,10 +3063,12 @@ def resolve_workflow_injection(
                         and _is_bound_workflow_trigger(tool.__name__)]
         execution_tools = [tool for tool in tools if not isinstance(tool, dict)
                            and not _is_bound_workflow_trigger(tool.__name__)]
+        launch_groups = [{
+            **_workflow_tool_group('workflow_launch', 'Initialize the selected Workflow.', launch_tools, lazy=False),
+            'key_source': lambda: not selected_session_id(),
+        }] if launch_tools else []
         tools = [
-            {**_workflow_tool_group('workflow_launch', 'Initialize the selected Workflow.',
-                                    launch_tools, lazy=False),
-             'key_source': lambda: not selected_session_id()},
+            *launch_groups,
             {**_workflow_tool_group('workflow_session', 'Operate the initialized Workflow Session.',
                                     execution_tools, lazy=False),
              'key_source': selected_session_id},
@@ -2601,7 +3112,10 @@ def resolve_workflow_injection(
                 'write replacement content in chat and do not use generic file/artifact '
                 'tools. Call get_ready_steps, select the matching exact rewindable_steps or continue_steps '
                 'target, and call advance_step so Runtime starts a new step attempt and '
-                'publishes a new Workflow artifact revision. '
+                'publishes a new Workflow artifact revision. For edits confined to some items of '
+                'list outputs, first read list_artifacts and pass partial_indices to advance_step '
+                '(or handoff), covering all current output lists. Runtime carries the unselected '
+                'items forward unchanged. Omit the selector only for a full replacement. '
             )
             completed_edit_routing = str(
                 runtime_policy.get('completed_edit_routing') or ''
@@ -2721,6 +3235,11 @@ def resolve_workflow_injection(
             # through its accepted structured result, never merely by tool name.
             tools, [action.tool.__name__ for action in completed_actions],
             patch, runtime_context, runtime_policy, bind_successor,
+            continuation_tools=(
+                _safe_session_tools(toolkit, selected_session_id, user_input='',
+                                    checkpoint=checkpoint, workflow_context=session_holder, retry_origin='user')
+                if context.get('native_continuation') in {'resume', 'approve'} else None
+            ),
         )
 
     del disabled_builtin_workflows
@@ -2735,7 +3254,8 @@ def resolve_workflow_injection(
         entry_instruction = (
             clarification_guidance + ' '
             if clarification_guidance else
-            'No startup clarification fields are declared, so call the bound trigger now. '
+            'No startup clarification fields are declared, so call the bound trigger now '
+            'unless the user asks to author/adapt it. '
         )
         selection_context = (
             '## Explicit Workflow Selection [AUTHORITATIVE]\n'
@@ -2779,6 +3299,30 @@ def resolve_workflow_injection(
         )
     elif discovery_context.prompt:
         selection_context = discovery_context.prompt + '\n' + checkpoint_guidance
+    if conversation_id and not session_id:
+        selection_context += '\n' + _WORKFLOW_CREATION_GUIDANCE + '\n' + _SERIAL_WORKFLOW_EXECUTION_POLICY
+        from lazymind.config import config
+        if config['workflow_phase1_enabled']:
+            selection_context += '''
+## Host authoring fast path [AUTHORITATIVE]
+For ordinary text-only serial workflows without scripts or special capabilities, the complete
+package example above and exposed tools are sufficient: author all three files in one create call.
+In scenario/scenario.md use a heading containing each exact step ID (e.g. ### identify) and describe
+that stage's inputs, procedure, outputs and acceptance. Include every step ID in the initial package.
+No additional Skill/reference reads are required for this supported path. Read the full authoring
+Skill for capabilities, scripts, complex routing or an unclear contract.
+create_workflow_draft and update_workflow_draft_files return version-bound diagnostics.
+Submit related file changes in one update_workflow_draft_files call; do not diagnose intermediate files.
+A saved receipt with diagnostic_error means the draft exists: retry diagnostics, never create again.
+For version conflicts, read and reconcile before saving. Select an existing task draft when resuming;
+include relevant prior user requests verbatim in source_requests when its task context is not yet bound.
+Workflow draft reads and edits are internal task operations; a ban on external tools or browsing does
+not forbid these authoring tools. Never ask the user to copy files available through get_workflow_draft.
+When the receipt next_action is start_workflow_draft, proceed without repeating diagnostics or reading back
+files you just authored. Invalid diagnostics require a targeted repair; never weaken acceptance.
+Preserve all user constraints and an independent final verification against the original inputs.
+Do not create a duplicate if an existing workflow suffices. Respect draft-only and create-only boundaries.
+'''
     return WorkflowAgentContribution(
         tools, [], patch, selection_context, runtime_policy,
         pending_ask=session_holder.get('pending_ask'),

@@ -11,6 +11,12 @@ it('previews the first three authors and opens the complete list in order on cli
   const trigger = screen.getByRole('button', { name: '查看全部 5 位作者' });
   expect(trigger).toHaveTextContent('+2 位');
 
+  const preview = screen.getByText('Alice, Bob, Carol');
+  expect(preview.closest('[title]')).toBeNull();
+  fireEvent.mouseEnter(preview);
+  expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
   fireEvent.click(trigger);
   const dialog = await screen.findByRole('dialog', { name: '全部作者' });
   expect(within(dialog).getAllByRole('listitem').map(item => item.textContent)).toEqual(authors);

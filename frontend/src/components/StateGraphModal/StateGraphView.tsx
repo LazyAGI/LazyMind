@@ -1,5 +1,6 @@
 /** Workflow graph: topology determines layout; live projection determines visuals. */
 import React, { useId, useMemo, useRef, useState } from 'react';
+import GraphViewport from './GraphViewport';
 import { Popover, Tooltip } from 'antd';
 import { useTranslation } from 'react-i18next';
 import dagre from '@dagrejs/dagre';
@@ -62,10 +63,15 @@ const S: Record<string, { color: string; dot: string; label: string }> = {
 };
 // These runtime values share a display meaning; keep persisted execution facts intact.
 const STATUS_ALIASES: Record<string, string> = {
-  completed: 'succeeded', cancelled: 'canceled',
-  pruned: 'skipped', bypassed: 'skipped', ready: 'pending', queued: 'pending', claimed: 'pending',
+  completed: 'succeeded',
+  pruned: 'skipped', bypassed: 'skipped', ready: 'pending',
 };
 function sc(status: string) { return S[STATUS_ALIASES[status] ?? workflowTaskDisplayStatus(status)] ?? S.pending; }
+
+function latestAttempt(attempts: SGAttempt[]): SGAttempt | null {
+  return attempts.reduce<SGAttempt | null>((latest, attempt) =>
+    !latest || attempt.attempt >= latest.attempt ? attempt : latest, null);
+}
 
 function fmtDur(sec: number): string {
   if (sec < 0) return '';
@@ -130,8 +136,23 @@ function buildLayout(nodes: SGNode[], dagEdges: SGEdge[]): { pns: PosNode[]; pes
     }
     return { pts, data: e };
   });
-  const gi = g.graph();
-  return { pns, pes, svgW: (gi.width ?? 500) + SVG_PAD * 2, svgH: (gi.height ?? 300) + SVG_PAD * 2 };
+  // Dagre's graph bounds can omit routing points above the nodes (notably
+  // paper-writing's start branches). Include both nodes and complete routes.
+  const xs = pns.flatMap(n => [n.cx - n.w / 2, n.cx + n.w / 2]);
+  const ys = pns.flatMap(n => [n.cy - n.h / 2, n.cy + n.h / 2]);
+  for (const edge of pes) for (const point of edge.pts) {
+    xs.push(point.x);
+    ys.push(point.y);
+  }
+  const minX = xs.length ? Math.min(...xs) : 0;
+  const minY = ys.length ? Math.min(...ys) : 0;
+  const svgW = (xs.length ? Math.max(...xs) - minX : 0) + SVG_PAD * 2;
+  const svgH = (ys.length ? Math.max(...ys) - minY : 0) + SVG_PAD * 2;
+  return {
+    pns: pns.map(n => ({ ...n, cx: n.cx - minX + SVG_PAD, cy: n.cy - minY + SVG_PAD })),
+    pes: pes.map(e => ({ ...e, pts: e.pts.map(p => ({ x: p.x - minX + SVG_PAD, y: p.y - minY + SVG_PAD })) })),
+    svgW, svgH,
+  };
 }
 
 function ptsToD(pts: { x: number; y: number }[]): string {
@@ -163,8 +184,8 @@ function NodePopover({ node }: { node: SGNode }) {
   const { t } = useTranslation();
   const c = sc(node.status);
   const attempts = node.step_attempts ?? [];
-  const totalArtifacts = attempts.reduce((s, a) => s + a.artifact_count, 0);
-  const latest = attempts.length > 0 ? attempts[attempts.length - 1] : null;
+  const latest = latestAttempt(attempts);
+  const artifactCount = latest?.artifact_count ?? 0;
   return (
     <div style={{ minWidth: 280, maxWidth: 360 }}>
       <div style={{ padding: '12px 16px 10px', borderBottom: '1px solid #f0f0f0' }}>
@@ -182,7 +203,7 @@ function NodePopover({ node }: { node: SGNode }) {
         ))}
         <div style={{ display: 'flex', gap: 14, fontSize: 12, color: '#8c8c8c' }}>
           <span>{t('chat.workflowGraph.attempts', { count: attempts.length })}</span>
-          {totalArtifacts > 0 && <span>📎 {totalArtifacts}</span>}
+          {artifactCount > 0 && <span>📎 {artifactCount}</span>}
           {latest && latest.duration_sec >= 0 && <span>⏱ {fmtDur(latest.duration_sec)}</span>}
         </div>
       </div>
@@ -239,8 +260,8 @@ function StepNode({ pn, svgRef }: { pn: PosNode; svgRef: React.RefObject<SVGSVGE
   const { data } = pn;
   const c = sc(data.status);
   const attempts = data.step_attempts ?? [];
-  const latest = attempts.length > 0 ? attempts[attempts.length - 1] : null;
-  const totalArtifacts = attempts.reduce((s, a) => s + a.artifact_count, 0);
+  const latest = latestAttempt(attempts);
+  const artifactCount = latest?.artifact_count ?? 0;
   const lx = pn.cx - NODE_W / 2;
   const ty = pn.cy - NODE_H / 2;
   const truncated = truncLabel(data.label);
@@ -280,7 +301,7 @@ function StepNode({ pn, svgRef }: { pn: PosNode; svgRef: React.RefObject<SVGSVGE
             <span style={{ width: 7, height: 7, borderRadius: '50%', background: c.dot, display: 'inline-block' }} />
             {t(c.label)}
           </span>
-          {totalArtifacts > 0 && <span style={{ color: '#8c8c8c', flexShrink: 0 }}>📎{totalArtifacts}</span>}
+          {artifactCount > 0 && <span style={{ color: '#8c8c8c', flexShrink: 0 }}>📎{artifactCount}</span>}
           {latest && latest.duration_sec >= 0 && <span style={{ color: '#8c8c8c', flexShrink: 0 }}>⏱{fmtDur(latest.duration_sec)}</span>}
         </div>
       </div>
@@ -335,7 +356,7 @@ function Legend({ nodes, edges }: { nodes: SGNode[]; edges: SGEdge[] }) {
     return [config.label, config] as const;
   })).values()];
   return (
-    <div aria-label={t('chat.workflowGraph.legend')} style={{ display: 'flex', alignItems: 'center', gap: '10px 20px', padding: '12px 20px', borderBottom: '1px solid #f0f0f0', fontSize: 12, color: '#595959', flexWrap: 'wrap', background: '#fff' }}>
+    <div aria-label={t('chat.workflowGraph.legend')} style={{ display: 'flex', flexShrink: 0, alignItems: 'center', gap: '10px 20px', padding: '12px 20px', borderBottom: '1px solid #f0f0f0', fontSize: 12, color: '#595959', flexWrap: 'wrap', background: '#fff' }}>
       {statuses.map(c => (
         <span key={c.label} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
           <span style={{ width: 8, height: 8, borderRadius: '50%', background: c.dot, display: 'inline-block' }} />
@@ -366,10 +387,11 @@ export default function StateGraphView({ data }: { data: StateGraphData }) {
   );
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+    <div className='state-graph-view'>
       <Legend nodes={nodes} edges={dagEdges} />
-      <div className='sgv-scroll' style={{ flex: 1, overflow: 'auto', background: '#f5f5f5' }}>
-        <svg ref={svgRef} width={svgW} height={svgH} style={{ display: 'block', background: '#f5f5f5', minWidth: '100%' }} aria-label='Workflow graph'>
+      <GraphViewport width={svgW} height={svgH}>{scale => (
+        <svg ref={svgRef} className='state-graph-view__svg' width={svgW * scale} height={svgH * scale}
+          viewBox={`0 0 ${svgW} ${svgH}`} aria-label='Workflow graph'>
           <defs>
             {Object.entries(EDGE_STYLE).map(([type, style]) => (
               <marker key={type} id={`${markerPrefix}-${type}`} markerWidth={8} markerHeight={8} refX={7} refY={3} orient='auto'><path d='M0,0 L0,6 L8,3 z' fill={style.stroke} /></marker>
@@ -382,7 +404,7 @@ export default function StateGraphView({ data }: { data: StateGraphData }) {
             return pn.isTerminal ? <TerminalNode key={pn.id} pn={liveNode} /> : <StepNode key={pn.id} pn={liveNode} svgRef={svgRef} />;
           })}
         </svg>
-      </div>
+      )}</GraphViewport>
     </div>
   );
 }

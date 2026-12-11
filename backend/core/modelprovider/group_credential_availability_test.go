@@ -114,6 +114,11 @@ func TestUpdateGroupCanReplaceUnreadableCredential(t *testing.T) {
 			if err := db.Model(&parent).Update("category", tc.category).Error; err != nil {
 				t.Fatal(err)
 			}
+			if tc.category == defaultProviderCategory {
+				if err := db.Model(&parent).Updates(map[string]any{"active_key_initialized": true, "active_key_group_id": group.ID, "active_key_id": groupKeyID(group.ID, "fixture-original-secret")}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
 			const unreadableCiphertext = `{"enc":"aes-gcm","nonce":"invalid","v":"invalid"}`
 			if err := db.Model(&group).Updates(map[string]any{"api_key_ciphertext": unreadableCiphertext, "credential_version": 1}).Error; err != nil {
 				t.Fatal(err)
@@ -143,6 +148,14 @@ func TestUpdateGroupCanReplaceUnreadableCredential(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.wantStatus == http.StatusOK {
+				if tc.category == defaultProviderCategory {
+					if err := db.First(&parent, "id = ?", parent.ID).Error; err != nil {
+						t.Fatal(err)
+					}
+					if parent.ActiveKeyID != groupKeyID(group.ID, tc.apiKey) {
+						t.Fatal("recovered credential is not enabled")
+					}
+				}
 				key, err := apiKeyForGroup(db, &stored)
 				if err != nil || key != tc.apiKey || stored.APIKey != "" || stored.IsVerified != tc.wantVerified || stored.CredentialRevision != 2 {
 					t.Fatal("replacement was not saved encrypted and verified with a new revision")

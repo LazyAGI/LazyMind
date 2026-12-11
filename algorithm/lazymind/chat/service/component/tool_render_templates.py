@@ -1204,6 +1204,24 @@ TOOL_RENDER_PROFILES.update({
         'success': {'en': 'Retrieved file or directory information for {value}.', 'zh': '已获取文件或目录 {value} 的信息。'},
         'failure': {'en': 'Could not inspect file or directory {value}.', 'zh': '未能获取文件或目录 {value} 的信息。'},
     },
+    'list': {
+        'argument': 'path',
+        'call': {'en': 'Listing files in {value}.', 'zh': '正在查看目录 {value}。'},
+        'success': {'en': 'Listed files in {value}.', 'zh': '已查看目录 {value}。'},
+        'failure': {'en': 'Could not list files in {value}.', 'zh': '未能查看目录 {value}。'},
+    },
+    'view_image': {
+        'argument': 'path',
+        'call': {'en': 'Inspecting rendered view for {value}.', 'zh': '正在检查页面渲染图 {value}。'},
+        'success': {'en': 'Finished inspecting rendered view.', 'zh': '已完成页面渲染图检查。'},
+        'failure': {'en': 'Could not inspect rendered view.', 'zh': '未能检查页面渲染图。'},
+    },
+    'publish': {
+        'argument': 'path',
+        'call': {'en': 'Publishing explanation from {value}.', 'zh': '正在发布讲解文档 {value}。'},
+        'success': {'en': 'Published explanation from {value}.', 'zh': '已发布讲解文档 {value}。'},
+        'failure': {'en': 'Could not publish explanation from {value}.', 'zh': '未能发布讲解文档 {value}。'},
+    },
 })
 
 # Both Drive read entry points use a path and share the same preview.

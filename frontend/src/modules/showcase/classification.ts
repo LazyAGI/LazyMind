@@ -1,7 +1,12 @@
+import { TOPIC_EXPLAINER_PATH } from "@/modules/chat/constants/agentProfile";
+import type { ShowcaseCase } from "./api";
+
 export type ShowcaseEntryType = "chat" | "work";
 export type ShowcaseTechnologyType = "skill" | "workflow" | "page";
 
 export const SHOWCASE_ENTRY_QUERY_PARAM = "showcase_entry";
+export const PAGE_ACTION_OPEN_PAPER_LIBRARY = "open_paper_library";
+export const PAGE_ACTION_OPEN_TOPIC_EXPLAINER = "open_topic_explainer";
 
 export function showcaseEntryType(capabilityType: string, preferred: ShowcaseEntryType = "chat"): ShowcaseEntryType {
   if (capabilityType === "page") return preferred;
@@ -13,10 +18,33 @@ export function showcaseTechnologyType(capabilityType: string): ShowcaseTechnolo
   return capabilityType === "workflow" ? "workflow" : "skill";
 }
 
-export function showcasePagePath(pageAction: string | undefined, entryType: ShowcaseEntryType) {
-  return pageAction === "open_paper_library"
-    ? `/lib/knowledge/list?scene=academic_papers&${SHOWCASE_ENTRY_QUERY_PARAM}=${entryType}`
-    : undefined;
+export function showcaseBuiltinWorkflowId(item: Pick<ShowcaseCase, "type" | "workflow_ref">) {
+  return item.type === "workflow" ? item.workflow_ref?.match(/^builtin:([\w-]+)$/)?.[1] : undefined;
+}
+
+export function isWritingShowcase(item: Pick<ShowcaseCase, "type" | "workflow_ref">) {
+  const workflowId = showcaseBuiltinWorkflowId(item);
+  return workflowId === "paper-writing" || workflowId === "writer-workflow";
+}
+
+export function isSupportedShowcasePageAction(pageAction: string | undefined): boolean {
+  return pageAction === PAGE_ACTION_OPEN_PAPER_LIBRARY || pageAction === PAGE_ACTION_OPEN_TOPIC_EXPLAINER;
+}
+
+export function showcasePageActionLabelKey(pageAction: string | undefined): string | undefined {
+  if (pageAction === PAGE_ACTION_OPEN_PAPER_LIBRARY) return "showcase.openPaperLibrary";
+  if (pageAction === PAGE_ACTION_OPEN_TOPIC_EXPLAINER) return "showcase.startTopicExplainer";
+  return undefined;
+}
+
+export function showcasePagePath(pageAction: string | undefined) {
+  if (pageAction === PAGE_ACTION_OPEN_PAPER_LIBRARY) {
+    return "/lib/knowledge/list?scene=academic_papers";
+  }
+  if (pageAction === PAGE_ACTION_OPEN_TOPIC_EXPLAINER) {
+    return TOPIC_EXPLAINER_PATH;
+  }
+  return undefined;
 }
 
 export function parseShowcaseEntryType(value: string | null): ShowcaseEntryType | null {
@@ -50,6 +78,13 @@ export function buildShowcaseLaunchParams(
 export function matchesShowcaseEntryType(
   capabilityType: string,
   entryType: ShowcaseEntryType,
+  pageAction?: string,
 ) {
-  return capabilityType === "page" || showcaseEntryType(capabilityType) === entryType;
+  if (capabilityType === "page") {
+    if (pageAction === PAGE_ACTION_OPEN_TOPIC_EXPLAINER) {
+      return entryType === "chat";
+    }
+    return true;
+  }
+  return showcaseEntryType(capabilityType) === entryType;
 }

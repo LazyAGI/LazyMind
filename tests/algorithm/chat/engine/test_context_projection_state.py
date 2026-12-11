@@ -200,6 +200,59 @@ def test_first_exposure_spill_write_failure_keeps_original_projection(tmp_path) 
     assert (tmp_path / 'tool_spills').read_text(encoding='utf-8') == 'blocked directory'
 
 
+def test_profile_first_read_preserves_paper_but_default_and_huge_results_stay_bounded():
+    body = 'A complete derivation with its intermediate dependencies. ' * 550
+    message = {'role': 'tool', 'name': 'url_fetch', 'tool_call_id': 'paper',
+               'content': json.dumps({'url': 'https://example.test/paper', 'content': body})}
+    with config.temp('context_compression_enabled', True), \
+            config.temp('context_summary_compression_enabled', False), \
+            config.temp('context_compression_spill_bytes', 16384):
+        default = make_history_compactor(max_input_tokens=100_000)
+        profile = make_history_compactor(max_input_tokens=100_000, first_exposure_tool_bytes=65536)
+        for compact, retained in [(default, False), (profile, True)]:
+            state = {}
+            compact([], runtime_state=state)
+            out = _projected(compact([message], runtime_state=state))
+            assert (out[0]['content'] == message['content']) is retained
+        huge = {**message, 'content': json.dumps({'content': body * 4})}
+        state = {}
+        profile([], runtime_state=state)
+        out = _projected(profile([huge], runtime_state=state))
+        assert len(out[0]['content']) < len(huge['content']) / 2
+
+
+def test_profile_first_read_does_not_disable_later_context_pressure():
+    body = 'source reasoning evidence ' * 1400
+    message = {'role': 'tool', 'name': 'url_fetch', 'tool_call_id': 'paper',
+               'content': json.dumps({'content': body})}
+    with config.temp('context_compression_enabled', True), \
+            config.temp('context_summary_compression_enabled', False), \
+            config.temp('context_compression_spill_bytes', 16384):
+        compact = make_history_compactor(max_input_tokens=100_000, first_exposure_tool_bytes=65536)
+        state = {}
+        compact([], runtime_state=state)
+        first = _projected(compact([message], runtime_state=state))
+        assert first[0]['content'] == message['content']
+        # The next model request has substantially less available history budget.
+        pressured = _projected(compact([message], runtime_state=state,
+                                      reserved_runtime_context_tokens=65_000))
+        assert len(pressured[0]['content']) < len(message['content']) / 2
+
+
+def test_profile_first_read_relaxation_yields_to_actual_context_capacity():
+    message = {'role': 'tool', 'name': 'url_fetch', 'tool_call_id': 'paper',
+               'content': json.dumps({'content': 'source reasoning evidence ' * 1400})}
+    with config.temp('context_compression_enabled', True), \
+            config.temp('context_summary_compression_enabled', False), \
+            config.temp('context_compression_spill_bytes', 16384):
+        compact = make_history_compactor(max_input_tokens=100_000, first_exposure_tool_bytes=65536)
+        state = {}
+        compact([], runtime_state=state)
+        first = _projected(compact([message], runtime_state=state,
+                                  reserved_runtime_context_tokens=65_000))
+        assert len(first[0]['content']) < len(message['content']) / 2
+
+
 def test_image_message_survives_summary_without_spill_plans(tmp_path, monkeypatch) -> None:
     from lazyllm import globals as lazy_globals
 

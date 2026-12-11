@@ -16,6 +16,9 @@ import (
 
 func TestChatPauseStillSignalsTurnWhenWorkflowCancellationFails(t *testing.T) {
 	db := newSidechatTestDB(t)
+	if err := db.AutoMigrate(&orm.WorkflowApprovalPreference{}); err != nil {
+		t.Fatal(err)
+	}
 	ctx := t.Context()
 	sidechatTestConversation(t, db, "pause-chat", "owner", "pause")
 	if _, err := workflow.CreateSession(ctx, db, workflow.CreateSessionInput{SessionID: "pause-workflow",
@@ -74,6 +77,11 @@ func TestWorkflowRecoveryIsBoundToAdmittedChatTurn(t *testing.T) {
 						if _, leaked := body["_workflow_control"]; leaked {
 							t.Error("user control capability leaked to model executor")
 						}
+						workflowOptions, _ := body["workflow"].(map[string]any)
+						workflowContext, _ := workflowOptions["workflow_context"].(map[string]any)
+						if got := workflowContext["native_continuation"]; (got == "resume") != (kind == "resume" && scenario == "upstream-failure") {
+							t.Errorf("native continuation must require an admitted exact resume: %v", got)
+						}
 						w.WriteHeader(http.StatusBadRequest)
 					}))
 					defer upstream.Close()
@@ -85,7 +93,7 @@ func TestWorkflowRecoveryIsBoundToAdmittedChatTurn(t *testing.T) {
 					if scenario == "other-owner" {
 						owner = "other"
 					}
-					body := map[string]any{"query": "continue", "user_id": "owner"}
+					body := map[string]any{"query": "continue", "user_id": "owner", "workflow_context": map[string]any{"session_id": session.ID}}
 					if scenario != "ordinary-chat" {
 						body["_workflow_control"], body["_workflow_control_owner"] = command, owner
 					}

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/store"
+	"lazymind/core/tasktiming"
 	"lazymind/core/workflow/controlstore"
 	"lazymind/core/workflow/runstate"
 )
@@ -64,8 +66,17 @@ func ConfirmNativeStop(ctx context.Context, db *gorm.DB, attemptID, token string
 		if step.LeaseToken != token {
 			return controlstore.Reject("LEASE_LOST", "stop receipt belongs to a different execution")
 		}
-		if err := tx.Model(&step).Where("terminal_code = ?", "WORKFLOW_STOP_REQUESTED").UpdateColumn("terminal_code", "WORKFLOW_STOPPED").Error; err != nil {
-			return err
+		updated := tx.Model(&step).Where("terminal_code = ?", "WORKFLOW_STOP_REQUESTED").UpdateColumn("terminal_code", "WORKFLOW_STOPPED")
+		if updated.Error != nil {
+			return updated.Error
+		}
+		if updated.RowsAffected > 0 {
+			payload, _ := json.Marshal(map[string]any{"attempt_id": step.ID, "status": step.Status, "terminal_code": "WORKFLOW_STOPPED"})
+			if err := tasktiming.PersistWorkflowEvent(tx, &orm.WorkflowEvent{SessionID: session.ID, OwnerUserID: session.CreateUserID,
+				ContractVersion: "workflow.v1", EventType: "attempt.patch", EntityID: step.ID,
+				StateVersion: session.StateVersion, PayloadJSON: payload, CreatedAt: time.Now().UTC()}); err != nil {
+				return err
+			}
 		}
 		var pending int64
 		if err := tx.Model(&orm.WorkflowSessionStep{}).Where("session_id = ? AND terminal_code = ?", session.ID, "WORKFLOW_STOP_REQUESTED").Count(&pending).Error; err != nil {

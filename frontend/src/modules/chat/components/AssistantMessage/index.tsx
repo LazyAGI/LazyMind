@@ -1,3 +1,5 @@
+import { AGENTS } from "@/modules/agentIntegration/catalog";
+import { chatProviderDisplayName } from "@/modules/chat/utils/providerDisplay";
 import KnowledgeConfirmationCard from "../KnowledgeConfirmationCard";
 import type { KnowledgeConfirmation } from "@/modules/chat/types/knowledgeConfirmation";
 import { SourceImportProvider } from "../SourceImports";
@@ -5,7 +7,7 @@ import { ReferenceSourcesButton } from "../SourceImports/ReferenceSources";
 export { ChatSourcePanel } from "../SourceImports/ReferenceSources";
 import { Button, Divider, Flex, message, Modal, Spin, Tooltip } from "antd";
 import { trim, debounce } from "lodash";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useReducer, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -36,9 +38,12 @@ import type { ExternalExecutionProjection } from "@/modules/chat/utils/message";
 import { ChatServiceApi, decideToolLimit } from "@/modules/chat/utils/request";
 import { copyMessage } from "@/modules/chat/utils/copyMessage";
 import { useWorkflowStore } from "@/modules/chat/store/workflowPanel";
+import { askDraftStore } from "@/modules/chat/store/askAnswerDraft";
 import { WorkflowPanel } from "@/modules/chat/components/WorkflowPanel";
 import MultiAnswerDisplay, { type PreferenceType } from "../MultiAnswerDisplay";
 import FeedbackModal from "../FeedbackModal";
+import { TopicExplainerPreviewContext } from "../MarkdownViewer/TopicExplainerPreviewContext";
+import { TOPIC_EXPLAINER_PROFILE } from "../../constants/agentProfile";
 import AskCard from "@/modules/chat/components/AskCard";
 import EnvInputCard from "@/modules/chat/components/EnvInputCard";
 import MailDraftCard, { type MailDraftPreview } from "@/modules/chat/components/MailDraftCard";
@@ -68,10 +73,8 @@ interface FeedbackState {
 }
 
 export function externalProviderDisplayName(provider: string): string {
-  if (provider.toLowerCase() === "workbuddy") {
-    return "WorkBuddy";
-  }
-  return provider.charAt(0).toUpperCase() + provider.slice(1);
+  const id = provider.toLowerCase();
+  return AGENTS.find((agent) => agent.id === id)?.name ?? (provider.charAt(0).toUpperCase() + provider.slice(1));
 }
 
 function ExternalExecutionSummary({
@@ -144,11 +147,13 @@ function ExternalExecutionSummary({
 }
 
 function ModelRouteSummary({ route }: { route?: ChatModelRoute }) {
-  const { t } = useTranslation();
-  if (!route?.provider_name || !route.model_name) {
+  const { t, i18n } = useTranslation();
+  if (!route || !route.model_name) {
     return null;
   }
-  const model = `${route.provider_name} · ${route.model_name}`;
+  const provider = chatProviderDisplayName(route, i18n.language);
+  if (!provider) return null;
+  const model = `${provider} · ${route.model_name}`;
   const label = t(
     route.mode === "auto"
       ? "chat.modelRouteAutoLabel"
@@ -299,8 +304,15 @@ const AssistantMessage = (props: any) => {
     onOpenSideChat,
     hasLaterUserMessage,
   } = props;
+  const profile = useContext(TopicExplainerPreviewContext);
   const currentItemRef = useRef(item);
   currentItemRef.current = item;
+  const askDraftKey = JSON.stringify([sessionId, item.history_id || item.id, item.ask_pending?.ask_id]);
+  const currentAskDraftKeyRef = useRef(askDraftKey);
+  currentAskDraftKeyRef.current = askDraftKey;
+  useEffect(() => {
+    if (item.ask_answered) askDraftStore.clearAnswers(askDraftKey);
+  }, [askDraftKey, item.ask_answered]);
   const selectionActionsRef = useRef<HTMLDivElement | null>(null);
   const citeSelectionTextRef = useRef("");
   const [translationSource, setTranslationSource] = useState("");
@@ -330,11 +342,17 @@ const AssistantMessage = (props: any) => {
         .catch(() => {});
     }, 600),
   );
-  useEffect(() => () => {
-    // Preserve the last edit when navigating away. The bound ask ID prevents
-    // this pending save from writing into a replacement card.
-    persistAskAnswersRef.current.flush();
-  }, [sessionId, item.history_id, item.ask_pending?.ask_id]);
+  useEffect(() => {
+    // A reload may restore an edit whose debounce never reached the server.
+    if (sessionId && item.history_id && item.ask_pending?.ask_id && !item.ask_answered) {
+      const draft = askDraftStore.getAnswers(askDraftKey);
+      if (draft) persistAskAnswersRef.current(sessionId, item.history_id, item.ask_pending.ask_id, draft);
+    }
+    return () => {
+      // The bound ask ID prevents this pending save from targeting a replacement card.
+      persistAskAnswersRef.current.flush();
+    };
+  }, [sessionId, item.history_id, item.ask_pending?.ask_id, askDraftKey]);
   const [feedbackState, dispatch] = useReducer(feedbackReducer, {
     showModal: false,
     isSubmitting: false,
@@ -1288,19 +1306,19 @@ const AssistantMessage = (props: any) => {
         <>
         {mailCards}
         <AskCard
-          key={askPending.ask_id}
+          key={askDraftKey}
+          navigationKey={askDraftKey}
           askPending={askPending}
           vlmReady={vlmReady}
           disabled={isReadOnly}
           answered={!!item.ask_answered}
-          savedAnswers={item.ask_saved_answers}
+          savedAnswers={(!item.ask_answered && askDraftStore.getAnswers(askDraftKey)) || item.ask_saved_answers}
           onAnswerChange={(idx, ans) => {
             const currentAnswers = {
-              ...(item.ask_saved_answers || {}),
+              ...(askDraftStore.getAnswers(askDraftKey) ?? item.ask_saved_answers),
               [idx]: ans,
             };
-            // Update in-memory message immediately so answers survive session switches.
-            updateMessage({ ...item, ask_saved_answers: currentAnswers });
+            askDraftStore.setAnswers(askDraftKey, currentAnswers);
             // Debounced write to backend so answers survive page reload.
             if (sessionId && item.history_id) {
               persistAskAnswersRef.current(
@@ -1312,7 +1330,6 @@ const AssistantMessage = (props: any) => {
             }
           }}
           onSubmit={async (payload) => {
-            persistAskAnswersRef.current.cancel();
             const started = await props.sendMessage?.(payload.text, undefined, {
               ask_answers_structured: payload.structured,
               ...(payload.files?.length ? { files: payload.files } : {}),
@@ -1320,7 +1337,9 @@ const AssistantMessage = (props: any) => {
             if (!started) return false;
             // Deletion confirmations are consumed by Core; history remains authoritative.
             if (askPending.user_env_delete) return true;
-            if (currentItemRef.current.ask_pending?.ask_id !== askPending.ask_id) return true;
+            askDraftStore.clearAnswers(askDraftKey);
+            if (currentAskDraftKeyRef.current !== askDraftKey) return true;
+            persistAskAnswersRef.current.cancel();
             updateMessage({
               ...currentItemRef.current,
               ask_answered: true,
@@ -1530,6 +1549,13 @@ const AssistantMessage = (props: any) => {
     );
   }
 
+  const inlineQuestions = profile === TOPIC_EXPLAINER_PROFILE && Boolean(item.ask_pending?.questions?.length);
+  const bottomControls = !item.fork_read_only && (item.ask_pending || index === length - 1) && (
+    <MessagePartBoundary fallback={<span>{t("chat.messageRenderFailed")}</span>}>
+      <MessagePart render={() => renderBottom()} />
+    </MessagePartBoundary>
+  );
+
   return (
     <div
       className="chat-assistant-msg-single-answer-wrap"
@@ -1567,7 +1593,7 @@ const AssistantMessage = (props: any) => {
             ChatConversationsResponseFinishReasonEnum.FinishReasonUnknown &&
             renderError()}
 
-          {}
+          {inlineQuestions && bottomControls}
           {runCompleted && !item.onboardingInfo && renderFooter()}
           {!runCompleted && <div className="chat-assistant-msg-tool-actions">{renderSourceButton(item.sources)}</div>}
           {item.fork_read_only && !item.delta && <span>{t("chat.fork.emptyTerminal")}</span>}
@@ -1578,11 +1604,7 @@ const AssistantMessage = (props: any) => {
             ? () => props.sendMessage?.(t("toolConfiguration.continueMessage")) : undefined}
         />}
         {knowledgeCards}
-        {!item.fork_read_only && (item.ask_pending || index === length - 1) && (
-          <MessagePartBoundary fallback={<span>{t("chat.messageRenderFailed")}</span>}>
-            <MessagePart render={() => renderBottom()} />
-          </MessagePartBoundary>
-        )}
+        {!inlineQuestions && bottomControls}
         {index === length - 1 && workflowSession && sessionId && (
           <WorkflowPanel
             key={sessionId}

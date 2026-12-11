@@ -15,6 +15,7 @@ import (
 	"math"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -95,7 +96,14 @@ func resolveLibraryWork(ctx context.Context, tx *gorm.DB, dataset, id string, m 
 	return work, tx.Where("id=?", workID).Take(&work).Error
 }
 func confirmedMetadata(m paperlibrary.Metadata) json.RawMessage {
-	return marshal(map[string]any{"title": m.Title, "authors": m.Authors, "venue": m.Venue, "year": m.Year, "abstract": m.Abstract, "citationCount": m.CitationCount})
+	fields := map[string]any{"title": m.Title, "authors": m.Authors, "venue": m.Venue, "year": m.Year, "abstract": m.Abstract, "citationCount": m.CitationCount}
+	if m.TitleSource != "" {
+		fields["titleSource"] = m.TitleSource
+	}
+	if m.AuthorsSource != "" {
+		fields["authorsSource"] = m.AuthorsSource
+	}
+	return marshal(fields)
 }
 func validateAttachedWork(tx *gorm.DB, dataset, paperID string, work orm.AcademicWork) error {
 	var states []orm.AcademicDocumentState
@@ -182,6 +190,7 @@ func PatchLibraryPaper(w http.ResponseWriter, r *http.Request) {
 		Revision            int64                  `json:"revision"`
 		Metadata            *paperlibrary.Metadata `json:"metadata,omitempty"`
 		Status              *string                `json:"status,omitempty"`
+		StatusIfUnread      bool                   `json:"status_if_unread,omitempty"`
 		Tags                *[]string              `json:"tags,omitempty"`
 		PrimaryAttachmentID *string                `json:"primary_attachment_id,omitempty"`
 	}
@@ -208,7 +217,8 @@ func PatchLibraryPaper(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if input.Status != nil && *input.Status != "unread" && *input.Status != "reading" && *input.Status != "read" {
+	if (input.Status != nil && *input.Status != "unread" && *input.Status != "reading" && *input.Status != "read") ||
+		(input.StatusIfUnread && (input.Status == nil || *input.Status != "reading")) {
 		replyError(w, 400, "INVALID_REQUEST", "阅读状态无效")
 		return
 	}
@@ -234,17 +244,44 @@ func PatchLibraryPaper(w http.ResponseWriter, r *http.Request) {
 			return paperlibrary.ErrConflict
 		}
 		if input.Metadata != nil {
+			if row.ImportMethod == "upload" {
+				var work orm.AcademicWork
+				if err := tx.Where("id=?", row.AcademicWorkID).Take(&work).Error; err != nil {
+					return err
+				}
+				previous, err := paperlibrary.EffectiveMetadata(tx, row, work)
+				if err != nil {
+					return err
+				}
+				input.Metadata.TitleSource, input.Metadata.AuthorsSource = previous.TitleSource, previous.AuthorsSource
+				if input.Metadata.Title != previous.Title {
+					input.Metadata.TitleSource = paperlibrary.MetadataSourceManual
+				}
+				if !slices.Equal(input.Metadata.Authors, previous.Authors) {
+					input.Metadata.AuthorsSource = paperlibrary.MetadataSourceManual
+				}
+			}
 			if err := applyLibraryMetadata(r.Context(), tx, &row, *input.Metadata); err != nil {
 				return err
 			}
 		}
 		if input.Status != nil {
 			state := orm.AcademicUserPaperState{UserID: store.UserID(r), DatasetID: dataset, PaperID: row.AcademicWorkID, ReadingStatus: *input.Status, UpdatedAt: time.Now().UTC()}
-			if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "user_id"}, {Name: "dataset_id"}, {Name: "paper_id"}}, DoUpdates: clause.AssignmentColumns([]string{"reading_status", "updated_at"})}).Create(&state).Error; err != nil {
+			conflict := clause.OnConflict{
+				Columns:   []clause.Column{{Name: "user_id"}, {Name: "dataset_id"}, {Name: "paper_id"}},
+				DoUpdates: clause.AssignmentColumns([]string{"reading_status", "updated_at"}),
+			}
+			if input.StatusIfUnread {
+				conflict.Where = clause.Where{Exprs: []clause.Expression{clause.Eq{Column: clause.Column{Table: state.TableName(), Name: "reading_status"}, Value: "unread"}}}
+			}
+			if err := tx.Clauses(conflict).Create(&state).Error; err != nil {
 				return err
 			}
 		}
 		if input.Tags != nil {
+			if err := rememberPaperTags(tx, dataset, *input.Tags, row.TagsJSON); err != nil {
+				return err
+			}
 			row.TagsJSON = marshal(*input.Tags)
 		}
 		if input.PrimaryAttachmentID != nil {
@@ -324,6 +361,7 @@ func mutateLibraryPapers(w http.ResponseWriter, r *http.Request, remove bool) {
 				return e
 			}
 		}
+		var removedTags []json.RawMessage
 		for _, item := range input.Items {
 			row, e := paperlibrary.Entry(tx, dataset, item.ID, item.Revision)
 			if e != nil {
@@ -331,6 +369,7 @@ func mutateLibraryPapers(w http.ResponseWriter, r *http.Request, remove bool) {
 			}
 			if remove {
 				now := time.Now().UTC()
+				removedTags = append(removedTags, row.TagsJSON)
 				row.RemovedAt = &now
 			} else {
 				row.FolderID = input.FolderID
@@ -347,7 +386,7 @@ func mutateLibraryPapers(w http.ResponseWriter, r *http.Request, remove bool) {
 			}
 			ids = append(ids, row.ID)
 		}
-		return nil
+		return rememberPaperTags(tx, dataset, nil, removedTags...)
 	})
 	if err != nil {
 		replyLibraryError(w, err)

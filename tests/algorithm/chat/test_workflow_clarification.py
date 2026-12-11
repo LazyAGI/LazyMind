@@ -187,14 +187,14 @@ def test_count_extractions_cannot_supply_model_resolved_backgrounds():
     )
     assert values['slide_count'] == '3'
     assert 'generate_background_images' not in values
-    assert [field['id'] for field in missing] == ['generate_background_images']
+    assert [field['id'] for field in missing] == ['presentation_output_format', 'generate_background_images']
 
 
 @pytest.mark.parametrize('background', ['enabled', 'disabled'])
 def test_ppt_background_uses_model_binding_and_prior_answer_takes_precedence(background):
     runtime = policy('ppt-workflow')
-    request = '做一个关于气候变化的PPT，8页'
-    bindings = {'topic': '气候变化', 'generate_background_images': background}
+    request = '做一个关于气候变化的 HTML 版 PPT，8页'
+    bindings = {'topic': '气候变化', 'presentation_output_format': 'html', 'generate_background_images': background}
     values, missing = resolve_fields(runtime, request, bindings,
                                      extractions=count_extraction('8', '8页'))
     assert not missing
@@ -214,7 +214,9 @@ def test_ppt_background_uses_model_binding_and_prior_answer_takes_precedence(bac
 def test_ppt_fields_are_not_extracted_from_request_text_by_host(brief):
     values, missing = resolve_fields(policy('ppt-workflow'), brief)
     assert values == {'template_mode': 'none'}
-    assert [field['id'] for field in missing] == ['topic', 'slide_count', 'generate_background_images']
+    assert [field['id'] for field in missing] == [
+        'topic', 'slide_count', 'presentation_output_format', 'generate_background_images',
+    ]
 
 
 @pytest.mark.parametrize('instruction,expected', [
@@ -461,7 +463,7 @@ def startup_tools(monkeypatch):
     monkeypatch.setattr('lazymind.chat.engine.tools.ask_user._write_agent_data',
                         lambda tag, **payload: events.append((tag, payload)))
 
-    def build(runtime, request, history=None, *, workflow_id='writer-workflow', session_holder=None):
+    def build(runtime, request, history=None, *, workflow_id='writer-workflow', session_holder=None, clarification=None):
         client.get_workflow.return_value.result = {
             'revision_id': 'revision-1', 'runtime': runtime,
             'compiled_graph': {'material_types': {}, 'material_producers': {}},
@@ -471,11 +473,167 @@ def startup_tools(monkeypatch):
             'workflow_id': workflow_id, 'workflow_ref': ref, 'revision_id': 'revision-1', 'runtime': runtime,
         })
         return manager._workflow_trigger_tools(
-            [activation], {ref}, current_query=request, conversation_history=history,
+            [activation], {ref}, current_query=request, conversation_history=history, clarification=clarification,
             session_holder=session_holder if session_holder is not None else {},
         )[0]
 
     return build, client, toolkit, events
+
+
+@pytest.mark.parametrize('needs_clarification', [False, True])
+def test_paper_startup_asks_only_for_missing_requirements(startup_tools, needs_clarification):
+    build, _, toolkit, events = startup_tools
+    request = '写一篇关于多智能体的英文论文，全文 6000 词。'
+    inputs = {'paper_writing_scope': 'new_paper', 'paper_language': 'en', 'word_target': '6000 词'}
+    if needs_clarification:
+        inputs['research_direction_options'] = json.dumps(['协作中的任务分配', '失败恢复'])
+    else:
+        request += '计划投 CHI，研究任务分配的失败恢复，引用 30 篇参考文献。'
+        inputs.update(target_venue='CHI', research_direction='任务分配的失败恢复', reference_count='30')
+    trigger = build(policy('paper-writing'), request, workflow_id='paper-writing')
+
+    result = trigger(input_bindings=inputs)
+
+    if needs_clarification:
+        toolkit.prepare_workflow.assert_not_called()
+        [event] = events
+        assert event[0] == 'ask_pending'
+        [venue, direction, references] = event[1]['questions']
+        assert venue['id'] == 'target_venue' and venue['choice_policy'] == 'fixed'
+        assert venue['choices'] == [
+            '暂无特定目标（按通用学术标准）', 'NeurIPS', 'ICML', 'ICLR', 'ACL', 'EMNLP',
+            'CVPR', 'ICCV', 'ECCV', 'IEEE / ACM Transactions', 'Nature / Science',
+            '医学/临床顶刊（NEJM / Lancet 等）', '中文核心期刊（CSCD / CSSCI）', '__ask_user_other__',
+        ]
+        assert direction['id'] == 'research_direction'
+        assert direction['choices'] == ['协作中的任务分配', '失败恢复', '__ask_user_other__']
+        assert references['id'] == 'reference_count'
+        assert references['choices'] == [
+            '12–20 篇（默认）', '20–30 篇（可能耗时更长）', '30–40 篇（可能耗时更长）', '__ask_user_other__',
+        ]
+    else:
+        assert result['outcome'] == 'ready'
+        assert not events
+        assert toolkit.prepare_workflow.call_args.kwargs['clarification_values'] == inputs
+
+
+def test_paper_startup_infers_scope_when_omitted_and_preserves_review_venue_slot(startup_tools, monkeypatch):
+    from lazymind.chat.workflow import workflow_manager as manager
+
+    build, client, toolkit, events = startup_tools
+    monkeypatch.setattr(manager, '_import_text_binding', lambda name, value: {'name': name, 'text': value})
+
+    # Omitting paper_writing_scope for a new paper must not silently skip all clarification questions.
+    trigger = build(policy('paper-writing'), '写一篇关于多智能体的论文。', workflow_id='paper-writing')
+    result = trigger(input_bindings={})
+    assert result['outcome'] == 'waiting_for_input'
+    toolkit.prepare_workflow.assert_not_called()
+    assert [q['id'] for q in events[-1][1]['questions']] == [
+        'target_venue', 'research_direction', 'paper_language', 'word_target', 'reference_count',
+    ]
+
+    # Other existing-manuscript tasks still preserve an explicit venue without asking review questions.
+    events.clear()
+    review_trigger = build(
+        policy('paper-writing'), '请按 NeurIPS 格式调整这篇论文。', workflow_id='paper-writing',
+    )
+    client.get_workflow.return_value.result['compiled_graph'] = {
+        'material_types': {'manuscript_text': 'text', 'target_venue': 'text'},
+        'material_producers': {'manuscript_text': {'kind': 'external'}, 'target_venue': {'kind': 'external'}},
+    }
+    review_result = review_trigger(input_bindings={
+        'manuscript_text': '# Paper\n\nBody.',
+        'target_venue': 'NeurIPS',
+    })
+    assert review_result['outcome'] == 'ready'
+    assert not events
+    call_kwargs = toolkit.prepare_workflow.call_args.kwargs
+    assert call_kwargs['clarification_values'] == {'paper_writing_scope': 'existing_task'}
+    assert call_kwargs['input_bindings']['target_venue'] == {'name': 'target_venue', 'text': 'NeurIPS'}
+
+
+@pytest.mark.parametrize('scope,request_text,supplied,answer,expected', [
+    ('existing_task', '审核这篇论文', '', 'ACL', 'ACL'),
+    ('peer_review', '审核这篇论文', 'general', '暂无特定目标（按通用学术标准）', 'general'),
+    ('peer_review', '审核这篇论文', 'ICML', '自定义期刊', '自定义期刊'),
+    ('peer_review', '计划投 ACL，帮我审稿', 'ACL', None, 'ACL'),
+    ('peer_review', '请按通用学术标准审稿', 'general', None, 'general'),
+])
+def test_peer_review_confirms_only_submission_venue(startup_tools, monkeypatch, scope, request_text,
+                                                    supplied, answer, expected):
+    from lazymind.chat.workflow import workflow_manager as manager
+
+    build, client, toolkit, events = startup_tools
+    monkeypatch.setattr(manager, '_import_text_binding', lambda name, value: {'text': value})
+    monkeypatch.setattr(manager, '_resolve_workflow_attachment', lambda name: (name, None))
+    monkeypatch.setattr(manager, '_import_attachment', lambda name: {'filename': name})
+    runtime = policy('paper-writing')
+    inputs = {'paper_writing_scope': scope, 'manuscript_file': 'paper-v7.pdf', 'target_venue': supplied,
+              'review_request': '检查实验'}
+    types = {'manuscript_file': 'file', 'target_venue': 'text', 'review_request': 'text'}
+
+    def run(clarification=None):
+        trigger = build(runtime, request_text, workflow_id='paper-writing', clarification=clarification)
+        client.get_workflow.return_value.result['compiled_graph'] = {
+            'material_types': types, 'material_producers': {key: {'kind': 'external'} for key in types},
+        }
+        return trigger(input_bindings=inputs)['outcome']
+
+    if answer is not None:
+        assert run() == 'waiting_for_input'
+        toolkit.prepare_workflow.assert_not_called()
+        [(tag, card)] = events
+        [question] = card['questions']
+        assert tag == 'ask_pending' and question['id'] == 'target_venue'
+        assert 'ACL' in question['choices'] and question['allow_other']
+        values = {'paper_writing_scope': 'peer_review', 'target_venue': answer}
+        assert run({'workflow_ref': 'builtin:paper-writing', 'values': values}) == 'ready'
+    else:
+        assert run() == 'ready'
+        assert not events
+    materials = toolkit.prepare_workflow.call_args.kwargs['input_bindings']
+    assert materials['target_venue']['text'] == expected
+    assert materials['review_request']['text'] == '检查实验'
+    assert materials['manuscript_file']['filename'] == 'paper-v7.pdf'
+
+
+def test_paper_review_resumes_from_acl_answer_with_tagged_tool_argument(startup_tools, monkeypatch):
+    from lazyllm.tools.agent.toolsManager import ModuleTool
+    from lazymind.chat.workflow import workflow_manager as manager
+
+    build, client, toolkit, events = startup_tools
+    confirmed = {'paper_writing_scope': 'peer_review', 'target_venue': 'ACL'}
+    trigger = build(policy('paper-writing'), '从专业审稿人角度，审核这篇论文', workflow_id='paper-writing',
+                    clarification={'workflow_ref': 'builtin:paper-writing', 'values': confirmed})
+    types = {'manuscript_file': 'file', 'review_request': 'text', 'target_venue': 'text'}
+    client.get_workflow.return_value.result['compiled_graph'] = {
+        'material_types': types, 'material_producers': {key: {'kind': 'external'} for key in types},
+    }
+    monkeypatch.setattr(manager, '_resolve_workflow_attachment', lambda name: (name, None))
+    monkeypatch.setattr(manager, '_import_attachment', lambda path: {'filename': path})
+    monkeypatch.setattr(manager, '_import_text_binding', lambda name, value: {'text': value})
+    bindings = ('<paper_writing_scope>peer_review</paper_writing_scope>'
+                '<manuscript_file>paper-v7.pdf</manuscript_file><target_venue>ACL</target_venue>'
+                '<review_request>检查方法与实验</review_request>')
+    tool = ModuleTool(apply_func=trigger, schema_func=trigger)
+    assert tool.forward({'input_bindings': bindings})['outcome'] == 'ready'
+    assert not events
+    toolkit.prepare_workflow.assert_called_once()
+    assert toolkit.prepare_workflow.call_args.kwargs['input_bindings'] == {
+        'manuscript_file': {'filename': 'paper-v7.pdf'}, 'target_venue': {'text': 'ACL'},
+        'review_request': {'text': '检查方法与实验'},
+    }
+
+
+@pytest.mark.parametrize('bindings', [
+    '<target_venue>ACL</target_venue><target_venue>ICML</target_venue>',
+    '<target_venue>ACLtarget_venue>',
+    '<target_venue><value>ACL</value></target_venue>',
+])
+def test_paper_rejects_ambiguous_tagged_bindings(bindings):
+    from lazymind.document_tools.paper.writing.startup import tagged_bindings
+    with pytest.raises(ValueError, match='Retry using a JSON object'):
+        tagged_bindings(bindings)
 
 
 @pytest.mark.parametrize('brief,model_choice,count_evidence', [
@@ -488,10 +646,11 @@ def startup_tools(monkeypatch):
 def test_ppt_trigger_accepts_all_model_choices_together(startup_tools, brief, model_choice, count_evidence):
     build, _, toolkit, events = startup_tools
     holder = {}
+    brief += '，先做 HTML 再导出 PPTX'
     trigger = build(policy('ppt-workflow'), brief, workflow_id='ppt-workflow', session_holder=holder)
     assert 'pending_ask' not in holder
     assert 'send all resolved fields in one trigger call' in trigger.__doc__
-    inputs = {'topic': '垃圾分类', 'slide_count': '12'}
+    inputs = {'topic': '垃圾分类', 'slide_count': '12', 'presentation_output_format': 'html'}
     if '英雄联盟' in brief:
         inputs.update(topic='2026年英雄联盟世界赛比赛进程', presentation_duration='15分钟',
                       target_customer='游戏观众', visual_style='赛博朋克风格')
@@ -571,9 +730,10 @@ def test_trigger_transports_grounded_count_without_an_extra_model_call(
 ):
     import json
     build, _client, toolkit, events = startup_tools
-    trigger = build(policy('ppt-workflow'), brief + '，主题：周末回血，生成AI底图')
+    trigger = build(policy('ppt-workflow'), brief + '，主题：周末回血，输出 HTML 并生成 AI 底图')
     _, calls = run_startup_agent([trigger], trigger.__name__, json.dumps({
-        'input_bindings': {'topic': '周末回血', 'generate_background_images': 'enabled'},
+        'input_bindings': {'topic': '周末回血', 'presentation_output_format': 'html',
+                           'generate_background_images': 'enabled'},
         'clarification_extractions': count_extraction('3', evidence),
     }), stop_tools=[trigger.__name__])
     assert calls == 1
@@ -589,11 +749,11 @@ def test_trigger_keeps_conflicting_totals_in_one_question_card(startup_tools):
                      clarification_extractions={'slide_count': [
                          {'value': '3', 'evidence': '3页'}, {'value': '5', 'evidence': '5页'},
                      ]})
-    assert result['missing_clarification_fields'] == ['slide_count']
+    assert result['missing_clarification_fields'] == ['slide_count', 'presentation_output_format']
     assert result['_agent_control']['stop'] is True
     toolkit.prepare_workflow.assert_not_called()
     assert len(events) == 1
-    assert [q['id'] for q in events[0][1]['questions']] == ['slide_count']
+    assert [q['id'] for q in events[0][1]['questions']] == ['slide_count', 'presentation_output_format']
     assert events[0][1]['questions'][0]['choices'] == ['3', '5', '__ask_user_other__']
 
 
@@ -608,22 +768,27 @@ def test_ppt_conflict_card_preserves_user_candidates_and_clean_topic(startup_too
         {'value': '3', 'evidence': '制作份3页PPT'},
         {'value': '3', 'evidence': '制作份3页PPT'},
     ]})
-    assert result['missing_clarification_fields'] == ['slide_count', 'generate_background_images']
+    assert result['missing_clarification_fields'] == [
+        'slide_count', 'presentation_output_format', 'generate_background_images',
+    ]
     toolkit.prepare_workflow.assert_not_called()
     assert len(events) == 1
     card = events[0][1]
     assert card['questions'][0]['choices'] == ['3', '4', '__ask_user_other__']
-    assert card['questions'][1]['choices'] == [
+    assert card['questions'][1]['choices'] == ['HTML｜交互预览，可导出 PPTX', '原生 PPTX｜直接生成文件']
+    assert card['questions'][2]['choices'] == [
         '启用｜为每页生成独立 AI 底图', '不启用｜使用纯色、渐变和矢量装饰',
     ]
     saved = json.loads(card['workflow']['values_json'])
     assert saved['topic'] == '打工人的周末回血指南'
     assert 'slide_count' not in saved
     values, missing = resolve_fields(runtime, request, previous={
-        **saved, 'slide_count': '4', 'generate_background_images': '不启用｜使用纯色、渐变和矢量装饰',
+        **saved, 'slide_count': '4', 'presentation_output_format': '原生 PPTX｜直接生成文件',
+        'generate_background_images': '不启用｜使用纯色、渐变和矢量装饰',
     })
     assert values['topic'] == '打工人的周末回血指南'
     assert values['slide_count'] == '4'
+    assert values['presentation_output_format'] == 'native_pptx'
     assert not missing
     assert next(f for f in runtime['clarification_fields'] if f['id'] == 'slide_count')['choices'][:3] == [
         '3 页', '5 页', '8 页',
@@ -756,3 +921,51 @@ def test_startup_question_stops_the_agent_before_another_model_round(startup_too
     assert 'workflow' in events[0][1]
     assert toolkit.prepare_workflow.call_count == (source == 'core')
     client.get_state.assert_not_called()
+
+
+def test_generic_clarification_keeps_full_brief_through_trigger_and_next_card(startup_tools):
+    import lazyllm
+    from lazymind.chat.workflow import workflow_manager as manager
+    from lazymind.chat.engine.tools.ask_user import emit_question_card
+
+    _build, client, toolkit, events = startup_tools
+    original = '两间会议室容量6和10人，工作日9至18点，修改冲突必须保留原预约。'
+    runtime = {'clarification_fields': [
+        {'id': 'format', 'question': '交付格式？', 'type': 'text', 'required': True, 'reason': '选择格式'},
+    ]}
+    item = {'workflow_id': 'generic', 'workflow_ref': 'builtin:generic', 'revision_id': 'r1', 'runtime': runtime}
+    client.get_workflow.return_value.result = {
+        'revision_id': 'r1', 'runtime': runtime,
+        'compiled_graph': {'material_types': {}, 'material_producers': {}},
+    }
+    previous = lazyllm.globals.get('agentic_config')
+    lazyllm.globals['agentic_config'] = {'enable_workflow': True}
+    try:
+        contribution = manager.resolve_workflow_injection(
+            None, current_query='没有额外文档，依据上条需求。', workflow_catalog=[item],
+            workflow_activations=[manager.workflow_activation_from_catalog_item(item)],
+            clarification={'original_request': original},
+        )
+        lazyllm.globals['agentic_config'].update(contribution.agentic_config_patch)
+        trigger = next(tool for entry in contribution.tools for tool in entry.get('tools', [])
+                       if tool.__name__ == 'trigger_generic_workflow')
+        trigger(request_context='Original request: summary\nClarification answers: no files')
+        assert original in events[-1][1]['workflow']['original_request']
+        assert '没有额外文档' in events[-1][1]['workflow']['original_request']
+        result = trigger(input_bindings={'format': 'HTML'}, request_context='shortened')
+        assert result['session_id'] == 'session-1'
+        submitted = toolkit.prepare_workflow.call_args.kwargs['request_context']
+        assert original in submitted and '没有额外文档' in submitted
+        assert 'summary' not in submitted and 'shortened' not in submitted
+        # A second generic question carries the merged brief, without forcing
+        # a workflow identity or treating the earlier answer as a new task.
+        lazyllm.globals['agentic_config'].pop('workflow_session_id', None)
+        emit_question_card([{'id': 'date', 'text': '哪天交付？', 'type': 'text', 'reason': '确定交付日期'}])
+        assert original in events[-1][1]['original_request']
+        assert '没有额外文档' in events[-1][1]['original_request']
+        assert 'workflow' not in events[-1][1]
+    finally:
+        if previous is None:
+            lazyllm.globals.pop('agentic_config', None)
+        else:
+            lazyllm.globals['agentic_config'] = previous

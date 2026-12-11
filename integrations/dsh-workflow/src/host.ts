@@ -9,6 +9,8 @@ import { object } from '../../workflow-agent-core/src/protocol'
 import { workflowOperation } from './events'
 import { dshRuntime } from './host-adapter'
 import { workflowTool } from './tool'
+import type { Pairing } from './bridge'
+import { nativeConversationTool } from './conversation'
 
 interface Registration {
   context?: Context
@@ -20,7 +22,7 @@ interface Registration {
 export interface HostConfig { serverName: string; webUrl: string }
 
 /** Wire DSH public hooks to the shared coordinator. MCP execution remains in workflowTool. */
-export function installHost(ctx: Context, bridge: HostTransport, config: HostConfig, instanceId: string): () => Promise<void> {
+export function installHost(ctx: Context, bridge: HostTransport, config: HostConfig, instanceId: string, pairing?: Pairing): () => Promise<void> {
   const lifetime = new AbortController()
   const runtime = dshRuntime(ctx, config.serverName, config.webUrl)
   const coordinator = createCoordinator(runtime, bridge, config.webUrl, lifetime.signal)
@@ -44,18 +46,18 @@ export function installHost(ctx: Context, bridge: HostTransport, config: HostCon
     const live = new Set<string>()
     for (const schema of ctx.tools.schemas()) {
       const operation = workflowOperation(schema.name, config.serverName)
-      if (operation === null) continue
+      if (operation === null && (!pairing || !schema.name.startsWith(`mcp__${config.serverName}__`))) continue
       live.add(schema.name)
       const original = ctx.tools.get(schema.name)
       const previous = registration.wrappers.get(schema.name)
       if (!original || previous?.original === original) continue
       previous?.dispose()
-      const definition = workflowTool(original, {
+      const definition = operation === null ? original : workflowTool(original, {
         hostSessionId: runtime.id(coordinator.driver(agent)), operation,
         afterResult: (value, exec) => own(coordinator.afterResult(value, call(exec))),
         shouldConclude: control => coordinator.shouldConclude(agent, control),
       })
-      registration.wrappers.set(schema.name, { original, dispose: context.tools.register(definition) })
+      registration.wrappers.set(schema.name, { original, dispose: context.tools.register(pairing ? nativeConversationTool(definition, pairing) : definition) })
     }
     for (const [name, value] of registration.wrappers) if (!live.has(name)) { value.dispose(); registration.wrappers.delete(name) }
   }
@@ -78,12 +80,12 @@ export function installHost(ctx: Context, bridge: HostTransport, config: HostCon
 
   const removeHook0 = ctx.on('agent/pre-step', (payload, next) => own((async () => {
     const registration = ensure(payload.agent)
-    await registration.ready
-    wrap(payload.agent, registration)
-    const allowed = await coordinator.beforeTurn({ ...payload, messages: payload.messages.map(message => {
+    const decision = coordinator.beforeTurn({ ...payload, messages: payload.messages.map(message => {
       const source = object(object(message)?.source)
       return { user: source?.kind === 'user', requestId: typeof source?.rpcId === 'string' ? source.rpcId : undefined }
     }) })
+    const [allowed] = await Promise.all([decision, registration.ready])
+    wrap(payload.agent, registration)
     if (allowed === 'skip') {
       registration.resumeInbox = true
       return { kind: 'enter' as const, messages: [] }

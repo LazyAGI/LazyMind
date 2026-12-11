@@ -25,12 +25,18 @@ export default function ValidationPanel({ errors, title, getTargetNodeId, onSele
   }, [errors]);
 
   if (errors.length === 0) return null;
+  const warningCount = errors.filter((error) => error.severity === 'warning').length;
+  const errorCount = errors.length - warningCount;
+  const summary = [
+    errorCount > 0 && t('selfEvolutionRun.validationPanelErrorCount', { count: errorCount }),
+    warningCount > 0 && t('selfEvolutionRun.validationPanelWarningCount', { count: warningCount }),
+  ].filter(Boolean).join(' · ');
 
   return (
-    <div className="validation-panel" role="alert" aria-label={title ?? t('selfEvolutionRun.validationPanelAriaLabel')}>
+    <div className={`validation-panel${errorCount === 0 ? ' validation-panel--warning' : ''}`} role={errorCount > 0 ? 'alert' : 'status'} aria-label={title ?? t('selfEvolutionRun.validationPanelAriaLabel')}>
       <div className="validation-panel-header">
         <ExclamationCircleOutlined className="validation-panel-icon" />
-        <span>{title ?? t('selfEvolutionRun.validationPanelErrorCount', { count: errors.length })}</span>
+        <span>{title ?? summary}</span>
       </div>
       <ul className="validation-panel-list">
         {[...grouped.entries()].map(([groupKey, groupErrors]) =>
@@ -38,8 +44,10 @@ export default function ValidationPanel({ errors, title, getTargetNodeId, onSele
             const targetNodeId = getTargetNodeId?.(err) ?? err.nodeId ?? null;
             const message = getWorkflowDiagnosticMessage(t, err);
             return (
-            <li key={`${groupKey}-${err.code}-${index}`} className="validation-panel-item">
-              <CloseCircleOutlined className="validation-panel-item-icon" />
+            <li key={`${groupKey}-${err.code}-${index}`} className={`validation-panel-item${err.severity === 'warning' ? ' validation-panel-item--warning' : ''}`}>
+              {err.severity === 'warning'
+                ? <ExclamationCircleOutlined className="validation-panel-item-icon" />
+                : <CloseCircleOutlined className="validation-panel-item-icon" />}
               <Tooltip title={targetNodeId ? t('selfEvolutionRun.validationPanelLocateNode', { code: err.code }) : err.code}>
                 <button
                   type="button"

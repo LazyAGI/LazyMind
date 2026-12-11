@@ -11,6 +11,7 @@ type ScrollablePrototype = typeof HTMLElement.prototype & {
 const scrollablePrototype = HTMLElement.prototype as ScrollablePrototype;
 const originalScrollTo = scrollablePrototype.scrollTo;
 
+const localeState = vi.hoisted(() => ({ language: "zh-CN" }));
 const mocks = vi.hoisted(() => ({
   listSkillAssetsPage: vi.fn(),
   listToolAssetsPage: vi.fn(),
@@ -24,7 +25,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/modules/showcase/api", () => ({ listShowcaseCases: mocks.listShowcaseCases }));
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: localeState.language } }),
 }));
 
 vi.mock("@/modules/memory/skillApi", () => ({
@@ -539,6 +540,7 @@ describe("MentionEditor", () => {
       value: vi.fn(),
     });
 
+    localeState.language = "zh-CN";
     mocks.listSkillAssetsPage.mockReset();
     mocks.listToolAssetsPage.mockReset();
     mocks.listDatasets.mockReset();
@@ -862,6 +864,72 @@ describe("MentionEditor", () => {
     expect(screen.getByRole("option", { name: "AI Writer" })).toBeEnabled();
   });
 
+  it("refreshes an open workflow menu on language change and selects the matching built-in ref", async () => {
+    let resolveOld!: (value: unknown) => void;
+    mocks.axiosGet.mockImplementation(() => localeState.language === "zh-CN"
+      ? new Promise(resolve => { resolveOld = resolve; })
+      : Promise.resolve({ data: { workflows: [
+          { workflow_ref: "builtin:image-workflow-v2", name: "Creative images and meme generation" },
+          { workflow_ref: "builtin:image-workflow", name: "AI Image Generation" },
+          { workflow_ref: "user:owner:image-workflow-v2", name: "My image workflow" },
+        ] } }));
+    const props = { value: "", placeholder: "message", onChange: vi.fn(), onMentionsChange: vi.fn(),
+      onPaste: vi.fn(), onSend: vi.fn(), onCompositionChange: vi.fn() };
+    const view = render(<MentionEditor {...props} />);
+    enterQuery("/workflow:");
+    await waitFor(() => expect(mocks.axiosGet).toHaveBeenCalledTimes(2));
+    localeState.language = "en-US";
+    view.rerender(<MentionEditor {...props} />);
+    const option = await screen.findByRole("option", { name: "Creative images and meme generation" });
+    await act(async () => resolveOld({ data: { workflows: [{ workflow_ref: "builtin:image-workflow-v2", name: "旧结果" }] } }));
+    expect(screen.queryByRole("option", { name: "旧结果" })).toBeNull();
+    expect(screen.getByRole("option", { name: "AI Image Generation" })).toBeEnabled();
+    expect(screen.getByRole("option", { name: "My image workflow" })).toBeEnabled();
+    fireEvent.click(option);
+    expect(props.onMentionsChange).toHaveBeenLastCalledWith([expect.objectContaining({
+      resource_id: "builtin:image-workflow-v2", display_name: "Creative images and meme generation",
+    })]);
+    expect(screen.getByRole("textbox")).toHaveTextContent("Creative images and meme generation");
+  });
+
+  it("preserves a selected workflow when the draft store renders before the controlled text updates", async () => {
+    const name = "创意图片与表情包生成";
+    const ref = "builtin:image-workflow-v2";
+    mocks.axiosGet.mockResolvedValue({ data: { workflows: [{ workflow_ref: ref, name, enabled: true }] } });
+    const props = { value: "/workflow:", placeholder: "message", onChange: vi.fn(), onMentionsChange: vi.fn(),
+      onSend: vi.fn(), onPaste: vi.fn(), onCompositionChange: vi.fn() };
+    const view = render(<MentionEditor {...props} initialMentions={[]} />);
+    enterQuery(props.value);
+    fireEvent.mouseDown(await screen.findByRole("option", { name }));
+    await waitFor(() => expect(props.onChange).toHaveBeenCalledWith(name));
+
+    view.rerender(<MentionEditor {...props} initialMentions={[]} />);
+    view.rerender(<MentionEditor {...props} value={name} initialMentions={[]} />);
+    const chip = view.container.querySelector(".chat-mention-chip");
+    expect(chip).toHaveAttribute("data-resource-id", ref);
+    expect(chip).toHaveTextContent(name);
+  });
+
+  it("renders restored workflow chips in the current language without changing their saved offsets or surrounding text", async () => {
+    const saved = { mention_id: "ppt", type: "workflow" as const, resource_id: "builtin:ppt-workflow", display_name: "AI PPT Planner", start: 4, end: 18 };
+    mocks.axiosGet.mockImplementation(async () => ({ data: { workflows: [{
+      workflow_ref: saved.resource_id, name: localeState.language === "zh-CN" ? "AI PPT 规划与生成" : "AI presentation planner",
+    }] } }));
+    const props = { value: "Use AI PPT Planner here", initialMentions: [saved], placeholder: "message", onChange: vi.fn(),
+      onMentionsChange: vi.fn(), onPaste: vi.fn(), onSend: vi.fn(), onCompositionChange: vi.fn() };
+    const ref = createRef<MentionEditorRef>();
+    const view = render(<MentionEditor ref={ref} {...props} />);
+    await waitFor(() => expect(screen.getByRole("textbox")).toHaveTextContent("Use AI PPT 规划与生成"));
+    localeState.language = "en-US";
+    view.rerender(<MentionEditor ref={ref} {...props} />);
+    const remove = await screen.findByRole("button", { name: "chat.removeMention AI presentation planner" });
+    expect(screen.getByRole("textbox").textContent?.replace(/\u200b/g, "")).toBe("Use AI presentation planner here");
+    expect(ref.current?.getMentions()).toEqual([saved]);
+    expect(props.onChange).not.toHaveBeenCalled();
+    fireEvent.click(remove);
+    expect(props.onChange).toHaveBeenLastCalledWith("Use  here");
+  });
+
   it("distinguishes workflows with the same name and selects their original resource identity", async () => {
     mocks.axiosGet.mockResolvedValue({ data: { workflows: [
       { workflow_ref: "user:owner:research-a", workflow_id: "research-a", name: "Research" },
@@ -1021,4 +1089,63 @@ describe("mention text boundaries", () => {
   });
 });
 
+});
+
+describe('workflow list selection', () => {
+  it('inserts a removable workflow chip without submitting and preserves task text', async () => {
+    const ref = createRef<MentionEditorRef>();
+    const onSend = vi.fn();
+    const onMentionsChange = vi.fn();
+    const consent = vi.fn().mockResolvedValue(true);
+    const { container } = render(<MentionEditor ref={ref} value="补充要求" onChange={vi.fn()}
+      placeholder="" onPaste={vi.fn()} onCompositionChange={vi.fn()}
+      onMentionsChange={onMentionsChange} onSend={onSend} beforeWorkflowSelect={consent} />);
+    await act(async () => ref.current!.selectWorkflow({ workflowRef: 'builtin:writer-workflow', name: 'AI 写作' }));
+    expect(consent).toHaveBeenCalledOnce();
+    expect(screen.getByRole('textbox')).toHaveFocus();
+    expect(screen.getByRole('textbox')).toHaveTextContent('补充要求');
+    expect(ref.current!.getMentions()).toEqual([expect.objectContaining({ resource_id: 'builtin:writer-workflow', display_name: 'AI 写作' })]);
+    expect(onSend).not.toHaveBeenCalled();
+    const remove = container.querySelector<HTMLElement>('.chat-mention-chip [data-remove-mention]');
+    expect(remove).not.toBeNull();
+    fireEvent.click(remove!);
+    expect(ref.current!.getMentions()).toEqual([]);
+    expect(onMentionsChange).toHaveBeenLastCalledWith([]);
+  });
+
+  it('replaces an existing workflow with the requested identity, even when names match', async () => {
+    const ref = createRef<MentionEditorRef>();
+    render(<MentionEditor ref={ref} value="同名工作流 要求" initialMentions={[{ mention_id: 'old', type: 'workflow', resource_id: 'user:owner:old', display_name: '同名工作流', start: 0, end: 5 }]}
+      placeholder="" onPaste={vi.fn()} onCompositionChange={vi.fn()} onSend={vi.fn()}
+      onChange={vi.fn()} onMentionsChange={vi.fn()} beforeWorkflowSelect={async () => true} />);
+    await act(async () => ref.current!.selectWorkflow({ workflowRef: 'user:owner:new', name: '同名工作流' }));
+    expect(ref.current!.getMentions()).toEqual([expect.objectContaining({ resource_id: 'user:owner:new' })]);
+    expect(screen.getByRole('textbox')).toHaveTextContent('要求');
+  });
+
+  it('selects a skill once, focuses the composer and removes its selected state without sending', async () => {
+    const ref = createRef<MentionEditorRef>();
+    const onSend = vi.fn();
+    const onMentionsChange = vi.fn();
+    const { container } = render(<MentionEditor ref={ref} value="补充要求" onChange={vi.fn()} onSend={onSend} onMentionsChange={onMentionsChange}
+      placeholder="" onPaste={vi.fn()} onCompositionChange={vi.fn()} />);
+    await act(async () => ref.current!.selectSkill({ skillId: 'installed-skill', name: '技能' }));
+    await act(async () => ref.current!.selectSkill({ skillId: 'installed-skill', name: '技能' }));
+    expect(ref.current!.getMentions()).toEqual([expect.objectContaining({ type: 'skill', resource_id: 'installed-skill' })]);
+    expect(screen.getByRole('textbox')).toHaveFocus();
+    expect(screen.getByRole('textbox')).toHaveTextContent('补充要求');
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.click(container.querySelector('[data-remove-mention]')!);
+    expect(ref.current!.getMentions()).toEqual([]);
+    expect(onMentionsChange).toHaveBeenLastCalledWith([]);
+  });
+
+  it('does not insert when workflow enablement is declined', async () => {
+    const ref = createRef<MentionEditorRef>();
+    render(<MentionEditor ref={ref} value="要求" onChange={vi.fn()} onMentionsChange={vi.fn()} beforeWorkflowSelect={async () => false}
+      placeholder="" onPaste={vi.fn()} onCompositionChange={vi.fn()} onSend={vi.fn()} />);
+    await act(async () => ref.current!.selectWorkflow({ workflowRef: 'builtin:writer-workflow', name: 'AI 写作' }));
+    expect(ref.current!.getMentions()).toEqual([]);
+    expect(screen.getByRole('textbox')).toHaveTextContent('要求');
+  });
 });

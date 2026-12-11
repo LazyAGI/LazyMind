@@ -4,18 +4,47 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gorilla/mux"
 	"gorm.io/gorm"
 
 	"lazymind/core/common/orm"
+	"lazymind/core/store"
 	"lazymind/core/tasktiming"
 	"lazymind/core/workflow/artifactgraph"
 	"lazymind/core/workflow/graphengine"
 )
+
+func TestProjectionReadsDismissedRunWithoutRestoringOrResumingIt(t *testing.T) {
+	db, _ := setupBatchTransitionSession(t)
+	store.Init(db.DB, nil, nil)
+	t.Cleanup(func() { store.Init(nil, nil, nil) })
+	if err := db.Model(&orm.WorkflowSession{}).Where("id = ?", "batch-session").Updates(map[string]any{
+		"dismissed": true, "status": "stopped",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	req := mux.SetURLVars(httptest.NewRequest(http.MethodGet, "/workflow-sessions/batch-session/projection", nil), map[string]string{"session_id": "batch-session"})
+	rec := httptest.NewRecorder()
+	GetSessionProjection(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state_version":4`) {
+		t.Fatalf("historical projection=%d %s", rec.Code, rec.Body.String())
+	}
+	var session orm.WorkflowSession
+	if err := db.First(&session, "id = ?", "batch-session").Error; err != nil {
+		t.Fatal(err)
+	}
+	if !session.Dismissed || session.Status != "stopped" || session.StateVersion != 4 {
+		t.Fatalf("read changed panel or execution state: %+v", session)
+	}
+}
 
 func TestReadStepProgressKeepsHistoricalAttemptsAfterRevisionRemoval(t *testing.T) {
 	db, _ := setupBatchTransitionSession(t)
@@ -143,12 +172,50 @@ func TestSuccessfulStepHandoffPreservesExecutionClock(t *testing.T) {
 	}
 }
 
+func TestFreezeRouteDecisionRetriesContentionAtomically(t *testing.T) {
+	db, _ := setupBatchTransitionSession(t)
+	if db.Dialector.Name() != orm.DriverSQLite {
+		t.Skip("SQLite contention regression")
+	}
+	if err := db.Create(&orm.WorkflowSessionStep{ID: "branch-b-attempt", TaskID: "branch-b-task",
+		SessionID: "batch-session", StepID: "branch_b", Attempt: 1, Status: "succeeded", Validity: "effective"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	attempts := 0
+	const callback = "test:route_projection_busy"
+	if err := db.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
+		if event, ok := tx.Statement.Dest.(*orm.WorkflowEvent); ok && event.SessionID == "batch-session" {
+			attempts++
+			if attempts == 1 {
+				tx.AddError(errors.New("database is locked (5) (SQLITE_BUSY)"))
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Callback().Create().Remove(callback) })
+	if err := freezeRouteDecision(t.Context(), db.DB, "batch-session", "branch_b", "branch-b-task"); err != nil {
+		t.Fatal(err)
+	}
+	var routes []orm.WorkflowRouteDecision
+	if err := db.Where("session_id = ? AND from_step_id = ?", "batch-session", "branch_b").Find(&routes).Error; err != nil {
+		t.Fatal(err)
+	}
+	var events int64
+	if err := db.Model(&orm.WorkflowEvent{}).Where("session_id = ? AND event_type = ?", "batch-session", "workflow.snapshot").Count(&events).Error; err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 2 || len(routes) != 1 || routes[0].Validity != "effective" || events != 1 {
+		t.Fatalf("attempts=%d routes=%+v snapshots=%d", attempts, routes, events)
+	}
+}
+
 func TestProjectionPreservesInputRequiredQuestion(t *testing.T) {
 	db, session, now := ordinaryFixture(t)
 	for i, code := range []string{"WORKFLOW_INPUT_REQUIRED", "WORKFLOW_STOPPED"} {
 		row := orm.WorkflowSessionStep{
 			ID: code, SessionID: session.ID, StepID: "write", Attempt: i + 1,
-			Status: "cancelled", Validity: "effective", TerminalCode: code,
+			Status: "canceled", Validity: "effective", TerminalCode: code,
 			ResultJSON: `{"input_required":{"question":"请选择意见","request_sha256":"abc"}}`,
 			CreatedAt:  now.Add(time.Duration(i) * time.Second), UpdatedAt: now,
 		}
@@ -436,6 +503,91 @@ func TestRuntimeSnapshotUsesDeclaredProducerForStartupNameCollision(t *testing.T
 			var count int64
 			if err := db.Model(&orm.WorkflowInputBinding{}).Where("id = ?", "startup-answer").Count(&count).Error; err != nil || count != 1 {
 				t.Fatalf("startup answer was modified: count=%d error=%v", count, err)
+			}
+		})
+	}
+}
+
+func TestNativeTerminalHandoffCannotHideGraphCompletion(t *testing.T) {
+	db, hash := setupBatchTransitionSession(t)
+	graph := graphengine.CompiledStateGraph{
+		SchemaVersion: graphengine.SchemaVersion, GraphHash: hash, StartRoute: "all",
+		Nodes:        map[string]graphengine.CompiledNode{"finish": {ID: "finish", Route: "choice"}},
+		ControlEdges: []graphengine.CompiledEdge{{From: "__start__", To: "finish"}, {From: "finish", To: "__end__", When: "Finish"}},
+	}
+	if err := db.Model(&orm.WorkflowRevision{}).Where("id = ?", "batch-revision").Update("compiled_graph", graph.JSON()).Error; err != nil {
+		t.Fatal(err)
+	}
+	session, err := GetSession(t.Context(), db.DB, "batch-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(session).Updates(map[string]any{"status": "waiting", "controller_host": "lazymind", "trigger_history_id": "completed-turn"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.ChatHistory{ID: "completed-turn", ConversationID: session.ConversationID, RunStatus: "completed"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&orm.WorkflowSessionStep{ID: "finish-attempt", SessionID: session.ID, StepID: "finish", TaskID: "finish-task", Status: "succeeded", Validity: "effective", Attempt: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	projected, err := projectSession(t.Context(), db.DB, session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !projected.Projection.Completed || projected.Display.Status != "completed" {
+		t.Fatalf("terminal projection: %+v", projected)
+	}
+	if err := reconcileRunStatus(t.Context(), db.DB, session); err != nil {
+		t.Fatal(err)
+	}
+	if session.Status != "completed" {
+		t.Fatalf("session status = %s", session.Status)
+	}
+}
+
+func TestProjectionCountsExpandedPublicFiles(t *testing.T) {
+	for _, native := range []bool{false, true} {
+		t.Run(fmt.Sprintf("native=%v", native), func(t *testing.T) {
+			db, session, now := ordinaryFixture(t)
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			graph, err := loadSessionGraph(t.Context(), db.DB, &session)
+			must(err)
+			graph.MaterialTypes["report"] = "file_list"
+			must(db.Model(&orm.WorkflowRevision{}).Where("id = ?", session.WorkflowRevisionID).Update("compiled_graph", graph.JSON()).Error)
+			row := orm.WorkflowSessionStep{ID: "files-attempt", SessionID: session.ID, StepID: "write", TaskID: "files-task", Attempt: 1, Status: "succeeded", Validity: "effective", CreatedAt: now, UpdatedAt: now}
+			must(db.Create(&row).Error)
+			value := json.RawMessage(`{"paths":["https://example.com/a.csv","https://example.com/b.png"]}`)
+			var seq *int
+			want := int64(2)
+			if native {
+				one := 1
+				seq = &one
+				must(db.Create(&orm.SubAgentTask{ID: row.TaskID, ConversationID: session.ConversationID, ExecutionID: "current", Status: "succeeded", InputSlots: json.RawMessage(`[]`), OutputSlots: json.RawMessage(`[]`), CreatedAt: now, UpdatedAt: now}).Error)
+				for _, artifact := range []orm.SubAgentArtifact{
+					{ID: "files", Slot: "report", ContentType: "file_list", Value: value, ExecutionID: "current"},
+					{ID: "note", Slot: "note", ContentType: "text", Value: json.RawMessage(`{"text":"Public unbound note"}`), ExecutionID: "current"},
+					{ID: "hidden", Slot: "hidden", ContentType: "text", Value: json.RawMessage(`{"text":"Hidden"}`), Hidden: true, ExecutionID: "current"},
+					{ID: "old", Slot: "old", ContentType: "text", Value: json.RawMessage(`{"text":"Previous execution"}`), ExecutionID: "previous"},
+					{ID: "unsupported", Slot: "unsupported", ContentType: "opaque", Value: json.RawMessage(`{"text":"Internal format"}`), ExecutionID: "current"},
+				} {
+					artifact.TaskID, artifact.Seq, artifact.CreatedAt = row.TaskID, 1, now
+					must(db.Create(&artifact).Error)
+				}
+				want++
+			}
+			must(db.Create(&orm.WorkflowSlotRevision{ID: "files-revision", SessionID: session.ID, StepID: row.StepID, Attempt: row.Attempt, ProducerAttemptID: row.ID, SlotID: "report", Slot: "report", ArtifactSeq: seq, Revision: 1, Selected: true, Validity: "effective", ContentSnapshot: value, CreatedAt: now}).Error)
+			ordinary, err := projectOrdinarySession(t.Context(), db.DB, &session)
+			must(err)
+			projection, err := projectSession(t.Context(), db.DB, &session)
+			must(err)
+			if count := projection.AttemptHistory["write"][0].ArtifactCount; count != want || count != int64(len(ordinary.Tasks[0].StageArtifacts)) {
+				t.Fatalf("graph=%d public task=%d want=%d", count, len(ordinary.Tasks[0].StageArtifacts), want)
 			}
 		})
 	}

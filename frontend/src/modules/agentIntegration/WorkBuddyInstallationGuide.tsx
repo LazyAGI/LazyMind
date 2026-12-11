@@ -8,6 +8,8 @@ import { agentIntegrationStatuses, type DesktopAgentIntegrationStatus } from "@/
 import { workbuddyErrorMessage } from "./workbuddyErrors";
 import { codexErrorMessage } from "./codexErrors";
 import { requiresAgentQuit } from "./agentActions";
+import { agentConnectionReady, lazyMindConnectionIssue } from "./agentConnection";
+import RepairRequestCopy from "./RepairRequestCopy";
 
 type Stage = "nodeRequired" | "prepare" | "installing" | "login" | "quitRequired" | "installFailed" | "entry" | "trust" | "enable" | "verify" | "checking" | "notReady" | "success";
 
@@ -36,9 +38,10 @@ function NodePrerequisite() {
   </div>;
 }
 
-export default function WorkBuddyInstallationGuide({ status, onConnect, onLogin, onStatus, onClose, agent = "workbuddy" }: {
+export default function WorkBuddyInstallationGuide({ status, startWithConnect, onConnect, onLogin, onStatus, onClose, agent = "workbuddy" }: {
   agent?: "workbuddy" | "codex";
   status?: DesktopAgentIntegrationStatus;
+  startWithConnect?: boolean;
   onConnect: () => Promise<DesktopAgentIntegrationStatus | undefined>;
   onLogin?: () => Promise<DesktopAgentIntegrationStatus | undefined>;
   onStatus: (status: DesktopAgentIntegrationStatus) => void;
@@ -50,12 +53,22 @@ export default function WorkBuddyInstallationGuide({ status, onConnect, onLogin,
   const checkLocalNode = agent === "codex" && (isLocalRuntime() || isDesktopRuntime());
   // An installed plugin survives a normal Codex launch without CDP. It must
   // still go through the explicit connection/restart step before confirmation.
-  const [stage, setStage] = useState<Stage>(requiresAgentQuit(status) ? "quitRequired" : status?.state === "enabled" && status.connection?.mcp_configured
-    && (agent === "codex" ? status.connection.control_ready && !status.issue
-      : !status.issue || ["mcp_trust_required", "mcp_enable_required"].includes(status.issue.code)) ? confirmationStage : "prepare");
+  const connection = status?.connection;
+  const issue = status?.issue?.code;
+  const configured = status?.state === "enabled" && connection?.mcp_configured;
+  let initialStage: Stage = "prepare";
+  if (startWithConnect) initialStage = "installing";
+  else if (requiresAgentQuit(status)) initialStage = "quitRequired";
+  else if (configured && (!issue || ["mcp_trust_required", "mcp_enable_required"].includes(issue))) {
+    if (agent === "workbuddy" || connection.control_ready) initialStage = confirmationStage;
+  } else if (configured && connection.control_ready && ["pending", "authorization_required", "unavailable"].includes(connection.lazymind_state ?? "")) {
+    initialStage = "verify";
+  }
+  const [stage, setStage] = useState<Stage>(initialStage);
   const [error, setError] = useState("");
   const [zoomed, setZoomed] = useState(false);
-  const [diagnostic, setDiagnostic] = useState("");
+  const [diagnostics, setDiagnostics] = useState(status);
+  const diagnostic = diagnostics?.diagnostic_id || diagnostics?.issue?.operation_id;
   const mounted = useRef(true);
   const busy = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -64,6 +77,7 @@ export default function WorkBuddyInstallationGuide({ status, onConnect, onLogin,
     if (busy.current) return;
     busy.current = true;
     setStage("installing"); setError("");
+    setDiagnostics(undefined);
     try {
       if (checkLocalNode) {
         const node = await getNodeDependencyStatus();
@@ -72,7 +86,7 @@ export default function WorkBuddyInstallationGuide({ status, onConnect, onLogin,
       }
       const result = await onConnect();
       if (!mounted.current) return;
-      setDiagnostic(result?.diagnostic_id || result?.issue?.operation_id || "");
+      setDiagnostics(result);
       if (requiresAgentQuit(result)) {
         setStage("quitRequired"); return;
       }
@@ -80,6 +94,7 @@ export default function WorkBuddyInstallationGuide({ status, onConnect, onLogin,
         setStage("login");
         const login = await onLogin();
         if (!mounted.current) return;
+        setDiagnostics(login);
         if (!login) { setError(text("loginFailed")); setStage("installFailed"); }
         return;
       }
@@ -99,6 +114,9 @@ export default function WorkBuddyInstallationGuide({ status, onConnect, onLogin,
     } finally { busy.current = false; }
   };
   useEffect(() => {
+    if (startWithConnect) void install();
+  }, [startWithConnect]);
+  useEffect(() => {
     if (stage !== "login") return;
     let stopped = false, inFlight = false;
     const poll = async () => {
@@ -108,6 +126,7 @@ export default function WorkBuddyInstallationGuide({ status, onConnect, onLogin,
         const result = await agentIntegrationStatuses();
         if (stopped || !mounted.current || !result.ok) return;
         const current = result.data[agent];
+        setDiagnostics(current);
         if (current) onStatus(current);
         if (current?.login?.state === "succeeded") { stopped = true; await install(); }
         else if (current?.login && ["failed", "cancelled"].includes(current.login.state)) {
@@ -128,8 +147,8 @@ export default function WorkBuddyInstallationGuide({ status, onConnect, onLogin,
     busy.current = true;
     if (!automatic) { setStage("checking"); setError(""); }
     const checkFailed = () => {
-      if (!automatic || agent === "codex" && ["notReady", "installFailed"].includes(stage)) {
-        setError(text("checkFailedDescription")); setDiagnostic("");
+      if (!automatic || stage === "notReady") {
+        setError(text("checkFailedDescription")); setDiagnostics(undefined);
         if (!automatic) setStage("notReady");
       }
     };
@@ -142,15 +161,20 @@ export default function WorkBuddyInstallationGuide({ status, onConnect, onLogin,
       const connection = current?.connection;
       const configured = current?.state === "enabled" && connection?.mcp_configured;
       const connectorReady = configured && connection?.mcp_enabled && connection.mcp_trusted;
-      const ready = connectorReady && connection.control_ready && !current?.issue;
-      if (!automatic || agent === "codex" || ready) setDiagnostic(current?.diagnostic_id || current?.issue?.operation_id || "");
-      if (automatic && !ready) {
-        if (agent === "codex" && ["notReady", "installFailed"].includes(stage)) {
-          setError(codexErrorMessage(current, t, connectorReady ? "controlUnavailableDescription" : "notReadyDescription"));
-        }
+      const ready = agentConnectionReady(current);
+      const lazyMindIssue = connectorReady && connection.control_ready && lazyMindConnectionIssue(current);
+      // Keep the failed operation and its diagnostic together until retry or recovery.
+      if (automatic && stage === "installFailed" && !ready) return;
+      if (automatic && current?.issue?.code === "pairing_account_mismatch") {
+        setDiagnostics(current);
+        setError(agent === "codex" ? codexErrorMessage(current, t) : workbuddyErrorMessage(current, t));
+        setStage("notReady");
         return;
       }
-      if (!ready && agent === "codex") setError(codexErrorMessage(current, t, connectorReady ? "controlUnavailableDescription" : "notReadyDescription"));
+      if (automatic && stage !== "notReady" && !ready) return;
+      setDiagnostics(current);
+      if (!ready && lazyMindIssue && !current?.issue) setError(t(`agentIntegration.connectionIssues.${lazyMindIssue}`));
+      else if (!ready && agent === "codex") setError(codexErrorMessage(current, t, connectorReady ? "controlUnavailableDescription" : "notReadyDescription"));
       else if (!ready && current?.issue) setError(workbuddyErrorMessage(current, t));
       else if (connectorReady && !connection?.control_ready) setError(text("controlUnavailableDescription"));
       else if (!ready) setError(text(!configured ? "configurationMissingDescription"
@@ -212,7 +236,11 @@ export default function WorkBuddyInstallationGuide({ status, onConnect, onLogin,
         description={t("agentIntegration.quitRequired.description", { agent: status?.display_name || (agent === "codex" ? "Codex" : "WorkBuddy") })} />}
       {(installing || checking) && <Space direction="vertical" align="center" className="agent-integration-installation-progress"><Spin /><Typography.Text>{text(installing ? "installingDescription" : "checkingDescription")}</Typography.Text></Space>}
       {stage === "installFailed" && <Alert type="error" showIcon message={text("installFailedTitle")} description={error} />}
-      {["installFailed", "quitRequired", "notReady"].includes(stage) && diagnostic && <Typography.Text type="secondary" copyable>{t("agentIntegration.setupFeedback.diagnosticID")}: {diagnostic}</Typography.Text>}
+      {["installFailed", "quitRequired", "notReady"].includes(stage) && diagnostic && <Typography.Text type="secondary">{t("agentIntegration.setupFeedback.diagnosticID")}: {diagnostic}</Typography.Text>}
+      {["nodeRequired", "installFailed", "quitRequired", "notReady"].includes(stage) &&
+        <RepairRequestCopy agent={agent} status={diagnostics} stage={stage}
+          error={error || (stage === "nodeRequired" ? t("nodeDependency.required")
+            : stage === "quitRequired" ? t("agentIntegration.quitRequired.description", { agent: diagnostics?.display_name || agent }) : "")} />}
       {(stage === "entry" || stage === "trust" || stage === "enable") &&
         <Alert type="success" showIcon message={text("installedTitle")} description={text("installedDescription")} />
       }

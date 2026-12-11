@@ -16,31 +16,45 @@ function declaration(name, next) {
 
 test("main supplies its Windows icon when installing popup navigation", () => {
   let options;
+  const frontendURL = "http://localhost:8090/agent/chat/home";
+  const owner = { webContents: new EventEmitter() };
+  const recoveryAttachments = [];
   const context = vm.createContext({
-    installExternalNavigationHandler: (...args) => { options = args[3]; },
+    installExternalNavigationHandler: (...args) => { options = args[3]; assert.equal(args[4], frontendURL); },
+    pageRecovery: { attach: (...args) => recoveryAttachments.push(args) },
     windowsDesktopIconPath: () => "/runtime/LazyMind.ico",
-    path, __dirname: "/runtime", shell: { openExternal() {} },
+    path, URL, __dirname: "/runtime", shell: { openExternal() {} },
     appendStartupLog() {}, serializeError: String,
   });
   vm.runInContext(declaration("attachExternalNavigationHandler", "configuredCloudOrigin"), context);
-  context.attachExternalNavigationHandler({ webContents: {} });
+  context.attachExternalNavigationHandler(owner, frontendURL);
   assert.equal(options.icon, "/runtime/LazyMind.ico");
+  assert.deepEqual(recoveryAttachments, [[owner, frontendURL]]);
+  const child = { webContents: new EventEmitter() };
+  owner.webContents.emit("did-create-window", child, { url: "http://localhost:8090/lib/knowledge/list" });
+  owner.webContents.emit("did-create-window", {}, { url: "https://example.org" });
+  assert.deepEqual(recoveryAttachments, [[owner, frontendURL], [child, frontendURL]]);
 });
 
-for (const completed of [false, true]) test(`macOS confirms a loaded cleanup guard before warmup (previously completed=${completed})`, async () => {
+for (const { completed, runtimePrestarted } of [
+  { completed: false, runtimePrestarted: false },
+  { completed: true, runtimePrestarted: false },
+  { completed: false, runtimePrestarted: true },
+]) test(`macOS waits for the cleanup guard (warmup completed=${completed}, runtime prestarted=${runtimePrestarted})`, async () => {
   const events = [];
   let acknowledge;
   const ready = new Promise(resolve => { acknowledge = resolve; });
   const context = vm.createContext({
     isMac: true, isPackaged: true, isExternalRuntimeDev: false,
+    runtimePrestarted,
     app: { getVersion: () => "fixture-version" },
     macInstallationWarmupMarker: "/fixture/warmup.json",
     macWarmupCompleted: () => completed,
     startGuard() { events.push("guard-start"); return ready; },
     appendStartupLog() {}, startupMetricsRecorder: { mark() {} },
-    createInstallationWarmupWindow: async () => ({}),
+    createInstallationWarmupWindow: async () => { events.push("warmup-window"); return {}; },
     runInstallerWarmup: async () => { events.push("services"); },
-    markMacWarmupCompleted() {}, disposeInstallationWarmupWindow() {},
+    markMacWarmupCompleted() { events.push("marker-write"); }, disposeInstallationWarmupWindow() {},
   });
   vm.runInContext(declaration("runMacInstallationWarmupIfNeeded", "startGuard"), context);
   const pending = context.runMacInstallationWarmupIfNeeded();
@@ -48,7 +62,8 @@ for (const completed of [false, true]) test(`macOS confirms a loaded cleanup gua
   assert.deepEqual(events, ["guard-start"], "services must not start until the cleanup guard has parsed its configuration");
   acknowledge();
   await pending;
-  assert.deepEqual(events, completed ? ["guard-start"] : ["guard-start", "services"]);
+  assert.deepEqual(events, completed || runtimePrestarted
+    ? ["guard-start"] : ["guard-start", "warmup-window", "services", "marker-write"]);
 });
 
 for (const exitsEarly of [false, true]) test(`guard startup requires configuration acknowledgement (exits early=${exitsEarly})`, { timeout: 1000 }, async () => {

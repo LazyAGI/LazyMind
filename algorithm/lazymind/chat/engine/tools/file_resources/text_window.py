@@ -89,10 +89,12 @@ def read_lines_window(
     *,
     offset: int = 1,
     limit: int = _DEFAULT_LIMIT,
+    byte_budget: int = RESULT_BYTE_BUDGET,
 ) -> Dict[str, Any]:
     """Return a numbered slice. EOF is determined by line count, not document semantics."""
     offset = clamp_offset(offset)
     limit = clamp_limit(limit)
+    byte_budget = max(1, int(byte_budget))
     total = len(lines)
     if total == 0:
         footer = 'End of file.'
@@ -114,7 +116,7 @@ def read_lines_window(
         for index in range(start, requested_end + 1):
             rendered = f'{index}: {lines[index - 1]}'
             added = utf8_size(rendered) + (1 if body_lines else 0)
-            if body_lines and result_bytes + added > RESULT_BYTE_BUDGET:
+            if body_lines and result_bytes + added > byte_budget:
                 break
             body_lines.append(rendered)
             result_bytes += added

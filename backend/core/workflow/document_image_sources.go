@@ -75,6 +75,9 @@ func documentImageSources(ctx context.Context, target *documentActionContext, re
 		}
 	}
 	addPaperChartImageSources(ctx, target, artifacts, add)
+	if err := addPaperManuscriptImageSources(ctx, target, refs, library); err != nil {
+		return nil, err
+	}
 	for _, slot := range slots {
 		for _, artifact := range artifacts {
 			if artifact.SlotID != slot || artifact.Validity != "effective" {

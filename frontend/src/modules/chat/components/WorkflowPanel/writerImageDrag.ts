@@ -1,6 +1,32 @@
+import i18n from '@/i18n';
+
 export interface WriterImageDropTarget {
   element: HTMLElement;
-  position: 'before' | 'after' | 'child';
+  position: 'before' | 'after' | 'child' | 'merge-before' | 'merge-after';
+}
+
+// Only the middle band of another image accepts a gallery drop.
+export function imageMergePosition(image: HTMLElement, x: number, y: number) {
+  const rect = image.getBoundingClientRect();
+  if (!rect.width || !rect.height || x < rect.left || x > rect.right
+    || y < rect.top + rect.height * 0.25 || y > rect.bottom - rect.height * 0.25) return null;
+  return x < rect.left + rect.width / 2 ? 'merge-before' : 'merge-after';
+}
+
+// The action follows the pointer above the drag preview, including when the insertion
+// line is at the far edge of a partially visible image.
+function placeDropHint(hint: HTMLElement, label: string, viewports: HTMLElement[], x: number, y: number) {
+  if (hint.textContent !== label) hint.textContent = label;
+  const bounds = viewports.map(element => element.getBoundingClientRect());
+  const left = Math.max(0, ...bounds.map(b => b.left));
+  const right = Math.min(window.innerWidth, ...bounds.map(b => b.right));
+  const top = Math.max(0, ...bounds.map(b => b.top));
+  const bottom = Math.min(window.innerHeight, ...bounds.map(b => b.bottom));
+  hint.style.maxWidth = `${Math.max(0, right - left)}px`;
+  const { offsetWidth: width, offsetHeight: height } = hint;
+  const preferredTop = y + 12 + height <= bottom ? y + 12 : y - 12 - height;
+  hint.style.left = `${Math.max(left, Math.min(x + 12, right - width))}px`;
+  hint.style.top = `${Math.max(top, Math.min(preferredTop, bottom - height))}px`;
 }
 
 export function startWriterImageDrag(
@@ -13,9 +39,29 @@ export function startWriterImageDrag(
   let x = event.clientX, y = event.clientY;
   let preview: HTMLImageElement | undefined;
   let indicator: HTMLDivElement | undefined;
+  let hint: HTMLSpanElement | undefined;
+  const mergeLabel = i18n.t('chat.writerImageGroups.merge');
+  const labels = {
+    before: i18n.t('chat.writerImageGroups.insertBefore'),
+    after: i18n.t('chat.writerImageGroups.insertAfter'),
+    child: i18n.t('chat.writerImageGroups.insertInside'),
+    'merge-before': mergeLabel,
+    'merge-after': mergeLabel,
+  };
+  let mergeHost: HTMLElement | null = null;
   let frame = 0;
   let offsetX = 0, offsetY = 0;
   let finished = false;
+  let lastFrame: number | undefined;
+  const hintViewports = [root];
+  const scrollParents: HTMLElement[] = [];
+  for (let element = image.parentElement; element; element = element.parentElement) {
+    const style = window.getComputedStyle(element);
+    if (element !== root && element.contains(root) && /auto|scroll|hidden|clip/.test(style.overflowX + style.overflowY)) {
+      hintViewports.push(element);
+    }
+    if (/auto|scroll/.test(`${style.overflowX} ${style.overflowY}`)) scrollParents.push(element);
+  }
 
   const preventNativeDrag = (nativeEvent: DragEvent) => nativeEvent.preventDefault();
   const suppressClick = (click: MouseEvent) => { click.preventDefault(); click.stopPropagation(); };
@@ -31,46 +77,73 @@ export function startWriterImageDrag(
     window.setTimeout(() => window.removeEventListener('click', suppressClick, true), 0);
     image.classList.remove('writer-image-drag-source');
     document.documentElement.classList.remove('writer-image-dragging');
-    preview?.remove(); indicator?.remove();
+    preview?.remove(); indicator?.remove(); hint?.remove();
+    mergeHost?.classList.remove('writer-image-merge-host');
   };
 
-  const update = () => {
+  const update = (time?: number) => {
     if (!image.isConnected || !root.isConnected) { cancel(); return; }
+    const elapsed = time !== undefined && lastFrame !== undefined ? Math.min(32, Math.max(0, time - lastFrame)) : 16;
+    lastFrame = time;
     preview!.style.transform = `translate3d(${x - offsetX}px, ${y - offsetY}px, 0)`;
-    const hovered = document.elementFromPoint(x, y);
-    if (hovered && root.contains(hovered)) {
-      let scrolledX = false, scrolledY = false;
-      for (let element: Element | null = hovered; element; element = element.parentElement) {
-        if (!(element instanceof HTMLElement)) continue;
-        const rect = element.getBoundingClientRect(), style = window.getComputedStyle(element);
-        const speed = (point: number, start: number, end: number) =>
-          point < start + 36 ? -12 * Math.min(1, (start + 36 - point) / 36)
-            : point > end - 36 ? 12 * Math.min(1, (point - end + 36) / 36) : 0;
-        if (!scrolledX && /auto|scroll/.test(style.overflowX) && element.scrollWidth > element.clientWidth) {
-          const previous = element.scrollLeft;
-          element.scrollLeft += speed(x, rect.left, rect.right);
-          scrolledX = element.scrollLeft !== previous;
-        }
-        if (!scrolledY && /auto|scroll/.test(style.overflowY) && element.scrollHeight > element.clientHeight) {
-          const previous = element.scrollTop;
-          element.scrollTop += speed(y, rect.top, rect.bottom);
-          scrolledY = element.scrollTop !== previous;
-        }
+    let scrolledX = false, scrolledY = false;
+    for (let index = 0; index < scrollParents.length; index++) {
+      const element = scrollParents[index], style = window.getComputedStyle(element);
+      const rects = scrollParents.slice(index).map(parent => parent.getBoundingClientRect());
+      const left = Math.max(0, ...rects.map(rect => rect.left));
+      const right = Math.min(window.innerWidth, ...rects.map(rect => rect.right));
+      const top = Math.max(0, ...rects.map(rect => rect.top));
+      const bottom = Math.min(window.innerHeight, ...rects.map(rect => rect.bottom));
+      if (right <= left || bottom <= top) continue;
+      const speed = (point: number, start: number, end: number, range: number, maxSpeed: number) => {
+        const edge = Math.min(range, (end - start) / 2);
+        return point < start + edge ? -maxSpeed * elapsed * Math.min(1, (start + edge - point) / edge)
+          : point > end - edge ? maxSpeed * elapsed * Math.min(1, (point - end + edge) / edge) : 0;
+      };
+      if (!scrolledX && y >= top - 64 && y <= bottom + 64 && /auto|scroll/.test(style.overflowX) && element.scrollWidth > element.clientWidth) {
+        const previous = element.scrollLeft;
+        element.scrollLeft += speed(x, left, right, 64, .72);
+        scrolledX = element.scrollLeft !== previous;
+      }
+      if (!scrolledY && x >= left - 64 && x <= right + 64 && /auto|scroll/.test(style.overflowY) && element.scrollHeight > element.clientHeight) {
+        const previous = element.scrollTop;
+        element.scrollTop += speed(y, top, bottom, 96, 1.2);
+        scrolledY = element.scrollTop !== previous;
       }
     }
     const target = resolveTarget(x, y);
+    const merge = target?.position.startsWith('merge-');
+    const host = target && merge ? target.element.closest<HTMLElement>('[data-editor-block-type="image"], .writer-ir__image') : null;
+    if (host !== mergeHost) {
+      mergeHost?.classList.remove('writer-image-merge-host');
+      mergeHost = host;
+      host?.classList.add('writer-image-merge-host');
+      (host ?? document.body).append(indicator!);
+    }
     indicator!.hidden = !target;
+    hint!.hidden = !target;
     if (target) {
       const rect = target.element.getBoundingClientRect();
-      const horizontal = Boolean(target.element.closest('.writer-image-group[data-layout="sliding"]'));
-      const child = target.position === 'child', after = target.position === 'after';
+      const horizontal = merge || Boolean(target.element.parentElement?.closest('.writer-image-group[data-layout="sliding"]'));
+      const child = target.position === 'child', after = target.position === 'after' || target.position === 'merge-after';
       indicator!.dataset.position = target.position;
+      // A merge marker lives with the image, so scroll containers and sticky toolbars
+      // clip it exactly like the target. Other drop markers use viewport coordinates.
+      let left = horizontal && after && !child ? rect.right : rect.left;
+      let top = !horizontal && after && !child ? rect.bottom : rect.top;
+      if (host) {
+        const origin = host.getBoundingClientRect();
+        left -= origin.left + host.clientLeft - host.scrollLeft;
+        top -= origin.top + host.clientTop - host.scrollTop;
+        if (after) left -= 3; // Keep the line inside the last pixel of the image.
+      }
       Object.assign(indicator!.style, {
-        left: `${horizontal && after && !child ? rect.right : rect.left}px`,
-        top: `${!horizontal && after && !child ? rect.bottom : rect.top}px`,
+        left: `${left}px`,
+        top: `${top}px`,
         width: `${child || !horizontal ? rect.width : 3}px`,
         height: `${child || horizontal ? rect.height : 3}px`,
       });
+      placeDropHint(hint!, labels[target.position], hintViewports, x, y);
     }
     frame = window.requestAnimationFrame(update);
   };
@@ -91,7 +164,10 @@ export function startWriterImageDrag(
       indicator = document.createElement('div');
       indicator.className = 'writer-image-drag-indicator';
       indicator.setAttribute('aria-hidden', 'true');
-      document.body.append(preview, indicator);
+      hint = document.createElement('span');
+      hint.className = 'writer-image-drag-hint';
+      hint.setAttribute('aria-hidden', 'true');
+      document.body.append(preview, indicator, hint);
       image.classList.add('writer-image-drag-source');
       document.documentElement.classList.add('writer-image-dragging');
       window.addEventListener('click', suppressClick, true);

@@ -373,3 +373,5 @@ ui:
 i18n:
   zh-CN:
     name: 学术研究与论文写作
+  en-US:
+    name: Academic research and paper writing

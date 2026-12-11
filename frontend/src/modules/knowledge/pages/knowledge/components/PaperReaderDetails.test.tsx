@@ -16,6 +16,16 @@ it('reads server metadata without migration and copies escaped BibTeX',async()=>
  await waitFor(()=>expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expect.stringContaining('Real \\{paper\\} \\& result')));
  expect(screen.getByRole('link',{name:'10.1234/example'})).toHaveAttribute('href','https://doi.org/10.1234/example');
 });
+it('checks the latest saved citation fields before writing to the clipboard', async () => {
+ render(<PaperReaderDetails {...props}/>); await screen.findByText('Real {paper} & result');
+ const latest = library();
+ Object.assign(latest.data.papers[0].metadata, {title:'Corrected title', authors:[], venue:''});
+ api.get.mockResolvedValue({data:latest});
+ fireEvent.click(screen.getByRole('button',{name:'Copy citation'}));
+ expect(await screen.findByText('Corrected title is missing authors, publication')).toBeInTheDocument();
+ expect(screen.getByRole('heading',{name:'Corrected title'})).toBeVisible();
+ expect(navigator.clipboard.writeText).not.toHaveBeenCalled();
+});
 it('retains note and id on failure then renders authoritative saved note',async()=>{
  api.add.mockRejectedValueOnce(new Error('Storage offline'));const saved=library().data;saved.notes.push({id:'new',paperId:'paper',title:'New note',content:'Keep this insight',createdAt:'2026-01-02'});saved.papers[0].noteIds.push('new');api.add.mockResolvedValueOnce({data:saved});
  render(<PaperReaderDetails {...props} initialTab="notes"/>);await screen.findByText('Read the evaluation.');

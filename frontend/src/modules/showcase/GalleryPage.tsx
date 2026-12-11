@@ -195,7 +195,7 @@ export default function GalleryPage() {
   }, [locale]);
 
   const entryItems = useMemo(() => items.filter((item) =>
-    matchesShowcaseEntryType(item.type, originEntryType)), [items, originEntryType]);
+    matchesShowcaseEntryType(item.type, originEntryType, item.page_action)), [items, originEntryType]);
   const availableCategories = useMemo(() => categories.filter((name) =>
     entryItems.some((item) => item.category === name)), [categories, entryItems]);
   const activeCategory = availableCategories.includes(category) ? category : "";

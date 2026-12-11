@@ -1,6 +1,6 @@
 .provider-key-field-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--provider-control-size, 32px);
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: 8px;
   .provider-workspace-keys {
@@ -9,8 +9,25 @@
   }
 }
 .provider-key-inline-create {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 8px;
+  .ant-input { flex: 1; min-width: 0; }
+  > p { flex-basis: 100%; }
   .ant-input { min-height: 38px; font-size: 12px; }
   > p { margin: 5px 0 0; color: var(--ant-color-error, #bd3e45); font-size: 12px; }
+}
+.provider-key-inline-create .provider-key-confirm.ant-btn {
+  padding-inline: 8px;
+  min-width: 44px;
+  font-size: 10px;
+  font-weight: 400;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  &:not(:disabled) { color: var(--provider-green, #168057); }
+  &:not(:disabled):hover { text-decoration: underline; }
 }
 .provider-key-row {
   gap: 10px;
@@ -76,32 +93,6 @@
   .provider-key-row-actions .ant-btn:not(.provider-key-row-reveal) {
     transition: none;
   }
-}
-.provider-key-manager-drawer {
-  .ant-drawer-header {
-    padding: 20px 24px;
-  }
-  .ant-drawer-title {
-    font-size: 16px;
-  }
-  .provider-key-row {
-    display: flex;
-    align-items: center;
-    padding: 12px;
-    margin-bottom: 10px;
-    border: 1px solid #e6e9ef;
-    border-radius: 8px;
-    font-size: 12px;
-  }
-  button:focus-visible {
-    outline: 2px solid #2f6df6;
-    outline-offset: 2px;
-  }
-}
-.provider-key-manager-hint {
-  color: #697586;
-  font-size: 12px;
-  margin: 0 0 20px;
 }
 @media (pointer: coarse) {
   .provider-key-inline-create .ant-input { min-height: 44px; }

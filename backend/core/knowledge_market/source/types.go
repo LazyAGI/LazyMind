@@ -20,6 +20,8 @@ type FileEntry struct {
 // IngestUnit is one document submitted to the parsing/vectorizing pipeline.
 type IngestUnit struct {
 	LocalPath    string   // file that the parser should read
+	SourcePath   string   // original package-relative path when LocalPath was materialized
+	StableID     string   // source-defined row identity for prebuilt publication
 	DisplayName  string   // user-facing document name
 	RelativePath string   // folder path inside the personal dataset
 	Tags         []string // document tags forwarded to ingestion

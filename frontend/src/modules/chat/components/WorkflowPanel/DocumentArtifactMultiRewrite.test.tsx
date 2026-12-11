@@ -1,6 +1,7 @@
+import { renderMarkdownInEditMode } from '@/test/markdownEditMode';
 vi.mock('./writerListNumberingPlugin', () => ({ writerListNumberingPlugin: () => ({}) }));
 vi.mock('./writerLocalSourcePlugin', () => ({ writerLocalSourcePlugin: () => ({}), writerLocalCodeEditor: {} }));
-import {act,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {beforeEach,expect,it,vi} from 'vitest';
 import i18n from '@/i18n';
 import EditableBlock from '../MarkdownViewer/EditableBlock';
@@ -43,7 +44,7 @@ const preview={representation:'markdown',results:[
 beforeEach(async()=>{vi.clearAllMocks();formFailures.length=0;await i18n.changeLanguage('zh-CN');api.previewDocumentAction.mockResolvedValue({data:{data:preview}});api.saveDocumentArtifact.mockImplementation(async (_id, body) => ({data:{ok:true,result:{artifact_id:'saved',revision:4,draft_version:1,value:body.value}}}));api.executeDocumentAction.mockResolvedValue({data:{data:{artifact_id:'saved'}}});api.getDocumentArtifact.mockResolvedValue({data:{result:{artifact_id:'saved',revision:4,draft_version:1,value:{text:candidate}}}});});
 async function openPreview(){fireEvent.click(await screen.findByRole('button',{name:'选择两段'}));fireEvent.click(await screen.findByRole('button',{name:'生成预览'}));await screen.findByRole('button',{name:'全部接受'});}
 it('submits both source ranges and saves accepted changes through the editor',async()=>{
- render(<DocumentArtifactEditor slot={slot} sessionId='session'/>);await openPreview();
+ renderMarkdownInEditMode(<DocumentArtifactEditor slot={slot} sessionId='session'/>);await openPreview();
  expect(api.previewDocumentAction.mock.calls[0][1].input.selection_ranges).toHaveLength(2);
  expect(api.executeDocumentAction).not.toHaveBeenCalled();
  fireEvent.click(screen.getByRole('button',{name:'全部接受'}));
@@ -51,26 +52,37 @@ it('submits both source ranges and saves accepted changes through the editor',as
  expect(api.executeDocumentAction).not.toHaveBeenCalled();expect(api.saveDocumentArtifact).toHaveBeenCalledTimes(1);expect(api.saveDocumentArtifact.mock.calls[0][1]).toMatchObject({base_revision:3,base_draft_version:7,mode:'checkpoint',value:{text:candidate}});
 });
 it('canceling the multi-paragraph preview preserves the document',async()=>{
- render(<DocumentArtifactEditor slot={slot} sessionId='session'/>);await openPreview();fireEvent.click(screen.getByRole('button',{name:'全部拒绝'}));
+ renderMarkdownInEditMode(<DocumentArtifactEditor slot={slot} sessionId='session'/>);await openPreview();fireEvent.click(screen.getByRole('button',{name:'全部拒绝'}));
  expect(api.executeDocumentAction).not.toHaveBeenCalled();expect(screen.getByRole('article')).toHaveTextContent('First Keep Last');
 });
 it('does not overwrite edits made while the model was generating',async()=>{
  let resolve!:(value:unknown)=>void;api.previewDocumentAction.mockImplementation(()=>new Promise(r=>{resolve=r;}));
- render(<DocumentArtifactEditor slot={slot} sessionId='session'/>);fireEvent.click(await screen.findByRole('button',{name:'选择两段'}));fireEvent.click(screen.getByRole('button',{name:'生成预览'}));
+ renderMarkdownInEditMode(<DocumentArtifactEditor slot={slot} sessionId='session'/>);fireEvent.click(await screen.findByRole('button',{name:'选择两段'}));fireEvent.click(screen.getByRole('button',{name:'生成预览'}));
  fireEvent.click(screen.getByRole('button',{name:'模拟编辑'}));await act(async()=>resolve({data:{data:preview}}));
  expect(await screen.findByRole('button',{name:'接受其余 0 段'})).toBeDisabled();expect(screen.getAllByText('这段文字已被修改，请重新润色').length).toBeGreaterThan(0);expect(api.executeDocumentAction).not.toHaveBeenCalled();
 });
 it('rejects a newer server revision without applying an old preview',async()=>{
- const view=render(<DocumentArtifactEditor slot={slot} sessionId='session'/>);await openPreview();
+ const view=renderMarkdownInEditMode(<DocumentArtifactEditor slot={slot} sessionId='session'/>);await openPreview();
  view.rerender(<DocumentArtifactEditor slot={{...slot,artifact_id:'newer',revision:4,draft_version:1,artifact_value:{text:'External change'}}} sessionId='session'/>);
  await screen.findByText('External change');expect(screen.getByRole('button',{name:'接受其余 0 段'})).toBeDisabled();
  expect(screen.getAllByText('这段文字已被修改，请重新润色').length).toBeGreaterThan(0);expect(api.executeDocumentAction).not.toHaveBeenCalled();
 });
 
+it('keeps the chat Markdown title and mode controls in the same document frame', async () => {
+ render(<EditableBlock value={source} conversationId='conversation' historyId='history'/>);
+ const shell = screen.getByRole('group', { name: 'Markdown 文档' });
+ const header = shell.querySelector<HTMLElement>('.workflow-panel__document-item-header')!;
+ expect(within(header).getByText('Markdown 文档')).toBeVisible();
+ fireEvent.click(within(header).getByRole('button', { name: '编辑文本' }));
+ fireEvent.click(await within(header).findByRole('button', { name: '退出编辑' }));
+ expect(await within(header).findByRole('button', { name: '编辑文本' })).toBeEnabled();
+ expect(screen.getByRole('group', { name: 'Markdown 文档' })).toBe(shell);
+ expect(api.patchEditableBlock).not.toHaveBeenCalled();
+});
 it('applies ordinary chat multi-paragraph results through the persisted message API',async()=>{
  api.polishEditableSelection.mockResolvedValue({data:{results:preview.results.map(item=>({content:item.preview.new_text,old_content:item.preview.old_text,...item.target}))}});
  api.patchEditableBlock.mockResolvedValue({});
- render(<EditableBlock value={source} conversationId='conversation' historyId='history'/>);await openPreview();
+ renderMarkdownInEditMode(<EditableBlock value={source} conversationId='conversation' historyId='history'/>);await openPreview();
  expect(api.polishEditableSelection.mock.calls[0][0].selection_ranges).toHaveLength(2);
  expect(api.patchEditableBlock).not.toHaveBeenCalled();
  fireEvent.click(screen.getByRole('button',{name:'全部接受'}));
@@ -80,14 +92,14 @@ it('applies ordinary chat multi-paragraph results through the persisted message 
 });
 it('keeps ordinary chat edits made during generation when applying a preview',async()=>{
  let resolve!:(value:unknown)=>void;api.polishEditableSelection.mockImplementation(()=>new Promise(r=>{resolve=r;}));
- render(<EditableBlock value={source} conversationId='conversation' historyId='history'/>);
+ renderMarkdownInEditMode(<EditableBlock value={source} conversationId='conversation' historyId='history'/>);
  fireEvent.click(await screen.findByRole('button',{name:'选择两段'}));fireEvent.click(screen.getByRole('button',{name:'生成预览'}));fireEvent.click(screen.getByRole('button',{name:'模拟编辑'}));
  await act(async()=>resolve({data:{results:preview.results.map(item=>({content:item.preview.new_text,old_content:item.preview.old_text,...item.target}))}}));
  expect(await screen.findByRole('button',{name:'接受其余 0 段'})).toBeDisabled();expect(screen.getAllByText('这段文字已被修改，请重新润色').length).toBeGreaterThan(0);expect(api.patchEditableBlock).not.toHaveBeenCalled();
 });
 it('rejects a forged ordinary chat target that includes the unselected gap',async()=>{
  api.polishEditableSelection.mockResolvedValue({data:{results:[{old_content:source,content:'All changed',target_start:0,target_end:17}]}});
- render(<EditableBlock value={source} conversationId='conversation' historyId='history'/>);
+ renderMarkdownInEditMode(<EditableBlock value={source} conversationId='conversation' historyId='history'/>);
  fireEvent.click(await screen.findByRole('button',{name:'选择两段'}));fireEvent.click(screen.getByRole('button',{name:'生成预览'}));
  await waitFor(()=>expect(formFailures).toHaveLength(1));expect(api.patchEditableBlock).not.toHaveBeenCalled();
 });

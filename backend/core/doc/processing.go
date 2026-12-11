@@ -282,36 +282,54 @@ func GetProcessingStatus(w http.ResponseWriter, r *http.Request) {
 	common.ReplyJSON(w, map[string]any{"dataset_id": datasetID, "processing_level": level, "processing_revision": ds.ProcessingRevision, "transition_status": effectiveTransitionStatus(ds.TransitionStatus), "capabilities": capabilitiesWithRetainedArtifacts(r.Context(), store.DB(), *ds), "coverage": coverage})
 }
 
+// Explicit index requests carry a level before submission. Only a remote
+// receipt or admission to the local queue lets one supersede prior work.
+const newerProcessingAttempt = `COALESCE(newer.task_type, '') IN ('', 'TASK_TYPE_PARSE', 'TASK_TYPE_PARSE_UPLOADED', 'TASK_TYPE_REPARSE')
+	AND (COALESCE(newer.lazyllm_task_id, '') <> '' OR
+		(COALESCE(newer.ext ->> 'processing_level', '') <> '' AND
+			(COALESCE(CAST(newer.ext ->> 'index_requested' AS TEXT), '') NOT IN ('true', '1') OR newer.ext ->> 'task_state' = 'RUNNING')))`
+
 // Reconcile only tasks with a recorded submission level. A successful reader
 // request must never be mistaken for successful vector indexing.
 func syncProcessingTaskStates(r *http.Request, datasetID string) {
 	if !systemdeps.PythonComponentActive("rag") || store.LazyLLMDB() == nil {
 		return
 	}
-	var tasks []orm.Task
-	if err := store.DB().WithContext(r.Context()).Where("dataset_id = ? AND deleted_at IS NULL AND lazyllm_task_id <> ''", datasetID).Order("updated_at DESC").Find(&tasks).Error; err != nil {
+	db := store.DB().WithContext(r.Context())
+	var dataset orm.Dataset
+	if err := db.Where("id = ? AND deleted_at IS NULL", datasetID).Take(&dataset).Error; err != nil {
 		return
 	}
-	seen := map[string]bool{}
+	var tasks []orm.Task
+	if err := db.Where("tasks.dataset_id = ? AND tasks.deleted_at IS NULL AND tasks.lazyllm_task_id <> ''", datasetID).
+		Where(`NOT EXISTS (SELECT 1 FROM tasks newer WHERE newer.dataset_id = tasks.dataset_id AND newer.doc_id = tasks.doc_id
+			AND newer.deleted_at IS NULL AND ` + newerProcessingAttempt + `
+			AND (newer.created_at > tasks.created_at OR (newer.created_at = tasks.created_at AND newer.id > tasks.id)))`).
+		Find(&tasks).Error; err != nil {
+		return
+	}
 	for _, task := range tasks {
-		if seen[task.DocID] {
-			continue
-		}
-		seen[task.DocID] = true
 		var ext taskExt
-		if json.Unmarshal(task.Ext, &ext) != nil || ext.ProcessingLevel == "" {
+		if json.Unmarshal(task.Ext, &ext) != nil || ext.ProcessingLevel == "" || (ext.ProcessingRevision != 0 && ext.ProcessingRevision != dataset.ProcessingRevision) {
 			continue
 		}
 		var doc orm.Document
 		if err := store.DB().WithContext(r.Context()).Where("id = ? AND dataset_id = ? AND deleted_at IS NULL", task.DocID, datasetID).Take(&doc).Error; err != nil {
 			continue
 		}
-		var remote readonlyorm.LazyLLMDocServiceTaskRow
-		if err := store.LazyLLMDB().WithContext(r.Context()).Where("task_id = ? AND doc_id = ? AND kb_id = ?", task.LazyllmTaskID, doc.LazyllmDocID, datasetKbIDByID(datasetID)).Take(&remote).Error; err != nil {
+		// Read the compare-and-swap baseline before observing the remote task.
+		// A concurrent poll that changes the state invalidates this observation.
+		var base orm.DocumentProcessingState
+		if err := db.Where("dataset_id = ? AND document_id = ?", datasetID, task.DocID).Take(&base).Error; err != nil {
 			continue
 		}
+		var remote readonlyorm.LazyLLMDocServiceTaskRow
+		if err := store.LazyLLMDB().WithContext(r.Context()).Where("task_id = ? AND doc_id = ? AND kb_id = ?", task.LazyllmTaskID, doc.LazyllmDocID, dataset.KbID).Order("updated_at DESC, id DESC").Take(&remote).Error; err != nil {
+			continue
+		}
+		raw, code, reason := externalProcessingResult(remote)
 		status := "running"
-		switch NormalizeTaskStateForUI(remote.Status) {
+		switch NormalizeTaskStateForUI(raw) {
 		case "SUCCESS":
 			status = "succeeded"
 		case "FAILED":
@@ -333,9 +351,8 @@ func syncProcessingTaskStates(r *http.Request, datasetID string) {
 				updates["index_error_message"] = ""
 			}
 		}
-		var base orm.DocumentProcessingState
-		if store.DB().WithContext(r.Context()).Where("dataset_id = ? AND document_id = ?", datasetID, task.DocID).
-			Take(&base).Error == nil && (base.ParseArtifactRef != "" || base.EmbeddingVersion == embeddingVersionRebuildRequired || base.EmbeddingVersion == embeddingVersionReembedPending || base.EmbeddingVersion == embeddingVersionReembedManual) {
+		if base.ParseArtifactRef != "" || base.EmbeddingVersion == embeddingVersionRebuildRequired ||
+			base.EmbeddingVersion == embeddingVersionReembedPending || base.EmbeddingVersion == embeddingVersionReembedManual {
 			if base.EmbeddingVersion == embeddingVersionReembedManual || base.EmbeddingVersion == embeddingVersionRebuildRequired {
 				if base.IndexArtifactRef != "core-task:"+task.ID {
 					continue
@@ -356,12 +373,64 @@ func syncProcessingTaskStates(r *http.Request, datasetID string) {
 				delete(updates, "chunk_status")
 			}
 		}
-		query := store.DB().WithContext(r.Context()).Model(&orm.DocumentProcessingState{}).
-			Where("dataset_id = ? AND document_id = ? AND revision = ?", datasetID, task.DocID, base.Revision)
-		if ext.ProcessingLevel == ProcessingLevelIndexed {
-			query = query.Where("index_status <> ?", status)
+		if ext.ProcessingRevision == 0 && dataset.ProcessingRevision > 1 && base.IndexArtifactRef != "core-task:"+task.ID {
+			continue
 		}
-		_ = query.Updates(updates).Error
+		vectorFailure := ext.ProcessingLevel == ProcessingLevelIndexed && status == "failed" && isVectorWriteFailure(reason)
+		reembed := ext.ProcessingLevel == ProcessingLevelIndexed && ext.ReparseMode == "slice_and_embed" && base.ParseStatus == "succeeded"
+		if reembed || vectorFailure {
+			delete(updates, "parse_status")
+			delete(updates, "chunk_status")
+			if vectorFailure {
+				updates["parse_status"] = "succeeded"
+			}
+		}
+		if ext.IndexRequested && NormalizeTaskStateForUI(raw) == "WAITING" && ext.ProcessingLevel == ProcessingLevelIndexed {
+			updates["index_status"] = "queued"
+		}
+		if status == "failed" && updates["parse_status"] == "failed" {
+			// The parser failed before the dependent stages could finish.
+			// Preserve separately completed stages and release active latches.
+			for stage, before := range map[string]string{"chunk": base.ChunkStatus, "index": base.IndexStatus} {
+				switch before {
+				case "queued", "running", "processing":
+					updates[stage+"_status"] = "pending"
+				default:
+					delete(updates, stage+"_status")
+				}
+			}
+		}
+		for _, stage := range []string{"parse", "chunk", "index"} {
+			if value, ok := updates[stage+"_status"]; ok {
+				updates[stage+"_error_code"], updates[stage+"_error_message"] = "", ""
+				if value == "failed" && reason != "" {
+					updates[stage+"_error_code"], updates[stage+"_error_message"] = code, taskProcessingMessage(code, reason)
+				}
+			}
+		}
+		delete(updates, "updated_at")
+		unchanged := map[string]any{
+			"parse_status": base.ParseStatus, "chunk_status": base.ChunkStatus, "index_status": base.IndexStatus,
+			"parse_error_code": base.ParseErrorCode, "parse_error_message": base.ParseErrorMessage,
+			"chunk_error_code": base.ChunkErrorCode, "chunk_error_message": base.ChunkErrorMessage,
+			"index_error_code": base.IndexErrorCode, "index_error_message": base.IndexErrorMessage, "embedding_version": base.EmbeddingVersion,
+		}
+		for key, value := range updates {
+			if value == unchanged[key] {
+				delete(updates, key)
+			}
+		}
+		if len(updates) == 0 {
+			continue
+		}
+		updates["updated_at"] = time.Now().UTC()
+		_ = db.Model(&orm.DocumentProcessingState{}).
+			Where("dataset_id = ? AND document_id = ? AND revision = ? AND updated_at = ?", datasetID, task.DocID, base.Revision, base.UpdatedAt).
+			Where("EXISTS (SELECT 1 FROM datasets d WHERE d.id = ? AND d.deleted_at IS NULL AND d.processing_revision = ?)", datasetID, dataset.ProcessingRevision).
+			Where("EXISTS (SELECT 1 FROM tasks current_task WHERE current_task.id = ? AND current_task.deleted_at IS NULL AND current_task.lazyllm_task_id = ?)", task.ID, task.LazyllmTaskID).
+			Where(`NOT EXISTS (SELECT 1 FROM tasks newer WHERE newer.dataset_id = ? AND newer.doc_id = ? AND newer.deleted_at IS NULL
+				AND `+newerProcessingAttempt+` AND (newer.created_at > ? OR (newer.created_at = ? AND newer.id > ?)))`, datasetID, task.DocID, task.CreatedAt, task.CreatedAt, task.ID).
+			Updates(updates).Error
 	}
 }
 
@@ -403,6 +472,9 @@ func EnsureParsed(w http.ResponseWriter, r *http.Request) {
 		}
 		common.ReplyErr(w, err.Error(), http.StatusBadGateway)
 		return
+	}
+	if r.Method == http.MethodGet {
+		result.PDFStructure = observePDFStructure(r.Context(), datasetID, documentID)
 	}
 	if result.Status == "parsing" {
 		w.WriteHeader(http.StatusAccepted)

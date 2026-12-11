@@ -1,3 +1,4 @@
+from mimetypes import guess_type
 from typing import Any, Dict, List, Literal, Optional
 
 from urllib.parse import quote
@@ -111,15 +112,16 @@ def _serialize_doc_node_like(node: Any) -> Dict[str, Any]:
     )
     image_markdown = None
     # Prefer durable normalized JPEG over volatile OCR cache (.image_cache).
-    render_path = (
-        metadata.get('normalized_source_path')
-        or metadata.get('source_path')
-        or ''
-    )
-    if isinstance(render_path, str):
-        render_path = render_path.strip()
-    else:
-        render_path = ''
+    normalized_path = metadata.get('normalized_source_path')
+    render_path = normalized_path.strip() if isinstance(normalized_path, str) else ''
+    if not render_path:
+        # Text chunks also carry source_path as document provenance.
+        source_path = metadata.get('source_path')
+        if isinstance(source_path, str):
+            source_path = source_path.strip()
+            source_type, _ = guess_type(source_path)
+            if is_image or (source_type or '').startswith('image/'):
+                render_path = source_path
     if render_path:
         signed = static_file_url_from_any(render_path)
         text = signed

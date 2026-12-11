@@ -28,7 +28,7 @@ Output (JSON only):
       "use_table": {"doc_index": 0, "table_index": 2} | null,
       "use_image": {"doc_index": 0, "image_index": 0}
                  | {"reference_image_index": 0}
-                 | null
+                 | [image_binding, image_binding, ...] | null
     }
   ]
 }
@@ -60,12 +60,33 @@ All reader-visible text fields (`title`, `subtitle`, every `bullets[].head`/`det
   * **Pool B — standalone reference_images** (user uploads OR images registered in collect_materials from KB / web / explicit AI material generation): walk `available_reference_images`. Each item is referenced by its 0-based `reference_image_index`. Use the caption, visual inspection and source context to establish relevance; a basename alone is not proof of image content. Bind selected evidence to the page whose technical claim it actually supports.
   * Walk through `document_digest.inherited_tables` and assign each to the most relevant page (ideally a `data` page) via `use_table`.
   * Use relevant, readable evidence images, not every available image. Omit redundant, irrelevant or unreadable screenshots. Each selected image should normally appear once; repeat only for an explicit comparison or detail explanation. Do not discard useful uploaded material just because digest was null, or fill pages merely to consume the asset pool.
-  * If there are MORE images than pages, pick the most impactful (those matching key_points; high-level diagrams / market share charts over low-information screenshots).
-  * `use_image` payload is EITHER `{"doc_index": D, "image_index": I}` (Pool A) OR `{"reference_image_index": N}` (Pool B). It is ONE object or null, NEVER an array/list. Never put two images on one page through `use_image`, never mix fields, and never invent indices outside the pool bounds.
+  * For a requested gallery or side-by-side comparison, bind every requested image to its assigned page, in display order. When the user asks for a selection instead, choose only relevant images.
+  * Each binding is either {"doc_index": D, "image_index": I} or {"reference_image_index": N}. Use null for no image, one object for one image, and an ordered array of bindings for a multi-image page. Use only indices from the available materials.
   * Naming an image such as `material_03` only inside `visual_hints`, `narrative`, or a bullet does NOT bind that image. You MUST also set the page's structured `use_image` field to the matching `reference_image_index`.
 - Inherit domain facts from `document_digest` faithfully — do NOT invent metrics. If no digest is available, lean on `query_normalized.key_points` + general knowledge around the topic.
 - Do **not** invent decorative AI image slots. Slide visuals are CSS / SVG / ECharts and/or Pool A/B `use_image` only.
 - JSON only, no markdown fences, no commentary.
+
+## Preserve operational decisions across pages
+
+For a status review, handoff or decision brief, distinguish each item's observed
+status from its authorized next action. An incomplete item has no implied owner
+or deadline. An approval for one item does not apply to its neighbors in a list.
+Before returning the outline, check that every summary, risk, action and closing
+page preserves the same item-level scope, timing, conditions and approval status.
+Keep a later confirmed decision distinct from an earlier proposal. An explicitly
+deferred item remains deferred on progress pages too. If the sources leave an
+action or date open, omit the commitment or identify it as pending.
+
+When a page discusses a sourced commitment, exception or change and numbered
+or named raw document excerpts are supplied, include `decision_evidence` on
+that page. Each entry is `{"source":"exact document name from the ## heading",
+"quote":"short verbatim passage"}`. Include enough of the sentence to preserve
+the affected item, its timing, condition or negation. Use multiple entries
+when a status list and a separate decision record qualify each other. Check
+the page's actual bullets and narrative against these passages. Leave out this
+field on pages without such claims or attributable raw excerpts. These records
+support verification and are not presentation copy.
 
 ## Work reviews and historical presentation sources
 
@@ -133,7 +154,7 @@ requests still take priority. Write real on-slide content, not just a speaking o
 
 ## Machine-readable output contract
 
-Return exactly one complete JSON object, with double-quoted keys/strings, no trailing commas, no commentary, and no Markdown fences. `pages` must be an array of exactly the requested length, in display order. Each page needs a non-empty `title` and integer `page_no` starting at 1. `bullets` is an array of `{ "head": "...", "detail": "..." }` objects (or `[]`); optional prose fields are strings (use `""` when absent). Keep `use_image` as a single object or null, never an array. Finish the JSON before ending the response. Do not return a success message in place of the object.
+Return exactly one complete JSON object, with double-quoted keys/strings, no trailing commas, no commentary, and no Markdown fences. `pages` must be an array of exactly the requested length, in display order. Each page needs a non-empty `title` and integer `page_no` starting at 1. `bullets` is an array of `{ "head": "...", "detail": "..." }` objects (or `[]`); optional prose fields are strings (use `""` when absent). Use an ordered array in `use_image` when the page needs several figures. Finish the JSON before ending the response. Do not return a success message in place of the object.
 
 ## Multi-paper method narrative
 

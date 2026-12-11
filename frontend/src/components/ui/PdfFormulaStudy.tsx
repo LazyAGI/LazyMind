@@ -61,8 +61,8 @@ export function PdfFormulaStudy({target,sourceKey,blocks,selected,autoExplain=fa
    {explanation.status==='loading'?<div className="pdf-study-loading" role="status"><div className="pdf-study-generation"><div className="pdf-study-generation-label"><span>{data?((i18n.resolvedLanguage || i18n.language).startsWith('zh')?'正在更新解释…':'Updating explanation…'):t('pdfFormula.explaining')}</span><time aria-live="off">{elapsed}s</time></div><progress aria-label={t('pdfFormula.explaining')}/></div><button onClick={explanation.cancel}>{t('pdfFormula.cancel')}</button></div>:<div className="pdf-study-actions"><button className="pdf-study-primary" onClick={()=>void explanation.load(!!data)}>{explanation.status==='ready'?t('pdfFormula.regenerate'):explanation.status==='error'?t('pdfFormula.explainRetry'):t('pdfFormula.explain')}</button>{explanation.status==='error'&&<p role="alert">{explanation.error || t('pdfFormula.explainError')}</p>}{explanation.status==='cancelled'&&<p role="status">{t('pdfFormula.explainCancelled')}</p>}</div>}
 
    {data&&symbolList&&(compact?<details className="pdf-study-symbol-catalog"><summary>{t('pdfFormula.symbols')} ({data.symbols.length})</summary>{symbolList}</details>:<section><h3>{t('pdfFormula.symbols')}</h3>{symbolList}</section>)}
-   {sourceEvidence}
-   {compact?<details className="pdf-study-more"><summary>{t('pdfFormula.catalog')}</summary>{catalog}</details>:catalog}
+   {!compact&&sourceEvidence}
+   {!compact&&catalog}
   </div>}
  </aside>;
 }

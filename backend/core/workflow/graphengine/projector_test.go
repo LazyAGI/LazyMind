@@ -91,6 +91,9 @@ func TestRuntimeAttemptStatusesRemainCurrentAndNotReady(t *testing.T) {
 			if len(projection.Current) != 1 || projection.Current[0] != "step" {
 				t.Fatalf("%s attempt must remain current, got %v", status, projection.Current)
 			}
+			if (status == "cancelled" || status == "canceled") && projection.Nodes["step"].Execution != "canceled" {
+				t.Fatalf("noncanonical status: %s", projection.Nodes["step"].Execution)
+			}
 			if len(projection.Ready) != 0 {
 				t.Fatalf("%s attempt must not be resubmitted as ready, got %v", status, projection.Ready)
 			}
@@ -262,5 +265,32 @@ func TestPrunedEntryKeepsFutureStepVisibleUntilItsRouteIsDecided(t *testing.T) {
 	snapshot.Routes = append(snapshot.Routes, RouteFact{From: "review", Activated: []string{"__end__"}, Pruned: []string{"revise"}, Validity: "effective"})
 	if node := Project(graph, snapshot).Nodes["revise"]; node.Branch != "pruned" {
 		t.Fatalf("finished branch must not retain revision: %+v", node)
+	}
+}
+
+func TestDecidedRoutesRequireEffectivePersistedChoices(t *testing.T) {
+	graph := &CompiledStateGraph{
+		Nodes: map[string]CompiledNode{
+			"prepare": {ID: "prepare", Route: "choice"},
+			"outline": {ID: "outline"},
+			"flat":    {ID: "flat"},
+		},
+		ControlEdges: []CompiledEdge{
+			{From: "prepare", To: "outline", When: "sectioned document"},
+			{From: "prepare", To: "flat", When: "short article"},
+		},
+	}
+	snapshot := RuntimeSnapshot{Attempts: []AttemptFact{{StepID: "prepare", Status: "succeeded", Validity: "effective"}}}
+	if p := Project(graph, snapshot); len(p.DecidedRoutes) != 0 {
+		t.Fatalf("candidate exits must not be presented as a committed route: %v", p.DecidedRoutes)
+	}
+	snapshot.Routes = []RouteFact{{From: "prepare", Activated: []string{"outline"}, Pruned: []string{"flat"}, Validity: "effective"}}
+	p := Project(graph, snapshot)
+	if len(p.DecidedRoutes) != 1 || p.DecidedRoutes[0] != "prepare" || p.Nodes["flat"].Branch != "pruned" || p.Nodes["outline"].Execution != "none" {
+		t.Fatalf("route must be known before its selected step starts: %+v", p)
+	}
+	snapshot.Routes[0].Validity = "stale"
+	if p := Project(graph, snapshot); len(p.DecidedRoutes) != 0 {
+		t.Fatalf("rewinding must invalidate the old route: %v", p.DecidedRoutes)
 	}
 }

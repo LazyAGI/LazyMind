@@ -14,17 +14,20 @@ import (
 func migrateDesktopStartup(ctx context.Context, home, account string) error {
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	unlock, err := desktopsetup.Lock(home, "workbuddy")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if !registered(home) {
+		return nil
+	}
 	return migrateLoginEnvironment(bounded, home, account, launchEnvironment{bounded})
 }
 
 // Older installations only set the current login's environment. Install their
 // persistent login job once, without turning ordinary supervision into repair.
 func migrateLoginEnvironment(ctx context.Context, home, account string, env startupEnvironment) error {
-	unlock, err := desktopsetup.Lock(home, "workbuddy")
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}

@@ -61,6 +61,20 @@ def signed_team_id(binary, adhoc=False):
 def verify_macos_team_id(overlay, python=None, adhoc=False, required_binary=None):
     require(sys.platform == 'darwin', 'macOS signature verification requires native macOS')
     expected = signed_team_id(Path(python or sys.executable).resolve(), adhoc=adhoc)
+    verify_macos_overlay_identity(overlay, expected, adhoc=adhoc, required_binary=required_binary)
+
+
+def verify_component_signature(overlay, python, entry, signing_mode):
+    options = {'required_binary': MACOS_CLUSTER_LIBRARY} if entry['id'] == 'cluster' else {}
+    if signing_mode == 'adhoc':
+        require(entry.get('signingMode') == 'adhoc' and '-adhoc-' in entry['filename'],
+                'Ad-hoc publication requires a labelled ad-hoc bundle')
+        options['adhoc'] = True
+    verify_macos_team_id(overlay, python, **options)
+
+
+def verify_macos_overlay_identity(overlay, expected, adhoc=False, required_binary=None):
+    require(sys.platform == 'darwin', 'macOS signature verification requires native macOS')
     magics = {bytes.fromhex(value) for value in (
         'feedface', 'feedfacf', 'cefaedfe', 'cffaedfe',
         'cafebabe', 'bebafeca', 'cafebabf', 'bfbafeca')}
@@ -303,11 +317,11 @@ def acquire_bundle(entry, directory, bundle_dir):
                             window_bytes = size
             check_archive(archive, entry)
             return archive
-        except (OSError, RuntimeError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError):
             archive.unlink(missing_ok=True)
             if index == len(addresses) - 1:
                 raise
-            print(f'Primary component source failed; using fallback: {exc}', flush=True)
+            print('Primary component source failed; using fallback', flush=True)
 
 
 def extract_bundle(archive, directory, entry):

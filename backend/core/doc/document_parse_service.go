@@ -35,6 +35,7 @@ type EnsureDocumentParsedRequest struct {
 
 type EnsureDocumentParsedResult struct {
 	currentTaskSucceeded bool                  // Internal evidence; never part of the API response.
+	PDFStructure         *pdfStructureStatus   `json:"pdf_structure,omitempty"`
 	Error                *ProcessingDiagnostic `json:"error,omitempty"`
 	Status               string                `json:"status"`
 	TaskID               string                `json:"task_id,omitempty"`
@@ -103,6 +104,12 @@ func (s *DocumentService) EnsureDocumentParsed(r *http.Request, req EnsureDocume
 	if err != nil {
 		return EnsureDocumentParsedResult{}, err
 	}
+	if rec.ext.PrebuiltPath != "" {
+		if err := prebuiltDocumentReady(rec.ext, rec.processing); err != nil {
+			return EnsureDocumentParsedResult{}, err
+		}
+		return EnsureDocumentParsedResult{Status: "parsed"}, nil
+	}
 	// Older releases cleared parsed chunks too; only those legacy rows need a full reparse.
 	if rec.processing.EmbeddingVersion == embeddingVersionReembedManual && rec.processing.ParseStatus != "succeeded" {
 		return EnsureDocumentParsedResult{}, &DocumentServiceError{Code: DocumentServiceUnavailable, Message: "Parsed content is unavailable. Reparse this document manually in the knowledge base."}
@@ -127,7 +134,8 @@ func (s *DocumentService) EnsureDocumentParsed(r *http.Request, req EnsureDocume
 	var currentResult *EnsureDocumentParsedResult
 	if rec.lazy != nil {
 		status := strings.ToUpper(strings.TrimSpace(rec.lazy.UploadStatus))
-		canReadRoots := status == "SUCCESS" || status == "SUCCEEDED"
+		canReadRoots := status == "SUCCESS" || status == "SUCCEEDED" ||
+			(rec.processing.ParseStatus == "succeeded" && rec.diagnostic != nil && rec.diagnostic.Stage == "index")
 		if !canReadRoots {
 			// DOC_REPARSE leaves the original upload status unchanged. Only a
 			// successful current task may supersede that historical failure;
@@ -165,7 +173,7 @@ func (s *DocumentService) EnsureDocumentParsed(r *http.Request, req EnsureDocume
 	if currentResult != nil && currentResult.TaskID != "" {
 		return *currentResult, nil
 	}
-	if rec.processing.ParseStatus == "failed" || NormalizeTaskStateForUI(rec.taskStat) == "FAILED" {
+	if rec.processing.ParseStatus == "failed" || (NormalizeTaskStateForUI(rec.taskStat) == "FAILED" && rec.processing.ParseStatus != "succeeded") {
 		return failedDocumentParseResult(rec.diagnostic), nil
 	}
 	if rec.processing.ParseStatus == "running" {
@@ -220,7 +228,9 @@ func (s *DocumentService) EnsureDocumentParsed(r *http.Request, req EnsureDocume
 		DataSourceType: "LOCAL_FILE",
 		Files: []TaskFile{{DisplayName: filename, StoredName: rec.ext.StoredName, StoredPath: rec.ext.StoredPath,
 			ParseStoredPath: rec.ext.ParseStoredPath, FileSize: rec.ext.FileSize, RelativePath: rec.ext.RelativePath, ContentType: rec.ext.ContentType}},
-		TaskState: string(TaskStateCreating),
+		TaskState:          string(TaskStateCreating),
+		ProcessingLevel:    ProcessingLevelParsed,
+		ProcessingRevision: rec.dataset.ProcessingRevision,
 	}
 	task := orm.Task{ID: taskID, DocID: req.DocumentID, KbID: rec.dataset.KbID, AlgoID: parseDatasetAlgo(rec.dataset.Ext).AlgoID,
 		DatasetID: req.DatasetID, TaskType: string(TaskTypeParse), DisplayName: filename, Ext: mustJSON(taskMetadata),
@@ -286,7 +296,7 @@ func failedDocumentParseResult(diagnostic *ProcessingDiagnostic) EnsureDocumentP
 // service-side retry. Without that evidence, preserve the observed failure.
 func (s *DocumentService) parseResultWithoutRoots(ctx context.Context, rec documentServiceRecord) (EnsureDocumentParsedResult, error) {
 	fallback := EnsureDocumentParsedResult{Status: "parsing"}
-	if rec.processing.ParseStatus == "failed" || NormalizeTaskStateForUI(rec.taskStat) == "FAILED" {
+	if rec.processing.ParseStatus == "failed" || (NormalizeTaskStateForUI(rec.taskStat) == "FAILED" && rec.processing.ParseStatus != "succeeded") {
 		fallback = failedDocumentParseResult(rec.diagnostic)
 	}
 	if s.lazyDB == nil || rec.dataset.KbID == "" {
@@ -340,7 +350,7 @@ func (s *DocumentService) parseResultWithoutRoots(ctx context.Context, rec docum
 		if current.LastErrorMsg != nil {
 			message = *current.LastErrorMsg
 		}
-		return failedDocumentParseResult(&ProcessingDiagnostic{Stage: "parse", Code: code, Message: SafeProcessingMessage(message), TaskID: taskID, Recovery: "请明确发起重新解析。"}), nil
+		return failedDocumentParseResult(&ProcessingDiagnostic{Stage: "parse", Code: code, Message: taskProcessingMessage(code, message), TaskID: taskID, Recovery: "请明确发起重新解析。"}), nil
 	case "SUCCESS":
 		// Success permits a roots check, but is not itself proof that readable
 		// roots have reached storage yet.

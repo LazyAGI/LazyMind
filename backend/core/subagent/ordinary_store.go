@@ -242,7 +242,7 @@ func ingestRemoteTaskEvent(ctx context.Context, db *gorm.DB, event TaskEvent, le
 	accepted := false
 	err := common.TransactionWithSQLiteBusyRetry(ctx, db, func(tx *gorm.DB) error {
 		locked := tx.Model(&orm.WorkflowSessionStep{}).Where("task_id = ? AND lease_token = ?", event.TaskID, lease).
-			Where("(lease_expires_at >= ? AND status IN ?) OR status IN ?", time.Now().UTC(), []string{"claimed", "running"}, []string{"succeeded", "failed", "cancelled", "interrupted"}).
+			Where("(lease_expires_at >= ? AND status IN ?) OR status IN ?", time.Now().UTC(), []string{"claimed", "running"}, []string{"succeeded", "failed", "canceled", "cancelled", "interrupted"}).
 			UpdateColumn("lease_token", gorm.Expr("lease_token"))
 		if locked.Error != nil {
 			return locked.Error

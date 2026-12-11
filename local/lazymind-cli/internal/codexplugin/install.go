@@ -21,6 +21,7 @@ import (
 
 	"lazymind/agentconnector/internal/agentexec"
 	"lazymind/agentconnector/internal/connectorconfig"
+	"lazymind/agentconnector/internal/connectorlauncher"
 	"lazymind/agentconnector/internal/credentials"
 	"lazymind/agentconnector/internal/localfile"
 	"lazymind/agentconnector/internal/workflowhost"
@@ -28,7 +29,7 @@ import (
 
 const Name = "lazymind-workflow"
 
-//go:embed all:assets/lazymind-workflow assets/dispatcher.mjs
+//go:embed all:assets/lazymind-workflow
 var assets embed.FS
 
 var marketplaceName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
@@ -101,6 +102,8 @@ func Registration(profile, marketplace string) (exists, enabled bool, err error)
 
 func FindNode(ctx context.Context) (string, error) { return findNode(ctx, "") }
 
+var discoverNodeExecutables = func() []string { return agentexec.FindExecutables([]string{"node"}) }
+
 func findNode(ctx context.Context, preferred string) (string, error) {
 	if override := connectorconfig.Value("LAZYMIND_NODE_BIN"); override != "" {
 		node, err := agentexec.CompatibleNode(ctx, override)
@@ -110,9 +113,9 @@ func findNode(ctx context.Context, preferred string) (string, error) {
 		return node, nil
 	}
 	candidates := []string{preferred}
-	if path, err := agentexec.FindExecutable("", []string{"node"}); err == nil {
-		candidates = append(candidates, path)
-	}
+	// Validate every discovered installation: an old or broken Node earlier in
+	// PATH must not hide a compatible Homebrew or Windows installation.
+	candidates = append(candidates, discoverNodeExecutables()...)
 	if home, err := os.UserHomeDir(); err == nil {
 		if host := strings.TrimSpace(os.Getenv("LAZYMIND_HOST_HOME")); host != "" {
 			home = host
@@ -151,6 +154,10 @@ func findNode(ctx context.Context, preferred string) (string, error) {
 // Install uses the personal marketplace. The marker prevents replacing a
 // different plugin; atomic writes preserve other personal marketplace entries.
 func Install(ctx context.Context, home, self, binary, profile, hostID string) (Installation, error) {
+	launcher, err := connectorlauncher.Publish(ctx, home, self)
+	if err != nil {
+		return Installation{}, err
+	}
 	root, marketPath, err := Paths()
 	if err != nil {
 		return Installation{}, err
@@ -191,7 +198,7 @@ func Install(ctx context.Context, home, self, binary, profile, hostID string) (I
 	if err != nil {
 		return Installation{}, err
 	}
-	record := Installation{BuildID: BuildID(), Home: home, Self: self, Profile: profile, Binary: binary, Node: node,
+	record := Installation{BuildID: BuildID(), Home: home, Self: launcher, Profile: profile, Binary: binary, Node: node,
 		Marketplace: market["name"].(string), ConnectorID: pair.ConnectorID,
 		PairingFile: filepath.Join(home, "workflow-hosts", pair.ConnectorID+".json")}
 	configPath, err := connectorconfig.Save(connectorconfig.Config{Home: home, Provider: "codex", HostID: hostID, Profile: profile, PairingFile: record.PairingFile, Controlled: true})
@@ -200,7 +207,7 @@ func Install(ctx context.Context, home, self, binary, profile, hostID string) (I
 	}
 	env := connectorconfig.Environment(configPath)
 	mcp := map[string]any{"mcpServers": map[string]any{"lazymind": map[string]any{
-		"command": self, "args": []string{"mcp", "codex-workflow"}, "env": env}}}
+		"command": launcher, "args": []string{"mcp", "codex-workflow"}, "env": env}}}
 	mcpBytes, _ := json.MarshalIndent(mcp, "", "  ")
 
 	manifestBytes, _ := assets.ReadFile("assets/lazymind-workflow/.codex-plugin/plugin.json")
@@ -341,7 +348,7 @@ func Registered(home string) bool {
 		return false
 	}
 	self, err := os.Executable()
-	if err != nil || !agentexec.SameExecutable(self, record.Self) {
+	if err != nil || (filepath.Clean(record.Self) != connectorlauncher.Path(home) && !agentexec.SameExecutable(self, record.Self)) {
 		return false
 	}
 	enabled, err := Enabled(record.Profile, record.Marketplace)

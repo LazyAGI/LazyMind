@@ -196,6 +196,7 @@ func identityAndVersion(w http.ResponseWriter, r *http.Request) (string, bool) {
 }
 
 type prepareRequest struct {
+	AdaptiveEnabled     bool           `json:"adaptive_enabled,omitempty"`
 	ClarificationValues map[string]any `json:"clarification_values,omitempty"`
 	RevisionID          string         `json:"revision_id,omitempty"`
 	ControlProtocol     string         `json:"control_protocol,omitempty"`
@@ -475,6 +476,7 @@ func (h Handler) PatchArtifact(w http.ResponseWriter, r *http.Request) {
 			fail(w, 500, "ARTIFACT_PATCH_FAILED", "artifact read failed", false)
 			return
 		}
+		artifact.SelectionVersion = revision.SelectionVersion
 		writeJSON(w, 200, envelope{Data: artifact})
 		return
 	}
@@ -996,11 +998,19 @@ func (h Handler) Consume(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		session, _, createErr := h.Store.CreateInitializedHostSessionWithTrigger(
-			r.Context(), owner, sessionID, conversationID, original.OriginHost, original.OriginRef,
-			original.ControllerHost, workflowPackage, original.WorkflowMode, original.TriggerHistoryID, intentContext, bindings,
-			workflowstore.ControlSettings{Protocol: original.ControlProtocol, BindingRequired: original.HostBindingRequired, Provider: original.HostProvider},
-		)
+		var session orm.WorkflowSession
+		createErr := common.TransactionWithSQLiteBusyRetry(r.Context(), h.Store.Database(), func(tx *gorm.DB) error {
+			var created bool
+			var err error
+			session, created, err = workflowstore.New(tx).CreateInitializedHostSessionWithTrigger(
+				r.Context(), owner, sessionID, conversationID, original.OriginHost, original.OriginRef,
+				original.ControllerHost, workflowPackage, original.WorkflowMode, original.TriggerHistoryID, intentContext, bindings,
+				workflowstore.ControlSettings{Protocol: original.ControlProtocol, BindingRequired: original.HostBindingRequired, Provider: original.HostProvider})
+			if err != nil || !created {
+				return err
+			}
+			return workflowcore.ConfigureAdaptiveSession(r.Context(), tx, &session, original.AdaptiveEnabled)
+		})
 		if createErr != nil {
 			code := "SESSION_CREATE_FAILED"
 			if errors.Is(createErr, workflowstore.ErrSessionConflict) {

@@ -49,14 +49,18 @@ export async function prepareManagedFontResources(page, htmls) {
       .map(match => match[0]).filter(block => [...block.matchAll(/src:url\(["']?([^\s"')]+)["']?\)/g)]
         .some(([, source]) => !source.startsWith('data:'))).join('');
     const fonts = portableFontFaces(required, localFaces, { resourceUrlsOnly: true });
-    let resolved = html;
+    const resolvedUrls = new Map();
     for (const face of fonts) {
       const extension = new URL(face.source, 'https://lazymind.invalid').pathname.split('.').at(-1);
       const url = `https://lazymind-fonts.invalid/static-files/presentation-fonts/${face.sha256}.${extension}`;
       resources.set(url, { body: face.data, contentType: `font/${extension}` });
-      resolved = resolved.replace(/<style\b[^>]*data-lazymind-font-required="true"[^>]*>[\s\S]*?<\/style>/gi,
-        block => block.replaceAll(face.source, url));
+      resolvedUrls.set(face.source, url);
     }
+    const resolved = html.replace(/<style\b[^>]*data-lazymind-font-required="true"[^>]*>[\s\S]*?<\/style>/gi,
+      block => block.replace(/src:url\((['"]?)([^\s"')]+)\1\)/g,
+        (match, quote, source) => resolvedUrls.has(source)
+          ? `src:url(${quote}${resolvedUrls.get(source)}${quote})`
+          : match));
     return {
       html: resolved,
       fontRequests: fonts.map(face => `${face.style} ${face.weight} 16px ${JSON.stringify(face.family)}`),
@@ -135,6 +139,26 @@ export async function localFontCss(html, { useFileUrls = false } = {}) {
     selected.add(key);
     return true;
   }).map(face => fontFaceRule(face, face.family, useFileUrls)).join('\n');
+}
+
+// Offline slides reuse a browser window. Retain the last trusted stylesheet
+// handle so repeated CJK font data URLs cross the browser protocol only once.
+const offlineFontStyles = new WeakMap();
+
+export async function installOfflineFontCss(page, css) {
+  const digest = createHash('sha256').update(css).digest('hex');
+  const cached = offlineFontStyles.get(page);
+  if (cached?.digest === digest) {
+    try {
+      await cached.style.evaluate(style => { document.head.appendChild(style); });
+      return;
+    } catch {
+      // A navigation destroys the old handle. Reinstall in the new document.
+    }
+  }
+  if (cached) await cached.style.dispose();
+  const style = await page.addStyleTag({ content: css });
+  offlineFontStyles.set(page, { digest, style });
 }
 
 /** Substitute only unavailable CJK families with the managed, embeddable font.

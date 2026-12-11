@@ -16,7 +16,8 @@ PAPERS = [
     {'id': 'paper-a', 'title': 'First paper', 'text': 'Evidence from the first paper.'},
     {'id': 'paper-b', 'title': 'Second paper', 'text': 'Evidence from the second paper.'},
 ]
-SELECTION = {'queries': {}, 'external_queries': {}, 'material_roles': {'M1': 'paper', 'M2': 'paper'}}
+SELECTION = {'queries': {}, 'arxiv_terms': [], 'external_query': '',
+             'material_roles': {'M1': 'paper', 'M2': 'paper'}}
 
 
 @pytest.fixture
@@ -59,13 +60,17 @@ def test_valid_review_selection_survives_responses_metadata(select_from_response
 
 
 @pytest.mark.parametrize(('patch', 'location', 'error_type'), [
-    ({'external_query': {}}, ('external_query',), 'extra_forbidden'),
+    ({'external_qurey': ''}, ('external_qurey',), 'extra_forbidden'),
+    ({'external_queries': {}}, ('external_queries',), 'extra_forbidden'),
+    ({'external_query': {}}, ('external_query',), 'string_type'),
     ({'material_roles': {'M1': 'paper', 'M2': 'paper', 'M9': 'paper'}},
      ('material_roles', 'M9'), 'extra_forbidden'),
     ({'material_roles': {'M1': 'paper'}}, ('material_roles', 'M2'), 'missing'),
     ({'material_roles': {'M1': 'invented', 'M2': 'paper'}}, ('material_roles', 'M1'), 'literal_error'),
-    ({'external_queries': {'evidence': 0}}, ('external_queries', 'evidence'), 'greater_than_equal'),
-    ({'external_queries': {'evidence': 201}}, ('external_queries', 'evidence'), 'less_than_equal'),
+    ({'queries': {'evidence': 0}}, ('queries', 'evidence'), 'greater_than_equal'),
+    ({'queries': {'evidence': 201}}, ('queries', 'evidence'), 'less_than_equal'),
+    ({'external_query': 'x' * 161}, ('external_query',), 'string_too_long'),
+    ({'arxiv_terms': ['one', 'two', 'three', 'four']}, ('arxiv_terms',), 'too_long'),
 ])
 def test_review_selection_still_rejects_invalid_business_data(select_from_responses, patch, location, error_type):
     with pytest.raises(ValueError, match='Failed to validate LLM output as ReviewSelection') as failure:

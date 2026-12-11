@@ -13,7 +13,7 @@ vi.mock("@/components/request", () => ({ axiosInstance: {}, BASE_URL: "" }));
 const render = (ui: ReactNode) => renderUI(ui, { wrapper: ({ children }) => <ConfigProvider theme={{ token: { motion: false } }}>{children}</ConfigProvider> });
 
 afterEach(() => { cleanup(); act(() => useConversationRunningStore.setState({ entries: {} })); vi.useRealTimers(); });
-beforeEach(() => detail.mockReset());
+beforeEach(() => detail.mockReset().mockResolvedValue({ data: { conversation: {} } }));
 
 describe("ConversationPreview", () => {
   it("shows group membership and loads the branch origin for grouped conversations", async () => {
@@ -100,6 +100,18 @@ describe("ConversationPreview", () => {
     await waitFor(() => expect(screen.queryByText("First summary")).not.toBeInTheDocument());
     fireEvent.mouseOut(screen.getByRole("button", { name: "Second" }));
     await waitFor(() => expect(screen.queryByRole("region")).not.toBeInTheDocument());
+  });
+
+  it("replaces the keyboard preview on hover and dismisses it when the pointer leaves the list", async () => {
+    render(<>{["First", "Second"].map(title => <ConversationPreview key={title} conversationId={title} title={title}>
+      <button>{title}</button>
+    </ConversationPreview>)}</>);
+    fireEvent.focus(screen.getByRole("button", { name: "First" }));
+    await screen.findByRole("region");
+    fireEvent.mouseOver(screen.getByRole("button", { name: "Second" }));
+    await waitFor(() => expect(screen.getByRole("region")).toHaveTextContent("Second"));
+    fireEvent.pointerMove(document.body);
+    await waitFor(() => expect(screen.queryByRole("region")).toBeNull());
   });
 
   it("hides stale previews when resizing and does not open while renaming", async () => {

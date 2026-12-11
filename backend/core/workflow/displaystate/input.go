@@ -11,10 +11,11 @@ import (
 	"lazymind/core/workflow/graphengine"
 )
 
-// InputRequest is a projection of the pinned workflow's selected question
-// artifact, not a second question definition owned by a host adapter.
+// InputRequest projects a pinned question artifact or a conversation-local
+// adaptive question. Host adapters do not own separate question definitions.
 type InputRequest struct {
-	// StepID comes from the pinned checkpoint, including legacy artifacts without a step ID.
+	// Adaptive requests use their conversation version as the durable question identity.
+	Adaptive     bool                     `json:"adaptive,omitempty"`
 	StepID       string                   `json:"-"`
 	ArtifactID   string                   `json:"artifact_id"`
 	Revision     int                      `json:"revision"`
@@ -29,6 +30,19 @@ type InputRequest struct {
 // PendingInput shares question resolution across the native display and external
 // controller. Automatic mode deliberately retains the native no-question policy.
 func PendingInput(db *gorm.DB, session orm.WorkflowSession) (*InputRequest, error) {
+	if session.WorkflowMode == "auto" {
+		return nil, nil
+	}
+	if session.AdaptiveVersionID != "" {
+		var version orm.WorkflowConversationVersion
+		if err := db.Where("id=? AND session_id=?", session.AdaptiveVersionID, session.ID).First(&version).Error; err != nil {
+			return nil, err
+		}
+		if version.Question != "" && version.Answer == "" {
+			return &InputRequest{Adaptive: true, StepID: version.QuestionStepID, ArtifactID: version.ID, Revision: 1,
+				Title: "补充信息后继续", Questions: []map[string]any{{"id": "adaptive-help", "text": version.Question, "type": "text"}}}, nil
+		}
+	}
 	external := session.ControllerHost == "external-agent"
 	if session.WorkflowRevisionID == "" || (external && session.WorkflowMode != "dynamic") ||
 		(!external && session.ControllerHost != "lazymind") {

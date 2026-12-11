@@ -15,7 +15,7 @@ func TestRetireLegacyPluginsPreservesOtherSettingsAndBacksUpOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if err := retireLegacyPlugins(profile); err != nil {
+		if _, err := retireLegacyPlugins(profile); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -48,7 +48,7 @@ func TestRetireLegacyPluginsPreservesOtherSettingsAndBacksUpOnce(t *testing.T) {
 
 func TestRetireLegacyPluginsLeavesMissingAndInvalidSettingsAlone(t *testing.T) {
 	profile := t.TempDir()
-	if err := retireLegacyPlugins(profile); err != nil {
+	if _, err := retireLegacyPlugins(profile); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(profile, "settings.json")
@@ -56,7 +56,7 @@ func TestRetireLegacyPluginsLeavesMissingAndInvalidSettingsAlone(t *testing.T) {
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if retireLegacyPlugins(profile) == nil {
+		if _, err := retireLegacyPlugins(profile); err == nil {
 			t.Fatal("invalid settings accepted")
 		}
 		got, _ := os.ReadFile(path)

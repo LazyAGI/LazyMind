@@ -584,6 +584,7 @@ export interface AcademicImportItem {
     'document_id'?: string;
     'paper'?: PaperLibraryPaper;
     'reference_ids'?: Array<string>;
+    'replace_attachment_id'?: string;
     'revision'?: number;
     'work_id'?: string;
 }
@@ -891,6 +892,7 @@ export interface AcademicSourceEvidence {
     'source_version'?: string;
 }
 export interface AcademicSourceImportItem {
+    'batch_created_at'?: string;
     'batch_id': string;
     'created_library': boolean;
     'document_id'?: string;
@@ -1554,6 +1556,10 @@ export interface ApiCoreAcademicLibraryPapersLibraryPaperIdPatchRequest {
     'metadata'?: PaperLibraryMetadata;
     'revision'?: number;
     'status'?: ApiCoreAcademicLibraryPapersLibraryPaperIdPatchRequestStatusEnum;
+    /**
+     * Set reading status only if the current status is unread. Requires status=reading.
+     */
+    'status_if_unread'?: boolean;
     'tags'?: Array<string>;
 }
 
@@ -1571,6 +1577,9 @@ export interface ApiCoreAcademicLibraryPapersMovePostRequest {
 }
 export interface ApiCoreAcademicLibraryPapersRemovePostRequest {
     'items': Array<PaperLibraryTarget>;
+}
+export interface ApiCoreAcademicLibraryTagsDeletePostRequest {
+    'tag': string;
 }
 export interface ApiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest {
     'reflection_markdown'?: string;
@@ -1654,6 +1663,30 @@ export const ApiCoreAcademicPapersSearchPostRequestSourcesEnum = {
 
 export type ApiCoreAcademicPapersSearchPostRequestSourcesEnum = typeof ApiCoreAcademicPapersSearchPostRequestSourcesEnum[keyof typeof ApiCoreAcademicPapersSearchPostRequestSourcesEnum];
 
+export interface ApiCoreAcademicPdfMetadataRecognizePost200Response {
+    'abstract'?: string;
+    'arxiv_id'?: string;
+    'authors'?: Array<string>;
+    'doi'?: string;
+    'kind': ApiCoreAcademicPdfMetadataRecognizePost200ResponseKindEnum;
+    'title'?: string;
+    'venue'?: string;
+    'year'?: number;
+}
+
+export const ApiCoreAcademicPdfMetadataRecognizePost200ResponseKindEnum = {
+    Paper: 'paper',
+    Other: 'other',
+    Unknown: 'unknown'
+} as const;
+
+export type ApiCoreAcademicPdfMetadataRecognizePost200ResponseKindEnum = typeof ApiCoreAcademicPdfMetadataRecognizePost200ResponseKindEnum[keyof typeof ApiCoreAcademicPdfMetadataRecognizePost200ResponseKindEnum];
+
+export interface ApiCoreAcademicPdfMetadataRecognizePostRequest {
+    'dataset_id': string;
+    'page_images'?: Array<string>;
+    'text': string;
+}
 export interface ApiCoreAcademicReviewTopicGeneratePost200Response {
     'topic'?: string;
 }
@@ -1748,7 +1781,58 @@ export interface ApiCoreConversationsNameTitlePatchRequest {
     'display_name': string;
     'title_revision': number;
 }
+export interface ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost200Response {
+    'data'?: PaperGuideRevisionView;
+}
+export interface ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet200Response {
+    'data'?: PaperGuideStatus;
+}
+export interface ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut200Response {
+    'data'?: PaperGuideProgressRequest;
+}
+export interface ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet200Response {
+    'data'?: PaperGuideEvidenceResponse;
+}
+export interface ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet200Response {
+    'data'?: PaperGuideRevision;
+}
+export interface ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost200Response {
+    'data'?: PaperGuideCancellation;
+}
+export interface ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200Response {
+    'data'?: ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseData;
+}
+export interface ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseData {
+    'paper_type': ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseDataPaperTypeEnum;
+    'questions': Array<ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseDataQuestionsInner>;
+}
+
+export const ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseDataPaperTypeEnum = {
+    Empirical: 'empirical',
+    Review: 'review',
+    Theory: 'theory',
+    Qualitative: 'qualitative',
+    Unknown: 'unknown'
+} as const;
+
+export type ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseDataPaperTypeEnum = typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseDataPaperTypeEnum[keyof typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseDataPaperTypeEnum];
+
+export interface ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseDataQuestionsInner {
+    'angle': ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseDataQuestionsInnerAngleEnum;
+    'description': string;
+    'question': string;
+    'title': string;
+}
+
+export const ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseDataQuestionsInnerAngleEnum = {
+    Process: 'process',
+    Findings: 'findings'
+} as const;
+
+export type ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseDataQuestionsInnerAngleEnum = typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseDataQuestionsInnerAngleEnum[keyof typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200ResponseDataQuestionsInnerAngleEnum];
+
 export interface ApiCoreDatasetsDatasetDocumentsDocumentParseStatusGet200Response {
+    'pdf_structure'?: PDFStructureStatus;
     'status'?: ApiCoreDatasetsDatasetDocumentsDocumentParseStatusGet200ResponseStatusEnum;
     'task_id'?: string;
 }
@@ -1763,6 +1847,10 @@ export const ApiCoreDatasetsDatasetDocumentsDocumentParseStatusGet200ResponseSta
 
 export type ApiCoreDatasetsDatasetDocumentsDocumentParseStatusGet200ResponseStatusEnum = typeof ApiCoreDatasetsDatasetDocumentsDocumentParseStatusGet200ResponseStatusEnum[keyof typeof ApiCoreDatasetsDatasetDocumentsDocumentParseStatusGet200ResponseStatusEnum];
 
+export interface ApiCoreDatasetsDatasetDocumentsDocumentParseStatusGet202Response {
+    'pdf_structure'?: PDFStructureStatus;
+    'status'?: string;
+}
 export interface ApiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet200Response {
     'data'?: ReadingPreparationStatus;
 }
@@ -1827,10 +1915,6 @@ export interface ApiCoreLocalWorkspacesWorkspaceIdRevokePostRequest {
 export interface ApiCoreNotificationAccountReferencesAccountIdGet200Response {
     'code'?: number;
     'data'?: NotificationReferences;
-}
-export interface ApiCoreSchedulesPost200Response {
-    'id'?: string;
-    'name'?: string;
 }
 export interface ApiCoreSchedulesPostRequest {
     'cron_expr'?: string;
@@ -1936,6 +2020,7 @@ export interface Artifact {
     'producer_attempt_id'?: string;
     'revision': number;
     'selected': boolean;
+    'selection_version'?: number;
     'session_id': string;
     'slot': string;
     'slot_id': string;
@@ -2011,6 +2096,19 @@ export interface AutomationGroupCreateRequest {
     'name': string;
     'remark'?: string;
     'timezone'?: string;
+}
+export interface AutomationGroupListResponse {
+    'items': Array<AutomationGroupResponse>;
+    'total': number;
+}
+export interface AutomationGroupResponse {
+    'created_at': string;
+    'enabled': boolean;
+    'id': string;
+    'name': string;
+    'remark': string;
+    'task_count': number;
+    'timezone': string;
 }
 export interface BatchAddACLData {
     'count'?: number;
@@ -2155,7 +2253,8 @@ export const ChatConversationDefaultsOpenAPIChatExecutorEnum = {
     Lazymind: 'lazymind',
     Codex: 'codex',
     Cursor: 'cursor',
-    Workbuddy: 'workbuddy'
+    Workbuddy: 'workbuddy',
+    DeepseekHarness: 'deepseek-harness'
 } as const;
 
 export type ChatConversationDefaultsOpenAPIChatExecutorEnum = typeof ChatConversationDefaultsOpenAPIChatExecutorEnum[keyof typeof ChatConversationDefaultsOpenAPIChatExecutorEnum];
@@ -2177,7 +2276,8 @@ export const ChatConversationDefaultsPatchOpenAPIRequestChatExecutorEnum = {
     Lazymind: 'lazymind',
     Codex: 'codex',
     Cursor: 'cursor',
-    Workbuddy: 'workbuddy'
+    Workbuddy: 'workbuddy',
+    DeepseekHarness: 'deepseek-harness'
 } as const;
 
 export type ChatConversationDefaultsPatchOpenAPIRequestChatExecutorEnum = typeof ChatConversationDefaultsPatchOpenAPIRequestChatExecutorEnum[keyof typeof ChatConversationDefaultsPatchOpenAPIRequestChatExecutorEnum];
@@ -2346,7 +2446,9 @@ export interface ChatModelRoute {
     'mode'?: ChatModelRouteModeEnum;
     'model_id'?: string;
     'model_name'?: string;
+    'provider_display_name'?: string;
     'provider_id'?: string;
+    'provider_is_custom'?: boolean;
     'provider_name'?: string;
     'reason'?: ChatModelRouteReasonEnum;
     'selection_version'?: number;
@@ -2434,7 +2536,9 @@ export interface ChatModelSwitchIdentity {
     'candidate_id': string;
     'model_id': string;
     'model_name'?: string;
+    'provider_display_name'?: string;
     'provider_group_id': string;
+    'provider_is_custom'?: boolean;
     'provider_name'?: string;
     'source': ChatModelSwitchIdentitySourceEnum;
 }
@@ -2894,6 +2998,12 @@ export interface CompletionResult {
     'execution_id': string;
     'receipt'?: CompletionReceipt;
 }
+export interface ConfiguredModelSupplier {
+    'brand_key'?: string;
+    'id': string;
+    'is_custom'?: boolean;
+    'name': string;
+}
 export interface Control {
     'next_step'?: string;
 }
@@ -2998,6 +3108,7 @@ export interface ConversationDetailItem {
     'source_context'?: ConversationDetailItemSourceContext | null;
     'source_history_id'?: string | null;
     'source_seq'?: number | null;
+    'summary'?: string;
     'thinking_depth'?: ConversationDetailItemThinkingDepthEnum;
     'title_revision'?: number;
     'total_feedback_like'?: number;
@@ -3010,7 +3121,8 @@ export const ConversationDetailItemAssistantEnum = {
     Lazymind: 'lazymind',
     Codex: 'codex',
     Cursor: 'cursor',
-    Workbuddy: 'workbuddy'
+    Workbuddy: 'workbuddy',
+    DeepseekHarness: 'deepseek-harness'
 } as const;
 
 export type ConversationDetailItemAssistantEnum = typeof ConversationDetailItemAssistantEnum[keyof typeof ConversationDetailItemAssistantEnum];
@@ -3018,7 +3130,8 @@ export const ConversationDetailItemChatExecutorEnum = {
     Lazymind: 'lazymind',
     Codex: 'codex',
     Cursor: 'cursor',
-    Workbuddy: 'workbuddy'
+    Workbuddy: 'workbuddy',
+    DeepseekHarness: 'deepseek-harness'
 } as const;
 
 export type ConversationDetailItemChatExecutorEnum = typeof ConversationDetailItemChatExecutorEnum[keyof typeof ConversationDetailItemChatExecutorEnum];
@@ -3374,7 +3487,8 @@ export const ConversationItemAssistantEnum = {
     Lazymind: 'lazymind',
     Codex: 'codex',
     Cursor: 'cursor',
-    Workbuddy: 'workbuddy'
+    Workbuddy: 'workbuddy',
+    DeepseekHarness: 'deepseek-harness'
 } as const;
 
 export type ConversationItemAssistantEnum = typeof ConversationItemAssistantEnum[keyof typeof ConversationItemAssistantEnum];
@@ -3382,7 +3496,8 @@ export const ConversationItemChatExecutorEnum = {
     Lazymind: 'lazymind',
     Codex: 'codex',
     Cursor: 'cursor',
-    Workbuddy: 'workbuddy'
+    Workbuddy: 'workbuddy',
+    DeepseekHarness: 'deepseek-harness'
 } as const;
 
 export type ConversationItemChatExecutorEnum = typeof ConversationItemChatExecutorEnum[keyof typeof ConversationItemChatExecutorEnum];
@@ -3482,6 +3597,7 @@ export type ConversationOrganizerItemUnassignedReasonEnum = typeof ConversationO
 
 export interface ConversationOrganizerLatestResponse {
     'free_conversation_count'?: number;
+    'is_task_conv'?: boolean;
     'latest_successful_run_id': string | null;
     'run': ConversationOrganizerRun | null;
 }
@@ -4414,6 +4530,8 @@ export interface Doc {
     'name': string;
     'p_id': string;
     'pdf_convert_result'?: string;
+    'prebuilt_source_path'?: string;
+    'prebuilt_source_url'?: string;
     'processing_error'?: ProcessingDiagnostic;
     'processing_status'?: string;
     'recursive_document_count'?: number;
@@ -4908,6 +5026,7 @@ export interface DocumentImageExportRequest {
     'base_revision': number;
     'document': DocumentConvertPreviewInputDocument;
     'image_reference'?: string;
+    'paper_package'?: boolean;
 }
 export interface DocumentImageExportResponse {
     'code': number;
@@ -5150,6 +5269,7 @@ export interface DocumentPublicationResultResponse {
 export interface DocumentPublicationStatus {
     'actions': Array<string>;
     'artifact_id'?: string;
+    'current'?: number;
     'error_code'?: string;
     'item_index': number;
     'operation_id': string;
@@ -5157,9 +5277,12 @@ export interface DocumentPublicationStatus {
     'provider_synced': boolean;
     'recovery_after'?: string;
     'source_slot_id': string;
+    'stage'?: string;
     'status': string;
     'target_url'?: string;
+    'total'?: number;
     'updated_at': string;
+    'warnings'?: Array<string>;
 }
 export interface DocumentPublicationTargetInput {
     'connection_id'?: string;
@@ -5223,6 +5346,7 @@ export interface DocumentPublishResult {
     'revision': number;
     'status': string;
     'target_document'?: any;
+    'warnings'?: Array<string>;
 }
 export interface DocumentRenderContext {
     'code_fences': Array<DocumentCodeFenceDisplay>;
@@ -5481,7 +5605,8 @@ export const EmbeddingSwitchPreviewResponseOutcomeEnum = {
     Empty: 'empty',
     Same: 'same',
     ClearRequired: 'clear_required',
-    ProbeFailed: 'probe_failed'
+    ProbeFailed: 'probe_failed',
+    RagUnavailable: 'rag_unavailable'
 } as const;
 
 export type EmbeddingSwitchPreviewResponseOutcomeEnum = typeof EmbeddingSwitchPreviewResponseOutcomeEnum[keyof typeof EmbeddingSwitchPreviewResponseOutcomeEnum];
@@ -5521,6 +5646,7 @@ export interface EpisodeMemoryDetailResponse {
 export interface EpisodeMemoryListData {
     'items': Array<EpisodeMemory>;
     'next_page_token': string;
+    'supports_page_number'?: boolean;
     'total_size': number;
 }
 export interface EpisodeMemoryListResponse {
@@ -5890,6 +6016,53 @@ export interface InitUploadResponse {
     'upload_scope'?: string;
     'upload_state': string;
 }
+export interface InstallIndexProgress {
+    'done': number;
+    'failed': number;
+    'pending': number;
+    'state': InstallIndexProgressStateEnum;
+    'total': number;
+    'unknown': number;
+}
+
+export const InstallIndexProgressStateEnum = {
+    Waiting: 'waiting',
+    Running: 'running',
+    Succeeded: 'succeeded',
+    PartialFailed: 'partial_failed',
+    Failed: 'failed',
+    Unknown: 'unknown',
+    Canceled: 'canceled'
+} as const;
+
+export type InstallIndexProgressStateEnum = typeof InstallIndexProgressStateEnum[keyof typeof InstallIndexProgressStateEnum];
+
+export interface InstallPreview {
+    'chunk_count': number;
+    'document_count': number;
+    'item_id': string;
+    'manifest_sha256': string;
+    'size_bytes': number;
+    'vector_index': InstallPreviewVectorIndex;
+    'version': string;
+}
+export interface InstallPreviewVectorIndex {
+    'available': boolean;
+    'confirmation_token'?: string;
+    'model_name'?: string;
+}
+export interface InstallRequest {
+    'confirmation_token'?: string;
+    'processing_level'?: InstallRequestProcessingLevelEnum;
+}
+
+export const InstallRequestProcessingLevelEnum = {
+    Chunked: 'chunked',
+    Indexed: 'indexed'
+} as const;
+
+export type InstallRequestProcessingLevelEnum = typeof InstallRequestProcessingLevelEnum[keyof typeof InstallRequestProcessingLevelEnum];
+
 export interface InternalSkillCreateOpenAPIRequest {
     'category': string;
     'content': string;
@@ -5949,7 +6122,16 @@ export type KnowledgeMarketFileFailureOpenAPIResponseReasonEnum = typeof Knowled
 
 export interface KnowledgeMarketInstallOpenAPIResponse {
     'job_id': string;
+    /**
+     * Public installation task to follow for an index retry. The job_id can identify an internal index job.
+     */
+    'parent_job_id'?: string;
     'state': string;
+}
+export interface KnowledgeMarketInstallPreviewOpenAPIResponse {
+    'code': number;
+    'data': InstallPreview;
+    'message': string;
 }
 export interface KnowledgeMarketInstallsOpenAPIResponse {
     'items'?: Array<KnowledgeMarketInstallsOpenAPIResponseItem>;
@@ -5965,6 +6147,7 @@ export interface KnowledgeMarketInstallsOpenAPIResponseItem {
     'installed_version': string;
     'market_item_id': string;
     'name': string;
+    'prebuilt_installed'?: boolean;
     'updated_at': string;
 }
 export interface KnowledgeMarketListItemOpenAPIResponse {
@@ -5988,6 +6171,11 @@ export interface KnowledgeMarketListOpenAPIResponse {
     'page_size': number;
     'total': number;
 }
+export interface KnowledgeMarketPrebuiltUpdatePreviewOpenAPIResponse {
+    'code': number;
+    'data': PrebuiltUpdatePreview;
+    'message': string;
+}
 export interface KnowledgeMarketTaskCancelOpenAPIResponse {
     'canceled': number;
     'job_id': string;
@@ -6001,6 +6189,7 @@ export interface KnowledgeMarketTaskDeletedOpenAPIResponse {
 export interface KnowledgeMarketTaskDetailOpenAPIResponse {
     'attempt_count': number;
     'can_cancel'?: boolean;
+    'can_cancel_index'?: boolean;
     'can_delete'?: boolean;
     'can_retry'?: boolean;
     'created_at': string;
@@ -6009,6 +6198,7 @@ export interface KnowledgeMarketTaskDetailOpenAPIResponse {
     'error_message': string;
     'finished_at'?: string;
     'icon': string;
+    'index_progress'?: InstallIndexProgress;
     'install_state': string;
     'job_id': string;
     'job_status': string;
@@ -6075,14 +6265,17 @@ export interface KnowledgeMarketTaskFilesOpenAPIResponse {
 }
 export interface KnowledgeMarketTaskListItemOpenAPIResponse {
     'can_cancel'?: boolean;
+    'can_cancel_index'?: boolean;
     'can_delete'?: boolean;
     'can_retry'?: boolean;
     'created_at': string;
+    'dataset_deleted'?: boolean;
     'dataset_id': string;
     'display_state'?: string;
     'error_message': string;
     'finished_at'?: string;
     'icon': string;
+    'index_progress'?: InstallIndexProgress;
     'install_state': string;
     'job_id': string;
     'job_status': string;
@@ -6786,6 +6979,7 @@ export const ModelProbeResponseCodeEnum = {
     Timeout: 'timeout',
     ConnectionError: 'connection_error',
     InvalidResponse: 'invalid_response',
+    ResponseTooLarge: 'response_too_large',
     EmptyResponse: 'empty_response',
     UpstreamError: 'upstream_error',
     ConfigurationChanged: 'configuration_changed',
@@ -7129,6 +7323,7 @@ export interface PDFIRRequest {
 }
 export interface PDFIRState {
     'document'?: PDFIRDocument;
+    'error_code'?: string;
     'error_message'?: string;
     'source_sha256'?: string;
     'status': PDFIRStateStatusEnum;
@@ -7161,6 +7356,17 @@ export const PDFPaperReadingRequestLanguageEnum = {
 
 export type PDFPaperReadingRequestLanguageEnum = typeof PDFPaperReadingRequestLanguageEnum[keyof typeof PDFPaperReadingRequestLanguageEnum];
 
+export interface PDFStructureStatus {
+    'available': boolean;
+    'error_code'?: string;
+    'error_message'?: string;
+    'model'?: string;
+    /**
+     * Original PDF SHA-256; a supplied request hash must match the current source or the server returns409 before cache/model access.
+     */
+    'source_sha256'?: string;
+    'status': string;
+}
 export interface PDFVisualExplanation {
     'evidence': Array<PDFFormulaEvidence>;
     'model': string;
@@ -7180,6 +7386,298 @@ export interface Pages {
     'process_steps': CollectionPage;
     'sources': CollectionPage;
     'stage_artifacts': CollectionPage;
+}
+export interface PaperGuideAssetDecision {
+    'id': string;
+    'included': boolean;
+    'reason': string;
+}
+export interface PaperGuideBlock {
+    'asset_id'?: string;
+    'attribution': string;
+    'claim_ids': Array<string>;
+    'emphasis'?: string;
+    'evidence_ids': Array<string>;
+    'id': string;
+    'interaction'?: PaperGuideInteraction | null;
+    'kind': string;
+    'playground'?: PaperGuidePlayground | null;
+    'text': string;
+}
+export interface PaperGuideCancellation {
+    'canceled'?: boolean;
+}
+export interface PaperGuideCell {
+    'column': number;
+    'row': number;
+}
+export interface PaperGuideClaim {
+    'argument_type': string | null;
+    'attribution': string;
+    'conditions': Array<string>;
+    'evidence_ids': Array<string>;
+    'id': string;
+    'statement': string;
+    'support_status': string;
+}
+export interface PaperGuideCoverage {
+    'abstract_only': boolean;
+    'appendix': boolean;
+    'body': boolean;
+    'conclusion': boolean;
+    'limitations': boolean;
+    'page_warnings': Array<number>;
+    'references': boolean;
+    'warnings': Array<string>;
+}
+export interface PaperGuideEvidence {
+    'fragment_evidence_ids'?: Array<string>;
+    'id': string;
+    'locator': PaperGuideLocator;
+    'parent_asset_id'?: string;
+    'source_block_id': string;
+    'source_region_id'?: string;
+    'source_type': string;
+    'text': string;
+}
+export interface PaperGuideEvidenceResponse {
+    'evidence': PaperGuideEvidence;
+    'original_display'?: PaperGuideOriginalDisplay | null;
+    'source_current': boolean;
+}
+export interface PaperGuideFinding {
+    'issue_type': string;
+    'suggestion': string;
+    'target_id': string;
+    'target_type': string;
+}
+export interface PaperGuideFlow {
+    'datasets': Array<string>;
+    'field': string;
+    'method': string;
+    'modules': Array<string>;
+    'problems': Array<string>;
+}
+export interface PaperGuideGenerateRequest {
+    'expected_source_hash': string;
+    'idempotency_key': string;
+    'language': string;
+    'model_ref'?: string;
+    'regenerate': boolean;
+}
+export interface PaperGuideInteraction {
+    'explanation': string;
+    'higher_is_better': boolean;
+    'kind': PaperGuideInteractionKindEnum;
+    'metric': string;
+    'outputs': Array<PaperGuideInteractionOutput>;
+    'parameters': Array<PaperGuideInteractionParameter>;
+    'provenance': PaperGuideInteractionProvenanceEnum;
+    'rows': Array<PaperGuideInteractionRow>;
+    'steps': Array<PaperGuideInteractionStep>;
+    'title': string;
+    'unit': string;
+}
+
+export const PaperGuideInteractionKindEnum = {
+    Stepper: 'stepper',
+    Comparison: 'comparison',
+    Results: 'results',
+    Calculator: 'calculator'
+} as const;
+
+export type PaperGuideInteractionKindEnum = typeof PaperGuideInteractionKindEnum[keyof typeof PaperGuideInteractionKindEnum];
+export const PaperGuideInteractionProvenanceEnum = {
+    Reported: 'reported',
+    Derived: 'derived',
+    Illustrative: 'illustrative'
+} as const;
+
+export type PaperGuideInteractionProvenanceEnum = typeof PaperGuideInteractionProvenanceEnum[keyof typeof PaperGuideInteractionProvenanceEnum];
+
+export interface PaperGuideInteractionOutput {
+    'label': string;
+    'tokens': Array<string>;
+    'unit': string;
+}
+export interface PaperGuideInteractionParameter {
+    'id': string;
+    'label': string;
+    'max': number;
+    'min': number;
+    'step': number;
+    'unit': string;
+    'value': number;
+}
+export interface PaperGuideInteractionRow {
+    'group': string;
+    'label': string;
+    'note': string;
+    'value': number;
+}
+export interface PaperGuideInteractionStep {
+    'label': string;
+    'text': string;
+}
+export interface PaperGuideLocator {
+    'bbox'?: Array<number>;
+    'cells'?: Array<PaperGuideCell>;
+    'end'?: number;
+    'headers'?: Array<string>;
+    'kind': string;
+    'latex'?: string;
+    'page': number;
+    'start'?: number;
+}
+export interface PaperGuideModelIdentity {
+    'context_tokens': number;
+    'id': string;
+    'name': string;
+    'output_reserve_tokens'?: number;
+    'parameters_hash': string;
+    'protocol': string;
+    'ref': string;
+}
+export interface PaperGuideOriginalDisplay {
+    'bbox'?: Array<number>;
+    'caption'?: string;
+    'kind': string;
+    'number'?: string;
+    'page': number;
+}
+export interface PaperGuidePlan {
+    'claims': Array<PaperGuideClaim>;
+    'layout'?: string;
+    'paper_flow'?: PaperGuideFlow | null;
+    'profiles': PaperGuideProfiles;
+    'questions': Array<string>;
+    'required_assets': Array<PaperGuideAssetDecision>;
+    'sections': Array<PaperGuideSectionPlan>;
+    'subtitle'?: string;
+    'term_policy': Array<string>;
+    'title'?: string;
+}
+export interface PaperGuidePlayground {
+    'html': string;
+}
+export interface PaperGuideProfiles {
+    'primary': string | null;
+    'secondary': Array<string>;
+    'uncertainty_reason': string;
+}
+export interface PaperGuideProgressRequest {
+    'block_id': string;
+    'mode': string;
+    'offset': number;
+    'revision_id': string;
+    'section_key': string;
+}
+export interface PaperGuidePublishedSection {
+    'blocks': Array<PaperGuideBlock>;
+    'change_version': number;
+    'claim_ids': Array<string>;
+    'claims': Array<PaperGuideClaim>;
+    'key': string;
+    'publication_status'?: string;
+    'role': string;
+    'summary': string;
+    'title': string;
+    'version'?: number;
+}
+export interface PaperGuideReview {
+    'findings': Array<PaperGuideFinding>;
+}
+export interface PaperGuideRevision {
+    'coverage': PaperGuideCoverage;
+    'created_at': string;
+    'id': string;
+    'ir_digest': string;
+    'model': PaperGuideModelIdentity;
+    'plan'?: PaperGuidePlan | null;
+    'review_summary'?: PaperGuideReview | null;
+    'run': PaperGuideRunView;
+    'sections': Array<PaperGuidePublishedSection>;
+    'source_current': boolean;
+    'source_sha256': string;
+    'status': string;
+    'version': number;
+}
+export interface PaperGuideRevisionResponse {
+    'coverage': PaperGuideCoverage;
+    'created_at': string;
+    'id': string;
+    'ir_digest': string;
+    'model': PaperGuideModelIdentity;
+    'plan'?: PaperGuidePlan | null;
+    'review_summary'?: PaperGuideReview | null;
+    'run': PaperGuideRunView;
+    'sections': Array<PaperGuidePublishedSection>;
+    'source_current': boolean;
+    'source_sha256': string;
+    'status': string;
+    'version': number;
+}
+export interface PaperGuideRevisionView {
+    'created_at': string;
+    'id': string;
+    'ir_digest': string;
+    'model': PaperGuideModelIdentity;
+    'run': PaperGuideRunView;
+    'source_sha256': string;
+    'status': string;
+    'version': number;
+}
+export interface PaperGuideRunView {
+    'active_millis': number;
+    'call_limit': number;
+    'calls_used': number;
+    'cost_known': boolean;
+    'error_code'?: string;
+    'id': string;
+    'job_id': string;
+    'resume_block_reason'?: string;
+    'stage': string;
+}
+export interface PaperGuideSection {
+    'blocks': Array<PaperGuideBlock>;
+    'claim_ids': Array<string>;
+    'claims': Array<PaperGuideClaim>;
+    'publication_status'?: string;
+    'role': string;
+    'summary': string;
+    'title': string;
+    'version'?: number;
+}
+export interface PaperGuideSectionPlan {
+    'asset_ids': Array<string>;
+    'claim_ids': Array<string>;
+    'evidence_ids': Array<string>;
+    'focus': string;
+    'role': string;
+    'terms': Array<string>;
+    'title': string;
+}
+export interface PaperGuideStatus {
+    'can_generate': boolean;
+    'can_read': boolean;
+    'candidate_revision': PaperGuideRevisionView | null;
+    'enabled': boolean;
+    'progress'?: PaperGuideProgressRequest | null;
+    'published_revision': PaperGuideRevisionView | null;
+    'source_sha256': string;
+    'unavailable_reason'?: string;
+    'version': number;
+}
+export interface PaperGuideStatusResponse {
+    'can_generate': boolean;
+    'can_read': boolean;
+    'candidate_revision': PaperGuideRevisionView | null;
+    'enabled': boolean;
+    'progress'?: PaperGuideProgressRequest | null;
+    'published_revision': PaperGuideRevisionView | null;
+    'source_sha256': string;
+    'unavailable_reason'?: string;
+    'version': number;
 }
 export interface PaperLibraryAttachment {
     'academicState'?: AcademicDocumentState;
@@ -7209,6 +7707,7 @@ export interface PaperLibraryChanges {
 }
 export interface PaperLibraryData {
     'attachments': Array<PaperLibraryAttachment>;
+    'collectionTags'?: Array<string>;
     'folders': Array<PaperLibraryFolder>;
     'notes': Array<PaperLibraryNote>;
     'papers': Array<PaperLibraryPaper>;
@@ -7384,6 +7883,18 @@ export interface PolishSelectionRange {
 export interface PostStepCheckpoint {
     'result': Result;
     'workflow_revision': string;
+}
+export interface PrebuiltUpdatePreview {
+    'added': Array<string>;
+    'changed': Array<string>;
+    'document_titles'?: { [key: string]: string; };
+    'download_bytes': number;
+    'has_update': boolean;
+    'installed_version': string;
+    'preview_digest': string;
+    'removed': Array<string>;
+    'target_version': string;
+    'unchanged_count': number;
 }
 export interface PreferenceOrganizerPass {
     'after'?: PreferenceOrganizerState | null;
@@ -7712,6 +8223,10 @@ export interface ProviderRequestAdvanced {
 }
 export interface ProviderRequestConfigOpenAPIResponse {
     'advanced'?: ProviderRequestAdvanced;
+    /**
+     * Legacy encrypted options could not be read. Preserve them unless the user explicitly chooses to replace or clear them.
+     */
+    'advanced_unavailable'?: boolean;
     'default_protocol': ProviderRequestConfigOpenAPIResponseDefaultProtocolEnum;
     'protocols'?: Array<ProviderRequestProtocolOpenAPIItem>;
 }
@@ -7855,6 +8370,7 @@ export interface ReadingCapabilityStatus {
     'error_message'?: string;
     'failed'?: number;
     'id': ReadingCapabilityStatusIdEnum;
+    'results'?: Array<ReadingStudyResult>;
     'running'?: number;
     'status': ReadingCapabilityStatusStatusEnum;
     'total': number;
@@ -7880,23 +8396,21 @@ export const ReadingCapabilityStatusStatusEnum = {
 
 export type ReadingCapabilityStatusStatusEnum = typeof ReadingCapabilityStatusStatusEnum[keyof typeof ReadingCapabilityStatusStatusEnum];
 
+export interface ReadingDailyUsage {
+    'limit': number;
+    'used': number;
+}
 export interface ReadingPreparationPolicy {
     'automatic_eligible_after'?: string;
     'limits': ReadingPreparationPolicyLimits;
-    'modes': { [key: string]: ReadingPreparationPolicyModesEnum; };
+    'modes': ReadingPreparationPolicyModes;
     'parser_ref'?: string;
     'preset': ReadingPreparationPolicyPresetEnum;
     'provider_selections'?: ReadingPreparationPolicyProviderSelections;
     'study_model_ref'?: string;
+    'usage'?: ReadingPreparationPolicyUsage;
 }
 
-export const ReadingPreparationPolicyModesEnum = {
-    OnDemand: 'on_demand',
-    Automatic: 'automatic',
-    Disabled: 'disabled'
-} as const;
-
-export type ReadingPreparationPolicyModesEnum = typeof ReadingPreparationPolicyModesEnum[keyof typeof ReadingPreparationPolicyModesEnum];
 export const ReadingPreparationPolicyPresetEnum = {
     Demand: 'demand',
     Advance: 'advance',
@@ -7908,8 +8422,8 @@ export type ReadingPreparationPolicyPresetEnum = typeof ReadingPreparationPolicy
 
 export interface ReadingPreparationPolicyLimits {
     'automatic_concurrency': ReadingPreparationPolicyLimitsAutomaticConcurrencyEnum;
-    'daily_documents': number;
-    'study_items_per_document': number;
+    'daily_pdf_documents': number;
+    'daily_study_documents': number;
 }
 
 export const ReadingPreparationPolicyLimitsAutomaticConcurrencyEnum = {
@@ -7918,16 +8432,43 @@ export const ReadingPreparationPolicyLimitsAutomaticConcurrencyEnum = {
 
 export type ReadingPreparationPolicyLimitsAutomaticConcurrencyEnum = typeof ReadingPreparationPolicyLimitsAutomaticConcurrencyEnum[keyof typeof ReadingPreparationPolicyLimitsAutomaticConcurrencyEnum];
 
+export interface ReadingPreparationPolicyModes {
+    'ai_study': ReadingPreparationPolicyModesAiStudyEnum;
+    'pdf_parse': ReadingPreparationPolicyModesPdfParseEnum;
+}
+
+export const ReadingPreparationPolicyModesAiStudyEnum = {
+    OnDemand: 'on_demand',
+    Automatic: 'automatic',
+    Disabled: 'disabled'
+} as const;
+
+export type ReadingPreparationPolicyModesAiStudyEnum = typeof ReadingPreparationPolicyModesAiStudyEnum[keyof typeof ReadingPreparationPolicyModesAiStudyEnum];
+export const ReadingPreparationPolicyModesPdfParseEnum = {
+    OnDemand: 'on_demand',
+    Automatic: 'automatic',
+    Disabled: 'disabled'
+} as const;
+
+export type ReadingPreparationPolicyModesPdfParseEnum = typeof ReadingPreparationPolicyModesPdfParseEnum[keyof typeof ReadingPreparationPolicyModesPdfParseEnum];
+
 export interface ReadingPreparationPolicyProviderSelections {
     'parser'?: ReadingProviderSelection;
     'study'?: ReadingProviderSelection;
 }
+export interface ReadingPreparationPolicyUsage {
+    'ai_study'?: ReadingDailyUsage;
+    'pdf_parse'?: ReadingDailyUsage;
+}
 export interface ReadingPreparationRequest {
+    'regenerate'?: boolean;
+    'resume_job'?: string;
     'scopes': Array<ReadingPreparationRequestScopesEnum>;
 }
 
 export const ReadingPreparationRequestScopesEnum = {
     PdfParse: 'pdf_parse',
+    AiStudy: 'ai_study',
     Formula: 'formula',
     Figure: 'figure',
     Table: 'table'
@@ -7937,12 +8478,19 @@ export type ReadingPreparationRequestScopesEnum = typeof ReadingPreparationReque
 
 export interface ReadingPreparationStatus {
     'capabilities'?: Array<ReadingCapabilityStatus>;
+    'error_code'?: string;
     'error_message'?: string;
     'job_id'?: string;
     'model_requests'?: number;
+    'parse_status'?: string;
     'progress_current'?: number;
     'progress_total'?: number;
+    'round_completed'?: { [key: string]: number; };
     'scopes'?: Array<string>;
+    /**
+     * Original PDF SHA-256; a supplied request hash must match the current source or the server returns409 before cache/model access.
+     */
+    'source_sha256'?: string;
     'status': ReadingPreparationStatusStatusEnum;
 }
 
@@ -7967,6 +8515,16 @@ export interface ReadingProviderSelectionOptionsInner {
     'id': string;
     'label': string;
 }
+export interface ReadingStudyResult {
+    'block_id': string;
+    'explanation'?: ReadingStudyResultExplanation;
+    'summary': string;
+}
+/**
+ * @type ReadingStudyResultExplanation
+ */
+export type ReadingStudyResultExplanation = PDFFormulaExplanation | PDFVisualExplanation;
+
 export interface RecoveryDeleteCountResponse {
     'deleted_count'?: number;
 }
@@ -8178,6 +8736,19 @@ export interface RunTiming {
     'requested_at': string;
     'running_attempt_count': number;
 }
+export interface ScheduleDependencyResponse {
+    'content_types'?: Array<string>;
+    'id': string;
+    'incomplete_policy': string;
+    'max_wait_seconds': number;
+    'source_name': string;
+    'source_schedule_id': string;
+    'window_type': string;
+}
+export interface ScheduleListResponse {
+    'items': Array<ScheduleResponse>;
+    'total': number;
+}
 export interface ScheduleMoveRequest {
     'group_id'?: string | null;
     'position'?: number;
@@ -8195,6 +8766,30 @@ export interface ScheduleNotificationView {
     'config': NotificationConfig | null;
     'configured': boolean;
     'revision': number;
+}
+export interface ScheduleResponse {
+    'created_at': string;
+    'cron_expr': string;
+    'dependencies'?: Array<ScheduleDependencyResponse> | null;
+    'enabled': boolean;
+    'file_ids'?: Array<string>;
+    'group_id'?: string;
+    'group_position': number;
+    'id': string;
+    'kb_ids'?: Array<string>;
+    'last_run_at'?: string;
+    'name': string;
+    'next_run_at': string;
+    'prompt_template': string;
+    'remark': string;
+    'run_count': number;
+    'timezone': string;
+    'user_id': string;
+}
+export interface ScheduleRunResponse {
+    'conversation_id': string;
+    'status'?: string;
+    'task_id': string;
 }
 export interface SearchDatasetMemberRequest {
     'is_all'?: boolean;
@@ -8410,6 +9005,8 @@ export interface SettingsFeatureControlsOpenAPIResponse {
 export interface SettingsOverviewCountsOpenAPIResponse {
     'configured': number;
     'enabled': number;
+    'external_services': number;
+    'model_providers': number;
     'runnable': number;
     'total': number;
     'verified': number;
@@ -8431,6 +9028,7 @@ export interface SettingsOverviewSectionOpenAPIResponse {
     'detail': string;
     'effective_enabled'?: boolean;
     'id': string;
+    'model_supplier_preview'?: Array<ConfiguredModelSupplier>;
     'raw_enabled'?: boolean;
     'route': string;
     'status': string;
@@ -8465,6 +9063,10 @@ export interface ShowcaseCase {
     'title': string;
     'type': string;
     'workflow_ref'?: string;
+}
+export interface ShowcaseCaseAttachment {
+    'name': string;
+    'url': string;
 }
 export interface ShowcaseCaseListResponse {
     'cases'?: Array<ShowcaseCase>;
@@ -8508,6 +9110,7 @@ export interface ShowcaseCaseStep {
     'title': string;
 }
 export interface ShowcaseCaseTask {
+    'attachments'?: Array<ShowcaseCaseAttachment>;
     'description': string;
     'id': string;
     'output_label': string;
@@ -9171,6 +9774,7 @@ export interface SlotDTO {
     'revision': number;
     'revision_count'?: number;
     'selected': boolean;
+    'selection_version'?: number;
     'slot': string;
     'slot_id': string;
     'sort_order'?: number;
@@ -9908,6 +10512,7 @@ export interface UserUIPreferencesOpenAPIResponse {
     'task_center_enabled': boolean;
     'updated_at': string;
     'user_preference_configured': boolean;
+    'user_profile_configured': boolean;
     'workflow_trust_notice_dismissed': boolean;
     'workflows_enabled': boolean;
 }
@@ -11490,6 +12095,48 @@ export const AcademicWorkflowsApiAxiosParamCreator = function (configuration?: C
         },
         /**
          *
+         * @summary Delete a library tag and its paper associations
+         * @param {string} targetDatasetId
+         * @param {ApiCoreAcademicLibraryTagsDeletePostRequest} apiCoreAcademicLibraryTagsDeletePostRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicLibraryTagsDeletePost: async (targetDatasetId: string, apiCoreAcademicLibraryTagsDeletePostRequest: ApiCoreAcademicLibraryTagsDeletePostRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'targetDatasetId' is not null or undefined
+            assertParamExists('apiCoreAcademicLibraryTagsDeletePost', 'targetDatasetId', targetDatasetId)
+            // verify required parameter 'apiCoreAcademicLibraryTagsDeletePostRequest' is not null or undefined
+            assertParamExists('apiCoreAcademicLibraryTagsDeletePost', 'apiCoreAcademicLibraryTagsDeletePostRequest', apiCoreAcademicLibraryTagsDeletePostRequest)
+            const localVarPath = `/api/core/academic/library/tags:delete`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (targetDatasetId !== undefined) {
+                localVarQueryParameter['target_dataset_id'] = targetDatasetId;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(apiCoreAcademicLibraryTagsDeletePostRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
          * @summary Acknowledge the frozen downstream input; PPT relay reads its saved reflection
          * @param {string} handoffId
          * @param {ApiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest} apiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest
@@ -11764,6 +12411,41 @@ export const AcademicWorkflowsApiAxiosParamCreator = function (configuration?: C
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
             localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
             localVarRequestOptions.data = serializeDataIfNeeded(apiCoreAcademicPapersSearchPostRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Recognize printed PDF bibliography before upload
+         * @param {ApiCoreAcademicPdfMetadataRecognizePostRequest} apiCoreAcademicPdfMetadataRecognizePostRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicPdfMetadataRecognizePost: async (apiCoreAcademicPdfMetadataRecognizePostRequest: ApiCoreAcademicPdfMetadataRecognizePostRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'apiCoreAcademicPdfMetadataRecognizePostRequest' is not null or undefined
+            assertParamExists('apiCoreAcademicPdfMetadataRecognizePost', 'apiCoreAcademicPdfMetadataRecognizePostRequest', apiCoreAcademicPdfMetadataRecognizePostRequest)
+            const localVarPath = `/api/core/academic/pdf-metadata:recognize`;
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(apiCoreAcademicPdfMetadataRecognizePostRequest, localVarRequestOptions, configuration)
 
             return {
                 url: toPathString(localVarUrlObj),
@@ -12243,6 +12925,20 @@ export const AcademicWorkflowsApiFp = function(configuration?: Configuration) {
         },
         /**
          *
+         * @summary Delete a library tag and its paper associations
+         * @param {string} targetDatasetId
+         * @param {ApiCoreAcademicLibraryTagsDeletePostRequest} apiCoreAcademicLibraryTagsDeletePostRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreAcademicLibraryTagsDeletePost(targetDatasetId: string, apiCoreAcademicLibraryTagsDeletePostRequest: ApiCoreAcademicLibraryTagsDeletePostRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<PaperLibraryChanges>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAcademicLibraryTagsDeletePost(targetDatasetId, apiCoreAcademicLibraryTagsDeletePostRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AcademicWorkflowsApi.apiCoreAcademicLibraryTagsDeletePost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
          * @summary Acknowledge the frozen downstream input; PPT relay reads its saved reflection
          * @param {string} handoffId
          * @param {ApiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest} apiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest
@@ -12344,6 +13040,19 @@ export const AcademicWorkflowsApiFp = function(configuration?: Configuration) {
             const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAcademicPapersSearchPost(apiCoreAcademicPapersSearchPostRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['AcademicWorkflowsApi.apiCoreAcademicPapersSearchPost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary Recognize printed PDF bibliography before upload
+         * @param {ApiCoreAcademicPdfMetadataRecognizePostRequest} apiCoreAcademicPdfMetadataRecognizePostRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreAcademicPdfMetadataRecognizePost(apiCoreAcademicPdfMetadataRecognizePostRequest: ApiCoreAcademicPdfMetadataRecognizePostRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreAcademicPdfMetadataRecognizePost200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAcademicPdfMetadataRecognizePost(apiCoreAcademicPdfMetadataRecognizePostRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['AcademicWorkflowsApi.apiCoreAcademicPdfMetadataRecognizePost']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -12636,6 +13345,16 @@ export const AcademicWorkflowsApiFactory = function (configuration?: Configurati
         },
         /**
          *
+         * @summary Delete a library tag and its paper associations
+         * @param {AcademicWorkflowsApiApiCoreAcademicLibraryTagsDeletePostRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicLibraryTagsDeletePost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryTagsDeletePostRequest, options?: RawAxiosRequestConfig): AxiosPromise<PaperLibraryChanges> {
+            return localVarFp.apiCoreAcademicLibraryTagsDeletePost(requestParameters.targetDatasetId, requestParameters.apiCoreAcademicLibraryTagsDeletePostRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
          * @summary Acknowledge the frozen downstream input; PPT relay reads its saved reflection
          * @param {AcademicWorkflowsApiApiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
@@ -12712,6 +13431,16 @@ export const AcademicWorkflowsApiFactory = function (configuration?: Configurati
          */
         apiCoreAcademicPapersSearchPost(requestParameters: AcademicWorkflowsApiApiCoreAcademicPapersSearchPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreAcademicPapersSearchPost200Response> {
             return localVarFp.apiCoreAcademicPapersSearchPost(requestParameters.apiCoreAcademicPapersSearchPostRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary Recognize printed PDF bibliography before upload
+         * @param {AcademicWorkflowsApiApiCoreAcademicPdfMetadataRecognizePostRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreAcademicPdfMetadataRecognizePost(requestParameters: AcademicWorkflowsApiApiCoreAcademicPdfMetadataRecognizePostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreAcademicPdfMetadataRecognizePost200Response> {
+            return localVarFp.apiCoreAcademicPdfMetadataRecognizePost(requestParameters.apiCoreAcademicPdfMetadataRecognizePostRequest, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -12986,6 +13715,15 @@ export interface AcademicWorkflowsApiApiCoreAcademicLibraryPapersRemovePostReque
 }
 
 /**
+ * Request parameters for apiCoreAcademicLibraryTagsDeletePost operation in AcademicWorkflowsApi.
+ */
+export interface AcademicWorkflowsApiApiCoreAcademicLibraryTagsDeletePostRequest {
+    readonly targetDatasetId: string
+
+    readonly apiCoreAcademicLibraryTagsDeletePostRequest: ApiCoreAcademicLibraryTagsDeletePostRequest
+}
+
+/**
  * Request parameters for apiCoreAcademicMockHandoffsHandoffIdSubmitPost operation in AcademicWorkflowsApi.
  */
 export interface AcademicWorkflowsApiApiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest {
@@ -13036,6 +13774,13 @@ export interface AcademicWorkflowsApiApiCoreAcademicPapersPaperIdImportancePutRe
  */
 export interface AcademicWorkflowsApiApiCoreAcademicPapersSearchPostRequest {
     readonly apiCoreAcademicPapersSearchPostRequest: ApiCoreAcademicPapersSearchPostRequest
+}
+
+/**
+ * Request parameters for apiCoreAcademicPdfMetadataRecognizePost operation in AcademicWorkflowsApi.
+ */
+export interface AcademicWorkflowsApiApiCoreAcademicPdfMetadataRecognizePostRequest {
+    readonly apiCoreAcademicPdfMetadataRecognizePostRequest: ApiCoreAcademicPdfMetadataRecognizePostRequest
 }
 
 /**
@@ -13330,6 +14075,17 @@ export class AcademicWorkflowsApi extends BaseAPI {
 
     /**
      *
+     * @summary Delete a library tag and its paper associations
+     * @param {AcademicWorkflowsApiApiCoreAcademicLibraryTagsDeletePostRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreAcademicLibraryTagsDeletePost(requestParameters: AcademicWorkflowsApiApiCoreAcademicLibraryTagsDeletePostRequest, options?: RawAxiosRequestConfig) {
+        return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicLibraryTagsDeletePost(requestParameters.targetDatasetId, requestParameters.apiCoreAcademicLibraryTagsDeletePostRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
      * @summary Acknowledge the frozen downstream input; PPT relay reads its saved reflection
      * @param {AcademicWorkflowsApiApiCoreAcademicMockHandoffsHandoffIdSubmitPostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
@@ -13413,6 +14169,17 @@ export class AcademicWorkflowsApi extends BaseAPI {
      */
     public apiCoreAcademicPapersSearchPost(requestParameters: AcademicWorkflowsApiApiCoreAcademicPapersSearchPostRequest, options?: RawAxiosRequestConfig) {
         return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicPapersSearchPost(requestParameters.apiCoreAcademicPapersSearchPostRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Recognize printed PDF bibliography before upload
+     * @param {AcademicWorkflowsApiApiCoreAcademicPdfMetadataRecognizePostRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreAcademicPdfMetadataRecognizePost(requestParameters: AcademicWorkflowsApiApiCoreAcademicPdfMetadataRecognizePostRequest, options?: RawAxiosRequestConfig) {
+        return AcademicWorkflowsApiFp(this.configuration).apiCoreAcademicPdfMetadataRecognizePost(requestParameters.apiCoreAcademicPdfMetadataRecognizePostRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -16510,7 +17277,7 @@ export const ConversationGroupsApiAxiosParamCreator = function (configuration?: 
         },
         /**
          *
-         * @summary Remove a group preserving conversations, or trash a project and its conversations
+         * @summary Ungroup conversations when deleting a group, or move them to Trash when deleting a project
          * @param {string} groupId
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -16633,10 +17400,11 @@ export const ConversationGroupsApiAxiosParamCreator = function (configuration?: 
         /**
          *
          * @summary Get the active run or most recent result
+         * @param {boolean} [isTaskConv]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getLatestConversationOrganizer: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        getLatestConversationOrganizer: async (isTaskConv?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/api/core/conversation-organizer-runs:latest`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -16648,6 +17416,10 @@ export const ConversationGroupsApiAxiosParamCreator = function (configuration?: 
             const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
+
+            if (isTaskConv !== undefined) {
+                localVarQueryParameter['is_task_conv'] = isTaskConv;
+            }
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -16780,10 +17552,11 @@ export const ConversationGroupsApiAxiosParamCreator = function (configuration?: 
         /**
          *
          * @summary Freeze eligible free conversations and enqueue organization; return an existing active run on repeated start
+         * @param {boolean} [isTaskConv]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        startConversationOrganizer: async (options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        startConversationOrganizer: async (isTaskConv?: boolean, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/api/core/conversation-organizer-runs`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -16795,6 +17568,10 @@ export const ConversationGroupsApiAxiosParamCreator = function (configuration?: 
             const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
+
+            if (isTaskConv !== undefined) {
+                localVarQueryParameter['is_task_conv'] = isTaskConv;
+            }
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -16998,7 +17775,7 @@ export const ConversationGroupsApiFp = function(configuration?: Configuration) {
         },
         /**
          *
-         * @summary Remove a group preserving conversations, or trash a project and its conversations
+         * @summary Ungroup conversations when deleting a group, or move them to Trash when deleting a project
          * @param {string} groupId
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -17042,11 +17819,12 @@ export const ConversationGroupsApiFp = function(configuration?: Configuration) {
         /**
          *
          * @summary Get the active run or most recent result
+         * @param {boolean} [isTaskConv]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async getLatestConversationOrganizer(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ConversationOrganizerLatestResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.getLatestConversationOrganizer(options);
+        async getLatestConversationOrganizer(isTaskConv?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ConversationOrganizerLatestResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.getLatestConversationOrganizer(isTaskConv, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ConversationGroupsApi.getLatestConversationOrganizer']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -17096,11 +17874,12 @@ export const ConversationGroupsApiFp = function(configuration?: Configuration) {
         /**
          *
          * @summary Freeze eligible free conversations and enqueue organization; return an existing active run on repeated start
+         * @param {boolean} [isTaskConv]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async startConversationOrganizer(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ConversationOrganizerRunResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.startConversationOrganizer(options);
+        async startConversationOrganizer(isTaskConv?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ConversationOrganizerRunResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.startConversationOrganizer(isTaskConv, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['ConversationGroupsApi.startConversationOrganizer']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -17207,7 +17986,7 @@ export const ConversationGroupsApiFactory = function (configuration?: Configurat
         },
         /**
          *
-         * @summary Remove a group preserving conversations, or trash a project and its conversations
+         * @summary Ungroup conversations when deleting a group, or move them to Trash when deleting a project
          * @param {ConversationGroupsApiDeleteConversationGroupRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -17238,11 +18017,12 @@ export const ConversationGroupsApiFactory = function (configuration?: Configurat
         /**
          *
          * @summary Get the active run or most recent result
+         * @param {ConversationGroupsApiGetLatestConversationOrganizerRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        getLatestConversationOrganizer(options?: RawAxiosRequestConfig): AxiosPromise<ConversationOrganizerLatestResponse> {
-            return localVarFp.getLatestConversationOrganizer(options).then((request) => request(axios, basePath));
+        getLatestConversationOrganizer(requestParameters: ConversationGroupsApiGetLatestConversationOrganizerRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<ConversationOrganizerLatestResponse> {
+            return localVarFp.getLatestConversationOrganizer(requestParameters.isTaskConv, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -17277,11 +18057,12 @@ export const ConversationGroupsApiFactory = function (configuration?: Configurat
         /**
          *
          * @summary Freeze eligible free conversations and enqueue organization; return an existing active run on repeated start
+         * @param {ConversationGroupsApiStartConversationOrganizerRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        startConversationOrganizer(options?: RawAxiosRequestConfig): AxiosPromise<ConversationOrganizerRunResponse> {
-            return localVarFp.startConversationOrganizer(options).then((request) => request(axios, basePath));
+        startConversationOrganizer(requestParameters: ConversationGroupsApiStartConversationOrganizerRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<ConversationOrganizerRunResponse> {
+            return localVarFp.startConversationOrganizer(requestParameters.isTaskConv, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -17387,6 +18168,13 @@ export interface ConversationGroupsApiGetConversationOrganizerRequest {
 }
 
 /**
+ * Request parameters for getLatestConversationOrganizer operation in ConversationGroupsApi.
+ */
+export interface ConversationGroupsApiGetLatestConversationOrganizerRequest {
+    readonly isTaskConv?: boolean
+}
+
+/**
  * Request parameters for listConversationGroups operation in ConversationGroupsApi.
  */
 export interface ConversationGroupsApiListConversationGroupsRequest {
@@ -17411,6 +18199,13 @@ export interface ConversationGroupsApiRemoveConversationGroupMemberRequest {
  */
 export interface ConversationGroupsApiRetryConversationOrganizerRequest {
     readonly runId: string
+}
+
+/**
+ * Request parameters for startConversationOrganizer operation in ConversationGroupsApi.
+ */
+export interface ConversationGroupsApiStartConversationOrganizerRequest {
+    readonly isTaskConv?: boolean
 }
 
 /**
@@ -17499,7 +18294,7 @@ export class ConversationGroupsApi extends BaseAPI {
 
     /**
      *
-     * @summary Remove a group preserving conversations, or trash a project and its conversations
+     * @summary Ungroup conversations when deleting a group, or move them to Trash when deleting a project
      * @param {ConversationGroupsApiDeleteConversationGroupRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -17533,11 +18328,12 @@ export class ConversationGroupsApi extends BaseAPI {
     /**
      *
      * @summary Get the active run or most recent result
+     * @param {ConversationGroupsApiGetLatestConversationOrganizerRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public getLatestConversationOrganizer(options?: RawAxiosRequestConfig) {
-        return ConversationGroupsApiFp(this.configuration).getLatestConversationOrganizer(options).then((request) => request(this.axios, this.basePath));
+    public getLatestConversationOrganizer(requestParameters: ConversationGroupsApiGetLatestConversationOrganizerRequest = {}, options?: RawAxiosRequestConfig) {
+        return ConversationGroupsApiFp(this.configuration).getLatestConversationOrganizer(requestParameters.isTaskConv, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -17576,11 +18372,12 @@ export class ConversationGroupsApi extends BaseAPI {
     /**
      *
      * @summary Freeze eligible free conversations and enqueue organization; return an existing active run on repeated start
+     * @param {ConversationGroupsApiStartConversationOrganizerRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
-    public startConversationOrganizer(options?: RawAxiosRequestConfig) {
-        return ConversationGroupsApiFp(this.configuration).startConversationOrganizer(options).then((request) => request(this.axios, this.basePath));
+    public startConversationOrganizer(requestParameters: ConversationGroupsApiStartConversationOrganizerRequest = {}, options?: RawAxiosRequestConfig) {
+        return ConversationGroupsApiFp(this.configuration).startConversationOrganizer(requestParameters.isTaskConv, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -20773,7 +21570,7 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
         },
         /**
          *
-         * @summary GET /automation-groups
+         * @summary List automation groups
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
@@ -20790,6 +21587,7 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
 
+            localVarHeaderParameter['Accept'] = 'application/json';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -20856,6 +21654,7 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             const localVarQueryParameter = {} as any;
 
             localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -23238,10 +24037,14 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
          * @param {string} [pageToken]
          * @param {boolean} [selectionSnapshot]
          * @param {string} [selectionGroupId]
+         * @param {ApiCoreConversationsGetViewEnum} [view]
+         * @param {string} [sourceDatasetId]
+         * @param {string} [sourceDocumentId]
+         * @param {string} [conversationId]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreConversationsGet: async (keyword?: string, assistant?: ApiCoreConversationsGetAssistantEnum, pageSize?: number, pageToken?: string, selectionSnapshot?: boolean, selectionGroupId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreConversationsGet: async (keyword?: string, assistant?: ApiCoreConversationsGetAssistantEnum, pageSize?: number, pageToken?: string, selectionSnapshot?: boolean, selectionGroupId?: string, view?: ApiCoreConversationsGetViewEnum, sourceDatasetId?: string, sourceDocumentId?: string, conversationId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/api/core/conversations`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -23276,6 +24079,22 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
 
             if (selectionGroupId !== undefined) {
                 localVarQueryParameter['selection_group_id'] = selectionGroupId;
+            }
+
+            if (view !== undefined) {
+                localVarQueryParameter['view'] = view;
+            }
+
+            if (sourceDatasetId !== undefined) {
+                localVarQueryParameter['source_dataset_id'] = sourceDatasetId;
+            }
+
+            if (sourceDocumentId !== undefined) {
+                localVarQueryParameter['source_document_id'] = sourceDocumentId;
+            }
+
+            if (conversationId !== undefined) {
+                localVarQueryParameter['conversation_id'] = conversationId;
             }
 
             localVarHeaderParameter['Accept'] = 'application/json';
@@ -24358,7 +25177,383 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
         },
         /**
          *
-         * @summary Observe chat parsing without submitting new work
+         * @summary Generate or explicitly regenerate a guide
+         * @param {string} dataset
+         * @param {string} document
+         * @param {PaperGuideGenerateRequest} paperGuideGenerateRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost: async (dataset: string, document: string, paperGuideGenerateRequest: PaperGuideGenerateRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'dataset' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost', 'dataset', dataset)
+            // verify required parameter 'document' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost', 'document', document)
+            // verify required parameter 'paperGuideGenerateRequest' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost', 'paperGuideGenerateRequest', paperGuideGenerateRequest)
+            const localVarPath = `/api/core/datasets/{dataset}/documents/{document}/paper-guide:generate`
+                .replace(`{${"dataset"}}`, encodeURIComponent(String(dataset)))
+                .replace(`{${"document"}}`, encodeURIComponent(String(document)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(paperGuideGenerateRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Lightweight status with ETag. Published and candidate revisions are separate; disabled generation does not prevent authorized reading.
+         * @summary Read personal guide status
+         * @param {string} dataset
+         * @param {string} document
+         * @param {ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGetLanguageEnum} [language]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet: async (dataset: string, document: string, language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGetLanguageEnum, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'dataset' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet', 'dataset', dataset)
+            // verify required parameter 'document' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet', 'document', document)
+            const localVarPath = `/api/core/datasets/{dataset}/documents/{document}/paper-guide`
+                .replace(`{${"dataset"}}`, encodeURIComponent(String(dataset)))
+                .replace(`{${"document"}}`, encodeURIComponent(String(document)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (language !== undefined) {
+                localVarQueryParameter['language'] = language;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Save independent reading position; offset is a Unicode rune offset
+         * @param {string} dataset
+         * @param {string} document
+         * @param {PaperGuideProgressRequest} paperGuideProgressRequest
+         * @param {ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPutLanguageEnum} [language]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut: async (dataset: string, document: string, paperGuideProgressRequest: PaperGuideProgressRequest, language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPutLanguageEnum, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'dataset' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut', 'dataset', dataset)
+            // verify required parameter 'document' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut', 'document', document)
+            // verify required parameter 'paperGuideProgressRequest' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut', 'paperGuideProgressRequest', paperGuideProgressRequest)
+            const localVarPath = `/api/core/datasets/{dataset}/documents/{document}/paper-guide/progress`
+                .replace(`{${"dataset"}}`, encodeURIComponent(String(dataset)))
+                .replace(`{${"document"}}`, encodeURIComponent(String(document)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'PUT', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (language !== undefined) {
+                localVarQueryParameter['language'] = language;
+            }
+
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(paperGuideProgressRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Read authorized original evidence; stale source coordinates cannot highlight the new PDF
+         * @param {string} dataset
+         * @param {string} document
+         * @param {string} revision
+         * @param {string} evidence
+         * @param {ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGetLanguageEnum} [language]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet: async (dataset: string, document: string, revision: string, evidence: string, language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGetLanguageEnum, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'dataset' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet', 'dataset', dataset)
+            // verify required parameter 'document' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet', 'document', document)
+            // verify required parameter 'revision' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet', 'revision', revision)
+            // verify required parameter 'evidence' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet', 'evidence', evidence)
+            const localVarPath = `/api/core/datasets/{dataset}/documents/{document}/paper-guide/revisions/{revision}/evidence/{evidence}`
+                .replace(`{${"dataset"}}`, encodeURIComponent(String(dataset)))
+                .replace(`{${"document"}}`, encodeURIComponent(String(document)))
+                .replace(`{${"revision"}}`, encodeURIComponent(String(revision)))
+                .replace(`{${"evidence"}}`, encodeURIComponent(String(evidence)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (language !== undefined) {
+                localVarQueryParameter['language'] = language;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Read published sections, optionally after a change version
+         * @param {string} dataset
+         * @param {string} document
+         * @param {string} revision
+         * @param {ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGetLanguageEnum} [language]
+         * @param {number} [afterVersion]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet: async (dataset: string, document: string, revision: string, language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGetLanguageEnum, afterVersion?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'dataset' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet', 'dataset', dataset)
+            // verify required parameter 'document' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet', 'document', document)
+            // verify required parameter 'revision' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet', 'revision', revision)
+            const localVarPath = `/api/core/datasets/{dataset}/documents/{document}/paper-guide/revisions/{revision}`
+                .replace(`{${"dataset"}}`, encodeURIComponent(String(dataset)))
+                .replace(`{${"document"}}`, encodeURIComponent(String(document)))
+                .replace(`{${"revision"}}`, encodeURIComponent(String(revision)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (language !== undefined) {
+                localVarQueryParameter['language'] = language;
+            }
+
+            if (afterVersion !== undefined) {
+                localVarQueryParameter['after_version'] = afterVersion;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Cancel future calls; retain published sections
+         * @param {string} dataset
+         * @param {string} document
+         * @param {string} run
+         * @param {ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPostLanguageEnum} [language]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost: async (dataset: string, document: string, run: string, language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPostLanguageEnum, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'dataset' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost', 'dataset', dataset)
+            // verify required parameter 'document' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost', 'document', document)
+            // verify required parameter 'run' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost', 'run', run)
+            const localVarPath = `/api/core/datasets/{dataset}/documents/{document}/paper-guide/runs/{run}:cancel`
+                .replace(`{${"dataset"}}`, encodeURIComponent(String(dataset)))
+                .replace(`{${"document"}}`, encodeURIComponent(String(document)))
+                .replace(`{${"run"}}`, encodeURIComponent(String(run)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (language !== undefined) {
+                localVarQueryParameter['language'] = language;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Resume with original model and remaining persisted budget
+         * @param {string} dataset
+         * @param {string} document
+         * @param {string} run
+         * @param {ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePostLanguageEnum} [language]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePost: async (dataset: string, document: string, run: string, language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePostLanguageEnum, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'dataset' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePost', 'dataset', dataset)
+            // verify required parameter 'document' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePost', 'document', document)
+            // verify required parameter 'run' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePost', 'run', run)
+            const localVarPath = `/api/core/datasets/{dataset}/documents/{document}/paper-guide/runs/{run}:resume`
+                .replace(`{${"dataset"}}`, encodeURIComponent(String(dataset)))
+                .replace(`{${"document"}}`, encodeURIComponent(String(document)))
+                .replace(`{${"run"}}`, encodeURIComponent(String(run)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (language !== undefined) {
+                localVarQueryParameter['language'] = language;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Generate grounded deep-reading questions for the current paper
+         * @param {ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPostLanguageEnum} language
+         * @param {string} dataset
+         * @param {string} document
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost: async (language: ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPostLanguageEnum, dataset: string, document: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'language' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost', 'language', language)
+            // verify required parameter 'dataset' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost', 'dataset', dataset)
+            // verify required parameter 'document' is not null or undefined
+            assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost', 'document', document)
+            const localVarPath = `/api/core/datasets/{dataset}/documents/{document}/paper-questions`
+                .replace(`{${"dataset"}}`, encodeURIComponent(String(dataset)))
+                .replace(`{${"document"}}`, encodeURIComponent(String(document)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (language !== undefined) {
+                localVarQueryParameter['language'] = language;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         *
+         * @summary Observe shared PDF structure and retrieval readiness without submitting new work
          * @param {string} dataset
          * @param {string} document
          * @param {*} [options] Override http request option.
@@ -25041,7 +26236,7 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
         },
         /**
          *
-         * @summary Explicitly prepare this document; scopes only; preserves existing outputs
+         * @summary Prepare or resume this paper, or explicitly regenerate its readings
          * @param {string} dataset
          * @param {string} document
          * @param {ReadingPreparationRequest} readingPreparationRequest
@@ -25121,13 +26316,14 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
         },
         /**
          *
-         * @summary Read durable preparation progress and accounted model requests
+         * @summary Read preparation progress and saved study results
          * @param {string} dataset
          * @param {string} document
+         * @param {string} [block] Include the saved explanation for this block
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet: async (dataset: string, document: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet: async (dataset: string, document: string, block?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'dataset' is not null or undefined
             assertParamExists('apiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet', 'dataset', dataset)
             // verify required parameter 'document' is not null or undefined
@@ -25145,6 +26341,10 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
+
+            if (block !== undefined) {
+                localVarQueryParameter['block'] = block;
+            }
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -28233,10 +29433,11 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
          * @summary List current user\'s Episode Memory
          * @param {number} [pageSize]
          * @param {string} [pageToken]
+         * @param {number} [page]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreMemoryEpisodesGet: async (pageSize?: number, pageToken?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreMemoryEpisodesGet: async (pageSize?: number, pageToken?: string, page?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/api/core/memory/episodes`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -28255,6 +29456,10 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
 
             if (pageToken !== undefined) {
                 localVarQueryParameter['page_token'] = pageToken;
+            }
+
+            if (page !== undefined) {
+                localVarQueryParameter['page'] = page;
             }
 
             localVarHeaderParameter['Accept'] = 'application/json';
@@ -29388,6 +30593,7 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
                 localVarQueryParameter['include_disabled'] = includeDisabled;
             }
 
+            localVarHeaderParameter['Accept'] = 'application/json';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -29466,7 +30672,7 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
         },
         /**
          *
-         * @summary POST /schedules/{schedule_id}:enable
+         * @summary Enable schedule
          * @param {string} scheduleId
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -29487,6 +30693,7 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
 
+            localVarHeaderParameter['Accept'] = 'application/json';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -29537,7 +30744,7 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
         },
         /**
          *
-         * @summary POST /schedules/{schedule_id}:run-now
+         * @summary Run schedule now
          * @param {string} scheduleId
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -29558,6 +30765,7 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
 
+            localVarHeaderParameter['Accept'] = 'application/json';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
             let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
@@ -30595,10 +31803,11 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
          * @param {string} [keyword]
          * @param {number} [page]
          * @param {number} [pageSize]
+         * @param {string} [workflowSessionId]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreTaskCenterTasksGet: async (conversationId?: string, status?: string, taskType?: string, keyword?: string, page?: number, pageSize?: number, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreTaskCenterTasksGet: async (conversationId?: string, status?: string, taskType?: string, keyword?: string, page?: number, pageSize?: number, workflowSessionId?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             const localVarPath = `/api/core/task-center/tasks`;
             // use dummy base URL string because the URL constructor only accepts absolute URLs.
             const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
@@ -30633,6 +31842,10 @@ export const DefaultApiAxiosParamCreator = function (configuration?: Configurati
 
             if (pageSize !== undefined) {
                 localVarQueryParameter['page_size'] = pageSize;
+            }
+
+            if (workflowSessionId !== undefined) {
+                localVarQueryParameter['workflow_session_id'] = workflowSessionId;
             }
 
             localVarHeaderParameter['Accept'] = 'application/json';
@@ -35673,11 +36886,11 @@ export const DefaultApiFp = function(configuration?: Configuration) {
         },
         /**
          *
-         * @summary GET /automation-groups
+         * @summary List automation groups
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreAutomationGroupsGet(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+        async apiCoreAutomationGroupsGet(options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AutomationGroupListResponse>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAutomationGroupsGet(options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreAutomationGroupsGet']?.[localVarOperationServerIndex]?.url;
@@ -35703,7 +36916,7 @@ export const DefaultApiFp = function(configuration?: Configuration) {
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreAutomationGroupsPost(automationGroupCreateRequest: AutomationGroupCreateRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+        async apiCoreAutomationGroupsPost(automationGroupCreateRequest: AutomationGroupCreateRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<AutomationGroupResponse>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreAutomationGroupsPost(automationGroupCreateRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreAutomationGroupsPost']?.[localVarOperationServerIndex]?.url;
@@ -36613,11 +37826,15 @@ export const DefaultApiFp = function(configuration?: Configuration) {
          * @param {string} [pageToken]
          * @param {boolean} [selectionSnapshot]
          * @param {string} [selectionGroupId]
+         * @param {ApiCoreConversationsGetViewEnum} [view]
+         * @param {string} [sourceDatasetId]
+         * @param {string} [sourceDocumentId]
+         * @param {string} [conversationId]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreConversationsGet(keyword?: string, assistant?: ApiCoreConversationsGetAssistantEnum, pageSize?: number, pageToken?: string, selectionSnapshot?: boolean, selectionGroupId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ConversationListResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreConversationsGet(keyword, assistant, pageSize, pageToken, selectionSnapshot, selectionGroupId, options);
+        async apiCoreConversationsGet(keyword?: string, assistant?: ApiCoreConversationsGetAssistantEnum, pageSize?: number, pageToken?: string, selectionSnapshot?: boolean, selectionGroupId?: string, view?: ApiCoreConversationsGetViewEnum, sourceDatasetId?: string, sourceDocumentId?: string, conversationId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ConversationListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreConversationsGet(keyword, assistant, pageSize, pageToken, selectionSnapshot, selectionGroupId, view, sourceDatasetId, sourceDocumentId, conversationId, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreConversationsGet']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -37021,7 +38238,134 @@ export const DefaultApiFp = function(configuration?: Configuration) {
         },
         /**
          *
-         * @summary Observe chat parsing without submitting new work
+         * @summary Generate or explicitly regenerate a guide
+         * @param {string} dataset
+         * @param {string} document
+         * @param {PaperGuideGenerateRequest} paperGuideGenerateRequest
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost(dataset: string, document: string, paperGuideGenerateRequest: PaperGuideGenerateRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost(dataset, document, paperGuideGenerateRequest, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Lightweight status with ETag. Published and candidate revisions are separate; disabled generation does not prevent authorized reading.
+         * @summary Read personal guide status
+         * @param {string} dataset
+         * @param {string} document
+         * @param {ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGetLanguageEnum} [language]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet(dataset: string, document: string, language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGetLanguageEnum, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet(dataset, document, language, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary Save independent reading position; offset is a Unicode rune offset
+         * @param {string} dataset
+         * @param {string} document
+         * @param {PaperGuideProgressRequest} paperGuideProgressRequest
+         * @param {ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPutLanguageEnum} [language]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut(dataset: string, document: string, paperGuideProgressRequest: PaperGuideProgressRequest, language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPutLanguageEnum, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut(dataset, document, paperGuideProgressRequest, language, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary Read authorized original evidence; stale source coordinates cannot highlight the new PDF
+         * @param {string} dataset
+         * @param {string} document
+         * @param {string} revision
+         * @param {string} evidence
+         * @param {ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGetLanguageEnum} [language]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet(dataset: string, document: string, revision: string, evidence: string, language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGetLanguageEnum, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet(dataset, document, revision, evidence, language, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary Read published sections, optionally after a change version
+         * @param {string} dataset
+         * @param {string} document
+         * @param {string} revision
+         * @param {ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGetLanguageEnum} [language]
+         * @param {number} [afterVersion]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet(dataset: string, document: string, revision: string, language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGetLanguageEnum, afterVersion?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet(dataset, document, revision, language, afterVersion, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary Cancel future calls; retain published sections
+         * @param {string} dataset
+         * @param {string} document
+         * @param {string} run
+         * @param {ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPostLanguageEnum} [language]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost(dataset: string, document: string, run: string, language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPostLanguageEnum, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost(dataset, document, run, language, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary Resume with original model and remaining persisted budget
+         * @param {string} dataset
+         * @param {string} document
+         * @param {string} run
+         * @param {ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePostLanguageEnum} [language]
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePost(dataset: string, document: string, run: string, language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePostLanguageEnum, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePost(dataset, document, run, language, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary Generate grounded deep-reading questions for the current paper
+         * @param {ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPostLanguageEnum} language
+         * @param {string} dataset
+         * @param {string} document
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost(language: ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPostLanguageEnum, dataset: string, document: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost(language, dataset, document, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         *
+         * @summary Observe shared PDF structure and retrieval readiness without submitting new work
          * @param {string} dataset
          * @param {string} document
          * @param {*} [options] Override http request option.
@@ -37272,7 +38616,7 @@ export const DefaultApiFp = function(configuration?: Configuration) {
         },
         /**
          *
-         * @summary Explicitly prepare this document; scopes only; preserves existing outputs
+         * @summary Prepare or resume this paper, or explicitly regenerate its readings
          * @param {string} dataset
          * @param {string} document
          * @param {ReadingPreparationRequest} readingPreparationRequest
@@ -37301,14 +38645,15 @@ export const DefaultApiFp = function(configuration?: Configuration) {
         },
         /**
          *
-         * @summary Read durable preparation progress and accounted model requests
+         * @summary Read preparation progress and saved study results
          * @param {string} dataset
          * @param {string} document
+         * @param {string} [block] Include the saved explanation for this block
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet(dataset: string, document: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet200Response>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet(dataset, document, options);
+        async apiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet(dataset: string, document: string, block?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet200Response>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet(dataset, document, block, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -38473,11 +39818,12 @@ export const DefaultApiFp = function(configuration?: Configuration) {
          * @summary List current user\'s Episode Memory
          * @param {number} [pageSize]
          * @param {string} [pageToken]
+         * @param {number} [page]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreMemoryEpisodesGet(pageSize?: number, pageToken?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<EpisodeMemoryListResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreMemoryEpisodesGet(pageSize, pageToken, options);
+        async apiCoreMemoryEpisodesGet(pageSize?: number, pageToken?: string, page?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<EpisodeMemoryListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreMemoryEpisodesGet(pageSize, pageToken, page, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreMemoryEpisodesGet']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -38910,7 +40256,7 @@ export const DefaultApiFp = function(configuration?: Configuration) {
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreSchedulesGet(includeDisabled?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+        async apiCoreSchedulesGet(includeDisabled?: boolean, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ScheduleListResponse>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreSchedulesGet(includeDisabled, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreSchedulesGet']?.[localVarOperationServerIndex]?.url;
@@ -38944,12 +40290,12 @@ export const DefaultApiFp = function(configuration?: Configuration) {
         },
         /**
          *
-         * @summary POST /schedules/{schedule_id}:enable
+         * @summary Enable schedule
          * @param {string} scheduleId
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreSchedulesScheduleIdEnablePost(scheduleId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+        async apiCoreSchedulesScheduleIdEnablePost(scheduleId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ScheduleResponse>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreSchedulesScheduleIdEnablePost(scheduleId, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreSchedulesScheduleIdEnablePost']?.[localVarOperationServerIndex]?.url;
@@ -38971,12 +40317,12 @@ export const DefaultApiFp = function(configuration?: Configuration) {
         },
         /**
          *
-         * @summary POST /schedules/{schedule_id}:run-now
+         * @summary Run schedule now
          * @param {string} scheduleId
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreSchedulesScheduleIdRunNowPost(scheduleId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<void>> {
+        async apiCoreSchedulesScheduleIdRunNowPost(scheduleId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ScheduleRunResponse>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreSchedulesScheduleIdRunNowPost(scheduleId, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreSchedulesScheduleIdRunNowPost']?.[localVarOperationServerIndex]?.url;
@@ -39401,11 +40747,12 @@ export const DefaultApiFp = function(configuration?: Configuration) {
          * @param {string} [keyword]
          * @param {number} [page]
          * @param {number} [pageSize]
+         * @param {string} [workflowSessionId]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreTaskCenterTasksGet(conversationId?: string, status?: string, taskType?: string, keyword?: string, page?: number, pageSize?: number, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<TaskCenterTaskListResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreTaskCenterTasksGet(conversationId, status, taskType, keyword, page, pageSize, options);
+        async apiCoreTaskCenterTasksGet(conversationId?: string, status?: string, taskType?: string, keyword?: string, page?: number, pageSize?: number, workflowSessionId?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<TaskCenterTaskListResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreTaskCenterTasksGet(conversationId, status, taskType, keyword, page, pageSize, workflowSessionId, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['DefaultApi.apiCoreTaskCenterTasksGet']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -41489,11 +42836,11 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
         },
         /**
          *
-         * @summary GET /automation-groups
+         * @summary List automation groups
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreAutomationGroupsGet(options?: RawAxiosRequestConfig): AxiosPromise<void> {
+        apiCoreAutomationGroupsGet(options?: RawAxiosRequestConfig): AxiosPromise<AutomationGroupListResponse> {
             return localVarFp.apiCoreAutomationGroupsGet(options).then((request) => request(axios, basePath));
         },
         /**
@@ -41513,7 +42860,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreAutomationGroupsPost(requestParameters: DefaultApiApiCoreAutomationGroupsPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+        apiCoreAutomationGroupsPost(requestParameters: DefaultApiApiCoreAutomationGroupsPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<AutomationGroupResponse> {
             return localVarFp.apiCoreAutomationGroupsPost(requestParameters.automationGroupCreateRequest, options).then((request) => request(axios, basePath));
         },
         /**
@@ -42187,7 +43534,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
          * @throws {RequiredError}
          */
         apiCoreConversationsGet(requestParameters: DefaultApiApiCoreConversationsGetRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<ConversationListResponse> {
-            return localVarFp.apiCoreConversationsGet(requestParameters.keyword, requestParameters.assistant, requestParameters.pageSize, requestParameters.pageToken, requestParameters.selectionSnapshot, requestParameters.selectionGroupId, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreConversationsGet(requestParameters.keyword, requestParameters.assistant, requestParameters.pageSize, requestParameters.pageToken, requestParameters.selectionSnapshot, requestParameters.selectionGroupId, requestParameters.view, requestParameters.sourceDatasetId, requestParameters.sourceDocumentId, requestParameters.conversationId, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -42484,7 +43831,87 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
         },
         /**
          *
-         * @summary Observe chat parsing without submitting new work
+         * @summary Generate or explicitly regenerate a guide
+         * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePostRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost200Response> {
+            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost(requestParameters.dataset, requestParameters.document, requestParameters.paperGuideGenerateRequest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Lightweight status with ETag. Published and candidate revisions are separate; disabled generation does not prevent authorized reading.
+         * @summary Read personal guide status
+         * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGetRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGetRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet200Response> {
+            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet(requestParameters.dataset, requestParameters.document, requestParameters.language, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary Save independent reading position; offset is a Unicode rune offset
+         * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPutRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPutRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut200Response> {
+            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut(requestParameters.dataset, requestParameters.document, requestParameters.paperGuideProgressRequest, requestParameters.language, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary Read authorized original evidence; stale source coordinates cannot highlight the new PDF
+         * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGetRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGetRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet200Response> {
+            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet(requestParameters.dataset, requestParameters.document, requestParameters.revision, requestParameters.evidence, requestParameters.language, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary Read published sections, optionally after a change version
+         * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGetRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGetRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet200Response> {
+            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet(requestParameters.dataset, requestParameters.document, requestParameters.revision, requestParameters.language, requestParameters.afterVersion, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary Cancel future calls; retain published sections
+         * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPostRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost200Response> {
+            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost(requestParameters.dataset, requestParameters.document, requestParameters.run, requestParameters.language, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary Resume with original model and remaining persisted budget
+         * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePostRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePost(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet200Response> {
+            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePost(requestParameters.dataset, requestParameters.document, requestParameters.run, requestParameters.language, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary Generate grounded deep-reading questions for the current paper
+         * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPostRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost200Response> {
+            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost(requestParameters.language, requestParameters.dataset, requestParameters.document, options).then((request) => request(axios, basePath));
+        },
+        /**
+         *
+         * @summary Observe shared PDF structure and retrieval readiness without submitting new work
          * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentParseStatusGetRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -42654,7 +44081,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
         },
         /**
          *
-         * @summary Explicitly prepare this document; scopes only; preserves existing outputs
+         * @summary Prepare or resume this paper, or explicitly regenerate its readings
          * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPrepareReadingPostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -42674,13 +44101,13 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
         },
         /**
          *
-         * @summary Read durable preparation progress and accounted model requests
+         * @summary Read preparation progress and saved study results
          * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGetRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         apiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGetRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet200Response> {
-            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet(requestParameters.dataset, requestParameters.document, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet(requestParameters.dataset, requestParameters.document, requestParameters.block, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -43539,7 +44966,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
          * @throws {RequiredError}
          */
         apiCoreMemoryEpisodesGet(requestParameters: DefaultApiApiCoreMemoryEpisodesGetRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<EpisodeMemoryListResponse> {
-            return localVarFp.apiCoreMemoryEpisodesGet(requestParameters.pageSize, requestParameters.pageToken, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreMemoryEpisodesGet(requestParameters.pageSize, requestParameters.pageToken, requestParameters.page, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -43866,7 +45293,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreSchedulesGet(requestParameters: DefaultApiApiCoreSchedulesGetRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+        apiCoreSchedulesGet(requestParameters: DefaultApiApiCoreSchedulesGetRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<ScheduleListResponse> {
             return localVarFp.apiCoreSchedulesGet(requestParameters.includeDisabled, options).then((request) => request(axios, basePath));
         },
         /**
@@ -43891,12 +45318,12 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
         },
         /**
          *
-         * @summary POST /schedules/{schedule_id}:enable
+         * @summary Enable schedule
          * @param {DefaultApiApiCoreSchedulesScheduleIdEnablePostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreSchedulesScheduleIdEnablePost(requestParameters: DefaultApiApiCoreSchedulesScheduleIdEnablePostRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+        apiCoreSchedulesScheduleIdEnablePost(requestParameters: DefaultApiApiCoreSchedulesScheduleIdEnablePostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ScheduleResponse> {
             return localVarFp.apiCoreSchedulesScheduleIdEnablePost(requestParameters.scheduleId, options).then((request) => request(axios, basePath));
         },
         /**
@@ -43911,12 +45338,12 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
         },
         /**
          *
-         * @summary POST /schedules/{schedule_id}:run-now
+         * @summary Run schedule now
          * @param {DefaultApiApiCoreSchedulesScheduleIdRunNowPostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreSchedulesScheduleIdRunNowPost(requestParameters: DefaultApiApiCoreSchedulesScheduleIdRunNowPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<void> {
+        apiCoreSchedulesScheduleIdRunNowPost(requestParameters: DefaultApiApiCoreSchedulesScheduleIdRunNowPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ScheduleRunResponse> {
             return localVarFp.apiCoreSchedulesScheduleIdRunNowPost(requestParameters.scheduleId, options).then((request) => request(axios, basePath));
         },
         /**
@@ -44233,7 +45660,7 @@ export const DefaultApiFactory = function (configuration?: Configuration, basePa
          * @throws {RequiredError}
          */
         apiCoreTaskCenterTasksGet(requestParameters: DefaultApiApiCoreTaskCenterTasksGetRequest = {}, options?: RawAxiosRequestConfig): AxiosPromise<TaskCenterTaskListResponse> {
-            return localVarFp.apiCoreTaskCenterTasksGet(requestParameters.conversationId, requestParameters.status, requestParameters.taskType, requestParameters.keyword, requestParameters.page, requestParameters.pageSize, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreTaskCenterTasksGet(requestParameters.conversationId, requestParameters.status, requestParameters.taskType, requestParameters.keyword, requestParameters.page, requestParameters.pageSize, requestParameters.workflowSessionId, options).then((request) => request(axios, basePath));
         },
         /**
          *
@@ -46127,6 +47554,14 @@ export interface DefaultApiApiCoreConversationsGetRequest {
     readonly selectionSnapshot?: boolean
 
     readonly selectionGroupId?: string
+
+    readonly view?: ApiCoreConversationsGetViewEnum
+
+    readonly sourceDatasetId?: string
+
+    readonly sourceDocumentId?: string
+
+    readonly conversationId?: string
 }
 
 /**
@@ -46313,6 +47748,108 @@ export interface DefaultApiApiCoreDatasetsDatasetDocumentsDocumentDownloadGetReq
  * Request parameters for apiCoreDatasetsDatasetDocumentsDocumentEnsureParsedPost operation in DefaultApi.
  */
 export interface DefaultApiApiCoreDatasetsDatasetDocumentsDocumentEnsureParsedPostRequest {
+    readonly dataset: string
+
+    readonly document: string
+}
+
+/**
+ * Request parameters for apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost operation in DefaultApi.
+ */
+export interface DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePostRequest {
+    readonly dataset: string
+
+    readonly document: string
+
+    readonly paperGuideGenerateRequest: PaperGuideGenerateRequest
+}
+
+/**
+ * Request parameters for apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet operation in DefaultApi.
+ */
+export interface DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGetRequest {
+    readonly dataset: string
+
+    readonly document: string
+
+    readonly language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGetLanguageEnum
+}
+
+/**
+ * Request parameters for apiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut operation in DefaultApi.
+ */
+export interface DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPutRequest {
+    readonly dataset: string
+
+    readonly document: string
+
+    readonly paperGuideProgressRequest: PaperGuideProgressRequest
+
+    readonly language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPutLanguageEnum
+}
+
+/**
+ * Request parameters for apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet operation in DefaultApi.
+ */
+export interface DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGetRequest {
+    readonly dataset: string
+
+    readonly document: string
+
+    readonly revision: string
+
+    readonly evidence: string
+
+    readonly language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGetLanguageEnum
+}
+
+/**
+ * Request parameters for apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet operation in DefaultApi.
+ */
+export interface DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGetRequest {
+    readonly dataset: string
+
+    readonly document: string
+
+    readonly revision: string
+
+    readonly language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGetLanguageEnum
+
+    readonly afterVersion?: number
+}
+
+/**
+ * Request parameters for apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost operation in DefaultApi.
+ */
+export interface DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPostRequest {
+    readonly dataset: string
+
+    readonly document: string
+
+    readonly run: string
+
+    readonly language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPostLanguageEnum
+}
+
+/**
+ * Request parameters for apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePost operation in DefaultApi.
+ */
+export interface DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePostRequest {
+    readonly dataset: string
+
+    readonly document: string
+
+    readonly run: string
+
+    readonly language?: ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePostLanguageEnum
+}
+
+/**
+ * Request parameters for apiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost operation in DefaultApi.
+ */
+export interface DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPostRequest {
+    readonly language: ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPostLanguageEnum
+
     readonly dataset: string
 
     readonly document: string
@@ -46527,6 +48064,11 @@ export interface DefaultApiApiCoreDatasetsDatasetDocumentsDocumentReadingPrepara
     readonly dataset: string
 
     readonly document: string
+
+    /**
+     * Include the saved explanation for this block
+     */
+    readonly block?: string
 }
 
 /**
@@ -47088,6 +48630,8 @@ export interface DefaultApiApiCoreMemoryEpisodesGetRequest {
     readonly pageSize?: number
 
     readonly pageToken?: string
+
+    readonly page?: number
 }
 
 /**
@@ -47377,6 +48921,8 @@ export interface DefaultApiApiCoreTaskCenterTasksGetRequest {
     readonly page?: number
 
     readonly pageSize?: number
+
+    readonly workflowSessionId?: string
 }
 
 /**
@@ -48396,7 +49942,7 @@ export class DefaultApi extends BaseAPI {
 
     /**
      *
-     * @summary GET /automation-groups
+     * @summary List automation groups
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
@@ -49165,7 +50711,7 @@ export class DefaultApi extends BaseAPI {
      * @throws {RequiredError}
      */
     public apiCoreConversationsGet(requestParameters: DefaultApiApiCoreConversationsGetRequest = {}, options?: RawAxiosRequestConfig) {
-        return DefaultApiFp(this.configuration).apiCoreConversationsGet(requestParameters.keyword, requestParameters.assistant, requestParameters.pageSize, requestParameters.pageToken, requestParameters.selectionSnapshot, requestParameters.selectionGroupId, options).then((request) => request(this.axios, this.basePath));
+        return DefaultApiFp(this.configuration).apiCoreConversationsGet(requestParameters.keyword, requestParameters.assistant, requestParameters.pageSize, requestParameters.pageToken, requestParameters.selectionSnapshot, requestParameters.selectionGroupId, requestParameters.view, requestParameters.sourceDatasetId, requestParameters.sourceDocumentId, requestParameters.conversationId, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -49493,7 +51039,95 @@ export class DefaultApi extends BaseAPI {
 
     /**
      *
-     * @summary Observe chat parsing without submitting new work
+     * @summary Generate or explicitly regenerate a guide
+     * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePostRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePostRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGeneratePost(requestParameters.dataset, requestParameters.document, requestParameters.paperGuideGenerateRequest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Lightweight status with ETag. Published and candidate revisions are separate; disabled generation does not prevent authorized reading.
+     * @summary Read personal guide status
+     * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGetRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGetRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPaperGuideGet(requestParameters.dataset, requestParameters.document, requestParameters.language, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Save independent reading position; offset is a Unicode rune offset
+     * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPutRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPutRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPut(requestParameters.dataset, requestParameters.document, requestParameters.paperGuideProgressRequest, requestParameters.language, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Read authorized original evidence; stale source coordinates cannot highlight the new PDF
+     * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGetRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGetRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGet(requestParameters.dataset, requestParameters.document, requestParameters.revision, requestParameters.evidence, requestParameters.language, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Read published sections, optionally after a change version
+     * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGetRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGetRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGet(requestParameters.dataset, requestParameters.document, requestParameters.revision, requestParameters.language, requestParameters.afterVersion, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Cancel future calls; retain published sections
+     * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPostRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPostRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPost(requestParameters.dataset, requestParameters.document, requestParameters.run, requestParameters.language, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Resume with original model and remaining persisted budget
+     * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePostRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePost(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePostRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePost(requestParameters.dataset, requestParameters.document, requestParameters.run, requestParameters.language, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Generate grounded deep-reading questions for the current paper
+     * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPostRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPostRequest, options?: RawAxiosRequestConfig) {
+        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPost(requestParameters.language, requestParameters.dataset, requestParameters.document, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     *
+     * @summary Observe shared PDF structure and retrieval readiness without submitting new work
      * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentParseStatusGetRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -49680,7 +51314,7 @@ export class DefaultApi extends BaseAPI {
 
     /**
      *
-     * @summary Explicitly prepare this document; scopes only; preserves existing outputs
+     * @summary Prepare or resume this paper, or explicitly regenerate its readings
      * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentPrepareReadingPostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -49702,13 +51336,13 @@ export class DefaultApi extends BaseAPI {
 
     /**
      *
-     * @summary Read durable preparation progress and accounted model requests
+     * @summary Read preparation progress and saved study results
      * @param {DefaultApiApiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGetRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
     public apiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet(requestParameters: DefaultApiApiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGetRequest, options?: RawAxiosRequestConfig) {
-        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet(requestParameters.dataset, requestParameters.document, options).then((request) => request(this.axios, this.basePath));
+        return DefaultApiFp(this.configuration).apiCoreDatasetsDatasetDocumentsDocumentReadingPreparationGet(requestParameters.dataset, requestParameters.document, requestParameters.block, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -50655,7 +52289,7 @@ export class DefaultApi extends BaseAPI {
      * @throws {RequiredError}
      */
     public apiCoreMemoryEpisodesGet(requestParameters: DefaultApiApiCoreMemoryEpisodesGetRequest = {}, options?: RawAxiosRequestConfig) {
-        return DefaultApiFp(this.configuration).apiCoreMemoryEpisodesGet(requestParameters.pageSize, requestParameters.pageToken, options).then((request) => request(this.axios, this.basePath));
+        return DefaultApiFp(this.configuration).apiCoreMemoryEpisodesGet(requestParameters.pageSize, requestParameters.pageToken, requestParameters.page, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -51044,7 +52678,7 @@ export class DefaultApi extends BaseAPI {
 
     /**
      *
-     * @summary POST /schedules/{schedule_id}:enable
+     * @summary Enable schedule
      * @param {DefaultApiApiCoreSchedulesScheduleIdEnablePostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -51066,7 +52700,7 @@ export class DefaultApi extends BaseAPI {
 
     /**
      *
-     * @summary POST /schedules/{schedule_id}:run-now
+     * @summary Run schedule now
      * @param {DefaultApiApiCoreSchedulesScheduleIdRunNowPostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -51422,7 +53056,7 @@ export class DefaultApi extends BaseAPI {
      * @throws {RequiredError}
      */
     public apiCoreTaskCenterTasksGet(requestParameters: DefaultApiApiCoreTaskCenterTasksGetRequest = {}, options?: RawAxiosRequestConfig) {
-        return DefaultApiFp(this.configuration).apiCoreTaskCenterTasksGet(requestParameters.conversationId, requestParameters.status, requestParameters.taskType, requestParameters.keyword, requestParameters.page, requestParameters.pageSize, options).then((request) => request(this.axios, this.basePath));
+        return DefaultApiFp(this.configuration).apiCoreTaskCenterTasksGet(requestParameters.conversationId, requestParameters.status, requestParameters.taskType, requestParameters.keyword, requestParameters.page, requestParameters.pageSize, requestParameters.workflowSessionId, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -52967,9 +54601,14 @@ export const ApiCoreConversationsGetAssistantEnum = {
     Lazymind: 'lazymind',
     Codex: 'codex',
     Cursor: 'cursor',
-    Workbuddy: 'workbuddy'
+    Workbuddy: 'workbuddy',
+    DeepseekHarness: 'deepseek-harness'
 } as const;
 export type ApiCoreConversationsGetAssistantEnum = typeof ApiCoreConversationsGetAssistantEnum[keyof typeof ApiCoreConversationsGetAssistantEnum];
+export const ApiCoreConversationsGetViewEnum = {
+    DocumentPreviewHistory: 'document_preview_history'
+} as const;
+export type ApiCoreConversationsGetViewEnum = typeof ApiCoreConversationsGetViewEnum[keyof typeof ApiCoreConversationsGetViewEnum];
 export const ApiCoreConversationsTrashDeleteKindEnum = {
     Dialog: 'dialog',
     Task: 'task'
@@ -52980,6 +54619,41 @@ export const ApiCoreConversationsTrashGetKindEnum = {
     Task: 'task'
 } as const;
 export type ApiCoreConversationsTrashGetKindEnum = typeof ApiCoreConversationsTrashGetKindEnum[keyof typeof ApiCoreConversationsTrashGetKindEnum];
+export const ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGetLanguageEnum = {
+    Zh: 'zh',
+    En: 'en'
+} as const;
+export type ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGetLanguageEnum = typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGetLanguageEnum[keyof typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideGetLanguageEnum];
+export const ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPutLanguageEnum = {
+    Zh: 'zh',
+    En: 'en'
+} as const;
+export type ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPutLanguageEnum = typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPutLanguageEnum[keyof typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideProgressPutLanguageEnum];
+export const ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGetLanguageEnum = {
+    Zh: 'zh',
+    En: 'en'
+} as const;
+export type ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGetLanguageEnum = typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGetLanguageEnum[keyof typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionEvidenceEvidenceGetLanguageEnum];
+export const ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGetLanguageEnum = {
+    Zh: 'zh',
+    En: 'en'
+} as const;
+export type ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGetLanguageEnum = typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGetLanguageEnum[keyof typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRevisionsRevisionGetLanguageEnum];
+export const ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPostLanguageEnum = {
+    Zh: 'zh',
+    En: 'en'
+} as const;
+export type ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPostLanguageEnum = typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPostLanguageEnum[keyof typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunCancelPostLanguageEnum];
+export const ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePostLanguageEnum = {
+    Zh: 'zh',
+    En: 'en'
+} as const;
+export type ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePostLanguageEnum = typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePostLanguageEnum[keyof typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperGuideRunsRunResumePostLanguageEnum];
+export const ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPostLanguageEnum = {
+    En: 'en',
+    Zh: 'zh'
+} as const;
+export type ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPostLanguageEnum = typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPostLanguageEnum[keyof typeof ApiCoreDatasetsDatasetDocumentsDocumentPaperQuestionsPostLanguageEnum];
 export const ApiCoreTaskCenterWorkbenchGetCategoryEnum = {
     Attention: 'attention',
     Running: 'running',
@@ -57055,13 +58729,14 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             };
         },
         /**
-         * Enqueues a background install job that downloads the package, creates a personal dataset and submits every file to the parsing/vectorizing pipeline. Returns the job id; progress is polled via GET /knowledge-market/tasks/{job_id}. Conflicts with an in-flight install/update of the same item return 409.
+         * Enqueues the install job. Prebuilt items default to text chunks. An indexed request requires a valid confirmation value from the install preview and records the confirmed model and release for the job. Prebuilt jobs currently import text chunks. An empty body preserves the existing original-source install behavior. Poll progress at GET /knowledge-market/tasks/{job_id}.
          * @summary Install an official knowledge base
          * @param {string} marketItemId
+         * @param {InstallRequest} [installRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreKnowledgeMarketItemsMarketItemIdInstallPost: async (marketItemId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreKnowledgeMarketItemsMarketItemIdInstallPost: async (marketItemId: string, installRequest?: InstallRequest, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'marketItemId' is not null or undefined
             assertParamExists('apiCoreKnowledgeMarketItemsMarketItemIdInstallPost', 'marketItemId', marketItemId)
             const localVarPath = `/api/core/knowledge-market/items/{market_item_id}:install`
@@ -57077,6 +58752,42 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
 
+            localVarHeaderParameter['Content-Type'] = 'application/json';
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+            localVarRequestOptions.data = serializeDataIfNeeded(installRequest, localVarRequestOptions, configuration)
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Returns verified release counts and embedding model availability. If the model is ready, the response includes a short-lived confirmation value for this user, release, and model. Previewing has no installation side effects.
+         * @summary Preview installation of a prebuilt knowledge base
+         * @param {string} marketItemId
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet: async (marketItemId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'marketItemId' is not null or undefined
+            assertParamExists('apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet', 'marketItemId', marketItemId)
+            const localVarPath = `/api/core/knowledge-market/items/{market_item_id}/install-preview`
+                .replace(`{${"market_item_id"}}`, encodeURIComponent(String(marketItemId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
             localVarHeaderParameter['Accept'] = 'application/json';
 
             setSearchParams(localVarUrlObj, localVarQueryParameter);
@@ -57089,13 +58800,14 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             };
         },
         /**
-         * Enqueues a background update job (strategy A: clear old documents then import the new package). No-change updates finish with updated=false and write nothing. Conflicts with an in-flight install/update of the same item return 409; not-installed items return 404.
+         * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
          * @summary Update one installed official knowledge base
          * @param {string} marketItemId
+         * @param {string} [previewDigest] Require the same installed and target releases returned by the read-only update preview.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost: async (marketItemId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost: async (marketItemId: string, previewDigest?: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'marketItemId' is not null or undefined
             assertParamExists('apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost', 'marketItemId', marketItemId)
             const localVarPath = `/api/core/knowledge-market/items/{market_item_id}:update`
@@ -57108,6 +58820,44 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             }
 
             const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
+            const localVarHeaderParameter = {} as any;
+            const localVarQueryParameter = {} as any;
+
+            if (previewDigest !== undefined) {
+                localVarQueryParameter['preview_digest'] = previewDigest;
+            }
+
+            localVarHeaderParameter['Accept'] = 'application/json';
+
+            setSearchParams(localVarUrlObj, localVarQueryParameter);
+            let headersFromBaseOptions = baseOptions && baseOptions.headers ? baseOptions.headers : {};
+            localVarRequestOptions.headers = {...localVarHeaderParameter, ...headersFromBaseOptions, ...options.headers};
+
+            return {
+                url: toPathString(localVarUrlObj),
+                options: localVarRequestOptions,
+            };
+        },
+        /**
+         * Compares verified release manifests and reports changed source document IDs and the size of the required chunk objects. This read-only operation does not download chunk objects, enqueue tasks, or modify the installed knowledge base.
+         * @summary Preview changes to an installed prebuilt knowledge base
+         * @param {string} marketItemId
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet: async (marketItemId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+            // verify required parameter 'marketItemId' is not null or undefined
+            assertParamExists('apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet', 'marketItemId', marketItemId)
+            const localVarPath = `/api/core/knowledge-market/items/{market_item_id}/update-preview`
+                .replace(`{${"market_item_id"}}`, encodeURIComponent(String(marketItemId)));
+            // use dummy base URL string because the URL constructor only accepts absolute URLs.
+            const localVarUrlObj = new URL(localVarPath, DUMMY_BASE_URL);
+            let baseOptions;
+            if (configuration) {
+                baseOptions = configuration.baseOptions;
+            }
+
+            const localVarRequestOptions = { method: 'GET', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
 
@@ -57178,13 +58928,14 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             };
         },
         /**
-         * Stops the current user\'s latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
-         * @summary Stop further submission and cancel waiting files
+         * Without a scope, stops the current user\'s latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
+         * @summary Stop further submission and cancel waiting processing or indexing
          * @param {string} jobId
+         * @param {ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum} [scope] Cancel only indexing started by this installation. Omit to stop file submission or cancel waiting files.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreKnowledgeMarketTasksJobIdCancelPost: async (jobId: string, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
+        apiCoreKnowledgeMarketTasksJobIdCancelPost: async (jobId: string, scope?: ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum, options: RawAxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'jobId' is not null or undefined
             assertParamExists('apiCoreKnowledgeMarketTasksJobIdCancelPost', 'jobId', jobId)
             const localVarPath = `/api/core/knowledge-market/tasks/{job_id}:cancel`
@@ -57199,6 +58950,10 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             const localVarRequestOptions = { method: 'POST', ...baseOptions, ...options};
             const localVarHeaderParameter = {} as any;
             const localVarQueryParameter = {} as any;
+
+            if (scope !== undefined) {
+                localVarQueryParameter['scope'] = scope;
+            }
 
             localVarHeaderParameter['Accept'] = 'application/json';
 
@@ -57329,8 +59084,8 @@ export const KnowledgeMarketApiAxiosParamCreator = function (configuration?: Con
             };
         },
         /**
-         * Enqueues new work for the current user\'s failed or partially failed task. Successful files are retained. Active or successful tasks return 409.
-         * @summary Retry a failed knowledge market task
+         * Retries failed file processing while retaining successful files. For an indexed prebuilt installation, resubmits only confirmed indexing failures or work that was never sent. The parent_job_id identifies the public task to follow. Recovering an already accepted receipt without submitting new work returns the original installation job_id with state succeeded. Active or ineligible work returns 409.
+         * @summary Retry knowledge market processing or indexing
          * @param {string} jobId
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -57456,29 +59211,57 @@ export const KnowledgeMarketApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Enqueues a background install job that downloads the package, creates a personal dataset and submits every file to the parsing/vectorizing pipeline. Returns the job id; progress is polled via GET /knowledge-market/tasks/{job_id}. Conflicts with an in-flight install/update of the same item return 409.
+         * Enqueues the install job. Prebuilt items default to text chunks. An indexed request requires a valid confirmation value from the install preview and records the confirmed model and release for the job. Prebuilt jobs currently import text chunks. An empty body preserves the existing original-source install behavior. Poll progress at GET /knowledge-market/tasks/{job_id}.
          * @summary Install an official knowledge base
          * @param {string} marketItemId
+         * @param {InstallRequest} [installRequest]
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(marketItemId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketInstallOpenAPIResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(marketItemId, options);
+        async apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(marketItemId: string, installRequest?: InstallRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketInstallOpenAPIResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(marketItemId, installRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['KnowledgeMarketApi.apiCoreKnowledgeMarketItemsMarketItemIdInstallPost']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Enqueues a background update job (strategy A: clear old documents then import the new package). No-change updates finish with updated=false and write nothing. Conflicts with an in-flight install/update of the same item return 409; not-installed items return 404.
-         * @summary Update one installed official knowledge base
+         * Returns verified release counts and embedding model availability. If the model is ready, the response includes a short-lived confirmation value for this user, release, and model. Previewing has no installation side effects.
+         * @summary Preview installation of a prebuilt knowledge base
          * @param {string} marketItemId
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(marketItemId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketInstallOpenAPIResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(marketItemId, options);
+        async apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet(marketItemId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketInstallPreviewOpenAPIResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet(marketItemId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['KnowledgeMarketApi.apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
+         * @summary Update one installed official knowledge base
+         * @param {string} marketItemId
+         * @param {string} [previewDigest] Require the same installed and target releases returned by the read-only update preview.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(marketItemId: string, previewDigest?: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketInstallOpenAPIResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(marketItemId, previewDigest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['KnowledgeMarketApi.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost']?.[localVarOperationServerIndex]?.url;
+            return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
+        },
+        /**
+         * Compares verified release manifests and reports changed source document IDs and the size of the required chunk objects. This read-only operation does not download chunk objects, enqueue tasks, or modify the installed knowledge base.
+         * @summary Preview changes to an installed prebuilt knowledge base
+         * @param {string} marketItemId
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        async apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet(marketItemId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketPrebuiltUpdatePreviewOpenAPIResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet(marketItemId, options);
+            const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
+            const localVarOperationServerBasePath = operationServerMap['KnowledgeMarketApi.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
@@ -57499,14 +59282,15 @@ export const KnowledgeMarketApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Stops the current user\'s latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
-         * @summary Stop further submission and cancel waiting files
+         * Without a scope, stops the current user\'s latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
+         * @summary Stop further submission and cancel waiting processing or indexing
          * @param {string} jobId
+         * @param {ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum} [scope] Cancel only indexing started by this installation. Omit to stop file submission or cancel waiting files.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreKnowledgeMarketTasksJobIdCancelPost(jobId: string, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketTaskCancelOpenAPIResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketTasksJobIdCancelPost(jobId, options);
+        async apiCoreKnowledgeMarketTasksJobIdCancelPost(jobId: string, scope?: ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<KnowledgeMarketTaskCancelOpenAPIResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreKnowledgeMarketTasksJobIdCancelPost(jobId, scope, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['KnowledgeMarketApi.apiCoreKnowledgeMarketTasksJobIdCancelPost']?.[localVarOperationServerIndex]?.url;
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
@@ -57554,8 +59338,8 @@ export const KnowledgeMarketApiFp = function(configuration?: Configuration) {
             return (axios, basePath) => createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration)(axios, localVarOperationServerBasePath || basePath);
         },
         /**
-         * Enqueues new work for the current user\'s failed or partially failed task. Successful files are retained. Active or successful tasks return 409.
-         * @summary Retry a failed knowledge market task
+         * Retries failed file processing while retaining successful files. For an indexed prebuilt installation, resubmits only confirmed indexing failures or work that was never sent. The parent_job_id identifies the public task to follow. Recovering an already accepted receipt without submitting new work returns the original installation job_id with state succeeded. Active or ineligible work returns 409.
+         * @summary Retry knowledge market processing or indexing
          * @param {string} jobId
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -57626,24 +59410,44 @@ export const KnowledgeMarketApiFactory = function (configuration?: Configuration
             return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdGet(requestParameters.marketItemId, options).then((request) => request(axios, basePath));
         },
         /**
-         * Enqueues a background install job that downloads the package, creates a personal dataset and submits every file to the parsing/vectorizing pipeline. Returns the job id; progress is polled via GET /knowledge-market/tasks/{job_id}. Conflicts with an in-flight install/update of the same item return 409.
+         * Enqueues the install job. Prebuilt items default to text chunks. An indexed request requires a valid confirmation value from the install preview and records the confirmed model and release for the job. Prebuilt jobs currently import text chunks. An empty body preserves the existing original-source install behavior. Poll progress at GET /knowledge-market/tasks/{job_id}.
          * @summary Install an official knowledge base
          * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<KnowledgeMarketInstallOpenAPIResponse> {
-            return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(requestParameters.marketItemId, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(requestParameters.marketItemId, requestParameters.installRequest, options).then((request) => request(axios, basePath));
         },
         /**
-         * Enqueues a background update job (strategy A: clear old documents then import the new package). No-change updates finish with updated=false and write nothing. Conflicts with an in-flight install/update of the same item return 409; not-installed items return 404.
+         * Returns verified release counts and embedding model availability. If the model is ready, the response includes a short-lived confirmation value for this user, release, and model. Previewing has no installation side effects.
+         * @summary Preview installation of a prebuilt knowledge base
+         * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGetRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGetRequest, options?: RawAxiosRequestConfig): AxiosPromise<KnowledgeMarketInstallPreviewOpenAPIResponse> {
+            return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet(requestParameters.marketItemId, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
          * @summary Update one installed official knowledge base
          * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest, options?: RawAxiosRequestConfig): AxiosPromise<KnowledgeMarketInstallOpenAPIResponse> {
-            return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters.marketItemId, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters.marketItemId, requestParameters.previewDigest, options).then((request) => request(axios, basePath));
+        },
+        /**
+         * Compares verified release manifests and reports changed source document IDs and the size of the required chunk objects. This read-only operation does not download chunk objects, enqueue tasks, or modify the installed knowledge base.
+         * @summary Preview changes to an installed prebuilt knowledge base
+         * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGetRequest} requestParameters Request parameters.
+         * @param {*} [options] Override http request option.
+         * @throws {RequiredError}
+         */
+        apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGetRequest, options?: RawAxiosRequestConfig): AxiosPromise<KnowledgeMarketPrebuiltUpdatePreviewOpenAPIResponse> {
+            return localVarFp.apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet(requestParameters.marketItemId, options).then((request) => request(axios, basePath));
         },
         /**
          * Returns the current user\'s knowledge market tasks (default job type knowledge_market_install; pass job_type for update/update-all) with market item info and install-state enrichment.
@@ -57656,14 +59460,14 @@ export const KnowledgeMarketApiFactory = function (configuration?: Configuration
             return localVarFp.apiCoreKnowledgeMarketTasksGet(requestParameters.page, requestParameters.pageSize, requestParameters.status, requestParameters.jobType, requestParameters.view, options).then((request) => request(axios, basePath));
         },
         /**
-         * Stops the current user\'s latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
-         * @summary Stop further submission and cancel waiting files
+         * Without a scope, stops the current user\'s latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
+         * @summary Stop further submission and cancel waiting processing or indexing
          * @param {KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
         apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<KnowledgeMarketTaskCancelOpenAPIResponse> {
-            return localVarFp.apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters.jobId, options).then((request) => request(axios, basePath));
+            return localVarFp.apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters.jobId, requestParameters.scope, options).then((request) => request(axios, basePath));
         },
         /**
          * Deletes only the current user\'s terminal task record; keeps the knowledge base and documents. Active submissions or parsing return 409.
@@ -57696,8 +59500,8 @@ export const KnowledgeMarketApiFactory = function (configuration?: Configuration
             return localVarFp.apiCoreKnowledgeMarketTasksJobIdGet(requestParameters.jobId, options).then((request) => request(axios, basePath));
         },
         /**
-         * Enqueues new work for the current user\'s failed or partially failed task. Successful files are retained. Active or successful tasks return 409.
-         * @summary Retry a failed knowledge market task
+         * Retries failed file processing while retaining successful files. For an indexed prebuilt installation, resubmits only confirmed indexing failures or work that was never sent. The parent_job_id identifies the public task to follow. Recovering an already accepted receipt without submitting new work returns the original installation job_id with state succeeded. Active or ineligible work returns 409.
+         * @summary Retry knowledge market processing or indexing
          * @param {KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdRetryPostRequest} requestParameters Request parameters.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -57753,12 +59557,33 @@ export interface KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdGetReq
  */
 export interface KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPostRequest {
     readonly marketItemId: string
+
+    readonly installRequest?: InstallRequest
+}
+
+/**
+ * Request parameters for apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet operation in KnowledgeMarketApi.
+ */
+export interface KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGetRequest {
+    readonly marketItemId: string
 }
 
 /**
  * Request parameters for apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost operation in KnowledgeMarketApi.
  */
 export interface KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest {
+    readonly marketItemId: string
+
+    /**
+     * Require the same installed and target releases returned by the read-only update preview.
+     */
+    readonly previewDigest?: string
+}
+
+/**
+ * Request parameters for apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet operation in KnowledgeMarketApi.
+ */
+export interface KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGetRequest {
     readonly marketItemId: string
 }
 
@@ -57791,6 +59616,11 @@ export interface KnowledgeMarketApiApiCoreKnowledgeMarketTasksGetRequest {
  */
 export interface KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest {
     readonly jobId: string
+
+    /**
+     * Cancel only indexing started by this installation. Omit to stop file submission or cancel waiting files.
+     */
+    readonly scope?: ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum
 }
 
 /**
@@ -57880,25 +59710,47 @@ export class KnowledgeMarketApi extends BaseAPI {
     }
 
     /**
-     * Enqueues a background install job that downloads the package, creates a personal dataset and submits every file to the parsing/vectorizing pipeline. Returns the job id; progress is polled via GET /knowledge-market/tasks/{job_id}. Conflicts with an in-flight install/update of the same item return 409.
+     * Enqueues the install job. Prebuilt items default to text chunks. An indexed request requires a valid confirmation value from the install preview and records the confirmed model and release for the job. Prebuilt jobs currently import text chunks. An empty body preserves the existing original-source install behavior. Poll progress at GET /knowledge-market/tasks/{job_id}.
      * @summary Install an official knowledge base
      * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
     public apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPostRequest, options?: RawAxiosRequestConfig) {
-        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(requestParameters.marketItemId, options).then((request) => request(this.axios, this.basePath));
+        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketItemsMarketItemIdInstallPost(requestParameters.marketItemId, requestParameters.installRequest, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
-     * Enqueues a background update job (strategy A: clear old documents then import the new package). No-change updates finish with updated=false and write nothing. Conflicts with an in-flight install/update of the same item return 409; not-installed items return 404.
+     * Returns verified release counts and embedding model availability. If the model is ready, the response includes a short-lived confirmation value for this user, release, and model. Previewing has no installation side effects.
+     * @summary Preview installation of a prebuilt knowledge base
+     * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGetRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGetRequest, options?: RawAxiosRequestConfig) {
+        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketItemsMarketItemIdInstallPreviewGet(requestParameters.marketItemId, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Enqueues a background update job. Original-source installations refresh their documents from the new package. Prebuilt installations download only new or changed documents, keep documents removed upstream, and preserve unchanged documents and their indexes. When a preview digest is supplied, it must still match both releases.
      * @summary Update one installed official knowledge base
      * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
     public apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePostRequest, options?: RawAxiosRequestConfig) {
-        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters.marketItemId, options).then((request) => request(this.axios, this.basePath));
+        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketItemsMarketItemIdUpdatePost(requestParameters.marketItemId, requestParameters.previewDigest, options).then((request) => request(this.axios, this.basePath));
+    }
+
+    /**
+     * Compares verified release manifests and reports changed source document IDs and the size of the required chunk objects. This read-only operation does not download chunk objects, enqueue tasks, or modify the installed knowledge base.
+     * @summary Preview changes to an installed prebuilt knowledge base
+     * @param {KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGetRequest} requestParameters Request parameters.
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     */
+    public apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGetRequest, options?: RawAxiosRequestConfig) {
+        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketItemsMarketItemIdUpdatePreviewGet(requestParameters.marketItemId, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -57913,14 +59765,14 @@ export class KnowledgeMarketApi extends BaseAPI {
     }
 
     /**
-     * Stops the current user\'s latest single-item submission or cancels only WAITING files. Running files and successful content are retained. Counts report confirmed cancellation, running files, and outcomes requiring recheck. No automatic replay after response loss.
-     * @summary Stop further submission and cancel waiting files
+     * Without a scope, stops the current user\'s latest single-item submission or cancels waiting files. With scope=index, stops further indexing submissions and attempts to cancel waiting indexing tasks after the installed text is ready. Running work continues. Text, chunks and completed indexes are retained. Counts report confirmed cancellations, running work and outcomes requiring recheck. No automatic replay after response loss.
+     * @summary Stop further submission and cancel waiting processing or indexing
      * @param {KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      */
     public apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters: KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdCancelPostRequest, options?: RawAxiosRequestConfig) {
-        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters.jobId, options).then((request) => request(this.axios, this.basePath));
+        return KnowledgeMarketApiFp(this.configuration).apiCoreKnowledgeMarketTasksJobIdCancelPost(requestParameters.jobId, requestParameters.scope, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -57957,8 +59809,8 @@ export class KnowledgeMarketApi extends BaseAPI {
     }
 
     /**
-     * Enqueues new work for the current user\'s failed or partially failed task. Successful files are retained. Active or successful tasks return 409.
-     * @summary Retry a failed knowledge market task
+     * Retries failed file processing while retaining successful files. For an indexed prebuilt installation, resubmits only confirmed indexing failures or work that was never sent. The parent_job_id identifies the public task to follow. Recovering an already accepted receipt without submitting new work returns the original installation job_id with state succeeded. Active or ineligible work returns 409.
+     * @summary Retry knowledge market processing or indexing
      * @param {KnowledgeMarketApiApiCoreKnowledgeMarketTasksJobIdRetryPostRequest} requestParameters Request parameters.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -57995,6 +59847,10 @@ export const ApiCoreKnowledgeMarketTasksGetViewEnum = {
     Summary: 'summary'
 } as const;
 export type ApiCoreKnowledgeMarketTasksGetViewEnum = typeof ApiCoreKnowledgeMarketTasksGetViewEnum[keyof typeof ApiCoreKnowledgeMarketTasksGetViewEnum];
+export const ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum = {
+    Index: 'index'
+} as const;
+export type ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum = typeof ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum[keyof typeof ApiCoreKnowledgeMarketTasksJobIdCancelPostScopeEnum];
 export const ApiCoreKnowledgeMarketTasksJobIdFilesGetStatusEnum = {
     Success: 'success',
     Failed: 'failed',
@@ -70022,7 +71878,7 @@ export const TaskNotificationsApiFp = function(configuration?: Configuration) {
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreSchedulesPost(apiCoreSchedulesPostRequest: ApiCoreSchedulesPostRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreSchedulesPost200Response>> {
+        async apiCoreSchedulesPost(apiCoreSchedulesPostRequest: ApiCoreSchedulesPostRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ScheduleResponse>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreSchedulesPost(apiCoreSchedulesPostRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['TaskNotificationsApi.apiCoreSchedulesPost']?.[localVarOperationServerIndex]?.url;
@@ -70077,7 +71933,7 @@ export const TaskNotificationsApiFp = function(configuration?: Configuration) {
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async apiCoreSchedulesScheduleIdPut(scheduleId: string, apiCoreSchedulesPostRequest: ApiCoreSchedulesPostRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ApiCoreSchedulesPost200Response>> {
+        async apiCoreSchedulesScheduleIdPut(scheduleId: string, apiCoreSchedulesPostRequest: ApiCoreSchedulesPostRequest, options?: RawAxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<ScheduleResponse>> {
             const localVarAxiosArgs = await localVarAxiosParamCreator.apiCoreSchedulesScheduleIdPut(scheduleId, apiCoreSchedulesPostRequest, options);
             const localVarOperationServerIndex = configuration?.serverIndex ?? 0;
             const localVarOperationServerBasePath = operationServerMap['TaskNotificationsApi.apiCoreSchedulesScheduleIdPut']?.[localVarOperationServerIndex]?.url;
@@ -70213,7 +72069,7 @@ export const TaskNotificationsApiFactory = function (configuration?: Configurati
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreSchedulesPost(requestParameters: TaskNotificationsApiApiCoreSchedulesPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreSchedulesPost200Response> {
+        apiCoreSchedulesPost(requestParameters: TaskNotificationsApiApiCoreSchedulesPostRequest, options?: RawAxiosRequestConfig): AxiosPromise<ScheduleResponse> {
             return localVarFp.apiCoreSchedulesPost(requestParameters.apiCoreSchedulesPostRequest, options).then((request) => request(axios, basePath));
         },
         /**
@@ -70253,7 +72109,7 @@ export const TaskNotificationsApiFactory = function (configuration?: Configurati
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        apiCoreSchedulesScheduleIdPut(requestParameters: TaskNotificationsApiApiCoreSchedulesScheduleIdPutRequest, options?: RawAxiosRequestConfig): AxiosPromise<ApiCoreSchedulesPost200Response> {
+        apiCoreSchedulesScheduleIdPut(requestParameters: TaskNotificationsApiApiCoreSchedulesScheduleIdPutRequest, options?: RawAxiosRequestConfig): AxiosPromise<ScheduleResponse> {
             return localVarFp.apiCoreSchedulesScheduleIdPut(requestParameters.scheduleId, requestParameters.apiCoreSchedulesPostRequest, options).then((request) => request(axios, basePath));
         },
         /**

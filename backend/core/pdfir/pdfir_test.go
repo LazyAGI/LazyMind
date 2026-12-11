@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -159,3 +160,24 @@ func TestOfficialCDNDownloadWithoutCredential(t *testing.T) {
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSelectedMineruWithDefaultEndpointUsesVLM(t *testing.T) {
+	client, err := FromConfig(map[string]any{"ocr_type": "mineru", "ocr_auth": map[string]any{"mineru": "fixture"}})
+	if err != nil || client.Model != "vlm" || client.BaseURL != "https://mineru.net/api/v4" {
+		t.Fatalf("default MinerU route differs from ingestion: %v %v", client.Model, err)
+	}
+}
+
+func TestMinerUAuthFailureIsDistinctFromArtifactAuthorization(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	client := Client{BaseURL: server.URL, APIKey: "fixture"}
+	if _, err := client.Parse(t.Context(), "source.pdf"); !errors.Is(err, ErrMinerUAuth) {
+		t.Fatalf("MinerU API authorization: %v", err)
+	}
+	if _, err := client.request(t.Context(), http.MethodGet, server.URL, nil, false); errors.Is(err, ErrMinerUAuth) || err == nil {
+		t.Fatalf("signed archive authorization: %v", err)
+	}
+}

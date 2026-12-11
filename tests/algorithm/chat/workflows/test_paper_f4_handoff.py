@@ -97,11 +97,12 @@ def test_f4_materials_reach_writing_review_and_revision(f4_result, monkeypatch, 
     reviewed = workflow.execute_step('peer_review', written)['pool']
     prompt = review_call.call_args.args[1]
     review_input = json.loads(prompt.split('Input JSON:\n', 1)[1])
-    assert review_input == {
+    assert {k: v for k, v in review_input.items() if k != 'initial_materials'} == {
         'topic': inputs['topic'], 'request': '',
         'manuscript': workflow.material(written, 'manuscript')['content'],
         'papers': [], 'charts': [],
     }
+    assert [m['kind'] for m in review_input.get('initial_materials', [])] == ['source_table']
     assert f4_pool['current']['analysis'] not in reviewed['history'][-1]['inputs']
     assert workflow.material(reviewed, 'analysis')['content'] == output['analysis']
 

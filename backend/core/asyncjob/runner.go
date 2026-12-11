@@ -10,6 +10,8 @@ import (
 
 	"gorm.io/gorm"
 
+	"lazymind/core/common"
+	"lazymind/core/common/maintenancegate"
 	"lazymind/core/common/orm"
 	"lazymind/core/log"
 )
@@ -30,9 +32,12 @@ const (
 )
 
 type Runner struct {
-	db   *gorm.DB
-	opts Options
-	done chan struct{}
+	db              *gorm.DB
+	opts            Options
+	done            chan struct{}
+	recoveryTicker  func(time.Duration) (<-chan time.Time, func())
+	admission       *maintenancegate.Gate
+	bootstrapTicket *maintenancegate.Ticket
 }
 
 func Start(ctx context.Context, db *gorm.DB, opts Options) *Runner {
@@ -98,11 +103,24 @@ func recoverStaleJobs(ctx context.Context, db *gorm.DB, now time.Time, jobTypes,
 
 func newRunner(db *gorm.DB, opts Options) *Runner {
 	opts = normalizeOptions(opts)
-	return &Runner{
-		db:   db,
-		opts: opts,
-		done: make(chan struct{}),
+	runner := &Runner{
+		db:        db,
+		opts:      opts,
+		done:      make(chan struct{}),
+		admission: maintenancegate.New(),
+		recoveryTicker: func(interval time.Duration) (<-chan time.Time, func()) {
+			ticker := time.NewTicker(interval)
+			return ticker.C, ticker.Stop
+		},
 	}
+	if opts.BootstrapKey != "" {
+		var err error
+		runner.bootstrapTicket, err = runner.admission.Seal(opts.BootstrapKey)
+		if err != nil {
+			panic(err)
+		}
+	}
+	return runner
 }
 
 func normalizeOptions(opts Options) Options {
@@ -127,6 +145,10 @@ func normalizeOptions(opts Options) Options {
 
 func (r *Runner) run(ctx context.Context) {
 	defer close(r.done)
+	defer r.BeginDrain()
+	if r.draining() {
+		return
+	}
 
 	if err := r.recoverStaleJobs(ctx, time.Now().UTC()); err != nil {
 		log.Logger.Warn().Err(err).Msg("asyncjob: recover stale jobs failed")
@@ -136,13 +158,15 @@ func (r *Runner) run(ctx context.Context) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		ticker := time.NewTicker(r.opts.LockTTL / 2)
-		defer ticker.Stop()
+		ticks, stop := r.recoveryTicker(r.opts.LockTTL / 2)
+		defer stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case now := <-ticker.C:
+			case <-r.admission.Stopping():
+				return
+			case now := <-ticks:
 				if err := r.recoverStaleJobs(ctx, now); err != nil {
 					log.Logger.Warn().Err(err).Msg("asyncjob: recover stale jobs failed")
 				}
@@ -160,6 +184,10 @@ func (r *Runner) run(ctx context.Context) {
 }
 
 func (r *Runner) recoverStaleJobs(ctx context.Context, now time.Time) error {
+	if !r.admission.Enter() {
+		return nil
+	}
+	defer r.admission.Leave()
 	return recoverStaleJobs(ctx, r.db, now, r.opts.JobTypes, r.opts.ExcludeJobTypes)
 }
 
@@ -174,6 +202,8 @@ func (r *Runner) workerLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-r.admission.Stopping():
 			return
 		case <-timer.C:
 		}
@@ -192,6 +222,10 @@ func (r *Runner) workerLoop(ctx context.Context) {
 }
 
 func (r *Runner) runOnce(ctx context.Context) (bool, error) {
+	if !r.admission.Enter() {
+		return false, nil
+	}
+	defer r.admission.Leave()
 	now := time.Now().UTC()
 	if err := RecoverStaleJobs(ctx, r.db, now); err != nil {
 		return false, err
@@ -296,11 +330,12 @@ func (r *Runner) claimOne(ctx context.Context, now time.Time) (*orm.AsyncJob, er
 func (r *Runner) runJob(ctx context.Context, row orm.AsyncJob) error {
 	handler, ok := lookupHandler(row.JobType)
 	reporter := &jobReporter{
-		db:           r.db,
-		jobID:        row.ID,
-		workerID:     r.opts.WorkerID,
-		attemptCount: row.AttemptCount,
-		lockTTL:      r.opts.LockTTL,
+		db:               r.db,
+		jobID:            row.ID,
+		workerID:         r.opts.WorkerID,
+		attemptCount:     row.AttemptCount,
+		lockTTL:          r.opts.LockTTL,
+		requireLiveLease: r.opts.RequireLiveLease,
 	}
 	var result Result
 	var err error
@@ -507,14 +542,16 @@ func stringsOrDefault(value, fallback string) string {
 }
 
 type jobReporter struct {
-	db           *gorm.DB
-	jobID        string
-	workerID     string
-	attemptCount int
-	lockTTL      time.Duration
+	requireLiveLease bool
+	db               *gorm.DB
+	jobID            string
+	workerID         string
+	attemptCount     int
+	lockTTL          time.Duration
 }
 
-var errJobLeaseLost = errors.New("async job lease lost")
+var ErrLeaseLost = errors.New("async job lease lost")
+var errJobLeaseLost = ErrLeaseLost
 
 func (r *jobReporter) SetProgress(ctx context.Context, current, total int64) error {
 	result := r.db.WithContext(ctx).Model(&orm.AsyncJob{}).
@@ -535,8 +572,16 @@ func (r *jobReporter) SetProgress(ctx context.Context, current, total int64) err
 
 func (r *jobReporter) Heartbeat(ctx context.Context) error {
 	now := time.Now().UTC()
-	result := r.db.WithContext(ctx).Model(&orm.AsyncJob{}).
-		Where("id = ? AND status = ? AND locked_by = ? AND attempt_count = ?", r.jobID, StatusRunning, r.workerID, r.attemptCount).
+	query := r.db.WithContext(ctx).Model(&orm.AsyncJob{}).
+		Where("id = ? AND status = ? AND locked_by = ? AND attempt_count = ?", r.jobID, StatusRunning, r.workerID, r.attemptCount)
+	if r.requireLiveLease {
+		leaseCondition := "lock_until > ?"
+		if r.db.Dialector.Name() == "sqlite" {
+			leaseCondition = "julianday(lock_until) > julianday(?)"
+		}
+		query = query.Where(leaseCondition, now)
+	}
+	result := query.
 		Updates(map[string]any{
 			"heartbeat_at": now,
 			"lock_until":   now.Add(r.lockTTL),
@@ -563,4 +608,17 @@ func finishCanceledAttempt(tx *gorm.DB, current, execution orm.AsyncJob, result 
 		updates["result_json"] = result.ResultJSON
 	}
 	return tx.Model(&orm.AsyncJob{}).Where("id = ? AND status = ? AND attempt_count = ? AND locked_by = ?", current.ID, StatusCanceled, execution.AttemptCount, execution.LockedBy).Updates(updates).Error
+}
+
+func (r *jobReporter) WithLease(ctx context.Context, checkpoint func(*gorm.DB) error) error {
+	return common.TransactionWithSQLiteBusyRetry(ctx, r.db, func(tx *gorm.DB) error {
+		var row orm.AsyncJob
+		if err := withUpdateLock(tx).Where("id = ?", r.jobID).Take(&row).Error; err != nil {
+			return err
+		}
+		if row.Status != string(StatusRunning) || row.LockedBy != r.workerID || row.AttemptCount != r.attemptCount || row.LockUntil == nil || !row.LockUntil.After(time.Now().UTC()) {
+			return ErrLeaseLost
+		}
+		return checkpoint(tx)
+	})
 }

@@ -8,3 +8,9 @@ import "context"
 func configureDesktopStartup(context.Context, string, int, bool) error { return nil }
 
 func checkDesktopStartup(context.Context, string, int) error { return nil }
+
+func prepareDesktopStartup(context.Context, string, string, int) (func(context.Context) error, error) {
+	return nil, nil
+}
+
+func readDesktopStartupPort(context.Context) (string, error) { return "", nil }

@@ -19,10 +19,7 @@ export function PdfVisualStudy({target,document,block,sourcePreview,initialExpla
   const timer=window.setInterval(()=>setElapsed(Math.floor((Date.now()-start)/1000)),1000);
   return()=>window.clearInterval(timer);
  },[request.status]);
- const sourceIds=new Set(document.blocks.map(item=>item.id));
  const caption=block.table?.captions || block.image?.captions || (block.text?[block.text]:[]);
- const cited=new Set(request.data?.observations.flatMap(item=>item.evidence_ids) || []);
- const evidence=(request.data?.evidence || []).filter(item=>sourceIds.has(item.id)&&cited.has(item.id));
  const title=paperVisualLabel(block,document.blocks,label);
  return <aside className="pdf-visual-study" aria-label={label('visualTitle')}>
   <header><div><h2>{title} <span>{text('研读','study')}</span></h2></div><button aria-label={label('dismiss')} onClick={onClose}>×</button></header>
@@ -40,7 +37,6 @@ export function PdfVisualStudy({target,document,block,sourcePreview,initialExpla
    {request.data&&<>
     <section className="pdf-visual-takeaway"><h3>{text('这张图表说明什么','What this visual tells us')}</h3><p><FormulaMathText text={request.data.summary}/></p></section>
     {!!request.data.observations.length&&<section className="pdf-visual-findings"><h3>{text('理解要点','Reading the visual')}</h3>{request.data.observations.map((item,index)=><article key={index}><FormulaMathText text={item.text}/></article>)}</section>}
-    <details className="pdf-visual-provenance"><summary>{text('原文依据与解读范围','Sources and scope')}</summary><p>{label('visualNote')}</p>{evidence.map(item=><blockquote key={item.id}><button onClick={()=>onNavigate(item.id)}>{label('sourcePage',{page:item.page+1})}</button><p><FormulaMathText text={readablePaperText(item.text)}/></p></blockquote>)}{request.data.warnings?.map((warning,index)=><p key={index}>{warning}</p>)}{request.data.model&&<small>{text('生成模型：','Generated with: ')}{request.data.model}</small>}</details>
    </>}
    {request.status!=='loading'&&<div className="pdf-visual-footer"><button onClick={()=>void request.load(!!request.data)}>{request.data?label('regenerate'):label('retry')}</button></div>}
   </div>

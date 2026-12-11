@@ -13,16 +13,24 @@ import (
 
 	"lazymind/core/common/orm"
 	"lazymind/core/pdfir"
+	"lazymind/core/readingpolicy"
 )
 
+type readingStudyResult struct {
+	BlockID     string `json:"block_id"`
+	Summary     string `json:"summary"`
+	Explanation any    `json:"explanation,omitempty"`
+}
+
 type readingCapabilityStatus struct {
-	ID           string `json:"id"`
-	Status       string `json:"status"`
-	Completed    int    `json:"completed"`
-	Total        int    `json:"total"`
-	Running      int    `json:"running,omitempty"`
-	Failed       int    `json:"failed,omitempty"`
-	ErrorMessage string `json:"error_message,omitempty"`
+	Results      []readingStudyResult `json:"results,omitempty"`
+	ID           string               `json:"id"`
+	Status       string               `json:"status"`
+	Completed    int                  `json:"completed"`
+	Total        int                  `json:"total"`
+	Running      int                  `json:"running,omitempty"`
+	Failed       int                  `json:"failed,omitempty"`
+	ErrorMessage string               `json:"error_message,omitempty"`
 }
 
 // Keys are the same source-, document-, user- and language-scoped paths as the
@@ -95,9 +103,9 @@ func readReadingArtifact(path string, max int64) (string, error) {
 	raw, err := io.ReadAll(io.LimitReader(f, max+1))
 	return string(raw), err
 }
-func readReadingCapabilities(state pdfIRResponse, source, dataset, document, user string, jobs []orm.AsyncJob) ([]readingCapabilityStatus, error) {
+func readReadingCapabilities(state pdfIRResponse, source, dataset, document, user string, jobs []orm.AsyncJob, detailBlock ...string) ([]readingCapabilityStatus, error) {
 	caps := []readingCapabilityStatus{{ID: "formula"}, {ID: "figure"}, {ID: "table"}}
-	ready := state.Status == "ready" && state.Document != nil && state.Document.Version == 1 && state.Document.CoordinateSpace == "normalized_top_left"
+	ready := state.Document != nil && state.Document.Version == 1 && state.Document.CoordinateSpace == "normalized_top_left"
 	if ready {
 		d := *state.Document
 		for _, block := range d.Blocks {
@@ -142,13 +150,26 @@ func readReadingCapabilities(state pdfIRResponse, source, dataset, document, use
 				if err != nil {
 					return nil, err
 				}
-				if raw != "" {
+				if raw != "" && !completed {
+					var summary string
+					var explanation any
 					if index == 0 {
-						_, err = validateCachedFormulaExplanation(raw, evidence)
+						var value formulaExplanation
+						value, err = validateCachedFormulaExplanation(raw, evidence)
+						summary, explanation = value.Summary, value
 					} else {
-						_, err = validatePaperVisual(raw, evidence, language)
+						var value paperVisualExplanation
+						value, err = validatePaperVisual(raw, evidence, language)
+						summary, explanation = value.Summary, value
 					}
-					completed = completed || err == nil
+					if err == nil {
+						completed = true
+						item := readingStudyResult{BlockID: block.ID, Summary: summary}
+						if len(detailBlock) > 0 && detailBlock[0] == block.ID {
+							item.Explanation = explanation
+						}
+						c.Results = append(c.Results, item)
+					}
 				}
 				work := readingWorkFor(path)
 				running = running || work.running > 0
@@ -237,6 +258,9 @@ func finalizeReadingCapability(c *readingCapabilityStatus, ready bool, jobs []or
 	}
 	if c.Failed > 0 && c.ErrorMessage == "" && c.Status == "partial" {
 		c.ErrorMessage = "部分研读生成失败，请重试"
+	}
+	if latest != nil && latest.ErrorCode == readingpolicy.QuotaErrorCode && c.Status == "pending" {
+		c.ErrorMessage = latest.ErrorMessage
 	}
 	if latest != nil && latest.Status == "failed" && latest.ErrorMessage != "" && c.Status != "succeeded" && c.Status != "empty" && active == "" {
 		c.ErrorMessage = latest.ErrorMessage

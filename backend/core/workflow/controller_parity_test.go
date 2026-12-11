@@ -54,7 +54,7 @@ func TestControllerAdvanceParity(t *testing.T) {
 				case "skip-approval":
 					status = "succeeded"
 				case "stopped":
-					status, updates["status"], wantCode = "cancelled", "stopped", "WORKFLOW_PAUSED"
+					status, updates["status"], wantCode = "canceled", "stopped", "WORKFLOW_PAUSED"
 				case "stale-version":
 					wantCode = "STATE_VERSION_CONFLICT"
 				}
@@ -68,8 +68,7 @@ func TestControllerAdvanceParity(t *testing.T) {
 					}
 				}
 				if scenario == "skip-approval" {
-					_, err := saveWorkflowApprovalPreference(db.DB, session.CreateUserID, session.WorkflowID, "draft", "step")
-					must(err)
+					must(db.Model(&session).Update("approval_preferences", `{"draft":false}`).Error)
 				}
 				if scenario == "retry-with-sibling" {
 					must(db.Create(&orm.WorkflowSessionStep{ID: "sibling", TaskID: "sibling-task", SessionID: session.ID, StepID: "sibling", Status: "running", Validity: "effective"}).Error)

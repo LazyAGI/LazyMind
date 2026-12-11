@@ -375,7 +375,7 @@ export default function DependencyInstallSection() {
         className="model-provider-service-category"
         id="ffmpeg-dependency"
       >
-        <div className="model-provider-service-category-top">
+        <div className="model-provider-service-category-top" data-overview-anchor="dependencies">
           <div className="model-provider-service-category-head">
             <span aria-hidden="true">
               <SettingOutlined />

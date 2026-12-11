@@ -769,12 +769,27 @@ def _tool_result_preview(tool_name: str, result: Any, value: str = '', language:
         msg = _resolve_tool_key(tool_name, _KB_EMPTY_RESULT_MESSAGES)
         if msg:
             return _ensure_trailing_newline(msg.get(language) or msg.get('en', ''))
-    return _render_preview_template(
+    preview = _render_preview_template(
         tool_name,
         value,
         _language_templates(language, _TOOL_RESULT_PREVIEW_TEMPLATES, _ZH_TOOL_RESULT_PREVIEW_TEMPLATES),
         _language_fallback(language, _TOOL_RESULT_FALLBACK_TEMPLATE, _ZH_TOOL_RESULT_FALLBACK_TEMPLATE),
         result,
+    )
+    if render_name in {'write', 'edit'} and isinstance(business_value, dict):
+        added, removed = business_value.get('lines_added'), business_value.get('lines_removed')
+        if type(added) is int and added >= 0 and type(removed) is int and removed >= 0:
+            return _ensure_trailing_newline(f'{preview.rstrip()} +{added} −{removed}')
+    return preview
+
+
+def _encode_tool_payload(payload: dict[str, Any]) -> str:
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+    return (
+        encoded
+        .replace('</tool_call', '\\u003c/tool_call')
+        .replace('</tool_result', '\\u003c/tool_result')
+        .replace('<script', '\\u003cscript')
     )
 
 
@@ -798,9 +813,10 @@ def _tool_call_frame_text(tool_call: dict[str, Any], language: str = 'en') -> tu
         'arguments': arguments if isinstance(arguments, dict) else {},
     }
     preview = _tool_call_preview(tool_name, preview_value, language, arguments)
+    encoded = _encode_tool_payload(payload)
     text = (
         f'<{_TOOL_PREVIEW_TAG} id="{escape(tool_call_id, quote=True)}">{preview}</{_TOOL_PREVIEW_TAG}>'
-        f'<{_TOOL_CALL_TAG}>{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}</{_TOOL_CALL_TAG}>'
+        f'<{_TOOL_CALL_TAG}>{encoded}</{_TOOL_CALL_TAG}>'
     )
     return text, preview_value if tool_call_id else ''
 
@@ -815,10 +831,11 @@ def _tool_result_frame_text(tool_result: dict[str, Any], language: str = 'en', p
         'result': result,
     }
     if _tool_name_is(tool_name, 'ask_user'):
-        encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+        encoded = _encode_tool_payload(payload)
         return f'<{_TOOL_RESULT_TAG}>{encoded}</{_TOOL_RESULT_TAG}>'
     preview = _tool_result_preview(tool_name, result, preview_value, language)
+    encoded = _encode_tool_payload(payload)
     return (
         f'<{_TOOL_RESULT_PREVIEW_TAG} id="{escape(tool_call_id, quote=True)}">{preview}</{_TOOL_RESULT_PREVIEW_TAG}>'
-        f'<{_TOOL_RESULT_TAG}>{json.dumps(payload, ensure_ascii=False, separators=(",", ":"))}</{_TOOL_RESULT_TAG}>'
+        f'<{_TOOL_RESULT_TAG}>{encoded}</{_TOOL_RESULT_TAG}>'
     )

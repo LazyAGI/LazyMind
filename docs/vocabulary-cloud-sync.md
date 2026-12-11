@@ -46,7 +46,7 @@
 
 ## 运行与验证
 
-LazyMind 生词本在所有部署方式下独立提供本地存储、词本管理和复习，不依赖 Anki。旧的 `LAZYMIND_VOCABULARY_ENABLED` / `VITE_VOCABULARY_ENABLED` 不再关闭生词功能。
+LazyMind 生词本在所有部署方式下独立提供本地存储、词本管理和复习，不依赖 Anki。
 
 Anki 仅作为可选同步目标。`LAZYMIND_VOCABULARY_ANKI_SYNC_ENABLED` 控制部署是否允许连接 AnkiConnect：Docker/云部署默认关闭，本地运行管理器默认开启。用户还需要在「设置 → 外部应用 → Anki」启用同步。关闭或无法连接 Anki 时，本地收藏和欧路、墨墨同步仍可使用；该开关不控制欧路、墨墨。
 

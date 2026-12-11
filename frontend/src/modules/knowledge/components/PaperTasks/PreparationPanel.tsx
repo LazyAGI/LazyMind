@@ -1,3 +1,4 @@
+import ExternalLink from '@/components/ExternalLink';
 import { useEffect, useId, useRef, useState, type ChangeEvent } from 'react';
 import { Alert, Button, Input, Spin, Tag, Typography } from 'antd';
 import { ArrowRightOutlined, ExportOutlined, FileTextOutlined, LockOutlined, PlusOutlined, ReadOutlined } from '@ant-design/icons';
@@ -57,7 +58,7 @@ function DirectionEvidence({ direction }: { direction: ExpansionPreparation['dir
       <ul>{papers.map(paper => {
         const url = [paper.paper_url, paper.doi && `https://doi.org/${paper.doi}`, paper.arxiv_id && `https://arxiv.org/abs/${paper.arxiv_id}`, paper.pdf_url].map(safePaperUrl).find(Boolean);
         const title = paper.title || paper.paper_id;
-        return <li key={paper.paper_id}><FileTextOutlined aria-hidden />{url ? <a href={url} target="_blank" rel="noopener noreferrer">{title}<ExportOutlined aria-hidden /></a> : <span>{title}</span>}</li>;
+        return <li key={paper.paper_id}><FileTextOutlined aria-hidden />{url ? <ExternalLink href={url} target="_blank" rel="noopener noreferrer">{title}<ExportOutlined aria-hidden /></ExternalLink> : <span>{title}</span>}</li>;
       })}</ul>
     </div></details>
   </div>;
@@ -117,6 +118,11 @@ export default function PreparationPanel({ detail, onRefresh, onStart }: {
     }
   };
   if (!preparation) return null;
+  const legacyFailure = record.status === 'preparation_failed' &&
+    (!preparation.error || preparation.error === '初步调研未完成，请检查模型或检索配置后重试');
+  const failureMessage = legacyFailure
+    ? '本次未生成可用的初步调研结果，正式拓展尚未开始。当次记录未保存具体失败原因，可在原记录中重试。'
+    : preparation.error;
   const pending = ['preparing', 'awaiting_info', 'awaiting_confirmation', 'preparation_failed'].includes(record.status);
   const compact = !pending;
   const choices = preparation.directions || [];
@@ -145,7 +151,7 @@ export default function PreparationPanel({ detail, onRefresh, onStart }: {
       <div className="paper-preparation-meta"><LockOutlined />{modeLabel}</div>
       <MarkdownViewer>{preparation.summary}</MarkdownViewer>
     </details>}
-    {preparation.error && <Alert type="error" showIcon message={preparation.error} />}
+    {failureMessage && <Alert type="error" showIcon message={failureMessage} />}
     {record.status === 'awaiting_info' && <section className="paper-preparation-questions">
       <div className="paper-preparation-questions-heading"><h3>补充研究范围</h3><Tag color="blue" bordered={false}>{answerSubmitted ? '调研中' : '待你补充'}</Tag></div>
       {preparation.questions.map(question => <PreparationQuestion key={`${record.id}:${record.preparation_revision}:${record.status}:${question.id}`} question={question} disabled={busy || answerSubmitted}

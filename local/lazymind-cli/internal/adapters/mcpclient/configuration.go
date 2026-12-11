@@ -3,7 +3,6 @@ package mcpclient
 import (
 	"path/filepath"
 
-	"lazymind/agentconnector/internal/agentexec"
 	"lazymind/agentconnector/internal/agentintegration"
 )
 
@@ -18,25 +17,35 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 		}
 	}
 	configured, unreadable, mismatch := false, false, false
+	otherDeployment, occupied := false, false
 	details := make([]agentintegration.Inspection, 0, len(paths))
 	for _, path := range paths {
 		state, err := readManagedConfig(a.kind, path, a.self, a.home, a.hostID)
 		item := agentintegration.Inspection{Path: path, Command: state.command, Reference: state.reference}
 		if item.Reference == "" {
 			item.Reference = state.workflowReference
+			if item.Command == "" {
+				item.Command = state.workflowCommand
+			}
 		}
 
 		if err != nil {
 			unreadable = true
 			item.Reason = agentintegration.ErrorReason(err)
-		} else if state.configured || state.workflowConfigured {
+		} else if state.configured || state.workflowConfigured || state.workflowMismatch {
 			configured = true
-			if state.configured && (!state.owned || !agentexec.SameExecutable(state.command, a.self)) {
+			if state.configured && !state.owned || state.workflowMismatch {
+				mismatch = true
+				item.Reason = "installation_mismatch"
+				occupied = occupied || state.configured && state.managedHome == "" || state.workflowOccupied
+				otherDeployment = true
+				if state.workflowMismatch && state.workflowReference != "" {
+					item.Command, item.Reference = state.workflowCommand, state.workflowReference
+				}
+			} else if state.configured && !sameManagedPath(state.command, a.self) ||
+				state.workflowConfigured && state.workflowCommand != "" && !sameManagedPath(state.workflowCommand, a.self) {
 				mismatch = true
 				item.Reason = "connection_mismatch"
-				if !state.owned {
-					item.Reason = "installation_mismatch"
-				}
 			}
 		}
 		details = append(details, item)
@@ -50,6 +59,19 @@ func (a *Adapter) inspectConfiguration(status *agentintegration.Status) []agenti
 		status.CanConnect = status.CanConnect && !unreadable
 	} else {
 		status.CanConnect = !unreadable && !agentintegration.MissingRequirement(status.Requirements)
+	}
+	if mismatch {
+		disabled := false
+		status.Enabled = &disabled
+		status.CanDisconnect = status.CanDisconnect && !otherDeployment && !occupied
+		status.CanConnect = status.CanConnect && !occupied
+		if a.kind == WorkBuddy {
+			status.CanConnect = status.CanConnect && len(status.Requirements) > 0
+		}
+		status.Connection = nil
+	}
+	if a.kind == WorkBuddy && status.Issue != nil && (status.State == agentintegration.Failed || status.State == agentintegration.ActionRequired) {
+		return details
 	}
 	if unreadable {
 		status.State = agentintegration.Failed

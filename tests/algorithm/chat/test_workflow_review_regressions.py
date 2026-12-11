@@ -29,7 +29,8 @@ def image_context(tmp_path):
     ctx = SubAgentContext('task', 'conversation', 'workflow_step', 'edit image',
         {'remote_inputs': {}, 'output_slot_types': {'authoritative_image': 'image', 'edit_contract': 'json'}},
         str(tmp_path), ['source_image'], ['authoritative_image', 'edit_contract'],
-        SimpleNamespace(next_artifact_seq=lambda *a: 1, load_artifacts=lambda *a, **k: []), events.append)
+        SimpleNamespace(next_artifact_seq=lambda *a: 1, load_artifacts=lambda *a, **k: [],
+                        load_steps=lambda *a: []), events.append)
     set_context(ctx)
     lazyllm.globals['agentic_config'] = {'workflow_session_id': 'session'}
     try:
@@ -135,13 +136,26 @@ def test_launch_request_survives_control_messages(control):
 
 
 def test_meme_update_overrides_launch_count_and_captions():
-    module = load('image-workflow-v2', 'tools')
+    from lazymind.chat.workflow.image_validation import validate_meme_brief_data
+
     request = effective_image_request({
         'launch_user_input': '生成4个动态表情，分别是“求求你啦”、“好不好嘛”、“你最好啦”、“拜托拜托”。',
         'current_user_input': '改为2个动态表情，分别是“开心啦”、“惊讶啦”。',
     })
-    assert module._explicit_meme_count(request) == 2
-    assert module._explicit_meme_captions(request, 2) == ['开心啦', '惊讶啦']
+    brief = dict(delivery_mode='dynamic', caption_mode='caption', caption_source='provided',
+                 caption_review_status='approved', character_source='original', requested_count=2,
+                 planned_count=2, allowed_count=5, count_status='compliant', requires_count_decision=False,
+                 brief_status='approved', cost_profile={},
+                 states=[{'state': str(i), 'caption': text} for i, text in enumerate(['开心啦', '惊讶啦'])])
+    result = validate_meme_brief_data(brief, request)
+    assert result['state_count'] == 2
+    assert result['captions_preserved'] is True
+    with pytest.raises(ToolExecutionError, match='explicitly asks for 2 states'):
+        validate_meme_brief_data({**brief, 'requested_count': 4}, request)
+    with pytest.raises(ToolExecutionError, match='captions must preserve'):
+        validate_meme_brief_data({**brief, 'states': [
+            {'state': '0', 'caption': '求求你啦'}, {'state': '1', 'caption': '好不好嘛'},
+        ]}, request)
 
 
 def test_explicit_reference_opt_out_does_not_repeat_launch_search(monkeypatch):
@@ -168,13 +182,15 @@ def test_explicit_update_is_distinct_and_changes_generation_ratio(monkeypatch):
     captured = {}
     monkeypatch.setattr(module, '_artifact_text', lambda key: 'mountain landscape 16:9')
     monkeypatch.setattr(module, '_artifact_image_refs', lambda *keys: [])
-    monkeypatch.setattr(module, 'baoyu_image_generator', lambda prompt, **kwargs: captured.update(kwargs) or {})
+    monkeypatch.setattr(module, 'run_image_model', lambda role, prompt, **kwargs: captured.update(kwargs) or {})
     monkeypatch.setattr(module, '_publish_generated_images', lambda *args: {})
     module.generate_ordinary_image()
-    assert captured['aspect_ratio'] == '9:16'
+    width, height = map(int, captured['image_size'].split('x'))
+    assert width * 16 == height * 9
     params['current_user_input'] = '继续'
     module.generate_ordinary_image()
-    assert captured['aspect_ratio'] == '16:9'
+    width, height = map(int, captured['image_size'].split('x'))
+    assert width * 9 == height * 16
 
 
 def test_continue_retains_update_saved_in_bound_prompt(monkeypatch):
@@ -184,10 +200,11 @@ def test_continue_retains_update_saved_in_bound_prompt(monkeypatch):
     monkeypatch.setattr(module, '_immutable_request', lambda: '生成16:9海报')
     monkeypatch.setattr(module, '_artifact_image_refs', lambda *keys: [])
     captured = {}
-    monkeypatch.setattr(module, 'baoyu_image_generator', lambda prompt, **kwargs: captured.update(kwargs) or {})
+    monkeypatch.setattr(module, 'run_image_model', lambda role, prompt, **kwargs: captured.update(kwargs) or {})
     monkeypatch.setattr(module, '_publish_generated_images', lambda *args: {})
     module.generate_ordinary_image()
-    assert captured['aspect_ratio'] == '9:16'
+    width, height = map(int, captured['image_size'].split('x'))
+    assert width * 16 == height * 9
 
 
 @pytest.mark.parametrize('size', [(4000, 500), (500, 4000), (4000, 100)])
@@ -316,9 +333,12 @@ def test_v2_loads_without_another_workflow_source_tree(monkeypatch, tmp_path):
     from lazymind.workflow_toolkit import load_workflow_package_tools
     import base64
     import yaml
-    files = {name: base64.b64encode((ROOT / 'workflows/image-workflow-v2' / name).read_bytes()).decode() for name in ['workflow.yaml', 'scripts/tools.py', 'scripts/baoyu.py']}
+    package_root = ROOT / 'workflows/image-workflow-v2'
+    manifest = yaml.safe_load((package_root / 'workflow.yaml').read_text(encoding='utf-8'))
+    names = ['workflow.yaml', *(script['path'] for script in manifest['tool_scripts'])]
+    files = {name: base64.b64encode((package_root / name).read_bytes()).decode() for name in names}
     monkeypatch.chdir(tmp_path)
-    functions = [function for script in yaml.safe_load((ROOT / 'workflows/image-workflow-v2/workflow.yaml').read_text(encoding='utf-8'))['tool_scripts'] for function in script['functions']]
+    functions = [function for script in manifest['tool_scripts'] for function in script['functions']]
     loaded = load_workflow_package_tools({'files': files}, functions, 'image-workflow-v2', 'immutable-test')
     assert set(loaded) == set(functions)
     # Execute the shared helper too: loading alone would not catch a lazy V1 import.

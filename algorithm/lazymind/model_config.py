@@ -344,7 +344,7 @@ def _select_chat_transport(model_config: Dict[str, Any]) -> Dict[str, Any]:
     return selected
 
 
-def inject_model_config(model_config: Optional[Dict[str, Any]]) -> None:
+def inject_model_config(model_config: Optional[Dict[str, Any]], *, request_public_thinking_summary=False) -> None:
     '''Inject per-request model configuration into lazyllm globals.
 
     Delegates to lazyllm.module.llms.model_config_inject. Kept here for
@@ -365,7 +365,7 @@ def inject_model_config(model_config: Optional[Dict[str, Any]]) -> None:
     from lazymind.embedding_options import configure_embedding_options
     from lazymind.provider_request import configure_request_advanced
     configure_embedding_options(normalized)
-    configure_request_advanced(normalized)
+    configure_request_advanced(normalized, request_public_thinking_summary=request_public_thinking_summary)
     if isinstance(normalized, dict):
         import lazyllm
         # LazyLLM routing drops capability metadata; retain only these safe fields per request.

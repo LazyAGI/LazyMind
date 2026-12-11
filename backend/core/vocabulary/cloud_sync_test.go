@@ -95,7 +95,6 @@ func runTestCloud(t *testing.T, s *Service, op CloudOperation) (asyncjob.Result,
 func TestCloudDefaultSaveQueuesBothAndRetriesWithoutDuplicates(t *testing.T) {
 	s, remote := setupCloudService(t)
 	t.Setenv("LAZYMIND_RUNTIME_MODE", "cloud")
-	t.Setenv("LAZYMIND_VOCABULARY_ENABLED", "false")
 	t.Setenv("LAZYMIND_VOCABULARY_ANKI_SYNC_ENABLED", "false")
 	saveTestCloud(t, s, "u", "eudic")
 	saveTestCloud(t, s, "u", "maimemo")

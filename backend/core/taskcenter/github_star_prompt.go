@@ -60,7 +60,7 @@ func GitHubStarPromptConfigFromEnv() (GitHubStarPromptConfig, error) {
 	return GitHubStarPromptConfig{MinSuccessfulTasks: values[0], Cooldown: time.Duration(values[1]) * 24 * time.Hour, MaxPrompts: values[2]}, nil
 }
 
-func githubStarRoot(ctx context.Context, db *gorm.DB, task orm.TaskCenterTask) (string, bool, error) {
+func githubStarRoot(ctx context.Context, db *gorm.DB, task orm.TaskCenterTask, forInvitation bool) (string, bool, error) {
 	if task.ArchivedAt != nil || (task.TaskType != "workflow_run" && task.TaskType != "background_chat" && task.TaskType != "scheduled") {
 		return "", false, nil
 	}
@@ -75,26 +75,35 @@ func githubStarRoot(ctx context.Context, db *gorm.DB, task orm.TaskCenterTask) (
 	if err != nil || resolved.Status != "succeeded" {
 		return "", false, err
 	}
-	if injectedAt, imported := historyinjection.InjectionTime(conversation.Ext); imported {
-		rootCreatedAt := task.CreatedAt
-		if resolved.WorkflowSessionID != nil && *resolved.WorkflowSessionID != "" {
-			var session orm.WorkflowSession
-			err := db.WithContext(ctx).Select("created_at").Where("id=?", *resolved.WorkflowSessionID).Take(&session).Error
-			if err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return "", false, nil
-				}
-				return "", false, err
-			}
-			rootCreatedAt = session.CreatedAt
+	// A paper expansion still counts as completed work toward later invitations.
+	hasWorkflow := resolved.WorkflowSessionID != nil && *resolved.WorkflowSessionID != ""
+	if forInvitation && !hasWorkflow && conversation.SourceType == "academic" {
+		var metadata struct {
+			Task string `json:"academic_task"`
 		}
-		// Imported roots do not count, while new work in the same conversation can.
-		if !rootCreatedAt.After(injectedAt) {
+		if json.Unmarshal(conversation.Ext, &metadata) == nil && metadata.Task == "expansion" {
 			return "", false, nil
 		}
 	}
+	injectedAt, imported := historyinjection.InjectionTime(conversation.Ext)
+	rootCreatedAt := task.CreatedAt
+	if hasWorkflow && (imported || forInvitation) {
+		var session orm.WorkflowSession
+		if err := db.WithContext(ctx).Select("WorkflowID", "CreatedAt").
+			Where("id=?", *resolved.WorkflowSessionID).Find(&session).Error; err != nil {
+			return "", false, err
+		}
+		if forInvitation && session.WorkflowID == "paper_expansion" {
+			return "", false, nil
+		}
+		rootCreatedAt = session.CreatedAt
+	}
+	// Imported roots do not count, while new work in the same conversation can.
+	if imported && !rootCreatedAt.After(injectedAt) {
+		return "", false, nil
+	}
 	key := "task:" + task.ID
-	if resolved.WorkflowSessionID != nil && *resolved.WorkflowSessionID != "" {
+	if hasWorkflow {
 		key = "workflow:" + *resolved.WorkflowSessionID
 	}
 	var output orm.TaskRunOutput
@@ -109,7 +118,7 @@ func githubStarRoot(ctx context.Context, db *gorm.DB, task orm.TaskCenterTask) (
 			return key, true, nil
 		}
 	}
-	if resolved.WorkflowSessionID != nil && *resolved.WorkflowSessionID != "" {
+	if hasWorkflow {
 		var revisions []orm.WorkflowSlotRevision
 		if err := db.WithContext(ctx).Where("session_id=? AND selected=true AND validity <> ?", *resolved.WorkflowSessionID, "stale").Find(&revisions).Error; err != nil {
 			return "", false, err
@@ -123,7 +132,7 @@ func githubStarRoot(ctx context.Context, db *gorm.DB, task orm.TaskCenterTask) (
 	}
 	// Plain background Work stores its result in the exact bound history,
 	// without the scheduled-task output snapshot or a Workflow revision.
-	if task.TaskType == "background_chat" && (resolved.WorkflowSessionID == nil || *resolved.WorkflowSessionID == "") {
+	if task.TaskType == "background_chat" && !hasWorkflow {
 		execution, scoped := readBackgroundExecution(task.ProgressJSON)
 		status, _ := backgroundAggregate(execution)
 		if !scoped || status != "succeeded" {
@@ -185,7 +194,7 @@ func (s GitHubStarPromptService) Claim(ctx context.Context, userID, taskID strin
 		if err := tx.Where("id=? AND user_id=?", taskID, userID).Take(&task).Error; err != nil {
 			return err
 		}
-		key, ready, err := githubStarRoot(ctx, tx, task)
+		key, ready, err := githubStarRoot(ctx, tx, task, true)
 		if err != nil || !ready {
 			return err
 		}
@@ -218,7 +227,7 @@ func (s GitHubStarPromptService) Claim(ctx context.Context, userID, taskID strin
 		}
 		completed := map[string]bool{}
 		for _, candidate := range tasks {
-			root, ok, err := githubStarRoot(ctx, tx, candidate)
+			root, ok, err := githubStarRoot(ctx, tx, candidate, false)
 			if err != nil {
 				return err
 			}

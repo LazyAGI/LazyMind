@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>零号寄存柜</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --page: #fffefa;
+      --ink: #26221e;
+      --muted: #60564b;
+      --line: #d7cfc3;
+      --accent: #704a31;
+      --serif: Georgia, "Songti SC", "Noto Serif CJK SC", SimSun, serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.65 var(--serif); }
+    .reading-page { max-width: 46rem; margin-inline: auto; padding: .9rem clamp(1rem, 4.5vw, 2.5rem) 2.65rem; }
+    header { border-top: 2px solid var(--ink); padding-top: .45rem; }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font-size: clamp(2rem, 6.4vw, 3.45rem); line-height: 1.15; padding: .28rem 0 .45rem; }
+    h2 { font-size: 1.25rem; line-height: 1.3; }
+    h3 { font-size: 1rem; line-height: 1.45; }
+    .meta, nav, .scene-no, .edit-tools, .sample-note, summary, .back {
+      font-family: system-ui, "PingFang SC", sans-serif;
+    }
+    .meta, .sample-note, .scene-no { font-size: .77rem; color: var(--muted); }
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .18rem .9rem;
+      border-block: 1px solid var(--line);
+      padding: .32rem 0;
+      font-size: .8rem;
+    }
+    nav a { text-decoration: none; padding-block: .18rem; }
+    nav a:last-child { margin-inline-start: auto; text-decoration: underline; }
+    a { color: var(--accent); text-underline-offset: .18em; }
+    a:hover { text-decoration: underline; }
+    a:focus-visible, label:has(input:focus-visible), summary:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+    }
+    [tabindex="-1"] { scroll-margin-top: .8rem; }
+    .scene { margin-top: 1.9rem; }
+    .scene:first-child { margin-top: .82rem; }
+    .scene-top {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: .35rem 1rem;
+      margin-bottom: .48rem;
+    }
+    .scene-no { margin-inline-end: .38em; font-weight: 500; white-space: nowrap; }
+    .manuscript p, .version p { line-height: 1.67; }
+    .manuscript p + p, #posting-test + p { margin-top: .68rem; }
+    :lang(zh-CN) .manuscript p, :lang(zh-CN) .version p { line-height: 1.82; }
+    .sample-note { margin-top: .65rem; }
+    .edit-tools { display: flex; gap: .4rem .8rem; align-items: baseline; flex-wrap: wrap; font-size: .78rem; }
+    .edit-tools label { display: inline-flex; gap: .3rem; align-items: center; color: var(--accent); cursor: pointer; }
+    .edit-tools input { accent-color: var(--accent); margin: 0; }
+    .passage-trial { display: none; border-inline-start: 2px solid var(--accent); padding-inline-start: .7rem; }
+    .scene:has(#pov-trial:checked) .passage-original { display: none; }
+    .scene:has(#pov-trial:checked) .passage-trial { display: block; }
+    .editor, .production {
+      margin-top: 1.8rem;
+      padding-top: .8rem;
+      border-top: 1px solid var(--line);
+    }
+    .editor > p { margin-top: .38rem; }
+    .versions {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: .8rem 1.15rem;
+      margin: .7rem 0;
+    }
+    .version { border-block-start: 1px solid var(--line); padding-block-start: .38rem; }
+    .version p { margin-top: .32rem; }
+    .back { display: inline-block; margin-top: .5rem; font-size: .83rem; }
+    summary { cursor: pointer; color: var(--accent); font-weight: 650; font-size: .86rem; }
+    details h3 { margin-top: .7rem; }
+    details p { margin-top: .22rem; }
+    details ol { margin-block: .4rem 0; padding-inline-start: 1.45rem; }
+    @media (max-width: 25rem) {
+      nav a:last-child { margin-inline-start: 0; }
+      .versions { grid-template-columns: 1fr; }
+    }
+    @media print {
+      body { background: white; }
+      nav, .edit-tools, .editor, .production { display: none; }
+    }
+  </style>
+</head>
+<body>
+<main class="reading-page">
+  <header>
+    <p class="meta">青少年悬疑短篇 · 示例成稿</p>
+    <h1>零号寄存柜</h1>
+  </header>
+  <nav aria-label="章节与修订">
+    <a href="#act-1">纸签</a>
+    <a href="#act-2">搁板</a>
+    <a href="#act-3">试投</a>
+    <a href="#act-4">署名</a>
+    <a href="#revision">修订对照</a>
+  </nav>
+
+  <article class="manuscript" aria-label="零号寄存柜">
+    <section class="scene" id="act-1" aria-labelledby="act-1-title" tabindex="-1">
+      <div class="scene-top">
+        <h2 id="act-1-title"><span class="scene-no">第一幕</span> 纸签</h2>
+      </div>
+      <p>闭馆前半小时，阿宁把“明日照常开放”的牌子从门上摘下来。今天以后，列车从河对岸的新站发车。旧候车室会留下长椅和挂钟，钥匙则要还给陆师傅。</p>
+      <p>她刚擦过零号寄存柜的玻璃，柜底还是空的。等她从里间抱回一盒展览用的铅笔，那里已经躺着一只折得扁扁的纸船。</p>
+      <p>玻璃门上贴着她早晨签过名的封条。姓氏最后一笔从纸签拖到木框上，墨迹连得好好的。阿宁贴近玻璃，看见纸船侧面压着一行铅笔字：“把地图翻过来，再关灯。”</p>
+      <p>展厅尽头的河湾图把两条河画得一肥一瘦，码头像一只鸭掌。展牌写着“沈站长绘，一九七八年”。阿宁照旧目录抄了这行字。去年展览的照片就夹在地图旁，照片里的展牌也这么写。鸭掌她临了四遍才像，名字只抄了一遍。</p>
+    </section>
+
+    <section class="scene" id="act-2" aria-labelledby="act-2-title" tabindex="-1">
+      <div class="scene-top">
+        <h2 id="act-2-title"><span class="scene-no">第二幕</span> 搁板</h2>
+      </div>
+      <p>陆师傅来收钥匙。听完她说的事，他蹲下去，指着纸船翘起的一角。纸边缺了小小的一个 V。阿宁见过那种形状。来抄末班时刻的乘客有时把纸片和铅笔一起还给她。那种纸边常少一颗小牙，她还以为是哪家的孩子咬的。</p>
+      <p>候车厅里，一位提菜篮的老太太趴在公共时刻表下面，借着木搁板写地址。写完，她把纸一推，纸角挂在搁板靠墙的一颗扁钉上。老太太往回一扯，纸上也多了个 V。她用拇指抹平纸角，像是这动作做过很多遍。</p>
+      <p>零号柜就在墙的另一边。阿宁贴耳听了听。刚才在里间收铅笔时，木墙传来一前一后两声，先脆后闷。她当时还以为有人走过空厅，手杖先落地，鞋跟随后。</p>
+    </section>
+
+    <section class="scene" id="act-3" aria-labelledby="act-3-title" tabindex="-1">
+      <div class="scene-top">
+        <h2 id="act-3-title"><span class="scene-no">第三幕</span> 试投</h2>
+        <div class="edit-tools">
+          <label><input id="pov-trial" type="checkbox" aria-controls="posting-test"> 在正文试读第一人称</label>
+        </div>
+      </div>
+      <div id="posting-test" aria-live="polite" aria-atomic="true">
+        <p class="passage-original">阿宁抽出一张写坏的展签，对折两次，沿搁板往墙缝里送。纸边擦过扁钉，裂出一个小缺口。她松开手。隔着木板传来两声轻响，头一声脆，后一声闷。</p>
+        <p class="passage-trial">我把写坏的展签对折，再对折，顺着搁板推到底。纸边在扁钉上绷了一下，我的指腹摸到刚裂开的缺口。我贴着木板松手。嗒。紧挨着一声咚，像有什么在木头里闷闷地碰了一下。</p>
+      </div>
+      <p>她绕回展厅。纸船旁多了一个白色小方块，朝上的一面露着她写废的“湾”字。她让陆师傅从搁板那头打手电，柜子顶角漏出一线光。光从早年的还票口射进来。搁板靠墙的缝就是投口，时刻表挂下来时遮住了大半。纸先打到斜放的铁皮上，再滑到木制柜底。陆师傅记得那块铁皮。他给还票口钉过一颗新钉，后来换了票，才没人从这里递东西。</p>
+    </section>
+
+    <section class="scene" id="act-4" aria-labelledby="act-4-title" tabindex="-1">
+      <div class="scene-top">
+        <h2 id="act-4-title"><span class="scene-no">第四幕</span> 署名</h2>
+      </div>
+      <p>两个人把河湾图从墙钩上抬下来。背面牛皮纸封套里夹着半页方格纸，三个人名各占一行：“制图，赵禾、余真、方秋。河湾中学初三。”下方有一行蓝墨水：“收图人，沈”，旁边写着一九七八年十月。方秋的“秋”挤在格子边，墨已经淡了。阿宁放低手电，看清笔尖当年压进纸里的凹痕，才把三个名字念出来。</p>
+      <p>提菜篮的老太太一直坐在长椅上。陆师傅说出方秋两个字时，她把手放在了搁板上。她说那只鸭掌是她画的。到了街口，外地人认不全街名，三个人就给码头画了个能指给车夫看的记号。阿宁问她为什么投纸船。方秋看着地图背面说：“上回我开口，他们让我找凭据。我想请你们自己翻过来，看一眼。”</p>
+      <p>阿宁没扔写错的展牌。她在背面写上三个名字，又添了一行沈站长收图的日期，把卡斜立在地图旁，让两面都看得见。方格纸就夹在卡边。末班车已经开走了，窗上只映着三个人的影子。方秋弯下腰，把新写的字逐行读完，才提起菜篮。</p>
+    </section>
+  </article>
+
+  <section class="editor" id="revision" aria-labelledby="revision-title" tabindex="-1">
+    <h2 id="revision-title">修订对照</h2>
+    <p><strong>试改约定。</strong> 编辑只指定第三幕首段改为第一人称。保留折纸、缺口和两声轻响，把投递路径的揭晓留给下一段。</p>
+    <div class="versions">
+      <section class="version" aria-labelledby="original-title">
+        <h3 id="original-title">原稿 · 第三人称</h3>
+        <p>阿宁抽出一张写坏的展签，对折两次，沿搁板往墙缝里送。纸边擦过扁钉，裂出一个小缺口。她松开手。隔着木板传来两声轻响，头一声脆，后一声闷。</p>
+      </section>
+      <section class="version" aria-labelledby="trial-title">
+        <h3 id="trial-title">试读稿 · 第一人称</h3>
+        <p>我把写坏的展签对折，再对折，顺着搁板推到底。纸边在扁钉上绷了一下，我的指腹摸到刚裂开的缺口。我贴着木板松手。嗒。紧挨着一声咚，像有什么在木头里闷闷地碰了一下。</p>
+      </section>
+    </div>
+    <p>原稿从旁观察阿宁放手。试读稿把视点拉近到她的指腹和耳朵，让读者先感到纸边一顿，再听见两声轻响。</p>
+    <a class="back" href="#act-3">返回第三幕 · 试投</a>
+  </section>
+
+  <footer class="production">
+    <details>
+      <summary>查看编辑约稿与四幕大纲</summary>
+      <h3>编辑约稿</h3>
+      <p>给 13–17 岁读者的虚构选集约稿。闭馆前，学生志愿者阿宁在封着纸签的寄存柜里发现留言。让读者先看到 V 形缺口、时刻表下的写字搁板，并听见先脆后闷的两声。用一次可以重做的试投验证纸条路径，再以展品本身核对地图署名。</p>
+      <p class="sample-note">约稿附件 · mystery-editor-brief.zh-CN.md</p>
+      <h3>四幕大纲</h3>
+      <ol>
+        <li><strong>纸签</strong> · 完整的签名封条把谜题限定在玻璃门之外。</li>
+        <li><strong>搁板</strong> · 纸上的缺口、搁板上的钉和木墙传来的声音指向同一处。</li>
+        <li><strong>试投</strong> · 用带字的废展签复现两声轻响，再隔着玻璃认出那张纸。</li>
+        <li><strong>署名</strong> · 核对地图背面的署名，留存旧展牌和更正。</li>
+      </ol>
+    </details>
+  </footer>
+</main>
+</body>
+</html>

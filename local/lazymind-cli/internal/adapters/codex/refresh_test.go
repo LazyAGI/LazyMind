@@ -13,6 +13,7 @@ import (
 	"lazymind/agentconnector/internal/codexplugin"
 	"lazymind/agentconnector/internal/credentials"
 	"lazymind/agentconnector/internal/mcpbridge"
+	"lazymind/agentconnector/internal/workflowconnector/connectortest"
 	"lazymind/agentconnector/internal/workflowhost"
 )
 
@@ -44,6 +45,7 @@ func TestPluginRefreshUpdatesFilesWithoutDesktopLifecycleOrPairingChange(t *test
 		t.Fatal(err)
 	}
 	self := writeExecutable(t, root, "lazymind", "#!/bin/sh\nexit 0\n")
+	connectortest.WriteMinimalPackage(t, self, "codex")
 	node := writeExecutable(t, root, "node", "#!/bin/sh\necho v22.23.0\n")
 	t.Setenv("LAZYMIND_NODE_BIN", node)
 	binary := writeExecutable(t, root, "codex", `#!/bin/sh
@@ -89,6 +91,9 @@ exit 1
 	previous, _ := json.Marshal(record)
 	if err := os.WriteFile(filepath.Join(pluginRoot, ".lazymind-installation.json"), previous, 0600); err != nil {
 		t.Fatal(err)
+	}
+	if !adapter.pluginEnabled() {
+		t.Fatal("an enabled registration with older resources was treated as uninstalled")
 	}
 	if result := adapter.Refresh(t.Context()); result.State != agentintegration.Enabled || result.Enabled == nil || !*result.Enabled || !strings.Contains(result.Message, "without restarting Codex") {
 		t.Fatalf("refresh failed: %+v", result)

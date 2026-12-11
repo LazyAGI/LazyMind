@@ -625,12 +625,6 @@
     background: #f8fafc;
     border-color: #e2e8f0;
     opacity: 0.72;
-
-    .model-provider-limited-tag-wrap {
-      pointer-events: auto;
-      cursor: help;
-      display: inline-flex;
-    }
   }
 }
 
@@ -704,27 +698,6 @@
   }
 }
 
-.model-provider-limited-tag-wrap {
-  flex: 0 0 auto;
-  display: inline-flex;
-  cursor: help;
-}
-
-.model-provider-limited-tag.ant-tag {
-  margin: 0;
-  border: 0;
-  border-radius: 999px;
-  background: #fff7ed;
-  color: #c2410c;
-  font-size: 12px;
-  font-weight: 800;
-  pointer-events: none;
-}
-
-.model-provider-limited-tag-wrap {
-  display: inline-flex;
-}
-
 .model-provider-cloud-service-row {
   background: #fbfdff;
 }
@@ -775,11 +748,6 @@
   background: #eef6ff;
   color: #2563eb;
   font-size: 14px;
-}
-
-.model-provider-share-switch.ant-switch {
-  flex: 0 0 auto;
-  margin-left: auto;
 }
 
 .model-provider-ready-indicator {
@@ -4299,6 +4267,9 @@
     background: var(--provider-blue-soft);
     font-weight: 600;
   }
+  &.is-capability-match {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--provider-blue) 38%, transparent);
+  }
   > i {
     width: 5px;
     height: 5px;
@@ -4378,8 +4349,8 @@
   align-items: center;
   gap: 4px;
 }
-.provider-workspace-key-actions { margin-left: auto; }
-.provider-workspace-api-keys { padding-block: 12px 8px; }
+.provider-workspace-key-actions { margin-left: auto; flex-wrap: wrap; gap: 8px; }
+.provider-workspace-api-keys { padding-block: 8px; }
 .provider-workspace-detail {
   display: flex;
   flex-direction: column;
@@ -4553,9 +4524,10 @@
 }
 .provider-workspace-key-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  margin-top: 12px;
+  margin-bottom: 8px;
   min-height: 32px;
   > strong {
     font-weight: 500;
@@ -4629,6 +4601,11 @@
   flex-wrap: wrap;
   padding-block: 10px;
 }
+.provider-workspace-action.ant-btn {
+  flex-shrink: 0;
+  height: var(--provider-control-size);
+  white-space: nowrap;
+}
 .provider-workspace-model-toolbar {
   display: flex;
   align-items: center;
@@ -4641,11 +4618,6 @@
     width: 180px;
     min-width: 100px;
     min-height: var(--provider-control-size);
-  }
-  .provider-workspace-fetch-models.ant-btn {
-    flex-shrink: 0;
-    height: var(--provider-control-size);
-    white-space: nowrap;
   }
 }
 .provider-workspace-models-error {

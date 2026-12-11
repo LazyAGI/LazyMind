@@ -251,6 +251,75 @@ class StyleRenderingRecipeTest(unittest.TestCase):
         self.assertFalse(slots['generate_background_images']['exposed'])
 
 
+class DecisionEvidenceTest(unittest.TestCase):
+    def test_long_attachments_leave_room_for_later_decisions(self):
+        documents = [('history', 'a' * 1000), ('notes', 'b' * 200), ('decision', 'Confirmed.')]
+        self.assertEqual(run_stage._raw_doc_excerpts(documents, max_chars=20),
+                         [('history', 'a' * 7), ('notes', 'b' * 7), ('decision', 'Confir')])
+        self.assertEqual(run_stage._raw_doc_excerpts(documents, max_chars=100),
+                         [('history', 'a' * 45), ('notes', 'b' * 45), ('decision', 'Confirmed.')])
+
+    def test_misattributed_decision_is_retried_and_correct_page_evidence_is_retained(self):
+        with tempfile.TemporaryDirectory() as temp:
+            deck = Path(temp)
+            raw = deck / 'raw.json'
+            raw.write_text(json.dumps({'documents': [
+                {'path': 'status.csv', 'text': 'Alpha,open\nBeta,open'},
+                {'path': 'decisions.txt', 'text': 'Beta is deferred until the review.'},
+            ]}))
+            (deck / 'info_pack.json').write_text(json.dumps({'raw_document_excerpts': {
+                'enabled': True, 'path': str(raw)}}))
+            (deck / 'task_pack.json').write_text('{"params":{"page_count":1}}')
+            quote = 'Beta is deferred until the review.'
+            def reply(source):
+                return json.dumps({'pages': [{'title': 'Pending items', 'decision_evidence': [
+                    {'source': source, 'quote': quote}]}]})
+            with patch.object(run_stage, 'llm', side_effect=[reply('status.csv'), reply('decisions.txt')]) as model:
+                code, _ = run_stage._capture_cmd(run_stage.cmd_outline, deck, content_only=True)
+            self.assertEqual(code, 0)
+            self.assertEqual(model.call_count, 2)
+            self.assertIn('decision quote', json.loads(model.call_args.args[1])['validation_error'])
+            outline = json.loads((deck / 'outline.json').read_text())
+            page = outline['pages'][0]
+            self.assertEqual(outline['source_decisions'], [{'source': 'decisions.txt', 'quote': quote}])
+            query = run_stage._build_deterministic_page_query({'page_outline': page, 'page_no': 1})
+            # A summary without its own citations must still see the exception
+            # verified on the decision page.
+            summary = run_stage._build_deterministic_page_query(
+                {'page_outline': {'title': 'Summary'}, 'page_no': 2, 'source_decisions': outline['source_decisions']})
+            self.assertIn(quote, summary)
+            self.assertIn('SOURCE DECISIONS', query)
+            self.assertIn(quote, query)
+            self.assertNotIn('decision_evidence', query)
+
+    def test_unsupported_rewording_and_missing_negation_are_rejected(self):
+        excerpts = [('decision.txt', 'The expansion is not approved.')]
+        page = {'decision_evidence': [{'source': 'decision.txt', 'quote': 'The expansion is approved.'}]}
+        with self.assertRaisesRegex(ValueError, 'verbatim'):
+            run_stage._validate_decision_evidence([page], excerpts)
+        # A verbatim substring alone does not carry its approval polarity.
+        clipped = {'decision_evidence': [{'source': 'decision.txt', 'quote': 'approved'}]}
+        run_stage._validate_decision_evidence([clipped], excerpts)
+        self.assertEqual(clipped['decision_evidence'][0]['quote'], 'The expansion is not approved.')
+        with self.assertRaisesRegex(ValueError, 'one verbatim statement'):
+            run_stage._validate_decision_evidence(
+                [{'decision_evidence': [{'source': 'd', 'quote': 'approval'}]}],
+                [('d', 'A needs approval. B has approval.')])
+        run_stage._validate_decision_evidence([{}, {'decision_evidence': None}], [])
+
+
+class SourceTableEvidenceTest(unittest.TestCase):
+    def test_only_unambiguous_cited_table_is_forwarded_with_its_rows(self):
+        from source_tables import cited_table_excerpts
+        docs = [{'path': 'source.pdf', 'text': 'Table 2: Scores\nName A B\nMethod 1 86.24\nTable 3: Other\nUnrelated 99'}]
+        evidence = cited_table_excerpts('参见表 2。', docs)
+        self.assertEqual(evidence, [{'table': '2', 'source': 'source.pdf',
+                                    'excerpt': 'Table 2: Scores\nName A B\nMethod 1 86.24'}])
+        self.assertEqual(cited_table_excerpts('Table 2.', docs + docs), [])
+        self.assertEqual(cited_table_excerpts('Table 20', docs), [])
+        self.assertEqual(cited_table_excerpts('Overview', docs), [])
+
+
 class OutlineReferenceImageRepairTest(unittest.TestCase):
     def test_empty_image_pool_clears_hallucinated_binding_without_failing(self) -> None:
         pages = [
@@ -263,7 +332,7 @@ class OutlineReferenceImageRepairTest(unittest.TestCase):
         self.assertEqual(repaired, 1)
         self.assertEqual([page["use_image"] for page in pages], [None, None])
 
-    def test_repairs_prose_only_material_reference_and_fills_other_pages(self) -> None:
+    def test_repairs_only_pages_naming_a_material(self) -> None:
         pages = [
             {"page_no": 1, "visual_hints": "封面", "use_image": None},
             {
@@ -281,53 +350,29 @@ class OutlineReferenceImageRepairTest(unittest.TestCase):
 
         repaired = run_stage._ensure_outline_reference_images(pages, images)
 
-        self.assertEqual(repaired, 3)
+        self.assertEqual(repaired, 1)
         self.assertEqual(pages[1]["use_image"], {"reference_image_index": 2})
-        self.assertEqual(pages[0]["use_image"], {"reference_image_index": 0})
-        self.assertEqual(pages[2]["use_image"], {"reference_image_index": 1})
+        self.assertIsNone(pages[0]["use_image"])
+        self.assertIsNone(pages[2]["use_image"])
 
-    def test_collapses_model_generated_image_arrays_to_one_image_per_page(self) -> None:
-        pages = [
-            {
-                "page_no": 1,
-                "use_image": [
-                    {"reference_image_index": 0},
-                    {"reference_image_index": 1},
-                ],
-            },
-            {
-                "page_no": 2,
-                "use_image": [
-                    {"reference_image_index": 2},
-                    {"reference_image_index": 3},
-                ],
-            },
-            {
-                "page_no": 3,
-                "use_image": [
-                    {"reference_image_index": 4},
-                    {"reference_image_index": 5},
-                ],
-            },
-        ]
-        images = [
-            {"reference_image_index": index, "basename": f"material_{index + 1:02d}.jpg"}
-            for index in range(6)
-        ]
-
+    def test_preserves_ordered_multi_image_pages_and_exact_filenames(self):
+        pages = [{'use_image': [{'reference_image_index': 9}, {'reference_image_index': 0}]},
+                 {'visual_hints': '展示 img-01、img-10 和 img-11', 'use_image': None}]
+        images = [{'reference_image_index': index, 'basename': f'img-{index + 1:02d}.png'}
+                  for index in range(11)]
         repaired = run_stage._ensure_outline_reference_images(pages, images)
+        self.assertEqual(repaired, 1)
+        self.assertEqual([[ref['reference_image_index'] for ref in page['use_image']] for page in pages],
+                         [[9, 0], [0, 9, 10]])
 
-        self.assertEqual(repaired, 3)
-        self.assertEqual(
-            [page["use_image"] for page in pages],
-            [
-                {"reference_image_index": 0},
-                {"reference_image_index": 2},
-                {"reference_image_index": 4},
-            ],
-        )
+    def test_gallery_with_filename_captions_retains_all_selected_materials(self):
+        images = [{'reference_image_index': i, 'basename': f'photo-{i}.png'} for i in range(2)]
+        page = {'use_image': {'reference_image_index': 0}, 'visual_hints': '两张图左右并列',
+                'bullets': [{'head': 'photo-0.png'}, {'head': 'photo-1.png'}]}
+        run_stage._ensure_outline_reference_images([page], images)
+        self.assertEqual(page['use_image'], [{'reference_image_index': i} for i in range(2)])
 
-    def test_preserves_pool_a_and_repairs_invalid_or_duplicate_pool_b(self) -> None:
+    def test_preserves_explicit_reuse_and_never_substitutes_an_unrelated_image(self) -> None:
         pages = [
             {"page_no": 1, "use_image": {"doc_index": 0, "image_index": 1}},
             {"page_no": 2, "use_image": {"reference_image_index": 4}},
@@ -341,10 +386,10 @@ class OutlineReferenceImageRepairTest(unittest.TestCase):
 
         repaired = run_stage._ensure_outline_reference_images(pages, images)
 
-        self.assertEqual(repaired, 3)
+        self.assertEqual(repaired, 1)
         self.assertEqual(pages[0]["use_image"], {"doc_index": 0, "image_index": 1})
         self.assertEqual(pages[1]["use_image"], {"reference_image_index": 4})
-        self.assertEqual(pages[2]["use_image"], {"reference_image_index": 7})
+        self.assertEqual(pages[2]["use_image"], {"reference_image_index": 4})
         self.assertIsNone(pages[3]["use_image"])
 
 
@@ -610,6 +655,28 @@ class PagePromptModeTest(unittest.TestCase):
             self.assertIn('export-safe-style-recipe-v1', query)
             self.assertIn("shared by every slide", query)
 
+    def test_gallery_rejects_a_page_missing_one_of_two_bound_figures(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            deck = self._deck(root)
+            first = self._attach_reference_image(deck, root)
+            second = root / 'second.png'
+            second.write_bytes(first.read_bytes())
+            (deck / 'info_pack.json').write_text(json.dumps({'user_assets': {
+                'reference_images': [str(first), str(second)]}}))
+            outline = json.loads((deck / 'outline.json').read_text())
+            outline['pages'][0]['use_image'] = [{'reference_image_index': 0}, {'reference_image_index': 1}]
+            (deck / 'outline.json').write_text(json.dumps(outline))
+            response = ('<!doctype html><html><body><img src="../images/page_001_inherited.png">'
+                        '<img data-src="../images/page_001_inherited_2.png">'
+                        '<!-- <img src="../images/page_001_inherited_2.png"> --></body></html>')
+            with patch.object(run_stage, 'llm', return_value=response) as generator:
+                status, info = run_stage._capture_cmd(run_stage.cmd_page_html, deck, 1)
+            self.assertNotEqual(status, 0)
+            self.assertIn('inherited_2.png', info['error'])
+            self.assertIn('inherited_2.png', generator.call_args_list[1].args[1])
+            self.assertFalse((deck / 'pages/page_001.html').exists())
+
     def test_editable_brief_passes_collected_image_and_repairs_omission(self) -> None:
         missing = "<!DOCTYPE html><html><body><div class='wrapper'><div id='bg'></div><div id='ct'><div class='image-section'></div></div></div></body></html>"
         repaired = "<!DOCTYPE html><html><body><div class='wrapper'><div id='bg'></div><div id='ct'><img data-el='image-1' src='images/page_001_inherited.png'></div></div></body></html>"
@@ -697,7 +764,7 @@ class CombinedStyleOutlineTest(unittest.TestCase):
                     'design_style': {'id': 3}, 'palette': {'primary': '#008000'},
                     'typography': {'heading_font': 'Arial'},
                 },
-                'outline': {'pages': [{'page_no': 1, 'title': '周末'}]},
+                'outline': {'pages': [{'page_no': 1, 'title': '周末', 'use_image': {'reference_image_index': 0}}]},
             })) as model:
                 code, result = run_stage._capture_cmd(run_stage.cmd_outline, deck, generate_style=True)
             self.assertEqual(code, 0)
@@ -787,7 +854,7 @@ class DeferredStyleTest(unittest.TestCase):
                 'user_query': '米白绿色，大图少字',
                 'user_assets': {'reference_images': [str(image)]},
             }))
-            with patch.object(run_stage, 'llm', return_value='{"pages":[{"title":"周末"}]}') as model:
+            with patch.object(run_stage, 'llm', return_value='{"pages":[{"title":"周末","use_image":{"reference_image_index":0}}]}') as model:
                 code, _ = run_stage._capture_cmd(run_stage.cmd_outline, deck, content_only=True)
             self.assertEqual(code, 0)
             self.assertFalse((deck / 'style_spec.json').exists())

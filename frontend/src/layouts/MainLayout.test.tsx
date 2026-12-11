@@ -155,14 +155,14 @@ describe("MainLayout conversation removal", () => {
     expect(readChatConversationFilters()).toEqual({ filter: "normal", sources: ["codex", "workbuddy"] });
   });
 
-  it("shows only the major and minor desktop version instead of the web build version", async () => {
+  it("shows the desktop patch version without the prerelease suffix", async () => {
     vi.stubEnv("VITE_APP_VERSION", "0.5.0");
     vi.stubGlobal("lazymindDesktop", { appVersion: async () => "0.6.2-beta.1" });
     try {
       render(<MemoryRouter><MainLayout /></MemoryRouter>);
-      expect(await screen.findByText("v0.6")).toBeVisible();
+      expect(await screen.findByText("v0.6.2")).toBeVisible();
       expect(screen.queryByText(/beta/)).not.toBeInTheDocument();
-      expect(screen.queryByText("v0.5")).not.toBeInTheDocument();
+      expect(screen.queryByText("v0.5.0")).not.toBeInTheDocument();
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
@@ -174,12 +174,12 @@ describe("MainLayout conversation removal", () => {
     vi.stubGlobal("lazymindDesktop", undefined);
     try {
       render(<MemoryRouter><MainLayout /></MemoryRouter>);
-      expect(await screen.findByText("v0.5")).toBeVisible();
+      expect(await screen.findByText("v0.5.1")).toBeVisible();
       expect(screen.queryByText(/alpha/)).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "layout.collapseMenu" }));
-      expect(screen.queryByText("v0.5")).not.toBeInTheDocument();
+      expect(screen.queryByText("v0.5.1")).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "layout.expandMenu" }));
-      expect(screen.getByText("v0.5")).toBeVisible();
+      expect(screen.getByText("v0.5.1")).toBeVisible();
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
@@ -192,7 +192,7 @@ describe("MainLayout conversation removal", () => {
     vi.stubGlobal("lazymindDesktop", undefined);
     try {
       render(<MemoryRouter><MainLayout /></MemoryRouter>);
-      expect(await screen.findByText("v0.5")).toBeVisible();
+      expect(await screen.findByText("v0.5.1")).toBeVisible();
     } finally {
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
@@ -312,7 +312,7 @@ describe("MainLayout conversation removal", () => {
   it("keeps the home logo free of unread notifications without clearing conversation unread state", () => {
     useConversationUnreadStore.setState({ counts: { current: 2, other: 5 } });
     render(<MemoryRouter initialEntries={["/agent/chat/home/current"]}><MainLayout /></MemoryRouter>);
-    const logo = screen.getByRole("button", { name: "LazyMind", exact: true });
+    const logo = screen.getByRole("button", { name: "LazyMind" });
     expect(logo.querySelector(".ant-badge-count")).not.toBeInTheDocument();
     expect(within(logo).queryByRole("status")).not.toBeInTheDocument();
     expect(useConversationUnreadStore.getState().counts).toEqual({ current: 2, other: 5 });
@@ -369,6 +369,24 @@ describe("MainLayout resizable navigation", () => {
   function resizeHandle() {
     return screen.getByRole("separator", { name: "layout.resizeSidebar" });
   }
+
+  it.each([
+    ["/lib/knowledge/detail/regular", "layout.resourceLib"],
+    ["/cloud-documents", "layout.resourceLib"],
+    ["/document-directories", "layout.resourceLib"],
+    ["/memory-management/skills", "layout.aiEvolution"],
+    ["/task-center", "layout.taskCenter"],
+    ["/agent/chat/home", ""],
+  ])("highlights only the current module on %s", async (path, activeLabel) => {
+    renderLayout(path);
+    await waitFor(() => {
+      for (const label of ["layout.resourceLib", "layout.aiEvolution", "layout.taskCenter"]) {
+        const button = screen.getByRole("button", { name: label });
+        if (label === activeLabel) expect(button).toHaveClass("is-active");
+        else expect(button).not.toHaveClass("is-active");
+      }
+    });
+  });
 
   it.each([
     "/agent/chat/home",

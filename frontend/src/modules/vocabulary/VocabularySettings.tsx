@@ -1,3 +1,4 @@
+import { externalLinkProps } from '@/runtime/externalNavigation';
 import {
   CheckCircleOutlined,
   ExclamationCircleOutlined,
@@ -28,6 +29,7 @@ import {
 } from "./api";
 import "@/modules/agentIntegration/index.scss";
 import CloudVocabularyConnections from "./CloudVocabularyConnections";
+import { ankiConnectionStatus } from "./connectionStatus";
 import VocabularyConnectionGuide from "./VocabularyConnectionGuide";
 import ankiLogo from "./assets/anki.png";
 
@@ -88,13 +90,7 @@ export default function VocabularySettings() {
   const connectInstalled = Boolean(desktop?.connect_installed);
   const connectReady = Boolean(status?.connected);
   const enabled = available && status?.enabled === true;
-  const connectionStatus = !available
-    ? "unavailable"
-    : !connectReady
-      ? "incomplete"
-      : enabled
-        ? "connectedEnabled"
-        : "connectedPaused";
+  const connectionStatus = ankiConnectionStatus(status);
 
   return (
     <div className="external-apps-settings">
@@ -257,7 +253,7 @@ export default function VocabularySettings() {
         footer={
           <Button
             type="primary"
-            href="https://apps.ankiweb.net/"
+            {...externalLinkProps("https://apps.ankiweb.net/")}
             target="_blank"
           >
             {t("ankiSettings.downloadAnki")}

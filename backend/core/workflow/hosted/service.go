@@ -213,9 +213,9 @@ func normalizeOutcome(value string) (string, error) {
 	case "failure", "failed":
 		return "failed", nil
 	case "cancel", "cancelled", "canceled":
-		return "cancelled", nil
+		return "canceled", nil
 	default:
-		return "", &ProtocolError{Code: "INVALID_OUTCOME", Message: "outcome must be succeeded, failed or cancelled"}
+		return "", &ProtocolError{Code: "INVALID_OUTCOME", Message: "outcome must be succeeded, failed or canceled"}
 	}
 }
 
@@ -270,7 +270,7 @@ func (s *Service) Submit(ctx context.Context, owner, sessionID, attemptID string
 	if err != nil || row.SessionID != sessionID {
 		return SubmissionResult{}, &ProtocolError{Code: "EXECUTION_NOT_FOUND", Message: "hosted execution was not found", Cause: err}
 	}
-	if row.Status == "succeeded" || row.Status == "failed" || row.Status == "cancelled" || row.Status == "interrupted" {
+	if row.Status == "succeeded" || row.Status == "failed" || row.Status == "canceled" || row.Status == "interrupted" {
 		if row.Status != status {
 			return SubmissionResult{}, &ProtocolError{Code: attempt.CodeAlreadyTerminal, Message: "hosted execution already has another terminal outcome"}
 		}
@@ -329,7 +329,7 @@ func (s *Service) Submit(ctx context.Context, owner, sessionID, attemptID string
 			code = "EXTERNAL_AGENT_FAILED"
 		}
 		err = s.Attempts.Fail(ctx, attemptID, row.LeaseToken, code, resultJSON)
-	case "cancelled":
+	case "canceled":
 		err = s.Attempts.Cancel(ctx, attemptID, row.LeaseToken)
 	}
 	if err != nil {

@@ -6,9 +6,11 @@ the runtime Supervisor to launch an explicit Workflow SubAgent after acceptance.
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
 import logging
 import os
-import re
+import shutil
 import tempfile
 import types
 import uuid
@@ -75,12 +77,11 @@ def materialize_workflow_package(
     only scripts/*.py from an in-memory pseudo path breaks those tools even though Core
     returned the complete pinned package.  The tree hash makes this cache immutable.
     """
-    safe_workflow = re.sub(r'[^0-9A-Za-z_.-]+', '_', workflow_id).strip('._') or 'workflow'
-    safe_revision = re.sub(r'[^0-9A-Za-z_.-]+', '_', revision_id).strip('._') or 'revision'
-    safe_tree = re.sub(r'[^0-9A-Za-z]+', '', tree_hash)[:64] or 'unhashed'
-    root = Path(tempfile.gettempdir()) / 'lazymind-workflow-packages' / (
-        f'{safe_workflow}@{safe_revision}-{safe_tree}'
-    )
+    runtime_root = os.environ.get('LAZYMIND_RUNTIME_ROOT', '').strip()
+    identity = json.dumps([workflow_id, revision_id, tree_hash, runtime_root], separators=(',', ':'))
+    # Keep the cache root short so bundled relative paths fit on Windows.
+    key = hashlib.sha256(identity.encode('utf-8')).hexdigest()[:32]
+    root = Path(tempfile.gettempdir()) / 'lm-wf' / key
     root.mkdir(parents=True, exist_ok=True)
     resolved_root = root.resolve()
     for relative, encoded in files.items():
@@ -98,10 +99,66 @@ def materialize_workflow_package(
         if target.exists() and target.read_bytes() == raw:
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_name(f'.{target.name}.{os.getpid()}.tmp')
-        temporary.write_bytes(raw)
-        os.replace(temporary, target)
+        temporary = tempfile.NamedTemporaryFile(dir=target.parent, prefix='.wf-', delete=False)
+        try:
+            with temporary:
+                temporary.write(raw)
+            os.replace(temporary.name, target)
+        finally:
+            Path(temporary.name).unlink(missing_ok=True)
+    _materialize_installed_dependencies(root, files, runtime_root)
     return root
+
+
+def _materialize_installed_dependencies(root: Path, files: Dict[str, Any], runtime_root: str) -> None:
+    """Bind exact, already installed Node bundles to an immutable package.
+
+    No install scripts, network resolution, workflow IDs or source-checkout paths
+    are involved. Copying keeps an in-flight revision independent of host upgrades.
+    """
+    if not runtime_root:
+        return
+    installed = Path(runtime_root) / 'deps'
+    for name in sorted(files):
+        if Path(name).name != 'package-lock.json':
+            continue
+        directory = (root / name).parent
+        manifest = directory / 'package.json'
+        if not manifest.is_file() or (directory / 'node_modules').is_dir():
+            continue
+        prefix = str(Path(name).parent / 'node_modules') + '/'
+        if any(path.startswith(prefix) for path in files):
+            continue  # A vendored dependency tree belongs to the pinned package.
+        lock_bytes, manifest_bytes = (root / name).read_bytes(), manifest.read_bytes()
+        lock = json.loads(lock_bytes)
+        dependencies = json.loads(manifest_bytes).get('dependencies') or {}
+        for bundle in sorted(installed.glob('*/package-lock.json')):
+            bundle_manifest = bundle.parent / 'package.json'
+            modules = bundle.parent / 'node_modules'
+            if (not bundle_manifest.is_file() or not modules.is_dir()
+                    or bundle.read_bytes() != lock_bytes or bundle_manifest.read_bytes() != manifest_bytes):
+                continue
+            for dependency in dependencies:
+                package = modules / dependency / 'package.json'
+                if not package.resolve().is_relative_to(modules.resolve()):
+                    raise RuntimeError(f'Unsafe installed dependency path: {dependency}')
+                expected = (lock.get('packages') or {}).get('node_modules/' + dependency, {}).get('version')
+                if not expected or not package.is_file() or json.loads(package.read_bytes()).get('version') != expected:
+                    raise RuntimeError(f'Installed dependency does not match the pinned lock: {dependency}')
+            staging = Path(tempfile.mkdtemp(prefix='.dependencies-', dir=directory))
+            try:
+                shutil.copytree(modules, staging / 'node_modules', symlinks=False)
+                if bundle.read_bytes() != lock_bytes or bundle_manifest.read_bytes() != manifest_bytes:
+                    raise RuntimeError('Installed dependency bundle changed during materialization')
+                try:
+                    os.rename(staging / 'node_modules', directory / 'node_modules')
+                except OSError:
+                    if not (directory / 'node_modules').is_dir():
+                        raise
+                    # Another loader atomically installed the same pinned bundle.
+            finally:
+                shutil.rmtree(staging)
+            break
 
 
 def load_workflow_package_tools(
@@ -416,11 +473,33 @@ class HostWorkflowToolkit:
                 },
                 'command_id': resolved_command_id,
             }
+        adaptive = workflow_state.get('adaptive_run') or {}
+        projection = result.get('projection') or {}
+        if (adaptive.get('result') in {'partial', 'failed'}
+                or (projection.get('completed') and adaptive
+                    and (adaptive.get('result') != 'completed' or adaptive.get('acceptance') != 'passed'))):
+            return {
+                **result, 'status': 'failed', 'outcome': 'workflow_acceptance_failed',
+                'adaptive_run': adaptive,
+                'next_action': {
+                    'tool': None,
+                    'instruction': (
+                        'Final acceptance did not pass. Report the saved results and acceptance status honestly; '
+                        'do not claim completion or retry autonomously. The user may retry explicitly.'
+                    ),
+                },
+                'command_id': resolved_command_id,
+            }
         statuses = result.get('attempt_statuses') if isinstance(result, dict) else None
+        superseded = {
+            str(item.get('task_id') or '') for item in result.get('attempt_results') or []
+            if isinstance(item, dict) and item.get('validity') == 'stale'
+            and adaptive.get('result') in {'running', 'completed'}
+        }
         if isinstance(statuses, dict):
             failed = {
                 str(task_id): str(status) for task_id, status in statuses.items()
-                if str(status) in {'failed', 'cancelled', 'interrupted'}
+                if str(status) in {'failed', 'canceled', 'interrupted'} and str(task_id) not in superseded
             }
             if failed:
                 projection = result.get('projection') if isinstance(result.get('projection'), dict) else {}
@@ -459,7 +538,12 @@ class HostWorkflowToolkit:
                             'Do not advance a downstream step. Never retry a '
                             'media_capability_dependency_missing failure automatically. For other '
                             'failures, decide whether to retry only an '
-                            'exact retryable_steps ID. If automatic_retry_remaining is zero, do '
+                            'exact retryable_steps ID. For WORKFLOW_INPUT_CONFLICT, do not retry the verifier '
+                            'with unchanged inputs: read current state and input provenance, select the exact '
+                            'rewindable producing step, and pass the reported evidence as repair_evidence to '
+                            'advance_step. Recompute affected downstream outputs and verify again. Never overwrite '
+                            'another step\'s artifacts or silently fix only the final report. '
+                            'If automatic_retry_remaining is zero, do '
                             'not retry autonomously; explicitly tell the user that manual retry '
                             'is still available. Report every non-empty failure_reasons value to '
                             'the user in plain language, especially when media generation produced '
@@ -495,7 +579,8 @@ class HostWorkflowToolkit:
         return {
             **result,
             'status': 'completed' if completed else 'active',
-            'outcome': 'workflow_completed' if completed else 'step_succeeded',
+            'outcome': 'workflow_completed' if completed else ('workflow_adjusted' if superseded else 'step_succeeded'),
+            'superseded_attempts': sorted(superseded),
             'ready_steps': ready,
             'ready_step_details': ready_details,
             'approval_by_step': {
@@ -506,14 +591,18 @@ class HostWorkflowToolkit:
                 'instruction': (
                     'Workflow is complete; summarize the final result to the user.'
                     if completed else
-                    'Continue in this same ChatAgent turn by selecting exactly one ID from the '
-                    'returned ready_steps. Never batch IDs or start Workflow SubAgents in '
-                    'parallel; wait for each terminal result before selecting the next step. '
-                    'Stop only for a terminal state, required user input, explicit user '
-                    'boundary, or a failed step decision. If the next Ready '
-                    'Workflow step requires human approval, execute it with advance_step_and_hand_off; '
-                    'approval happens after that step runs, for its result, so do not ask whether '
-                    'to execute the step.'
+                    ('Core committed a dynamic adjustment. Superseded attempts are previous versions, '
+                     'not execution failures. The workflow remains active; use the returned Ready frontier '
+                     'to execute the new revision within the authorized scope. '
+                     if superseded else '')
+                    + ('Continue in this same ChatAgent turn by selecting exactly one ID from the '
+                       'returned ready_steps. Never batch IDs or start Workflow SubAgents in '
+                       'parallel; wait for each terminal result before selecting the next step. '
+                       'Stop only for a terminal state, required user input, explicit user '
+                       'boundary, or a failed step decision. If the next Ready '
+                       'Workflow step requires human approval, execute it with advance_step_and_hand_off; '
+                       'approval happens after that step runs, for its result, so do not ask whether '
+                       'to execute the step.')
                 ),
             },
             'command_id': resolved_command_id,
@@ -618,10 +707,14 @@ class HostWorkflowToolkit:
 
     def create_workflow_draft(self, name: str, files: Dict[str, str], skill_id: str = '',
                               revision_id: str = '', tree_hash: str = '',
-                              source_type: str = '') -> Dict[str, Any]:
+                              source_type: str = '', *, idempotency_key: str = '',
+                              task_context: Optional[Dict[str, Any]] = None,
+                              diagnose: bool = False) -> Dict[str, Any]:
         """Store exact Agent-authored Workflow package files as a draft."""
-        return self._client().create_workflow_draft(
-            name, skill_id, revision_id, tree_hash, files, source_type).result
+        result = self._client().create_workflow_draft(
+            name, skill_id, revision_id, tree_hash, files, source_type,
+            idempotency_key=idempotency_key, task_context=task_context, diagnose=diagnose).result
+        return {**result['draft'], **{key: result[key] for key in ('diagnostics', 'diagnostic_error') if key in result}}
 
     def list_workflow_drafts(self) -> Dict[str, Any]:
         """List Workflow drafts owned by the current user."""
@@ -638,8 +731,26 @@ class HostWorkflowToolkit:
     def update_workflow_draft_file(self, draft_id: str, path: str, content: str,
                                    expected_version: int) -> Dict[str, Any]:
         """Store one exact Agent-authored file with optimistic version checking."""
-        return self._client().update_workflow_draft_file(
+        result = self._client().update_workflow_draft_file(
             draft_id, path, content, expected_version).result
+        return result['draft']
+
+    def update_workflow_draft_files(self, draft_id: str, files: Dict[str, str], expected_version: int,
+                                    *, diagnose: bool = True, request_update: str = '',
+                                    task_context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Save the package patch and diagnose the exact saved version once."""
+        result = self._client().update_workflow_draft_files(
+            draft_id, files, expected_version, diagnose=diagnose, request_update=request_update,
+            **({'task_context': task_context} if task_context is not None else {})).result
+        return {**result['draft'], **{key: result[key] for key in ('diagnostics', 'diagnostic_error') if key in result}}
+
+    def start_workflow_draft(self, draft_id: str, expected_version: int, request_context: str,
+                             workflow_mode: str, input_bindings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Execute a local draft without adding it to the published catalog."""
+        started = self._client().start_workflow_draft(
+            draft_id, expected_version, self._origin_ref, request_context, workflow_mode, input_bindings).result
+        ready = self.get_ready_steps(str(started['session_id']))
+        return {**started, **ready}
 
     def validate_workflow_draft(self, draft_id: str) -> Dict[str, Any]:
         """Run the deterministic Workflow compiler; never repair with an internal model."""
@@ -678,7 +789,7 @@ class HostWorkflowToolkit:
             self.delete_artifact, self.list_skills, self.get_skill_conversion_context,
             self.create_workflow_draft, self.list_workflow_drafts,
             self.get_workflow_draft, self.delete_workflow_draft,
-            self.update_workflow_draft_file,
+            self.update_workflow_draft_file, self.update_workflow_draft_files,
             self.validate_workflow_draft, self.get_workflow_diagnostics,
             self.publish_workflow, self.list_workflow_versions,
             self.archive_workflow, self.restore_workflow,

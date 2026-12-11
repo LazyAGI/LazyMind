@@ -186,7 +186,7 @@ func (h formulaExplanationHandler) explain(r *http.Request, request formulaReadi
 	if err != nil {
 		return formulaExplanation{}, "", formulaExplanationFailure{500, "Cannot read the PDF structure. Retry later."}
 	}
-	if state.Status != "ready" || state.Document == nil {
+	if state.Document == nil {
 		return formulaExplanation{}, "", formulaExplanationFailure{409, "Parse the original PDF before requesting a formula explanation."}
 	}
 	if state.Document.Version != 1 || state.Document.CoordinateSpace != "normalized_top_left" {
@@ -318,12 +318,16 @@ func (h formulaExplanationHandler) explain(r *http.Request, request formulaReadi
 		result.Model = modelName
 		result.Warnings = formulaExplanationWarnings(request.Language)
 		if err := saveFormulaExplanation(cacheDir, cachePath, result); err != nil {
+			result.notSaved = true
 			result.Warnings = append(result.Warnings, "The explanation could not be cached; a later request may regenerate it.")
 		}
 		return result, nil
 	})
 	if flightErr != nil {
 		return formulaExplanation{}, "", flightErr
+	}
+	if ctx.Value(readingCallCounterKey{}) != nil && result.notSaved {
+		return formulaExplanation{}, "", errStudyResultNotSaved
 	}
 	if shared {
 		return result, "shared", nil

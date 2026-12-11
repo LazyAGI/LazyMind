@@ -48,7 +48,6 @@ x-core-env: &core-env
   # production deployments should leave this unset/false.
   MIGRATION_RECONCILE_UNKNOWN_DEV_HISTORY: ${MIGRATION_RECONCILE_UNKNOWN_DEV_HISTORY:-true}
   LAZYMIND_PREFERENCE_CONTEXT_MAX_CHARS: ${LAZYMIND_PREFERENCE_CONTEXT_MAX_CHARS:-5000}
-  LAZYMIND_VOCABULARY_ENABLED: ${LAZYMIND_VOCABULARY_ENABLED:-true}
   # Anki is an optional local integration; cloud vocabulary remains available.
   LAZYMIND_VOCABULARY_ANKI_SYNC_ENABLED: ${LAZYMIND_VOCABULARY_ANKI_SYNC_ENABLED:-false}
   LAZYMIND_ANKI_CONNECT_URL: ${LAZYMIND_ANKI_CONNECT_URL:-http://host.docker.internal:8765}
@@ -632,7 +631,6 @@ services:
       dockerfile: Dockerfile
       args:
         <<: *mirror-args
-        VITE_VOCABULARY_ENABLED: ${LAZYMIND_VOCABULARY_ENABLED:-true}
     ports:
       - "${LAZYMIND_FRONTEND_PORT:-8090}:80"
     expose:
@@ -1046,6 +1044,9 @@ services:
       LAZYMIND_WORKFLOWS_DIR: /app/workflows
       LAZYMIND_PAPER_REVIEW_MIN_PAPER_COUNT: ${LAZYMIND_PAPER_REVIEW_MIN_PAPER_COUNT:-12}
       LAZYMIND_PAPER_REVIEW_MAX_PAPER_COUNT: ${LAZYMIND_PAPER_REVIEW_MAX_PAPER_COUNT:-20}
+      SCIVERSE_API_KEY: ${SCIVERSE_API_KEY:-}
+      OPENALEX_API_KEY: ${OPENALEX_API_KEY:-}
+      SERPAPI_API_KEY: ${SERPAPI_API_KEY:-}
       LAZYMIND_OUTPUT_EDITABLE_PPT: ${LAZYMIND_OUTPUT_EDITABLE_PPT:-false}
       LAZYMIND_PPT_EXPORT_URL: ${LAZYMIND_PPT_EXPORT_URL:-http://ppt-export:8099}
       <<: [*runtime-home, *trace-config, *proxy-env, *db-conn, *core-db-conn, *llm-api-keys, *upload-paths, *ocr-env, *cache-env]

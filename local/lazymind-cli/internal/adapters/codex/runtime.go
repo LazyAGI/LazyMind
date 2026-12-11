@@ -25,7 +25,7 @@ type RuntimeStatus struct {
 
 type runtimeCandidate struct{ path, source string }
 
-func runtimeCandidates(configured string) ([]runtimeCandidate, error) {
+func runtimeCandidates(ctx context.Context, configured string) ([]runtimeCandidate, error) {
 	explicit := strings.TrimSpace(configured)
 	if explicit == "" {
 		explicit = strings.TrimSpace(connectorconfig.Value("LAZYMIND_CODEX_BIN"))
@@ -43,7 +43,10 @@ func runtimeCandidates(configured string) ([]runtimeCandidate, error) {
 		return []runtimeCandidate{{explicit, "explicit"}}, nil
 	}
 	var candidates []runtimeCandidate
-	desktops, _ := agentexec.FindDesktopApplications(codexDesktopApplication())
+	desktops, _ := agentexec.FindDesktopApplications(ctx, codexDesktopApplication())
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var bundled []string
 	for _, desktop := range desktops {
 		if strings.EqualFold(filepath.Ext(desktop), ".app") {
@@ -67,8 +70,8 @@ func runtimeCandidates(configured string) ([]runtimeCandidate, error) {
 }
 
 // Metadata discovery must not start executables merely to render an Assistant card.
-func findBinary(configured string) (string, error) {
-	candidates, err := runtimeCandidates(configured)
+func findBinary(ctx context.Context, configured string) (string, error) {
+	candidates, err := runtimeCandidates(ctx, configured)
 	if err != nil {
 		return "", err
 	}
@@ -85,7 +88,7 @@ func findBinary(configured string) (string, error) {
 }
 
 func resolveRuntime(ctx context.Context, configured string) (runtimeCandidate, error) {
-	candidates, err := runtimeCandidates(configured)
+	candidates, err := runtimeCandidates(ctx, configured)
 	if err != nil {
 		return runtimeCandidate{}, err
 	}
@@ -117,7 +120,11 @@ func resolveRuntime(ctx context.Context, configured string) (runtimeCandidate, e
 }
 
 func FindBinary(configured string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	return findRunnableBinary(context.Background(), configured)
+}
+
+func findRunnableBinary(ctx context.Context, configured string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	candidate, err := resolveRuntime(ctx, configured)
 	if err != nil {

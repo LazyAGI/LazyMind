@@ -6,6 +6,7 @@ import (
 	"gorm.io/gorm"
 	"lazymind/core/acl"
 	"lazymind/core/common/orm"
+	"lazymind/core/paperguide"
 	"sort"
 	"time"
 )
@@ -190,9 +191,9 @@ func (s *ResourceService) Delete(ctx context.Context, op ResourceOperationContex
 	return s.deleteWithRelatedMutation(ctx, op, req, nil)
 }
 
-// DeleteWithRelatedMutation commits a domain mutation and document tombstones
-// in one transaction. Cleanup begins only after the transaction commits.
-func (s *ResourceService) DeleteWithRelatedMutation(ctx context.Context, op ResourceOperationContext, req DeleteResourcesRequest, related func(*gorm.DB) error) (ResourceOperationResult, error) {
+// DeleteLibraryOriginals commits the paper library mutation and document
+// tombstones together. Cleanup begins only after the transaction commits.
+func (s *ResourceService) DeleteLibraryOriginals(ctx context.Context, op ResourceOperationContext, req DeleteResourcesRequest, related func(*gorm.DB) error) (ResourceOperationResult, error) {
 	if related == nil || op.OperationKey != "" {
 		return ResourceOperationResult{}, resourceErr("INVALID_ARGUMENT", "related mutation required; replay keys unsupported")
 	}
@@ -220,6 +221,7 @@ func (s *ResourceService) deleteWithRelatedMutation(ctx context.Context, op Reso
 		}
 		locked := map[string]bool{}
 		affected := map[string][]string{}
+		libraryOriginals := map[string][]orm.Document{}
 		for _, tree := range trees {
 			ds := tree.dataset
 			if ds.CreateUserID != op.Caller.UserID && tree.root.Kind == "knowledge_base" {
@@ -234,6 +236,25 @@ func (s *ResourceService) deleteWithRelatedMutation(ctx context.Context, op Reso
 				}
 				locked[ds.ID] = true
 			}
+			if related != nil {
+				libraryOriginals[ds.ID] = append(libraryOriginals[ds.ID], tree.rows...)
+			}
+		}
+		lazyDB := s.lazyDB
+		if lazyDB != nil && len(libraryOriginals) > 0 {
+			corePool, _ := s.db.DB()
+			workerPool, _ := lazyDB.DB()
+			if corePool != nil && corePool == workerPool {
+				lazyDB = tx
+			}
+		}
+		for dataset, rows := range libraryOriginals {
+			if err := guardLibraryOriginalDeletion(ctx, tx, lazyDB, dataset, rows); err != nil {
+				return out, err
+			}
+		}
+		for _, tree := range trees {
+			ds := tree.dataset
 			if err = deleteResourceRows(tx, tree.rows); err != nil {
 				return out, err
 			}
@@ -293,6 +314,9 @@ func deleteResourceRows(tx *gorm.DB, rows []orm.Document) error {
 		}
 		if r.RowsAffected != 1 {
 			return resourceErr("CONFLICT", "source changed during operation")
+		}
+		if err := paperguide.InvalidateDocumentTx(tx.Statement.Context, tx, row.DatasetID, row.ID); err != nil {
+			return err
 		}
 		if err := tx.Where("dataset_id = ? AND document_id = ?", row.DatasetID, row.ID).Delete(&orm.DocumentProcessingState{}).Error; err != nil {
 			return err

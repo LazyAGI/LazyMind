@@ -34,6 +34,7 @@ _WHITESPACE_BEFORE_PUNCT_PATTERN = re.compile(r'\s+([。！？，、.!?,;:])')
 _MULTI_SPACE_PATTERN = re.compile(r'[ \t]{2,}')
 _COMPACT_WORKFLOW_TOOL_RESULTS = {
     'advance_step',
+    'advance_ready_steps',
     'advance_step_and_hand_off',
     'resume_and_rerun_step',
     'get_workflow_state',
@@ -109,7 +110,7 @@ def _compact_workflow_history_payload(payload: Any) -> Any:
     ):
         if result_key not in compact and projection_key in projection:
             compact[result_key] = projection.get(projection_key) or []
-    if (
+    if compact.get('status') != 'failed' and (
         projection.get('completed') is True
         or workflow_state.get('status') == 'completed'
     ):

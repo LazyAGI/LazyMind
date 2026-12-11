@@ -12,6 +12,40 @@ import (
 	"lazymind/core/common/orm"
 )
 
+func TestInitializedHostSessionInheritsApprovalPreference(t *testing.T) {
+	for _, host := range []string{"lazymind", "external-agent"} {
+		t.Run(host, func(t *testing.T) {
+			repo := testRepo(t)
+			createTestConversation(t, repo, "first-chat", "owner")
+			createTestConversation(t, repo, "second-chat", "owner")
+			workflow := WorkflowPackage{WorkflowID: "image", WorkflowRef: "builtin:image", RevisionID: "rev"}
+			pref := orm.WorkflowApprovalPreference{UserID: "owner", WorkflowID: "image", StepID: "*", ApprovalRequired: false}
+			if err := repo.db.Create(&pref).Error; err != nil {
+				t.Fatal(err)
+			}
+			create := func(id, chat, mode string) (orm.WorkflowSession, bool, error) {
+				return repo.CreateInitializedHostSession(t.Context(), "owner", id, chat, host, chat, host, workflow, mode, "", nil, ControlSettings{})
+			}
+			first, fresh, err := create("first", "first-chat", "dynamic")
+			if err != nil || !fresh || first.WorkflowMode != "auto" || first.ApprovalMode != "auto" {
+				t.Fatalf("saved auto preference not inherited: %+v fresh=%v err=%v", first, fresh, err)
+			}
+			if err := repo.db.Model(&pref).Update("approval_required", true).Error; err != nil {
+				t.Fatal(err)
+			}
+			// Replaying the original creation cannot apply a changed future default.
+			replayed, fresh, err := create("first", "first-chat", "dynamic")
+			if err != nil || fresh || replayed.ApprovalMode != "auto" {
+				t.Fatalf("replay changed mode: %+v %v", replayed, err)
+			}
+			second, fresh, err := create("second", "second-chat", "auto")
+			if err != nil || !fresh || second.WorkflowMode != "dynamic" || second.ApprovalMode != "dynamic" {
+				t.Fatalf("restored preference not inherited: %+v %v", second, err)
+			}
+		})
+	}
+}
+
 func TestCreateHostSessionRegistersTaskCenterOnce(t *testing.T) {
 	for _, taskType := range []string{"", "background_chat", "scheduled"} {
 		t.Run("trigger_"+taskType, func(t *testing.T) {
@@ -69,7 +103,7 @@ func TestCreateHostSessionPersistsConversationBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AutoMigrate(&orm.WorkflowSession{}, &orm.Conversation{}, &orm.TaskCenterTask{}); err != nil {
+	if err := db.AutoMigrate(&orm.WorkflowSession{}, &orm.Conversation{}, &orm.TaskCenterTask{}, &orm.WorkflowApprovalPreference{}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
@@ -209,5 +243,80 @@ func TestExternalRunWithoutConversationRegistersTask(t *testing.T) {
 	}
 	if len(tasks) != 1 || tasks[0].ConversationID != "" || tasks[0].WorkflowSessionID == nil || *tasks[0].WorkflowSessionID != "external-run" {
 		t.Fatalf("external run must be discoverable once without an invented conversation: %#v", tasks)
+	}
+}
+
+func TestApprovalSnapshotClearsOnReload(t *testing.T) {
+	for _, kind := range []string{"orm", "raw"} {
+		t.Run(kind, func(t *testing.T) {
+			repo := testRepo(t)
+			if err := repo.db.AutoMigrate(&orm.WorkflowSession{}); err != nil {
+				t.Fatal(err)
+			}
+			session := orm.WorkflowSession{ID: "snapshot", WorkflowID: "workflow", ApprovalPreferences: orm.WorkflowApprovalSnapshot{"review": false}}
+			if err := repo.db.Create(&session).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.db.Model(&session).Update("approval_preferences", "{}").Error; err != nil {
+				t.Fatal(err)
+			}
+			session.ApprovalPreferences = orm.WorkflowApprovalSnapshot{"review": false}
+			var err error
+			if kind == "raw" {
+				err = repo.db.Raw("SELECT * FROM plugin_sessions WHERE id = ?", session.ID).Scan(&session).Error
+			} else {
+				err = repo.db.First(&session, "id = ?", session.ID).Error
+			}
+			if err != nil || len(session.ApprovalPreferences) != 0 {
+				t.Fatalf("old preferences survived reload: %v %v", session.ApprovalPreferences, err)
+			}
+		})
+	}
+}
+
+func TestInitializedHostSessionRetriesBusySnapshotWithoutDuplicateEffects(t *testing.T) {
+	repo := testRepo(t)
+	createTestConversation(t, repo, "contention-chat", "owner")
+	var old orm.WorkflowSession
+	old = orm.WorkflowSession{ID: "old", ConversationID: "contention-chat", CreateUserID: "owner", Status: "completed"}
+	if err := repo.db.Create(&old).Error; err != nil {
+		t.Fatal(err)
+	}
+	failures := 0
+	// Fail after the insertion so rollback must restore both the old session's
+	// visibility and the new session, not merely replay the failed INSERT.
+	if err := repo.db.Callback().Create().After("gorm:create").Register("test:init_busy", func(tx *gorm.DB) {
+		if row, ok := tx.Statement.Dest.(*orm.WorkflowSession); ok && row.ID == "new" {
+			failures++
+			if failures == 1 {
+				tx.AddError(errors.New("database is locked (517)"))
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { repo.db.Callback().Create().Remove("test:init_busy") })
+	pkg := WorkflowPackage{WorkflowID: "report", WorkflowRef: "builtin:report", RevisionID: "revision"}
+	create := func() (orm.WorkflowSession, bool, error) {
+		return repo.CreateInitializedHostSession(t.Context(), "owner", "new", "contention-chat", "lazymind", "contention-chat", "lazymind", pkg, "auto", "original input", nil, ControlSettings{})
+	}
+	session, fresh, err := create()
+	if err != nil || !fresh || session.IntentContext != "original input" || failures != 2 {
+		t.Fatalf("initialization failed: %+v fresh=%v attempts=%d err=%v", session, fresh, failures, err)
+	}
+	again, fresh, err := create()
+	if err != nil || fresh || again.ID != session.ID {
+		t.Fatalf("replay duplicated initialization: %+v %v %v", again, fresh, err)
+	}
+	var count int64
+	if err := repo.db.Model(&orm.WorkflowSession{}).Where("id=?", "new").Count(&count).Error; err != nil || count != 1 {
+		t.Fatalf("sessions=%d err=%v", count, err)
+	}
+	if err := repo.db.First(&old, "id=?", "old").Error; err != nil || !old.Dismissed {
+		t.Fatalf("prior terminal session not archived: %v", err)
+	}
+	var snapshots int64
+	if err := repo.db.Model(&Event{}).Where("session_id=? AND event_type=?", "new", "workflow.snapshot").Count(&snapshots).Error; err != nil || snapshots != 1 {
+		t.Fatalf("snapshots=%d err=%v", snapshots, err)
 	}
 }

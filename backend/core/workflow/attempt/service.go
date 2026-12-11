@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"lazymind/core/common/executionstatus"
 	"time"
 
+	"lazymind/core/common"
 	"lazymind/core/common/orm"
 	"lazymind/core/common/taskdisplay"
 	"lazymind/core/tasktiming"
@@ -38,6 +40,7 @@ type protocolError string
 func (e protocolError) Error() string { return string(e) }
 
 type Config struct {
+	OnClaim       func(context.Context, *gorm.DB, string) error
 	LeaseDuration time.Duration
 }
 
@@ -283,6 +286,11 @@ func (s *Service) claimCandidate(ctx context.Context, candidate orm.WorkflowSess
 			Updates(map[string]any{"status": "claimed", "updated_at": now}).Error; err != nil {
 			return err
 		}
+		if s.config.OnClaim != nil {
+			if err := s.config.OnClaim(ctx, tx, candidate.ID); err != nil {
+				return err
+			}
+		}
 		// A worker claim is not receipt by the external controller. Keep its
 		// notification pending until the controller observes it through MCP.
 		payload, _ := json.Marshal(map[string]any{"attempt_id": candidate.ID, "status": "claimed", "fencing_generation": candidate.FencingGeneration + 1})
@@ -356,32 +364,44 @@ func (s *Service) Progress(ctx context.Context, attemptID, token string, progres
 		if err := tx.Where("id = ?", attemptID).First(&row).Error; err != nil {
 			return err
 		}
-		duplicate, err := persistPublicDisplay(tx, row, display, now)
+		automatic := display != nil && display.EventKey == PaperAutoEventKey
+		duplicate, err := persistPublicDisplay(tx, row, display, progress, now)
 		if duplicate {
 			taskdisplay.Observe(ctx, taskdisplay.EventDuplicate, 0, 1)
 		}
 		if err != nil || duplicate {
 			return err
 		}
-		if err := tx.Model(&row).Updates(map[string]any{"status": "running", "progress_json": progress, "updated_at": now}).Error; err != nil {
+		storedProgress := progress
+		if automatic {
+			var envelope map[string]json.RawMessage
+			_ = json.Unmarshal(progress, &envelope)
+			envelope["public_display"], _ = json.Marshal(display)
+			storedProgress, _ = json.Marshal(envelope)
+		}
+		if err := tx.Model(&row).Updates(map[string]any{"status": "running", "progress_json": storedProgress, "updated_at": now}).Error; err != nil {
 			return err
 		}
+		// Retain the original request for replay detection after server allocation.
 		return appendEvent(tx, row, "", "attempt.progress", progress, now)
 	})
 }
 
 func terminal(status string) bool {
-	return status == "succeeded" || status == "failed" || status == "cancelled" || status == "interrupted"
+	return status == "succeeded" || status == "failed" || status == "canceled" || status == "interrupted"
 }
 
 // Terminal implements first-valid-write-wins. Repeating the winning status is
 // idempotent; a competing terminal status returns ATTEMPT_ALREADY_TERMINAL.
 func (s *Service) Terminal(ctx context.Context, attemptID, token, status, code string, resultJSON json.RawMessage) error {
+	status = executionstatus.Normalize(status)
 	if !terminal(status) {
 		return ErrAlreadyTerminal
 	}
-	now := s.now()
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	// Retry the complete settlement with a fresh snapshot. The lease deadline
+	// is checked again on every attempt; contention cannot extend authority.
+	return common.TransactionWithSQLiteBusyRetry(ctx, s.db, func(tx *gorm.DB) error {
+		now := s.now()
 		var current orm.WorkflowSessionStep
 		if err := tx.Where("id = ?", attemptID).First(&current).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -422,8 +442,8 @@ func (s *Service) Terminal(ctx context.Context, attemptID, token, status, code s
 			return err
 		}
 		outboxStatus := "completed"
-		if status == "cancelled" {
-			outboxStatus = "cancelled"
+		if status == "canceled" {
+			outboxStatus = "canceled"
 		} else if status == "failed" || status == "interrupted" {
 			outboxStatus = "failed"
 		}
@@ -445,7 +465,7 @@ func (s *Service) Fail(ctx context.Context, attemptID, token, code string, resul
 }
 
 func (s *Service) Cancel(ctx context.Context, attemptID, token string) error {
-	return s.Terminal(ctx, attemptID, token, "cancelled", "CANCELLED", json.RawMessage(`{}`))
+	return s.Terminal(ctx, attemptID, token, "canceled", "CANCELLED", json.RawMessage(`{}`))
 }
 
 func (s *Service) Attempt(ctx context.Context, id string) (orm.WorkflowSessionStep, error) {

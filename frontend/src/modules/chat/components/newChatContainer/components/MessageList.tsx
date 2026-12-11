@@ -13,11 +13,13 @@ import {
 } from "@ant-design/icons";
 import { RoleTypes } from "@/modules/chat/constants/common";
 import AssistantMessage from "../../AssistantMessage";
+import PaperFollowUps from "./PaperFollowUps";
 import ChatImages from "../../ChatImages";
 import ChatFiles from "../../ChatFiles";
 import type { PreferenceType } from "../../MultiAnswerDisplay";
 import "../index.scss";
 import dayjs from "dayjs";
+import { useWorkflowMentionNames, workflowMentionLabel } from "@/modules/chat/store/workflowMentionNames";
 import { useTranslation } from "react-i18next";
 import type { ChatMention } from "../../ChatInput/MentionEditor";
 import {
@@ -63,6 +65,8 @@ function mentionHref(mention: ChatMention) {
 }
 
 function UserMessageWithMentions({ text, mentions }: { text: string; mentions?: ChatMention[] }) {
+  const { i18n } = useTranslation();
+  const workflowNames = useWorkflowMentionNames(i18n?.resolvedLanguage || i18n?.language || "");
   if (!Array.isArray(mentions) || mentions.length === 0) return <>{text}</>;
   let cursor = 0;
   const ranges = mentions.map((mention) => {
@@ -80,7 +84,8 @@ function UserMessageWithMentions({ text, mentions }: { text: string; mentions?: 
   }).sort((a, b) => a.start - b.start);
   const renderReference = (mention: ChatMention, index: number) => {
     const href = mentionHref(mention);
-    const label = `${mention.display_name}\n${mention.type}\nID: ${mention.resource_id}`;
+    const name = mention.type === "workflow" ? workflowMentionLabel(workflowNames, mention.resource_id, mention.display_name) : mention.display_name;
+    const label = `${name}\n${mention.type}\nID: ${mention.resource_id}`;
     return (
       <Tooltip title={<span style={{ whiteSpace: "pre-line" }}>{label}</span>} key={`${mention.mention_id}-${index}`}>
         <a
@@ -96,7 +101,7 @@ function UserMessageWithMentions({ text, mentions }: { text: string; mentions?: 
           }}
         >
           {MENTION_ICONS[mention.type] || <BookOutlined />}
-          <span>{mention.display_name}</span>
+          <span>{name}</span>
         </a>
       </Tooltip>
     );
@@ -120,6 +125,7 @@ function UserMessageWithMentions({ text, mentions }: { text: string; mentions?: 
 }
 
 interface MessageListProps {
+  paperFollowUps?: boolean;
   onFork?: (historyId: string) => void;
   forkPending?: boolean;
   messageList: any[];
@@ -135,7 +141,7 @@ interface MessageListProps {
   regenerateDisabled?: boolean;
   chatBusy?: boolean;
   stopGeneration: () => void;
-  renderText: (item: any) => React.ReactNode;
+  renderText: (item: any, key?: string) => React.ReactNode;
   updateAssistantMessage: (data: any, id?: string, index?: number) => void;
   onScroll?: () => void;
   chatContentRef?: React.RefObject<HTMLDivElement>;
@@ -308,6 +314,7 @@ function mailboxDraftKey(draft: any) {
 }
 
 const MessageList: React.FC<MessageListProps> = ({
+  paperFollowUps = false,
   onFork,
   forkPending,
   messageList,
@@ -342,6 +349,8 @@ const MessageList: React.FC<MessageListProps> = ({
 }) => {
   const { t } = useTranslation();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const latestAssistantIndex = messageList.findLastIndex(message =>
+    message.role === RoleTypes.ASSISTANT && !message.archived_failure);
   const latestMailCards = useMemo(() => {
     const latest = new Map<string, number>();
     messageList.forEach((message, index) => {
@@ -587,6 +596,7 @@ const MessageList: React.FC<MessageListProps> = ({
     );
   };
 
+  let paperExpansionTurn = false;
   return (
     <div
       className="message-container chat-content"
@@ -596,6 +606,11 @@ const MessageList: React.FC<MessageListProps> = ({
     >
       {messageList.length > 0 &&
         messageList.map((item, index) => {
+          if (item.role === RoleTypes.USER && !item.steering_message) {
+            paperExpansionTurn = item.mentions?.some((mention: ChatMention) =>
+              mention.type === "workflow" && mention.resource_id === "builtin:paper_expansion",
+            ) ?? false;
+          }
           // Native hosts import dispatcher notifications as user turns. Hide
           // only their bubbles; keep the turn and its reply for execution tracking.
           if (item.role === RoleTypes.USER && WORKFLOW_CONTROL_NOTIFICATION_PATTERN.test(
@@ -642,7 +657,9 @@ const MessageList: React.FC<MessageListProps> = ({
                   regenerateDisabled={regenerateDisabled}
                   chatBusy={chatBusy}
                   stopGeneration={stopGeneration}
-                  renderText={renderText}
+                  renderText={paperExpansionTurn
+                    ? (message: any, key?: string) => renderText({ ...message, paperExpansionTurn: true }, key)
+                    : renderText}
                   updateMessage={(msg: any) =>
                     updateAssistantMessage(msg, msg.id || msg.history_id, index)
                   }
@@ -681,6 +698,19 @@ const MessageList: React.FC<MessageListProps> = ({
                       item.answers.length >= 2
                     )
                   }
+                />
+              )}
+              {paperFollowUps && item.role === RoleTypes.ASSISTANT && historyId && (
+                <PaperFollowUps
+                  key={`paper-followups-${sessionId}-${historyId}`}
+                  conversationId={sessionId}
+                  historyId={historyId}
+                  questions={item.prompt_questions}
+                  completed={item.finish_reason === "FINISH_REASON_STOP" && (!item.run_status || item.run_status === "completed")}
+                  latest={index === latestAssistantIndex}
+                  busy={chatBusy}
+                  hasAnswer={Boolean(String(item.delta || "").trim())}
+                  onSelect={question => sendMessage(question, true)}
                 />
               )}
             </div>

@@ -84,6 +84,21 @@ def test_aliases_and_latex_remain_lossless(monkeypatch):
     assert result.output['symbols'][0]['symbol'] == r'\alpha'
 
 
+def test_questions_task_preserves_one_valid_question_when_its_sibling_is_incomplete(monkeypatch):
+    question = {'title': 'Graph roles', 'description': 'Compare two uses of graphs',
+                'question': 'How do graphs support retrieval versus execution?', 'dimension': 'comparison',
+                'angle': 'process', 'basis': 'graphs for retrieval and execution'}
+    raw = {'paper_type': 'review', 'questions': [question, {'title': 'Incomplete'}]}
+    monkeypatch.setattr(llm_task, 'AutoModel', lambda **kw: lambda *a, **k: json.dumps(raw))
+    result = llm_task.run_llm_task(request(
+        task_type='paper.reader.questions', options={'task_version': 'paper-questions-v1'},
+        input={'data': {'language': 'en', 'title': 'A survey of graphs',
+                        'passages': ['We compare graphs for retrieval and execution.']}}))
+    assert result.status == 'succeeded'
+    assert result.output == {'paper_type': 'review', 'questions': [question]}
+    assert result.usage['model_calls'] == 1
+
+
 def test_visual_uses_shared_runner(monkeypatch):
     monkeypatch.setattr(llm_task, 'AutoModel', lambda **kw: lambda *a, **k: '{"summary":"Chart","observations":[]}')
     result = llm_task.run_llm_task(request(

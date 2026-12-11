@@ -1,13 +1,10 @@
 """Tests for dynamic model config: AutoModel dynamic shortcut, astream_call,
 _inject_model_config, session isolation, and API parameter forwarding."""
 import asyncio
-import importlib
-import sys
 import textwrap
 from pathlib import Path
-from types import ModuleType
 from typing import Any, Dict
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -640,101 +637,22 @@ class TestGetDynamicRoleSlotMap:
 # Task 5: chat_routes model_config parameter forwarding
 # ---------------------------------------------------------------------------
 
-def _load_chat_routes_module():
-    module_name = 'test_chat_routes_isolated_dynamic'
-    module_path = Path(__file__).resolve().parents[3] / 'algorithm/lazymind/chat/api/chat_routes.py'
-    spec = importlib.util.spec_from_file_location(module_name, module_path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules.pop(module_name, None)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
-
-
 class TestChatRouteModelConfig:
-    def test_model_config_forwarded_to_handle_chat(self, monkeypatch):
-        '''chat route should forward model_config to handle_chat.'''
-        import importlib.util
-        from pydantic import BaseModel
-        recorded = {}
+    @pytest.mark.parametrize(('runtime', 'expected'), [
+        pytest.param({'llm_config': {'source': 'openai', 'name': 'gpt-4o'}},
+                     {'source': 'openai', 'name': 'gpt-4o'}, id='configured'),
+        pytest.param({}, None, id='default'),
+    ])
+    def test_model_config_forwarded_to_handle_chat(self, monkeypatch, runtime, expected):
+        from lazymind.chat.api import chat_routes
 
-        class FakeRuntime(BaseModel):
-            llm_config: dict | None = None
+        service = AsyncMock()
+        monkeypatch.setattr(chat_routes, '_chat_service', AsyncMock(return_value=service))
+        request = chat_routes.ChatRequest(
+            message={'query': 'hello'}, conversation={'session_id': 'sid-1'}, runtime=runtime,
+        )
 
-        class FakeChatRequest(BaseModel):
-            message: dict
-            conversation: dict = {}
-            runtime: FakeRuntime = FakeRuntime()
+        asyncio.run(chat_routes.chat(request))
 
-        async def fake_handle_chat(request):
-            recorded['request'] = request
-            return {'ok': True}
-
-        fake_request = ModuleType('lazymind.chat.service.chat_request')
-        fake_request.ChatRequest = FakeChatRequest
-
-        fake_service = ModuleType('lazymind.chat.service.chat_service')
-        fake_service.handle_chat = fake_handle_chat
-        fake_service.check_sensitive_content = lambda _text: None
-
-        fake_config = ModuleType('lazymind.chat.config')
-        fake_config.DEFAULT_CHAT_DATASET = 'default'
-
-        monkeypatch.setitem(sys.modules, 'lazymind.chat.service.chat_request', fake_request)
-        monkeypatch.setitem(sys.modules, 'lazymind.chat.service.chat_service', fake_service)
-        monkeypatch.setitem(sys.modules, 'lazymind.chat.config', fake_config)
-
-        routes_mod = _load_chat_routes_module()
-
-        async def run():
-            await routes_mod.chat(routes_mod.ChatRequest(
-                message={'query': 'hello'},
-                conversation={'session_id': 'sid-1'},
-                runtime={'llm_config': {'source': 'openai', 'name': 'gpt-4o'}},
-            ))
-
-        asyncio.run(run())
-        assert recorded['request'].runtime.llm_config == {'source': 'openai', 'name': 'gpt-4o'}
-
-    def test_model_config_defaults_to_none(self, monkeypatch):
-        '''model_config should default to None when not provided.'''
-        import importlib.util
-        from pydantic import BaseModel
-        recorded = {}
-
-        class FakeRuntime(BaseModel):
-            llm_config: dict | None = None
-
-        class FakeChatRequest(BaseModel):
-            message: dict
-            conversation: dict = {}
-            runtime: FakeRuntime = FakeRuntime()
-
-        async def fake_handle_chat(request):
-            recorded['request'] = request
-            return {'ok': True}
-
-        fake_request = ModuleType('lazymind.chat.service.chat_request')
-        fake_request.ChatRequest = FakeChatRequest
-
-        fake_service = ModuleType('lazymind.chat.service.chat_service')
-        fake_service.handle_chat = fake_handle_chat
-        fake_service.check_sensitive_content = lambda _text: None
-
-        fake_config = ModuleType('lazymind.chat.config')
-        fake_config.DEFAULT_CHAT_DATASET = 'default'
-
-        monkeypatch.setitem(sys.modules, 'lazymind.chat.service.chat_request', fake_request)
-        monkeypatch.setitem(sys.modules, 'lazymind.chat.service.chat_service', fake_service)
-        monkeypatch.setitem(sys.modules, 'lazymind.chat.config', fake_config)
-
-        routes_mod = _load_chat_routes_module()
-
-        async def run():
-            await routes_mod.chat(routes_mod.ChatRequest(
-                message={'query': 'hello'},
-                conversation={'session_id': 'sid-1'},
-            ))
-
-        asyncio.run(run())
-        assert recorded['request'].runtime.llm_config is None
+        service.handle_chat.assert_awaited_once_with(request)
+        assert service.handle_chat.await_args.args[0].runtime.llm_config == expected

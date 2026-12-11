@@ -23,6 +23,7 @@ from lazyllm.tools.writer.utils.serialization import (
 )
 
 from .. import contracts
+from ..source_preparation import is_citable
 from ..publication import (
     figure_catalog,
     normalize_source_citations,
@@ -176,7 +177,7 @@ def _reference_candidates(papers):
     candidates = []
     for paper in papers:
         entry = paper.get('citation')
-        if entry is None:
+        if not is_citable(paper):
             continue
         candidates.append({'id': paper['id'], 'citation': entry})
     return candidates
@@ -446,7 +447,7 @@ def _prepare_sections(plan, outline, constraints):
     if actual != expected:
         raise ValueError('Writer section plan does not match the supplied outline.')
     target = constraints['word_target']
-    unit = 'words' if constraints['paper_language'] == 'en' else 'chinese_characters'
+    unit = {'en': 'words', 'zh-CN': 'chinese_characters'}.get(constraints['paper_language'])
     # Prefer confirmed outline budgets over a fresh section planner's weights.
     # English targets remain word counts; the final audit uses the academic counter.
     weights = [max(1, int(item['meta'].get('target_chars') or 1)) for item in instructions]
@@ -470,7 +471,7 @@ def _prepare_sections(plan, outline, constraints):
         meta.pop('count_unit', None)
         for heading in item.get('heading_structure') or []:
             heading.pop('target_chars', None)
-        if target is not None:
+        if target is not None and unit:
             cumulative = target * sum(weights[:index + 1]) // sum(weights)
             budget = cumulative - assigned
             assigned = cumulative
@@ -480,7 +481,7 @@ def _prepare_sections(plan, outline, constraints):
             )
             if unit == 'chinese_characters' and budget > 0:
                 meta.update(target_chars=budget, max_chars=int(budget * 1.1))
-        else:
+        elif target is None:
             item['required_points'].append(SECTION_NO_TARGET_INSTRUCTIONS)
         item['fact_constraints'].append(SECTION_CONTENT_INSTRUCTIONS)
     return plan
@@ -493,9 +494,15 @@ def _matches_outline(actual, signature):
 
 
 def _validate_manuscript_structure(body, *, signature=None, charts=None,
-                                   candidates=None, original=None):
+                                   candidates=None, original=None, quality_warnings=None):
     """Shared mechanical checks for generation and the API result boundary."""
-    actual = _heading_signature(body)
+    try:
+        actual = _heading_signature(body)
+    except ValueError as error:
+        if quality_warnings is None:
+            raise
+        quality_warnings.append(str(error))
+        actual = []
     if signature is not None and not _matches_outline(actual, signature):
         raise ValueError('Writer manuscript headings do not match the outline.')
     if charts is not None:
@@ -542,7 +549,7 @@ def validate_inputs(inputs):
         raise contracts.MissingMaterials('请明确本轮需要修改的内容。')
 
 
-def validate_result(value, inputs):
+def validate_result(value, inputs, *, quality_warnings=None):
     """Check writing output independently of storage and public field validation."""
     for key in ('outline', 'manuscript'):
         if value.get(key) is not None and len(value[key]) > 2_000_000:
@@ -552,8 +559,15 @@ def validate_result(value, inputs):
         charts=figure_catalog(inputs['charts'], inputs.get('media_assets')) if inputs else None,
         candidates=_reference_candidates(inputs['papers']) if inputs else None,
         original=inputs['manuscript'] if inputs else None,
+        quality_warnings=quality_warnings,
     )
     if inputs and inputs['mode'] == 'revise':
         return
-    if inputs and (not inputs['outline'] or not _matches_outline(signature, _heading_signature(inputs['outline']))):
-        raise ValueError('确认的大纲与稿件不一致')
+    if inputs:
+        try:
+            if not inputs['outline'] or not _matches_outline(signature, _heading_signature(inputs['outline'])):
+                raise ValueError('确认的大纲与稿件不一致')
+        except ValueError as error:
+            if quality_warnings is None:
+                raise
+            quality_warnings.append(str(error))

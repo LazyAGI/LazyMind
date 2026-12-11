@@ -5,7 +5,7 @@ from typing import Annotated, Any, Dict, List, Optional, Union
 
 from fastapi import APIRouter, Body, Header, HTTPException, Response
 from pydantic import BaseModel
-from lazymind.chat.service.chat_request import ChatRequest
+from lazymind.chat.service.chat_request import TOPIC_EXPLAINER_PROFILE, ChatRequest
 from lazymind.chat.runtime_loader import ensure_chat_runtime
 
 router = APIRouter()
@@ -118,6 +118,12 @@ async def execute_chat_tool(
     return await _external_tool_request(payload, token, execute=True)
 
 
+def _require_topic_explainer_caller(request: ChatRequest, internal_token: Optional[str]) -> None:
+    if request.conversation.agent_profile == TOPIC_EXPLAINER_PROFILE:
+        from lazymind.chat.api.knowledge_search_routes import require_internal_token
+        require_internal_token(internal_token)
+
+
 @router.post('/api/chat/stream', summary='Chat with the knowledge base (streaming)')
 async def chat(
     request: Annotated[
@@ -129,7 +135,9 @@ async def chat(
             )
         ),
     ],
+    internal_token: Annotated[Optional[str], Header(alias='X-LazyMind-Internal-Token')] = None,
 ):
+    _require_topic_explainer_caller(request, internal_token)
     service = await _chat_service()
     return await service.handle_chat(request)
 
@@ -172,7 +180,9 @@ async def steer_chat(
 @router.post('/api/chat/context-usage', summary='Estimate next-request ChatAgent context usage')
 async def context_usage(
     request: Annotated[ChatRequest, Body(description='Same structured request as chat preview.')],
+    internal_token: Annotated[Optional[str], Header(alias='X-LazyMind-Internal-Token')] = None,
 ):
+    _require_topic_explainer_caller(request, internal_token)
     request.runtime.context_usage_preview = True
     service = await _chat_service()
     return await service.handle_chat(request)
@@ -181,7 +191,9 @@ async def context_usage(
 @router.post('/api/chat/context-prompt', summary='Export next-request ChatAgent context')
 async def context_prompt(
     request: Annotated[ChatRequest, Body(description='Same structured request as chat preview.')],
+    internal_token: Annotated[Optional[str], Header(alias='X-LazyMind-Internal-Token')] = None,
 ):
+    _require_topic_explainer_caller(request, internal_token)
     request.runtime.context_prompt_export = True
     service = await _chat_service()
     return await service.handle_chat(request)

@@ -77,3 +77,7 @@ ui:
     slots:
     - id: ppt_request
       label: PPT 输入与反馈
+
+i18n:
+  en-US:
+    name: Presentation from reading notes
