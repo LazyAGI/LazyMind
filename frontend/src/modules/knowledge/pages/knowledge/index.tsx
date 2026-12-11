@@ -1165,15 +1165,20 @@ const KnowledgeDocumentContent = () => {
           auxiliary={<>        <div ref={panelRef} style={panelLayout==="floating"?{"--paper-panel-x":`${floatingPosition.x}px`,"--paper-panel-y":`${floatingPosition.y}px`} as React.CSSProperties:undefined} className={`paper-chat-pane knowledge-preview-panel-column${previewSideCollapsed?" is-collapsed":""}`} aria-hidden={previewSideCollapsed}>
           {knowledgeDetail&&<>
             <div className="paper-chat-open-content">
-              <div className={`paper-chat-toolbar${previewSideTab === "chat" && isPaperDocument ? " paper-chat-toolbar--assistant" : ""}`} tabIndex={panelLayout==='floating'?0:undefined} aria-label={panelLayout==='floating'?(i18n.language.startsWith("zh")?"移动浮动面板":"Move floating panel"):undefined}
+              <div className={`paper-chat-toolbar${previewSideTab === "chat" && isPaperDocument ? " paper-chat-toolbar--assistant" : ""}${previewSideTab === "translation" ? " paper-chat-toolbar--translation" : ""}`} tabIndex={panelLayout==='floating'?0:undefined} aria-label={panelLayout==='floating'?(i18n.language.startsWith("zh")?"移动浮动面板":"Move floating panel"):undefined}
                 onPointerDown={event=>{if(panelLayout!=='floating'||event.button!==0||!event.currentTarget.contains(event.target as Node)||(event.target as HTMLElement).closest('button,input,select,.ant-segmented'))return;panelDrag.current={x:event.clientX,y:event.clientY,left:floatingPosition.x,top:floatingPosition.y};event.currentTarget.setPointerCapture(event.pointerId);}}
                 onPointerMove={event=>{const start=panelDrag.current;if(start)moveFloatingPanel(start.left+event.clientX-start.x,start.top+event.clientY-start.y);}}
                 onPointerUp={()=>{panelDrag.current=undefined;}} onPointerCancel={()=>{panelDrag.current=undefined;}} onLostPointerCapture={()=>{panelDrag.current=undefined;}}
                 onKeyDown={event=>{if(panelLayout!=='floating'||event.target!==event.currentTarget)return;const offset=event.key==='ArrowLeft'?[-24,0]:event.key==='ArrowRight'?[24,0]:event.key==='ArrowUp'?[0,-24]:event.key==='ArrowDown'?[0,24]:undefined;if(offset){event.preventDefault();moveFloatingPanel(floatingPosition.x+offset[0],floatingPosition.y+offset[1]);}}}
-              ><strong title={previewSideTab === "chat" ? activeChat?.title : undefined}>{previewSideTab==="study"?<ReadOutlined/>:previewSideTab==="navigation"?<MenuOutlined/>:previewSideTab==="translation"?<TranslationOutlined/>:previewSideTab==="notes"?<EditOutlined/>:<MessageOutlined/>} {previewSideTab==="study" ? "研读结果" : previewSideTab==="navigation" ? t("paperShell.documentNavigation") : previewSideTab==="translation" ? (i18n.language.startsWith("zh") ? "翻译" : "Translation") : previewSideTab==="notes" ? paperNotesLabel : activeChat?.title || (isPaperDocument?t("paperShell.assistant",{defaultValue:"Paper assistant"}):t("paperShell.documentAssistant",{defaultValue:"Document assistant"}))}</strong>{previewSideTab === "translation" && (<div className="knowledge-translation-modes knowledge-translation-modes--header"><Segmented size="small" value={translationPanelMode} options={[{label:"划词翻译",value:"selection"},{label:"全文翻译",value:"document"}]} onChange={(value: string | number) => {
-                  if (value === "document") showFullTranslation();
-                  else setTranslationPanelMode("selection");
-                }} /></div>)}<div className="paper-chat-toolbar-actions">
+              >
+                <strong title={previewSideTab === "chat" ? activeChat?.title : undefined}>{previewSideTab==="study"?<ReadOutlined/>:previewSideTab==="navigation"?<MenuOutlined/>:previewSideTab==="translation"?<TranslationOutlined/>:previewSideTab==="notes"?<EditOutlined/>:<MessageOutlined/>} {previewSideTab==="study" ? "研读结果" : previewSideTab==="navigation" ? t("paperShell.documentNavigation") : previewSideTab==="translation" ? (i18n.language.startsWith("zh") ? "翻译" : "Translation") : previewSideTab==="notes" ? paperNotesLabel : activeChat?.title || (isPaperDocument?t("paperShell.assistant",{defaultValue:"Paper assistant"}):t("paperShell.documentAssistant",{defaultValue:"Document assistant"}))}</strong>
+                {previewSideTab === "translation" && (
+                  <div className="knowledge-translation-modes" role="group" aria-label={zh ? "翻译模式" : "Translation mode"}>
+                    <button type="button" aria-pressed={translationPanelMode === "selection"} onClick={() => setTranslationPanelMode("selection")}>划词翻译</button>
+                    <button type="button" aria-pressed={translationPanelMode === "document"} onClick={showFullTranslation}>全文翻译</button>
+                  </div>
+                )}
+                <div className="paper-chat-toolbar-actions">
                 {previewSideTab === "chat" && <>
                   <Button type="text" size="small" icon={<PlusOutlined aria-hidden/>} onClick={() => paperChatRef.current?.startNewConversation()}>{zh ? "新建对话" : "New chat"}</Button>
                   <HistoryMenu key={documentKey} dataset={knowledgeBaseId} document={knowledgeId} active={activeChat?.id} zh={zh}

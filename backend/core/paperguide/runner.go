@@ -111,7 +111,7 @@ func (s Service) Run(ctx context.Context, job asyncjob.Job, reporter asyncjob.Re
 }
 func errorCode(e error) string { return safeRunError(e).Error() }
 func safeRunError(e error) error {
-	for _, known := range []error{ErrModelTimeout, ErrModelBalance, ErrModelRequest, ErrRegenerate, ErrConflict, ErrModelChanged, ErrSourceChanged, ErrPreparation, ErrPrecision, ErrForbidden, ErrDisabled, ErrContext, ErrMaterial, ErrEvidence, ErrQuality, ErrBudget} {
+	for _, known := range []error{ErrModelTimeout, ErrModelBalance, ErrModelRequest, ErrRegenerate, ErrConflict, ErrModelChanged, ErrSourceChanged, ErrPreparation, ErrMinerUConfig, ErrPrecision, ErrForbidden, ErrDisabled, ErrContext, ErrMaterial, ErrEvidence, ErrQuality, ErrBudget} {
 		if errors.Is(e, known) {
 			return known
 		}

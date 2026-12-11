@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { v4 as uuidv4 } from "uuid";
 import { downloadPaperGuide } from "./PaperGuide/guideDownload";
 import GuideSectionIcon from "./PaperGuide/GuideSectionIcon";
@@ -43,6 +44,7 @@ import type { PdfIRDocument } from "../api/pdfIR";
 const languageOptions = [{ value: "zh", label: "简体中文" }, { value: "en", label: "English" }];
 
 const budgetStopCode = "paper_guide_budget_exhausted";
+const mineruConfigCode = "paper_guide_mineru_configuration_required";
 const modelBalanceCode = "paper_guide_model_balance_exhausted";
 const qualityStopCode = "paper_guide_review_required";
 const regenerationCode = "paper_guide_regeneration_required";
@@ -126,7 +128,7 @@ export default function PaperReadingWorkspace(p: Props) {
   const [acceptedStage, setAcceptedStage] = useState("");
   const firstRead = useRef<{ key: string; revision: string; started: number; outline: boolean }>();
   const [pendingGeneration, setPendingGeneration] = useState(false);
-  const [error, setError] = useState<{ message: string; requestId?: string }>();
+  const [error, setError] = useState<{ message: string; requestId?: string; code?: string }>();
   const candidate = guide.status?.candidate_revision || guide.revision;
   const mutationView = `${storageKey}/${language}`;
   const mutationScope = `${mutationView}/${candidate?.id || ""}`;
@@ -278,14 +280,14 @@ export default function PaperReadingWorkspace(p: Props) {
     } catch (e) {
       if (isCurrent()) {
         setPendingGeneration(false);
-        const code = action === "resume" ? extractErrorCode(e) : undefined;
-        const reason = code ? blockedResumeReasons.get(code) : undefined;
+        const code = extractErrorCode(e);
+        const reason = action === "resume" && code ? blockedResumeReasons.get(code) : undefined;
         if (reason) {
           // Keep this revision blocked if the next status fetch fails or is stale.
           setRejectedResume({ scope: mutationScope, reason, requestId: guideRequestId(e) });
           void guide.refresh().catch(() => {});
         } else {
-          setError({ message: getLocalizedErrorMessage(e), requestId: guideRequestId(e) });
+          setError({ code, message: getLocalizedErrorMessage(e), requestId: guideRequestId(e) });
         }
       }
     } finally {
@@ -409,6 +411,7 @@ export default function PaperReadingWorkspace(p: Props) {
   ];
   const reasonText = (value?: string) => {
     if (!value) return "";
+    if (value === mineruConfigCode) return i18n.t("errors.2004418");
     if (value === modelBalanceCode) return i18n.t("errors.2004417");
     if(value === "paper_guide_source_precision_unavailable") return zh
       ? "无法从保留的解析文件核实来源物理页，暂不能生成新导读。原文及历史导读仍可阅读。"
@@ -427,7 +430,7 @@ export default function PaperReadingWorkspace(p: Props) {
     ? reasonText(regenerationCode)
     : qualityBlocked
       ? qualityHelp
-      : reasonText(candidate?.run.error_code);
+      : candidate?.run.error_code === mineruConfigCode ? "" : reasonText(candidate?.run.error_code);
   const labels: Record<string, string> = zh
     ? {
         queued: "正在排队",
@@ -485,14 +488,16 @@ export default function PaperReadingWorkspace(p: Props) {
     );
   }
   const readingModeSwitch = p.eligible && (awaitingGuideStatus || initialReadFailed || canEnter) ? (
-          <div role="group" aria-label={zh ? "阅读模式" : "Reading mode"}>
+          <div className="paper-reading-mode-switch" role="group" aria-label={zh ? "阅读模式" : "Reading mode"}>
             <button
+              type="button"
               aria-pressed={!showGuide}
               onClick={() => setReadingMode("source")}
             >
               {zh ? "原文" : "Original"}
             </button>
             <button
+              type="button"
               aria-pressed={showGuide}
               onClick={() => setReadingMode("article")}
             >
@@ -529,9 +534,11 @@ export default function PaperReadingWorkspace(p: Props) {
   const statusRequestId = guideRequestId(guide.error);
   const requestId = error ? error.requestId : guide.error ? statusRequestId : resumeRejection && rejectedResume?.requestId;
   const failedJob = candidate?.run.error_code ? candidate.run : undefined;
+  const currentFailureCode = error ? error.code : guide.error ? readErrorCode : resumeRejection || candidate?.run.error_code;
+  const showMineruConfig = !busy && !generating && (currentFailureCode === "2004418" || currentFailureCode === mineruConfigCode);
   const toolbarDetails = <div className="guide-toolbar-details">
     {generating && <GuideGenerationProgress {...progressProps} />}
-            {Boolean(error || guide.error) && (
+            {!showMineruConfig && Boolean(error || guide.error) && (
               <p role="alert" className="guide-error-notice">
                 <GuideSectionIcon role="limitations"/>{error?.message || getLocalizedErrorMessage(guide.error)}
               </p>
@@ -691,6 +698,12 @@ export default function PaperReadingWorkspace(p: Props) {
           {!guide.status?.can_generate && <p role="alert">{reasonText(guide.status?.unavailable_reason)}</p>}
         </div>
       </Modal>
+      {showGuide && showMineruConfig && (
+        <p role="alert" className="guide-error-notice guide-mineru-config-notice">
+          {error?.message || reasonText(mineruConfigCode)}{" "}
+          <Link to="/settings?section=model_defaults&service=parsing&editor=service&item=mineru">{zh ? "配置 MinerU" : "Configure MinerU"}</Link>
+        </p>
+      )}
       <div className="paper-reading-panes">
         {showGuide && (
           <main
@@ -710,7 +723,7 @@ export default function PaperReadingWorkspace(p: Props) {
               />
             ) : showReadFailureInArticle ? (
               <div className="paper-guide-empty">
-                <p role="alert">{getLocalizedErrorMessage(guide.error)}</p>
+                {!showMineruConfig && <p role="alert">{getLocalizedErrorMessage(guide.error)}</p>}
                 {statusRequestId && <p>{zh ? "请求编号" : "Request ID"} <code>{statusRequestId}</code></p>}
                 <div className="paper-guide-status">
                   {invalidArticle ? (

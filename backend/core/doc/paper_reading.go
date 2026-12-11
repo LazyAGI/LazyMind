@@ -30,7 +30,7 @@ func (h paperReadingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		formulaExplanationError(w, 404, "Document not found or access denied.")
 		return
 	}
-	request := paperReadingRequest{}
+	request := paperReadingRequest{cachedOnly: r.URL.Query().Get("cached_only") == "true"}
 	if r.Body != nil {
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 		if err := decoder.Decode(&request); err != nil && err != io.EOF {
@@ -60,10 +60,15 @@ func (h paperReadingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("X-Paper-Cache", cache)
+	if result == nil && request.cachedOnly {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	common.ReplyOK(w, result)
 }
 
 type paperReadingRequest struct {
+	cachedOnly   bool
 	Language     string          `json:"language"`
 	Force        bool            `json:"force"`
 	SourceSHA256 json.RawMessage `json:"source_sha256"`
@@ -158,10 +163,13 @@ func (h paperReadingHandler) read(r *http.Request, request paperReadingRequest) 
 		}
 		return result, true
 	}
-	if !request.Force {
+	if !request.Force || request.cachedOnly {
 		if result, ok := readCache(path); ok {
 			return result, "hit", nil
 		}
+	}
+	if request.cachedOnly {
+		return nil, "miss", nil
 	}
 	capability := readingpolicy.Figure
 	if target.Type == "table" {

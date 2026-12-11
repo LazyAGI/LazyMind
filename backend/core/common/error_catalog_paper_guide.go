@@ -1,6 +1,7 @@
 package common
 
 func init() {
+	registerAdditionalError("paper_guide_mineru_configuration_required", 409, 2004418)
 	registerAdditionalError("paper_guide_source_precision_unavailable", 409, 2004416)
 	registerAdditionalErrorAlias("source precision unavailable", "paper_guide_source_precision_unavailable", 409, 2004416)
 	registerAdditionalErrorAlias("immutable source precision artifact mismatch", "paper_guide_source_precision_unavailable", 409, 2004416)

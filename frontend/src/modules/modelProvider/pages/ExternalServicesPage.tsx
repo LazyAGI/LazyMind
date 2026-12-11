@@ -1066,11 +1066,7 @@ export default function ExternalServicesPage({
     setGroupForActiveService(null);
   };
 
-  const openConfigModal = (service: ExternalServiceConfig) => {
-    if (configLocation.managed && configLocation.item !== service.key) {
-      configLocation.select(service.key);
-      return;
-    }
+  const showConfigModal = (service: ExternalServiceConfig) => {
     loadGroupKeysGenRef.current += 1;
     setActiveService(service);
     setKeyList([]);
@@ -1087,12 +1083,21 @@ export default function ExternalServicesPage({
 
   };
 
+  const openConfigModal = (service: ExternalServiceConfig) => {
+    if (configLocation.managed && configLocation.item !== service.key) {
+      configLocation.select(service.key);
+    } else {
+      showConfigModal(service);
+    }
+  };
+
   useEffect(() => {
     if (!configLocation.managed) return;
     if (!configLocation.item) { loadGroupKeysGenRef.current += 1; setActiveService(null); return; }
-    if (loading || activeService?.key === configLocation.item) return;
-    const service = services.find((item) => item.key === configLocation.item);
-    if (service) openConfigModal(service);
+    if (loading) return;
+    const service = services.find((item) => item.key === configLocation.item)
+      ?? services.find((item) => normalizeProviderName(item.name) === configLocation.item);
+    if (service && service.key !== activeService?.key) showConfigModal(service);
   }, [configLocation.item, loading, services]);
 
   const categorizedServices = useMemo(() => {
