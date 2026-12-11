@@ -416,7 +416,7 @@ class WorkflowClient:
     def read_artifact(self, artifact_id: str) -> WorkflowResponse:
         return self._read(f'/workflow-artifacts/{quote(artifact_id, safe="")}')
 
-    def insert_ppt_page(self, session_id: str, position: int, html: str, notes: str,
+    def insert_ppt_page(self, session_id: str, position: Optional[int], html: str, notes: str,
                         base_order_version: int) -> WorkflowResponse:
         """Publish a new preview and its notes in the same transaction."""
         return self._decode(self.transport.post(

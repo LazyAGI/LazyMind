@@ -173,4 +173,12 @@ func TestInsertPPTPageKeepsExistingPairs(t *testing.T) {
 	if _, err := insertPPTPage(t.Context(), db.DB, sid, page); !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale insertion: %v", err)
 	}
+	order, err := GetSlotOrder(t.Context(), db.DB, sid, "preview_html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page.Position, page.BaseOrderVersion = 0, &order.OrderVersion
+	if result, err := insertPPTPage(t.Context(), db.DB, sid, page); err != nil || result.Position != 3 {
+		t.Fatalf("append: %+v, %v", result, err)
+	}
 }

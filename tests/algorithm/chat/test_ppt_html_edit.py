@@ -52,3 +52,5 @@ def test_html_copy_and_color_keep_prior_changes():
     edited = ppt_html_edit._recolor(copied, 'Results', '#007C78')
     assert edited == ('<html><body><h1 style="color: #007C78 !important;">Results</h1>'
                       '<p class="body">Short text</p></body></html>')
+    new = ppt_html_edit._new_page(edited, 'Added', 'New body')
+    assert '<h1>Added</h1><p class="body">New body</p>' in new

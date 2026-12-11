@@ -56,6 +56,7 @@ type pptPageEdit struct {
 }
 
 type pptPageResult struct {
+	Position      int       `json:"position,omitempty"`
 	Revision      int       `json:"revision"`
 	NotesRevision int       `json:"notes_revision,omitempty"`
 	StateVersion  int64     `json:"state_version"`
@@ -241,8 +242,8 @@ type pptPageInsert struct {
 }
 
 func handlePPTPageInsert(w http.ResponseWriter, r *http.Request, sid string, page pptPageInsert) {
-	if page.Position < 1 || page.BaseOrderVersion == nil || page.HTML == "" {
-		common.ReplyErr(w, "page, position and order version are required", http.StatusBadRequest)
+	if page.Position < 0 || page.BaseOrderVersion == nil || page.HTML == "" {
+		common.ReplyErr(w, "page and order version are required", http.StatusBadRequest)
 		return
 	}
 	db := store.DB()
@@ -311,7 +312,7 @@ func insertPPTPage(ctx context.Context, db *gorm.DB, sid string, page pptPageIns
 			if err != nil {
 				return err
 			}
-			if page.Position <= pageCount {
+			if page.Position > 0 && page.Position <= pageCount {
 				updated, err := GetSlotOrder(ctx, tx, sid, slot.id)
 				if err != nil {
 					return err
@@ -323,6 +324,10 @@ func insertPPTPage(ctx context.Context, db *gorm.DB, sid string, page pptPageIns
 				}
 			}
 			result.Changes = append(result.Changes, toSlotDTO(saved))
+		}
+		result.Position = page.Position
+		if result.Position == 0 {
+			result.Position = pageCount + 1
 		}
 		result.Revision, result.NotesRevision = result.Changes[0].Revision, result.Changes[1].Revision
 		return tx.Model(&orm.WorkflowSession{}).Where("id = ?", sid).Select("state_version").Scan(&result.StateVersion).Error

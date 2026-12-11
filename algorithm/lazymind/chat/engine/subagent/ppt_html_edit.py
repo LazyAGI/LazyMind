@@ -96,7 +96,7 @@ def _replace_image(markup: str, filename: str, image_index: int | None) -> str:
     return _replace_tag(markup, soup, node, attrs)
 
 
-def _new_page(markup: str, title: str, body: str) -> str:
+def _new_page(markup: str, title: str, body: str, text_color: str = '') -> str:
     soup = BeautifulSoup(markup, 'html.parser')
     if not soup.body or not title.strip():
         raise ToolExecutionError('A reference slide and a title are required')
@@ -111,6 +111,17 @@ def _new_page(markup: str, title: str, body: str) -> str:
         if node.parent is not None and id(node) not in keep:
             node.extract()
     heading.string, paragraph.string = title, body
+    # Slide-specific inline colors should not become the default for a new page.
+    if text_color and not re.fullmatch(r'#[0-9a-fA-F]{6}', text_color):
+        raise ToolExecutionError('New slide text color must be a six-digit hex value')
+    for node in (heading, paragraph):
+        style = re.sub(r'(^|;)\s*color\s*:[^;]*', '', node.get('style', ''), flags=re.IGNORECASE).strip('; ')
+        if text_color:
+            style = f'{style}; color: {text_color} !important' if style else f'color: {text_color} !important'
+        if style:
+            node['style'] = style
+        else:
+            node.attrs.pop('style', None)
     if soup.title:
         soup.title.string = title
     for script in soup.find_all('script'):
@@ -148,9 +159,10 @@ def _read_page(page: int):
     return client, session, row, markup
 
 
-def _source_token(row: dict, markup: str) -> str:
-    identity = (row['artifact_id'], row['revision'], row.get('draft_version', 0), row['order_version'], markup)
-    return hashlib.sha256(repr(identity).encode()).hexdigest()
+def _source_token(row: dict) -> str:
+    # Core assigns revisions and draft versions; signed asset URLs can change on each read.
+    identity = (row['artifact_id'], row['revision'], row.get('draft_version', 0), row['order_version'])
+    return hashlib.sha256(repr(identity).encode()).hexdigest()[:24]
 
 
 @fc_register(host_file='NONE')
@@ -162,25 +174,26 @@ def inspect_current_ppt_html(page: int) -> Dict[str, Any]:
     images = (soup.body or soup).find_all('img')
     return {
         'page': page,
-        'source_token': _source_token(row, markup),
+        'source_token': _source_token(row),
         'visible_text': [text for text in texts if len(text) <= 500][:100],
         'pictures': [{'index': index, 'alt': str(node.get('alt', ''))[:100]}
                      for index, node in enumerate(images, 1)],
     }
 
 
-def _publish(page: int, source_token: str, edit, *, insertion: tuple[int, str] | None = None):
+def _publish(page: int, source_token: str, edit, *, insertion: tuple[int | None, str] | None = None):
     ctx = require_context()
     if ctx.local_artifacts([_RECEIPT]):
         raise ToolExecutionError('This task already published an edit')
     client, session, row, markup = _read_page(page)
-    if _source_token(row, markup) != source_token:
+    if (insertion is None or source_token) and _source_token(row) != source_token:
         raise ToolExecutionError('The page changed after inspection; inspect again before publishing')
     edited = edit(markup)
     revision = row['revision']
     if insertion:
-        page, notes = insertion
-        revision = client.insert_ppt_page(session, page, edited, notes, row['order_version']).result['revision']
+        position, notes = insertion
+        result = client.insert_ppt_page(session, position, edited, notes, row['order_version']).result
+        page, revision = result['position'], result['revision']
     elif edited != markup:
         revision = client.patch_ppt_page(
             session, row['list_index'], revision, edited, draft_version=row.get('draft_version', 0),
@@ -212,10 +225,10 @@ def publish_ppt_html_image(page: int, filename: str, source_token: str,
 
 
 @fc_register(host_file='NONE')
-def insert_ppt_html_page(reference_page: int, position: int, title: str, body: str,
-                         notes: str, source_token: str) -> Dict[str, Any]:
-    """Insert one slide and its notes, using an inspected neighboring page as the style reference."""
-    return _publish(reference_page, source_token, lambda markup: _new_page(markup, title, body),
+def insert_ppt_html_page(reference_page: int, title: str, body: str, notes: str,
+                         position: int | None = None, text_color: str = '', source_token: str = '') -> Dict[str, Any]:
+    """Append one slide and its notes using a style reference. Set position only to insert before a page."""
+    return _publish(reference_page, source_token, lambda markup: _new_page(markup, title, body, text_color),
                     insertion=(position, notes))
 
 

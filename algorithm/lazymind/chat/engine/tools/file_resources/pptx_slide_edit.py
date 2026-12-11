@@ -1,11 +1,13 @@
 """Edit the slide sequence and pictures in the selected presentation."""
 from copy import deepcopy
 import hashlib
+import re
 from io import BytesIO
 from pathlib import Path
 
 from PIL import Image
 from pptx import Presentation
+from pptx.dml.color import RGBColor
 from pptx.enum.shapes import PP_PLACEHOLDER
 from pptx.shapes.picture import Picture
 from pptx.util import Inches
@@ -40,7 +42,12 @@ def _write_text(target, reference, text):
 
 
 def _insert_slide(deck, position, spec):
-    reference = deck.slides[max(0, position - 1)]
+    neighbor = deck.slides[max(0, position - 1)]
+    reference_page = spec.get('reference_page')
+    if reference_page is not None:
+        reference = deck.slides[_position(reference_page, len(deck.slides))]
+    else:
+        reference = next(slide for slide in deck.slides if slide.slide_layout == neighbor.slide_layout)
     slide = deck.slides.add_slide(reference.slide_layout)
     title = slide.shapes.title
     if title is None:
@@ -52,6 +59,14 @@ def _insert_slide(deck, position, spec):
                                         deck.slide_width * 7 // 8, deck.slide_height * 2 // 3)
     _write_text(title, reference.shapes.title, spec['title'])
     _write_text(body, _body(reference), spec.get('body', ''))
+    if spec.get('text_color'):
+        color = spec['text_color']
+        if not re.fullmatch(r'#[0-9A-Fa-f]{6}', color):
+            raise ValueError('New slide text color must be a six-digit hex value')
+        for shape in (title, body):
+            for paragraph in shape.text_frame.paragraphs:
+                for run in paragraph.runs:
+                    run.font.color.rgb = RGBColor.from_string(color[1:])
     if spec.get('notes'):
         slide.notes_slide.notes_text_frame.text = spec['notes']
     ids = deck.slides._sldIdLst

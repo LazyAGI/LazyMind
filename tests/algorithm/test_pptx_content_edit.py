@@ -164,8 +164,13 @@ def test_sdk_passes_draft_version(monkeypatch):
 
 
 def test_slide_edits_keep_the_selected_deck_content(deck, tmp_path):
+    from pptx.dml.color import RGBColor
+    from pptx.enum.dml import MSO_COLOR_TYPE
     from lazymind.chat.engine.tools.file_resources.pptx_slide_edit import edit_slides
 
+    baseline = Presentation(deck)
+    baseline.slides[0].shapes.title.text_frame.paragraphs[0].runs[0].font.color.rgb = RGBColor.from_string('007C78')
+    baseline.save(deck)
     output = tmp_path / 'edited.pptx'
     edit_slides(deck, output, inspect_content(deck)['sha256'], [
         {'op': 'reorder', 'order': [2, 1]},
@@ -175,6 +180,7 @@ def test_slide_edits_keep_the_selected_deck_content(deck, tmp_path):
     assert [slide.shapes.title.text for slide in slides] == ['Results', '2026/11/30', 'Added']
     assert slides[0].notes_slide.notes_text_frame.text == 'Existing notes'
     assert slides[2].notes_slide.notes_text_frame.text == 'New notes'
+    assert slides[2].shapes.title.text_frame.paragraphs[0].runs[0].font.color.type != MSO_COLOR_TYPE.RGB
     with ZipFile(deck) as before, ZipFile(output) as after:
         for page in (1, 2):
             part = f'ppt/slides/slide{page}.xml'
