@@ -44,6 +44,9 @@ type StructuredTaskError struct {
 	Retryable    bool                `json:"retryable"`
 	DiagnosticID string              `json:"diagnostic_id"`
 	Usage        StructuredTaskUsage `json:"usage"`
+	// A malformed success envelope comes from the service contract. The
+	// registered task reports individual model failures through the error body.
+	ResponseContractMismatch bool `json:"-"`
 }
 
 func (e *StructuredTaskError) Error() string { return "structured task: " + e.Code }
@@ -81,7 +84,7 @@ func RunStructuredTask(ctx context.Context, req StructuredTaskRequest) (Structur
 				failure = &body.Detail
 				switch body.Detail.Code {
 				case "invalid_task_input", "invalid_task_config", "unsupported_task_type", "unsupported_task_version", "invalid_model_output", "model_configuration", "authentication_failed", "rate_limited", "request_timeout", "task_timeout", "transport_error", "model_call_failed",
-					"invalid_request", "permission_denied", "not_found", "usage_limit_exceeded", "concurrency_limited", "quota_exhausted", "balance_exhausted", "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "input_filtered", "output_filtered", "token_limit", "provider_overloaded", "service_unavailable", "provider_internal_error", "provider_rejected", "conflict", "unprocessable_entity", "protocol_error":
+					"invalid_request", "permission_denied", "not_found", "usage_limit_exceeded", "concurrency_limited", "quota_exhausted", "balance_exhausted", "credit_balance_exhausted", "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "input_filtered", "output_filtered", "token_limit", "provider_overloaded", "service_unavailable", "provider_internal_error", "provider_rejected", "conflict", "unprocessable_entity", "protocol_error":
 					// Public provider/task classification; never expose raw upstream messages.
 				default:
 					failure.Code = "upstream_error"
@@ -93,10 +96,10 @@ func RunStructuredTask(ctx context.Context, req StructuredTaskRequest) (Structur
 	}
 	output := bytes.TrimSpace(response.Output)
 	if response.Status != "succeeded" || len(output) == 0 || output[0] != '{' || len(output) > 1024*1024 || !json.Valid(output) {
-		return result, &StructuredTaskError{Code: "invalid_model_output", Usage: response.Usage}
+		return result, &StructuredTaskError{Code: "invalid_model_output", Usage: response.Usage, ResponseContractMismatch: true}
 	}
 	if response.Usage.Task != req.Task || response.Usage.Version != req.Version || response.Usage.ModelCalls != 1 {
-		return result, &StructuredTaskError{Code: "invalid_model_output", Usage: response.Usage}
+		return result, &StructuredTaskError{Code: "invalid_model_output", Usage: response.Usage, ResponseContractMismatch: true}
 	}
 	log.Printf("structured_task task=%s version=%s model_calls=%d elapsed_ms=%d", req.Task, req.Version, response.Usage.ModelCalls, response.Usage.ElapsedMS)
 	return StructuredTaskResult{Output: output, Usage: response.Usage}, nil

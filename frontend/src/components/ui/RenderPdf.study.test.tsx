@@ -1,4 +1,4 @@
-import {act,fireEvent,render as renderView,screen,waitFor} from '@testing-library/react';
+import {act,fireEvent,render as renderView,screen,waitFor,within} from '@testing-library/react';
 import {beforeEach,describe,expect,it,vi} from 'vitest';
 import {useEffect,type ReactNode} from 'react';
 import {createInstance} from 'i18next';
@@ -6,9 +6,9 @@ import zhCN from '@/i18n/locales/zh-CN';
 import enUS from '@/i18n/locales/en-US';
 import type {PdfIRDocument} from '@/modules/knowledge/api/pdfIR';
 const returnPositionI18n=createInstance();
-const state=vi.hoisted(()=>({externalLinkTarget:undefined as string|undefined,externalLinkRel:undefined as string|undefined,nativeClick:undefined as undefined|((item:{pageNumber:number;dest?:unknown[]})=>void),pageLoads:new Map<number,(width:number,height:number)=>void>(),document:undefined as unknown,status:'ready',error_code:undefined as string|undefined,error_message:undefined as string|undefined,start:vi.fn(),failLoad:false,deferLoad:false,load:undefined as undefined|(()=>void),pdfFile:undefined as unknown,text:undefined as undefined|((page:number)=>Promise<{items:Array<{str:string}>}>)}));
+const state=vi.hoisted(()=>({externalLinkTarget:undefined as string|undefined,externalLinkRel:undefined as string|undefined,nativeClick:undefined as undefined|((item:{pageNumber:number;dest?:unknown[]})=>void),pageLoads:new Map<number,(width:number,height:number)=>void>(),textLayerReady:new Map<number,(() => void)|undefined>(),document:undefined as unknown,status:'ready',error_code:undefined as string|undefined,error_message:undefined as string|undefined,start:vi.fn(),failLoad:false,deferLoad:false,load:undefined as undefined|(()=>void),pdfFile:undefined as unknown,text:undefined as undefined|((page:number)=>Promise<{items:Array<{str:string}>}>)}));
 vi.mock('react-i18next',async original=>({...await original<typeof import('react-i18next')>(),useTranslation:()=>({t:(key:string)=>key==='pdfReader.returnPosition'?returnPositionI18n.t(key):key})}));
-vi.mock('react-pdf',()=>({pdfjs:{GlobalWorkerOptions:{}},Document:({children,onLoadSuccess,onLoadError,file,onItemClick,externalLinkTarget,externalLinkRel}:{externalLinkTarget?:string;externalLinkRel?:string;file:unknown;onItemClick?:typeof state.nativeClick;children:ReactNode;onLoadSuccess:(value:unknown)=>void;onLoadError:(error:Error)=>void})=>{state.externalLinkTarget=externalLinkTarget;state.externalLinkRel=externalLinkRel;state.pdfFile=file;state.nativeClick=onItemClick;useEffect(()=>{if(state.failLoad){onLoadError(new Error("Invalid PDF"));return;}state.load=()=>onLoadSuccess({numPages:3,getPage:async(page:number)=>({view:[0,0,600,800],getViewport:()=>({width:600,height:800,convertToViewportPoint:(x:number,y:number)=>[x,800-y]}),getTextContent:()=>state.text?state.text(page):Promise.resolve({items:[{str:page===3?'needle result':'ordinary text'}]})})});if(!state.deferLoad)state.load();},[file]);return <>{children}</>;},Page:({width,pageNumber,onLoadSuccess,devicePixelRatio,renderTextLayer}:{width:number;pageNumber:number;onLoadSuccess:(page:unknown)=>void;devicePixelRatio?:number;renderTextLayer?:boolean})=> {state.pageLoads.set(pageNumber,(w,h)=>onLoadSuccess({getViewport:()=>({width:w,height:h,convertToViewportPoint:(x:number,y:number)=>[x,h-y]})}));return <div data-testid="rendered-pdf-page" data-width={width} data-pixel-ratio={devicePixelRatio}>{renderTextLayer&&<span data-testid="pdf-text-layer">Selectable PDF sentence</span>}</div>;}}));
+vi.mock('react-pdf',()=>({pdfjs:{GlobalWorkerOptions:{}},Document:({children,onLoadSuccess,onLoadError,file,onItemClick,externalLinkTarget,externalLinkRel}:{externalLinkTarget?:string;externalLinkRel?:string;file:unknown;onItemClick?:typeof state.nativeClick;children:ReactNode;onLoadSuccess:(value:unknown)=>void;onLoadError:(error:Error)=>void})=>{state.externalLinkTarget=externalLinkTarget;state.externalLinkRel=externalLinkRel;state.pdfFile=file;state.nativeClick=onItemClick;useEffect(()=>{if(state.failLoad){onLoadError(new Error("Invalid PDF"));return;}state.load=()=>onLoadSuccess({numPages:3,getPage:async(page:number)=>({view:[0,0,600,800],getViewport:()=>({width:600,height:800,convertToViewportPoint:(x:number,y:number)=>[x,800-y]}),getTextContent:()=>state.text?state.text(page):Promise.resolve({items:[{str:page===3?'needle result':'ordinary text'}]})})});if(!state.deferLoad)state.load();},[file]);return <>{children}</>;},Page:({width,pageNumber,onLoadSuccess,devicePixelRatio,renderTextLayer,onRenderTextLayerSuccess}:{width:number;pageNumber:number;onLoadSuccess:(page:unknown)=>void;devicePixelRatio?:number;renderTextLayer?:boolean;onRenderTextLayerSuccess?:()=>void})=> {state.textLayerReady.set(pageNumber,onRenderTextLayerSuccess);state.pageLoads.set(pageNumber,(w,h)=>onLoadSuccess({getViewport:()=>({width:w,height:h,convertToViewportPoint:(x:number,y:number)=>[x,h-y]})}));return <div data-testid="rendered-pdf-page" data-width={width} data-pixel-ratio={devicePixelRatio}>{renderTextLayer&&<span data-testid="pdf-text-layer">Selectable PDF sentence</span>}</div>;}}));
 vi.mock('@/modules/knowledge/api/pdfIR',async original=>({...await original<typeof import('@/modules/knowledge/api/pdfIR')>(),usePdfIR:()=>({state,starting:false,start:state.start})}));
 vi.mock('./pdfPinStore',async original=>({...await original<typeof import('./pdfPinStore')>(),readPdfPinBoard:vi.fn().mockResolvedValue([]),writePdfPinBoard:vi.fn().mockResolvedValue(true)}));
 vi.mock('./PdfVisualStudy',()=>({PdfVisualStudy:({autoExplain}:{autoExplain:boolean})=> <aside aria-label="visual-study" data-auto-explain={String(autoExplain)}/> }));
@@ -17,7 +17,7 @@ import RenderPdf from './RenderPdf';
 import * as readingApi from '@/modules/knowledge/api/readingPreparation';
 import {readPdfPinBoard,writePdfPinBoard} from './pdfPinStore';
 import {AUTH_USER_CHANGE_EVENT} from '@/components/auth';
-function render(ui:ReactNode){const view=renderView(ui);const tools=screen.queryByRole('button',{name:'阅读工具'});if(tools)fireEvent.click(tools);return view;}
+const render = renderView;
 const target={dataset:'d',document:'one'};
 function document(hash='hash'):PdfIRDocument{return {version:1,projection_version:2,source_sha256:hash,parser:{name:'mineru',model:'vlm'},coordinate_space:'normalized_top_left',pages:[{index:0}],blocks:[{id:'formula',type:'formula',page:0,latex:'x',bbox:[.1,.1,.3,.2]},{id:'table',type:'table',page:0,bbox:[.1,.4,.8,.8],table:{rows:[{cells:[{text:'Value',row_span:1,col_span:1}]}],captions:[],footnotes:[],related_blocks:[]}}]};}
 function pageButton(page:number){return screen.getByRole('button',{name:`pdfReader.page ${page} / 3`});}
@@ -30,7 +30,7 @@ beforeEach(()=>{vi.spyOn(HTMLElement.prototype,'scrollTo').mockImplementation(fu
  else {if(options?.top!==undefined)this.scrollTop=options.top;if(options?.left!==undefined)this.scrollLeft=options.left;}
 });});
 
-beforeEach(()=>{vi.mocked(readPdfPinBoard).mockClear().mockResolvedValue([]);vi.mocked(writePdfPinBoard).mockClear().mockResolvedValue(true);state.pageLoads.clear();state.failLoad=false;state.text=undefined;state.deferLoad=false;sessionStorage.clear();state.document=document();state.status='ready';state.error_code=undefined;state.error_message=undefined;state.start.mockClear();});
+beforeEach(()=>{vi.mocked(readPdfPinBoard).mockClear().mockResolvedValue([]);vi.mocked(writePdfPinBoard).mockClear().mockResolvedValue(true);state.pageLoads.clear();state.textLayerReady.clear();state.failLoad=false;state.text=undefined;state.deferLoad=false;sessionStorage.clear();state.document=document();state.status='ready';state.error_code=undefined;state.error_message=undefined;state.start.mockClear();});
 beforeEach(async()=>{await returnPositionI18n.init({lng:'zh-CN',fallbackLng:false,resources:{'zh-CN':{translation:zhCN},'en-US':{translation:enUS}}});});
 
 it('keeps the paper reader on the original document without an overview mode',async()=>{
@@ -110,24 +110,13 @@ it('isolates saved and mounted note highlights when the account changes',async()
 });
 
 describe('reader study integration',()=>{
- it('explains the parser requirement and links to its settings before full reading tools are available',async()=>{
-  state.document=undefined;state.status='not_requested';
-  render(<RenderPdf fileData="unparsed.pdf" pdfIRTarget={target} pdfSourceHash="hash"/>);
-  expect(screen.getByText('pdfFormula.serviceRequired')).toBeInTheDocument();
-  expect(screen.getByRole('link',{name:'pdfFormula.configureService'})).toHaveAttribute('href',expect.stringContaining('section=model_defaults&service=parsing'));
-  await act(async()=>{});
- });
- it('offers direct manual parsing while automatic quota is exhausted without hiding retained formulas',async()=>{
+ it('keeps saved formulas visible without a separate parser menu',async()=>{
   state.status='queued';state.error_code='reading_quota_exhausted';state.error_message='PDF 解析额度已用尽';
   const view=render(<RenderPdf fileData="quota.pdf" pdfIRTarget={target} pdfSourceHash="hash"/>);
   await act(async()=>{});
   expect(view.container.querySelector('.pdf-formula-trigger')).not.toBeNull();
-  const display=screen.getByText('pdfReader.displaySettings').closest('details')!;
-  display.open=true;
-  expect(screen.getByText('PDF 解析额度已用尽')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button',{name:'pdfFormula.retry'}));
-  expect(state.start).toHaveBeenCalledOnce();
-  expect(state.start).toHaveBeenCalledWith(true);
+  expect(screen.queryByText('pdfReader.displaySettings')).not.toBeInTheDocument();
+  expect(state.start).not.toHaveBeenCalled();
  });
  it('switches between formula and table studies instead of opening two panels',async()=>{
   render(<RenderPdf fileData="test.pdf" pdfIRTarget={target} pdfSourceHash="hash"/>);
@@ -311,9 +300,9 @@ it('auto explains a figure when it is first opened from the PDF',async()=>{
  expect(screen.getByRole('complementary',{name:'visual-study'})).toHaveAttribute('data-auto-explain','true');
 });
 
-it('passes PDF tools to a custom header action without rendering a second tools button',()=>{
- renderView(<RenderPdf fileData="custom-header.pdf" pdfIRTarget={target} pdfSourceHash="hash" pdfHeaderEnd={tools=><div data-testid="custom-tools">{tools}</div>}/>);
- expect(screen.getByTestId('custom-tools')).toContainElement(screen.getByText('pdfReader.displaySettings'));
+it('renders custom header actions without a separate reader tools menu',()=>{
+ renderView(<RenderPdf fileData="custom-header.pdf" pdfIRTarget={target} pdfSourceHash="hash" pdfHeaderEnd={<button>Document actions</button>}/>);
+ expect(screen.getByRole('button',{name:'Document actions'})).toBeVisible();
  expect(screen.queryByRole('button',{name:'阅读工具'})).toBeNull();
 });
 
@@ -613,6 +602,27 @@ it('renders selectable translated text without restoring selection menus',async(
  window.getSelection()?.removeAllRanges();
 });
 
+it('keeps the React-PDF text layer mounted when opening the selection toolbar', async () => {
+ const onTranslate=vi.fn();
+ render(<RenderPdf fileData="paper-text.pdf" onTranslateSelection={onTranslate}/>);
+ const text=(await screen.findAllByTestId('pdf-text-layer'))[0];
+ const initialCallback=state.textLayerReady.get(1);
+ expect(initialCallback).toBeTypeOf('function');
+ const range=window.document.createRange();range.selectNodeContents(text);
+ const rect={left:60,top:160,right:180,bottom:184,width:120,height:24};
+ Object.defineProperty(range,'getBoundingClientRect',{value:()=>rect});
+ Object.defineProperty(range,'getClientRects',{value:()=>[rect]});
+ window.getSelection()?.removeAllRanges();window.getSelection()?.addRange(range);
+ try {
+  fireEvent.mouseUp(text);
+  expect(screen.getByRole('button',{name:'翻译'})).toBeEnabled();
+  // React-PDF rebuilds this page's text nodes whenever the callback changes.
+  expect(state.textLayerReady.get(1)).toBe(initialCallback);
+ } finally {
+  window.getSelection()?.removeAllRanges();
+ }
+});
+
 it('opens highlights through page hit testing without covering text or links',async()=>{
  const open=vi.fn();
  const view=render(<RenderPdf fileData="note-hit-testing.pdf" pdfSelectableText savedNoteHighlights={[{id:'note',page:1,color:'yellow',rects:[[.1,.2,.4,.24]]}]} onNoteHighlightClick={open}/>);
@@ -812,7 +822,7 @@ it('uses the result list for source location and opens the original study dialog
   const props = {fileData:'paper.pdf',pdfIRTarget:target,pdfSourceHash:'hash',onOpenStudyResults:open};
   const view = render(<RenderPdf {...props} studyResultsHost={host}/>);
   try {
-    fireEvent.click(await screen.findByRole('button',{name:/公式（原文未编号）/}));
+    fireEvent.click(await within(host).findByRole('button',{name:/公式（编号待核对） · 第 1 页$/}));
     expect(screen.getByRole('dialog',{name:'原文解读'})).toBeInTheDocument();
     expect(screen.getByRole('complementary',{name:'formula-study'})).toBeInTheDocument();
     expect(host).not.toHaveTextContent(item.summary);
@@ -841,7 +851,7 @@ it('opens a table result in the original visual study dialog', async () => {
   globalThis.document.body.append(host);
   const view = render(<RenderPdf fileData="table-result.pdf" pdfIRTarget={target} pdfSourceHash="hash" onOpenStudyResults={()=>{}} studyResultsHost={host}/>);
   try {
-    fireEvent.click(await screen.findByRole('button',{name:/表（原文未编号）/}));
+    fireEvent.click(await within(host).findByRole('button',{name:/表（编号待核对） · 第 1 页$/}));
     expect(screen.getByRole('dialog',{name:'原文解读'})).toBeInTheDocument();
     expect(screen.getByRole('complementary',{name:'visual-study'})).toBeInTheDocument();
     expect(host).not.toHaveTextContent('表格对比结果');

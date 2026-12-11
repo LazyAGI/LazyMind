@@ -49,6 +49,12 @@ type formulaExplanation struct {
 // two preceding prose blocks, and three following prose blocks. The latter often
 // define symbols in a "where ..." sentence immediately after the equation.
 func formulaExplanationContext(d pdfir.Document, id string) (pdfir.Block, []formulaEvidence, error) {
+	for _, b := range d.Blocks {
+		if b.ID == id && b.FormulaStudy != nil && b.FormulaStudy.CombinedInto != "" {
+			id = b.FormulaStudy.CombinedInto
+			break
+		}
+	}
 	index := -1
 	for i, b := range d.Blocks {
 		if b.ID == id && b.Type == "formula" && strings.TrimSpace(b.Latex) != "" {
@@ -71,7 +77,7 @@ func formulaExplanationContext(d pdfir.Document, id string) (pdfir.Block, []form
 			return false
 		}
 		switch b.Type {
-		case "formula", "image", "table", "heading", "title", "table_caption", "image_caption":
+		case "formula", "image", "chart", "table", "heading", "title", "table_caption", "image_caption":
 			// Projected captions are appended outside the source reading order;
 			// their explicit visual associations do not make them adjacent prose.
 			return false
@@ -135,6 +141,9 @@ func formulaExplanationContext(d pdfir.Document, id string) (pdfir.Block, []form
 	seen := map[string]bool{}
 	for _, i := range indices {
 		b := d.Blocks[i]
+		if i == index {
+			b = b.EffectiveFormula()
+		}
 		if seen[b.ID] || b.ID == "" || b.Page < 0 {
 			continue
 		}
@@ -172,7 +181,7 @@ func formulaExplanationContext(d pdfir.Document, id string) (pdfir.Block, []form
 		}
 		evidence = append(evidence, e)
 	}
-	return d.Blocks[index], evidence, nil
+	return d.Blocks[index].EffectiveFormula(), evidence, nil
 }
 
 func formulaExplanationCacheKey(d pdfir.Document, id, latex, model string, evidence []formulaEvidence) string {
@@ -282,6 +291,19 @@ func validateFormulaExplanation(raw string, supplied []formulaEvidence) (formula
 	result.Warnings = formulaExplanationWarnings("en")
 	result.Model = ""
 	return result, nil
+}
+
+func applyFormulaSourceWarnings(result *formulaExplanation, formula pdfir.Block, language string) {
+	result.Warnings = formulaExplanationWarnings(language)
+	if formula.FormulaStudy == nil || !formula.FormulaStudy.Incomplete {
+		return
+	}
+	result.DisplayLatex, result.RepairNote = "", ""
+	warning := "The extracted formula may be incomplete. Check all lines in the original PDF."
+	if language == "zh" {
+		warning = "公式提取可能不完整，请在 PDF 原页核对全部行。"
+	}
+	result.Warnings = append(result.Warnings, warning)
 }
 
 func formulaExplanationWarnings(language string) []string {

@@ -180,6 +180,19 @@ func TestResolveAppErrorMatchesDynamicTemplate(t *testing.T) {
 	}
 }
 
+func TestResolveReadingStudyIncompleteErrors(t *testing.T) {
+	chart := ResolveAppError("chart source evidence unavailable", 422)
+	if chart.Code != ErrCodeInvalidParams || chart.HTTPStatus != 422 || chart.Detail != nil {
+		t.Fatalf("unexpected unavailable chart error: %#v", chart)
+	}
+
+	const summary = "4 项研读未生成，原因可能是原文依据不足或模型返回格式无效。可查看原文或继续生成。"
+	batch := ResolveAppError(summary, 502)
+	if batch.Code != 2005410 || batch.HTTPStatus != 502 || batch.Detail != summary {
+		t.Fatalf("incomplete study count lost from error detail: %#v", batch)
+	}
+}
+
 func TestResolveSidechatErrorsUseSpecificCodes(t *testing.T) {
 	for _, sample := range []struct {
 		message string
