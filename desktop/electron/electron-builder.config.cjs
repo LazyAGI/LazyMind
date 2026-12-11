@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const util = require("node:util");
 const { writeNativeUpdateMetadata } = require("../scripts/native-update-metadata.cjs");
+const { writeWindowsStorageMetadata } = require("../scripts/write-windows-storage-metadata.cjs");
 const updateBuild = require("../scripts/unsigned-update-build.cjs");
 const unsignedTest = updateBuild.readUnsignedTestBuildConfig();
 const productName = "LazyMind";
@@ -358,6 +359,9 @@ async function signAndStageEmbeddedRuntime(context) {
 async function restoreRuntimeAndFinalizeSignature(context) {
   if (context.electronPlatformName === "win32") {
     refreshSignedRuntimeChecksums(path.join(context.appOutDir, "resources", "runtime"));
+    if (context.targets?.some((target) => target.name === "nsis")) {
+      writeWindowsStorageMetadata(context.appOutDir, process.env.LAZYMIND_DESKTOP_INSTALLER_RESOURCES);
+    }
     return;
   }
   if (context.electronPlatformName !== "darwin" || macSigningMode !== "developer-id") {
@@ -449,6 +453,9 @@ function installMacDesktopLauncher(context) {
 
 async function preparePackagedDesktop(context) {
   installWindowsDesktopLauncher(context);
+  if (context.electronPlatformName === "win32" && context.targets?.some((target) => target.name === "nsis")) {
+    writeWindowsStorageMetadata(context.appOutDir, process.env.LAZYMIND_DESKTOP_INSTALLER_RESOURCES);
+  }
   installMacDesktopLauncher(context);
   await writeNativeUpdateMetadata(context);
   await signAndStageEmbeddedRuntime(context);
@@ -514,12 +521,13 @@ module.exports = {
     perMachine: false,
     allowElevation: false,
     uninstallDisplayName: "LazyMind",
-    allowToChangeInstallationDirectory: false,
+    allowToChangeInstallationDirectory: true,
     installerLanguages: ["en_US", "zh_CN"],
     displayLanguageSelector: false,
     include: path.join(__dirname, "..", "installer", "installer.nsh"),
     artifactName: "LazyMind-windows-x64-installer.${ext}",
     differentialPackage: false,
+    preCompressedFileExtensions: [],
     runAfterFinish: true,
   },
   afterPack: preparePackagedDesktop,

@@ -11,6 +11,9 @@ import NewChatPage from "./index";
 import { readChatConversationFilters } from "../../constants/chat";
 import type { ShowcaseCase } from "@/modules/showcase/api";
 import { useFeaturedSelectionStore } from "@/modules/chat/store/featuredSelection";
+import { useFeaturedCapabilityBinding } from "@/modules/showcase/useFeaturedCapabilityBinding";
+import { message } from "antd";
+import { showBuiltinSkillInstallDetails } from "@/modules/memory/skillInstallFeedback";
 
 const mocks = vi.hoisted(() => ({
   setThinkingDepth: vi.fn(),
@@ -135,6 +138,7 @@ vi.mock("@/modules/chat/components/ChatInput", () => ({
         {props.showPromptSuggestions !== false && props.value.trim() ? (
           <div>prompt-suggestions</div>
         ) : null}
+        {props.disabledAction}
       </div>
     );
   }),
@@ -214,11 +218,10 @@ vi.mock("@/modules/showcase/api", () => ({
   listShowcaseCases: mocks.listShowcaseCases,
 }));
 vi.mock("@/modules/showcase/useFeaturedCapabilityBinding", () => ({
-  useFeaturedCapabilityBinding: () => ({
-    mentions: [],
-    retry: vi.fn(),
-    status: "ready",
-  }),
+  useFeaturedCapabilityBinding: vi.fn(),
+}));
+vi.mock("@/modules/memory/skillInstallFeedback", () => ({
+  showBuiltinSkillInstallDetails: vi.fn(),
 }));
 vi.mock("@/modules/knowledge/api/knowledgeMarket", () => ({
   getKnowledgeMarketItem: mocks.getKnowledgeMarketItem,
@@ -226,6 +229,7 @@ vi.mock("@/modules/knowledge/api/knowledgeMarket", () => ({
 
 describe("NewChatPage featured templates", () => {
   beforeEach(() => {
+    vi.mocked(useFeaturedCapabilityBinding).mockReturnValue({ mentions: [], retry: vi.fn(), status: "ready", installError: null });
     useChatInputStore.getState().clearAllInputContents();
     useFeaturedSelectionStore.setState({ selections: {} });
     window.localStorage.clear();
@@ -246,6 +250,31 @@ describe("NewChatPage featured templates", () => {
     mocks.vlmReady = true;
     mocks.latestChatInputProps = null;
     mocks.latestChatLayoutProps = null;
+  });
+
+  it('keeps the selected capability failure details action available without retrying preparation', async () => {
+    const retry = vi.fn();
+    vi.mocked(showBuiltinSkillInstallDetails).mockClear();
+    const toast = vi.spyOn(message, 'error').mockReturnValue(vi.fn() as never);
+    const error = {
+      response: { status: 502, data: { code: 2003147, data: { source_failures: [{ source: 'origin', reason: 'unreachable' }] } } },
+    };
+    vi.mocked(useFeaturedCapabilityBinding).mockReturnValue({ mentions: [], retry, status: 'failed', installError: error });
+    try {
+      render(<MemoryRouter initialEntries={['/agent/chat/home?showcase_case=aiProduct&showcase_entry=chat']}><NewChatPage /></MemoryRouter>);
+      await screen.findByRole('button', { name: 'admin.memoryBuiltinSkillDownloadDetails' });
+      vi.useFakeTimers();
+      act(() => vi.advanceTimersByTime(9000));
+      vi.useRealTimers();
+      fireEvent.click(screen.getByRole('button', { name: 'admin.memoryBuiltinSkillDownloadDetails' }));
+      fireEvent.click(screen.getByRole('button', { name: 'admin.memoryBuiltinSkillDownloadDetails' }));
+      expect(showBuiltinSkillInstallDetails).toHaveBeenCalledTimes(2);
+      expect(showBuiltinSkillInstallDetails).toHaveBeenLastCalledWith(error);
+      expect(retry).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      toast.mockRestore();
+    }
   });
 
   it.each(["topic_explainer", "knowledge_explainer"])("keeps the canonical profile when opening %s", async profile => {

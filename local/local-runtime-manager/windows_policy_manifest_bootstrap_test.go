@@ -233,6 +233,33 @@ func TestWindowsPolicyManifestBootstrapCLI(t *testing.T) {
 	})
 }
 
+func TestEmptyComponentPlanActivatesDespiteMalformedOldComponent(t *testing.T) {
+	f := newWindowsManifestBootstrapFixture(t, "official")
+	result := f.prepare(t)
+	if result["status"] != "prepared" {
+		t.Fatalf("prepare optional-free update: %v", result)
+	}
+	record, err := desktopupdate.ReadNativeRecord(f.root)
+	if err != nil || record == nil {
+		t.Fatalf("read prepared transaction: %v", err)
+	}
+	if err := nativeCommand(t.Context(), f.root, "installing", map[string]any{
+		"transactionId": record.TransactionID, "dataProfile": record.SourceDataProfile,
+		"componentMode": record.ComponentMode, "sourcePaused": true, "sourceActive": 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	record, err = desktopupdate.ReadNativeRecord(f.root)
+	if err != nil || record == nil {
+		t.Fatalf("read installing transaction: %v", err)
+	}
+	replacementFile(t, filepath.Join(f.state.paths.RuntimeRoot, "deps", "python-components", "cluster"), []byte("malformed old component"))
+	f.state.paths.CoreBin = filepath.Join(t.TempDir(), "optional-maintenance-must-not-run")
+	if err := activateVerifiedTarget(t.Context(), nil, f.state.cfg, f.state.paths, f.root, record); err != nil {
+		t.Fatalf("old optional files blocked App activation: %v", err)
+	}
+}
+
 func TestWindowsBootstrapActivationAndUpKeepOneOwner(t *testing.T) {
 	f := newWindowsManifestBootstrapFixture(t, "windows-policy")
 	replacementFile(t, f.path, f.manifest)

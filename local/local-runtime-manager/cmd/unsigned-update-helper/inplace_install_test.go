@@ -317,10 +317,10 @@ func inPlaceSecondVolume(t *testing.T, root string) string {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		// A graceful detach can unmount the volume before failing to eject
-		// the image. Force-detach the disposable image while its mount exists.
-		if out, err := exec.CommandContext(ctx, "/usr/bin/hdiutil", "detach", "-force", mount).CombinedOutput(); err != nil {
-			t.Errorf("detach disposable image %s: %v %s", mount, err, out)
+		if out, err := exec.CommandContext(ctx, "/usr/bin/hdiutil", "detach", mount).CombinedOutput(); err != nil {
+			if forced, e := exec.Command("/usr/bin/hdiutil", "detach", "-force", mount).CombinedOutput(); e != nil {
+				t.Errorf("detach disposable image %s: %v %s; retry %v %s", mount, err, out, e, forced)
+			}
 		}
 	})
 	var original, other syscall.Stat_t

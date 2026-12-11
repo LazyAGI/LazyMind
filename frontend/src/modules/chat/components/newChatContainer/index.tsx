@@ -36,7 +36,8 @@ import { useCiteMessagesInput } from "./hooks/useCiteMessagesInput";
 import { useThinkingCollapse } from "./hooks/useThinkingCollapse";
 import { useUserMessageEdit } from "./hooks/useUserMessageEdit";
 import { useConversationFollowUps } from "./hooks/useConversationFollowUps";
-import type { ChatContainerProps, ChatImperativeProps } from "./types";
+import { hasMessageDeliveries } from "../ArtifactPreview/messageDeliveries";
+import type { ChatContainerProps, ChatImperativeProps, ChatMessage } from "./types";
 import { useConversationTrail } from "./hooks/useConversationTrail";
 import { ChatServiceApi } from "@/modules/chat/utils/request";
 import { mergeConversationTrailIntoMessageList } from "@/modules/chat/utils/message";
@@ -174,6 +175,7 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       onRequestPendingChange,
       onOpenSideChat,
       onIntentChange,
+      onMessageListChange,
     } = props;
 
     const { clearPendingMessage: clearStorePendingMessage } =
@@ -401,6 +403,18 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       onIntentChange?.(latest?.intent_updated?.intent_context ?? null);
     }, [sessionId, conversation.messageList, onIntentChange]);
 
+    const deliveryMessagesRef = useRef<{ id: string; items: ChatMessage[] }>();
+    useEffect(() => {
+      const id = conversation.currentConversationIdRef.current;
+      if (!id || !onMessageListChange) return;
+      const items = conversation.messageList.filter(hasMessageDeliveries);
+      const previous = deliveryMessagesRef.current;
+      if (previous?.id === id && previous.items.length === items.length &&
+          previous.items.every((item, index) => item === items[index])) return;
+      deliveryMessagesRef.current = { id, items };
+      onMessageListChange(id, items);
+    }, [conversation.currentConversationIdRef, conversation.messageList, onMessageListChange]);
+
     const trailRefreshKey = `${conversation.messageList.length}:${conversation.isStreaming ? "streaming" : "idle"}`;
     const conversationTrail = useConversationTrail({
       conversationId: sessionId,
@@ -612,10 +626,6 @@ const ChatContainerComponent = forwardRef<ChatImperativeProps, ChatContainerProp
       openResumeSSE: onOpenResumeSSE
         ? conversation.openResumeSSE
         : undefined,
-      appendAutoAdvanceTurn: onOpenResumeSSE
-        ? conversation.appendAutoAdvanceTurn
-        : undefined,
-      ensureAutoAdvanceUserTurn: conversation.ensureAutoAdvanceUserTurn,
       focusInput: () => chatInputRef.current?.focus(),
     }));
 

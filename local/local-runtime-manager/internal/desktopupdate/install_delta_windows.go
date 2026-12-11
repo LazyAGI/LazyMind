@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/mesotron7x/LazyMind/local/local-runtime-manager/internal/storagepath"
 )
 
 func windowsDeltaSystemVersion() string {
@@ -20,12 +22,21 @@ func windowsDeltaSystemVersion() string {
 	return fmt.Sprintf("%d.%d.%d", v.MajorVersion, v.MinorVersion, v.BuildNumber)
 }
 
-func windowsDeltaApp(root, runtime string) (string, error) {
-	app := filepath.Join(filepath.Dir(root), "Programs", "LazyMind")
-	if !filepath.IsAbs(root) || !strings.EqualFold(runtime, filepath.Join(app, "resources", "runtime")) {
-		return "", failure("native_install_location_mismatch", nil)
+// WindowsUpdateApp verifies that the candidate resources belong to the
+// registered App/Data layout or to the supported legacy installation.
+func WindowsUpdateApp(root, resources string) (app string, installedStorage bool, err error) {
+	app = filepath.Dir(filepath.Dir(resources))
+	if !filepath.IsAbs(root) || !filepath.IsAbs(app) || !strings.EqualFold(resources, filepath.Join(app, "resources", "runtime")) {
+		return "", false, failure("native_install_location_mismatch", nil)
 	}
-	return app, nil
+	_, installedStorage, err = storagepath.Resolve(app)
+	if err != nil {
+		return "", false, failure("native_install_location_mismatch", err)
+	}
+	if !installedStorage && !strings.EqualFold(app, filepath.Join(filepath.Dir(root), "Programs", "LazyMind")) {
+		return "", false, failure("native_install_location_mismatch", nil)
+	}
+	return app, installedStorage, nil
 }
 
 func windowsDeltaManifest(ctx context.Context, dir, name string, c Config, release *Release) ([]installedManifestEntry, error) {
@@ -110,7 +121,7 @@ func loadWindowsDelta(ctx context.Context, c Config, d Decision, cache, archive,
 
 func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, runtimeRoot string, receipt DownloadReceipt) (string, error) {
 	root := filepath.Dir(filepath.Dir(cache))
-	app, err := windowsDeltaApp(root, runtimeRoot)
+	app, installedStorage, err := WindowsUpdateApp(root, runtimeRoot)
 	if err != nil {
 		return "", err
 	}
@@ -167,6 +178,9 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 		return "", err
 	}
 	if p.requiresFull {
+		if installedStorage {
+			p.storageMarker = storagepath.AppMarker
+		}
 		if err := p.checkWindowsGuardedFiles(ctx, app); err != nil {
 			return "", err
 		}
@@ -195,10 +209,25 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	if err != nil {
 		return "", err
 	}
-	if active != nil && active.PackagePath == delivery {
+	if active != nil && strings.EqualFold(active.PackagePath, delivery) {
 		return "", failure("update_transaction_conflict", nil)
 	}
-	canonical := windowsDeltaStage(delivery)
+	canonical := windowsDeliveryStage(delivery, runtimeRoot)
+	stageDirectory := filepath.Dir(canonical)
+	if stageDirectory != cache {
+		if !installedStorage {
+			return "", failure("native_install_location_mismatch", nil)
+		}
+		data := filepath.Join(filepath.Dir(app), "Data")
+		if err := prepareWindowsDeltaStageDirectory(data, stageDirectory); err != nil {
+			return "", err
+		}
+	}
+	stageDirectoryPin, err := PinWindowsUpdatePath(stageDirectory, true)
+	if err != nil {
+		return "", err
+	}
+	defer stageDirectoryPin()
 	// Reuse a fully published but unclaimed receipt for the same digest.
 	// The digest-qualified zip remains the independent source of authority.
 	if pin, err := PinWindowsUpdatePath(canonical, true); err == nil {
@@ -221,20 +250,20 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 		}
 		// No transaction owns this incomplete/corrupt disposable copy. Free
 		// its space before reconstructing it from the verified archive.
-		if err := removeWindowsDeltaStage(cache, canonical); err != nil {
+		if err := removeWindowsDeltaStage(stageDirectory, canonical); err != nil {
 			return "", err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	stage := delivery + ".preparing"
+	stage := filepath.Join(stageDirectory, filepath.Base(delivery)+".preparing")
 	if err := os.Mkdir(stage, 0700); err != nil {
 		return "", failure("cache_write", err)
 	}
 	var original os.FileInfo
 	defer func() {
 		if original == nil || sameWindowsStage(stage, original) == nil {
-			_ = removeWindowsDeltaStage(cache, stage)
+			_ = removeWindowsDeltaStage(stageDirectory, stage)
 		}
 	}()
 	pin, err := PinWindowsUpdatePath(stage, true)
@@ -272,20 +301,14 @@ func stagePlatformFileDelta(ctx context.Context, c Config, d Decision, cache, ru
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	// Keep the parent chain pinned when the preparing directory itself must
-	// be released for MoveFileEx. Bind all attempts to its verified identity.
-	cachePin, err := PinWindowsUpdatePath(cache, true)
-	if err != nil {
-		return "", err
-	}
-	defer cachePin()
+	// Bind the publication to the preparing directory's verified identity.
 	original, err = windowsStageInfo(stage)
 	if err != nil {
 		return "", failure("cache_write", err)
 	}
 	pin()
 	pin = func() {}
-	if err := removeWindowsDeltaStage(cache, canonical); err != nil {
+	if err := removeWindowsDeltaStage(stageDirectory, canonical); err != nil {
 		return "", err
 	}
 	if err := publishDeltaStage(ctx, func() error { return sameWindowsStage(stage, original) }, func() error {

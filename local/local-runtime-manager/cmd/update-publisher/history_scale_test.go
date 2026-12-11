@@ -12,7 +12,8 @@ import (
 )
 
 // Every weekly build has native compatibility evidence for all previous builds.
-// At v20 the OS minimum increases. One component class on v0 requires v1 first.
+// At v20 the OS minimum increases. Keep the legacy RAG class in the signed
+// policy fixture while checking routes selected by the current V2 client.
 func TestPublishDenseHistoryPreservesSupportedClientRoutes(t *testing.T) {
 	records, plan, key := publisherFixture(t)
 	cfg := records["r1"].Config
@@ -36,8 +37,8 @@ func TestPublishDenseHistoryPreservesSupportedClientRoutes(t *testing.T) {
 	profile := "format-v2-" + releases[0].Components.SHA256
 	normal := update.ComponentSourceClass{Tag: fmt.Sprintf("%064x", 701), BaseFingerprint: fmt.Sprintf("%064x", 702),
 		PythonABI: "cp311", Packages: map[string]string{"milvus-lite": "3.0"}}
-	bridge := normal
-	bridge.Tag = fmt.Sprintf("%064x", 703)
+	legacyRAG := normal
+	legacyRAG.Tag = fmt.Sprintf("%064x", 703)
 	edge := func(from, to update.Release, classes ...update.ComponentSourceClass) update.Edge {
 		return update.Edge{SourceID: from.ID, TargetID: to.ID, Priority: 1, MigrationProfile: "format-v2",
 			SourceDataProfiles: []string{profile}, TargetDataProfile: profile,
@@ -48,7 +49,7 @@ func TestPublishDenseHistoryPreservesSupportedClientRoutes(t *testing.T) {
 	otherSource, otherTarget := releases[0], releases[1]
 	otherSource.ID, otherSource.Version, otherSource.SigningIdentity = "other0", "2.0.0", "OTHERTEAM"
 	otherTarget.ID, otherTarget.Version, otherTarget.SigningIdentity = "other1", "2.1.0", "OTHERTEAM"
-	first := edge(releases[0], releases[1], normal, bridge)
+	first := edge(releases[0], releases[1], normal, legacyRAG)
 	start := update.Policy{SchemaVersion: 2, MinUpdaterProtocol: 2, Sequence: 1,
 		TrustDomain: cfg.TrustDomain, Audience: cfg.Audience, Channel: cfg.Channel, IssuedAt: plan.IssuedAt, ExpiresAt: plan.ExpiresAt,
 		Releases: []update.Release{releases[0], releases[1], failed, otherSource, otherTarget},
@@ -116,9 +117,9 @@ func TestPublishDenseHistoryPreservesSupportedClientRoutes(t *testing.T) {
 				assertRoute(source, "12.0.0", nil, "direct", releases[oldTarget].ID)
 			}
 		}
-		assertRoute(releases[0], "14.0.0", &bridge, "bridge", releases[1].ID, releases[latest].ID)
-		assertRoute(releases[0], "12.0.0", &bridge, "bridge", releases[1].ID, releases[oldTarget].ID)
-		assertRoute(releases[1], "14.0.0", &bridge, "blocked")
+		assertRoute(releases[0], "14.0.0", &legacyRAG, "direct", releases[latest].ID)
+		assertRoute(releases[0], "12.0.0", &legacyRAG, "direct", releases[oldTarget].ID)
+		assertRoute(releases[1], "14.0.0", &legacyRAG, "direct", releases[latest].ID)
 		assertRoute(failed, "14.0.0", nil, "blocked")
 		assertRoute(otherSource, "14.0.0", &normal, "direct", otherTarget.ID)
 		client := cfg

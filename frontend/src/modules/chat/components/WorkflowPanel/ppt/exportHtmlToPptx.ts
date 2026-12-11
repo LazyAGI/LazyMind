@@ -2,6 +2,7 @@ import { embedSlideAssetsForExport } from './slideAssets';
 import { toPng } from 'html-to-image';
 import PptxGenJS from 'pptxgenjs';
 import { jsPDF } from 'jspdf';
+import { downloadWorkflowFile } from '@/modules/chat/utils/workflowDownload';
 import { measureSlideCanvas } from './slideCanvas';
 
 const SLIDE_W_PX = 1600;
@@ -674,7 +675,9 @@ export async function exportHtmlSlidesAsRasterPptx(
     }
   }
 
-  await pptx.writeFile({ fileName });
+  const blob = await pptx.write({ outputType: 'blob' });
+  if (!(blob instanceof Blob)) throw new Error('PPTX export did not produce a file');
+  await downloadWorkflowFile({ blob, filename: fileName.endsWith('.pptx') ? fileName : `${fileName}.pptx` });
 }
 
 /** @deprecated Use exportHtmlSlidesAsRasterPptx — name was misleading. */
@@ -718,5 +721,5 @@ export async function exportHtmlSlidesAsRasterPdf(
   if (!pdf) {
     throw new Error('No slides available to export as PDF');
   }
-  pdf.save(fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`);
+  await downloadWorkflowFile({ blob: pdf.output('blob'), filename: fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf` });
 }

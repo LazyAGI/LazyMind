@@ -348,8 +348,20 @@ jobs:
         working-directory: local/local-proxy
         run: go test ./... -v
       - name: Test Local Runtime Manager
+        if: runner.os != 'Windows'
         working-directory: local/local-runtime-manager
         run: go test ./... -count=1 -v
+      - name: Test Local Runtime Manager on disposable Windows runner
+        if: runner.os == 'Windows'
+        working-directory: local/local-runtime-manager
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+            throw 'Process tests require an isolated GitHub-hosted runner.'
+          }
+          $env:LAZYMIND_TEST_DISPOSABLE_ACCOUNT_SID = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          go test ./... -count=1 -v
+          exit $LASTEXITCODE
       - name: Test Core schema compatibility during desktop upgrade
         if: runner.os == 'macOS' || runner.os == 'Windows'
         working-directory: backend/core
@@ -791,6 +803,8 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      PANDOC_VERSION: '3.11'
     permissions:
       contents: read
     steps:
@@ -823,7 +837,20 @@ jobs:
       - uses: pandoc/actions/setup@v1
         if: runner.os != 'Windows'
         with:
-          version: '3.11'
+          version: ${{ env.PANDOC_VERSION }}
+
+      - name: Install Pandoc on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = $env:PANDOC_VERSION
+          $archive = Join-Path $env:RUNNER_TEMP "pandoc-$version-windows-x86_64.zip"
+          $installRoot = Join-Path $env:RUNNER_TEMP 'pandoc'
+          Invoke-WebRequest -Uri "https://github.com/jgm/pandoc/releases/download/$version/pandoc-$version-windows-x86_64.zip" -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $installRoot
+          $pandocBin = Join-Path $installRoot "pandoc-$version"
+          & (Join-Path $pandocBin 'pandoc.exe') --version
+          $pandocBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Install Pandoc on Windows
         if: runner.os == 'Windows'

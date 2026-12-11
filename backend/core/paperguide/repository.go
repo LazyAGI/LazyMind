@@ -20,6 +20,7 @@ const JobType = "document.paper_guide"
 
 var (
 	ErrModelTimeout  = errors.New("paper_guide_model_timeout")
+	ErrModelBalance  = errors.New("paper_guide_model_balance_exhausted")
 	ErrModelRequest  = errors.New("paper_guide_model_request_failed")
 	ErrRegenerate    = errors.New("paper_guide_regeneration_required")
 	ErrGeneration    = errors.New("paper_guide_generation_failed")

@@ -272,3 +272,23 @@ it('shows the study panel and backdrop together and restores focus after closing
   expect(dialog).not.toHaveAttribute('open');
   expect(trigger).toHaveFocus();
 });
+
+it('keeps partial results and a fresh start available when chart evidence is missing', async () => {
+  const read = vi.fn();
+  api.get.mockReset().mockResolvedValue({
+    job_id: 'limited', status: 'failed', error_code: 'reading_evidence_unavailable',
+    error_message: '1 项研读因缺少可核对的原文依据未生成。请查看 PDF 原页。',
+    capabilities: [{id: 'figure', status: 'partial', total: 2, completed: 1}],
+  });
+  api.prepare.mockResolvedValueOnce({status: 'pending', job_id: 'again'});
+  render(<ReadingPreparationAction target={{dataset: 'ds', document: 'doc'}} onRead={read}/>);
+  fireEvent.click(screen.getByRole('button', {name: '研读论文'}));
+  expect(await screen.findByText(/缺少可核对的原文依据/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', {name: '继续生成'})).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', {name: '阅读已有解读'}));
+  expect(read).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole('button', {name: '研读论文'}));
+  fireEvent.click(screen.getByRole('button', {name: '我不满意，重新研读'}));
+  await act(async () => fireEvent.click(screen.getByRole('button', {name: '开始生成'})));
+  expect(api.prepare).toHaveBeenCalledWith('ds', 'doc', ['pdf_parse', 'ai_study'], {regenerate: true});
+});

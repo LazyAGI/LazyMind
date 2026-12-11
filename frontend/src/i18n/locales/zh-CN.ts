@@ -22,7 +22,6 @@ const zhCN = {
 },
   pdfReader: {
   "timeout": "研读模型未能在 2 分钟内完成解读。请重试或切换研读模型。",
-  "displaySettings": "显示与解析",
   "sourceChanged": "原 PDF 已变化，请重新加载原文后再生成解读。",
   "reading": "论文",
   "insight": "概览",
@@ -111,12 +110,13 @@ const zhCN = {
   "vocabularyUnavailable": "此工作区尚未启用生词功能，请联系管理员启用。"
 },
   pdfTable: {
+    headerUnverified: "部分表头的列归属尚未核实，请核对 PDF 原表。",
     "dataClues": "数据匹配线索（关联待核对）",
     "dataClueNote": "这些段落与本表至少有三个不同小数值完全匹配，且匹配数多于其他表格。这只是可能的关联线索，不是已确认的表格引用。",
     "dataClueBadge": "关联待核对",
     "matchedValues": "匹配数值：{{values}}",
     "numbered": "表 {{number}}",
-    "unnumbered": "未标号表格",
+    "unnumbered": "表格编号待核对",
     "study": "表格阅读",
     "eyebrow": "原文证据",
     "close": "关闭表格阅读",
@@ -145,9 +145,7 @@ const zhCN = {
     "extractionNote": "单元格由 PDF 提取，可能存在识别错误；重要数值请与原表核对。",
     "open": "查看表格",
     "explore": "查看",
-    "openCatalog": "研读表格 · {{count}}",
-    "hide": "隐藏表格",
-    "show": "显示表格"
+    "openCatalog": "研读表格 · {{count}}"
   },
   pdfCitation: {
     title: "参考文献 [{{number}}]",
@@ -168,7 +166,7 @@ const zhCN = {
     addFailed: "加入论文集失败，请重试",
   },
   pdfFormula: {
-    "serviceRequired": "完整的公式、图表和原文解释功能需要先配置文档解析服务，并解析当前 PDF。原文阅读和自带目录仍可直接使用。",
+    "incompleteExtraction": "公式提取可能不完整。请在 PDF 原页核对全部行。",
     "configureService": "配置文档解析服务",
     "repairSuggested": "模型建议的公式修复",
     "repairNote": "已根据邻近原文尝试修复展示格式，请核对原始公式。",
@@ -229,17 +227,6 @@ const zhCN = {
     "copy": "复制 LaTeX",
     "copied": "已复制",
     "copyError": "复制失败，请选择上方文本手动复制。",
-    "processing": "正在解析公式…",
-    "insecure": "当前连接无法校验 PDF，请使用 HTTPS 或 localhost 启用公式预览",
-    "checking": "正在校验 PDF 文件…",
-    "count": "{{count}} 个公式 · 悬停预览，点击 ƒ 查看 LaTeX",
-    "empty": "未发现可定位的公式",
-    "mismatch": "公式与当前文件不匹配或格式不受支持，请重新解析",
-    "intro": "解析原 PDF 的公式以预览和复制 LaTeX",
-    "hide": "隐藏公式",
-    "show": "显示公式",
-    "enable": "启用公式解析",
-    "retry": "重新解析",
     "readError": "无法读取公式解析状态，请重试。",
     "startError": "无法启动公式解析，请检查解析服务配置后重试。"
 },
@@ -5010,6 +4997,8 @@ const zhCN = {
     workflowExportingPptx: "正在导出…",
     workflowExportNoHtml: "暂无可导出的 HTML 幻灯片。",
     workflowExportFailed: "PPT 导出失败。",
+    workflowExportSaved: "演示文件已保存。",
+    workflowExportSaveCanceled: "已取消保存演示文件。",
     workflowExportPageFailed: "第 {{page}} 页导出失败。",
     workflowExportInvalidHtml: "未能读取有效的幻灯片内容，请重新加载后重试。",
     workflowExportSelectModeTitle: "选择导出格式",
@@ -5024,6 +5013,9 @@ const zhCN = {
     workflowLogsExport: "导出日志",
     workflowLogsPartial: "部分日志已导出。{{reason}}",
     workflowLogsExportFailed: "日志导出失败，请重试。",
+    workflowLogsSaved: "日志已保存。",
+    workflowLogsDownloadStarted: "已发起日志下载。",
+    workflowLogsSaveCanceled: "已取消保存日志。",
     workflowLogsExternalAgent: "外部 Agent",
     workflowLogsHostEmpty: "{{host}} 暂无可读取的本次执行记录。",
     workflowLogsHostUnpaired: "{{host}} 的会话连接不可用。",
@@ -5381,6 +5373,8 @@ const zhCN = {
     greetingMorning: "上午好",
     greetingAfternoon: "下午好",
     topicExplainer: {
+      toolCall: "工具调用",
+      toolResult: "工具结果",
       sourceLinks: "文中来源链接",
       backToChat: "返回普通对话",
       tools: {
@@ -6530,6 +6524,7 @@ const zhCN = {
     importFolder: "导入文件夹",
     importZip: "导入压缩包",
     taskManageParse: "解析任务管理",
+    documentList: "全部文档",
     batchActions: "批量操作",
     batchDelete: "批量删除",
     batchReparse: "批量重解析",

@@ -22,6 +22,11 @@ func VerifyAndRecordWindowsPolicyInstallation(ctx context.Context, root string, 
 	if c.Mode != "windows-policy" || !filepath.IsAbs(root) {
 		return failure("configuration_invalid", nil)
 	}
+	releaseInstaller, err := lockWindowsInstallerForUpdate(ctx)
+	if err != nil {
+		return err
+	}
+	defer releaseInstaller()
 	lock, err := nativeStateLock(ctx, root)
 	if err != nil {
 		return err
@@ -114,14 +119,9 @@ func signedInstallTarget(envelope []byte, c Config, record *NativeRecord, now ti
 		policy.MinUpdaterProtocol > c.UpdaterProtocol || slices.Contains(policy.Revoked, record.SourceReleaseID) || slices.Contains(policy.Revoked, record.TargetReleaseID) {
 		return nil, failure("offer_changed", nil)
 	}
-	source := LocalState{ComponentMetadata: record.SourceComponents(), Components: map[string]string{}}
-	for id, component := range source.ComponentMetadata {
-		source.Components[id] = component.Revision
-	}
 	if !slices.ContainsFunc(policy.Edges, func(edge Edge) bool {
 		return edge.SourceID == record.SourceReleaseID && edge.TargetID == record.TargetReleaseID &&
-			edge.TargetDataProfile == record.TargetDataProfile && slices.Contains(edge.SourceDataProfiles, record.SourceDataProfile) &&
-			matchSourceComponents(edge.ComponentTransitions, source, c) == ""
+			edge.TargetDataProfile == record.TargetDataProfile && slices.Contains(edge.SourceDataProfiles, record.SourceDataProfile)
 	}) {
 		return nil, failure("offer_changed", nil)
 	}

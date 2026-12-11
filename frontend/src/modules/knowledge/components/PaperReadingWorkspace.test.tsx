@@ -23,9 +23,11 @@ vi.mock("react-pdf", () => ({
     }) }),
   },
 }));
-const state = vi.hoisted(() => ({ value: {} as Record<string, unknown>, read: vi.fn() }));
+const state = vi.hoisted(() => ({ value: {} as Record<string, unknown>, read: vi.fn(), live: false }));
 const locale = vi.hoisted(() => ({ language: "en" }));
 const api = vi.hoisted(() => ({
+  status: vi.fn(),
+  revision: vi.fn(),
   generate: vi.fn(),
   cancel: vi.fn(),
   resume: vi.fn(),
@@ -33,9 +35,19 @@ const api = vi.hoisted(() => ({
   evidence: vi.fn(),
   prefs: vi.fn(),
 }));
-vi.mock("./PaperGuide/usePaperGuide", async (original) => ({
-  ...(await original<typeof import("./PaperGuide/usePaperGuide")>()),
-  usePaperGuide: (...args: unknown[]) => { state.read(...args); return state.value; },
+vi.mock("./PaperGuide/usePaperGuide", async (original) => {
+  const actual = await original<typeof import("./PaperGuide/usePaperGuide")>();
+  return {
+    ...actual,
+    usePaperGuide: (...args: Parameters<typeof actual.usePaperGuide>) => {
+      state.read(...args);
+      return state.live ? actual.usePaperGuide(...args) : state.value;
+    },
+  };
+});
+vi.mock("../api/paperReader", async (original) => ({
+  ...(await original<typeof import("../api/paperReader")>()),
+  usePaperReaderSession: () => "u",
 }));
 vi.mock("../api/paperGuide", async (original) => ({
   paperGuideApi: {
@@ -56,6 +68,7 @@ vi.mock("react-i18next", async (original) => ({
 }));
 beforeEach(() => {
   locale.language = "en";
+  state.live = false;
   localStorage.clear();
   localStorage.setItem("paper-guide-mode/u/ds/doc", "source");
   vi.clearAllMocks();
@@ -263,6 +276,138 @@ it("preserves an open guide and its request reference when the initial status re
   expect(within(pane).getByText(id)).toBeVisible();
   fireEvent.click(within(pane).getByRole("button", { name: "Reload guide" }));
   expect(state.value.refresh).toHaveBeenCalledOnce();
+});
+
+const invalidGuideEvidence = () => Object.assign(new Error("Invalid evidence"), {
+  response: { status: 422, data: { code: 2004406, data: { error_code: "paper_guide_invalid_evidence" } } },
+});
+
+it("opens the replacement after regenerating a guide whose saved article fails validation", async () => {
+  localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
+  state.value = {
+    ...state.value,
+    status: { ...status(), published_revision: revision() },
+    revision: undefined,
+    error: invalidGuideEvidence(),
+  };
+  api.generate.mockResolvedValueOnce({ ...revision(), id: "replacement" });
+  render(<Harness inlineSwitch />);
+  const pane = screen.getByRole("main");
+  expect(within(pane).getByRole("alert")).toHaveTextContent("Invalid evidence");
+  expect(within(pane).queryByRole("button", { name: "Reload guide" })).toBeNull();
+  fireEvent.click(within(pane).getByRole("button", { name: "Generate a new guide" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start regeneration" }));
+  await waitFor(() => expect(state.value.selectRevision).toHaveBeenCalledWith("replacement"));
+  expect(api.generate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    regenerate: true,
+    expected_source_hash: "hash",
+  }));
+});
+
+it("keeps a paused replacement recoverable when the saved article fails validation", async () => {
+  localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
+  state.value = {
+    ...state.value,
+    status: { ...status(), published_revision: revision(),
+      candidate_revision: pausedCandidate("paper_guide_model_balance_exhausted", "replacement") },
+    revision: undefined,
+    error: invalidGuideEvidence(),
+  };
+  render(<Harness inlineSwitch />);
+  expect(within(screen.getByRole("main")).getByRole("alert")).toHaveTextContent("Invalid evidence");
+  fireEvent.click(screen.getByRole("button", { name: "Generation status and actions" }));
+  expect(screen.getByRole("status")).toHaveTextContent("errors.2004417");
+  fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+  await waitFor(() => expect(api.resume).toHaveBeenCalledWith(expect.anything(), "replacement"));
+});
+
+it("opens the accepted replacement even if a status poll sees it before generation returns", async () => {
+  localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
+  state.value = {
+    ...state.value,
+    status: { ...status(), published_revision: revision() },
+    revision: undefined,
+    error: invalidGuideEvidence(),
+  };
+  const replacement = { ...revision(), id: "replacement" };
+  let resolveGeneration!: (accepted: typeof replacement) => void;
+  api.generate.mockReturnValueOnce(new Promise(resolve => { resolveGeneration = resolve; }));
+  const view = render(<Harness inlineSwitch />);
+  fireEvent.click(within(screen.getByRole("main")).getByRole("button", { name: "Generate a new guide" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start regeneration" }));
+  state.value = { ...state.value, status: { ...state.value.status, candidate_revision: replacement } };
+  view.rerender(<Harness inlineSwitch />);
+  await act(async () => resolveGeneration(replacement));
+  expect(state.value.selectRevision).toHaveBeenCalledWith("replacement");
+});
+
+it("opens another replacement after a paused replacement has no readable blocks", async () => {
+  state.live = true;
+  localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
+  const published = revision();
+  const paused = {
+    ...pausedCandidate("paper_guide_invalid_evidence", "paused"),
+    sections: [{ ...published.sections[0], blocks: [] }],
+  };
+  const next = {
+    ...revision(),
+    id: "next",
+    run: { ...published.run, id: "next", stage: "planning" },
+    sections: [],
+  };
+  let guideStatus = status();
+  api.status.mockImplementation(async () => ({ data: guideStatus }));
+  api.revision.mockImplementation(async (_, id) => {
+    if (id === published.id) throw invalidGuideEvidence();
+    if (id === paused.id) return paused;
+    if (id === next.id) return next;
+    throw new Error(`Unexpected revision ${id}`);
+  });
+  api.generate
+    .mockImplementationOnce(async () => {
+      guideStatus = { ...guideStatus, candidate_revision: paused };
+      return paused;
+    })
+    .mockImplementationOnce(async () => {
+      guideStatus = { ...guideStatus, candidate_revision: next };
+      return next;
+    });
+
+  render(<Harness inlineSwitch />);
+  const pane = screen.getByRole("main");
+  expect(await within(pane).findByRole("alert")).toHaveTextContent("Invalid evidence");
+  fireEvent.click(within(pane).getByRole("button", { name: "Generate a new guide" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start regeneration" }));
+  await waitFor(() => expect(api.revision).toHaveBeenLastCalledWith(
+    expect.anything(), paused.id, 0, expect.anything(),
+  ));
+  expect(await within(pane).findByRole("article")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Generation status and actions" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Generate a new guide" }));
+  fireEvent.click(screen.getByRole("button", { name: "Start regeneration" }));
+
+  await waitFor(() => expect(api.revision).toHaveBeenLastCalledWith(
+    expect.anything(), next.id, 0, expect.anything(),
+  ));
+  expect(within(pane).queryByRole("article")).toBeNull();
+  expect(api.generate).toHaveBeenCalledTimes(2);
+});
+
+it("returns to the original when validation fails before guide permissions are available", () => {
+  localStorage.setItem("paper-guide-mode/u/ds/doc", "article");
+  state.value = {
+    ...state.value,
+    status: undefined,
+    revision: undefined,
+    error: invalidGuideEvidence(),
+  };
+  render(<Harness inlineSwitch />);
+  const pane = screen.getByRole("main");
+  expect(within(pane).queryByRole("button", { name: "Reload guide" })).toBeNull();
+  expect(within(pane).queryByRole("button", { name: "Generate a new guide" })).toBeNull();
+  fireEvent.click(within(pane).getByRole("button", { name: "Return to original" }));
+  expect(screen.getByText("PDF viewer")).toBeVisible();
+  expect(api.generate).not.toHaveBeenCalled();
 });
 
 it("opens the original if a restored guide is no longer readable", () => {
@@ -793,6 +938,7 @@ it.each(["candidate", "document", "identity"])(
 it.each([
   ["paper_guide_model_timeout", "errors.2004414"],
   ["paper_guide_model_request_failed", "errors.2004415"],
+  ["paper_guide_model_balance_exhausted", "errors.2004417"],
 ])(
   "explains %s without losing the published article",
   async (code, message) => {
@@ -809,6 +955,20 @@ it.each([
     expect(screen.getByRole("article")).toBeVisible();
   },
 );
+
+it("offers model selection in the article pane after a first run exhausts the provider balance", async () => {
+  showPaused("paper_guide_model_balance_exhausted", true);
+  render(<Harness />);
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Guide" })));
+  const pane = screen.getByRole("main");
+  expect(within(pane).getByRole("status")).toHaveTextContent("errors.2004417");
+  fireEvent.click(within(pane).getByRole("button", { name: "Generate a new guide" }));
+  await chooseOption("Model for this run", "Per-run model");
+  fireEvent.click(screen.getByRole("button", { name: "Start regeneration" }));
+  await waitFor(() => expect(api.generate).toHaveBeenCalledWith(
+    expect.anything(), expect.objectContaining({ model_ref: "own:run", regenerate: true }),
+  ));
+});
 
 it("explains unavailable regeneration while a historical guide remains readable", async () => {
   state.value = { ...state.value, status: { ...status(), can_generate: false, unavailable_reason: "paper_guide_source_precision_unavailable" }, revision: { ...revision(), source_current: false } };
@@ -938,6 +1098,7 @@ it("shows the acknowledged queue before refresh finishes and times the first rea
 });
 
 it("regenerates a completed guide with the selected model while retaining the current article", async () => {
+  api.generate.mockResolvedValueOnce({ ...revision(), id: "replacement" });
   render(<ConfigProvider theme={{ token: { motion: false } }}><Harness /></ConfigProvider>);
   openGuide("Guide");
   fireEvent.click(screen.getByRole("button", { name: "Regenerate" }));
@@ -945,7 +1106,9 @@ it("regenerates a completed guide with the selected model while retaining the cu
   await chooseOption("Model for this run", "Per-run model");
   fireEvent.click(screen.getByRole("button", { name: "Start regeneration" }));
   await waitFor(() => expect(api.generate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({model_ref: "own:run", regenerate: true, expected_source_hash: "hash"})));
+  await waitFor(() => expect(state.value.refresh).toHaveBeenCalled());
   expect(screen.getByRole("article")).toBeVisible();
+  expect(state.value.selectRevision).not.toHaveBeenCalled();
 });
 it("does not submit regeneration when the model dialog is canceled", () => {
   render(<ConfigProvider theme={{ token: { motion: false } }}><Harness /></ConfigProvider>);

@@ -27,19 +27,12 @@ export interface ChatImperativeProps {
   disconnectConversationStream?: (conversationId: string) => void;
   uploadFiles?: (files: File[]) => void;
   openResumeSSE?: (conversationId: string) => void;
-  appendAutoAdvanceTurn?: (
-    conversationId: string,
-    driverMessage: string,
-  ) => void;
-  ensureAutoAdvanceUserTurn?: (
-    conversationId: string,
-    driverMessage: string,
-  ) => void;
   focusInput?: () => void;
   getLatestMessageText?: () => string | undefined;
 }
 
 export interface ChatContainerProps {
+  onMessageListChange?: (conversationId: string, messages: ChatMessage[]) => void;
   onIntentChange?: (intent: Record<string, unknown> | null) => void;
   sideChatAction?: ReactNode;
   onOpenSources?: (sources: import("@/modules/chat/utils/sourceAdapter").ChatSource[], summary?: string) => void;
@@ -124,6 +117,7 @@ export interface ChatMessage {
   delta?: string;
   raw_delta?: string;
   raw_reasoning_content?: string;
+  thinking_activity?: string;
   delta_mode?: "append" | "replace";
   images?: {
     base64?: string;

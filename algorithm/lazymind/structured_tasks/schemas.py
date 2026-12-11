@@ -21,6 +21,7 @@ class SourceBlock(InputModel):
 class TargetFormula(InputModel):
     id: Identifier
     latex: Annotated[str, Field(min_length=1)]
+    source_incomplete: Literal[True] | None = None
 
 
 class FormulaInput(InputModel):
@@ -40,7 +41,8 @@ class FormulaInput(InputModel):
 
 class TargetBlock(InputModel):
     id: Identifier
-    type: Literal['image', 'table']
+    type: Literal['image', 'chart', 'table']
+    column_alignment_uncertain: Literal[True] | None = None
     page: int = Field(ge=0)
 
 
