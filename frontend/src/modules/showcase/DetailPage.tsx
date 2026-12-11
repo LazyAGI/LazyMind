@@ -1,4 +1,8 @@
 import ExternalLink from '@/components/ExternalLink';
+import {
+  createPreviewNavigationNonce, listenForSandboxPreviewLinks, previewExternalLinks,
+  previewFragmentNavigation, sandboxPreviewExternalLinkScript,
+} from "@/runtime/previewExternalLinks";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftOutlined,
@@ -157,12 +161,47 @@ function HTMLPreviewResult({ url, title }: {
   url: string;
   title: string;
 }) {
+  const { t } = useTranslation();
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [nonce] = useState(createPreviewNavigationNonce);
+  const [preview, setPreview] = useState<{ document: string; links: { url: string }[] }>();
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      const asset = new URL(url, window.location.href);
+      if (asset.origin !== window.location.origin || asset.username || asset.password || asset.search || asset.hash ||
+          !/^\/showcase-assets\/(?:[\w.-]+\/)+[\w.-]+\.html$/i.test(asset.pathname)) throw new Error("Invalid showcase preview");
+      const response = await fetch(asset.href, { signal: controller.signal, redirect: "error", credentials: "omit" });
+      if (!response.ok || !/^text\/html(?:;|$)/i.test(response.headers.get("Content-Type") ?? "")) {
+        throw new Error("Showcase preview unavailable");
+      }
+      const html = await response.text();
+      if (controller.signal.aborted) return;
+      setPreview({
+        document: `<!doctype html><base href="${asset.href}"><script>${previewFragmentNavigation}</script>` +
+          sandboxPreviewExternalLinkScript(nonce) + html.replace(/^\s*<!doctype html>/i, ""),
+        links: previewExternalLinks(html),
+      });
+    }
+    void load().catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [nonce, url]);
+
+  useEffect(() => {
+    if (!preview?.links.length) return;
+    return listenForSandboxPreviewLinks(nonce, preview.links, () => [frame.current?.contentWindow]);
+  }, [nonce, preview]);
+
+  if (failed) return <p role="alert">{t("showcase.detailLoadError")}</p>;
   return (
     <iframe
+      ref={frame}
       className="showcase-html-preview"
-      src={url}
+      srcDoc={preview?.document}
+      aria-busy={!preview}
       sandbox="allow-scripts"
-      loading="lazy"
       referrerPolicy="no-referrer"
       title={title}
     />
@@ -176,6 +215,7 @@ function ResultContent({ result, steps }: {
   if (result.template === "html_preview_v1" && result.html_url) {
     return (
       <HTMLPreviewResult
+        key={result.html_url}
         url={result.html_url}
         title={result.title}
       />

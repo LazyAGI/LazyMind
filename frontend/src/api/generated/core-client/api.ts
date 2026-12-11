@@ -2232,6 +2232,7 @@ export interface ChatChunkResponse {
     'runtime_event'?: ChatRuntimeEvent;
     'seq'?: number;
     'sources'?: Array<object>;
+    'thinking_activity'?: string;
     'thinking_duration_s'?: number;
 }
 
@@ -3439,6 +3440,7 @@ export interface ConversationHistoryItem {
     'seq'?: number;
     'sources'?: Array<object>;
     'synthetic_source'?: string;
+    'thinking_activity'?: string;
     'thinking_time_s'?: number;
 }
 export interface ConversationHistoryListResponse {

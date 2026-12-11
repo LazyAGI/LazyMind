@@ -197,6 +197,24 @@ export function formatThinkingForDisplay(rawText?: string): string {
   return result.trim();
 }
 
+const TOOL_PREVIEW_RE = /<(tp|trp)\b[^>]*>[\s\S]*?<\/\1>/g;
+
+export function thinkingActivityDelta(reasoning?: string, delta?: string): string {
+  const thought = reasoning ? `<think>${reasoning}</think>` : "";
+  return thought + Array.from(stripToolPayloads(delta || "").matchAll(TOOL_PREVIEW_RE), ([preview]) => preview).join("");
+}
+
+export function splitThinkingActivity(activity: string) {
+  const blocks: Array<{ kind: "think" | "tp" | "trp"; text: string }> = [];
+  for (const match of activity.matchAll(/<(think|tp|trp)\b[^>]*>([\s\S]*?)<\/\1>/g)) {
+    const kind = match[1] as "think" | "tp" | "trp";
+    const previous = blocks.at(-1);
+    if (kind === "think" && previous?.kind === "think") previous.text += match[2];
+    else blocks.push({ kind, text: kind === "think" ? match[2] : formatThinkingForDisplay(match[0]) });
+  }
+  return blocks.filter(block => block.text.trim());
+}
+
 const THINK_BLOCK_RE = /<think>[\s\S]*?<\/think>/g;
 
 export function stripThinkTags(rawText?: string): string {

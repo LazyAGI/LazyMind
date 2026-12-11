@@ -708,6 +708,8 @@ describe("useChatConversation regeneration recovery", () => {
     } }) });
     const cursor = { run_id: "thinking-run", call_index: 1 };
     const prefix = "KEPT PREFIX<tp>COMMITTED TOOL</tp><trp>COMMITTED RESULT</trp>";
+    const committedActivity = "<think>COMMITTED SDK THINK</think><tp>COMMITTED TOOL</tp><trp>COMMITTED RESULT</trp>";
+    const finalActivity = committedActivity + "<think>\nB SDK THINK</think><think>\nFINAL THINK</think>";
     await act(async () => {
       emit({ model_output: { ...cursor, call_index: 0, phase: "commit" } });
       emit({ model_output: { ...cursor, phase: "begin" } });
@@ -718,7 +720,7 @@ describe("useChatConversation regeneration recovery", () => {
       emit({ model_output: { ...cursor, call_index: 2, phase: "begin" } });
       emit({ model_output: { ...cursor, call_index: 2 }, reasoning_content: "BAD THINK", delta: "BAD BODY" });
       emit({ model_output: { ...cursor, call_index: 2, phase: "rollback" }, delta_mode: "replace",
-        delta: prefix + "\nKEPT BODY", reasoning_content: "COMMITTED SDK THINK", sources: [], exports: [] });
+        delta: prefix + "\nKEPT BODY", thinking_activity: committedActivity, reasoning_content: "COMMITTED SDK THINK", sources: [], exports: [] });
     });
     expect(result.current.messageList[1].delta.trim()).toBe("KEPT PREFIX\nKEPT BODY");
     expect(result.current.messageList[1].reasoning_content).toContain("COMMITTED SDK THINK");
@@ -732,6 +734,7 @@ describe("useChatConversation regeneration recovery", () => {
       emit({ delta_mode: "replace", delta: prefix + "FINAL BODY", exports: [] });
     });
     const finished = result.current.messageList[1];
+    expect(finished.thinking_activity).toBe(finalActivity);
     expect(finished.delta).toBe("KEPT PREFIXFINAL BODY");
     expect(finished.reasoning_content).not.toContain("BAD");
     for (const marker of ["COMMITTED SDK THINK", "B SDK THINK", "FINAL THINK", "COMMITTED TOOL", "COMMITTED RESULT"]) {
@@ -739,17 +742,19 @@ describe("useChatConversation regeneration recovery", () => {
     }
     const metadata = { ...cursor, call_index: 3, phase: "commit" as const };
     const restored = buildChatMessageListFromHistory([{ id: "thinking-history", query: "task", result: prefix + "FINAL BODY",
-      reasoning_content: "COMMITTED SDK THINK\nB SDK THINK\nFINAL THINK", model_output: metadata, sources: [], exports: [] }]);
+      reasoning_content: "COMMITTED SDK THINK\nB SDK THINK\nFINAL THINK", thinking_activity: finalActivity, model_output: metadata, sources: [], exports: [] }]);
     expect(finished.delta).toBe(restored[1].delta);
     expect(finished.reasoning_content).toBe(restored[1].reasoning_content);
+    expect(restored[1].thinking_activity).toBe(finalActivity);
     act(() => result.current.replaceMessageList("thinking-output", restored));
     for (const resumed of [cached, cold]) {
       await act(async () => { await result.current.openResumeSSE("thinking-output"); });
       await act(async () => { resumed.listeners.get("message")?.({ data: JSON.stringify({ result: {
         conversation_id: "thinking-output", history_id: "thinking-history", model_output: metadata, delta_mode: "replace",
-        delta: prefix + "FINAL BODY", reasoning_content: "COMMITTED SDK THINK\nB SDK THINK\nFINAL THINK", sources: [], exports: [],
+        delta: prefix + "FINAL BODY", thinking_activity: finalActivity, reasoning_content: "COMMITTED SDK THINK\nB SDK THINK\nFINAL THINK", sources: [], exports: [],
       } }) }); });
       expect(result.current.messageList[1].delta).toBe(finished.delta);
+      expect(result.current.messageList[1].thinking_activity).toBe(finalActivity);
       expect(result.current.messageList[1].reasoning_content).toBe(finished.reasoning_content);
     }
   });

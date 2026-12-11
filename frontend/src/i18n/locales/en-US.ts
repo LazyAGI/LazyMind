@@ -5454,6 +5454,8 @@ const enUS = {
     greetingMorning: "Good morning",
     greetingAfternoon: "Good afternoon",
     topicExplainer: {
+      toolCall: "Tool call",
+      toolResult: "Tool result",
       sourceLinks: "Article source links",
       backToChat: "Back to chat",
       tools: {

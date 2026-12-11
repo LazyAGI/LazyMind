@@ -3,6 +3,7 @@ import { PaperCitationNavigation, parsePaperCitation } from "./paperCitation";
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import remarkTexDelimiters from "./remarkTexDelimiters";
 import rehypeKatex from "rehype-katex";
 import classnames from "classnames";
 import "katex/dist/katex.min.css";
@@ -898,6 +899,7 @@ const MarkdownViewer = memo((props: any) => {
     [remarkGfm, { singleTilde: false }],
     [remarkSourceCitations, new Set(markSources.map(getSourceCitationId))],
     remarkMath,
+    remarkTexDelimiters,
     remarkLocalFiles,
   ], [markSources]);
 

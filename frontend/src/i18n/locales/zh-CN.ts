@@ -5373,6 +5373,8 @@ const zhCN = {
     greetingMorning: "上午好",
     greetingAfternoon: "下午好",
     topicExplainer: {
+      toolCall: "工具调用",
+      toolResult: "工具结果",
       sourceLinks: "文中来源链接",
       backToChat: "返回普通对话",
       tools: {
