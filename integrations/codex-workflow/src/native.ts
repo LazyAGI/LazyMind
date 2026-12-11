@@ -5,6 +5,14 @@ import { sessionExpression } from './presentation'
 export { selectCodexTarget } from './windows'
 export interface NativeTurn { id: string; status: string; startedAt?: number; items: any[] }
 export interface NativeThread { id: string; turns: NativeTurn[]; active: boolean; owner?: boolean; ready?: boolean; ownerScope?: 'host' | 'window' }
+type CodexHostLogEntry = Omit<HostLogEntry, 'event'> & {
+  event: HostLogEntry['event'] | 'conversation.user' | 'conversation.assistant' | 'export.truncated' | 'conversation.truncated'
+  turn_id?: string; item_id?: string; attempt_id?: string
+  text?: string; error_detail?: string; error_stack?: string
+  omitted_count?: number
+  truncated_fields?: string[]
+  run_bound?: true
+}
 
 /** Runs inside the existing desktop renderer, never in a new App Server. */
 export async function codexOperation(input: any, readEvidence = workflowTurnEvidence, logEntry?: typeof hostLogEntry): Promise<any> {
@@ -164,21 +172,74 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
       || turn.items.some(item => item?.type === 'mcpToolCall' && ['lazymind', 'lazymind-workflow'].includes(item.server)
         && ['workflow.state', 'workflow.step.begin', 'workflow.step.claim', 'workflow.step.resume', 'workflow.step.complete'].includes(item.tool)
         && item.status === 'completed' && !item.error && item.result?.isError !== true && item.arguments?.session_id === input.run_id))
-    const logs: HostLogEntry[] = []
+    const logs: CodexHostLogEntry[] = []
     const resultsCutoff = input.results_cutoff_ms ?? input.cutoff_ms
+    const logId = (value: unknown) => typeof value === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.:-]{0,127}$/.test(value)
+      ? value : undefined
+    const isInput = (item: any) => ['userMessage', 'steeringUserMessage', 'steered'].includes(item?.type)
+    const limitField = (row: CodexHostLogEntry, field: 'text' | 'error_detail' | 'error_stack', value: unknown, limit: number) => {
+      if (typeof value !== 'string' || !value) return
+      row[field] = value
+      if (value.length > limit) {
+        row[field] = value.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '') + '…'
+        row.truncated_fields = [...(row.truncated_fields ?? []), field]
+      }
+    }
     if (start >= 0) for (const turn of turns.slice(start)) {
       const startTime = turn.startedAt ?? input.started_ms
+      // Evidence changes at an input boundary. A later steering instruction
+      // cannot give an earlier prompt, response or failure a new owner.
+      const evidence: (string | undefined)[] = turn.items.map((item: any) =>
+        item?.type === 'mcpToolCall' ? readEvidence({ ...turn, items: [item] }).runId : undefined)
+      const inputOwnership = new Map<number, string>()
+      let segmentStart = -1
+      let segmentRuns = new Set<string>()
+      for (let index = 0; index <= turn.items.length; index++) {
+        if (index === turn.items.length || isInput(turn.items[index])) {
+          if (segmentStart >= 0 && segmentRuns.size === 1) inputOwnership.set(segmentStart, [...segmentRuns][0])
+          segmentRuns = new Set()
+          segmentStart = index
+        }
+        const run = evidence[index]
+        if (run) segmentRuns.add(run)
+      }
       const finished = turn.finishedAt ?? (turn.startedAt != null && typeof turn.durationMs === 'number'
         ? turn.startedAt + turn.durationMs : undefined)
       const turnLog = record('agent.turn', finished ?? startTime, input.cutoff_ms, turn.status, undefined, turn.durationMs)
-      if (turnLog) logs.push(turnLog)
-      for (const item of turn.items) {
+      if (turnLog) logs.push({ ...turnLog, turn_id: logId(turn.id),
+        ...(evidence.includes(input.run_id) ? { run_bound: true } : {}) })
+      let activeRun: string | undefined
+      for (const [index, item] of turn.items.entries()) {
+        const user = isInput(item)
+        if (user) activeRun = undefined
+        activeRun = evidence[index] ?? activeRun
+        const dialogueRun = user ? inputOwnership.get(index) : activeRun
+        const timing = turn.itemTimings?.[item?.id]
+        if (input.include_conversation === true && dialogueRun === input.run_id && (user || item?.type === 'agentMessage')) {
+          const stamp = item.completedAtMs ?? timing?.completedAtMs ?? (user ? item.startedAtMs ?? timing?.startedAtMs
+            ?? (item.type === 'userMessage' ? startTime : input.started_ms) : finished)
+          const parts = item.content ?? item.input
+          const content = typeof item.text === 'string' ? item.text : Array.isArray(parts)
+            ? parts.filter((part: any) => part?.type === 'text' && typeof part.text === 'string')
+              .map((part: any) => part.text).join('\n') : ''
+          if (content && stamp && (user || stamp >= input.started_ms)) {
+            const row = record('agent.turn', stamp, input.cutoff_ms)
+            if (row) {
+              const dialogue: CodexHostLogEntry = { ...row, event: user ? 'conversation.user' : 'conversation.assistant',
+                turn_id: logId(turn.id), item_id: logId(item.id) }
+              limitField(dialogue, 'text', content, 8192)
+              logs.push(dialogue)
+            }
+          }
+        }
+        const lazyMindTool = item?.type === 'mcpToolCall' && ['lazymind', 'lazymind-workflow'].includes(item.server)
+        const runId = lazyMindTool ? item.arguments?.session_id : undefined
+        if (typeof runId === 'string' && runId !== input.run_id) continue
         const tool = item?.type === 'mcpToolCall' || item?.type === 'dynamicToolCall' ? item.tool
           : ['commandExecution', 'fileChange', 'webSearch', 'collabAgentToolCall'].includes(item?.type) ? item.type : undefined
         if (!tool) continue
         const status = item.error || item.result?.isError === true || (typeof item.exitCode === 'number' && item.exitCode !== 0)
           ? 'failed' : item.status
-        const timing = turn.itemTimings?.[item.id]
         const began = item.startedAtMs ?? timing?.startedAtMs
         const reportedDuration = typeof item.durationMs === 'number' && item.durationMs >= 0 ? item.durationMs : undefined
         const resultTime = item.completedAtMs ?? timing?.completedAtMs ?? (began != null && reportedDuration != null
@@ -192,10 +253,46 @@ export async function codexOperation(input: any, readEvidence = workflowTurnEvid
         const duration = resultTime > input.cutoff_ms ? elapsed : reportedDuration ?? elapsed
         const row = record(pending ? 'tool.call' : 'tool.result', pending ? callTime : resultTime ?? callTime,
           pending ? input.cutoff_ms : resultsCutoff, pending ? 'running' : status ?? 'completed', tool, pending ? undefined : duration)
-        if (row) logs.push(row)
+        if (row) {
+          // LazyMind's external execution ID is the step attempt ID. Read it
+          // only from a tool call explicitly bound to the exported run.
+          const attempt = lazyMindTool && runId === input.run_id ? logId(item.arguments?.execution_id ??
+            item.result?.structuredContent?.execution?.execution_id) : undefined
+          const boundCall = (lazyMindTool && runId === input.run_id)
+            || (activeRun === input.run_id && callTime >= input.started_ms)
+          const failure = row.status === 'failed' && boundCall
+            ? item.result?.structuredContent?.error ?? item.error : undefined
+          const detail = typeof failure === 'string' ? failure : failure?.message
+          const stack = failure?.stack ?? failure?.stack_trace
+          const receipt: CodexHostLogEntry = { ...row, turn_id: logId(turn.id), item_id: logId(item.id), attempt_id: attempt }
+          limitField(receipt, 'error_detail', detail, 2048)
+          limitField(receipt, 'error_stack', stack, 8192)
+          logs.push(receipt)
+        }
       }
     }
-    return { id: state.id, turns: [], logs }
+    // Reserve space under the bridge's 1 MiB request limit. Keep independent
+    // budgets so a large transcript cannot displace execution receipts.
+    const encoder = new TextEncoder()
+    const budgets = { execution: 448 * 1024, conversation: 448 * 1024 }
+    const omitted = { execution: 0, conversation: 0 }
+    const retained = new Set<CodexHostLogEntry>()
+    for (const row of [...logs].sort((a, b) => Date.parse(b.time) - Date.parse(a.time))) {
+      const source = row.event.startsWith('conversation.') ? 'conversation' : 'execution'
+      const size = encoder.encode(JSON.stringify(row)).byteLength + 1
+      if (size > budgets[source]) {
+        omitted[source]++
+        continue
+      }
+      budgets[source] -= size
+      retained.add(row)
+    }
+    const limited = logs.filter(row => retained.has(row))
+    for (const source of ['execution', 'conversation'] as const) {
+      if (omitted[source]) limited.push({ time: new Date(input.cutoff_ms).toISOString(),
+        event: source === 'execution' ? 'export.truncated' : 'conversation.truncated', omitted_count: omitted[source] })
+    }
+    return { id: state.id, turns: [], logs: limited }
   }
   if (input.kind === 'logs') {
     const state = await manager.getConversation(input.threadId)

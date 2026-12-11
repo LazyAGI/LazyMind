@@ -34,8 +34,10 @@ describe('Codex renderer native API mapping',()=>{
     t: { id: 'turn', status: 'inProgress', turnStartedAtMs: start, itemTimingsById: {
      command: { startedAtMs: start + 100, completedAtMs: start + 1000 },
     }, items: [
-     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.step.complete', status: 'completed',
-       arguments: { session_id: 'run', secret: 'PRIVATE_ARGUMENT' } },
+     { id: 'settle', type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.step.complete', status: 'completed',
+       arguments: { session_id: 'run', execution_id: 'attempt', secret: 'PRIVATE_ARGUMENT' } },
+     { type: 'mcpToolCall', server: 'lazymind', tool: 'other_run', status: 'completed',
+       arguments: { session_id: 'other', execution_id: 'unrelated' } },
      { id: 'command', type: 'commandExecution', status: 'completed', command: 'PRIVATE_ARGUMENT' },
      { type: 'dynamicToolCall', tool: 'after_workflow', startedAtMs: start + 501, completedAtMs: start + 550, status: 'completed' },
     ] },
@@ -48,13 +50,18 @@ describe('Codex renderer native API mapping',()=>{
   expect(result.turns).toEqual([])
   expect(result.logs).toContainEqual({
    time: new Date(start + 100).toISOString(), event: 'tool.call', tool: 'commandExecution', status: 'running',
+   turn_id: 'turn', item_id: 'command',
   })
+  expect(result.logs).toContainEqual(expect.objectContaining({
+   tool: 'workflow.step.complete', turn_id: 'turn', item_id: 'settle', attempt_id: 'attempt',
+  }))
   expect(JSON.stringify(result)).not.toContain('PRIVATE_')
   const later = await (0,eval)(nativeExpression({ kind: 'logs', threadId: 'thread', run_id: 'run',
    started_ms: start, cutoff_ms: start + 500, results_cutoff_ms: start + 1000 }))
   expect(later.logs).toContainEqual({ time: new Date(start + 1000).toISOString(),
-   event: 'tool.result', tool: 'commandExecution', status: 'completed', duration_ms: 900 })
+   event: 'tool.result', tool: 'commandExecution', status: 'completed', duration_ms: 900, turn_id: 'turn', item_id: 'command' })
   expect(later.logs.map((row: any) => row.tool)).not.toContain('after_workflow')
+  expect(later.logs.map((row: any) => row.tool)).not.toContain('other_run')
  })
  it('does not confuse a config-only RPC with the manager connection or retain a broken RPC',async()=>{
   const rpc=Object.assign(()=>{}, {getHostId:vi.fn().mockResolvedValue('local')})
@@ -68,6 +75,33 @@ describe('Codex renderer native API mapping',()=>{
   rpc.getHostId.mockRejectedValue(Error('RPC closed'))
   expect(await codexOperation({kind:'probe'})).toEqual({ready:false})
   expect((globalThis as any).__lazymindCodexManager).toBeUndefined()
+ })
+ it('scopes dialogue and failure text to their Workflow input segment', async () => {
+  const time = Date.parse('2026-11-26T00:00:00Z')
+  const rpc = Object.assign(() => {}, {
+   getHostId: async () => 'local',
+   getConversation: async () => ({ id: 'chat', turns: [{
+    id: 'mixed', status: 'completed', startedAtMs: time, finishedAtMs: time + 500, items: [
+     { id: 'other', type: 'userMessage', content: [{ type: 'text', text: 'unrelated prompt' }] },
+     { id: 'other-failure', type: 'dynamicToolCall', tool: 'old_task', error: 'unrelated error', startedAtMs: time + 50, completedAtMs: time + 70 },
+     { id: 'steered', type: 'steeringUserMessage', input: [{ type: 'text', text: 'start workflow' }] },
+     { type: 'mcpToolCall', server: 'lazymind', tool: 'workflow.start', status: 'completed', result: { structuredContent: { session_id: 'run' } } },
+     { id: 'run-failure', type: 'dynamicToolCall', tool: 'run_task', error: { message: 'run error', stack: 's'.repeat(8200) },
+       startedAtMs: time + 410, completedAtMs: time + 450 },
+     { id: 'answer', type: 'agentMessage', text: 'run answer' },
+    ],
+   }] }),
+  })
+  rpcFixture(rpc)
+  const input = { kind: 'logs', threadId: 'chat', run_id: 'run', started_ms: time + 400, cutoff_ms: time + 600 }
+  const optedIn = await (0,eval)(nativeExpression({ ...input, include_conversation: true }))
+  expect(optedIn.logs).toContainEqual(expect.objectContaining({ event: 'conversation.user', text: 'start workflow' }))
+  expect(optedIn.logs).toContainEqual(expect.objectContaining({ event: 'conversation.assistant', text: 'run answer' }))
+  expect(optedIn.logs).toContainEqual(expect.objectContaining({ error_detail: 'run error', truncated_fields: ['error_stack'] }))
+  expect(JSON.stringify(optedIn.logs)).not.toContain('unrelated')
+  const regular = await (0,eval)(nativeExpression(input))
+  expect(regular.logs.some((row: { event: string }) => row.event.startsWith('conversation.'))).toBe(false)
+  expect(JSON.stringify(regular.logs)).not.toContain('unrelated error')
  })
  it('uses the existing RPC admission and waits for native ownership before starting',async()=>{
   let role:any=null
