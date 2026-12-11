@@ -590,6 +590,7 @@ _STRUCTURED_PARAM_KEYS = {
     'workflow_id', 'workflow_ref', 'revision_id', 'revision_no', 'tree_hash',
     'remote_root', 'step_id', 'session_id', 'user_input', 'hand_off',
     'launch_user_input', 'current_user_input', 'runtime_instruction',
+    'rebuild_stale_outputs',
     'chat_session_id', 'workflow_mode', 'user_id', 'preflight_id',
     'trace_id', 'parent_span_id',
     'legacy_tools', 'terminal_tools_only', 'parent_agentic_config', 'filters', '_enable_tool_retrieval',

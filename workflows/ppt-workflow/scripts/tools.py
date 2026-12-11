@@ -8189,7 +8189,8 @@ def ppt_generate_pages(
     Do NOT call this for single-page edits — use ppt_patch_page_outline /
     ppt_edit_page_html / ppt_run_stage(page-html) instead.
     A completed deck with a new follow-up request is protected from this full
-    generation path. Use ppt_restyle_pages for visual edits, ppt_publish_pages
+    generation path unless the workflow has marked the page outputs stale.
+    Use ppt_restyle_pages for visual edits, ppt_publish_pages
     to republish, or ppt_run_stage for an explicitly requested redraw.
     Shared style is already included in each approved page prompt.
     Do NOT re-run outline/style/init here.
@@ -8240,7 +8241,8 @@ def ppt_generate_pages(
     recovering = params.get('retry_existing_outputs') is True
     existing_pages = (_outline_page_numbers(deck) if current and launch and current != launch
                       and (deck / 'outline.json').is_file() else [])
-    if (not recovering and not pending_insertion and current and launch and current != launch
+    if (not recovering and params.get('rebuild_stale_outputs') is not True
+            and not pending_insertion and current and launch and current != launch
             and existing_pages and all(_page_html_path(deck, page).is_file() for page in existing_pages)):
         palette = _palette_from_request(current)
         if palette and not re.search(r'第.{0,8}页|page\s*\d', current, re.I):

@@ -9,6 +9,11 @@
     "path": "workflows/superpowers-brief-showcase",
     "updated_at": "2026-11-13T13:45:03+08:00"
   },
+  "3d3058bb0209ac5dbf170f627a46e64de5d3ffe582b5e5ea40da9f895a2cb42b": {
+    "commit": "bc1a0e020433b0c3283e5dced4f52beb167681cc",
+    "path": "workflows/ppt-workflow",
+    "updated_at": "2026-12-10T15:17:38+08:00"
+  },
   "535dc439e3078b422de1cd20385f048baebf3ec469754d4a495fffd3ea54e36c": {
     "commit": "e9959f6ade07e024de6ec486e7755375ecebc83d",
     "path": "workflows/paper-writing",
@@ -23,11 +28,6 @@
     "commit": "d18096c85126abc8198480952b43ae952b5391a0",
     "path": "workflows/image-workflow",
     "updated_at": "2026-11-20T15:39:03+08:00"
-  },
-  "98bc3db155ed874297d6d86c486d4eaba0cb478af53a65bab55da50aa935bdc3": {
-    "commit": "818d572e7e16e058f036ea46454d2cd266d1072c",
-    "path": "workflows/ppt-workflow",
-    "updated_at": "2026-12-08T14:45:52+08:00"
   },
   "9fef501182e5e93f2e1729d22a332cd1351d4e3cdbfc972c1f9c9ea948f153e5": {
     "commit": "8eccbe8aaa448a0f6fa06fcab954bdbb09aba8af",
